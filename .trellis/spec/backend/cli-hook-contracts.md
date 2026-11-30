@@ -1196,3 +1196,43 @@ scope.source == payload.source
     && scope.session_id == payload.session_id
     && scope.agent_id == payload.agent_id
 ```
+
+## Scenario: External Terminal Hook Isolation And Policy (V1.5.4)
+
+### 1. Scope / Trigger
+
+- Trigger: Claude Code, Codex CLI, Kimi Code, or Grok Build invokes `<cli-manager-exe> __hook` from an external terminal or IDE without a managed CLI-Manager PTY (`CLI_MANAGER_TAB_ID` absent or carrying `external:*`), or an older Hook binary posts an `external:*` payload to the local HTTP bridge.
+- Applies to: `hook_external_policy`, `hook_client`, `claude_hook` HTTP receiver, `daemon/server.rs`, `third_party_notification` dispatcher, persisted frontend setting `hookAcceptExternalEvents`, `SETTING_BACKUP_POLICY`, `HookSettingsPage`, and `App.tsx` listener.
+
+### 2. Signatures
+
+```ts
+interface Settings {
+  hookAcceptExternalEvents: boolean; // default: false
+}
+```
+
+```text
+hook_external_policy::HOOK_ACCEPT_EXTERNAL_EVENTS_KEY = "hookAcceptExternalEvents"
+hook_external_policy::is_external_tab_id(tab_id: &str) -> bool
+hook_external_policy::read_external_hook_events_enabled(settings_path: &Path) -> bool
+hook_external_policy::external_hook_events_enabled() -> bool
+```
+
+### 3. Contracts
+
+- **Default managed-only isolation**: `hookAcceptExternalEvents` defaults to `false`, migrates strictly with `=== true`, and syncs under `"preferences"`. Rust policy helpers fail closed to `false` when `settings.json` is missing, unreadable, malformed JSON, or non-boolean.
+- **Source gate (`__hook`)**: `resolve_hook_tab_id` inspects `CLI_MANAGER_TAB_ID` first. Any non-empty, non-`external:*` Tab ID is a managed PTY and proceeds normally while keeping the `daemon.dev.json` / `daemon.json` discovery fallback for daemon restarts. When `CLI_MANAGER_TAB_ID` is absent or starts with `external:` (ASCII case-insensitive after trimming) and `external_hook_events_enabled()` is `false`, `try_notify` returns `Ok(())` before reading stdin, reading discovery files, or writing `hook-client.log` (`exit 0`).
+- **Defense in depth**:
+  - `claude.rs::handle_stream`: after `is_valid_payload` (so `antigravity` `external:antigravity` still returns `400`), `external:*` payloads are dropped with `204 No Content` when `external_hook_events_enabled()` is `false`, before deduplication, goal lookup, `ApprovalArbiter`, or sink delivery.
+  - `daemon/server.rs::delivery_sink`: drops `external:*` payloads when `external_hook_events_enabled()` is `false`.
+  - `daemon/server.rs::should_activate_app_for_hook` / `maybe_activate_app_for_hook`: `external:*` payloads never launch `--restore-background-session`, even when `hookAcceptExternalEvents` is `true`, because external processes have no daemon PTY session to restore.
+  - `third_party_notification::dispatcher`: `HookNotificationJob.is_external` is gated by `DispatcherSettings.accept_external_events` (`false` by default).
+  - `src/app/App.tsx`: `claude-hook-notification` listener drops non-Antigravity `external:*` payloads before Replay, Tab binding, subagent split, taskbar attention, toast, and system notification when `!useSettingsStore.getState().hookAcceptExternalEvents`.
+- **Unchanged strict sources**: Antigravity, Pi, and OpenCode remain strictly bound to managed PTY environment variables and are never opened up by `hookAcceptExternalEvents`.
+- **Non-destructive toggle**: toggling `hookAcceptExternalEvents` does not rewrite or uninstall any CLI's global Hook configuration files.
+
+### 4. Tests Required
+
+- Rust unit tests: `hook_external_policy::tests`, `hook_client::tests::resolve_hook_tab_id_gates_external_events_and_preserves_managed_tabs`, `claude_hook::validation_tests::external_tab_policy_gates_intake_and_marks_notification_job`, `third_party_notification::dispatcher::tests::external_jobs_respect_accept_external_events_policy`, and `daemon::server::tests::external_hooks_never_activate_app_for_background_restore`.
+- Node regression test: `scripts/externalHookPolicy.test.mjs` alongside existing Hook suites (`terminalHookBinding.test.mjs`, `antigravityHookUi.test.mjs`, `kimiHookFrontend.test.mjs`, `piHookNotification.test.mjs`, `codexHookIsolation.test.mjs`, `wslHookIdentity.test.mjs`).

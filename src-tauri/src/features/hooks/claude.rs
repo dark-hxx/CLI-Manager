@@ -131,6 +131,11 @@ impl ClaudeHookPayload {
         &self.tab_id
     }
 
+    // 判断载荷是否来自未绑定托管 PTY 的外部终端/IDE（tabId 以 external: 开头）。
+    pub fn is_external(&self) -> bool {
+        crate::hook_external_policy::is_external_tab_id(&self.tab_id)
+    }
+
     // 识别审批事件或 Claude、Codex 精确提问工具的 Notification。
     pub fn requires_user_response(&self) -> bool {
         self.event == "PermissionRequest"
@@ -231,6 +236,7 @@ impl ClaudeHookPayload {
             cwd: (!is_ssh).then(|| self.cwd.clone()).flatten(),
             project: is_ssh.then(|| self.remote_project_name.clone()).flatten(),
             timestamp: self.timestamp.clone(),
+            is_external: self.is_external(),
         }
     }
 }
@@ -623,6 +629,11 @@ mod legacy_goal;
 #[path = "pi_admission.rs"]
 mod pi_admission;
 
+// 托管 Tab 始终放行；external:* 仅在开启外部 Hook 接收时放行。
+fn should_accept_incoming_tab(tab_id: &str, accept_external: bool) -> bool {
+    !crate::hook_external_policy::is_external_tab_id(tab_id) || accept_external
+}
+
 // 校验及去重后补全旧本机 Codex Stop 的 goal 元数据，再向所有出口分发。
 fn handle_stream(
     mut stream: TcpStream,
@@ -670,6 +681,18 @@ fn handle_stream(
         || !is_valid_payload(&payload)
     {
         write_response(&mut stream, "400 Bad Request", "invalid payload");
+        return;
+    }
+
+    if !should_accept_incoming_tab(
+        &payload.tab_id,
+        crate::hook_external_policy::external_hook_events_enabled(),
+    ) {
+        debug!(
+            "ignoring external hook payload while external hook reception is disabled: source={}",
+            normalize_source(payload.source.as_deref())
+        );
+        write_response(&mut stream, "204 No Content", "");
         return;
     }
 
@@ -1110,8 +1133,8 @@ fn write_response(stream: &mut TcpStream, status: &str, body: &str) {
 #[cfg(test)]
 mod validation_tests {
     use super::{
-        is_valid_payload, normalize_source, ClaudeHookRequest, RecentHookEvents,
-        RECENT_HOOK_EVENT_LIMIT,
+        is_valid_payload, normalize_source, should_accept_incoming_tab, ClaudeHookPayload,
+        ClaudeHookRequest, RecentHookEvents, RECENT_HOOK_EVENT_LIMIT,
     };
     use serde_json::json;
 
@@ -1277,6 +1300,56 @@ mod validation_tests {
         }))
         .expect("test payload should deserialize");
         assert!(!is_valid_payload(&request));
+    }
+
+    #[test]
+    // 验证外部前缀标签在策略关闭时被拦截、开启时放行，并正确标记通知任务来源。
+    fn external_tab_policy_gates_intake_and_marks_notification_job() {
+        assert!(!should_accept_incoming_tab("external:codex:s1", false));
+        assert!(!should_accept_incoming_tab("  EXTERNAL:claude  ", false));
+        assert!(should_accept_incoming_tab("external:codex:s1", true));
+        assert!(should_accept_incoming_tab("tab-1", false));
+
+        let base = ClaudeHookPayload {
+            tab_id: "external:codex:s1".to_string(),
+            source: "codex".to_string(),
+            event: "Stop".to_string(),
+            title: None,
+            message: None,
+            session_id: Some("s1".to_string()),
+            goal_status: None,
+            goal_id: None,
+            cwd: None,
+            timestamp: None,
+            agent_id: None,
+            tool_use_id: None,
+            tool_name: None,
+            mcp_server: None,
+            skill_name: None,
+            agent_type: None,
+            agent_transcript_path: None,
+            transcript_path: None,
+            transcript_bytes: None,
+            reasoning_effort: None,
+            wsl_distro_name: None,
+            environment_type: None,
+            remote_host_id: None,
+            remote_project_id: None,
+            remote_project_name: None,
+            remote_transcript_ref: None,
+            remote_agent_transcript_ref: None,
+            remote_event_id: None,
+            remote_sequence: None,
+        };
+        assert!(base.is_external());
+        assert!(base.to_notification_job().is_external);
+
+        let managed = ClaudeHookPayload {
+            tab_id: "tab-1".to_string(),
+            ..base
+        };
+        assert!(!managed.is_external());
+        assert!(!managed.to_notification_job().is_external);
     }
 }
 

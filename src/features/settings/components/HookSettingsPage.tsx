@@ -52,6 +52,7 @@ export function HookSettingsPage() {
   const hookPopupAutoCloseEnabled = useSettingsStore((s) => s.hookPopupAutoCloseEnabled);
   const hookPopupAutoCloseSeconds = useSettingsStore((s) => s.hookPopupAutoCloseSeconds);
   const hookSubagentSplitViewEnabled = useSettingsStore((s) => s.hookSubagentSplitViewEnabled);
+  const hookAcceptExternalEvents = useSettingsStore((s) => s.hookAcceptExternalEvents);
   const claudeHookBridgeEnabled = useSettingsStore((s) => s.claudeHookBridgeEnabled);
   const codexHookBridgeEnabled = useSettingsStore((s) => s.codexHookBridgeEnabled);
   const kimiHookBridgeEnabled = useSettingsStore((s) => s.kimiHookBridgeEnabled);
@@ -829,11 +830,18 @@ export function HookSettingsPage() {
 
       <CollapsibleHookSection
         title={text("Hook 通知", "Hook Notifications")}
-        description={text("管理系统通知和第三方通知派发。", "Manage OS notifications and third-party delivery.")}
+        description={t("settings.hooks.notificationsSection.description")}
         open={hookSettingsSectionsExpanded.notifications}
         onToggle={() => toggleHookSection("notifications")}
       >
         <Stack gap="sm">
+          <SettingsSwitchRow
+            title={t("settings.hooks.externalEvents.title")}
+            description={t("settings.hooks.externalEvents.description")}
+            checked={hookAcceptExternalEvents}
+            onCheckedChange={(checked) => void updateSetting("hookAcceptExternalEvents", checked)}
+          />
+          <Divider />
           <Group justify="space-between" align="center" gap="md">
             <Group gap="sm">
               <Bell

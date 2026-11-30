@@ -94,6 +94,7 @@ export const SETTING_BACKUP_POLICY = {
   hookPopupAutoCloseEnabled: "preferences",
   hookPopupAutoCloseSeconds: "preferences",
   hookSubagentSplitViewEnabled: "preferences",
+  hookAcceptExternalEvents: "preferences",
   claudeHookBridgeEnabled: "excluded",
   codexHookBridgeEnabled: "excluded",
   kimiHookBridgeEnabled: "excluded",

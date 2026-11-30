@@ -1005,12 +1005,19 @@ impl DaemonServer {
         let hook_host = Arc::clone(&server.host);
         let dispatcher = DispatcherHandle::start("daemon");
         let delivery_sink: HookPayloadSink = Arc::new(move |payload| {
+            if payload.is_external() && !crate::hook_external_policy::external_hook_events_enabled()
+            {
+                log::debug!(
+                    "daemon dropping external hook payload while external hook reception is disabled"
+                );
+                return;
+            }
             // 仅当没有已连接的前端客户端时（app 已彻底退到后台，例如托盘退出后
             // 转入后台继续执行）才拉起 app 处理审批或回答。app 正在运行时，事件会通过
             // 下方 broadcast_hook 送达前端，由前端决定是否通知/切换，绝不在此
             // 抢占前台——否则用户在其他应用里工作时会被 PermissionRequest（含
             // Codex 改代码时的误报）强制切回 CLI-Manager。
-            if hook_host.client_count() == 0 {
+            if should_activate_app_for_hook(hook_host.client_count(), &payload) {
                 maybe_activate_app_for_hook(&payload);
             }
             dispatcher.try_enqueue(payload.to_notification_job());
@@ -1724,9 +1731,17 @@ fn read_line_bounded(reader: &mut BufReader<TcpStream>) -> Option<String> {
     }
 }
 
+// 仅当无在线客户端、非外部合成标签且事件确实需要用户响应时，才允许拉起应用。
+fn should_activate_app_for_hook(
+    client_count: usize,
+    payload: &crate::claude_hook::ClaudeHookPayload,
+) -> bool {
+    client_count == 0 && !payload.is_external() && payload.requires_user_response()
+}
+
 // 仅对需要用户响应的 Hook 尝试启动同目录应用，并传入后台会话恢复参数。
 fn maybe_activate_app_for_hook(payload: &crate::claude_hook::ClaudeHookPayload) {
-    if !payload.requires_user_response() {
+    if payload.is_external() || !payload.requires_user_response() {
         return;
     }
     let Ok(daemon_exe) = std::env::current_exe() else {

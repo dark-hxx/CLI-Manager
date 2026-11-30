@@ -21,6 +21,7 @@ pub struct HookNotificationJob {
     pub cwd: Option<String>,
     pub project: Option<String>,
     pub timestamp: Option<String>,
+    pub is_external: bool,
 }
 
 #[derive(Clone, Debug)]

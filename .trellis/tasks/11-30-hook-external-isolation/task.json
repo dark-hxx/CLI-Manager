@@ -1,0 +1,12 @@
+{
+  "id": "hook-external-isolation",
+  "name": "hook-external-isolation",
+  "title": "V1.5.4 · Hook 外部终端隔离与策略开关（默认仅托管终端）",
+  "description": "消除外部终端/IDE 中运行的 Claude、Codex、Kimi、Grok 触发 CLI-Manager 内置 Hook 导致的误通知与污染；默认采用环境变量门禁与全链路外部事件拦截（仅接收托管终端 Hook），同时在设置页提供显式接收外部终端 Hook 的策略开关。",
+  "status": "completed",
+  "dev_type": "fullstack",
+  "scope": "hooks, daemon, notifications, settings, sync",
+  "createdAt": "2026-11-30",
+  "branch": "master",
+  "base_branch": "master"
+}

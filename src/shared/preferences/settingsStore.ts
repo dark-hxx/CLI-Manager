@@ -466,6 +466,7 @@ export interface Settings {
   hookPopupAutoCloseEnabled: boolean;
   hookPopupAutoCloseSeconds: number;
   hookSubagentSplitViewEnabled: boolean;
+  hookAcceptExternalEvents: boolean;
   claudeHookBridgeEnabled: boolean;
   codexHookBridgeEnabled: boolean;
   kimiHookBridgeEnabled: boolean;
@@ -692,6 +693,7 @@ const DEFAULTS: Settings = {
   hookPopupAutoCloseEnabled: true,
   hookPopupAutoCloseSeconds: 60,
   hookSubagentSplitViewEnabled: true,
+  hookAcceptExternalEvents: false,
   claudeHookBridgeEnabled: true,
   codexHookBridgeEnabled: true,
   kimiHookBridgeEnabled: true,
@@ -1686,6 +1688,7 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
       typeof entries.hookSubagentSplitViewEnabled === "boolean"
         ? entries.hookSubagentSplitViewEnabled
         : DEFAULTS.hookSubagentSplitViewEnabled;
+    entries.hookAcceptExternalEvents = entries.hookAcceptExternalEvents === true;
     entries.claudeHookBridgeEnabled =
       typeof entries.claudeHookBridgeEnabled === "boolean"
         ? entries.claudeHookBridgeEnabled

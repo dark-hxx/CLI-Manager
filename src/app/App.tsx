@@ -894,6 +894,8 @@ function App() {
       const agy = payload.source === "antigravity";
       const agyTabId = agy ? useTerminalStore.getState().handleCliHookEvent(payload) : null;
       if (agy && !agyTabId) return;
+      const isExternalPayload = !agy && /^external:/i.test(payload.tabId?.trim() ?? "");
+      if (isExternalPayload && !useSettingsStore.getState().hookAcceptExternalEvents) return;
       const decision = resolveCliHookStatus(payload);
       void useReplayStore.getState().recordCliHookEvent(payload);
       if (agy && (payload.event === "SessionStart" || payload.event === "PreInvocation" || payload.event === "Interrupt")) return;

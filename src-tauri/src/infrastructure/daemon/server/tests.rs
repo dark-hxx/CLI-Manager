@@ -1131,3 +1131,36 @@ fn websocket_origin_requires_an_exact_loopback_authority() {
         assert!(!is_allowed_webview_origin(rejected), "{rejected}");
     }
 }
+
+#[test]
+// 验证外部终端的审批 Hook 永不拉起应用，仅无客户端时的托管终端审批可触发恢复。
+fn external_hooks_never_activate_app_for_background_restore() {
+    let external_permission = crate::claude_hook::remote_hook_payload_from_spool(&serde_json::json!({
+        "kind": "hookEvent",
+        "eventId": "00000000-0000-4000-8000-000000000010",
+        "sequence": 1,
+        "hostId": "host",
+        "projectId": "project",
+        "tabId": "external:codex:session-1",
+        "source": "codex",
+        "event": "PermissionRequest",
+        "occurredAt": 1
+    }))
+    .unwrap();
+    assert!(!should_activate_app_for_hook(0, &external_permission));
+
+    let managed_permission = crate::claude_hook::remote_hook_payload_from_spool(&serde_json::json!({
+        "kind": "hookEvent",
+        "eventId": "00000000-0000-4000-8000-000000000011",
+        "sequence": 2,
+        "hostId": "host",
+        "projectId": "project",
+        "tabId": "tab-1",
+        "source": "codex",
+        "event": "PermissionRequest",
+        "occurredAt": 1
+    }))
+    .unwrap();
+    assert!(should_activate_app_for_hook(0, &managed_permission));
+    assert!(!should_activate_app_for_hook(1, &managed_permission));
+}

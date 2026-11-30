@@ -342,3 +342,24 @@ Topics: [docs/功能清单.md](../../../docs/%E5%8A%9F%E8%83%BD%E6%B8%85%E5%8D%9
 ### Status
 
 [OK] **Completed**
+
+
+## Session 144: V1.5.4 Hook 外部终端隔离与策略开关
+<!-- trellis-session: v=2 fp=f9974daa856c2230 -->
+
+**Date**: 2026-11-30
+**Task**: V1.5.4 Hook 外部终端隔离与策略开关
+**Branch**: `master`
+
+### Summary
+
+实现方案 1 + 方案 2（默认仅托管终端）：新增 hookAcceptExternalEvents（默认 false）偏好与设置开关、hooks/external_policy.rs、__hook 源头门禁及 HTTP/Daemon/第三方通知/前端全链路拦截，补齐双语文案、回归测试、契约与 V1.5.4 变更记录；前后端定向测试与严格架构检查全部通过（未提交）。
+Topics: [.trellis/spec/backend/cli-hook-contracts.md](../../spec/backend/cli-hook-contracts.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Status
+
+[OK] **Completed**

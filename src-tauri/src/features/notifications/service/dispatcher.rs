@@ -83,14 +83,14 @@ async fn process_job(
     job: HookNotificationJob,
     goal_notifications: &mut GoalNotificationDeduper,
 ) {
+    let settings = read_settings();
+    if !should_dispatch_job(&job, &settings) {
+        return;
+    }
     let goal_notification_key = goal_notification_key(&job);
     let Some(message) = message_from_job(job) else {
         return;
     };
-    let settings = read_settings();
-    if !settings.enabled {
-        return;
-    }
     let targets = settings
         .targets
         .into_iter()
@@ -274,7 +274,13 @@ fn failed(
 
 struct DispatcherSettings {
     enabled: bool,
+    accept_external_events: bool,
     targets: Vec<ThirdPartyTarget>,
+}
+
+// 仅当总开关开启且非未放行的外部终端事件时才允许派发。
+fn should_dispatch_job(job: &HookNotificationJob, settings: &DispatcherSettings) -> bool {
+    settings.enabled && (!job.is_external || settings.accept_external_events)
 }
 
 // 每任务同步读取设置，读取/解析失败按禁用处理；先取前 20 个可解析目标，再由分发阶段过滤。
@@ -285,6 +291,7 @@ fn read_settings() -> DispatcherSettings {
             warn!("third-party notification settings path unavailable: {err}");
             return DispatcherSettings {
                 enabled: false,
+                accept_external_events: false,
                 targets: Vec::new(),
             };
         }
@@ -294,6 +301,7 @@ fn read_settings() -> DispatcherSettings {
         Err(_) => {
             return DispatcherSettings {
                 enabled: false,
+                accept_external_events: false,
                 targets: Vec::new(),
             };
         }
@@ -304,6 +312,7 @@ fn read_settings() -> DispatcherSettings {
             warn!("third-party notification settings parse failed: {err}");
             return DispatcherSettings {
                 enabled: false,
+                accept_external_events: false,
                 targets: Vec::new(),
             };
         }
@@ -312,6 +321,10 @@ fn read_settings() -> DispatcherSettings {
         .get("thirdPartyHookNotificationsEnabled")
         .and_then(Value::as_bool)
         .unwrap_or(true);
+    let accept_external_events = value
+        .get(crate::hook_external_policy::HOOK_ACCEPT_EXTERNAL_EVENTS_KEY)
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let targets = value
         .get("thirdPartyHookTargets")
         .and_then(Value::as_array)
@@ -323,7 +336,11 @@ fn read_settings() -> DispatcherSettings {
                 .collect()
         })
         .unwrap_or_default();
-    DispatcherSettings { enabled, targets }
+    DispatcherSettings {
+        enabled,
+        accept_external_events,
+        targets,
+    }
 }
 
 // 忽略未知事件，优先使用显式项目名否则取 cwd 末段，生成 UUID 和本地时间的中文通知；不脱敏显式名称。
@@ -475,6 +492,7 @@ mod tests {
         let mut job = HookNotificationJob {
             source: "antigravity".into(), event: "Stop".into(), session_id: None,
             goal_id: None, goal_status: None, cwd: None, project: None, timestamp: None,
+            is_external: false,
         };
         for event in ["SessionStart", "PreInvocation", "Stop", "StopFailure"] {
             job.event = event.into();
@@ -497,6 +515,7 @@ mod tests {
             cwd: None,
             project: Some("demo".into()),
             timestamp: None,
+            is_external: false,
         };
         let message = message_from_job(job.clone()).unwrap();
         let label = super::super::pi_text::current_run_ended_label();
@@ -520,6 +539,7 @@ mod tests {
             cwd: Some("C:\\work\\secret\\demo".to_string()),
             project: None,
             timestamp: Some("2026-07-14T10:00:00Z".to_string()),
+            is_external: false,
         })
         .unwrap();
         assert_eq!(message.project, "demo");
@@ -543,6 +563,7 @@ mod tests {
             cwd: None,
             project: None,
             timestamp: Some("2026-07-14T11:35:35Z".to_string()),
+            is_external: false,
         })
         .unwrap();
         assert!(message.title.contains("❌ 执行错误"));
@@ -568,6 +589,7 @@ mod tests {
             cwd: Some("C:\\work\\law-promotion".to_string()),
             project: None,
             timestamp: None,
+            is_external: false,
         })
         .unwrap();
         assert!(message.title.contains("🛡️ 待审批"));
@@ -591,6 +613,7 @@ mod tests {
             cwd: None,
             project: Some("remote-demo".to_string()),
             timestamp: None,
+            is_external: false,
         })
         .unwrap();
         assert_eq!(message.project, "remote-demo");
@@ -609,6 +632,7 @@ mod tests {
             cwd: None,
             project: None,
             timestamp: None,
+            is_external: false,
         })
         .is_none());
     }
@@ -626,6 +650,7 @@ mod tests {
                 cwd: None,
                 project: Some("demo".to_string()),
                 timestamp: None,
+                is_external: false,
             })
             .is_none());
         }
@@ -638,5 +663,45 @@ mod tests {
         assert!(deduper.claim("codex|goal-1|complete".to_string()));
         assert!(!deduper.claim("codex|goal-1|complete".to_string()));
         assert!(deduper.claim("codex|goal-1|blocked".to_string()));
+    }
+
+    #[test]
+    // 验证外部终端任务仅在开启外部 Hook 策略时允许派发，托管任务不受其限制。
+    fn external_jobs_respect_accept_external_events_policy() {
+        let external_job = HookNotificationJob {
+            source: "codex".to_string(),
+            event: "Stop".to_string(),
+            session_id: Some("s1".to_string()),
+            goal_id: None,
+            goal_status: None,
+            cwd: None,
+            project: None,
+            timestamp: None,
+            is_external: true,
+        };
+        let managed_job = HookNotificationJob {
+            is_external: false,
+            ..external_job.clone()
+        };
+        let closed = DispatcherSettings {
+            enabled: true,
+            accept_external_events: false,
+            targets: Vec::new(),
+        };
+        let opened = DispatcherSettings {
+            enabled: true,
+            accept_external_events: true,
+            targets: Vec::new(),
+        };
+        let disabled = DispatcherSettings {
+            enabled: false,
+            accept_external_events: true,
+            targets: Vec::new(),
+        };
+
+        assert!(!should_dispatch_job(&external_job, &closed));
+        assert!(should_dispatch_job(&managed_job, &closed));
+        assert!(should_dispatch_job(&external_job, &opened));
+        assert!(!should_dispatch_job(&external_job, &disabled));
     }
 }

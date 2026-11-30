@@ -82,6 +82,8 @@ mod file_watcher;
 mod git_watcher;
 #[path = "features/hooks/client.rs"]
 pub mod hook_client;
+#[path = "features/hooks/external_policy.rs"]
+pub(crate) mod hook_external_policy;
 #[path = "infrastructure/system/linux_graphics.rs"]
 mod linux_graphics;
 #[path = "features/files/live_server/mod.rs"]

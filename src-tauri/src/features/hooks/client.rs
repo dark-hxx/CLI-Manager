@@ -71,10 +71,29 @@ impl HookNotifyError {
     }
 }
 
+// 托管 PTY 始终使用注入的 Tab ID；无托管环境或显式 external:* 仅在开启外部 Hook 时放行。
+fn resolve_hook_tab_id(
+    env_tab_id: Option<String>,
+    source: &str,
+    accept_external: bool,
+) -> Option<String> {
+    if let Some(tab_id) =
+        env_tab_id.filter(|value| !crate::hook_external_policy::is_external_tab_id(value))
+    {
+        return Some(tab_id);
+    }
+    accept_external.then(|| format!("external:{source}"))
+}
+
 // 读取并规范化标准输入，生成同次重试共用的事件 ID 后投递 Hook。
 fn try_notify(source: &str, event: &str) -> Result<(), HookNotifyError> {
-    let tab_id =
-        non_empty_env("CLI_MANAGER_TAB_ID").unwrap_or_else(|| format!("external:{source}"));
+    let Some(tab_id) = resolve_hook_tab_id(
+        non_empty_env("CLI_MANAGER_TAB_ID"),
+        source,
+        crate::hook_external_policy::external_hook_events_enabled(),
+    ) else {
+        return Ok(());
+    };
 
     let hook_input = read_hook_input(std::io::stdin().lock())?;
     if should_suppress_codex_permission_request(source, event, &hook_input) {
@@ -84,7 +103,7 @@ fn try_notify(source: &str, event: &str) -> Result<(), HookNotifyError> {
     let normalized =
         normalize_hook_input(event, &hook_input).ok_or(HookNotifyError::UnsupportedPayload)?;
     // Prefer explicit env tab id; if external, include session id for uniqueness.
-    let tab_id = if tab_id.starts_with("external:") {
+    let tab_id = if crate::hook_external_policy::is_external_tab_id(&tab_id) {
         normalized
             .session_id
             .as_deref()
@@ -397,7 +416,7 @@ fn should_suppress_codex_permission_request(source: &str, event: &str, hook_inpu
 #[cfg(test)]
 mod tests {
     use super::{
-        approval_transcript_bytes, failure_diagnostic_line, read_hook_input,
+        approval_transcript_bytes, failure_diagnostic_line, read_hook_input, resolve_hook_tab_id,
         should_suppress_codex_permission_request,
     };
     use serde_json::json;
@@ -558,5 +577,27 @@ mod tests {
                 &json!({})
             ));
         }
+    }
+
+    #[test]
+    // 验证缺失或 external:* 标签仅在开启外部 Hook 时放行，托管 Tab ID 始终直通。
+    fn resolve_hook_tab_id_gates_external_events_and_preserves_managed_tabs() {
+        assert_eq!(resolve_hook_tab_id(None, "codex", false), None);
+        assert_eq!(
+            resolve_hook_tab_id(Some("external:codex".to_string()), "codex", false),
+            None
+        );
+        assert_eq!(
+            resolve_hook_tab_id(Some("EXTERNAL:claude:1".to_string()), "claude", false),
+            None
+        );
+        assert_eq!(
+            resolve_hook_tab_id(None, "codex", true),
+            Some("external:codex".to_string())
+        );
+        assert_eq!(
+            resolve_hook_tab_id(Some("tab-123".to_string()), "codex", false),
+            Some("tab-123".to_string())
+        );
     }
 }

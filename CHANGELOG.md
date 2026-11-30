@@ -1,5 +1,18 @@
 # Changelog
 
+## [V1.5.4] - 2026-11-30
+
+### Hook 外部终端隔离与策略开关
+
+- 修复全局挂载的 Claude Code、Codex CLI、Kimi Code、Grok Build Hook 在外部终端或 IDE 中运行时仍通过本地 `daemon.json` 发现并向 CLI-Manager 上报，导致未打开任何内置终端时仍收到误通知/弹框的问题：
+  - 新增「设置 → Hook → Hook 通知 → 接收外部终端 Hook」开关（`hookAcceptExternalEvents`，默认关闭，即**仅托管终端**，归入偏好同步），不修改用户已安装的全局 CLI Hook 配置文件。
+  - **源头门禁（`__hook` 客户端）**：缺少 `CLI_MANAGER_TAB_ID` 或携带 `external:*` 且未开启外部接收时，直接静默退出（`exit 0`），不读取 stdin、不连接 daemon、不写入诊断日志；托管终端（含 WSL 与旧终端在 daemon 重启后的 `daemon.json` 端口重连）保持原样工作。Antigravity CLI、Pi Agent 与 OpenCode 维持仅限内置托管终端。
+  - **全链路防御纵深**：后端 HTTP 接收（返回 `204` 丢弃，保留 Antigravity 非法 `external:*` 的 `400` 校验）、Daemon 投递、第三方 Webhook 派发与前端 `claude-hook-notification` 监听（覆盖 Replay、子任务分屏、任务栏闪烁、应用内 Toast 与系统通知）统一拦截未放行的 `external:*` 事件；后台无前端客户端时的 `maybe_activate_app_for_hook` 永不对 `external:*` 拉起窗口。
+
+### 项目配置
+
+- 修复新建、编辑及克隆项目弹框中「环境变量（JSON）」字段旁 `?` 帮助浮层无法点击复制的问题（#299）：鼠标移向「复制」按钮跨越间距或触发焦点切换时不再立即收起，支持悬停延迟关闭、点击 `?` 固定展开/再次点击或外部点击收起、键盘聚焦展开及 `Escape` 关闭并将焦点还回触发按钮。
+
 ## [V1.5.3] - 2026-11-27
 
 ### 版本信息
