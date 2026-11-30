@@ -36,5 +36,6 @@ mod session_pipeline;
 mod transcript_activity;
 mod live_transcript;
 mod usage_stats;
+mod detail_view;
 
 mod tool_observations;

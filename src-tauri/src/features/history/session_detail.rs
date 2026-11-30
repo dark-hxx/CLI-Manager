@@ -1,35 +1,43 @@
 use super::{
     apply_codex_thread_name, codex_thread_name_index, get_or_scan_session_project, is_jsonl,
     is_subagent_transcript_path, list_subagent_transcript_files, parse_timestamp_millis_str,
-    resolve_codex_config_root, resolve_codex_state_db_path, scan_file_changes,
-    scan_session_computation_with_messages, scan_session_detail_parts_for_roots, scan_tool_events,
+    resolve_codex_config_root, resolve_codex_state_db_path, scan_session_detail_parts_for_roots,
+    scan_session_detail_with_observations,
     session_file_fingerprint, sorted_tool_counts, stats_usage_events_or_fallback,
     summarize_file_change_operations, summary_from_computation, usage_stats_total_tokens,
-    CachedSessionComputation, CodexThreadNameIndex, HistoryFileChangeOperation,
+    CachedSessionComputation, CachedSubagentParts, CodexThreadNameIndex, HistoryFileChangeOperation,
     HistoryIndexV2AdapterSession, HistoryIndexV2MessageRef, HistoryIndexV2RawPointer,
     HistoryIndexV2SessionRef, HistoryMessage, HistoryRoots, HistorySessionDetail,
     HistorySessionUsage, HistoryTokenTrendPoint, HistoryToolEvent, SessionDetailParts,
     SessionFileFingerprint, SessionFileRef, SessionStatsScan, SessionUsageEventScan,
     HISTORY_INDEX_V2_ADAPTER_MODEL_VERSION, HISTORY_INDEX_V2_ADAPTER_PARSER_VERSION,
+    SUBAGENT_PARTS_CACHE, SUBAGENT_PARTS_CACHE_BYTE_BUDGET, SUBAGENT_PARTS_CACHE_MAX,
+    SUBAGENT_PARTS_CACHE_TICK,
 };
+use super::detail_view::stats_view_parts;
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::RwLock;
 
 // 扫描会话消息和统计并应用 Codex 索引标题，另行收集工具、变更和 cwd。
 pub(super) fn scan_session_detail_parts_with_thread_names(
     file_ref: &SessionFileRef,
     codex_thread_names: &CodexThreadNameIndex,
 ) -> SessionDetailParts {
-    // detail 必然要读完整消息，单遍同时算出 stats，避免对同一文件二次读取/解析；
+    // detail 必然要读完整消息：主扫描单遍算出 summary/stats/消息，工具事件与文件变更合并为
+    // 另一遍，工具事件同时用于校正 stats，避免对同一文件反复读取/解析。
     let fingerprint = session_file_fingerprint(&file_ref.path);
-    let (mut computed, messages) = scan_session_computation_with_messages(
+    let (summary_scan, stats, messages, tool_events, file_changes) =
+        scan_session_detail_with_observations(&file_ref.path);
+    let mut computed = super::index_cache::build_session_computation(
         &file_ref.path,
         fingerprint.created_at,
         fingerprint.updated_at,
+        summary_scan,
+        stats,
     );
     apply_codex_thread_name(file_ref, codex_thread_names, &mut computed);
-    let tool_events = scan_tool_events(&file_ref.path);
-    let file_changes = scan_file_changes(&file_ref.path);
     SessionDetailParts {
         computed,
         cwd: get_or_scan_session_project(&file_ref.path).cwd,
@@ -58,6 +66,7 @@ pub(super) fn finalize_session_detail(
     } else {
         parts.messages
     };
+    let has_assistant_message = messages.iter().any(|message| message.role == "assistant");
     let usage = HistorySessionUsage {
         input_tokens: parts.computed.stats.input_tokens,
         output_tokens: parts.computed.stats.output_tokens,
@@ -90,6 +99,8 @@ pub(super) fn finalize_session_detail(
         tool_events: parts.tool_events,
         file_changes: parts.file_changes,
         messages,
+        has_assistant_message,
+        message_role_counts: None,
     }
 }
 
@@ -283,6 +294,16 @@ pub(super) fn build_session_detail_with_roots(
     aggregate_subtasks: bool,
     roots: &HistoryRoots,
 ) -> Result<HistorySessionDetail, String> {
+    build_session_detail_for_view(file_ref, aggregate_subtasks, roots, false)
+}
+
+// light_subagents 用于统计视图：子代理分片只取去正文的轻量副本，结果随后还会被视图裁剪。
+pub(super) fn build_session_detail_for_view(
+    file_ref: &SessionFileRef,
+    aggregate_subtasks: bool,
+    roots: &HistoryRoots,
+    light_subagents: bool,
+) -> Result<HistorySessionDetail, String> {
     let codex_thread_names = codex_thread_name_index(roots);
     let parent_parts = scan_session_detail_parts_for_roots(file_ref, &codex_thread_names);
     if !aggregate_subtasks {
@@ -297,9 +318,10 @@ pub(super) fn build_session_detail_with_roots(
     let mut parts = Vec::with_capacity(subtask_refs.len() + 1);
     parts.push(parent_parts);
     for subtask_ref in subtask_refs {
-        parts.push(scan_session_detail_parts_for_roots(
+        parts.push(cached_subagent_parts(
             &subtask_ref,
             &codex_thread_names,
+            light_subagents,
         ));
     }
 
@@ -307,6 +329,69 @@ pub(super) fn build_session_detail_with_roots(
         file_ref,
         merge_session_detail_parts(file_ref, parts),
     ))
+}
+
+/// 按文件指纹复用子代理解析结果；父会话文件仍每轮按需重扫，但子代理树不再重复解析。
+/// 满员时按 LRU 淘汰单条；light 时命中只克隆去正文的轻量副本，避免每轮深拷贝整棵子代理正文。
+fn cached_subagent_parts(
+    file_ref: &SessionFileRef,
+    codex_thread_names: &CodexThreadNameIndex,
+    light: bool,
+) -> SessionDetailParts {
+    let fingerprint = session_file_fingerprint(&file_ref.path);
+    let cache = SUBAGENT_PARTS_CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+    let output = |parts: &SessionDetailParts| {
+        if light {
+            stats_view_parts(parts)
+        } else {
+            parts.clone()
+        }
+    };
+    if let Ok(guard) = cache.read() {
+        if let Some(entry) = guard.get(&file_ref.path) {
+            if entry.created_at == fingerprint.created_at
+                && entry.updated_at == fingerprint.updated_at
+                && entry.size == fingerprint.size
+            {
+                entry.last_used.store(
+                    SUBAGENT_PARTS_CACHE_TICK.fetch_add(1, Ordering::Relaxed) + 1,
+                    Ordering::Relaxed,
+                );
+                return output(&entry.parts);
+            }
+        }
+    }
+    let parts = scan_session_detail_parts_for_roots(file_ref, codex_thread_names);
+    // 超大子代理（如长日志转写）不驻留缓存，避免缓存本身成为新的内存来源。
+    let approx_content_bytes: usize = parts.messages.iter().map(|message| message.content.len()).sum();
+    if approx_content_bytes > SUBAGENT_PARTS_CACHE_BYTE_BUDGET {
+        return if light { stats_view_parts(&parts) } else { parts };
+    }
+    let result = output(&parts);
+    if let Ok(mut guard) = cache.write() {
+        if !guard.contains_key(&file_ref.path) && guard.len() >= SUBAGENT_PARTS_CACHE_MAX {
+            let oldest = guard
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used.load(Ordering::Relaxed))
+                .map(|(path, _)| path.clone());
+            if let Some(oldest) = oldest {
+                guard.remove(&oldest);
+            }
+        }
+        guard.insert(
+            file_ref.path.clone(),
+            CachedSubagentParts {
+                created_at: fingerprint.created_at,
+                updated_at: fingerprint.updated_at,
+                size: fingerprint.size,
+                parts,
+                last_used: AtomicU64::new(
+                    SUBAGENT_PARTS_CACHE_TICK.fetch_add(1, Ordering::Relaxed) + 1,
+                ),
+            },
+        );
+    }
+    result
 }
 
 // 保留父身份并合并消息、工具和变更，按事件重新累计模型用量及趋势。

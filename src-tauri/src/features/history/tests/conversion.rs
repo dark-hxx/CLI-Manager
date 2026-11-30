@@ -91,6 +91,7 @@ fn direct_file_detail_keeps_requested_path_identity() {
         &result.project_key,
         false,
         &roots,
+        DetailView::Full,
     )
     .unwrap();
 

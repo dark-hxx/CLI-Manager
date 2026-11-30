@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -141,6 +142,7 @@ pub(super) struct CachedSessionComputation {
     pub(super) stats: Arc<SessionStatsScan>,
 }
 
+#[derive(Clone)]
 pub(super) struct SessionDetailParts {
     pub(super) computed: CachedSessionComputation,
     pub(super) cwd: Option<String>,
@@ -148,6 +150,29 @@ pub(super) struct SessionDetailParts {
     pub(super) tool_events: Vec<HistoryToolEvent>,
     pub(super) file_changes: Vec<HistoryFileChangeSummary>,
 }
+
+/// 子代理 transcript 的解析结果，按源文件指纹记忆化。
+/// 实时统计每 5s 轮询都会聚合父会话 + 全部子代理；子代理文件通常补齐一次后就不再变化，
+/// 复用上次解析结果可避免每轮把整棵子代理树重扫三遍（消息、工具、变更各一遍）。
+pub(super) struct CachedSubagentParts {
+    pub(super) created_at: i64,
+    pub(super) updated_at: i64,
+    pub(super) size: u64,
+    pub(super) parts: SessionDetailParts,
+    /// LRU 时钟：命中或写入时刷新为 SUBAGENT_PARTS_CACHE_TICK 的下一值，满员时淘汰最小者。
+    pub(super) last_used: AtomicU64,
+}
+
+pub(super) static SUBAGENT_PARTS_CACHE_TICK: AtomicU64 = AtomicU64::new(0);
+
+pub(super) static SUBAGENT_PARTS_CACHE: OnceLock<RwLock<HashMap<PathBuf, CachedSubagentParts>>> =
+    OnceLock::new();
+
+/// 子代理数量通常个位数；上限收紧到 16，避免长期运行时把整棵子代理树常驻内存。
+pub(super) const SUBAGENT_PARTS_CACHE_MAX: usize = 16;
+
+/// 单个子代理超过该消息正文体积就不进缓存，避免缓存本身变成新的内存来源。
+pub(super) const SUBAGENT_PARTS_CACHE_BYTE_BUDGET: usize = 4 * 1024 * 1024;
 
 #[derive(Default)]
 pub(super) struct SessionProjectCache {

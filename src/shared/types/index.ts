@@ -771,6 +771,16 @@ export interface HistorySessionDetail extends HistorySessionSummary {
   tool_events?: HistoryToolEvent[];
   file_changes?: HistoryFileChangeSummary[];
   messages: HistoryMessage[];
+  /** stats 视图拿不到消息正文时，用它判断会话是否已有助手回复。 */
+  has_assistant_message?: boolean;
+  /** 仅 stats 视图响应携带：消息被裁剪后用于展示消息数与角色分布。 */
+  message_role_counts?: HistoryMessageRoleCounts;
+}
+
+export interface HistoryMessageRoleCounts {
+  user: number;
+  assistant: number;
+  tool: number;
 }
 
 export interface HistorySearchHit {

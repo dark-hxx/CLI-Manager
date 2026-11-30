@@ -34,6 +34,9 @@ import {
 } from "./historyNormalization";
 import { SESSION_PAGE_FETCH_LIMIT } from "./historyCache";
 
+/** 会话详情的裁剪视图，与后端 DetailView 对应；缺省返回完整详情。 */
+export type HistoryDetailView = "stats" | "replay";
+
 export let requestLogSyncPromise: Promise<RequestLogSyncResult> | null = null;
 
 export function requestLogSyncChanged(result: RequestLogSyncResult): boolean {
@@ -151,6 +154,8 @@ export async function fetchLatestProjectSessionDetail(
     freshDetail?: boolean;
     waitForCatalogRefresh?: boolean;
     aggregateSubtasks?: boolean;
+    /** 按消费场景裁剪消息正文：stats 仅统计字段，replay 仅提问与每轮最终回复；缺省为完整详情。 */
+    view?: HistoryDetailView;
   }
 ): Promise<HistorySessionDetail | "unchanged" | null> {
   try {
@@ -158,6 +163,7 @@ export async function fetchLatestProjectSessionDetail(
     const freshDetail = Boolean(options?.freshDetail);
     const waitForCatalogRefresh = Boolean(options?.waitForCatalogRefresh);
     const aggregateSubtasks = Boolean(options?.aggregateSubtasks);
+    const view = options?.view ?? null;
     logInfo("history.realtime.lookup.start", {
       source: source ?? null,
       projectPath,
@@ -268,6 +274,7 @@ export async function fetchLatestProjectSessionDetail(
       projectKey: summary.project_key,
       aggregateSubtasks,
       fresh: freshDetail || summaryChanged,
+      view,
     });
     const detail = normalizeDetail(detailRaw);
     if (!isBound(detail) || (agy && detail.file_path !== summary.file_path)) return null;
@@ -428,6 +435,7 @@ export async function fetchRemoteLatestProjectSessionDetail(
   prev?: { filePath: string; updatedAt: number },
   cliSessionId?: string | null,
   remoteTranscriptRef?: string | null,
+  view?: HistoryDetailView,
 ): Promise<{ context: SshAgentHistoryContext; result: HistorySessionDetail | "unchanged" | null }> {
   const requestedSessionId = cliSessionId?.trim() || null;
   if (requestedSessionId) {
@@ -441,6 +449,7 @@ export async function fetchRemoteLatestProjectSessionDetail(
         sourceInstanceId: context.sourceInstanceId,
         sourceSessionId: requestedSessionId,
         remoteTranscriptRef: remoteTranscriptRef?.trim() || null,
+        view: view ?? null,
       });
       const detail = normalizeDetail(detailRaw);
       if (detail.session_id !== requestedSessionId) return { context, result: null };
@@ -480,6 +489,7 @@ export async function fetchRemoteLatestProjectSessionDetail(
     sourceInstanceId: synced.sourceInstanceId,
     sourceSessionId: summary.session_id,
     remoteTranscriptRef: null,
+    view: view ?? null,
   });
   return { context: synced, result: normalizeDetail(detailRaw) };
 }

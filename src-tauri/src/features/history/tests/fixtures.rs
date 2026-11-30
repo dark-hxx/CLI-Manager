@@ -147,6 +147,8 @@ pub(super) fn sample_detail(source: &str) -> HistorySessionDetail {
         usage: empty_usage(),
         tool_events: Vec::new(),
         file_changes: Vec::new(),
+        has_assistant_message: true,
+        message_role_counts: None,
         messages: vec![
             HistoryMessage {
                 role: "user".to_string(),

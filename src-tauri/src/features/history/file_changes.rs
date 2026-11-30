@@ -298,6 +298,89 @@ pub(super) fn scan_file_changes(path: &Path) -> Vec<HistoryFileChangeSummary> {
     summarize_file_change_operations(operations)
 }
 
+/// detail 路径使用：工具事件与文件变更同时需要时合并为单遍扫描。
+/// 普通 JSONL（非 Copilot/Grok/Kimi/Pi/Cline）两者的行遍历与消息下标口径完全一致，
+/// 可共用一次读取与 JSON 解析；其余来源回退到各自的专用扫描器。
+pub(super) fn scan_tool_events_and_file_changes(
+    path: &Path,
+) -> (Vec<HistoryToolEvent>, Vec<HistoryFileChangeSummary>) {
+    if let Some((events, file_changes)) = scan_plain_jsonl_tool_events_and_file_changes(path) {
+        return (super::tool_observations::merge_tool_events(events), file_changes);
+    }
+    (scan_tool_events(path), scan_file_changes(path))
+}
+
+// 与 scan_native_tool_events 的通用 JSONL 分支、scan_file_changes 的主循环逐行等价。
+fn scan_plain_jsonl_tool_events_and_file_changes(
+    path: &Path,
+) -> Option<(Vec<HistoryToolEvent>, Vec<HistoryFileChangeSummary>)> {
+    if looks_like_grok_updates_file(path)
+        || kimi::looks_like_kimi_main_wire(path)
+        || looks_like_pi_session_file(path)
+        || looks_like_cline_session_file(path)
+        || !super::is_jsonl(path)
+        || looks_like_copilot_events_file(path)
+    {
+        return None;
+    }
+    let Ok(file) = File::open(path) else {
+        return Some((Vec::new(), Vec::new()));
+    };
+    let mut events = Vec::new();
+    let mut tool_seen_call_ids: HashSet<String> = HashSet::new();
+    let mut has_completed_tool_items = false;
+    let mut operations = Vec::new();
+    let mut file_seen_call_ids: HashSet<String> = HashSet::new();
+    let mut operation_group_index = 0usize;
+    let mut message_index = 0usize;
+
+    for line in BufReader::with_capacity(READ_BUF_CAPACITY, file)
+        .lines()
+        .map_while(Result::ok)
+    {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        has_completed_tool_items |=
+            super::native_tool_records::codex_tool_item(&value).is_some_and(|tool| tool.completed);
+
+        let current_message_index = if parse_message(&value).is_some() {
+            let index = Some(message_index);
+            message_index += 1;
+            index
+        } else {
+            None
+        };
+
+        collect_tool_events_from_value(
+            &value,
+            current_message_index,
+            &mut tool_seen_call_ids,
+            &mut events,
+        );
+
+        let extracted = collect_file_changes_from_value(
+            &value,
+            current_message_index,
+            Some(operation_group_index),
+            extract_timestamp(&value),
+            &mut file_seen_call_ids,
+        );
+        if !extracted.is_empty() {
+            operations.extend(extracted);
+            operation_group_index += 1;
+        }
+    }
+    if has_completed_tool_items {
+        drop_covered_inferred_events(&mut events);
+    }
+    Some((events, summarize_file_change_operations(operations)))
+}
+
 // 从 Cline API 消息提取编辑操作并按文件汇总。
 pub(super) fn scan_cline_file_changes(path: &Path) -> Vec<HistoryFileChangeSummary> {
     let Ok(raw) = fs::read_to_string(path) else {

@@ -192,6 +192,7 @@ async fn history_publish(
         request.project_key.clone(),
         Some(false),
         Some(true),
+        None,
     )
     .await?;
     if detail.source != context.source
