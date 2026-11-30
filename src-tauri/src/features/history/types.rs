@@ -163,6 +163,20 @@ pub struct HistorySessionDetail {
     pub tool_events: Vec<HistoryToolEvent>,
     pub file_changes: Vec<HistoryFileChangeSummary>,
     pub messages: Vec<HistoryMessage>,
+    /// 统计面板在 stats 视图下拿不到消息正文时，用它判断会话是否已有助手回复。
+    pub has_assistant_message: bool,
+    /// 仅 stats 视图响应填充：消息被裁剪后，统计面板用它展示消息数与角色分布。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message_role_counts: Option<HistoryMessageRoleCounts>,
+}
+
+/// 与前端 `normalizeRole` + 统计面板分桶规则一致：非 user/assistant 一律计入 tool。
+#[derive(Clone, Copy, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryMessageRoleCounts {
+    pub user: u64,
+    pub assistant: u64,
+    pub tool: u64,
 }
 
 #[derive(Clone, Serialize)]

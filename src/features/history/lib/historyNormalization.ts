@@ -7,6 +7,7 @@ import type {
   HistoryGeneratedTitleState,
   HistoryFileChangeOperation,
   HistoryFileChangeSummary,
+  HistoryMessageRoleCounts,
   HistoryIndexStatus,
   HistoryMessage,
   HistoryPromptItem,
@@ -199,6 +200,22 @@ export function normalizeDetail(raw: unknown): HistorySessionDetail {
     tool_events: normalizeToolEvents(rec.tool_events ?? rec.toolEvents),
     file_changes: normalizeFileChanges(rec.file_changes ?? rec.fileChanges),
     messages,
+    // 旧后端不返回该字段时保持 undefined，调用方回退到扫描 messages。
+    has_assistant_message:
+      typeof (rec.has_assistant_message ?? rec.hasAssistantMessage) === "boolean"
+        ? (rec.has_assistant_message ?? rec.hasAssistantMessage) === true
+        : undefined,
+    message_role_counts: normalizeMessageRoleCounts(rec.message_role_counts ?? rec.messageRoleCounts),
+  };
+}
+
+function normalizeMessageRoleCounts(raw: unknown): HistoryMessageRoleCounts | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const rec = raw as Record<string, unknown>;
+  return {
+    user: asNumber(rec.user),
+    assistant: asNumber(rec.assistant),
+    tool: asNumber(rec.tool),
   };
 }
 

@@ -75,8 +75,29 @@ const TERMINAL_PANEL_SCROLLBAR_STYLE = {
 } as CSSProperties;
 
 // 按作用域（含 tabId）缓存已解析的会话详情：切回已看过的 Tab 先显缓存再后台刷新，
-// 避免重复解析 jsonl 时的「加载中」闪烁。终端数量有限，不做淘汰。
+// 避免重复解析 jsonl 时的「加载中」闪烁。stats 视图轮询后单条记录仅数十 KB，上限覆盖常见多 Tab 场景，
+// 同时防止长时间切换大量 Tab 后把 detail 对象无限常驻内存。
+const SESSION_DETAIL_CACHE_MAX = 12;
 const sessionDetailCache = new Map<string, HistorySessionDetail>();
+
+/** 读取并刷新 LRU 顺序：Map 保序，删除后重插即把该 key 推到末尾。 */
+function touchSessionDetail(key: string): HistorySessionDetail | undefined {
+  const cached = sessionDetailCache.get(key);
+  if (cached === undefined) return undefined;
+  sessionDetailCache.delete(key);
+  sessionDetailCache.set(key, cached);
+  return cached;
+}
+
+function storeSessionDetail(key: string, value: HistorySessionDetail): void {
+  sessionDetailCache.delete(key);
+  sessionDetailCache.set(key, value);
+  while (sessionDetailCache.size > SESSION_DETAIL_CACHE_MAX) {
+    const oldest = sessionDetailCache.keys().next().value;
+    if (oldest === undefined) break;
+    sessionDetailCache.delete(oldest);
+  }
+}
 
 // 按完整项目统计作用域缓存今日用量：切换回已查询过的项目时先显示缓存，后台再刷新。
 // 请求和缓存都使用 todayUsageScopeKey，避免把其它项目的统计结果串到当前面板。
@@ -299,6 +320,9 @@ function SessionInfoCard({ session, statsSession, projectName, projectPath, curr
   // 统计数据（消息/时长/角色分布）只认 hook 绑定的会话，未绑定时置空；
   // 元信息（项目/路径/分支/来源）来自当前终端，始终用 session 展示
   const roleCounts = useMemo(() => {
+    // stats 视图轮询的消息已被裁剪，优先用后端预计算的角色分布。
+    const precomputed = statsSession?.message_role_counts;
+    if (precomputed) return { ...precomputed };
     const counts: Record<string, number> = { user: 0, assistant: 0, tool: 0 };
     for (const msg of statsSession?.messages ?? []) {
       const key = msg.role in counts ? msg.role : "tool";
@@ -310,7 +334,9 @@ function SessionInfoCard({ session, statsSession, projectName, projectPath, curr
   const duration = statsSession
     ? formatDuration(statsSession.updated_at - statsSession.created_at)
     : "—";
-  const messageCount = statsSession?.messages.length ?? 0;
+  const messageCount = statsSession?.message_role_counts
+    ? roleCounts.user + roleCounts.assistant + roleCounts.tool
+    : statsSession?.messages.length ?? 0;
   // 实时统计面板优先显示当前实时分支，回退到会话记录的静态分支
   const branch = currentBranch ?? session.branch ?? "—";
   const sessionIdTitle = sessionId ? `${sessionId}\n\n${t("termStats.copySessionIdHint")}` : undefined;
@@ -542,11 +568,13 @@ export function TerminalStatsPanel({ activeSessionId, open, visible = true, embe
       (latestSession?.usage?.cache_creation_tokens ?? 0)
     : 0;
   // 已识别为 Token 缺失的旧版 agy 记录（已有 assistant 回复但仍为 0 Token），停止快速轮询。
+  // stats 视图轮询不带消息正文，优先用后端下发的 has_assistant_message。
   const agyHasUnmeasuredAssistantReply =
     isAgy &&
     tokensBound &&
     boundUsageTotal === 0 &&
-    Boolean(latestSession?.messages.some((msg) => msg.role === "assistant"));
+    (latestSession?.has_assistant_message ??
+      Boolean(latestSession?.messages.some((msg) => msg.role === "assistant")));
   // 已绑定 session 但用量仍为 0：可能 catalog 尚未索引到新文件，进入快速轮询 + 强制刷新。
   const waitingForUsage =
     Boolean(boundCliSessionId) &&
@@ -602,7 +630,7 @@ export function TerminalStatsPanel({ activeSessionId, open, visible = true, embe
     const scopeKey = sessionScope;
     if (lastPathRef.current !== scopeKey) {
       lastPathRef.current = scopeKey;
-      const cached = isAgy ? null : sessionDetailCache.get(scopeKey) ?? null;
+      const cached = isAgy ? null : touchSessionDetail(scopeKey) ?? null;
       latestRef.current = cached;
       setLatestSession(cached);
       setUpdatedAt(cached ? Date.now() : null);
@@ -627,6 +655,7 @@ export function TerminalStatsPanel({ activeSessionId, open, visible = true, embe
             prev,
             terminalSession?.cliSessionId,
             terminalSession?.remoteTranscriptRef,
+            "stats",
           );
           remoteHistoryContextRef.current = remote.context;
           result = remote.result;
@@ -642,6 +671,8 @@ export function TerminalStatsPanel({ activeSessionId, open, visible = true, embe
               forceCatalogRefresh: !isAgy && (waitingForUsage || freshDetail),
               freshDetail,
               aggregateSubtasks: !isAgy,
+              // 轮询只取统计字段；消息正文由回放面板按需加载，避免每轮 IPC 传输数 MB。
+              view: "stats",
             }
           );
         }
@@ -658,7 +689,7 @@ export function TerminalStatsPanel({ activeSessionId, open, visible = true, embe
         latestRef.current = result;
         setLatestSession(result);
         setUpdatedAt(Date.now());
-        if (result && !isAgy) sessionDetailCache.set(scopeKey, result);
+        if (result && !isAgy) storeSessionDetail(scopeKey, result);
       }
       if (initial) {
         if (updatedAt === null) setUpdatedAt(Date.now());

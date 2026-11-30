@@ -65,6 +65,24 @@ pub(super) fn scan_session_inner(
     (summary, stats, messages)
 }
 
+/// detail 路径使用：会话主扫描 1 遍 + 工具事件/文件变更合并扫描 1 遍。
+/// 原先 detail 需要 4 遍（主扫描、主扫描内的工具扫描、外层工具扫描、文件变更扫描），
+/// 工具事件同时用于校正 stats 与返回给调用方，避免重复解析。
+pub(super) fn scan_session_detail_with_observations(
+    path: &Path,
+) -> (
+    SessionSummaryScan,
+    SessionStatsScan,
+    Vec<HistoryMessage>,
+    Vec<super::HistoryToolEvent>,
+    Vec<super::HistoryFileChangeSummary>,
+) {
+    let (summary, mut stats, messages) = scan_native_session(path, true);
+    let (events, file_changes) = super::scan_tool_events_and_file_changes(path);
+    super::tool_observations::reconcile_tool_stats(&mut stats, &events);
+    (summary, stats, messages, events, file_changes)
+}
+
 fn scan_native_session(
     path: &Path,
     collect_messages: bool,

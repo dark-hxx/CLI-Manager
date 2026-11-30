@@ -60,6 +60,7 @@ pub async fn history_get_session_page(
         project_key,
         None,
         None,
+        None,
     )
     .await?;
     Ok(HistorySessionPage {

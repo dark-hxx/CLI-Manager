@@ -57,6 +57,8 @@ pub(super) fn finalize_opencode_detail(
         usage,
         tool_events: parsed.tool_events,
         file_changes: Vec::new(),
+        has_assistant_message: parsed.messages.iter().any(|message| message.role == "assistant"),
+        message_role_counts: None,
         messages: parsed.messages,
     }
 }

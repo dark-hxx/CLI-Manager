@@ -576,6 +576,8 @@ async fn read_session_detail_window(
             },
             tool_events,
             file_changes: summarize_file_change_operations(operations),
+            has_assistant_message: messages.iter().any(|message| message.role == "assistant"),
+            message_role_counts: None,
             messages,
         },
     }))

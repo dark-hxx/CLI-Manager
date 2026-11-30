@@ -96,6 +96,10 @@ type PendingReplayAction =
       branchName: string;
     };
 
+// 回放详情刷新：事件间防抖 450ms，且同一会话两次加载至少间隔 3s。
+const REPLAY_HISTORY_DEBOUNCE_MS = 450;
+const REPLAY_HISTORY_MIN_INTERVAL_MS = 3000;
+
 const STATUS_KEYS: Record<ReplayProgressStatus, TranslationKey> = {
   recorded: "aiReplay.status.recorded",
   running: "aiReplay.status.running",
@@ -1274,6 +1278,7 @@ export function SessionReplayPanel({ activeSessionId, open, visible = true, onOp
   const [historyDetailLoading, setHistoryDetailLoading] = useState(false);
   const historyDetailRef = useRef<{ sessionKey: string; detail: HistorySessionDetail } | null>(null);
   const remoteHistoryContextRef = useRef<SshAgentHistoryContext | null>(null);
+  const lastHistoryLoadAtRef = useRef(0);
   const panelActive = open && visible;
   const patchAction = useRef({ generation: 0, busy: false });
 
@@ -1340,7 +1345,14 @@ export function SessionReplayPanel({ activeSessionId, open, visible = true, onOp
       : null;
     if (!previous) setHistoryDetail(null);
     setHistoryDetailLoading(true);
+    // 事件流式到达时每条都会触发本 effect；同一会话按最小间隔节流，计时从上次加载起算，
+    // 因此持续输出时仍按固定节奏刷新，而不是被不断重置的防抖无限推迟。
+    const sinceLastLoad = Date.now() - lastHistoryLoadAtRef.current;
+    const delay = !previous || events.length === 0
+      ? 0
+      : Math.max(REPLAY_HISTORY_DEBOUNCE_MS, REPLAY_HISTORY_MIN_INTERVAL_MS - sinceLastLoad);
     const timer = window.setTimeout(() => {
+      lastHistoryLoadAtRef.current = Date.now();
       const loadDetail = async () => {
         const previousRef = previous
           ? { filePath: previous.file_path, updatedAt: previous.updated_at, fileSize: previous.file_size }
@@ -1353,6 +1365,8 @@ export function SessionReplayPanel({ activeSessionId, open, visible = true, onOp
             remoteHistoryContextRef.current,
             previousRef,
             selectedSession.cliSessionId,
+            undefined,
+            "replay",
           );
           remoteHistoryContextRef.current = remote.context;
           return remote.result;
@@ -1362,6 +1376,8 @@ export function SessionReplayPanel({ activeSessionId, open, visible = true, onOp
           previousRef,
           source,
           selectedSession.cliSessionId,
+          // 回放只用提问与每轮最终回复，后端裁掉中间消息正文与结构化 parts。
+          { view: "replay" },
         );
       };
       void loadDetail().then((result) => {
@@ -1378,7 +1394,7 @@ export function SessionReplayPanel({ activeSessionId, open, visible = true, onOp
       }).finally(() => {
         if (!cancelled) setHistoryDetailLoading(false);
       });
-    }, events.length > 0 ? 450 : 0);
+    }, delay);
 
     return () => {
       cancelled = true;

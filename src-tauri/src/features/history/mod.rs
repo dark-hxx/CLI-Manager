@@ -18,15 +18,17 @@ pub(super) use scan_state::CodexThreadNameIndex;
 use scan_state::{
     remote_history_detail_cache, CachedHistoryStatsAggregation, CachedHistoryStatsDailyIndex,
     CachedSessionComputation, CachedSessionFiles, CachedSessionProjectCacheEntry,
-    CachedWslSessionFingerprint, CursorSessionMetadata, HistoryIndexEntry, HistorySessionIndex,
-    HistoryStatsAggregationCache, HistoryStatsDailyIndexCache, HistoryStatsSessionFact,
-    OpenCodeParsedSession, SessionDetailParts, SessionFilesCache,
+    CachedSubagentParts, CachedWslSessionFingerprint, CursorSessionMetadata, HistoryIndexEntry,
+    HistorySessionIndex, HistoryStatsAggregationCache, HistoryStatsDailyIndexCache,
+    HistoryStatsSessionFact, OpenCodeParsedSession, SessionDetailParts, SessionFilesCache,
     SessionProjectCache, SessionProjectScan, SessionStatsScan, SessionSummaryScan,
     SessionUsageEventScan, WslSessionFileHit, WslSessionFingerprintCache,
     CODEX_THREAD_NAME_INDEX_MAX_BYTES, DAY_MS, HISTORY_SESSION_INDEX, HISTORY_SESSION_INDEX_TTL_MS,
     HISTORY_STATS_AGGREGATION_CACHE, HISTORY_STATS_AGGREGATION_CACHE_MAX,
     HISTORY_STATS_DAILY_INDEX_CACHE, HISTORY_STATS_DAILY_INDEX_CACHE_MAX, HOUR_MS,
     MAX_STATS_RANGE_DAYS, SESSION_FILES_CACHE, SESSION_PROJECT_CACHE,
+    SUBAGENT_PARTS_CACHE, SUBAGENT_PARTS_CACHE_BYTE_BUDGET, SUBAGENT_PARTS_CACHE_MAX,
+    SUBAGENT_PARTS_CACHE_TICK,
     WSL_SESSION_FINGERPRINT_CACHE,
 };
 pub(crate) use scan_state::{HistoryRoots, SessionFileFingerprint, SessionFileRef};
@@ -40,7 +42,7 @@ pub use types::{
     HistoryFileChangeSummary, HistoryIndexStatus, HistoryIndexV2AdapterSession,
     HistoryIndexV2MessageRef, HistoryIndexV2RawPointer, HistoryIndexV2SessionRef,
     HistoryIndexV2SourceInstanceInput, HistoryIndexV2Status, HistoryIndexV2TableStatus,
-    HistoryMessage, HistoryMessagePart, HistoryPromptItem, HistorySearchResult,
+    HistoryMessage, HistoryMessagePart, HistoryMessageRoleCounts, HistoryPromptItem, HistorySearchResult,
     HistorySessionDetail, HistorySessionSummary, HistorySessionUsage, HistoryStatsDailySeriesItem,
     HistoryStatsDataQuality, HistoryStatsHeatmapDay, HistoryStatsHourlyActivityItem,
     HistoryStatsModelItem, HistoryStatsProjectEfficiencyItem, HistoryStatsProjectItem,
@@ -93,7 +95,8 @@ pub mod detail_page;
 mod codex_lookup;
 pub(crate) use session_detail::build_session_detail;
 use session_detail::{
-    build_session_detail_with_roots, build_v2_adapter_session, build_v2_adapter_session_from_parts,
+    build_session_detail_for_view, build_session_detail_with_roots, build_v2_adapter_session,
+    build_v2_adapter_session_from_parts,
     collect_subtask_session_file_refs,
     scan_session_detail_parts_with_thread_names, v2_fingerprint_value,
 };
@@ -174,7 +177,7 @@ use route_usage::{
     load_history_stats_data_quality, merge_route_usage_into_history_stats,
 };
 mod scanner;
-use scanner::scan_session_inner;
+use scanner::{scan_session_detail_with_observations, scan_session_inner};
 mod copilot_parser;
 use copilot_parser::{
     copilot_message_from_event, copilot_tool_id, copilot_tool_name,
@@ -203,7 +206,7 @@ use json_parsers::{
 mod file_changes;
 use file_changes::{
     scan_file_changes, scan_session_combined, scan_session_detail,
-    scan_tool_events,
+    scan_tool_events, scan_tool_events_and_file_changes,
     summarize_file_change_operations,
 };
 mod message_stream;
@@ -230,6 +233,8 @@ use usage::{
     usage_stats_total_tokens, usage_total_tokens, usage_trend_point,
 };
 mod time;
+mod detail_view;
+use detail_view::{apply_detail_view, apply_detail_view_to_value, DetailView};
 use time::{
     calc_heat_level, day_start_utc, hour_of_day_for_stats, is_tool_result_message,
     now_millis,
@@ -478,10 +483,12 @@ pub async fn history_get_session(
     project_key: String,
     aggregate_subtasks: Option<bool>,
     fresh: Option<bool>,
+    view: Option<String>,
 ) -> Result<HistorySessionDetail, String> {
     let source_normalized = source.trim().to_lowercase();
     let aggregate_subtasks = aggregate_subtasks.unwrap_or(false);
     let fresh = fresh.unwrap_or(false);
+    let view = DetailView::parse(view.as_deref());
     if !aggregate_subtasks && !fresh {
         let started_at = Instant::now();
         let roots = history_roots(
@@ -517,7 +524,7 @@ pub async fn history_get_session(
                         &detail,
                         started_at.elapsed().as_millis(),
                     );
-                    return Ok(detail);
+                    return Ok(apply_detail_view(detail, view));
                 }
                 Ok(None) => {}
                 Err(err) => warn!("history v2 detail fallback: {err}"),
@@ -543,7 +550,7 @@ pub async fn history_get_session(
             &detail,
             started_at.elapsed().as_millis(),
         );
-        return Ok(detail);
+        return Ok(apply_detail_view(detail, view));
     }
     tokio::task::spawn_blocking(move || {
         let started_at = Instant::now();
@@ -558,13 +565,13 @@ pub async fn history_get_session(
             resolve_claude_history_root(&roots).to_string_lossy(),
             resolve_codex_history_root(&roots).to_string_lossy()
         );
-        let detail = read_session_detail_from_file(file_path, &source, &project_key, aggregate_subtasks, &roots)?;
+        let detail = read_session_detail_from_file(file_path, &source, &project_key, aggregate_subtasks, &roots, view)?;
         log_history_detail_oom_diagnostic(
             "history_get_session",
             &detail,
             started_at.elapsed().as_millis(),
         );
-        Ok(detail)
+        Ok(apply_detail_view(detail, view))
     })
     .await
     .map_err(|err| err.to_string())?
@@ -578,6 +585,7 @@ pub(super) fn read_session_detail_from_file(
     project_key: &str,
     aggregate_subtasks: bool,
     roots: &HistoryRoots,
+    view: DetailView,
 ) -> Result<HistorySessionDetail, String> {
     let file_ref = validate_session_file_ref(&file_path, source, project_key, roots)?;
     debug!(
@@ -587,7 +595,12 @@ pub(super) fn read_session_detail_from_file(
         file_ref.path.to_string_lossy(),
         aggregate_subtasks
     );
-    let mut detail = build_session_detail_with_roots(&file_ref, aggregate_subtasks, roots)?;
+    let mut detail = build_session_detail_for_view(
+        &file_ref,
+        aggregate_subtasks,
+        roots,
+        view == DetailView::Stats,
+    )?;
     if source == "antigravity" { detail.cwd = antigravity_workspace_from_path(&file_ref.path); }
     detail.file_path = file_path;
     Ok(detail)
@@ -991,7 +1004,9 @@ pub async fn history_remote_get_session(
     source_instance_id: String,
     source_session_id: String,
     remote_transcript_ref: Option<String>,
+    view: Option<String>,
 ) -> Result<Value, String> {
+    let view = DetailView::parse(view.as_deref());
     let source = source.trim().to_lowercase();
     validate_remote_history_plan(&ssh_launch, &source)?;
     let direct_transcript = remote_transcript_ref
@@ -1001,7 +1016,7 @@ pub async fn history_remote_get_session(
     if !direct_transcript {
         if let Ok(mut cache) = remote_history_detail_cache().lock() {
             if let Some(value) = cache.get(&cache_key) {
-                return Ok(value);
+                return Ok(apply_detail_view_to_value(value, view));
             }
         }
     }
@@ -1046,7 +1061,7 @@ pub async fn history_remote_get_session(
             cache.insert(cache_key, value.clone());
         }
     }
-    Ok(value)
+    Ok(apply_detail_view_to_value(value, view))
 }
 
 #[tauri::command]
