@@ -1080,6 +1080,17 @@
   line-height: 1.25;
 }
 
+.ui-config-form-label-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+
+.ui-config-form-label-row > .ui-config-form-label {
+  margin-bottom: 0;
+}
+
 .ui-config-modal-scroll {
   scrollbar-gutter: stable;
 }
