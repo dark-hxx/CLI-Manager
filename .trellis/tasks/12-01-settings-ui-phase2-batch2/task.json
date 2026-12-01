@@ -1,0 +1,12 @@
+{
+  "id": "settings-ui-phase2-batch2",
+  "name": "settings-ui-phase2-batch2",
+  "title": "Settings UI Linear/Raycast Redesign — Phase 2 Batch 2",
+  "description": "完成设置页最后 6 个复杂页面（模型价格、桌面宠物、状态栏、SSH 主机、MCP 与 Skills、供应商）的 Linear / Raycast 极简精致风视觉优化，保持零业务逻辑与全量测试契约。",
+  "status": "completed",
+  "dev_type": "frontend",
+  "scope": "settings, model-pricing, desktop-pet, statusline, ssh-hosts, extensions, native-providers, styles",
+  "createdAt": "2026-12-01",
+  "branch": "master",
+  "base_branch": "master"
+}

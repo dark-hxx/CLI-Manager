@@ -126,7 +126,7 @@ export function NativeProviderCard({
         className="settings-provider-select ui-focus-ring flex min-w-0 flex-1 items-center gap-2.5 rounded-xl px-2.5 py-2 text-left"
         onClick={onSelect}
       >
-        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-surface-container-lowest">
+        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] border border-[var(--settings-divider)] bg-[var(--settings-subsurface)]">
           <VendorIcon vendor={vendor} size={16} fallback={Boxes} />
         </span>
         <Stack gap={0} className="min-w-0 flex-1">

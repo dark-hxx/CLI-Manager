@@ -18,7 +18,7 @@
 - **全局壳层与 Linear / Raycast 极简精致风视觉底座（全 19 页生效）**：
   - 重构 `.settings-scope` 明暗双模式 5 级表面色阶、3 级低噪细边框与轻卡片投影，修正浅色模式下导航底色亮于画布、大面积高饱和淡蓝选中态及说明文字对比度偏深（`themes.css` `--on-surface-variant`）的问题，并使 `AppMantineThemeProvider` 的 `fontSizes.sm` 与 `--settings-font` 对齐。
   - 为 `SettingsLayout` / `SettingsTopBar` 保持右侧全宽流体填充（配 `clamp(24px, 3vw, 40px)` 响应式留白），顶栏补齐底部分隔微线，消除全屏下左右两侧出现大片空白的问题，同时避免 `应用主题` 分段控件「跟随系统」文字换行；同步更新 `.trellis/spec/frontend/settings-visual-contracts.md` 视觉契约。
-  - 左侧导航（`SettingsNav` / `SettingsModal`）在不改变 `SETTINGS_TAB_ORDER` 顺序的前提下划分为 5 个逻辑分组并新增顶部本地搜索过滤框（支持 `Escape` 优先清空搜索词，保留 `MCP 与 Skills` 未保存离开拦截）；`SettingsIcons` 中的 `NavTile` 重构为 Raycast 低饱和微透色块 + 细描边 + 自适应符号（`classic` 保留单色线性图标，首页图标不变）。
+  - 左侧导航（`SettingsNav` / `SettingsModal`）在不改变 `SETTINGS_TAB_ORDER` 顺序的前提下划分为 5 个逻辑分组；`SettingsIcons` 中的 `NavTile` 重构为 Raycast 低饱和微透色块 + 细描边 + 自适应符号（`classic` 保留单色线性图标，首页图标不变）。
   - 新增自适应 `auto-fill` 与基于 `@container settings-page` 的 `.settings-palette-grid`、`.settings-skin-grid`、`.settings-choice-grid`、`.settings-toggle-grid`、`.settings-sortable-list` 等纯 CSS 布局类，既修复 `SimpleGrid type="container"` 在常规窗口宽度下导致 2 列网格塌陷的问题，又支持全屏宽屏自动扩展为多列排布。
 - **首期 6 个纯界面设置页精修（零业务逻辑改动）**：
   - **通用（`GeneralSettingsPage` / `DataStorageSection`）**：12 套浅/深色调色板升级为微缩 UI 预览卡，界面字号滑块与字色拾色器收拢为紧凑 `SettingsRow`，数据存储区迁入标准 `SettingsSection` 与 `.settings-subpanel` 容器。
@@ -32,6 +32,13 @@
   - **同步（`SyncSettingsPage`）**：明文警告与旧蓝/黄硬编码提示迁移为语义低噪 `.settings-callout`，备份方式迁入标准 `SettingsRow`，WebDAV 表单改用 `.settings-form-grid`，云端快照列表改用 `SettingsSection` + `.settings-flat-list`，并修正「撤销最近一次恢复」按钮宽度。
   - **远程连接（`WebServerSettingsSection` / `WebDeviceSettingsSection` / `WebMobileAccess`）**：移除 `bg-primary/5 border-primary/25` 蓝底卡片与手动分割线，迁移至标准 `SettingsSection`、`.settings-form-grid`、`.settings-disclosure-trigger` 与语义 `.settings-callout`，并统一二维码白底容器圆角边框。
   - **历史会话（`HistorySourceSettingsPage`）**：智能标题、目录备份与各 CLI 来源统一迁入 `SettingsSection`、`.settings-form-grid`、`.settings-subpanel` 与自适应 `.settings-card-grid` + `.settings-source-card`。
+- **第 2 期批次 2（6 个复杂设置页视觉精修，零业务逻辑改动）**：
+  - **模型价格（`ModelPricingSettingsPage`）**：表格边框/悬浮与次要操作按钮改为设置页中性低噪令牌，上下区外框迁入 `.settings-template-panel`，缺失模型改用 `.settings-flat-list`，同步候选审查改用 `.settings-subpanel`，编辑弹框 4 项价格改为 2×2 `.settings-form-grid`。
+  - **桌面宠物（`DesktopPetSettingsPage`）**：`ToggleRow` 接入标准 `SettingsRow`，4 个区块迁入 `SettingsSection`，提示条改用语义 `.settings-callout`，已安装与目录网格改为自适应 `.settings-pet-grid` + `.settings-pet-card`（内置微幅选中高亮）。
+  - **状态栏（`StatuslineSettingsPage` / `StatuslineProfileBar` / `CodexStatuslineEditor` / `AgyStatuslineEditor`）**：顶部工具切换栏收敛为不铺满的 `SegmentedControl` + 导入导出操作组；Claude、Codex 与 Agy 外层面板与内部子区分别统一至 `.settings-template-panel`、`.settings-subpanel`、`.settings-flat-list` 与 `.settings-form-grid`，外部配置警告条改用 `.settings-callout[data-tone="warning"]`。
+  - **SSH 主机（`SshHostsSettingsPage`）**：修复顶栏按钮原引用未定义 `.ui-button-*` 类名的问题并切换为 `.settings-ssh-btn` 主题令牌；工具栏、后台安装队列、主机树与分级行迁入 `.settings-ssh-toolbar` / `.settings-ssh-tree` / `.settings-ssh-group-header` / `.settings-ssh-row`，错误提示改用 `.settings-callout`。
+  - **MCP 与 Skills（`ExtensionCompactRow` / `GlobalMcpPanel` / `GlobalSkillsPanel` / `SkillInventoryPanel`）**及**供应商（`NativeProviderTypeTabs` / `NativeProviderCommonConfigSection` / `NativeProviderCatalog` / `NativeProviderCard`）**：统一行卡片 `.settings-ext-row`、空状态 `.settings-empty-box`、状态提示 `.settings-callout`、Skill 库存列表 `.settings-subpanel` + `.settings-flat-list` 以及供应商选项卡与图标徽章表面层级。
+  - **交互与外观微调**：移除设置左侧导航顶部的「筛选设置…」输入框及其本地过滤逻辑（保留 5 组导航分组），并取消设置页内输入框聚焦时的外圈高亮轮廓与阴影效果（保留按钮等可点击控件的键盘 `:focus-visible` 焦点提示）。
 
 ## [V1.5.3] - 2026-11-27
 

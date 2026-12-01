@@ -4,7 +4,6 @@ import {
   ActionIcon,
   Box,
   Button,
-  Card,
   Group,
   Modal,
   NumberInput,
@@ -81,9 +80,9 @@ const modelPricingStyles = `
 }
 .mp-table { border-collapse: separate; border-spacing: 0; }
 .mp-table thead th {
-  background: var(--surface-container-lowest) !important;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 42%, transparent) !important;
-  color: var(--text-muted);
+  background: var(--settings-group-bg) !important;
+  border-bottom: 1px solid var(--settings-divider) !important;
+  color: var(--settings-muted);
   font-size: var(--font-size-meta, 12px);
   font-weight: 500;
   letter-spacing: 0;
@@ -93,12 +92,12 @@ const modelPricingStyles = `
   padding-bottom: 10px;
 }
 .mp-table tbody td {
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 20%, transparent) !important;
+  border-bottom: 1px solid var(--settings-divider) !important;
   background: transparent !important;
 }
 .mp-table tbody tr { transition: background-color var(--animate-duration-fast); }
 .mp-table tbody tr:hover td {
-  background: color-mix(in srgb, var(--primary) 5%, transparent) !important;
+  background: var(--settings-hover) !important;
 }
 .mp-num {
   font-family: var(--font-ui-mono);
@@ -112,16 +111,16 @@ const modelPricingStyles = `
 .mp-soft-button:not([data-variant]),
 .mp-soft-button[data-variant="filled"] {
   --button-bg: var(--primary) !important;
-  --button-hover: var(--primary-dim) !important;
+  --button-hover: var(--accent-hover, var(--primary)) !important;
   --button-color: var(--on-primary) !important;
   --button-bd: 1px solid var(--primary) !important;
 }
 .mp-soft-button[data-variant="light"],
 .mp-soft-button[data-variant="default"] {
-  --button-bg: color-mix(in srgb, var(--primary) 12%, var(--surface-container-lowest)) !important;
-  --button-hover: color-mix(in srgb, var(--primary) 18%, var(--surface-container-lowest)) !important;
-  --button-color: var(--primary) !important;
-  --button-bd: 1px solid color-mix(in srgb, var(--primary) 26%, transparent) !important;
+  --button-bg: var(--settings-control-bg) !important;
+  --button-hover: var(--settings-hover) !important;
+  --button-color: var(--on-surface) !important;
+  --button-bd: 1px solid var(--settings-line) !important;
 }
 .mp-soft-button[data-variant="subtle"] {
   --button-bg: transparent !important;
@@ -548,7 +547,7 @@ export function ModelPricingSettingsPage() {
     <Stack gap="lg" h="100%" className="mp-page" style={{ minHeight: 0 }}>
       <style>{modelPricingStyles}</style>
 
-      <section className="ui-surface-card rounded-2xl border border-border p-4">
+      <section className="settings-template-panel p-4">
         <Group justify="space-between" align="flex-start" gap="md" wrap="wrap">
           <Stack gap="sm" className="min-w-0 flex-1" style={{ flexBasis: 320 }}>
             <Group gap="sm" align="center" wrap="nowrap">
@@ -597,7 +596,7 @@ export function ModelPricingSettingsPage() {
         </Group>
       </section>
 
-      <section className="ui-surface-card rounded-2xl border border-border p-4" style={{ flex: 1, minHeight: 360, display: "flex", flexDirection: "column" }}>
+      <section className="settings-template-panel p-4" style={{ flex: 1, minHeight: 360, display: "flex", flexDirection: "column" }}>
         <Group justify="space-between" align="center" gap="sm" mb="md">
           <SegmentedControl<FilterMode>
             className="mp-segmented"
@@ -707,29 +706,24 @@ export function ModelPricingSettingsPage() {
         {(filter === "all" || filter === "missing") && visibleMissing.length > 0 && (
           <Stack gap="sm" mt={filter === "all" ? "lg" : 0}>
             <SectionTitle icon={CircleAlert} tone="warning" title={text("缺失价格的本地模型", "Local Models Missing Prices")} count={visibleMissing.length} />
-            {visibleMissing.map((model) => (
-              <Group
-                key={model}
-                justify="space-between"
-                wrap="wrap"
-                className="rounded-2xl px-3 py-2.5"
-                style={{
-                  backgroundColor: "var(--surface-container-lowest)",
-                  border: "1px solid color-mix(in srgb, var(--border) 30%, transparent)",
-                }}
-              >
-                <Group gap="sm" wrap="nowrap" className="min-w-0">
-                  <IconTile icon={Coins} tone="warning" size={30} />
-                  <Box className="min-w-0">
-                    <Text size="sm" fw={500} c="var(--on-surface)" className="break-all">{model}</Text>
-                    <Text size="xs" c="var(--text-muted)">{text("费用会计入未定价 Token，直到添加或同步价格。", "Usage is counted as unpriced tokens until a price is added or synced.")}</Text>
-                  </Box>
-                </Group>
-                <Button size="compact-sm" variant="light" color="cliPrimary" leftSection={<Plus size={14} />} className="mp-soft-button shrink-0" onClick={() => openAddEditor(model)}>
-                  {text("添加价格", "Add Price")}
-                </Button>
-              </Group>
-            ))}
+            <div className="settings-flat-list">
+              {visibleMissing.map((model) => (
+                <div key={model} className="settings-flat-list-row">
+                  <Group justify="space-between" wrap="wrap" gap="sm">
+                    <Group gap="sm" wrap="nowrap" className="min-w-0">
+                      <IconTile icon={Coins} tone="warning" size={28} />
+                      <Box className="min-w-0">
+                        <Text size="sm" fw={500} c="var(--on-surface)" className="break-all">{model}</Text>
+                        <Text size="xs" c="var(--settings-muted)">{text("费用会计入未定价 Token，直到添加或同步价格。", "Usage is counted as unpriced tokens until a price is added or synced.")}</Text>
+                      </Box>
+                    </Group>
+                    <Button size="compact-sm" variant="light" color="cliPrimary" leftSection={<Plus size={14} />} className="mp-soft-button shrink-0" onClick={() => openAddEditor(model)}>
+                      {text("添加价格", "Add Price")}
+                    </Button>
+                  </Group>
+                </div>
+              ))}
+            </div>
           </Stack>
         )}
 
@@ -753,15 +747,7 @@ export function ModelPricingSettingsPage() {
               }));
               const selected = items.find((item) => candidateKey(item) === (candidateSelections[targetModel] ?? data[0]?.value)) ?? items[0];
               return (
-                <Card
-                  key={targetModel}
-                  radius="lg"
-                  p="sm"
-                  style={{
-                    backgroundColor: "var(--surface-container-lowest)",
-                    border: "1px solid color-mix(in srgb, var(--border) 30%, transparent)",
-                  }}
-                >
+                <div key={targetModel} className="settings-subpanel">
                   <Group justify="space-between" align="flex-start" gap="md" wrap="nowrap">
                     <Stack gap={8} className="min-w-0 flex-1">
                       <Group gap="sm" align="center" wrap="nowrap" className="min-w-0">
@@ -790,13 +776,13 @@ export function ModelPricingSettingsPage() {
                         </Button>
                       </Group>
                       {selected && (
-                        <Text size="xs" c="var(--text-muted)">
+                        <Text size="xs" c="var(--settings-muted)">
                           {text("输入", "Input")} {formatPrice(selected.remote.inputPer1m)} · {text("输出", "Output")} {formatPrice(selected.remote.outputPer1m)} · {text("缓存命中", "Cache hit")} {formatPrice(selected.remote.cacheReadPer1m)} · {text("缓存写入", "Cache write")} {formatPrice(selected.remote.cacheCreationPer1m)}
                         </Text>
                       )}
                     </Stack>
                   </Group>
-                </Card>
+                </div>
               );
             })}
           </Stack>
@@ -830,10 +816,12 @@ export function ModelPricingSettingsPage() {
             disabled={editingModel !== null}
             onChange={(event) => setDraft((prev) => ({ ...prev, model: event.currentTarget.value }))}
           />
-          <NumberInput label="Input USD / 1M" prefix="$" min={0} decimalScale={8} value={draft.inputPer1m} onChange={(value) => setDraft((prev) => ({ ...prev, inputPer1m: Number(value) || 0 }))} />
-          <NumberInput label="Output USD / 1M" prefix="$" min={0} decimalScale={8} value={draft.outputPer1m} onChange={(value) => setDraft((prev) => ({ ...prev, outputPer1m: Number(value) || 0 }))} />
-          <NumberInput label={text("缓存命中 USD / 1M", "Cache Hit USD / 1M")} prefix="$" min={0} decimalScale={8} value={draft.cacheReadPer1m} onChange={(value) => setDraft((prev) => ({ ...prev, cacheReadPer1m: Number(value) || 0 }))} />
-          <NumberInput label={text("缓存写入 USD / 1M", "Cache Write USD / 1M")} prefix="$" min={0} decimalScale={8} value={draft.cacheCreationPer1m} onChange={(value) => setDraft((prev) => ({ ...prev, cacheCreationPer1m: Number(value) || 0 }))} />
+          <div className="settings-form-grid">
+            <NumberInput label="Input USD / 1M" prefix="$" min={0} decimalScale={8} value={draft.inputPer1m} onChange={(value) => setDraft((prev) => ({ ...prev, inputPer1m: Number(value) || 0 }))} />
+            <NumberInput label="Output USD / 1M" prefix="$" min={0} decimalScale={8} value={draft.outputPer1m} onChange={(value) => setDraft((prev) => ({ ...prev, outputPer1m: Number(value) || 0 }))} />
+            <NumberInput label={text("缓存命中 USD / 1M", "Cache Hit USD / 1M")} prefix="$" min={0} decimalScale={8} value={draft.cacheReadPer1m} onChange={(value) => setDraft((prev) => ({ ...prev, cacheReadPer1m: Number(value) || 0 }))} />
+            <NumberInput label={text("缓存写入 USD / 1M", "Cache Write USD / 1M")} prefix="$" min={0} decimalScale={8} value={draft.cacheCreationPer1m} onChange={(value) => setDraft((prev) => ({ ...prev, cacheCreationPer1m: Number(value) || 0 }))} />
+          </div>
           <Group justify="flex-end">
             <Button variant="subtle" onClick={() => setEditorOpen(false)}>{text("取消", "Cancel")}</Button>
             <Button leftSection={<CircleCheck size={15} />} onClick={() => void saveDraft()}>{text("保存", "Save")}</Button>

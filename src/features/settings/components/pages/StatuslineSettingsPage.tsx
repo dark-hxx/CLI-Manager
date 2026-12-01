@@ -22,7 +22,6 @@ import {
   Badge,
   Box,
   Button,
-  Card,
   Checkbox,
   ColorSwatch,
   Group,
@@ -645,7 +644,7 @@ function ClaudeStatuslineEditor({
 
   return (
     <Stack gap="md">
-      <Card className="border border-border bg-surface-container-low" radius="lg" p="md">
+      <section className="settings-template-panel p-4">
         <StatuslineProfileBar
           state={profiles.state}
           dirty={dirty}
@@ -668,12 +667,12 @@ function ClaudeStatuslineEditor({
             applyProfileState(await profiles.captureExternal(name));
           }}
         />
-      </Card>
-      <Card className="border border-border bg-surface-container-low" radius="lg" p="md">
-        <Group justify="space-between" align="flex-start">
+      </section>
+      <section className="settings-template-panel p-4">
+        <Group justify="space-between" align="flex-start" wrap="wrap" gap="sm">
           <Box>
             <Group gap="xs">
-              <Text fw={600}>{t("settings.statusline.runtime")}</Text>
+              <Text fw={600} c="var(--on-surface)">{t("settings.statusline.runtime")}</Text>
               <Badge color={status?.installed ? "green" : "gray"}>
                 {t(
                   status?.installed
@@ -682,7 +681,7 @@ function ClaudeStatuslineEditor({
                 )}
               </Badge>
             </Group>
-            <Text size="xs" c="var(--on-surface-variant)" mt={4}>
+            <Text size="xs" ff="var(--font-ui-mono)" c="var(--settings-muted)" mt={4}>
               {status?.claudeSettingsPath}
             </Text>
           </Box>
@@ -720,7 +719,7 @@ function ClaudeStatuslineEditor({
             </Button>
           </Group>
         </Group>
-      </Card>
+      </section>
 
       <StatuslinePreview
         text={preview}
@@ -738,9 +737,9 @@ function ClaudeStatuslineEditor({
         onDragCancel={() => setDraggingCatalogType(null)}
       >
         <Box className="grid gap-4 2xl:grid-cols-[320px_minmax(360px,1fr)_300px] xl:grid-cols-[300px_minmax(340px,1fr)]">
-          <Card className="border border-border bg-surface-container-low" radius="lg" p="md">
+          <section className="settings-template-panel p-4">
             <Group justify="space-between" mb="sm">
-              <Text fw={600}>{t("settings.statusline.catalog")}</Text>
+              <Text fw={600} c="var(--on-surface)">{t("settings.statusline.catalog")}</Text>
               <Badge variant="light" color="cliPrimary">
                 {t("settings.statusline.componentCount").replace("{count}", String(catalog.length))}
               </Badge>
@@ -795,12 +794,12 @@ function ClaudeStatuslineEditor({
                 </Text>
               )}
             </ScrollArea.Autosize>
-          </Card>
+          </section>
 
           <Stack gap="md">
-            <Card className="border border-border bg-surface-container-low" radius="lg" p="md">
+            <section className="settings-template-panel p-4">
               <Group justify="space-between">
-                <Text fw={600}>{t("settings.statusline.layout")}</Text>
+                <Text fw={600} c="var(--on-surface)">{t("settings.statusline.layout")}</Text>
                 <Button
                   leftSection={<Save size={16} />}
                   onClick={save}
@@ -860,14 +859,10 @@ function ClaudeStatuslineEditor({
                   </StatuslineLayoutLine>
                 ))}
               </Stack>
-            </Card>
+            </section>
           </Stack>
 
-          <Card
-            className="border border-border bg-surface-container-low 2xl:col-auto xl:col-span-2"
-            radius="lg"
-            p="md"
-          >
+          <section className="settings-template-panel p-4 2xl:col-auto xl:col-span-2">
             <Text fw={600} mb="sm">
               {t("settings.statusline.properties")}
             </Text>
@@ -1117,7 +1112,7 @@ function ClaudeStatuslineEditor({
                 />
               </Stack>
             )}
-          </Card>
+          </section>
         </Box>
         <DragOverlay dropAnimation={null}>
           {draggingCatalogType && (
@@ -1248,70 +1243,70 @@ export function StatuslineSettingsPage({ searchValue = "" }: { searchValue?: str
 
   return (
     <Stack gap="md">
-      <Card className="border border-border bg-surface-container-low" radius="lg" p="md">
-        <Group justify="space-between" mb="xs">
-          <Text size="xs" c="var(--on-surface-variant)">
-            {t("settings.statusline.chooseTool")}
-          </Text>
-          {source !== "agy" && <Group gap="xs">
-            <Button
-              size="xs"
-              variant="light"
-              leftSection={<Upload size={14} />}
-              loading={transferring}
-              onClick={() => void importProfiles()}
-            >
-              {t("settings.statuslineProfiles.importLibrary")}
-            </Button>
-            <Button
-              size="xs"
-              variant="light"
-              leftSection={<Download size={14} />}
-              loading={transferring}
-              onClick={() => void exportProfiles()}
-            >
-              {t("settings.statuslineProfiles.exportLibrary")}
-            </Button>
-          </Group>}
-        </Group>
-        <SegmentedControl
-          fullWidth
-          value={source}
-          onChange={handleSourceChange}
-          data={[
-            {
-              value: "claude",
-              label: (
-                <Group gap="xs" justify="center">
-                  <SettingsGlyph name="bot" classic={Bot} size={16} />
-                  <Text size="sm" fw={600}>
-                    Claude Code
-                  </Text>
-                  <Badge size="xs" variant="light" color="orange">
-                    {t("settings.statusline.builtinRuntime")}
-                  </Badge>
-                </Group>
-              ),
-            },
-            {
-              value: "codex",
-              label: (
-                <Group gap="xs" justify="center">
-                  <SettingsGlyph name="braces" classic={Braces} size={16} />
-                  <Text size="sm" fw={600}>
-                    Codex
-                  </Text>
-                  <Badge size="xs" variant="light" color="green">
-                    {t("settings.codexStatusline.native")}
-                  </Badge>
-                </Group>
-              ),
-            },
-            { value: "agy", label: "Antigravity CLI" },
-          ]}
-          aria-label={t("settings.statusline.chooseTool")}
-        />
-      </Card>
+      <section className="settings-template-panel p-3.5">
+        <Stack gap="xs">
+          <Group justify="space-between" align="center" gap="sm" wrap="wrap">
+            <SegmentedControl
+              value={source}
+              onChange={handleSourceChange}
+              data={[
+                {
+                  value: "claude",
+                  label: (
+                    <Group gap="xs" justify="center" wrap="nowrap">
+                      <SettingsGlyph name="bot" classic={Bot} size={15} />
+                      <Text size="sm" fw={600}>
+                        Claude Code
+                      </Text>
+                      <Badge size="xs" variant="light" color="orange">
+                        {t("settings.statusline.builtinRuntime")}
+                      </Badge>
+                    </Group>
+                  ),
+                },
+                {
+                  value: "codex",
+                  label: (
+                    <Group gap="xs" justify="center" wrap="nowrap">
+                      <SettingsGlyph name="braces" classic={Braces} size={15} />
+                      <Text size="sm" fw={600}>
+                        Codex
+                      </Text>
+                      <Badge size="xs" variant="light" color="green">
+                        {t("settings.codexStatusline.native")}
+                      </Badge>
+                    </Group>
+                  ),
+                },
+                { value: "agy", label: "Antigravity CLI" },
+              ]}
+              aria-label={t("settings.statusline.chooseTool")}
+            />
+            {source !== "agy" && (
+              <Group gap="xs">
+                <Button
+                  size="xs"
+                  variant="default"
+                  leftSection={<Upload size={14} />}
+                  loading={transferring}
+                  onClick={() => void importProfiles()}
+                >
+                  {t("settings.statuslineProfiles.importLibrary")}
+                </Button>
+                <Button
+                  size="xs"
+                  variant="default"
+                  leftSection={<Download size={14} />}
+                  loading={transferring}
+                  onClick={() => void exportProfiles()}
+                >
+                  {t("settings.statuslineProfiles.exportLibrary")}
+                </Button>
+              </Group>
+            )}
+          </Group>
+        </Stack>
+      </section>
 
       {source === "claude" ? (
         <ClaudeStatuslineEditor

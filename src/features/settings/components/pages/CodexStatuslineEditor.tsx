@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { DndContext, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
 import { SortableContext, arrayMove, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { ActionIcon, Badge, Box, Button, Card, Group, SimpleGrid, Stack, Text } from "@mantine/core";
+import { ActionIcon, Badge, Box, Button, Group, Stack, Text } from "@mantine/core";
 import { ArrowDown, ArrowUp, Check, GripVertical, Plus, Save, X } from "lucide-react";
 import { toast } from "sonner";
 import { pickByLanguage, type AppLanguage, type TranslationKey, useI18n } from "../../../../shared/i18n/index";
@@ -205,7 +205,7 @@ export function CodexStatuslineEditor({
 
   return (
     <Stack gap="md">
-      <Card className="border border-border bg-surface-container-low" radius="lg" p="md">
+      <section className="settings-template-panel p-4">
         <StatuslineProfileBar
           state={profiles.state}
           dirty={dirty}
@@ -228,12 +228,12 @@ export function CodexStatuslineEditor({
             applyProfileState(next);
           }}
         />
-      </Card>
-      <Card className="border border-border bg-surface-container-low" radius="lg" p="md">
-      <Group justify="space-between" align="flex-start">
+      </section>
+      <section className="settings-template-panel p-4">
+      <Group justify="space-between" align="flex-start" wrap="wrap" gap="sm">
         <Box>
-          <Group gap="xs"><Text fw={600}>{t("settings.codexStatusline.title")}</Text><Badge color="green">{t("settings.codexStatusline.native")}</Badge></Group>
-          <Text size="xs" c="var(--on-surface-variant)" mt={4}>{config?.configPath ?? t("settings.codexStatusline.loading")}</Text>
+          <Group gap="xs"><Text fw={600} c="var(--on-surface)">{t("settings.codexStatusline.title")}</Text><Badge color="green">{t("settings.codexStatusline.native")}</Badge></Group>
+          <Text size="xs" ff="var(--font-ui-mono)" c="var(--settings-muted)" mt={4}>{config?.configPath ?? t("settings.codexStatusline.loading")}</Text>
         </Box>
         <Group gap="xs">
           {dirty && <Badge color="yellow" variant="light">{t("settings.statusline.unsaved")}</Badge>}
@@ -253,8 +253,8 @@ export function CodexStatuslineEditor({
       </Box>
 
       <Box mt="md" className="grid gap-4 lg:grid-cols-[minmax(300px,0.9fr)_minmax(420px,1.1fr)]">
-        <section className="rounded-xl border border-border bg-surface-container-lowest p-3">
-          <Text size="sm" fw={600} mb="xs">{t("settings.codexStatusline.selected")}</Text>
+        <section className="settings-subpanel">
+          <Text size="sm" fw={600} c="var(--on-surface)" mb="xs">{t("settings.codexStatusline.selected")}</Text>
           <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
             <SortableContext items={items} strategy={verticalListSortingStrategy}>
               <Stack gap={6} mah={500} className="overflow-y-auto pr-1">
@@ -262,7 +262,7 @@ export function CodexStatuslineEditor({
                   const definition = definitions.get(id);
                   return (
                     <SortableCodexItem key={id} id={id}>{(dragHandle) => <>
-                      <Group gap="xs" wrap="nowrap">{dragHandle}<Box><Text size="sm">{definition ? pickByLanguage(language, definition.zh, definition.en) : id}</Text><Text size="xs" c="var(--on-surface-variant)">{id}</Text></Box></Group>
+                      <Group gap="xs" wrap="nowrap">{dragHandle}<Box><Text size="sm">{definition ? pickByLanguage(language, definition.zh, definition.en) : id}</Text><Text size="xs" c="var(--settings-muted)">{id}</Text></Box></Group>
                       <Group gap={4}>
                         <ActionIcon variant="subtle" disabled={index === 0} onClick={() => move(index, -1)} aria-label={t("settings.codexStatusline.moveUp")}><ArrowUp size={15} /></ActionIcon>
                         <ActionIcon variant="subtle" disabled={index === items.length - 1} onClick={() => move(index, 1)} aria-label={t("settings.codexStatusline.moveDown")}><ArrowDown size={15} /></ActionIcon>
@@ -271,7 +271,7 @@ export function CodexStatuslineEditor({
                     </>}</SortableCodexItem>
                   );
                 })}
-                {items.length === 0 && <Text size="sm" c="var(--on-surface-variant)">
+                {items.length === 0 && <Text size="sm" c="var(--settings-muted)">
                   {loadState === "loading"
                     ? t("settings.codexStatusline.loading")
                     : loadState === "failed"
@@ -283,18 +283,18 @@ export function CodexStatuslineEditor({
           </DndContext>
         </section>
 
-        <section className="rounded-xl border border-border bg-surface-container-lowest p-3">
-          <Text size="sm" fw={600} mb="xs">{t("settings.codexStatusline.available")}</Text>
-          <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="xs" mah={500} className="overflow-y-auto pr-1">
+        <section className="settings-subpanel">
+          <Text size="sm" fw={600} c="var(--on-surface)" mb="xs">{t("settings.codexStatusline.available")}</Text>
+          <div className="settings-form-grid max-h-[500px] overflow-y-auto pr-1" style={{ gap: 8 }}>
             {filteredItems.map((item) => {
               const selected = items.includes(item.id);
               return <Button key={item.id} variant={selected ? "light" : "subtle"} color={selected ? "green" : "gray"} justify="space-between" rightSection={selected ? <Check size={14} /> : <Plus size={14} />} onClick={() => toggle(item.id)}>{pickByLanguage(language, item.zh, item.en)}</Button>;
             })}
-          </SimpleGrid>
+          </div>
         </section>
       </Box>
 
-      </Card>
+      </section>
     </Stack>
   );
 }

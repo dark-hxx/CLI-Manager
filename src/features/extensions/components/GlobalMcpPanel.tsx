@@ -1,9 +1,7 @@
 import { useMemo, useState } from "react";
 import {
-  Alert,
   Badge,
   Button,
-  Card,
   Group,
   Stack,
   Text,
@@ -168,17 +166,25 @@ export function GlobalMcpPanel({
         </Group>
       </Group>
 
-      {mcpSave.pending && <Alert color="yellow">{t("extensions.save.pending")}</Alert>}
-      {mcpSave.error && <Alert color="red">{mcpSave.error}</Alert>}
-      {mcpSave.pending && mcpSave.homePath && <Text size="xs" c="dimmed" className="break-all">{t("extensions.save.target", { path: mcpSave.homePath })}</Text>}
+      {mcpSave.pending && (
+        <div className="settings-callout" data-tone="warning">
+          <Text size="xs" c="var(--warning)">{t("extensions.save.pending")}</Text>
+        </div>
+      )}
+      {mcpSave.error && (
+        <div className="settings-callout" data-tone="danger">
+          <Text size="xs" c="var(--danger)">{mcpSave.error}</Text>
+        </div>
+      )}
+      {mcpSave.pending && mcpSave.homePath && <Text size="xs" c="var(--settings-muted)" className="break-all">{t("extensions.save.target", { path: mcpSave.homePath })}</Text>}
 
       {loading && resources.length === 0 ? (
-        <Text size="sm" c="dimmed">{t("extensions.loading")}</Text>
+        <Text size="sm" c="var(--settings-muted)">{t("extensions.loading")}</Text>
       ) : filteredResources.length === 0 ? (
-        <Card withBorder radius="lg" padding="xl" className="border-border/60 bg-surface-container-low text-center">
+        <div className="settings-empty-box py-8">
           <Text fw={600}>{t("extensions.empty")}</Text>
-          <Text size="sm" c="dimmed" className="mt-1">{t("extensions.emptyDescription")}</Text>
-        </Card>
+          <Text size="sm" c="var(--settings-muted)" className="mt-1">{t("extensions.emptyDescription")}</Text>
+        </div>
       ) : (
         <ExtensionSortableList items={filteredResources} itemId={resource => resource.resourceId} kind="mcp" disabled={loading || mcpSave.busy}>
           {(resource, dragHandle) => (

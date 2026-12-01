@@ -37,7 +37,7 @@ export function NativeProviderTypeTabs({ value, labels, onChange }: NativeProvid
       component="div"
       role="tablist"
       aria-label={labels[value]}
-      className="rounded-xl border border-border/70 bg-surface-container-low p-1"
+      className="rounded-[9px] border border-[var(--settings-card-border)] bg-[var(--settings-subsurface)] p-1"
     >
       <Group gap={4} wrap="wrap">
         {values.map((item) => {

@@ -397,7 +397,6 @@ export function SettingsModal({ open, onClose, onAfterClose, initialTab, onActiv
       icon: settingsIconStyle === "refined" ? SETTINGS_NAV_ICONS[id] : config.icon,
       group,
       groupLabel: t(SETTINGS_GROUP_LABELS[group]),
-      keywords: `${t(config.title)} ${t(config.description)}`,
     };
   });
   const activeConfig = SETTINGS_TAB_CONFIG[activeTab];
