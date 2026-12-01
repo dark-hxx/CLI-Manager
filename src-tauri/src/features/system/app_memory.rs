@@ -85,13 +85,14 @@ pub struct AppMemoryOptimizeResult {
     pub after: AppMemoryUsage,
     /// 应用提交合计的下降量加上已结束孤儿进程的提交。
     pub freed_bytes: u64,
-    /// 应用工作集合计的下降量，即修剪归还给系统的物理内存；不代表提交下降。
+    /// 应用工作集合计的下降量加上已结束孤儿进程的工作集，即归还给系统的物理内存；不代表提交下降。
     pub trimmed_working_set_bytes: u64,
     /// 成功下发 WebView2 内存目标级别的窗口数；运行时过旧时为 0，但工作集修剪仍会执行。
     pub webview_hint_count: usize,
     pub trimmed_process_count: usize,
     pub orphan_killed_count: usize,
     pub orphan_freed_bytes: u64,
+    pub orphan_freed_working_set_bytes: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -493,12 +494,13 @@ fn is_trim_target(group: MemoryGroup) -> bool {
     )
 }
 
-// 在同一次快照内重新判定并结束孤儿进程，避免拿旧 pid 误杀已被复用的进程；释放量按被结束进程的提交累计。
-fn kill_orphans(ctx: &OrphanContext) -> (usize, u64) {
+// 在同一次快照内重新判定并结束孤儿进程，避免拿旧 pid 误杀已被复用的进程；释放量按被结束进程的提交与工作集分别累计。
+fn kill_orphans(ctx: &OrphanContext) -> (usize, u64, u64) {
     with_process_system(|system| {
         let scan = scan_with_system(system, ctx);
         let mut killed = 0;
         let mut freed = 0u64;
+        let mut freed_working_set = 0u64;
         for process in scan
             .tracked
             .iter()
@@ -510,11 +512,12 @@ fn kill_orphans(ctx: &OrphanContext) -> (usize, u64) {
             if target.kill() {
                 killed += 1;
                 freed = freed.saturating_add(process.commit_bytes);
+                freed_working_set = freed_working_set.saturating_add(process.working_set_bytes);
             }
         }
-        (killed, freed)
+        (killed, freed, freed_working_set)
     })
-    .unwrap_or((0, 0))
+    .unwrap_or((0, 0, 0))
 }
 
 #[tauri::command]
@@ -548,13 +551,13 @@ async fn optimize<R: Runtime>(app: &AppHandle<R>) -> Result<AppMemoryOptimizeRes
         .await
         .map_err(blocking_err)?;
 
-    let (orphan_killed_count, orphan_freed_bytes) = if before.orphan.process_count > 0 {
+    let (orphan_killed_count, orphan_freed_bytes, orphan_freed_working_set_bytes) = if before.orphan.process_count > 0 {
         let kill_ctx = ctx.clone();
         tokio::task::spawn_blocking(move || kill_orphans(&kill_ctx))
             .await
             .map_err(blocking_err)?
     } else {
-        (0, 0)
+        (0, 0, 0)
     };
 
     let webview_hint_count = set_webview_memory_target_blocking(app, true).await;
@@ -582,7 +585,8 @@ async fn optimize<R: Runtime>(app: &AppHandle<R>) -> Result<AppMemoryOptimizeRes
         .map_err(blocking_err)?;
     let trimmed_working_set_bytes = before
         .total_working_set_bytes
-        .saturating_sub(after.total_working_set_bytes);
+        .saturating_sub(after.total_working_set_bytes)
+        .saturating_add(orphan_freed_working_set_bytes);
     log::info!(
         "app memory optimized: commit_before={} commit_after={} working_set_trimmed={} webviews={} trimmed={} orphans_killed={} orphan_commit={}",
         before.total_bytes,
@@ -605,6 +609,7 @@ async fn optimize<R: Runtime>(app: &AppHandle<R>) -> Result<AppMemoryOptimizeRes
         trimmed_process_count,
         orphan_killed_count,
         orphan_freed_bytes,
+        orphan_freed_working_set_bytes,
     })
 }
 

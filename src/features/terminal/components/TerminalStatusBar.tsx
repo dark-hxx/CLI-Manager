@@ -255,7 +255,7 @@ function formatClockTime(timestamp: number): string {
   return new Date(timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-// 应用内存条目：点击触发优化，完成后短暂高亮释放量，冷却期内不可再次点击。
+// 应用内存条目：只展示物理内存（工作集）；点击触发优化，完成后短暂高亮回收量，冷却期内不可再次点击。
 function useAppMemoryItemModel({ usage, optimizing, lastOptimization, optimize }: AppMemoryState): StatusBarItemModel {
   const { t } = useI18n();
   const [now, setNow] = useState(() => Date.now());
@@ -276,35 +276,23 @@ function useAppMemoryItemModel({ usage, optimizing, lastOptimization, optimize }
     try {
       const result = await optimize();
       setNow(Date.now());
-      // 修剪只回收物理内存（工作集），不降低提交；两者分开报告，终端进程不在清理范围内也如实说明。
+      // 终端进程不在清理范围内，也如实说明。
       const detailParts = [t("terminalStatusBar.appMemory.optimizedDetail", {
-        before: formatStatusBarBytes(result.before.totalBytes),
-        after: formatStatusBarBytes(result.after.totalBytes),
+        before: formatStatusBarBytes(result.before.totalWorkingSetBytes),
+        after: formatStatusBarBytes(result.after.totalWorkingSetBytes),
       })];
-      if (result.trimmedWorkingSetBytes >= MEGABYTE) {
-        detailParts.push(t("terminalStatusBar.appMemory.trimmedDetail", {
-          trimmed: formatStatusBarBytes(result.trimmedWorkingSetBytes),
-        }));
-      }
       if (result.orphanKilledCount > 0) {
         detailParts.push(t("terminalStatusBar.appMemory.orphanKilled", { count: result.orphanKilledCount }));
       }
       if (result.after.terminal.processCount > 0) {
         detailParts.push(t("terminalStatusBar.appMemory.terminalUntouched", {
-          bytes: formatStatusBarBytes(result.after.terminal.bytes),
+          bytes: formatStatusBarBytes(result.after.terminal.workingSetBytes),
         }));
       }
       const detail = detailParts.join(" · ");
-      if (result.freedBytes >= MEGABYTE) {
+      if (result.trimmedWorkingSetBytes >= MEGABYTE) {
         toast.success(
-          t("terminalStatusBar.appMemory.optimized", { freed: formatStatusBarBytes(result.freedBytes) }),
-          { description: detail }
-        );
-      } else if (result.trimmedWorkingSetBytes >= MEGABYTE) {
-        toast.success(
-          t("terminalStatusBar.appMemory.trimmedOnly", {
-            trimmed: formatStatusBarBytes(result.trimmedWorkingSetBytes),
-          }),
+          t("terminalStatusBar.appMemory.optimized", { freed: formatStatusBarBytes(result.trimmedWorkingSetBytes) }),
           { description: detail }
         );
       } else {
@@ -318,35 +306,34 @@ function useAppMemoryItemModel({ usage, optimizing, lastOptimization, optimize }
   }, [optimize, t]);
 
   const flashing = !optimizing && lastOptimization !== null
-    && lastOptimization.freedBytes >= MEGABYTE && now < flashUntil;
+    && lastOptimization.trimmedWorkingSetBytes >= MEGABYTE && now < flashUntil;
   const coolingDown = !optimizing && lastOptimization !== null && now < cooldownUntil;
 
   const rows: StatusBarDetailRow[] = [];
   if (usage) {
     rows.push(
-      { label: t("terminalStatusBar.appMemory.main"), value: formatStatusBarBytes(usage.main.bytes) },
+      { label: t("terminalStatusBar.appMemory.main"), value: formatStatusBarBytes(usage.main.workingSetBytes) },
       {
         label: t("terminalStatusBar.appMemory.webview", { count: usage.webview.processCount }),
-        value: formatStatusBarBytes(usage.webview.bytes),
+        value: formatStatusBarBytes(usage.webview.workingSetBytes),
       }
     );
     if (usage.daemon.processCount > 0) {
-      rows.push({ label: t("terminalStatusBar.appMemory.daemon"), value: formatStatusBarBytes(usage.daemon.bytes) });
+      rows.push({
+        label: t("terminalStatusBar.appMemory.daemon"),
+        value: formatStatusBarBytes(usage.daemon.workingSetBytes),
+      });
     }
-    rows.push({
-      label: t("terminalStatusBar.appMemory.workingSet"),
-      value: formatStatusBarBytes(usage.totalWorkingSetBytes),
-    });
     if (usage.terminal.processCount > 0) {
       rows.push({
         label: t("terminalStatusBar.appMemory.terminal", { count: usage.terminal.processCount }),
-        value: formatStatusBarBytes(usage.terminal.bytes),
+        value: formatStatusBarBytes(usage.terminal.workingSetBytes),
       });
     }
     if (usage.orphan.processCount > 0) {
       rows.push({
         label: t("terminalStatusBar.appMemory.orphan", { count: usage.orphan.processCount }),
-        value: formatStatusBarBytes(usage.orphan.bytes),
+        value: formatStatusBarBytes(usage.orphan.workingSetBytes),
         tone: "warn",
       });
     }
@@ -356,8 +343,7 @@ function useAppMemoryItemModel({ usage, optimizing, lastOptimization, optimize }
       label: [
         t("terminalStatusBar.appMemory.lastResult", {
           time: formatClockTime(lastOptimization.finishedAt),
-          freed: formatStatusBarBytes(lastOptimization.freedBytes),
-          trimmed: formatStatusBarBytes(lastOptimization.trimmedWorkingSetBytes),
+          freed: formatStatusBarBytes(lastOptimization.trimmedWorkingSetBytes),
         }),
         ...(lastOptimization.orphanKilledCount > 0
           ? [t("terminalStatusBar.appMemory.orphanKilled", { count: lastOptimization.orphanKilledCount })]
@@ -379,11 +365,11 @@ function useAppMemoryItemModel({ usage, optimizing, lastOptimization, optimize }
   if (orphanCount > 0 && !optimizing) {
     hints.push(t("terminalStatusBar.appMemory.orphanHint", { count: orphanCount }));
   }
-  hints.push(t("terminalStatusBar.appMemory.commitBasis"));
+  hints.push(t("terminalStatusBar.appMemory.physicalBasis"));
 
-  let value: ReactNode = usage ? formatStatusBarBytes(usage.totalBytes) : PLACEHOLDER;
+  let value: ReactNode = usage ? formatStatusBarBytes(usage.totalWorkingSetBytes) : PLACEHOLDER;
   if (optimizing) value = t("terminalStatusBar.appMemory.optimizing");
-  else if (flashing && lastOptimization) value = "−" + formatStatusBarBytes(lastOptimization.freedBytes);
+  else if (flashing && lastOptimization) value = "−" + formatStatusBarBytes(lastOptimization.trimmedWorkingSetBytes);
 
   return {
     value,

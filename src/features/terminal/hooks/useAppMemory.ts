@@ -32,16 +32,17 @@ export interface AppMemoryOptimizeResult {
   after: AppMemoryUsage;
   /** 提交下降量（含已结束孤儿进程）。 */
   freedBytes: number;
-  /** 工作集下降量：归还给系统的物理内存，不代表提交下降。 */
+  /** 工作集下降量（含已结束孤儿进程）：归还给系统的物理内存，不代表提交下降。 */
   trimmedWorkingSetBytes: number;
   webviewHintCount: number;
   trimmedProcessCount: number;
   orphanKilledCount: number;
   orphanFreedBytes: number;
+  orphanFreedWorkingSetBytes: number;
 }
 
+/** 状态栏只展示物理内存（工作集），上次优化结果同样按工作集记录。 */
 export interface AppMemoryLastOptimization {
-  freedBytes: number;
   trimmedWorkingSetBytes: number;
   beforeBytes: number;
   afterBytes: number;
@@ -88,10 +89,9 @@ export function useAppMemory(enabled: boolean) {
       const result = await invoke<AppMemoryOptimizeResult>("app_memory_optimize");
       setUsage(result.after);
       setLastOptimization({
-        freedBytes: result.freedBytes,
         trimmedWorkingSetBytes: result.trimmedWorkingSetBytes,
-        beforeBytes: result.before.totalBytes,
-        afterBytes: result.after.totalBytes,
+        beforeBytes: result.before.totalWorkingSetBytes,
+        afterBytes: result.after.totalWorkingSetBytes,
         orphanKilledCount: result.orphanKilledCount,
         finishedAt: Date.now(),
       });
