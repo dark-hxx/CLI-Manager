@@ -13,6 +13,7 @@ import {
   UserRound,
 } from "lucide-react";
 import { SettingsGlyph } from "./SettingsIcons";
+import { SettingsSection } from "./SettingsPrimitives";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useTerminalStore } from "../../terminal/state";
 import { useUpdateStore } from "../api/updateStore";
@@ -52,17 +53,17 @@ function ExternalLinkItem({ icon, title, description, url }: ExternalLinkItemPro
     <button
       type="button"
       onClick={() => void openExternalUrl(url)}
-      className="ui-interactive ui-focus-ring ui-surface-card flex min-w-0 items-start gap-3 rounded-2xl border border-border p-4 text-left transition-colors hover:bg-surface-container-high"
+      className="settings-about-link ui-focus-ring"
     >
-      <span className="flex h-9 w-9 flex-none items-center justify-center rounded-xl bg-surface-container-high text-primary">
+      <span className="settings-row-icon">
         {icon}
       </span>
       <span className="min-w-0 flex-1">
-        <span className="flex items-center gap-1.5 text-sm font-semibold text-on-surface">
+        <span className="flex items-center gap-1.5 text-[13px] font-semibold text-on-surface">
           {title}
           <ExternalLink className="h-3.5 w-3.5 text-on-surface-variant" />
         </span>
-        <span className="mt-1 block text-xs leading-5 text-on-surface-variant">{description}</span>
+        <span className="mt-0.5 block text-xs leading-5 text-on-surface-variant">{description}</span>
       </span>
     </button>
   );
@@ -169,26 +170,28 @@ export function AboutSection() {
       : text("正在下载...", "Downloading...");
 
   return (
-    <div className="space-y-4">
-      <section className="ui-surface-card rounded-2xl border border-border p-4">
-        <div className="flex items-start gap-3">
-          <span className="flex h-10 w-10 flex-none items-center justify-center rounded-2xl bg-primary/10 text-primary">
-            <Info className="h-5 w-5" />
+    <div className="space-y-5">
+      <section className="ui-surface-card p-4">
+        <div className="flex items-start gap-3.5">
+          <span className="settings-about-hero-icon">
+            <Info className="h-4.5 w-4.5" />
           </span>
           <div className="min-w-0 flex-1">
-            <div className="text-sm font-semibold text-on-surface">{text("项目介绍", "Project Overview")}</div>
-            <p className="mt-2 max-w-3xl text-sm leading-6 text-on-surface-variant">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-sm font-semibold text-on-surface">CLI-Manager</div>
+              <span className="settings-about-chip font-mono text-[11px] font-medium text-on-surface">
+                V{currentVersion || "---"}
+              </span>
+            </div>
+            <p className="mt-1.5 max-w-3xl text-xs leading-6 text-on-surface-variant">
               {text(
                 "CLI-Manager 是面向 Claude Code / Codex CLI 的跨平台 AI CLI 增强工作台，用于集中管理多项目终端、会话历史、Diff 回看、用量分析、供应商切换和配置同步。",
                 "CLI-Manager is a cross-platform AI CLI workspace for Claude Code and Codex CLI, covering multi-project terminals, session history, Diff review, usage analysis, provider switching, and configuration sync."
               )}
             </p>
-            <div className="mt-3 flex flex-wrap gap-2">
+            <div className="mt-3 flex flex-wrap gap-1.5">
               {PROJECT_HIGHLIGHTS.map((item) => (
-                <span
-                  key={item.zh}
-                  className="rounded-full border border-border bg-surface-container-high px-2.5 py-1 text-xs text-on-surface-variant"
-                >
+                <span key={item.zh} className="settings-about-chip">
                   {pickByLanguage(language, item.zh, item.en)}
                 </span>
               ))}
@@ -197,212 +200,216 @@ export function AboutSection() {
         </div>
       </section>
 
-      <section className="ui-surface-card rounded-2xl border border-border p-4">
-        <div className="text-sm font-semibold text-on-surface">{text("应用更新", "App Updates")}</div>
-
-        <div className="mt-3 flex items-center justify-between">
-          <span className="text-xs text-on-surface-variant">{text("版本号", "Version")}</span>
-          <span className="rounded-md bg-surface-container-high px-2 py-0.5 font-mono text-xs font-semibold text-on-surface">
+      <SettingsSection
+        title={text("应用更新", "App Updates")}
+        actions={
+          <span className="settings-about-chip font-mono text-[11px] font-medium text-on-surface">
             V{currentVersion || "---"}
           </span>
-        </div>
-
-        {distribution === "portable" && (
-          <div className="mt-3 flex items-start gap-2 rounded-lg border border-border bg-surface-container-high/60 p-3 text-xs text-on-surface-variant">
-            <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />
-            <span>{t("app.update.portableManaged")}</span>
-          </div>
-        )}
-
-        {distribution === "aur" ? (
-          <div className="mt-3 flex flex-wrap items-center gap-3 rounded-lg border border-border bg-surface-container-high/60 p-3">
-            <div className="flex min-w-0 flex-1 items-start gap-2 text-xs text-on-surface-variant">
+        }
+      >
+        <div className="space-y-3 py-3">
+          {distribution === "portable" && (
+            <div className="settings-subpanel flex items-start gap-2 text-xs text-on-surface-variant">
               <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />
-              <span>{t("app.update.aurManaged")}</span>
-            </div>
-            <button
-              type="button"
-              onClick={handleOpenReleaseFallback}
-              className="ui-interactive ui-focus-ring inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-on-surface"
-            >
-              <ExternalLink className="h-3.5 w-3.5" />
-              {t("app.update.viewAurPackage")}
-            </button>
-          </div>
-        ) : (
-        <div className="mt-3 flex flex-wrap items-center gap-3">
-          <button
-            type="button"
-            onClick={handleCheckUpdate}
-            disabled={!currentVersion || checking || downloading || installing}
-            className="ui-interactive ui-focus-ring flex items-center gap-1.5 rounded-lg border border-border bg-surface-container-high px-3 py-1.5 text-xs font-medium text-on-surface transition-colors hover:bg-surface-container-highest disabled:cursor-not-allowed disabled:opacity-60"
-            aria-label={checking ? text("检查中", "Checking") : text("检查更新", "Check for Updates")}
-          >
-            {checking ? (
-              <>
-                <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                <span>{text("检查中...", "Checking...")}</span>
-              </>
-            ) : (
-              <>
-                <RefreshCw className="h-3.5 w-3.5" />
-                <span>{text("检查更新", "Check for Updates")}</span>
-              </>
-            )}
-          </button>
-
-          {error && (
-            <div className="flex flex-wrap items-center gap-1 text-xs text-danger">
-              <AlertCircle className="h-3.5 w-3.5" />
-              <span>{error}</span>
-              <button type="button" onClick={handleCheckUpdate} className="ml-1 underline hover:no-underline">
-                {text("重试", "Retry")}
-              </button>
-              <button type="button" onClick={handleOpenReleaseFallback} className="ml-1 underline hover:no-underline">
-                {text("查看 Release", "View Release")}
-              </button>
+              <span>{t("app.update.portableManaged")}</span>
             </div>
           )}
 
-          {showLatest && (
-            <div className="flex items-center gap-1 text-xs text-success">
-              <Check className="h-3.5 w-3.5" />
-              <span>{text("已是最新版本", "Already up to date")}</span>
-            </div>
-          )}
-        </div>
-        )}
-
-        {distribution !== "aur" && updateAvailable && updateInfo && (
-          <div className="mt-3 rounded-xl border border-accent/30 bg-accent/5 p-3">
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex-1">
-                <div className="flex items-center gap-2">
-                  <span className="text-sm font-semibold text-on-surface">V{updateInfo.version}</span>
-                  <span className="rounded-full bg-success/20 px-2 py-0.5 text-[10px] font-medium text-success">
-                    {text("新版本可用", "New Version Available")}
-                  </span>
-                </div>
-                {updateInfo.releaseDate && (
-                  <div className="mt-1 text-xs text-on-surface-variant">
-                    {text("发布日期：", "Release date: ")}{formatDate(updateInfo.releaseDate)}
-                  </div>
-                )}
+          {distribution === "aur" ? (
+            <div className="settings-subpanel flex flex-wrap items-center gap-3">
+              <div className="flex min-w-0 flex-1 items-start gap-2 text-xs text-on-surface-variant">
+                <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />
+                <span>{t("app.update.aurManaged")}</span>
               </div>
-              <div className="flex flex-col items-end gap-2">
-                {canDownload && (
-                  <button
-                    type="button"
-                    onClick={handleDownloadUpdate}
-                    className="flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    <span>{text("下载更新", "Download Update")}</span>
-                  </button>
+              <button
+                type="button"
+                onClick={handleOpenReleaseFallback}
+                className="ui-interactive ui-focus-ring inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-[var(--settings-line)] bg-[var(--settings-control-bg)] px-3 text-xs font-medium text-on-surface transition-colors hover:bg-[var(--settings-hover)]"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                {t("app.update.viewAurPackage")}
+              </button>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={handleCheckUpdate}
+                disabled={!currentVersion || checking || downloading || installing}
+                className="ui-interactive ui-focus-ring inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-[var(--settings-line)] bg-[var(--settings-control-bg)] px-3 text-xs font-medium text-on-surface transition-colors hover:bg-[var(--settings-hover)] disabled:cursor-not-allowed disabled:opacity-60"
+                aria-label={checking ? text("检查中", "Checking") : text("检查更新", "Check for Updates")}
+              >
+                {checking ? (
+                  <>
+                    <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                    <span>{text("检查中...", "Checking...")}</span>
+                  </>
+                ) : (
+                  <>
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    <span>{text("检查更新", "Check for Updates")}</span>
+                  </>
                 )}
-                {distribution === "portable" && (
+              </button>
+
+              {error && (
+                <div className="flex flex-wrap items-center gap-1 text-xs text-danger">
+                  <AlertCircle className="h-3.5 w-3.5" />
+                  <span>{error}</span>
+                  <button type="button" onClick={handleCheckUpdate} className="ml-1 underline hover:no-underline">
+                    {text("重试", "Retry")}
+                  </button>
+                  <button type="button" onClick={handleOpenReleaseFallback} className="ml-1 underline hover:no-underline">
+                    {text("查看 Release", "View Release")}
+                  </button>
+                </div>
+              )}
+
+              {showLatest && (
+                <div className="flex items-center gap-1 text-xs text-success">
+                  <Check className="h-3.5 w-3.5" />
+                  <span>{text("已是最新版本", "Already up to date")}</span>
+                </div>
+              )}
+            </div>
+          )}
+
+          {distribution !== "aur" && updateAvailable && updateInfo && (
+            <div className="settings-subpanel border-accent/30">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex-1">
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm font-semibold text-on-surface">V{updateInfo.version}</span>
+                    <span className="rounded-full bg-success/15 px-2 py-0.5 text-[11px] font-medium text-success">
+                      {text("新版本可用", "New Version Available")}
+                    </span>
+                  </div>
+                  {updateInfo.releaseDate && (
+                    <div className="mt-1 text-xs text-on-surface-variant">
+                      {text("发布日期：", "Release date: ")}{formatDate(updateInfo.releaseDate)}
+                    </div>
+                  )}
+                </div>
+                <div className="flex flex-col items-end gap-2">
+                  {canDownload && (
+                    <button
+                      type="button"
+                      onClick={handleDownloadUpdate}
+                      className="flex h-8 items-center gap-1.5 rounded-[7px] px-3 text-xs font-medium transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
+                      style={{ backgroundColor: "var(--primary)", color: "var(--on-primary)" }}
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      <span>{text("下载更新", "Download Update")}</span>
+                    </button>
+                  )}
+                  {distribution === "portable" && (
+                    <button
+                      type="button"
+                      onClick={handleOpenReleaseFallback}
+                      className="flex h-8 items-center gap-1.5 rounded-[7px] px-3 text-xs font-medium transition-opacity hover:opacity-90"
+                      style={{ backgroundColor: "var(--primary)", color: "var(--on-primary)" }}
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      <span>{t("app.update.downloadPortable")}</span>
+                    </button>
+                  )}
+                  {readyToInstall && !installConfirmVisible && (
+                    <button
+                      type="button"
+                      onClick={() => setInstallConfirmVisible(true)}
+                      className="flex h-8 items-center gap-1.5 rounded-[7px] bg-success px-3 text-xs font-medium text-white transition-opacity hover:opacity-90"
+                    >
+                      <RotateCw className="h-3.5 w-3.5" />
+                      <span>{text("安装并重启", "Install and Relaunch")}</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={handleOpenReleaseFallback}
-                    className="flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-white transition-opacity hover:opacity-90"
+                    className="flex items-center gap-1 text-xs text-on-surface-variant underline hover:no-underline"
                   >
-                    <Download className="h-3.5 w-3.5" />
-                    <span>{t("app.update.downloadPortable")}</span>
+                    <ExternalLink className="h-3 w-3" />
+                    <span>{text("查看 Release 页面", "View Release Page")}</span>
                   </button>
-                )}
-                {readyToInstall && !installConfirmVisible && (
-                  <button
-                    type="button"
-                    onClick={() => setInstallConfirmVisible(true)}
-                    className="flex items-center gap-1.5 rounded-lg bg-success px-3 py-1.5 text-xs font-medium text-white transition-opacity hover:opacity-90"
-                  >
-                    <RotateCw className="h-3.5 w-3.5" />
-                    <span>{text("安装并重启", "Install and Relaunch")}</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={handleOpenReleaseFallback}
-                  className="flex items-center gap-1 text-xs text-on-surface-variant underline hover:no-underline"
-                >
-                  <ExternalLink className="h-3 w-3" />
-                  <span>{text("查看 Release 页面", "View Release Page")}</span>
-                </button>
-              </div>
-            </div>
-
-            {downloading && (
-              <div className="mt-3 rounded-lg border border-border/60 bg-surface-container-high/60 p-3">
-                <div className="mb-2 flex items-center justify-between text-xs text-on-surface-variant">
-                  <span>{text("正在下载更新", "Downloading update")}</span>
-                  <span>{progressLabel}</span>
-                </div>
-                <div className="h-2 overflow-hidden rounded-full bg-surface-container-highest">
-                  <div
-                    className="h-full rounded-full bg-accent transition-all"
-                    style={{ width: `${downloadProgress}%` }}
-                  />
                 </div>
               </div>
-            )}
 
-            {readyToInstall && installConfirmVisible && (
-              <div className="mt-3 rounded-lg border border-danger/40 bg-danger/10 p-3">
-                <div className="flex items-start gap-2">
-                  <AlertTriangle className="mt-0.5 h-4 w-4 flex-none text-danger" />
-                  <div className="min-w-0 flex-1">
-                    <div className="text-xs font-semibold text-on-surface">{text("确认安装并重启", "Confirm Install and Relaunch")}</div>
-                    <div className="mt-1 text-xs text-on-surface-variant">
-                      {text("安装更新会关闭并重启 CLI-Manager。", "Installing the update will close and relaunch CLI-Manager.")}
-                      {activeTerminalCount > 0
-                        ? text(` 当前仍有 ${activeTerminalCount} 个运行中的终端会话，继续操作会中断其中的任务。`, ` ${activeTerminalCount} terminal sessions are still running and will be interrupted.`)
-                        : text(" 请确认当前工作已保存。", " Make sure current work is saved.")}
-                    </div>
-                    <div className="mt-3 flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        onClick={handleConfirmInstall}
-                        disabled={installing}
-                        className="rounded-lg bg-danger px-3 py-1.5 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
-                      >
-                        {installing ? text("正在安装...", "Installing...") : text("确认安装并重启", "Install and Relaunch")}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setInstallConfirmVisible(false)}
-                        disabled={installing}
-                        className="rounded-lg border border-border bg-surface-container-high px-3 py-1.5 text-xs font-medium text-on-surface transition-colors hover:bg-surface-container-highest disabled:cursor-not-allowed disabled:opacity-60"
-                      >
-                        {text("稍后", "Later")}
-                      </button>
+              {downloading && (
+                <div className="mt-3 rounded-lg border border-[var(--settings-divider)] bg-[var(--settings-group-bg)] p-3">
+                  <div className="mb-2 flex items-center justify-between text-xs text-on-surface-variant">
+                    <span>{text("正在下载更新", "Downloading update")}</span>
+                    <span>{progressLabel}</span>
+                  </div>
+                  <div className="h-2 overflow-hidden rounded-full bg-surface-container-highest">
+                    <div
+                      className="h-full rounded-full bg-accent transition-all"
+                      style={{ width: `${downloadProgress}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {readyToInstall && installConfirmVisible && (
+                <div className="mt-3 rounded-lg border border-danger/40 bg-danger/10 p-3">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 flex-none text-danger" />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-semibold text-on-surface">{text("确认安装并重启", "Confirm Install and Relaunch")}</div>
+                      <div className="mt-1 text-xs text-on-surface-variant">
+                        {text("安装更新会关闭并重启 CLI-Manager。", "Installing the update will close and relaunch CLI-Manager.")}
+                        {activeTerminalCount > 0
+                          ? text(` 当前仍有 ${activeTerminalCount} 个运行中的终端会话，继续操作会中断其中的任务。`, ` ${activeTerminalCount} terminal sessions are still running and will be interrupted.`)
+                          : text(" 请确认当前工作已保存。", " Make sure current work is saved.")}
+                      </div>
+                      <div className="mt-3 flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={handleConfirmInstall}
+                          disabled={installing}
+                          className="h-8 rounded-[7px] bg-danger px-3 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
+                        >
+                          {installing ? text("正在安装...", "Installing...") : text("确认安装并重启", "Install and Relaunch")}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setInstallConfirmVisible(false)}
+                          disabled={installing}
+                          className="h-8 rounded-[7px] border border-[var(--settings-line)] bg-[var(--settings-control-bg)] px-3 text-xs font-medium text-on-surface transition-colors hover:bg-[var(--settings-hover)] disabled:cursor-not-allowed disabled:opacity-60"
+                        >
+                          {text("稍后", "Later")}
+                        </button>
+                      </div>
                     </div>
                   </div>
                 </div>
-              </div>
-            )}
+              )}
 
-            {updateInfo.releaseNotes && (
-              <div className="mt-3 border-t border-border/50 pt-3">
-                <div className="mb-1 text-xs font-medium text-on-surface-variant">{text("更新说明", "Release Notes")}</div>
-                <MarkdownContent content={updateInfo.releaseNotes} linkBehavior="open" />
-              </div>
-            )}
+              {updateInfo.releaseNotes && (
+                <div className="mt-3 border-t border-[var(--settings-divider)] pt-3">
+                  <div className="mb-1 text-xs font-medium text-on-surface-variant">{text("更新说明", "Release Notes")}</div>
+                  <MarkdownContent content={updateInfo.releaseNotes} linkBehavior="open" />
+                </div>
+              )}
 
-            <button
-              type="button"
-              onClick={reset}
-              disabled={checking || downloading || installing}
-              className="mt-3 text-xs text-on-surface-variant underline hover:no-underline disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              {text("稍后提醒", "Remind Me Later")}
-            </button>
-          </div>
-        )}
-      </section>
+              <button
+                type="button"
+                onClick={reset}
+                disabled={checking || downloading || installing}
+                className="mt-3 text-xs text-on-surface-variant underline hover:no-underline disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {text("稍后提醒", "Remind Me Later")}
+              </button>
+            </div>
+          )}
+        </div>
+      </SettingsSection>
 
-      <div className="space-y-3">
-        <div className="px-1 text-sm font-semibold text-on-surface">{text("项目资源", "Project Resources")}</div>
-        <div className="grid gap-3 md:grid-cols-2">
+      <section className="settings-section">
+        <div className="settings-section-heading">
+          <h3 className="settings-section-title">{text("项目资源", "Project Resources")}</h3>
+        </div>
+        <div className="settings-choice-grid">
           <ExternalLinkItem
             icon={<Github className="h-4 w-4" />}
             title={text("Git 开源地址", "Git Repository")}
@@ -416,31 +423,32 @@ export function AboutSection() {
             url={MANUAL_URL}
           />
         </div>
-      </div>
+      </section>
 
-      <section className="ui-surface-card rounded-2xl border border-border p-4">
-        <div className="flex items-start gap-3">
-          <span className="flex h-10 w-10 flex-none items-center justify-center rounded-2xl bg-surface-container-high text-primary">
-            <UserRound className="h-5 w-5" />
+      <SettingsSection title={text("作者信息", "Author")}>
+        <div className="flex items-start gap-3 py-3">
+          <span className="settings-row-icon">
+            <UserRound className="h-4 w-4" />
           </span>
           <div className="min-w-0 flex-1">
-            <div className="text-sm font-semibold text-on-surface">{text("作者信息", "Author")}</div>
-            <div className="mt-2 text-sm text-on-surface-variant">{text("作者：", "Author: ")}hxx / dark-hxx</div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-[13px] font-medium text-on-surface">hxx / dark-hxx</div>
+              <button
+                type="button"
+                onClick={() => void openExternalUrl(AUTHOR_URL)}
+                className="ui-interactive ui-focus-ring inline-flex h-7 items-center gap-1.5 rounded-[7px] border border-[var(--settings-line)] bg-[var(--settings-control-bg)] px-2.5 text-xs font-medium text-on-surface transition-colors hover:bg-[var(--settings-hover)]"
+              >
+                <Github className="h-3.5 w-3.5" />
+                <span>{text("查看作者主页", "View Author Profile")}</span>
+                <ExternalLink className="h-3 w-3 text-on-surface-variant" />
+              </button>
+            </div>
             <div className="mt-1 text-xs leading-5 text-on-surface-variant">
               {text("项目长期围绕 AI CLI 工作流、终端体验、历史会话分析和多项目管理持续演进。", "The project continues to evolve around AI CLI workflows, terminal experience, history analytics, and multi-project management.")}
             </div>
-            <button
-              type="button"
-              onClick={() => void openExternalUrl(AUTHOR_URL)}
-              className="ui-interactive ui-focus-ring mt-3 inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-container-high px-3 py-1.5 text-xs font-medium text-on-surface transition-colors hover:bg-surface-container-highest"
-            >
-              <Github className="h-3.5 w-3.5" />
-              <span>{text("查看作者主页", "View Author Profile")}</span>
-              <ExternalLink className="h-3 w-3 text-on-surface-variant" />
-            </button>
           </div>
         </div>
-      </section>
+      </SettingsSection>
     </div>
   );
 }

@@ -1,6 +1,7 @@
+import { SettingsSection } from "./SettingsPrimitives";
 import { useCallback, useEffect, useReducer, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { Badge, Button, Card, Collapse, Divider, Group, NumberInput, PasswordInput, Select, SimpleGrid, Stack, Switch, Text, TextInput, UnstyledButton } from "@mantine/core";
+import { Badge, Box, Button, Collapse, Group, NumberInput, PasswordInput, Select, Stack, Switch, Text, TextInput, UnstyledButton } from "@mantine/core";
 import { ChevronDown, ChevronUp, Globe, Play, RefreshCw, Save, ShieldAlert, Square } from "lucide-react";
 import { SettingsGlyph } from "./SettingsIcons";
 import { toast } from "sonner";
@@ -103,69 +104,87 @@ export function WebServerSettingsSection() {
   const selectedInterface = interfaceOptions.some((option) => option.value === bind) ? bind : null;
 
   return (
-    <Card className="border border-primary/25 bg-primary/5" p="md" radius="lg">
-      <Group justify="space-between" align="flex-start" wrap="wrap">
-        <div>
-          <Group gap="xs"><SettingsGlyph name="globe" classic={Globe} size={18} /><Text fw={600}>{t("settings.webServer.title")}</Text></Group>
-          <Text mt={4} size="xs" c="var(--text-muted)">{t("settings.webServer.description")}</Text>
-        </div>
-        <Badge color={status?.running ? "green" : status?.configured ? "gray" : "yellow"} variant="light">{t(stateKey)}</Badge>
-      </Group>
-      <Group gap="xs" mt="md" wrap="wrap">
-        <Button size="xs" leftSection={<Save size={14} />} loading={working === "save"} disabled={busy} onClick={() => void save()}>{t("common.save")}</Button>
-        <Button size="xs" variant="light" color="green" leftSection={<Play size={14} />} loading={working === "start"} disabled={busy || !!status?.running || !!status?.stopping} onClick={() => void run("start", webServerApi.start, "settings.webServer.toast.started")}>{t("settings.webServer.start")}</Button>
-        <Button size="xs" variant="light" color="red" leftSection={<Square size={13} />} loading={working === "stop"} disabled={busy || (!status?.running && !status?.stopping)} onClick={() => void run("stop", webServerApi.stop, "settings.webServer.toast.stopped")}>{t("settings.webServer.stop")}</Button>
-        <Button size="xs" variant="default" leftSection={<RefreshCw size={14} />} loading={working === "restart"} disabled={busy || !status?.running} onClick={() => void run("restart", webServerApi.restart, "settings.webServer.toast.restarted")}>{t("settings.webServer.restart")}</Button>
-      </Group>
-
-      {(status?.running || status?.lastError) && <div className="mt-3 rounded-md border border-border/70 bg-surface-container-low px-3 py-2">
-        {status?.running && <Stack gap={2}>
-          <Text size="xs" style={{ overflowWrap: "anywhere" }}>{t("settings.webServer.url")}: {status.url}</Text>
-          <Text size="xs" c="var(--text-muted)" style={{ overflowWrap: "anywhere" }}>{t("settings.webServer.localDeviceUrl")}: {status.localDeviceUrl}</Text>
-        </Stack>}
-        {status?.lastError && <Text mt={status.running ? "xs" : 0} size="xs" c="red" style={{ overflowWrap: "anywhere" }}>{errorText(status.lastError)}</Text>}
-      </div>}
-
-      <Divider my="md" />
-      <Stack gap="xs">
-        <Text fw={600} size="sm">{t("settings.webServer.basicTitle")}</Text>
-        <Text size="xs" c="var(--text-muted)">{t("settings.webServer.basicDescription")}</Text>
-      </Stack>
-      <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm" mt="sm">
-        <Select label={t("settings.webServer.interface")} description={t("settings.webServer.interfaceHint")} placeholder={t("settings.webServer.interfaceHint")} value={selectedInterface} onChange={(value) => { if (value) edit({ bind: value }); }} data={interfaceOptions} searchable clearable />
-        <TextInput label={t("settings.webServer.bind")} description={t("settings.webServer.bindHint")} value={bind} onChange={(event) => edit({ bind: event.currentTarget.value })} placeholder="127.0.0.1" />
-        <NumberInput label={t("settings.webServer.port")} min={1} max={65535} value={port} onChange={(value) => edit({ port: value })} />
-        <Switch mt="xs" checked={autoStart} onChange={(event) => edit({ autoStart: event.currentTarget.checked })} label={t("settings.webServer.autoStart")} description={t("settings.webServer.autoStartHint")} />
-      </SimpleGrid>
-      {networkRequirement && <Text mt="sm" size="xs" c="orange.7" role="status">{t(networkRequirement)}</Text>}
-
-      <Divider my="md" />
-      <UnstyledButton className="w-full rounded-md text-left" onClick={() => setAdvancedOpen((open) => !open)} aria-expanded={advancedOpen}>
-        <Group justify="space-between" wrap="nowrap">
-          <div>
-            <Text fw={600} size="sm">{t("settings.webServer.advancedTitle")}</Text>
-            <Text size="xs" c="var(--text-muted)">{t("settings.webServer.advancedDescription")}</Text>
-          </div>
-          {advancedOpen ? <ChevronUp size={17} /> : <ChevronDown size={17} />}
+    <SettingsSection
+      title={
+        <Group gap="xs">
+          <SettingsGlyph name="globe" classic={Globe} size={17} />
+          <span>{t("settings.webServer.title")}</span>
         </Group>
-      </UnstyledButton>
-      <Collapse expanded={advancedOpen} keepMounted={false}>
-        <Stack gap="sm" mt="sm">
-          <TextInput label={t("settings.webServer.allowedOrigin")} description={t("settings.webServer.allowedOriginHint")} value={allowedOrigin} onChange={(event) => edit({ allowedOrigin: event.currentTarget.value })} placeholder="https://cli.example.com" />
-          <Switch checked={trustedNetwork} onChange={(event) => edit({ trustedNetwork: event.currentTarget.checked })} label={t("settings.webServer.trustedNetwork")} description={t("settings.webServer.trustedNetworkHint")} />
-          {networkExposed && <Group gap="xs" align="flex-start" wrap="nowrap"><ShieldAlert size={16} color="var(--mantine-color-orange-6)" /><Text size="xs" c="orange.7">{t(scope === "all" ? "settings.webServer.allInterfacesWarning" : "settings.webServer.networkWarning")}</Text></Group>}
-        </Stack>
-      </Collapse>
+      }
+      description={t("settings.webServer.description")}
+      actions={
+        <Badge color={status?.running ? "green" : status?.configured ? "gray" : "yellow"} variant="light">
+          {t(stateKey)}
+        </Badge>
+      }
+    >
+      <Stack>
+        <Stack gap="sm">
+          <Group gap="xs" wrap="wrap">
+            <Button size="xs" leftSection={<Save size={14} />} loading={working === "save"} disabled={busy} onClick={() => void save()}>{t("common.save")}</Button>
+            <Button size="xs" variant="light" color="green" leftSection={<Play size={14} />} loading={working === "start"} disabled={busy || !!status?.running || !!status?.stopping} onClick={() => void run("start", webServerApi.start, "settings.webServer.toast.started")}>{t("settings.webServer.start")}</Button>
+            <Button size="xs" variant="light" color="red" leftSection={<Square size={13} />} loading={working === "stop"} disabled={busy || (!status?.running && !status?.stopping)} onClick={() => void run("stop", webServerApi.stop, "settings.webServer.toast.stopped")}>{t("settings.webServer.stop")}</Button>
+            <Button size="xs" variant="default" leftSection={<RefreshCw size={14} />} loading={working === "restart"} disabled={busy || !status?.running} onClick={() => void run("restart", webServerApi.restart, "settings.webServer.toast.restarted")}>{t("settings.webServer.restart")}</Button>
+          </Group>
 
-      <Divider my="md" />
-      <Stack gap="xs">
-        <Text fw={600} size="sm">{t("settings.webServer.securityTitle")}</Text>
-        <Text size="xs" c="var(--text-muted)">{t("settings.webServer.securityDescription")}</Text>
+          {(status?.running || status?.lastError) && (
+            <div
+              className={status?.running ? "settings-subpanel" : "settings-callout"}
+              data-tone={status?.running ? undefined : "danger"}
+            >
+              {status?.running && <Stack gap={2}>
+                <Text size="xs" style={{ overflowWrap: "anywhere" }}>{t("settings.webServer.url")}: {status.url}</Text>
+                <Text size="xs" c="var(--settings-muted)" style={{ overflowWrap: "anywhere" }}>{t("settings.webServer.localDeviceUrl")}: {status.localDeviceUrl}</Text>
+              </Stack>}
+              {status?.lastError && <Text mt={status.running ? "xs" : 0} size="xs" c="var(--danger)" style={{ overflowWrap: "anywhere" }}>{errorText(status.lastError)}</Text>}
+            </div>
+          )}
+        </Stack>
+
+        <Stack gap="sm">
+          <Stack gap={2}>
+            <Text fw={600} size="sm" c="var(--on-surface)">{t("settings.webServer.basicTitle")}</Text>
+            <Text size="xs" c="var(--settings-muted)">{t("settings.webServer.basicDescription")}</Text>
+          </Stack>
+          <div className="settings-form-grid">
+            <Select label={t("settings.webServer.interface")} description={t("settings.webServer.interfaceHint")} placeholder={t("settings.webServer.interfaceHint")} value={selectedInterface} onChange={(value) => { if (value) edit({ bind: value }); }} data={interfaceOptions} searchable clearable />
+            <TextInput label={t("settings.webServer.bind")} description={t("settings.webServer.bindHint")} value={bind} onChange={(event) => edit({ bind: event.currentTarget.value })} placeholder="127.0.0.1" />
+            <NumberInput label={t("settings.webServer.port")} min={1} max={65535} value={port} onChange={(value) => edit({ port: value })} />
+            <Switch mt="xs" checked={autoStart} onChange={(event) => edit({ autoStart: event.currentTarget.checked })} label={t("settings.webServer.autoStart")} description={t("settings.webServer.autoStartHint")} />
+          </div>
+          {networkRequirement && <Text size="xs" c="var(--warning)" role="status">{t(networkRequirement)}</Text>}
+        </Stack>
+
+        <Box>
+          <UnstyledButton className="settings-disclosure-trigger" onClick={() => setAdvancedOpen((open) => !open)} aria-expanded={advancedOpen}>
+            <Group justify="space-between" wrap="nowrap">
+              <div>
+                <Text fw={600} size="sm" c="var(--on-surface)">{t("settings.webServer.advancedTitle")}</Text>
+                <Text size="xs" c="var(--settings-muted)">{t("settings.webServer.advancedDescription")}</Text>
+              </div>
+              {advancedOpen ? <ChevronUp size={17} /> : <ChevronDown size={17} />}
+            </Group>
+          </UnstyledButton>
+          <Collapse expanded={advancedOpen} keepMounted={false}>
+            <Stack gap="sm" mt="sm">
+              <TextInput label={t("settings.webServer.allowedOrigin")} description={t("settings.webServer.allowedOriginHint")} value={allowedOrigin} onChange={(event) => edit({ allowedOrigin: event.currentTarget.value })} placeholder="https://cli.example.com" />
+              <Switch checked={trustedNetwork} onChange={(event) => edit({ trustedNetwork: event.currentTarget.checked })} label={t("settings.webServer.trustedNetwork")} description={t("settings.webServer.trustedNetworkHint")} />
+              {networkExposed && <Group gap="xs" align="flex-start" wrap="nowrap"><ShieldAlert size={16} color="var(--warning)" /><Text size="xs" c="var(--warning)">{t(scope === "all" ? "settings.webServer.allInterfacesWarning" : "settings.webServer.networkWarning")}</Text></Group>}
+            </Stack>
+          </Collapse>
+        </Box>
+
+        <Stack gap="sm">
+          <Stack gap={2}>
+            <Text fw={600} size="sm" c="var(--on-surface)">{t("settings.webServer.securityTitle")}</Text>
+            <Text size="xs" c="var(--settings-muted)">{t("settings.webServer.securityDescription")}</Text>
+          </Stack>
+          <div className="settings-form-grid">
+            <TextInput label={t("settings.webServer.adminUsername")} value={adminUsername} onChange={(event) => edit({ adminUsername: event.currentTarget.value })} />
+            <PasswordInput label={t("settings.webServer.adminPassword")} value={adminPassword} onChange={(event) => edit({ adminPassword: event.currentTarget.value })} placeholder={t("settings.webServer.passwordUnchanged")} />
+          </div>
+        </Stack>
       </Stack>
-      <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm" mt="sm">
-        <TextInput label={t("settings.webServer.adminUsername")} value={adminUsername} onChange={(event) => edit({ adminUsername: event.currentTarget.value })} />
-        <PasswordInput label={t("settings.webServer.adminPassword")} value={adminPassword} onChange={(event) => edit({ adminPassword: event.currentTarget.value })} placeholder={t("settings.webServer.passwordUnchanged")} />
-      </SimpleGrid>
-    </Card>
+    </SettingsSection>
   );
 }

@@ -307,8 +307,8 @@
   --primary: var(--accent);
   --on-primary: #ffffff;
   --primary-dim: color-mix(in srgb, var(--accent) 72%, var(--bg-primary) 28%);
-  --primary-gradient-start: color-mix(in srgb, var(--accent) 85%, #fff 15%);
-  --primary-gradient-end: color-mix(in srgb, var(--accent) 72%, #000 28%);
+  --primary-gradient-start: var(--primary);
+  --primary-gradient-end: var(--primary);
   --inverse-surface: #0c0e10;
   --inverse-on-surface: #e8edf2;
   --inverse-on-surface-variant: #9aa4af;
@@ -380,8 +380,8 @@
   --surface-container-high: color-mix(in srgb, var(--bg-tertiary) 92%, #0f172a 8%);
   --surface-container-highest: color-mix(in srgb, var(--bg-tertiary) 70%, var(--border) 30%);
   --primary-dim: color-mix(in srgb, var(--primary) 72%, #1e293b 28%);
-  --primary-gradient-start: color-mix(in srgb, var(--primary) 82%, #fef3c7 18%);
-  --primary-gradient-end: color-mix(in srgb, var(--primary) 54%, #8b5cf6 46%);
+  --primary-gradient-start: var(--primary);
+  --primary-gradient-end: var(--primary);
   --interactive-focus-ring: color-mix(in srgb, var(--primary) 28%, transparent);
   --interactive-hover-bg: color-mix(in srgb, var(--surface-container-high) 78%, var(--primary) 22%);
   --interactive-active-bg: color-mix(in srgb, var(--surface-container-highest) 74%, var(--primary) 26%);
@@ -396,8 +396,8 @@
   --surface-container-high: #edf3fa;
   --surface-container-highest: #e2eaf4;
   --primary-dim: color-mix(in srgb, var(--primary) 76%, #0f172a 24%);
-  --primary-gradient-start: color-mix(in srgb, var(--primary) 78%, #dbeafe 22%);
-  --primary-gradient-end: color-mix(in srgb, #0f172a 20%, var(--warning) 80%);
+  --primary-gradient-start: var(--primary);
+  --primary-gradient-end: var(--primary);
   --interactive-focus-ring: color-mix(in srgb, var(--primary) 18%, transparent);
   --interactive-hover-bg: color-mix(in srgb, var(--surface-container-high) 84%, var(--primary) 16%);
   --interactive-active-bg: color-mix(in srgb, var(--surface-container-highest) 84%, var(--primary) 16%);
@@ -413,8 +413,8 @@
   --surface-container-high: #f5f5f7;
   --surface-container-highest: #ebebf0;
   --primary-dim: color-mix(in srgb, var(--primary) 72%, #ffffff 28%);
-  --primary-gradient-start: color-mix(in srgb, var(--primary) 80%, #ffffff 20%);
-  --primary-gradient-end: color-mix(in srgb, var(--primary) 60%, #0a84ff 40%);
+  --primary-gradient-start: var(--primary);
+  --primary-gradient-end: var(--primary);
   --interactive-focus-ring: color-mix(in srgb, var(--primary) 22%, transparent);
   --interactive-hover-bg: color-mix(in srgb, var(--surface-container-high) 88%, var(--primary) 12%);
   --interactive-active-bg: color-mix(in srgb, var(--surface-container-highest) 86%, var(--primary) 14%);
@@ -429,8 +429,8 @@
   --surface-container-high: #f2f4f7;
   --surface-container-highest: #e8ebef;
   --primary-dim: color-mix(in srgb, var(--primary) 72%, #ffffff 28%);
-  --primary-gradient-start: color-mix(in srgb, var(--primary) 78%, #ffffff 22%);
-  --primary-gradient-end: color-mix(in srgb, var(--primary) 60%, #1f8eff 40%);
+  --primary-gradient-start: var(--primary);
+  --primary-gradient-end: var(--primary);
   --interactive-focus-ring: color-mix(in srgb, var(--primary) 20%, transparent);
   --interactive-hover-bg: color-mix(in srgb, var(--surface-container-high) 88%, var(--primary) 12%);
   --interactive-active-bg: color-mix(in srgb, var(--surface-container-highest) 86%, var(--primary) 14%);
@@ -445,8 +445,8 @@
   --surface-container-high: #f6f3ed;
   --surface-container-highest: #eeeae1;
   --primary-dim: color-mix(in srgb, var(--primary) 70%, #fdfcf9 30%);
-  --primary-gradient-start: color-mix(in srgb, var(--primary) 80%, #ffffff 20%);
-  --primary-gradient-end: color-mix(in srgb, var(--primary) 60%, #c4861a 40%);
+  --primary-gradient-start: var(--primary);
+  --primary-gradient-end: var(--primary);
   --interactive-focus-ring: color-mix(in srgb, var(--primary) 22%, transparent);
   --interactive-hover-bg: color-mix(in srgb, var(--surface-container-high) 88%, var(--primary) 12%);
   --interactive-active-bg: color-mix(in srgb, var(--surface-container-highest) 86%, var(--primary) 14%);
@@ -461,8 +461,8 @@
   --surface-container-high: #f7f7f8;
   --surface-container-highest: #ededef;
   --primary-dim: color-mix(in srgb, var(--primary) 70%, #ffffff 30%);
-  --primary-gradient-start: color-mix(in srgb, var(--primary) 80%, #ffffff 20%);
-  --primary-gradient-end: color-mix(in srgb, var(--primary) 60%, #3a3a3c 40%);
+  --primary-gradient-start: var(--primary);
+  --primary-gradient-end: var(--primary);
   --interactive-focus-ring: color-mix(in srgb, var(--primary) 18%, transparent);
   --interactive-hover-bg: color-mix(in srgb, var(--surface-container-high) 90%, var(--primary) 10%);
   --interactive-active-bg: color-mix(in srgb, var(--surface-container-highest) 88%, var(--primary) 12%);
@@ -475,7 +475,7 @@
   --surface-container-low: color-mix(in srgb, var(--bg-secondary) 95%, white 5%);
   --surface-container-high: color-mix(in srgb, var(--bg-tertiary) 92%, var(--border) 8%);
   --surface-container-highest: color-mix(in srgb, var(--bg-tertiary) 76%, var(--border) 24%);
-  --on-surface-variant: color-mix(in srgb, var(--text-secondary) 82%, var(--text-primary) 18%);
+  --on-surface-variant: color-mix(in srgb, var(--text-secondary) 45%, var(--text-muted) 55%);
   --interactive-hover-bg: color-mix(in srgb, var(--surface-container-highest) 84%, var(--primary) 16%);
   --interactive-active-bg: color-mix(in srgb, var(--surface-container-highest) 74%, var(--primary) 26%);
   --interactive-selected-bg: color-mix(in srgb, var(--surface-container-highest) 60%, var(--primary) 40%);

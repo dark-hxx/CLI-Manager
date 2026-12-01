@@ -5,12 +5,10 @@ import {
   Badge,
   Box,
   Button,
-  Card,
   Group,
   NumberInput,
   SegmentedControl,
   Select,
-  SimpleGrid,
   Slider,
   Stack,
   Switch,
@@ -151,7 +149,7 @@ function TerminalColorSetting({
   };
 
   return (
-    <Box className="border-b border-border px-3 py-3 last:border-b-0">
+    <div className="settings-flat-list-row">
       <Box className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <Box className="min-w-0 flex-1">
           <Text size="xs" fw={600} c="var(--on-surface)">
@@ -163,21 +161,20 @@ function TerminalColorSetting({
             </Text>
           )}
         </Box>
-        <Box className="grid w-full max-w-[324px] shrink-0 grid-cols-[44px_116px_minmax(0,1fr)] items-center gap-2 sm:w-[324px]">
-          <TextInput
-            type="color"
-            value={pickerValue}
-            onChange={(event) => {
-              const next = event.currentTarget.value;
-              setDraft(next);
-              scheduleCommit(next);
-            }}
-            onBlur={() => commit()}
-            w={44}
-            size="xs"
-            aria-label={pickerAriaLabel}
-            styles={{ input: { cursor: "pointer", height: 30, padding: 3 } }}
-          />
+        <Box className="grid w-full max-w-[312px] shrink-0 grid-cols-[32px_108px_minmax(0,1fr)] items-center gap-2 sm:w-[312px]">
+          <span className="settings-color-swatch-input">
+            <input
+              type="color"
+              value={pickerValue}
+              onChange={(event) => {
+                const next = event.currentTarget.value;
+                setDraft(next);
+                scheduleCommit(next);
+              }}
+              onBlur={() => commit()}
+              aria-label={pickerAriaLabel}
+            />
+          </span>
           <TextInput
             value={draft}
             onChange={(event) => setDraft(event.currentTarget.value.trim())}
@@ -187,7 +184,7 @@ function TerminalColorSetting({
             }}
             placeholder={fallbackColor}
             size="xs"
-            w={116}
+            w={108}
             aria-label={hexAriaLabel}
             aria-invalid={invalid}
             styles={{ input: { fontFamily: "var(--font-ui-mono)", fontSize: 12 } }}
@@ -210,7 +207,7 @@ function TerminalColorSetting({
           )}
         </Box>
       </Box>
-    </Box>
+    </div>
   );
 }
 
@@ -739,63 +736,64 @@ export function ThemeSettingsPage() {
         </Button>
       </Group>
 
-      <Stack gap="xs">
-        {shellProfilesForPlatform.length === 0 && (
-          <Card className="border border-dashed border-border bg-surface-container-lowest" p="sm" radius="lg">
-            <Text size="xs" c="var(--on-surface-variant)">
-              {shellScanLoading
-                ? text("正在扫描终端类型...", "Scanning terminal types...")
-                : text("尚无扫描结果，可点击重新扫描。", "No scan results yet. Click Rescan.")}
-            </Text>
-          </Card>
-        )}
-        {shellProfilesForPlatform.map((profile) => (
-          <Card key={profile.id} className="border border-border bg-surface-container-lowest" p="sm" radius="lg">
-            <Group justify="space-between" align="center" gap="md" wrap="nowrap">
-              <Box style={{ minWidth: 0 }}>
-                <Group gap="xs" wrap="nowrap">
-                  <Text size="xs" fw={600} c="var(--on-surface)" truncate>
-                    {profile.label}
-                  </Text>
-                  <Badge size="xs" variant="light" color={profile.detected || profile.kind === "custom" ? "green" : "gray"}>
-                    {profile.detected || profile.kind === "custom" ? text("可用", "Available") : text("未检测到", "Missing")}
-                  </Badge>
-                  {profile.kind === "custom" && (
-                    <Badge size="xs" variant="light" color="blue">
-                      {text("自定义", "Custom")}
+      {shellProfilesForPlatform.length === 0 ? (
+        <div className="settings-empty-box">
+          <Text size="xs" c="var(--on-surface-variant)">
+            {shellScanLoading
+              ? text("正在扫描终端类型...", "Scanning terminal types...")
+              : text("尚无扫描结果，可点击重新扫描。", "No scan results yet. Click Rescan.")}
+          </Text>
+        </div>
+      ) : (
+        <div className="settings-flat-list">
+          {shellProfilesForPlatform.map((profile) => (
+            <div key={profile.id} className="settings-flat-list-row">
+              <Group justify="space-between" align="center" gap="md" wrap="nowrap">
+                <Box style={{ minWidth: 0 }}>
+                  <Group gap="xs" wrap="nowrap">
+                    <Text size="xs" fw={600} c="var(--on-surface)" truncate>
+                      {profile.label}
+                    </Text>
+                    <Badge size="xs" variant="light" color={profile.detected || profile.kind === "custom" ? "green" : "gray"}>
+                      {profile.detected || profile.kind === "custom" ? text("可用", "Available") : text("未检测到", "Missing")}
                     </Badge>
+                    {profile.kind === "custom" && (
+                      <Badge size="xs" variant="light" color="blue">
+                        {text("自定义", "Custom")}
+                      </Badge>
+                    )}
+                  </Group>
+                  <Text mt={4} size="xs" c="var(--text-muted)" className="font-mono" style={{ overflowWrap: "anywhere" }}>
+                    {profile.command}
+                  </Text>
+                </Box>
+                <Group gap="xs" wrap="nowrap">
+                  {profile.kind === "custom" && (
+                    <ActionIcon
+                      variant="subtle"
+                      color="red"
+                      size="sm"
+                      aria-label={text("删除自定义终端", "Delete custom shell")}
+                      onClick={() => removeShellProfile(profile.id)}
+                    >
+                      <Trash2 size={14} strokeWidth={1.8} />
+                    </ActionIcon>
                   )}
+                  <Switch
+                    color="cliPrimary"
+                    checked={profile.enabled}
+                    disabled={!profile.detected && profile.kind !== "custom"}
+                    onChange={(event) => updateShellProfile(profile.id, { enabled: event.currentTarget.checked })}
+                    aria-label={profile.enabled ? text("禁用终端类型", "Disable terminal type") : text("启用终端类型", "Enable terminal type")}
+                  />
                 </Group>
-                <Text mt={4} size="xs" c="var(--text-muted)" className="font-mono" style={{ overflowWrap: "anywhere" }}>
-                  {profile.command}
-                </Text>
-              </Box>
-              <Group gap="xs" wrap="nowrap">
-                {profile.kind === "custom" && (
-                  <ActionIcon
-                    variant="subtle"
-                    color="red"
-                    size="sm"
-                    aria-label={text("删除自定义终端", "Delete custom shell")}
-                    onClick={() => removeShellProfile(profile.id)}
-                  >
-                    <Trash2 size={14} strokeWidth={1.8} />
-                  </ActionIcon>
-                )}
-                <Switch
-                  color="cliPrimary"
-                  checked={profile.enabled}
-                  disabled={!profile.detected && profile.kind !== "custom"}
-                  onChange={(event) => updateShellProfile(profile.id, { enabled: event.currentTarget.checked })}
-                  aria-label={profile.enabled ? text("禁用终端类型", "Disable terminal type") : text("启用终端类型", "Enable terminal type")}
-                />
               </Group>
-            </Group>
-          </Card>
-        ))}
-      </Stack>
+            </div>
+          ))}
+        </div>
+      )}
 
-      <Card className="border border-border bg-surface-container-lowest" p="sm" radius="lg">
+      <div className="settings-subpanel">
         <Stack gap="sm">
           <Text size="xs" fw={600} c="var(--on-surface)">
             {text("添加自定义终端", "Add Custom Shell")}
@@ -833,7 +831,7 @@ export function ThemeSettingsPage() {
             {text("仅保存名称和可执行文件路径；自定义启动参数仍请放在项目启动命令中。", "Only name and executable path are saved. Put custom startup arguments in the project startup command.")}
           </Text>
         </Stack>
-      </Card>
+      </div>
     </Stack>
   );
 
@@ -986,120 +984,120 @@ export function ThemeSettingsPage() {
               }
             />
 
-            <Box className="overflow-hidden rounded-xl border border-border bg-surface-container-lowest">
-              <Box className="border-b border-border bg-surface-container-low px-3 py-2.5">
+            <div className="settings-flat-list">
+              <div className="settings-flat-list-header">
                 <Text size="sm" fw={600} c="var(--on-surface)">
                   {t("settings.terminal.colorGroupTitle")}
                 </Text>
                 <Text mt={3} size="xs" c="var(--on-surface-variant)">
                   {t("settings.terminal.colorGroupDescription")}
                 </Text>
-              </Box>
-              <Stack gap={0}>
-                <TerminalColorSetting
-                  value={terminalTextColor}
-                  fallbackColor={defaultTerminalTextColor}
-                  label={t("settings.terminal.textColor")}
-                  pickerAriaLabel={t("settings.terminal.textColorPicker")}
-                  hexAriaLabel={t("settings.terminal.textColorHex")}
-                  description={t("settings.terminal.textColorDefaultHint")}
-                  invalidDescription={t("settings.terminal.textColorInvalid")}
-                  restoreLabel={t("settings.terminal.restoreThemeColor")}
-                  onCommit={(value) => void update("terminalTextColor", value)}
-                />
+              </div>
+              <TerminalColorSetting
+                value={terminalTextColor}
+                fallbackColor={defaultTerminalTextColor}
+                label={t("settings.terminal.textColor")}
+                pickerAriaLabel={t("settings.terminal.textColorPicker")}
+                hexAriaLabel={t("settings.terminal.textColorHex")}
+                description={t("settings.terminal.textColorDefaultHint")}
+                invalidDescription={t("settings.terminal.textColorInvalid")}
+                restoreLabel={t("settings.terminal.restoreThemeColor")}
+                onCommit={(value) => void update("terminalTextColor", value)}
+              />
 
-                <TerminalColorSetting
-                  value={terminalTuiUserColor}
-                  fallbackColor={defaultTerminalTextColor}
-                  label={t("settings.terminal.tuiUserColor")}
-                  pickerAriaLabel={t("settings.terminal.tuiUserColorPicker")}
-                  hexAriaLabel={t("settings.terminal.tuiUserColorHex")}
-                  invalidDescription={t("settings.terminal.textColorInvalid")}
-                  restoreLabel={t("settings.terminal.restoreNativeColor")}
-                  onCommit={(value) => void update("terminalTuiUserColor", value)}
-                />
+              <TerminalColorSetting
+                value={terminalTuiUserColor}
+                fallbackColor={defaultTerminalTextColor}
+                label={t("settings.terminal.tuiUserColor")}
+                pickerAriaLabel={t("settings.terminal.tuiUserColorPicker")}
+                hexAriaLabel={t("settings.terminal.tuiUserColorHex")}
+                invalidDescription={t("settings.terminal.textColorInvalid")}
+                restoreLabel={t("settings.terminal.restoreNativeColor")}
+                onCommit={(value) => void update("terminalTuiUserColor", value)}
+              />
 
-                <TerminalColorSetting
-                  value={terminalTuiAssistantColor}
-                  fallbackColor={defaultTerminalTextColor}
-                  label={t("settings.terminal.tuiAssistantColor")}
-                  pickerAriaLabel={t("settings.terminal.tuiAssistantColorPicker")}
-                  hexAriaLabel={t("settings.terminal.tuiAssistantColorHex")}
-                  invalidDescription={t("settings.terminal.textColorInvalid")}
-                  restoreLabel={t("settings.terminal.restoreNativeColor")}
-                  onCommit={(value) => void update("terminalTuiAssistantColor", value)}
-                />
-              </Stack>
-            </Box>
+              <TerminalColorSetting
+                value={terminalTuiAssistantColor}
+                fallbackColor={defaultTerminalTextColor}
+                label={t("settings.terminal.tuiAssistantColor")}
+                pickerAriaLabel={t("settings.terminal.tuiAssistantColorPicker")}
+                hexAriaLabel={t("settings.terminal.tuiAssistantColorHex")}
+                invalidDescription={t("settings.terminal.textColorInvalid")}
+                restoreLabel={t("settings.terminal.restoreNativeColor")}
+                onCommit={(value) => void update("terminalTuiAssistantColor", value)}
+              />
+            </div>
 
-            <Select<string>
-              label={text("默认 Shell", "Default Shell")}
-              value={shellSelectValue}
-              onChange={(value) => {
-                if (value) void update("defaultShell", value);
-              }}
-              data={shellOptions}
-              allowDeselect={false}
-              size="xs"
-              aria-label={text("默认 Shell", "Default Shell")}
-            />
+            <div className="settings-form-grid">
+              <Select<string>
+                label={text("默认 Shell", "Default Shell")}
+                value={shellSelectValue}
+                onChange={(value) => {
+                  if (value) void update("defaultShell", value);
+                }}
+                data={shellOptions}
+                allowDeselect={false}
+                size="xs"
+                aria-label={text("默认 Shell", "Default Shell")}
+              />
 
-            <Select<UnsplitBehavior>
-              label={text("取消分屏行为", "Unsplit Behavior")}
-              value={unsplitBehavior}
-              onChange={(value) => {
-                if (value) void update("unsplitBehavior", value);
-              }}
-              data={unsplitOptions}
-              allowDeselect={false}
-              size="xs"
-              aria-label={text("取消分屏行为", "Unsplit Behavior")}
-              description={text("影响 Unsplit 时当前 Pane 内终端的处理方式。", "Controls how terminals in the current Pane are handled when unsplitting.")}
-            />
+              <Select<UnsplitBehavior>
+                label={text("取消分屏行为", "Unsplit Behavior")}
+                value={unsplitBehavior}
+                onChange={(value) => {
+                  if (value) void update("unsplitBehavior", value);
+                }}
+                data={unsplitOptions}
+                allowDeselect={false}
+                size="xs"
+                aria-label={text("取消分屏行为", "Unsplit Behavior")}
+                description={text("影响 Unsplit 时当前 Pane 内终端的处理方式。", "Controls how terminals in the current Pane are handled when unsplitting.")}
+              />
 
-            <Select<CloseBehavior>
-              label={t("settings.general.closeBehavior")}
-              value={closeBehavior}
-              onChange={(value) => {
-                if (value) void update("closeBehavior", value);
-              }}
-              data={closeBehaviorOptions}
-              allowDeselect={false}
-              size="xs"
-              aria-label={t("settings.general.closeBehavior")}
-              description={t("settings.general.closeBehaviorDescription")}
-            />
+              <Select<CloseBehavior>
+                label={t("settings.general.closeBehavior")}
+                value={closeBehavior}
+                onChange={(value) => {
+                  if (value) void update("closeBehavior", value);
+                }}
+                data={closeBehaviorOptions}
+                allowDeselect={false}
+                size="xs"
+                aria-label={t("settings.general.closeBehavior")}
+                description={t("settings.general.closeBehaviorDescription")}
+              />
 
-            <Select<ExitWithRunningTasksBehavior>
-              label={t("settings.general.exitWithRunningTasks")}
-              value={exitWithRunningTasksBehavior}
-              onChange={(value) => {
-                if (value) void update("exitWithRunningTasksBehavior", value);
-              }}
-              data={exitWithRunningTasksOptions}
-              allowDeselect={false}
-              size="xs"
-              aria-label={t("settings.general.exitWithRunningTasks")}
-              description={t("settings.general.exitWithRunningTasksDescription")}
-            />
+              <Select<ExitWithRunningTasksBehavior>
+                label={t("settings.general.exitWithRunningTasks")}
+                value={exitWithRunningTasksBehavior}
+                onChange={(value) => {
+                  if (value) void update("exitWithRunningTasksBehavior", value);
+                }}
+                data={exitWithRunningTasksOptions}
+                allowDeselect={false}
+                size="xs"
+                aria-label={t("settings.general.exitWithRunningTasks")}
+                description={t("settings.general.exitWithRunningTasksDescription")}
+              />
 
-            <Select<TerminalSessionRestoreMode>
-              label={t("settings.general.terminalSessionRestoreMode")}
-              value={terminalSessionRestoreMode}
-              onChange={(value) => {
-                if (value) void update("terminalSessionRestoreMode", value);
-              }}
-              data={terminalSessionRestoreModeOptions}
-              allowDeselect={false}
-              disabled={!terminalSessionRestoreEnabled}
-              size="xs"
-              aria-label={t("settings.general.terminalSessionRestoreMode")}
-              description={
-                terminalSessionRestoreEnabled
-                  ? t("settings.general.terminalSessionRestoreModeDescription")
-                  : t("settings.general.terminalSessionRestoreModeDisabledHint")
-              }
-            />
+              <Select<TerminalSessionRestoreMode>
+                label={t("settings.general.terminalSessionRestoreMode")}
+                value={terminalSessionRestoreMode}
+                onChange={(value) => {
+                  if (value) void update("terminalSessionRestoreMode", value);
+                }}
+                data={terminalSessionRestoreModeOptions}
+                allowDeselect={false}
+                disabled={!terminalSessionRestoreEnabled}
+                size="xs"
+                aria-label={t("settings.general.terminalSessionRestoreMode")}
+                description={
+                  terminalSessionRestoreEnabled
+                    ? t("settings.general.terminalSessionRestoreModeDescription")
+                    : t("settings.general.terminalSessionRestoreModeDisabledHint")
+                }
+              />
+            </div>
 
             <SettingsRow
               title={t("settings.general.backgroundIncludeFinished")}
@@ -1169,26 +1167,21 @@ export function ThemeSettingsPage() {
                 />
             </SettingsRow>
 
-            <Card className="border border-border bg-surface-container-lowest" p="sm" radius="lg">
-              <Group justify="space-between" align="center" gap="md" wrap="nowrap">
-                <Box>
-                  <Text size="xs" c="var(--on-surface-variant)">
-                    {text("批量启动分组 Pane", "Batch Launch Group Panes")}
-                  </Text>
-                  <Text mt={4} size="xs" c="var(--text-muted)">
-                    {text("启用后，点击分组启动按钮时，同一分组的终端将放在同个 Pane 中（多标签），不同分组会创建到不同 Pane。嵌套分组按根目录区分。", "When enabled, group launch puts terminals from the same group in one Pane as tabs; different groups open in separate Panes. Nested groups are split by root directory.")}
-                  </Text>
-                </Box>
-                <Switch
-                  color="cliPrimary"
-                  checked={batchLaunchGroupInPane}
-                  onChange={(event) => void update("batchLaunchGroupInPane", event.currentTarget.checked)}
-                  aria-label={batchLaunchGroupInPane ? text("关闭批量启动分组 Pane", "Disable batch group Panes") : text("开启批量启动分组 Pane", "Enable batch group Panes")}
-                />
-              </Group>
-              {batchLaunchGroupInPane && (
-                <Group mt="sm" justify="space-between" align="center">
-                  <Text size="xs" c="var(--on-surface-variant)">
+            <SettingsRow
+              title={text("批量启动分组 Pane", "Batch Launch Group Panes")}
+              description={text("启用后，点击分组启动按钮时，同一分组的终端将放在同个 Pane 中（多标签），不同分组会创建到不同 Pane。嵌套分组按根目录区分。", "When enabled, group launch puts terminals from the same group in one Pane as tabs; different groups open in separate Panes. Nested groups are split by root directory.")}
+            >
+              <Switch
+                color="cliPrimary"
+                checked={batchLaunchGroupInPane}
+                onChange={(event) => void update("batchLaunchGroupInPane", event.currentTarget.checked)}
+                aria-label={batchLaunchGroupInPane ? text("关闭批量启动分组 Pane", "Disable batch group Panes") : text("开启批量启动分组 Pane", "Enable batch group Panes")}
+              />
+            </SettingsRow>
+            {batchLaunchGroupInPane && (
+              <div className="settings-subpanel">
+                <Group justify="space-between" align="center" gap="sm" wrap="wrap">
+                  <Text size="xs" fw={500} c="var(--on-surface)">
                     {text("分屏方向", "Split Direction")}
                   </Text>
                   <SegmentedControl<BatchLaunchPaneDirection>
@@ -1203,8 +1196,8 @@ export function ThemeSettingsPage() {
                     aria-label={text("批量启动分屏方向", "Batch launch split direction")}
                   />
                 </Group>
-              )}
-            </Card>
+              </div>
+            )}
             <SettingsRow
               title={t("settings.general.projectScopedTerminalView")}
               description={t("settings.general.projectScopedTerminalViewDescription")}
@@ -1248,10 +1241,7 @@ export function ThemeSettingsPage() {
           onToggle={() => toggleSection("paneMarker")}
         >
           <Stack gap="md">
-            <Group justify="space-between" align="center" gap="md" wrap="nowrap">
-              <Text size="xs" c="var(--on-surface-variant)">
-                {t("settings.terminal.paneMarker.enabled")}
-              </Text>
+            <SettingsRow title={t("settings.terminal.paneMarker.enabled")}>
               <Switch
                 color="cliPrimary"
                 checked={terminalPaneMarker.enabled}
@@ -1262,7 +1252,7 @@ export function ThemeSettingsPage() {
                     : "settings.terminal.paneMarker.enableAria"
                 )}
               />
-            </Group>
+            </SettingsRow>
 
             <fieldset
               disabled={!terminalPaneMarker.enabled}
@@ -1270,8 +1260,8 @@ export function ThemeSettingsPage() {
               className="m-0 min-w-0 border-0 p-0"
             >
               <Stack gap="md">
-                <SimpleGrid
-                  cols={{ base: 1, sm: 2 }}
+                <div
+                  className="settings-choice-grid"
                   role="group"
                   aria-label={t("settings.terminal.paneMarker.styleAria")}
                 >
@@ -1288,21 +1278,19 @@ export function ThemeSettingsPage() {
                       onSelect={() => updatePaneMarker("style", style)}
                     />
                   ))}
-                </SimpleGrid>
+                </div>
 
-                <SimpleGrid cols={{ base: 1, sm: 3 }}>
+                <div className="settings-pane-color-grid">
                   {PANE_MARKER_PREVIEW_COLOR_OPTIONS.map(([key, labelKey]) => {
                     const selected = paneMarkerPreviewColorKey === key;
                     return (
                       <Stack
                         key={key}
-                        gap={6}
-                        className="rounded-lg border p-2 transition-colors"
+                        gap={8}
+                        className="rounded-lg border p-2.5 transition-colors"
                         style={{
-                          borderColor: selected ? "var(--primary)" : "var(--border)",
-                          background: selected
-                            ? "color-mix(in srgb, var(--primary) 8%, var(--surface-container-low))"
-                            : "transparent",
+                          borderColor: selected ? "var(--settings-selected-line)" : "var(--settings-card-border)",
+                          background: selected ? "var(--settings-selected)" : "var(--settings-control-bg)",
                         }}
                       >
                         <UnstyledButton
@@ -1313,31 +1301,30 @@ export function ThemeSettingsPage() {
                         >
                           <Text
                             size="xs"
-                            fw={selected ? 600 : 400}
-                            c={selected ? "var(--primary)" : "var(--on-surface-variant)"}
+                            fw={selected ? 600 : 500}
+                            c={selected ? "var(--primary)" : "var(--on-surface)"}
                           >
                             {t(labelKey)}
                           </Text>
                           {selected && <Check size={13} strokeWidth={2.5} aria-hidden="true" />}
                         </UnstyledButton>
                         <Group gap="xs" wrap="nowrap">
-                          <TextInput
-                            type="color"
-                            value={terminalPaneMarker[key]}
-                            onPointerDown={() => setPaneMarkerPreviewColorKey(key)}
-                            onFocus={() => setPaneMarkerPreviewColorKey(key)}
-                            onChange={(event) => updatePaneMarker(key, event.currentTarget.value.toUpperCase())}
-                            w={52}
-                            size="xs"
-                            aria-label={t(`${labelKey}Aria`)}
-                            styles={{ input: { cursor: "pointer", padding: 4 } }}
-                          />
-                          <Text size="xs" ff="monospace">{terminalPaneMarker[key]}</Text>
+                          <span className="settings-color-swatch-input">
+                            <input
+                              type="color"
+                              value={terminalPaneMarker[key]}
+                              onPointerDown={() => setPaneMarkerPreviewColorKey(key)}
+                              onFocus={() => setPaneMarkerPreviewColorKey(key)}
+                              onChange={(event) => updatePaneMarker(key, event.currentTarget.value.toUpperCase())}
+                              aria-label={t(`${labelKey}Aria`)}
+                            />
+                          </span>
+                          <Text size="xs" ff="var(--font-ui-mono)">{terminalPaneMarker[key]}</Text>
                         </Group>
                       </Stack>
                     );
                   })}
-                </SimpleGrid>
+                </div>
               </Stack>
             </fieldset>
           </Stack>
@@ -1358,15 +1345,14 @@ export function ThemeSettingsPage() {
           onToggle={() => toggleSection("themes")}
         >
           <Stack gap="md">
-            <SegmentedControl<TerminalThemeLibraryMode>
-              value={themeLibraryMode}
-              onChange={handleThemeLibraryModeChange}
-              data={themeLibraryOptions}
-              color="cliPrimary"
-              fullWidth
-              aria-label={text("终端主题分组", "Terminal theme group")}
-            />
-            <Group align="flex-end" justify="space-between" gap="md">
+            <Group justify="space-between" align="center" gap="sm" wrap="wrap">
+              <SegmentedControl<TerminalThemeLibraryMode>
+                value={themeLibraryMode}
+                onChange={handleThemeLibraryModeChange}
+                data={themeLibraryOptions}
+                color="cliPrimary"
+                aria-label={text("终端主题分组", "Terminal theme group")}
+              />
               <TextInput
                 value={query}
                 onChange={(event) => setQuery(event.currentTarget.value)}
@@ -1405,14 +1391,25 @@ export function ThemeSettingsPage() {
           onToggle={() => toggleSection("previewTheme")}
         >
           <Stack gap="md">
-            <SegmentedControl<TerminalPreviewThemeMode>
-              value={previewThemeMode}
-              onChange={handlePreviewThemeModeChange}
-              data={previewThemeModeOptions}
-              color="cliPrimary"
-              fullWidth
-              aria-label={text("预览主题模式", "Preview theme mode")}
-            />
+            <Group justify="space-between" align="center" gap="sm" wrap="wrap">
+              <SegmentedControl<TerminalPreviewThemeMode>
+                value={previewThemeMode}
+                onChange={handlePreviewThemeModeChange}
+                data={previewThemeModeOptions}
+                color="cliPrimary"
+                aria-label={text("预览主题模式", "Preview theme mode")}
+              />
+              {previewThemeMode !== "follow" && (
+                <TextInput
+                  value={previewThemeQuery}
+                  onChange={(event) => setPreviewThemeQuery(event.currentTarget.value)}
+                  placeholder={text("搜索主题...", "Search themes...")}
+                  size="xs"
+                  w={220}
+                  aria-label={text("预览主题搜索", "Preview theme search")}
+                />
+              )}
+            </Group>
             {previewThemeMode === "follow" ? (
               <Text size="xs" c="var(--text-muted)">
                 {text(
@@ -1421,25 +1418,13 @@ export function ThemeSettingsPage() {
                 )}
               </Text>
             ) : (
-              <>
-                <Group align="flex-end" justify="space-between" gap="md">
-                  <TextInput
-                    value={previewThemeQuery}
-                    onChange={(event) => setPreviewThemeQuery(event.currentTarget.value)}
-                    placeholder={text("搜索主题...", "Search themes...")}
-                    size="xs"
-                    w={220}
-                    aria-label={text("预览主题搜索", "Preview theme search")}
-                  />
-                </Group>
-                <TerminalThemePresetGrid
-                  groups={previewThemeGroups}
-                  isSelected={(preset) => preset.id === terminalPreviewThemeName}
-                  onSelect={(preset) => {
-                    void update("terminalPreviewThemeName", preset.id);
-                  }}
-                />
-              </>
+              <TerminalThemePresetGrid
+                groups={previewThemeGroups}
+                isSelected={(preset) => preset.id === terminalPreviewThemeName}
+                onSelect={(preset) => {
+                  void update("terminalPreviewThemeName", preset.id);
+                }}
+              />
             )}
           </Stack>
         </CollapsibleSettingsSection>

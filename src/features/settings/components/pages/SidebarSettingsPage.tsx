@@ -4,9 +4,7 @@ import {
   Badge,
   Box,
   Button,
-  Card,
   Group,
-  SimpleGrid,
   Stack,
   Switch,
   Text,
@@ -16,7 +14,7 @@ import {
 import { DndContext, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
 import { SortableContext, arrayMove, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { ArrowDown, ArrowUp, GripVertical } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, GripVertical } from "lucide-react";
 import type { CSSProperties, ReactNode } from "react";
 import {
   SYSTEM_RESOURCE_CARD_KEYS,
@@ -158,27 +156,26 @@ function SortableStatsCardRow({
 
   return (
     <div ref={setNodeRef} style={style}>
-      <Card className="border border-border bg-surface-container-lowest" p="sm" radius="lg">
-        <Group justify="space-between" align="center" gap="md" wrap="nowrap">
-          <Group gap="xs" wrap="nowrap" style={{ minWidth: 0 }}>
-            <Tooltip label={dragLabel} withArrow>
-              <ActionIcon
-                variant="subtle"
-                color="gray"
-                size="sm"
-                aria-label={dragLabel}
-                style={{ cursor: isDragging ? "grabbing" : "grab", touchAction: "none" }}
-                {...attributes}
-                {...listeners}
-              >
-                <GripVertical size={14} />
-              </ActionIcon>
-            </Tooltip>
-            {title}
-          </Group>
-          {actions}
+      <div className="settings-sortable-row" data-dragging={isDragging ? "true" : undefined}>
+        <Group gap="xs" wrap="nowrap" style={{ minWidth: 0 }}>
+          <Tooltip label={dragLabel} withArrow>
+            <ActionIcon
+              variant="subtle"
+              color="gray"
+              size="sm"
+              className="settings-sortable-handle"
+              aria-label={dragLabel}
+              style={{ cursor: isDragging ? "grabbing" : "grab", touchAction: "none" }}
+              {...attributes}
+              {...listeners}
+            >
+              <GripVertical size={14} />
+            </ActionIcon>
+          </Tooltip>
+          {title}
         </Group>
-      </Card>
+        {actions}
+      </div>
     </div>
   );
 }
@@ -287,30 +284,23 @@ export function SidebarSettingsPage() {
     <Stack gap="md">
       <SettingsSection title={t("settings.sidebar.behavior")} {...sectionToggleProps("behavior")}>
         <Stack gap="md">
-          <Card className="border border-primary bg-surface-container-low" p="md" radius="lg">
-            <Group justify="space-between" align="center" gap="md" wrap="nowrap">
-              <Box>
-                <Text size="sm" fw={600} c="var(--on-surface)">
-                  {t("settings.general.compactMode")}
-                </Text>
-                <Text mt={4} size="xs" c="var(--text-muted)">
-                  {t("settings.general.compactModeDescription")}
-                </Text>
-              </Box>
-              <Switch
-                color="cliPrimary"
-                checked={viewMode === "compact"}
-                onChange={(event) => void update("viewMode", event.currentTarget.checked ? "compact" : "standard")}
-                aria-label={viewMode === "compact" ? t("settings.general.closeCompactMode") : t("settings.general.openCompactMode")}
-              />
-            </Group>
-          </Card>
+          <SettingsRow
+            title={t("settings.general.compactMode")}
+            description={t("settings.general.compactModeDescription")}
+          >
+            <Switch
+              color="cliPrimary"
+              checked={viewMode === "compact"}
+              onChange={(event) => void update("viewMode", event.currentTarget.checked ? "compact" : "standard")}
+              aria-label={viewMode === "compact" ? t("settings.general.closeCompactMode") : t("settings.general.openCompactMode")}
+            />
+          </SettingsRow>
 
           <Stack gap="xs">
-            <Text size="xs" c="var(--on-surface-variant)">
+            <Text size="xs" fw={500} c="var(--on-surface-variant)">
               {t("settings.general.sidebarDensity")}
             </Text>
-            <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="xs">
+            <div className="settings-choice-grid">
               {SIDEBAR_DENSITY_OPTIONS.map((opt) => {
                 const active = sidebarDensity === opt.value;
                 return (
@@ -323,18 +313,25 @@ export function SidebarSettingsPage() {
                     aria-pressed={active}
                     w="100%"
                   >
-                    <Stack gap={4} style={{ minWidth: 0, padding: "6px 10px 4px" }}>
-                      <Text size="sm" fw={600} c={active ? "var(--on-surface)" : "var(--on-surface-variant)"}>
-                        {t(opt.labelKey)}
-                      </Text>
-                      <Text size="xs" lh={1.45} c="var(--text-muted)" style={{ whiteSpace: "normal", overflowWrap: "anywhere" }}>
-                        {t(opt.descriptionKey)}
-                      </Text>
-                    </Stack>
+                    <Group justify="space-between" align="flex-start" gap="sm" wrap="nowrap">
+                      <Stack gap={3} style={{ minWidth: 0, flex: 1 }}>
+                        <Text size="sm" fw={600} c="var(--on-surface)">
+                          {t(opt.labelKey)}
+                        </Text>
+                        <Text size="xs" lh={1.45} c="var(--settings-muted)" style={{ whiteSpace: "normal", overflowWrap: "anywhere" }}>
+                          {t(opt.descriptionKey)}
+                        </Text>
+                      </Stack>
+                      {active && (
+                        <span className="settings-palette-check" aria-hidden="true">
+                          <Check size={11} strokeWidth={2.5} />
+                        </span>
+                      )}
+                    </Group>
                   </UnstyledButton>
                 );
               })}
-            </SimpleGrid>
+            </div>
           </Stack>
 
           <SettingsRow
@@ -401,7 +398,7 @@ export function SidebarSettingsPage() {
 
       <SettingsSection title={t("settings.sidebar.panelSkin")} {...sectionToggleProps("panelSkin")}>
         <Stack gap="md">
-          <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="xs">
+          <div className="settings-skin-grid">
             {SIDE_PANEL_SKIN_OPTIONS.map((option) => {
               const active = terminalSidePanelSkin === option.value;
               return (
@@ -419,41 +416,48 @@ export function SidebarSettingsPage() {
                     align="flex-start"
                     gap="sm"
                     wrap="nowrap"
-                    style={{ minWidth: 0, padding: "2px 6px 1px" }}
+                    style={{ minWidth: 0 }}
                   >
-                    <Box style={{ minWidth: 0 }}>
+                    <Box style={{ minWidth: 0, flex: 1 }}>
                       <Text
                         size="sm"
                         fw={600}
-                        c={active ? "var(--on-surface)" : "var(--on-surface-variant)"}
-                        style={{ whiteSpace: "normal", overflowWrap: "anywhere", lineHeight: 1.25 }}
+                        c="var(--on-surface)"
+                        style={{ whiteSpace: "normal", overflowWrap: "anywhere", lineHeight: 1.3 }}
                       >
                         {t(option.labelKey)}
                       </Text>
                       <Text
-                        mt={4}
+                        mt={3}
                         size="xs"
-                        lh={1.55}
-                        c={active ? "var(--on-surface-variant)" : "var(--text-muted)"}
+                        lh={1.45}
+                        c="var(--settings-muted)"
                         style={{ whiteSpace: "normal", overflowWrap: "anywhere" }}
                       >
                         {t(option.descriptionKey)}
                       </Text>
                     </Box>
-                    <Group gap={3} wrap="nowrap" aria-hidden="true">
-                      {option.swatches.map((color) => (
-                        <span
-                          key={color}
-                          className="h-4 w-4 rounded-full border border-border"
-                          style={{ backgroundColor: color }}
-                        />
-                      ))}
+                    <Group gap={6} wrap="nowrap" align="center">
+                      <Group gap={3} wrap="nowrap" aria-hidden="true">
+                        {option.swatches.map((color) => (
+                          <span
+                            key={color}
+                            className="h-3.5 w-3.5 rounded-full border border-border"
+                            style={{ backgroundColor: color }}
+                          />
+                        ))}
+                      </Group>
+                      {active && (
+                        <span className="settings-palette-check" aria-hidden="true">
+                          <Check size={11} strokeWidth={2.5} />
+                        </span>
+                      )}
                     </Group>
                   </Group>
                 </UnstyledButton>
               );
             })}
-          </SimpleGrid>
+          </div>
         </Stack>
       </SettingsSection>
 
@@ -476,7 +480,7 @@ export function SidebarSettingsPage() {
             onDragEnd={handleStatsCardDragEnd}
           >
             <SortableContext items={orderedStatsCardOptions.map((option) => option.key)} strategy={verticalListSortingStrategy}>
-              <Stack gap="xs">
+              <div className="settings-sortable-list">
                 {orderedStatsCardOptions.map((option, index) => {
                   const label = t(option.labelKey);
                   const isFirst = index === 0;
@@ -487,17 +491,17 @@ export function SidebarSettingsPage() {
                       id={option.key}
                       dragLabel={t("settings.sidebar.dragStatsCard", { item: label })}
                       title={
-                        <Text size="xs" c="var(--on-surface-variant)" style={{ minWidth: 0 }}>
+                        <Text size="sm" fw={500} c="var(--on-surface)" style={{ minWidth: 0 }}>
                           {label}
                         </Text>
                       }
                       actions={
                         <Group gap="xs" wrap="nowrap">
-                          <Group gap={4} wrap="nowrap">
+                          <Group gap={2} wrap="nowrap" className="settings-sortable-arrows">
                             <Tooltip label={t("settings.sidebar.moveStatsCardUp", { item: label })} withArrow>
                               <ActionIcon
                                 variant="subtle"
-                                color="cliPrimary"
+                                color="gray"
                                 size="sm"
                                 disabled={isFirst}
                                 onClick={() => moveStatsCard(option.key, -1)}
@@ -509,7 +513,7 @@ export function SidebarSettingsPage() {
                             <Tooltip label={t("settings.sidebar.moveStatsCardDown", { item: label })} withArrow>
                               <ActionIcon
                                 variant="subtle"
-                                color="cliPrimary"
+                                color="gray"
                                 size="sm"
                                 disabled={isLast}
                                 onClick={() => moveStatsCard(option.key, 1)}
@@ -534,12 +538,13 @@ export function SidebarSettingsPage() {
                     />
                   );
                 })}
-              </Stack>
+              </div>
             </SortableContext>
           </DndContext>
-          <Group justify="flex-end">
+          <Group justify="flex-end" gap="xs">
             <Button
               variant="subtle"
+              color="gray"
               size="xs"
               onClick={resetStatsCardOrder}
             >
@@ -584,7 +589,7 @@ export function SidebarSettingsPage() {
             onDragEnd={handleResourceCardDragEnd}
           >
             <SortableContext items={orderedResourceCardOptions.map((option) => option.key)} strategy={verticalListSortingStrategy}>
-              <Stack gap="xs">
+              <div className="settings-sortable-list">
                 {orderedResourceCardOptions.map((option, index) => {
                   const label = t(option.labelKey);
                   const isFirst = index === 0;
@@ -595,17 +600,17 @@ export function SidebarSettingsPage() {
                       id={option.key}
                       dragLabel={t("settings.sidebar.dragResourceCard", { item: label })}
                       title={
-                        <Text size="xs" c="var(--on-surface-variant)" style={{ minWidth: 0 }}>
+                        <Text size="sm" fw={500} c="var(--on-surface)" style={{ minWidth: 0 }}>
                           {label}
                         </Text>
                       }
                       actions={
                         <Group gap="xs" wrap="nowrap">
-                          <Group gap={4} wrap="nowrap">
+                          <Group gap={2} wrap="nowrap" className="settings-sortable-arrows">
                             <Tooltip label={t("settings.sidebar.moveResourceCardUp", { item: label })} withArrow>
                               <ActionIcon
                                 variant="subtle"
-                                color="cliPrimary"
+                                color="gray"
                                 size="sm"
                                 disabled={isFirst}
                                 onClick={() => moveResourceCard(option.key, -1)}
@@ -617,7 +622,7 @@ export function SidebarSettingsPage() {
                             <Tooltip label={t("settings.sidebar.moveResourceCardDown", { item: label })} withArrow>
                               <ActionIcon
                                 variant="subtle"
-                                color="cliPrimary"
+                                color="gray"
                                 size="sm"
                                 disabled={isLast}
                                 onClick={() => moveResourceCard(option.key, 1)}
@@ -642,12 +647,13 @@ export function SidebarSettingsPage() {
                     />
                   );
                 })}
-              </Stack>
+              </div>
             </SortableContext>
           </DndContext>
-          <Group justify="flex-end">
+          <Group justify="flex-end" gap="xs">
             <Button
               variant="subtle"
+              color="gray"
               size="xs"
               onClick={resetResourceCardOrder}
             >
@@ -674,30 +680,28 @@ export function SidebarSettingsPage() {
 
       <SettingsSection title={t("settings.general.toolbar")} {...sectionToggleProps("toolbar")}>
         <Stack gap="sm">
-          <Text size="xs" fw={600} c="var(--on-surface-variant)" mt="xs">
+          <Text size="xs" fw={600} c="var(--on-surface-variant)">
             {t("settings.general.terminalToolbar")}
           </Text>
-          <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="xs">
+          <div className="settings-toggle-grid">
             {TERMINAL_TOOLBAR_OPTIONS.map((option) => (
-              <Card key={option.key} className="border border-border bg-surface-container-lowest" p="sm" radius="lg">
-                <Group justify="space-between" align="center" gap="md" wrap="nowrap">
-                  <Text size="xs" c="var(--on-surface-variant)">
-                    {t(option.labelKey)}
-                  </Text>
-                  <Switch
-                    color="cliPrimary"
-                    checked={terminalToolbarVisibility[option.key]}
-                    onChange={(event) => updateToolbarVisibility(option.key, event.currentTarget.checked)}
-                    aria-label={
-                      terminalToolbarVisibility[option.key]
-                        ? t("settings.general.toolbar.hide", { item: t(option.labelKey) })
-                        : t("settings.general.toolbar.show", { item: t(option.labelKey) })
-                    }
-                  />
-                </Group>
-              </Card>
+              <div key={option.key} className="settings-toggle-cell">
+                <span className="settings-toggle-cell-label">
+                  {t(option.labelKey)}
+                </span>
+                <Switch
+                  color="cliPrimary"
+                  checked={terminalToolbarVisibility[option.key]}
+                  onChange={(event) => updateToolbarVisibility(option.key, event.currentTarget.checked)}
+                  aria-label={
+                    terminalToolbarVisibility[option.key]
+                      ? t("settings.general.toolbar.hide", { item: t(option.labelKey) })
+                      : t("settings.general.toolbar.show", { item: t(option.labelKey) })
+                  }
+                />
+              </div>
             ))}
-          </SimpleGrid>
+          </div>
         </Stack>
       </SettingsSection>
     </Stack>

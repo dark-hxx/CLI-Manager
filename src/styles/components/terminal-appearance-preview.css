@@ -11,17 +11,18 @@
   .terminal-settings-preview-sidebar { display: block; position: sticky; top: 20px; grid-column: 2; grid-row: 1; }
 }
 
-.terminal-appearance-preview { min-width: 0; padding-block: 12px; }
+.terminal-appearance-preview { min-width: 0; padding-block: 4px; }
 .terminal-appearance-caption { display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px; font-size: var(--settings-meta, 12px); }
 .terminal-appearance-caption strong { font-weight: 600; color: var(--on-surface); overflow-wrap: anywhere; }
 .terminal-appearance-caption > span { color: var(--on-surface-variant); }
 .terminal-appearance-window {
   min-width: 0;
   overflow: hidden;
-  border: 1px solid var(--settings-line);
+  border: 1px solid var(--settings-card-border);
   border-radius: 10px;
   background: var(--appearance-background);
   color: var(--appearance-foreground);
+  box-shadow: var(--settings-card-shadow);
 }
 .terminal-appearance-titlebar {
   display: flex;

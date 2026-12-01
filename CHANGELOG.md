@@ -13,6 +13,26 @@
 
 - 修复新建、编辑及克隆项目弹框中「环境变量（JSON）」字段旁 `?` 帮助浮层无法点击复制的问题（#299）：鼠标移向「复制」按钮跨越间距或触发焦点切换时不再立即收起，支持悬停延迟关闭、点击 `?` 固定展开/再次点击或外部点击收起、键盘聚焦展开及 `Escape` 关闭并将焦点还回触发按钮；并修复「环境变量（JSON）」标签与 `?` 图标垂直未对齐的问题。
 
+### 设置页视觉改版（首期）
+
+- **全局壳层与 Linear / Raycast 极简精致风视觉底座（全 19 页生效）**：
+  - 重构 `.settings-scope` 明暗双模式 5 级表面色阶、3 级低噪细边框与轻卡片投影，修正浅色模式下导航底色亮于画布、大面积高饱和淡蓝选中态及说明文字对比度偏深（`themes.css` `--on-surface-variant`）的问题，并使 `AppMantineThemeProvider` 的 `fontSizes.sm` 与 `--settings-font` 对齐。
+  - 为 `SettingsLayout` / `SettingsTopBar` 保持右侧全宽流体填充（配 `clamp(24px, 3vw, 40px)` 响应式留白），顶栏补齐底部分隔微线，消除全屏下左右两侧出现大片空白的问题，同时避免 `应用主题` 分段控件「跟随系统」文字换行；同步更新 `.trellis/spec/frontend/settings-visual-contracts.md` 视觉契约。
+  - 左侧导航（`SettingsNav` / `SettingsModal`）在不改变 `SETTINGS_TAB_ORDER` 顺序的前提下划分为 5 个逻辑分组并新增顶部本地搜索过滤框（支持 `Escape` 优先清空搜索词，保留 `MCP 与 Skills` 未保存离开拦截）；`SettingsIcons` 中的 `NavTile` 重构为 Raycast 低饱和微透色块 + 细描边 + 自适应符号（`classic` 保留单色线性图标，首页图标不变）。
+  - 新增自适应 `auto-fill` 与基于 `@container settings-page` 的 `.settings-palette-grid`、`.settings-skin-grid`、`.settings-choice-grid`、`.settings-toggle-grid`、`.settings-sortable-list` 等纯 CSS 布局类，既修复 `SimpleGrid type="container"` 在常规窗口宽度下导致 2 列网格塌陷的问题，又支持全屏宽屏自动扩展为多列排布。
+- **首期 6 个纯界面设置页精修（零业务逻辑改动）**：
+  - **通用（`GeneralSettingsPage` / `DataStorageSection`）**：12 套浅/深色调色板升级为微缩 UI 预览卡，界面字号滑块与字色拾色器收拢为紧凑 `SettingsRow`，数据存储区迁入标准 `SettingsSection` 与 `.settings-subpanel` 容器。
+  - **侧边栏（`SidebarSettingsPage`）与终端信息栏（`TerminalStatusBarSettingsPage`）**：取消「精简模式」双层蓝框嵌套，恢复标准 `SettingsRow`；「侧栏密度」与「侧边面板皮肤」改为 2 列选择卡；「终端工具栏」10 项开关改为 2 列紧凑网格；统计/监控/终端信息栏拖拽列表改用轻量分隔行。
+  - **快捷键（`ShortcutSettingsPage`）**：合并零碎单控分组，按键绑定改为分组内扁平分隔行与立体感 `Kbd` 键帽。
+  - **开发者（`DeveloperSettingsPage`）与关于（`AboutSection`）**：统一开关前置图标微底徽章与 Linux 诊断代码块；重构关于页头部、更新卡片、2 列资源外链与作者卡，并修正暗色主题下更新下载按钮使用 `--on-primary` 前景色。
+  - **按钮配色遵循主题令牌**：移除 `themes.css`、`focus-controls.css` 与 `notifications-actions.css` 中 `saas-analytics-dashboard` / `investment-platform` 等遗留双色渐变主按钮样式及硬编码白色前景色（覆盖供应商页「新增供应商」「已保存」等 `.native-provider-control--primary` 与通用 `.ui-btn-primary` / `.ui-primary-action` / `.ui-worktree-prompt-action-primary` 按钮），统一改为严格遵循当前主题的 `--primary` / `--on-primary` / `--accent-hover`，并使 `.settings-scope` 内的 `.native-provider-control` 控件外观对齐设置页标准尺寸与边框。
+- **第 2 期批次 1（5 个高频设置页界面重塑，零业务逻辑改动）**：
+  - **终端（`ThemeSettingsPage` / `TerminalThemePresetGrid` / `TerminalBackgroundSection`）**：终端颜色组与 Shell 扫描列表迁入 `.settings-flat-list` + `.settings-color-swatch-input` 统一拾色器；5 项行为选择器改用 2 列 `.settings-form-grid`；批量分屏与背景设置消除嵌套 `<Card>` 并采用 `.settings-subpanel` 与 `.settings-bg-controls-grid` 紧凑排布；终端主题卡顶部新增微型命令行预览条并按 `auto-fill` 铺满行宽，预览分段开关与搜索框同行并列。
+  - **命令模板（`TemplateSettingsPage`）**：左右面板统一采用 `.settings-template-panel` 与微底线顶栏，模板图标与命令/副标题改用等宽紧凑规格，作用域选择器收拢入 `.settings-form-grid`。
+  - **同步（`SyncSettingsPage`）**：明文警告与旧蓝/黄硬编码提示迁移为语义低噪 `.settings-callout`，备份方式迁入标准 `SettingsRow`，WebDAV 表单改用 `.settings-form-grid`，云端快照列表改用 `SettingsSection` + `.settings-flat-list`，并修正「撤销最近一次恢复」按钮宽度。
+  - **远程连接（`WebServerSettingsSection` / `WebDeviceSettingsSection` / `WebMobileAccess`）**：移除 `bg-primary/5 border-primary/25` 蓝底卡片与手动分割线，迁移至标准 `SettingsSection`、`.settings-form-grid`、`.settings-disclosure-trigger` 与语义 `.settings-callout`，并统一二维码白底容器圆角边框。
+  - **历史会话（`HistorySourceSettingsPage`）**：智能标题、目录备份与各 CLI 来源统一迁入 `SettingsSection`、`.settings-form-grid`、`.settings-subpanel` 与自适应 `.settings-card-grid` + `.settings-source-card`。
+
 ## [V1.5.3] - 2026-11-27
 
 ### 版本信息

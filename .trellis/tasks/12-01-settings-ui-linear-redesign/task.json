@@ -1,0 +1,12 @@
+{
+  "id": "settings-ui-linear-redesign",
+  "name": "settings-ui-linear-redesign",
+  "title": "设置页 Linear / Raycast 极简精致风视觉与布局改版（首期）",
+  "description": "统一重构设置页全局壳层、配色/表面层级 Token、导航与通用原语为 Linear / Raycast 极简精致风，并优先精修纯前端界面、不涉及复杂业务逻辑改动的首期设置页面。",
+  "status": "completed",
+  "dev_type": "frontend",
+  "scope": "settings, styles, themes",
+  "createdAt": "2026-12-01",
+  "branch": "master",
+  "base_branch": "master"
+}

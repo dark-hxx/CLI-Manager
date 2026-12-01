@@ -250,6 +250,40 @@ const SETTINGS_TAB_CONFIG: Record<SettingsTab, SettingsTabConfig> = {
   },
 };
 
+type SettingsNavGroup = "preferences" | "aiExtensions" | "connectionsData" | "workspace" | "system";
+
+const SETTINGS_GROUP_LABELS: Record<SettingsNavGroup, TranslationKey> = {
+  preferences: "settings.nav.group.preferences",
+  aiExtensions: "settings.nav.group.aiExtensions",
+  connectionsData: "settings.nav.group.connectionsData",
+  workspace: "settings.nav.group.workspace",
+  system: "settings.nav.group.system",
+};
+
+const SETTINGS_TAB_GROUP: Record<SettingsTab, SettingsNavGroup> = {
+  general: "preferences",
+  "terminal-theme": "preferences",
+  shortcuts: "preferences",
+  templates: "preferences",
+  "native-providers": "aiExtensions",
+  extensions: "aiExtensions",
+  "model-pricing": "aiExtensions",
+  "cc-connect": "connectionsData",
+  "ssh-hosts": "connectionsData",
+  proxy: "connectionsData",
+  sync: "connectionsData",
+  "history-sources": "connectionsData",
+  hooks: "workspace",
+  statusline: "workspace",
+  sidebar: "workspace",
+  "terminal-status-bar": "workspace",
+  "desktop-pet": "workspace",
+  developer: "system",
+  sponsors: "system",
+  about: "system",
+  "command-suggestions": "preferences",
+};
+
 interface Props {
   open: boolean;
   onClose: () => void;
@@ -354,11 +388,18 @@ export function SettingsModal({ open, onClose, onAfterClose, initialTab, onActiv
 
   if (!mounted) return null;
 
-  const tabs = SETTINGS_TAB_ORDER.map((id) => ({
-    id,
-    label: t(SETTINGS_TAB_CONFIG[id].label),
-    icon: settingsIconStyle === "refined" ? SETTINGS_NAV_ICONS[id] : SETTINGS_TAB_CONFIG[id].icon,
-  }));
+  const tabs = SETTINGS_TAB_ORDER.map((id) => {
+    const config = SETTINGS_TAB_CONFIG[id];
+    const group = SETTINGS_TAB_GROUP[id];
+    return {
+      id,
+      label: t(config.label),
+      icon: settingsIconStyle === "refined" ? SETTINGS_NAV_ICONS[id] : config.icon,
+      group,
+      groupLabel: t(SETTINGS_GROUP_LABELS[group]),
+      keywords: `${t(config.title)} ${t(config.description)}`,
+    };
+  });
   const activeConfig = SETTINGS_TAB_CONFIG[activeTab];
   const activeContent = (() => {
     if (activeTab === "general") return <GeneralSettingsPage />;

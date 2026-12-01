@@ -76,12 +76,14 @@ await build({
 
 const mod = await import(pathToFileURL(file).href);
 
-test('every nav tile is a self-drawn rounded color tile with a glyph', () => {
-  assert.equal(mod.navIconNames.length, 19);
+test('every nav tile is a self-drawn rounded translucent color tile with an adaptive glyph', () => {
+  assert.equal(mod.navIconNames.length, 21);
   for (const name of mod.navIconNames) {
     const html = mod.renderNavIcon(name);
     assert.match(html, /<rect[^>]*rx="6"/, `${name} should own a rounded tile`);
-    assert.match(html, /stroke="#fff"/, `${name} should not inherit currentColor`);
+    assert.match(html, /class="settings-nav-tile"/, `${name} should expose settings-nav-tile styling`);
+    assert.match(html, /--nav-tile-color:/, `${name} should bind its tile tint token`);
+    assert.match(html, /stroke="currentColor"/, `${name} should draw adaptive glyphs`);
     assert.match(html, /aria-hidden="true"/, `${name} should be hidden from AT`);
     assert.ok(/<(path|circle|ellipse)/.test(html), `${name} should contain a glyph`);
   }

@@ -38,7 +38,7 @@ export function WebMobileAccess({ serverUrl, publicAccessUrl, trustedNetwork, pa
       <Button size="xs" disabled={!paired || !reachable || busy} loading={busy} onClick={() => void update(false)}>{t(ticket ? "settings.webMobile.refresh" : "settings.webMobile.create")}</Button>
       {ticket && <Button size="xs" color="red" variant="light" disabled={busy} onClick={() => void update(true)}>{t("settings.webMobile.stop")}</Button>}
     </Group>
-    {ticket && remaining > 0 && <div style={{ background: "white", padding: 12, width: "fit-content" }}><QRCodeSVG value={ticket.url} size={192} title={t("settings.webMobile.title")} /></div>}
+    {ticket && remaining > 0 && <div className="w-fit rounded-lg border border-border bg-white p-3"><QRCodeSVG value={ticket.url} size={192} title={t("settings.webMobile.title")} /></div>}
     {ticket && <Text size="xs">{remaining > 0 ? t("settings.webMobile.expiry", { seconds: remaining }) : t("settings.webMobile.expired")}</Text>}
     {error && <Text size="xs" c="red" role="alert">{t("settings.webMobile.failed")}</Text>}
   </Stack>;

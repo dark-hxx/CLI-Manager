@@ -390,13 +390,14 @@
 }
 
 .ui-btn-primary {
-  background-image: linear-gradient(135deg, var(--primary-gradient-start), var(--primary-gradient-end));
-  color: #fff;
+  background-image: none;
+  background-color: var(--primary);
+  color: var(--on-primary);
 }
 
 .ui-btn-primary:hover {
-  filter: brightness(1.04);
-  color: #fff;
+  background-color: var(--accent-hover, var(--primary));
+  color: var(--on-primary);
 }
 
 .ui-btn-outline {
@@ -488,8 +489,9 @@
 
 .ui-worktree-prompt-action-primary {
   border-color: color-mix(in srgb, var(--primary) 82%, var(--on-surface) 10%);
-  background-image: linear-gradient(135deg, var(--primary-gradient-start), var(--primary-gradient-end));
-  color: #fff;
+  background-image: none;
+  background-color: var(--primary);
+  color: var(--on-primary);
   box-shadow:
     0 8px 18px color-mix(in srgb, var(--primary) 22%, transparent),
     inset 0 0 0 1px color-mix(in srgb, #fff 18%, transparent);
@@ -508,7 +510,8 @@
 }
 
 .ui-worktree-prompt-action-primary:hover:not(:disabled) {
-  color: #fff;
+  background-color: var(--accent-hover, var(--primary));
+  color: var(--on-primary);
 }
 
 .ui-worktree-prompt-action:focus-visible {
@@ -602,8 +605,8 @@
 /* Provider Settings keeps Mantine's control behavior but uses the shared app button language. */
 .native-provider-control {
   border: 0 !important;
-  border-radius: 10px !important;
-  font-weight: 400 !important;
+  border-radius: 8px !important;
+  font-weight: 500 !important;
   box-shadow: none;
   transition:
     background-color var(--animate-duration-fast),
@@ -618,13 +621,14 @@
 }
 
 .native-provider-control--primary {
-  background: linear-gradient(135deg, var(--primary-gradient-start), var(--primary-gradient-end)) !important;
-  color: #fff !important;
+  background: var(--primary) !important;
+  background-image: none !important;
+  color: var(--on-primary) !important;
 }
 
 .native-provider-control--primary:hover:not([data-disabled]):not(:disabled) {
-  filter: brightness(1.04);
-  color: #fff !important;
+  background: var(--accent-hover, var(--primary)) !important;
+  color: var(--on-primary) !important;
 }
 
 .native-provider-control--secondary {
@@ -722,8 +726,9 @@
 }
 
 .ui-segmented-btn[data-active="true"] {
-  background-image: linear-gradient(135deg, var(--primary-gradient-start), var(--primary-gradient-end));
-  color: #fff;
+  background-image: none;
+  background-color: var(--primary);
+  color: var(--on-primary);
 }
 
 .ui-terminal-theme-mode-segmented {
@@ -768,9 +773,10 @@
 
 .ui-icon-action[data-active="true"] {
   border-color: var(--primary);
-  background-image: linear-gradient(135deg, var(--primary-gradient-start), var(--primary-gradient-end));
+  background-image: none;
+  background-color: var(--primary);
   box-shadow: var(--interactive-shadow);
-  color: #fff;
+  color: var(--on-primary);
 }
 
 [data-theme="light"] .ui-icon-action {

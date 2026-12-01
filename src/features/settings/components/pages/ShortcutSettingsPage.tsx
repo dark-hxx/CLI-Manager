@@ -1,6 +1,6 @@
-import { SettingsSection } from "../SettingsPrimitives";
+import { SettingsRow, SettingsSection } from "../SettingsPrimitives";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Badge, Box, Button, Card, Group, Kbd, Stack, Switch, Text } from "@mantine/core";
+import { Badge, Box, Button, Group, Kbd, SegmentedControl, Stack, Switch, Text } from "@mantine/core";
 import {
   DEFAULT_KEYBOARD_SHORTCUTS,
   useSettingsStore,
@@ -137,180 +137,175 @@ export function ShortcutSettingsPage({ searchValue }: ShortcutSettingsPageProps)
 
   return (
     <Stack gap="md">
-      <SettingsSection title={t("settings.shortcuts.terminalKeys")} description={t("settings.shortcuts.terminalKeysDescription")}>
-        <Stack gap="sm">
-          <Group gap="xs" aria-label={t("settings.shortcuts.terminalNewlineAria")}>
-            {TERMINAL_NEWLINE_OPTIONS.map((opt) => {
-              const active = terminalNewlineShortcut === opt.value;
-              return (
-                <Button
-                  key={opt.value}
-                  type="button"
-                  size="xs"
-                  variant={active ? "light" : "default"}
-                  color={active ? "cliPrimary" : "gray"}
-                  onClick={() => {
-                    if (!active) void update("terminalNewlineShortcut", opt.value);
-                  }}
-                  aria-pressed={active}
-                >
-                  {opt.label}
-                </Button>
-              );
-            })}
-          </Group>
+      <SettingsSection title={t("settings.shortcuts.terminalGroup")}>
+        <Stack gap={0}>
+          <SettingsRow
+            title={t("settings.shortcuts.terminalKeys")}
+            description={t("settings.shortcuts.terminalKeysDescription")}
+          >
+            <SegmentedControl
+              size="xs"
+              value={terminalNewlineShortcut}
+              onChange={(value) => {
+                if (value !== terminalNewlineShortcut) {
+                  void update("terminalNewlineShortcut", value as TerminalNewlineShortcut);
+                }
+              }}
+              data={TERMINAL_NEWLINE_OPTIONS}
+              aria-label={t("settings.shortcuts.terminalNewlineAria")}
+            />
+          </SettingsRow>
+
+          <SettingsRow
+            title={t("settings.shortcuts.tabSwitch")}
+            description={
+              currentTabSwitchModifier === null ? (
+                <Stack gap={2}>
+                  <span>{t("settings.shortcuts.tabSwitchDescription")}</span>
+                  <Text size="xs" c="var(--primary)">
+                    {t("settings.shortcuts.customTabSwitch")}
+                  </Text>
+                </Stack>
+              ) : (
+                t("settings.shortcuts.tabSwitchDescription")
+              )
+            }
+          >
+            <Group gap="xs" wrap="wrap">
+              {TAB_SWITCH_OPTIONS.map((opt) => {
+                const active = currentTabSwitchModifier === opt.value;
+                return (
+                  <Button
+                    key={opt.value}
+                    type="button"
+                    size="xs"
+                    variant={active ? "light" : "default"}
+                    color={active ? "cliPrimary" : "gray"}
+                    onClick={() => {
+                      if (!active) updateTabSwitchModifier(opt.value);
+                    }}
+                    aria-pressed={active}
+                  >
+                    {t(opt.labelKey)}
+                  </Button>
+                );
+              })}
+            </Group>
+          </SettingsRow>
         </Stack>
       </SettingsSection>
 
-      <SettingsSection title={t("settings.shortcuts.osc52ClipboardQuery")} description={t("settings.shortcuts.osc52ClipboardQueryDescription")}>
-        <Stack gap="sm">
-          <Switch
-            checked={osc52ClipboardQueryEnabled}
-            onChange={(event) => void update("osc52ClipboardQueryEnabled", event.currentTarget.checked)}
-            label={t(osc52ClipboardQueryEnabled ? "settings.shortcuts.osc52ClipboardOn" : "settings.shortcuts.osc52ClipboardOff")}
-            aria-label={t("settings.shortcuts.osc52ClipboardQueryAria")}
-          />
+      <SettingsSection title={t("settings.shortcuts.clipboardGroup")}>
+        <Stack gap={0}>
+          <SettingsRow
+            title={t("settings.shortcuts.osc52ClipboardQuery")}
+            description={t("settings.shortcuts.osc52ClipboardQueryDescription")}
+          >
+            <Switch
+              color="cliPrimary"
+              checked={osc52ClipboardQueryEnabled}
+              onChange={(event) => void update("osc52ClipboardQueryEnabled", event.currentTarget.checked)}
+              aria-label={t("settings.shortcuts.osc52ClipboardQueryAria")}
+            />
+          </SettingsRow>
+
+          <SettingsRow
+            title={t("settings.shortcuts.osc52Clipboard")}
+            description={t("settings.shortcuts.osc52ClipboardDescription")}
+          >
+            <Switch
+              color="cliPrimary"
+              checked={osc52ClipboardEnabled}
+              onChange={(event) => void update("osc52ClipboardEnabled", event.currentTarget.checked)}
+              aria-label={t("settings.shortcuts.osc52ClipboardAria")}
+            />
+          </SettingsRow>
         </Stack>
       </SettingsSection>
 
-      <SettingsSection title={t("settings.shortcuts.osc52Clipboard")} description={t("settings.shortcuts.osc52ClipboardDescription")}>
-        <Stack gap="sm">
-          <Switch
-            checked={osc52ClipboardEnabled}
-            onChange={(event) => void update("osc52ClipboardEnabled", event.currentTarget.checked)}
-            label={t(osc52ClipboardEnabled ? "settings.shortcuts.osc52ClipboardOn" : "settings.shortcuts.osc52ClipboardOff")}
-            aria-label={t("settings.shortcuts.osc52ClipboardAria")}
-          />
-        </Stack>
-      </SettingsSection>
-
-      <SettingsSection title={t("settings.shortcuts.tabSwitch")} description={t("settings.shortcuts.tabSwitchDescription")}>
-        <Stack gap="sm">
-          <Group gap="xs">
-            {TAB_SWITCH_OPTIONS.map((opt) => {
-              const active = currentTabSwitchModifier === opt.value;
-              return (
-                <Button
-                  key={opt.value}
-                  type="button"
-                  size="xs"
-                  variant={active ? "light" : "default"}
-                  color={active ? "cliPrimary" : "gray"}
-                  onClick={() => {
-                    if (!active) updateTabSwitchModifier(opt.value);
-                  }}
-                  aria-pressed={active}
-                >
-                  {t(opt.labelKey)}
-                </Button>
-              );
-            })}
-          </Group>
-          {currentTabSwitchModifier === null && (
-            <Text size="xs" c="var(--on-surface-variant)">
-              {t("settings.shortcuts.customTabSwitch")}
-            </Text>
-          )}
-        </Stack>
-      </SettingsSection>
-
-      <section className="ui-surface-card rounded-2xl border border-border p-4">
-        <Stack gap="sm">
-          <Group justify="space-between" align="center" gap="md">
-            <Text size="sm" fw={600} c="var(--on-surface)">
-              {t("settings.shortcuts.bindings")}
-            </Text>
-            <Button type="button" size="xs" variant="default" color="gray" onClick={resetDefaults}>
-              {t("settings.shortcuts.resetDefault")}
-            </Button>
-          </Group>
-
-          <Stack gap="xs">
+      <SettingsSection
+        title={t("settings.shortcuts.bindings")}
+        actions={
+          <Button type="button" size="xs" variant="default" onClick={resetDefaults}>
+            {t("settings.shortcuts.resetDefault")}
+          </Button>
+        }
+      >
+        <Stack gap={0}>
           {visibleActions.map((action) => {
             const conflict = conflictMap.get(action);
             const isRecording = recording === action;
             return (
-              <Card
+              <div
                 key={action}
-                className={`border ${conflict ? "border-warning/60" : "border-border"}`}
-                p="sm"
-                radius="lg"
-                style={{
-                  backgroundColor: conflict
-                    ? "color-mix(in srgb, var(--warning) 10%, var(--surface-container-high) 90%)"
-                    : "var(--surface-container-high)",
-                }}
+                className="settings-shortcut-row"
+                data-conflict={conflict ? "true" : undefined}
               >
-                <Group justify="space-between" align="center" gap="md" wrap="nowrap">
-                  <Box className="min-w-0">
-                    <Text size="sm" fw={500} c="var(--on-surface)">
-                      {t(SHORTCUT_LABELS[action])}
+                <Box className="min-w-0 flex-1">
+                  <Text size="sm" fw={500} c="var(--on-surface)">
+                    {t(SHORTCUT_LABELS[action])}
+                  </Text>
+                  {conflict && (
+                    <Text mt={2} size="xs" c="var(--warning)">
+                      {conflict}
                     </Text>
-                    {conflict && (
-                      <Text mt={2} size="xs" c="var(--warning)">
-                        {conflict}
-                      </Text>
-                    )}
-                  </Box>
-                  <Group gap="xs" className="shrink-0">
-                    {isRecording ? (
-                      <>
-                        <Badge color="cliPrimary" variant="filled" className="animate-pulse">
-                          {t("settings.shortcuts.recording")}
-                        </Badge>
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="default"
-                          color="gray"
-                          onClick={() => clearShortcut(action)}
-                        >
-                          {t("settings.shortcuts.clear")}
-                        </Button>
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="subtle"
-                          color="cliPrimary"
-                          onClick={() => setRecording(null)}
-                        >
-                          {t("common.cancel")}
-                        </Button>
-                      </>
-                    ) : (
-                      <>
-                        <Kbd
-                          className="min-w-[108px] text-center"
-                          style={{ color: shortcuts[action].trim() ? "var(--on-surface)" : "var(--on-surface-variant)" }}
-                        >
-                          {shortcuts[action].trim() || t("settings.shortcuts.notSet")}
-                        </Kbd>
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="subtle"
-                          color="cliPrimary"
-                          onClick={() => setRecording(action)}
-                        >
-                          {t("settings.shortcuts.change")}
-                        </Button>
-                      </>
-                    )}
-                  </Group>
+                  )}
+                </Box>
+                <Group gap="xs" className="shrink-0">
+                  {isRecording ? (
+                    <>
+                      <Badge color="cliPrimary" variant="filled" className="animate-pulse">
+                        {t("settings.shortcuts.recording")}
+                      </Badge>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="default"
+                        onClick={() => clearShortcut(action)}
+                      >
+                        {t("settings.shortcuts.clear")}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="subtle"
+                        color="gray"
+                        onClick={() => setRecording(null)}
+                      >
+                        {t("common.cancel")}
+                      </Button>
+                    </>
+                  ) : (
+                    <>
+                      <Kbd
+                        className="settings-kbd"
+                        style={{ color: shortcuts[action].trim() ? "var(--on-surface)" : "var(--settings-muted)" }}
+                      >
+                        {shortcuts[action].trim() || t("settings.shortcuts.notSet")}
+                      </Kbd>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="default"
+                        onClick={() => setRecording(action)}
+                      >
+                        {t("settings.shortcuts.change")}
+                      </Button>
+                    </>
+                  )}
                 </Group>
-              </Card>
+              </div>
             );
           })}
           {visibleActions.length === 0 && (
-            <Card className="border border-dashed border-border bg-surface-container-lowest text-center" p="lg" radius="lg">
-              <Text size="xs" c="var(--on-surface-variant)">
+            <Box py="lg" ta="center">
+              <Text size="xs" c="var(--settings-muted)">
                 {t("settings.shortcuts.noMatches")}
               </Text>
-            </Card>
+            </Box>
           )}
-          </Stack>
         </Stack>
-      </section>
+      </SettingsSection>
     </Stack>
   );
 }

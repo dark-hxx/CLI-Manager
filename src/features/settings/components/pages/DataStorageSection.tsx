@@ -2,9 +2,10 @@ import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { relaunch } from "@tauri-apps/plugin-process";
-import { Alert, Badge, Box, Button, Card, Group, Loader, Stack, Text } from "@mantine/core";
+import { Alert, Badge, Box, Button, Group, Loader, Stack, Text } from "@mantine/core";
 import { AlertTriangle, FolderOpen, HardDrive, Info, RotateCcw } from "lucide-react";
 import { SettingsGlyph } from "../SettingsIcons";
+import { SettingsSection } from "../SettingsPrimitives";
 import { toast } from "sonner";
 import { useI18n, type TranslationKey } from "../../../../shared/i18n/index";
 import { getOsPlatform } from "../../../../shared/platform/shell";
@@ -191,36 +192,23 @@ export function DataStorageSection() {
 
   return (
     <>
-      <section className="ui-surface-card rounded-2xl border border-border p-4">
-        <Stack gap="sm">
-          <Group justify="space-between" align="flex-start" gap="md" wrap="wrap">
-            <Group gap="sm" align="flex-start" wrap="nowrap" style={{ minWidth: 0 }}>
-              <Box mt={2} c="var(--primary)">
-                <SettingsGlyph name="hardDrive" classic={HardDrive} size={18} />
-              </Box>
-              <Box style={{ minWidth: 0 }}>
-                <Text size="sm" fw={600} c="var(--on-surface)">
-                  {t("settings.dataStorage.title")}
-                </Text>
-                <Text mt={3} size="xs" lh={1.55} c="var(--text-muted)">
-                  {t("settings.dataStorage.description")}
-                </Text>
-              </Box>
-            </Group>
-            {status && (
-              <Group gap="xs">
-                <Badge variant="light" color={status.distribution === "portable" ? "teal" : "blue"}>
-                  {distributionLabel}
-                </Badge>
-                <Badge variant="light" color={status.mode === "custom" ? "violet" : "gray"}>
-                  {status.mode === "custom"
-                    ? t("settings.dataStorage.modeCustom")
-                    : t("settings.dataStorage.modeDefault")}
-                </Badge>
-              </Group>
-            )}
+      <SettingsSection
+        title={t("settings.dataStorage.title")}
+        description={t("settings.dataStorage.description")}
+        actions={status && (
+          <Group gap="xs">
+            <Badge variant="light" color={status.distribution === "portable" ? "teal" : "blue"}>
+              {distributionLabel}
+            </Badge>
+            <Badge variant="light" color={status.mode === "custom" ? "violet" : "gray"}>
+              {status.mode === "custom"
+                ? t("settings.dataStorage.modeCustom")
+                : t("settings.dataStorage.modeDefault")}
+            </Badge>
           </Group>
-
+        )}
+      >
+        <Stack gap="sm">
           {loading ? (
             <Group justify="center" py="md">
               <Loader size="sm" />
@@ -231,26 +219,31 @@ export function DataStorageSection() {
             </Alert>
           ) : status ? (
             <>
-              <Card className="border border-border bg-surface-container-lowest" p="sm" radius="lg">
+              <Box className="settings-subpanel">
                 <Stack gap="sm">
-                  <Box>
-                    <Text size="xs" fw={600} c="var(--on-surface-variant)">
-                      {t("settings.dataStorage.currentPath")}
-                    </Text>
-                    <Text mt={4} size="xs" ff="monospace" c="var(--on-surface)" style={{ overflowWrap: "anywhere" }}>
-                      {status.currentDataDir}
-                    </Text>
-                  </Box>
-                  <Box>
+                  <Group gap="xs" align="flex-start" wrap="nowrap">
+                    <Box mt={2} c="var(--settings-muted)">
+                      <SettingsGlyph name="hardDrive" classic={HardDrive} size={15} />
+                    </Box>
+                    <Box style={{ minWidth: 0, flex: 1 }}>
+                      <Text size="xs" fw={600} c="var(--on-surface-variant)">
+                        {t("settings.dataStorage.currentPath")}
+                      </Text>
+                      <Text mt={3} size="xs" ff="monospace" c="var(--on-surface)" style={{ overflowWrap: "anywhere" }}>
+                        {status.currentDataDir}
+                      </Text>
+                    </Box>
+                  </Group>
+                  <Box style={{ borderTop: "1px solid var(--settings-divider)", paddingTop: 10 }}>
                     <Text size="xs" fw={600} c="var(--on-surface-variant)">
                       {t("settings.dataStorage.defaultPath")}
                     </Text>
-                    <Text mt={4} size="xs" ff="monospace" c="var(--text-muted)" style={{ overflowWrap: "anywhere" }}>
+                    <Text mt={3} size="xs" ff="monospace" c="var(--text-muted)" style={{ overflowWrap: "anywhere" }}>
                       {status.defaultDataDir}
                     </Text>
                   </Box>
                 </Stack>
-              </Card>
+              </Box>
 
               {status.lastError && (
                 <Alert color="red" icon={<AlertTriangle size={16} />} title={t("settings.dataStorage.lastErrorTitle")}>
@@ -289,7 +282,7 @@ export function DataStorageSection() {
             </>
           ) : null}
         </Stack>
-      </section>
+      </SettingsSection>
 
       <Dialog
         open={switchRequest !== null}
@@ -308,11 +301,11 @@ export function DataStorageSection() {
           </DialogHeader>
           {switchRequest && (
             <Stack gap="sm">
-              <Card className="border border-border bg-surface-container-lowest" p="sm" radius="lg">
+              <Box className="settings-subpanel">
                 <Text size="xs" ff="monospace" style={{ overflowWrap: "anywhere" }}>
                   {switchRequest.inspection.targetDir}
                 </Text>
-              </Card>
+              </Box>
               {!switchRequest.inspection.writable && (
                 <Alert color="red" icon={<AlertTriangle size={16} />}>
                   {t("settings.dataStorage.error.targetNotWritable")}

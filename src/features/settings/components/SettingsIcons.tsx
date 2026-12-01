@@ -1,4 +1,4 @@
-import type { ComponentType, ReactNode, SVGProps } from "react";
+import type { CSSProperties, ComponentType, ReactNode, SVGProps } from "react";
 import type { LucideIcon } from "lucide-react";
 import { useSettingsStore } from "../../../shared/preferences/settingsStore";
 
@@ -32,8 +32,15 @@ export type SettingsNavIconKey =
   | "command-suggestions"
   | "about";
 
-/** 彩色圆角砖：底色固定，符号固定白色，不参与 currentColor 继承。 */
-function NavTile({ color, size = 18, children, ...rest }: { color: string } & SettingsGlyphProps & { children: ReactNode }) {
+/** Raycast 风格低饱和微透色块：通过 CSS 变量自适应明暗对比度，不参与主色单色染色。 */
+function NavTile({
+  color,
+  size = 18,
+  className,
+  style,
+  children,
+  ...rest
+}: { color: string } & SettingsGlyphProps & { children: ReactNode }) {
   return (
     <svg
       xmlns="http://www.w3.org/2000/svg"
@@ -41,17 +48,16 @@ function NavTile({ color, size = 18, children, ...rest }: { color: string } & Se
       height={size}
       viewBox="0 0 24 24"
       fill="none"
-      stroke="#fff"
-      strokeWidth={1.8}
+      stroke="currentColor"
+      strokeWidth={1.85}
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"
+      className={className ? `settings-nav-tile ${className}` : "settings-nav-tile"}
+      style={{ "--nav-tile-color": color, ...style } as CSSProperties}
       {...rest}
     >
-      <rect x="1" y="1.5" width="22" height="22" rx="6" fill="#000" fillOpacity=".12" stroke="none" />
-      <rect x="1" y="1" width="22" height="22" rx="6" fill={color} stroke="none" />
-      <path d="M7 1.5h10a5.5 5.5 0 0 1 5.5 5.5v3.5c-6 2-15 2-21 0V7A5.5 5.5 0 0 1 7 1.5Z" fill="#fff" fillOpacity=".1" stroke="none" />
-      <rect x="1.5" y="1.5" width="21" height="21" rx="6" stroke="#fff" strokeOpacity=".2" strokeWidth=".75" />
+      <rect x="1.5" y="1.5" width="21" height="21" rx="6" className="settings-nav-tile-bg" />
       {children}
     </svg>
   );
@@ -120,7 +126,7 @@ function TemplatesIcon(props: SettingsGlyphProps) {
 function NativeProvidersIcon(props: SettingsGlyphProps) {
   return (
     <NavTile color="#9561CE" {...props}>
-      <path d="m12 5 6.5 3.5v7L12 19l-6.5-3.5v-7Z" fill="#fff" fillOpacity=".12" />
+      <path d="m12 5 6.5 3.5v7L12 19l-6.5-3.5v-7Z" fill="currentColor" fillOpacity=".14" />
       <path d="m5.5 8.5 6.5 3.7 6.5-3.7M12 12.2V19" />
     </NavTile>
   );
@@ -138,7 +144,7 @@ function ExtensionsIcon(props: SettingsGlyphProps) {
 function ModelPricingIcon(props: SettingsGlyphProps) {
   return (
     <NavTile color="#389F76" {...props}>
-      <ellipse cx="12" cy="7.5" rx="6" ry="2.5" fill="#fff" fillOpacity=".15" />
+      <ellipse cx="12" cy="7.5" rx="6" ry="2.5" fill="currentColor" fillOpacity=".16" />
       <path d="M6 7.5v4c0 1.4 2.7 2.5 6 2.5s6-1.1 6-2.5v-4M6 11.5v4c0 1.4 2.7 2.5 6 2.5s6-1.1 6-2.5v-4" />
     </NavTile>
   );
@@ -157,7 +163,7 @@ function SshHostsIcon(props: SettingsGlyphProps) {
     <NavTile color="#6266BF" {...props}>
       <rect x="5" y="5" width="14" height="14" rx="2.5" />
       <path d="M5 9h14m-11 3 2.5 2L8 16M13 16h3" />
-      <circle cx="8" cy="7" r=".65" fill="#fff" stroke="none" />
+      <circle cx="8" cy="7" r=".65" fill="currentColor" stroke="none" />
     </NavTile>
   );
 }
@@ -165,7 +171,7 @@ function SshHostsIcon(props: SettingsGlyphProps) {
 function ProxyIcon(props: SettingsGlyphProps) {
   return (
     <NavTile color="#2B8A9C" {...props}>
-      <circle cx="12" cy="12" r="6.5" fill="#fff" fillOpacity=".12" />
+      <circle cx="12" cy="12" r="6.5" fill="currentColor" fillOpacity=".14" />
       <path d="M5.5 12h13M12 5.5c1.8 1.8 2.8 4.1 2.8 6.5s-1 4.7-2.8 6.5c-1.8-1.8-2.8-4.1-2.8-6.5s1-4.7 2.8-6.5Z" />
     </NavTile>
   );
@@ -211,11 +217,11 @@ function SidebarIcon(props: SettingsGlyphProps) {
 function DesktopPetIcon(props: SettingsGlyphProps) {
   return (
     <NavTile color="#CF648B" {...props}>
-      <path d="M8.3 13.5 10 12a3 3 0 0 1 4 0l1.7 1.5c2.8 2.5 1 5.5-1.6 4.4a5.5 5.5 0 0 0-4.2 0c-2.6 1.1-4.4-1.9-1.6-4.4Z" fill="#fff" stroke="none" />
-      <ellipse cx="6.5" cy="10.2" rx="1.4" ry="1.8" fill="#fff" stroke="none" transform="rotate(-25 6.5 10.2)" />
-      <ellipse cx="10" cy="7.3" rx="1.4" ry="1.9" fill="#fff" stroke="none" />
-      <ellipse cx="14" cy="7.3" rx="1.4" ry="1.9" fill="#fff" stroke="none" />
-      <ellipse cx="17.5" cy="10.2" rx="1.4" ry="1.8" fill="#fff" stroke="none" transform="rotate(25 17.5 10.2)" />
+      <path d="M8.3 13.5 10 12a3 3 0 0 1 4 0l1.7 1.5c2.8 2.5 1 5.5-1.6 4.4a5.5 5.5 0 0 0-4.2 0c-2.6 1.1-4.4-1.9-1.6-4.4Z" fill="currentColor" stroke="none" />
+      <ellipse cx="6.5" cy="10.2" rx="1.4" ry="1.8" fill="currentColor" stroke="none" transform="rotate(-25 6.5 10.2)" />
+      <ellipse cx="10" cy="7.3" rx="1.4" ry="1.9" fill="currentColor" stroke="none" />
+      <ellipse cx="14" cy="7.3" rx="1.4" ry="1.9" fill="currentColor" stroke="none" />
+      <ellipse cx="17.5" cy="10.2" rx="1.4" ry="1.8" fill="currentColor" stroke="none" transform="rotate(25 17.5 10.2)" />
     </NavTile>
   );
 }
@@ -231,8 +237,7 @@ function DeveloperIcon(props: SettingsGlyphProps) {
 function SponsorsIcon(props: SettingsGlyphProps) {
   return (
     <NavTile color="#D46A81" {...props}>
-      <path d="M12 18.5 5.9 12.4a4 4 0 0 1 5.7-5.6l.4.4.4-.4a4 4 0 0 1 5.7 5.6Z" fill="#fff" stroke="none" />
-      <path d="M7 9a1.6 1.6 0 0 1 2-1" stroke={"#D46A81"} strokeOpacity=".45" strokeWidth="1.3" />
+      <path d="M12 18.5 5.9 12.4a4 4 0 0 1 5.7-5.6l.4.4.4-.4a4 4 0 0 1 5.7 5.6Z" fill="currentColor" fillOpacity=".2" />
     </NavTile>
   );
 }
@@ -240,9 +245,9 @@ function SponsorsIcon(props: SettingsGlyphProps) {
 function AboutIcon(props: SettingsGlyphProps) {
   return (
     <NavTile color="#3989D7" {...props}>
-      <circle cx="12" cy="12" r="7" fill="#fff" fillOpacity=".12" />
+      <circle cx="12" cy="12" r="7" fill="currentColor" fillOpacity=".14" />
       <path d="M11 11h1v5M10.5 16h3" />
-      <circle cx="12" cy="8" r="1" fill="#fff" stroke="none" />
+      <circle cx="12" cy="8" r="1" fill="currentColor" stroke="none" />
     </NavTile>
   );
 }
@@ -272,7 +277,7 @@ function CommandSuggestionsIcon(props: SettingsGlyphProps) {
   return (
     <NavTile color="#BB8939" {...props}>
       <path d="m6 8 3.5 3.5L6 15M11.5 16h5" />
-      <path d="m16 4 1.1 3.1L20 8.2l-2.9 1.1L16 12l-1-2.7-3-1.1 3-1.1Z" fill="#fff" stroke="none" />
+      <path d="m16 4 1.1 3.1L20 8.2l-2.9 1.1L16 12l-1-2.7-3-1.1 3-1.1Z" fill="currentColor" stroke="none" />
     </NavTile>
   );
 }
