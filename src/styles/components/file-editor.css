@@ -11,6 +11,11 @@
   opacity: 0.75;
 }
 
+.ui-file-explorer-list {
+  /* The border belongs to the root menu trigger and stays outside the scrolling rows. */
+  border-bottom: clamp(28px, 6vh, 48px) solid transparent;
+}
+
 .ui-file-drag-preview {
   position: fixed;
   top: 0;

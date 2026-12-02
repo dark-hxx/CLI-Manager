@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -9,6 +10,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { getMaterialFileIcon, getMaterialFolderIcon } from "@baybreezy/file-extension-icon";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -426,19 +428,17 @@ function FileNode({
 }) {
   const { t } = useI18n();
   const project = useFileExplorerStore((s) => s.project);
-  const expandedPaths = useFileExplorerStore((s) => s.expandedPaths);
   const toggleDir = useFileExplorerStore((s) => s.toggleDir);
   const expandCompactDirChain = useFileExplorerStore((s) => s.expandCompactDirChain);
   const collapseDir = useFileExplorerStore((s) => s.collapseDir);
-  const selected = useFileExplorerStore((s) => s.selectedEntries);
   const selectEntry = useFileExplorerStore((s) => s.selectEntry);
   const busy = useFileExplorerStore((s) => s.mutationBusy);
   const isDir = entry.kind === "directory";
   const { suffixParts, leaf: displayEntry, chainPaths } = isDir
     ? collectCompactDirectoryChain(entry)
     : { suffixParts: [], leaf: entry, chainPaths: [entry.path] };
-  const isOpen = isDir && expandedPaths.has(displayEntry.path);
-  const isChainExpanded = isDir && chainPaths.some((path) => expandedPaths.has(path));
+  const isOpen = useFileExplorerStore((s) => isDir && s.expandedPaths.has(displayEntry.path));
+  const isSelected = useFileExplorerStore((s) => s.selectedEntries.some((item) => item.path === displayEntry.path));
   const isManuallyIgnored = isDir && ignoreState.ignoredPaths.has(entry.path);
   // Issue #227：紧凑目录链两端都要判定——`src/` 只含一个被忽略的 `generated/` 时
   // 会合并成一行，此时链头正常而链尾被忽略。
@@ -504,7 +504,7 @@ function FileNode({
       <div>
         <div
           className="ui-file-tree-row flex w-full items-center gap-1.5 rounded px-1 py-1 text-left text-[12px]"
-          data-selected={selected.some((item) => item.path === displayEntry.path) ? "true" : "false"}
+          data-selected={isSelected}
           data-ignored={isIgnored ? "true" : "false"}
           data-file-tree-path={displayEntry.path}
           style={{ paddingLeft }}
@@ -534,8 +534,8 @@ function FileNode({
             role="button"
             tabIndex={0}
             className="ui-file-tree-row flex w-full items-center gap-1.5 rounded px-1 py-1 text-left text-[12px]"
-            aria-pressed={selected.some((item) => item.path === displayEntry.path)}
-            data-selected={selected.some((item) => item.path === displayEntry.path) ? "true" : "false"}
+            aria-pressed={isSelected}
+            data-selected={isSelected}
             data-ignored={isIgnored ? "true" : "false"}
             data-file-tree-path={displayEntry.path}
             data-file-drop-target-path={displayEntry.kind === "directory" ? displayEntry.path : parentPath(displayEntry.path)}
@@ -543,7 +543,7 @@ function FileNode({
             style={{ paddingLeft }}
             onContextMenu={(event) => {
               event.stopPropagation();
-              if (!selected.some((item) => item.path === displayEntry.path)) selectEntry(displayEntry);
+              if (!isSelected) selectEntry(displayEntry);
             }}
             onKeyDown={(event) => {
               onFileKeyDown(event, displayEntry);
@@ -628,7 +628,8 @@ function FileNode({
               ) : (
                 <ContextMenuItem onSelect={() => {
                   ignoreState.ignorePath(entry.path);
-                  if (isChainExpanded) collapseDir(entry.path);
+                  const { expandedPaths } = useFileExplorerStore.getState();
+                  if (chainPaths.some((path) => expandedPaths.has(path))) collapseDir(entry.path);
                 }}>
                   <ChevronRight size={13} /> {t("files.menu.ignore")}
                 </ContextMenuItem>
@@ -666,7 +667,7 @@ function FileNode({
   );
 }
 
-function FileTreeRows({
+const FileTreeRows = memo(function FileTreeRows({
   entries,
   depth,
   getDisplayStatus,
@@ -757,7 +758,7 @@ function FileTreeRows({
       ))}
     </div>
   );
-}
+});
 
 export function FileExplorerSidebar({ mode = "sidebar", onClosePanel, onBackToProjects }: FileExplorerSidebarProps) {
   const { t } = useI18n();
@@ -776,7 +777,9 @@ export function FileExplorerSidebar({ mode = "sidebar", onClosePanel, onBackToPr
   const searchResults = useFileExplorerStore((s) => s.searchResults);
   const contentSearchResults = useFileExplorerStore((s) => s.contentSearchResults);
   const searchLoading = useFileExplorerStore((s) => s.searchLoading);
-  const openFiles = useFileExplorerStore((s) => s.openFiles);
+  const dirtyFilePathList = useFileExplorerStore(useShallow((s) =>
+    s.openFiles.filter((file) => file.content !== file.savedContent).map((file) => file.path)
+  ));
   const gitChanges = useFileExplorerStore((s) => s.gitChanges);
   const clipboard = useFileExplorerStore((s) => s.clipboard);
   const closeProject = useFileExplorerStore((s) => s.closeProject);
@@ -898,10 +901,6 @@ export function FileExplorerSidebar({ mode = "sidebar", onClosePanel, onBackToPr
 
   const visibleRows = hasSearchQuery && searchMode === "files" ? searchResults : tree;
   const gitChangeByPath = useMemo(() => new Map(gitChanges.map((change) => [change.path, change])), [gitChanges]);
-  const dirtyFilePathList = useMemo(
-    () => openFiles.filter((file) => file.content !== file.savedContent).map((file) => file.path),
-    [openFiles]
-  );
   const dirtyFilePaths = useMemo(
     () => new Set(dirtyFilePathList),
     [dirtyFilePathList]
@@ -974,7 +973,7 @@ export function FileExplorerSidebar({ mode = "sidebar", onClosePanel, onBackToPr
   }, [dirtyFilePathList, dirtyFilePaths, gitChangeByPath, gitChanges, t]);
   const getGitChange = useCallback((path: string): GitFileChange | null => gitChangeByPath.get(path) ?? null, [gitChangeByPath]);
 
-  const openInput = (action: InputAction) => {
+  const openInput = useCallback((action: InputAction) => {
     if (action.kind === "rename") {
       setInputAction(null);
       setRenamingAction(action);
@@ -982,7 +981,7 @@ export function FileExplorerSidebar({ mode = "sidebar", onClosePanel, onBackToPr
     }
     setInputAction(action);
     setInputValue("");
-  };
+  }, []);
 
   const cancelRename = useCallback(() => {
     setRenamingAction(null);
@@ -1102,6 +1101,8 @@ export function FileExplorerSidebar({ mode = "sidebar", onClosePanel, onBackToPr
     return createSelectedTerminalDragPayload(source.project, source.entries);
   }, []);
 
+  const dragPreviewLabel = useCallback((source: SelectedFileDragSource) =>
+    source.entries.length > 1 ? t("files.batch.selected", { count: source.entries.length }) : null, [t]);
   const {
     handlePointerDown: beginFilePointerDrag,
     handlePointerMove: handleFilePointerMove,
@@ -1112,7 +1113,7 @@ export function FileExplorerSidebar({ mode = "sidebar", onClosePanel, onBackToPr
     project,
     resetKey: `${project?.id}:${project?.path}:${project?.remote_path}:${project?.ssh_host_id}`,
     createPayload: createPointerPayload,
-    previewLabel: (source) => source.entries.length > 1 ? t("files.batch.selected", { count: source.entries.length }) : null,
+    previewLabel: dragPreviewLabel,
     onDropOutsideTerminal: handlePointerDropOutsideTerminal,
   });
 
@@ -1264,10 +1265,10 @@ export function FileExplorerSidebar({ mode = "sidebar", onClosePanel, onBackToPr
     void moveDraggedEntry(source.entries, "", project);
   }, [moveDraggedEntry, project, readOnly]);
 
-  const requestOpenFile = (entry: ProjectFileEntry) => {
+  const requestOpenFile = useCallback((entry: ProjectFileEntry) => {
     void openFile(entry);
     if (project) openFileEditorPane(project);
-  };
+  }, [openFile, openFileEditorPane, project]);
 
   const requestOpenDiff = useCallback((change: GitFileChange) => {
     if (!project) return;
@@ -1525,7 +1526,7 @@ export function FileExplorerSidebar({ mode = "sidebar", onClosePanel, onBackToPr
         onConfirm={setConfirmAction}
         onPaste={pasteIntoTarget}
         renamingPath={renamingAction?.path ?? null}
-        onRenameSubmit={(action, value) => void submitRename(action, value)}
+        onRenameSubmit={submitRename}
         onRenameCancel={cancelRename}
         onFileKeyDown={handleFileKeyDown}
         onFileDragStart={handleFileDragStart}
@@ -1548,7 +1549,7 @@ export function FileExplorerSidebar({ mode = "sidebar", onClosePanel, onBackToPr
   }, [
     pasteIntoTarget, readOnly, loading, tree.length, hasSearchQuery, searchLoading, searchMode,
     contentSearchResults, renderContentSearchRow, visibleRows, renderSearchRow, getDisplayStatus,
-    getGitChange, requestOpenDiff, ignoreState, menuPortalContainer, handleFileKeyDown,
+    getGitChange, requestOpenDiff, requestOpenFile, openInput, ignoreState, menuPortalContainer, handleFileKeyDown,
     handleFileDragStart, handleFileDrag, handleFileDragEnd, handleFileDragOver, handleFileDrop,
     handleFilePointerCancel, handleFilePointerDown, handleFilePointerMove, handleFilePointerUp,
     renamingAction?.path, submitRename, cancelRename, t,
@@ -1713,10 +1714,11 @@ export function FileExplorerSidebar({ mode = "sidebar", onClosePanel, onBackToPr
       <ContextMenu>
         <ContextMenuTrigger asChild>
           <div
-            className="min-h-0 flex-1 overflow-y-auto px-1 py-1 outline-none ui-thin-scroll"
+            className="ui-file-explorer-list min-h-0 flex-1 overflow-y-auto px-1 py-1 outline-none ui-thin-scroll"
             tabIndex={0}
             data-file-drop-target-path=""
             onClick={(event) => { if (event.target === event.currentTarget) clearSelection(); }}
+            onContextMenu={(event) => { if (event.target === event.currentTarget) clearSelection(); }}
             onKeyDown={handleRootKeyDown}
             onDragOver={handleRootDragOver}
             onDrop={handleRootDrop}
