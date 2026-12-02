@@ -1,5 +1,57 @@
 use super::*;
 
+fn legacy_session_days(
+    entry: HistoryIndexEntry,
+    project_paths: &[String],
+    bounds: StatsTimeBounds,
+) -> BTreeMap<i64, Vec<HistoryStatsSessionFact>> {
+    super::super::stats::build_legacy_stats_days(
+        vec![entry], None, None, project_paths, bounds, &HashSet::new(), &mut StatsRouteScope::default(),
+    )
+}
+
+#[test]
+// 索引可早于查询起点；只保留事件时间在闭区间内的用量，缺时间回退到会话更新时间。
+fn history_stats_legacy_bounds_filter_before_building_session_facts() {
+    let temp = TempDir::new().unwrap();
+    let path = temp.path().join("legacy.jsonl");
+    write_file(&path);
+    let bounds = resolve_stats_time_bounds(None, Some(DAY_MS + 10), Some(DAY_MS + 50)).unwrap();
+    let entry = |source: &str, updated_at: i64, stats: SessionStatsScan| HistoryIndexEntry {
+        file_ref: SessionFileRef {
+            source: source.to_owned(), project_key: "p".into(), path: path.clone(),
+        },
+        fingerprint: Default::default(),
+        computed: CachedSessionComputation {
+            created_at: 1, updated_at, session_id: "id".into(), parent_session_id: None,
+            title: "test".into(), message_count: 2, branch: None, stats: stats.into(),
+        },
+    };
+    let mut stats = SessionStatsScan { input_tokens: 999, ..Default::default() };
+    for (timestamp_ms, input_tokens) in [
+        (Some(DAY_MS + 9), 100), (Some(DAY_MS + 10), 2), (None, 3),
+        (Some(DAY_MS + 50), 7), (Some(DAY_MS + 51), 200),
+    ] {
+        let event_index = stats.usage_events.len();
+        stats.usage_events.push(SessionUsageEventScan {
+            event_key: event_index.to_string(), event_index, timestamp_ms, model: Some("m".into()),
+            usage: UsageStatsScan { input_tokens, ..Default::default() },
+        });
+    }
+    let days = legacy_session_days(entry("codex", DAY_MS + 15, stats), &[], bounds);
+    assert_eq!(days.values().map(Vec::len).sum::<usize>(), 1);
+    assert_eq!(build_history_stats_response(&days, bounds).total_input_tokens, 12);
+
+    let totals = SessionStatsScan { input_tokens: 19, ..Default::default() };
+    let inside = legacy_session_days(entry("codex", bounds.end_at, totals.clone()), &[], bounds);
+    assert_eq!(build_history_stats_response(&inside, bounds).total_input_tokens, 19);
+    assert!(legacy_session_days(entry("codex", bounds.end_at + 1, totals), &[], bounds).is_empty());
+
+    let agy = |at| legacy_session_days(entry("antigravity", at, Default::default()), &[], bounds);
+    assert!(agy(bounds.start_at - 1).is_empty());
+    assert_eq!(build_history_stats_response(&agy(bounds.start_at), bounds).unmeasured_sessions, 1);
+}
+
 #[test]
 // 验证路由完成时间与总上下文匹配缓存拆分不同的会话事实。
 fn route_usage_matches_cache_split_session_fact_at_completion_time() {
@@ -205,8 +257,8 @@ fn history_stats_buckets_usage_by_event_timestamp() {
         explicit: true,
     };
 
-    let daily_index = build_history_stats_daily_index(vec![entry], None, None, &[], bounds);
-    let response = build_history_stats_response(&daily_index.days, bounds);
+    let days = legacy_session_days(entry, &[], bounds);
+    let response = build_history_stats_response(&days, bounds);
 
     assert_eq!(response.total_sessions, 1);
     assert_eq!(response.total_messages, 2);
@@ -254,9 +306,8 @@ fn history_stats_multi_path_filter_counts_overlapping_session_once() {
         Some(vec!["/repo/main/worktrees/task".to_string()]),
     );
 
-    let daily_index =
-        build_history_stats_daily_index(vec![entry], None, None, &project_paths, bounds);
-    let response = build_history_stats_response(&daily_index.days, bounds);
+    let days = legacy_session_days(entry, &project_paths, bounds);
+    let response = build_history_stats_response(&days, bounds);
 
     assert_eq!(response.total_sessions, 1);
     assert_eq!(response.total_messages, 1);
@@ -300,8 +351,8 @@ fn history_stats_model_distribution_preserves_codex_reasoning_effort() {
         explicit: true,
     };
 
-    let daily_index = build_history_stats_daily_index(vec![entry], None, None, &[], bounds);
-    let response = build_history_stats_response(&daily_index.days, bounds);
+    let days = legacy_session_days(entry, &[], bounds);
+    let response = build_history_stats_response(&days, bounds);
 
     assert_eq!(response.model_distribution.len(), 1);
     assert_eq!(response.model_distribution[0].model, "gpt-5.4(high)");
@@ -402,8 +453,8 @@ fn history_stats_reprices_cached_usage_events_with_current_model_prices() {
         explicit: true,
     };
 
-    let daily_index = build_history_stats_daily_index(vec![entry], None, None, &[], bounds);
-    let response = build_history_stats_response(&daily_index.days, bounds);
+    let days = legacy_session_days(entry, &[], bounds);
+    let response = build_history_stats_response(&days, bounds);
 
     assert_eq!(response.total_input_tokens, 1_000_000);
     assert_eq!(response.total_output_tokens, 100_000);
@@ -542,8 +593,8 @@ fn history_stats_buckets_codex_usage_by_event_day() {
         explicit: true,
     };
 
-    let daily_index = build_history_stats_daily_index(vec![entry], None, None, &[], bounds);
-    let response = build_history_stats_response(&daily_index.days, bounds);
+    let days = legacy_session_days(entry, &[], bounds);
+    let response = build_history_stats_response(&days, bounds);
 
     assert_eq!(response.daily_series[0].input_tokens, 100);
     assert_eq!(response.daily_series[0].output_tokens, 10);

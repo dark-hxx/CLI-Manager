@@ -16,16 +16,16 @@ use diagnostics::{
 mod scan_state;
 pub(super) use scan_state::CodexThreadNameIndex;
 use scan_state::{
-    remote_history_detail_cache, CachedHistoryStatsAggregation, CachedHistoryStatsDailyIndex,
+    remote_history_detail_cache, CachedHistoryStatsAggregation,
     CachedSessionComputation, CachedSessionFiles, CachedSessionProjectCacheEntry,
     CachedSubagentParts, CachedWslSessionFingerprint, CursorSessionMetadata, HistoryIndexEntry,
-    HistorySessionIndex, HistoryStatsAggregationCache, HistoryStatsDailyIndexCache,
+    HistorySessionIndex, HistoryStatsAggregationCache,
     HistoryStatsSessionFact, OpenCodeParsedSession, SessionDetailParts, SessionFilesCache,
     SessionProjectCache, SessionProjectScan, SessionStatsScan, SessionSummaryScan,
     SessionUsageEventScan, WslSessionFileHit, WslSessionFingerprintCache,
     CODEX_THREAD_NAME_INDEX_MAX_BYTES, DAY_MS, HISTORY_SESSION_INDEX, HISTORY_SESSION_INDEX_TTL_MS,
     HISTORY_STATS_AGGREGATION_CACHE, HISTORY_STATS_AGGREGATION_CACHE_MAX,
-    HISTORY_STATS_DAILY_INDEX_CACHE, HISTORY_STATS_DAILY_INDEX_CACHE_MAX, HOUR_MS,
+    HOUR_MS,
     MAX_STATS_RANGE_DAYS, SESSION_FILES_CACHE, SESSION_PROJECT_CACHE,
     SUBAGENT_PARTS_CACHE, SUBAGENT_PARTS_CACHE_BYTE_BUDGET, SUBAGENT_PARTS_CACHE_MAX,
     SUBAGENT_PARTS_CACHE_TICK,
@@ -67,16 +67,18 @@ use remote_requests::{
 };
 mod remote_detail;
 use remote_detail::remote_detail_value;
+mod stats_buckets;
+use stats_buckets::StatsSessionBuckets;
 mod stats;
 use stats::{
-    build_history_stats_daily_index, build_history_stats_response, get_stats_aggregation_cache,
-    get_stats_daily_index_cache, history_stats_session_key,
-    make_history_stats_aggregation_cache_key, make_history_stats_daily_index_cache_key,
+    build_legacy_stats_days, build_history_stats_response, get_stats_aggregation_cache,
+    history_stats_session_key,
+    make_history_stats_aggregation_cache_key,
     normalize_history_stats_project_paths, opencode_cwd_matches_project_path,
-    opencode_list_prompts, opencode_stats_facts, opencode_stats_generation,
+    opencode_list_prompts, append_opencode_stats_days, opencode_stats_generation,
     opencode_summary_from_parsed, reprice_usage_stats, resolve_stats_time_bounds, source_includes,
-    stats_aggregation_cache_get, stats_aggregation_cache_set, stats_daily_index_cache_get,
-    stats_daily_index_cache_set, stats_day_start_offset, stats_day_start_with_offset,
+    stats_aggregation_cache_get, stats_aggregation_cache_set,
+    stats_day_start_offset, stats_day_start_with_offset,
     stats_usage_events_or_fallback,
 };
 mod index_cache;
@@ -174,7 +176,7 @@ use project_paths::{
 };
 mod route_usage;
 use route_usage::{
-    load_history_stats_data_quality, merge_route_usage_into_history_stats,
+    load_history_stats_data_quality, merge_route_usage_into_history_stats, StatsRouteScope,
 };
 mod scanner;
 use scanner::{scan_session_detail_with_observations, scan_session_inner};
@@ -257,7 +259,9 @@ use cli_manager_history_core::{
 };
 use log::{debug, warn};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
+#[cfg(test)]
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -1538,85 +1542,30 @@ pub async fn history_get_stats(
         }
     }
 
-    let mut days = if target_source_instance.is_some() {
-        BTreeMap::new()
+    let mut routes = if target_source_instance.is_some() {
+        StatsRouteScope::default()
     } else {
-        let index = index.expect("local stats require a history index");
-        let daily_index_key = make_history_stats_daily_index_cache_key(
-            &roots,
-            source_filter.as_deref(),
-            target_project.as_deref(),
-            &target_project_paths,
-            target_source_instance.as_deref(),
-            bounds,
-            index_generation,
-        );
-        let daily_index = if !force {
-            stats_daily_index_cache_get(&daily_index_key).unwrap_or_else(|| {
-                let daily_index = build_history_stats_daily_index(
-                    index.entries,
-                    source_filter.as_deref(),
-                    target_project.as_deref(),
-                    &target_project_paths,
-                    bounds,
-                );
-                stats_daily_index_cache_set(daily_index_key, daily_index.clone());
-                daily_index
-            })
-        } else {
-            let daily_index = build_history_stats_daily_index(
-                index.entries,
-                source_filter.as_deref(),
-                target_project.as_deref(),
-                &target_project_paths,
-                bounds,
-            );
-            stats_daily_index_cache_set(daily_index_key, daily_index.clone());
-            daily_index
-        };
-        daily_index.days
+        StatsRouteScope::load(bounds, source_filter.as_deref(), target_project.as_deref()).await?
+    };
+    let catalog = catalog::stats_session_facts(
+        &roots, source_filter.as_deref(), target_project.as_deref(), &target_project_paths,
+        target_source_instance.as_deref(), bounds, &mut routes,
+    ).await.unwrap_or_else(|err| {
+        warn!("history v2 stats fallback: {err}");
+        catalog::StatsCatalogWindow::default()
+    });
+    let mut days = if let Some(index) = index {
+        build_legacy_stats_days(index.entries, source_filter.as_deref(), target_project.as_deref(),
+            &target_project_paths, bounds, &catalog.covered, &mut routes)
+    } else {
+        BTreeMap::new()
     };
     if include_opencode {
-        for fact in opencode_stats_facts(
-            source_filter.as_deref(),
-            target_project.as_deref(),
-            &target_project_paths,
-            bounds,
-        )
-        .await?
-        {
-            let day_start =
-                stats_day_start_with_offset(fact.occurred_at, stats_day_start_offset(bounds));
-            days.entry(day_start).or_default().push(fact);
-        }
+        append_opencode_stats_days(source_filter.as_deref(), target_project.as_deref(),
+            &target_project_paths, bounds, &catalog.covered, &mut routes, &mut days).await?;
     }
-    match catalog::stats_session_facts(
-        &roots,
-        source_filter.as_deref(),
-        target_project.as_deref(),
-        &target_project_paths,
-        target_source_instance.as_deref(),
-    )
-    .await
-    {
-        Ok(v2_facts) if !v2_facts.is_empty() => {
-            let v2_session_keys: HashSet<String> = v2_facts
-                .iter()
-                .map(|fact| history_stats_session_key(&fact.summary))
-                .collect();
-            for facts in days.values_mut() {
-                facts.retain(|fact| {
-                    !v2_session_keys.contains(&history_stats_session_key(&fact.summary))
-                });
-            }
-            let day_offset = stats_day_start_offset(bounds);
-            for fact in v2_facts {
-                let day_start = stats_day_start_with_offset(fact.occurred_at, day_offset);
-                days.entry(day_start).or_default().push(fact);
-            }
-        }
-        Ok(_) => {}
-        Err(err) => warn!("history v2 stats fallback: {err}"),
+    for (day, facts) in catalog.days {
+        days.entry(day).or_default().extend(facts);
     }
 
     let mut response = build_history_stats_response(&days, bounds);
@@ -1628,6 +1577,7 @@ pub async fn history_get_stats(
             source_filter.as_deref(),
             target_project.as_deref(),
             &target_project_paths,
+            routes,
         )
         .await?;
     }

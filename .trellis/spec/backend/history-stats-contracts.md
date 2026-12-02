@@ -4,6 +4,11 @@
 
 ---
 
+## Bounded catalog statistics (V1.5.3)
+
+- Read V2 usage events by inclusive event-time range using the session/time index. NULL timestamps use the session update time. Determine V2 authority independently of dates so an empty window cannot revive lifetime totals or replaced legacy events.
+- Fold ordinary events within the same session, local day/hour and model as they arrive. For a selected route keep individual candidate events within its completion-time tolerance (including across midnight); do not read a gap between disjoint windows. Do not cache the full daily event index.
+
 ## Analytics entry and retired external dashboard (TEMP, 2026-11-15)
 
 - The application analytics entry opens the built-in `StatsPanel` directly. It does not check Hook installation before opening history analytics.
@@ -153,7 +158,7 @@ interface RequestLogItem {
 - A non-forced local `history_get_stats` read must reuse a matching in-memory index snapshot or the persisted `history-index-cache.json` snapshot before considering a history-file refresh. Only an explicit forced read or the background synchronization owner may recursively enumerate local history roots.
 - Stats aggregation cache keys for scopes that include OpenCode must include a cheap generation derived from the OpenCode database and its WAL metadata. Default all-source queries may read and write the aggregation cache; OpenCode inclusion alone must not disable it.
 - Realtime “today project usage” sends the parent project path plus all active Worktree paths in one `project_paths` request. Backend aggregation iterates each indexed session once, so overlapping parent/child paths cannot double count usage.
-- Stats aggregation and daily-index cache keys must include the canonical sorted/deduplicated project-path set, so ordering and duplicates reuse the same cache while different path sets remain isolated.
+- Stats aggregation cache keys must include the canonical sorted/deduplicated project-path set, so ordering and duplicates reuse the same cache while different path sets remain isolated.
 - Route-backed stats must include a route-usage generation in the aggregation cache key. Writing a new `usage_records(data_source='route')` row must make the next `history_get_stats` call observe it without requiring a history-file refresh or `force=true`.
 - Route/session deduplication must replace only the matching local usage fact (session id plus bounded event-time match), then rebuild all dimensions from the retained session facts. Removing an entire session fact loses sessions, messages, heatmap, hourly, project, and efficiency dimensions.
 - `unified_usage_records` is the request-log billing source of truth. Route rows with usable usage are authoritative; a same-source local session row is hidden only when `source + session_id + model + output_tokens` match within 120 seconds of route completion (fall back to route start time) and input tokens match either directly or after folding cache read/write into input. This cache-inclusive compatibility is required for Codex/Gemini-style route responses whose `input_tokens` semantics differ from normalized local history rows.
@@ -220,7 +225,7 @@ interface RequestLogItem {
 | `project_path` points to a configured project with Claude/Codex history | Return only sessions matching that project path using `session_matches_project_path`. |
 | Two SSH projects have empty local paths or the same remote path on different source instances | Select exactly one by project ID and aggregate only its `source_instance_id + remote_path`. |
 | Opening SSH project historical usage without manual refresh | Uses cached/fast remote sync and catalog aggregation; must not force a remote index rebuild or refresh the local history index. |
-| Successful SSH remote history sync applies new catalog rows | Invalidates stats aggregation/daily caches before returning so the next stats read sees the new remote generation. |
+| Successful SSH remote history sync applies new catalog rows | Invalidates the stats aggregation cache before returning so the next stats read sees the new remote generation. |
 | `project_path` and `project_key` are both present | Apply both filters; do not OR them together. |
 | `project_paths` contains duplicates or differently ordered paths | Normalize, sort, and deduplicate before filtering and cache-key generation. |
 | Parent path contains a configured Worktree path | A session matching both paths contributes once. |

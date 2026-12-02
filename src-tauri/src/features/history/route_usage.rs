@@ -1,11 +1,169 @@
 use super::{
     build_history_stats_response, calculate_usage_cost, history_stats_total_tokens,
-    reprice_usage_stats, session_matches_project_path, HistoryStatsDataQuality,
-    HistoryStatsModelItem, HistoryStatsResponse, HistoryStatsSessionFact, HistoryStatsSourceItem,
-    SessionFileRef, StatsTimeBounds, UsageStatsScan, UsageTokenScan,
+    reprice_usage_stats, session_matches_project_path, HistorySessionSummary,
+    HistoryStatsDataQuality, HistoryStatsModelItem, HistoryStatsResponse, HistoryStatsSessionFact,
+    HistoryStatsSourceItem, SessionFileRef, StatsTimeBounds, UsageStatsScan, UsageTokenScan,
 };
+use crate::usage::RouteUsageRecord;
+use sqlx::Row;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
+
+const ROUTE_MATCH_TOLERANCE_MS: i64 = 120_000;
+
+#[cfg(test)]
+#[path = "tests/route_scope.rs"]
+mod route_scope_tests;
+
+fn completion_time(record: &RouteUsageRecord) -> i64 {
+    record.completed_at_ms.unwrap_or(record.timestamp_ms)
+}
+
+// 路由按开始时间入选，按完成时间匹配会话事实，两个时间可能跨天。
+#[derive(Default)]
+pub(super) struct StatsRouteScope {
+    records: Vec<RouteUsageRecord>,
+    by_session: HashMap<String, HashMap<String, Vec<usize>>>,
+    project_candidates: HashSet<String>,
+    project_members: HashSet<String>,
+}
+
+impl StatsRouteScope {
+    pub(super) async fn load(
+        bounds: StatsTimeBounds,
+        source_filter: Option<&str>,
+        target_project: Option<&str>,
+    ) -> Result<Self, String> {
+        let records =
+            crate::usage::load_route_usage_records(bounds.start_at, bounds.end_at).await?;
+        Ok(Self::from_records(records, source_filter, target_project))
+    }
+
+    pub(super) fn from_records(
+        mut records: Vec<RouteUsageRecord>,
+        source_filter: Option<&str>,
+        target_project: Option<&str>,
+    ) -> Self {
+        records.retain(|record| {
+            source_filter.is_none_or(|source| source == record.source)
+                && target_project
+                    .is_none_or(|project| record.project_key.as_deref() == Some(project))
+                && matches!(record.usage_status.as_str(), "complete" | "partial")
+        });
+        let mut scope = Self {
+            records,
+            ..Default::default()
+        };
+        for (index, record) in scope.records.iter().enumerate() {
+            if let Some(id) = record.session_id.as_deref() {
+                scope.project_candidates.insert(id.to_owned());
+                if !id.trim().is_empty() {
+                    scope
+                        .by_session
+                        .entry(record.source.clone())
+                        .or_default()
+                        .entry(id.to_owned())
+                        .or_default()
+                        .push(index);
+                }
+            }
+        }
+        for sessions in scope.by_session.values_mut() {
+            for indices in sessions.values_mut() {
+                indices.sort_unstable_by_key(|&index| completion_time(&scope.records[index]));
+            }
+        }
+        scope
+    }
+
+    fn session_indices(&self, source: &str, session_id: &str) -> &[usize] {
+        self.by_session
+            .get(source)
+            .and_then(|sessions| sessions.get(session_id))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub(super) fn has_match_candidates(&self, source: &str, session_id: &str) -> bool {
+        !self.session_indices(source, session_id).is_empty()
+    }
+
+    // 合并请求日期和该会话的去重窗口；不读取路由开始与完成之间跨天的空档。
+    pub(super) fn read_windows(
+        &self,
+        source: &str,
+        session_id: &str,
+        bounds: StatsTimeBounds,
+    ) -> Vec<(i64, i64)> {
+        let indices = self.session_indices(source, session_id);
+        let route_window = |&i: &usize| {
+            let at = completion_time(&self.records[i]);
+            (
+                at.saturating_sub(ROUTE_MATCH_TOLERANCE_MS),
+                at.saturating_add(ROUTE_MATCH_TOLERANCE_MS),
+            )
+        };
+        let split = indices.partition_point(|i| route_window(i).0 < bounds.start_at);
+        let windows = indices[..split]
+            .iter()
+            .map(route_window)
+            .chain(std::iter::once((bounds.start_at, bounds.end_at)))
+            .chain(indices[split..].iter().map(route_window));
+        let mut merged: Vec<(i64, i64)> = Vec::new();
+        for (start, end) in windows {
+            if let Some(last) = merged.last_mut() {
+                if start <= last.1.saturating_add(1) {
+                    last.1 = last.1.max(end);
+                    continue;
+                }
+            }
+            merged.push((start, end));
+        }
+        merged
+    }
+
+    fn matching_indices(&self, source: &str, session_id: &str, at: i64) -> &[usize] {
+        let indices = self.session_indices(source, session_id);
+        let min = at.saturating_sub(ROUTE_MATCH_TOLERANCE_MS);
+        let max = at.saturating_add(ROUTE_MATCH_TOLERANCE_MS);
+        let start = indices.partition_point(|&i| completion_time(&self.records[i]) < min);
+        let end = indices.partition_point(|&i| completion_time(&self.records[i]) <= max);
+        &indices[start..end]
+    }
+
+    pub(super) fn needs_exact(&self, source: &str, session_id: &str, at: i64) -> bool {
+        !self.matching_indices(source, session_id, at).is_empty()
+    }
+
+    pub(super) fn note_project_session(
+        &mut self,
+        summary: &HistorySessionSummary,
+        paths: &[String],
+    ) {
+        if paths.is_empty() || !self.project_candidates.contains(&summary.session_id) {
+            return;
+        }
+        let file = SessionFileRef {
+            source: summary.source.clone(),
+            project_key: summary.project_key.clone(),
+            path: PathBuf::from(&summary.file_path),
+        };
+        if paths
+            .iter()
+            .any(|path| session_matches_project_path(&file, path))
+        {
+            self.project_candidates.remove(&summary.session_id);
+            self.project_members.insert(summary.session_id.clone());
+        }
+    }
+
+    fn belongs_to_project(&self, index: usize, paths: &[String]) -> bool {
+        paths.is_empty()
+            || self.records[index]
+                .session_id
+                .as_ref()
+                .is_some_and(|id| self.project_members.contains(id))
+    }
+}
 
 // 按时间与来源查询用量记录质量计数，不按项目或来源实例过滤。
 pub(super) async fn load_history_stats_data_quality(
@@ -49,81 +207,77 @@ pub(super) async fn load_history_stats_data_quality(
 // 用匹配路由事实替换本地用量并重建统计，将未匹配路由追加到总量、模型与来源维度。
 pub(super) async fn merge_route_usage_into_history_stats(
     response: &mut HistoryStatsResponse,
-    _days: &mut BTreeMap<i64, Vec<HistoryStatsSessionFact>>,
+    days: &mut BTreeMap<i64, Vec<HistoryStatsSessionFact>>,
     bounds: StatsTimeBounds,
-    source_filter: Option<&str>,
-    target_project: Option<&str>,
+    _source_filter: Option<&str>,
+    _target_project: Option<&str>,
     target_project_paths: &[String],
+    mut routes: StatsRouteScope,
 ) -> Result<(), String> {
-    let route_records =
-        crate::usage::load_route_usage_records(bounds.start_at, bounds.end_at).await?;
-    if route_records.is_empty() {
+    if routes.records.is_empty() {
         return Ok(());
     }
-    let selected_records = route_records
-        .into_iter()
-        .filter(|record| {
-            source_filter.is_none_or(|source| source == record.source)
-                && target_project
-                    .is_none_or(|project| record.project_key.as_deref() == Some(project))
-                && (target_project_paths.is_empty()
-                    || record.session_id.as_deref().is_some_and(|session_id| {
-                        _days.values().flatten().any(|fact| {
-                            fact.summary.session_id == session_id
-                                && target_project_paths.iter().any(|path| {
-                                    session_matches_project_path(
-                                        &SessionFileRef {
-                                            source: fact.summary.source.clone(),
-                                            project_key: fact.summary.project_key.clone(),
-                                            path: PathBuf::from(&fact.summary.file_path),
-                                        },
-                                        path,
-                                    )
-                                })
-                        })
-                    }))
-                && (record.usage_status == "complete" || record.usage_status == "partial")
-        })
-        .collect::<Vec<_>>();
-    if selected_records.is_empty() {
+    // Cover additional sources such as OpenCode that contribute already scoped facts here.
+    if !target_project_paths.is_empty() && !routes.project_candidates.is_empty() {
+        for fact in days.values().flatten() {
+            routes.note_project_session(&fact.summary, target_project_paths);
+            if routes.project_candidates.is_empty() {
+                break;
+            }
+        }
+    }
+    if !target_project_paths.is_empty() && routes.project_members.is_empty() {
         return Ok(());
     }
     let mut matched_route_records = HashSet::new();
-    if !selected_records.is_empty() {
-        for facts in _days.values_mut() {
-            for fact in facts.iter_mut() {
-                if let Some((index, record)) =
-                    selected_records.iter().enumerate().find(|(index, record)| {
-                        !matched_route_records.contains(index)
-                            && route_record_matches_fact(record, fact)
-                    })
-                {
-                    matched_route_records.insert(index);
-                    fact.usage_measured = true;
-                    fact.stats = reprice_usage_stats(
-                        record.model.as_deref(),
-                        UsageStatsScan {
-                            input_tokens: record.usage.input_tokens,
-                            output_tokens: record.usage.output_tokens,
-                            cache_read_tokens: record.usage.cache_read_tokens,
-                            cache_creation_tokens: record.usage.cache_creation_tokens,
-                            total_cost_usd: 0.0,
-                            unpriced_tokens: 0,
-                        },
-                    );
-                    fact.model = record.model.clone();
-                }
-            }
+    for fact in days.values_mut().flatten() {
+        let indices = routes.matching_indices(
+            &fact.summary.source,
+            &fact.summary.session_id,
+            fact.occurred_at,
+        );
+        // 多个路由的时间、token 都可能相同；保持 SQL 原始行顺序决定优先级。
+        if let Some(index) = indices
+            .iter()
+            .copied()
+            .filter(|&index| {
+                !matched_route_records.contains(&index)
+                    && routes.belongs_to_project(index, target_project_paths)
+                    && route_record_matches_fact(&routes.records[index], fact)
+            })
+            .min()
+        {
+            let record = &routes.records[index];
+            matched_route_records.insert(index);
+            fact.usage_measured = true;
+            fact.stats = reprice_usage_stats(
+                record.model.as_deref(),
+                UsageStatsScan {
+                    input_tokens: record.usage.input_tokens,
+                    output_tokens: record.usage.output_tokens,
+                    cache_read_tokens: record.usage.cache_read_tokens,
+                    cache_creation_tokens: record.usage.cache_creation_tokens,
+                    total_cost_usd: 0.0,
+                    unpriced_tokens: 0,
+                },
+            );
+            fact.model = record.model.clone();
         }
-        // Rebuild all dimensions from the original session facts with only the matched
-        // usage fields replaced by route truth.
-        *response = build_history_stats_response(_days, bounds);
+    }
+    if !matched_route_records.is_empty() {
+        *response = build_history_stats_response(days, bounds);
     }
     let mut route_total = UsageStatsScan::default();
     let mut route_models: HashMap<String, UsageStatsScan> = HashMap::new();
     let mut route_sources: HashMap<String, UsageStatsScan> = HashMap::new();
-    for (index, record) in selected_records.into_iter().enumerate() {
-        if matched_route_records.contains(&index) {
+    for (index, record) in routes.records.into_iter().enumerate() {
+        if matched_route_records.contains(&index)
+            || (!target_project_paths.is_empty()
+                && !record
+                    .session_id
+                    .as_ref()
+                    .is_some_and(|id| routes.project_members.contains(id)))
+        {
             continue;
         }
         let usage = UsageTokenScan {
@@ -271,8 +425,7 @@ pub(super) fn route_record_matches_fact(
     {
         return false;
     }
-    let route_event_at = record.completed_at_ms.unwrap_or(record.timestamp_ms);
-    if (route_event_at - fact.occurred_at).unsigned_abs() > 120_000 {
+    if completion_time(record).abs_diff(fact.occurred_at) > ROUTE_MATCH_TOLERANCE_MS as u64 {
         return false;
     }
     if record
@@ -302,4 +455,3 @@ pub(super) fn route_record_matches_fact(
             || record.usage.input_tokens == session_total_input
             || route_total_input == fact.stats.input_tokens)
 }
-use sqlx::Row;
