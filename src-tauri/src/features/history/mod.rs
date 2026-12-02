@@ -70,8 +70,10 @@ use remote_detail::remote_detail_value;
 mod stats_buckets;
 use stats_buckets::StatsSessionBuckets;
 mod stats;
+#[cfg(test)]
+use stats::build_legacy_stats_days;
 use stats::{
-    build_legacy_stats_days, build_history_stats_response, get_stats_aggregation_cache,
+    build_legacy_stats_days_with_archive, build_history_stats_response, get_stats_aggregation_cache,
     history_stats_session_key,
     make_history_stats_aggregation_cache_key,
     normalize_history_stats_project_paths, opencode_cwd_matches_project_path,
@@ -1515,7 +1517,9 @@ pub async fn history_get_stats(
     let index = if target_source_instance.is_some() {
         None
     } else {
-        Some(history_index_snapshot_for_stats(&roots, force))
+        let roots = roots.clone();
+        Some(tokio::task::spawn_blocking(move || history_index_snapshot_for_stats(&roots, force))
+            .await.map_err(|err| err.to_string())?)
     };
     let index_generation = index.as_ref().map(|index| index.generation).unwrap_or(0);
     let opencode_generation = include_opencode.then(opencode_stats_generation);
@@ -1554,15 +1558,24 @@ pub async fn history_get_stats(
         warn!("history v2 stats fallback: {err}");
         catalog::StatsCatalogWindow::default()
     });
-    let mut days = if let Some(index) = index {
-        build_legacy_stats_days(index.entries, source_filter.as_deref(), target_project.as_deref(),
-            &target_project_paths, bounds, &catalog.covered, &mut routes)
+    let (mut days, mut routes, covered, changed) = if let Some(index) = index {
+        let (source, project, paths) =
+            (source_filter.clone(), target_project.clone(), target_project_paths.clone());
+        let roots = roots.clone();
+        let covered = catalog.covered;
+        tokio::task::spawn_blocking(move || {
+            let (days, changed) = build_legacy_stats_days_with_archive(
+                index.entries, source.as_deref(), project.as_deref(), &paths, bounds, &covered,
+                &mut routes, |visit| index_cache::visit_archived_index_entries(&roots, visit),
+            )?;
+            Ok::<_, String>((days, routes, covered, changed))
+        }).await.map_err(|err| err.to_string())??
     } else {
-        BTreeMap::new()
+        (BTreeMap::new(), routes, catalog.covered, false)
     };
     if include_opencode {
         append_opencode_stats_days(source_filter.as_deref(), target_project.as_deref(),
-            &target_project_paths, bounds, &catalog.covered, &mut routes, &mut days).await?;
+            &target_project_paths, bounds, &covered, &mut routes, &mut days).await?;
     }
     for (day, facts) in catalog.days {
         days.entry(day).or_default().extend(facts);
@@ -1588,7 +1601,9 @@ pub async fn history_get_stats(
         &response,
         started_at.elapsed().as_millis(),
     );
-    stats_aggregation_cache_set(cache_key, response.clone());
+    if !changed {
+        stats_aggregation_cache_set(cache_key, response.clone());
+    }
     Ok(response)
 }
 

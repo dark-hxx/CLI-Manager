@@ -95,6 +95,9 @@ pub(super) struct SessionStatsScan {
     pub(super) token_trend: Vec<HistoryTokenTrendPoint>,
     #[serde(default)]
     pub(super) usage_events: Vec<SessionUsageEventScan>,
+    // Only the resident history index defers these vectors. Full parser results never do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) deferred_usage: Option<IndexUsageSummary>,
     /// 工具调用总次数（Claude tool_use 块 / Codex function_call）。
     pub(super) tool_call_count: u64,
     /// MCP 服务器 -> 调用次数（工具名 mcp__<server>__<tool>）。
@@ -103,6 +106,15 @@ pub(super) struct SessionStatsScan {
     pub(super) skill_calls: HashMap<String, u64>,
     /// 内置工具 -> 调用次数（既非 MCP 也非 Skill 的工具，如 Read / Edit / Bash）。
     pub(super) builtin_calls: HashMap<String, u64>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct IndexUsageSummary {
+    pub(super) events: usize,
+    pub(super) trend_points: usize,
+    pub(super) first: Option<i64>,
+    pub(super) last: Option<i64>,
+    pub(super) undated: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

@@ -238,7 +238,7 @@ pub(super) fn opencode_cwd_matches_project_path(cwd: &str, target_project_path: 
             .unwrap_or(false)
 }
 
-// 跳过 V2 已接管的会话；只为当前时间范围和路由精确匹配构建用量事实。
+#[cfg(test)]
 pub(super) fn build_legacy_stats_days(
     entries: Vec<HistoryIndexEntry>,
     source_filter: Option<&str>,
@@ -247,8 +247,27 @@ pub(super) fn build_legacy_stats_days(
     bounds: StatsTimeBounds,
     covered: &HashSet<String>,
     routes: &mut StatsRouteScope,
-) -> BTreeMap<i64, Vec<HistoryStatsSessionFact>> {
+) -> Result<BTreeMap<i64, Vec<HistoryStatsSessionFact>>, String> {
+    build_legacy_stats_days_with_archive(
+        entries, source_filter, target_project, target_project_paths, bounds, covered, routes,
+        |_| Err("history_index_source_unavailable".into()),
+    ).map(|(days, _)| days)
+}
+
+// 跳过已入库与不相交的会话，每次只处理一份原始明细；必要时整批只读一次旧档。
+pub(super) fn build_legacy_stats_days_with_archive(
+    entries: Vec<HistoryIndexEntry>,
+    source_filter: Option<&str>,
+    target_project: Option<&str>,
+    target_project_paths: &[String],
+    bounds: StatsTimeBounds,
+    covered: &HashSet<String>,
+    routes: &mut StatsRouteScope,
+    visit_archive: impl FnOnce(&mut dyn FnMut(HistoryIndexEntry) -> Result<(), String>) -> Result<(), String>,
+) -> Result<(BTreeMap<i64, Vec<HistoryStatsSessionFact>>, bool), String> {
     let mut days: BTreeMap<i64, Vec<HistoryStatsSessionFact>> = BTreeMap::new();
+    let mut changed = false;
+    let mut offline: HashMap<PathBuf, Vec<HistoryIndexEntry>> = HashMap::new();
 
     for entry in entries {
         if let Some(filter) = source_filter {
@@ -271,6 +290,15 @@ pub(super) fn build_legacy_stats_days(
         {
             continue;
         }
+        let source = &entry.file_ref.source;
+        let id = &entry.computed.session_id;
+        let overlaps = |start, end| super::index_cache::index_usage_may_overlap(&entry, start, end);
+        let needs_events = overlaps(bounds.start_at, bounds.end_at)
+            || (routes.has_match_candidates(source, id)
+                && routes.read_windows(source, id, bounds).into_iter().any(|(a, b)| overlaps(a, b)));
+        if !needs_events && !routes.needs_project_membership(id, target_project_paths) {
+            continue;
+        }
         if !target_project_paths.is_empty()
             && !target_project_paths
                 .iter()
@@ -279,27 +307,97 @@ pub(super) fn build_legacy_stats_days(
             continue;
         }
 
-        let computed = entry.computed;
-        let summary = summary_from_computation(&entry.file_ref, &computed);
-        let events = stats_usage_event_slice(&summary, &computed.stats);
-        if events.is_empty() && summary.source != "antigravity" {
+        if !needs_events {
+            // A route can need project membership without needing any event values.
+            let summary = summary_from_computation(&entry.file_ref, &entry.computed);
+            let stats = &entry.computed.stats;
+            if stats.deferred_usage.as_ref().is_some_and(|s| s.events != 0)
+                || summary.source == "antigravity" || !stats_usage_event_slice(&summary, stats).is_empty()
+            {
+                routes.note_project_session(&summary, target_project_paths);
+            }
             continue;
         }
-        routes.note_project_session(&summary, target_project_paths);
-        let mut buckets = StatsSessionBuckets::new(&summary, bounds, routes);
-        if events.is_empty() {
-            buckets.push(summary.updated_at, None, UsageStatsScan::default(), false);
-        }
-        for event in events.iter() {
-            let at = event.timestamp_ms.unwrap_or(summary.updated_at);
-            if buckets.accepts(at) {
-                let model = event.model.as_deref();
-                buckets.push(at, model, reprice_usage_stats(model, event.usage), true);
+        let mut entry = entry;
+        let stats = match super::index_cache::hydrate_index_entry_stats(&entry) {
+            Err(err) if err == "history_index_source_changed" => {
+                // An append invalidates only this file. Do not refresh away unrelated offline
+                // entries or attach a newer result to the old generation's response cache.
+                changed = true;
+                super::index_cache::rescan_changed_index_entry(&entry).map(|fresh| {
+                    entry = fresh;
+                    entry.computed.stats.clone()
+                })
             }
-        }
-        buckets.finish_into(&mut days);
+            other => other,
+        };
+        let stats = match stats {
+            Ok(stats) => stats,
+            Err(err) if err == "history_index_source_unavailable" => {
+                offline.entry(entry.file_ref.path.clone()).or_default().push(entry);
+                continue;
+            }
+            Err(err) => return Err(err),
+        };
+        let summary = summary_from_computation(&entry.file_ref, &entry.computed);
+        append_legacy_session(&summary, &stats, target_project_paths, bounds, routes, &mut days);
     }
-    days
+
+    if !offline.is_empty() {
+        visit_archive(&mut |archived| {
+            let Some(pending) = offline.get_mut(&archived.file_ref.path) else { return Ok(()) };
+            let stats = &archived.computed.stats;
+            pending.retain(|entry| {
+                if archived.file_ref.source != entry.file_ref.source
+                    || archived.file_ref.project_key != entry.file_ref.project_key
+                    || archived.computed.session_id != entry.computed.session_id
+                    || archived.fingerprint != entry.fingerprint
+                    || stats.deferred_usage.is_some()
+                    || !entry.computed.stats.deferred_usage.as_ref().is_some_and(|expected|
+                        expected.events == stats.usage_events.len() && expected.trend_points == stats.token_trend.len())
+                {
+                    return true;
+                }
+                // Attribution, fallback timestamps and message counts come from the selected
+                // current summary. Only the matching archive's event values are used here.
+                let summary = summary_from_computation(&entry.file_ref, &entry.computed);
+                append_legacy_session(&summary, stats, target_project_paths, bounds, routes, &mut days);
+                false
+            });
+            Ok(())
+        })?;
+        if offline.values().any(|pending| !pending.is_empty()) {
+            return Err("history_index_source_unavailable".into());
+        }
+    }
+    Ok((days, changed))
+}
+
+fn append_legacy_session(
+    summary: &HistorySessionSummary,
+    stats: &SessionStatsScan,
+    paths: &[String],
+    bounds: StatsTimeBounds,
+    routes: &mut StatsRouteScope,
+    days: &mut BTreeMap<i64, Vec<HistoryStatsSessionFact>>,
+) {
+    let events = stats_usage_event_slice(summary, stats);
+    if events.is_empty() && summary.source != "antigravity" {
+        return;
+    }
+    routes.note_project_session(summary, paths);
+    let mut buckets = StatsSessionBuckets::new(summary, bounds, routes);
+    if events.is_empty() {
+        buckets.push(summary.updated_at, None, UsageStatsScan::default(), false);
+    }
+    for event in events.iter() {
+        let at = event.timestamp_ms.unwrap_or(summary.updated_at);
+        if buckets.accepts(at) {
+            let model = event.model.as_deref();
+            buckets.push(at, model, reprice_usage_stats(model, event.usage), true);
+        }
+    }
+    buckets.finish_into(days);
 }
 
 // 在时间范围内累计用量并按会话身份去重计数，生成项目、模型、来源和时间维度。
