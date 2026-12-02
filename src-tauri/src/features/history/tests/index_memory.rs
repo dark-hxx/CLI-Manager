@@ -2,6 +2,10 @@ use super::super::scan_state::SessionUsageEventScan;
 use super::*;
 use tempfile::TempDir;
 
+#[cfg(windows)]
+#[path = "index_residency.rs"]
+mod residency;
+
 fn fixture(files: usize, events: usize) -> HistorySessionIndex {
     let entries = (0..files)
         .map(|file| {
@@ -68,12 +72,13 @@ fn snapshots_share_statistics_and_copy_on_write_preserves_old_snapshot() {
 }
 
 #[test]
-fn streaming_cache_keeps_legacy_json_shape_and_replaces_existing_file() {
+fn v18_upgrade_replaces_only_valid_matching_cache_and_keeps_stats_summary() {
     let temp = TempDir::new().unwrap();
-    let path = temp.path().join("index.json");
+    let path = temp.path().join(HISTORY_INDEX_CACHE_FILE);
+    let archived = temp.path().join(V18_ARCHIVE_FILE);
     let index = fixture(2, 3);
-    let mut persisted = PersistedHistoryIndex {
-        version: HISTORY_INDEX_CACHE_VERSION,
+    let persisted = PersistedHistoryIndex {
+        version: 18,
         roots_key: index.roots.cache_key(),
         generation: 1,
         entries: index.entries,
@@ -87,15 +92,24 @@ fn streaming_cache_keeps_legacy_json_shape_and_replaces_existing_file() {
             .len(),
         3
     );
-    std::fs::write(&path, serde_json::to_vec(&expected).unwrap()).unwrap();
-    let loaded = read_persisted_index(&path).unwrap();
-    assert_eq!(serde_json::to_value(loaded).unwrap(), expected);
-    persisted.generation = 2;
-    write_persisted_index(&path, &persisted).unwrap();
-    assert_eq!(
-        serde_json::to_value(read_persisted_index(&path).unwrap()).unwrap(),
-        serde_json::to_value(persisted).unwrap()
-    );
+    std::fs::write(&archived, serde_json::to_vec(&expected).unwrap()).unwrap();
+    let other = HistoryRoots { codex_config_dir: Some("different".into()), ..Default::default() };
+    assert!(load_summary_at(&path, &other).is_none());
+    assert!(!path.exists());
+    let loaded = load_summary_at(&path, &index.roots).unwrap();
+    assert_eq!(loaded.entries.len(), 2);
+    let stats = &loaded.entries[0].computed.stats;
+    assert_eq!(stats.usage_events.capacity(), 0);
+    let summary = stats.deferred_usage.as_ref().unwrap();
+    assert_eq!((summary.events, summary.first, summary.last), (3, Some(0), Some(2)));
+    let encoded = std::fs::read(&path).unwrap();
+    let after: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
+    assert_eq!(after["version"], HISTORY_INDEX_CACHE_VERSION);
+    assert_eq!(after["entries"][0]["computed"]["stats"]["usage_events"], serde_json::json!([]));
+    assert!(encoded.len() < serde_json::to_vec(&expected).unwrap().len());
+    assert!(load_summary_at(&path, &index.roots).is_some());
+    assert_eq!(std::fs::read(&path).unwrap(), encoded);
+    assert_eq!(std::fs::read(&archived).unwrap(), serde_json::to_vec(&expected).unwrap());
     assert!(!path.with_extension("json.tmp").exists());
 }
 
