@@ -305,10 +305,22 @@ fn fallback_event_key(event: &SessionUsageEventScan, index: usize) -> String {
 }
 
 // 将历史索引条目转换为带稳定事件键和顺序的请求日志文档。
-fn document_from_entry(entry: HistoryIndexEntry) -> RequestLogDocument {
+fn document_from_entry(entry: HistoryIndexEntry) -> Result<RequestLogDocument, String> {
+    let mut stats = index_cache::hydrate_index_entry_stats(&entry).map_err(|err| {
+        format!(
+            "source={} path={} error={err}",
+            entry.file_ref.source,
+            entry.file_ref.path.display()
+        )
+    })?;
     let summary = summary_from_computation(&entry.file_ref, &entry.computed);
     let project_path = summary.cwd.as_deref().map(normalize_history_path);
-    let mut events = stats_usage_events_or_fallback(&summary, &entry.computed.stats);
+    // A freshly parsed document owns its events. Move them instead of briefly
+    // retaining two potentially large copies while preparing the transaction.
+    let mut events = match std::sync::Arc::get_mut(&mut stats) {
+        Some(stats) if !stats.usage_events.is_empty() => std::mem::take(&mut stats.usage_events),
+        _ => stats_usage_events_or_fallback(&summary, &stats),
+    };
     for (index, event) in events.iter_mut().enumerate() {
         if event.event_key.trim().is_empty() {
             event.event_key = fallback_event_key(event, index);
@@ -316,7 +328,7 @@ fn document_from_entry(entry: HistoryIndexEntry) -> RequestLogDocument {
         event.event_index = index;
     }
 
-    RequestLogDocument {
+    Ok(RequestLogDocument {
         source: entry.file_ref.source,
         project_key: entry.file_ref.project_key,
         project_path,
@@ -324,7 +336,7 @@ fn document_from_entry(entry: HistoryIndexEntry) -> RequestLogDocument {
         file_path: path_to_key(&entry.file_ref.path),
         fingerprint: entry.fingerprint,
         events,
-    }
+    })
 }
 
 // 将 OpenCode 解析结果转换为带事件键的请求日志文档。
@@ -642,12 +654,30 @@ async fn sync_request_logs_with_connection(
         .collect();
     let changed_files = (changed_entries.len() + changed_opencode.len()) as u64;
     // Keep only one materialized document alive while writing changed files.
-    let changed_documents = changed_entries.into_iter()
-        .map(document_from_entry)
-        .chain(changed_opencode.into_iter().map(document_from_opencode));
+    let mut files = changed_entries.into_iter();
+    let mut opencode = changed_opencode.into_iter();
     let mut written_rows = 0u64;
     let mut failed_files = 0u64;
-    for document in changed_documents {
+    loop {
+        let document = if let Some(entry) = files.next() {
+            match tokio::task::spawn_blocking(move || document_from_entry(entry))
+                .await
+                .map_err(|err| format!("request_logs_document_join_failed: {err}"))?
+            {
+                Ok(document) => document,
+                Err(err) => {
+                    // Do not replace valid historical rows or advance their fingerprint
+                    // when the source disappeared/changed between indexing and parsing.
+                    failed_files += 1;
+                    warn!("request log sync skipped file: {err}");
+                    continue;
+                }
+            }
+        } else if let Some(parsed) = opencode.next() {
+            document_from_opencode(parsed)
+        } else {
+            break;
+        };
         match replace_document(conn, &document, synced_at_ms).await {
             Ok(count) => {
                 written_rows = written_rows.saturating_add(count);
@@ -1392,6 +1422,8 @@ mod tests {
                 "\n",
                 r#"{"type":"assistant","requestId":"r1","message":{"id":"m1","model":"claude-test","usage":{"input_tokens":10,"output_tokens":5}}}"#,
                 "\n",
+                r#"{"type":"assistant","requestId":"r3","message":{"id":"m3","model":"claude-test","usage":{"input_tokens":30,"output_tokens":15}}}"#,
+                "\n",
             ),
         );
         let roots = history_roots(
@@ -1404,25 +1436,38 @@ mod tests {
         let first = sync_request_logs_with_connection(&mut conn, roots.clone(), true)
             .await
             .unwrap();
-        assert!(first.written_rows >= 1);
+        assert!(first.written_rows >= 2);
         let file_key = path_to_key(&file);
-        let custom_count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM request_logs WHERE file_path = ?1")
-                .bind(&file_key)
-                .fetch_one(&mut conn)
-                .await
-                .unwrap();
-        assert_eq!(custom_count, 1);
+        let actual: Vec<(String, i64, i64)> = sqlx::query_as(
+            "SELECT event_key, input_tokens, output_tokens FROM request_logs
+             WHERE file_path = ?1 ORDER BY event_index",
+        )
+        .bind(&file_key)
+        .fetch_all(&mut conn)
+        .await
+        .unwrap();
+        assert_eq!(
+            actual,
+            vec![("message:m1|r1".into(), 10, 5), ("message:m3|r3".into(), 30, 15)]
+        );
         let second = sync_request_logs_with_connection(&mut conn, roots.clone(), false)
             .await
             .unwrap();
         assert_eq!(second.changed_files, 0);
+        let prior_entry = refresh_history_index_snapshot(&roots, false)
+            .entries
+            .into_iter()
+            .find(|entry| entry.file_ref.path == file)
+            .unwrap();
 
         fs::write(
             &file,
             r#"{"type":"assistant","requestId":"r2","message":{"id":"m2","model":"claude-test","usage":{"input_tokens":20,"output_tokens":8}}}"#,
         )
         .unwrap();
+        // The queued old summary cannot authorize rewriting historical request IDs
+        // against different bytes. The next real sync obtains the new fingerprint.
+        assert!(document_from_entry(prior_entry).is_err());
         let replaced = sync_request_logs_with_connection(&mut conn, roots.clone(), true)
             .await
             .unwrap();

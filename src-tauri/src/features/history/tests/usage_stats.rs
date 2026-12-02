@@ -7,7 +7,7 @@ fn legacy_session_days(
 ) -> BTreeMap<i64, Vec<HistoryStatsSessionFact>> {
     super::super::stats::build_legacy_stats_days(
         vec![entry], None, None, project_paths, bounds, &HashSet::new(), &mut StatsRouteScope::default(),
-    )
+    ).unwrap()
 }
 
 #[test]
@@ -438,6 +438,7 @@ fn history_stats_reprices_cached_usage_events_with_current_model_prices() {
                     model: Some("priced-model".to_string()),
                     usage,
                 }],
+                deferred_usage: None,
                 tool_call_count: 0,
                 mcp_calls: HashMap::new(),
                 skill_calls: HashMap::new(),
@@ -571,18 +572,15 @@ fn history_stats_buckets_codex_usage_by_event_day() {
             "\n",
         ),
     );
-    let computed = scan_session_computation(&file, DAY_MS, 3 * DAY_MS);
-    let entry = HistoryIndexEntry {
+    let fingerprint = session_file_fingerprint(&file);
+    let computed = scan_session_computation(&file, fingerprint.created_at, fingerprint.updated_at);
+    let mut entry = HistoryIndexEntry {
         file_ref: SessionFileRef {
             source: "codex".to_string(),
             project_key: "project-a".to_string(),
             path: file,
         },
-        fingerprint: SessionFileFingerprint {
-            created_at: DAY_MS,
-            updated_at: 3 * DAY_MS,
-            size: 1,
-        },
+        fingerprint,
         computed,
     };
     let bounds = StatsTimeBounds {
@@ -593,7 +591,7 @@ fn history_stats_buckets_codex_usage_by_event_day() {
         explicit: true,
     };
 
-    let days = legacy_session_days(entry, &[], bounds);
+    let days = legacy_session_days(entry.clone(), &[], bounds);
     let response = build_history_stats_response(&days, bounds);
 
     assert_eq!(response.daily_series[0].input_tokens, 100);
@@ -602,6 +600,97 @@ fn history_stats_buckets_codex_usage_by_event_day() {
     assert_eq!(response.daily_series[1].output_tokens, 20);
     assert_eq!(response.hourly_activity[1].input_tokens, 100);
     assert_eq!(response.hourly_activity[15].input_tokens, 200);
+
+    super::super::index_cache::compact_index_stats(std::sync::Arc::make_mut(&mut entry.computed.stats));
+    assert!(entry.computed.stats.usage_events.is_empty());
+    let days = legacy_session_days(entry.clone(), &[], bounds);
+    assert_eq!(
+        serde_json::to_value(build_history_stats_response(&days, bounds)).unwrap(),
+        serde_json::to_value(&response).unwrap(),
+    );
+
+    use std::io::Write;
+    std::fs::OpenOptions::new().append(true).open(&entry.file_ref.path).unwrap().write_all(
+        b"{\"type\":\"event_msg\",\"timestamp\":\"1970-01-03T16:00:00Z\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":350,\"output_tokens\":35,\"total_tokens\":385}}}}\n",
+    ).unwrap();
+    let (days, changed) = super::super::stats::build_legacy_stats_days_with_archive(
+        vec![entry], None, None, &[], bounds, &HashSet::new(), &mut StatsRouteScope::default(),
+        |_| panic!("a stable append uses its own source"),
+    ).unwrap();
+    assert!(changed, "new generation must not poison the prior response cache");
+    assert_eq!(build_history_stats_response(&days, bounds).total_input_tokens, 350);
+}
+
+#[test]
+fn compact_legacy_stats_only_hydrate_for_uncovered_relevant_events() {
+    let temp = TempDir::new().unwrap();
+    let path = temp.path().join("rollout-deleted.jsonl");
+    let at = DAY_MS + HOUR_MS;
+    let mut stats = SessionStatsScan { input_tokens: 19, ..Default::default() };
+    stats.usage_events.push(SessionUsageEventScan {
+        event_key: "key".into(), event_index: 0, timestamp_ms: Some(at), model: None,
+        usage: UsageStatsScan { input_tokens: 19, ..Default::default() },
+    });
+    let archived_stats = stats.clone();
+    super::super::index_cache::compact_index_stats(&mut stats);
+    let entry = HistoryIndexEntry {
+        file_ref: SessionFileRef { source: "codex".into(), project_key: "p".into(), path },
+        fingerprint: SessionFileFingerprint { created_at: 1, updated_at: 1, size: 1 },
+        computed: CachedSessionComputation {
+            created_at: at, updated_at: at, session_id: "session-a".into(), parent_session_id: None,
+            title: "fixture".into(), message_count: 1, branch: None, stats: stats.into(),
+        },
+    };
+    let key = history_stats_session_key(&summary_from_computation(&entry.file_ref, &entry.computed));
+    let run = |bounds, covered, mut routes| super::super::stats::build_legacy_stats_days(
+        vec![entry.clone()], None, None, &[], bounds, &covered, &mut routes,
+    );
+    let inside = resolve_stats_time_bounds(None, Some(at - 1), Some(at + 1)).unwrap();
+    let outside = resolve_stats_time_bounds(None, Some(10), Some(50)).unwrap();
+    assert!(run(inside, HashSet::from([key]), StatsRouteScope::default()).unwrap().is_empty());
+    assert!(run(outside, HashSet::new(), StatsRouteScope::default()).unwrap().is_empty());
+    assert!(run(inside, HashSet::new(), StatsRouteScope::default()).is_err());
+
+    // Started inside the window, completed a day later: this route still needs the
+    // missing event for exact deduplication, so it must not silently get a zero result.
+    let route = crate::usage::RouteUsageRecord {
+        source: "codex".into(), session_id: Some("session-a".into()), project_key: None,
+        file_path: None, timestamp_ms: 25, completed_at_ms: Some(at + 120_000),
+        model: None, usage: crate::usage::UsageTokens::default(), usage_status: "complete".into(),
+    };
+    let routes = StatsRouteScope::from_records(vec![route], None, None);
+    assert!(run(outside, HashSet::new(), routes).is_err());
+
+    // Both sources are offline. The archive is visited once, may have other sessions and
+    // stale records, and contributes only individually verified requested entries.
+    let mut second = entry.clone();
+    second.computed.session_id = "second".into();
+    second.file_ref.path = temp.path().join("second.jsonl");
+    let requests = vec![entry.clone(), second.clone()];
+    let mut first_archive = entry.clone();
+    first_archive.computed.stats = archived_stats.clone().into();
+    first_archive.computed.message_count = 900; // only the current summary is authoritative
+    second.computed.stats = archived_stats.into();
+    let mut stale = first_archive.clone();
+    stale.fingerprint.size += 1;
+    let mut unrelated = first_archive.clone();
+    unrelated.computed.session_id = "wrong-session".into();
+    let mut visited = 0;
+    let (days, changed) = super::super::stats::build_legacy_stats_days_with_archive(
+        requests.clone(), None, None, &[], inside, &HashSet::new(), &mut StatsRouteScope::default(),
+        |visit| {
+            visited += 1;
+            for row in [stale.clone(), unrelated.clone(), first_archive, second] { visit(row)?; }
+            Ok(())
+        },
+    ).unwrap();
+    let response = build_history_stats_response(&days, inside);
+    assert_eq!((visited, changed, response.total_sessions, response.total_messages, response.total_input_tokens),
+        (1, false, 2, 2, 38));
+    assert!(super::super::stats::build_legacy_stats_days_with_archive(
+        requests, None, None, &[], inside, &HashSet::new(), &mut StatsRouteScope::default(),
+        |visit| { visit(stale)?; visit(unrelated) },
+    ).is_err());
 }
 
 #[test]

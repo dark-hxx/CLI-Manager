@@ -134,12 +134,16 @@ impl StatsRouteScope {
         !self.matching_indices(source, session_id, at).is_empty()
     }
 
+    pub(super) fn needs_project_membership(&self, id: &str, paths: &[String]) -> bool {
+        !paths.is_empty() && self.project_candidates.contains(id)
+    }
+
     pub(super) fn note_project_session(
         &mut self,
         summary: &HistorySessionSummary,
         paths: &[String],
     ) {
-        if paths.is_empty() || !self.project_candidates.contains(&summary.session_id) {
+        if !self.needs_project_membership(&summary.session_id, paths) {
             return;
         }
         let file = SessionFileRef {

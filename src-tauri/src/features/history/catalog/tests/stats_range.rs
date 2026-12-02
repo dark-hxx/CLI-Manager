@@ -327,7 +327,7 @@ async fn ranged_v2_covers_legacy_even_when_all_its_valid_facts_are_outside_range
         window(),
         &result.covered,
         &mut StatsRouteScope::default(),
-    );
+    ).unwrap();
     for (day, facts) in result.days {
         days.entry(day).or_default().extend(facts);
     }

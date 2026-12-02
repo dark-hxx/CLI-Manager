@@ -392,6 +392,7 @@ fn scan_native_session(
             reasoning_effort,
             token_trend,
             usage_events,
+            deferred_usage: None,
             tool_call_count,
             mcp_calls,
             skill_calls,
