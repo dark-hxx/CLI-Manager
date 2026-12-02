@@ -68,6 +68,7 @@ let physical_core_count = System::physical_core_count()
 ### 3. Contracts
 
 - App memory `bytes` is per-process commit (Windows `PrivateUsage`, i.e. sysinfo `virtual_memory()`). Working set is reported separately and is not a subset of commit.
+- The `appMemory` status-bar headline, process rows, and optimization results use `totalWorkingSetBytes` / `workingSetBytes`. Commit counters remain available in the IPC for diagnostics; they must not be presented as physical RAM or added to working sets. The independent system commit-pressure monitor remains based on `GetPerformanceInfo`, not the app's working-set display.
 - The total counts only the app main process, WebView, and daemon. Terminal programs are shown with a count but are never counted in the total and never trimmed. Orphan processes are listed separately.
 - Optimization trims working sets of app processes and kills verified orphans only. `freedBytes` is commit that was actually released. Trimming alone reduces `trimmedWorkingSetBytes`, not commit, and the UI must not present it as freed commit.
 - The status-bar `memory` tone is the worse of physical usage and commit usage (≥85% warning, ≥95% danger), and it shows a `commit used / limit` row.
