@@ -136,6 +136,8 @@ pub struct AuthStatusResponse {
     pub user: Option<UserView>,
     #[serde(default)]
     pub device_scope: Option<String>,
+    #[serde(default)]
+    pub trusted_network: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

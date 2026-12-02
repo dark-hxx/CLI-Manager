@@ -6,12 +6,24 @@ import { QRCodeSVG } from "qrcode.react";
 
 type T = (key: TranslationKey) => string;
 
-export function MobileQr({ t, deviceId }: { t: T; deviceId: string }) {
+export function isBrowserMobileQrReachable(protocol: string, hostname: string, trustedNetwork = false): boolean {
+  const normalizedHost = hostname.trim().toLowerCase();
+  const isLoopback = !normalizedHost
+    || normalizedHost === "localhost"
+    || normalizedHost.endsWith(".localhost")
+    || normalizedHost === "::1"
+    || normalizedHost === "[::1]"
+    || /^127\./.test(normalizedHost);
+  if (isLoopback) return false;
+  return protocol === "https:" || (Boolean(trustedNetwork) && protocol === "http:");
+}
+
+export function MobileQr({ t, deviceId, trustedNetwork = false }: { t: T; deviceId: string; trustedNetwork?: boolean }) {
   const [ticket, setTicket] = useState<{ token: string; expiresAt: number } | null>(null);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const [now, setNow] = useState(Date.now());
-  const reachable = location.protocol === "https:" && !["localhost", "127.0.0.1", "[::1]"].includes(location.hostname.toLowerCase()) && !location.hostname.endsWith(".localhost");
+  const reachable = isBrowserMobileQrReachable(location.protocol, location.hostname, trustedNetwork);
   useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 1000); return () => window.clearInterval(timer); }, []);
   const refresh = async () => {
     setBusy(true); setFailed(false); setTicket(null);

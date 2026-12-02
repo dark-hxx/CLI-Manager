@@ -128,13 +128,15 @@ pub async fn auth_status(
     headers: HeaderMap,
 ) -> Result<Json<AuthStatusResponse>, AppError> {
     let user = optional_user(&state, &headers).await?;
+    let authenticated = user.is_some();
     Ok(Json(AuthStatusResponse {
-        authenticated: user.is_some(),
-        device_scope: if user.is_some() {
+        authenticated,
+        device_scope: if authenticated {
             crate::auth::device_scope(&state, &headers).await?
         } else {
             None
         },
+        trusted_network: authenticated && state.config.trusted_network,
         user,
     }))
 }
@@ -188,6 +190,7 @@ pub async fn login(
     let mut response = Json(AuthStatusResponse {
         authenticated: true,
         device_scope: None,
+        trusted_network: state.config.trusted_network,
         user: Some(cli_manager_web_protocol::UserView {
             id: user.id,
             username: user.username,

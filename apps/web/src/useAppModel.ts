@@ -78,6 +78,7 @@ export function useAppModel() {
   const [authPhase, setAuthPhase] = useState<AuthPhase>("checking");
   const [user, setUser] = useState<AuthUser | null>(null);
   const [deviceScope, setDeviceScope] = useState<string | null>(null);
+  const [trustedNetwork, setTrustedNetwork] = useState(false);
   const [mobileToken, setMobileToken] = useState(() => {
     const token = new URLSearchParams(location.hash.slice(1)).get("mobileToken") ?? new URLSearchParams(location.search).get("mobileToken");
     if (token) window.history.replaceState(null, "", location.pathname);
@@ -390,6 +391,7 @@ export function useAppModel() {
       const result = await webClient.authStatus();
       setUser(result.user);
       setDeviceScope(result.deviceScope ?? null);
+      setTrustedNetwork(Boolean(result.authenticated && result.trustedNetwork));
       setAuthPhase(result.authenticated ? "authenticated" : "login");
     } catch (caught) {
       setError(requestErrorCode(caught));
@@ -602,6 +604,7 @@ export function useAppModel() {
       const result = await webClient.login(username, password);
       setUser(result.user);
       setDeviceScope(result.deviceScope ?? null);
+      setTrustedNetwork(Boolean(result.authenticated && result.trustedNetwork));
       setAuthPhase(result.authenticated ? "authenticated" : "login");
     } catch (caught) {
       if (caught instanceof ApiError && caught.code === "invalid_credentials") {
@@ -617,6 +620,7 @@ export function useAppModel() {
     detachTerminal();
     try { await webClient.logout(); } finally {
       setUser(null);
+      setTrustedNetwork(false);
       setAuthPhase("login");
       setDevices([]);
       setHistory([]);
@@ -904,11 +908,11 @@ export function useAppModel() {
   };
 
   return {
-    deviceScope, mobileToken, detailState, sending,
+    deviceScope, trustedNetwork, mobileToken, detailState, sending,
     redeemMobile: async (name: string) => {
       if (!mobileToken) return;
       const result = await webClient.redeemMobile(mobileToken, name);
-      setMobileToken(null); setDeviceScope(result.deviceScope ?? null); setUser(result.user); setAuthPhase("authenticated");
+      setMobileToken(null); setDeviceScope(result.deviceScope ?? null); setTrustedNetwork(Boolean(result.trustedNetwork)); setUser(result.user); setAuthPhase("authenticated");
     },
     cancelMobile: () => setMobileToken(null),
     authPhase, user, loadState, error, devices, selectedDevice, history, selectedSession,

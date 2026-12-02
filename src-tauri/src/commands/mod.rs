@@ -92,4 +92,5 @@ pub mod third_party_notification;
 pub mod version;
 pub mod web_conversation;
 pub mod web_device;
+pub mod web_remote;
 pub mod web_server;

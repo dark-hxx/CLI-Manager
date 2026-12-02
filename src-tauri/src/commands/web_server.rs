@@ -6,12 +6,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::oneshot;
 use url::Url;
 
 const CONFIG_FILE: &str = "web-server.json";
-const PASSWORD_ACCOUNT: &str = "web-server-admin-password";
+pub(crate) const PASSWORD_ACCOUNT: &str = "web-server-admin-password";
+const STATUS_EVENT: &str = "web-server-status-changed";
 const DEFAULT_BIND: &str = "127.0.0.1";
 const DEFAULT_PORT: u16 = 8787;
 
@@ -30,6 +31,8 @@ pub struct WebServerConfig {
     pub admin_username: String,
     #[serde(default)]
     pub allowed_origin: Option<String>,
+    #[serde(default)]
+    pub preferred_interface: Option<String>,
 }
 
 impl Default for WebServerConfig {
@@ -41,6 +44,7 @@ impl Default for WebServerConfig {
             port: default_port(),
             admin_username: default_admin_username(),
             allowed_origin: None,
+            preferred_interface: None,
         }
     }
 }
@@ -61,6 +65,10 @@ pub struct WebServerStatus {
     pub allowed_origin: Option<String>,
     pub network_exposed: bool,
     pub last_error: Option<String>,
+    pub admin_username: String,
+    pub preferred_interface: Option<String>,
+    pub bind_ip_missing: bool,
+    pub suggested_rebind_ip: Option<String>,
 }
 
 struct Runtime {
@@ -85,6 +93,14 @@ impl Default for WebServerManager {
     }
 }
 
+impl WebServerManager {
+    pub(crate) fn lock_lifecycle(&self) -> Result<std::sync::MutexGuard<'_, ()>, String> {
+        self.lifecycle
+            .lock()
+            .map_err(|_| "Web server lifecycle lock poisoned".to_string())
+    }
+}
+
 fn default_bind() -> String {
     DEFAULT_BIND.to_string()
 }
@@ -99,7 +115,7 @@ fn config_path() -> Result<PathBuf, String> {
     Ok(crate::app_paths::cli_manager_data_dir()?.join(CONFIG_FILE))
 }
 
-fn load_config() -> Result<WebServerConfig, String> {
+pub(crate) fn load_config() -> Result<WebServerConfig, String> {
     let path = config_path()?;
     if !path.is_file() {
         return Ok(WebServerConfig::default());
@@ -109,7 +125,7 @@ fn load_config() -> Result<WebServerConfig, String> {
     serde_json::from_str(&raw).map_err(|error| format!("parse Web server config failed: {error}"))
 }
 
-fn save_config(config: &WebServerConfig) -> Result<(), String> {
+pub(crate) fn save_config(config: &WebServerConfig) -> Result<(), String> {
     validate_config(config)?;
     let path = config_path()?;
     let parent = path
@@ -172,7 +188,86 @@ fn address_is_present(ip: IpAddr, addresses: impl IntoIterator<Item = IpAddr>) -
     addresses.into_iter().any(|address| address == ip)
 }
 
-fn validate_config(config: &WebServerConfig) -> Result<(), String> {
+fn is_usable_rebind_ip(ip: IpAddr) -> bool {
+    if ip.is_loopback() || ip.is_unspecified() {
+        return false;
+    }
+    match ip {
+        IpAddr::V4(v4) => !v4.is_link_local(),
+        IpAddr::V6(v6) => (v6.segments()[0] & 0xffc0) != 0xfe80,
+    }
+}
+
+fn is_private_or_overlay_v4(ip: IpAddr) -> bool {
+    let IpAddr::V4(v4) = ip else {
+        return false;
+    };
+    let octets = v4.octets();
+    v4.is_private() || (octets[0] == 100 && (64..=127).contains(&octets[1]))
+}
+
+fn detect_bind_ip_missing_and_suggestion(
+    ip: IpAddr,
+    preferred_interface: Option<&str>,
+    interfaces: &[(String, IpAddr)],
+) -> (bool, Option<String>) {
+    if ip.is_loopback() || ip.is_unspecified() {
+        return (false, None);
+    }
+    if interfaces.iter().any(|(_, address)| *address == ip) {
+        return (false, None);
+    }
+    let preferred = preferred_interface
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let same_interface = preferred.and_then(|iface| {
+        interfaces
+            .iter()
+            .find(|(name, addr)| {
+                name == iface && addr.is_ipv4() == ip.is_ipv4() && is_usable_rebind_ip(*addr)
+            })
+            .map(|(_, addr)| addr.to_string())
+    });
+    let fallback = same_interface.or_else(|| {
+        interfaces
+            .iter()
+            .find(|(_, addr)| is_usable_rebind_ip(*addr) && is_private_or_overlay_v4(*addr))
+            .map(|(_, addr)| addr.to_string())
+    });
+    (true, fallback)
+}
+
+pub(crate) fn resolve_preferred_interface(
+    ip: IpAddr,
+    requested: Option<&str>,
+    interfaces: &[(String, IpAddr)],
+) -> Option<String> {
+    if ip.is_loopback() || ip.is_unspecified() {
+        return None;
+    }
+    if let Some(requested) = requested.map(str::trim).filter(|value| !value.is_empty()) {
+        if interfaces
+            .iter()
+            .any(|(name, addr)| name == requested && *addr == ip)
+        {
+            return Some(requested.to_string());
+        }
+    }
+    interfaces
+        .iter()
+        .find(|(_, addr)| *addr == ip)
+        .map(|(name, _)| name.clone())
+}
+
+pub(crate) fn resolve_preferred_interface_for_ip(ip: IpAddr, requested: Option<&str>) -> Option<String> {
+    if ip.is_loopback() || ip.is_unspecified() {
+        return None;
+    }
+    let interfaces = local_ip_address::list_afinet_netifas().unwrap_or_default();
+    resolve_preferred_interface(ip, requested, &interfaces)
+}
+
+pub(crate) fn validate_config(config: &WebServerConfig) -> Result<(), String> {
     let ip = config
         .bind
         .trim()
@@ -209,7 +304,7 @@ fn default_origin(ip: IpAddr, port: u16) -> String {
     format!("http://{}", SocketAddr::new(ip, port))
 }
 
-fn resolve_allowed_origin(
+pub(crate) fn resolve_allowed_origin(
     previous: &WebServerConfig,
     bind: IpAddr,
     port: u16,
@@ -233,7 +328,7 @@ fn resolve_allowed_origin(
     }))
 }
 
-fn status(manager: &WebServerManager) -> Result<WebServerStatus, String> {
+pub(crate) fn status(manager: &WebServerManager) -> Result<WebServerStatus, String> {
     let config = load_config()?;
     let ip = config
         .bind
@@ -260,6 +355,12 @@ fn status(manager: &WebServerManager) -> Result<WebServerStatus, String> {
         .lock()
         .map_err(|_| "Web server error lock poisoned")?
         .clone();
+    let raw_interfaces = local_ip_address::list_afinet_netifas().unwrap_or_default();
+    let (bind_ip_missing, suggested_rebind_ip) = detect_bind_ip_missing_and_suggestion(
+        ip,
+        config.preferred_interface.as_deref(),
+        &raw_interfaces,
+    );
     Ok(WebServerStatus {
         trusted_network: config.trusted_network,
         local_device_url: format!(
@@ -273,8 +374,7 @@ fn status(manager: &WebServerManager) -> Result<WebServerStatus, String> {
                 config.port
             )
         ),
-        interfaces: local_ip_address::list_afinet_netifas()
-            .unwrap_or_default()
+        interfaces: raw_interfaces
             .into_iter()
             .map(|(name, ip)| (name, ip.to_string()))
             .collect(),
@@ -290,10 +390,20 @@ fn status(manager: &WebServerManager) -> Result<WebServerStatus, String> {
         allowed_origin,
         network_exposed: !ip.is_loopback(),
         last_error,
+        admin_username: config.admin_username,
+        preferred_interface: config.preferred_interface,
+        bind_ip_missing,
+        suggested_rebind_ip,
     })
 }
 
-fn credential_exists() -> Result<bool, String> {
+pub(crate) fn emit_status(app: &AppHandle, manager: &WebServerManager) {
+    if let Ok(current) = status(manager) {
+        let _ = app.emit(STATUS_EVENT, current);
+    }
+}
+
+pub(crate) fn credential_exists() -> Result<bool, String> {
     Ok(crate::credential_store::get(PASSWORD_ACCOUNT)?
         .is_some_and(|value| !value.trim().is_empty()))
 }
@@ -301,6 +411,7 @@ fn credential_exists() -> Result<bool, String> {
 fn server_config(
     app: &AppHandle,
     config: &WebServerConfig,
+    local_auto_pair: Option<cli_manager_web_server::config::LocalAutoPair>,
 ) -> Result<cli_manager_web_server::config::Config, String> {
     let ip = config
         .bind
@@ -333,6 +444,7 @@ fn server_config(
         sync_admin_credentials: true,
         cookie_secure,
         allowed_origin,
+        local_auto_pair,
     })
 }
 
@@ -341,12 +453,25 @@ pub fn start(app: &AppHandle, manager: &WebServerManager) -> Result<WebServerSta
         .lifecycle
         .lock()
         .map_err(|_| "Web server lifecycle lock poisoned")?;
-    start_locked(app, manager)
+    let next = start_locked_with_auto_pair(app, manager, None)?;
+    emit_status(app, manager);
+    Ok(next)
 }
 
-fn start_locked(app: &AppHandle, manager: &WebServerManager) -> Result<WebServerStatus, String> {
+pub(crate) fn start_locked(
+    app: &AppHandle,
+    manager: &WebServerManager,
+) -> Result<WebServerStatus, String> {
+    start_locked_with_auto_pair(app, manager, None)
+}
+
+pub(crate) fn start_locked_with_auto_pair(
+    app: &AppHandle,
+    manager: &WebServerManager,
+    local_auto_pair: Option<cli_manager_web_server::config::LocalAutoPair>,
+) -> Result<WebServerStatus, String> {
     let config = load_config()?;
-    let server_config = server_config(app, &config)?;
+    let server_config = server_config(app, &config, local_auto_pair)?;
     let mut runtime_slot = manager
         .runtime
         .lock()
@@ -436,7 +561,7 @@ pub fn stop(manager: &WebServerManager) -> Result<WebServerStatus, String> {
     stop_locked(manager)
 }
 
-fn stop_locked(manager: &WebServerManager) -> Result<WebServerStatus, String> {
+pub(crate) fn stop_locked(manager: &WebServerManager) -> Result<WebServerStatus, String> {
     let mut runtime_slot = manager
         .runtime
         .lock()
@@ -495,9 +620,11 @@ pub struct SaveWebServerConfigRequest {
     pub admin_username: String,
     pub admin_password: Option<String>,
     pub allowed_origin: Option<String>,
+    #[serde(default)]
+    pub preferred_interface: Option<String>,
 }
 
-fn restore_saved_config(
+pub(crate) fn restore_saved_config(
     config: &WebServerConfig,
     password: Option<&Option<String>>,
 ) -> Result<(), String> {
@@ -548,6 +675,8 @@ pub fn web_server_save_config(
         request.port,
         request.allowed_origin.as_deref(),
     )?;
+    let preferred_interface =
+        resolve_preferred_interface_for_ip(ip, request.preferred_interface.as_deref());
     let config = WebServerConfig {
         trusted_network: request.trusted_network,
         auto_start: request.auto_start,
@@ -555,6 +684,7 @@ pub fn web_server_save_config(
         port: request.port,
         admin_username: request.admin_username.trim().to_string(),
         allowed_origin,
+        preferred_interface,
     };
     if config.admin_username.is_empty() || config.admin_username.len() > 128 {
         return Err("Web server admin username must contain 1 to 128 bytes".to_string());
@@ -599,7 +729,9 @@ pub fn web_server_save_config(
             });
         }
     }
-    status(&manager)
+    let next = status(&manager)?;
+    emit_status(&app, &manager);
+    Ok(next)
 }
 
 #[tauri::command]
@@ -611,8 +743,13 @@ pub fn web_server_start(
 }
 
 #[tauri::command]
-pub fn web_server_stop(manager: State<'_, WebServerManager>) -> Result<WebServerStatus, String> {
-    stop(&manager)
+pub fn web_server_stop(
+    app: AppHandle,
+    manager: State<'_, WebServerManager>,
+) -> Result<WebServerStatus, String> {
+    let next = stop(&manager)?;
+    emit_status(&app, &manager);
+    Ok(next)
 }
 
 #[tauri::command]
@@ -625,12 +762,20 @@ pub fn web_server_restart(
         .lock()
         .map_err(|_| "Web server lifecycle lock poisoned")?;
     stop_locked(&manager)?;
-    start_locked(&app, &manager)
+    let next = start_locked(&app, &manager)?;
+    emit_status(&app, &manager);
+    Ok(next)
 }
 
 pub fn auto_start(app: &AppHandle, manager: &WebServerManager) -> Result<(), String> {
     if load_config()?.auto_start {
-        let _ = start(app, manager)?;
+        let _lifecycle = manager
+            .lifecycle
+            .lock()
+            .map_err(|_| "Web server lifecycle lock poisoned")?;
+        let local_auto_pair = crate::commands::web_remote::build_existing_local_auto_pair();
+        let _ = start_locked_with_auto_pair(app, manager, local_auto_pair)?;
+        emit_status(app, manager);
     }
     Ok(())
 }
@@ -755,6 +900,76 @@ mod tests {
             )
             .unwrap(),
             previous.allowed_origin
+        );
+    }
+
+    #[test]
+    fn bind_ip_missing_and_suggested_rebind_ip() {
+        let interfaces: Vec<(String, IpAddr)> = vec![
+            ("WLAN".into(), "169.254.10.20".parse().unwrap()),
+            ("WLAN".into(), "192.168.1.55".parse().unwrap()),
+            ("Tailscale".into(), "100.95.251.17".parse().unwrap()),
+            ("Loopback".into(), "127.0.0.1".parse().unwrap()),
+        ];
+
+        // Loopback & unspecified are never considered missing.
+        assert_eq!(
+            detect_bind_ip_missing_and_suggestion("127.0.0.1".parse().unwrap(), None, &interfaces),
+            (false, None)
+        );
+        assert_eq!(
+            detect_bind_ip_missing_and_suggestion("0.0.0.0".parse().unwrap(), None, &interfaces),
+            (false, None)
+        );
+
+        // Present concrete IP is not missing.
+        assert_eq!(
+            detect_bind_ip_missing_and_suggestion(
+                "192.168.1.55".parse().unwrap(),
+                Some("WLAN"),
+                &interfaces
+            ),
+            (false, None)
+        );
+
+        // Missing IP with preferred_interface prefers matching NIC & skips link-local 169.254.x.x.
+        assert_eq!(
+            detect_bind_ip_missing_and_suggestion(
+                "192.168.1.20".parse().unwrap(),
+                Some("WLAN"),
+                &interfaces
+            ),
+            (true, Some("192.168.1.55".to_string()))
+        );
+
+        // Missing IP with Tailscale preferred_interface picks overlay CGNAT IP.
+        assert_eq!(
+            detect_bind_ip_missing_and_suggestion(
+                "100.95.251.99".parse().unwrap(),
+                Some("Tailscale"),
+                &interfaces
+            ),
+            (true, Some("100.95.251.17".to_string()))
+        );
+
+        // Missing IP whose old NIC vanished falls back to first usable private/overlay IPv4.
+        assert_eq!(
+            detect_bind_ip_missing_and_suggestion(
+                "10.0.0.9".parse().unwrap(),
+                Some("Ethernet"),
+                &interfaces
+            ),
+            (true, Some("192.168.1.55".to_string()))
+        );
+
+        // Preferred interface resolution clears on loopback/0.0.0.0 and picks matching NIC otherwise.
+        assert_eq!(
+            resolve_preferred_interface("127.0.0.1".parse().unwrap(), Some("WLAN"), &interfaces),
+            None
+        );
+        assert_eq!(
+            resolve_preferred_interface("100.95.251.17".parse().unwrap(), None, &interfaces),
+            Some("Tailscale".to_string())
         );
     }
 }

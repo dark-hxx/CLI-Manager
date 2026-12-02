@@ -4,6 +4,7 @@ export type AuthStatus = {
   authenticated: boolean;
   user: AuthUser | null;
   deviceScope?: string | null;
+  trustedNetwork?: boolean;
 };
 
 export type DeviceStatus = "online" | "offline";

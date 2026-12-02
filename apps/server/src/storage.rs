@@ -295,6 +295,95 @@ impl Storage {
         Ok(matched == 1)
     }
 
+    /// Embedded desktop listener only: atomically ensures the local desktop `client_id`
+    /// is paired to the single admin account. Idempotent when already paired with the
+    /// same token hash so existing snapshots, wallpapers, history, and mobile sessions
+    /// remain untouched across restarts.
+    pub async fn ensure_local_device_paired(
+        &self,
+        pair: &crate::config::LocalAutoPair,
+    ) -> Result<(), AppError> {
+        if pair.device_id.trim().is_empty()
+            || pair.device_id.len() > 128
+            || pair.device_token_hash.trim().is_empty()
+            || pair.name.trim().is_empty()
+            || pair.name.len() > 128
+        {
+            return Err(AppError::bad_request(
+                "invalid_local_auto_pair",
+                "invalid local auto-pair parameters",
+            ));
+        }
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let user_ids: Vec<String> =
+            sqlx::query_scalar("SELECT id FROM users ORDER BY created_at LIMIT 2")
+                .fetch_all(&mut *tx)
+                .await?;
+        if user_ids.len() != 1 {
+            return Err(AppError::Internal(
+                "managed Web server requires a single admin account for local pairing".into(),
+            ));
+        }
+        let admin_id = &user_ids[0];
+        let existing = sqlx::query(
+            "SELECT user_id, device_token_hash FROM devices WHERE id = ?1 LIMIT 1",
+        )
+        .bind(&pair.device_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let now = now_ms();
+        match existing {
+            Some(row) => {
+                let current_user: Option<String> = row.get("user_id");
+                let current_hash: Option<String> = row.get("device_token_hash");
+                if current_user.as_deref() == Some(admin_id.as_str())
+                    && current_hash.as_deref() == Some(pair.device_token_hash.as_str())
+                {
+                    tx.commit().await?;
+                    return Ok(());
+                }
+                sqlx::query(
+                    "UPDATE devices
+                     SET user_id = ?1,
+                         device_token_hash = ?2,
+                         paired_at = COALESCE(paired_at, ?3),
+                         machine_id = COALESCE(?4, machine_id),
+                         client_kind = COALESCE(?5, client_kind)
+                     WHERE id = ?6",
+                )
+                .bind(admin_id)
+                .bind(&pair.device_token_hash)
+                .bind(now)
+                .bind((!pair.machine_id.trim().is_empty()).then_some(pair.machine_id.as_str()))
+                .bind((!pair.client_kind.trim().is_empty()).then_some(pair.client_kind.as_str()))
+                .bind(&pair.device_id)
+                .execute(&mut *tx)
+                .await?;
+            }
+            None => {
+                sqlx::query(
+                    "INSERT INTO devices
+                        (id, user_id, name, platform, app_version, status, capabilities_json,
+                         device_token_hash, paired_at, last_seen_at, machine_id, client_kind)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 'offline', '[]', ?6, ?7, ?7, ?8, ?9)",
+                )
+                .bind(&pair.device_id)
+                .bind(admin_id)
+                .bind(&pair.name)
+                .bind(&pair.platform)
+                .bind(&pair.app_version)
+                .bind(&pair.device_token_hash)
+                .bind(now)
+                .bind((!pair.machine_id.trim().is_empty()).then_some(pair.machine_id.as_str()))
+                .bind((!pair.client_kind.trim().is_empty()).then_some(pair.client_kind.as_str()))
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
     pub async fn device_user_id(&self, device_id: &str) -> Result<Option<String>, AppError> {
         Ok(
             sqlx::query_scalar("SELECT user_id FROM devices WHERE id = ?1")

@@ -308,6 +308,7 @@
 .settings-field { min-width: 0; max-width: 100%; }
 .settings-field-label { font-size: var(--settings-font); font-weight: 500; color: var(--on-surface); margin-bottom: 5px; }
 .settings-field-description { font-size: var(--settings-meta); color: var(--settings-muted); line-height: 1.5; }
+.settings-input-wrapper + .settings-field-description { margin-top: 5px; }
 .settings-field-error { font-size: var(--settings-meta); line-height: 1.5; }
 .settings-scope .settings-input {
   --input-bd-focus: var(--settings-line);
@@ -364,28 +365,63 @@
 }
 .settings-switch[data-disabled] .settings-switch-track { cursor: not-allowed; }
 .settings-scope .settings-badge { font-weight: 500; letter-spacing: 0; text-transform: none; }
-.settings-scope .settings-segmented {
+.settings-scope .settings-segmented,
+.settings-scope .mantine-SegmentedControl-root {
   max-width: 100%;
   padding: 3px;
-  border: 1px solid var(--settings-card-border);
+  border: 1px solid var(--settings-line);
   border-radius: 8px;
-  background: var(--settings-subsurface);
+  background: color-mix(in srgb, var(--on-surface) 6.5%, var(--settings-canvas));
+  box-shadow: inset 0 1px 2px color-mix(in srgb, black 5%, transparent);
   font-size: var(--settings-font);
 }
-.settings-scope .settings-segmented-indicator {
-  border-radius: 6px;
-  background: var(--settings-control-bg);
-  box-shadow: 0 1px 2px color-mix(in srgb, black 8%, transparent), 0 0 0 1px var(--settings-divider);
+[data-theme="dark"] .settings-scope .settings-segmented,
+[data-theme="dark"] .settings-scope .mantine-SegmentedControl-root {
+  background: color-mix(in srgb, black 30%, var(--settings-canvas));
+  box-shadow: inset 0 1px 2px color-mix(in srgb, black 28%, transparent);
 }
-.settings-scope .settings-segmented-label {
+.settings-scope .settings-segmented-indicator,
+.settings-scope .mantine-SegmentedControl-indicator,
+.settings-scope .settings-segmented:not([data-initialized]) .settings-segmented-label[data-active]::before {
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--primary) 10%, var(--settings-elevated-bg));
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--primary) 42%, var(--settings-line)),
+    0 1px 3px color-mix(in srgb, var(--primary) 14%, transparent),
+    0 1px 2px color-mix(in srgb, black 8%, transparent);
+}
+[data-theme="dark"] .settings-scope .settings-segmented-indicator,
+[data-theme="dark"] .settings-scope .mantine-SegmentedControl-indicator,
+[data-theme="dark"] .settings-scope .settings-segmented:not([data-initialized]) .settings-segmented-label[data-active]::before {
+  background: color-mix(in srgb, var(--primary) 20%, var(--settings-elevated-bg));
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--primary) 54%, var(--settings-line)),
+    0 1px 3px color-mix(in srgb, black 36%, transparent);
+}
+.settings-scope .settings-segmented-label,
+.settings-scope .mantine-SegmentedControl-label {
   padding: 5px 12px;
   font-size: var(--settings-font);
-  font-weight: 400;
+  font-weight: 500;
   color: var(--settings-muted);
   white-space: nowrap;
   overflow-wrap: normal;
+  transition: color 140ms ease;
 }
-.settings-scope .settings-segmented-label[data-active] { color: var(--on-surface); font-weight: 500; }
+.settings-scope .settings-segmented-label:hover:not([data-active]):not([data-disabled]),
+.settings-scope .mantine-SegmentedControl-label:hover:not([data-active]):not([data-disabled]) {
+  color: var(--on-surface);
+}
+.settings-scope .settings-segmented-label[data-active],
+.settings-scope .mantine-SegmentedControl-label[data-active] {
+  color: var(--primary);
+  font-weight: 600;
+}
+[data-theme="dark"] .settings-scope .settings-segmented-label[data-active],
+[data-theme="dark"] .settings-scope .mantine-SegmentedControl-label[data-active] {
+  color: color-mix(in srgb, var(--primary) 55%, var(--on-surface) 45%);
+  font-weight: 600;
+}
 .settings-scope .settings-table { font-size: var(--settings-font); }
 .settings-table-heading { font-size: var(--settings-meta); font-weight: 500; color: var(--settings-muted); }
 .settings-table-cell, .settings-table-heading { padding: 10px 12px; border-color: var(--settings-divider); }
@@ -592,6 +628,163 @@
 }
 .settings-callout[data-tone="danger"] {
   border-color: color-mix(in srgb, var(--danger) 30%, transparent);
+  background: color-mix(in srgb, var(--danger) 8%, var(--settings-group-bg));
+}
+
+.settings-consent-box {
+  padding: 10px 12px;
+  border: 1px solid var(--settings-line);
+  border-radius: 9px;
+  background: var(--settings-subsurface);
+  transition: border-color 180ms ease, background-color 180ms ease, box-shadow 180ms ease;
+}
+.settings-consent-box[data-pending="true"] {
+  border-color: color-mix(in srgb, var(--warning) 44%, var(--settings-line));
+  background: color-mix(in srgb, var(--warning) 6%, var(--settings-subsurface));
+}
+
+.settings-nic-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.settings-nic-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  padding: 10px 12px;
+  text-align: left;
+  border: 1px solid var(--settings-card-border);
+  border-radius: 9px;
+  background: var(--settings-control-bg);
+  color: var(--on-surface);
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+}
+.settings-nic-card:hover:not(:disabled) {
+  background: var(--settings-hover);
+  border-color: var(--settings-line);
+}
+.settings-nic-card:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.settings-nic-card[data-selected="true"] {
+  background: color-mix(in srgb, var(--primary) 8%, var(--settings-control-bg));
+  border-color: var(--settings-selected-line);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--primary) 24%, transparent);
+}
+[data-theme="dark"] .settings-nic-card[data-selected="true"] {
+  background: color-mix(in srgb, var(--primary) 16%, var(--settings-control-bg));
+}
+.settings-nic-card-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.settings-nic-badge {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.45;
+  border: 1px solid var(--settings-divider);
+  background: var(--settings-subsurface);
+  color: var(--settings-muted);
+}
+.settings-nic-badge[data-category="lan"] {
+  border-color: color-mix(in srgb, var(--success) 32%, transparent);
+  background: color-mix(in srgb, var(--success) 11%, transparent);
+  color: var(--success);
+}
+.settings-nic-badge[data-category="vpn"] {
+  border-color: color-mix(in srgb, var(--primary) 34%, transparent);
+  background: color-mix(in srgb, var(--primary) 11%, transparent);
+  color: var(--primary);
+}
+.settings-nic-name {
+  min-width: 0;
+  flex: 1;
+  font-size: var(--settings-meta);
+  font-weight: 500;
+  color: var(--settings-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.settings-nic-card[data-selected="true"] .settings-nic-name {
+  color: var(--on-surface);
+}
+.settings-nic-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--primary);
+  color: var(--on-primary);
+}
+.settings-nic-ip {
+  font-family: var(--font-ui-mono);
+  font-size: var(--settings-font);
+  font-weight: 600;
+  color: var(--on-surface);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.settings-nic-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  align-self: flex-start;
+  padding: 4px 8px;
+  margin-left: -8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--settings-muted);
+  font-size: var(--settings-meta);
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 140ms ease, background-color 140ms ease;
+}
+.settings-nic-toggle:hover:not(:disabled) {
+  color: var(--on-surface);
+  background: var(--settings-hover);
+}
+
+.settings-attention-field {
+  border-radius: 9px;
+  padding: 6px 8px;
+  margin: -7px -9px;
+  border: 1px solid transparent;
+  transition: box-shadow 180ms ease, border-color 180ms ease, background-color 180ms ease;
+}
+.settings-attention-target {
+  border-radius: 9px;
+  transition: box-shadow 180ms ease, border-color 180ms ease, background-color 180ms ease;
+}
+.settings-attention-target[data-attention="true"] {
+  border-color: color-mix(in srgb, var(--primary) 58%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 42%, transparent);
+  background: color-mix(in srgb, var(--primary) 6%, var(--settings-group-bg));
+}
+.settings-attention-target[data-attention="true"][data-attention-tone="warning"] {
+  border-color: color-mix(in srgb, var(--warning) 68%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--warning) 44%, transparent);
+  background: color-mix(in srgb, var(--warning) 10%, var(--settings-group-bg));
+}
+.settings-attention-target[data-attention="true"][data-attention-tone="danger"] {
+  border-color: color-mix(in srgb, var(--danger) 62%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--danger) 40%, transparent);
   background: color-mix(in srgb, var(--danger) 8%, var(--settings-group-bg));
 }
 
@@ -1152,6 +1345,7 @@
 
 @container settings-page (max-width: 560px) {
   .settings-form-grid { grid-template-columns: minmax(0, 1fr); }
+  .settings-nic-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
 @container settings-page (max-width: 520px) {
@@ -1207,6 +1401,7 @@
 
 @media (max-width: 759px) {
   .settings-scope .settings-nav { display: none; }
+  .settings-nic-grid { grid-template-columns: minmax(0, 1fr); }
   .settings-mobile-nav { display: block; flex-shrink: 0; padding: 12px 16px 0; }
   .settings-scope .settings-topbar { padding: 14px 16px 12px; }
   .settings-scroll { padding: 16px 16px 28px; }

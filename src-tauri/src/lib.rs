@@ -526,9 +526,6 @@ pub fn run() {
                 let handle = app.handle().clone();
                 std::thread::spawn(move || {
                     std::thread::sleep(std::time::Duration::from_millis(750));
-                    if let Err(err) = commands::web_device::auto_start(&handle) {
-                        log::warn!("web device auto-start skipped: {err}");
-                    }
                     if let Err(err) = commands::web_server::auto_start(
                         &handle,
                         handle
@@ -536,6 +533,9 @@ pub fn run() {
                             .inner(),
                     ) {
                         log::warn!("managed Web server auto-start skipped: {err}");
+                    }
+                    if let Err(err) = commands::web_device::auto_start(&handle) {
+                        log::warn!("web device auto-start skipped: {err}");
                     }
                 });
             }
@@ -861,6 +861,8 @@ pub fn run() {
             commands::web_server::web_server_start,
             commands::web_server::web_server_stop,
             commands::web_server::web_server_restart,
+            commands::web_remote::web_remote_enable_local,
+            commands::web_remote::web_remote_disable_local,
             commands::system_resources::system_resources_get_snapshot,
             commands::app_memory::app_memory_get_usage,
             commands::app_memory::app_memory_optimize,

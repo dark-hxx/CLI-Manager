@@ -1,0 +1,13 @@
+{
+  "id": "remote-connection-ux-simplify",
+  "name": "remote-connection-ux-simplify",
+  "title": "Remote Connection UX Simplification (V1.5.4)",
+  "description": "简化设置页「远程连接」配置体验：拆分本机模式与连接远程服务器模式、三合一访问范围、一键启停与本机自动配对、修复本机自启动竞态 10061、首次显式管理员密码（Option B）、DHCP 网卡变更一键修复及 Web 端受信任局域网 HTTP 二维码对齐。",
+  "status": "completed",
+  "dev_type": "fullstack",
+  "scope": "settings, web-server, web-device, web-ui, i18n, docs",
+  "createdAt": "2026-12-02",
+  "branch": "master",
+  "base_branch": "master",
+  "targetVersion": "V1.5.4"
+}

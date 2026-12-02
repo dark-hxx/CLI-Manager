@@ -157,6 +157,7 @@ pub async fn redeem(
         authenticated: true,
         user,
         device_scope: Some(device_id),
+        trusted_network: state.config.trusted_network,
     })
     .into_response();
     response.headers_mut().insert(

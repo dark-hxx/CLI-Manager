@@ -627,7 +627,7 @@ fn send_frame(socket: &mut DeviceSocket, frame: &DeviceToServerFrame) -> Result<
         .map_err(|err| format!("send web device frame failed: {err}"))
 }
 
-fn default_capabilities() -> Vec<String> {
+pub(crate) fn default_capabilities() -> Vec<String> {
     vec![
         "history.snapshot".to_string(),
         "conversation".to_string(),
@@ -678,7 +678,7 @@ fn new_profile(
     })
 }
 
-fn profile_path() -> Result<PathBuf, String> {
+pub(crate) fn profile_path() -> Result<PathBuf, String> {
     Ok(crate::app_paths::cli_manager_data_dir()?.join(profile_file_name()))
 }
 
@@ -690,7 +690,7 @@ fn profile_file_name() -> &'static str {
     }
 }
 
-fn client_kind() -> &'static str {
+pub(crate) fn client_kind() -> &'static str {
     if cfg!(debug_assertions) {
         "development"
     } else {
@@ -698,7 +698,7 @@ fn client_kind() -> &'static str {
     }
 }
 
-fn load_profile() -> Result<Option<WebDeviceProfile>, String> {
+pub(crate) fn load_profile() -> Result<Option<WebDeviceProfile>, String> {
     let path = profile_path()?;
     if !path.exists() {
         return Ok(None);
@@ -715,7 +715,7 @@ fn load_profile() -> Result<Option<WebDeviceProfile>, String> {
     Ok(Some(profile))
 }
 
-fn save_profile_file(profile: &WebDeviceProfile) -> Result<(), String> {
+pub(crate) fn save_profile_file(profile: &WebDeviceProfile) -> Result<(), String> {
     validate_profile(profile)?;
     let path = profile_path()?;
     let raw = serde_json::to_vec_pretty(profile)
@@ -774,7 +774,7 @@ fn normalize_server_url(raw: &str) -> Result<String, String> {
     crate::web_daemon::normalize_device_url(raw, false)
 }
 
-fn is_loopback_host(host: &str) -> bool {
+pub(crate) fn is_loopback_host(host: &str) -> bool {
     host.eq_ignore_ascii_case("localhost")
         || host
             .trim_start_matches('[')
@@ -784,7 +784,7 @@ fn is_loopback_host(host: &str) -> bool {
             .unwrap_or(false)
 }
 
-fn token_account(device_id: &str) -> String {
+pub(crate) fn token_account(device_id: &str) -> String {
     format!("{TOKEN_ACCOUNT_PREFIX}{device_id}")
 }
 

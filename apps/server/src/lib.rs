@@ -162,6 +162,12 @@ where
             )
             .await
             .map_err(|error| error.to_string())?;
+        if let Some(pair) = config.local_auto_pair.as_ref() {
+            storage
+                .ensure_local_device_paired(pair)
+                .await
+                .map_err(|error| error.to_string())?;
+        }
         storage
             .mark_all_devices_offline()
             .await

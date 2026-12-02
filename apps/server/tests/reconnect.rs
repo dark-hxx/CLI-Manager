@@ -16,6 +16,7 @@ fn test_config() -> Config {
         cookie_secure: false,
         trusted_network: false,
         allowed_origin: None,
+        local_auto_pair: None,
     }
 }
 
