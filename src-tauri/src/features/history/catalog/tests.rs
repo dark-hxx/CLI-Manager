@@ -1287,7 +1287,7 @@ async fn stats_session_facts_reads_all_active_v2_sources() {
     .await
     .unwrap();
 
-    let facts = stats_session_facts_from_v2(&mut conn, &roots, None, None, &[], None)
+    let facts = stats_range::fixture_facts(&mut conn, &roots, None, None, &[], None)
         .await
         .unwrap();
 
@@ -1314,19 +1314,19 @@ async fn stats_session_facts_reads_all_active_v2_sources() {
     assert_eq!(codex.occurred_at, 2000);
 
     let codex_only =
-        stats_session_facts_from_v2(&mut conn, &roots, None, None, &[], Some("codex-stats"))
+        stats_range::fixture_facts(&mut conn, &roots, None, None, &[], Some("codex-stats"))
             .await
             .unwrap();
     assert_eq!(codex_only.len(), 1);
     assert_eq!(codex_only[0].summary.session_id, "codex-v2");
 
-    let all_source = stats_session_facts_from_v2(&mut conn, &roots, Some("all"), None, &[], None)
+    let all_source = stats_range::fixture_facts(&mut conn, &roots, Some("all"), None, &[], None)
         .await
         .unwrap();
     assert_eq!(all_source.len(), 3);
 
     let codex_source =
-        stats_session_facts_from_v2(&mut conn, &roots, Some("codex"), None, &[], None)
+        stats_range::fixture_facts(&mut conn, &roots, Some("codex"), None, &[], None)
             .await
             .unwrap();
     assert_eq!(codex_source.len(), 1);
@@ -1993,3 +1993,4 @@ fn validate_source_instance_rejects_invalid_storage_and_locations() {
 mod tool_observations;
 mod antigravity_coverage;
 mod incremental_refresh;
+mod stats_range;

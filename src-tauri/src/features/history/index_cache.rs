@@ -1,7 +1,7 @@
 use super::{
     apply_codex_thread_name, apply_cursor_metadata_to_computation, catalog,
     codex_thread_name_index, collect_session_files_with_force, cursor_metadata_from_path, excerpt,
-    get_or_scan_session_project, get_stats_aggregation_cache, get_stats_daily_index_cache,
+    get_or_scan_session_project, get_stats_aggregation_cache,
     grok_string_by_paths, grok_summary_value, is_codex_rollout_session_path, is_jsonl, kimi,
     looks_like_antigravity_transcript_file, looks_like_copilot_events_file,
     looks_like_cursor_agent_transcript_file, looks_like_grok_updates_file,
@@ -70,12 +70,9 @@ pub(crate) fn invalidate_history_caches() {
     clear_persisted_history_index();
 }
 
-// 尽力清除聚合统计与每日事实缓存。
+// 清除已经完成的统计响应缓存。
 pub(crate) fn invalidate_history_stats_caches() {
     if let Ok(mut cache) = get_stats_aggregation_cache().lock() {
-        cache.entries.clear();
-    }
-    if let Ok(mut cache) = get_stats_daily_index_cache().lock() {
         cache.entries.clear();
     }
 }
