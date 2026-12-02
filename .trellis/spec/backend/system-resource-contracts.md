@@ -79,12 +79,12 @@ let physical_core_count = System::physical_core_count()
 |---|---|
 | Commit counters unavailable or limit is zero | `commitBytes`/`commitLimitBytes` are `null`; monitor skips the round without alerting |
 | Commit stays above a threshold | No repeated alert |
-| Commit crosses 85%, then 95% | One `high` alert, then one `critical` alert |
-| Window hidden to tray during an alert | Toast is not seen; the warning is still logged (known limitation) |
+| Commit crosses 85%, then 95% | Backend logs and emits each level. The local desktop UI does not show pressure toasts. |
+| Window hidden to tray during an alert | The backend continues logging; no pressure toast is shown on restore. |
 
 ### 5. Good / Base / Bad Cases
 
-- Good: 54 / 63 GB commit shows a yellow memory item and one warning toast, even though physical memory is only 55% used.
+- Good: 54 / 63 GB commit shows a yellow memory item without a popup, even though physical memory is only 55% used.
 - Base: commit below 85% shows no hint and no toast.
 - Bad: summing working sets as "app memory" and reporting `EmptyWorkingSet` as freed memory, while commit, the resource that actually runs out, is unchanged.
 
