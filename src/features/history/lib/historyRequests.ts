@@ -143,9 +143,20 @@ export async function fetchRemoteHistoryStatsPayload(
   }
 }
 
+interface HistorySessionPollKey {
+  filePath: string;
+  updatedAt: number;
+  fileSize?: number;
+}
+
+export interface LatestProjectSessionDetail extends HistorySessionDetail {
+  /** 本地会话摘要的轮询标记。详情的时间范围来自日志。 */
+  summaryPollKey?: HistorySessionPollKey;
+}
+
 export async function fetchLatestProjectSessionDetail(
   projectPath: string,
-  prev?: { filePath: string; updatedAt: number; fileSize?: number },
+  prev?: HistorySessionPollKey,
   source?: HistorySource | null,
   cliSessionId?: string | null,
   options?: {
@@ -157,7 +168,7 @@ export async function fetchLatestProjectSessionDetail(
     /** 按消费场景裁剪消息正文：stats 仅统计字段，replay 仅提问与每轮最终回复；缺省为完整详情。 */
     view?: HistoryDetailView;
   }
-): Promise<HistorySessionDetail | "unchanged" | null> {
+): Promise<LatestProjectSessionDetail | "unchanged" | null> {
   try {
     const forceCatalogRefresh = Boolean(options?.forceCatalogRefresh);
     const freshDetail = Boolean(options?.freshDetail);
@@ -253,9 +264,14 @@ export async function fetchLatestProjectSessionDetail(
       });
       return null;
     }
+    const summaryPollKey: HistorySessionPollKey = {
+      filePath: summary.file_path,
+      updatedAt: summary.updated_at,
+      fileSize: summary.file_size,
+    };
     const summaryChanged =
-      !prev || summary.file_path !== prev.filePath || summary.updated_at !== prev.updatedAt ||
-      summary.file_size !== prev.fileSize;
+      !prev || summaryPollKey.filePath !== prev.filePath || summaryPollKey.updatedAt !== prev.updatedAt ||
+      summaryPollKey.fileSize !== prev.fileSize;
     if (prev && !summaryChanged && !freshDetail) {
       logInfo("history.realtime.lookup.unchanged", {
         source: summary.source,
@@ -278,9 +294,6 @@ export async function fetchLatestProjectSessionDetail(
     });
     const detail = normalizeDetail(detailRaw);
     if (!isBound(detail) || (agy && detail.file_path !== summary.file_path)) return null;
-    // 聚合详情的 updated_at 取父子转录最大值，而新鲜度键比较的是父会话 summary；
-    // 子代理更新时会令两者永远不等、每轮轮询都整树重扫，故回填父会话时间作为比较基准。
-    if (aggregateSubtasks || agy) detail.updated_at = summary.updated_at;
     detail.file_size = summary.file_size;
     logInfo("history.realtime.lookup.detail", {
       source: detail.source,
@@ -293,7 +306,7 @@ export async function fetchLatestProjectSessionDetail(
       inputTokens: detail.usage?.input_tokens ?? 0,
       outputTokens: detail.usage?.output_tokens ?? 0,
     });
-    return detail;
+    return { ...detail, summaryPollKey };
   } catch (error) {
     logWarn("history.realtime.lookup.error", {
       source: source ?? null,
