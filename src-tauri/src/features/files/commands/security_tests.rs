@@ -193,3 +193,99 @@ fn wsl_unc_paths_keep_case_sensitive_move_comparison() {
     )));
     assert!(move_paths_ignore_case(Path::new(r"C:\repo")));
 }
+
+#[test]
+fn file_read_attachment_reads_valid_image_and_rejects_traversal_or_non_image() {
+    let tmp = TempDir::new().unwrap();
+    let data_dir = tmp.path().join(".cli-manager");
+    fs::create_dir_all(&data_dir).unwrap();
+
+    // Missing attachments dir must fail cleanly without creating the folder.
+    assert_eq!(
+        attachment_read::read_attachment_image_from_data_dir(&data_dir, "clipboard.png")
+            .unwrap_err(),
+        "attachment_not_found"
+    );
+    assert!(!data_dir.join("attachments").exists());
+
+    let attachments_dir = ensure_attachment_dir(&data_dir).unwrap();
+    let image_path = attachments_dir.join("clipboard.png");
+    image::RgbImage::from_pixel(2, 2, image::Rgb([10, 20, 30]))
+        .save(&image_path)
+        .unwrap();
+    fs::write(data_dir.join("secret.png"), b"secret").unwrap();
+    fs::create_dir_all(attachments_dir.join("a")).unwrap();
+    fs::write(attachments_dir.join("a").join("b.png"), b"nested").unwrap();
+    fs::write(attachments_dir.join("notes.txt"), b"plain text").unwrap();
+
+    let payload =
+        attachment_read::read_attachment_image_from_data_dir(&data_dir, "clipboard.png").unwrap();
+    assert_eq!(payload.mime_type, "image/png");
+    assert_eq!(
+        general_purpose::STANDARD
+            .decode(&payload.data_base64)
+            .unwrap(),
+        fs::read(&image_path).unwrap()
+    );
+    assert_eq!(payload.size_bytes, fs::metadata(&image_path).unwrap().len());
+
+    for invalid in [
+        "../secret.png",
+        "a/b.png",
+        "a\\b.png",
+        "..",
+        ".",
+        "",
+        "clipboard.png.",
+        " clipboard.png",
+        "bad\0.png",
+        "bad\n.png",
+        "C:secret.png",
+    ] {
+        assert_eq!(
+            attachment_read::read_attachment_image_from_data_dir(&data_dir, invalid).unwrap_err(),
+            "invalid_attachment_name",
+            "expected rejection for {invalid:?}"
+        );
+    }
+    let long_name = format!("{}.png", "a".repeat(252));
+    assert_eq!(
+        attachment_read::read_attachment_image_from_data_dir(&data_dir, &long_name).unwrap_err(),
+        "invalid_attachment_name"
+    );
+
+    assert_eq!(
+        attachment_read::read_attachment_image_from_data_dir(&data_dir, "notes.txt").unwrap_err(),
+        "unsupported_image"
+    );
+    assert_eq!(
+        attachment_read::read_attachment_image_from_data_dir(&data_dir, "missing.png").unwrap_err(),
+        "attachment_not_found"
+    );
+}
+
+#[test]
+fn file_read_attachment_rejects_symlink_escape() {
+    let tmp = TempDir::new().unwrap();
+    let data_dir = tmp.path().join(".cli-manager");
+    let attachments_dir = ensure_attachment_dir(&data_dir).unwrap();
+    let outside = tmp.path().join("outside.png");
+    image::RgbImage::from_pixel(2, 2, image::Rgb([1, 2, 3]))
+        .save(&outside)
+        .unwrap();
+    let link = attachments_dir.join("escaped.png");
+
+    #[cfg(unix)]
+    if std::os::unix::fs::symlink(&outside, &link).is_err() {
+        return;
+    }
+    #[cfg(target_os = "windows")]
+    if std::os::windows::fs::symlink_file(&outside, &link).is_err() {
+        return;
+    }
+
+    assert_eq!(
+        attachment_read::read_attachment_image_from_data_dir(&data_dir, "escaped.png").unwrap_err(),
+        "path_is_symlink"
+    );
+}

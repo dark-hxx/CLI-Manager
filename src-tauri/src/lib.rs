@@ -629,6 +629,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::agent_capabilities::agent_capabilities_inspect,
             commands::agent_capabilities::agent_capabilities_probe,
+            commands::agent_capabilities::agent_model_catalog_read,
             commands::extensions::extensions_mcp_capabilities,
             commands::extensions::extensions_mcp_native_preview,
             commands::extensions::extensions_mcp_native_status,
@@ -741,6 +742,7 @@ pub fn run() {
             commands::fs::replay_patch::file_read_replay_patch,
             commands::fs::file_read_project_text,
             commands::fs::file_read_image,
+            commands::fs::file_read_attachment_image,
             commands::fs::file_write_text,
             commands::fs::file_write_project_text,
             commands::fs::file_create_file,
@@ -853,6 +855,7 @@ pub fn run() {
             commands::web_device::web_device_operation_running,
             commands::web_device::web_device_operation_completed,
             commands::web_device::web_device_mobile_ticket,
+            commands::web_device::web_device_download_staged_attachment,
             commands::web_conversation::web_conversation_start,
             commands::web_conversation::web_conversation_is_running,
             commands::web_conversation::web_conversation_history,

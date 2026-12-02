@@ -1,13 +1,13 @@
+import { getCliAdapter } from "./cliAdapters/index.ts";
+
 /** Display names for the CLI a project is configured to launch. */
 export function agentName(source: string | null | undefined): string {
-  if (source === "claude") return "Claude Code";
-  if (source === "codex") return "Codex";
-  return "CLI";
+  return getCliAdapter(source).displayName;
 }
 
 /** Short lowercase CLI label used in mono subtitles, e.g. `project · claude`. */
 export function agentKey(source: string | null | undefined): string {
-  return source === "claude" || source === "codex" ? source : "cli";
+  return getCliAdapter(source).id;
 }
 
 const words = (value: string) => value.split(/[-_ ]+/).filter(Boolean)
@@ -52,6 +52,16 @@ export function duration(milliseconds: number): string {
   const minutes = Math.floor(seconds / 60);
   if (minutes < 60) return `${minutes}m ${seconds % 60}s`;
   return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
+/** Human-readable file size for composer chips: 840 B, 12.4 KB, 3.2 MB. */
+export function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb >= 100 ? Math.round(kb) : kb.toFixed(1).replace(/\.0$/, "")} KB`;
+  const mb = kb / 1024;
+  return `${mb >= 100 ? Math.round(mb) : mb.toFixed(1).replace(/\.0$/, "")} MB`;
 }
 
 /** Split a repository-relative path into its directory and file name. */

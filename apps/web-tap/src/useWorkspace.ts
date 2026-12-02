@@ -2,12 +2,18 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   api, ApiError, connectBrowserSocket, createTerminalStream,
   type AuthUser, type Device, type WorkspaceSnapshot, type JsonObject, type BrowserSocketConnection,
-  type TerminalControlMode, type WorkspaceProject,
+  type TerminalActivity, type TerminalControlMode, type WorkspaceProject,
 } from "./protocol";
 import { createOperationRunner } from "./operations";
 import { createTranscriptSignals } from "./transcriptSignals";
 
-export type TerminalState = { status: string; controlMode: TerminalControlMode; cols?: number; rows?: number };
+export type TerminalState = {
+  status: string;
+  controlMode: TerminalControlMode;
+  cols?: number;
+  rows?: number;
+  activity?: TerminalActivity;
+};
 const EMPTY: WorkspaceSnapshot = { groups: [], projects: [], worktrees: [], terminals: [], updatedAt: 0 };
 
 /** Scrub a single-use authorization from browser history before any network request. */
@@ -220,10 +226,20 @@ export function useWorkspace() {
         } else if (message.type === "terminal_output" && message.deviceId === deviceId) {
           stream.publish(message.sessionId, { sequence: message.sequence, frames: message.frames });
         } else if (message.type === "terminal_status" && message.deviceId === deviceId) {
-          setStates((current) => ({ ...current, [message.sessionId]: {
-            status: message.status, controlMode: message.controlMode ?? current[message.sessionId]?.controlMode ?? "desktop",
-            cols: message.cols ?? current[message.sessionId]?.cols, rows: message.rows ?? current[message.sessionId]?.rows,
-          } }));
+          const nextActivity = (message as { activity?: TerminalActivity }).activity;
+          setStates((current) => {
+            const prev = current[message.sessionId];
+            return {
+              ...current,
+              [message.sessionId]: {
+                status: message.status,
+                controlMode: message.controlMode ?? prev?.controlMode ?? "desktop",
+                cols: message.cols ?? prev?.cols,
+                rows: message.rows ?? prev?.rows,
+                activity: nextActivity ?? (message.status === "exited" || message.status === "closed" ? "idle" : prev?.activity),
+              },
+            };
+          });
         } else if (message.type === "event") {
           if (message.sequence <= sequence.current) return;
           sequence.current = message.sequence;
@@ -261,7 +277,7 @@ export function useWorkspace() {
     if (!current.mounted.includes(id)) {
       stream.start(id);
       socket.current?.sendTerminal(current.deviceId, { type: "attach", sessionId: id });
-      setStates((old) => ({ ...old, [id]: { status: "connecting", controlMode: "desktop" } }));
+      setStates((old) => ({ ...old, [id]: { status: "connecting", controlMode: "desktop", activity: "idle" } }));
     }
     scope.current = { ...current, mounted: next, activeId: id };
     setMounted(next); setActiveId(id);
@@ -342,9 +358,9 @@ export function useWorkspace() {
     setMounted(next);
     requestAnimationFrame(() => { if (ownsScope() && scope.current.deviceId === current.deviceId) attach(id); });
   };
-  const resize = (id: string, cols: number, rows: number) => {
+  const resize = (id: string, cols: number, rows: number, claim?: "web" | "desktop") => {
     if (ownsScope() && scope.current.deviceId && scope.current.activeId === id && scope.current.mounted.includes(id))
-      socket.current?.sendTerminal(scope.current.deviceId, { type: "resize", sessionId: id, cols, rows });
+      socket.current?.sendTerminal(scope.current.deviceId, { type: "resize", sessionId: id, cols, rows, ...(claim ? { claim } : {}) });
   };
   const end = (id: string) => {
     if (!ownsScope()) return;

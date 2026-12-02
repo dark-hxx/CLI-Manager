@@ -11,7 +11,9 @@ import * as tools from "./tools.ts";
 import * as chatFind from "./chatFind.ts";
 import * as rail from "./rail.ts";
 import * as chatScroll from "./chatScroll.ts";
-import { hookHarness, loadModule, nodes, textContent } from "../tests/reactHarness.mjs";
+import * as attachments from "./attachments.ts";
+import * as cliAdapters from "./cliAdapters/index.ts";
+import { deferred, hookHarness, loadModule, nodes, textContent } from "../tests/reactHarness.mjs";
 
 const noTimers = { setTimeout: () => 1, clearTimeout() {} };
 const conversationDeps = {
@@ -20,6 +22,8 @@ const conversationDeps = {
   "./ConversationActivity": loadModule("ConversationActivity.tsx"),
   // 工具步驟摘要、對話搜尋與跳轉點：純邏輯用實際模組，畫面元件以名稱代替（各自另有測試）。
   "./tools": tools, "./chatFind": chatFind, "./rail": rail, "./chatScroll": chatScroll,
+  "./attachments": attachments, "./ImageLightbox": { ImageLightbox: "ImageLightbox" },
+  "./cliAdapters/index.ts": cliAdapters,
   "./ConversationStep": { ConversationStep: "Step" }, "./ConversationTurnRail": { TurnRail: "TurnRail" },
   "./ChatSearch": { SearchProvider: "SearchProvider", useChatSearch: () => ({ hits: null, bar: null, button: null, layer: null }) },
 };
@@ -28,7 +32,8 @@ test("conversation entry remains visible for old hosts, on desktop and phone, in
   for (const language of ["zh-CN", "en-US"]) for (const phone of [false, true]) {
     const h = hookHarness(), changes = [], t = translator(language);
     const { SessionHeader } = loadModule("SessionHeader.tsx", {
-      react: h.react, "./Menu": { Menu: "Menu" }, "./preferences": { TERMINAL_SIZES: { min: 9, max: 22 } }, "./format": format,
+      react: h.react, "./AgentIcon": { AgentIcon: "AgentIcon" }, "./Menu": { Menu: "Menu" },
+      "./preferences": { TERMINAL_SIZES: { min: 9, max: 22 } }, "./format": format,
     });
     h.mount(() => SessionHeader({ sessionId: "pty-a", active: true, title: "Session", project: "Project", agent: "codex",
       status: "running", linkOk: true, view: "terminal", size: "80×24", chatAvailable: false, phone, fontSize: 13,
@@ -47,11 +52,18 @@ test("selecting conversation on an old host preserves terminal, composer and reg
   const h = hookHarness(), saved = [];
   const { SessionView } = loadModule("SessionView.tsx", {
     react: { ...h.react, lazy: () => "Conversation" }, "react-dom": { flushSync: (run) => run() },
-    "./Terminal": { Terminal: "Terminal" }, "./Composer": { Composer: "Composer" }, "./KeyBar": { KeyBar: "KeyBar" },
-    "./SessionHeader": { SessionHeader: "Header" }, "./Dock": { DockStatus: "Dock" },
+    "./Terminal": { Terminal: "Terminal" }, "./Composer": { Composer: "Composer", MAX_ATTACHMENT_BYTES: 20 * 1024 * 1024 },
+    "./KeyBar": { KeyBar: "KeyBar" }, "./SessionHeader": { SessionHeader: "Header" },
+    "./Dock": { DockStatus: "Dock", TerminalCompactBar: "CompactBar" },
+    "./ModelControls": { ModelControls: "ModelControls" },
+    "./useSessionModels": { useSessionModels: () => ({ supported: false, canListModels: false, effortSupported: false, canSwitchEffort: false, loading: false, switching: false, catalogAvailable: false, currentModel: "", currentEffort: "", models: [], availableEfforts: [], switchModel: async () => false, switchEffort: async () => false, refresh() {} }) },
+    "./cliAdapters/index.ts": cliAdapters,
+    "./protocol": { api: { uploadAttachment: async () => ({ uploadId: "u", fileName: "f", sizeBytes: 1 }) } },
+    "./input": { isImageFile: (file) => Boolean(file?.type?.startsWith("image/") || /\.(png|jpe?g|webp|gif|bmp)$/i.test(file?.name ?? "")) },
     "./git": { gitKey: () => "git", useGit: () => ({ summary: null }) }, "./format": format,
+    "./attachments": attachments,
     "../../../src/shared/lib/webImageUpload": {},
-    "./preferences": { resolved: (prefs) => ({ view: "terminal", fontSize: 13, chatSize: 15, ...prefs }), TERMINAL_SIZES: { min: 9, max: 22 } },
+    "./preferences": { resolved: (prefs) => ({ view: "terminal", fontSize: 13, chatSize: 15, keys: false, terminalSize: "auto", terminalComposerOpen: false, sidebarOpen: true, ...prefs }), TERMINAL_SIZES: { min: 9, max: 22 } },
   }, noTimers);
   const model = { workspace: {
     terminals: [{ sessionId: "pty-a", projectId: "p", worktreeId: "wt" }],
@@ -155,4 +167,530 @@ test("code folding preserves source and clipboard failure remains visible", asyn
   fail = true; button("Copied").props.onClick(); await h.settle();
   assert.match(textContent(h.value), /Copy failed/);
   h.dispose();
+});
+
+test("SessionView caches uploaded image previews and forwards canReadAttachment and lastSentAt", async () => {
+  const h = hookHarness();
+  const { SessionView } = loadModule("SessionView.tsx", {
+    react: { ...h.react, lazy: () => "Conversation" }, "react-dom": { flushSync: (run) => run() },
+    "./Terminal": { Terminal: "Terminal" }, "./Composer": { Composer: "Composer", MAX_ATTACHMENT_BYTES: 20 * 1024 * 1024 },
+    "./KeyBar": { KeyBar: "KeyBar" }, "./SessionHeader": { SessionHeader: "Header" },
+    "./Dock": { DockStatus: "Dock", TerminalCompactBar: "CompactBar" },
+    "./ModelControls": { ModelControls: "ModelControls" },
+    "./useSessionModels": { useSessionModels: () => ({ supported: false, canListModels: false, effortSupported: false, canSwitchEffort: false, loading: false, switching: false, catalogAvailable: false, currentModel: "", currentEffort: "", models: [], availableEfforts: [], switchModel: async () => false, switchEffort: async () => false, refresh() {} }) },
+    "./cliAdapters/index.ts": cliAdapters,
+    "./protocol": { api: { uploadAttachment: async () => ({ uploadId: "u", fileName: "f", sizeBytes: 1 }) } },
+    "./input": { isImageFile: (file) => Boolean(file?.type?.startsWith("image/") || /\.(png|jpe?g|webp|gif|bmp)$/i.test(file?.name ?? "")) },
+    "./git": { gitKey: () => "git", useGit: () => ({ summary: null, refresh() {} }) }, "./format": format,
+    "./attachments": attachments,
+    "../../../src/shared/lib/webImageUpload": {
+      prepareWebImage: async (file) => ({ fileName: file.name, dataBase64: "UklGRg==" }),
+    },
+    "./preferences": { resolved: (prefs) => ({ view: "chat", fontSize: 13, chatSize: 15, keys: false, terminalSize: "auto", terminalComposerOpen: false, sidebarOpen: true, ...prefs }), TERMINAL_SIZES: { min: 9, max: 22 } },
+  }, noTimers);
+  const model = {
+    workspace: {
+      terminals: [{ sessionId: "pty-a", projectId: "p", worktreeId: "wt" }],
+      projects: [{ id: "p", name: "Project", source: "codex" }],
+      worktrees: [{ id: "wt", name: "Branch" }],
+    },
+    states: { "pty-a": { status: "running" } },
+    link: "open",
+    device: { status: "online", capabilities: ["terminal.transcript", "terminal.read_attachment"] },
+    user: { id: "u" },
+    deviceId: "host",
+    reconnect() {},
+    run: async (kind) => ({
+      delivery: "browser_paste",
+      sessionId: "pty-a",
+      pasteText: kind === "terminal.attach_image" ? "'C:\\Users\\1\\.cli-manager\\attachments\\cached-upload.png'" : "",
+    }),
+  };
+  h.mount(() => SessionView({ id: "pty-a", active: true, model, prefs: { view: "chat" }, setPrefs() {}, t: translator("zh-CN") }));
+  const chat = () => nodes(h.value).find((node) => node.type === "Conversation").props;
+  const composer = () => nodes(h.value).find((node) => node.type === "Composer").props;
+  const terminal = nodes(h.value).find((node) => node.type === "Terminal");
+  let nextAccept = false;
+  terminal.props.ref.current = { message: async () => nextAccept, focus() {}, leaveDirect() {}, command: () => true, key: () => true, toggleSizeOwner() {} };
+
+  assert.equal(chat().canReadAttachment, true);
+  assert.equal(chat().lastSentAt, 0);
+  const pasteText = await composer().onImage({ name: "cached-upload.png", type: "image/png" });
+  assert.equal(pasteText, "'C:\\Users\\1\\.cli-manager\\attachments\\cached-upload.png'");
+  assert.equal(attachments.getAttachmentPreview("cached-upload.png"), "data:image/png;base64,UklGRg==");
+
+  assert.equal(await composer().onSend("nope"), false);
+  h.render();
+  assert.equal(chat().lastSentAt, 0, "failed send must not trigger awaiting state");
+
+  nextAccept = true;
+  assert.equal(await composer().onSend("hello"), true);
+  h.render();
+  assert.ok(chat().lastSentAt > 0);
+  h.dispose();
+});
+
+test("Conversation and UserBubble render AGY attachment thumbnails, lightbox and fallback pills without leaking raw paths", async () => {
+  const h = hookHarness();
+  const readCalls = [];
+  const previewed = [];
+  const { UserBubble } = loadModule("Conversation.tsx", {
+    ...conversationDeps, react: h.react, "./ConversationCodeBlock": { ConversationCodeBlock: "CodeBlock" },
+  }, noTimers, ["UserBubble"]);
+  const message = {
+    id: "cli-img:0",
+    role: "user",
+    text: "'C:\\Users\\1\\.cli-manager\\attachments\\live-shot.png' 'C:\\Users\\1\\.cli-manager\\attachments\\expired-shot.png'\nCheck both images",
+  };
+  const run = async (kind, payload) => {
+    if (kind === "terminal.read_attachment") {
+      readCalls.push(payload.fileName);
+      if (payload.fileName === "live-shot.png") {
+        return { dataBase64: "iVBORw0=", mimeType: "image/png", sizeBytes: 4 };
+      }
+      throw new Error("attachment_expired");
+    }
+    return null;
+  };
+  h.mount(() => UserBubble({
+    message, canReadAttachment: true, run, scope: "u:d", onPreview: (img) => previewed.push(img), t: translator("en-US"),
+  }));
+  await h.settle();
+
+  const bubble = () => nodes(h.value).find((node) => node.props?.className === "tap-bubble");
+  const renderedText = textContent(bubble());
+  assert.ok(renderedText.includes("Check both images"));
+  assert.ok(!renderedText.includes("C:\\Users\\1"), "raw host paths must never appear in the prompt bubble");
+  assert.deepEqual(readCalls.sort(), ["expired-shot.png", "live-shot.png"]);
+
+  const thumb = nodes(bubble()).find((node) => node.props?.className === "tap-user-thumb");
+  const pill = nodes(bubble()).find((node) => node.props?.className === "tap-attachment-pill");
+  assert.ok(thumb, "available attachment renders clickable thumbnail");
+  assert.equal(nodes(thumb).find((node) => node.type === "img").props.src, "data:image/png;base64,iVBORw0=");
+  assert.ok(pill, "expired attachment falls back to clean filename pill");
+  assert.equal(textContent(pill), "expired-shot.png");
+
+  thumb.props.onClick();
+  assert.deepEqual(JSON.parse(JSON.stringify(previewed)), [{
+    src: "data:image/png;base64,iVBORw0=", alt: "live-shot.png", fileName: "live-shot.png",
+  }]);
+  h.dispose();
+
+  // Verify Conversation wires preview state into ImageLightbox cleanly.
+  const ch = hookHarness();
+  const stream = { subscribe: () => () => {} };
+  const { Conversation } = loadModule("Conversation.tsx", {
+    ...conversationDeps, react: ch.react, "./ConversationCodeBlock": { ConversationCodeBlock: "CodeBlock" },
+  }, { ...noTimers, document: { visibilityState: "visible", addEventListener() {}, removeEventListener() {} } });
+  ch.mount(() => Conversation({
+    sessionId: "pty-img", context: { projectId: "p" }, scope: "u:d", supported: true, canReadAttachment: true,
+    active: true, chatSize: 15, t: translator("en-US"), onReconnect() {}, onTerminal() {}, stream,
+    run: async (kind) => kind === "terminal.transcript"
+      ? { available: true, cliSessionId: "cli-img", start: 0, total: 1, messages: [message] }
+      : null,
+  }));
+  await ch.settle();
+  const turnView = nodes(ch.value).find((node) => (node.type?.name ?? node.type?.type?.name) === "TurnView");
+  assert.equal(turnView.props.canReadAttachment, true);
+  turnView.props.onPreview({ src: "data:image/png;base64,iVBORw0=", alt: "live-shot.png", fileName: "live-shot.png" });
+  ch.render();
+  const lightbox = () => nodes(ch.value).find((node) => node.type === "ImageLightbox");
+  assert.equal(lightbox().props.image.fileName, "live-shot.png");
+  lightbox().props.onClose();
+  ch.render();
+  assert.equal(lightbox().props.image, null);
+  ch.dispose();
+});
+
+test("Conversation and TurnView show live thinking indicator after send, update with active step and clear on answer or 15s idle timeout", async () => {
+  for (const language of ["zh-CN", "en-US"]) {
+    const h = hookHarness(), timers = new Map(), visibility = [], t = translator(language);
+    let nextTimer = 0, now = 0, lastSentAt = 0;
+    const stream = { subscribe: () => () => {} };
+    let transcript = { available: true, cliSessionId: "cli-live", start: 0, total: 0, messages: [] };
+    const { Conversation, TurnView } = loadModule("Conversation.tsx", {
+      ...conversationDeps, react: h.react, "./ConversationCodeBlock": { ConversationCodeBlock: "CodeBlock" },
+    }, {
+      document: {
+        visibilityState: "visible",
+        addEventListener: (name, fn) => { if (name === "visibilitychange") visibility.push(fn); },
+        removeEventListener() {},
+      },
+      setTimeout: (fn, delay) => { const id = ++nextTimer; timers.set(id, { at: now + delay, fn }); return id; },
+      clearTimeout: (id) => timers.delete(id),
+    }, ["TurnView"]);
+    const advance = async (ms) => {
+      const end = now + ms;
+      for (;;) {
+        const next = [...timers].filter(([, item]) => item.at <= end).sort((a, b) => a[1].at - b[1].at)[0];
+        if (!next) break;
+        now = next[1].at; timers.delete(next[0]); next[1].fn(); await h.settle();
+      }
+      now = end;
+    };
+    h.mount(() => Conversation({
+      sessionId: "pty-live", context: { projectId: "p" }, scope: "u:d", supported: true,
+      active: true, chatSize: 15, lastSentAt, t, onReconnect() {}, onTerminal() {}, stream,
+      run: async () => transcript,
+    }));
+    await h.settle();
+    assert.ok(nodes(h.value).some((node) => node.props?.className === "tap-chat-empty"));
+
+    // Send before first message appears in transcript -> shows Thinking indicator instead of empty placeholder.
+    lastSentAt = 1;
+    h.render();
+    const trailingLive = () => nodes(h.value).find((node) => typeof node.props?.className === "string" && node.props.className.includes("tap-turn-live"));
+    assert.equal(textContent(trailingLive()), t("thinking"));
+    assert.equal(nodes(h.value).some((node) => node.props?.className === "tap-chat-empty"), false);
+
+    // Step appears without answer -> Conversation sets awaiting=true on the latest TurnView and TurnView renders active step summary.
+    transcript = {
+      available: true, cliSessionId: "cli-live", start: 0, total: 2,
+      messages: [
+        { id: "cli-live:0", role: "user", text: "Run tests" },
+        { id: "cli-live:1", role: "assistant", text: "", parts: [
+          { id: "p1", kind: "tool_call", callId: "c1", toolName: "Bash", text: JSON.stringify({ command: "npm test" }) },
+        ] },
+      ],
+    };
+    visibility.forEach((fn) => fn());
+    await h.settle();
+    const turnNode = () => nodes(h.value).find((node) => (node.type?.name ?? node.type?.type?.name) === "TurnView");
+    assert.equal(trailingLive(), undefined, "no duplicate trailing indicator once new turn exists");
+    assert.equal(turnNode().props.awaiting, true);
+
+    const th = hookHarness();
+    th.mount(() => TurnView(turnNode().props));
+    const turnLive = nodes(th.value).find((node) => node.props?.className === "tap-turn-live");
+    assert.equal(textContent(turnLive), `${t("toolBash")} · npm test`);
+    th.dispose();
+
+    // Final answer arrives -> clears awaiting state immediately.
+    transcript = {
+      available: true, cliSessionId: "cli-live", start: 0, total: 3,
+      messages: [
+        ...transcript.messages,
+        { id: "cli-live:2", role: "assistant", text: "All tests pass." },
+      ],
+    };
+    visibility.forEach((fn) => fn());
+    await h.settle();
+    assert.equal(turnNode().props.awaiting, false);
+    assert.equal(trailingLive(), undefined);
+
+    // New send followed by 15s idle clears awaiting indicator cleanly.
+    lastSentAt = 2;
+    h.render();
+    assert.equal(textContent(trailingLive()), t("thinking"));
+    await advance(14_999);
+    assert.equal(textContent(trailingLive()), t("thinking"));
+    await advance(1);
+    assert.equal(trailingLive(), undefined);
+    h.dispose();
+  }
+});
+
+test("UserBubble quiet copy-prompt action copies cleaned prompt text in both locales", async () => {
+  const copied = [];
+  const globals = {
+    ...noTimers,
+    window: { isSecureContext: true },
+    navigator: { clipboard: { writeText: async (text) => copied.push(text) } },
+  };
+  for (const language of ["zh-CN", "en-US"]) {
+    const h = hookHarness(), t = translator(language);
+    const { UserBubble } = loadModule("Conversation.tsx", {
+      ...conversationDeps, react: h.react, "./ConversationCodeBlock": { ConversationCodeBlock: "CodeBlock" },
+    }, globals, ["UserBubble"]);
+    h.mount(() => UserBubble({
+      message: { id: "u1", role: "user", text: "'C:\\Users\\1\\.cli-manager\\attachments\\shot.png'\nCheck this prompt" },
+      t,
+    }));
+    const copyBtn = () => nodes(h.value).find((node) => node.props?.className === "tap-user-action");
+    assert.equal(copyBtn().props["aria-label"], t("copyPrompt"));
+    copyBtn().props.onClick();
+    await h.settle();
+    assert.equal(copied.at(-1), "Check this prompt");
+    assert.equal(copyBtn().props["aria-label"], t("promptCopied"));
+    h.dispose();
+  }
+});
+
+test("ImageLightbox supports Escape, scrim click, close button and avoids dialog.showModal or inert", () => {
+  const h = hookHarness(), listeners = new Map(), t = translator("zh-CN");
+  let closed = 0;
+  const doc = {
+    activeElement: null,
+    addEventListener: (type, fn) => listeners.set(type, fn),
+    removeEventListener: (type) => listeners.delete(type),
+  };
+  const matchMedia = () => ({ matches: false });
+  const overlayMod = loadModule("overlay.ts", { react: h.react }, { document: doc, matchMedia, HTMLElement: class {} });
+  const { ImageLightbox } = loadModule("ImageLightbox.tsx", {
+    react: h.react,
+    "react-dom": { createPortal: (node) => node },
+    "./overlay": overlayMod,
+    "./viewport": { overlayHost: () => ({}) },
+  }, { document: doc });
+  h.mount(() => ImageLightbox({ image: { src: "data:image/png;base64,AA==", alt: "pic.png", fileName: "pic.png" }, onClose: () => { closed += 1; }, t }));
+  assert.equal(nodes(h.value).some((node) => node.type === "dialog"), false);
+  assert.equal(nodes(h.value).some((node) => Boolean(node.props?.inert)), false);
+  const dialog = nodes(h.value).find((node) => node.props?.role === "dialog");
+  assert.equal(dialog.props["aria-modal"], "true");
+  assert.equal(textContent(nodes(dialog).find((node) => node.type === "figcaption")), "pic.png");
+
+  nodes(h.value).find((node) => node.props?.className === "tap-lightbox-scrim").props.onClick();
+  assert.equal(closed, 1);
+
+  nodes(dialog).find((node) => node.props?.className === "tap-lightbox-close").props.onClick();
+  assert.equal(closed, 2);
+
+  let prevented = false;
+  listeners.get("keydown")?.({ key: "Escape", defaultPrevented: false, isComposing: false, repeat: false, preventDefault() { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.equal(closed, 3);
+  h.dispose();
+});
+
+test("Conversation clears thinking immediately on interrupt or settled hostActivity and reports busy + runtime model", async () => {
+  for (const language of ["zh-CN", "en-US"]) {
+    const h = hookHarness(), timers = new Map(), streamListeners = new Set(), visibility = [];
+    const t = translator(language);
+    let nextTimer = 0, now = 1000, lastSentAt = 0, interruptedAt = 0, hostActivity = "idle";
+    const busyEvents = [], runtimeModels = [];
+    let transcript = { available: true, cliSessionId: "cli-int", start: 0, total: 0, messages: [] };
+    const { Conversation, TurnView } = loadModule("Conversation.tsx", {
+      ...conversationDeps, react: h.react, "./ConversationCodeBlock": { ConversationCodeBlock: "CodeBlock" },
+    }, {
+      Date: { now: () => now },
+      document: {
+        visibilityState: "visible",
+        addEventListener: (_, fn) => visibility.push(fn),
+        removeEventListener() {},
+      },
+      setTimeout: (fn, delay) => { const id = ++nextTimer; timers.set(id, { at: now + delay, fn }); return id; },
+      clearTimeout: (id) => timers.delete(id),
+    }, ["TurnView"]);
+
+    h.mount(() => Conversation({
+      sessionId: "pty-int", context: { projectId: "p" }, scope: "u:d", source: "codex",
+      supported: true, active: true, chatSize: 15, t,
+      hostActivity, lastSentAt, interruptedAt,
+      onBusyChange: (busy) => busyEvents.push(busy),
+      onRuntimeModelChange: (info) => runtimeModels.push(info),
+      onReconnect() {}, onTerminal() {},
+      stream: { subscribe: (_, fn) => { streamListeners.add(fn); return () => streamListeners.delete(fn); } },
+      run: async () => transcript,
+    }));
+    await h.settle();
+
+    const trailing = () => nodes(h.value).find((node) => node.props?.className === "tap-turn-live is-trailing");
+    const turnNode = () => nodes(h.value).find((node) => (node.type?.name ?? node.type?.type?.name) === "TurnView");
+
+    // User sends prompt -> thinking + busy=true.
+    lastSentAt = 1;
+    h.render();
+    assert.ok(trailing(), "shows thinking after send");
+    assert.equal(busyEvents.at(-1), true);
+
+    // User clicks Interrupt -> thinking clears IMMEDIATELY and busy drops to false.
+    interruptedAt = 2;
+    h.render();
+    assert.equal(trailing(), undefined, "interruptedAt must clear thinking immediately");
+    assert.equal(busyEvents.at(-1), false);
+
+    // Stray PTY stream echo within 2.5s window must NOT revive flowing/thinking.
+    now += 500;
+    streamListeners.forEach((fn) => fn());
+    await h.settle();
+    assert.equal(busyEvents.at(-1), false);
+
+    // Transcript arrives with prompt + assistant model + Codex <turn_aborted> -> renders subtle interrupted pill.
+    transcript = {
+      available: true, cliSessionId: "cli-int", start: 0, total: 3,
+      messages: [
+        { id: "cli-int:0", role: "user", text: "refactor api" },
+        { id: "cli-int:1", role: "assistant", text: "", model: "gpt-5.4(high)", parts: [{ id: "r1", kind: "reasoning", text: "planning" }] },
+        { id: "cli-int:2", role: "user", text: "<turn_aborted>cancelled</turn_aborted>" },
+      ],
+    };
+    visibility.forEach((fn) => fn());
+    await h.settle();
+    assert.deepEqual(JSON.parse(JSON.stringify(runtimeModels.at(-1))), { model: "gpt-5.4", effort: "high" });
+    assert.equal(nodes(h.value).filter((node) => (node.type?.name ?? node.type?.type?.name) === "TurnView").length, 1);
+
+    const th = hookHarness();
+    th.mount(() => TurnView(turnNode().props));
+    const pill = nodes(th.value).find((node) => node.props?.className === "tap-turn-interrupted");
+    assert.ok(pill);
+    assert.equal(textContent(pill), t("interruptedByUser"));
+    assert.equal(nodes(th.value).find((node) => node.props?.className === "tap-turn-live"), undefined);
+    th.dispose();
+
+    // New send AFTER an interrupted turn resumes trailing thinking until hostActivity settles to "done".
+    lastSentAt = 3;
+    h.render();
+    assert.ok(trailing(), "sending after an interrupted turn still shows trailing thinking");
+    assert.equal(busyEvents.at(-1), true);
+    hostActivity = "done";
+    h.render();
+    assert.equal(trailing(), undefined, "hostActivity=done clears awaiting/thinking immediately");
+    assert.equal(busyEvents.at(-1), false);
+    h.dispose();
+  }
+});
+
+test("UserBubble renders non-image attachments as file pills without calling terminal.read_attachment", async () => {
+  const h = hookHarness();
+  let readCalls = 0;
+  const { UserBubble } = loadModule("Conversation.tsx", {
+    ...conversationDeps, react: h.react, "./ConversationCodeBlock": { ConversationCodeBlock: "CodeBlock" },
+  }, noTimers, ["UserBubble"]);
+  h.mount(() => UserBubble({
+    message: {
+      id: "u-file",
+      role: "user",
+      text: "'C:\\Users\\1\\.cli-manager\\attachments\\architecture.pdf'\nSummarize this file",
+    },
+    canReadAttachment: true,
+    run: async () => { readCalls += 1; return null; },
+    t: translator("zh-CN"),
+  }));
+  await h.settle();
+  assert.equal(readCalls, 0);
+  const bubble = nodes(h.value).find((node) => node.props?.className === "tap-bubble");
+  const pill = nodes(bubble).find((node) => node.props?.className === "tap-attachment-pill is-file");
+  assert.ok(pill);
+  assert.equal(textContent(pill), "architecture.pdf");
+  assert.equal(textContent(bubble).includes("C:\\Users\\1"), false);
+  h.dispose();
+});
+
+test("SessionView routes general files via uploadAttachment + terminal.attach_file and wires executing + modelControls", async () => {
+  const h = hookHarness();
+  const uploads = [], runs = [], sent = [], inputs = [];
+  const { SessionView } = loadModule("SessionView.tsx", {
+    react: { ...h.react, lazy: () => "Conversation" }, "react-dom": { flushSync: (run) => run() },
+    "./Terminal": { Terminal: "Terminal" }, "./Composer": { Composer: "Composer", MAX_ATTACHMENT_BYTES: 20 * 1024 * 1024 },
+    "./KeyBar": { KeyBar: "KeyBar" }, "./SessionHeader": { SessionHeader: "Header" },
+    "./Dock": { DockStatus: "Dock", TerminalCompactBar: "CompactBar" },
+    "./ModelControls": { ModelControls: "ModelControls" },
+    "./useSessionModels": { useSessionModels: (opts) => ({ supported: true, opts }) },
+    "./cliAdapters/index.ts": cliAdapters,
+    "./protocol": {
+      api: {
+        uploadAttachment: async (deviceId, file) => {
+          uploads.push({ deviceId, name: file.name });
+          return { uploadId: "up-1", fileName: file.name, sizeBytes: file.size };
+        },
+      },
+    },
+    "./input": { isImageFile: (file) => Boolean(file?.type?.startsWith("image/") || /\.(png|jpe?g|webp|gif|bmp)$/i.test(file?.name ?? "")) },
+    "./git": { gitKey: () => "git", useGit: () => ({ summary: null, refresh() {} }) }, "./format": format,
+    "./attachments": attachments,
+    "../../../src/shared/lib/webImageUpload": { prepareWebImage: async (f) => ({ fileName: f.name, dataBase64: "AA==" }) },
+    "./preferences": { resolved: (prefs) => ({ view: "chat", fontSize: 13, chatSize: 15, keys: false, terminalSize: "auto", terminalComposerOpen: false, sidebarOpen: true, ...prefs }), TERMINAL_SIZES: { min: 9, max: 22 } },
+  }, {
+    ...noTimers,
+    URL: { createObjectURL: (f) => `blob:${f.name}`, revokeObjectURL() {} },
+  });
+
+  const model = {
+    workspace: {
+      terminals: [{ sessionId: "pty-a", projectId: "p" }],
+      projects: [{ id: "p", name: "Project", source: "claude" }],
+      worktrees: [],
+    },
+    states: { "pty-a": { status: "running", activity: "running" } },
+    link: "open",
+    device: { status: "online", capabilities: ["terminal.transcript", "terminal.attach_file", "terminal.read_attachment"] },
+    user: { id: "u" },
+    deviceId: "host-1",
+    reconnect() {},
+    input: (id, bytes) => { inputs.push({ id, bytes }); return true; },
+    run: async (kind, payload) => {
+      runs.push({ kind, payload });
+      return { delivery: "browser_paste", sessionId: "pty-a", pasteText: `'C:\\Users\\1\\.cli-manager\\attachments\\${payload.fileName}'` };
+    },
+  };
+  h.mount(() => SessionView({ id: "pty-a", active: true, model, prefs: { view: "chat" }, setPrefs() {}, t: translator("zh-CN") }));
+  const terminal = nodes(h.value).find((node) => node.type === "Terminal");
+  terminal.props.ref.current = { message: async (text) => { sent.push(text); return true; }, focus() {}, leaveDirect() {}, command: () => true, key: () => true, toggleSizeOwner() {} };
+  const composer = () => nodes(h.value).find((node) => node.type === "Composer").props;
+  const chat = () => nodes(h.value).find((node) => node.type === "Conversation").props;
+
+  // executing reflects host activity="running", interrupt sends Claude Esc and bumps interruptedAt.
+  assert.equal(composer().executing, true);
+  assert.ok(composer().modelControls);
+  assert.equal(chat().interruptedAt, 0);
+  composer().onInterrupt();
+  h.render();
+  assert.deepEqual(inputs, [{ id: "pty-a", bytes: "\x1b" }]);
+  assert.ok(chat().interruptedAt > 0);
+
+  // Switching model via useSessionModels onSwitchCommand does NOT bump lastSentAt.
+  const sentAtBeforeModel = chat().lastSentAt;
+  assert.equal(await composer().modelControls.props.models.opts.onSwitchCommand("/model claude-opus-4-1"), true);
+  h.render();
+  assert.equal(sent.at(-1), "/model claude-opus-4-1");
+  assert.equal(chat().lastSentAt, sentAtBeforeModel);
+
+  // General file upload goes through api.uploadAttachment + terminal.attach_file.
+  const pdfToken = await composer().onFile({ name: "notes.pdf", type: "application/pdf", size: 2048 });
+  assert.equal(pdfToken, "'C:\\Users\\1\\.cli-manager\\attachments\\notes.pdf'");
+  assert.deepEqual(uploads, [{ deviceId: "host-1", name: "notes.pdf" }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(runs.at(-1))), { kind: "terminal.attach_file", payload: { sessionId: "pty-a", uploadId: "up-1", fileName: "notes.pdf" } });
+
+  // Old host without terminal.attach_file rejects non-image cleanly with upgrade code.
+  model.device.capabilities = ["terminal.transcript"];
+  h.render();
+  await assert.rejects(() => composer().onFile({ name: "notes.pdf", type: "application/pdf", size: 100 }), /file_upload_upgrade_required/);
+  h.dispose();
+});
+
+test("brand-new or idle session startup PTY output does not trigger false busy/Stop state", async () => {
+  const h = hookHarness(), streamListeners = new Set(), busyEvents = [];
+  const { Conversation } = loadModule("Conversation.tsx", {
+    ...conversationDeps, react: h.react, "./ConversationCodeBlock": { ConversationCodeBlock: "CodeBlock" },
+  }, {
+    ...noTimers,
+    document: { visibilityState: "visible", addEventListener() {}, removeEventListener() {} },
+  });
+  h.mount(() => Conversation({
+    sessionId: "pty-new", context: { projectId: "p" }, scope: "u:d", source: "codex",
+    hostActivity: "idle", supported: true, active: true, chatSize: 15, t: translator("zh-CN"),
+    onBusyChange: (busy) => busyEvents.push(busy),
+    onReconnect() {}, onTerminal() {},
+    stream: { subscribe: (_, fn) => { streamListeners.add(fn); return () => streamListeners.delete(fn); } },
+    run: async () => ({ available: true, cliSessionId: "", start: 0, total: 0, messages: [] }),
+  }));
+  await h.settle();
+  // Startup banner / resize frames arrive while turns=[] -> busy MUST stay false.
+  streamListeners.forEach((fn) => fn());
+  await h.settle();
+  assert.equal(busyEvents.some(Boolean), false, "startup PTY frames must never enable stop button");
+  h.dispose();
+});
+
+test("SessionHeader renders same-project new session menu item in both locales", () => {
+  for (const language of ["zh-CN", "en-US"]) {
+    const h = hookHarness(), t = translator(language);
+    let created = 0;
+    const { SessionHeader } = loadModule("SessionHeader.tsx", {
+      react: h.react, "./AgentIcon": { AgentIcon: "AgentIcon" }, "./Menu": { Menu: "Menu" },
+      "./preferences": { TERMINAL_SIZES: { min: 9, max: 22 } }, "./format": format,
+    });
+    h.mount(() => SessionHeader({
+      sessionId: "pty-1", active: true, title: "S1", project: "P1", agent: "claude",
+      status: "running", linkOk: true, view: "chat", size: "80x24", phone: false, fontSize: 13,
+      onFontSize() {}, onView() {}, onDrawer() {}, onPanel() {},
+      onNewProjectSession: () => { created += 1; },
+      onNewSession() {}, onSettings() {}, onEnd() {}, t,
+    }));
+    const item = nodes(h.value).find((n) => n.props?.role === "menuitem" && textContent(n) === t("newProjectSession"));
+    assert.ok(item);
+    item.props.onClick();
+    assert.equal(created, 1);
+    h.dispose();
+  }
 });

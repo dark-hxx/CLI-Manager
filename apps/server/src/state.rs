@@ -1,3 +1,4 @@
+use crate::attachments::AttachmentStore;
 use crate::config::Config;
 use crate::registry::{BrowserBroadcast, ConnectionRegistry};
 use crate::storage::Storage;
@@ -9,6 +10,7 @@ pub struct AppState {
     pub config: Arc<Config>,
     pub storage: Storage,
     pub registry: Arc<ConnectionRegistry>,
+    pub attachments: Arc<AttachmentStore>,
     pub shutdown: tokio::sync::watch::Sender<bool>,
 }
 
@@ -18,6 +20,7 @@ impl AppState {
             config: Arc::new(config),
             storage,
             registry: Arc::new(ConnectionRegistry::new()),
+            attachments: Arc::new(AttachmentStore::default()),
             shutdown: tokio::sync::watch::channel(false).0,
         }
     }

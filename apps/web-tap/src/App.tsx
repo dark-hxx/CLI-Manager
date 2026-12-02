@@ -1,13 +1,16 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { ArrowRight, ArrowUpRight, PanelLeft, Plus, SquareTerminal, X } from "lucide-react";
+import { ArrowRight, ArrowUpRight, PanelLeft, PanelLeftOpen, Plus, SquareTerminal, X } from "lucide-react";
 import { useWorkspace } from "./useWorkspace";
-import { usePreferences } from "./preferences";
+import { resolved, usePreferences } from "./preferences";
 import { fill, translator } from "./i18n";
 import { useViewportBox, startViewport } from "./viewport";
 import { Sidebar } from "./Sidebar";
 import { Sheet } from "./Sheet";
 import { Drawer, useEdgeSwipe } from "./Drawer";
 import { NewSession, Settings } from "./Settings";
+import { AgentIcon } from "./AgentIcon";
+import { getCliAdapter } from "./cliAdapters/index.ts";
+import { buildProjectTree, collectActiveSessions, flattenProjectNodes } from "./projectTree";
 import { clearGit, gitKey } from "./git";
 import type { PanelTab } from "./SessionView";
 import type { TerminalInfo } from "./Terminal";
@@ -20,6 +23,8 @@ const DOCK_WIDTH = 272 + 320 + 560;
 export function App() {
   const model = useWorkspace();
   const { prefs, setPrefs, phone } = usePreferences();
+  const values = resolved(prefs);
+  const sidebarOpen = phone ? false : values.sidebarOpen;
   const t = translator(prefs.language);
   const [sheet, setSheet] = useState<"projects" | "settings" | null>(null);
   const [drawer, setDrawer] = useState(false);
@@ -91,23 +96,33 @@ export function App() {
   </div>;
 
   const sidebar = <Sidebar model={model} t={t} phone={phone} onPick={() => { setDrawer(false); setSheet("projects"); }}
-    onSettings={() => { setDrawer(false); setSheet("settings"); }} onClose={phone ? () => setDrawer(false) : undefined} />;
+    onSettings={() => { setDrawer(false); setSheet("settings"); }} onClose={phone ? () => setDrawer(false) : undefined}
+    onCollapse={!phone ? () => setPrefs({ ...prefs, sidebarOpen: false }) : undefined} />;
   const info = session ? infos[session.sessionId] : undefined;
   const state = session ? model.states[session.sessionId] : undefined;
+  const webOwned = info ? info.webOwned : state?.controlMode === "web";
   const inspector = session && <Suspense fallback={null}>
     <Inspector key={accountScope} session={session} project={project} device={model.device}
       worktree={model.workspace.worktrees.find((item) => item.id === session.worktreeId)}
       status={t(["exited", "closed"].includes(state?.status ?? "") ? "statusEnded" : "statusRunning")}
-      size={info?.size ?? ""} grid={t(state?.controlMode === "web" ? "browserSize" : "desktopSize")}
+      size={info?.size ?? ""} grid={t(webOwned ? "browserSize" : "desktopSize")}
       gitKey={gitKey(model.user.id, model.deviceId, session.projectId, session.worktreeId)} run={model.run}
       tab={panel ?? lastTab} onTab={(tab) => { setLastTab(tab); setPanel(tab); }} onClose={() => setPanel(null)} phone={phone} t={t} />
   </Suspense>;
   const count = model.workspace.terminals?.length ?? 0;
-  return <div ref={root} className={`tap-app${!phone && panel && session ? (docked ? " has-panel" : " has-float") : ""}`}>
-    {!phone && sidebar}
+  return <div ref={root} className={`tap-app${!phone && !sidebarOpen ? " is-sidebar-collapsed" : ""}${!phone && panel && session ? (docked ? " has-panel" : " has-float") : ""}`}>
+    {!phone && sidebarOpen && sidebar}
     <main className="tap-workspace">
       {model.error && <div className="tap-toast" role="alert">
-        <span>{t(model.error === "unknownDelivery" ? "unknownDelivery" : model.error === "sendFailed" ? "sendFailed" : "error")}</span>
+        <span>{t(
+          model.error === "unknownDelivery" ? "unknownDelivery"
+            : model.error === "sendFailed" ? "sendFailed"
+              : model.error === "imageFailed" ? "imageFailed"
+                : model.error === "fileUploadFailed" ? "fileUploadFailed"
+                  : model.error === "fileTooLarge" ? "fileTooLarge"
+                    : model.error === "fileUploadUpgradeRequired" ? "fileUploadUpgradeRequired"
+                      : "error",
+        )}</span>
         <button type="button" className="tap-text-button" onClick={() => { model.setError(""); model.refresh(); }}>{t("retry")}</button>
         <button type="button" className="tap-icon is-small" aria-label={t("close")} onClick={() => model.setError("")}><X size={14} /></button>
       </div>}
@@ -121,23 +136,88 @@ export function App() {
             <button className="tap-button is-primary">{t("pair")}</button>
           </form>{pairingError && <p className="tap-login-error" role="alert">{t("error")}</p>}
         </div>
-      </div> : !model.activeId ? <div className="tap-empty">
-        {phone && <EmptyBar title={t("workspace")} subtitle={fill(t("sessionCount"), { n: count })} onDrawer={() => setDrawer(true)} t={t} />}
-        <div className="tap-empty-body">
-          <span className="tap-empty-tile"><SquareTerminal size={28} /></span>
-          <h2>{t(count ? "pickSession" : "startSession")}</h2><p>{t(count ? "pickHint" : "startHint")}</p>
-          <div className="tap-empty-actions">
-            <button type="button" className="tap-button is-primary" onClick={() => setSheet("projects")}
-              disabled={!model.workspace.projects.length || model.device?.status !== "online"}><Plus size={16} />{t("newSession")}</button>
-            {phone && count > 0 && <button type="button" className="tap-button" onClick={() => setDrawer(true)}>{t("viewSessions")}</button>}
+      </div> : !model.activeId ? (() => {
+        const activeList = collectActiveSessions(model.workspace, model.states);
+        const startableProjects = flattenProjectNodes(buildProjectTree(model.workspace))
+          .filter((item) => item.environmentType !== "ssh")
+          .slice(0, 6);
+        const activeCounts = new Map<string, number>();
+        for (const item of activeList) {
+          activeCounts.set(item.project.id, (activeCounts.get(item.project.id) ?? 0) + 1);
+        }
+        const canLaunch = model.device?.status === "online" && !model.starting;
+        return <div className="tap-empty">
+          {(phone || !sidebarOpen) && <EmptyBar title={t("workspace")} subtitle={fill(t("sessionCount"), { n: count })}
+            icon={phone ? "mobile" : "desktop"}
+            onDrawer={() => phone ? setDrawer(true) : setPrefs({ ...prefs, sidebarOpen: true })} t={t} />}
+          <div className="tap-empty-body">
+            <span className="tap-empty-tile"><SquareTerminal size={28} /></span>
+            <h2>{t(count ? "pickSession" : "startSession")}</h2>
+            <p>{t(count ? "pickHint" : "startHint")}</p>
+            {activeList.length > 0 && <section className="tap-launchpad-section" aria-label={t("activeSessions")}>
+              <h3>{t("activeSessions")}</h3>
+              <div className="tap-launchpad-grid">
+                {activeList.slice(0, 6).map(({ session: item, project: proj, worktree }) => {
+                  const live = model.states[item.sessionId]?.activity === "running";
+                  const cliShort = getCliAdapter(proj.source).shortLabel ?? t("cliTerminal");
+                  return <button type="button" key={item.sessionId} className="tap-launchpad-card is-active"
+                    onClick={() => model.attach(item.sessionId)}>
+                    <span className="tap-launchpad-card-head">
+                      <span className="tap-row-icon">
+                        <AgentIcon source={proj.source} size={16} />
+                        <i className={`tap-status is-running${live ? " is-live" : ""}`} />
+                      </span>
+                      <strong>{item.title.trim() || proj.name}</strong>
+                      <small className="tap-cli-tag">{cliShort}</small>
+                    </span>
+                    <span className="tap-launchpad-card-sub">
+                      <span>{worktree ? `${proj.name} · ${worktree.name}` : proj.name}</span>
+                      <span className="tap-launchpad-action">{t("resumeSession")}</span>
+                    </span>
+                  </button>;
+                })}
+              </div>
+            </section>}
+            {startableProjects.length > 0 && <section className="tap-launchpad-section" aria-label={t("quickStartProjects")}>
+              <h3>{t("quickStartProjects")}</h3>
+              <div className="tap-launchpad-grid">
+                {startableProjects.map((item) => {
+                  const activeCount = activeCounts.get(item.id) ?? 0;
+                  const cliShort = getCliAdapter(item.source).shortLabel ?? t("cliTerminal");
+                  return <button type="button" key={item.id} className="tap-launchpad-card"
+                    disabled={!canLaunch}
+                    onClick={() => void model.start(item)}>
+                    <span className="tap-launchpad-card-head">
+                      <AgentIcon source={item.source} size={16} />
+                      <strong>{item.name}</strong>
+                      <small className="tap-cli-tag">{cliShort}</small>
+                      {activeCount > 0 && <small className="tap-count">{activeCount}</small>}
+                    </span>
+                    <span className="tap-launchpad-card-sub">
+                      <span className="is-mono">{item.cwd || item.id}</span>
+                      <span className="tap-launchpad-action">{t("launchSession")}</span>
+                    </span>
+                  </button>;
+                })}
+              </div>
+            </section>}
+            <div className="tap-empty-actions">
+              <button type="button" className="tap-button is-primary" onClick={() => setSheet("projects")}
+                disabled={!model.workspace.projects.length || model.device?.status !== "online"}>
+                <Plus size={16} />{t("browseAllProjects")}
+              </button>
+              {phone && count > 0 && <button type="button" className="tap-button" onClick={() => setDrawer(true)}>{t("viewSessions")}</button>}
+            </div>
           </div>
-        </div>
-      </div> : <div className="tap-sessions" key={accountScope}>
+        </div>;
+      })() : <div className="tap-sessions" key={accountScope}>
         <Suspense fallback={<p className="tap-chat-empty" role="status">{t("loading")}</p>}>
           {[...model.mounted].sort().map((id) => <SessionView key={id} id={id} active={model.activeId === id} model={model}
-            prefs={prefs} setPrefs={setPrefs} phone={phone} panelOpen={Boolean(panel)} onDrawer={() => setDrawer(true)}
+            prefs={prefs} setPrefs={setPrefs} phone={phone} panelOpen={Boolean(panel)} sidebarOpen={sidebarOpen}
+            onDrawer={() => setDrawer(true)} onToggleSidebar={() => setPrefs({ ...prefs, sidebarOpen: true })}
             onPanel={openPanel} onNewSession={() => setSheet("projects")} onSettings={() => setSheet("settings")}
-            onInfo={(sessionId, next) => setInfos((old) => old[sessionId]?.size === next.size && old[sessionId]?.direct === next.direct
+            onInfo={(sessionId, next) => setInfos((old) => old[sessionId]?.size === next.size
+              && old[sessionId]?.direct === next.direct && old[sessionId]?.webOwned === next.webOwned
               ? old : { ...old, [sessionId]: next })} t={t} />)}
         </Suspense>
       </div>}
@@ -160,9 +240,14 @@ export function App() {
   </div>;
 }
 
-function EmptyBar({ title, subtitle, onDrawer, t }: { title: string; subtitle?: string; onDrawer: () => void; t: (key: "openSessions") => string }) {
+function EmptyBar({ title, subtitle, icon = "mobile", onDrawer, t }: {
+  title: string; subtitle?: string; icon?: "mobile" | "desktop"; onDrawer: () => void; t: (key: "openSessions" | "expandSidebar") => string;
+}) {
+  const label = t(icon === "desktop" ? "expandSidebar" : "openSessions");
   return <header className="tap-topbar">
-    <button type="button" className="tap-icon" aria-label={t("openSessions")} onClick={onDrawer}><PanelLeft size={18} /></button>
+    <button type="button" className="tap-icon" aria-label={label} title={label} onClick={onDrawer}>
+      {icon === "desktop" ? <PanelLeftOpen size={17} /> : <PanelLeft size={18} />}
+    </button>
     <div className="tap-title"><h1><span>{title}</span></h1>{subtitle && <p className="tap-subtitle"><span>{subtitle}</span></p>}</div>
   </header>;
 }

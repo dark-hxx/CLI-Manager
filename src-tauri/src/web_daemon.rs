@@ -140,6 +140,8 @@ pub enum Request {
         control_mode: Option<String>,
         cols: Option<u16>,
         rows: Option<u16>,
+        #[serde(default)]
+        activity: Option<String>,
     },
     PublishHistory {
         #[serde(default)]
@@ -498,6 +500,7 @@ impl DaemonState {
                 control_mode,
                 cols,
                 rows,
+                activity,
             } => {
                 self.queue(DeviceToServerFrame::TerminalStatus {
                     session_id,
@@ -506,6 +509,7 @@ impl DaemonState {
                     control_mode,
                     cols,
                     rows,
+                    activity,
                 })?;
                 Ok(None)
             }
@@ -1416,6 +1420,9 @@ fn default_capabilities() -> Vec<String> {
         "terminal.transcript",
         "terminal.transcript.incremental",
         "terminal.skills",
+        "terminal.models",
+        "terminal.read_attachment",
+        "terminal.attach_file",
         "conversation.start",
         "conversation.prompt",
         "terminal.stream",

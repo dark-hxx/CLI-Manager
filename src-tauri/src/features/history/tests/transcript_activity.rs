@@ -111,3 +111,40 @@ fn transcript_activity_source_order_matches_diff_message_indices() {
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0].operations[0].message_index, Some(4));
 }
+
+#[test]
+fn transcript_activity_ignores_claude_v21_metadata_rows_when_indexing_messages() {
+    let temp = TempDir::new().unwrap();
+    let path = temp.path().join("claude-v21-activity.jsonl");
+    let records = [
+        json!({"type":"user", "message":{"role":"user", "content":"Edit app.ts"}}),
+        json!({"type":"attachment", "content":"attached context"}),
+        json!({"type":"api-request-blob", "message":{"role":"user", "content":[{"type":"text", "text":"<system-reminder>context</system-reminder>"}, {"type":"text", "text":"Edit app.ts"}]}}),
+        json!({"type":"progress", "content":"tool progress"}),
+        json!({"type":"assistant", "message":{"role":"assistant", "content":[{"type":"tool_use", "id":"edit-1", "name":"Edit", "input":{"file_path":"src/app.ts", "old_string":"old", "new_string":"new"}}]}}),
+        json!({"type":"user", "message":{"role":"user", "content":[{"type":"tool_result", "tool_use_id":"edit-1", "content":"ok"}]}}),
+    ];
+    write_text(
+        &path,
+        &records
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
+
+    let mut messages = Vec::new();
+    iter_session_messages(&path, |index, message| {
+        messages.push((index, message));
+        true
+    })
+    .unwrap();
+
+    assert_eq!(messages.len(), 3);
+    assert_eq!(messages[0].1.role, "user");
+    assert_eq!(messages[1].1.role, "assistant");
+    assert_eq!(messages[2].1.role, "tool");
+    let changes = scan_file_changes(&path);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].operations[0].message_index, Some(1));
+}

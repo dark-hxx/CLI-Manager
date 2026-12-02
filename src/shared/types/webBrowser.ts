@@ -177,13 +177,15 @@ export type BrowserEventPayload =
   | { type: "workspace.updated"; deviceId: string; workspace: WorkspaceSnapshot }
   | { type: "pairing.updated"; pairingId: string; status: string; deviceId: string };
 
+export type TerminalActivity = "idle" | "running" | "attention" | "done" | "failed";
+
 export type BrowserMessage =
   | { type: "transcript_changed"; deviceId: string; sessionId: string }
   | { type: "heartbeat" }
   | { type: "ready"; latestSequence: number }
   | { type: "event"; sequence: number; occurredAt: number; payload: BrowserEventPayload }
   | { type: "terminal_output"; deviceId: string; sessionId: string; sequence: number; frames: TerminalOutputFrame[] }
-  | { type: "terminal_status"; deviceId: string; sessionId: string; status: string; exitCode?: number; controlMode?: TerminalControlMode; cols?: number; rows?: number }
+  | { type: "terminal_status"; deviceId: string; sessionId: string; status: string; exitCode?: number; controlMode?: TerminalControlMode; cols?: number; rows?: number; activity?: TerminalActivity }
   | { type: "error"; code: string; message: string };
 
 export type TerminalControlMode = "desktop" | "web";
@@ -194,6 +196,7 @@ export type WebTerminalTab = {
   controlMode: TerminalControlMode;
   cols?: number;
   rows?: number;
+  activity?: TerminalActivity;
 };
 export type TerminalOutputFrame = {
   sequenceEnd?: boolean;
@@ -215,7 +218,7 @@ export type BrowserTerminalCommand =
   | { type: "detach"; sessionId: string }
   | { type: "close"; sessionId: string }
   | { type: "input"; sessionId: string; data: string }
-  | { type: "resize"; sessionId: string; cols: number; rows: number };
+  | { type: "resize"; sessionId: string; cols: number; rows: number; claim?: "web" | "desktop" };
 
 export type LoadState = "idle" | "loading" | "ready" | "error";
 

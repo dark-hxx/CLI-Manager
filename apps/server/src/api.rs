@@ -22,8 +22,11 @@ const ENABLED_OPERATION_KINDS: &[&str] = &[
     "conversation.prompt",
     "conversation.history",
     "terminal.attach_image",
+    "terminal.attach_file",
+    "terminal.read_attachment",
     "terminal.transcript",
     "terminal.skills",
+    "terminal.models",
     "project.tree.reorder",
     "project.start",
     "project.action",
@@ -597,7 +600,10 @@ fn validate_operation_request(request: &CreateOperationRequest) -> Result<(), Ap
             "operation payload is too large",
         ));
     }
-    if matches!(request.kind.as_str(), "terminal.transcript" | "terminal.skills") {
+    if matches!(
+        request.kind.as_str(),
+        "terminal.transcript" | "terminal.skills" | "terminal.models"
+    ) {
         for key in ["projectId", "sessionId"] {
             if payload
                 .get(key)
@@ -628,6 +634,66 @@ fn validate_operation_request(request: &CreateOperationRequest) -> Result<(), Ap
         let data = payload.get("dataBase64").and_then(Value::as_str).filter(|value| !value.is_empty()).ok_or_else(|| AppError::bad_request("invalid_operation_payload", "dataBase64 is required"))?;
         if data.len() > 240_000 || payload.get("sessionId").and_then(Value::as_str).is_none_or(|value| value.is_empty()) {
             return Err(AppError::bad_request("invalid_operation_payload", "invalid image upload payload"));
+        }
+    }
+    if request.kind == "terminal.attach_file" {
+        let valid_session = payload
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .is_some_and(|value| {
+                !value.trim().is_empty() && value.len() <= 128 && !value.chars().any(char::is_control)
+            });
+        let valid_upload = payload
+            .get("uploadId")
+            .and_then(Value::as_str)
+            .is_some_and(|value| {
+                !value.is_empty()
+                    && value.len() <= 64
+                    && value
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+            });
+        let valid_name = payload
+            .get("fileName")
+            .and_then(Value::as_str)
+            .is_some_and(|value| {
+                let trimmed = value.trim();
+                !trimmed.is_empty()
+                    && trimmed != "."
+                    && trimmed != ".."
+                    && trimmed.len() <= 255
+                    && !trimmed.contains('/')
+                    && !trimmed.contains('\\')
+                    && !trimmed.chars().any(char::is_control)
+            });
+        if !valid_session || !valid_upload || !valid_name {
+            return Err(AppError::bad_request(
+                "invalid_operation_payload",
+                "invalid staged file attachment payload",
+            ));
+        }
+    }
+    if request.kind == "terminal.read_attachment" {
+        let valid = payload
+            .get("fileName")
+            .and_then(Value::as_str)
+            .is_some_and(|value| {
+                let trimmed = value.trim();
+                !trimmed.is_empty()
+                    && trimmed == value
+                    && trimmed != "."
+                    && !value.ends_with('.')
+                    && value.len() <= 255
+                    && !value.contains('/')
+                    && !value.contains('\\')
+                    && !value.contains("..")
+                    && !value.chars().any(char::is_control)
+            });
+        if !valid {
+            return Err(AppError::bad_request(
+                "invalid_operation_payload",
+                "invalid attachment fileName",
+            ));
         }
     }
 
@@ -726,8 +792,17 @@ fn operation_capability(kind: &str) -> &'static str {
     if kind == "terminal.skills" {
         return "terminal.skills";
     }
+    if kind == "terminal.models" {
+        return "terminal.models";
+    }
     if kind == "terminal.transcript" {
         return "terminal.transcript";
+    }
+    if kind == "terminal.read_attachment" {
+        return "terminal.read_attachment";
+    }
+    if kind == "terminal.attach_file" {
+        return "terminal.attach_file";
     }
     match kind.split_once('.').map(|(prefix, _)| prefix) {
         Some("conversation") => "conversation",
@@ -988,6 +1063,78 @@ mod tests {
         for kind in ["git.fetch", "git.commit", "git.push", "git.discard"] {
             assert!(operation_requires_confirmation(kind));
             assert!(validate_operation_request(&request(kind, serde_json::json!({ "projectId": "p" }))).is_err());
+        }
+    }
+
+    #[test]
+    fn terminal_read_attachment_validates_single_segment_filename_and_capability() {
+        assert_eq!(
+            operation_capability("terminal.read_attachment"),
+            "terminal.read_attachment"
+        );
+        assert!(!operation_requires_confirmation("terminal.read_attachment"));
+        assert!(validate_operation_request(&request(
+            "terminal.read_attachment",
+            serde_json::json!({ "fileName": "clipboard-image.png" }),
+        ))
+        .is_ok());
+
+        for payload in [
+            serde_json::json!({}),
+            serde_json::json!({ "fileName": "" }),
+            serde_json::json!({ "fileName": "   " }),
+            serde_json::json!({ "fileName": "." }),
+            serde_json::json!({ "fileName": ".." }),
+            serde_json::json!({ "fileName": "../secret.png" }),
+            serde_json::json!({ "fileName": "a/b.png" }),
+            serde_json::json!({ "fileName": "a\\b.png" }),
+            serde_json::json!({ "fileName": "bad\n.png" }),
+            serde_json::json!({ "fileName": "bad\0.png" }),
+            serde_json::json!({ "fileName": format!("{}.png", "a".repeat(252)) }),
+            serde_json::json!({ "fileName": "clipboard.png", "cwd": "/private" }),
+        ] {
+            assert!(
+                validate_operation_request(&request("terminal.read_attachment", payload)).is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn terminal_attach_file_and_models_validate_payload_and_capability() {
+        assert_eq!(operation_capability("terminal.attach_file"), "terminal.attach_file");
+        assert!(!operation_requires_confirmation("terminal.attach_file"));
+        assert!(validate_operation_request(&request(
+            "terminal.attach_file",
+            serde_json::json!({
+                "sessionId": "pty-1",
+                "uploadId": "550e8400-e29b-41d4-a716-446655440000",
+                "fileName": "report.pdf"
+            }),
+        ))
+        .is_ok());
+        for payload in [
+            serde_json::json!({"sessionId":"pty-1","uploadId":"../bad","fileName":"report.pdf"}),
+            serde_json::json!({"sessionId":"pty-1","uploadId":"id-1","fileName":"a/b.pdf"}),
+            serde_json::json!({"sessionId":"pty-1","uploadId":"id-1","fileName":"a\\b.pdf"}),
+            serde_json::json!({"sessionId":"","uploadId":"id-1","fileName":"report.pdf"}),
+            serde_json::json!({"sessionId":"pty-1","uploadId":"id-1","fileName":"report.pdf","cwd":"/tmp"}),
+        ] {
+            assert!(validate_operation_request(&request("terminal.attach_file", payload)).is_err());
+        }
+
+        assert_eq!(operation_capability("terminal.models"), "terminal.models");
+        assert!(!operation_requires_confirmation("terminal.models"));
+        assert!(validate_operation_request(&request(
+            "terminal.models",
+            serde_json::json!({"projectId":"p1","sessionId":"pty-1"}),
+        ))
+        .is_ok());
+        for payload in [
+            serde_json::json!({"sessionId":"pty-1"}),
+            serde_json::json!({"projectId":"p1","sessionId":""}),
+            serde_json::json!({"projectId":"p1","sessionId":"pty-1","cwd":"/private"}),
+        ] {
+            assert!(validate_operation_request(&request("terminal.models", payload)).is_err());
         }
     }
 }

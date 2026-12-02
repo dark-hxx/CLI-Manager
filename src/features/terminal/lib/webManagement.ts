@@ -15,6 +15,7 @@ import type { TerminalTranscript } from "../../../shared/types/webBrowser";
 import { normalizeProjectPath } from "../api/terminalProject";
 import { terminalTranscriptPage } from "./webTerminalTranscript";
 import { executeTerminalSkills } from "./webTerminalSkills";
+import { executeTerminalModels } from "./webTerminalModels";
 import { openWindowsTerminal } from "../api/externalTerminal";
 import { requestWebDeviceAction, type WebDeviceActionTarget } from "../../../shared/lib/webDeviceActionBus";
 import { webDeviceApi, type WebDeviceOperation } from "../../../shared/lib/webDevice";
@@ -23,8 +24,11 @@ const MANAGEMENT_KINDS = new Set([
   ...WEB_GIT_READ_KINDS,
   "project.tree.reorder",
   "terminal.attach_image",
+  "terminal.attach_file",
+  "terminal.read_attachment",
   "terminal.transcript",
   "terminal.skills",
+  "terminal.models",
   "project.start",
   "project.action",
   "ssh.hosts.list", "ssh.client_status", "ssh.test_connection", "ssh.check_path", "ssh.list_directories",
@@ -105,6 +109,56 @@ function requiredString(payload: Payload, key: string, maxLength = 4096): string
   const value = typeof payload[key] === "string" ? payload[key].trim() : "";
   if (!value || value.length > maxLength || /[\0\r\n]/.test(value)) {
     managementError("invalid_operation_payload", `${key} is invalid`);
+  }
+  return value;
+}
+
+function requiredUploadId(payload: Payload): string {
+  const raw = payload.uploadId;
+  if (typeof raw !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(raw)) {
+    managementError("invalid_operation_payload", "uploadId is invalid");
+  }
+  return raw;
+}
+
+function requiredGeneralAttachmentFileName(payload: Payload): string {
+  const raw = payload.fileName;
+  if (typeof raw !== "string") {
+    managementError("invalid_operation_payload", "fileName is invalid");
+  }
+  const value = raw.trim();
+  if (
+    !value
+    || value === "."
+    || value === ".."
+    || new TextEncoder().encode(value).byteLength > 255
+    || value.includes("/")
+    || value.includes("\\")
+    || /[\u0000-\u001f\u007f-\u009f]/.test(value)
+  ) {
+    managementError("invalid_operation_payload", "fileName is invalid");
+  }
+  return value;
+}
+
+function requiredAttachmentFileName(payload: Payload): string {
+  const raw = payload.fileName;
+  if (typeof raw !== "string") {
+    managementError("invalid_operation_payload", "fileName is invalid");
+  }
+  const value = raw.trim();
+  if (
+    !value
+    || value !== raw
+    || value === "."
+    || value.endsWith(".")
+    || new TextEncoder().encode(value).byteLength > 255
+    || value.includes("/")
+    || value.includes("\\")
+    || value.includes("..")
+    || /[\u0000-\u001f\u007f-\u009f]/.test(value)
+  ) {
+    managementError("invalid_operation_payload", "fileName is invalid");
   }
   return value;
 }
@@ -779,7 +833,11 @@ export async function validateWebManagementOperation(operation: WebDeviceOperati
   const payload = payloadObject(operation);
   requireConfirmation(operation, payload);
 
-  if (operation.kind === "terminal.transcript" || operation.kind === "terminal.skills") {
+  if (
+    operation.kind === "terminal.transcript"
+    || operation.kind === "terminal.skills"
+    || operation.kind === "terminal.models"
+  ) {
     await transcriptContext(payload);
     return;
   }
@@ -830,6 +888,16 @@ export async function validateWebManagementOperation(operation: WebDeviceOperati
     requiredString(payload, "sessionId", 128);
     requiredString(payload, "dataBase64", 240_000);
     requiredString(payload, "fileName", 255);
+    return;
+  }
+  if (operation.kind === "terminal.attach_file") {
+    requiredString(payload, "sessionId", 128);
+    requiredUploadId(payload);
+    requiredGeneralAttachmentFileName(payload);
+    return;
+  }
+  if (operation.kind === "terminal.read_attachment") {
+    requiredAttachmentFileName(payload);
     return;
   }
 
@@ -912,8 +980,17 @@ export async function executeWebManagementOperation(operation: WebDeviceOperatio
   if (!validated) await validateWebManagementOperation(operation);
   const payload = payloadObject(operation);
   if (operation.kind === "terminal.transcript") return executeTerminalTranscript(payload);
+  if (operation.kind === "terminal.read_attachment") {
+    return boundedResult(
+      await invoke("file_read_attachment_image", { fileName: requiredAttachmentFileName(payload) }),
+      "file_result_too_large",
+      "the image is too large to transfer to the browser",
+    );
+  }
   if (operation.kind === "terminal.skills") return boundedResult(await executeTerminalSkills(() => transcriptContext(payload)),
     "skills_too_large", "skills_too_large");
+  if (operation.kind === "terminal.models") return boundedResult(await executeTerminalModels(() => transcriptContext(payload)),
+    "models_too_large", "models_too_large");
   if (operation.kind === "project.tree.reorder") return executeProjectTree(payload);
   if (operation.kind === "project.start") return executeProjectStart(payload);
   if (operation.kind === "project.action") return executeProjectAction(payload);

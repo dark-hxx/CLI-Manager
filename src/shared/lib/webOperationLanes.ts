@@ -1,4 +1,4 @@
-/** Only transcript reads may bypass the ordered management lane. Pending IDs remain replay-safe. */
+/** Only transcript, attachment, and model reads may bypass the ordered management lane. Pending IDs remain replay-safe. */
 export function createWebOperationLanes<T extends { id: string; kind: string }>(execute: (item: T) => Promise<void>, onError: (error: unknown) => void) {
   const known = new Set<string>();
   const reads: T[] = [], ordered: T[] = [];
@@ -20,7 +20,7 @@ export function createWebOperationLanes<T extends { id: string; kind: string }>(
       for (const item of items) {
         if (known.has(item.id) || known.size >= 128) continue;
         known.add(item.id);
-        (item.kind === "terminal.transcript" ? reads : ordered).push(item);
+        (item.kind === "terminal.transcript" || item.kind === "terminal.read_attachment" || item.kind === "terminal.models" ? reads : ordered).push(item);
       }
       drain();
     },
