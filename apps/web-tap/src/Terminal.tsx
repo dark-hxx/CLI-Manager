@@ -1,4 +1,4 @@
-import { useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
+import { useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { BookOpenText, Keyboard, Maximize2, Monitor, MonitorUp } from "lucide-react";
 import { flushSync } from "react-dom";
 import { Terminal as Xterm } from "@xterm/xterm";
@@ -18,7 +18,7 @@ import { terminalWrites } from "./terminalWrites";
 import { readerLines } from "./format";
 import { nativeCommandPrefix } from "./completion";
 import type { Translate } from "./i18n";
-import { PHONE_QUERY, type TerminalSizeMode } from "./preferences";
+import { PHONE_QUERY, resolveTerminalFontFamily, type MonoFontPreset, type TerminalSizeMode } from "./preferences";
 import { installTerminalViewport } from "./terminalViewport";
 
 export type TerminalHandle = {
@@ -34,7 +34,7 @@ export type TerminalHandle = {
 export type TerminalInfo = { size: string; direct: boolean; webOwned: boolean };
 type Props = {
   ref?: Ref<TerminalHandle>; sessionId: string; stream: TerminalStream; active: boolean; visible: boolean;
-  connected: boolean; state: TerminalState; fontSize: number; t: Translate;
+  connected: boolean; state: TerminalState; fontSize: number; monoFont?: MonoFontPreset; t: Translate;
   nativeMenu?: boolean;
   sizePref?: TerminalSizeMode;
   phone?: boolean;
@@ -44,11 +44,18 @@ type Props = {
   onError: (code: string) => void;
   onRetry: () => void;
   onInfo?: (info: TerminalInfo) => void;
+  taskPill?: ReactNode;
 };
 const DESKTOP_MONO = "ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Monaco, 'Cascadia Mono', Consolas, 'Liberation Mono', 'Noto Sans Mono CJK SC', monospace";
+const fontFamilyFor = (preset: MonoFontPreset, coarse: boolean) =>
+  typeof resolveTerminalFontFamily === "function"
+    ? resolveTerminalFontFamily(preset, coarse)
+    : coarse
+      ? "'Tap Mono', 'Noto Sans Mono CJK SC', monospace"
+      : DESKTOP_MONO;
 
 /** Independent Tap presentation; the wire frames and grid ownership stay upstream. */
-export function Terminal({ ref, sessionId, stream, active, visible, connected, state, fontSize, t, onInput, onResize, onFile, onImage, onError, onRetry, onInfo, nativeMenu = false, sizePref = "auto", phone = false }: Props) {
+export function Terminal({ ref, sessionId, stream, active, visible, connected, state, fontSize, monoFont = "system", t, onInput, onResize, onFile, onImage, onError, onRetry, onInfo, nativeMenu = false, sizePref = "auto", phone = false, taskPill }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const terminal = useRef<Xterm | null>(null);
   const fitAddon = useRef<FitAddon | null>(null);
@@ -65,7 +72,10 @@ export function Terminal({ ref, sessionId, stream, active, visible, connected, s
         : state.controlMode === "web";
   const options = useRef({ active, visible, connected, state, webOwned, onInput, onResize, onFile, onImage, onError, nativeMenu });
   options.current = { active, visible, connected, state, webOwned, onInput, onResize, onFile, onImage, onError, nativeMenu };
+  const monoFontRef = useRef(monoFont);
+  monoFontRef.current = monoFont;
   const relayout = useRef(() => {});
+  const applyFontRef = useRef(() => {});
   const markReported = useRef((_geometry: string) => {});
   const [direct, setDirect] = useState(false);
   const [dimensions, setDimensions] = useState("");
@@ -216,11 +226,12 @@ export function Terminal({ ref, sessionId, stream, active, visible, connected, s
     const frames = createWebTerminalFrames();
     let decoder = new TextDecoder();
     const colors = createTerminalColorQueryFilter();
+    const phoneFont = matchMedia(PHONE_QUERY);
     const term = new Xterm({
       ...createTerminalKeyboardOptions(),
       allowProposedApi: true, scrollback: 5000, convertEol: false, cursorBlink: false, cursorStyle: "bar",
-      fontFamily: DESKTOP_MONO, fontSize, fontWeightBold: 700, lineHeight: 1, minimumContrastRatio: 4.5,
-      theme: { background: "#1c1b22", foreground: "#e4e4e7", cursor: "#c4b5fd", selectionBackground: "#a78bfa55" },
+      fontFamily: fontFamilyFor(monoFontRef.current, phoneFont.matches), fontSize, fontWeightBold: 700, lineHeight: 1, minimumContrastRatio: 4.5,
+      theme: { background: "#151412", foreground: "#ece8e2", cursor: "#d47451", selectionBackground: "#d4745144" },
     });
     installTerminalUnicode(term);
     // The native host owns terminal query replies; browsers are mirrors, including Tap.
@@ -278,17 +289,20 @@ export function Terminal({ ref, sessionId, stream, active, visible, connected, s
     const schedule = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(resize); };
     relayout.current = schedule;
     const observer = new ResizeObserver(schedule); observer.observe(host.current);
-    const phoneFont = matchMedia(PHONE_QUERY);
     const applyFont = () => {
       if (disposed) return;
-      if (phoneFont.matches) {
+      const preset = monoFontRef.current;
+      const coarse = phoneFont.matches;
+      term.options.fontFamily = fontFamilyFor(preset, coarse);
+      term.options.lineHeight = coarse && preset === "system" ? 1.1 : 1;
+      schedule();
+      if ((preset === "tap" || (preset === "system" && coarse)) && typeof document.fonts?.load === "function") {
         void document.fonts.load(`${fontSize}px "Tap Mono"`).then(() => {
-          if (!disposed && phoneFont.matches) {
-            term.options.fontFamily = "'Tap Mono', 'Noto Sans Mono CJK SC', monospace"; term.options.lineHeight = 1.1; schedule();
-          }
-        }, () => { if (!disposed) schedule(); });
-      } else { term.options.fontFamily = DESKTOP_MONO; term.options.lineHeight = 1; schedule(); }
+          if (!disposed) schedule();
+        }, () => {});
+      }
     };
+    applyFontRef.current = applyFont;
     phoneFont.addEventListener("change", applyFont); applyFont();
     const input = term.onData((data) => {
       if (!broken.current && options.current.active && options.current.connected) options.current.onInput(data);
@@ -406,7 +420,7 @@ export function Terminal({ ref, sessionId, stream, active, visible, connected, s
       screenHost.removeEventListener?.("paste", onPaste as EventListener, true);
       document.removeEventListener("visibilitychange", visibility); cancelAnimationFrame(raf);
       input.dispose(); binary.dispose(); policy.dispose(); releaseWrite?.(); queue = [];
-      terminal.current = null; fitAddon.current = null; relayout.current = () => {}; markReported.current = () => {}; term.dispose();
+      terminal.current = null; fitAddon.current = null; relayout.current = () => {}; applyFontRef.current = () => {}; markReported.current = () => {}; term.dispose();
     };
   }, [sessionId, stream]);
 
@@ -414,6 +428,12 @@ export function Terminal({ ref, sessionId, stream, active, visible, connected, s
     if (terminal.current) terminal.current.options.fontSize = fontSize;
     relayout.current();
   }, [fontSize, active, visible, state.controlMode, state.cols, state.rows, webOwned, nativeMenu]);
+
+  useEffect(() => {
+    if (!terminal.current) return;
+    applyFontRef.current();
+    relayout.current();
+  }, [monoFont]);
 
   useEffect(() => {
     const term = terminal.current, container = host.current;
@@ -432,6 +452,7 @@ export function Terminal({ ref, sessionId, stream, active, visible, connected, s
       {lines.map(({ text, rule }, index) => <div key={index} className={rule ? "is-rule" : undefined}>{text || "\u00a0"}</div>)}
     </div>
     <div className="tap-terminal-chips">
+      {taskPill}
       {!direct && <button type="button" className={`tap-terminal-chip${webOwned ? " is-active" : ""}`}
         title={t(webOwned ? "fitWebHint" : "followDesktopHint")} onClick={toggleSizeOwner}>
         {webOwned ? <Maximize2 size={12} /> : <Monitor size={12} />}{t(webOwned ? "fitWeb" : "followDesktop")}

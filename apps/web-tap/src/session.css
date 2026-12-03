@@ -23,21 +23,32 @@
 }
 .tap-terminal-screen :is(.xterm, .xterm-viewport, .xterm-scrollable-element) { background-color: var(--term-bg) !important; }
 .tap-terminal-reader {
-  position: absolute; inset: 0; padding: 10px 12px 24px 14px; overflow: auto; overscroll-behavior: contain; color: #e4e4e7;
-  font-family: "Tap Mono", var(--mono); line-height: 1.45; -webkit-user-select: text; user-select: text;
+  position: absolute; inset: 0; padding: 10px 12px 24px 14px; overflow: auto; overscroll-behavior: contain; color: #ece8e2;
+  font-family: var(--mono); line-height: 1.45; -webkit-user-select: text; user-select: text;
 }
 .tap-terminal-reader > div { white-space: pre-wrap; overflow-wrap: anywhere; }
-.tap-terminal-reader > div.is-rule { white-space: pre; overflow: hidden; color: #8b8a95; }
-.tap-terminal-chips { position: absolute; z-index: 2; top: 8px; right: 10px; display: flex; gap: 6px; opacity: .82; transition: opacity 150ms; }
+.tap-terminal-reader > div.is-rule { white-space: pre; overflow: hidden; color: #8e877e; }
+.tap-terminal-chips { position: absolute; z-index: 2; top: 8px; right: 10px; display: flex; gap: 6px; opacity: .88; transition: opacity 150ms; }
 .tap-terminal:hover .tap-terminal-chips, .tap-terminal-chips:focus-within { opacity: 1; }
 .tap-terminal-chip {
   display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 10px; border-radius: 7px;
-  border: 1px solid oklch(1 0 0 / .12); background: oklch(.23 .012 285 / .88); color: #d4d4d8; font-size: 12px;
+  border: 1px solid oklch(1 0 0 / .12); background: oklch(.21 .006 45 / .88); color: #d6cfc7; font-size: 12px;
   -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); transition: border-color 150ms, color 150ms, background-color 150ms;
 }
-.tap-terminal-chip.is-active { border-color: color-mix(in oklch, oklch(.72 .14 280) 45%, transparent); color: oklch(.86 .08 280); }
-.tap-terminal-chip.is-direct { border-color: color-mix(in oklch, oklch(.72 .14 280) 55%, transparent); color: oklch(.82 .1 280); }
-@media (hover: hover) { .tap-terminal-chip:hover { border-color: oklch(1 0 0 / .24); color: #fff; } }
+.tap-terminal-chip.is-active {
+  border-color: color-mix(in oklch, var(--brand) 55%, transparent);
+  background: color-mix(in oklch, var(--brand) 16%, oklch(.21 .006 45 / .9));
+  color: color-mix(in oklch, var(--brand) 82%, #fffaf6);
+}
+.tap-terminal-chip.is-direct {
+  border-color: color-mix(in oklch, var(--brand) 60%, transparent);
+  background: color-mix(in oklch, var(--brand) 18%, oklch(.21 .006 45 / .9));
+  color: color-mix(in oklch, var(--brand) 85%, #fffaf6);
+}
+.tap-terminal-task-pill { border-radius: 999px; font-variant-numeric: tabular-nums; font-weight: 500; }
+.tap-terminal-task-pill svg { color: var(--brand); }
+.tap-terminal-task-pill.is-active svg { color: currentColor; }
+@media (hover: hover) { .tap-terminal-chip:hover { border-color: oklch(1 0 0 / .24); color: #fffaf6; } }
 .tap-terminal-failed {
   position: absolute; z-index: 3; top: 8px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 8px;
   padding: 5px 6px 5px 12px; border-radius: 16px; background: #352d21; color: #f1c779; font-size: 12px; white-space: nowrap;
@@ -47,7 +58,7 @@
 /* Conversation */
 .tap-chat-panel { height: 100%; }
 .tap-chat-wrap { position: relative; height: 100%; }
-.tap-chat { height: 100%; overflow-y: auto; overscroll-behavior: contain; padding: 20px 24px 56px; }
+.tap-chat { height: 100%; overflow-y: auto; overscroll-behavior: contain; padding: 20px 24px 64px; }
 .tap-chat-column { width: var(--column); margin: 0 auto; font-size: var(--chat-text, 15px); line-height: 1.75; }
 .tap-chat-list { display: flex; flex-direction: column; gap: 14px; margin: 0; padding: 0; list-style: none; }
 .tap-turn { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
@@ -57,7 +68,7 @@
   display: flex; flex-direction: column; gap: 8px; max-width: min(86%, 640px); padding: 10px 14px;
   border: 1px solid var(--prompt-border, color-mix(in oklch, var(--brand) 18%, var(--border)));
   border-radius: 14px; background: var(--prompt-bg, color-mix(in oklch, var(--brand) 5%, var(--surface)));
-  color: var(--fg); line-height: 1.55; box-shadow: 0 1px 2px oklch(.2 .01 285 / .05);
+  color: var(--fg); line-height: 1.55; box-shadow: 0 1px 2px oklch(.18 .01 55 / .06);
 }
 .tap-bubble-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .tap-bubble.is-clamped .tap-bubble-text {
@@ -210,20 +221,81 @@
 .tap-load-older { display: flex; justify-content: center; align-items: center; height: 32px; margin-bottom: 8px; color: var(--muted-fg); }
 .tap-load-older button { padding: 3px 12px; border: 1px solid var(--border); border-radius: 999px; color: var(--muted-fg); font-size: 12px; }
 .tap-jump {
-  position: absolute; right: 16px; bottom: 16px; z-index: 4; display: inline-flex; align-items: center; justify-content: center;
+  position: absolute; right: 16px; bottom: 38px; z-index: 4; display: inline-flex; align-items: center; justify-content: center;
   width: 34px; height: 34px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); color: var(--fg-2);
   box-shadow: var(--shadow-float); animation: tap-pop 180ms var(--ease);
 }
 .tap-jump i { position: absolute; top: -1px; right: -1px; width: 9px; height: 9px; border-radius: 50%; background: var(--brand); box-shadow: 0 0 0 2px var(--bg); }
 
-/* Dock: key strip, composer, status row */
+/* Dock: task drawer, key strip, composer, status row */
 .tap-dock { padding: 10px 16px 10px; }
 .tap-dock.is-compact { padding: 8px 14px 10px; }
 .tap-session.is-chat .tap-dock { width: min(100%, calc(var(--column) + 32px)); margin: 0 auto; }
+.tap-dock-task-wrap { position: relative; margin-bottom: 8px; }
+.tap-dock-task-wrap > .tap-task-card { margin-bottom: 0; }
+.tap-composer-mascot, .tap-dock-mascot {
+  position: absolute; right: 18px; bottom: calc(100% - 2px); z-index: 2;
+  display: inline-flex; pointer-events: none;
+}
+.tap-mascot {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 38px; height: 32px; padding: 0; border: 0; background: none;
+  pointer-events: auto; cursor: pointer; transform-origin: center bottom;
+  transition: opacity 200ms var(--ease);
+}
+.tap-mascot svg { display: block; width: 38px; height: 32px; overflow: visible; filter: drop-shadow(0 1px 1px oklch(0 0 0 / .16)); }
+.tap-mascot.is-idle svg { animation: tap-mascot-idle 3.6s ease-in-out infinite; }
+.tap-mascot.is-working svg { animation: tap-mascot-working .9s var(--ease) infinite; }
+.tap-mascot.is-sleeping { opacity: .68; }
+.tap-mascot.is-booped svg { animation: tap-mascot-boop 450ms var(--ease); }
+.tap-mascot-sparks rect { animation: tap-mascot-spark 1.1s ease-in-out infinite; }
+.tap-mascot-sparks rect:nth-child(2) { animation-delay: .22s; }
+.tap-mascot-sparks rect:nth-child(3) { animation-delay: .44s; }
+.tap-mascot-sleep { animation: tap-mascot-sleep 2.8s ease-in-out infinite; }
+@keyframes tap-mascot-idle { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-1.5px); } }
+@keyframes tap-mascot-working { 0%, 100% { transform: translateY(0) scaleY(1); } 45% { transform: translateY(-3px) scaleY(1.03); } 80% { transform: translateY(0) scaleY(.97); } }
+@keyframes tap-mascot-boop { 0% { transform: translateY(0) scale(1); } 30% { transform: translateY(-7px) scale(1.08, .94); } 65% { transform: translateY(0) scale(.96, 1.04); } 100% { transform: translateY(0) scale(1); } }
+@keyframes tap-mascot-spark { 0%, 100% { opacity: .3; transform: translateY(0); } 50% { opacity: 1; transform: translateY(-1px); } }
+@keyframes tap-mascot-sleep { 0%, 100% { opacity: .55; transform: translateY(0); } 50% { opacity: 1; transform: translateY(-1.5px); } }
+.tap-task-card {
+  margin-bottom: 8px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); overflow: hidden;
+  transition: border-color 150ms, background-color 150ms;
+}
+.tap-task-card.is-open { border-color: var(--border-strong); }
+.tap-task-head {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; padding: 6px 12px;
+  color: var(--fg-2); font-size: 12.5px; text-align: left; transition: background-color 140ms, color 140ms;
+}
+.tap-task-head > svg:first-child { flex-shrink: 0; color: var(--brand); }
+.tap-task-head > svg:last-child { flex-shrink: 0; margin-left: auto; color: var(--muted-fg); }
+.tap-task-label { flex-shrink: 0; color: var(--fg); font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tap-task-meter {
+  position: relative; flex-shrink: 0; width: 52px; height: 4px; border-radius: 999px; background: var(--border-strong); overflow: hidden;
+}
+.tap-task-meter > i { display: block; height: 100%; border-radius: inherit; background: var(--brand); transition: width 220ms var(--ease); }
+.tap-task-current {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted-fg); font-size: 12px;
+}
+.tap-task-list {
+  display: flex; flex-direction: column; gap: 6px; max-height: 200px; margin: 0; padding: 8px 12px 10px;
+  overflow-y: auto; overscroll-behavior: contain; border-top: 1px solid var(--border); list-style: none;
+  font-size: 12.5px; line-height: 1.45;
+}
+.tap-task-list li { display: flex; align-items: flex-start; gap: 8px; color: var(--fg-2); overflow-wrap: anywhere; }
+.tap-task-list li > svg { flex-shrink: 0; margin-top: 3px; color: var(--muted-fg); }
+.tap-task-list li.is-completed { color: var(--muted-fg); }
+.tap-task-list li.is-completed > svg { color: var(--success); }
+.tap-task-list li.is-completed > span { text-decoration: line-through; }
+.tap-task-list li.is-in_progress { color: var(--fg); font-weight: 500; }
+.tap-task-list li.is-in_progress > svg { color: var(--brand); }
+.tap-task-list li.is-pending > svg { color: var(--muted-fg); }
+.tap-task-list li.is-other > svg { color: var(--ring); }
+.tap-task-list li > small { flex-shrink: 0; margin-left: auto; color: var(--muted-fg); font-size: 11px; }
 .tap-terminal-bar {
   display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 36px; padding: 3px 6px 3px 8px;
-  border: 1px solid var(--border); border-radius: 10px; background: var(--surface);
+  border: 1px solid var(--border-strong); border-radius: 12px; background: var(--surface-elevated); box-shadow: var(--shadow-float);
 }
+:root[data-theme="dark"] .tap-terminal-bar { background: var(--surface); box-shadow: none; }
 .tap-terminal-bar-left, .tap-terminal-bar-right { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .tap-terminal-bar-left { flex: 1; }
 .tap-terminal-bar-trigger {
@@ -247,34 +319,58 @@
 .tap-keyrow { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
 .tap-keyrow + .tap-keyrow { margin-top: 6px; }
 .tap-keycap {
-  display: flex; align-items: center; justify-content: center; min-width: 0; height: 30px; padding: 0 2px; border: 1px solid var(--border);
-  border-radius: 8px; background: var(--bg); color: var(--fg-2); font: 12.5px var(--mono); touch-action: none;
+  display: flex; align-items: center; justify-content: center; min-width: 0; height: 32px; padding: 0 3px;
+  border: 1px solid var(--keycap-border); border-radius: 9px; background: var(--keycap-bg); color: var(--fg-2);
+  font: 500 12px var(--mono); white-space: nowrap; overflow: hidden; touch-action: none;
+  box-shadow: inset 0 1px 0 oklch(1 0 0 / .75), 0 1px 0 var(--keycap-border);
+  transition: background-color 120ms, border-color 120ms, color 120ms, transform 80ms, box-shadow 120ms;
 }
-.tap-keycap:active:not(:disabled) { background: var(--muted); border-color: var(--border-strong); }
+:root[data-theme="dark"] .tap-keycap {
+  box-shadow: inset 0 1px 0 oklch(1 0 0 / .06), 0 1px 0 oklch(0 0 0 / .5);
+}
+.tap-keycap:active:not(:disabled) {
+  background: var(--muted); border-color: var(--border-strong); transform: translateY(1px); box-shadow: none;
+}
 .tap-keycap.is-enter { color: var(--brand); }
-.tap-keycap.is-latched { border-color: color-mix(in oklch, var(--brand) 55%, transparent); background: var(--brand-soft); color: var(--brand); }
+.tap-keycap.is-latched {
+  border-color: var(--brand); background: var(--brand-soft); color: var(--brand);
+  box-shadow: 0 0 0 1px color-mix(in oklch, var(--brand) 45%, transparent), inset 0 1px 0 oklch(1 0 0 / .1);
+}
 .tap-composer-wrap { position: relative; }
 .tap-inline-error {
-  display: flex; align-items: center; gap: 8px; margin-bottom: 8px; padding: 7px 8px 7px 12px; border-radius: 10px;
-  background: var(--warning-soft); color: color-mix(in oklch, var(--warning) 65%, var(--fg)); font-size: 12.5px; line-height: 1.5;
+  display: flex; align-items: center; gap: 8px; margin-bottom: 8px; padding: 8px 10px 8px 12px;
+  border: 1px solid var(--warning-border); border-radius: 12px; background: var(--warning-surface);
+  color: color-mix(in oklch, var(--warning) 48%, var(--fg)); font-size: 12.5px; line-height: 1.45;
 }
-.tap-inline-error span { flex: 1; }
-.tap-inline-error button { padding: 2px 6px; border-radius: 6px; color: inherit; font-weight: 500; }
+.tap-inline-error-icon { flex-shrink: 0; color: var(--warning); }
+.tap-inline-error-text { flex: 1; min-width: 0; }
+.tap-inline-error-action {
+  flex-shrink: 0; height: 26px; padding: 0 9px; border: 1px solid var(--warning-border); border-radius: 7px;
+  background: color-mix(in oklch, var(--warning) 10%, transparent); color: var(--fg); font-size: 12px; font-weight: 500;
+  white-space: nowrap; transition: background-color 140ms, border-color 140ms;
+}
+.tap-inline-error-close {
+  display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+  width: 24px; height: 24px; border-radius: 6px; color: var(--muted-fg); transition: background-color 140ms, color 140ms;
+}
 .tap-composer {
-  border: 1px solid var(--border); border-radius: 16px; background: var(--bg); box-shadow: var(--shadow-float);
+  border: 1px solid var(--border-strong); border-radius: 18px; background: var(--surface-elevated); box-shadow: var(--shadow-float);
   transition: border-color 200ms, box-shadow 200ms, background-color 200ms;
 }
+:root[data-theme="dark"] .tap-composer { background: var(--surface); }
 .tap-composer:focus-within {
-  border-color: color-mix(in oklch, var(--brand) 45%, transparent);
-  box-shadow: 0 0 0 3px color-mix(in oklch, var(--brand) 12%, transparent), var(--shadow-float);
+  border-color: color-mix(in oklch, var(--brand) 52%, var(--border-strong));
+  box-shadow: 0 0 0 3px color-mix(in oklch, var(--brand) 14%, transparent), var(--shadow-float);
 }
 .tap-composer.is-dragging {
-  border-color: var(--brand);
-  border-style: dashed;
-  background: color-mix(in oklch, var(--brand) 5%, var(--bg));
+  border-color: var(--brand); border-style: dashed;
+  background: color-mix(in oklch, var(--brand) 5%, var(--surface-elevated));
   box-shadow: 0 0 0 3px color-mix(in oklch, var(--brand) 16%, transparent), var(--shadow-float);
 }
-.tap-composer.is-disabled { border-color: var(--border-strong); box-shadow: none; }
+:root[data-theme="dark"] .tap-composer.is-dragging {
+  background: color-mix(in oklch, var(--brand) 7%, var(--surface));
+}
+.tap-composer.is-disabled { border-color: var(--border); box-shadow: none; }
 .tap-composer-attachments {
   display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; padding: 10px 12px 2px;
   overflow-x: auto; overscroll-behavior-x: contain;
@@ -363,8 +459,9 @@
   outline: none; resize: none; font-size: 14px; line-height: 1.55;
 }
 .tap-composer textarea::placeholder { color: var(--muted-fg); }
-.tap-composer-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 2px 8px 8px; }
-.tap-composer-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; min-width: 0; flex: 1; }
+.tap-composer-row { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 2px 8px 8px; }
+.tap-composer-tools { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
+.tap-composer-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; min-width: 0; flex: 1; }
 .tap-composer-send { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .tap-tool {
   display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 28px; padding: 0 8px; border-radius: 7px;
@@ -374,15 +471,17 @@
 .tap-model-anchor { flex-shrink: 0; }
 .tap-model-pill {
   display: inline-flex; align-items: center; gap: 5px; max-width: 170px; height: 28px; padding: 0 8px;
-  border: 1px solid transparent; border-radius: 7px; color: var(--muted-fg); font-size: 12px; line-height: 1;
+  border: 1px solid transparent; border-radius: 7px; color: var(--muted-fg); font-size: 12px; line-height: 1.35;
   transition: background-color 140ms, color 140ms, border-color 140ms;
 }
 .tap-model-pill.has-value { color: var(--fg-2); border-color: var(--border); background: var(--surface); }
+:root[data-theme="dark"] .tap-model-pill.has-value { background: var(--surface-elevated); }
 .tap-model-pill:disabled { opacity: .45; }
 .tap-model-pill svg { flex-shrink: 0; }
 .tap-model-pill-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tap-model-popover {
   display: flex; flex-direction: column; gap: 6px; width: min(304px, calc(100vw - 32px)); padding: 8px;
+  border-color: var(--border-strong); background: var(--surface-elevated);
 }
 .tap-model-popover.is-effort { width: min(220px, calc(100vw - 32px)); }
 .tap-model-header {
@@ -397,6 +496,7 @@
   display: flex; align-items: center; gap: 6px; padding: 0 8px; height: 32px;
   border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--muted-fg);
 }
+:root[data-theme="dark"] .tap-model-search-row { background: var(--bg); }
 .tap-model-search {
   flex: 1; min-width: 0; height: 100%; border: 0; outline: 0; background: transparent;
   color: var(--fg); font-size: 12.5px;
@@ -425,17 +525,18 @@
   flex: 1; min-width: 0; height: 30px; padding: 0 8px; border: 1px solid var(--border); border-radius: 7px;
   background: var(--surface); color: var(--fg); font: 12px var(--mono); outline: 0;
 }
+:root[data-theme="dark"] .tap-model-custom-input { background: var(--bg); }
 .tap-model-custom-input:focus { border-color: var(--brand); }
 .tap-model-custom-apply {
   flex-shrink: 0; height: 30px; padding: 0 10px; border-radius: 7px;
-  background: var(--brand); color: var(--brand-fg); font-size: 12px; font-weight: 500;
+  background: var(--brand-solid); color: var(--brand-fg); font-size: 12px; font-weight: 500;
 }
 .tap-model-custom-apply:disabled { opacity: .4; }
 .tap-send {
   display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 50%;
-  background: var(--brand); color: var(--brand-fg); transition: background-color 140ms, transform 120ms;
+  background: var(--brand-solid); color: var(--brand-fg); transition: background-color 140ms, transform 120ms, opacity 140ms;
 }
-.tap-send.is-stop { background: var(--danger); color: #fff; }
+.tap-send.is-stop { background: var(--danger); color: var(--brand-fg); }
 .tap-send-stop {
   display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px;
   border: 1px solid color-mix(in oklch, var(--danger) 42%, var(--border)); border-radius: 50%;
@@ -443,15 +544,18 @@
 }
 .tap-send:disabled, .tap-send-stop:disabled { opacity: .35; }
 @media (hover: hover) {
+  .tap-task-head:hover { background: color-mix(in oklch, var(--muted) 65%, transparent); color: var(--fg); }
+  .tap-inline-error-action:hover { background: color-mix(in oklch, var(--warning) 18%, transparent); }
+  .tap-inline-error-close:hover { background: color-mix(in oklch, var(--warning) 14%, transparent); color: var(--fg); }
   .tap-tool:hover:not(:disabled) { background: var(--muted); color: var(--fg); }
-  .tap-model-pill:hover:not(:disabled) { background: var(--muted); color: var(--fg); border-color: var(--border); }
+  .tap-model-pill:hover:not(:disabled) { background: var(--muted); color: var(--fg); border-color: var(--border-strong); }
   .tap-model-option:hover:not(:disabled) { background: var(--muted); }
   .tap-model-option.is-selected:hover:not(:disabled) { background: var(--brand-soft); }
-  .tap-send:hover:not(:disabled) { background: color-mix(in oklch, var(--brand) 88%, black); }
-  .tap-send.is-stop:hover:not(:disabled) { background: color-mix(in oklch, var(--danger) 88%, black); }
-  .tap-send-stop:hover:not(:disabled) { background: var(--danger); border-color: var(--danger); color: #fff; }
-  .tap-keycap:hover:not(:disabled) { background: var(--muted); }
-  .tap-dock-chip:hover { background: var(--muted); }
+  .tap-send:hover:not(:disabled) { background: color-mix(in oklch, var(--brand-solid) 86%, var(--fg)); }
+  .tap-send.is-stop:hover:not(:disabled) { background: color-mix(in oklch, var(--danger) 86%, var(--fg)); }
+  .tap-send-stop:hover:not(:disabled) { background: var(--danger); border-color: var(--danger); color: var(--brand-fg); }
+  .tap-keycap:not(.is-latched):hover:not(:disabled) { background: var(--surface-elevated); border-color: var(--border-strong); color: var(--fg); }
+  .tap-dock-chip:hover { background: var(--muted); color: var(--fg-2); }
 }
 .tap-dock-status {
   display: flex; align-items: center; gap: 8px; min-height: 26px; margin-top: 4px; color: var(--muted-fg); font-size: 12px;
@@ -477,22 +581,37 @@
   .tap-terminal { padding: 6px 2px 2px 8px; border-radius: 10px; }
   .tap-terminal.is-mirrored { padding: 6px; }
   .tap-terminal.is-mirrored .tap-terminal-screen .xterm { padding: 4px 6px; border-radius: 7px; }
-  .tap-terminal-reader { padding: 6px 8px 20px; }
-  .tap-chat { padding: 10px 12px 64px; }
+  .tap-terminal-reader { top: 34px; padding: 6px 8px 20px; }
+  .tap-terminal-chips { position: static; order: -1; justify-content: flex-end; flex-wrap: wrap; gap: 4px; padding: 0 4px 6px 0; opacity: 1; }
+  .tap-terminal-chip { height: 24px; padding: 0 8px; font-size: 11px; }
+  .tap-chat { padding: 10px 12px 68px; }
   .tap-chat-list { gap: 10px; }
   .tap-bubble { max-width: 88%; }
   .tap-user-thumb img { width: 56px; height: 56px; }
   .tap-lightbox { padding: 10px; }
   .tap-lightbox-card { max-width: calc(100vw - 20px); padding: 10px; }
-  .tap-jump { right: 16px; bottom: 10px; }
+  .tap-jump { right: 16px; bottom: 34px; }
   .tap-dock { padding: 6px 6px max(6px, env(safe-area-inset-bottom)); }
+  .tap-dock-task-wrap { margin-bottom: 6px; }
+  .tap-composer-mascot, .tap-dock-mascot { right: 14px; }
+  .tap-mascot, .tap-mascot svg { width: 34px; height: 28px; }
+  .tap-task-card { margin-bottom: 6px; border-radius: 11px; }
+  .tap-task-head { min-height: 34px; padding: 5px 10px; }
+  .tap-task-meter { width: 42px; }
   .tap-keybar { margin-bottom: 6px; }
   .tap-keyrow { gap: 4px; }
   .tap-keyrow + .tap-keyrow { margin-top: 4px; }
-  .tap-keycap { height: 32px; border-radius: 7px; font-size: 12px; }
-  .tap-composer { border-radius: 14px; }
+  .tap-keycap { height: 34px; border-radius: 9px; padding: 0 2px; font-size: 12px; }
+  .tap-composer { border-radius: 16px; }
   .tap-composer textarea { min-height: 36px; padding: 9px 12px 2px; font-size: 15px; }
   .tap-composer-row { padding: 0 6px 6px; }
+  .tap-composer-actions { gap: 4px; }
+  .tap-composer-actions .tap-model-anchor { position: static; }
+  .tap-composer-actions .tap-model-popover {
+    left: auto; right: 4px; bottom: calc(100% + 6px); width: min(304px, calc(100vw - 24px));
+    transform-origin: bottom right;
+  }
+  .tap-composer-actions .tap-model-popover.is-effort { width: min(220px, calc(100vw - 24px)); }
   .tap-tool { width: var(--hit); height: var(--hit); padding: 0; }
   .tap-tool span { display: none; }
   .tap-model-pill { max-width: 118px; height: 32px; }
@@ -501,4 +620,7 @@
   .tap-dock-chip.is-branch span { max-width: 6.5rem; }
 }
 @media (max-height: 560px) { .tap-dock-status { display: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .tap-mascot svg, .tap-mascot-sparks rect, .tap-mascot-sleep { animation: none !important; }
+}
 .tap-terminal-screen .xterm .xterm-scrollable-element > .scrollbar > .slider { background: oklch(1 0 0 / .14) !important; border-radius: 3px; }

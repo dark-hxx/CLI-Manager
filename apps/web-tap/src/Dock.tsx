@@ -21,7 +21,7 @@ export function DockStatus({ linkOk, size, webOwned, project, title, git, phone,
       <button type="button" className="tap-text-button" onClick={onReconnect}><RefreshCw size={12} />{t("reconnect")}</button>
     </span>}
     {size && (onToggleSize ? (
-      <button type="button" className="tap-dock-chip is-size"
+      <button type="button" className={`tap-dock-chip is-size${webOwned ? " is-web" : ""}`}
         title={t(webOwned ? "fitWebHint" : "followDesktopHint")} onClick={onToggleSize}>
         {webOwned ? <Maximize2 size={11} /> : <Monitor size={11} />}
         <span className="tap-dock-size">{size}</span>
@@ -35,7 +35,7 @@ export function DockStatus({ linkOk, size, webOwned, project, title, git, phone,
       <GitBranch size={13} /><span>{summary.branch}</span>
       {summary.ahead > 0 && <small>↑{summary.ahead}</small>}{summary.behind > 0 && <small>↓{summary.behind}</small>}
     </button>}
-    {phone && changed && <button type="button" className="tap-dock-chip is-changes" aria-label={t("changes")} onClick={onChanges}>
+    {changed && <button type="button" className="tap-dock-chip is-changes" aria-label={t("changes")} onClick={onChanges}>
       <span className="tap-add">+{count(summary.added)}</span><span className="tap-del">−{count(summary.deleted)}</span>
     </button>}
     {onCollapseComposer && <button type="button" className="tap-dock-chip is-collapse" title={t("collapseComposer")}
@@ -54,6 +54,7 @@ export function TerminalCompactBar({ disabled, blocked, linkOk, size, webOwned, 
   onToggleSize: () => void; onReconnect: () => void; onFiles: () => void; onChanges: () => void; t: Translate;
 }) {
   const summary = git.summary;
+  const changed = summary && (summary.added > 0 || summary.deleted > 0);
   return <div className="tap-terminal-bar">
     <div className="tap-terminal-bar-left">
       <button type="button" className="tap-terminal-bar-trigger" disabled={disabled} onClick={onOpenComposer}>
@@ -82,6 +83,9 @@ export function TerminalCompactBar({ disabled, blocked, linkOk, size, webOwned, 
       {summary?.branch && <button type="button" className="tap-dock-chip is-branch" title={summary.branch} onClick={onChanges}>
         <GitBranch size={13} /><span>{summary.branch}</span>
         {summary.ahead > 0 && <small>↑{summary.ahead}</small>}{summary.behind > 0 && <small>↓{summary.behind}</small>}
+      </button>}
+      {changed && <button type="button" className="tap-dock-chip is-changes" aria-label={t("changes")} onClick={onChanges}>
+        <span className="tap-add">+{count(summary.added)}</span><span className="tap-del">−{count(summary.deleted)}</span>
       </button>}
       <button type="button" className="tap-dock-chip" title={project} onClick={onFiles}>
         <Folder size={13} /><span>{t("files")}</span>

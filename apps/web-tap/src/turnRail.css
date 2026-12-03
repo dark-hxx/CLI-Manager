@@ -5,31 +5,32 @@
 .tap-turn-ticks { display: flex; flex-direction: column; align-items: flex-end; padding: 8px 0 8px 12px; }
 .tap-turn-tick { display: grid; place-items: center end; width: 26px; height: 8px; padding: 0 4px 0 0; cursor: pointer; }
 .tap-turn-tick::after {
-  content: ""; width: 10px; height: 2px; border-radius: 1px; background: color-mix(in oklch, var(--fg) 20%, transparent);
-  transition: width 160ms var(--ease), background-color 160ms;
+  content: ""; width: 10px; height: 2px; border-radius: 1px; background: color-mix(in oklch, var(--fg) 22%, transparent);
+  transition: width 160ms var(--ease), background-color 160ms, box-shadow 160ms;
 }
-.tap-turn-tick.is-active::after { width: 16px; background: color-mix(in oklch, var(--fg) 78%, transparent); }
+.tap-turn-tick.is-active::after { width: 16px; background: var(--brand); }
 .tap-turn-tick.is-hover::after { width: 16px; background: color-mix(in oklch, var(--fg) 55%, transparent); }
-.tap-turn-tick.is-active.is-hover::after { background: var(--fg); }
+.tap-turn-tick.is-active.is-hover::after { background: var(--brand); }
 .tap-turn-tick:focus-visible { outline: none; }
-.tap-turn-tick:focus-visible::after { width: 16px; background: var(--brand); }
+.tap-turn-tick:focus-visible::after { width: 18px; background: var(--brand); box-shadow: 0 0 0 2px var(--brand-soft); }
 @media (hover: hover) {
   .tap-turn-tick:hover::after { width: 16px; background: color-mix(in oklch, var(--fg) 55%, transparent); }
-  .tap-turn-tick.is-active:hover::after { background: var(--fg); }
+  .tap-turn-tick.is-active:hover::after { background: var(--brand); }
 }
 
 /* 提問清單：刻度左邊的浮動卡片。 */
 .tap-turn-list {
   position: absolute; top: 50%; right: calc(100% - 4px); width: min(320px, 70vw); max-height: min(60vh, 480px); margin: 0; padding: 5px;
-  overflow-y: auto; overscroll-behavior: contain; list-style: none; border: 1px solid var(--border); border-radius: 12px;
-  background: var(--bg); box-shadow: var(--shadow-float); translate: 0 -50%; animation: tap-turn-list-in 140ms var(--ease);
+  overflow-y: auto; overscroll-behavior: contain; list-style: none; border: 1px solid var(--border-strong); border-radius: 12px;
+  background: var(--surface-elevated); box-shadow: var(--shadow-float); translate: 0 -50%; animation: tap-turn-list-in 140ms var(--ease);
 }
 @keyframes tap-turn-list-in { from { opacity: 0; transform: translateX(6px); } }
 .tap-turn-row {
   display: flex; align-items: baseline; gap: 12px; width: 100%; padding: 6px 9px; border-radius: 8px; color: var(--muted-fg);
   font-size: 13px; line-height: 1.45; text-align: left;
 }
-.tap-turn-row.is-active { color: var(--fg); font-weight: 500; }
+.tap-turn-row.is-active { background: var(--brand-soft); color: var(--fg); font-weight: 500; }
+.tap-turn-row.is-active .tap-turn-row-meta { color: var(--brand); }
 .tap-turn-row.is-hover { background: color-mix(in oklch, var(--fg) 6%, transparent); color: var(--fg); }
 .tap-turn-row:focus-visible { outline: 2px solid color-mix(in oklch, var(--brand) 55%, transparent); outline-offset: -2px; }
 .tap-turn-row-text { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -40,7 +41,7 @@
 .tap-turn-rail.is-touch .tap-turn-ticks { padding: 10px 3px 10px 14px; }
 .tap-turn-rail.is-touch .tap-turn-tick { width: auto; height: 7px; padding: 0; }
 .tap-turn-rail.is-touch .tap-turn-tick::after { width: 7px; }
-.tap-turn-rail.is-touch .tap-turn-tick.is-active::after { width: 12px; }
+.tap-turn-rail.is-touch .tap-turn-tick.is-active::after { width: 12px; background: var(--brand); }
 
 /* 底部面板裡的清單：每一列兩行字，下面一行是第幾輪與時刻。 */
 .tap-turn-list.is-sheet {
@@ -51,7 +52,7 @@
   flex-direction: column; align-items: stretch; gap: 3px; min-height: var(--hit); padding: 9px 10px; border-radius: 10px; font-size: 14px;
 }
 .tap-turn-list.is-sheet .tap-turn-row-text { display: -webkit-box; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-.tap-turn-list.is-sheet .tap-turn-row.is-active { background: color-mix(in oklch, var(--brand) 10%, transparent); }
+.tap-turn-list.is-sheet .tap-turn-row.is-active { background: var(--brand-soft); }
 
 /* 前面還有沒讀進來的對話：刻度最上面一小段虛線；清單最上面一列可以讀（捲到頂端也會自動讀）。 */
 .tap-turn-ticks.has-more::before {

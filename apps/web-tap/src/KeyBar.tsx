@@ -35,6 +35,7 @@ export function KeyBar({ disabled, modifiers, onModifiers, onKey, t }: {
         const latched = (key === "ctrl" || key === "alt") && modifiers[key];
         return <button key={key} type="button" disabled={disabled}
           className={`tap-keycap${key === "enter" ? " is-enter" : ""}${latched ? " is-latched" : ""}`}
+          title={t(labels[key])}
           aria-label={t(labels[key])} aria-pressed={key === "ctrl" || key === "alt" ? modifiers[key] : undefined}
           onPointerDown={(event) => {
             if (event.button !== 0) return;

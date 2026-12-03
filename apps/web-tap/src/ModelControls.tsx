@@ -116,7 +116,7 @@ export function ModelControls({ models, disabled, executing = false, t }: {
           role="dialog"
           aria-label={t("selectModel")}
           tabIndex={-1}
-          className="tap-menu is-up-start tap-model-popover">
+          className="tap-menu is-up-end tap-model-popover">
           <div className="tap-model-header">
             <span className="tap-model-header-title">{t("modelLabel")}</span>
             {models.canListModels && (
@@ -233,7 +233,7 @@ export function ModelControls({ models, disabled, executing = false, t }: {
           role="dialog"
           aria-label={t("selectEffort")}
           tabIndex={-1}
-          className="tap-menu is-up-start tap-model-popover is-effort">
+          className="tap-menu is-up-end tap-model-popover is-effort">
           <div className="tap-model-list" role="listbox" aria-label={t("effortLabel")}>
             {models.availableEfforts.map((level) => {
               const selected = level === models.currentEffort;

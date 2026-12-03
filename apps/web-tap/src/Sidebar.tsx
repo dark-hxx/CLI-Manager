@@ -97,7 +97,7 @@ export function Sidebar({ model, t, onPick, onSettings, onClose, onCollapse, pho
     if (node.kind === "group") return <section key={node.key} className="tap-folder tap-project-group">
       <div className="tap-folder-row">
         <button type="button" className="tap-folder-toggle" aria-expanded={expanded} onClick={() => toggle(node.key)}>
-          <ChevronRight size={13} className={expanded ? "is-open" : undefined} /><Folder size={15} />
+          <ChevronRight size={13} className={expanded ? "is-open" : undefined} aria-hidden /><Folder size={14} className="tap-group-icon" aria-hidden />
           <span className="tap-folder-name">{node.group.name}</span>
         </button>
       </div>

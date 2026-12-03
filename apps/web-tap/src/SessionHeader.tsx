@@ -46,7 +46,7 @@ export function SessionHeader({ sessionId, active, title, project, worktreeName,
       {showDistinctProject && <span className="tap-header-project" title={project}>{project}</span>}
       {phone ? <p className="tap-subtitle">
         <i className={`tap-link${linkOk ? "" : " is-lost"}`} title={t(linkOk ? "linkOnline" : "linkLost")} />
-        <span>{project} · {agent}{view === "terminal" && size ? ` · ${size}` : ""}</span>
+        <span>{[status !== "running" ? t(statusText[status]) : "", project, agent, view === "terminal" && size ? size : ""].filter(Boolean).join(" · ")}</span>
       </p> : showDesktopSubtitle && <p className="tap-subtitle">
         <i className={`tap-link${linkOk ? "" : " is-lost"}`} />{t(statusText[status])}
       </p>}

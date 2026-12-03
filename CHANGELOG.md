@@ -1,5 +1,31 @@
 # Changelog
 
+## [TEMP] - 2026-12-03
+
+### Tap Web 工作台暖炭黑视觉与交互重塑
+
+- **暖炭黑深色 / 晴白浅色 + 陶土橙配色体系（单会话 `apps/web-tap` 范围）**：
+  - 将 `styles.css`、`panels.css`、`turnRail.css`、`completion.css`、`chat.css`、`session.css`、`Terminal.tsx`、`ansi.ts`、`preferences.ts` 与 `index.html` 全面切换为 Warm Obsidian Dark（保持 `#121110` 画布、`#191816` 表面、`#22201d` 浮层、`#151412` 终端、`#d47451` 陶土光标与 `#121110` `theme-color`）与提亮后的晴白浅色模式（`#ffffff` 画布与浮层卡、`#fbfaf8` 侧栏表面、`#f4f2ef` 柔灰、`#ece9e4` 边框、`#fff6f2` 用户提问气泡、`#fffbeb` 暖琥珀提示、`oklch(.58 .16 36)` 晴朗陶土橙与 `#ffffff` `theme-color`），清零旧冷紫（`280`/`283`/`285`/`#a78bfa`/`#c4b5fd`/`#1c1b22`/`#0e0e13`）硬编码值。
+  - 优化桌面与手机端顶栏（`SessionHeader.tsx` 清晰双行手机标题与等宽副标题、带 `1px` 边框与浮层滑块的 `[对话 | 终端]` 分段切换、陶土橙运行态圆点）、右侧栏/设置/快速启动器、TurnRail 跳点与补全浮层。
+- **左侧会话栏沉静化与树形对齐精修（`panels.css`、`Sidebar.tsx`）**：
+  - 将 `.tap-nav-row-wrap.is-current` / `.tap-folder-row.is-current` 选中态由红褐色背景改回中性浮层（深色 `#22201d` `--surface-elevated` + `1px` `--border` 内描边，浅色 `#f1efec`）配 2px 陶土橙左侧竖条（`.tap-open-mark`）；`.tap-cli-tag` 与 `.tap-count` 改用中性沉静灰阶，统一 `.tap-folder-caret` / `.tap-folder-indent` 宽度至 `18px`、行高 `34px`、柔和分组图标与 `.tap-folder-items` 树形引导线，并为 `.tap-search` 提供 `1px` 边框与 `--bg` 底色（浅色 `#ffffff`、深色 `#121110`）。
+- **对话像素伙伴装饰（`AgentMascot.tsx`、`Composer.tsx`、`SessionView.tsx`、`Settings.tsx`、`preferences.ts`、`session.css`）**：
+  - 新增 `AgentMascot` 在对话视图顶部边框蹲坐对应当前 CLI 的 `24x20` 像素小角色：`claude`/`claude-code`（陶土橙像素小蟹）、`codex`（薰衣草蓝猫）、`gemini`/`agy`（金蜜靛蓝蜂）、`kimi`（薄荷绿兔）与默认 `cli`（终端 `>_` 机器人），随会话状态呈现 `idle`（呼吸）、`working`（跳动与像素火花）或 `sleeping`（半透明配像素 `zZ`）；点击触发 450ms 轻跳 (`is-booped`) 且 `onPointerDown` 阻止抢夺输入框焦点，支持 `prefers-reduced-motion`。
+  - 当存在 `TaskDrawer` 时自动切换停靠于任务抽屉上方（`.tap-dock-mascot`），无任务卡时停靠于输入栏右上缘（`.tap-composer-mascot`）并在打开补全浮层或显示内联提示横幅时自动隐藏；增加底部安全间距避免遮挡末条消息或跳回最新按钮，可在「设置 → 显示 → 对话角色装饰」（`mascot`）中一键开关并持久化保存。
+- **DSH 风格无框执行过程流与步骤排版（`Conversation.tsx`、`ConversationStep.tsx`、`ConversationActivity.tsx`、`chat.css`、`tools.ts`）**：
+  - `tools.ts` 新增 `turnStepBreakdown` 统计步骤数与失败/编辑/运行/读取/搜索分类；`.tap-fold-card` 去除外框盒改用扁平排版折叠头与底部分隔细线，按状态显示 `workingSteps` / `completedIn` / `completedSteps` + 内联 `ChevronDown`、右侧柔和珊瑚红圆点失败胶囊（`• {n} 个失败`）、模型与 `+N −M`，并继续严格保持执行过程与步骤详情默认收起（`expanded === false`）。
+  - 展开 `.tap-process` 时顶部展示行动摘要句（`stepSummaryRead` / `stepSummaryEdit` / `stepSummaryRun` / `stepSummarySearch` / `stepSummaryTool`），下方所有步骤与命令按 `[14px 图标] 动词 · 摘要` 垂直左对齐平铺（隐藏常规左侧折叠箭直至悬停/聚焦/展开，`.tap-step-exit` 使用柔和珊瑚红圆点胶囊，`.tap-activity.is-reasoning` 保留左侧细竖线），`.tap-chat-find-open` 调整为圆形悬浮搜索钮。
+- **真实数据任务清单抽屉与终端任务徽章**：
+  - `tools.ts` 新增 `latestSessionTodos` 从真实对话记录的 `TodoWrite`/`update_plan` 工具调用推导当前任务进展（无记录时不渲染、不伪造数据）；新增 `TaskDrawer.tsx`（`.tap-task-card` 可折叠任务抽屉 + `--brand` 进度条，以及终端视图右上角 `TerminalTaskPill` 紧凑胶囊），经由 `SessionView.tsx` 与 `Terminal.tsx`（`taskPill`）联动，同时覆盖 `zh-CN` / `en-US` 双语并补充 `tools.test.mjs` 与 `taskDrawer.test.mjs`。
+- **修复 `<task-notification>` 与本地命令 XML 误渲染、模型切换回弹及停止钮卡死**：
+  - Rust（`src-tauri/src/features/history/live_transcript_projection.rs`）与 Tap（`apps/web-tap/src/turns.ts`）双端协同：将 `<task-notification>...</task-notification>` 后台子代理回传清洗剥离 XML 标签后投影为 `role: "tool"` / `toolName: "Agent"` 过程步骤（按 `<tool-use-id>` 配对），不再生成 `role: "user"` 气泡；将仅含 `<local-command-caveat>` / `<command-name>` / `<command-message>` / `<command-args>` / `<local-command-stdout>` / `<local-command-stderr>` 的本地斜杠命令包装块静默过滤（保留包含普通 `<` 字符的正常用户输入）。
+  - 解除模型/强度切换卡死与回弹：`src-tauri/src/features/hooks/client.rs` 新增 `should_suppress_local_command_prompt` 在 `UserPromptSubmit` 阶段抑制 `/model`、`/effort`、`/status` 等 38 个本地非 LLM 命令（不触发无对应 `Stop` 的假 `running`）；`SessionView.tsx` 新增 `suppressedRunningCycle` 与 8s `localCommandGuardUntil`，点击中断立即解除停止钮与模型锁并在下次发送或新 `idle -> running` 周期重武装；`useSessionModels.ts` 修复目录刷新时乐观模型/强度被旧 `runtimeModel` 覆盖回弹的问题，直至新回复返回更新 `runtimeModel` 后自然接管。
+- **界面与终端字体切换（`preferences.ts`、`styles.css`、`Settings.tsx`、`Terminal.tsx`、`session.css`）**：
+  - 新增持久化的 `uiFont`（`system` / `sans` / `serif` / `mono`）与 `monoFont`（`system` / `tap` / `cascadia` / `jetbrains` / `fira`）预设，在 `Settings.tsx` 提供带实时字体预览的可换行单选胶囊，同步写入 `root.dataset.uiFont` / `root.dataset.monoFont` 与 `--sans` / `--mono` 变量，并在 `Terminal.tsx` 初始化及切换 `monoFont` 时通过 `resolveTerminalFontFamily` 动态更新 xterm `fontFamily` 并触发重排。
+- **暖琥珀内联横幅、触控按键条与悬浮输入栏**：
+  - `Composer.tsx` 的 `.tap-inline-error` 升级为 `--warning-surface` / `--warning-border` 暖琥珀提示卡，提供可选「查看终端」直达按钮与 `×` 关闭按钮（`dismissAlert`）；`KeyBar` 采用带微高光与底边阴影的立体键帽（`--keycap-bg` / `--keycap-border`，手机 `34px` / 桌面 `32px`，陶土橙回车与锁定态）；输入卡采用圆角浮层设计并将 `modelControls` 右对齐置于圆形陶土橙发送/停止按钮旁；手机端终端右上角芯片条改为不遮挡首行的顶部紧凑条。
+  - `DockStatus` 与 `TerminalCompactBar` 严格只展示主机真实上报状态（连接、终端尺寸、项目/文件、Git 分支与 `+N −M`），不虚构配额或用量百分比。
+
 ## [TEMP] - 2026-12-02
 
 ### Tap Web 工作台界面重整与终端尺寸自适应

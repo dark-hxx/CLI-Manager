@@ -56,6 +56,8 @@ test("selecting conversation on an old host preserves terminal, composer and reg
     "./KeyBar": { KeyBar: "KeyBar" }, "./SessionHeader": { SessionHeader: "Header" },
     "./Dock": { DockStatus: "Dock", TerminalCompactBar: "CompactBar" },
     "./ModelControls": { ModelControls: "ModelControls" },
+    "./TaskDrawer": { TaskDrawer: "TaskDrawer", TerminalTaskPill: "TerminalTaskPill" },
+    "./AgentMascot": { AgentMascot: "AgentMascot" },
     "./useSessionModels": { useSessionModels: () => ({ supported: false, canListModels: false, effortSupported: false, canSwitchEffort: false, loading: false, switching: false, catalogAvailable: false, currentModel: "", currentEffort: "", models: [], availableEfforts: [], switchModel: async () => false, switchEffort: async () => false, refresh() {} }) },
     "./cliAdapters/index.ts": cliAdapters,
     "./protocol": { api: { uploadAttachment: async () => ({ uploadId: "u", fileName: "f", sizeBytes: 1 }) } },
@@ -63,7 +65,7 @@ test("selecting conversation on an old host preserves terminal, composer and reg
     "./git": { gitKey: () => "git", useGit: () => ({ summary: null }) }, "./format": format,
     "./attachments": attachments,
     "../../../src/shared/lib/webImageUpload": {},
-    "./preferences": { resolved: (prefs) => ({ view: "terminal", fontSize: 13, chatSize: 15, keys: false, terminalSize: "auto", terminalComposerOpen: false, sidebarOpen: true, ...prefs }), TERMINAL_SIZES: { min: 9, max: 22 } },
+    "./preferences": { resolved: (prefs) => ({ view: "terminal", fontSize: 13, chatSize: 15, keys: false, terminalSize: "auto", terminalComposerOpen: false, sidebarOpen: true, uiFont: "system", monoFont: "system", mascot: true, ...prefs }), TERMINAL_SIZES: { min: 9, max: 22 } },
   }, noTimers);
   const model = { workspace: {
     terminals: [{ sessionId: "pty-a", projectId: "p", worktreeId: "wt" }],
@@ -177,6 +179,8 @@ test("SessionView caches uploaded image previews and forwards canReadAttachment 
     "./KeyBar": { KeyBar: "KeyBar" }, "./SessionHeader": { SessionHeader: "Header" },
     "./Dock": { DockStatus: "Dock", TerminalCompactBar: "CompactBar" },
     "./ModelControls": { ModelControls: "ModelControls" },
+    "./TaskDrawer": { TaskDrawer: "TaskDrawer", TerminalTaskPill: "TerminalTaskPill" },
+    "./AgentMascot": { AgentMascot: "AgentMascot" },
     "./useSessionModels": { useSessionModels: () => ({ supported: false, canListModels: false, effortSupported: false, canSwitchEffort: false, loading: false, switching: false, catalogAvailable: false, currentModel: "", currentEffort: "", models: [], availableEfforts: [], switchModel: async () => false, switchEffort: async () => false, refresh() {} }) },
     "./cliAdapters/index.ts": cliAdapters,
     "./protocol": { api: { uploadAttachment: async () => ({ uploadId: "u", fileName: "f", sizeBytes: 1 }) } },
@@ -186,7 +190,7 @@ test("SessionView caches uploaded image previews and forwards canReadAttachment 
     "../../../src/shared/lib/webImageUpload": {
       prepareWebImage: async (file) => ({ fileName: file.name, dataBase64: "UklGRg==" }),
     },
-    "./preferences": { resolved: (prefs) => ({ view: "chat", fontSize: 13, chatSize: 15, keys: false, terminalSize: "auto", terminalComposerOpen: false, sidebarOpen: true, ...prefs }), TERMINAL_SIZES: { min: 9, max: 22 } },
+    "./preferences": { resolved: (prefs) => ({ view: "chat", fontSize: 13, chatSize: 15, keys: false, terminalSize: "auto", terminalComposerOpen: false, sidebarOpen: true, uiFont: "system", monoFont: "system", mascot: true, ...prefs }), TERMINAL_SIZES: { min: 9, max: 22 } },
   }, noTimers);
   const model = {
     workspace: {
@@ -575,6 +579,8 @@ test("SessionView routes general files via uploadAttachment + terminal.attach_fi
     "./KeyBar": { KeyBar: "KeyBar" }, "./SessionHeader": { SessionHeader: "Header" },
     "./Dock": { DockStatus: "Dock", TerminalCompactBar: "CompactBar" },
     "./ModelControls": { ModelControls: "ModelControls" },
+    "./TaskDrawer": { TaskDrawer: "TaskDrawer", TerminalTaskPill: "TerminalTaskPill" },
+    "./AgentMascot": { AgentMascot: "AgentMascot" },
     "./useSessionModels": { useSessionModels: (opts) => ({ supported: true, opts }) },
     "./cliAdapters/index.ts": cliAdapters,
     "./protocol": {
@@ -589,7 +595,7 @@ test("SessionView routes general files via uploadAttachment + terminal.attach_fi
     "./git": { gitKey: () => "git", useGit: () => ({ summary: null, refresh() {} }) }, "./format": format,
     "./attachments": attachments,
     "../../../src/shared/lib/webImageUpload": { prepareWebImage: async (f) => ({ fileName: f.name, dataBase64: "AA==" }) },
-    "./preferences": { resolved: (prefs) => ({ view: "chat", fontSize: 13, chatSize: 15, keys: false, terminalSize: "auto", terminalComposerOpen: false, sidebarOpen: true, ...prefs }), TERMINAL_SIZES: { min: 9, max: 22 } },
+    "./preferences": { resolved: (prefs) => ({ view: "chat", fontSize: 13, chatSize: 15, keys: false, terminalSize: "auto", terminalComposerOpen: false, sidebarOpen: true, uiFont: "system", monoFont: "system", mascot: true, ...prefs }), TERMINAL_SIZES: { min: 9, max: 22 } },
   }, {
     ...noTimers,
     URL: { createObjectURL: (f) => `blob:${f.name}`, revokeObjectURL() {} },
@@ -693,4 +699,224 @@ test("SessionHeader renders same-project new session menu item in both locales",
     assert.equal(created, 1);
     h.dispose();
   }
+});
+
+test("SessionView Stop immediately clears stuck running executing state, unlocks ModelControls, and re-arms cleanly", async () => {
+  const h = hookHarness();
+  let now = 10_000, acceptSend = true;
+  const { SessionView } = loadModule("SessionView.tsx", {
+    react: { ...h.react, lazy: () => "Conversation" }, "react-dom": { flushSync: (run) => run() },
+    "./Terminal": { Terminal: "Terminal" }, "./Composer": { Composer: "Composer", MAX_ATTACHMENT_BYTES: 20 * 1024 * 1024 },
+    "./KeyBar": { KeyBar: "KeyBar" }, "./SessionHeader": { SessionHeader: "Header" },
+    "./Dock": { DockStatus: "Dock", TerminalCompactBar: "CompactBar" },
+    "./ModelControls": { ModelControls: "ModelControls" },
+    "./TaskDrawer": { TaskDrawer: "TaskDrawer", TerminalTaskPill: "TerminalTaskPill" },
+    "./AgentMascot": { AgentMascot: "AgentMascot" },
+    "./useSessionModels": { useSessionModels: (opts) => ({ supported: true, opts }) },
+    "./cliAdapters/index.ts": cliAdapters,
+    "./protocol": { api: { uploadAttachment: async () => ({ uploadId: "u", fileName: "f", sizeBytes: 1 }) } },
+    "./input": { isImageFile: () => false },
+    "./git": { gitKey: () => "git", useGit: () => ({ summary: null, refresh() {} }) }, "./format": format,
+    "./attachments": attachments,
+    "../../../src/shared/lib/webImageUpload": {},
+    "./preferences": { resolved: (prefs) => ({ view: "chat", fontSize: 13, chatSize: 15, keys: false, terminalSize: "auto", terminalComposerOpen: false, sidebarOpen: true, uiFont: "system", monoFont: "system", mascot: true, ...prefs }), TERMINAL_SIZES: { min: 9, max: 22 } },
+  }, { ...noTimers, Date: { now: () => now } });
+
+  const model = {
+    workspace: {
+      terminals: [{ sessionId: "pty-a", projectId: "p" }],
+      projects: [{ id: "p", name: "Project", source: "claude" }],
+      worktrees: [],
+    },
+    states: { "pty-a": { status: "running", activity: "running" } },
+    link: "open",
+    device: { status: "online", capabilities: ["terminal.transcript"] },
+    user: { id: "u" },
+    deviceId: "host-1",
+    reconnect() {},
+    input: () => true,
+    run: async () => ({}),
+  };
+  h.mount(() => SessionView({ id: "pty-a", active: true, model, prefs: { view: "chat" }, setPrefs() {}, t: translator("zh-CN") }));
+  const terminal = nodes(h.value).find((node) => node.type === "Terminal");
+  terminal.props.ref.current = { message: async () => acceptSend, focus() {}, leaveDirect() {}, command: () => true, key: () => true, toggleSizeOwner() {} };
+  const composer = () => nodes(h.value).find((node) => node.type === "Composer").props;
+  const chat = () => nodes(h.value).find((node) => node.type === "Conversation").props;
+
+  assert.equal(composer().executing, true);
+  assert.equal(composer().modelControls.props.executing, true);
+  assert.equal(chat().hostActivity, "running");
+
+  // Stop immediately clears executing & unlocks ModelControls even while host activity stays stuck at "running".
+  composer().onInterrupt();
+  h.render();
+  assert.equal(composer().executing, false);
+  assert.equal(composer().modelControls.props.executing, false);
+  assert.equal(chat().hostActivity, "idle");
+
+  // Failed send does not re-arm; accepted onSend re-arms immediately.
+  acceptSend = false;
+  assert.equal(await composer().onSend("retry"), false);
+  h.render();
+  assert.equal(composer().executing, false);
+
+  acceptSend = true;
+  assert.equal(await composer().onSend("real prompt"), true);
+  h.render();
+  assert.equal(composer().executing, true);
+  assert.equal(composer().modelControls.props.executing, true);
+  assert.equal(chat().hostActivity, "running");
+
+  // Stop -> idle -> fresh running transition re-arms cleanly.
+  composer().onInterrupt();
+  h.render();
+  assert.equal(composer().executing, false);
+  model.states["pty-a"].activity = "idle";
+  h.render();
+  assert.equal(composer().executing, false);
+  model.states["pty-a"].activity = "running";
+  h.render();
+  assert.equal(composer().executing, true);
+  assert.equal(composer().modelControls.props.executing, true);
+  h.dispose();
+});
+
+test("SessionView suppresses spurious running activity during local model-command guard window", async () => {
+  const h = hookHarness();
+  let now = 20_000;
+  const { SessionView } = loadModule("SessionView.tsx", {
+    react: { ...h.react, lazy: () => "Conversation" }, "react-dom": { flushSync: (run) => run() },
+    "./Terminal": { Terminal: "Terminal" }, "./Composer": { Composer: "Composer", MAX_ATTACHMENT_BYTES: 20 * 1024 * 1024 },
+    "./KeyBar": { KeyBar: "KeyBar" }, "./SessionHeader": { SessionHeader: "Header" },
+    "./Dock": { DockStatus: "Dock", TerminalCompactBar: "CompactBar" },
+    "./ModelControls": { ModelControls: "ModelControls" },
+    "./TaskDrawer": { TaskDrawer: "TaskDrawer", TerminalTaskPill: "TerminalTaskPill" },
+    "./AgentMascot": { AgentMascot: "AgentMascot" },
+    "./useSessionModels": { useSessionModels: (opts) => ({ supported: true, opts }) },
+    "./cliAdapters/index.ts": cliAdapters,
+    "./protocol": { api: { uploadAttachment: async () => ({ uploadId: "u", fileName: "f", sizeBytes: 1 }) } },
+    "./input": { isImageFile: () => false },
+    "./git": { gitKey: () => "git", useGit: () => ({ summary: null, refresh() {} }) }, "./format": format,
+    "./attachments": attachments,
+    "../../../src/shared/lib/webImageUpload": {},
+    "./preferences": { resolved: (prefs) => ({ view: "chat", fontSize: 13, chatSize: 15, keys: false, terminalSize: "auto", terminalComposerOpen: false, sidebarOpen: true, uiFont: "system", monoFont: "system", mascot: true, ...prefs }), TERMINAL_SIZES: { min: 9, max: 22 } },
+  }, { ...noTimers, Date: { now: () => now } });
+
+  const model = {
+    workspace: {
+      terminals: [{ sessionId: "pty-a", projectId: "p" }],
+      projects: [{ id: "p", name: "Project", source: "claude" }],
+      worktrees: [],
+    },
+    states: { "pty-a": { status: "running", activity: "idle" } },
+    link: "open",
+    device: { status: "online", capabilities: ["terminal.transcript"] },
+    user: { id: "u" },
+    deviceId: "host-1",
+    reconnect() {},
+    input: () => true,
+    run: async () => ({}),
+  };
+  h.mount(() => SessionView({ id: "pty-a", active: true, model, prefs: { view: "chat" }, setPrefs() {}, t: translator("en-US") }));
+  const terminal = nodes(h.value).find((node) => node.type === "Terminal");
+  terminal.props.ref.current = { message: async () => true, focus() {}, leaveDirect() {}, command: () => true, key: () => true, toggleSizeOwner() {} };
+  const composer = () => nodes(h.value).find((node) => node.type === "Composer").props;
+  const chat = () => nodes(h.value).find((node) => node.type === "Conversation").props;
+
+  // Switching model sets the 8s guard; an older host's spurious UserPromptSubmit running event is suppressed.
+  assert.equal(await composer().modelControls.props.models.opts.onSwitchCommand("/model claude-opus-4-1"), true);
+  now += 500;
+  model.states["pty-a"].activity = "running";
+  h.render();
+  assert.equal(composer().executing, false);
+  assert.equal(composer().modelControls.props.executing, false);
+  assert.equal(chat().hostActivity, "idle");
+
+  // Once a real user prompt is sent, the guard clears and running activates normally.
+  assert.equal(await composer().onSend("hello"), true);
+  h.render();
+  assert.equal(composer().executing, true);
+  assert.equal(chat().hostActivity, "running");
+
+  // After returning to idle and guard expiry, a fresh running transition activates normally.
+  model.states["pty-a"].activity = "idle";
+  h.render();
+  now += 9000;
+  model.states["pty-a"].activity = "running";
+  h.render();
+  assert.equal(composer().executing, true);
+  assert.equal(chat().hostActivity, "running");
+  h.dispose();
+});
+
+test("SessionView wires AgentMascot mood, TaskDrawer perch handoff, and mascot preference toggle", () => {
+  const h = hookHarness();
+  const { SessionView } = loadModule("SessionView.tsx", {
+    react: { ...h.react, lazy: () => "Conversation" }, "react-dom": { flushSync: (run) => run() },
+    "./Terminal": { Terminal: "Terminal" }, "./Composer": { Composer: "Composer", MAX_ATTACHMENT_BYTES: 20 * 1024 * 1024 },
+    "./KeyBar": { KeyBar: "KeyBar" }, "./SessionHeader": { SessionHeader: "Header" },
+    "./Dock": { DockStatus: "Dock", TerminalCompactBar: "CompactBar" },
+    "./ModelControls": { ModelControls: "ModelControls" },
+    "./TaskDrawer": { TaskDrawer: "TaskDrawer", TerminalTaskPill: "TerminalTaskPill" },
+    "./AgentMascot": { AgentMascot: "AgentMascot" },
+    "./useSessionModels": { useSessionModels: () => ({ supported: false, canListModels: false, effortSupported: false, canSwitchEffort: false, loading: false, switching: false, catalogAvailable: false, currentModel: "", currentEffort: "", models: [], availableEfforts: [], switchModel: async () => false, switchEffort: async () => false, refresh() {} }) },
+    "./cliAdapters/index.ts": cliAdapters,
+    "./protocol": { api: { uploadAttachment: async () => ({ uploadId: "u", fileName: "f", sizeBytes: 1 }) } },
+    "./input": { isImageFile: () => false },
+    "./git": { gitKey: () => "git", useGit: () => ({ summary: null, refresh() {} }) }, "./format": format,
+    "./attachments": attachments,
+    "../../../src/shared/lib/webImageUpload": {},
+    "./preferences": { resolved: (prefs) => ({ view: "chat", fontSize: 13, chatSize: 15, keys: false, terminalSize: "auto", terminalComposerOpen: false, sidebarOpen: true, uiFont: "system", monoFont: "system", mascot: true, ...prefs }), TERMINAL_SIZES: { min: 9, max: 22 } },
+  }, noTimers);
+
+  const model = {
+    workspace: {
+      terminals: [{ sessionId: "pty-a", projectId: "p" }],
+      projects: [{ id: "p", name: "Project", source: "claude" }],
+      worktrees: [],
+    },
+    states: { "pty-a": { status: "running", activity: "idle" } },
+    link: "open",
+    device: { status: "online", capabilities: ["terminal.transcript"] },
+    user: { id: "u" },
+    deviceId: "host-1",
+    reconnect() {},
+    input: () => true,
+    run: async () => ({}),
+  };
+  let prefs = { view: "chat", mascot: true };
+  h.mount(() => SessionView({ id: "pty-a", active: true, model, prefs, setPrefs() {}, t: translator("en-US") }));
+  const composer = () => nodes(h.value).find((n) => n.type === "Composer").props;
+  const chat = () => nodes(h.value).find((n) => n.type === "Conversation").props;
+  const dockMascot = () => nodes(h.value).find((n) => n.props?.className === "tap-dock-mascot");
+
+  assert.equal(composer().mascot.type, "AgentMascot");
+  assert.equal(composer().mascot.props.source, "claude");
+  assert.equal(composer().mascot.props.mood, "idle");
+  assert.equal(dockMascot(), undefined);
+
+  // Executing switches mood to working.
+  model.states["pty-a"].activity = "running";
+  h.render();
+  assert.equal(composer().mascot.props.mood, "working");
+
+  // Presence of sessionTodos moves mascot onto TaskDrawer perch so it never collides with Composer.
+  chat().onTodosChange({ items: [{ text: "Step 1", status: "in_progress" }], done: 0, total: 1 });
+  h.render();
+  assert.equal(composer().mascot, undefined);
+  assert.ok(dockMascot());
+  assert.equal(dockMascot().props.children.type, "AgentMascot");
+  assert.equal(dockMascot().props.children.props.mood, "working");
+
+  // Ended or offline puts mascot to sleep.
+  model.states["pty-a"].status = "exited";
+  h.render();
+  assert.equal(dockMascot().props.children.props.mood, "sleeping");
+
+  // Disabling mascot preference hides both composer and dock mascot.
+  prefs = { view: "chat", mascot: false };
+  h.render();
+  assert.equal(composer().mascot, undefined);
+  assert.equal(dockMascot(), undefined);
+  h.dispose();
 });

@@ -1,5 +1,5 @@
 import { useId, useState } from "react";
-import { Brain, ChevronRight, Wrench } from "lucide-react";
+import { Bot, Brain, ChevronRight, Wrench } from "lucide-react";
 import type { TranscriptMessage } from "./protocol";
 import type { Translate } from "./i18n";
 
@@ -16,17 +16,20 @@ export function ConversationActivity({ message, t, hit = false }: { message: Tra
   const reasoning = parts[0]?.kind === "reasoning";
   const call = parts.find((part) => part.kind === "tool_call");
   const name = call?.toolName ?? parts.find((part) => part.toolName)?.toolName;
-  const label = t(reasoning ? "reasoningDetails" : call ? "toolCall" : "toolResult");
-  return <section className="tap-activity" data-anchor={message.id}>
+  const subagent = !reasoning && !call && parts.some((part) => part.kind === "tool_result" && part.toolName === "Agent");
+  const label = t(reasoning ? "reasoningDetails" : call ? "toolCall" : subagent ? "subagentFinished" : "toolResult");
+  const Icon = reasoning ? Brain : subagent ? Bot : Wrench;
+  return <section className={`tap-activity${reasoning ? " is-reasoning" : ""}`} data-anchor={message.id}>
     <button type="button" className="tap-activity-toggle" aria-expanded={expanded} aria-controls={bodyId}
       onClick={() => setOpen(!expanded)}>
-      <ChevronRight size={14} className={expanded ? "is-open" : undefined} aria-hidden />
-      {reasoning ? <Brain size={15} aria-hidden /> : <Wrench size={15} aria-hidden />}
-      <span>{label}{name ? ` · ${name}` : ""}</span><small>{t(expanded ? "collapse" : "expand")}</small>
+      <Icon size={14} className="tap-activity-icon" aria-hidden />
+      <span>{label}{name && !subagent ? ` · ${name}` : ""}</span>
+      <small>{t(expanded ? "collapse" : "expand")}</small>
+      <ChevronRight size={13} className={`tap-activity-caret${expanded ? " is-open" : ""}`} aria-hidden />
     </button>
     <div id={bodyId} className="tap-activity-body" hidden={!expanded}>
       {expanded && parts.map((part) => <div className="tap-activity-part" key={part.id}>
-        {!reasoning && <p>{t(part.kind === "tool_call" ? "toolInput" : "toolOutput")}</p>}
+        {!reasoning && !subagent && <p>{t(part.kind === "tool_call" ? "toolInput" : "toolOutput")}</p>}
         <pre data-find=""><code>{part.text}</code></pre>
         {part.truncated && <small className="tap-truncated">{t("truncated")}</small>}
       </div>)}

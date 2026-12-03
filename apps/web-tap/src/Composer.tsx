@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type PointerEvent, type ReactNode } from "react";
 import {
-  ArrowUp, FileText, Image as ImageIcon, Keyboard, LoaderCircle, Paperclip, Plus, Square, X,
+  ArrowUp, CircleAlert, FileText, Image as ImageIcon, Keyboard, LoaderCircle, Paperclip, Plus, Square, X,
 } from "lucide-react";
 import { clipboardFiles, composerAction, isImageFile, modifyCharacter, type Modifiers } from "./input";
 import { composePromptWithAttachments, extractAttachmentFileName, getAttachmentPreview } from "./attachments";
@@ -61,17 +61,18 @@ function hasTransferFiles(dataTransfer: DataTransfer | null | undefined): boolea
 /** Draft ownership is per account/device/session, independent of selected display mode. */
 export function Composer({
   storageKey, disabled, blocked, phone, cli, modifiers, clearModifiers, autoFocus = false, executing = false,
-  onPresence, onCharacter, onSend, onSent, onInterrupt, onDirect, onFile, onImage, modelControls, completion, t,
+  onPresence, onCharacter, onSend, onSent, onInterrupt, onDirect, onOpenTerminal, onFile, onImage, modelControls, mascot, completion, t,
 }: {
   storageKey: string; disabled: boolean; blocked?: string; phone: boolean; cli: string;
   modifiers: Modifiers; clearModifiers: () => void; autoFocus?: boolean; executing?: boolean;
   /** Focus and draft presence; the key strip steps aside while a message is being written. */
   onPresence?: (focused: boolean, drafting: boolean) => void;
   onCharacter: (bytes: string) => boolean; onSend: (text: string) => Promise<boolean>; onSent?: () => void;
-  onInterrupt: () => void; onDirect: () => void;
+  onInterrupt: () => void; onDirect: () => void; onOpenTerminal?: () => void;
   onFile?: (file: File) => Promise<string>;
   onImage?: (file: File) => Promise<string>;
   modelControls?: ReactNode;
+  mascot?: ReactNode;
   completion?: CompletionContext;
   t: Translate;
 }) {
@@ -315,8 +316,19 @@ export function Composer({
     if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocused(false);
   }}>
     <ComposerCompletion menu={menu} t={t} />
-    {error && <div className="tap-inline-error" role="alert"><span>{error}</span>
-      <button type="button" onClick={() => setError("")}>{t("close")}</button></div>}
+    {error && <div className="tap-inline-error" role="alert">
+      <CircleAlert size={15} className="tap-inline-error-icon" aria-hidden />
+      <span className="tap-inline-error-text">{error}</span>
+      {onOpenTerminal && (
+        <button type="button" className="tap-inline-error-action" onClick={onOpenTerminal}>
+          {t("openTerminal")}
+        </button>
+      )}
+      <button type="button" className="tap-inline-error-close" aria-label={t("dismissAlert")} title={t("dismissAlert")} onClick={() => setError("")}>
+        <X size={14} aria-hidden />
+      </button>
+    </div>}
+    {!menu.open && !error && mascot && <div className="tap-composer-mascot">{mascot}</div>}
     <div
       className={`tap-composer${disabled ? " is-disabled" : ""}${dragging ? " is-dragging" : ""}`}
       onDragEnter={onDragEnter}
@@ -416,9 +428,10 @@ export function Composer({
             disabled={disabled || sending} onPointerDown={keepFocus} onClick={() => filePicker.current?.click()}>
             <Paperclip size={16} />
           </button>
-          {modelControls}
         </div>
-        <div className="tap-composer-send">
+        <div className="tap-composer-actions">
+          {modelControls}
+          <div className="tap-composer-send">
           {executing && hasInput && (
             <button type="button" className="tap-send-stop" aria-label={t("interrupt")} title={t("interruptExecution")}
               disabled={disabled} onPointerDown={keepFocus} onClick={onInterrupt}>
@@ -436,6 +449,7 @@ export function Composer({
               {sending ? <LoaderCircle size={17} className="tap-spin" /> : <ArrowUp size={18} strokeWidth={2.3} />}
             </button>
           )}
+          </div>
         </div>
       </div>
       <input ref={filePicker} type="file" multiple hidden onChange={(event) => {

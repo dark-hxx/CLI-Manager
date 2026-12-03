@@ -6,6 +6,9 @@ import { KeyBar } from "./KeyBar";
 import { SessionHeader, type SessionStatus } from "./SessionHeader";
 import { DockStatus, TerminalCompactBar } from "./Dock";
 import { ModelControls } from "./ModelControls";
+import { TaskDrawer, TerminalTaskPill } from "./TaskDrawer";
+import { AgentMascot, type MascotMood } from "./AgentMascot";
+import type { SessionTodos } from "./tools";
 import { useSessionModels } from "./useSessionModels";
 import { getCliAdapter, type RuntimeModelInfo } from "./cliAdapters/index.ts";
 import { gitKey, useGit } from "./git";
@@ -39,16 +42,23 @@ export function SessionView({ id, active, model, prefs, setPrefs, phone, panelOp
   const [interruptedAt, setInterruptedAt] = useState(0);
   const [chatBusy, setChatBusy] = useState(false);
   const [runtimeModel, setRuntimeModel] = useState<RuntimeModelInfo | null>(null);
+  const [sessionTodos, setSessionTodos] = useState<SessionTodos | null>(null);
+  const [tasksOpen, setTasksOpen] = useState(false);
+  const [suppressedRunningCycle, setSuppressedRunningCycle] = useState(false);
+  const localCommandGuardUntil = useRef(0);
+  const sendingModelCommand = useRef(false);
   const session = model.workspace.terminals?.find((item) => item.sessionId === id);
   const project = model.workspace.projects.find((item) => item.id === session?.projectId);
   const worktree = model.workspace.worktrees.find((item) => item.id === session?.worktreeId);
   const state = model.states[id] ?? { status: "connecting", controlMode: "desktop" as const };
+  const prevActivity = useRef(state.activity);
   const linkOk = model.link === "open";
   const online = model.device?.status === "online";
   const ended = ["exited", "closed"].includes(state.status);
   const running = ["running", "attached"].includes(state.status);
   const disabled = !active || !linkOk || !online || !running;
-  const executing = running && (state.activity === "running" || chatBusy);
+  const hostRunning = state.activity === "running" && !suppressedRunningCycle;
+  const executing = running && (hostRunning || chatBusy);
   const status: SessionStatus = ended ? "ended" : !online ? "offline" : !linkOk || !running ? "connecting" : "running";
   const supported = Boolean(model.device?.capabilities.includes("terminal.transcript"));
   const canReadAttachment = Boolean(model.device?.capabilities.includes("terminal.read_attachment"));
@@ -85,15 +95,35 @@ export function SessionView({ id, active, model, prefs, setPrefs, phone, panelOp
   useEffect(() => {
     setChatBusy(false);
     setRuntimeModel(null);
+    setSessionTodos(null);
+    setTasksOpen(false);
+    setSuppressedRunningCycle(false);
+    localCommandGuardUntil.current = 0;
+    sendingModelCommand.current = false;
+    prevActivity.current = state.activity;
   }, [id, model.deviceId]);
+  useEffect(() => {
+    const previous = prevActivity.current;
+    prevActivity.current = state.activity;
+    if (state.activity !== "running") {
+      setSuppressedRunningCycle(false);
+    } else if (previous !== "running") {
+      setSuppressedRunningCycle(sendingModelCommand.current || Date.now() < localCommandGuardUntil.current);
+    }
+  }, [state.activity]);
   const adapter = getCliAdapter(project?.source);
   const agent = adapter.displayName;
+  const mascotMood: MascotMood = ended || !online ? "sleeping" : executing ? "working" : "idle";
+  const mascotNode = view === "chat" && (defaults.mascot ?? true)
+    ? <AgentMascot source={project?.source} mood={mascotMood} label={agent} />
+    : undefined;
   const title = session?.title || project?.name || t("app");
   const blocked = ended ? t("blockedEnded") : !online ? t("blockedOffline") : !linkOk || !running ? t("blockedConnecting") : undefined;
   const interrupt = useCallback(() => {
     setInterruptedAt((prev) => Math.max(Date.now(), prev + 1));
+    if (state.activity === "running") setSuppressedRunningCycle(true);
     model.input(id, adapter.interruptBytes);
-  }, [model, id, adapter]);
+  }, [model, id, adapter, state.activity]);
   const attachFile = async (file: File) => {
     if (file.size > MAX_ATTACHMENT_BYTES) throw new Error("file_too_large");
     const isImage = isImageFile(file);
@@ -133,7 +163,19 @@ export function SessionView({ id, active, model, prefs, setPrefs, phone, panelOp
   };
   const sendModelCommand = useCallback(async (command: string) => {
     if (!viewMounted.current || currentView.current.scope !== inputScope || currentView.current.disabled) return false;
-    return await (terminal.current?.message(command) ?? Promise.resolve(false));
+    const guardScope = inputScope;
+    sendingModelCommand.current = true;
+    localCommandGuardUntil.current = Date.now() + 8000;
+    try {
+      const ok = await (terminal.current?.message(command) ?? Promise.resolve(false));
+      if (!ok && currentView.current.scope === guardScope) localCommandGuardUntil.current = 0;
+      return ok;
+    } catch {
+      if (currentView.current.scope === guardScope) localCommandGuardUntil.current = 0;
+      return false;
+    } finally {
+      if (currentView.current.scope === guardScope) sendingModelCommand.current = false;
+    }
   }, [inputScope]);
   const sessionModels = useSessionModels({
     enabled: !disabled && Boolean(session?.projectId),
@@ -164,7 +206,8 @@ export function SessionView({ id, active, model, prefs, setPrefs, phone, panelOp
       <div id={`terminal-${id}`} className="tap-terminal-panel" role="tabpanel"
         aria-labelledby={`terminal-tab-${id}`} hidden={!terminalVisible}>
         <Terminal key={id} ref={terminal} sessionId={id} stream={model.stream} active={active} visible={terminalVisible}
-          connected={!disabled} state={state} fontSize={defaults.fontSize} sizePref={defaults.terminalSize} phone={phone}
+          connected={!disabled} state={state} fontSize={defaults.fontSize} sizePref={defaults.terminalSize} monoFont={defaults.monoFont} phone={phone}
+          taskPill={sessionTodos ? <TerminalTaskPill todos={sessionTodos} active={tasksOpen} onClick={() => setTasksOpen((v) => !v)} t={t} /> : undefined}
           t={t} onInfo={receive}
           onInput={(text) => model.input(id, text)} onResize={(cols, rows, claim) => model.resize(id, cols, rows, claim)}
           onFile={attachFile} onImage={attachFile}
@@ -174,16 +217,22 @@ export function SessionView({ id, active, model, prefs, setPrefs, phone, panelOp
         {chatOpened && <Suspense fallback={<p className="tap-chat-empty" role="status">{t("loading")}</p>}>
           <Conversation sessionId={id} stream={model.stream} context={context} run={model.run} chatSize={defaults.chatSize}
             scope={`${model.user?.id}:${model.deviceId}`} source={project?.source}
-            hostActivity={state.activity} interruptedAt={interruptedAt}
+            hostActivity={hostRunning ? "running" : state.activity === "running" ? "idle" : state.activity} interruptedAt={interruptedAt}
             changes={model.transcripts}
             incremental={model.device?.capabilities.includes("terminal.transcript.incremental") ?? false}
             canReadAttachment={canReadAttachment} lastSentAt={lastSentAt}
-            onBusyChange={setChatBusy} onRuntimeModelChange={setRuntimeModel}
+            onBusyChange={setChatBusy} onRuntimeModelChange={setRuntimeModel} onTodosChange={setSessionTodos}
             active={active && view === "chat"} supported={supported} onTerminal={() => choose("terminal")} onReconnect={model.reconnect} t={t} />
         </Suspense>}
       </div>
     </div>
     <div className={`tap-dock${compactTerminalDock ? " is-compact" : ""}`}>
+      {sessionTodos && (view === "chat" || tasksOpen) && (
+        <div className="tap-dock-task-wrap">
+          {mascotNode && <div className="tap-dock-mascot">{mascotNode}</div>}
+          <TaskDrawer todos={sessionTodos} open={tasksOpen} onToggle={() => setTasksOpen((v) => !v)} t={t} />
+        </div>
+      )}
       {showKeys && <KeyBar key={id} disabled={disabled} modifiers={modifiers} onModifiers={setModifiers} t={t} onKey={(key) => {
         if (terminal.current?.key(key, modifiers)) clearModifiers();
       }} />}
@@ -207,9 +256,11 @@ export function SessionView({ id, active, model, prefs, setPrefs, phone, panelOp
           onCharacter={(text) => model.input(id, text)}
           onSend={async (text) => {
             if (!viewMounted.current || currentView.current.scope !== inputScope || currentView.current.disabled) return false;
+            localCommandGuardUntil.current = 0;
             // The terminal stays mounted in chat mode, so paste still reads the real CLI modes.
             const accepted = await (terminal.current?.message(text) ?? Promise.resolve(false));
             if (accepted) {
+              setSuppressedRunningCycle(false);
               setLastSentAt((prev) => Math.max(Date.now(), prev + 1));
               clearTimeout(later.current);
               later.current = setTimeout(git.refresh, 8000);
@@ -218,8 +269,10 @@ export function SessionView({ id, active, model, prefs, setPrefs, phone, panelOp
           }}
           onInterrupt={interrupt}
           onDirect={() => { flushSync(() => choose("terminal")); terminal.current?.focus(); }}
+          onOpenTerminal={view === "chat" ? () => choose("terminal") : undefined}
           onFile={attachFile} onImage={attachFile}
           modelControls={sessionModels.supported ? <ModelControls models={sessionModels} disabled={disabled} executing={executing} t={t} /> : undefined}
+          mascot={!sessionTodos ? mascotNode : undefined}
           t={t} />
       </div>
       {!compactTerminalDock && <DockStatus linkOk={linkOk} size={terminalVisible ? info.size : undefined} webOwned={info.webOwned}

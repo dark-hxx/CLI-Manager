@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  commandResult, commandText, fileName, firstLine, mcpName, processText, stepDetailText, stepView, stepViews, turnChanges,
+  commandResult, commandText, fileName, firstLine, latestSessionTodos, mcpName, processText, stepDetailText, stepView,
+  stepViews, turnChanges, turnStepBreakdown,
 } from "./tools.ts";
 import { groupTurns } from "./turns.ts";
 
@@ -210,4 +211,103 @@ test("推導結果沿用同一個呼叫物件；搜尋文字涵蓋展開後的�
   assert.match(stepDetailText(patch), /src\/a\.ts[\s\S]*fn main[\s\S]*old line[\s\S]*new line/);
   const steps = [{ id: "s:1", role: "assistant", text: "Checking the parser" }, step(part, output)];
   assert.match(processText(steps, stepViews(steps)), /Checking the parser[\s\S]*npm test/);
+});
+
+test("latestSessionTodos finds the newest non-empty todo or plan list across turns", () => {
+  assert.equal(latestSessionTodos([]), null);
+  const emptyTurn = groupTurns([
+    { id: "u0", role: "user", text: "Hi" },
+    { id: "a0", role: "assistant", text: "", parts: [call("empty", "TodoWrite", { todos: [] })] },
+  ]);
+  assert.equal(latestSessionTodos(emptyTurn), null);
+
+  const turns = groupTurns([
+    { id: "u1", role: "user", text: "Start" },
+    { id: "a1", role: "assistant", text: "", parts: [
+      call("t1", "TodoWrite", { todos: [
+        { content: "Older task", status: "pending" },
+        { content: "Active task", status: "in_progress" },
+      ] }),
+    ] },
+    { id: "a2", role: "assistant", text: "Phase 1 done" },
+    { id: "u2", role: "user", text: "Continue" },
+    { id: "a3", role: "assistant", text: "", parts: [
+      call("t2", "update_plan", JSON.stringify({
+        explanation: "Step by step",
+        plan: [
+          { step: "Step 1", status: "completed" },
+          { step: "Step 2", status: "pending" },
+          { step: "Step 3", status: "in_progress" },
+        ],
+      })),
+      call("t3", "TodoWrite", { todos: [] }),
+    ] },
+  ]);
+  assert.deepEqual(latestSessionTodos(turns), {
+    items: [
+      { text: "Step 1", status: "completed" },
+      { text: "Step 2", status: "pending" },
+      { text: "Step 3", status: "in_progress" },
+    ],
+    done: 1,
+    total: 3,
+    current: { text: "Step 3", status: "in_progress" },
+    explanation: "Step by step",
+  });
+
+  const pendingOnly = groupTurns([
+    { id: "u3", role: "user", text: "Next" },
+    { id: "a4", role: "assistant", text: "", parts: [
+      call("t4", "TodoWrite", { todos: [
+        { content: "Done", status: "completed" },
+        { content: "Queued first", status: "pending" },
+        { content: "Queued second", status: "pending" },
+      ] }),
+    ] },
+  ]);
+  assert.deepEqual(latestSessionTodos(pendingOnly), {
+    items: [
+      { text: "Done", status: "completed" },
+      { text: "Queued first", status: "pending" },
+      { text: "Queued second", status: "pending" },
+    ],
+    done: 1,
+    total: 3,
+    current: { text: "Queued first", status: "pending" },
+  });
+
+  const allDone = groupTurns([
+    { id: "u4", role: "user", text: "Finish" },
+    { id: "a5", role: "assistant", text: "", parts: [
+      call("t5", "TodoWrite", { todos: [{ content: "Done", status: "completed" }] }),
+    ] },
+  ]);
+  assert.deepEqual(latestSessionTodos(allDone), {
+    items: [{ text: "Done", status: "completed" }],
+    done: 1,
+    total: 1,
+  });
+});
+
+test("turnStepBreakdown counts total, failed, edited, ran, read and searched steps", () => {
+  assert.deepEqual(turnStepBreakdown([], new Map()), { total: 0, failed: 0, edited: 0, ran: 0, read: 0, searched: 0 });
+  const steps = [
+    { id: "r0", role: "tool", text: "", parts: [{ id: "rp", kind: "reasoning", text: "think" }] },
+    step(call("1", "Read", { file_path: "/a.ts" })),
+    step(call("2", "Grep", { pattern: "foo" })),
+    step(call("3", "Glob", { pattern: "*.ts" })),
+    step(call("4", "Edit", { file_path: "/a.ts", old_string: "a", new_string: "b" }), result("4", "<tool_use_error>miss</tool_use_error>")),
+    step(call("5", "Write", { file_path: "/b.ts", content: "hi" })),
+    step(call("6", "Bash", { command: "npm test" }), result("6", "Exit code 1\nfail")),
+    step(call("7", "Bash", { command: "echo ok" }), result("7", "ok")),
+    step(call("8", "WebFetch", { url: "https://example.com" })),
+  ];
+  assert.deepEqual(turnStepBreakdown(steps, stepViews(steps)), {
+    total: 9,
+    failed: 2,
+    edited: 2,
+    ran: 2,
+    read: 1,
+    searched: 2,
+  });
 });

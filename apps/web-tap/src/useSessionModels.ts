@@ -169,16 +169,33 @@ export function useSessionModels({
   const catalog = catalogState.scope === requestScope ? catalogState.catalog : null;
   const scopedOptimistic = optimistic && optimistic.scope === requestScope ? optimistic : null;
 
-  const activeOptimisticModel = scopedOptimistic?.model !== undefined
-    && runtimeModel?.model === scopedOptimistic.baseRuntimeModel
-    && catalog?.currentModel === scopedOptimistic.baseCatalogModel
-    ? scopedOptimistic.model
+  useEffect(() => {
+    if (!scopedOptimistic) return;
+    const modelResolved = scopedOptimistic.model === undefined || runtimeModel?.model !== scopedOptimistic.baseRuntimeModel;
+    const effortResolved = scopedOptimistic.effort === undefined
+      || runtimeModel?.effort !== scopedOptimistic.baseRuntimeEffort
+      || (modelResolved && runtimeModel?.effort === scopedOptimistic.effort);
+    if (modelResolved && effortResolved) {
+      setOptimistic((current) => (current === scopedOptimistic ? null : current));
+    }
+  }, [scopedOptimistic, runtimeModel?.model, runtimeModel?.effort]);
+
+  const optimisticModelStaleRuntime = scopedOptimistic?.model !== undefined
+    && runtimeModel?.model === scopedOptimistic.baseRuntimeModel;
+  const catalogUpdatedModel = scopedOptimistic?.model !== undefined
+    && catalog?.currentModel !== undefined
+    && catalog.currentModel !== scopedOptimistic.baseCatalogModel;
+  const activeOptimisticModel = optimisticModelStaleRuntime
+    ? (catalogUpdatedModel ? catalog.currentModel : scopedOptimistic.model)
     : undefined;
 
-  const activeOptimisticEffort = scopedOptimistic?.effort !== undefined
-    && runtimeModel?.effort === scopedOptimistic.baseRuntimeEffort
-    && catalog?.currentEffort === scopedOptimistic.baseCatalogEffort
-    ? scopedOptimistic.effort
+  const optimisticEffortStaleRuntime = scopedOptimistic?.effort !== undefined
+    && runtimeModel?.effort === scopedOptimistic.baseRuntimeEffort;
+  const catalogUpdatedEffort = scopedOptimistic?.effort !== undefined
+    && catalog?.currentEffort !== undefined
+    && catalog.currentEffort !== scopedOptimistic.baseCatalogEffort;
+  const activeOptimisticEffort = optimisticEffortStaleRuntime
+    ? (catalogUpdatedEffort ? catalog.currentEffort : scopedOptimistic.effort)
     : undefined;
 
   const currentModel = activeOptimisticModel || runtimeModel?.model || catalog?.currentModel || "";

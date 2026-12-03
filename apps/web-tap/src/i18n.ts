@@ -44,6 +44,7 @@ const zh = {
   removeAttachment: "移除图片 {name}", removeFileAttachment: "移除附件 {name}",
   previewImage: "预览图片 {name}", imageAttachment: "图片附件", fileAttachment: "文件附件",
   dropFilesHint: "拖放文件到这里上传",
+  dismissAlert: "关闭提示",
   modelLabel: "模型", effortLabel: "推理强度", selectModel: "选择模型", selectEffort: "选择推理强度",
   searchModels: "搜索模型…", noModelsMatch: "没有匹配的模型", customModelPlaceholder: "输入自定义模型 ID…",
   apply: "应用", refreshModels: "刷新模型列表", modelCatalogUnavailable: "当前连接暂不支持列出模型，可手动输入模型 ID。",
@@ -94,6 +95,12 @@ const zh = {
   stepFailed: "CLI 记录为失败", exitCode: "退出码 {code}", noChanges: "没有改动", replaceAll: "替换文件里所有相同的内容",
   fileAdded: "新增", fileUpdated: "修改", fileDeleted: "删除", todoProgress: "{done}/{total} 已完成",
   todoPending: "待处理", todoInProgress: "进行中", todoCompleted: "已完成",
+  taskList: "任务", taskProgress: "任务 {done}/{total}", taskExpand: "展开任务清单", taskCollapse: "收起任务清单",
+  stepsCount: "{n} 个步骤", stepsFailed: "{n} 个失败", stepsEdited: "改 {n}", stepsRan: "运行 {n}",
+  stepsRead: "读 {n}", stepsSearched: "搜 {n}", commandRanCount: "运行了 {n} 条命令",
+  completedIn: "已完成，用时 {time}", completedSteps: "已完成 · {n} 个步骤", workingSteps: "执行中 · {n} 个步骤",
+  stepSummaryRead: "已读取文件", stepSummaryEdit: "已修改文件", stepSummaryRun: "已运行命令",
+  stepSummarySearch: "已搜索代码", stepSummaryTool: "已调用工具", stepSummarySep: "，", subagentFinished: "子代理完成",
   // Conversation: turn footer
   copyAnswer: "复制最终回答", answerCopied: "已复制最终回答", answerCopiedPartial: "已复制显示的部分（回答过长，未完整记录）",
   copyAnswerFailed: "复制失败，请手动选择文字复制", toPrompt: "回到这一轮的提问", finishedAt: "完成于 {time}", turnTime: "本轮用时 {time}",
@@ -112,6 +119,8 @@ const zh = {
   status: "状态", sessionId: "会话 ID", copyValue: "复制", environment: "环境", local: "本机",
   // Settings
   theme: "外观", light: "浅色", dark: "深色", system: "跟随系统", language: "语言", display: "显示", account: "账户",
+  uiFont: "界面字体", monoFont: "终端与代码字体", fontSystem: "默认", fontSans: "无衬线", fontSerif: "衬线", fontMono: "等宽",
+  showMascot: "对话角色装饰", showMascotHint: "在对话输入框上方显示对应 Agent 的像素小图标",
   // Generic
   error: "操作失败", retry: "重试", ended: "已结束",
 };
@@ -160,6 +169,7 @@ const en: Record<TextKey, string> = {
   removeAttachment: "Remove image {name}", removeFileAttachment: "Remove attachment {name}",
   previewImage: "Preview image {name}", imageAttachment: "Image attachment", fileAttachment: "File attachment",
   dropFilesHint: "Drop files here to upload",
+  dismissAlert: "Dismiss notice",
   modelLabel: "Model", effortLabel: "Reasoning effort", selectModel: "Select model", selectEffort: "Select reasoning effort",
   searchModels: "Search models…", noModelsMatch: "No matching models", customModelPlaceholder: "Enter custom model ID…",
   apply: "Apply", refreshModels: "Refresh models", modelCatalogUnavailable: "Model catalog is unavailable on this connection; you can enter a model ID manually.",
@@ -210,6 +220,12 @@ const en: Record<TextKey, string> = {
   stepFailed: "Recorded as failed by the CLI", exitCode: "Exit code {code}", noChanges: "No changes", replaceAll: "Replace every match in the file",
   fileAdded: "Added", fileUpdated: "Modified", fileDeleted: "Deleted", todoProgress: "{done} of {total} done",
   todoPending: "Pending", todoInProgress: "In progress", todoCompleted: "Completed",
+  taskList: "Tasks", taskProgress: "Tasks {done}/{total}", taskExpand: "Expand tasks", taskCollapse: "Collapse tasks",
+  stepsCount: "{n} steps", stepsFailed: "{n} failed", stepsEdited: "{n} edited", stepsRan: "{n} ran",
+  stepsRead: "{n} read", stepsSearched: "{n} searched", commandRanCount: "Ran {n} commands",
+  completedIn: "Completed in {time}", completedSteps: "Completed · {n} steps", workingSteps: "Working · {n} steps",
+  stepSummaryRead: "Read files", stepSummaryEdit: "Edited files", stepSummaryRun: "Ran commands",
+  stepSummarySearch: "Searched code", stepSummaryTool: "Used tools", stepSummarySep: ", ", subagentFinished: "Agent finished",
   copyAnswer: "Copy final answer", answerCopied: "Final answer copied", answerCopiedPartial: "Copied the shown part (the answer was too long to be recorded in full)",
   copyAnswerFailed: "Copy failed. Select the text and copy it manually.", toPrompt: "Back to this turn's prompt", finishedAt: "Finished at {time}",
   turnTime: "Time for this turn: {time}", approx: "~", turnChanges: "Changes this turn: {added} lines added, {removed} removed",
@@ -224,6 +240,8 @@ const en: Record<TextKey, string> = {
   project: "Project", pathLabel: "Project path", branch: "Branch", worktree: "Worktree", cli: "CLI", size: "Terminal size",
   status: "Status", sessionId: "Session ID", copyValue: "Copy", environment: "Environment", local: "Local",
   theme: "Appearance", light: "Light", dark: "Dark", system: "System", language: "Language", display: "Display", account: "Account",
+  uiFont: "Interface font", monoFont: "Terminal & code font", fontSystem: "System", fontSans: "Sans", fontSerif: "Serif", fontMono: "Mono",
+  showMascot: "Agent mascot", showMascotHint: "Show a playful pixel companion for the active agent above the chat input",
   error: "Operation failed", retry: "Retry", ended: "Ended",
 };
 export type Translate = (key: TextKey) => string;

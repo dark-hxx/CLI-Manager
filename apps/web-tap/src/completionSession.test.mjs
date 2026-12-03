@@ -17,6 +17,8 @@ function setup(strictEffects = false) {
     "./KeyBar": { KeyBar: "KeyBar" }, "./SessionHeader": { SessionHeader: "Header" },
     "./Dock": { DockStatus: "Dock", TerminalCompactBar: "CompactBar" },
     "./ModelControls": { ModelControls: "ModelControls" },
+    "./TaskDrawer": { TaskDrawer: "TaskDrawer", TerminalTaskPill: "TerminalTaskPill" },
+    "./AgentMascot": { AgentMascot: "AgentMascot" },
     "./useSessionModels": { useSessionModels: () => ({ supported: false, canListModels: false, effortSupported: false, canSwitchEffort: false, loading: false, switching: false, catalogAvailable: false, currentModel: "", currentEffort: "", models: [], availableEfforts: [], switchModel: async () => false, switchEffort: async () => false, refresh() {} }) },
     "./cliAdapters/index.ts": cliAdapters,
     "./protocol": { api: { uploadAttachment: async () => ({ uploadId: "u", fileName: "f", sizeBytes: 1 }) } },
@@ -24,7 +26,7 @@ function setup(strictEffects = false) {
     "./git": { gitKey: () => "git", useGit: () => ({ summary: null, refresh() {} }) }, "./format": format,
     "./attachments": attachments,
     "../../../src/shared/lib/webImageUpload": {},
-    "./preferences": { resolved: (prefs) => ({ view: "chat", fontSize: 13, chatSize: 15, keys: true, terminalSize: "auto", terminalComposerOpen: false, sidebarOpen: true, ...prefs }), TERMINAL_SIZES: { min: 9, max: 22 } },
+    "./preferences": { resolved: (prefs) => ({ view: "chat", fontSize: 13, chatSize: 15, keys: true, terminalSize: "auto", terminalComposerOpen: false, sidebarOpen: true, uiFont: "system", monoFont: "system", mascot: true, ...prefs }), TERMINAL_SIZES: { min: 9, max: 22 } },
   }, { setTimeout: () => 1, clearTimeout() {} });
   const model = { workspace: {
     terminals: [{ sessionId: "pty-a", projectId: "p", worktreeId: "wt" }],

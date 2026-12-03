@@ -252,3 +252,80 @@ test("ModelControls auto-refreshes empty catalog on open, renders manual refresh
     h.dispose();
   }
 });
+
+test("useSessionModels keeps switched model/effort when catalog refreshes before next reply and yields to new runtimeModel", async () => {
+  const h = hookHarness();
+  const t = timers();
+  const switched = [];
+  let catalogModel = "clim/gpt-6-astra";
+  let catalogEffort = "high";
+  let runtimeModel = { model: "clim/gpt-6-astra", effort: "high" };
+
+  const { useSessionModels } = loadModule("useSessionModels.ts", {
+    react: h.react,
+    "./cliAdapters/index.ts": cliAdapters,
+  }, t);
+
+  let state;
+  h.mount(() => {
+    state = useSessionModels({
+      enabled: true,
+      scope: "u:d",
+      source: "claude",
+      sessionId: "pty-1",
+      projectId: "proj-1",
+      capabilities: ["terminal.models"],
+      runtimeModel,
+      run: async () => ({
+        available: true,
+        source: "claude",
+        currentModel: catalogModel,
+        currentEffort: catalogEffort,
+        defaultEfforts: ["low", "medium", "high"],
+        models: [
+          { id: "clim/gpt-6-astra", label: "GPT 6 Astra", efforts: ["low", "high"] },
+          { id: "deepseek-v4.1-flash", label: "DeepSeek V4.1 Flash", efforts: ["low", "medium", "high"] },
+        ],
+      }),
+      onSwitchCommand: async (command) => {
+        switched.push(command);
+        return true;
+      },
+    });
+    return null;
+  });
+
+  await h.settle();
+  assert.equal(state.currentModel, "clim/gpt-6-astra");
+  assert.equal(state.currentEffort, "high");
+
+  // Switch model while runtimeModel still reflects the previous reply.
+  assert.equal(await state.switchModel("deepseek-v4.1-flash"), true);
+  await h.settle();
+  assert.equal(switched.at(-1), "/model deepseek-v4.1-flash");
+  assert.equal(state.currentModel, "deepseek-v4.1-flash");
+
+  // Scheduled catalog refresh updates catalog.currentModel while runtimeModel is still old -> must NOT revert.
+  catalogModel = "deepseek-v4.1-flash";
+  await t.flush();
+  await h.settle();
+  assert.equal(state.currentModel, "deepseek-v4.1-flash");
+
+  // Switch effort while runtimeModel.effort is still old "high" and catalog refreshes to "medium" -> must NOT revert.
+  assert.equal(await state.switchEffort("medium"), true);
+  await h.settle();
+  assert.equal(switched.at(-1), "/effort medium");
+  assert.equal(state.currentEffort, "medium");
+  catalogEffort = "medium";
+  await t.flush();
+  await h.settle();
+  assert.equal(state.currentModel, "deepseek-v4.1-flash");
+  assert.equal(state.currentEffort, "medium");
+
+  // Once a new reply arrives with a new runtimeModel, runtimeModel takes over.
+  runtimeModel = { model: "claude-opus-4-1", effort: "low" };
+  h.render();
+  assert.equal(state.currentModel, "claude-opus-4-1");
+  assert.equal(state.currentEffort, "low");
+  h.dispose();
+});

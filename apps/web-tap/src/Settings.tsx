@@ -5,13 +5,33 @@ import {
 import { AgentIcon } from "./AgentIcon";
 import { getCliAdapter } from "./cliAdapters/index.ts";
 import { useSheetClose } from "./Sheet";
-import { CHAT_SIZES, resolved, TERMINAL_SIZES, type Preferences } from "./preferences";
+import {
+  CHAT_SIZES, MONO_FONT_PRESETS, resolved, TERMINAL_SIZES, UI_FONT_PRESETS,
+  type MonoFontPreset, type Preferences, type UiFontPreset,
+} from "./preferences";
 import type { Translate } from "./i18n";
 import type { WorkspaceModel } from "./useWorkspace";
 import type { WorkspaceProject } from "./protocol";
 import { buildProjectTree, filterProjectTree, flattenProjectNodes, type ProjectTreeNode } from "./projectTree";
 
 type CliFilter = "all" | "claude" | "codex" | "cli";
+
+const UI_FONT_LABELS: Record<UiFontPreset, "fontSystem" | "fontSans" | "fontSerif" | "fontMono"> = {
+  system: "fontSystem",
+  sans: "fontSans",
+  serif: "fontSerif",
+  mono: "fontMono",
+};
+
+function monoFontLabel(preset: MonoFontPreset, t: Translate): string {
+  switch (preset) {
+    case "tap": return "Tap Mono";
+    case "cascadia": return "Cascadia";
+    case "jetbrains": return "JetBrains";
+    case "fira": return "Fira";
+    default: return t("fontSystem");
+  }
+}
 
 function cliBadgeLabel(source: WorkspaceProject["source"], t: Translate): string {
   return getCliAdapter(source).shortLabel ?? t("cliTerminal");
@@ -62,6 +82,26 @@ export function Settings({ prefs, setPrefs, onLogout, t }: {
         <div className="tap-card-row"><span>{t("fontSize")}</span>
           <Stepper value={values.fontSize} range={TERMINAL_SIZES} label={t("fontSize")} t={t} onChange={(fontSize) => setPrefs({ ...prefs, fontSize })} />
         </div>
+        <div className="tap-card-row is-stacked"><span>{t("uiFont")}</span>
+          <span className="tap-segmented is-wrap" role="radiogroup" aria-label={t("uiFont")}>
+            {UI_FONT_PRESETS.map((preset) => <button type="button" role="radio" key={preset}
+              data-ui-preview={preset}
+              aria-checked={values.uiFont === preset}
+              onClick={() => setPrefs({ ...prefs, uiFont: preset })}>
+              {t(UI_FONT_LABELS[preset])}
+            </button>)}
+          </span>
+        </div>
+        <div className="tap-card-row is-stacked"><span>{t("monoFont")}</span>
+          <span className="tap-segmented is-wrap" role="radiogroup" aria-label={t("monoFont")}>
+            {MONO_FONT_PRESETS.map((preset) => <button type="button" role="radio" key={preset}
+              data-mono-preview={preset}
+              aria-checked={values.monoFont === preset}
+              onClick={() => setPrefs({ ...prefs, monoFont: preset })}>
+              {monoFontLabel(preset, t)}
+            </button>)}
+          </span>
+        </div>
         <div className="tap-card-row"><span>{t("terminalSizeSetting")}</span>
           <span className="tap-segmented" role="radiogroup" aria-label={t("terminalSizeSetting")}>
             {([["auto", "terminalSizeAuto"], ["web", "fitWeb"], ["desktop", "followDesktop"]] as const).map(([mode, label]) => (
@@ -75,6 +115,10 @@ export function Settings({ prefs, setPrefs, onLogout, t }: {
         <label className="tap-card-row"><span>{t("showKeys")}<small>{t("showKeysHint")}</small></span>
           <input type="checkbox" role="switch" className="tap-switch" checked={values.keys}
             onChange={(event) => setPrefs({ ...prefs, keys: event.target.checked })} />
+        </label>
+        <label className="tap-card-row"><span>{t("showMascot")}<small>{t("showMascotHint")}</small></span>
+          <input type="checkbox" role="switch" className="tap-switch" checked={values.mascot}
+            onChange={(event) => setPrefs({ ...prefs, mascot: event.target.checked })} />
         </label>
       </div>
     </section>

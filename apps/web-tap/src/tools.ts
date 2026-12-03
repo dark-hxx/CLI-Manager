@@ -359,6 +359,46 @@ export function stepViews(steps: readonly TranscriptMessage[]): Map<string, Step
 }
 
 export type TurnChanges = { added: number; removed: number; approximate: boolean };
+export type SessionTodos = { items: Todo[]; done: number; total: number; current?: Todo; explanation?: string };
+export type StepBreakdown = { total: number; failed: number; edited: number; ran: number; read: number; searched: number };
+
+/** Latest non-empty todo/plan list across turns, walking newest to oldest. */
+export function latestSessionTodos(turns: readonly Turn[]): SessionTodos | null {
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const steps = turns[i]!.steps;
+    for (let j = steps.length - 1; j >= 0; j--) {
+      const view = stepView(steps[j]!);
+      if (view?.detail.type !== "todos" || !view.detail.items.length) continue;
+      const { items, explanation } = view.detail;
+      const done = items.filter((item) => item.status === "completed").length;
+      const current = items.find((item) => item.status === "in_progress")
+        ?? items.find((item) => item.status === "pending");
+      return {
+        items,
+        done,
+        total: items.length,
+        ...(current ? { current } : {}),
+        ...(explanation ? { explanation } : {}),
+      };
+    }
+  }
+  return null;
+}
+
+/** Counts total steps and action/failure buckets for a turn process summary. */
+export function turnStepBreakdown(steps: readonly TranscriptMessage[], views: ReadonlyMap<string, StepView>): StepBreakdown {
+  let failed = 0, edited = 0, ran = 0, read = 0, searched = 0;
+  for (const step of steps) {
+    const view = views.get(step.id);
+    if (!view) continue;
+    if (view.failed) failed++;
+    if (view.icon === "edit" || view.icon === "write") edited++;
+    else if (view.icon === "bash") ran++;
+    else if (view.icon === "read") read++;
+    else if (view.icon === "search" || view.icon === "files") searched++;
+  }
+  return { total: steps.length, failed, edited, ran, read, searched };
+}
 
 /**
  * 一輪的增刪行數：加總這一輪改檔步驟的差異；CLI 明確寫出失敗的不算。讀不出參數、被截斷、replace_all、
