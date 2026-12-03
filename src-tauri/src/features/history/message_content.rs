@@ -76,7 +76,29 @@ pub(crate) fn parse_message(value: &Value) -> Option<HistoryMessage> {
             });
         } else if matches!(
             root_type,
-            "event_msg" | "turn_context" | "session_meta" | "system" | "summary"
+            "event_msg"
+                | "turn_context"
+                | "session_meta"
+                | "system"
+                | "summary"
+                | "api-request"
+                | "api-request-blob"
+                | "api-request-shape"
+                | "attachment"
+                | "last-prompt"
+                | "mode"
+                | "permission-mode"
+                | "atis-latch"
+                | "tools-used"
+                | "queue-operation"
+                | "file-history-delta"
+                | "cost-state"
+                | "progress"
+                | "custom-title"
+                | "agent-name"
+                | "pr-link"
+                | "compact_boundary"
+                | "microcompact_boundary"
         ) {
             return None;
         }

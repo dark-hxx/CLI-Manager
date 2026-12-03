@@ -1,5 +1,56 @@
 # Changelog
 
+## [TEMP] - 2026-12-02
+
+### Tap Web 工作台界面重整与终端尺寸自适应
+
+- **终端宽度脱离桌面窗口（聚焦感知自动让权 + 手动一键切换 + 镜像居中画布）**：
+  - 修复桌面端 CLI-Manager 被浏览器遮挡或后台失焦时仍持续锁定 PTY 尺寸导致网页端无法自适应宽度的根因：`useXTermController` 与 `terminalSizeOwnership` 新增窗口聚焦（`document.hasFocus()` + `focus`/`blur`/`visibilitychange`）感知，桌面窗口失焦/最小化/切离标签页 250ms 防抖后自动向 Web 释放 PTY 尺寸权（移动端默认保持「跟随桌面 / 文本重排」，不反向挤压桌面 PTY）；重新聚焦桌面窗口时立即收回桌面尺寸并恢复原生排版。
+  - `crates/web-protocol`（`TerminalCommand::Resize` 新增向后兼容可选字段 `claim?: "web" | "desktop"`）与 `apps/server` 校验同步支持显式接管/归还尺寸声明，经典 Web 及旧版桌面端保持兼容。
+  - Tap 终端右上角与底栏新增「适应网页 / 跟随桌面」快捷切换（设置页同步新增「终端宽度模式：自动 / 适应网页 / 跟随桌面」）；处于「跟随桌面」镜像态且未开启文本重排时，终端画布在深色舞台中居中并以细边线成框呈现，消除右侧大块留白。
+- **左侧会话栏结构重构**：
+  - 顶部新增置顶「运行中」会话区，直接展示实时运行会话，支持搜索同步过滤与一键切换，不再被淹没在多层项目树中。
+  - 同目录配置多 CLI 的重名项目不再反复打印相同本地路径，改为右侧 CLI 徽标（`Claude` / `Codex` / `终端`）消歧（仅不同目录的重名项目保留路径区分）。
+  - 消除同名唯一子会话嵌套套娃：单无 worktree 且与项目同名的会话直接点击项目行即可进入，不再额外展开一层同名子行；桌面端支持收起/展开侧栏，底部修复设备名称过短截断的问题。
+- **顶栏、底栏与终端空间精简**：
+  - 清理顶栏与底栏反复出现的冗余项目名及右侧面包屑，桌面端顶栏以状态点、标题、CLI/Worktree 徽标呈现，仅在连接异常/非运行态展示状态文案。
+  - 桌面浏览器处于「终端」视图且无草稿时，底部大型输入卡默认收起为单行紧凑终端底栏（提供展开输入栏、中断、终端按键开关、尺寸模式、Git 分支与文件入口），把垂直可视空间还给终端；有未发送草稿或手动展开时随时切换完整输入卡。
+- **对话模式秩序优化**：
+  - 统一右侧搜索浮钮、TurnRail 跳转刻度与「回到最新」按钮的右缘对齐轴线，优化 Markdown 表格圆角边框、表头衬底与行分隔线间距；同步覆盖 `zh-CN` 与 `en-US` 双语及浅/深色主题。
+  - 支持在网页 Tap 对话框与原生终端中直接粘贴剪贴板图片（自动上传，不干扰纯文本粘贴），并移除输入框底部冗余的 `输入 / 选择 Skill，@ 选择项目文件` 提示文案。
+- **Claude Code v2.1+ 对话记录去重**：
+  - 修复 Claude Code v2.1+ JSONL 写入 `api-request-blob` 及辅助元数据记录导致历史索引与实时对话（`live_transcript_reader`）重复输出同一条消息的根因：`parse_message` 统一跳过 `api-request`、`api-request-blob`、`api-request-shape`、`attachment`、`last-prompt`、`mode`、`permission-mode`、`atis-latch`、`tools-used`、`queue-operation`、`file-history-delta`、`cost-state`、`progress`、`custom-title`、`agent-name`、`pr-link`、`compact_boundary` 与 `microcompact_boundary` 根类型，保持 `user`、`assistant`、`response_item`、`file-history-snapshot` 及 Pi `message` 解析不受影响。
+- **Web 附件缩略图安全读取通道（`terminal.read_attachment`）**：
+  - 新增 `file_read_attachment_image` Tauri 命令与 `terminal.read_attachment` Web 能力/操作：严格校验单段安全图片文件名（拒绝 `/`、`\`、`..`、控制字符、超长名与非图片扩展名），通过既有附件目录查找与规范父目录/符号链接检查阻止路径越界（不隐式新建缺失目录），并将操作接入 `reads` 并发通道；旧主机未注册该能力或附件超过 2 天保留期清理后安全回退，不影响基础对话使用。
+- **Antigravity (AGY) 风格 Tap 输入框与对话界面升级**：
+  - **输入框附件体验（`Composer` / `SessionView`）**：粘贴或上传的图片在输入栏上方以 56×56 横向缩略图条呈现（不再把 `C:\...\attachments\...` 等原始主机路径插入文本框），支持即时本地预览（会话内 64 项 LRU 内存缓存 + `URL.createObjectURL`/`FileReader` 并在移除/发送/卸载时释放）、上传转圈状态、悬停/聚焦/触屏可及的 `×` 移除、点击缩略图灯箱预览、工具栏一键图片上传按钮，以及「仅发图」或「图文混发」（仅发送成功时清空草稿与待发附件并更新 `onPresence`）。
+  - **AGY 对话呈现与实时反馈（`Conversation` / `ImageLightbox`）**：用户提问升级为带轻量化浮层底色与描边的 AGY 卡片（`zh-CN`/`en-US` 及浅/深双主题自适应），自动剥离已知宿主附件路径并展示可点击缩略图画廊（失败或无能力时回退为干净的文件名徽标，不泄露原始路径）、灯箱大图查看（固定遮罩 + `Escape`/点击遮罩/关闭按钮，遵循 Tap 弹层栈，不使用 `<dialog>.showModal()` 或 `inert`）与静默「复制提问」按钮；发送后立即在最新轮次下方（含首条消息尚未落盘时）展示实时「正在思考…」/当前活跃步骤摘要与转圈反馈，随回复到达或 15 秒空闲自动清除；「执行过程」重塑为结构化 AGY 折叠卡（状态图标/转圈、步骤计数、模型胶囊、耗时与内联 `+N −M` 摘要）与清晰时间轴。
+
+### Tap Web CLI 架构解耦、发送中断融合、20 MiB 文件上传与模型切换
+
+- **Web 端统一 CLI 适配器注册架构、中断去泡与跨端执行态同步**：
+  - 新增 `apps/web-tap/src/cliAdapters/`（`types.ts`、`claude.ts`、`codex.ts`、`generic.ts`、`index.ts`），通过 `getCliAdapter` / `registerCliAdapter` / `unregisterCliAdapter` / `listCliAdapters` 统一收口 Claude Code、Codex 与通用终端的显示名、图标键、Skill 前缀（`/` 与 `$`）、中断字节（`\x1b` / `\x03`）、中断标记匹配、运行期 `model(effort)` 解析与 `/model`/`/effort` 命令构造，并重构 `format.ts`、`turns.ts`、`completion.ts`、`useComposerCompletion.ts`、`Sidebar.tsx`、`AgentIcon.tsx`、`Conversation.tsx` 与 `SessionView.tsx` 对接适配器，方便后续接入新 CLI。
+  - 修复中断后残留「正在思考…」与孤立中断气泡：`turns.ts`（`groupTurns` / `stableTurns`）将 `[Request interrupted by user]`、`[Request interrupted by user for tool use]` 与 `<turn_aborted>` 折叠至所属（或首条）轮次，不再生成虚假用户提问气泡；`Conversation.tsx` 渲染安静的 `.tap-turn-interrupted`（`已由用户中断` / `Interrupted by user`）状态胶囊，并在收到 `interruptedAt`、日志中断标记或已落定 `TerminalStatus.activity` 时立即清除 `awaitingResponse` / `flowing` / `.tap-turn-live`（附 2.5 秒防回显抑制窗，同时向 `SessionView` 上报 `onBusyChange` 与 `onRuntimeModelChange`）。
+  - 跨端同步实时执行状态：`crates/web-protocol`（`TerminalStatus.activity`）、`apps/server`（`ws.rs` / `api.rs`）、桌面桥接（`web_device.rs`、`web_daemon.rs`、`useWebDeviceBridge.ts`）与 Tap `useWorkspace.ts` 统一透传 `idle | running | attention | done | failed`，让 Tap 在切回会话或页面重连后也能准确识别 CLI 运行中/结束状态。
+- **输入框交互升级与 20 MiB 统一文件上传通道**：
+  - 发送/中断位融合：移除左下角独立「中断」按钮与分隔线，在右下角 `.tap-composer-send` 统一承接——CLI 执行中且草稿/待发附件为空时主按钮变形为红色可点中断钮（`.tap-send.is-stop`，即使正在上传附件也不阻塞中断）；有待发输入时保留主发送钮并在其左侧显示紧凑中断钮（`.tap-send-stop`）。
+  - 统一 20 MiB 文件上传与渲染：工具栏与 `+` 菜单改为 `Paperclip`「上传文件」，支持多选、文本域及 `Terminal.tsx` 内粘贴任意文件（`clipboardFiles`）、以及整个输入卡拖放高亮上传（`.is-dragging`），校验 20 MiB 上限并按类型分别展示 56×56 图片缩略图（灯箱预览）或 `.tap-composer-file-chip` 文件芯片（文件名 + 格式化大小 + 移除）；对话 `UserBubble` 自动剥离通用文件附件路径并区分展示图片画廊或 `.tap-attachment-pill.is-file` 文件徽标。
+  - 20 MiB 临时中转通道：服务端 `apps/server/src/attachments.rs`（`AttachmentStore`，单文件 20 MiB / 总缓存 100 MiB / 最多 32 个 / 5 分钟 TTL）新增独立挂载于 1 MiB 操作限制之外的 `POST /api/attachments/upload`（严格校验源站、登录态、设备归属及单段安全文件名）与 Bearer 设备鉴权、一次性下载即删的 `GET /api/device/attachments/{uploadId}`；桌面端新增 `web_device_download_staged_attachment` 与 `terminal.attach_file` 能力/操作，保留既有 1 MiB `/operations` 限制、旧主机图片回退（`terminal.attach_image`）及旧主机非图片上传升级提示（`fileUploadUpgradeRequired`）。
+- **AGY 风格模型与思考强度切换**：
+  - 后端安全发现：`src-tauri/src/features/agents/model_catalog.rs`（`agent_model_catalog_read`）与 `src/features/terminal/lib/webTerminalModels.ts`（`executeTerminalModels`）通过 `terminal.models` 能力按严格白名单只读读取本机或 WSL 会话配置——Claude 读取 `settings.json` / `settings.local.json`、`modelPicker.options`、`modelSettings` 与 `env.CLAUDE_CODE_MODEL_CAPABILITIES`（支持 `[1m]` 等后缀匹配与默认别名回退）；Codex 读取 `config.toml`、`model_catalog_json`（严格规范 `CODEX_HOME` 边界 containment，拒绝 `..`、越界文件与符号链接逃逸）及 `models_cache.json` 回退；上限 100 项、过滤控制字符/换行、对 SSH/不支持工具返回 `unsupported` 并在 `await` 后重新校验会话绑定，绝不导出 Token、API Key、Base URL、请求头或无关环境变量。
+  - 前端模型/推理强度控制：新增 `useSessionModels.ts` 与 `ModelControls.tsx`，在工具栏渲染紧凑模型与推理强度胶囊及遵循 Tap 弹层栈的向上浮层（不使用 `<dialog>.showModal()` 或 `inert`，超过 6 项提供搜索过滤，支持自定义模型 ID 应用、`runtimeModel` 与乐观状态对账、执行中自动禁用），选中后直接向原生 PTY 发送 `/model` 或 `/effort` 而不误触发「正在思考…」，并在 `zh-CN`/`en-US` 与浅/深双主题下完整生效。
+
+### Tap Web 新建会话模型发现放开、启动态修正与项目导航重塑
+
+- **未绑定/新建会话模型目录放开与 Claude 别名解析**：
+  - `src-tauri/src/features/agents/model_catalog.rs` 新增专用 `validate_model_catalog_request` 校验（放行空 `cli_session_id`，继续严格校验 `terminal_session_id`、非空 `cli_session_id` 长度与控制字符、`cwd`、`launch_args`、`config_root` 及环境字段），`src/features/terminal/lib/webTerminalModels.ts` 移除 `cliSessionId` 前置拒绝并在 `await` 后基于稳定身份字段（`terminalSessionId`、`agent`、`environment`、`cwd`、`configRoot`、`wslDistroName`）重校验会话上下文，使新建或未绑定会话即可直接发现模型与思考强度。
+  - `build_claude_catalog` 仅读取白名单允许的 `env.ANTHROPIC_DEFAULT_{OPUS,SONNET,HAIKU}_MODEL`（`settings.local.json` 覆盖 `settings.json`，绝不读取或导出凭据及其他环境变量），将 `"opus"` / `"sonnet"` / `"haiku"` 别名解析为 `modelPicker.options` 中的具体模型 ID 并同时按解析后 ID 与原始别名保留每模型默认思考强度；`ModelControls.tsx` 模型弹窗新增顶部自动刷新与手动刷新按钮（`RefreshCw`），明确区分加载中（`modelCatalogLoading`）、旧主机缺少 `terminal.models` 能力（`modelCatalogNeedsHostUpdate`）与读取失败重试提示（`modelCatalogRetryHint`）。
+- **修复新建/空闲会话启动输出误显示红色停止钮**：
+  - 修复 `Conversation.tsx` 中 `conversationBusy` 因独立包含 `|| flowing` 导致新建会话收到 CLI 启动横幅、Resize 重绘或普通 PTY 输出时误亮红色「停止」钮并禁用模型/强度选择器的问题：`conversationBusy` 现收紧为 `hostActivity === "running" || awaitingResponse || (openTurn && flowing && !settledHost)`（`openTurn` 仅当末轮存在 `prompt` 且尚无 `answer` 与 `interrupted` 时成立）。
+- **左侧项目树交互修复、快捷启动器与工作区启动台**：
+  - `projectTree.ts` 与 `Sidebar.tsx` 移除隐藏单会话折叠箭头的 `isDirectSingleSession` 逻辑，新增 `flattenProjectNodes` 与 `sessionDisplayLabels`：0 会话且无 Worktree 的空闲项目不显示假箭头（`.tap-folder-indent` 占位）、点击项目行直接启动会话；有 ≥1 个会话或 Worktree 的项目永久保留独立可点 `.tap-folder-caret`（`<ChevronRight />`）折叠箭头、`#1`/`#2` 多会话编号、`.is-live` 运行脉搏、同项目 `+` 并发新建与二次内联确认 `×` 关闭（`.tap-row-end.is-confirm`，同步覆盖顶部「运行中」区）及未启动 Worktree 快捷行。
+  - `Settings.tsx` 中的 `NewSession` 升级为带置顶搜索框（过滤分组/项目/路径/Worktree，支持 `ArrowUp`/`ArrowDown` + `Enter` 启动）、CLI 筛选胶囊（`全部` / `Claude` / `Codex` / `终端`）、运行计数徽标与可点击 Worktree 分支胶囊的快速启动器；`App.tsx` 未选中会话时展示运行中快捷恢复卡、最多 6 个非 SSH 快速启动项目卡与「浏览全部项目…」入口；`SessionHeader.tsx` 顶栏 `⋯` 菜单新增「在此项目新建会话」。
+
 ## [V1.5.4] - 2026-11-30
 
 ### 远程连接配置体验简化

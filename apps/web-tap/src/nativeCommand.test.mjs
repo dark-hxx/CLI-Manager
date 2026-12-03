@@ -28,6 +28,7 @@ function setup() {
       this.buffer = { active: { cursorX: 90, cursorY: 35 } };
     }
     loadAddon() {} open() {} dispose() {} focus() {} blur() {}
+    resize(cols, rows) { this.cols = cols; this.rows = rows; }
     onData = disposable; onBinary = disposable;
     onRender(fn) { this.render = fn; return { dispose: () => { this.render = null; } }; }
   }
@@ -38,7 +39,10 @@ function setup() {
       target.current = create(); return () => { target.current = null; };
     }, deps) },
     "react-dom": { flushSync: (fn) => fn() }, "@xterm/xterm": { Terminal: FakeTerminal },
-    "@xterm/addon-fit": { FitAddon: class { proposeDimensions() { return { cols: 120, rows: 40 }; } } },
+    "@xterm/addon-fit": { FitAddon: class {
+      proposeDimensions() { return { cols: 168, rows: 46 }; }
+      fit() { if (term) { term.cols = 168; term.rows = 46; } }
+    } },
     "@xterm/addon-web-links": { WebLinksAddon: class {} },
     "@xterm/xterm/css/xterm.css": {},
     "../../../src/shared/lib/terminalKeyboardProtocol": keyboard,
@@ -61,9 +65,11 @@ function setup() {
   h.mount(() => Terminal(props));
   assert.equal(ref.current.command("/"), false, "no input before renderer is ready");
   nodes(h.value).find((node) => node.props?.className === "tap-terminal-screen").props.ref.current = host;
-  host.addEventListener = noop; host.removeEventListener = noop;
+  const hostListeners = new Map();
+  host.addEventListener = (name, fn) => hostListeners.set(name, fn);
+  host.removeEventListener = (name) => hostListeners.delete(name);
   props.stream = stream(); h.render(); flush();
-  return { h, ref, props, bytes, resize, host, flush, get term() { return term; }, breakRenderer: () => chunkHandler({}) };
+  return { h, ref, props, bytes, resize, host, hostListeners, flush, get term() { return term; }, breakRenderer: () => chunkHandler({}) };
 }
 
 test("production terminal writes a native prefix once, without paste wrappers or submission", () => {
@@ -89,4 +95,47 @@ test("embedded native menu reveals an offscreen prompt without changing the desk
   assert.equal(f.host.scrollTop, 0); assert.equal(f.host.scrollLeft, 0);
   f.props.nativeMenu = false; f.h.render(); f.flush(); assert.equal(typeof f.term.render, "function");
   f.h.dispose(); assert.equal(f.term.render, null);
+});
+
+test("terminal adapts to web size when controlMode switches to web and sends explicit claims on toggle", () => {
+  const f = setup();
+  assert.deepEqual(f.resize, []);
+  // Desktop loses focus -> bridge switches controlMode to "web"
+  f.props.state = { controlMode: "web", cols: 120, rows: 40 };
+  f.h.render(); f.flush();
+  assert.deepEqual(f.resize, [[168, 46]]);
+  // User manually switches back to "Follow desktop" -> claims "desktop"
+  f.ref.current.toggleSizeOwner();
+  f.h.render(); f.flush();
+  assert.deepEqual(f.resize.at(-1), [168, 46, "desktop"]);
+  // User switches back to "Fit browser" -> claims "web"
+  f.ref.current.toggleSizeOwner();
+  f.h.render(); f.flush();
+  assert.equal(f.resize.at(-1)[2], "web");
+  f.h.dispose();
+});
+
+test("terminal intercepts clipboard image paste and writes bracketed path without touching text paste", async () => {
+  const f = setup();
+  const uploaded = [];
+  f.props.onImage = async (file) => { uploaded.push(file); return "'/tmp/web-shot.png'"; };
+  f.h.render();
+  const onPaste = f.hostListeners.get("paste");
+  assert.equal(typeof onPaste, "function");
+
+  const textPaste = { clipboardData: { items: [{ kind: "string", type: "text/plain", getAsFile: () => null }], files: [] },
+    preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } };
+  onPaste(textPaste);
+  assert.equal(textPaste.prevented, undefined);
+
+  const file = { name: "shot.png", type: "image/png" };
+  const imagePaste = { clipboardData: { items: [{ kind: "file", type: "image/png", getAsFile: () => file }], files: [file] },
+    preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } };
+  onPaste(imagePaste);
+  await f.h.settle();
+  assert.equal(imagePaste.prevented, true);
+  assert.equal(imagePaste.stopped, true);
+  assert.deepEqual(uploaded, [file]);
+  assert.deepEqual(f.bytes, ["\x1b[200~'/tmp/web-shot.png'\x1b[201~"]);
+  f.h.dispose();
 });

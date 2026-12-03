@@ -9,6 +9,8 @@ import * as tools from "./tools.ts";
 import * as chatFind from "./chatFind.ts";
 import * as rail from "./rail.ts";
 import * as chatScroll from "./chatScroll.ts";
+import * as attachments from "./attachments.ts";
+import * as cliAdapters from "./cliAdapters/index.ts";
 import { hookHarness, loadModule, nodes, textContent } from "../tests/reactHarness.mjs";
 
 const deps = (react) => ({
@@ -16,6 +18,8 @@ const deps = (react) => ({
   "./turns": { groupTurns, stableTurns, mergeTranscript }, "./format": format, "./i18n": { fill }, "./ConversationCodeBlock": {},
   "./ConversationActivity": { ConversationActivity: "Activity" }, "./ConversationStep": { ConversationStep: "Step" },
   "./tools": tools, "./chatFind": chatFind, "./rail": rail, "./chatScroll": chatScroll, "./ConversationTurnRail": { TurnRail: "TurnRail" },
+  "./attachments": attachments, "./ImageLightbox": { ImageLightbox: "ImageLightbox" },
+  "./cliAdapters/index.ts": cliAdapters,
   "./ChatSearch": { SearchProvider: "SearchProvider", useChatSearch: () => ({ hits: null, bar: null, button: null, layer: null }) },
 });
 const part = (id, kind, text, extra = {}) => ({ id, kind, text, ...extra });

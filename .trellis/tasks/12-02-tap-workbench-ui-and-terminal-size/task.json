@@ -1,0 +1,12 @@
+{
+  "id": "tap-workbench-ui-and-terminal-size",
+  "name": "tap-workbench-ui-and-terminal-size",
+  "title": "Tap Workbench UI Overhaul & Terminal Size Ownership",
+  "description": "优化 Tap Web 工作台杂乱无序的界面结构（左侧栏运行中置顶/去重/反套娃/可收起、顶栏与底栏精简、桌面终端模式紧凑输入栏、对话页浮标与表格秩序），并实现聚焦感知 + 手动可切换的终端宽度脱离桌面窗口与镜像居中画布。",
+  "status": "completed",
+  "dev_type": "fullstack",
+  "scope": "web-tap, web-protocol, web-server, web-device, terminal, i18n, docs",
+  "createdAt": "2026-12-02",
+  "branch": "master",
+  "base_branch": "master"
+}

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { Language } from "./i18n";
 
 export type ViewMode = "chat" | "terminal";
+export type TerminalSizeMode = "auto" | "web" | "desktop";
 export type Preferences = {
   theme: "light" | "dark" | "system";
   language: Language;
@@ -13,6 +14,12 @@ export type Preferences = {
   view?: ViewMode;
   /** Show the native key strip in terminal view; undefined follows the device default. */
   keys?: boolean;
+  /** Desktop sidebar visibility; undefined defaults to open. */
+  sidebarOpen?: boolean;
+  /** Terminal grid size ownership mode; undefined defaults to auto on desktop, desktop on touch. */
+  terminalSize?: TerminalSizeMode;
+  /** Desktop terminal view bottom composer visibility; undefined defaults to compact bar. */
+  terminalComposerOpen?: boolean;
 };
 
 const KEY = "cli-manager.tap.preferences";
@@ -32,6 +39,9 @@ export function resolved(prefs: Preferences) {
     chatSize: prefs.chatSize ?? (coarse ? 14 : 15),
     view: prefs.view ?? (coarse ? "chat" : "terminal") as ViewMode,
     keys: prefs.keys ?? coarse,
+    sidebarOpen: prefs.sidebarOpen ?? true,
+    terminalSize: prefs.terminalSize ?? (coarse ? "desktop" : "auto") as TerminalSizeMode,
+    terminalComposerOpen: prefs.terminalComposerOpen ?? false,
   };
 }
 
@@ -47,6 +57,10 @@ export function usePreferences() {
       chatSize: clamp(saved.chatSize, CHAT_SIZES),
       view: saved.view === "chat" || saved.view === "terminal" ? saved.view : undefined,
       keys: typeof saved.keys === "boolean" ? saved.keys : undefined,
+      sidebarOpen: typeof saved.sidebarOpen === "boolean" ? saved.sidebarOpen : undefined,
+      terminalSize: saved.terminalSize === "auto" || saved.terminalSize === "web" || saved.terminalSize === "desktop"
+        ? saved.terminalSize : undefined,
+      terminalComposerOpen: typeof saved.terminalComposerOpen === "boolean" ? saved.terminalComposerOpen : undefined,
     };
   });
   const [phone, setPhone] = useState(() => matchMedia(PHONE_QUERY).matches);

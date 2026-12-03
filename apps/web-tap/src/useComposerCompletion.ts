@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
+import { getCliAdapter } from "./cliAdapters/index.ts";
 import { completionToken, fileItems, fileReference, fileRequest, replaceCompletion, skillItems,
   type CompletionItem } from "./completion.ts";
 import type { JsonObject, JsonValue } from "./protocol";
@@ -16,7 +17,7 @@ export function useComposerCompletion({ context, scope, text, caret, enabled, on
   onReplace: (text: string, caret: number) => void;
 }) {
   const id = useId();
-  const token = enabled && context?.enabled && ["claude", "codex"].includes(context.source)
+  const token = enabled && context?.enabled && getCliAdapter(context.source).supportsSkills
     ? completionToken(text, ...caret) : null;
   const draftIdentity = JSON.stringify([scope, context?.source, context?.projectId, context?.worktreeId, context?.sessionId, token, text]);
   // A repeated draft starts a new interaction. Old dismissals, selections and callbacks cannot revive.

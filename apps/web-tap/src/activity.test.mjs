@@ -7,6 +7,8 @@ import { translator, fill } from "./i18n.ts";
 import * as format from "./format.ts";
 import * as tools from "./tools.ts";
 import * as chatFind from "./chatFind.ts";
+import * as attachments from "./attachments.ts";
+import * as cliAdapters from "./cliAdapters/index.ts";
 import { hookHarness, loadModule, nodes, textContent } from "../tests/reactHarness.mjs";
 
 const part = (id, kind, text, extra = {}) => ({ id, kind, text, ...extra });
@@ -99,6 +101,8 @@ test("the process group does not auto-expand during live output or after complet
     "./ConversationCodeBlock": {}, "./ConversationActivity": { ConversationActivity: "Activity" },
     // TurnView 用到步驟摘要與搜尋比對；其餘新模組只在 Conversation 本身使用。
     "./tools": tools, "./chatFind": chatFind, "./ConversationStep": { ConversationStep: "Step" },
+    "./attachments": attachments, "./ImageLightbox": { ImageLightbox: "ImageLightbox" },
+    "./cliAdapters/index.ts": cliAdapters,
     "./ChatSearch": {}, "./ConversationTurnRail": {}, "./rail": {}, "./chatScroll": {},
   }, {}, ["TurnView"]);
   let live = true;

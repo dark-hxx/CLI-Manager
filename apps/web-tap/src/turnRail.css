@@ -1,6 +1,6 @@
 /* 對話右側的跳轉點（參考 ChatGPT 網頁版）：每一輪的提問一條短橫線，讀到的那條加深加長；
    電腦上滑過在左邊展開提問清單。移植自 Tap-Code 的 turnRail.css。 */
-.tap-turn-rail { position: absolute; top: 50%; right: 6px; z-index: 3; translate: 0 -50%; }
+.tap-turn-rail { position: absolute; top: 50%; right: 10px; z-index: 3; translate: 0 -50%; }
 .tap-turn-rail.is-tight { display: none; }
 .tap-turn-ticks { display: flex; flex-direction: column; align-items: flex-end; padding: 8px 0 8px 12px; }
 .tap-turn-tick { display: grid; place-items: center end; width: 26px; height: 8px; padding: 0 4px 0 0; cursor: pointer; }

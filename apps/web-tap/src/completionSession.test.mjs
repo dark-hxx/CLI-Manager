@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { translator } from "./i18n.ts";
 import * as format from "./format.ts";
+import * as attachments from "./attachments.ts";
+import * as cliAdapters from "./cliAdapters/index.ts";
 import { deferred, hookHarness, loadModule, nodes } from "../tests/reactHarness.mjs";
 
 function setup(strictEffects = false) {
@@ -11,11 +13,18 @@ function setup(strictEffects = false) {
       if (strictEffects) effect()?.();
       return effect();
     }, deps) }, "react-dom": { flushSync: (run) => run() },
-    "./Terminal": { Terminal: "Terminal" }, "./Composer": { Composer: "Composer" }, "./KeyBar": { KeyBar: "KeyBar" },
-    "./SessionHeader": { SessionHeader: "Header" }, "./Dock": { DockStatus: "Dock" },
+    "./Terminal": { Terminal: "Terminal" }, "./Composer": { Composer: "Composer", MAX_ATTACHMENT_BYTES: 20 * 1024 * 1024 },
+    "./KeyBar": { KeyBar: "KeyBar" }, "./SessionHeader": { SessionHeader: "Header" },
+    "./Dock": { DockStatus: "Dock", TerminalCompactBar: "CompactBar" },
+    "./ModelControls": { ModelControls: "ModelControls" },
+    "./useSessionModels": { useSessionModels: () => ({ supported: false, canListModels: false, effortSupported: false, canSwitchEffort: false, loading: false, switching: false, catalogAvailable: false, currentModel: "", currentEffort: "", models: [], availableEfforts: [], switchModel: async () => false, switchEffort: async () => false, refresh() {} }) },
+    "./cliAdapters/index.ts": cliAdapters,
+    "./protocol": { api: { uploadAttachment: async () => ({ uploadId: "u", fileName: "f", sizeBytes: 1 }) } },
+    "./input": { isImageFile: (file) => Boolean(file?.type?.startsWith("image/") || /\.(png|jpe?g|webp|gif|bmp)$/i.test(file?.name ?? "")) },
     "./git": { gitKey: () => "git", useGit: () => ({ summary: null, refresh() {} }) }, "./format": format,
+    "./attachments": attachments,
     "../../../src/shared/lib/webImageUpload": {},
-    "./preferences": { resolved: (prefs) => ({ view: "chat", fontSize: 13, chatSize: 15, keys: true, ...prefs }), TERMINAL_SIZES: { min: 9, max: 22 } },
+    "./preferences": { resolved: (prefs) => ({ view: "chat", fontSize: 13, chatSize: 15, keys: true, terminalSize: "auto", terminalComposerOpen: false, sidebarOpen: true, ...prefs }), TERMINAL_SIZES: { min: 9, max: 22 } },
   }, { setTimeout: () => 1, clearTimeout() {} });
   const model = { workspace: {
     terminals: [{ sessionId: "pty-a", projectId: "p", worktreeId: "wt" }],

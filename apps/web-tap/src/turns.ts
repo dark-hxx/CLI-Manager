@@ -1,3 +1,4 @@
+import { getCliAdapter, listCliAdapters } from "./cliAdapters/index.ts";
 import type { TranscriptMessage } from "./protocol";
 
 export type Turn = {
@@ -8,6 +9,12 @@ export type Turn = {
   answer?: TranscriptMessage;
   /** Elapsed time from the prompt to the final answer, when both carry timestamps. */
   elapsed?: number;
+  interrupted?: boolean;
+  interruptMessage?: TranscriptMessage;
+};
+
+export type TurnOptions = {
+  source?: string | null;
 };
 
 const time = (message?: TranscriptMessage) => {
@@ -15,22 +22,35 @@ const time = (message?: TranscriptMessage) => {
   return Number.isFinite(value) ? value : undefined;
 };
 
-const sources = new WeakMap<Turn, TranscriptMessage[]>();
+function isInterruptUserMessage(message: TranscriptMessage, source?: string | null): boolean {
+  if (message.role !== "user") return false;
+  if (source !== undefined) return getCliAdapter(source).isInterruptMessage(message);
+  return listCliAdapters().some((adapter) => adapter.isInterruptMessage(message));
+}
+
+const sources = new WeakMap<Turn, { messages: TranscriptMessage[]; source?: string | null }>();
 
 /** Rebuild only changed turns; source identity is stable after page reconciliation. */
-export function stableTurns(messages: TranscriptMessage[], previous: Turn[]): Turn[] {
+export function stableTurns(messages: TranscriptMessage[], previous: Turn[], options?: TurnOptions): Turn[] {
+  const source = options?.source;
   const old = new Map(previous.map((turn) => [turn.key, turn]));
   const segments: TranscriptMessage[][] = [];
   for (const message of messages) {
-    if (!segments.length || (message.role === "user" && message.text.trim())) segments.push([]);
+    const startsTurn = message.role === "user" && Boolean(message.text.trim()) && !isInterruptUserMessage(message, source);
+    if (!segments.length || startsTurn) segments.push([]);
     segments.at(-1)!.push(message);
   }
   const next = segments.map((segment) => {
     const cached = old.get(segment[0]!.id);
     const before = cached && sources.get(cached);
-    if (before?.length === segment.length && before.every((message, index) => message === segment[index])) return cached!;
-    const turn = groupTurns(segment)[0]!;
-    sources.set(turn, segment);
+    if (
+      before &&
+      before.source === source &&
+      before.messages.length === segment.length &&
+      before.messages.every((message, index) => message === segment[index])
+    ) return cached!;
+    const turn = groupTurns(segment, options)[0]!;
+    sources.set(turn, { messages: segment, source });
     return turn;
   });
   return next.length === previous.length && next.every((turn, index) => turn === previous[index]) ? previous : next;
@@ -48,7 +68,8 @@ export function mergeTranscript(old: TranscriptMessage[], page: { messages: Tran
 }
 
 /** Tool results never start a user turn; pair tools only by an explicit call ID. */
-export function groupTurns(messages: TranscriptMessage[]): Turn[] {
+export function groupTurns(messages: TranscriptMessage[], options?: TurnOptions): Turn[] {
+  const source = options?.source;
   const turns: Turn[] = [];
   let current: Turn | undefined;
   let replies: TranscriptMessage[] = [];
@@ -64,7 +85,8 @@ export function groupTurns(messages: TranscriptMessage[]): Turn[] {
     turns.push(current);
   };
   for (const message of messages) {
-    const prompt = message.role === "user" && Boolean(message.text.trim());
+    const interrupt = isInterruptUserMessage(message, source);
+    const prompt = !interrupt && message.role === "user" && Boolean(message.text.trim());
     if (prompt) {
       close();
       current = { key: message.id, prompt: message, steps: [] };
@@ -72,6 +94,11 @@ export function groupTurns(messages: TranscriptMessage[]): Turn[] {
       calls = new Map();
     }
     if (!current) current = { key: message.id, steps: [] };
+    if (interrupt) {
+      current.interrupted = true;
+      current.interruptMessage = message;
+      continue;
+    }
     const parts = message.parts ?? [];
     let textIndex = -1;
     parts.forEach((part, index) => { if (part.kind === "text") textIndex = index; });

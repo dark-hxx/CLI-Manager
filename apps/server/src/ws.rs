@@ -294,8 +294,14 @@ fn valid_terminal_command(command: &TerminalCommand) -> bool {
         TerminalCommand::Input { data, .. } => {
             !data.is_empty() && data.len() <= MAX_TERMINAL_DATA_BYTES
         }
-        TerminalCommand::Resize { cols, rows, .. } => {
-            (2..=500).contains(cols) && (1..=300).contains(rows)
+        TerminalCommand::Resize {
+            cols, rows, claim, ..
+        } => {
+            (2..=500).contains(cols)
+                && (1..=300).contains(rows)
+                && claim
+                    .as_deref()
+                    .is_none_or(|value| value == "web" || value == "desktop")
         }
         _ => true,
     }
@@ -764,7 +770,7 @@ async fn handle_device_socket(mut socket: WebSocket, state: AppState) {
                                     user_id: owner_id.to_string(),
                                     frame: BrowserSocketFrame::TerminalStatus {
                                         device_id: device_id.clone(), session_id, status: "error".into(), exit_code: None, control_mode: None,
-                                        cols: None, rows: None,
+                                        cols: None, rows: None, activity: None,
                                     },
                                 });
                             }
@@ -776,7 +782,7 @@ async fn handle_device_socket(mut socket: WebSocket, state: AppState) {
                             frame: BrowserSocketFrame::TerminalOutput { device_id: device_id.clone(), session_id, sequence, frames },
                         });
                     }
-                    DeviceToServerFrame::TerminalStatus { session_id, status, exit_code, control_mode, cols, rows } => {
+                    DeviceToServerFrame::TerminalStatus { session_id, status, exit_code, control_mode, cols, rows, activity } => {
                         let Some(owner_id) = user_id.as_deref() else { continue; };
                         let valid_control_mode = control_mode
                             .as_deref()
@@ -786,10 +792,18 @@ async fn handle_device_socket(mut socket: WebSocket, state: AppState) {
                             (Some(cols), Some(rows)) => (2..=500).contains(&cols) && (1..=300).contains(&rows),
                             _ => false,
                         };
-                        if session_id.is_empty() || session_id.len() > 128 || !valid_control_mode || !valid_geometry || !matches!(status.as_str(), "running" | "exited" | "error") { continue; }
+                        if session_id.is_empty()
+                            || session_id.len() > 128
+                            || !valid_control_mode
+                            || !valid_geometry
+                            || !valid_terminal_activity(activity.as_deref())
+                            || !matches!(status.as_str(), "running" | "exited" | "error")
+                        {
+                            continue;
+                        }
                         state.registry.broadcast_browser(crate::registry::BrowserBroadcast {
                             user_id: owner_id.to_string(),
-                            frame: BrowserSocketFrame::TerminalStatus { device_id: device_id.clone(), session_id, status, exit_code, control_mode, cols, rows },
+                            frame: BrowserSocketFrame::TerminalStatus { device_id: device_id.clone(), session_id, status, exit_code, control_mode, cols, rows, activity },
                         });
                     }
                     DeviceToServerFrame::OperationAccepted { operation_id } => {
@@ -1241,6 +1255,10 @@ where
     }
 }
 
+fn valid_terminal_activity(activity: Option<&str>) -> bool {
+    activity.is_none_or(|value| matches!(value, "idle" | "running" | "attention" | "done" | "failed"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1390,11 +1408,31 @@ mod tests {
             session_id: "terminal-1".into(),
             cols: 1,
             rows: 24,
+            claim: None,
         }));
         assert!(valid_terminal_command(&TerminalCommand::Resize {
             session_id: "terminal-1".into(),
             cols: 120,
             rows: 36,
+            claim: None,
+        }));
+        assert!(valid_terminal_command(&TerminalCommand::Resize {
+            session_id: "terminal-1".into(),
+            cols: 120,
+            rows: 36,
+            claim: Some("web".into()),
+        }));
+        assert!(valid_terminal_command(&TerminalCommand::Resize {
+            session_id: "terminal-1".into(),
+            cols: 120,
+            rows: 36,
+            claim: Some("desktop".into()),
+        }));
+        assert!(!valid_terminal_command(&TerminalCommand::Resize {
+            session_id: "terminal-1".into(),
+            cols: 120,
+            rows: 36,
+            claim: Some("other".into()),
         }));
     }
 
@@ -1456,6 +1494,16 @@ mod tests {
         let agent = snapshot.subagents[0].clone();
         snapshot.subagents = (0..5).map(|index| WorkspaceSubagentSummary { session_id: format!("child-{index}"), ..agent.clone() }).collect();
         assert!(validate_workspace_snapshot(&snapshot).is_err());
+    }
+
+    #[test]
+    fn terminal_activity_validation_accepts_known_states_only() {
+        for valid in [None, Some("idle"), Some("running"), Some("attention"), Some("done"), Some("failed")] {
+            assert!(valid_terminal_activity(valid));
+        }
+        for invalid in [Some(""), Some("busy"), Some("error"), Some("running\n")] {
+            assert!(!valid_terminal_activity(invalid));
+        }
     }
 
 }

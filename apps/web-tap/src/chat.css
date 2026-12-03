@@ -3,8 +3,18 @@
    命令輸出與原生終端一樣固定用深色底。 */
 
 /* 搜尋列在對話上方，內容往下讓；捲動區要 relative，標示色塊才能跟著內容捲動。 */
-.tap-chat-wrap { display: flex; flex-direction: column; --diff-add: var(--success); --diff-del: var(--danger); }
-:root[data-theme="dark"] .tap-chat-wrap { --diff-add: oklch(.78 .15 150); --diff-del: oklch(.74 .16 24); }
+.tap-chat-wrap {
+  display: flex; flex-direction: column; --diff-add: var(--success); --diff-del: var(--danger);
+  --prompt-bg: color-mix(in oklch, var(--brand) 5.5%, var(--surface));
+  --prompt-border: color-mix(in oklch, var(--brand) 18%, var(--border));
+  --process-bg: var(--surface);
+}
+:root[data-theme="dark"] .tap-chat-wrap {
+  --diff-add: oklch(.78 .15 150); --diff-del: oklch(.74 .16 24);
+  --prompt-bg: color-mix(in oklch, var(--brand) 9%, var(--muted));
+  --prompt-border: color-mix(in oklch, var(--brand) 22%, var(--border-strong));
+  --process-bg: var(--surface);
+}
 .tap-chat-wrap > .tap-chat { position: relative; flex: 1; min-height: 0; height: auto; }
 /* 對話裡的增刪行數跟差異用同一組顏色；深色時調亮，數字才讀得清楚。 */
 .tap-chat-wrap .tap-add { color: var(--diff-add); }
@@ -12,8 +22,12 @@
 /* 對話欄貼近右緣時（窄視窗、手機），頂端留出搜尋鈕的位置，第一則提問不被蓋住。 */
 @container session (max-width: 920px) { .tap-chat-wrap > .tap-chat { padding-top: 50px; } }
 
-/* 執行過程：小字的步驟軌跡，左邊一條細線把它和最終回答分開。 */
-.tap-process { gap: 2px; margin-left: 6px; padding-left: 10px; border-left: 1px solid var(--border); }
+/* 執行過程：收折進度容器內的時間軸與步驟軌跡。 */
+.tap-process {
+  gap: 2px; margin: 0 8px 8px 14px; padding: 6px 0 2px 10px;
+  border-left: 1.5px solid var(--border);
+  border-top: 1px solid color-mix(in oklch, var(--border) 65%, transparent);
+}
 .tap-process > .tap-message { margin: 6px 0 6px 4px; }
 .tap-process > .tap-truncated { padding: 4px; }
 
@@ -154,8 +168,8 @@
 .tap-chat-find-note { display: flex; align-items: center; gap: 4px; padding: 4px 2px 0; color: var(--muted-fg); font-size: 12px; }
 .tap-chat-find-note .tap-text-button { min-height: 26px; padding: 0 6px; font-size: 12px; }
 .tap-chat-find-open {
-  position: absolute; top: 10px; right: 14px; z-index: 3; display: grid; place-items: center; width: 32px; height: 32px;
-  border: 1px solid var(--border); border-radius: 50%; background: color-mix(in oklch, var(--bg) 82%, transparent); color: var(--muted-fg);
+  position: absolute; top: 12px; right: 16px; z-index: 3; display: grid; place-items: center; width: 32px; height: 32px;
+  border: 1px solid var(--border); border-radius: 9px; background: color-mix(in oklch, var(--bg) 82%, transparent); color: var(--muted-fg);
   -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); box-shadow: var(--shadow-float); transition: opacity 200ms, color 150ms;
 }
 .tap-chat-wrap.is-scrolling .tap-chat-find-open { opacity: 0; pointer-events: none; }
@@ -173,7 +187,7 @@
   .tap-chat-find-button:hover:not(:disabled) { background: var(--muted); color: var(--fg); }
 }
 @media (max-width: 767px), (pointer: coarse) and (max-height: 500px) {
-  .tap-process { margin-left: 2px; padding-left: 7px; }
+  .tap-process { margin: 0 6px 6px 8px; padding-left: 8px; }
   .tap-step-detail, .tap-process .tap-activity-body { margin-left: 6px; }
   .tap-step-dir { display: none; }
   .tap-chat-find { padding: 6px 10px; }
