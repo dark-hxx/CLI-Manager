@@ -15,6 +15,7 @@ export type CliAdapter = {
   readonly supportsSkills: boolean;
   readonly supportsModelSwitch: boolean;
   readonly supportsEffortSwitch: boolean;
+  readonly modelSwitchSetsEffort: boolean;
   readonly interruptBytes: string;
   readonly skillInvocationPrefix: "/" | "$";
   readonly defaultEfforts: readonly string[];

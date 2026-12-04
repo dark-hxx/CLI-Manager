@@ -28,6 +28,12 @@ pub struct AgentModelCatalogRequest {
     pub(super) ssh_consumer_id: Option<String>,
     #[serde(default)]
     pub(super) ssh_launch: Option<SshLaunchPlan>,
+    #[serde(default)]
+    pub(super) claude_settings_path: Option<String>,
+    #[serde(default)]
+    pub(super) codex_profile_name: Option<String>,
+    #[serde(default)]
+    pub(super) codex_config_overrides: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -39,6 +45,8 @@ pub struct ModelOption {
     pub description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub efforts: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_effort: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -96,6 +104,79 @@ impl ConfigReader {
                 root,
                 canonical_root,
             } => read_contained_wsl_file(distro, root, canonical_root.as_deref(), raw_path),
+        }
+    }
+
+    fn read_project_file(&self, cwd: &str, relative_path: &str) -> Option<String> {
+        let trimmed_cwd = cwd.trim();
+        if trimmed_cwd.is_empty()
+            || trimmed_cwd.len() > super::MAX_PATH_BYTES
+            || trimmed_cwd.contains(['\0', '\r', '\n'])
+        {
+            return None;
+        }
+        match self {
+            Self::Local { .. } => {
+                let canonical_cwd = fs::canonicalize(Path::new(trimmed_cwd)).ok()?;
+                if !canonical_cwd.is_dir() {
+                    return None;
+                }
+                read_contained_local_file(&canonical_cwd, relative_path)
+            }
+            #[cfg(target_os = "windows")]
+            Self::Wsl { distro, .. } => {
+                let linux_cwd = if let Some((_, linux)) = crate::wsl::parse_wsl_unc_path(trimmed_cwd) {
+                    linux
+                } else if let Some(linux) = crate::wsl::windows_path_to_wsl(trimmed_cwd) {
+                    linux
+                } else if trimmed_cwd.starts_with('/') {
+                    trimmed_cwd.to_string()
+                } else {
+                    return None;
+                };
+                let canonical_cwd = wsl_canonical_path(distro, &linux_cwd)?;
+                read_contained_wsl_file(distro, &linux_cwd, Some(&canonical_cwd), relative_path)
+            }
+        }
+    }
+
+    fn read_settings_override(&self, cwd: &str, raw_path: &str) -> Option<String> {
+        let trimmed = raw_path.trim();
+        if trimmed.is_empty()
+            || trimmed.len() > super::MAX_PATH_BYTES
+            || trimmed.contains(['\0', '\r', '\n'])
+            || has_parent_dir_segment(trimmed)
+            || !trimmed.to_ascii_lowercase().ends_with(".json")
+        {
+            return None;
+        }
+        match self {
+            Self::Local { .. } => {
+                let path = Path::new(trimmed);
+                let resolved = if path.is_absolute() {
+                    path.to_path_buf()
+                } else if !cwd.trim().is_empty() {
+                    Path::new(cwd.trim()).join(path)
+                } else {
+                    return None;
+                };
+                let canonical = fs::canonicalize(&resolved).ok()?;
+                read_bounded_local(&canonical)
+            }
+            #[cfg(target_os = "windows")]
+            Self::Wsl { distro, .. } => {
+                let linux_path = if let Some((_, linux)) = crate::wsl::parse_wsl_unc_path(trimmed) {
+                    linux
+                } else if let Some(linux) = crate::wsl::windows_path_to_wsl(trimmed) {
+                    linux
+                } else if trimmed.starts_with('/') {
+                    trimmed.to_string()
+                } else {
+                    return None;
+                };
+                let canonical = wsl_canonical_path(distro, &linux_path)?;
+                super::wsl_read_bounded(distro, &canonical, MAX_CONFIG_BYTES)
+            }
         }
     }
 }
@@ -401,8 +482,96 @@ fn claude_fallback_models() -> Vec<ModelOption> {
         label: label.to_string(),
         description: None,
         efforts: None,
+        default_effort: None,
     })
     .collect()
+}
+
+#[derive(Default)]
+struct ParsedLaunchArgs {
+    model: Option<String>,
+    settings_path: Option<String>,
+    profile_name: Option<String>,
+    config_overrides: Vec<String>,
+}
+
+fn split_launch_tokens(raw: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match quote {
+            Some(q) if ch == q => quote = None,
+            Some(_) => current.push(ch),
+            None if ch == '"' || ch == '\'' => quote = Some(ch),
+            None if ch.is_whitespace() => {
+                if !current.is_empty() {
+                    tokens.push(std::mem::take(&mut current));
+                }
+            }
+            None => current.push(ch),
+        }
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
+}
+
+fn parse_launch_args(raw: &str, agent: AgentKind) -> ParsedLaunchArgs {
+    let tokens = split_launch_tokens(raw);
+    let mut parsed = ParsedLaunchArgs::default();
+    let mut index = 0;
+    while let Some(token) = tokens.get(index) {
+        index += 1;
+        match token.as_str() {
+            "--model" | "-m" => {
+                if let Some(val) = tokens.get(index) {
+                    index += 1;
+                    parsed.model = clean_single_line(val, MAX_ID_BYTES);
+                }
+            }
+            "--settings" if agent == AgentKind::Claude => {
+                if let Some(val) = tokens.get(index) {
+                    index += 1;
+                    parsed.settings_path = clean_single_line(val, super::MAX_PATH_BYTES);
+                }
+            }
+            "--profile" | "-p" if agent == AgentKind::Codex => {
+                if let Some(val) = tokens.get(index) {
+                    index += 1;
+                    parsed.profile_name = clean_single_line(val, MAX_ID_BYTES);
+                }
+            }
+            "-c" | "--config" if agent == AgentKind::Codex => {
+                if let Some(val) = tokens.get(index) {
+                    index += 1;
+                    if !val.trim().is_empty() && parsed.config_overrides.len() < 64 {
+                        parsed.config_overrides.push(val.clone());
+                    }
+                }
+            }
+            other if other.starts_with("--model=") => {
+                parsed.model = clean_single_line(&other["--model=".len()..], MAX_ID_BYTES);
+            }
+            other if agent == AgentKind::Claude && other.starts_with("--settings=") => {
+                parsed.settings_path =
+                    clean_single_line(&other["--settings=".len()..], super::MAX_PATH_BYTES);
+            }
+            other if agent == AgentKind::Codex && other.starts_with("--profile=") => {
+                parsed.profile_name = clean_single_line(&other["--profile=".len()..], MAX_ID_BYTES);
+            }
+            other if agent == AgentKind::Codex && other.starts_with("--config=") => {
+                let val = &other["--config=".len()..];
+                if !val.trim().is_empty() && parsed.config_overrides.len() < 64 {
+                    parsed.config_overrides.push(val.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    parsed
 }
 
 fn parse_claude_capabilities(raw: &str) -> HashMap<String, Vec<String>> {
@@ -524,6 +693,7 @@ fn claude_picker_options(doc: &JsonValue) -> Vec<ModelOption> {
             label,
             description,
             efforts: None,
+            default_effort: None,
         });
         if models.len() >= MAX_MODELS {
             break;
@@ -550,31 +720,52 @@ fn claude_alias_env_key(alias: &str) -> Option<&'static str> {
     }
 }
 
-fn claude_alias_override(
-    local: Option<&JsonValue>,
-    base: Option<&JsonValue>,
-    alias: &str,
-) -> Option<String> {
+fn claude_alias_override(layers: &[&JsonValue], alias: &str) -> Option<String> {
     let env_key = claude_alias_env_key(alias)?;
-    let read_from = |doc: Option<&JsonValue>| -> Option<String> {
-        doc?.get("env")?
+    layers.iter().find_map(|doc| {
+        doc.get("env")?
             .get(env_key)?
             .as_str()
             .and_then(|value| clean_single_line(value, MAX_ID_BYTES))
-    };
-    read_from(local).or_else(|| read_from(base))
+    })
+}
+
+fn claude_raw_model_from_layers(layers: &[&JsonValue]) -> Option<String> {
+    // 优先取顶层非 "default" 的 model；若省略或为 "default"，回退读取 env.ANTHROPIC_MODEL。
+    let mut fallback_default = None;
+    for doc in layers {
+        if let Some(model) = doc
+            .get("model")
+            .and_then(JsonValue::as_str)
+            .and_then(|value| clean_single_line(value, MAX_ID_BYTES))
+        {
+            if !model.eq_ignore_ascii_case("default") {
+                return Some(model);
+            }
+            fallback_default.get_or_insert(model);
+        }
+        if let Some(env_model) = doc
+            .get("env")
+            .and_then(|env| env.get("ANTHROPIC_MODEL"))
+            .and_then(JsonValue::as_str)
+            .and_then(|value| clean_single_line(value, MAX_ID_BYTES))
+        {
+            return Some(env_model);
+        }
+    }
+    fallback_default
 }
 
 fn resolve_claude_current_model(
     raw_model: Option<String>,
-    local: Option<&JsonValue>,
-    base: Option<&JsonValue>,
+    layers: &[&JsonValue],
     models: &[ModelOption],
+    has_explicit_picker: bool,
 ) -> (Option<String>, Option<String>) {
     let Some(raw) = raw_model else {
         return (None, None);
     };
-    if let Some(resolved_id) = claude_alias_override(local, base, &raw) {
+    if let Some(resolved_id) = claude_alias_override(layers, &raw) {
         if let Some(matched) = models
             .iter()
             .find(|option| option.id == resolved_id)
@@ -585,6 +776,10 @@ fn resolve_claude_current_model(
             })
         {
             return (Some(matched.id.clone()), Some(raw));
+        }
+        // 未配置 modelPicker 时仍应解析 ANTHROPIC_DEFAULT_*_MODEL（如 DeepSeek 等自定义模型）。
+        if !has_explicit_picker {
+            return (Some(resolved_id), Some(raw));
         }
     }
     (Some(raw), None)
@@ -608,51 +803,77 @@ fn claude_effort_from_doc(
         })
 }
 
-fn build_claude_catalog(reader: &ConfigReader) -> AgentModelCatalog {
-    let base = parse_json_object(reader.read_root_file("settings.json"));
-    let local = parse_json_object(reader.read_root_file("settings.local.json"));
+fn build_claude_catalog(reader: &ConfigReader, request: &AgentModelCatalogRequest) -> AgentModelCatalog {
+    let launch = parse_launch_args(&request.core.launch_args, AgentKind::Claude);
+    let override_path = request
+        .claude_settings_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .or(launch.settings_path.as_deref());
 
-    let raw_current_model = local
-        .as_ref()
-        .and_then(|doc| doc.get("model").and_then(JsonValue::as_str))
-        .or_else(|| {
-            base.as_ref()
-                .and_then(|doc| doc.get("model").and_then(JsonValue::as_str))
-        })
-        .and_then(|value| clean_single_line(value, MAX_ID_BYTES));
-
-    let local_models = local.as_ref().map(claude_picker_options).unwrap_or_default();
-    let base_models = base.as_ref().map(claude_picker_options).unwrap_or_default();
-    let mut models = if !local_models.is_empty() {
-        local_models
-    } else if !base_models.is_empty() {
-        base_models
-    } else {
-        claude_fallback_models()
-    };
-
-    let (current_model, original_alias) = resolve_claude_current_model(
-        raw_current_model,
-        local.as_ref(),
-        base.as_ref(),
-        &models,
+    let override_doc = override_path
+        .and_then(|path| parse_json_object(reader.read_settings_override(&request.core.cwd, path)));
+    let project_local = parse_json_object(
+        reader.read_project_file(&request.core.cwd, ".claude/settings.local.json"),
     );
+    let project_base =
+        parse_json_object(reader.read_project_file(&request.core.cwd, ".claude/settings.json"));
+    let user_local = parse_json_object(reader.read_root_file("settings.local.json"));
+    let user_base = parse_json_object(reader.read_root_file("settings.json"));
 
-    let current_effort = local
-        .as_ref()
-        .and_then(|doc| {
-            claude_effort_from_doc(doc, current_model.as_deref(), original_alias.as_deref())
-        })
-        .or_else(|| {
-            base.as_ref().and_then(|doc| {
-                claude_effort_from_doc(doc, current_model.as_deref(), original_alias.as_deref())
-            })
-        });
+    let layers: Vec<&JsonValue> = [
+        override_doc.as_ref(),
+        project_local.as_ref(),
+        project_base.as_ref(),
+        user_local.as_ref(),
+        user_base.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
 
-    let capabilities_raw = local
-        .as_ref()
-        .and_then(claude_capabilities_env)
-        .or_else(|| base.as_ref().and_then(claude_capabilities_env));
+    let raw_current_model = launch
+        .model
+        .or_else(|| claude_raw_model_from_layers(&layers));
+
+    let explicit_models = layers
+        .iter()
+        .map(|doc| claude_picker_options(doc))
+        .find(|options| !options.is_empty());
+    let has_explicit_picker = explicit_models.is_some();
+    let mut models = explicit_models.unwrap_or_else(claude_fallback_models);
+
+    let (current_model, original_alias) =
+        resolve_claude_current_model(raw_current_model, &layers, &models, has_explicit_picker);
+
+    // 无显式 modelPicker 且当前模型为自定义具体 ID（如 ANTHROPIC_MODEL / 别名解析）时，将其补入列表首项。
+    if !has_explicit_picker {
+        if let Some(current) = current_model.as_deref() {
+            if !models
+                .iter()
+                .any(|item| item.id.eq_ignore_ascii_case(current))
+                && models.len() < MAX_MODELS
+            {
+                models.insert(
+                    0,
+                    ModelOption {
+                        id: current.to_string(),
+                        label: current.to_string(),
+                        description: None,
+                        efforts: None,
+                        default_effort: None,
+                    },
+                );
+            }
+        }
+    }
+
+    let current_effort = layers.iter().find_map(|doc| {
+        claude_effort_from_doc(doc, current_model.as_deref(), original_alias.as_deref())
+    });
+
+    let capabilities_raw = layers.iter().find_map(|doc| claude_capabilities_env(doc));
     if let Some(raw) = capabilities_raw {
         let cap_map = parse_claude_capabilities(raw);
         for model in &mut models {
@@ -678,7 +899,7 @@ fn codex_default_efforts() -> Vec<String> {
         .collect()
 }
 
-fn parse_codex_models_json(raw: &str) -> Option<Vec<ModelOption>> {
+fn parse_codex_models_json(raw: &str, current_model: Option<&str>) -> Option<Vec<ModelOption>> {
     let stripped = raw.strip_prefix('\u{feff}').unwrap_or(raw);
     let parsed = serde_json::from_str::<JsonValue>(stripped).ok()?;
     let items = parsed.get("models").and_then(JsonValue::as_array)?;
@@ -695,6 +916,14 @@ fn parse_codex_models_json(raw: &str) -> Option<Vec<ModelOption>> {
         let Some(id) = clean_single_line(raw_id, MAX_ID_BYTES) else {
             continue;
         };
+        let hidden = item
+            .get("visibility")
+            .and_then(JsonValue::as_str)
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case("hide"));
+        let is_current = current_model.is_some_and(|cur| cur.eq_ignore_ascii_case(&id));
+        if hidden && !is_current {
+            continue;
+        }
         if !seen.insert(id.clone()) {
             continue;
         }
@@ -731,11 +960,17 @@ fn parse_codex_models_json(raw: &str) -> Option<Vec<ModelOption>> {
                 }
                 list
             });
+        let default_effort = item
+            .get("default_reasoning_level")
+            .or_else(|| item.get("defaultReasoningLevel"))
+            .and_then(JsonValue::as_str)
+            .and_then(normalize_effort_value);
         models.push(ModelOption {
             id,
             label,
             description,
             efforts,
+            default_effort,
         });
         if models.len() >= MAX_MODELS {
             break;
@@ -744,40 +979,133 @@ fn parse_codex_models_json(raw: &str) -> Option<Vec<ModelOption>> {
     Some(models)
 }
 
-fn build_codex_catalog(reader: &ConfigReader) -> AgentModelCatalog {
-    let config_toml = reader
-        .read_root_file("config.toml")
-        .and_then(|raw| {
-            let stripped = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
-            toml::from_str::<TomlValue>(stripped).ok()
+fn parse_toml_doc(raw: Option<String>) -> Option<TomlValue> {
+    let raw = raw?;
+    let stripped = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+    toml::from_str::<TomlValue>(stripped).ok()
+}
+
+fn parse_codex_override_kv(raw: &str) -> Option<(&str, String)> {
+    let (key, val) = raw.split_once('=')?;
+    let key = key.trim();
+    let val = val.trim();
+    if key.is_empty() || val.is_empty() {
+        return None;
+    }
+    let unquoted = if (val.starts_with('"') && val.ends_with('"') && val.len() >= 2)
+        || (val.starts_with('\'') && val.ends_with('\'') && val.len() >= 2)
+    {
+        &val[1..val.len() - 1]
+    } else {
+        val
+    };
+    Some((key, unquoted.to_string()))
+}
+
+fn build_codex_catalog(reader: &ConfigReader, request: &AgentModelCatalogRequest) -> AgentModelCatalog {
+    let launch = parse_launch_args(&request.core.launch_args, AgentKind::Codex);
+    let user_toml = parse_toml_doc(reader.read_root_file("config.toml"));
+    let project_toml = parse_toml_doc(reader.read_project_file(&request.core.cwd, ".codex/config.toml"));
+
+    let active_profile = request
+        .codex_profile_name
+        .as_deref()
+        .and_then(|v| clean_single_line(v, MAX_ID_BYTES))
+        .or(launch.profile_name)
+        .or_else(|| {
+            project_toml
+                .as_ref()
+                .and_then(|doc| doc.get("profile"))
+                .and_then(TomlValue::as_str)
+                .and_then(|v| clean_single_line(v, MAX_ID_BYTES))
+        })
+        .or_else(|| {
+            user_toml
+                .as_ref()
+                .and_then(|doc| doc.get("profile"))
+                .and_then(TomlValue::as_str)
+                .and_then(|v| clean_single_line(v, MAX_ID_BYTES))
         });
 
-    let current_model = config_toml
-        .as_ref()
-        .and_then(|doc| doc.get("model"))
-        .and_then(TomlValue::as_str)
-        .and_then(|value| clean_single_line(value, MAX_ID_BYTES));
+    let project_profile = active_profile.as_deref().and_then(|name| {
+        project_toml
+            .as_ref()?
+            .get("profiles")?
+            .get(name)
+    });
+    let user_profile = active_profile.as_deref().and_then(|name| {
+        user_toml
+            .as_ref()?
+            .get("profiles")?
+            .get(name)
+    });
 
-    let current_effort = config_toml
-        .as_ref()
-        .and_then(|doc| doc.get("model_reasoning_effort"))
-        .and_then(TomlValue::as_str)
-        .and_then(normalize_effort_value);
+    let layers: Vec<&TomlValue> = [
+        project_profile,
+        user_profile,
+        project_toml.as_ref(),
+        user_toml.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
 
-    let catalog_path = config_toml
-        .as_ref()
-        .and_then(|doc| doc.get("model_catalog_json"))
-        .and_then(TomlValue::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
+    let mut override_model: Option<String> = None;
+    let mut override_effort: Option<String> = None;
+    let mut override_catalog: Option<String> = None;
+    for raw in request
+        .codex_config_overrides
+        .iter()
+        .chain(launch.config_overrides.iter())
+    {
+        let Some((key, val)) = parse_codex_override_kv(raw) else {
+            continue;
+        };
+        match key {
+            "model" => override_model = clean_single_line(&val, MAX_ID_BYTES),
+            "model_reasoning_effort" => override_effort = normalize_effort_value(&val),
+            "model_catalog_json" => override_catalog = clean_single_line(&val, super::MAX_PATH_BYTES),
+            _ => {}
+        }
+    }
+
+    let current_model = launch
+        .model
+        .or(override_model)
+        .or_else(|| {
+            layers.iter().find_map(|doc| {
+                doc.get("model")
+                    .and_then(TomlValue::as_str)
+                    .and_then(|value| clean_single_line(value, MAX_ID_BYTES))
+            })
+        });
+
+    let current_effort = override_effort.or_else(|| {
+        layers.iter().find_map(|doc| {
+            doc.get("model_reasoning_effort")
+                .and_then(TomlValue::as_str)
+                .and_then(normalize_effort_value)
+        })
+    });
+
+    let catalog_path = override_catalog.or_else(|| {
+        layers.iter().find_map(|doc| {
+            doc.get("model_catalog_json")
+                .and_then(TomlValue::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+        })
+    });
 
     let models = catalog_path
+        .as_deref()
         .and_then(|path| reader.read_contained_file(path))
-        .and_then(|raw| parse_codex_models_json(&raw))
+        .and_then(|raw| parse_codex_models_json(&raw, current_model.as_deref()))
         .or_else(|| {
             reader
                 .read_root_file("models_cache.json")
-                .and_then(|raw| parse_codex_models_json(&raw))
+                .and_then(|raw| parse_codex_models_json(&raw, current_model.as_deref()))
         })
         .unwrap_or_default();
 
@@ -820,8 +1148,8 @@ fn read_agent_model_catalog_sync(request: AgentModelCatalogRequest) -> Result<Ag
     };
 
     Ok(match request.core.agent {
-        AgentKind::Claude => build_claude_catalog(&reader),
-        AgentKind::Codex => build_codex_catalog(&reader),
+        AgentKind::Claude => build_claude_catalog(&reader, &request),
+        AgentKind::Codex => build_codex_catalog(&reader, &request),
         _ => unreachable!(),
     })
 }
@@ -851,6 +1179,24 @@ fn validate_model_catalog_request(request: &AgentModelCatalogRequest) -> Result<
         if root.len() > super::MAX_PATH_BYTES || root.contains('\0') {
             return Err("agent_capability_config_root_invalid".to_string());
         }
+    }
+    if let Some(path) = request.claude_settings_path.as_deref() {
+        if path.len() > super::MAX_PATH_BYTES || path.contains(['\0', '\r', '\n']) {
+            return Err("agent_capability_settings_path_invalid".to_string());
+        }
+    }
+    if let Some(profile) = request.codex_profile_name.as_deref() {
+        if profile.len() > MAX_ID_BYTES || profile.chars().any(char::is_control) {
+            return Err("agent_capability_profile_invalid".to_string());
+        }
+    }
+    if request.codex_config_overrides.len() > 64
+        || request
+            .codex_config_overrides
+            .iter()
+            .any(|item| item.len() > 1024 || item.contains(['\0', '\r', '\n']))
+    {
+        return Err("agent_capability_override_invalid".to_string());
     }
     match request.core.environment {
         EnvironmentKind::Local | EnvironmentKind::Wsl => {
@@ -910,6 +1256,9 @@ mod tests {
             wsl_distro_name: None,
             ssh_consumer_id: None,
             ssh_launch: None,
+            claude_settings_path: None,
+            codex_profile_name: None,
+            codex_config_overrides: Vec::new(),
         }
     }
 
@@ -1303,5 +1652,151 @@ http_headers = { Authorization = "Bearer sk-codex-secret" }
             Some("clim/sonnet-local")
         );
         assert_eq!(local_override.current_effort.as_deref(), Some("high"));
+    }
+
+    #[test]
+    fn claude_honors_provider_override_project_settings_and_anthropic_model_without_picker() {
+        let temp = TempDir::new().unwrap();
+        let claude_dir = temp.path().join(".claude");
+        let project_dir = temp.path().join("repo");
+        fs::create_dir_all(&claude_dir).unwrap();
+        fs::create_dir_all(project_dir.join(".claude")).unwrap();
+
+        fs::write(
+            claude_dir.join("settings.json"),
+            serde_json::json!({
+                "model": "sonnet",
+                "env": { "ANTHROPIC_DEFAULT_SONNET_MODEL": "deepseek-chat" }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let mut req = request_for(AgentKind::Claude, &claude_dir);
+        req.core.cwd = project_dir.to_string_lossy().into_owned();
+        let catalog = read_agent_model_catalog_sync(req.clone()).unwrap();
+        assert_eq!(catalog.current_model.as_deref(), Some("deepseek-chat"));
+        assert!(catalog.models.iter().any(|m| m.id == "deepseek-chat"));
+
+        // Project .claude/settings.local.json overrides user config via env.ANTHROPIC_MODEL.
+        fs::write(
+            project_dir.join(".claude/settings.local.json"),
+            serde_json::json!({
+                "env": { "ANTHROPIC_MODEL": "deepseek-reasoner" }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let project_catalog = read_agent_model_catalog_sync(req.clone()).unwrap();
+        assert_eq!(
+            project_catalog.current_model.as_deref(),
+            Some("deepseek-reasoner")
+        );
+
+        // Provider snapshot override settings file takes precedence over project & user settings.
+        let snapshot_file = temp.path().join("provider-snapshot.json");
+        fs::write(
+            &snapshot_file,
+            serde_json::json!({
+                "model": "provider-custom-model",
+                "effortLevel": "high"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        req.claude_settings_path = Some(snapshot_file.to_string_lossy().into_owned());
+        let snapshot_catalog = read_agent_model_catalog_sync(req).unwrap();
+        assert_eq!(
+            snapshot_catalog.current_model.as_deref(),
+            Some("provider-custom-model")
+        );
+        assert_eq!(snapshot_catalog.current_effort.as_deref(), Some("high"));
+    }
+
+    #[test]
+    fn codex_honors_profile_overrides_visibility_hide_and_default_reasoning_level() {
+        let temp = TempDir::new().unwrap();
+        let codex_dir = temp.path().join(".codex");
+        let project_dir = temp.path().join("repo");
+        fs::create_dir_all(&codex_dir).unwrap();
+        fs::create_dir_all(project_dir.join(".codex")).unwrap();
+
+        fs::write(
+            codex_dir.join("config.toml"),
+            r#"
+model = "gpt-5.4"
+model_reasoning_effort = "medium"
+
+[profiles.work]
+model = "gpt-5.3-codex"
+model_reasoning_effort = "xhigh"
+"#,
+        )
+        .unwrap();
+        fs::write(
+            codex_dir.join("models_cache.json"),
+            serde_json::json!({
+                "models": [
+                    {
+                        "slug": "gpt-5.4",
+                        "display_name": "GPT-5.4",
+                        "visibility": "list",
+                        "default_reasoning_level": "medium",
+                        "supported_reasoning_levels": [{"effort": "low"}, {"effort": "medium"}, {"effort": "high"}]
+                    },
+                    {
+                        "slug": "gpt-5.3-codex",
+                        "display_name": "GPT-5.3 Codex",
+                        "visibility": "hide",
+                        "default_reasoning_level": "high",
+                        "supported_reasoning_levels": [{"effort": "medium"}, {"effort": "high"}, {"effort": "xhigh"}]
+                    },
+                    {
+                        "slug": "deprecated-hidden",
+                        "display_name": "Hidden",
+                        "visibility": "hide"
+                    }
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let mut req = request_for(AgentKind::Codex, &codex_dir);
+        req.core.cwd = project_dir.to_string_lossy().into_owned();
+        let base = read_agent_model_catalog_sync(req.clone()).unwrap();
+        assert_eq!(base.current_model.as_deref(), Some("gpt-5.4"));
+        assert_eq!(base.models.len(), 1);
+        assert_eq!(base.models[0].default_effort.as_deref(), Some("medium"));
+
+        // Profile selects hidden active model (kept visible because it is current_model).
+        req.codex_profile_name = Some("work".into());
+        let profiled = read_agent_model_catalog_sync(req.clone()).unwrap();
+        assert_eq!(profiled.current_model.as_deref(), Some("gpt-5.3-codex"));
+        assert_eq!(profiled.current_effort.as_deref(), Some("xhigh"));
+        assert_eq!(profiled.models.len(), 2);
+        assert!(profiled.models.iter().any(|m| m.id == "gpt-5.3-codex" && m.default_effort.as_deref() == Some("high")));
+        assert!(!profiled.models.iter().any(|m| m.id == "deprecated-hidden"));
+
+        // Explicit -c config override beats profile.
+        req.codex_config_overrides = vec!["model_reasoning_effort=\"low\"".into()];
+        let overridden = read_agent_model_catalog_sync(req).unwrap();
+        assert_eq!(overridden.current_effort.as_deref(), Some("low"));
+    }
+
+    #[test]
+    fn parse_launch_args_scopes_flags_per_agent_so_claude_boolean_flags_do_not_swallow_overrides() {
+        let claude_continue = parse_launch_args("-c --model opus", AgentKind::Claude);
+        assert_eq!(claude_continue.model.as_deref(), Some("opus"));
+        assert!(claude_continue.config_overrides.is_empty());
+
+        let claude_print = parse_launch_args("-p --settings custom.json", AgentKind::Claude);
+        assert_eq!(claude_print.settings_path.as_deref(), Some("custom.json"));
+        assert!(claude_print.profile_name.is_none());
+
+        let codex = parse_launch_args("-p work -c model_reasoning_effort=high --settings ignored.json", AgentKind::Codex);
+        assert_eq!(codex.profile_name.as_deref(), Some("work"));
+        assert_eq!(codex.config_overrides, vec!["model_reasoning_effort=high"]);
+        assert!(codex.settings_path.is_none());
     }
 }

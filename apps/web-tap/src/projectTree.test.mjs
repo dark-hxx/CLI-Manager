@@ -394,3 +394,148 @@ test("App renders Empty Workspace Launchpad with active quick-resume, <= 6 start
   assert.ok(walkNodes(h.value).some((node) => node.type === "NewSession"));
   h.dispose();
 });
+
+test("Settings renders font selectors in both locales and updates uiFont and monoFont", () => {
+  const h = hookHarness();
+  const storage = new Map();
+  const root = { dataset: {}, lang: "" };
+  const noop = () => {};
+  const prefsMod = loadModule("preferences.ts", { react: h.react }, {
+    matchMedia: () => ({ matches: false, addEventListener: noop, removeEventListener: noop }),
+    localStorage: { getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v) },
+    document: { documentElement: root, querySelectorAll: () => [] },
+  });
+  const { Settings } = loadModule("Settings.tsx", {
+    "./AgentIcon": { AgentIcon: "AgentIcon" },
+    "./cliAdapters/index.ts": cliAdapters,
+    "./Sheet": { useSheetClose: () => () => {} },
+    "./preferences": prefsMod,
+    "./projectTree": {
+      buildProjectTree, collectActiveSessions, expandedProjectPathKeys, filterProjectTree,
+      flattenProjectNodes, sessionDisplayLabels,
+    },
+  }, { matchMedia: () => ({ matches: false }) });
+
+  assert.match(prefsMod.resolveTerminalFontFamily("jetbrains", false), /JetBrains Mono/);
+  assert.match(prefsMod.resolveTerminalFontFamily("tap", true), /Tap Mono/);
+  assert.equal(prefsMod.resolved({ theme: "light", language: "zh-CN" }).uiFont, "system");
+  assert.equal(prefsMod.resolved({ theme: "light", language: "zh-CN" }).monoFont, "system");
+
+  h.mount(() => prefsMod.usePreferences());
+  assert.equal(root.dataset.uiFont, "system");
+  assert.equal(root.dataset.monoFont, "system");
+  h.value.setPrefs({ ...h.value.prefs, uiFont: "sans", monoFont: "fira" });
+  h.render();
+  assert.equal(root.dataset.uiFont, "sans");
+  assert.equal(root.dataset.monoFont, "fira");
+  assert.equal(JSON.parse(storage.get("cli-manager.tap.preferences")).uiFont, "sans");
+  assert.equal(JSON.parse(storage.get("cli-manager.tap.preferences")).monoFont, "fira");
+  h.dispose();
+
+  for (const language of ["zh-CN", "en-US"]) {
+    const t = translator(language);
+    let prefs = { theme: "light", language };
+    const tree = () => Settings({ prefs, setPrefs: (next) => { prefs = next; }, onLogout() {}, t });
+
+    const initial = walkNodes(tree());
+    const uiGroup = initial.find((node) => node.props?.role === "radiogroup" && node.props["aria-label"] === t("uiFont"));
+    const monoGroup = initial.find((node) => node.props?.role === "radiogroup" && node.props["aria-label"] === t("monoFont"));
+    assert.ok(uiGroup);
+    assert.ok(monoGroup);
+
+    const uiRadios = walkNodes(uiGroup).filter((node) => node.props?.role === "radio");
+    const monoRadios = walkNodes(monoGroup).filter((node) => node.props?.role === "radio");
+    assert.deepEqual(uiRadios.map((n) => n.props.children), [t("fontSystem"), t("fontSans"), t("fontSerif"), t("fontMono")]);
+    assert.deepEqual(monoRadios.map((n) => n.props.children), [t("fontSystem"), "Tap Mono", "Cascadia", "JetBrains", "Fira"]);
+    assert.equal(uiRadios[0].props["aria-checked"], true);
+    assert.equal(monoRadios[0].props["aria-checked"], true);
+
+    uiRadios[2].props.onClick();
+    assert.equal(prefs.uiFont, "serif");
+    const afterUi = walkNodes(tree());
+    const afterUiMono = walkNodes(afterUi.find((node) => node.props?.role === "radiogroup" && node.props["aria-label"] === t("monoFont")))
+      .filter((node) => node.props?.role === "radio");
+    afterUiMono[3].props.onClick();
+    assert.equal(prefs.uiFont, "serif");
+    assert.equal(prefs.monoFont, "jetbrains");
+
+    const updated = walkNodes(tree());
+    const updatedUi = walkNodes(updated.find((node) => node.props?.role === "radiogroup" && node.props["aria-label"] === t("uiFont")))
+      .filter((node) => node.props?.role === "radio");
+    const updatedMono = walkNodes(updated.find((node) => node.props?.role === "radiogroup" && node.props["aria-label"] === t("monoFont")))
+      .filter((node) => node.props?.role === "radio");
+    assert.equal(updatedUi[2].props["aria-checked"], true);
+    assert.equal(updatedMono[3].props["aria-checked"], true);
+  }
+});
+
+test("Settings toggles agent mascot preference and defaults/persists mascot in both locales", () => {
+  const h = hookHarness();
+  const storage = new Map();
+  const root = { dataset: {}, lang: "" };
+  const metas = [{ content: "" }];
+  const noop = () => {};
+  const prefsMod = loadModule("preferences.ts", { react: h.react }, {
+    matchMedia: () => ({ matches: false, addEventListener: noop, removeEventListener: noop }),
+    localStorage: { getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v) },
+    document: { documentElement: root, querySelectorAll: () => metas },
+  });
+  const { Settings } = loadModule("Settings.tsx", {
+    "./AgentIcon": { AgentIcon: "AgentIcon" },
+    "./cliAdapters/index.ts": cliAdapters,
+    "./Sheet": { useSheetClose: () => () => {} },
+    "./preferences": prefsMod,
+    "./projectTree": {
+      buildProjectTree, collectActiveSessions, expandedProjectPathKeys, filterProjectTree,
+      flattenProjectNodes, sessionDisplayLabels,
+    },
+  }, { matchMedia: () => ({ matches: false }) });
+
+  assert.equal(prefsMod.resolved({ theme: "light", language: "zh-CN" }).mascot, true);
+  assert.equal(prefsMod.resolved({ theme: "light", language: "zh-CN", mascot: false }).mascot, false);
+
+  storage.set("cli-manager.tap.preferences", JSON.stringify({ theme: "light", language: "zh-CN", mascot: "invalid" }));
+  h.mount(() => prefsMod.usePreferences());
+  assert.equal(h.value.prefs.mascot, undefined, "invalid stored mascot value falls back safely");
+  assert.equal(prefsMod.resolved(h.value.prefs).mascot, true);
+  assert.equal(metas[0].content, "#ffffff", "light theme-color uses bright #ffffff");
+  h.value.setPrefs({ ...h.value.prefs, mascot: false });
+  h.render();
+  assert.equal(JSON.parse(storage.get("cli-manager.tap.preferences")).mascot, false);
+  h.dispose();
+
+  const hReload = hookHarness();
+  const prefsReload = loadModule("preferences.ts", { react: hReload.react }, {
+    matchMedia: () => ({ matches: true, addEventListener: noop, removeEventListener: noop }),
+    localStorage: { getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v) },
+    document: { documentElement: { dataset: {}, lang: "" }, querySelectorAll: () => metas },
+  });
+  hReload.mount(() => prefsReload.usePreferences());
+  assert.equal(hReload.value.prefs.mascot, false, "boolean mascot preference restores from storage");
+  assert.equal(prefsReload.resolved(hReload.value.prefs).mascot, false);
+  hReload.dispose();
+
+  for (const language of ["zh-CN", "en-US"]) {
+    const t = translator(language);
+    let prefs = { theme: "light", language };
+    const tree = () => Settings({ prefs, setPrefs: (next) => { prefs = next; }, onLogout() {}, t });
+
+    const mascotRow = (nodes) => nodes.find((node) =>
+      node.type === "label"
+      && node.props?.className === "tap-card-row"
+      && walkNodes(node).some((child) => [child.props?.children].flat(Infinity).includes(t("showMascot"))),
+    );
+    const initialRow = mascotRow(walkNodes(tree()));
+    assert.ok(initialRow);
+    assert.ok(walkNodes(initialRow).some((child) => child.type === "small" && child.props?.children === t("showMascotHint")));
+    const toggle = walkNodes(initialRow).find((node) => node.type === "input" && node.props?.role === "switch");
+    assert.equal(toggle.props.checked, true);
+
+    toggle.props.onChange({ target: { checked: false } });
+    assert.equal(prefs.mascot, false);
+
+    const updatedRow = mascotRow(walkNodes(tree()));
+    const updatedToggle = walkNodes(updatedRow).find((node) => node.type === "input" && node.props?.role === "switch");
+    assert.equal(updatedToggle.props.checked, false);
+  }
+});

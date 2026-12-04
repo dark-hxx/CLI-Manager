@@ -13,7 +13,11 @@ import {
 test("getCliAdapter resolves built-in claude, codex and generic fallback adapters", () => {
   assert.equal(getCliAdapter("claude"), claudeAdapter);
   assert.equal(getCliAdapter(" CLAUDE "), claudeAdapter);
+  assert.equal(getCliAdapter("claude-code"), claudeAdapter);
   assert.equal(getCliAdapter("codex"), codexAdapter);
+  assert.equal(getCliAdapter("codex.cmd"), codexAdapter);
+  assert.equal(getCliAdapter("C:\\bin\\codex.exe"), codexAdapter);
+  assert.equal(getCliAdapter("wsl codex"), codexAdapter);
   assert.equal(getCliAdapter("terminal"), genericAdapter);
   assert.equal(getCliAdapter(undefined), genericAdapter);
   assert.equal(getCliAdapter(null), genericAdapter);
@@ -21,12 +25,15 @@ test("getCliAdapter resolves built-in claude, codex and generic fallback adapter
   assert.equal(claudeAdapter.interruptBytes, "\x1b");
   assert.equal(claudeAdapter.skillInvocationPrefix, "/");
   assert.equal(claudeAdapter.iconKey, "claude-code");
+  assert.equal(claudeAdapter.modelSwitchSetsEffort, false);
   assert.equal(codexAdapter.interruptBytes, "\x1b");
   assert.equal(codexAdapter.skillInvocationPrefix, "$");
   assert.equal(codexAdapter.iconKey, "codex");
+  assert.equal(codexAdapter.modelSwitchSetsEffort, true);
   assert.equal(genericAdapter.interruptBytes, "\x03");
   assert.equal(genericAdapter.supportsConversation, false);
   assert.equal(genericAdapter.supportsModelSwitch, false);
+  assert.equal(genericAdapter.modelSwitchSetsEffort, false);
 });
 
 test("adapters match CLI interrupt markers and parse runtime model/effort metadata", () => {

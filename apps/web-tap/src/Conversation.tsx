@@ -1,13 +1,14 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import Markdown from "react-markdown";
+import Markdown, { type Components, type Options as MarkdownOptions } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
-  ArrowDown, ArrowUpToLine, Check, ChevronRight, CircleAlert, CircleCheck, CircleSlash, Clock, Copy, FileText,
+  ArrowDown, ArrowUpToLine, Check, ChevronDown, CircleAlert, CircleSlash, Copy, FileText,
   Image as ImageIcon, LoaderCircle, MessageSquareDashed, SquareTerminal,
 } from "lucide-react";
 import type {
-  JsonObject, JsonValue, TerminalActivity, TerminalStream, TerminalTranscript, TranscriptMessage,
+  JsonObject, JsonValue, TerminalActivity, TerminalStream, TerminalTranscript, TranscriptMessage, WorkspaceProject,
 } from "./protocol";
+import { AgentIcon } from "./AgentIcon";
 import { getCliAdapter, type RuntimeModelInfo } from "./cliAdapters/index.ts";
 import { fill, type Translate } from "./i18n";
 import { clock, duration, fullTime, modelName } from "./format";
@@ -21,33 +22,55 @@ import { TurnRail } from "./ConversationTurnRail";
 import { railPrompts, type RailPrompt } from "./rail";
 import { captureAnchor, restoreAnchor, scrollToItem, type ScrollAnchor } from "./chatScroll";
 import { hitIn, type Hits } from "./chatFind";
-import { processText, stepViews, turnChanges, type StepView, type TurnChanges } from "./tools";
+import { remarkCjkEmphasis } from "./markdown";
+import { latestSessionTodos, processText, stepViews, turnChanges, turnStepBreakdown, type SessionTodos, type StepView, type TurnChanges } from "./tools";
 import { getAttachmentPreview, loadAttachmentPreview, parsePromptAttachments } from "./attachments";
 import { ImageLightbox, type LightboxImage } from "./ImageLightbox";
 
 const AWAITING_TIMEOUT_MS = 15_000;
 const INTERRUPT_SUPPRESS_MS = 2500;
+const CHAT_WIDTH_LIMITS = { min: 600, max: 1440, default: 840 } as const;
+const REMARK_PLUGINS: NonNullable<MarkdownOptions["remarkPlugins"]> = [
+  [remarkGfm, { singleTilde: false }],
+  remarkCjkEmphasis,
+];
+const MARKDOWN_COMPONENTS: Components = {
+  a: ({ children, href }) => <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>,
+  table: ({ children }) => <div className="tap-table"><table>{children}</table></div>,
+  // A stable component type preserves folding/copy state while transcript text refreshes.
+  pre: ConversationCodeBlock,
+};
 
 type SentBaseline = {
   answerId?: string;
   answerText?: string;
   turnKey?: string;
   interruptedId?: string;
+  settledSeq?: number;
+};
+
+export type TranscriptTurnState = {
+  turnState?: "running" | "idle";
+  settledSeq?: number;
 };
 
 /** Visible chats use bounded revision reads; legacy/hidden chats never poll full history. */
 export function Conversation({
   sessionId, context, run, stream, active, supported, incremental = false, changes, scope = "", chatSize,
+  chatWidth, phone = false, onChatWidthPreview, onChatWidthCommit,
   source, hostActivity, interruptedAt = 0, canReadAttachment = false, lastSentAt = 0,
-  onTerminal, onReconnect, onBusyChange, onRuntimeModelChange, t,
+  onTerminal, onReconnect, onBusyChange, onRuntimeModelChange, onTodosChange, onTranscriptTurnState, t,
 }: {
   sessionId: string; context: JsonObject; run: (kind: string, payload: JsonObject) => Promise<JsonValue>;
   stream: TerminalStream; active: boolean; supported: boolean; chatSize: number; onTerminal: () => void; onReconnect: () => void; t: Translate;
+  chatWidth?: number; phone?: boolean; onChatWidthPreview?: (width: number) => void; onChatWidthCommit?: (width: number) => void;
   incremental?: boolean; changes?: ReturnType<typeof createTranscriptSignals>; scope?: string;
   source?: string | null; hostActivity?: TerminalActivity; interruptedAt?: number;
   canReadAttachment?: boolean; lastSentAt?: number;
   onBusyChange?: (busy: boolean) => void;
   onRuntimeModelChange?: (info: RuntimeModelInfo | null) => void;
+  onTodosChange?: (todos: SessionTodos | null) => void;
+  onTranscriptTurnState?: (state: TranscriptTurnState | null) => void;
 }) {
   const [page, setPage] = useState<TerminalTranscript>();
   const [messages, setMessages] = useState<TranscriptMessage[]>([]);
@@ -70,8 +93,8 @@ export function Conversation({
   const flowTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const turnCache = useRef<Turn[]>([]);
   const turns = useMemo(() => (turnCache.current = stableTurns(messages, turnCache.current, { source })), [messages, source]);
-  const latestRef = useRef({ turns, messages });
-  latestRef.current = { turns, messages };
+  const latestRef = useRef({ turns, messages, page });
+  latestRef.current = { turns, messages, page };
   const reading = useRef<{ height: number; top: number } | undefined>(undefined);
   // 讀更早的內容前畫面最上面那一項；換完內容後放回原處，比整體高度差準（上面那一輪重新分組時也對）。
   const anchor = useRef<ScrollAnchor | undefined>(undefined);
@@ -139,7 +162,17 @@ export function Conversation({
       epoch.current = value.epoch;
       revision.current = value.revision;
       if (value.unchanged && !changed) { setError(false); return; }
-      setPage((old) => before !== undefined ? { ...value, start: value.start } : { ...value, start: changed ? value.start : Math.min(old?.start ?? value.start, value.start) });
+      setPage((old) => before !== undefined
+        ? {
+            ...value,
+            start: value.start,
+            ...(old?.runtimeModel && !value.runtimeModel ? { runtimeModel: old.runtimeModel } : {}),
+            ...(old?.turnState && !value.turnState ? { turnState: old.turnState } : {}),
+            ...(old?.turnSettledSeq !== undefined && value.turnSettledSeq === undefined
+              ? { turnSettledSeq: old.turnSettledSeq }
+              : {}),
+          }
+        : { ...value, start: changed ? value.start : Math.min(old?.start ?? value.start, value.start) });
       setMessages((old) => {
         return mergeTranscript(old, value, changed || !value.available);
       });
@@ -212,6 +245,7 @@ export function Conversation({
     sentBaseline.current = {
       answerId: lastAnswer?.id,
       answerText: lastAnswer?.text,
+      settledSeq: latestRef.current.page?.turnSettledSeq ?? 0,
       ...(tail?.interrupted ? { turnKey: tail.key, interruptedId: tail.interruptMessage?.id } : {}),
     };
     setAwaitingResponse(true);
@@ -256,14 +290,19 @@ export function Conversation({
     const answerArrived = Boolean(
       lastTurn?.answer && (lastTurn.answer.id !== base?.answerId || lastTurn.answer.text !== base?.answerText),
     );
-    if (answerArrived) {
+    const settledByTurnEnd = Boolean(
+      page?.turnState === "idle"
+      && page.turnSettledSeq !== undefined
+      && page.turnSettledSeq > (base?.settledSeq ?? 0),
+    );
+    if (answerArrived || settledByTurnEnd) {
       clearAwaiting();
       return;
     }
     if (lastTurn && !lastTurn.answer && !lastTurn.interrupted) {
       armAwaitingTimer();
     }
-  }, [awaitingResponse, messages, turns, clearAwaiting, clearFlow, armAwaitingTimer]);
+  }, [awaitingResponse, messages, turns, page?.turnState, page?.turnSettledSeq, clearAwaiting, clearFlow, armAwaitingTimer]);
 
   useLayoutEffect(() => {
     if (!box.current) return;
@@ -300,9 +339,11 @@ export function Conversation({
 
   const openTurn = Boolean(lastTurn && lastTurn.prompt && !lastTurn.answer && !lastTurn.interrupted);
   const settledHost = hostActivity === "done" || hostActivity === "failed" || hostActivity === "attention";
+  const transcriptRunning = page?.turnState === "running" && !settledHost && !lastTurn?.interrupted;
   const liveStream = flowing || hostActivity === "running";
   const conversationBusy = Boolean(
     hostActivity === "running"
+    || transcriptRunning
     || awaitingResponse
     || (openTurn && flowing && !settledHost),
   );
@@ -311,8 +352,16 @@ export function Conversation({
   useEffect(() => {
     busyReport.current?.(conversationBusy);
   }, [conversationBusy]);
+  const turnStateReport = useRef(onTranscriptTurnState);
+  turnStateReport.current = onTranscriptTurnState;
+  useEffect(() => {
+    turnStateReport.current?.(
+      page?.available ? { turnState: page.turnState, settledSeq: page.turnSettledSeq } : null,
+    );
+  }, [page?.available, page?.turnState, page?.turnSettledSeq]);
 
   const latestRawModel = useMemo(() => {
+    if (page?.runtimeModel) return page.runtimeModel;
     for (let i = turns.length - 1; i >= 0; i -= 1) {
       const turn = turns[i]!;
       if (turn.answer?.model) return turn.answer.model;
@@ -321,10 +370,11 @@ export function Conversation({
       }
     }
     return undefined;
-  }, [turns]);
+  }, [page?.runtimeModel, turns]);
+  const adapter = getCliAdapter(source);
   const runtimeModel = useMemo(
-    () => getCliAdapter(source).parseRuntimeModel(latestRawModel),
-    [source, latestRawModel],
+    () => adapter.parseRuntimeModel(latestRawModel),
+    [adapter, latestRawModel],
   );
   const modelReport = useRef(onRuntimeModelChange);
   modelReport.current = onRuntimeModelChange;
@@ -332,11 +382,130 @@ export function Conversation({
     modelReport.current?.(runtimeModel);
   }, [runtimeModel]);
 
+  const prevTodos = useRef<SessionTodos | null>(null);
+  const sessionTodos = useMemo(() => {
+    if (typeof latestSessionTodos !== "function") return null;
+    const next = latestSessionTodos(turns);
+    const prev = prevTodos.current;
+    if (!next && !prev) return null;
+    if (next && prev && next.items === prev.items && next.explanation === prev.explanation) return prev;
+    prevTodos.current = next;
+    return next;
+  }, [turns]);
+  const todosReport = useRef(onTodosChange);
+  todosReport.current = onTodosChange;
+  useEffect(() => {
+    todosReport.current?.(sessionTodos);
+  }, [sessionTodos]);
+
+  const [resizingWidth, setResizingWidth] = useState(false);
+  const dragRef = useRef<{
+    startX: number;
+    startWidth: number;
+    maxWidth: number;
+    latestWidth: number;
+    frame: number;
+  } | null>(null);
+  const clampWidth = useCallback((width: number, maxWidth: number = CHAT_WIDTH_LIMITS.max) => {
+    const upper = Math.max(CHAT_WIDTH_LIMITS.min, Math.min(CHAT_WIDTH_LIMITS.max, maxWidth));
+    return Math.min(upper, Math.max(CHAT_WIDTH_LIMITS.min, Math.round(width)));
+  }, []);
+  const finishDrag = useCallback((commit: boolean) => {
+    const drag = dragRef.current;
+    if (!drag) return;
+    dragRef.current = null;
+    if (drag.frame) cancelAnimationFrame(drag.frame);
+    setResizingWidth(false);
+    if (commit) onChatWidthCommit?.(drag.latestWidth);
+    else onChatWidthPreview?.(chatWidth ?? CHAT_WIDTH_LIMITS.default);
+  }, [chatWidth, onChatWidthCommit, onChatWidthPreview]);
+  useEffect(() => () => {
+    if (dragRef.current?.frame) cancelAnimationFrame(dragRef.current.frame);
+  }, []);
+
   const notice = !supported ? "noChat" : page?.available === false ? page.reason ?? "missing" : undefined;
 
   return <SearchProvider value={search.hits}>
-    <div ref={wrap} className="tap-chat-wrap" style={{ "--chat-text": `${chatSize}px` } as CSSProperties}>
+    <div ref={wrap} className={`tap-chat-wrap${resizingWidth ? " is-resizing" : ""}`} style={{ "--chat-text": `${chatSize}px` } as CSSProperties}>
       {search.bar}
+      {!phone && onChatWidthCommit && <button
+        type="button"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label={t("resizeChatWidth")}
+        title={t("resizeChatWidth")}
+        aria-valuemin={CHAT_WIDTH_LIMITS.min}
+        aria-valuemax={CHAT_WIDTH_LIMITS.max}
+        aria-valuenow={chatWidth ?? CHAT_WIDTH_LIMITS.default}
+        className={`tap-chat-resize-handle${resizingWidth ? " is-resizing" : ""}`}
+        onPointerDown={(event) => {
+          if (event.button !== 0) return;
+          event.preventDefault();
+          const containerWidth = wrap.current?.clientWidth || 0;
+          const maxWidth = containerWidth > 0
+            ? Math.max(CHAT_WIDTH_LIMITS.min, Math.min(CHAT_WIDTH_LIMITS.max, Math.floor(containerWidth - 48)))
+            : CHAT_WIDTH_LIMITS.max;
+          const columnWidth = wrap.current?.querySelector?.(".tap-chat-column")?.getBoundingClientRect?.().width;
+          const startWidth = clampWidth(
+            columnWidth && columnWidth > 0 ? columnWidth : (chatWidth ?? CHAT_WIDTH_LIMITS.default),
+            maxWidth,
+          );
+          dragRef.current = { startX: event.clientX, startWidth, maxWidth, latestWidth: startWidth, frame: 0 };
+          setResizingWidth(true);
+          event.currentTarget.setPointerCapture?.(event.pointerId);
+        }}
+        onPointerMove={(event) => {
+          const drag = dragRef.current;
+          if (!drag) return;
+          const next = clampWidth(drag.startWidth - (event.clientX - drag.startX) * 2, drag.maxWidth);
+          drag.latestWidth = next;
+          if (typeof requestAnimationFrame === "function") {
+            if (!drag.frame) {
+              drag.frame = requestAnimationFrame(() => {
+                if (!dragRef.current) return;
+                dragRef.current.frame = 0;
+                onChatWidthPreview?.(dragRef.current.latestWidth);
+              });
+            }
+          } else {
+            onChatWidthPreview?.(next);
+          }
+        }}
+        onPointerUp={(event) => {
+          if (!dragRef.current) return;
+          event.currentTarget.releasePointerCapture?.(event.pointerId);
+          finishDrag(true);
+        }}
+        onPointerCancel={() => finishDrag(false)}
+        onDoubleClick={() => {
+          onChatWidthPreview?.(CHAT_WIDTH_LIMITS.default);
+          onChatWidthCommit?.(CHAT_WIDTH_LIMITS.default);
+        }}
+        onKeyDown={(event) => {
+          const current = chatWidth ?? CHAT_WIDTH_LIMITS.default;
+          const containerWidth = wrap.current?.clientWidth || 0;
+          const maxWidth = containerWidth > 0
+            ? Math.max(CHAT_WIDTH_LIMITS.min, Math.min(CHAT_WIDTH_LIMITS.max, Math.floor(containerWidth - 48)))
+            : CHAT_WIDTH_LIMITS.max;
+          if (event.key === "ArrowLeft") {
+            event.preventDefault();
+            const next = clampWidth(current + 40, maxWidth);
+            onChatWidthPreview?.(next);
+            onChatWidthCommit?.(next);
+          } else if (event.key === "ArrowRight") {
+            event.preventDefault();
+            const next = clampWidth(current - 40, maxWidth);
+            onChatWidthPreview?.(next);
+            onChatWidthCommit?.(next);
+          } else if (event.key === "Home") {
+            event.preventDefault();
+            const next = clampWidth(CHAT_WIDTH_LIMITS.default, maxWidth);
+            onChatWidthPreview?.(next);
+            onChatWidthCommit?.(next);
+          }
+        }}>
+        <span className="tap-chat-resize-bar" aria-hidden="true" />
+      </button>}
       <div className="tap-chat" ref={box} onScroll={() => {
         const element = box.current;
         if (!element) return;
@@ -360,20 +529,32 @@ export function Conversation({
             {!supported && <button type="button" className="tap-text-button" onClick={onReconnect}>{t("reconnect")}</button>}
             <button type="button" className="tap-text-button" onClick={onTerminal}><SquareTerminal size={14} />{t("openTerminal")}</button>
           </div>}
-          {error && <div className="tap-chat-notice is-error" role="alert"><p>{t("error")}</p>
+          {error && <div className="tap-chat-notice is-error" role="alert"><CircleAlert size={14} aria-hidden /><p>{t("error")}</p>
             <button type="button" className="tap-text-button" onClick={() => void load()}>{t("retry")}</button></div>}
           {loading && !page && <p className="tap-chat-empty" role="status">{t("loading")}</p>}
           {page?.available && !messages.length && !awaitingResponse && <p className="tap-chat-empty">{t("chatEmpty")}</p>}
           <ol className="tap-chat-list" ref={list}>
-            {turns.map((turn, index) => <MemoTurnView key={turn.key} turn={turn}
+            {turns.map((turn, index) => <MemoTurnView key={turn.key} turn={turn} source={source}
+              isLatest={index === turns.length - 1}
+              hostRunning={hostActivity === "running"}
               live={liveStream && index === turns.length - 1}
               awaiting={awaitingResponse && index === turns.length - 1 && !turn.answer && !turn.interrupted}
               canReadAttachment={canReadAttachment} run={run} scope={scope} onPreview={setLightbox}
               hits={search.hits} t={t} />)}
           </ol>
-          {pendingNewPrompt && <div className="tap-turn-live is-trailing" role="status" aria-live="polite">
-            <LoaderCircle size={13} className="tap-spin" aria-hidden />
-            <span>{t("thinking")}</span>
+          {pendingNewPrompt && <div className="tap-agent-row is-trailing">
+            <div className="tap-agent-avatar is-live" aria-hidden="true">
+              <AgentIcon source={source as WorkspaceProject["source"]} size={18} />
+            </div>
+            <div className="tap-agent-body">
+              <div className="tap-agent-head">
+                <span className="tap-agent-name">{adapter.displayName}</span>
+              </div>
+              <div className="tap-turn-live is-trailing" role="status" aria-live="polite">
+                <LoaderCircle size={13} className="tap-spin" aria-hidden />
+                <span>{t("thinking")}</span>
+              </div>
+            </div>
           </div>}
         </div>
         {search.layer}
@@ -402,81 +583,144 @@ function liveActivityLabel(turn: Turn, views: ReadonlyMap<string, StepView>, t: 
 }
 
 /**
- * Process details always start folded, including while new output arrives.
+ * Process details open automatically while a turn is actively running (and auto-expand
+ * reasoning text), then fold cleanly once the final answer arrives.
  * hits：對話搜尋命中收起來的過程或長提問時暫時展開；關掉搜尋就回到使用者原本的選擇。
  */
 const MemoTurnView = memo(TurnView);
-function TurnView({ turn, live, awaiting = false, canReadAttachment = false, run, scope = "", onPreview, hits, t }: {
-  turn: Turn; live: boolean; awaiting?: boolean; canReadAttachment?: boolean;
+function TurnView({
+  turn, live, awaiting = false, isLatest = true, hostRunning = false, source, canReadAttachment = false,
+  run, scope = "", onPreview, hits, t,
+}: {
+  turn: Turn; live: boolean; awaiting?: boolean; isLatest?: boolean; hostRunning?: boolean; source?: string | null; canReadAttachment?: boolean;
   run?: (kind: string, payload: JsonObject) => Promise<JsonValue>; scope?: string;
   onPreview?: (image: LightboxImage) => void; hits?: Hits | null; t: Translate;
 }) {
-  const [open, setOpen] = useState(false);
   const steps = turn.steps.length;
+  const hasAnswer = Boolean(turn.answer);
   // 工具步驟的摘要只在這一輪的內容換了時重算；同一個呼叫與結果沿用上一次推導的結果。
   const views = useMemo(() => stepViews(turn.steps), [turn.steps]);
   const changes = useMemo(() => turnChanges(turn, views), [turn, views]);
-  const hasFailedStep = useMemo(() => {
-    for (const view of views.values()) if (view.failed) return true;
-    return false;
-  }, [views]);
+  const breakdown = useMemo(() => turnStepBreakdown(turn.steps, views), [turn.steps, views]);
+  const hasFailedStep = breakdown.failed > 0;
   const promptParsed = useMemo(() => turn.prompt ? parsePromptAttachments(turn.prompt.text) : undefined, [turn.prompt]);
   const processHit = useMemo(() => Boolean(hits) && hitIn(processText(turn.steps, views), hits), [hits, turn.steps, views]);
+  const model = modelName(turn.answer?.model ?? turn.steps.at(-1)?.model);
+  const showLive = (live || awaiting) && !turn.answer && !turn.interrupted && !turn.recaps?.length;
+  const turnInProgress = Boolean(
+    isLatest && !turn.interrupted && !turn.recaps?.length
+    && (hostRunning || (!hasAnswer && (live || awaiting || steps > 0))),
+  );
+
+  const [autoOpen, setAutoOpen] = useState<boolean>(() => turnInProgress);
+  const [userOpen, setUserOpen] = useState<boolean | null>(null);
+  const prevInProgress = useRef(turnInProgress);
+  useEffect(() => {
+    if (turnInProgress && !prevInProgress.current) {
+      setAutoOpen(true);
+    } else if (!turnInProgress && prevInProgress.current) {
+      setAutoOpen(false);
+      setUserOpen(null);
+    }
+    prevInProgress.current = turnInProgress;
+  }, [turnInProgress]);
+  const open = userOpen ?? autoOpen;
   const expanded = open || processHit;
   const [mounted, setMounted] = useState(expanded);
   useEffect(() => { if (expanded) setMounted(true); }, [expanded]);
-  const model = modelName(turn.answer?.model ?? turn.steps.at(-1)?.model);
-  const label = steps ? fill(t("processSteps"), { n: steps })
+
+  const renderReasoning = useCallback((text: string) => renderMarkdown(text, t), [t]);
+  const label = steps
+    ? (showLive
+      ? fill(t("workingSteps"), { n: steps })
+      : turn.elapsed !== undefined
+        ? fill(t("completedIn"), { time: duration(turn.elapsed) })
+        : fill(t("completedSteps"), { n: steps }))
     : turn.elapsed !== undefined ? fill(t("workedFor"), { time: duration(turn.elapsed) }) : "";
-  const showLive = (live || awaiting) && !turn.answer && !turn.interrupted;
+  const categorizedSteps = breakdown.read + breakdown.edited + breakdown.ran + breakdown.searched;
+  const summaryParts = [
+    breakdown.read > 0 && t("stepSummaryRead"),
+    breakdown.edited > 0 && t("stepSummaryEdit"),
+    breakdown.ran > 0 && t("stepSummaryRun"),
+    breakdown.searched > 0 && t("stepSummarySearch"),
+    views.size > categorizedSteps && t("stepSummaryTool"),
+  ].filter((part): part is string => Boolean(part));
+  const processSummary = summaryParts.join(t("stepSummarySep"));
   const liveLabel = showLive ? liveActivityLabel(turn, views, t) : "";
   const changeLabel = changes && fill(t(changes.approximate ? "turnChangesApprox" : "turnChanges"), { added: changes.added, removed: changes.removed });
+  const adapter = getCliAdapter(source);
+  const hasProcess = Boolean(steps > 0 || (label && model));
+  const hasAgentContent = Boolean(hasProcess || turn.answer || turn.interrupted || showLive || turn.recaps?.length);
 
   return <li className="tap-turn" data-key={turn.key}>
     {turn.prompt && <UserBubble message={turn.prompt} parsed={promptParsed}
       hit={hitIn(promptParsed?.text ?? turn.prompt.text, hits)}
       canReadAttachment={canReadAttachment} run={run} scope={scope} onPreview={onPreview} t={t} />}
-    {(steps > 0 || (label && model)) && <div className={`tap-fold-card${expanded ? " is-open" : ""}${showLive ? " is-live" : ""}`}>
-      <button type="button" className="tap-fold" aria-expanded={expanded}
-        disabled={!steps} onClick={() => setOpen(!expanded)}>
-        {steps > 0 && <ChevronRight size={13} className={`tap-fold-chevron${expanded ? " is-open" : ""}`} aria-hidden />}
-        {showLive
-          ? <LoaderCircle size={13} className="tap-spin tap-fold-status is-live" aria-label={t("statusRunning")} />
-          : steps > 0 && (hasFailedStep
-            ? <CircleAlert size={13} className="tap-fold-status is-failed" aria-hidden />
-            : <CircleCheck size={13} className="tap-fold-status is-done" aria-hidden />)}
-        {label && <span className="tap-fold-label">{label}</span>}
-        {model && <span className="tap-fold-model">{model}</span>}
-        {steps > 0 && turn.elapsed !== undefined && <span className="tap-fold-meta">
-          <Clock size={11} aria-hidden />{duration(turn.elapsed)}
-        </span>}
-        {changes && <span className="tap-fold-changes" aria-label={changeLabel} title={changeLabel}>
-          {changes.approximate && <span>{t("approx")}</span>}
-          <b className="tap-add">+{changes.added}</b>
-          <b className="tap-del">−{changes.removed}</b>
-        </span>}
-      </button>
-      <div className="tap-process" hidden={!expanded}>
-        {(mounted || expanded) && turn.steps.map((message) => {
-          const view = views.get(message.id);
-          if (view) return <ConversationStep key={message.id} view={view} t={t} />;
-          return message.parts
-            ? <ConversationActivity key={message.id} message={message} t={t}
-              hit={Boolean(hits) && hitIn(message.parts.map((part) => part.text).join("\n"), hits)} />
-            : <Message key={message.id} message={message} t={t} />;
-        })}
+    {hasAgentContent && <div className="tap-agent-row">
+      <div className={`tap-agent-avatar${showLive ? " is-live" : ""}`} aria-hidden="true">
+        <AgentIcon source={source as WorkspaceProject["source"]} size={18} />
+      </div>
+      <div className="tap-agent-body">
+        <div className="tap-agent-head">
+          <span className="tap-agent-name">{adapter.displayName}</span>
+          {!hasProcess && model && <span className="tap-agent-model">{model}</span>}
+        </div>
+        {hasProcess && <div className={`tap-fold-card${expanded ? " is-open" : ""}${turnInProgress ? " is-live" : ""}${hasFailedStep ? " is-failed" : ""}`}>
+          <button type="button" className="tap-fold" aria-expanded={expanded}
+            disabled={!steps} onClick={() => setUserOpen(!expanded)}>
+            <span className="tap-fold-primary">
+              {turnInProgress && <LoaderCircle size={13} className="tap-spin tap-fold-status is-live" aria-label={t("statusRunning")} />}
+              {label && <span className="tap-fold-label">{label}</span>}
+              {steps > 0 && <ChevronDown size={13} className={`tap-fold-chevron${expanded ? " is-open" : ""}`} aria-hidden />}
+            </span>
+            {(breakdown.failed > 0 || model || changes) && <span className="tap-fold-right">
+              {breakdown.failed > 0 && <span className="tap-fold-failures">
+                <i aria-hidden />{fill(t("stepsFailed"), { n: breakdown.failed })}
+              </span>}
+              {model && <span className="tap-fold-model">{model}</span>}
+              {changes && <span className="tap-fold-changes" aria-label={changeLabel} title={changeLabel}>
+                {changes.approximate && <span>{t("approx")}</span>}
+                <b className="tap-add">+{changes.added}</b>
+                <b className="tap-del">−{changes.removed}</b>
+              </span>}
+            </span>}
+          </button>
+          {(mounted || expanded) && processSummary && <p className="tap-process-summary" hidden={!expanded}>{processSummary}</p>}
+          <div className="tap-process" hidden={!expanded}>
+            {(mounted || expanded) && turn.steps.map((message) => {
+              const view = views.get(message.id);
+              if (view) return <ConversationStep key={message.id} view={view} t={t} />;
+              return message.parts
+                ? <ConversationActivity key={message.id} message={message} t={t}
+                  defaultOpen={false} renderReasoning={renderReasoning}
+                  hit={Boolean(hits) && hitIn(message.parts.map((part) => part.text).join("\n"), hits)} />
+                : <Message key={message.id} message={message} t={t} />;
+            })}
+          </div>
+        </div>}
+        {turn.answer && <div className="tap-agent-bubble">
+          <Message message={turn.answer} t={t} />
+        </div>}
+        {turn.interrupted && <div className="tap-turn-interrupted" role="status">
+          <CircleSlash size={13} aria-hidden />
+          <span>{t("interruptedByUser")}</span>
+        </div>}
+        {showLive && <div className="tap-turn-live" role="status" aria-live="polite">
+          <LoaderCircle size={13} className="tap-spin" aria-hidden />
+          <span>{liveLabel}</span>
+        </div>}
+        {turn.answer && <Footer message={turn.answer} turn={turn} changes={changes} t={t} />}
+        {turn.recaps?.map((recap) => (
+          <aside key={recap.id} className="tap-recap" data-anchor={recap.id} aria-label={t("recapLabel")}>
+            <div className="tap-recap-head">
+              <span className="tap-recap-badge"><span className="tap-recap-mark" aria-hidden>※</span>{t("recapLabel")}</span>
+              {clock(recap.at) && <time dateTime={recap.at ?? undefined} title={fullTime(recap.at)}>{clock(recap.at)}</time>}
+            </div>
+            <div className="tap-recap-body" data-find="">{renderMarkdown(recap.text, t)}</div>
+          </aside>
+        ))}
       </div>
     </div>}
-    {turn.answer && <Message message={turn.answer} t={t} />}
-    {turn.interrupted && <div className="tap-turn-interrupted" role="status">
-      <CircleSlash size={13} aria-hidden />
-      <span>{t("interruptedByUser")}</span>
-    </div>}
-    {showLive && <div className="tap-turn-live" role="status" aria-live="polite">
-      <LoaderCircle size={13} className="tap-spin" aria-hidden />
-      <span>{liveLabel}</span>
-    </div>}
-    {turn.answer && <Footer message={turn.answer} turn={turn} changes={changes} t={t} />}
   </li>;
 }
 
@@ -563,15 +807,16 @@ function UserBubble({
   </div>;
 }
 
+function renderMarkdown(text: string, t: Translate) {
+  return <ConversationCodeI18n value={t}>
+    <Markdown remarkPlugins={REMARK_PLUGINS} components={MARKDOWN_COMPONENTS}>{text}</Markdown>
+  </ConversationCodeI18n>;
+}
+
 /** Message HTML remains escaped; links can only navigate through Markdown's safe URL handling. */
 function Message({ message, t }: { message: TranscriptMessage; t: Translate }) {
   return <article className="tap-message" data-anchor={message.id} data-find="">
-    <ConversationCodeI18n value={t}><Markdown remarkPlugins={[remarkGfm]} components={{
-      a: ({ children, href }) => <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>,
-      table: ({ children }) => <div className="tap-table"><table>{children}</table></div>,
-      // A stable component type preserves folding/copy state while transcript text refreshes.
-      pre: ConversationCodeBlock,
-    }}>{message.text}</Markdown></ConversationCodeI18n>
+    {renderMarkdown(message.text, t)}
     {message.truncated && <small className="tap-truncated">{t("truncated")}</small>}
   </article>;
 }

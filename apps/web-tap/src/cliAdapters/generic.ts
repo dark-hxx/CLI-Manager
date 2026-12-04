@@ -9,6 +9,7 @@ export const genericAdapter: CliAdapter = {
   supportsSkills: false,
   supportsModelSwitch: false,
   supportsEffortSwitch: false,
+  modelSwitchSetsEffort: false,
   interruptBytes: "\x03",
   skillInvocationPrefix: "/",
   defaultEfforts: [],

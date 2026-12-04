@@ -566,6 +566,12 @@ pub(super) fn opencode_history_message_part(
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(str::to_string),
+        is_error: kind == "tool_result"
+            && part
+                .get("isError")
+                .or_else(|| part.get("is_error"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
     }
 }
 

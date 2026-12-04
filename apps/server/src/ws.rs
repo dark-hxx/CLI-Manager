@@ -25,7 +25,7 @@ use uuid::Uuid;
 const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(10);
 const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 const SESSION_RECHECK_INTERVAL: Duration = Duration::from_secs(60);
-const MAX_SOCKET_FRAME_BYTES: usize = 1024 * 1024;
+const MAX_SOCKET_FRAME_BYTES: usize = 4 * 1024 * 1024;
 const DEVICE_SEND_QUEUE: usize = 64;
 const MAX_WALLPAPER_BYTES: usize = 384 * 1024;
 const MAX_WALLPAPER_DIMENSION: u32 = 1024;
@@ -1061,6 +1061,7 @@ fn validate_workspace_snapshot(
                 || !ids.insert(&terminal.session_id)
                 || terminal.title.len() > 512
                 || terminal.worktree_id.as_ref().is_some_and(|id| !is_opaque_id(id))
+                || terminal.cli_tool.as_ref().is_some_and(|tool| tool.len() > 64 || tool.chars().any(char::is_control))
         }) {
             return Err("invalid workspace terminals".to_string());
         }
@@ -1477,7 +1478,7 @@ mod tests {
                 content: "actual transcript".into(), truncated: false,
             }],
             terminals: Some(vec![WorkspaceTerminalSummary {
-                session_id: "parent".into(), project_id: "project".into(), worktree_id: None, title: "Parent".into(),
+                session_id: "parent".into(), project_id: "project".into(), worktree_id: None, title: "Parent".into(), cli_tool: Some("codex".into()),
             }]),
             groups: vec![], projects: vec![], worktrees: vec![], updated_at: 1,
         };

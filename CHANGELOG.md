@@ -1,5 +1,88 @@
 # Changelog
 
+## [V1.5.4] - 2026-12-03
+
+### Tap Web 终端关闭同步与重排闪烁修复
+
+- **会话关闭权威对账与桌面桥接清理（`apps/web-tap/src/useWorkspace.ts`、`src/features/terminal/hooks/useWebDeviceBridge.ts`）**：
+  - `useWorkspace.ts` 新增权威 `applyWorkspace` 对账逻辑（统一覆盖 `refresh()` 与 WS `workspace.updated`，维护 `workspaceUpdatedAt`、`pendingCloses` 与 10s TTL `pendingStarts` 并在切换设备/过期/重新扫码时清空）：会话在桌面端或 Web-Tap 关闭后自动 `detach`、清理输出流与状态，优先切换至最近存活的已挂载会话或退回 Launchpad，同时清理 `localStorage` 选中项并重置 URL 为 `/tap/`；`end(id)` 立即乐观移除并阻止过期快照复活（WS `ready` 时补发未完成 `close`），而在**仍打开的桌面标签页**内进程自然退出时继续保留上下文不误驱逐。
+  - 桌面端 `useWebDeviceBridge.ts` 在 `unsubscribeTerminals` 中同步销毁并移除已关闭会话对应的 `terminalBridges` 与 `terminalOutputSequences`，消除本地关闭标签页后的桥接残留。
+- **消除「文本重排 ↔ 原生画面」高频闪烁（`apps/web-tap/src/Terminal.tsx`、`apps/web-tap/src/session.css`）**：
+  - 将 `.is-mirrored` 严格绑定至 `!webOwned`、新增仅改变背景绘制的 `.is-reading`（与 `.tap-terminal-reader` 共享 `var(--term-bg)`，零 padding/尺寸/滚动条变化），打破切换 `reading` 触发 `ResizeObserver` 的 60fps 振荡环；为 `narrow` 判定增加 2 列滞回（`usingReader ? term.cols > fitCols : term.cols > fitCols + 2`），并在终端未连接（`!connected`）时禁用尺寸控制权切换与 `claimSizeOwner` 调用。
+
+### Tap Web 对话完整展示、Markdown 修复与聊天化布局
+
+- **消除回答截断（`live_transcript_projection.rs`、`live_transcript_reader.rs`、`webTerminalTranscript.ts`、`webManagement.ts`、`apps/server/src/ws.rs`）**：
+  - 取消 `project()` 与 `terminalTranscriptPage()` 对消息正文 `message.text` 的 `4000` 字符截断并置 `truncated: false`，将 `kind: "text"` 位置标记项 `text` 置空以避免正文翻倍序列化；工具调用/结果/思考块仍保持单块有界。
+  - `live_transcript_reader.rs` 与 `webTerminalTranscript.ts` 为 `CACHE_BYTES` 淘汰与 `PAGE_BYTES` 分页补充单条超大消息保底逻辑（`ring.len() > 1` / `!messages.is_empty()`），并将 `MAX_WEB_RESULT_BYTES` 提升至 `3 MiB`、`MAX_SOCKET_FRAME_BYTES` 提升至 `4 MiB`，确保超长 Markdown 回答不断行不丢字且翻页不卡死。
+- **修复中文标点邻接 Markdown 渲染（`apps/web-tap/src/markdown.ts`、`Conversation.tsx`、`session.css`）**：
+  - 新增零外部依赖 remark AST 插件 `remarkCjkEmphasis`（配合 `remarkGfm` `singleTilde: false`），修复 `**...。**其中`、`中文**“引号”**中文`、`这是**\`code\`**后面`、`~~旧。~~新`、`***重点！***继续` 等在 CommonMark 严格边界规则下未被解析或跨段错配的问题，并保留反斜杠转义、HTML 实体、行内代码、数学公式与通配符字面量语义。
+- **执行过程自动展开、回答到达自动收起（`Conversation.tsx`、`ConversationActivity.tsx`）**：
+  - `TurnView` 与 `ConversationActivity` 新增自动/手动折叠状态机：执行中自动展开过程卡片与思考（`reasoning` 以 Markdown 渲染），工具单步维持单行摘要按需点开，暂态空闲不闪烁收起，尊重执行期间手动折叠；当 LLM 最终回答到达时自动收起过程与思考，已完成的独立历史回合默认保持折叠。
+- **左右对称聊天化布局与 Agent 头像（`Conversation.tsx`、`session.css`、`chat.css`、`AgentIcon.tsx`）**：
+  - 对话区升级为聊天风格：右侧保持暖色用户气泡（`16px 16px 4px 16px`），左侧新增 `.tap-agent-row`，使用新设计的 `AgentIcon`（Claude Code Clawd / Codex 花瓣 / 通用终端回退）作为左侧 `.tap-agent-avatar` 头像（运行中附带陶土橙光晕），配合显示名称、有界执行过程卡与 `.tap-agent-bubble` 回答气泡（`4px 16px 16px 16px`），并同步更新 `apps/web-tap/DESIGN.md`。
+
+### Tap Web 对话栏宽度拖拽、模型选择器升级、会话 Recap 与发送态对账
+
+- **左侧悬停拖拽调整对话栏宽度（`preferences.ts`、`SessionView.tsx`、`Conversation.tsx`、`session.css`、`i18n.ts`）**：
+  - 桌面端在居中对话栏左边缘新增默认隐形、悬停显隐的柔和渐变细线拖把（`.tap-chat-resize-handle` / `.tap-chat-resize-bar`）：拖动过程使用 `requestAnimationFrame` 流畅预览对称列宽（`600–1440px`，默认 `840px`，联动搜索栏、消息流与底部输入栏），松手或双击重置（`840px`）后再持久化至 `preferences.chatWidth`；支持方向键（`ArrowLeft` / `ArrowRight` / `Home`）无障碍调节，移动端/触屏（`<= 767px` / `pointer: coarse`）自动隐藏。
+- **模型选择器结构重构与 `/model` 自动回显（`live_transcript_reader.rs`、`modelPicker.ts`、`useSessionModels.ts`、`ModelControls.tsx`、`Conversation.tsx`、`session.css`）**：
+  - Rust `live_transcript_reader.rs` 解析 `<command-name>/model</command-name>` + `<command-args>` 与 `<local-command-stdout>`（兼容带反引号 `` `model · tag` ``、`[1m]` 上下文后缀及 `Set model to ...` / `Kept model as ...` / `Set effort ...`），优先还原含供应商前缀的完整目录 ID 并经 `TranscriptPage.runtimeModel` 回传前端（向后翻页不丢失）；`modelPicker.ts` 归一化上下文后缀与大小写并支持唯一斜杠后缀匹配。
+  - 重构 `ModelControls.tsx` 浮层：顶部新增当前生效模型摘要横幅（`.tap-model-current`，自定义/未收录模型亦可直观展示）、按模型家族分段（超过 6 项且跨家族时显示 `Claude` / `GPT / Codex` / `DeepSeek` / `Gemini` / `Qwen` / `GLM` / `Kimi` / 其他）、独立提供商/通道标签徽章（`.tap-model-tag`，清理重复 `via ...` 文本）、搜索清除钮与打开时自动滚动高亮至 `[aria-selected="true"]`。
+- **执行过程紧凑实时展开、Claude Recap 总结卡片与完成态发送钮对账（`live_transcript_projection.rs`、`live_transcript_reader.rs`、`terminalStatus.ts`、`turns.ts`、`Conversation.tsx`、`SessionView.tsx`、`chat.css`）**：
+  - 执行过程 `.tap-fold-card` 在本轮执行中自动展开外层步骤流（呈紧凑单行 `思考 / 摘要` 与 `运行 · ...` 行），回合结束自动收起，单步推理与命令细节保持按需点开。
+  - Rust 实时读取解析 Claude Code `type: "system"` / `subtype: "away_summary"`（清理尾部 `(turn off recaps in /config)` 提示）并经 `role: "system"` / `kind: "recap"` 投影至 `Turn.recaps`，在回答脚注下方渲染带 `※` 标识与 24 小时时间戳的暖色微提示卡（`.tap-recap`），支持对话搜索高亮且不覆盖正式回答。
+  - 根因修复完成后红框停止按钮卡死：桌面端 `resolveDaemonAttachTaskStatus` 不再将缺省 `taskStatus` 的存活 daemon 终端伪造为 `"running"`（改为 `"none"`）；Rust `Reader` 基于 `system/turn_duration`、`stop_hook_summary`（排除 `preventedContinuation: true`）、`away_summary`、`task_started` / `task_complete` / `turn_aborted` 维护权威 `turnState` / `turnSettledSeq`（通过 `state_version` 失效 `revision`）；`SessionView.tsx` 与 `Conversation.tsx` 在转录已落定 `idle` 时即时解除陈旧 `activity === "running"`，恢复发送按钮与模型切换控制。
+
+### Tap Web Claude Code 与 Codex 品牌图标及像素伙伴升级
+
+- **仅限 `apps/web-tap` 范围的品牌图标与像素伙伴焕新（桌面端 `src/shared/ui/CliToolIcon.tsx` 保持不变）**：
+  - `AgentMascot.tsx` 将 `claude` 替换为官方 Claude Code **Clawd** 像素形象（`#d97757` 身体与四足齐平 `y=20`、`#1c1410` 高对比双眼），将 `codex` 替换为源自官方 `codex-2` 的对称六瓣 **Blossom-Prompt** 像素伙伴（`#9e95ff → #687eff → #4b5aff` 渐变 + 居中白色 `>_` 提示符 + 齐平双足），并将休眠 `.tap-mascot-sleep` `zZ` 上移 1px 避免与 Clawd 右上角重叠。
+  - `AgentIcon.tsx` 为 `claude-code` 与 `codex` 提供无白框内联 `24×24` SVG（`CodexMark` 通过 `useId()` 隔离 `<linearGradient>` ID，`aria-hidden="true"`、`focusable="false"`），其余 CLI 继续沿用既有 `CliToolIcon` / `TerminalSquare` 回退；同步更新 `apps/web-tap/DESIGN.md` 与 `agentMascot.test.mjs`。
+
+### Claude Code 与 Codex 跨层集成修复
+
+- **WSL 实时对话记录、自定义配置目录与跨边界路径匹配（P0）**：
+  - `history_read_live_transcript`（`live_transcript.rs`、`live_transcript_reader.rs`）新增可选 `wslDistroName` 与 `resolve_live_config_dir`（将 POSIX / `~` / 默认 WSL `~/.claude`、`~/.codex` 映射至 WSL UNC 路径），并以 `cwd_matches_live_project` 替换简单字符串相等以准确匹配 Windows 盘符 ↔ `/mnt/<drive>` 及 WSL UNC ↔ Linux 项目根路径；桌面端 `webManagement.ts` 透传会话级 `CLAUDE_CONFIG_DIR` / `CODEX_HOME` / `project.cli_config_root` 与 `wslDistroName` 并在 I/O 后重校验，`useWebDeviceBridge.ts` 改用 WSL 感知 `pathsMatchLocalOrWsl`。
+- **Codex 宽边界识别与 `WorkspaceTerminal.cliTool` 透传（P0）**：
+  - 放宽 `providerSwitching.ts` `getProviderSwitchAppType` 对 Codex 可执行名与命令变体（`codex.cmd`、`codex.exe`、完整路径、`wsl codex`、`codex --...`）的匹配；`crates/web-protocol`（`WorkspaceTerminalSummary.cli_tool`）与 `apps/server`（`ws.rs` 校验 `<= 64` 字节且无控制字符）新增可选 `cliTool` 字段；桌面桥接 5 处入口（`useWebDeviceBridge.ts`、`webManagement.ts`、`webTerminalModels.ts`、`webTerminalSkills.ts`）统一归一化为规范 `"claude" | "codex"`（保留显式非支持工具如 `"shell"` 不误回退）；Tap `SessionView.tsx`、`Sidebar.tsx`、`Inspector.tsx` 与 `cliAdapters/` 优先按 `session.cliTool ?? project.source` 解析适配器，避免退化为 `genericAdapter` 丢失对话/技能/模型能力及误发 `Ctrl+C`（`\x03`）杀进程。
+- **模型目录分层、提供商覆盖与推理强度状态修正（P1）**：
+  - `agent_model_catalog_read`（`model_catalog.rs`）与 `webTerminalModels.ts` 透传 `session.providerSnapshot`（`claudeSettingsPath`、`codexProfileName`、`codexConfigOverrides`，含异步后上下文变更守卫）、按 Agent 隔离的 `launch_args`（防止 Claude 布尔 `-c`/`-p` 吞掉后续 `--model`/`--settings`）及项目级 `.claude/settings{.local,}.json` / `.codex/config.toml`；Claude 支持读取 `env.ANTHROPIC_MODEL` 并在无 `modelPicker` 时解析别名，Codex 支持 `[profiles.<name>]`、`-c` 覆盖、`visibility: "hide"` 过滤（保留当前模型）与每模型 `defaultEffort`；全链路保留显式空数组 `efforts: []`，避免 `=none` 模型被误回退为默认推理强度。
+  - 修复模型切换乐观状态与非 `gpt-X.Y` 模型运行时强度追踪：`cliAdapters/` 新增 `modelSwitchSetsEffort`，Claude 切模型不再虚构乐观 effort，Codex 未知 effort 优先使用 `defaultEffort` 或省略而不再静默降级为 `"low"`；Rust `live_transcript_reader.rs` 与 `scanner.rs` 支持追踪 `*-codex`、`o3` 等模型及仅含 `effort` 的 `turn_context`（保持 `usage.rs` 统计口径不变）。
+- **工具失败态、Codex 中断事件、注入内容锚定与任务通知解析（P1 / P2）**：
+  - `message_content.rs` → `TranscriptPart.isError` → `apps/web-tap/src/tools.ts` 全链路透传 Claude `tool_result.is_error`，准确标记失败步骤并将失败编辑排除出 `turnChanges` Diff 统计；新增 Codex `event_msg.turn_aborted` 解析并与相邻 `response_item` `<turn_aborted>` 去重。
+  - 锚定 `is_injected_prompt_content` 至消息起始/独立 XML 包裹边界，避免提及 `<environment_context>`、`### Available Skills` 等字面的真实用户提问被误判为系统注入并丢弃；升级 `parse_task_notifications` 支持 `<task-notification ...>` 属性、嵌套 `</result>`（`rfind`）、批量多块通知及 `failed`/`error` 失败态透传。
+- **Hook 分来源命令抑制、会话协议加固与控制命令隔离（P1 / P2）**：
+  - `src-tauri/src/features/hooks/client.rs` 按 `claude` / `codex` 拆分本地命令抑制表：移出需调用 LLM 的 `/compact` 与 `/init`，补齐本地命令抑制（Claude `/effort`、`/exit`、`/quit`；Codex `/new`、`/diff`、`/reasoning`、`/approvals`、`/ps`、`/personality`、`/exit`、`/quit`），避免触发无 `Stop` 的假 `running` 卡死。
+  - `src-tauri/src/commands/web_conversation.rs` 新增 `claude_launcher_args` 拒绝越权审批参数并清理冲突 `--print`/`--output-format`/`--resume` 参数；新增 `codex_approval_response` 兼容 v2 与 v1（`execCommandApproval`、`applyPatchApproval`）审批请求，并对 `item/tool/requestUserInput` 返回明确 `cli_user_input_unsupported`。
+  - `Terminal.tsx` 新增 `TerminalHandle.controlCommand` 用于 `/model` 与 `/effort` 派发：校验单行斜杠命令、先发送 `\x15\x0b`（Ctrl+U + Ctrl+K）清理未发草稿再直写提交并做断连代际保护；`useSessionModels.ts`、`ModelControls.tsx` 与 `i18n.ts` 新增 10 秒确认超时回滚及中英文（`zh-CN` / `en-US`）失败/未确认提示。
+
+## [TEMP] - 2026-12-03
+
+### Tap Web 工作台暖炭黑视觉与交互重塑
+
+- **暖炭黑深色 / 晴白浅色 + 陶土橙配色体系（单会话 `apps/web-tap` 范围）**：
+  - 将 `styles.css`、`panels.css`、`turnRail.css`、`completion.css`、`chat.css`、`session.css`、`Terminal.tsx`、`ansi.ts`、`preferences.ts` 与 `index.html` 全面切换为 Warm Obsidian Dark（保持 `#121110` 画布、`#191816` 表面、`#22201d` 浮层、`#151412` 终端、`#d47451` 陶土光标与 `#121110` `theme-color`）与提亮后的晴白浅色模式（`#ffffff` 画布与浮层卡、`#fbfaf8` 侧栏表面、`#f4f2ef` 柔灰、`#ece9e4` 边框、`#fff6f2` 用户提问气泡、`#fffbeb` 暖琥珀提示、`oklch(.58 .16 36)` 晴朗陶土橙与 `#ffffff` `theme-color`），清零旧冷紫（`280`/`283`/`285`/`#a78bfa`/`#c4b5fd`/`#1c1b22`/`#0e0e13`）硬编码值。
+  - 优化桌面与手机端顶栏（`SessionHeader.tsx` 清晰双行手机标题与等宽副标题、带 `1px` 边框与浮层滑块的 `[对话 | 终端]` 分段切换、陶土橙运行态圆点）、右侧栏/设置/快速启动器、TurnRail 跳点与补全浮层。
+- **左侧会话栏沉静化与树形对齐精修（`panels.css`、`Sidebar.tsx`）**：
+  - 将 `.tap-nav-row-wrap.is-current` / `.tap-folder-row.is-current` 选中态由红褐色背景改回中性浮层（深色 `#22201d` `--surface-elevated` + `1px` `--border` 内描边，浅色 `#f1efec`）配 2px 陶土橙左侧竖条（`.tap-open-mark`）；`.tap-cli-tag` 与 `.tap-count` 改用中性沉静灰阶，统一 `.tap-folder-caret` / `.tap-folder-indent` 宽度至 `18px`、行高 `34px`、柔和分组图标与 `.tap-folder-items` 树形引导线，并为 `.tap-search` 提供 `1px` 边框与 `--bg` 底色（浅色 `#ffffff`、深色 `#121110`）。
+- **对话像素伙伴装饰（`AgentMascot.tsx`、`Composer.tsx`、`SessionView.tsx`、`Settings.tsx`、`preferences.ts`、`session.css`）**：
+  - 新增 `AgentMascot` 在对话视图顶部边框蹲坐对应当前 CLI 的 `24x20` 像素小角色：`claude`/`claude-code`（陶土橙像素小蟹）、`codex`（薰衣草蓝猫）、`gemini`/`agy`（金蜜靛蓝蜂）、`kimi`（薄荷绿兔）与默认 `cli`（终端 `>_` 机器人），随会话状态呈现 `idle`（呼吸）、`working`（跳动与像素火花）或 `sleeping`（半透明配像素 `zZ`）；点击触发 450ms 轻跳 (`is-booped`) 且 `onPointerDown` 阻止抢夺输入框焦点，支持 `prefers-reduced-motion`。
+  - 当存在 `TaskDrawer` 时自动切换停靠于任务抽屉上方（`.tap-dock-mascot`），无任务卡时停靠于输入栏右上缘（`.tap-composer-mascot`）并在打开补全浮层或显示内联提示横幅时自动隐藏；增加底部安全间距避免遮挡末条消息或跳回最新按钮，可在「设置 → 显示 → 对话角色装饰」（`mascot`）中一键开关并持久化保存。
+- **DSH 风格无框执行过程流与步骤排版（`Conversation.tsx`、`ConversationStep.tsx`、`ConversationActivity.tsx`、`chat.css`、`tools.ts`）**：
+  - `tools.ts` 新增 `turnStepBreakdown` 统计步骤数与失败/编辑/运行/读取/搜索分类；`.tap-fold-card` 去除外框盒改用扁平排版折叠头与底部分隔细线，按状态显示 `workingSteps` / `completedIn` / `completedSteps` + 内联 `ChevronDown`、右侧柔和珊瑚红圆点失败胶囊（`• {n} 个失败`）、模型与 `+N −M`，并继续严格保持执行过程与步骤详情默认收起（`expanded === false`）。
+  - 展开 `.tap-process` 时顶部展示行动摘要句（`stepSummaryRead` / `stepSummaryEdit` / `stepSummaryRun` / `stepSummarySearch` / `stepSummaryTool`），下方所有步骤与命令按 `[14px 图标] 动词 · 摘要` 垂直左对齐平铺（隐藏常规左侧折叠箭直至悬停/聚焦/展开，`.tap-step-exit` 使用柔和珊瑚红圆点胶囊，`.tap-activity.is-reasoning` 保留左侧细竖线），`.tap-chat-find-open` 调整为圆形悬浮搜索钮。
+- **真实数据任务清单抽屉与终端任务徽章**：
+  - `tools.ts` 新增 `latestSessionTodos` 从真实对话记录的 `TodoWrite`/`update_plan` 工具调用推导当前任务进展（无记录时不渲染、不伪造数据）；新增 `TaskDrawer.tsx`（`.tap-task-card` 可折叠任务抽屉 + `--brand` 进度条，以及终端视图右上角 `TerminalTaskPill` 紧凑胶囊），经由 `SessionView.tsx` 与 `Terminal.tsx`（`taskPill`）联动，同时覆盖 `zh-CN` / `en-US` 双语并补充 `tools.test.mjs` 与 `taskDrawer.test.mjs`。
+- **修复 `<task-notification>` 与本地命令 XML 误渲染、模型切换回弹及停止钮卡死**：
+  - Rust（`src-tauri/src/features/history/live_transcript_projection.rs`）与 Tap（`apps/web-tap/src/turns.ts`）双端协同：将 `<task-notification>...</task-notification>` 后台子代理回传清洗剥离 XML 标签后投影为 `role: "tool"` / `toolName: "Agent"` 过程步骤（按 `<tool-use-id>` 配对），不再生成 `role: "user"` 气泡；将仅含 `<local-command-caveat>` / `<command-name>` / `<command-message>` / `<command-args>` / `<local-command-stdout>` / `<local-command-stderr>` 的本地斜杠命令包装块静默过滤（保留包含普通 `<` 字符的正常用户输入）。
+  - 解除模型/强度切换卡死与回弹：`src-tauri/src/features/hooks/client.rs` 新增 `should_suppress_local_command_prompt` 在 `UserPromptSubmit` 阶段抑制 `/model`、`/effort`、`/status` 等 38 个本地非 LLM 命令（不触发无对应 `Stop` 的假 `running`）；`SessionView.tsx` 新增 `suppressedRunningCycle` 与 8s `localCommandGuardUntil`，点击中断立即解除停止钮与模型锁并在下次发送或新 `idle -> running` 周期重武装；`useSessionModels.ts` 修复目录刷新时乐观模型/强度被旧 `runtimeModel` 覆盖回弹的问题，直至新回复返回更新 `runtimeModel` 后自然接管。
+- **界面与终端字体切换（`preferences.ts`、`styles.css`、`Settings.tsx`、`Terminal.tsx`、`session.css`）**：
+  - 新增持久化的 `uiFont`（`system` / `sans` / `serif` / `mono`）与 `monoFont`（`system` / `tap` / `cascadia` / `jetbrains` / `fira`）预设，在 `Settings.tsx` 提供带实时字体预览的可换行单选胶囊，同步写入 `root.dataset.uiFont` / `root.dataset.monoFont` 与 `--sans` / `--mono` 变量，并在 `Terminal.tsx` 初始化及切换 `monoFont` 时通过 `resolveTerminalFontFamily` 动态更新 xterm `fontFamily` 并触发重排。
+- **暖琥珀内联横幅、触控按键条与悬浮输入栏**：
+  - `Composer.tsx` 的 `.tap-inline-error` 升级为 `--warning-surface` / `--warning-border` 暖琥珀提示卡，提供可选「查看终端」直达按钮与 `×` 关闭按钮（`dismissAlert`）；`KeyBar` 采用带微高光与底边阴影的立体键帽（`--keycap-bg` / `--keycap-border`，手机 `34px` / 桌面 `32px`，陶土橙回车与锁定态）；输入卡采用圆角浮层设计并将 `modelControls` 右对齐置于圆形陶土橙发送/停止按钮旁；手机端终端右上角芯片条改为不遮挡首行的顶部紧凑条。
+  - `DockStatus` 与 `TerminalCompactBar` 严格只展示主机真实上报状态（连接、终端尺寸、项目/文件、Git 分支与 `+N −M`），不虚构配额或用量百分比。
+
 ## [TEMP] - 2026-12-02
 
 ### Tap Web 工作台界面重整与终端尺寸自适应

@@ -311,6 +311,8 @@ async fn start_inner(app: AppHandle, mut request: StartRequest) -> Result<(), St
     validate_request(&request, &prompt)?;
     if request.source == "codex" {
         request.launcher_args = codex_launcher_args(&request.launcher_args)?;
+    } else if request.source == "claude" {
+        request.launcher_args = claude_launcher_args(&request.launcher_args)?;
     }
     for (key, expected) in [
         ("source", Some(request.source.as_str())),
@@ -502,6 +504,67 @@ fn validate_request(request: &StartRequest, prompt: &str) -> Result<(), String> 
         return Err("invalid_session_id".into());
     }
     Ok(())
+}
+
+fn claude_launcher_args(args: &[String]) -> Result<Vec<String>, String> {
+    let mut result = Vec::new();
+    let mut index = 0;
+    while let Some(arg) = args.get(index) {
+        index += 1;
+        match arg.as_str() {
+            "--dangerously-skip-permissions" | "--allow-dangerously-skip-permissions" => {
+                return Err("unsupported_web_approval_override".into());
+            }
+            "--permission-mode" => {
+                let mode = args.get(index).ok_or("invalid_claude_permission_mode")?;
+                index += 1;
+                if mode.eq_ignore_ascii_case("bypassPermissions")
+                    || mode.eq_ignore_ascii_case("dontAsk")
+                {
+                    return Err("unsupported_web_approval_override".into());
+                }
+                result.extend([arg.clone(), mode.clone()]);
+            }
+            value if value.starts_with("--permission-mode=") => {
+                let mode = &value["--permission-mode=".len()..];
+                if mode.eq_ignore_ascii_case("bypassPermissions")
+                    || mode.eq_ignore_ascii_case("dontAsk")
+                {
+                    return Err("unsupported_web_approval_override".into());
+                }
+                result.push(arg.clone());
+            }
+            // Strip mode/output/resume flags that web_conversation controls directly.
+            "-p" | "--print" | "--verbose" | "--include-partial-messages" | "-c" | "--continue" => {}
+            "--output-format" | "--resume" | "-r" => {
+                if args.get(index).is_some_and(|next| !next.starts_with('-')) {
+                    index += 1;
+                }
+            }
+            value if value.starts_with("--output-format=") || value.starts_with("--resume=") => {}
+            _ => result.push(arg.clone()),
+        }
+    }
+    Ok(result)
+}
+
+fn codex_approval_response(method: &str, approved: bool) -> Option<Value> {
+    match method {
+        "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
+            Some(json!({"decision": if approved { "accept" } else { "decline" }}))
+        }
+        "execCommandApproval" | "applyPatchApproval" => {
+            Some(json!({"decision": if approved { "approved" } else { "denied" }}))
+        }
+        _ => None,
+    }
+}
+
+fn is_codex_user_input_request(method: &str) -> bool {
+    matches!(
+        method,
+        "item/tool/requestUserInput" | "requestUserInput" | "tool/requestUserInput"
+    )
 }
 
 fn codex_launcher_args(args: &[String]) -> Result<Vec<String>, String> {
@@ -1108,16 +1171,19 @@ fn run_codex(
         let method = value.get("method").and_then(Value::as_str).unwrap_or("");
         let params = value.get("params").cloned().unwrap_or(Value::Null);
         if let Some(id) = value.get("id").filter(|_| !method.is_empty()) {
+            if is_codex_user_input_request(method) {
+                events.emit("approval_required", None, None)?;
+                process.send(json!({
+                    "id": id,
+                    "error": { "code": -32001, "message": "Interactive user input is not supported in structured web conversation" }
+                }))?;
+                return Err("cli_user_input_unsupported".into());
+            }
             events.emit("approval_required", None, None)?;
-            let supported = matches!(
-                method,
-                "item/commandExecution/requestApproval" | "item/fileChange/requestApproval"
-            );
+            let supported = codex_approval_response(method, true).is_some();
             let approved = supported && native_approval(events, &params);
-            if supported {
-                process.send(
-                    json!({"id":id,"result":{"decision":if approved {"accept"} else {"decline"}}}),
-                )?;
+            if let Some(result_payload) = codex_approval_response(method, approved) {
+                process.send(json!({"id": id, "result": result_payload}))?;
             } else {
                 process.send(json!({"id":id,"error":{"code":-32601,"message":"Unsupported desktop approval request"}}))?;
             }
@@ -1367,12 +1433,14 @@ mod tests {
                     content: "secret".into(),
                     tool_name: Some("exec".into()),
                     call_id: Some("call1".into()),
+                    is_error: false,
                 },
                 HistoryMessagePart {
                     kind: "text".into(),
                     content: "Visible reply".into(),
                     tool_name: None,
                     call_id: None,
+                    is_error: false,
                 },
             ],
             timestamp: None,
@@ -1471,6 +1539,59 @@ mod tests {
             vec!["-c", "model=example"]
         );
         assert!(codex_launcher_args(&["--profile".into()]).is_err());
+    }
+    #[test]
+    fn claude_launcher_args_guards_approval_and_strips_conflicting_flags() {
+        assert!(claude_launcher_args(&["--dangerously-skip-permissions".into()]).is_err());
+        assert!(claude_launcher_args(&[
+            "--permission-mode".into(),
+            "bypassPermissions".into()
+        ])
+        .is_err());
+        assert!(claude_launcher_args(&["--permission-mode=bypassPermissions".into()]).is_err());
+        assert_eq!(
+            claude_launcher_args(&[
+                "--print".into(),
+                "--output-format".into(),
+                "text".into(),
+                "--output-format=json".into(),
+                "--resume".into(),
+                "old-id".into(),
+                "--settings".into(),
+                "C:/settings.json".into(),
+                "--permission-mode".into(),
+                "default".into(),
+            ])
+            .unwrap(),
+            vec![
+                "--settings",
+                "C:/settings.json",
+                "--permission-mode",
+                "default"
+            ]
+        );
+    }
+    #[test]
+    fn codex_approval_response_handles_v1_and_v2_methods_and_user_input() {
+        assert_eq!(
+            codex_approval_response("item/commandExecution/requestApproval", true),
+            Some(json!({"decision": "accept"}))
+        );
+        assert_eq!(
+            codex_approval_response("item/fileChange/requestApproval", false),
+            Some(json!({"decision": "decline"}))
+        );
+        assert_eq!(
+            codex_approval_response("execCommandApproval", true),
+            Some(json!({"decision": "approved"}))
+        );
+        assert_eq!(
+            codex_approval_response("applyPatchApproval", false),
+            Some(json!({"decision": "denied"}))
+        );
+        assert_eq!(codex_approval_response("unknownMethod", true), None);
+        assert!(is_codex_user_input_request("item/tool/requestUserInput"));
+        assert!(is_codex_user_input_request("requestUserInput"));
     }
     #[test]
     fn codex_terminal_resume_arguments_are_not_forwarded_to_app_server() {

@@ -23,23 +23,26 @@ export function terminalTranscriptPage(
   const messages: TerminalTranscript["messages"] = [];
   for (let index = end - 1; index >= Math.max(0, end - 40); index--) {
     const message = detail.messages[index]!;
-    if (message.role !== "user" && message.role !== "assistant" && !(includeDetails && message.role === "tool")) {
+    const source = message.parts ?? [];
+    const isRecap = message.role === "system" && source.some((part) => (part.kind as string) === "recap");
+    if (message.role !== "user" && message.role !== "assistant" && !(includeDetails && message.role === "tool") && !isRecap) {
       start = index; continue;
     }
-    const source = message.parts ?? [];
-    const text = source.filter((part) => message.role !== "tool" && part.kind === "text" && !part.tool_name && !part.call_id)
+    const text = source.filter((part) => message.role !== "tool"
+      && (((part.kind as string) === "recap" && isRecap) || (part.kind === "text" && !part.tool_name && !part.call_id)))
       .map((part) => part.content).join("\n");
     const parts: TranscriptPart[] = [];
     let remaining = 8_000, detailCount = 0, partsTruncated = false, textIndex = -1;
     source.forEach((part, index) => {
-      if (message.role !== "tool" && part.kind === "text" && !part.tool_name && !part.call_id) textIndex = index;
+      if (message.role !== "tool" && (((part.kind as string) === "recap" && isRecap)
+        || (part.kind === "text" && !part.tool_name && !part.call_id))) textIndex = index;
     });
     if (includeDetails) for (let partIndex = 0; partIndex < source.length; partIndex++) {
       const part = source[partIndex]!;
-      if (part.kind === "text") {
-        // Reserve the ordinary reply independently: verbose tools must never hide it.
+      if (part.kind === "text" || (isRecap && (part.kind as string) === "recap")) {
+        // Reserve an ordering marker without duplicating potentially large answer bodies.
         if (partIndex === textIndex && text.trim()) parts.push({
-          id: `${session.cliSessionId}:${index}:part:${partIndex}`, kind: "text", text: clip(text, 4_000), truncated: text.length > 4_000,
+          id: `${session.cliSessionId}:${index}:part:${partIndex}`, kind: isRecap ? "recap" : "text", text: "", truncated: false,
         });
         continue;
       }
@@ -58,15 +61,22 @@ export function terminalTranscriptPage(
       });
     }
     if (!text.trim() && !parts.length) { start = index; continue; }
+    const role: TranscriptMessage["role"] = message.role === "user"
+      ? "user"
+      : message.role === "tool"
+        ? "tool"
+        : isRecap
+          ? "system"
+          : "assistant";
     const entry: TranscriptMessage = {
-      id: `${session.cliSessionId}:${index}`, role: message.role,
-      text: clip(text, 4_000), truncated: text.length > 4_000,
+      id: `${session.cliSessionId}:${index}`, role,
+      text, truncated: false,
       at: message.timestamp && message.timestamp.length <= 64 ? message.timestamp : undefined,
       model: message.model ? clip(message.model, 256) : undefined,
       ...(includeDetails ? { parts, partsTruncated } : {}),
     };
     const size = encoder.encode(JSON.stringify(entry)).byteLength + 1;
-    if (bytes + size > PAGE_BYTES) break;
+    if (messages.length > 0 && bytes + size > PAGE_BYTES) break;
     bytes += size;
     messages.unshift(entry);
     start = index;

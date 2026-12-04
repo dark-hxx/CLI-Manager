@@ -319,6 +319,7 @@ async fn read_session_detail_window(
                 call_id: part_row
                     .try_get("tool_call_id")
                     .map_err(|err| err.to_string())?,
+                is_error: false,
             });
     }
     let mut messages = Vec::with_capacity(message_rows.len());

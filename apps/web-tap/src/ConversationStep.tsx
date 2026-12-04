@@ -51,19 +51,20 @@ function StepRow({ view, t }: { view: StepView; t: Translate }) {
   const Icon = ICONS[view.icon];
   const label = view.label ? t(view.label) : view.rawLabel || view.name;
   const todos = view.detail.type === "todos" ? view.detail.items : undefined;
-  return <section className={`tap-step${view.failed ? " is-failed" : ""}`} data-anchor={view.id}>
+  return <section className={`tap-step${view.failed ? " is-failed" : ""}${view.detail.type === "command" ? " is-command" : ""}`} data-anchor={view.id}>
     <button type="button" className={`tap-step-row${summaryHit ? " is-hit" : ""}`} aria-expanded={expanded} aria-controls={bodyId}
       title={view.title} onClick={() => setOpen(!expanded)}>
-      <ChevronRight size={13} className={`tap-step-caret${expanded ? " is-open" : ""}`} aria-hidden />
       <Icon size={14} className="tap-step-icon" aria-hidden />
       <span className="tap-step-verb">{label}</span>
+      {view.summary && <span className="tap-step-sep" aria-hidden>·</span>}
       {view.summary && (view.path ? <PathSummary path={view.summary} />
         : <span className="tap-step-summary" data-find="">{view.summary}</span>)}
       <span className="tap-step-meta">
         {view.changes && <Changes changes={view.changes} t={t} />}
         {todos && todos.length > 0 && <span>{fill(t("todoProgress"), { done: todos.filter((item) => item.status === "completed").length, total: todos.length })}</span>}
-        {view.exit !== undefined && view.exit !== 0 && <span className="tap-step-exit">{fill(t("exitCode"), { code: view.exit })}</span>}
+        {view.exit !== undefined && view.exit !== 0 && <span className="tap-step-exit"><i aria-hidden />{fill(t("exitCode"), { code: view.exit })}</span>}
         {view.failed && <CircleAlert size={14} className="tap-step-failed" role="img" aria-label={t("stepFailed")} />}
+        <ChevronRight size={13} className={`tap-step-caret${expanded ? " is-open" : ""}`} aria-hidden />
       </span>
     </button>
     <div id={bodyId} className="tap-step-detail" hidden={!expanded}>

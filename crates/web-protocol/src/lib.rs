@@ -289,6 +289,8 @@ pub struct WorkspaceTerminalSummary {
     pub project_id: String,
     pub worktree_id: Option<String>,
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_tool: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
