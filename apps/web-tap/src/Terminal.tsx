@@ -25,6 +25,8 @@ export type TerminalHandle = {
   key: (key: Key, modifiers: Modifiers) => boolean;
   message: (text: string) => Promise<boolean>;
   command: (prefix: string) => boolean;
+  /** Line-isolated single-line slash command dispatch (e.g. /model, /effort). */
+  controlCommand: (command: string) => Promise<boolean>;
   /** Native keyboard input straight into xterm (phones otherwise keep its textarea read-only). */
   focus: () => void;
   leaveDirect: () => void;
@@ -104,7 +106,7 @@ export function Terminal({ ref, sessionId, stream, active, visible, connected, s
 
   const claimSizeOwner = (target: "web" | "desktop") => {
     const term = terminal.current;
-    if (!term || broken.current) return;
+    if (!term || broken.current || !options.current.connected) return;
     clearTimeout(webClaimTimer.current);
     webClaimTimer.current = undefined;
     if (target === "web") {
@@ -159,6 +161,26 @@ export function Terminal({ ref, sessionId, stream, active, visible, connected, s
   useImperativeHandle(ref, () => ({
     command: (prefix) => Boolean(nativeCommandPrefix(prefix) && terminal.current && !broken.current
       && options.current.connected && options.current.active && options.current.onInput(prefix)),
+    controlCommand: async (command) => {
+      const term = terminal.current;
+      if (!term || broken.current || !options.current.connected || !options.current.active
+        || /[\r\n\x00-\x1f\x7f]/.test(command)) return false;
+      const normalized = command.trim();
+      if (!normalized.startsWith("/")) return false;
+      const generation = sendVersion.current;
+      // Clear any unsent draft on the active TUI line without sending Ctrl+C or Esc.
+      if (!options.current.onInput("\x15\x0b")) return false;
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      if (generation !== sendVersion.current || broken.current || !options.current.connected || !options.current.active) {
+        return false;
+      }
+      if (!options.current.onInput(normalized)) return false;
+      await new Promise((resolve) => setTimeout(resolve, 160));
+      if (generation !== sendVersion.current || broken.current || !options.current.connected || !options.current.active) {
+        options.current.onError("unknownDelivery"); return false;
+      }
+      return options.current.onInput("\r");
+    },
     key: (key, modifiers) => Boolean(terminal.current && !broken.current && options.current.connected
       && options.current.onInput(terminalKeyBytes(terminal.current, key, modifiers))),
     message: async (text) => {
@@ -279,7 +301,7 @@ export function Terminal({ ref, sessionId, stream, active, visible, connected, s
         if (geometry !== reported) { reported = geometry; options.current.onResize(term.cols, term.rows); }
       }
       const fitCols = fit.proposeDimensions?.()?.cols ?? term.cols;
-      const narrow = !options.current.webOwned && term.cols > fitCols + 2;
+      const narrow = !options.current.webOwned && (usingReader ? term.cols > fitCols : term.cols > fitCols + 2);
       usingReader = !options.current.nativeMenu && !directInput.current
         && (presentation.current === "reader" || (presentation.current === "auto" && !options.current.webOwned && (phoneFont.matches || narrow)));
       setReading(usingReader);
@@ -441,7 +463,7 @@ export function Terminal({ ref, sessionId, stream, active, visible, connected, s
     return installTerminalViewport(term, container, nativeMenu);
   }, [reading, nativeMenu, direct, active, visible, sessionId, stream]);
 
-  return <div className={`tap-terminal${direct ? " is-direct" : ""}${!webOwned && !reading ? " is-mirrored" : ""}`} aria-label={t("terminal")}>
+  return <div className={`tap-terminal${direct ? " is-direct" : ""}${!webOwned ? " is-mirrored" : ""}${reading ? " is-reading" : ""}`} aria-label={t("terminal")}>
     {failed && <div className="tap-terminal-failed" role="alert">{t("unavailable")} <button type="button" onClick={onRetry}>{t("reconnect")}</button></div>}
     <div ref={host} className="tap-terminal-screen" style={reading ? { visibility: "hidden" } : undefined} />
     <div ref={reader} className="tap-terminal-reader" hidden={!reading} style={{ fontSize }} onScroll={(event) => {
@@ -454,6 +476,7 @@ export function Terminal({ ref, sessionId, stream, active, visible, connected, s
     <div className="tap-terminal-chips">
       {taskPill}
       {!direct && <button type="button" className={`tap-terminal-chip${webOwned ? " is-active" : ""}`}
+        disabled={!connected}
         title={t(webOwned ? "fitWebHint" : "followDesktopHint")} onClick={toggleSizeOwner}>
         {webOwned ? <Maximize2 size={12} /> : <Monitor size={12} />}{t(webOwned ? "fitWeb" : "followDesktop")}
       </button>}

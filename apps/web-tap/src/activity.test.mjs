@@ -93,11 +93,47 @@ test("activity body remains folded through updates; manual expansion persists in
   }
 });
 
-test("the process group does not auto-expand during live output or after completion", () => {
+test("reasoning activity auto-expands when defaultOpen is true, renders Markdown when provided, and folds on completion", () => {
+  const h = hookHarness(), t = translator("zh-CN");
+  const { ConversationActivity } = loadModule("ConversationActivity.tsx", { react: h.react });
+  const reasoningMsg = message("reason", "assistant", "", [part("r1", "reasoning", "**思考重点。**后续")]);
+  let defaultOpen = true;
+  h.mount(() => ConversationActivity({
+    message: reasoningMsg, t, defaultOpen,
+    renderReasoning: (text) => React.createElement("p", null, `MD:${text}`),
+  }));
+  const toggle = () => nodes(h.value).find((node) => node.type === "button");
+  const body = () => nodes(h.value).find((node) => node.props.id === toggle().props["aria-controls"]);
+  assert.equal(toggle().props["aria-expanded"], true);
+  assert.equal(body().props.hidden, false);
+  const mdWrap = nodes(body()).find((node) => node.props?.className === "tap-reasoning-md");
+  assert.ok(mdWrap);
+  assert.equal(textContent(mdWrap), "MD:**思考重点。**后续");
+
+  // Manual collapse during live run stays respected until defaultOpen turns false and resets state.
+  toggle().props.onClick(); h.render();
+  assert.equal(body().props.hidden, true);
+  defaultOpen = false; h.render();
+  assert.equal(body().props.hidden, true);
+  toggle().props.onClick(); h.render();
+  assert.equal(body().props.hidden, false);
+  h.dispose();
+
+  // Tool cards ignore defaultOpen and stay folded unless explicitly opened.
+  const h2 = hookHarness();
+  const { ConversationActivity: ToolActivity } = loadModule("ConversationActivity.tsx", { react: h2.react });
+  const toolMsg = message("tool", "tool", "", [part("t1", "tool_call", "cmd", { toolName: "Bash" })]);
+  h2.mount(() => ToolActivity({ message: toolMsg, t, defaultOpen: true }));
+  assert.equal(nodes(h2.value).find((node) => node.type === "button").props["aria-expanded"], false);
+  h2.dispose();
+});
+
+test("process group and reasoning auto-expand during live execution and auto-collapse after LLM answer", () => {
   const h = hookHarness(), t = translator("zh-CN");
   const { TurnView } = loadModule("Conversation.tsx", {
     react: h.react, "react-markdown": { default: "Markdown" }, "remark-gfm": {},
     "./turns": { groupTurns, stableTurns, mergeTranscript }, "./format": format, "./i18n": { fill },
+    "./AgentIcon": { AgentIcon: "AgentIcon" }, "./markdown": { remarkCjkEmphasis: () => () => {} },
     "./ConversationCodeBlock": {}, "./ConversationActivity": { ConversationActivity: "Activity" },
     // TurnView 用到步驟摘要與搜尋比對；其餘新模組只在 Conversation 本身使用。
     "./tools": tools, "./chatFind": chatFind, "./ConversationStep": { ConversationStep: "Step" },
@@ -106,20 +142,61 @@ test("the process group does not auto-expand during live output or after complet
     "./ChatSearch": {}, "./ConversationTurnRail": {}, "./rail": {}, "./chatScroll": {},
   }, {}, ["TurnView"]);
   let live = true;
-  let turn = groupTurns([message("s:0", "user", "Run"), message("s:1", "assistant", "", [part("p1", "tool_call", "cmd")])])[0];
+  let turn = groupTurns([
+    message("s:0", "user", "Run"),
+    message("s:1", "assistant", "", [part("p0", "reasoning", "Thinking"), part("p1", "tool_call", "cmd")]),
+  ])[0];
   h.mount(() => TurnView({ turn, live, t }));
   const toggle = () => nodes(h.value).find((node) => node.props.className === "tap-fold");
   const process = () => nodes(h.value).find((node) => node.props.className === "tap-process");
+  const activity = () => [process().props.children].flat(Infinity).find((node) => node?.type === "Activity");
+
+  // Live run: outer process card expands (showing compact 1-line steps), while inner reasoning keeps defaultOpen=false.
+  assert.equal(toggle().props["aria-expanded"], true);
+  assert.equal(process().props.hidden, false);
+  assert.equal(activity().props.defaultOpen, false);
+  assert.equal(typeof activity().props.renderReasoning, "function");
+
+  // Transient idle before answer arrives does not collapse the live process prematurely.
+  live = false; h.render();
+  assert.equal(process().props.hidden, false);
+
+  // User manual collapse during run is respected across subsequent live updates.
+  live = true;
+  toggle().props.onClick(); h.render();
+  assert.equal(process().props.hidden, true);
+  turn = { ...turn, steps: [...turn.steps, message("s:1b", "assistant", "", [part("p2", "tool_call", "cmd2")])] };
+  h.render();
+  assert.equal(process().props.hidden, true);
+
+  // When final answer arrives, auto-collapses and resets manual override.
+  live = false;
+  turn = { ...turn, answer: message("s:2", "assistant", "Done") };
+  h.render();
   assert.equal(toggle().props["aria-expanded"], false);
   assert.equal(process().props.hidden, true);
+  assert.equal(activity().props.defaultOpen, false);
+
+  // Manual expansion after completion persists.
   toggle().props.onClick(); h.render();
   assert.equal(process().props.hidden, false);
-  live = false; turn = { ...turn, answer: message("s:2", "assistant", "Done") }; h.render();
-  assert.equal(process().props.hidden, false);
-  toggle().props.onClick(); h.render();
-  live = true; h.render();
-  assert.equal(process().props.hidden, true);
   h.dispose();
+
+  // Historical / already-answered turns start folded.
+  const h2 = hookHarness();
+  const { TurnView: CompletedTurnView } = loadModule("Conversation.tsx", {
+    react: h2.react, "react-markdown": { default: "Markdown" }, "remark-gfm": {},
+    "./turns": { groupTurns, stableTurns, mergeTranscript }, "./format": format, "./i18n": { fill },
+    "./AgentIcon": { AgentIcon: "AgentIcon" }, "./markdown": { remarkCjkEmphasis: () => () => {} },
+    "./ConversationCodeBlock": {}, "./ConversationActivity": { ConversationActivity: "Activity" },
+    "./tools": tools, "./chatFind": chatFind, "./ConversationStep": { ConversationStep: "Step" },
+    "./attachments": attachments, "./ImageLightbox": { ImageLightbox: "ImageLightbox" },
+    "./cliAdapters/index.ts": cliAdapters,
+    "./ChatSearch": {}, "./ConversationTurnRail": {}, "./rail": {}, "./chatScroll": {},
+  }, {}, ["TurnView"]);
+  h2.mount(() => CompletedTurnView({ turn, live: false, t }));
+  assert.equal(nodes(h2.value).find((node) => node.props.className === "tap-process").props.hidden, true);
+  h2.dispose();
 });
 
 test("task-notification attaches as tool_result without creating user prompt bubbles (paired and unpaired)", () => {
@@ -205,4 +282,33 @@ test("local-command XML messages are suppressed while ordinary prompts containin
   assert.equal(finalTurns.length, 2);
   assert.equal(finalTurns[1].prompt.text, "Check x < y and <div>tags</div> plus <command-name> in prose");
   assert.equal(finalTurns[1].answer.text, "Checked.");
+});
+
+test("recap messages attach to Turn.recaps without starting a new turn or overwriting the answer", () => {
+  const withRecap = [
+    message("u:0", "user", "介绍每个目录的作用"),
+    message("a:1", "assistant", "", [part("p1", "tool_call", JSON.stringify({ command: "ls -la" }), { toolName: "Bash", callId: "c1" })]),
+    message("t:2", "tool", "", [part("p2", "tool_result", "ok", { callId: "c1" })]),
+    message("a:3", "assistant", "全部目录职责说明完毕。"),
+    {
+      id: "s:4",
+      role: "system",
+      text: "你要求我介绍每个目录的用途，我已列出全部顶层目录与仓库说明。",
+      at: "2026-12-03T09:04:38.693Z",
+      parts: [part("s:4:part:0", "recap", "")],
+    },
+  ];
+  const turns = groupTurns(withRecap, { source: "claude" });
+  assert.equal(turns.length, 1);
+  assert.equal(turns[0].answer.text, "全部目录职责说明完毕。");
+  assert.equal(turns[0].steps.length, 1);
+  assert.equal(turns[0].recaps.length, 1);
+  assert.equal(turns[0].recaps[0].id, "s:4");
+  assert.equal(stableTurns(withRecap, [], { source: "claude" }).length, 1);
+
+  const orphanRecap = groupTurns([{ id: "s:0", role: "system", text: "Standalone recap summary" }], { source: "claude" });
+  assert.equal(orphanRecap.length, 1);
+  assert.equal(orphanRecap[0].recaps[0].text, "Standalone recap summary");
+  assert.equal(orphanRecap[0].prompt, undefined);
+  assert.equal(orphanRecap[0].answer, undefined);
 });

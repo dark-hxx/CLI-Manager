@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, CircleCheck, Copy, File, Folder, GitBranch, PanelRightClose, RefreshCw, X } from "lucide-react";
 import { AgentIcon } from "./AgentIcon";
+import { getCliAdapter } from "./cliAdapters/index.ts";
 import { agentName, splitPath } from "./format";
 import { useGit, type GitChange } from "./git";
 import { fill, type Translate } from "./i18n";
@@ -13,7 +14,7 @@ type Run = (kind: string, payload: JsonObject) => Promise<JsonValue>;
 
 /** Right panel: only what the conversation does not show. Reads use the session's registered project. */
 export default function Inspector({ session, project, worktree, device, status, size, grid, gitKey, run, tab, onTab, onClose, phone, t }: {
-  session: { sessionId: string; title: string; projectId: string; worktreeId: string | null };
+  session: { sessionId: string; title: string; projectId: string; worktreeId: string | null; cliTool?: string | null };
   project?: WorkspaceProject; worktree?: WorkspaceWorktree; device?: Device; status: string; size: string; grid: string;
   gitKey: string; run: Run; tab: PanelTab; onTab: (tab: PanelTab) => void; onClose: () => void; phone: boolean; t: Translate;
 }) {
@@ -77,12 +78,14 @@ function Row({ label, value, mono = false, copy, t }: { label: string; value: st
 }
 
 function Details({ session, project, worktree, device, status, size, grid, branch, t }: {
-  session: { sessionId: string; title: string }; project?: WorkspaceProject; worktree?: WorkspaceWorktree; device?: Device;
+  session: { sessionId: string; title: string; cliTool?: string | null }; project?: WorkspaceProject; worktree?: WorkspaceWorktree; device?: Device;
   status: string; size: string; grid: string; branch?: string | null; t: Translate;
 }) {
   const environment = project?.environmentType === "wsl" ? "WSL" : project?.environmentType === "ssh" ? "SSH" : t("local");
+  const adapterId = getCliAdapter(session.cliTool ?? project?.source).id;
+  const effectiveSource: WorkspaceProject["source"] = adapterId === "claude" || adapterId === "codex" ? adapterId : null;
   return <div className="tap-details">
-    <p className="tap-details-cli"><AgentIcon source={project?.source} size={14} />{agentName(project?.source)}</p>
+    <p className="tap-details-cli"><AgentIcon source={effectiveSource} size={14} />{agentName(effectiveSource)}</p>
     <h3>{session.title || project?.name}</h3>
     <p className="tap-details-status">{status}</p>
     <dl>

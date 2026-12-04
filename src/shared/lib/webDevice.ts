@@ -51,7 +51,7 @@ export interface WebDeviceOperation {
 
 export interface WebWorkspaceSnapshot {
   subagents?: Array<{ sessionId: string; parentSessionId: string; title: string; sourceKind: string; ended: boolean; content: string; truncated: boolean }>;
-  terminals?: Array<{ sessionId: string; projectId: string; worktreeId: string | null; title: string }>;
+  terminals?: Array<{ sessionId: string; projectId: string; worktreeId: string | null; title: string; cliTool?: string | null }>;
   groups: Array<{ id: string; name: string; parentId: string | null; sortOrder: number }>;
   projects: Array<{
     id: string;

@@ -341,7 +341,7 @@ export function stepView(message: TranscriptMessage): StepView | undefined {
     const exit = coded ? results.map((part) => commandResult(part.text).exit).find((code) => code !== undefined) : undefined;
     view = {
       ...described, id: message.id, name: call.toolName, parts, results, exit,
-      failed: results.some((part) => failedText(part.text)) || (exit !== undefined && exit !== 0),
+      failed: results.some((part) => part.isError === true || failedText(part.text)) || (exit !== undefined && exit !== 0),
     };
   }
   cache.set(call, { id: message.id, parts: [...parts], view });

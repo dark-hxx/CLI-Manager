@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { flushSync } from "react-dom";
 import { Terminal, type TerminalHandle, type TerminalInfo } from "./Terminal";
 import { Composer, MAX_ATTACHMENT_BYTES } from "./Composer";
@@ -15,12 +15,13 @@ import { gitKey, useGit } from "./git";
 import { dataUrlFromBase64, extractAttachmentFileName, rememberAttachmentPreview } from "./attachments";
 import { api } from "./protocol";
 import { prepareWebImage } from "../../../src/shared/lib/webImageUpload";
-import { resolved, TERMINAL_SIZES, type Preferences, type ViewMode } from "./preferences";
+import { CHAT_WIDTHS, resolved, TERMINAL_SIZES, type Preferences, type ViewMode } from "./preferences";
 import type { WorkspaceModel } from "./useWorkspace";
 import type { Translate } from "./i18n";
 import { isImageFile, type Modifiers } from "./input";
 
 const Conversation = lazy(() => import("./Conversation").then((module) => ({ default: module.Conversation })));
+import type { TranscriptTurnState } from "./Conversation";
 export type PanelTab = "details" | "changes" | "files";
 
 /** A mounted session retains terminal state and its own composer while other sessions are selected. */
@@ -30,8 +31,20 @@ export function SessionView({ id, active, model, prefs, setPrefs, phone, panelOp
   panelOpen: boolean; sidebarOpen?: boolean; onDrawer: () => void; onToggleSidebar?: () => void; onPanel: (tab?: PanelTab) => void;
   onNewSession: () => void; onSettings: () => void; onInfo: (id: string, info: TerminalInfo) => void; t: Translate;
 }) {
+  const sessionRef = useRef<HTMLElement>(null);
   const terminal = useRef<TerminalHandle>(null);
   const defaults = resolved(prefs);
+  const chatWidth = defaults.chatWidth ?? CHAT_WIDTHS?.default ?? 840;
+  const previewChatWidth = useCallback((width: number) => {
+    sessionRef.current?.style?.setProperty?.("--chat-width", `${width}px`);
+  }, []);
+  const commitChatWidth = useCallback((width: number) => {
+    const min = CHAT_WIDTHS?.min ?? 600;
+    const max = CHAT_WIDTHS?.max ?? 1440;
+    const clamped = Math.min(max, Math.max(min, Math.round(width)));
+    sessionRef.current?.style?.setProperty?.("--chat-width", `${clamped}px`);
+    setPrefs({ ...prefs, chatWidth: clamped });
+  }, [prefs, setPrefs]);
   const [chosen, setChosen] = useState<ViewMode>();
   const [chatOpened, setChatOpened] = useState(false);
   const [modifiers, setModifiers] = useState<Modifiers>({ ctrl: false, alt: false });
@@ -45,6 +58,12 @@ export function SessionView({ id, active, model, prefs, setPrefs, phone, panelOp
   const [sessionTodos, setSessionTodos] = useState<SessionTodos | null>(null);
   const [tasksOpen, setTasksOpen] = useState(false);
   const [suppressedRunningCycle, setSuppressedRunningCycle] = useState(false);
+  const [transcriptTurn, setTranscriptTurn] = useState<TranscriptTurnState | null>(null);
+  const runningCycleSeenActive = useRef(false);
+  const runningCycleBaselineSeq = useRef(0);
+  const runningCycleStartedAt = useRef(0);
+  const settledSeqRef = useRef(0);
+  settledSeqRef.current = transcriptTurn?.settledSeq ?? 0;
   const localCommandGuardUntil = useRef(0);
   const sendingModelCommand = useRef(false);
   const session = model.workspace.terminals?.find((item) => item.sessionId === id);
@@ -98,6 +117,10 @@ export function SessionView({ id, active, model, prefs, setPrefs, phone, panelOp
     setSessionTodos(null);
     setTasksOpen(false);
     setSuppressedRunningCycle(false);
+    setTranscriptTurn(null);
+    runningCycleSeenActive.current = false;
+    runningCycleBaselineSeq.current = 0;
+    runningCycleStartedAt.current = 0;
     localCommandGuardUntil.current = 0;
     sendingModelCommand.current = false;
     prevActivity.current = state.activity;
@@ -107,15 +130,36 @@ export function SessionView({ id, active, model, prefs, setPrefs, phone, panelOp
     prevActivity.current = state.activity;
     if (state.activity !== "running") {
       setSuppressedRunningCycle(false);
+      runningCycleSeenActive.current = false;
+      runningCycleStartedAt.current = 0;
     } else if (previous !== "running") {
+      runningCycleBaselineSeq.current = settledSeqRef.current;
+      runningCycleSeenActive.current = false;
+      runningCycleStartedAt.current = Date.now();
       setSuppressedRunningCycle(sendingModelCommand.current || Date.now() < localCommandGuardUntil.current);
     }
   }, [state.activity]);
-  const adapter = getCliAdapter(project?.source);
+  useEffect(() => {
+    if (state.activity !== "running" || !transcriptTurn) return;
+    if (transcriptTurn.turnState === "running") {
+      runningCycleSeenActive.current = true;
+      return;
+    }
+    if (transcriptTurn.turnState === "idle") {
+      const settledSeq = transcriptTurn.settledSeq ?? 0;
+      const settledAfterStart = runningCycleSeenActive.current || settledSeq > runningCycleBaselineSeq.current;
+      const mountedAlreadyRunning = runningCycleStartedAt.current === 0 && lastSentAt === 0;
+      if (settledAfterStart || mountedAlreadyRunning) {
+        setSuppressedRunningCycle(true);
+      }
+    }
+  }, [state.activity, transcriptTurn?.turnState, transcriptTurn?.settledSeq, lastSentAt]);
+  const adapter = getCliAdapter(session?.cliTool ?? project?.source);
+  const effectiveSource: "claude" | "codex" | null = adapter.id === "claude" || adapter.id === "codex" ? adapter.id : null;
   const agent = adapter.displayName;
   const mascotMood: MascotMood = ended || !online ? "sleeping" : executing ? "working" : "idle";
   const mascotNode = view === "chat" && (defaults.mascot ?? true)
-    ? <AgentMascot source={project?.source} mood={mascotMood} label={agent} />
+    ? <AgentMascot source={effectiveSource} mood={mascotMood} label={agent} />
     : undefined;
   const title = session?.title || project?.name || t("app");
   const blocked = ended ? t("blockedEnded") : !online ? t("blockedOffline") : !linkOk || !running ? t("blockedConnecting") : undefined;
@@ -167,7 +211,10 @@ export function SessionView({ id, active, model, prefs, setPrefs, phone, panelOp
     sendingModelCommand.current = true;
     localCommandGuardUntil.current = Date.now() + 8000;
     try {
-      const ok = await (terminal.current?.message(command) ?? Promise.resolve(false));
+      const handle = terminal.current;
+      const ok = await (handle?.controlCommand
+        ? handle.controlCommand(command)
+        : handle?.message(command) ?? Promise.resolve(false));
       if (!ok && currentView.current.scope === guardScope) localCommandGuardUntil.current = 0;
       return ok;
     } catch {
@@ -180,7 +227,7 @@ export function SessionView({ id, active, model, prefs, setPrefs, phone, panelOp
   const sessionModels = useSessionModels({
     enabled: !disabled && Boolean(session?.projectId),
     scope: `${model.user?.id}:${model.deviceId}`,
-    source: project?.source,
+    source: effectiveSource,
     sessionId: id,
     projectId: session?.projectId ?? "",
     worktreeId: session?.worktreeId,
@@ -189,10 +236,11 @@ export function SessionView({ id, active, model, prefs, setPrefs, phone, panelOp
     run: model.run,
     onSwitchCommand: sendModelCommand,
   });
-  return <section className={`tap-session${active ? " is-visible" : ""} is-${view}`} aria-hidden={!active}>
+  return <section ref={sessionRef} className={`tap-session${active ? " is-visible" : ""} is-${view}`}
+    style={{ "--chat-width": `${chatWidth}px` } as CSSProperties} aria-hidden={!active}>
     <SessionHeader sessionId={id} active={active} title={title}
       project={worktree ? `${project?.name ?? ""} · ${worktree.name}` : project?.name ?? ""}
-      worktreeName={worktree?.name} source={project?.source}
+      worktreeName={worktree?.name} source={effectiveSource}
       agent={adapter.id} status={status} linkOk={linkOk && online} view={view} size={info.size}
       phone={phone} panelOpen={panelOpen} sidebarOpen={sidebarOpen} git={git.summary} fontSize={defaults.fontSize}
       onFontSize={(size) => setPrefs({ ...prefs, fontSize: Math.min(TERMINAL_SIZES.max, Math.max(TERMINAL_SIZES.min, size)) })}
@@ -216,12 +264,15 @@ export function SessionView({ id, active, model, prefs, setPrefs, phone, panelOp
       <div id={`chat-${id}`} className="tap-chat-panel" role="tabpanel" aria-labelledby={`chat-tab-${id}`} hidden={view !== "chat"}>
         {chatOpened && <Suspense fallback={<p className="tap-chat-empty" role="status">{t("loading")}</p>}>
           <Conversation sessionId={id} stream={model.stream} context={context} run={model.run} chatSize={defaults.chatSize}
-            scope={`${model.user?.id}:${model.deviceId}`} source={project?.source}
+            chatWidth={chatWidth} phone={phone}
+            onChatWidthPreview={previewChatWidth} onChatWidthCommit={commitChatWidth}
+            scope={`${model.user?.id}:${model.deviceId}`} source={effectiveSource}
             hostActivity={hostRunning ? "running" : state.activity === "running" ? "idle" : state.activity} interruptedAt={interruptedAt}
             changes={model.transcripts}
             incremental={model.device?.capabilities.includes("terminal.transcript.incremental") ?? false}
             canReadAttachment={canReadAttachment} lastSentAt={lastSentAt}
             onBusyChange={setChatBusy} onRuntimeModelChange={setRuntimeModel} onTodosChange={setSessionTodos}
+            onTranscriptTurnState={setTranscriptTurn}
             active={active && view === "chat"} supported={supported} onTerminal={() => choose("terminal")} onReconnect={model.reconnect} t={t} />
         </Suspense>}
       </div>
@@ -251,7 +302,7 @@ export function SessionView({ id, active, model, prefs, setPrefs, phone, panelOp
           disabled={disabled} blocked={blocked} phone={phone} cli={agent} modifiers={modifiers} clearModifiers={clearModifiers}
           autoFocus={focusComposer} executing={executing}
           completion={{ enabled: view === "chat" && adapter.supportsSkills,
-            source: project?.source ?? "", sessionId: id, ...context, capabilities: model.device?.capabilities ?? [], run: model.run }}
+            source: effectiveSource ?? "", sessionId: id, ...context, capabilities: model.device?.capabilities ?? [], run: model.run }}
           onPresence={(focused, drafting) => { setWriting(focused && drafting); setHasDraft(drafting); if (focused) setFocusComposer(false); }}
           onCharacter={(text) => model.input(id, text)}
           onSend={async (text) => {
@@ -260,6 +311,9 @@ export function SessionView({ id, active, model, prefs, setPrefs, phone, panelOp
             // The terminal stays mounted in chat mode, so paste still reads the real CLI modes.
             const accepted = await (terminal.current?.message(text) ?? Promise.resolve(false));
             if (accepted) {
+              runningCycleBaselineSeq.current = settledSeqRef.current;
+              runningCycleSeenActive.current = false;
+              runningCycleStartedAt.current = Date.now();
               setSuppressedRunningCycle(false);
               setLastSentAt((prev) => Math.max(Date.now(), prev + 1));
               clearTimeout(later.current);

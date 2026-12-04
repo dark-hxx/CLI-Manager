@@ -17,6 +17,7 @@ export const codexAdapter: CliAdapter = {
   supportsSkills: true,
   supportsModelSwitch: true,
   supportsEffortSwitch: true,
+  modelSwitchSetsEffort: true,
   interruptBytes: "\x1b",
   skillInvocationPrefix: "$",
   defaultEfforts: ["low", "medium", "high", "xhigh"],

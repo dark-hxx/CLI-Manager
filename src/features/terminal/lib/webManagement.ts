@@ -10,6 +10,7 @@ import { buildSshConnectionSpec } from "../../remote/api/ssh";
 import { projectWithWorktreeProviderOverrides } from "../api/terminalProject";
 import { resolveProjectStartupCommand } from "../../projects/api/projectStartupCommand";
 import { parseProjectEnvVars, getProviderSwitchAppType } from "../../providers/api/providerSwitching";
+import { inferWslDistroName, resolveWslCapabilityLocation } from "../../agents/api/agentCapabilities";
 import { getHistoryPathArgs } from "../../history/api/historyPathArgs";
 import type { TerminalTranscript } from "../../../shared/types/webBrowser";
 import { normalizeProjectPath } from "../api/terminalProject";
@@ -490,19 +491,55 @@ async function transcriptContext(payload: Payload) {
   return { ...context, session };
 }
 
+function resolveTranscriptCliSource(
+  session: { cliTool?: string },
+  project: Pick<Project, "cli_tool">,
+): "claude" | "codex" | null {
+  const trimmed = session.cliTool?.trim();
+  const resolved = trimmed
+    ? getProviderSwitchAppType({ cli_tool: trimmed })
+    : getProviderSwitchAppType(project);
+  return resolved === "claude" || resolved === "codex" ? resolved : null;
+}
+
 /** Exact live binding only: do not substitute a recent conversation in the cwd. */
 async function executeTerminalTranscript(payload: Payload) {
   const { project, rootPath, session } = await transcriptContext(payload);
   if (!session.cliSessionId) return terminalTranscriptPage(session, null);
   const cliSessionId = session.cliSessionId;
-  const source = session.cliTool ?? getProviderSwitchAppType(project);
-  if (source !== "claude" && source !== "codex")
+  const source = resolveTranscriptCliSource(session, project);
+  if (!source)
     return { available: false, reason: "unsupported", messages: [], start: 0, total: 0 };
   const revision = optionalString(payload, "revision", 128);
+  const historyPaths = await getHistoryPathArgs();
+  const configKey = source === "codex" ? "CODEX_HOME" : "CLAUDE_CONFIG_DIR";
+  const sessionConfigRoot = session.envVars?.[configKey]?.trim() || project.cli_config_root?.trim() || null;
+  const isWsl = session.environmentType === "wsl"
+    || project.environment_type === "wsl"
+    || session.shell === "wsl"
+    || Boolean(inferWslDistroName(session.cwd, rootPath, sessionConfigRoot));
+  const wsl = isWsl
+    ? resolveWslCapabilityLocation({
+      hookDistroName: session.wslDistroName,
+      sessionCwd: session.cwd,
+      projectPath: rootPath,
+      configRoot: sessionConfigRoot,
+    })
+    : null;
+  const claudeConfigDir = source === "claude"
+    ? (sessionConfigRoot ?? historyPaths.claudeConfigDir ?? null)
+    : (historyPaths.claudeConfigDir ?? null);
+  const codexConfigDir = source === "codex"
+    ? (sessionConfigRoot ?? historyPaths.codexConfigDir ?? null)
+    : (historyPaths.codexConfigDir ?? null);
   let page: TerminalTranscript;
   try {
     page = await invoke<TerminalTranscript>("history_read_live_transcript", { request: {
-      ...(await getHistoryPathArgs()), source, cliSessionId, sessionId: session.id, cwd: rootPath,
+      ...historyPaths,
+      claudeConfigDir,
+      codexConfigDir,
+      wslDistroName: wsl?.distroName ?? null,
+      source, cliSessionId, sessionId: session.id, cwd: rootPath,
       before: payload.before ?? null, includeDetails: booleanValue(payload, "includeDetails"), revision: revision ?? null,
     } });
   } catch (error) {
@@ -512,14 +549,16 @@ async function executeTerminalTranscript(payload: Payload) {
   }
   // Session may have been closed/rebound during I/O. Revalidate before publishing content.
   const current = await transcriptContext(payload);
+  const currentConfigRoot = current.session.envVars?.[configKey]?.trim() || current.project.cli_config_root?.trim() || null;
   if (current.session.cliSessionId !== cliSessionId
-    || (current.session.cliTool ?? getProviderSwitchAppType(current.project)) !== source
+    || resolveTranscriptCliSource(current.session, current.project) !== source
+    || currentConfigRoot !== sessionConfigRoot
     || normalizeProjectPath(current.rootPath) !== normalizeProjectPath(rootPath)) return terminalTranscriptPage(current.session, null);
   return boundedResult(page,
     "transcript_too_large", "transcript_too_large");
 }
 
-const MAX_WEB_RESULT_BYTES = 700 * 1024;
+const MAX_WEB_RESULT_BYTES = 3 * 1024 * 1024;
 
 function boundedResult<T>(value: T, code: string, message: string): T {
   const serialized = JSON.stringify(value);

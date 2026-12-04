@@ -26,7 +26,7 @@ function setup(strictEffects = false) {
     "./git": { gitKey: () => "git", useGit: () => ({ summary: null, refresh() {} }) }, "./format": format,
     "./attachments": attachments,
     "../../../src/shared/lib/webImageUpload": {},
-    "./preferences": { resolved: (prefs) => ({ view: "chat", fontSize: 13, chatSize: 15, keys: true, terminalSize: "auto", terminalComposerOpen: false, sidebarOpen: true, uiFont: "system", monoFont: "system", mascot: true, ...prefs }), TERMINAL_SIZES: { min: 9, max: 22 } },
+    "./preferences": { resolved: (prefs) => ({ view: "chat", fontSize: 13, chatSize: 15, chatWidth: 840, keys: true, terminalSize: "auto", terminalComposerOpen: false, sidebarOpen: true, uiFont: "system", monoFont: "system", mascot: true, ...prefs }), TERMINAL_SIZES: { min: 9, max: 22 }, CHAT_WIDTHS: { min: 600, max: 1440, default: 840 } },
   }, { setTimeout: () => 1, clearTimeout() {} });
   const model = { workspace: {
     terminals: [{ sessionId: "pty-a", projectId: "p", worktreeId: "wt" }],

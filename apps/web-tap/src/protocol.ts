@@ -18,6 +18,7 @@ export type ModelOption = {
   label: string;
   description?: string;
   efforts?: string[];
+  defaultEffort?: string;
 };
 
 export type TerminalModelCatalog = {

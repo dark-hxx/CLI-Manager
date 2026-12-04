@@ -2,7 +2,7 @@
 .tap-session { display: none; height: 100%; min-height: 0; flex-direction: column; container: session / inline-size; }
 .tap-session.is-visible { display: flex; }
 .tap-session { --column: min(100%, max(760px, 78cqi), 1180px); }
-.tap-session.is-chat { --column: min(100%, 800px); }
+.tap-session.is-chat { --column: min(100%, var(--chat-width, 840px)); }
 .tap-session-content { position: relative; flex: 1; min-height: 0; overflow: hidden; }
 
 /* Terminal */
@@ -12,6 +12,7 @@
   border: 1px solid var(--term-border); border-radius: 12px; background: var(--term-bg); transition: box-shadow 150ms, background-color 150ms;
 }
 .tap-terminal.is-mirrored { padding: 12px; background: var(--term-stage-bg); }
+.tap-terminal.is-reading { background: var(--term-bg); }
 .tap-terminal.is-direct { box-shadow: 0 0 0 3px color-mix(in oklch, var(--brand) 30%, transparent); }
 .tap-terminal-screen { position: relative; flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
 /* Web-owned mode stretches to fill the stage; mirrored desktop grids stay centered inside an explicit frame. */
@@ -23,7 +24,8 @@
 }
 .tap-terminal-screen :is(.xterm, .xterm-viewport, .xterm-scrollable-element) { background-color: var(--term-bg) !important; }
 .tap-terminal-reader {
-  position: absolute; inset: 0; padding: 10px 12px 24px 14px; overflow: auto; overscroll-behavior: contain; color: #ece8e2;
+  position: absolute; inset: 0; padding: 10px 12px 24px 14px; overflow: auto; overscroll-behavior: contain;
+  background: var(--term-bg); color: #ece8e2;
   font-family: var(--mono); line-height: 1.45; -webkit-user-select: text; user-select: text;
 }
 .tap-terminal-reader > div { white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -58,6 +60,23 @@
 /* Conversation */
 .tap-chat-panel { height: 100%; }
 .tap-chat-wrap { position: relative; height: 100%; }
+.tap-chat-wrap.is-resizing { user-select: none; -webkit-user-select: none; cursor: ew-resize; }
+.tap-chat-resize-handle {
+  position: absolute; top: 0; bottom: 0; left: max(0px, calc(50% - var(--column) / 2 - 14px)); z-index: 4;
+  display: flex; align-items: center; justify-content: center; width: 16px; padding: 0; border: 0;
+  background: transparent; cursor: ew-resize; touch-action: none; outline: none;
+}
+.tap-chat-resize-bar {
+  width: 2px; height: 96px; border-radius: 999px; opacity: 0;
+  background: linear-gradient(to bottom, transparent, var(--border-strong) 24%, var(--border-strong) 76%, transparent);
+  transition: opacity 160ms ease, height 160ms ease, width 160ms ease, background 160ms ease;
+}
+.tap-chat-resize-handle:hover .tap-chat-resize-bar,
+.tap-chat-resize-handle:focus-visible .tap-chat-resize-bar { opacity: 1; }
+.tap-chat-resize-handle.is-resizing .tap-chat-resize-bar {
+  opacity: 1; width: 2.5px; height: 140px;
+  background: linear-gradient(to bottom, transparent, var(--brand) 20%, var(--brand) 80%, transparent);
+}
 .tap-chat { height: 100%; overflow-y: auto; overscroll-behavior: contain; padding: 20px 24px 64px; }
 .tap-chat-column { width: var(--column); margin: 0 auto; font-size: var(--chat-text, 15px); line-height: 1.75; }
 .tap-chat-list { display: flex; flex-direction: column; gap: 14px; margin: 0; padding: 0; list-style: none; }
@@ -67,8 +86,37 @@
 .tap-bubble {
   display: flex; flex-direction: column; gap: 8px; max-width: min(86%, 640px); padding: 10px 14px;
   border: 1px solid var(--prompt-border, color-mix(in oklch, var(--brand) 18%, var(--border)));
-  border-radius: 14px; background: var(--prompt-bg, color-mix(in oklch, var(--brand) 5%, var(--surface)));
+  border-radius: 16px 16px 4px 16px; background: var(--prompt-bg, color-mix(in oklch, var(--brand) 5%, var(--surface)));
   color: var(--fg); line-height: 1.55; box-shadow: 0 1px 2px oklch(.18 .01 55 / .06);
+}
+.tap-agent-row { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
+.tap-agent-row.is-trailing { margin-top: 14px; }
+.tap-agent-avatar {
+  display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+  width: 32px; height: 32px; margin-top: 2px; border: 1px solid var(--border); border-radius: 10px;
+  background: var(--surface-elevated); box-shadow: 0 1px 2px oklch(.18 .01 55 / .05);
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+.tap-agent-avatar .tap-agent-glyph { display: inline-flex; align-items: center; justify-content: center; line-height: 0; color: var(--fg-2); }
+:root[data-theme="dark"] .tap-agent-avatar {
+  background: var(--surface); border-color: var(--border-strong);
+  box-shadow: 0 1px 2px oklch(0 0 0 / .25);
+}
+.tap-agent-avatar.is-live {
+  border-color: color-mix(in oklch, var(--brand) 48%, var(--border));
+  box-shadow: 0 0 0 3px color-mix(in oklch, var(--brand) 12%, transparent);
+}
+.tap-agent-body { display: flex; flex-direction: column; gap: 8px; flex: 1; min-width: 0; }
+.tap-agent-head { display: flex; align-items: center; gap: 6px; min-height: 20px; padding-left: 2px; font-size: 12.5px; line-height: 1.3; }
+.tap-agent-name { color: var(--fg-2); font-weight: 600; }
+.tap-agent-model { color: var(--muted-fg); font-size: 11.5px; }
+.tap-agent-bubble {
+  min-width: 0; max-width: 100%; padding: 12px 16px;
+  border: 1px solid var(--border); border-radius: 4px 16px 16px 16px;
+  background: var(--surface); box-shadow: 0 1px 2px oklch(.18 .01 55 / .04);
+}
+:root[data-theme="dark"] .tap-agent-bubble {
+  border-color: var(--border); background: var(--surface); box-shadow: 0 1px 2px oklch(0 0 0 / .22);
 }
 .tap-bubble-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .tap-bubble.is-clamped .tap-bubble-text {
@@ -174,6 +222,9 @@
 .tap-message li::marker { color: var(--muted-fg); }
 .tap-message li + li { margin-top: .3em; }
 .tap-message :not(pre) > code { padding: .1em .35em; border-radius: 5px; background: var(--muted); font: .88em var(--mono); }
+.tap-message strong { font-weight: 600; }
+.tap-message del { opacity: .72; }
+.tap-message hr { border: 0; border-top: 1px solid var(--border); margin: 1.1em 0; }
 .tap-code-block { min-width: 0; overflow: hidden; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); }
 .tap-code-head { display: flex; align-items: center; gap: 8px; padding: 4px 8px; background: var(--muted); font: 12px/1.5 var(--sans); }
 .tap-code-fold { display: inline-flex; align-items: center; gap: 6px; min-width: 0; min-height: 28px; text-align: left; }
@@ -199,7 +250,7 @@
 .tap-message a { color: var(--brand); }
 .tap-truncated { display: block; color: var(--muted-fg); font-size: 12px; }
 .tap-turn-foot {
-  display: flex; align-items: center; gap: 2px; height: 26px; margin: -4px 0 0 -5px; color: var(--muted-fg);
+  display: flex; align-items: center; gap: 2px; height: 26px; margin: -2px 0 0 -5px; color: var(--muted-fg);
   font-size: 11.5px; line-height: 1; font-variant-numeric: tabular-nums;
 }
 .tap-turn-foot button { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 7px; color: var(--muted-fg); }
@@ -470,8 +521,8 @@
 .tap-tool.is-icon { width: 30px; padding: 0; }
 .tap-model-anchor { flex-shrink: 0; }
 .tap-model-pill {
-  display: inline-flex; align-items: center; gap: 5px; max-width: 170px; height: 28px; padding: 0 8px;
-  border: 1px solid transparent; border-radius: 7px; color: var(--muted-fg); font-size: 12px; line-height: 1.35;
+  display: inline-flex; align-items: center; gap: 5px; max-width: 210px; height: 28px; padding: 0 9px;
+  border: 1px solid transparent; border-radius: 8px; color: var(--muted-fg); font-size: 12px; line-height: 1.35;
   transition: background-color 140ms, color 140ms, border-color 140ms;
 }
 .tap-model-pill.has-value { color: var(--fg-2); border-color: var(--border); background: var(--surface); }
@@ -480,10 +531,10 @@
 .tap-model-pill svg { flex-shrink: 0; }
 .tap-model-pill-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tap-model-popover {
-  display: flex; flex-direction: column; gap: 6px; width: min(304px, calc(100vw - 32px)); padding: 8px;
+  display: flex; flex-direction: column; gap: 8px; width: min(356px, calc(100vw - 24px)); padding: 10px;
   border-color: var(--border-strong); background: var(--surface-elevated);
 }
-.tap-model-popover.is-effort { width: min(220px, calc(100vw - 32px)); }
+.tap-model-popover.is-effort { width: min(220px, calc(100vw - 24px)); }
 .tap-model-header {
   display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 2px;
 }
@@ -492,6 +543,26 @@
 }
 .tap-model-refresh { color: var(--muted-fg); }
 .tap-model-refresh:disabled { opacity: .55; }
+.tap-model-current {
+  display: flex; flex-direction: column; gap: 3px; padding: 7px 9px;
+  border: 1px solid color-mix(in oklch, var(--brand) 28%, var(--border)); border-radius: 9px;
+  background: color-mix(in oklch, var(--brand) 8%, var(--surface));
+}
+:root[data-theme="dark"] .tap-model-current {
+  background: color-mix(in oklch, var(--brand) 10%, var(--bg));
+}
+.tap-model-current-kicker {
+  color: var(--brand); font-size: 10.5px; font-weight: 600; letter-spacing: .03em; text-transform: uppercase;
+}
+.tap-model-current-main { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.tap-model-current-name {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--fg); font-size: 13px; font-weight: 600; line-height: 1.3;
+}
+.tap-model-current-id {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--muted-fg); font: 11px/1.3 var(--mono);
+}
 .tap-model-search-row {
   display: flex; align-items: center; gap: 6px; padding: 0 8px; height: 32px;
   border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--muted-fg);
@@ -501,18 +572,40 @@
   flex: 1; min-width: 0; height: 100%; border: 0; outline: 0; background: transparent;
   color: var(--fg); font-size: 12.5px;
 }
-.tap-model-list { display: flex; flex-direction: column; gap: 2px; max-height: 220px; overflow-y: auto; }
-.tap-model-option {
-  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; padding: 6px 8px;
-  border-radius: 7px; text-align: left; color: var(--fg);
+.tap-model-search-clear {
+  display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+  width: 20px; height: 20px; border-radius: 5px; color: var(--muted-fg);
 }
-.tap-model-option.is-selected { background: var(--brand-soft); }
-.tap-model-option-main { display: flex; flex-direction: column; min-width: 0; flex: 1; gap: 1px; }
+.tap-model-list { display: flex; flex-direction: column; gap: 6px; max-height: 296px; overflow-y: auto; padding-right: 2px; }
+.tap-model-group { display: flex; flex-direction: column; gap: 2px; }
+.tap-model-group-label {
+  padding: 2px 8px 3px; color: var(--muted-fg); font-size: 11px; font-weight: 600; letter-spacing: .02em;
+}
+.tap-model-option {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 34px; padding: 6px 9px;
+  border: 1px solid transparent; border-radius: 8px; text-align: left; color: var(--fg);
+  transition: background-color 120ms, border-color 120ms;
+}
+.tap-model-option.is-selected {
+  background: var(--brand-soft);
+  border-color: color-mix(in oklch, var(--brand) 36%, var(--border));
+}
+.tap-model-option-main { display: flex; flex-direction: column; min-width: 0; flex: 1; gap: 2px; }
+.tap-model-option-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .tap-model-option-title {
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 500;
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 500;
+}
+.tap-model-option.is-selected .tap-model-option-title { font-weight: 600; }
+.tap-model-tag {
+  flex-shrink: 0; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--border);
+  background: var(--surface); color: var(--muted-fg); font-size: 10.5px; line-height: 1.35;
+}
+:root[data-theme="dark"] .tap-model-tag { background: var(--bg); }
+.tap-model-option.is-selected .tap-model-tag {
+  border-color: color-mix(in oklch, var(--brand) 30%, var(--border)); color: var(--fg-2);
 }
 .tap-model-option-sub {
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted-fg); font-size: 11.5px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted-fg); font-size: 11px;
 }
 .tap-model-check { flex-shrink: 0; color: var(--brand); }
 .tap-model-note, .tap-model-empty {
@@ -549,6 +642,7 @@
   .tap-inline-error-close:hover { background: color-mix(in oklch, var(--warning) 14%, transparent); color: var(--fg); }
   .tap-tool:hover:not(:disabled) { background: var(--muted); color: var(--fg); }
   .tap-model-pill:hover:not(:disabled) { background: var(--muted); color: var(--fg); border-color: var(--border-strong); }
+  .tap-model-search-clear:hover:not(:disabled) { background: var(--muted); color: var(--fg); }
   .tap-model-option:hover:not(:disabled) { background: var(--muted); }
   .tap-model-option.is-selected:hover:not(:disabled) { background: var(--brand-soft); }
   .tap-send:hover:not(:disabled) { background: color-mix(in oklch, var(--brand-solid) 86%, var(--fg)); }
@@ -576,6 +670,9 @@
 
 @keyframes tap-pop { from { opacity: 0; transform: translateY(6px); } }
 
+@media (max-width: 767px), (pointer: coarse) {
+  .tap-chat-resize-handle { display: none; }
+}
 @media (max-width: 767px), (pointer: coarse) and (max-height: 500px) {
   .tap-terminal-panel { padding: 6px 6px 0; }
   .tap-terminal { padding: 6px 2px 2px 8px; border-radius: 10px; }
@@ -584,9 +681,13 @@
   .tap-terminal-reader { top: 34px; padding: 6px 8px 20px; }
   .tap-terminal-chips { position: static; order: -1; justify-content: flex-end; flex-wrap: wrap; gap: 4px; padding: 0 4px 6px 0; opacity: 1; }
   .tap-terminal-chip { height: 24px; padding: 0 8px; font-size: 11px; }
-  .tap-chat { padding: 10px 12px 68px; }
+  .tap-chat { padding: 14px 12px 68px; }
   .tap-chat-list { gap: 10px; }
   .tap-bubble { max-width: 88%; }
+  .tap-agent-row { gap: 8px; }
+  .tap-agent-avatar { width: 26px; height: 26px; border-radius: 8px; }
+  .tap-agent-avatar svg { width: 15px; height: 15px; }
+  .tap-agent-bubble { padding: 10px 13px; border-radius: 4px 14px 14px 14px; }
   .tap-user-thumb img { width: 56px; height: 56px; }
   .tap-lightbox { padding: 10px; }
   .tap-lightbox-card { max-width: calc(100vw - 20px); padding: 10px; }
@@ -608,9 +709,10 @@
   .tap-composer-actions { gap: 4px; }
   .tap-composer-actions .tap-model-anchor { position: static; }
   .tap-composer-actions .tap-model-popover {
-    left: auto; right: 4px; bottom: calc(100% + 6px); width: min(304px, calc(100vw - 24px));
+    left: auto; right: 4px; bottom: calc(100% + 6px); width: min(340px, calc(100vw - 24px));
     transform-origin: bottom right;
   }
+  .tap-composer-actions .tap-model-popover .tap-model-list { max-height: min(260px, 42dvh); }
   .tap-composer-actions .tap-model-popover.is-effort { width: min(220px, calc(100vw - 24px)); }
   .tap-tool { width: var(--hit); height: var(--hit); padding: 0; }
   .tap-tool span { display: none; }

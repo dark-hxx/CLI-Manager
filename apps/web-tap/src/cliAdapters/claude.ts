@@ -16,6 +16,7 @@ export const claudeAdapter: CliAdapter = {
   supportsSkills: true,
   supportsModelSwitch: true,
   supportsEffortSwitch: true,
+  modelSwitchSetsEffort: false,
   interruptBytes: "\x1b",
   skillInvocationPrefix: "/",
   defaultEfforts: ["low", "medium", "high", "xhigh", "max"],

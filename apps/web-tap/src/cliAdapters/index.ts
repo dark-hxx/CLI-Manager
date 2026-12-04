@@ -32,8 +32,16 @@ export function listCliAdapters(): CliAdapter[] {
   return [...registry.values()];
 }
 
-/** Resolve an adapter by project CLI source; unknown sources fall back to `genericAdapter`. */
+const CODEX_SOURCE_PATTERN = /(?:^|[\s"'&;|()/\\])codex(?:\.(?:cmd|exe|bat|ps1))?(?:$|[\s"'&;|()])/i;
+const CLAUDE_SOURCE_PATTERN = /(?:^|[\s"'&;|()/\\])claude(?:-code)?(?:\.(?:cmd|exe|bat|ps1))?(?:$|[\s"'&;|()])/i;
+
+/** Resolve an adapter by session/project CLI source; unknown sources fall back to `genericAdapter`. */
 export function getCliAdapter(source: string | null | undefined): CliAdapter {
   const key = (source ?? "").trim().toLowerCase();
-  return (key && registry.get(key)) || genericAdapter;
+  if (!key) return genericAdapter;
+  const direct = registry.get(key);
+  if (direct) return direct;
+  if (CODEX_SOURCE_PATTERN.test(key)) return registry.get("codex") ?? codexAdapter;
+  if (CLAUDE_SOURCE_PATTERN.test(key)) return registry.get("claude") ?? claudeAdapter;
+  return genericAdapter;
 }

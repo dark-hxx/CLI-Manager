@@ -142,3 +142,66 @@ test("Composer hides perched mascot whenever completion menu or inline alert is 
   assert.equal(hasMascot(), true, "dismissing alert restores perched mascot");
   h.dispose();
 });
+
+test("AgentMascot uses authentic Clawd geometry for Claude and blossom-prompt buddy for Codex", () => {
+  const { AgentMascot } = loadModule("AgentMascot.tsx");
+
+  const claudeHtml = renderToStaticMarkup(React.createElement(AgentMascot, { source: "claude", mood: "sleeping", label: "Claude Code" }));
+  assert.ok(claudeHtml.includes('fill="#d97757"'), "Claude mascot uses official terracotta #d97757");
+  assert.ok(claudeHtml.includes('x="0" y="11" width="3" height="3"'), "Claude mascot includes left Clawd stub arm");
+  assert.ok(claudeHtml.includes('x="21" y="11" width="3" height="3"'), "Claude mascot includes right Clawd stub arm");
+  assert.ok(claudeHtml.includes('x="6" y="8" width="2" height="3" fill="#1c1410"'), "Claude mascot renders crisp charcoal left eye");
+  assert.ok(claudeHtml.includes('x="16" y="8" width="2" height="3" fill="#1c1410"'), "Claude mascot renders crisp charcoal right eye");
+  assert.equal((claudeHtml.match(/y="17" width="2" height="3" fill="#d97757"/g) ?? []).length, 4, "Claude mascot has 4 legs flush on y=20");
+  assert.ok(claudeHtml.includes('x="18" y="4" width="3" height="1"'), "sleep zZ sits above y=5 to clear Clawd's top-right edge");
+
+  const codexHtml = renderToStaticMarkup(React.createElement(AgentMascot, { source: "codex", mood: "idle", label: "Codex" }));
+  assert.ok(codexHtml.includes('fill="#9e95ff"'), "Codex mascot uses upper periwinkle blossom lobes");
+  assert.ok(codexHtml.includes('fill="#687eff"'), "Codex mascot uses mid indigo blossom body");
+  assert.ok(codexHtml.includes('x="12" y="11" width="6" height="2" fill="#ffffff"'), "Codex mascot includes white _ prompt bar");
+  assert.ok(codexHtml.includes('x="8" y="10" width="2" height="1" fill="#ffffff"'), "Codex mascot includes white > prompt apex");
+  assert.equal((codexHtml.match(/y="18" width="2" height="2" fill="#3941e8"/g) ?? []).length, 2, "Codex mascot has 2 perched feet flush on y=20");
+});
+
+test("AgentIcon renders inline Claude Code Clawd and frameless Codex blossom SVGs with unique gradient ids", () => {
+  const { AgentIcon } = loadModule("AgentIcon.tsx", {
+    "lucide-react": { TerminalSquare: ({ size }) => React.createElement("span", { "data-fallback": "terminal", "data-size": size }) },
+    "../../../src/shared/ui/CliToolIcon": {
+      CliToolIcon: ({ icon, size }) => React.createElement("span", { "data-cli-tool-icon": icon, "data-size": size }),
+    },
+    "./cliAdapters/index.ts": {
+      getCliAdapter: (source) => {
+        if (source === "claude") return { iconKey: "claude-code" };
+        if (source === "codex") return { iconKey: "codex" };
+        if (source === "kimi") return { iconKey: "kimi" };
+        return { iconKey: null };
+      },
+    },
+  });
+
+  const claudeHtml = renderToStaticMarkup(React.createElement(AgentIcon, { source: "claude", size: 15 }));
+  assert.ok(claudeHtml.includes('class="tap-agent-glyph"'));
+  assert.ok(claudeHtml.includes('width="15" height="15"'));
+  assert.ok(claudeHtml.includes('fill="#D97757"'));
+  assert.ok(claudeHtml.includes('fill-rule="evenodd"'));
+  assert.ok(!claudeHtml.includes("data-cli-tool-icon"), "Claude uses inline Clawd SVG instead of generic starburst");
+
+  const codexPairHtml = renderToStaticMarkup(React.createElement(
+    React.Fragment,
+    null,
+    React.createElement(AgentIcon, { source: "codex", size: 14 }),
+    React.createElement(AgentIcon, { source: "codex", size: 18 }),
+  ));
+  const ids = [...codexPairHtml.matchAll(/<linearGradient id="([^"]+)"/g)].map((m) => m[1]);
+  assert.equal(ids.length, 2, "renders two Codex linearGradients");
+  assert.notEqual(ids[0], ids[1], "each Codex icon instance scopes its linearGradient id via useId");
+  assert.ok(codexPairHtml.includes(`fill="url(#${ids[0]})"`));
+  assert.ok(codexPairHtml.includes('transform="translate(2 2) scale(0.833333)"'));
+  assert.ok(!codexPairHtml.includes('fill="#fff"'), "Codex icon stays frameless without a white squircle background");
+
+  const kimiHtml = renderToStaticMarkup(React.createElement(AgentIcon, { source: "kimi", size: 16 }));
+  assert.ok(kimiHtml.includes('data-cli-tool-icon="kimi"'), "other registered CLI icons continue delegating to CliToolIcon");
+
+  const unknownHtml = renderToStaticMarkup(React.createElement(AgentIcon, { source: undefined, size: 12 }));
+  assert.ok(unknownHtml.includes('data-fallback="terminal"'), "unknown CLI sources fall back to TerminalSquare");
+});

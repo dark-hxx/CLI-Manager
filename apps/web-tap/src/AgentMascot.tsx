@@ -8,43 +8,41 @@ type PixelRect = readonly [x: number, y: number, w: number, h: number, fill: str
 /** Pixel-art sprites on a 24x20 grid whose bottom row rests flush on the card rim. */
 const SPRITES: Record<MascotVariant, readonly PixelRect[]> = {
   claude: [
-    // Raised claws
-    [2, 5, 2, 2, "#7c2d12"], [2, 7, 2, 3, "#d97757"], [3, 6, 1, 1, "#f5b895"],
-    [20, 5, 2, 2, "#7c2d12"], [20, 7, 2, 3, "#d97757"], [20, 6, 1, 1, "#f5b895"],
-    [4, 9, 1, 2, "#7c2d12"], [19, 9, 1, 2, "#7c2d12"],
-    // Dome outline + shell
-    [7, 4, 10, 1, "#7c2d12"], [5, 5, 2, 2, "#7c2d12"], [17, 5, 2, 2, "#7c2d12"],
-    [4, 7, 1, 7, "#7c2d12"], [19, 7, 1, 7, "#7c2d12"],
-    [7, 5, 10, 2, "#f5b895"], [5, 7, 14, 7, "#d97757"],
-    // Eyes + smile
-    [8, 9, 2, 3, "#1c1410"], [8, 9, 1, 1, "#fff7ed"],
-    [14, 9, 2, 3, "#1c1410"], [14, 9, 1, 1, "#fff7ed"],
-    [11, 12, 2, 1, "#7c2d12"],
-    // Underbelly + rim-perched legs
-    [6, 14, 12, 2, "#b85637"], [6, 16, 12, 1, "#7c2d12"],
-    [6, 17, 2, 3, "#7c2d12"], [6, 17, 1, 2, "#d97757"],
-    [9, 17, 2, 3, "#7c2d12"], [9, 17, 1, 2, "#d97757"],
-    [13, 17, 2, 3, "#7c2d12"], [13, 17, 1, 2, "#d97757"],
-    [16, 17, 2, 3, "#7c2d12"], [16, 17, 1, 2, "#d97757"],
+    // Official Claude Code "Clawd" pixel silhouette (terracotta #D97757), perched flush on y=20
+    [3, 5, 18, 12, "#d97757"],
+    [0, 11, 3, 3, "#d97757"],
+    [21, 11, 3, 3, "#d97757"],
+    // Four symmetrical perched legs resting flush on rim (y: 17..20)
+    [4, 17, 2, 3, "#d97757"],
+    [7, 17, 2, 3, "#d97757"],
+    [15, 17, 2, 3, "#d97757"],
+    [18, 17, 2, 3, "#d97757"],
+    // High-contrast charcoal eyes legible on both Warm Paper light and Warm Obsidian dark
+    [6, 8, 2, 3, "#1c1410"],
+    [16, 8, 2, 3, "#1c1410"],
   ],
   codex: [
-    // Pointed cat ears
-    [4, 3, 1, 4, "#4338ca"], [5, 2, 1, 1, "#4338ca"], [5, 3, 2, 3, "#8b9cf4"], [6, 4, 1, 2, "#c7d2fe"],
-    [17, 3, 1, 4, "#4338ca"], [16, 2, 1, 1, "#4338ca"], [15, 3, 2, 3, "#8b9cf4"], [15, 4, 1, 2, "#c7d2fe"],
-    // Head + loaf body
-    [7, 5, 8, 1, "#4338ca"], [4, 6, 1, 10, "#4338ca"], [17, 6, 1, 10, "#4338ca"],
-    [5, 6, 12, 10, "#8b9cf4"], [8, 6, 6, 2, "#c7d2fe"], [8, 13, 6, 3, "#c7d2fe"],
-    // Warm amber eyes + nose
-    [7, 9, 2, 2, "#fbbf24"], [7, 9, 1, 1, "#fffbeb"],
-    [13, 9, 2, 2, "#fbbf24"], [13, 9, 1, 1, "#fffbeb"],
-    [10, 11, 2, 1, "#4338ca"],
-    // Curled tail
-    [18, 14, 3, 2, "#8b9cf4"], [18, 16, 3, 1, "#4338ca"],
-    [20, 11, 2, 4, "#8b9cf4"], [22, 11, 1, 4, "#4338ca"], [19, 10, 2, 1, "#c7d2fe"],
-    // Front paws on rim
-    [5, 16, 12, 1, "#4338ca"],
-    [6, 17, 3, 2, "#c7d2fe"], [6, 19, 3, 1, "#4338ca"],
-    [13, 17, 3, 2, "#c7d2fe"], [13, 19, 3, 1, "#4338ca"],
+    // Upper blossom lobes (soft lavender-periwinkle)
+    [6, 3, 4, 1, "#9e95ff"], [14, 3, 4, 1, "#9e95ff"],
+    [5, 4, 14, 1, "#9e95ff"],
+    [4, 5, 16, 2, "#8b92ff"],
+    // Mid blossom body + left/right side lobes (Codex cornflower indigo)
+    [3, 7, 18, 1, "#748cff"],
+    [2, 8, 20, 5, "#687eff"],
+    // Lower blossom body + bottom lobes (Codex royal indigo)
+    [3, 13, 18, 1, "#5568ff"],
+    [4, 14, 16, 2, "#4b5aff"],
+    [5, 16, 6, 1, "#4350f5"], [13, 16, 6, 1, "#4350f5"],
+    [6, 17, 4, 1, "#3e48eb"], [14, 17, 4, 1, "#3e48eb"],
+    // Perched feet resting flush on rim (y: 18..20)
+    [7, 18, 2, 2, "#3941e8"], [15, 18, 2, 2, "#3941e8"],
+    // Crisp white >_ terminal prompt centered inside blossom (y: 8..13)
+    [6, 8, 2, 1, "#ffffff"],
+    [7, 9, 2, 1, "#ffffff"],
+    [8, 10, 2, 1, "#ffffff"],
+    [7, 11, 2, 1, "#ffffff"],
+    [6, 12, 2, 1, "#ffffff"],
+    [12, 11, 6, 2, "#ffffff"],
   ],
   gemini: [
     // Spark antennae
@@ -141,12 +139,12 @@ export function AgentMascot({ source, mood, label }: {
         <rect x={22} y={3} width={1} height={1} fill="var(--warning)" />
       </g>}
       {mood === "sleeping" && <g className="tap-mascot-sleep" fill="var(--muted-fg)">
-        <rect x={18} y={3} width={3} height={1} />
-        <rect x={19} y={4} width={1} height={1} />
-        <rect x={18} y={5} width={3} height={1} />
-        <rect x={21} y={0} width={3} height={1} />
-        <rect x={22} y={1} width={1} height={1} />
-        <rect x={21} y={2} width={3} height={1} />
+        <rect x={18} y={2} width={3} height={1} />
+        <rect x={19} y={3} width={1} height={1} />
+        <rect x={18} y={4} width={3} height={1} />
+        <rect x={21} y={-1} width={3} height={1} />
+        <rect x={22} y={0} width={1} height={1} />
+        <rect x={21} y={1} width={3} height={1} />
       </g>}
     </svg>
   </button>;

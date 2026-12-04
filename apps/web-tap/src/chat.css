@@ -26,12 +26,26 @@
 .tap-fold-card {
   border: 0; border-radius: 0; background: transparent; overflow: visible;
 }
+.tap-agent-body > .tap-fold-card {
+  border: 1px solid var(--border); border-radius: 12px;
+  background: color-mix(in oklch, var(--surface) 70%, var(--bg));
+  padding: 2px 10px; overflow: hidden;
+}
+.tap-agent-body > .tap-fold-card.is-live {
+  border-color: color-mix(in oklch, var(--brand) 36%, var(--border));
+}
 .tap-fold {
   display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px;
   width: 100%; min-height: 32px; padding: 6px 2px;
   border-bottom: 1px solid color-mix(in oklch, var(--border) 75%, transparent);
   color: var(--muted-fg); font-size: 12.5px; text-align: left;
   transition: border-color 150ms ease, color 150ms ease;
+}
+.tap-agent-body > .tap-fold-card > .tap-fold {
+  min-height: 32px; padding: 5px 2px; border-bottom-color: transparent;
+}
+.tap-agent-body > .tap-fold-card.is-open > .tap-fold {
+  border-bottom-color: color-mix(in oklch, var(--border) 75%, transparent);
 }
 .tap-fold-primary { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 .tap-fold-label { color: var(--fg-2); font-weight: 500; }
@@ -117,6 +131,21 @@
   margin: 0; padding: 2px 0; border: 0; border-radius: 0; background: transparent;
   color: var(--muted-fg); font: 12.5px/1.6 var(--sans); white-space: pre-wrap; overflow-wrap: anywhere;
 }
+.tap-process .tap-activity.is-reasoning .tap-reasoning-md {
+  color: var(--muted-fg); font: 12.5px/1.6 var(--sans); overflow-wrap: anywhere;
+}
+.tap-process .tap-activity.is-reasoning .tap-reasoning-md > :first-child { margin-top: 0; }
+.tap-process .tap-activity.is-reasoning .tap-reasoning-md > :last-child { margin-bottom: 0; }
+.tap-process .tap-activity.is-reasoning .tap-reasoning-md p,
+.tap-process .tap-activity.is-reasoning .tap-reasoning-md ul,
+.tap-process .tap-activity.is-reasoning .tap-reasoning-md ol,
+.tap-process .tap-activity.is-reasoning .tap-reasoning-md blockquote { margin: 0 0 .6em; }
+.tap-process .tap-activity.is-reasoning .tap-reasoning-md ul { padding-left: 1.3em; list-style: disc; }
+.tap-process .tap-activity.is-reasoning .tap-reasoning-md ol { padding-left: 1.6em; list-style: decimal; }
+.tap-process .tap-activity.is-reasoning .tap-reasoning-md :not(pre) > code {
+  padding: .1em .3em; border-radius: 4px; background: var(--muted); font: .88em var(--mono);
+}
+.tap-process .tap-activity.is-reasoning .tap-reasoning-md strong { color: var(--fg-2); font-weight: 600; }
 .tap-step-detail .tap-activity-part > p { margin: 4px 0 5px; }
 .tap-step-detail .tap-activity-part pre { margin-top: 0; }
 
@@ -185,6 +214,38 @@
 .tap-todos li.is-in_progress > svg { color: var(--brand); }
 .tap-todos li > small { flex-shrink: 0; margin-left: auto; color: var(--muted-fg); font-size: 11px; }
 
+/* 回合结束后的会话回顾（away_summary / ※ recap）：安静的暖色微提示卡，与正式回复区分开。 */
+.tap-recap {
+  display: flex; flex-direction: column; gap: 5px; margin-top: 4px; padding: 9px 13px;
+  border: 1px solid color-mix(in oklch, var(--brand) 24%, var(--border));
+  border-left: 3px solid color-mix(in oklch, var(--brand) 72%, transparent);
+  border-radius: 10px;
+  background: color-mix(in oklch, var(--brand) 4.5%, var(--surface));
+}
+:root[data-theme="dark"] .tap-recap {
+  background: color-mix(in oklch, var(--brand) 6%, var(--surface));
+}
+.tap-recap-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  color: var(--muted-fg); font-size: 11.5px; line-height: 1.3; font-variant-numeric: tabular-nums;
+}
+.tap-recap-badge {
+  display: inline-flex; align-items: center; gap: 5px;
+  color: color-mix(in oklch, var(--brand) 76%, var(--fg-2)); font-weight: 600;
+}
+.tap-recap-mark { font-size: 12px; line-height: 1; }
+.tap-recap-body {
+  color: var(--fg-2); font-size: 13px; line-height: 1.55; overflow-wrap: anywhere;
+}
+.tap-recap-body > :first-child { margin-top: 0; }
+.tap-recap-body > :last-child { margin-bottom: 0; }
+.tap-recap-body p, .tap-recap-body ul, .tap-recap-body ol { margin: 0 0 .55em; }
+.tap-recap-body ul { padding-left: 1.3em; list-style: disc; }
+.tap-recap-body ol { padding-left: 1.6em; list-style: decimal; }
+.tap-recap-body :not(pre) > code {
+  padding: .08em .32em; border-radius: 4px; background: var(--muted); font: .88em var(--mono);
+}
+
 /* 收尾列：時刻、用時與增刪行數沿用維護者的圓點分隔；複製只寫出部分或失敗的回饋。 */
 .tap-turn-foot .tap-meta { gap: 4px; white-space: nowrap; }
 .tap-turn-changes { gap: 5px; }
@@ -238,6 +299,9 @@
 @media (hover: hover) {
   .tap-fold:hover:not(:disabled) {
     background: transparent; border-bottom-color: var(--border-strong); color: var(--fg);
+  }
+  .tap-agent-body > .tap-fold-card:not(.is-open) > .tap-fold:hover:not(:disabled) {
+    border-bottom-color: transparent;
   }
   .tap-step-row:hover, .tap-step-outputs > button:hover { background: var(--muted); }
   .tap-step-row:hover .tap-step-caret,

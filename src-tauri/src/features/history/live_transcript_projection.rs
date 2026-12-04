@@ -13,6 +13,8 @@ pub struct TranscriptPart {
     pub tool_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub call_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_error: Option<bool>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -46,7 +48,7 @@ fn clip(text: &str, limit: usize) -> String {
         .collect()
 }
 
-const MAX_TEXT_UNITS: usize = 4_000;
+const MAX_PART_TEXT_UNITS: usize = 4_000;
 
 struct TaskNotification<'a> {
     tool_use_id: Option<&'a str>,
@@ -72,7 +74,8 @@ fn bounded_model(message: &HistoryMessage) -> Option<String> {
 }
 
 /// 解析单个顶层简单 XML 块 `<tag ...>inner</tag>` 或自闭合 `<tag .../>`，返回 `(tag, inner, rest)`。
-fn consume_xml_block(input: &str) -> Option<(&str, &str, &str)> {
+/// 当 `last_close` 为 true 时，匹配最后一个同名闭合标签，避免 `<result>` 内嵌 `</result>` 提前截断。
+fn consume_xml_block_with(input: &str, last_close: bool) -> Option<(&str, &str, &str)> {
     let rest = input.trim_start();
     let after_lt = rest.strip_prefix('<')?;
     if after_lt.starts_with('/') || after_lt.starts_with('!') || after_lt.starts_with('?') {
@@ -100,8 +103,13 @@ fn consume_xml_block(input: &str) -> Option<(&str, &str, &str)> {
         return Some((tag, "", &after_tag[open_end + 1..]));
     }
     let content_start = &after_tag[open_end + 1..];
-    let close = format!("</{tag}>");
-    let close_pos = content_start.find(&close)?;
+    let close = format!("</{}>", tag.to_ascii_lowercase());
+    let lower_content = content_start.to_ascii_lowercase();
+    let close_pos = if last_close {
+        lower_content.rfind(&close)?
+    } else {
+        lower_content.find(&close)?
+    };
     Some((
         tag,
         &content_start[..close_pos],
@@ -109,8 +117,12 @@ fn consume_xml_block(input: &str) -> Option<(&str, &str, &str)> {
     ))
 }
 
+fn consume_xml_block(input: &str) -> Option<(&str, &str, &str)> {
+    consume_xml_block_with(input, false)
+}
+
 /// 仅当整段用户输入完全由 Claude 本地命令 XML 包装块组成（块外只有空白）时返回 true。
-fn is_local_command_xml_only(text: &str) -> bool {
+pub(super) fn is_local_command_xml_only(text: &str) -> bool {
     let mut rest = text.trim();
     if rest.is_empty() {
         return false;
@@ -137,12 +149,7 @@ fn is_local_command_xml_only(text: &str) -> bool {
     matched
 }
 
-/// 仅当整段用户输入为单个 `<task-notification>...</task-notification>` 结构块时提取字段。
-fn parse_task_notification(text: &str) -> Option<TaskNotification<'_>> {
-    let trimmed = text.trim();
-    let inner = trimmed
-        .strip_prefix("<task-notification>")?
-        .strip_suffix("</task-notification>")?;
+fn parse_single_task_notification(inner: &str) -> Option<TaskNotification<'_>> {
     let mut rest = inner.trim();
     if rest.is_empty() {
         return None;
@@ -155,10 +162,20 @@ fn parse_task_notification(text: &str) -> Option<TaskNotification<'_>> {
     };
     let mut recognized = false;
     while !rest.is_empty() {
-        let (tag, body, next) = consume_xml_block(rest)?;
+        let peek_tag = rest
+            .strip_prefix('<')
+            .map(|s| {
+                s.bytes()
+                    .take_while(|b| b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_')
+                    .count()
+            })
+            .filter(|&len| len > 0)
+            .map(|len| &rest[1..1 + len]);
+        let use_last_close = peek_tag.is_some_and(|tag| tag.eq_ignore_ascii_case("result"));
+        let (tag, body, next) = consume_xml_block_with(rest, use_last_close)?;
         let body = body.trim();
         let value = (!body.is_empty()).then_some(body);
-        match tag {
+        match tag.to_ascii_lowercase().as_str() {
             "tool-use-id" => {
                 notification.tool_use_id = notification.tool_use_id.or(value);
                 recognized = true;
@@ -183,6 +200,24 @@ fn parse_task_notification(text: &str) -> Option<TaskNotification<'_>> {
         rest = next.trim_start();
     }
     recognized.then_some(notification)
+}
+
+/// 仅当整段用户输入由一个或多个 `<task-notification ...>...</task-notification>` 块组成时提取字段。
+fn parse_task_notifications(text: &str) -> Option<Vec<TaskNotification<'_>>> {
+    let mut rest = text.trim();
+    if rest.is_empty() {
+        return None;
+    }
+    let mut notifications = Vec::new();
+    while !rest.is_empty() {
+        let (tag, inner, next) = consume_xml_block(rest)?;
+        if !tag.eq_ignore_ascii_case("task-notification") {
+            return None;
+        }
+        notifications.push(parse_single_task_notification(inner)?);
+        rest = next.trim_start();
+    }
+    (!notifications.is_empty()).then_some(notifications)
 }
 
 /// 将 `<task-notification>` 的摘要、状态与结果拼为不含 XML 标签的可读文本。
@@ -218,26 +253,43 @@ fn format_task_notification(notification: &TaskNotification<'_>) -> String {
     }
 }
 
-/// 将 Claude 后台子代理 `<task-notification>` 投影为 `role: "tool"` 结果卡片。
-fn project_task_notification(
+/// 将一个或多个 Claude 后台子代理 `<task-notification>` 投影为 `role: "tool"` 结果卡片。
+fn project_task_notifications(
     id: &str,
     index: usize,
     message: &HistoryMessage,
-    notification: TaskNotification<'_>,
+    notifications: Vec<TaskNotification<'_>>,
 ) -> TranscriptMessage {
-    let body = format_task_notification(&notification);
-    let visible = clip(&body, MAX_TEXT_UNITS);
-    let part = TranscriptPart {
-        id: format!("{id}:{index}:part:0"),
-        kind: "tool_result".into(),
-        truncated: units(&body) > MAX_TEXT_UNITS,
-        text: visible,
-        tool_name: Some("Agent".into()),
-        call_id: notification
-            .tool_use_id
-            .filter(|s| !s.is_empty() && units(s) <= 256)
-            .map(str::to_string),
-    };
+    let mut remaining = 8_000usize;
+    let mut omitted = false;
+    let mut parts = Vec::with_capacity(notifications.len());
+    for (part_index, notification) in notifications.into_iter().enumerate() {
+        if parts.len() >= 23 || remaining == 0 {
+            omitted = true;
+            break;
+        }
+        let body = format_task_notification(&notification);
+        let limit = remaining.min(MAX_PART_TEXT_UNITS);
+        let visible = clip(&body, limit);
+        let used = units(&visible);
+        remaining = remaining.saturating_sub(used);
+        let is_error = notification
+            .status
+            .is_some_and(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "failed" | "error"))
+            .then_some(true);
+        parts.push(TranscriptPart {
+            id: format!("{id}:{index}:part:{part_index}"),
+            kind: "tool_result".into(),
+            truncated: units(&body) > limit,
+            text: visible,
+            tool_name: Some("Agent".into()),
+            call_id: notification
+                .tool_use_id
+                .filter(|s| !s.is_empty() && units(s) <= 256)
+                .map(str::to_string),
+            is_error,
+        });
+    }
     TranscriptMessage {
         id: format!("{id}:{index}"),
         role: "tool".into(),
@@ -245,8 +297,8 @@ fn project_task_notification(
         truncated: false,
         at: bounded_at(message),
         model: bounded_model(message),
-        parts: Some(vec![part]),
-        parts_truncated: Some(false),
+        parts: Some(parts),
+        parts_truncated: Some(omitted),
     }
 }
 
@@ -279,8 +331,8 @@ pub(super) fn project(
         } else {
             text.as_str()
         };
-        if let Some(notification) = parse_task_notification(candidate) {
-            return Some(project_task_notification(id, index, message, notification));
+        if let Some(notifications) = parse_task_notifications(candidate) {
+            return Some(project_task_notifications(id, index, message, notifications));
         }
         if is_local_command_xml_only(&text) {
             text.clear();
@@ -299,10 +351,11 @@ pub(super) fn project(
                 parts.push(TranscriptPart {
                     id: format!("{id}:{index}:part:{part_index}"),
                     kind: "text".into(),
-                    text: clip(&text, MAX_TEXT_UNITS),
-                    truncated: units(&text) > MAX_TEXT_UNITS,
+                    text: String::new(),
+                    truncated: false,
                     tool_name: None,
                     call_id: None,
+                    is_error: None,
                 });
             }
             continue;
@@ -319,7 +372,7 @@ pub(super) fn project(
             continue;
         }
         count += 1;
-        let visible = clip(&part.content, remaining.min(MAX_TEXT_UNITS));
+        let visible = clip(&part.content, remaining.min(MAX_PART_TEXT_UNITS));
         remaining -= units(&visible);
         parts.push(TranscriptPart {
             id: format!("{id}:{index}:part:{part_index}"),
@@ -336,6 +389,7 @@ pub(super) fn project(
                 .as_ref()
                 .filter(|s| !s.is_empty() && units(s) <= 256)
                 .cloned(),
+            is_error: (part.kind == "tool_result" && part.is_error).then_some(true),
         });
     }
     if text.trim().is_empty() && parts.is_empty() {
@@ -344,13 +398,52 @@ pub(super) fn project(
     Some(TranscriptMessage {
         id: format!("{id}:{index}"),
         role: message.role.clone(),
-        truncated: units(&text) > MAX_TEXT_UNITS,
-        text: clip(&text, MAX_TEXT_UNITS),
+        truncated: false,
+        text,
         at: bounded_at(message),
         model: bounded_model(message),
         parts: Some(parts),
         parts_truncated: Some(omitted),
     })
+}
+
+pub(super) fn clean_recap_text(raw: &str) -> String {
+    const CONFIG_HINT: &str = "(turn off recaps in /config)";
+    let mut trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some(pos) = lower.rfind(CONFIG_HINT) {
+        if trimmed[pos + CONFIG_HINT.len()..].trim().is_empty() {
+            trimmed = trimmed[..pos].trim_end();
+        }
+    }
+    trimmed.to_string()
+}
+
+pub(super) fn project_recap(
+    id: &str,
+    index: usize,
+    text: &str,
+    timestamp: Option<String>,
+) -> TranscriptMessage {
+    let at = timestamp.filter(|s| !s.is_empty() && units(s) <= 64);
+    TranscriptMessage {
+        id: format!("{id}:{index}"),
+        role: "system".into(),
+        text: text.to_string(),
+        truncated: false,
+        at,
+        model: None,
+        parts: Some(vec![TranscriptPart {
+            id: format!("{id}:{index}:part:0"),
+            kind: "recap".into(),
+            text: String::new(),
+            truncated: false,
+            tool_name: None,
+            call_id: None,
+            is_error: None,
+        }]),
+        parts_truncated: Some(false),
+    }
 }
 
 pub(super) fn text_only(mut message: TranscriptMessage) -> Option<TranscriptMessage> {

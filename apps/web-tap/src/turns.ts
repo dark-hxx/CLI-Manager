@@ -7,6 +7,7 @@ export type Turn = {
   /** Interim text and canonical activity groups, in source order. */
   steps: TranscriptMessage[];
   answer?: TranscriptMessage;
+  recaps?: TranscriptMessage[];
   /** Elapsed time from the prompt to the final answer, when both carry timestamps. */
   elapsed?: number;
   interrupted?: boolean;
@@ -93,6 +94,11 @@ function parseTaskNotification(message: TranscriptMessage): ParsedTaskNotificati
   return { toolUseId, text };
 }
 
+function isRecapMessage(message: TranscriptMessage): boolean {
+  if (message.role !== "system" || !message.text.trim()) return false;
+  return !message.parts || message.parts.length === 0 || message.parts.some((part) => part.kind === "recap");
+}
+
 const sources = new WeakMap<Turn, { messages: TranscriptMessage[]; source?: string | null }>();
 
 /** Rebuild only changed turns; source identity is stable after page reconciliation. */
@@ -153,6 +159,11 @@ export function groupTurns(messages: TranscriptMessage[], options?: TurnOptions)
   };
   for (const message of messages) {
     if (isLocalCommandXmlMessage(message)) continue;
+    if (isRecapMessage(message)) {
+      if (!current) current = { key: message.id, steps: [] };
+      (current.recaps ??= []).push(message);
+      continue;
+    }
     const notification = parseTaskNotification(message);
     if (notification) {
       if (!current) current = { key: message.id, steps: [] };

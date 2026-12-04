@@ -17,6 +17,7 @@ import {
 import { useTerminalStore } from "../state";
 import { PtyHostSocket, type TerminalBinaryFrame } from "../transport/PtyHostSocket";
 import { normalizeProjectPath, projectWithWorktreeProviderOverrides } from "../api/terminalProject";
+import { parseWslPath, windowsPathToLinux } from "../../../shared/lib/wslPaths";
 import { formatShellPathList } from "../lib/terminalShellPath";
 import { resolveProjectPath } from "../../projects/api/groupPath";
 import { resolveProjectStartupCommand } from "../../projects/api/projectStartupCommand";
@@ -98,6 +99,55 @@ function resolveTerminalControlMode(
 function isMissingTerminalSessionError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
   return /session .* not found/i.test(message) || /terminal session .* not found/i.test(message);
+}
+
+function resolveCanonicalWebCliSource(
+  cliTool: string | null | undefined,
+  project?: { cli_tool: string } | null,
+): CliSource | null {
+  const trimmed = cliTool?.trim();
+  const resolved = trimmed
+    ? getProviderSwitchAppType({ cli_tool: trimmed })
+    : project
+      ? getProviderSwitchAppType(project)
+      : null;
+  return resolved === "claude" || resolved === "codex" ? resolved : null;
+}
+
+function trimTrailingSlashes(path: string): string {
+  const cleaned = path.replace(/\\/g, "/").replace(/\/+$/, "");
+  return cleaned || "/";
+}
+
+function pathsMatchLocalOrWsl(left: string | null | undefined, right: string | null | undefined): boolean {
+  const a = left?.trim();
+  const b = right?.trim();
+  if (!a || !b) return false;
+  if (normalizeProjectPath(a) === normalizeProjectPath(b)) return true;
+
+  const aWsl = parseWslPath(a);
+  const bWsl = parseWslPath(b);
+  if (aWsl && bWsl) {
+    return aWsl.distro.toLowerCase() === bWsl.distro.toLowerCase()
+      && trimTrailingSlashes(aWsl.linuxPath) === trimTrailingSlashes(bWsl.linuxPath);
+  }
+  if (aWsl && b.startsWith("/")) {
+    return trimTrailingSlashes(aWsl.linuxPath) === trimTrailingSlashes(b);
+  }
+  if (bWsl && a.startsWith("/")) {
+    return trimTrailingSlashes(bWsl.linuxPath) === trimTrailingSlashes(a);
+  }
+
+  const aMount = windowsPathToLinux(a)
+    ?? (aWsl?.linuxPath.toLowerCase().startsWith("/mnt/") ? aWsl.linuxPath : null)
+    ?? (a.toLowerCase().startsWith("/mnt/") ? a.replace(/\\/g, "/") : null);
+  const bMount = windowsPathToLinux(b)
+    ?? (bWsl?.linuxPath.toLowerCase().startsWith("/mnt/") ? bWsl.linuxPath : null)
+    ?? (b.toLowerCase().startsWith("/mnt/") ? b.replace(/\\/g, "/") : null);
+  if (aMount && bMount) {
+    return trimTrailingSlashes(aMount).toLowerCase() === trimTrailingSlashes(bMount).toLowerCase();
+  }
+  return false;
 }
 
 function resolveTerminalActivity(sessionId: string): TerminalActivity {
@@ -544,11 +594,15 @@ async function executeOperation(operation: WebDeviceOperation) {
     const resolvedCwd = worktree?.path ?? (project.environment_type === "ssh" ? project.remote_path : project.path);
     if (!resolvedCwd?.trim()) throw operationError("project_path_required", "project path is not configured");
     if (project.environment_type === "ssh") throw operationError("ssh_not_supported", "SSH projects are not supported by Web P0");
-    if (getProviderSwitchAppType(project) !== payload.source) {
+    const terminals = useTerminalStore.getState();
+    const matchedSession = payload.sessionId
+      ? terminals.sessions.find((session) => session.cliSessionId === payload.sessionId && session.projectId === project.id)
+      : undefined;
+    const effectiveSource = resolveCanonicalWebCliSource(matchedSession?.cliTool, project);
+    if (effectiveSource !== payload.source) {
       throw operationError("cli_source_mismatch", "project CLI does not match the requested source");
     }
     if (operation.kind !== "conversation.start") {
-      const terminals = useTerminalStore.getState();
       if (operation.kind === "conversation.prompt" && terminals.sessions.some((session) => session.cliSessionId === payload.sessionId
         && terminals.sessionStatuses[session.id] === "running")) {
         throw operationError("conversation_owned_by_terminal", "Close the active desktop CLI session before resuming it on the Web.");
@@ -564,7 +618,7 @@ async function executeOperation(operation: WebDeviceOperation) {
         || matchedHistory === "unchanged"
         || matchedHistory.source !== payload.source
         || matchedHistory.session_id !== payload.sessionId
-        || normalizeProjectPath(matchedHistory.cwd?.trim() || "") !== normalizeProjectPath(resolvedCwd)) {
+        || !pathsMatchLocalOrWsl(matchedHistory.cwd, resolvedCwd)) {
         throw operationError("history_context_not_found", "operation context does not match desktop history");
       }
       if (operation.kind === "conversation.history") {
@@ -643,12 +697,12 @@ async function publishWorkspace(workspaceOnly = false) {
     const publishedSessions: WebHistorySessionSummary[] = sessions.map((session) => {
       const sessionCwd = session.cwd?.trim() || "";
       const worktree = sessionCwd
-        ? worktrees.find((item) => normalizeProjectPath(item.path) === normalizeProjectPath(sessionCwd))
+        ? worktrees.find((item) => pathsMatchLocalOrWsl(item.path, sessionCwd))
         : undefined;
       const project = worktree
         ? projects.find((item) => item.id === worktree.project_id)
         : sessionCwd
-          ? projects.find((item) => item.environment_type !== "ssh" && normalizeProjectPath(item.path) === normalizeProjectPath(sessionCwd))
+          ? projects.find((item) => item.environment_type !== "ssh" && pathsMatchLocalOrWsl(item.path, sessionCwd))
           : undefined;
       return {
         sessionId: session.session_id,
@@ -671,7 +725,17 @@ async function publishWorkspace(workspaceOnly = false) {
     const terminalState = useTerminalStore.getState();
     const terminals = terminalState.sessions
       .filter((session) => (!session.kind || session.kind === "pty") && session.projectId && session.environmentType !== "ssh")
-      .map((session) => ({ sessionId: session.id, projectId: session.projectId!, worktreeId: session.worktreeId ?? null, title: session.title }));
+      .map((session) => {
+        const project = projects.find((item) => item.id === session.projectId);
+        const cliTool = resolveCanonicalWebCliSource(session.cliTool, project);
+        return {
+          sessionId: session.id,
+          projectId: session.projectId!,
+          worktreeId: session.worktreeId ?? null,
+          title: session.title,
+          ...(cliTool ? { cliTool } : {}),
+        };
+      });
     const workspace: WebWorkspaceSnapshot = {
       terminals,
       subagents: buildWebSubagentSnapshots(terminalState.sessions, terminalState.subagentTranscripts, new Set(terminals.map((terminal) => terminal.sessionId))),
@@ -743,6 +807,17 @@ export function useWebDeviceBridge(ready: boolean) {
               logWarn("Failed to publish Web terminal activity", error),
             );
           }
+        }
+      }
+      if (state.sessions !== previous.sessions) {
+        const liveIds = new Set(state.sessions.map((session) => session.id));
+        for (const [sessionId, bridge] of terminalBridges) {
+          if (liveIds.has(sessionId)) continue;
+          bridge.output();
+          bridge.status();
+          bridge.socket.dispose();
+          terminalBridges.delete(sessionId);
+          terminalOutputSequences.delete(sessionId);
         }
       }
       if (state.sessions === previous.sessions && state.subagentTranscripts === previous.subagentTranscripts) return;

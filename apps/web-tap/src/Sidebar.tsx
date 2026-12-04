@@ -13,6 +13,14 @@ import {
 } from "./projectTree";
 import type { WorkspaceProject } from "./protocol";
 
+function sessionSource(
+  cliTool: string | null | undefined,
+  projectSource: WorkspaceProject["source"],
+): WorkspaceProject["source"] {
+  const id = getCliAdapter(cliTool ?? projectSource).id;
+  return id === "claude" || id === "codex" ? id : null;
+}
+
 function cliBadgeLabel(source: WorkspaceProject["source"], t: Translate): string {
   return getCliAdapter(source).shortLabel ?? t("cliTerminal");
 }
@@ -180,7 +188,7 @@ export function Sidebar({ model, t, onPick, onSettings, onClose, onCollapse, pho
               onClick={() => { setConfirmEndKey(null); model.attach(session.sessionId); onClose?.(); }}>
               {model.mounted.includes(session.sessionId) && <i className="tap-open-mark" aria-hidden />}
               <span className="tap-row-icon">
-                <AgentIcon source={project.source} size={15} />
+                <AgentIcon source={sessionSource(session.cliTool, project.source)} size={15} />
                 <i className={`tap-status is-${ended ? "ended" : "running"}${live ? " is-live" : ""}`} />
               </span>
               <span className="tap-row-title">{displayTitle}</span>
@@ -237,6 +245,7 @@ export function Sidebar({ model, t, onPick, onSettings, onClose, onCollapse, pho
             const primaryTitle = suffixMatch ? `${rawPrimary} ${suffixMatch[1]}` : rawPrimary;
             const live = model.states[session.sessionId]?.activity === "running";
             const startable = !model.starting && project.environmentType !== "ssh" && online;
+            const effectiveSource = sessionSource(session.cliTool, project.source);
             return <div key={`active:${session.sessionId}`} className={`tap-nav-row-wrap${current ? " is-current" : ""}`}>
               <button type="button"
                 className={`tap-nav-row${current ? " is-current" : ""}`}
@@ -244,7 +253,7 @@ export function Sidebar({ model, t, onPick, onSettings, onClose, onCollapse, pho
                 onClick={() => { setConfirmEndKey(null); model.attach(session.sessionId); onClose?.(); }}>
                 {model.mounted.includes(session.sessionId) && <i className="tap-open-mark" aria-hidden />}
                 <span className="tap-row-icon">
-                  <AgentIcon source={project.source} size={15} />
+                  <AgentIcon source={effectiveSource} size={15} />
                   <i className={`tap-status is-running${live ? " is-live" : ""}`} />
                 </span>
                 <span className="tap-row-title">
@@ -252,7 +261,7 @@ export function Sidebar({ model, t, onPick, onSettings, onClose, onCollapse, pho
                   {showDistinctTitle && <small className="tap-row-project">{project.name}</small>}
                 </span>
                 {worktree && <small className="tap-row-badge">{worktree.name}</small>}
-                <small className="tap-cli-tag">{cliBadgeLabel(project.source, t)}</small>
+                <small className="tap-cli-tag">{cliBadgeLabel(effectiveSource, t)}</small>
               </button>
               <div className="tap-row-actions">
                 <button type="button" className="tap-row-action" aria-label={`${t("newSession")} · ${project.name}`}

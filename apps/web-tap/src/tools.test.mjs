@@ -121,6 +121,10 @@ test("只有 CLI 明確寫出的失敗才標成失敗，結束碼與輸出內容
   assert.deepEqual([patch.failed, patch.exit], [true, 1], "a Codex patch with a non-zero exit code is a recorded failure");
   const read = view(call("r", "Read", { file_path: "/log.txt" }), result("r", "Exit code 1\nfrom the file itself"));
   assert.deepEqual([read.failed, read.exit], [false, undefined], "other tools' output content is never parsed as a status");
+  const claudeFlagError = view(call("e2", "Edit", { file_path: "/a", old_string: "a", new_string: "b" }), result("e2", "File has not been read yet.", { isError: true }));
+  assert.equal(claudeFlagError.failed, true, "structured tool_result isError=true marks step failed without <tool_use_error> text");
+  const readFlagError = view(call("r2", "Read", { file_path: "/missing.txt" }), result("r2", "ENOENT: no such file", { isError: true }));
+  assert.equal(readFlagError.failed, true);
 });
 
 test("命令文字：殼層包裝只顯示命令本身，其餘參數加上殼層引號", () => {
@@ -183,6 +187,8 @@ test("每一輪的增刪行數：失敗的不算，截斷、replace_all、被省
     msg(3, call("b", "Write", { content: "x\ny\nz", file_path: "/b.ts" })), answer(4)]), { added: 5, removed: 1, approximate: false });
   assert.deepEqual(changes([prompt, msg(1, edit("a", "1", "2")), tool(2, result("a", "<tool_use_error>no</tool_use_error>")),
     msg(3, edit("b", "x", "y")), answer(4)]), { added: 1, removed: 1, approximate: false }, "explicit failures are excluded");
+  assert.deepEqual(changes([prompt, msg(1, edit("a", "1", "2\n3")), tool(2, result("a", "old_string not found", { isError: true })),
+    msg(3, edit("b", "x", "y")), answer(4)]), { added: 1, removed: 1, approximate: false }, "isError=true tool results are excluded from turnChanges");
   assert.deepEqual(changes([prompt, msg(1, edit("a", "1", "2")), msg(2, call("b", "Write", '{\n  "content": "cut', { truncated: true })),
     answer(3)]), { added: 1, removed: 1, approximate: true }, "an unreadable edit is not counted and marks the sum");
   assert.deepEqual(changes([prompt, msg(1, edit("a", "1", "2")),

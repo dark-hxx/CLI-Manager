@@ -103,7 +103,7 @@ export type WebSubagentSnapshot = {
 
 export type WorkspaceSnapshot = {
   subagents?: WebSubagentSnapshot[] | null;
-  terminals?: Array<{ sessionId: string; projectId: string; worktreeId: string | null; title: string }> | null;
+  terminals?: Array<{ sessionId: string; projectId: string; worktreeId: string | null; title: string; cliTool?: string | null }> | null;
   groups: WorkspaceGroup[];
   projects: WorkspaceProject[];
   worktrees: WorkspaceWorktree[];
@@ -224,15 +224,16 @@ export type LoadState = "idle" | "loading" | "ready" | "error";
 
 export type TranscriptPart = {
   id: string;
-  kind: "text" | "tool_call" | "tool_result" | "reasoning";
+  kind: "text" | "tool_call" | "tool_result" | "reasoning" | "recap";
   text: string;
   toolName?: string;
   callId?: string;
   truncated?: boolean;
+  isError?: boolean;
 };
 export type TranscriptMessage = {
   id: string;
-  role: "user" | "assistant" | "tool";
+  role: "user" | "assistant" | "tool" | "system";
   text: string;
   at?: string | null;
   model?: string;
@@ -249,6 +250,9 @@ export type TerminalTranscript = {
   available: boolean;
   reason?: "unbound" | "missing" | "unsupported";
   cliSessionId?: string;
+  runtimeModel?: string;
+  turnState?: "running" | "idle";
+  turnSettledSeq?: number;
   messages: TranscriptMessage[];
   start: number;
   total: number;

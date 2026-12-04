@@ -416,6 +416,7 @@ fn should_suppress_codex_permission_request(source: &str, event: &str, hook_inpu
 }
 
 /// 抑制 Claude/Codex 本地无 LLM 往返的斜杠命令触发 `UserPromptSubmit`，避免前端误卡在运行态。
+/// 注意：`/compact` 与 `/init` 会发起真实 LLM 调用并在结束后触发 `Stop`，不得抑制。
 fn should_suppress_local_command_prompt(source: &str, event: &str, hook_input: &Value) -> bool {
     if event != "UserPromptSubmit" || !matches!(source, "claude" | "codex") {
         return false;
@@ -434,47 +435,88 @@ fn should_suppress_local_command_prompt(source: &str, event: &str, hook_input: &
     else {
         return false;
     };
-    matches!(
-        command.to_ascii_lowercase().as_str(),
-        "model"
-            | "effort"
-            | "fast"
-            | "status"
-            | "cost"
-            | "context"
-            | "help"
-            | "clear"
-            | "config"
-            | "theme"
-            | "vim"
-            | "permissions"
-            | "memory"
-            | "doctor"
-            | "login"
-            | "logout"
-            | "mcp"
-            | "hooks"
-            | "agents"
-            | "tasks"
-            | "todos"
-            | "stats"
-            | "usage"
-            | "copy"
-            | "export"
-            | "rename"
-            | "color"
-            | "compact"
-            | "resume"
-            | "rewind"
-            | "bug"
-            | "release-notes"
-            | "terminal-setup"
-            | "add-dir"
-            | "init"
-            | "ide"
-            | "install-github-app"
-            | "upgrade"
-    )
+    let cmd = command.to_ascii_lowercase();
+    match source {
+        "claude" => matches!(
+            cmd.as_str(),
+            "model"
+                | "effort"
+                | "fast"
+                | "status"
+                | "cost"
+                | "context"
+                | "help"
+                | "clear"
+                | "config"
+                | "theme"
+                | "vim"
+                | "permissions"
+                | "memory"
+                | "doctor"
+                | "login"
+                | "logout"
+                | "mcp"
+                | "hooks"
+                | "agents"
+                | "tasks"
+                | "todos"
+                | "stats"
+                | "usage"
+                | "copy"
+                | "export"
+                | "rename"
+                | "color"
+                | "resume"
+                | "rewind"
+                | "bug"
+                | "release-notes"
+                | "terminal-setup"
+                | "add-dir"
+                | "ide"
+                | "install-github-app"
+                | "upgrade"
+                | "exit"
+                | "quit"
+        ),
+        "codex" => matches!(
+            cmd.as_str(),
+            "model"
+                | "effort"
+                | "fast"
+                | "status"
+                | "cost"
+                | "context"
+                | "help"
+                | "clear"
+                | "config"
+                | "theme"
+                | "permissions"
+                | "approvals"
+                | "reasoning"
+                | "new"
+                | "diff"
+                | "ps"
+                | "personality"
+                | "login"
+                | "logout"
+                | "mcp"
+                | "hooks"
+                | "agents"
+                | "tasks"
+                | "todos"
+                | "stats"
+                | "usage"
+                | "copy"
+                | "export"
+                | "rename"
+                | "resume"
+                | "rewind"
+                | "bug"
+                | "exit"
+                | "quit"
+        ),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -666,29 +708,54 @@ mod tests {
     }
 
     #[test]
-    // 验证 Claude/Codex 本地控制命令在 UserPromptSubmit 下被抑制，而普通提示与技能命令放行。
+    // 验证 Claude/Codex 本地控制命令在 UserPromptSubmit 下被抑制，而 LLM 命令、普通提示与技能命令放行。
     fn suppresses_local_non_llm_slash_commands_on_user_prompt_submit() {
+        for prompt in [
+            "/model cc-ds/deepseek-v4.1-flash[1m]",
+            "/effort high",
+            "/status",
+            "  /MODEL opus  ",
+            "/release-notes",
+            "/install-github-app",
+            "/exit",
+            "/quit",
+        ] {
+            assert!(
+                should_suppress_local_command_prompt(
+                    "claude",
+                    "UserPromptSubmit",
+                    &json!({ "prompt": prompt }),
+                ),
+                "expected suppression for source=claude prompt={prompt:?}"
+            );
+        }
+
+        for prompt in [
+            "/model gpt-5.4 high",
+            "/status",
+            "/new",
+            "/diff",
+            "/reasoning",
+            "/approvals",
+            "/permissions",
+            "/exit",
+            "/quit",
+        ] {
+            assert!(
+                should_suppress_local_command_prompt(
+                    "codex",
+                    "UserPromptSubmit",
+                    &json!({ "prompt": prompt }),
+                ),
+                "expected suppression for source=codex prompt={prompt:?}"
+            );
+        }
+
         for source in ["claude", "codex"] {
             for prompt in [
-                "/model cc-ds/deepseek-v4.1-flash[1m]",
-                "/effort high",
-                "/status",
-                "  /MODEL opus  ",
                 "/compact",
-                "/release-notes",
-                "/install-github-app",
-            ] {
-                assert!(
-                    should_suppress_local_command_prompt(
-                        source,
-                        "UserPromptSubmit",
-                        &json!({ "prompt": prompt }),
-                    ),
-                    "expected suppression for source={source} prompt={prompt:?}"
-                );
-            }
-
-            for prompt in [
+                "/compact focus on tests",
+                "/init",
                 "/ac-plan do x",
                 "/trellis:start",
                 "please check /model status",

@@ -1,8 +1,9 @@
-import { useMemo, useRef, useState } from "react";
-import { Check, ChevronDown, Cpu, Gauge, RefreshCw, Search } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Check, ChevronDown, Cpu, Gauge, RefreshCw, Search, X } from "lucide-react";
 import { useOverlay } from "./overlay";
 import { modelName } from "./format";
 import { type Translate } from "./i18n";
+import { findMatchingModel, formatModelMeta, groupModelOptions, sameModelId } from "./modelPicker";
 import type { SessionModelsState } from "./useSessionModels";
 
 function isCoarsePointer(): boolean {
@@ -11,6 +12,8 @@ function isCoarsePointer(): boolean {
 
 function effortText(level: string, t: Translate): string {
   switch (level.toLowerCase()) {
+    case "none": return t("effortNone");
+    case "minimal": return t("effortMinimal");
     case "low": return t("effortLow");
     case "medium": return t("effortMedium");
     case "high": return t("effortHigh");
@@ -33,6 +36,7 @@ export function ModelControls({ models, disabled, executing = false, t }: {
   const [customModel, setCustomModel] = useState("");
   const modelBox = useRef<HTMLDivElement>(null);
   const effortBox = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
 
   useOverlay(modelBox, modelOpen, () => setModelOpen(false), { focus: !isCoarsePointer() });
   useOverlay(effortBox, effortOpen, () => setEffortOpen(false), { focus: !isCoarsePointer() });
@@ -46,23 +50,61 @@ export function ModelControls({ models, disabled, executing = false, t }: {
       || (item.description?.toLowerCase().includes(needle) ?? false));
   }, [models.models, query]);
 
+  const activeModelOption = useMemo(
+    () => findMatchingModel(models.models, models.currentModel),
+    [models.models, models.currentModel],
+  );
+  const activeMeta = useMemo(() => {
+    if (activeModelOption) return formatModelMeta(activeModelOption, modelName(activeModelOption.id));
+    if (!models.currentModel) return undefined;
+    const display = modelName(models.currentModel) || models.currentModel;
+    return {
+      title: display,
+      ...(models.currentModel !== display ? { sub: models.currentModel } : {}),
+    };
+  }, [activeModelOption, models.currentModel]);
+
+  const groups = useMemo(
+    () => query.trim()
+      ? [{ label: "", options: filteredModels }]
+      : groupModelOptions(filteredModels, t("modelGroupOther")),
+    [filteredModels, query, t],
+  );
+
+  useEffect(() => {
+    if (!modelOpen) return;
+    const scrollToSelected = () => {
+      listRef.current?.querySelector?.('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest" });
+    };
+    if (typeof requestAnimationFrame === "function") {
+      const frame = requestAnimationFrame(scrollToSelected);
+      return () => cancelAnimationFrame(frame);
+    }
+    scrollToSelected();
+  }, [modelOpen, activeModelOption?.id, models.models.length]);
+
   if (!models.supported) return null;
 
   const controlsDisabled = disabled || executing || models.switching;
-  const activeModelOption = models.models.find((item) => item.id === models.currentModel);
-  const activeModelLabel = activeModelOption?.label
-    || (models.currentModel ? (modelName(models.currentModel) || models.currentModel) : t("selectModel"));
+  const activeModelLabel = activeMeta?.title || t("selectModel");
   const activeEffortLabel = models.currentEffort ? effortText(models.currentEffort, t) : t("effortLabel");
+  const switchErrorText = models.switchError ? t(models.switchError) : undefined;
   const modelTitle = disabled
     ? t("selectModel")
     : executing
       ? t("modelSwitchDisabledWhileRunning")
-      : activeModelLabel;
+      : switchErrorText
+        ? `${activeModelLabel} · ${switchErrorText}`
+        : models.currentModel && models.currentModel !== activeModelLabel
+          ? `${activeModelLabel} (${models.currentModel})`
+          : activeModelLabel;
   const effortTitle = disabled
     ? t("selectEffort")
     : executing
       ? t("modelSwitchDisabledWhileRunning")
-      : `${t("effortLabel")}: ${activeEffortLabel}`;
+      : switchErrorText
+        ? `${t("effortLabel")}: ${activeEffortLabel} · ${switchErrorText}`
+        : `${t("effortLabel")}: ${activeEffortLabel}`;
   const canEffort = models.canSwitchEffort && !controlsDisabled;
 
   const pickModel = (id: string) => {
@@ -83,6 +125,32 @@ export function ModelControls({ models, disabled, executing = false, t }: {
   const pickEffort = (effort: string) => {
     setEffortOpen(false);
     void models.switchEffort(effort);
+  };
+
+  const renderOption = (option: (typeof models.models)[number]) => {
+    const selected = Boolean(
+      activeModelOption
+        ? option.id === activeModelOption.id
+        : sameModelId(option.id, models.currentModel),
+    );
+    const meta = formatModelMeta(option, modelName(option.id) || option.id);
+    return <button
+      key={option.id}
+      type="button"
+      role="option"
+      aria-selected={selected}
+      title={option.id}
+      className={`tap-model-option${selected ? " is-selected" : ""}`}
+      onClick={() => pickModel(option.id)}>
+      <span className="tap-model-option-main">
+        <span className="tap-model-option-top">
+          <span className="tap-model-option-title">{meta.title}</span>
+          {meta.tag && <span className="tap-model-tag">{meta.tag}</span>}
+        </span>
+        {meta.sub && <span className="tap-model-option-sub">{meta.sub}</span>}
+      </span>
+      {selected && <Check size={14} className="tap-model-check" aria-hidden />}
+    </button>;
   };
 
   return <>
@@ -132,6 +200,18 @@ export function ModelControls({ models, disabled, executing = false, t }: {
               </button>
             )}
           </div>
+          {models.currentModel && activeMeta && (
+            <div className="tap-model-current" title={models.currentModel}>
+              <span className="tap-model-current-kicker">{t("currentModelLabel")}</span>
+              <span className="tap-model-current-main">
+                <span className="tap-model-current-name">{activeMeta.title}</span>
+                {activeMeta.tag && <span className="tap-model-tag">{activeMeta.tag}</span>}
+              </span>
+              {models.currentModel !== activeMeta.title && (
+                <code className="tap-model-current-id">{models.currentModel}</code>
+              )}
+            </div>
+          )}
           {models.models.length > 6 && <div className="tap-model-search-row">
             <Search size={13} aria-hidden />
             <input
@@ -142,7 +222,21 @@ export function ModelControls({ models, disabled, executing = false, t }: {
               placeholder={t("searchModels")}
               aria-label={t("searchModels")}
             />
+            {query && (
+              <button
+                type="button"
+                className="tap-model-search-clear"
+                aria-label={t("clearSearch")}
+                title={t("clearSearch")}
+                onPointerDown={(event) => event.preventDefault()}
+                onClick={() => setQuery("")}>
+                <X size={12} aria-hidden />
+              </button>
+            )}
           </div>}
+          {switchErrorText && (
+            <p className="tap-model-note" role="status">{switchErrorText}</p>
+          )}
           {models.models.length === 0 && (
             <p className="tap-model-note">
               {models.loading
@@ -153,31 +247,19 @@ export function ModelControls({ models, disabled, executing = false, t }: {
             </p>
           )}
           {models.models.length > 0 && (
-            <div className="tap-model-list" role="listbox" aria-label={t("modelLabel")}>
-              {filteredModels.map((option) => {
-                const selected = option.id === models.currentModel;
-                const display = option.label || modelName(option.id) || option.id;
-                return <button
-                  key={option.id}
-                  type="button"
-                  role="option"
-                  aria-selected={selected}
-                  className={`tap-model-option${selected ? " is-selected" : ""}`}
-                  onClick={() => pickModel(option.id)}>
-                  <span className="tap-model-option-main">
-                    <span className="tap-model-option-title">{display}</span>
-                    {(option.description || option.id !== display) && (
-                      <span className="tap-model-option-sub">
-                        {option.description || option.id}
-                      </span>
-                    )}
-                  </span>
-                  {selected && <Check size={14} className="tap-model-check" aria-hidden />}
-                </button>;
-              })}
-              {filteredModels.length === 0 && (
-                <p className="tap-model-empty">{t("noModelsMatch")}</p>
-              )}
+            <div ref={listRef} className="tap-model-list" role="listbox" aria-label={t("modelLabel")}>
+              {filteredModels.length === 0
+                ? <p className="tap-model-empty">{t("noModelsMatch")}</p>
+                : groups.map((group, groupIndex) => (
+                  group.label
+                    ? <div key={group.label} className="tap-model-group">
+                      <div className="tap-model-group-label">{group.label}</div>
+                      {group.options.map(renderOption)}
+                    </div>
+                    : <div key={`flat-${groupIndex}`} className="tap-model-group">
+                      {group.options.map(renderOption)}
+                    </div>
+                ))}
             </div>
           )}
           <div className="tap-model-custom">
@@ -234,6 +316,9 @@ export function ModelControls({ models, disabled, executing = false, t }: {
           aria-label={t("selectEffort")}
           tabIndex={-1}
           className="tap-menu is-up-end tap-model-popover is-effort">
+          {switchErrorText && (
+            <p className="tap-model-note" role="status">{switchErrorText}</p>
+          )}
           <div className="tap-model-list" role="listbox" aria-label={t("effortLabel")}>
             {models.availableEfforts.map((level) => {
               const selected = level === models.currentEffort;

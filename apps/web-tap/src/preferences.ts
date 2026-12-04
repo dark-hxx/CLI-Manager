@@ -30,12 +30,15 @@ export type Preferences = {
   monoFont?: MonoFontPreset;
   /** Show the agent mascot above the chat composer; undefined defaults to true. */
   mascot?: boolean;
+  /** Desktop conversation column width in px; undefined defaults to 840. */
+  chatWidth?: number;
 };
 
 const KEY = "cli-manager.tap.preferences";
 export const PHONE_QUERY = "(max-width: 767px), (pointer: coarse) and (max-height: 500px)";
 export const TERMINAL_SIZES = { min: 9, max: 22 } as const;
 export const CHAT_SIZES = { min: 12, max: 22 } as const;
+export const CHAT_WIDTHS = { min: 600, max: 1440, default: 840 } as const;
 
 const DESKTOP_TERMINAL_MONO =
   "ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Monaco, 'Cascadia Mono', Consolas, 'Liberation Mono', 'Noto Sans Mono CJK SC', monospace";
@@ -80,6 +83,7 @@ export function resolved(prefs: Preferences) {
     uiFont: isUiFontPreset(prefs.uiFont) ? prefs.uiFont : "system",
     monoFont: isMonoFontPreset(prefs.monoFont) ? prefs.monoFont : "system",
     mascot: prefs.mascot ?? true,
+    chatWidth: prefs.chatWidth ?? CHAT_WIDTHS.default,
   };
 }
 
@@ -102,6 +106,7 @@ export function usePreferences() {
       uiFont: isUiFontPreset(saved.uiFont) ? saved.uiFont : undefined,
       monoFont: isMonoFontPreset(saved.monoFont) ? saved.monoFont : undefined,
       mascot: typeof saved.mascot === "boolean" ? saved.mascot : undefined,
+      chatWidth: clamp(saved.chatWidth, CHAT_WIDTHS),
     };
   });
   const [phone, setPhone] = useState(() => matchMedia(PHONE_QUERY).matches);

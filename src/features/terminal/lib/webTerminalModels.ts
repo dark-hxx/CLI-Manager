@@ -10,6 +10,7 @@ export interface ModelOption {
   label: string;
   description?: string;
   efforts?: string[];
+  defaultEffort?: string;
 }
 
 export interface AgentModelCatalog {
@@ -32,7 +33,11 @@ function cleanOptionalText(value: string | null | undefined, maxLen: number): st
 }
 
 function requestFor({ project, rootPath, session }: SkillContext) {
-  const source = session.cliTool ?? getProviderSwitchAppType(project) ?? "";
+  const rawTool = session.cliTool?.trim();
+  const resolved = rawTool
+    ? getProviderSwitchAppType({ cli_tool: rawTool })
+    : getProviderSwitchAppType(project);
+  const source = resolved === "claude" || resolved === "codex" ? resolved : "";
   const configKey = source === "codex" ? "CODEX_HOME" : "CLAUDE_CONFIG_DIR";
   const configRoot = session.envVars?.[configKey]?.trim() || project.cli_config_root?.trim() || null;
   const environment = session.environmentType === "wsl" || project.environment_type === "wsl"
@@ -43,6 +48,18 @@ function requestFor({ project, rootPath, session }: SkillContext) {
     projectPath: rootPath,
     configRoot,
   }) : null;
+  const snapshot = session.providerSnapshot;
+  const claudeSettingsPath = snapshot?.appType === "claude"
+    ? cleanOptionalText(snapshot.claudeSettingsPath, 4096) ?? null
+    : null;
+  const codexProfileName = snapshot?.appType === "codex"
+    ? cleanOptionalText(snapshot.codexProfileName, 256) ?? null
+    : null;
+  const codexConfigOverrides = snapshot?.appType === "codex" && Array.isArray(snapshot.configOverrides)
+    ? snapshot.configOverrides
+      .map((item) => cleanOptionalText(item, 1024))
+      .filter((item): item is string => Boolean(item))
+    : [];
   return {
     terminalSessionId: session.id,
     cliSessionId: session.cliSessionId ?? "",
@@ -53,6 +70,9 @@ function requestFor({ project, rootPath, session }: SkillContext) {
     launchArgs: project.cli_args ?? "",
     runtimeEvidence: [],
     wslDistroName: wsl?.distroName ?? null,
+    claudeSettingsPath,
+    codexProfileName,
+    codexConfigOverrides,
   };
 }
 
@@ -65,13 +85,15 @@ function sanitizeModels(models: ModelOption[] | undefined): ModelOption[] {
     const label = cleanOptionalText(item?.label, 256) ?? id;
     const description = cleanOptionalText(item?.description, 1024);
     const efforts = Array.isArray(item?.efforts)
-      ? item.efforts.map((effort) => cleanOptionalText(effort, 32)).filter((effort): effort is string => Boolean(effort)).slice(0, MAX_EFFORTS)
+      ? item.efforts.map((effort) => cleanOptionalText(effort, 32)?.toLowerCase()).filter((effort): effort is string => Boolean(effort)).slice(0, MAX_EFFORTS)
       : undefined;
+    const defaultEffort = cleanOptionalText(item?.defaultEffort, 32)?.toLowerCase();
     list.push({
       id,
       label,
       ...(description ? { description } : {}),
-      ...(efforts ? { efforts } : {}),
+      ...(efforts !== undefined ? { efforts } : {}),
+      ...(defaultEffort ? { defaultEffort } : {}),
     });
     if (list.length >= MAX_MODELS) break;
   }
@@ -98,6 +120,9 @@ export async function executeTerminalModels(resolveContext: () => Promise<SkillC
     || current.cwd !== request.cwd
     || current.configRoot !== request.configRoot
     || current.wslDistroName !== request.wslDistroName
+    || current.claudeSettingsPath !== request.claudeSettingsPath
+    || current.codexProfileName !== request.codexProfileName
+    || current.codexConfigOverrides.join("\0") !== request.codexConfigOverrides.join("\0")
   ) {
     throw new Error("model_context_changed");
   }

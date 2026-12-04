@@ -16,6 +16,7 @@ function fixture(respond, incremental = true) {
   const { Conversation } = loadModule("Conversation.tsx", {
     react: h.react, "react-markdown": {}, "remark-gfm": {}, "./i18n": {},
     "./turns": { stableTurns, mergeTranscript }, "./format": {}, "./ConversationCodeBlock": {},
+    "./AgentIcon": { AgentIcon: "AgentIcon" }, "./markdown": { remarkCjkEmphasis: () => () => {} },
     "./ConversationActivity": {}, "./ConversationStep": {}, "./ConversationTurnRail": {}, "./chatScroll": {},
     "./chatFind": {}, "./tools": {}, "./rail": { railPrompts: () => [] },
     "./attachments": attachments, "./ImageLightbox": { ImageLightbox: "ImageLightbox" },
