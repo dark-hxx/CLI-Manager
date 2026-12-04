@@ -296,6 +296,20 @@ export function TrendCard({ session }: { session: HistorySessionDetail | null })
 
 const TOOL_LIST_LIMIT = 4;
 
+interface ToolCountRow {
+  name: string;
+  count?: number;
+  inferredCount?: number;
+}
+
+function mcpCountRows(actual: HistoryToolCount[], inferred: HistoryToolCount[]) {
+  const rows = new Map<string, ToolCountRow>(actual.map(item => [item.name, { ...item }]));
+  for (const { name, count } of inferred) {
+    rows.set(name, { ...rows.get(name), name, inferredCount: count });
+  }
+  return Array.from(rows.values());
+}
+
 function ToolCountList({
   label,
   color,
@@ -304,10 +318,11 @@ function ToolCountList({
 }: {
   label: string;
   color: string;
-  items: HistoryToolCount[];
+  items: ToolCountRow[];
   expanded?: boolean;
 }) {
   const { t } = useI18n();
+  if (items.length === 0) return null;
   const top = expanded ? items : items.slice(0, TOOL_LIST_LIMIT);
   const restCount = items.length - top.length;
   return (
@@ -324,8 +339,13 @@ function ToolCountList({
           <span className="truncate" style={{ color: TERM_PANEL.fg }} title={item.name}>
             {item.name}
           </span>
-          <span className="shrink-0 font-bold" style={{ color }}>
-            {formatCompactCount(item.count)}
+          <span className="flex shrink-0 items-baseline gap-1.5 font-bold" style={{ color }}>
+            {item.count !== undefined && formatCompactCount(item.count)}
+            {item.inferredCount !== undefined && (
+              <span className="font-normal" style={{ color: TERM_PANEL.dim }} title={t("termStats.inferredHelp")}>
+                {t("termStats.inferred")} {formatCompactCount(item.inferredCount)}
+              </span>
+            )}
           </span>
         </div>
       ))}
@@ -375,13 +395,12 @@ export function ToolsCard({
         aria-label={scrollableDetails ? t("termStats.tools") : undefined}
         tabIndex={scrollableDetails ? 0 : undefined}
       >
-        {inferred.total > 0 && (
+        {inferred.builtin.length > 0 && (
           <div title={t("termStats.inferredHelp")}>
             <ToolCountList label={t("termStats.inferredTools")} color={TERM_PANEL.dim} items={inferred.builtin} expanded={scrollableDetails} />
-            <ToolCountList label={t("termStats.inferredMcp")} color={TERM_PANEL.cyan} items={inferred.mcp} expanded={scrollableDetails} />
           </div>
         )}
-        {mcpCalls.length === 0 && skillCalls.length === 0 && builtinCalls.length === 0 ? (
+        {inferred.total === 0 && mcpCalls.length === 0 && skillCalls.length === 0 && builtinCalls.length === 0 ? (
           <div className="text-[11px]" style={{ color: TERM_PANEL.dim }}>
             {t("termStats.noToolCalls")}
           </div>
@@ -390,7 +409,7 @@ export function ToolsCard({
             {builtinCalls.length > 0 && (
               <ToolCountList label={t("termStats.builtinTools")} color={TERM_PANEL.green} items={builtinCalls} expanded={scrollableDetails} />
             )}
-            {mcpCalls.length > 0 && <ToolCountList label="MCP" color={TERM_PANEL.cyan} items={mcpCalls} expanded={scrollableDetails} />}
+            <ToolCountList label={t("termStats.inferredMcp")} color={TERM_PANEL.cyan} items={mcpCountRows(mcpCalls, inferred.mcp)} expanded={scrollableDetails} />
             {skillCalls.length > 0 && (
               <ToolCountList label={t("termStats.skillCommand")} color={TERM_PANEL.magenta} items={skillCalls} expanded={scrollableDetails} />
             )}
