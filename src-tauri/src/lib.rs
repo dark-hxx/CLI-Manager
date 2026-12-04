@@ -430,6 +430,8 @@ pub fn run() {
                 .level_for("reqwest", LevelFilter::Warn)
                 .level_for("sqlx", LevelFilter::Info)
                 .level_for("keyring_core", LevelFilter::Warn)
+                // WebView2 崩溃后向已关闭 WebView 投递事件的错误会刷屏，恢复期间丢弃并计数。
+                .filter(app::webview_supervisor::keep_log_record)
                 .timezone_strategy(TimezoneStrategy::UseLocal)
                 .targets(targets)
                 .build()
@@ -554,8 +556,11 @@ pub fn run() {
             log::debug!("Linux graphics diagnostics: {:?}", linux_graphics);
 
             let show_item = MenuItem::with_id(app, "tray_show", "显示", true, None::<&str>)?;
+            // 不依赖前端的手动恢复入口：黑屏/卡死未被自动识别时也能自救。
+            let reload_item =
+                MenuItem::with_id(app, "tray_reload", "重新加载界面", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "tray_quit", "退出", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+            let menu = Menu::with_items(app, &[&show_item, &reload_item, &quit_item])?;
 
             TrayIconBuilder::with_id("main-tray")
                 .icon(
@@ -570,11 +575,17 @@ pub fn run() {
                     "tray_show" => {
                         show_main_window(app);
                     }
+                    "tray_reload" => {
+                        show_main_window(app);
+                        app::webview_supervisor::reload_main_window(app);
+                    }
                     "tray_quit" => {
-                        // 前端已崩溃时没有 JS 能响应退出事件，直接由 Rust 退出。
+                        // 前端已崩溃时没有 JS 能响应退出事件，直接由 Rust 退出；
+                        // 进程仍在但 JS 卡死时由应答看门狗超时后询问是否强制退出。
                         if app::webview_supervisor::frontend_unavailable() {
                             app::webview_supervisor::exit_without_frontend(app, "tray quit");
                         } else if let Some(window) = app.get_webview_window("main") {
+                            app::webview_supervisor::expect_frontend_ack(app, "tray quit");
                             let _ = window.emit("tray-quit-requested", ());
                         } else {
                             app.exit(0);
@@ -598,10 +609,21 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // 前端注册了关闭监听时 Tauri 会先阻止关闭再交给 JS；JS 已随 WebView 崩溃时由 Rust 兜底退出。
+            // 前端注册了关闭监听时 Tauri 会先阻止关闭再交给 JS；JS 已随 WebView 崩溃时由 Rust 兜底退出，
+            // JS 仍在却卡死时由应答看门狗超时后询问是否强制退出。
             if let tauri::WindowEvent::CloseRequested { .. } = event {
-                if window.label() == "main" && app::webview_supervisor::frontend_unavailable() {
-                    app::webview_supervisor::exit_without_frontend(window.app_handle(), "window close");
+                if window.label() == "main" {
+                    if app::webview_supervisor::frontend_unavailable() {
+                        app::webview_supervisor::exit_without_frontend(
+                            window.app_handle(),
+                            "window close",
+                        );
+                    } else {
+                        app::webview_supervisor::expect_frontend_ack(
+                            window.app_handle(),
+                            "window close",
+                        );
+                    }
                 }
             }
         })
@@ -1077,6 +1099,7 @@ pub fn run() {
             crash_reporter::crash_context_update,
             crash_reporter::frontend_crash_report,
             app::webview_supervisor::app_take_recovery_notice,
+            app::webview_supervisor::app_frontend_ack,
             app_show_main_window,
             app_exit,
         ])

@@ -84,14 +84,39 @@ sizes are bounded in both the frontend and backend.
   the frontend, because the frontend is what died.
 - Browser process exit restarts the whole app: daemon sessions survive and are
   re-attached. Main-frame renderer exit reloads that window; more than 3 reloads
-  in 5 minutes escalates to an app restart. Other kinds (unresponsive renderer,
-  GPU/utility/frame exits) are only logged and recorded.
+  in 5 minutes escalates to an app restart. Other kinds (GPU/utility/frame
+  exits) are only logged and recorded.
+- Main-frame renderer unresponsive (`RenderProcessUnresponsive`) keeps the
+  process alive and is re-raised every few seconds while the hang lasts. One
+  report only starts a per-window streak; once the streak lasts 10 s (reports
+  more than 45 s apart restart it) a native Yes/No asks whether to restart the
+  UI. Yes restarts the app as a user-confirmed recovery (no crash-loop prompt,
+  no commit wait: the hung tree only frees memory when this process exits);
+  No snoozes the question for 60 s. Reload is not used because it may not
+  revive a hung renderer.
 - Each failure writes a `webview_process_failed` crash event with kind, reason,
-  exit code, process description and native memory at the event. Restarts
-  write `webview_recovery_restart`.
+  exit code, process description, action (`restart`/`reload`/`ask_restart`/
+  `observe`) and native memory at the event. Restarts write
+  `webview_recovery_restart` (with `confirmedByUser` and the suppressed-error
+  count).
 - Only the first window report of one browser crash enters recovery. While the
   frontend is unavailable, main-window close and tray quit exit from Rust
-  (`exit_without_frontend`) instead of waiting for JS.
+  (`exit_without_frontend`) instead of waiting for JS, and `tauri_runtime_wry`
+  error records (every event delivered to the closed WebView fails with a
+  `WebView2 error`) are dropped by the log filter and only counted, so they
+  cannot roll the crash evidence out of `cli-manager.log`.
+- While the frontend is nominally alive, tray quit and main-window close arm a
+  Windows-only ack watchdog before handing the request to JS. The JS handlers
+  call `app_frontend_ack` first thing; no ack within 5 s (and the main window
+  still exists) records `webview_frontend_unresponsive` and a native Yes/No
+  offers a force quit through `exit_without_frontend`. At most one hang prompt
+  (unresponsive or force quit) is open at a time.
+- The tray menu has a frontend-independent "重新加载界面" entry. It first asks a
+  native Yes/No on a worker thread (reload re-initializes the tab layout; the
+  tray callback runs on the UI thread and must not host a modal loop), then
+  reloads the main window, or restarts the UI instead when the main window is
+  in an active unresponsive streak. It does nothing while recovery already owns
+  the frontend and writes `webview_manual_reload`.
 - Before restarting, wait up to 5 s for at least 1 GiB of available commit.
   If it is still short, a native `MessageBoxW` offers Retry/Cancel. After 2
   restarts within 10 minutes, ask Yes/No before restarting again. Missing
@@ -119,3 +144,10 @@ availability enriches terminal state but is not required for crash capture.
   `unclean_exit_detected` includes the last file/terminal activity
 - Manual: exit through tray/window cleanup and confirm no false unclean-exit
   record on the next launch
+- Manual (Windows, no other CLI-Manager instance running — dev and release share
+  the WebView2 user data folder and therefore the browser process): kill the
+  app's `msedgewebview2.exe` browser process (command line without `--type=`)
+  and confirm the app restarts and shows the recovery notice
+- Manual: run `while(true){}` in the main window devtools console, click the
+  window, and confirm the unresponsive prompt appears after roughly 25–30 s;
+  with the renderer still hung, tray quit offers a force quit after 5 s
