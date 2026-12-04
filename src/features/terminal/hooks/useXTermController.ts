@@ -35,7 +35,7 @@ import { useTerminalContextMenu } from "./useTerminalContextMenu";
 import { useTerminalOsc } from "./useTerminalOsc";
 import { useTerminalDisplay } from "./useTerminalDisplay";
 import { useTerminalInput, type TerminalSuggestionGhostState } from "./useTerminalInput";
-import { registerDesktopViewport } from "../../../shared/lib/terminalSizeOwnership";
+import { notifyDesktopOwnershipChange, registerDesktopViewport } from "../../../shared/lib/terminalSizeOwnership";
 import { resolveClaudeImeCompositionAnchor } from "../lib/terminalImeAnchor";
 import { shouldSwallowImeCompositionKeydown } from "../lib/terminalImeKeyGuard";
 import { copyTextToClipboard, readTextFromClipboard } from "../../../shared/platform/systemClipboard";
@@ -705,6 +705,7 @@ export function useXTermController({ sessionId, isActive = true, isVisible = tru
   useLayoutEffect(() => {
     let restoreFrame: number | null = null;
     const visible = () => isVisible && document.visibilityState !== "hidden";
+    const focused = () => visible() && document.hasFocus();
     const restore = () => {
       if (!visible()) return;
       scheduleFit(true);
@@ -724,12 +725,27 @@ export function useXTermController({ sessionId, isActive = true, isVisible = tru
       const terminal = terminalRef.current;
       return terminal ? { cols: terminal.cols, rows: terminal.rows } : null;
     };
-    const unregister = registerDesktopViewport(sessionId, { visible, restore, dimensions });
-    document.addEventListener("visibilitychange", restore);
+    const unregister = registerDesktopViewport(sessionId, { visible, focused, restore, dimensions });
+    const handleFocus = () => {
+      restore();
+      notifyDesktopOwnershipChange("focus");
+    };
+    const handleBlur = () => {
+      notifyDesktopOwnershipChange("blur");
+    };
+    const handleVisibility = () => {
+      if (focused()) restore();
+      notifyDesktopOwnershipChange("visibility");
+    };
+    window.addEventListener("focus", handleFocus);
+    window.addEventListener("blur", handleBlur);
+    document.addEventListener("visibilitychange", handleVisibility);
     restore();
     return () => {
       unregister();
-      document.removeEventListener("visibilitychange", restore);
+      window.removeEventListener("focus", handleFocus);
+      window.removeEventListener("blur", handleBlur);
+      document.removeEventListener("visibilitychange", handleVisibility);
       if (restoreFrame !== null) cancelAnimationFrame(restoreFrame);
     };
   }, [sessionId, isVisible]);

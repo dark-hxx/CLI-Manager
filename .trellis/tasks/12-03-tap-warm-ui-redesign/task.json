@@ -1,0 +1,12 @@
+{
+  "id": "tap-warm-ui-redesign",
+  "name": "tap-warm-ui-redesign",
+  "title": "Tap Workbench Warm Obsidian UI & Interaction Redesign",
+  "description": "将 apps/web-tap 单会话工作台改造为暖炭黑+陶土橙（深色）与暖米白+陶土橙（浅色）视觉体系，升级步骤摘要卡、思维链左边界线、基于真实 TodoWrite/update_plan 的任务清单抽屉、暖琥珀色内联提示横幅、触控按键条及悬浮输入栏与真实数据状态栏，并同步适配手机端与桌面端。",
+  "status": "completed",
+  "dev_type": "frontend",
+  "scope": "web-tap, i18n, docs",
+  "createdAt": "2026-12-03",
+  "branch": "master",
+  "base_branch": "master"
+}

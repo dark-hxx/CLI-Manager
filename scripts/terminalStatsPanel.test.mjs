@@ -19,41 +19,50 @@ function loadHistoryModule(name, dependencies) {
   return exports;
 }
 
-test("bound session polling reloads an appended transcript with the same modification time", async () => {
-  const summary = { sessionId: "current", filePath: "rollout.jsonl", updatedAt: 123, source: "codex" };
-  let detailReads = 0;
-  const requests = loadHistoryModule("historyRequests", {
-    "./historyNormalization": loadHistoryModule("historyNormalization", {}),
-    "../api/historyPathArgs": { getHistoryPathArgs: async () => ({}) },
-    "../../../shared/platform/logger": { logInfo() {}, logWarn() {} },
-    "@tauri-apps/api/core": {
-      invoke(command, args) {
-        if (command === "history_list_sessions") return [summary];
-        assert.equal(command, "history_get_session");
-        assert.equal(args.fresh, true);
-        detailReads++;
-        return { ...summary, usage: { outputTokens: detailReads } };
+for (const view of ["stats", "replay"]) {
+  test(`${view} polling keeps the latest transcript timestamp when modification time is unchanged`, async () => {
+    const createdAt = 1_796_205_384_836;
+    const summary = {
+      sessionId: "current", filePath: "rollout.jsonl", createdAt, updatedAt: createdAt + 200_193, source: "codex",
+    };
+    let lastActivityAt = summary.updatedAt;
+    let detailReads = 0;
+    const requests = loadHistoryModule("historyRequests", {
+      "./historyNormalization": loadHistoryModule("historyNormalization", {}),
+      "../api/historyPathArgs": { getHistoryPathArgs: async () => ({}) },
+      "../../../shared/platform/logger": { logInfo() {}, logWarn() {} },
+      "@tauri-apps/api/core": {
+        invoke(command, args) {
+          if (command === "history_list_sessions") return [summary];
+          assert.equal(command, "history_get_session");
+          assert.equal(args.fresh, true);
+          assert.equal(args.view, view);
+          detailReads++;
+          return { ...summary, updatedAt: lastActivityAt, usage: { outputTokens: detailReads } };
+        },
       },
-    },
+    });
+    const poll = (previous, freshDetail = false) => requests.fetchLatestProjectSessionDetail(
+      "project", previous?.summaryPollKey, "codex", "current", { aggregateSubtasks: view === "stats", freshDetail, view },
+    );
+    const legacy = await poll();
+    assert.equal(await poll(legacy), "unchanged");
+    summary.fileSize = 100;
+    const first = await poll(legacy);
+    assert.equal(first.file_size, 100);
+    assert.equal(first.updated_at - first.created_at, 200_193);
+    summary.fileSize = 125;
+    lastActivityAt = createdAt + 2_063_911;
+    const appended = await poll(first);
+    assert.equal(appended.file_size, 125);
+    assert.equal(appended.updated_at - appended.created_at, 2_063_911);
+    assert.equal(appended.summaryPollKey.updatedAt, summary.updatedAt);
+    assert.equal(appended.usage.output_tokens, 3);
+    assert.equal(await poll(appended), "unchanged");
+    await poll(appended, true);
+    assert.equal(detailReads, 4);
   });
-  const poll = (previous, freshDetail = false) => requests.fetchLatestProjectSessionDetail(
-    "project", previous && {
-      filePath: previous.file_path, updatedAt: previous.updated_at, fileSize: previous.file_size,
-    }, "codex", "current", { aggregateSubtasks: true, freshDetail },
-  );
-  const legacy = await poll();
-  assert.equal(await poll(legacy), "unchanged");
-  summary.fileSize = 100;
-  const first = await poll(legacy);
-  assert.equal(first.file_size, 100);
-  summary.fileSize = 125;
-  const appended = await poll(first);
-  assert.equal(appended.file_size, 125);
-  assert.equal(appended.usage.output_tokens, 3);
-  assert.equal(await poll(appended), "unchanged");
-  await poll(appended, true);
-  assert.equal(detailReads, 4);
-});
+}
 
 test("today project usage never renders stats from another project scope", () => {
   assert.match(panelSource, /const \[todayStatsState, setTodayStatsState\] = useState/);
@@ -157,7 +166,9 @@ test("agy unbound → waiting → unmeasured / measured activity; unchanged fing
       };
     } },
   });
-  const poll = (bound = id, prev) => requests.fetchLatestProjectSessionDetail(cwd, prev && {filePath:prev.file_path,updatedAt:prev.updated_at,fileSize:prev.file_size}, "antigravity", bound, {boundAntigravityDistro:"",forceCatalogRefresh:true});
+  const poll = (bound = id, previous) => requests.fetchLatestProjectSessionDetail(
+    cwd, previous?.summaryPollKey, "antigravity", bound, { boundAntigravityDistro: "", forceCatalogRefresh: true },
+  );
   assert.equal(await poll(""), null);
   assert.equal(await poll(nil), null);
   assert.deepEqual(calls, []);

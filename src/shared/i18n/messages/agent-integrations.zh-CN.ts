@@ -252,6 +252,7 @@ export const zh = {
   "notifications.fullscreen.exitFailed": "退出全屏失败",
   "notifications.app.initFailed": "初始化失败",
   "notifications.app.webviewRecovered": "界面进程崩溃后已自动重启",
+  "notifications.app.webviewRestartedUnresponsive": "界面停止响应，已按你的选择重启界面",
   "notifications.app.webviewRecoveredDescription": "终端会话一直在后台服务中运行，未受影响。",
   "notifications.app.webviewRecoveredLowCommit": "崩溃时系统虚拟内存（提交）几乎耗尽，请关闭占用内存较多的程序，或调大页面文件。",
   "remoteCapabilities.unsupportedTitle": "远程环境暂未支持",

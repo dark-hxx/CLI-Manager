@@ -20,6 +20,9 @@ use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Error as WsError, Message, WebSocket};
 use uuid::Uuid;
 
+#[path = "web_device_attachments.rs"]
+mod attachments;
+
 use crate::shell_resolver::silent_command;
 
 const PROFILE_FILE_NAME: &str = "web-device.json";
@@ -141,6 +144,8 @@ pub struct TerminalStatusRequest {
     pub control_mode: Option<String>,
     pub cols: Option<u16>,
     pub rows: Option<u16>,
+    #[serde(default)]
+    pub activity: Option<String>,
 }
 
 #[derive(Default)]
@@ -634,6 +639,9 @@ pub(crate) fn default_capabilities() -> Vec<String> {
         "terminal.transcript".to_string(),
         "terminal.transcript.incremental".to_string(),
         "terminal.skills".to_string(),
+        "terminal.models".to_string(),
+        "terminal.read_attachment".to_string(),
+        "terminal.attach_file".to_string(),
         "conversation.start".to_string(),
         "conversation.prompt".to_string(),
         "terminal.stream".to_string(),
@@ -1539,6 +1547,14 @@ pub(crate) fn publish_transcript_change(app: &AppHandle, session_id: &str) -> Re
     daemon_call::<()>(crate::web_daemon::Request::TranscriptChanged { session_id: session_id.into() })
 }
 
+#[tauri::command]
+pub async fn web_device_download_staged_attachment(
+    upload_id: String,
+    file_name: String,
+) -> Result<attachments::StagedAttachmentResult, String> {
+    attachments::download_staged_attachment(upload_id, file_name).await
+}
+
 pub(crate) fn web_device_terminal_status_blocking(
     manager: WebDeviceManager,
     request: TerminalStatusRequest,
@@ -1550,6 +1566,7 @@ pub(crate) fn web_device_terminal_status_blocking(
         control_mode: request.control_mode.clone(),
         cols: request.cols,
         rows: request.rows,
+        activity: request.activity.clone(),
     };
     if manager
         .runtime
@@ -1566,6 +1583,7 @@ pub(crate) fn web_device_terminal_status_blocking(
         control_mode: request.control_mode,
         cols: request.cols,
         rows: request.rows,
+        activity: request.activity,
     })
 }
 

@@ -253,6 +253,7 @@ export const en: Record<keyof typeof zh, string> = {
   "notifications.fullscreen.exitFailed": "Failed to exit fullscreen",
   "notifications.app.initFailed": "Initialization failed",
   "notifications.app.webviewRecovered": "The UI process crashed and was restarted automatically",
+  "notifications.app.webviewRestartedUnresponsive": "The UI stopped responding and was restarted as you chose",
   "notifications.app.webviewRecoveredDescription": "Terminal sessions kept running in the background service and were not affected.",
   "notifications.app.webviewRecoveredLowCommit": "System commit memory was nearly exhausted when it crashed. Close memory-heavy programs or enlarge the page file.",
   "remoteCapabilities.unsupportedTitle": "Not available for remote projects yet",

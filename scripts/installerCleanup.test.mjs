@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { copyFile, mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -19,7 +19,19 @@ async function fixture(t) {
   const discovery = path.join(root, 'discovery');
   await Promise.all([install, other, discovery].map(dir => mkdir(dir)));
   const children = [];
-  t.after(() => { for (const child of children) if (child.exitCode === null) child.kill(); });
+  t.after(async () => {
+    for (const child of children) {
+      if (child.exitCode === null && child.signalCode === null) {
+        const exited = new Promise(resolve => child.once('exit', resolve));
+        child.kill();
+        await exited;
+      }
+    }
+    // Delete only this test's generated absolute temp root, never an install path.
+    assert.equal(path.dirname(path.resolve(root)), path.resolve(os.tmpdir()));
+    assert.ok(path.basename(root).startsWith('cli-manager-cleanup-'));
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
   async function start(dir, name) {
     const target = path.join(dir, name);
     await mkdir(path.dirname(target), { recursive: true });
@@ -32,10 +44,10 @@ async function fixture(t) {
   return { root, install, other, discovery, start };
 }
 
-function cleanup(install, discovery) {
+function cleanup(install, discovery, extraArgs = []) {
   return new Promise((resolve, reject) => {
     const child = spawn('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-      '-File', helper, '-InstallDirectory', install, '-DiscoveryDirectory', discovery], { windowsHide: true });
+      '-File', helper, '-InstallDirectory', install, '-DiscoveryDirectory', discovery, ...extraArgs], { windowsHide: true });
     let output = '';
     child.stdout.on('data', data => { output += data; });
     child.stderr.on('data', data => { output += data; });
@@ -120,6 +132,34 @@ test('drive root is rejected', windowsOnly, async t => {
   assert.notEqual((await cleanup(path.parse(f.install).root, f.discovery)).code, 0);
 });
 
+test('diagnostics retain the failed stage when the next cleanup succeeds without leaking discovery tokens', windowsOnly, async t => {
+  const f = await fixture(t);
+  const logPath = path.join(f.root, 'cleanup.log');
+  const args = ['-Phase', 'uninstall', '-LogPath', logPath];
+  assert.notEqual((await cleanup(path.parse(f.install).root, f.discovery, args)).code, 0);
+  await writeFile(path.join(f.discovery, 'daemon.json'), '{"token":"private-test-token"');
+  assert.equal((await cleanup(f.install, f.discovery, args)).code, 0);
+  const bytes = await readFile(logPath);
+  const log = bytes.toString('utf8');
+  assert.match(log, /phase=uninstall stage=validate-directory failed:/);
+  assert.match(log, /phase=uninstall stage=shutdown-pty-daemon graceful shutdown unavailable/);
+  assert.match(log, /phase=uninstall stage=complete started/);
+  assert.ok(!log.includes('private-test-token'));
+  assert.notEqual(bytes.subarray(0, 3).toString('hex'), 'efbbbf');
+});
+
+test('diagnostic rotation is bounded and unavailable diagnostic output does not block cleanup', windowsOnly, async t => {
+  const f = await fixture(t);
+  const logPath = path.join(f.root, 'cleanup.log');
+  await writeFile(logPath, 'x'.repeat(64 * 1024 + 1));
+  assert.equal((await cleanup(f.install, f.discovery, ['-LogPath', logPath])).code, 0);
+  assert.equal((await readFile(`${logPath}.previous`)).length, 64 * 1024 + 1);
+  assert.ok((await readFile(logPath)).length < 64 * 1024);
+  const result = await cleanup(f.install, f.discovery, ['-LogPath', f.root]);
+  assert.equal(result.code, 0, result.output);
+  assert.match(result.output, /diagnostic file unavailable/);
+});
+
 test('NSIS compiles both embedded lifecycle hooks', windowsOnly, async t => {
   const compiler = path.join(process.env.LOCALAPPDATA, 'tauri', 'NSIS', 'makensis.exe');
   if (!existsSync(compiler)) { t.skip('Tauri NSIS compiler not installed'); return; }
@@ -149,18 +189,31 @@ SectionEnd
   const result = spawnSync(compiler, ['/V2', source], { encoding: 'utf8', windowsHide: true });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   const executable = path.join(f.root, 'compile-only.exe');
-  const run = (exe, args) => spawnSync(exe, args, { encoding: 'utf8', windowsHide: true, timeout: 45000 });
+  const run = (exe, args) => spawnSync(exe, args, {
+    encoding: 'utf8', windowsHide: true, timeout: 45000,
+    env: { ...process.env, TEMP: f.root, TMP: f.root },
+  });
   const installed = run(executable, ['/S', `/D=${f.install}`]);
   assert.equal(installed.status, 0, installed.stdout + installed.stderr);
   const target = await f.start(f.install, 'cli-manager-web-daemon.exe');
   const unrelated = await f.start(f.other, 'cli-manager-web-daemon.exe');
   const removed = run(path.join(f.install, 'uninstall.exe'), ['/S']);
   assert.equal(removed.status, 0, removed.stdout + removed.stderr);
-  // spawnSync blocks delivery of child exit events, so let Node observe them.
+  // NSIS launches its copied uninstaller asynchronously. Process termination
+  // alone is not evidence that its final verification/logging has finished.
   const deadline = Date.now() + 35000;
-  while (target.exitCode === null && target.signalCode === null && Date.now() < deadline) {
+  const uninstallLogPath = path.join(f.root, 'CLI-Manager-uninstall-cleanup.log');
+  let uninstallLog = '';
+  while (Date.now() < deadline) {
+    uninstallLog = await readFile(uninstallLogPath, 'utf8').catch(error => {
+      if (error.code === 'ENOENT') return '';
+      throw error;
+    });
+    if (/stage=complete started| failed:/.test(uninstallLog)) break;
     await new Promise(resolve => setTimeout(resolve, 100));
   }
   assert.notEqual(target.exitCode ?? target.signalCode, null);
   assert.equal(unrelated.exitCode ?? unrelated.signalCode, null);
+  assert.match(await readFile(path.join(f.root, 'CLI-Manager-install-cleanup.log'), 'utf8'), /stage=complete started/);
+  assert.match(uninstallLog, /stage=complete started/);
 });

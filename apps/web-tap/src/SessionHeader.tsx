@@ -1,23 +1,28 @@
 import { useEffect, useState } from "react";
 import {
-  ALargeSmall, Ellipsis, FileDiff, Folder, Minus, MessagesSquare, PanelLeft, PanelRight, Plus, Power, Settings, SquarePen,
-  SquareTerminal,
+  ALargeSmall, Ellipsis, FileDiff, Minus, MessagesSquare, PanelLeft, PanelLeftOpen, PanelRight, Plus, Power,
+  Settings, SquarePen, SquareTerminal,
 } from "lucide-react";
+import { AgentIcon } from "./AgentIcon";
 import { Menu } from "./Menu";
 import { TERMINAL_SIZES, type ViewMode } from "./preferences";
 import { count } from "./format";
 import type { Translate } from "./i18n";
 import type { GitSummary } from "./git";
+import type { WorkspaceProject } from "./protocol";
 
 export type SessionStatus = "running" | "connecting" | "ended" | "offline";
 const statusText = { running: "statusRunning", connecting: "statusConnecting", ended: "statusEnded", offline: "statusOffline" } as const;
 
 /** Session title row: what is running where, the view switch and the session's own actions. */
-export function SessionHeader({ sessionId, active, title, project, agent, status, linkOk, view, size, phone, panelOpen, git,
-  fontSize, onFontSize, onView, onDrawer, onPanel, onNewSession, onSettings, onEnd, t }: {
-  sessionId: string; active: boolean; title: string; project: string; agent: string; status: SessionStatus; linkOk: boolean; view: ViewMode; size: string;
-  phone: boolean; panelOpen: boolean; git: GitSummary | null; fontSize: number;
-  onFontSize: (size: number) => void; onView: (view: ViewMode) => void; onDrawer: () => void; onPanel: () => void;
+export function SessionHeader({ sessionId, active, title, project, worktreeName, source, agent, status, linkOk, view, size,
+  phone, panelOpen, sidebarOpen = true, git, fontSize, onFontSize, onView, onDrawer, onToggleSidebar, onPanel,
+  onNewProjectSession, newProjectSessionDisabled = false, onNewSession, onSettings, onEnd, t }: {
+  sessionId: string; active: boolean; title: string; project: string; worktreeName?: string; source?: WorkspaceProject["source"];
+  agent: string; status: SessionStatus; linkOk: boolean; view: ViewMode; size: string; phone: boolean; panelOpen: boolean;
+  sidebarOpen?: boolean; git: GitSummary | null; fontSize: number;
+  onFontSize: (size: number) => void; onView: (view: ViewMode) => void; onDrawer: () => void; onToggleSidebar?: () => void;
+  onPanel: () => void; onNewProjectSession?: () => void; newProjectSessionDisabled?: boolean;
   onNewSession: () => void; onSettings: () => void; onEnd: () => void; t: Translate;
 }) {
   const [menu, setMenu] = useState<"closed" | "open" | "confirm">("closed");
@@ -25,19 +30,28 @@ export function SessionHeader({ sessionId, active, title, project, agent, status
   // A confirmation belongs to this session only; switching away dismisses it instead of retargeting it.
   useEffect(() => { if (!active) setMenu("closed"); }, [active]);
   const changed = git && (git.added || git.deleted);
+  const showDesktopSubtitle = !phone && (status !== "running" || !linkOk);
+  const showDistinctProject = !phone && project && project !== title && !worktreeName;
   return <header className="tap-topbar">
     {phone && <button type="button" className="tap-icon" aria-label={t("openSessions")} onClick={onDrawer}><PanelLeft size={18} /></button>}
+    {!phone && !sidebarOpen && onToggleSidebar && (
+      <button type="button" className="tap-icon" aria-label={t("expandSidebar")} title={t("expandSidebar")} onClick={onToggleSidebar}>
+        <PanelLeftOpen size={17} />
+      </button>
+    )}
     <div className="tap-title">
       <h1><i className={`tap-status is-${status}`} aria-hidden /><span>{title}</span></h1>
+      {!phone && <span className="tap-header-badge"><AgentIcon source={source} size={12} /><span>{agent}</span></span>}
+      {!phone && worktreeName && <span className="tap-header-badge is-worktree">{worktreeName}</span>}
+      {showDistinctProject && <span className="tap-header-project" title={project}>{project}</span>}
       {phone ? <p className="tap-subtitle">
         <i className={`tap-link${linkOk ? "" : " is-lost"}`} title={t(linkOk ? "linkOnline" : "linkLost")} />
-        <span>{project} · {agent}{view === "terminal" && size ? ` · ${size}` : ""}</span>
-      </p> : <p className="tap-subtitle">
+        <span>{[status !== "running" ? t(statusText[status]) : "", project, agent, view === "terminal" && size ? size : ""].filter(Boolean).join(" · ")}</span>
+      </p> : showDesktopSubtitle && <p className="tap-subtitle">
         <i className={`tap-link${linkOk ? "" : " is-lost"}`} />{t(statusText[status])}
       </p>}
     </div>
     <div className="tap-top-actions">
-      {!phone && <span className="tap-crumb" title={project}><Folder size={13} /><span>{project}</span><b>/</b><span>{agent}</span></span>}
       <div className="tap-toggle" role="tablist" aria-label={t("view")}>
         <button type="button" role="tab" id={`chat-tab-${sessionId}`} aria-controls={`chat-${sessionId}`}
           aria-selected={view === "chat"} aria-label={t("chat")} title={t("chat")} onClick={() => onView("chat")}>
@@ -59,6 +73,10 @@ export function SessionHeader({ sessionId, active, title, project, agent, status
         <button type="button" className="tap-icon" aria-label={t("more")} aria-haspopup="menu" aria-expanded={menu !== "closed"}
           onClick={() => setMenu(menu === "closed" ? "open" : "closed")}><Ellipsis size={18} /></button>
         <Menu open={menu === "open"} onClose={close} label={t("more")} placement="down-end">
+          {onNewProjectSession && <button type="button" role="menuitem" disabled={newProjectSessionDisabled}
+            onClick={() => { close(); onNewProjectSession(); }}>
+            <Plus size={16} /><span>{t("newProjectSession")}</span>
+          </button>}
           {phone && <button type="button" role="menuitem" onClick={() => { close(); onNewSession(); }}>
             <SquarePen size={16} /><span>{t("newSession")}</span>
           </button>}

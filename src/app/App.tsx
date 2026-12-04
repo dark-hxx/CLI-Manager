@@ -553,6 +553,11 @@ function showClaudeHookToast(
   );
 }
 
+// 收到退出/关闭请求立即应答，Rust 看门狗据此判断 JS 仍在运行（超时未应答会询问强制退出）。
+function acknowledgeNativeRequest(): void {
+  void invoke("app_frontend_ack").catch((err) => logWarn("Failed to acknowledge native request", err));
+}
+
 function runDeferredStartupTasks(openSettings?: (tab?: SettingsTab) => void): void {
   if (!startupBaseReady || !firstScreenPerfReported || deferredStartupTasksStarted) return;
   deferredStartupTasksStarted = true;
@@ -569,11 +574,12 @@ function runDeferredStartupTasks(openSettings?: (tab?: SettingsTab) => void): vo
         return null;
       });
       if (!notice) return;
+      const unresponsive = notice.failureKind === "render_process_unresponsive";
       const description = [
         translateCurrent("notifications.app.webviewRecoveredDescription"),
         ...(notice.lowCommit ? [translateCurrent("notifications.app.webviewRecoveredLowCommit")] : []),
       ].join(" ");
-      toast.warning(translateCurrent("notifications.app.webviewRecovered"), { description, duration: 15000 });
+      toast.warning(translateCurrent(unresponsive ? "notifications.app.webviewRestartedUnresponsive" : "notifications.app.webviewRecovered"), { description, duration: 15000 });
     })();
     void (async () => {
       await useProjectStore.getState().refreshProjectDiagnostics().catch((err) => {
@@ -1627,6 +1633,7 @@ function App() {
   useEffect(() => {
     if (!IN_TAURI) return;
     const unlistenPromise = listen("tray-quit-requested", async () => {
+      acknowledgeNativeRequest();
       await requestExitGuardedByRunningTasks("tray quit");
     });
 
@@ -1642,6 +1649,7 @@ function App() {
     let unlistenPromise: Promise<() => void> | null = null;
 
     unlistenPromise = appWindow.onCloseRequested(async (event) => {
+      acknowledgeNativeRequest();
       const behavior = closeBehaviorRef.current;
       logInfo("exit: window close requested", { behavior });
       if (behavior === "minimize") {

@@ -3,7 +3,7 @@
 
 // 原生終端的深色視窗，淺色或深色介面都一樣；CLI 自己指定的真彩色照原樣顯示。
 export const TERMINAL_THEME = {
-  background: "#1c1b22", foreground: "#e4e4e7",
+  background: "#151412", foreground: "#ece8e2",
   black: "#3f3f46", red: "#f87171", green: "#4ade80", yellow: "#fbbf24", blue: "#60a5fa", magenta: "#c084fc", cyan: "#22d3ee", white: "#d4d4d8",
   brightBlack: "#71717a", brightRed: "#fca5a5", brightGreen: "#86efac", brightYellow: "#fde047", brightBlue: "#93c5fd",
   brightMagenta: "#d8b4fe", brightCyan: "#67e8f9", brightWhite: "#fafafa",

@@ -103,7 +103,7 @@ export type WebSubagentSnapshot = {
 
 export type WorkspaceSnapshot = {
   subagents?: WebSubagentSnapshot[] | null;
-  terminals?: Array<{ sessionId: string; projectId: string; worktreeId: string | null; title: string }> | null;
+  terminals?: Array<{ sessionId: string; projectId: string; worktreeId: string | null; title: string; cliTool?: string | null }> | null;
   groups: WorkspaceGroup[];
   projects: WorkspaceProject[];
   worktrees: WorkspaceWorktree[];
@@ -177,13 +177,15 @@ export type BrowserEventPayload =
   | { type: "workspace.updated"; deviceId: string; workspace: WorkspaceSnapshot }
   | { type: "pairing.updated"; pairingId: string; status: string; deviceId: string };
 
+export type TerminalActivity = "idle" | "running" | "attention" | "done" | "failed";
+
 export type BrowserMessage =
   | { type: "transcript_changed"; deviceId: string; sessionId: string }
   | { type: "heartbeat" }
   | { type: "ready"; latestSequence: number }
   | { type: "event"; sequence: number; occurredAt: number; payload: BrowserEventPayload }
   | { type: "terminal_output"; deviceId: string; sessionId: string; sequence: number; frames: TerminalOutputFrame[] }
-  | { type: "terminal_status"; deviceId: string; sessionId: string; status: string; exitCode?: number; controlMode?: TerminalControlMode; cols?: number; rows?: number }
+  | { type: "terminal_status"; deviceId: string; sessionId: string; status: string; exitCode?: number; controlMode?: TerminalControlMode; cols?: number; rows?: number; activity?: TerminalActivity }
   | { type: "error"; code: string; message: string };
 
 export type TerminalControlMode = "desktop" | "web";
@@ -194,6 +196,7 @@ export type WebTerminalTab = {
   controlMode: TerminalControlMode;
   cols?: number;
   rows?: number;
+  activity?: TerminalActivity;
 };
 export type TerminalOutputFrame = {
   sequenceEnd?: boolean;
@@ -215,21 +218,22 @@ export type BrowserTerminalCommand =
   | { type: "detach"; sessionId: string }
   | { type: "close"; sessionId: string }
   | { type: "input"; sessionId: string; data: string }
-  | { type: "resize"; sessionId: string; cols: number; rows: number };
+  | { type: "resize"; sessionId: string; cols: number; rows: number; claim?: "web" | "desktop" };
 
 export type LoadState = "idle" | "loading" | "ready" | "error";
 
 export type TranscriptPart = {
   id: string;
-  kind: "text" | "tool_call" | "tool_result" | "reasoning";
+  kind: "text" | "tool_call" | "tool_result" | "reasoning" | "recap";
   text: string;
   toolName?: string;
   callId?: string;
   truncated?: boolean;
+  isError?: boolean;
 };
 export type TranscriptMessage = {
   id: string;
-  role: "user" | "assistant" | "tool";
+  role: "user" | "assistant" | "tool" | "system";
   text: string;
   at?: string | null;
   model?: string;
@@ -246,6 +250,9 @@ export type TerminalTranscript = {
   available: boolean;
   reason?: "unbound" | "missing" | "unsupported";
   cliSessionId?: string;
+  runtimeModel?: string;
+  turnState?: "running" | "idle";
+  turnSettledSeq?: number;
   messages: TranscriptMessage[];
   start: number;
   total: number;

@@ -1005,3 +1005,224 @@ fn scan_session_detail_backfills_codex_token_count_to_latest_assistant_message()
     assert_eq!(stats.output_tokens, 50);
     assert_eq!(stats.cache_read_tokens, 10);
 }
+
+#[test]
+// 验证 Claude Code v2.1 的 api-request-blob（含 user/assistant/system 角色）均被跳过。
+fn parse_message_skips_claude_api_request_blob_for_all_roles() {
+    let cases = [
+        json!({
+            "type": "api-request-blob",
+            "message": {
+                "role": "user",
+                "content": [
+                    { "type": "text", "text": "<system-reminder>\nInternal reminder\n</system-reminder>" },
+                    { "type": "text", "text": "Actual user prompt" }
+                ]
+            }
+        }),
+        json!({
+            "type": "api-request-blob",
+            "message": {
+                "role": "user",
+                "content": "<system-reminder>Internal reminder</system-reminder>\nActual user prompt"
+            }
+        }),
+        json!({
+            "type": "api-request-blob",
+            "message": {
+                "role": "assistant",
+                "content": [
+                    { "type": "text", "text": "Assistant wire-log copy" }
+                ]
+            }
+        }),
+        json!({
+            "type": "api-request-blob",
+            "message": {
+                "role": "system",
+                "content": [
+                    { "type": "text", "text": "System prompt wire-log copy" }
+                ]
+            }
+        }),
+    ];
+
+    for record in &cases {
+        assert!(
+            parse_message(record).is_none(),
+            "expected api-request-blob to be skipped: {record}"
+        );
+    }
+}
+
+#[test]
+// 验证非转录元数据根类型全部被 parse_message 跳过，同时保留真实消息与补丁记录。
+fn parse_message_skips_metadata_root_types_and_preserves_valid_records() {
+    let skipped = [
+        json!({ "type": "attachment", "attachment": { "type": "file", "content": "body" }, "content": "attached" }),
+        json!({ "type": "api-request", "message": { "role": "user", "content": "wire text" } }),
+        json!({ "type": "api-request-shape", "content": "shape" }),
+        json!({ "type": "last-prompt", "prompt": "previous prompt", "content": "previous prompt" }),
+        json!({ "type": "mode", "mode": "plan", "content": "plan" }),
+        json!({ "type": "permission-mode", "permissionMode": "default", "text": "default" }),
+        json!({ "type": "atis-latch", "content": "latch" }),
+        json!({ "type": "tools-used", "content": "Read, Edit" }),
+        json!({ "type": "queue-operation", "operation": "enqueue", "content": "queued prompt" }),
+        json!({ "type": "file-history-delta", "content": "delta" }),
+        json!({ "type": "cost-state", "content": "cost" }),
+        json!({ "type": "progress", "payload": { "role": "assistant", "content": "progress" }, "content": "progress" }),
+        json!({ "type": "custom-title", "customTitle": "Custom Title", "text": "Custom Title" }),
+        json!({ "type": "agent-name", "agentName": "helper", "text": "helper" }),
+        json!({ "type": "pr-link", "prUrl": "https://example.test/pr/1", "text": "PR #1" }),
+        json!({ "type": "compact_boundary", "content": "compacted" }),
+        json!({ "type": "microcompact_boundary", "content": "microcompacted" }),
+    ];
+
+    for record in &skipped {
+        assert!(
+            parse_message(record).is_none(),
+            "expected metadata root type to be skipped: {record}"
+        );
+    }
+
+    let user = parse_message(&json!({
+        "type": "user",
+        "message": { "role": "user", "content": "hello" }
+    }))
+    .unwrap();
+    assert_eq!(user.role, "user");
+    assert_eq!(user.content, "hello");
+
+    let assistant = parse_message(&json!({
+        "type": "assistant",
+        "message": { "role": "assistant", "content": [{ "type": "text", "text": "hi" }] }
+    }))
+    .unwrap();
+    assert_eq!(assistant.role, "assistant");
+    assert_eq!(assistant.content, "hi");
+
+    let codex = parse_message(&json!({
+        "type": "response_item",
+        "payload": {
+            "type": "message",
+            "role": "assistant",
+            "content": [{ "type": "output_text", "text": "codex ok" }]
+        }
+    }))
+    .unwrap();
+    assert_eq!(codex.role, "assistant");
+    assert_eq!(codex.content, "codex ok");
+
+    let snapshot = parse_message(&json!({
+        "type": "file-history-snapshot",
+        "content": "*** Begin Patch\n*** Update File: src/app.ts\n@@\n-a\n+b\n*** End Patch"
+    }))
+    .unwrap();
+    assert_eq!(snapshot.role, "tool");
+
+    let pi = parse_message(&json!({
+        "type": "message",
+        "message": { "role": "assistant", "content": [{ "type": "text", "text": "pi ok" }] }
+    }))
+    .unwrap();
+    assert_eq!(pi.role, "assistant");
+    assert_eq!(pi.content, "pi ok");
+}
+
+#[test]
+// 验证 Claude Code v2.1 真实序列（user + attachment + api-request-blob）在实时转录与详情扫描中仅产出一条用户消息。
+fn live_transcript_claude_v21_wire_log_does_not_duplicate_user_message() {
+    use super::super::live_transcript_projection::project;
+    use super::super::live_transcript_reader::Reader;
+
+    let temp_dir = TempDir::new().unwrap();
+    let file = temp_dir.path().join("claude-v21.jsonl");
+    let session_id = "12345678-1234-4234-8234-123456789012";
+    let cwd = "C:/synthetic-claude-v21";
+    let records = [
+        json!({
+            "type": "permission-mode",
+            "sessionId": session_id,
+            "cwd": cwd,
+            "permissionMode": "default"
+        }),
+        json!({
+            "type": "user",
+            "uuid": "u-1",
+            "sessionId": session_id,
+            "cwd": cwd,
+            "timestamp": "2026-12-02T07:00:00Z",
+            "message": {
+                "role": "user",
+                "content": "Fix duplicate user prompt"
+            }
+        }),
+        json!({
+            "type": "attachment",
+            "uuid": "att-1",
+            "sessionId": session_id,
+            "cwd": cwd,
+            "timestamp": "2026-12-02T07:00:01Z",
+            "attachment": {
+                "type": "hook_additional_context",
+                "content": "<system-reminder>hook context</system-reminder>"
+            }
+        }),
+        json!({
+            "type": "api-request-blob",
+            "sessionId": session_id,
+            "cwd": cwd,
+            "timestamp": "2026-12-02T07:00:02Z",
+            "message": {
+                "role": "user",
+                "content": [
+                    { "type": "text", "text": "<system-reminder>\nContext reminder\n</system-reminder>" },
+                    { "type": "text", "text": "Fix duplicate user prompt" }
+                ]
+            }
+        }),
+        json!({
+            "type": "api-request",
+            "sessionId": session_id,
+            "cwd": cwd,
+            "timestamp": "2026-12-02T07:00:02Z",
+            "content": "wire metadata"
+        }),
+        json!({
+            "type": "last-prompt",
+            "sessionId": session_id,
+            "lastPrompt": "Fix duplicate user prompt"
+        }),
+    ];
+    write_text(
+        &file,
+        &records
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
+
+    let mut reader = Reader::new(session_id, cwd);
+    reader.update(&file, None).unwrap();
+
+    for detailed in [false, true] {
+        let page = reader.page(None, detailed, None);
+        assert!(page.available);
+        assert_eq!(page.total, 1, "detailed={detailed}");
+        assert_eq!(page.messages.len(), 1, "detailed={detailed}");
+        assert_eq!(page.messages[0].role, "user");
+        assert_eq!(page.messages[0].text, "Fix duplicate user prompt");
+    }
+
+    let (summary, _, canonical) = scan_session_detail(&file);
+    assert_eq!(summary.message_count, 1);
+    assert_eq!(canonical.len(), 1);
+    assert_eq!(canonical[0].role, "user");
+    assert_eq!(canonical[0].content, "Fix duplicate user prompt");
+    assert_eq!(canonical[0].line_index, Some(1));
+    assert_eq!(
+        reader.page(None, true, None).messages[0],
+        project(session_id, 0, &canonical[0]).unwrap()
+    );
+}

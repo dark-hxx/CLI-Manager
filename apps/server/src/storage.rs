@@ -1506,7 +1506,7 @@ mod tests {
         let mut first_workspace = workspace("CLI-Manager", 1);
         first_workspace.terminals = Some(vec![cli_manager_web_protocol::WorkspaceTerminalSummary {
             session_id: "terminal-a".to_string(), project_id: "project-1".to_string(),
-            worktree_id: None, title: "Terminal A".to_string(),
+            worktree_id: None, title: "Terminal A".to_string(), cli_tool: Some("claude".to_string()),
         }]);
         storage
             .replace_history_snapshot(

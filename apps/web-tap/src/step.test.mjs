@@ -35,14 +35,17 @@ test("工具步驟預設收起；結果進來不展開，手動展開後同一�
     assert.equal(body().props.hidden, true);
     assert.equal(body().props.children, false, "details are not built while folded");
     assert.ok(textContent(toggle()).includes(t("toolBash")) && textContent(toggle()).includes("npm test"));
+    assert.ok(nodes(toggle()).some((node) => node.props?.className === "tap-step-sep" && textContent(node) === "·"));
     assert.equal(toggle().props.title, "Run tests");
     item = view(part, result("a", "Exit code 1\nFAIL src/chat.test.ts"));
     h.render();
     assert.equal(toggle().props["aria-expanded"], false, "live results never open a step");
-    assert.ok(textContent(toggle()).includes(fill(t("exitCode"), { code: 1 })));
+    const exitBadge = nodes(toggle()).find((node) => node.props?.className === "tap-step-exit");
+    assert.ok(exitBadge && textContent(exitBadge).includes(fill(t("exitCode"), { code: 1 })));
     assert.ok(nodes(toggle()).some((node) => node.props["aria-label"] === t("stepFailed")));
     toggle().props.onClick(); h.render();
     assert.equal(body().props.hidden, false);
+    assert.match(nodes(toggle()).at(-1).props.className, /tap-step-caret is-open/);
     // 下一次刷新是全新的物件（同一個步驟 id）：展開狀態保留。
     item = view({ ...part }, result("a", "Exit code 1\nFAIL src/chat.test.ts"), result("a", "retry"));
     h.render();

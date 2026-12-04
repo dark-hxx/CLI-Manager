@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { clock, duration, modelName, readerLines, splitPath } from "./format.ts";
-import { groupTurns } from "./turns.ts";
+import { agentKey, agentName, clock, duration, formatFileSize, modelName, readerLines, splitPath } from "./format.ts";
+import { groupTurns, stableTurns } from "./turns.ts";
 
 test("model IDs read like the CLIs show them", () => {
   assert.equal(modelName("claude-opus-4-1"), "Opus 4.1");
@@ -41,4 +41,53 @@ test("interim replies fold under the final answer of each turn", () => {
   assert.equal(turns[0].answer.id, "a:2");
   assert.equal(turns[0].elapsed, 137_000);
   assert.equal(turns[1].answer, undefined);
+});
+
+test("agent labels delegate to cliAdapters and formatFileSize formats B/KB/MB cleanly", () => {
+  assert.equal(agentName("claude"), "Claude Code");
+  assert.equal(agentName("codex"), "Codex");
+  assert.equal(agentName("unknown"), "CLI");
+  assert.equal(agentKey("claude"), "claude");
+  assert.equal(agentKey("codex"), "codex");
+  assert.equal(agentKey("unknown"), "cli");
+
+  assert.equal(formatFileSize(0), "0 B");
+  assert.equal(formatFileSize(512), "512 B");
+  assert.equal(formatFileSize(1024), "1 KB");
+  assert.equal(formatFileSize(12_698), "12.4 KB");
+  assert.equal(formatFileSize(1024 * 1024 * 3.5), "3.5 MB");
+});
+
+test("interrupt markers attach to current or leading turn without creating user prompt bubbles", () => {
+  const claudeMessages = [
+    { id: "c:0", role: "user", text: "refactor router" },
+    { id: "c:1", role: "assistant", text: "", parts: [{ id: "p1", kind: "tool_call", text: "pwd", toolName: "Bash" }] },
+    { id: "c:2", role: "user", text: "[Request interrupted by user for tool use]" },
+    { id: "c:3", role: "user", text: "continue please" },
+  ];
+  const claudeTurns = groupTurns(claudeMessages, { source: "claude" });
+  assert.equal(claudeTurns.length, 2);
+  assert.equal(claudeTurns[0].prompt.text, "refactor router");
+  assert.equal(claudeTurns[0].steps.length, 1);
+  assert.equal(claudeTurns[0].interrupted, true);
+  assert.equal(claudeTurns[0].interruptMessage.id, "c:2");
+  assert.equal(claudeTurns[0].answer, undefined);
+  assert.equal(claudeTurns[1].prompt.text, "continue please");
+
+  // stableTurns keeps interrupt messages in the same segment and caches by turn key & source.
+  const stableFirst = stableTurns(claudeMessages.slice(0, 2), [], { source: "claude" });
+  const stableWithInterrupt = stableTurns(claudeMessages.slice(0, 3), stableFirst, { source: "claude" });
+  assert.equal(stableWithInterrupt.length, 1);
+  assert.equal(stableWithInterrupt[0].interrupted, true);
+  assert.equal(stableTurns(claudeMessages.slice(0, 3), stableWithInterrupt, { source: "claude" }), stableWithInterrupt);
+
+  // Leading Codex <turn_aborted> never renders a fake user bubble.
+  const orphan = groupTurns([
+    { id: "x:0", role: "user", text: "<turn_aborted>\nuser cancelled\n</turn_aborted>" },
+    { id: "x:1", role: "user", text: "next prompt" },
+  ], { source: "codex" });
+  assert.equal(orphan.length, 2);
+  assert.equal(orphan[0].prompt, undefined);
+  assert.equal(orphan[0].interrupted, true);
+  assert.equal(orphan[1].prompt.text, "next prompt");
 });

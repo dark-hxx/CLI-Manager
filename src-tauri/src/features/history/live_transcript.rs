@@ -25,6 +25,8 @@ pub struct TranscriptRequest {
     pub cwd: String,
     pub claude_config_dir: Option<String>,
     pub codex_config_dir: Option<String>,
+    #[serde(default)]
+    pub wsl_distro_name: Option<String>,
     pub before: Option<usize>,
     pub include_details: Option<bool>,
     pub revision: Option<String>,
@@ -177,6 +179,67 @@ fn cached_entry(key: &str) -> Result<Option<Arc<Entry>>, String> {
     Ok(cached)
 }
 
+fn valid_wsl_distro(distro: Option<&str>) -> Result<Option<&str>, String> {
+    let Some(raw) = distro else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.len() > 128
+        || trimmed.chars().any(char::is_control)
+        || trimmed.contains(['/', '\\'])
+    {
+        return Err("invalid_transcript_request".into());
+    }
+    Ok(Some(trimmed))
+}
+
+fn wsl_guest_home(distro: &str) -> Option<String> {
+    let wsl_exe = crate::wsl::find_wsl_exe()?;
+    let wsl_exe_str = wsl_exe.to_string_lossy().to_string();
+    let (stdout, _) = super::wsl_command_text(&wsl_exe_str, &["-d", distro, "--exec", "printenv", "HOME"]).ok()?;
+    let home = stdout.trim();
+    (home.starts_with('/') && !home.contains(['\0', '\r', '\n'])).then(|| home.to_string())
+}
+
+// 为 WSL 会话把 POSIX 配置根或默认 ~/.claude|~/.codex 解析为可访问的 WSL UNC 根路径。
+fn resolve_live_config_dir(
+    configured: Option<String>,
+    wsl_distro: Option<&str>,
+    default_subdir: &str,
+) -> Option<String> {
+    let trimmed = configured
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    let Some(distro) = wsl_distro else {
+        return trimmed;
+    };
+    if let Some(value) = trimmed {
+        if crate::wsl::is_wsl_config_dir(&value) {
+            return Some(value);
+        }
+        if value.starts_with('/') {
+            return Some(crate::wsl::linux_to_unc_wsl_path(&value, distro));
+        }
+        if value == "~" || value.starts_with("~/") {
+            let home = wsl_guest_home(distro)?;
+            let suffix = value.strip_prefix("~/").unwrap_or("");
+            let linux = if suffix.is_empty() {
+                home
+            } else {
+                format!("{}/{}", home.trim_end_matches('/'), suffix)
+            };
+            return Some(crate::wsl::linux_to_unc_wsl_path(&linux, distro));
+        }
+        return Some(value);
+    }
+    let home = wsl_guest_home(distro)?;
+    let linux = format!("{}/{default_subdir}", home.trim_end_matches('/'));
+    Some(crate::wsl::linux_to_unc_wsl_path(&linux, distro))
+}
+
 // 按精确身份及来源根隔离缓存，读取后保留 cwd 校验及既有分页预算。
 fn read(app: AppHandle, request: TranscriptRequest) -> Result<TranscriptPage, String> {
     if !matches!(request.source.as_str(), "claude" | "codex")
@@ -190,16 +253,26 @@ fn read(app: AppHandle, request: TranscriptRequest) -> Result<TranscriptPage, St
     {
         return Err("invalid_transcript_request".into());
     }
-    let roots = history_roots(
-        request.claude_config_dir.clone(),
-        request.codex_config_dir.clone(),
-        None,
-    );
+    let wsl_distro = valid_wsl_distro(request.wsl_distro_name.as_deref())?;
+    let unc_distro = crate::wsl::parse_wsl_unc_path(&request.cwd).map(|(distro, _)| distro);
+    let effective_distro = wsl_distro.or(unc_distro.as_deref());
+    let claude_config_dir = if request.source == "claude" {
+        resolve_live_config_dir(request.claude_config_dir.clone(), effective_distro, ".claude")
+    } else {
+        request.claude_config_dir.clone()
+    };
+    let codex_config_dir = if request.source == "codex" {
+        resolve_live_config_dir(request.codex_config_dir.clone(), effective_distro, ".codex")
+    } else {
+        request.codex_config_dir.clone()
+    };
+    let roots = history_roots(claude_config_dir, codex_config_dir, None);
     let key = serde_json::to_string(&(
         &request.session_id,
         &request.cli_session_id,
         &request.source,
         &request.cwd,
+        effective_distro,
         roots.cache_key(),
     ))
     .unwrap();
@@ -304,6 +377,7 @@ mod tests {
             cwd: "C:/fixture".into(),
             claude_config_dir: None,
             codex_config_dir: Some(config.to_string_lossy().into()),
+            wsl_distro_name: None,
             before: None,
             include_details: Some(true),
             revision: None,
@@ -494,6 +568,7 @@ mod tests {
             cwd: "C:/fixture".into(),
             claude_config_dir: Some(config.to_string_lossy().into()),
             codex_config_dir: None,
+            wsl_distro_name: None,
             before: None,
             include_details: Some(true),
             revision: None,
@@ -515,5 +590,25 @@ mod tests {
             locate(&roots, &request).is_err(),
             "ambiguous identities must not choose a neighbor"
         );
+    }
+
+    #[test]
+    fn live_transcript_resolves_wsl_posix_and_unc_config_dirs() {
+        assert_eq!(
+            resolve_live_config_dir(Some("/home/me/.codex".into()), Some("Ubuntu"), ".codex")
+                .as_deref(),
+            Some(r"\\wsl.localhost\Ubuntu\home\me\.codex")
+        );
+        assert_eq!(
+            resolve_live_config_dir(
+                Some(r"\\wsl.localhost\Ubuntu\home\me\.claude".into()),
+                Some("Ubuntu"),
+                ".claude"
+            )
+            .as_deref(),
+            Some(r"\\wsl.localhost\Ubuntu\home\me\.claude")
+        );
+        assert!(valid_wsl_distro(Some("../bad")).is_err());
+        assert_eq!(valid_wsl_distro(Some("Ubuntu-22.04")).unwrap(), Some("Ubuntu-22.04"));
     }
 }

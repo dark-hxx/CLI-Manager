@@ -12,10 +12,13 @@ use crate::daemon::client::DaemonBridge;
 use crate::shell_resolver::{output_with_timeout_bounded, silent_command, BoundedOutput};
 use crate::ssh_launch::SshLaunchPlan;
 
-const INSPECT_TIMEOUT: Duration = Duration::from_secs(3);
+#[path = "model_catalog.rs"]
+mod model_catalog;
+
+pub(super) const INSPECT_TIMEOUT: Duration = Duration::from_secs(3);
 const LOCAL_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_ID_BYTES: usize = 512;
-const MAX_PATH_BYTES: usize = 4096;
+pub(super) const MAX_PATH_BYTES: usize = 4096;
 const MAX_WSL_SKILLS: usize = 500;
 const MAX_PROBE_OUTPUT_BYTES: usize = 256 * 1024;
 const MAX_WSL_OUTPUT_BYTES: usize = 2 * 1024 * 1024 + 1;
@@ -34,55 +37,56 @@ pub struct AgentCapabilityCommandRequest {
 }
 
 // 校验文本非空、字节长度以及 NUL 和换行字符，失败返回指定错误码。
-fn validate_plain(value: &str, max: usize, code: &'static str) -> Result<(), String> {
+pub(super) fn validate_plain(value: &str, max: usize, code: &'static str) -> Result<(), String> {
     if value.is_empty() || value.len() > max || value.contains(['\0', '\r', '\n']) {
         return Err(code.to_string());
     }
     Ok(())
 }
 
-// 校验会话标识、路径和启动参数，并要求 SSH 环境携带结构化上下文。
-fn validate_request(request: &AgentCapabilityCommandRequest) -> Result<(), String> {
+// 校验基础请求字段及环境上下文（Local / WSL / SSH）。
+pub(super) fn validate_inspect_fields(
+    core: &InspectRequest,
+    ssh_consumer_id: Option<&str>,
+    ssh_launch: Option<&SshLaunchPlan>,
+) -> Result<(), String> {
     validate_plain(
-        &request.core.terminal_session_id,
+        &core.terminal_session_id,
         MAX_ID_BYTES,
         "agent_capability_terminal_id_invalid",
     )?;
     validate_plain(
-        &request.core.cli_session_id,
+        &core.cli_session_id,
         MAX_ID_BYTES,
         "agent_capability_session_id_invalid",
     )?;
     validate_plain(
-        &request.core.cwd,
+        &core.cwd,
         MAX_PATH_BYTES,
         "agent_capability_cwd_invalid",
     )?;
-    if request.core.launch_args.len() > 4096 || request.core.launch_args.contains('\0') {
+    if core.launch_args.len() > 4096 || core.launch_args.contains('\0') {
         return Err("agent_capability_launch_args_invalid".to_string());
     }
-    if let Some(root) = request.core.config_root.as_deref() {
+    if let Some(root) = core.config_root.as_deref() {
         if root.len() > MAX_PATH_BYTES || root.contains('\0') {
             return Err("agent_capability_config_root_invalid".to_string());
         }
     }
-    match request.core.environment {
+    match core.environment {
         EnvironmentKind::Local => {
-            if request.ssh_launch.is_some() || request.ssh_consumer_id.is_some() {
+            if ssh_launch.is_some() || ssh_consumer_id.is_some() {
                 return Err("agent_capability_environment_invalid".to_string());
             }
         }
         EnvironmentKind::Wsl => {
-            if request.ssh_launch.is_some() || request.ssh_consumer_id.is_some() {
+            if ssh_launch.is_some() || ssh_consumer_id.is_some() {
                 return Err("agent_capability_environment_invalid".to_string());
             }
         }
         EnvironmentKind::Ssh => {
-            if request.ssh_launch.is_none()
-                || request
-                    .ssh_consumer_id
-                    .as_deref()
-                    .is_none_or(|value| value.trim().is_empty())
+            if ssh_launch.is_none()
+                || ssh_consumer_id.is_none_or(|value| value.trim().is_empty())
             {
                 return Err("agent_capability_ssh_context_required".to_string());
             }
@@ -91,8 +95,17 @@ fn validate_request(request: &AgentCapabilityCommandRequest) -> Result<(), Strin
     Ok(())
 }
 
+// 校验会话标识、路径和启动参数，并要求 SSH 环境携带结构化上下文。
+fn validate_request(request: &AgentCapabilityCommandRequest) -> Result<(), String> {
+    validate_inspect_fields(
+        &request.core,
+        request.ssh_consumer_id.as_deref(),
+        request.ssh_launch.as_ref(),
+    )
+}
+
 // 从 HOME 或 USERPROFILE 获取绝对用户目录，否则返回不可用错误。
-fn local_home() -> Result<PathBuf, String> {
+pub(super) fn local_home() -> Result<PathBuf, String> {
     env::var_os("HOME")
         .or_else(|| env::var_os("USERPROFILE"))
         .map(PathBuf::from)
@@ -101,7 +114,7 @@ fn local_home() -> Result<PathBuf, String> {
 }
 
 // 要求路径为绝对且可规范化的现有目录。
-fn canonical_existing_dir(path: &Path, code: &'static str) -> Result<PathBuf, String> {
+pub(super) fn canonical_existing_dir(path: &Path, code: &'static str) -> Result<PathBuf, String> {
     if !path.is_absolute() {
         return Err(code.to_string());
     }
@@ -111,7 +124,7 @@ fn canonical_existing_dir(path: &Path, code: &'static str) -> Result<PathBuf, St
         .ok_or_else(|| code.to_string())
 }
 
-fn agent_config_env(agent: AgentKind) -> Option<&'static str> {
+pub(super) fn agent_config_env(agent: AgentKind) -> Option<&'static str> {
     match agent {
         AgentKind::Codex => Some("CODEX_HOME"),
         AgentKind::Claude => Some("CLAUDE_CONFIG_DIR"),
@@ -119,8 +132,14 @@ fn agent_config_env(agent: AgentKind) -> Option<&'static str> {
     }
 }
 
-fn local_config_root(configured: Option<&str>, inherited: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
-    configured.map(str::trim).filter(|value| !value.is_empty()).map(PathBuf::from)
+pub(super) fn local_config_root(
+    configured: Option<&str>,
+    inherited: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
+    configured
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
         .or_else(|| inherited.filter(|value| !value.is_empty()).map(PathBuf::from))
 }
 
@@ -218,7 +237,7 @@ fn wsl_command(distro: &str) -> Result<std::process::Command, String> {
 
 #[cfg(target_os = "windows")]
 // 执行有超时及输出上限的 WSL 命令，将超时与启动失败归一化。
-fn wsl_output(distro: &str, args: &[&str], timeout: Duration) -> Result<BoundedOutput, String> {
+pub(super) fn wsl_output(distro: &str, args: &[&str], timeout: Duration) -> Result<BoundedOutput, String> {
     let mut command = wsl_command(distro)?;
     command.args(args);
     output_with_timeout_bounded(command, timeout, MAX_WSL_OUTPUT_BYTES).map_err(|error| {
@@ -232,7 +251,7 @@ fn wsl_output(distro: &str, args: &[&str], timeout: Duration) -> Result<BoundedO
 
 #[cfg(target_os = "windows")]
 // 使用 WSL head 限量读取 UTF-8 文本，失败或超限时返回空值。
-fn wsl_read_bounded(distro: &str, path: &str, max_bytes: usize) -> Option<String> {
+pub(super) fn wsl_read_bounded(distro: &str, path: &str, max_bytes: usize) -> Option<String> {
     let limit = (max_bytes + 1).to_string();
     let output = wsl_output(
         distro,
@@ -248,7 +267,7 @@ fn wsl_read_bounded(distro: &str, path: &str, max_bytes: usize) -> Option<String
 
 #[cfg(target_os = "windows")]
 // 修剪边界斜杠并拼接 POSIX 根路径与相对路径。
-fn posix_join(root: &str, relative: &str) -> String {
+pub(super) fn posix_join(root: &str, relative: &str) -> String {
     format!(
         "{}/{}",
         root.trim_end_matches('/'),
@@ -831,6 +850,14 @@ pub async fn agent_capabilities_probe(
     request: AgentCapabilityCommandRequest,
 ) -> Result<AgentCapabilitySnapshot, String> {
     execute(daemon_bridge, request, true).await
+}
+
+#[tauri::command]
+// 读取受白名单限制的 Claude / Codex 模型与推理强度目录（只读且禁止导出密钥或敏感环境变量）。
+pub async fn agent_model_catalog_read(
+    request: model_catalog::AgentModelCatalogRequest,
+) -> Result<model_catalog::AgentModelCatalog, String> {
+    model_catalog::read_agent_model_catalog(request).await
 }
 
 #[cfg(test)]

@@ -26,7 +26,21 @@
 
 - Legacy statistics-index snapshots share immutable `CachedSessionComputation.stats`
   through `Arc`; metadata changes must not deep-copy usage events. Mutating stats
-  requires copy-on-write. JSON cache schema/version and external DTOs stay unchanged.
+  requires copy-on-write. The v19 derived index must not retain per-call usage events
+  or token trends in RAM or on disk. Store summary totals and dated/undated event
+  bounds. Load matching v18 summaries one entry at a time and atomically publish
+  `history-index-summary.json`. Leave the existing `history-index-cache.json` in
+  place (no duplicate full copy); explicit index invalidation clears both.
+  For a selected, uncovered, inaccessible source, a stats request can consult
+  v18 once, using only entries matching its roots, identity and fingerprint.
+  Never import sessions absent from the current selection or silently turn a
+  missing archive into a zero total. On migration,
+  never rewrite a mismatched roots key or treat an old parser version as current.
+  External DTOs, original transcripts and the SQLite schema stay unchanged.
+- Never use empty deferred vectors as evidence of zero usage or fabricate a lifetime
+  event. SQLite-covered stats use the existing range query; uncovered candidates
+  hydrate one file at a time after scope/date/routing filters. Changed request logs
+  require original event keys and a verified fingerprint before replacing rows.
 - Read/write the legacy JSON cache using buffered streams, never a full-file byte
   buffer; publish only after successful serialization and flush. Failed writes keep
   the previous cache. Shared-index refresh holds one mutex and rechecks TTL inside

@@ -1,3 +1,5 @@
+import { getCliAdapter } from "./cliAdapters/index.ts";
+
 export type CompletionToken = { kind: "command" | "file"; start: number; end: number; query: string };
 export type CompletionItem = { id: string; label: string; value: string; kind: "file" | "directory" | "skill"; description?: string };
 export const COMPLETION_LIMIT = 80;
@@ -76,7 +78,7 @@ export function skillItems(result: unknown, source: string, query: string): { it
       || entry.name.length > 128 || !/^[a-z\d][a-z\d:_-]*$/i.test(entry.name)) continue;
     if (!entry.name.toLowerCase().includes(query.replace(/^\//, "").toLowerCase())) continue;
     unique.set(entry.name, { id: entry.name, label: `/${entry.name}`, kind: "skill",
-      value: `${source === "codex" ? "$" : "/"}${entry.name}`,
+      value: `${getCliAdapter(source).skillInvocationPrefix}${entry.name}`,
       ...(typeof entry.description === "string" ? { description: entry.description.slice(0, 512) } : {}) });
   }
   const items = [...unique.values()].sort((a, b) => a.label.localeCompare(b.label));

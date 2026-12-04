@@ -39,6 +39,7 @@ import {
   fetchLatestProjectSessionDetail,
   fetchRemoteLatestProjectSessionDetail,
   type HistoryMessageTarget,
+  type LatestProjectSessionDetail,
 } from "../../history/index";
 import { useProjectStore } from "../../projects/api/projectStore";
 import {
@@ -1276,7 +1277,7 @@ export function SessionReplayPanel({ activeSessionId, open, visible = true, onOp
   const [diffState, setDiffState] = useState<DiffState | null>(null);
   const [historyDetail, setHistoryDetail] = useState<HistorySessionDetail | null>(null);
   const [historyDetailLoading, setHistoryDetailLoading] = useState(false);
-  const historyDetailRef = useRef<{ sessionKey: string; detail: HistorySessionDetail } | null>(null);
+  const historyDetailRef = useRef<{ sessionKey: string; detail: LatestProjectSessionDetail } | null>(null);
   const remoteHistoryContextRef = useRef<SshAgentHistoryContext | null>(null);
   const lastHistoryLoadAtRef = useRef(0);
   const panelActive = open && visible;
@@ -1354,16 +1355,13 @@ export function SessionReplayPanel({ activeSessionId, open, visible = true, onOp
     const timer = window.setTimeout(() => {
       lastHistoryLoadAtRef.current = Date.now();
       const loadDetail = async () => {
-        const previousRef = previous
-          ? { filePath: previous.file_path, updatedAt: previous.updated_at, fileSize: previous.file_size }
-          : undefined;
         if (remoteProject) {
           if (remoteHistoryContextRef.current?.launch.projectId !== remoteProject.id) {
             remoteHistoryContextRef.current = await buildSshAgentHistoryContext(remoteProject);
           }
           const remote = await fetchRemoteLatestProjectSessionDetail(
             remoteHistoryContextRef.current,
-            previousRef,
+            previous ? { filePath: previous.file_path, updatedAt: previous.updated_at } : undefined,
             selectedSession.cliSessionId,
             undefined,
             "replay",
@@ -1373,7 +1371,7 @@ export function SessionReplayPanel({ activeSessionId, open, visible = true, onOp
         }
         return fetchLatestProjectSessionDetail(
           selectedSession.projectPath!,
-          previousRef,
+          previous?.summaryPollKey,
           source,
           selectedSession.cliSessionId,
           // 回放只用提问与每轮最终回复，后端裁掉中间消息正文与结构化 parts。

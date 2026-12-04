@@ -1,0 +1,13 @@
+{
+  "id": "tap-terminal-icons-cli-fixes",
+  "name": "tap-terminal-icons-cli-fixes",
+  "title": "Web-Tap Terminal Close/Reflow Fixes, Claude Code & Codex Icons, and Cross-Layer CLI Integration Fixes",
+  "description": "面向 V1.5.4 交付：修复 Web-Tap 终端关闭残留与原生/文本重排高频闪烁（含桌面端桥接释放）、更新 apps/web-tap 内 Claude Code（官方 Clawd）与 Codex（Blossom-Prompt）品牌图标及像素伙伴，并修复 Claude Code 与 Codex 跨层集成审查发现的 10 项 P0/P1/P2 缺陷。",
+  "status": "completed",
+  "dev_type": "fullstack",
+  "scope": "web-tap, terminal, providers, history, agents, hooks, web-conversation, docs",
+  "targetVersion": "V1.5.4",
+  "createdAt": "2026-12-03",
+  "branch": "feat/tap-warm-ui-redesign",
+  "base_branch": "master"
+}

@@ -258,6 +258,7 @@ mod tests {
                 control_mode: None,
                 cols: None,
                 rows: None,
+                activity: None,
             })
             .unwrap();
         queue.sent();
@@ -281,6 +282,7 @@ mod tests {
             control_mode: None,
             cols: None,
             rows: None,
+            activity: None,
         };
         queue.push(output("a", 1)).unwrap();
         queue.push(status("running")).unwrap();

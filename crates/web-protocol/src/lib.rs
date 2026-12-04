@@ -53,6 +53,8 @@ pub enum TerminalCommand {
         session_id: String,
         cols: u16,
         rows: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        claim: Option<String>,
     },
 }
 
@@ -287,6 +289,8 @@ pub struct WorkspaceTerminalSummary {
     pub project_id: String,
     pub worktree_id: Option<String>,
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_tool: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -335,6 +339,8 @@ pub enum DeviceToServerFrame {
         cols: Option<u16>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rows: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        activity: Option<String>,
     },
     ConversationEvent {
         event: ConversationEvent,
@@ -487,6 +493,8 @@ pub enum BrowserSocketFrame {
         cols: Option<u16>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rows: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        activity: Option<String>,
     },
     Ready {
         latest_sequence: i64,
@@ -602,15 +610,41 @@ mod tests {
                 session_id: "terminal-1".into(),
                 cols: 120,
                 rows: 32,
+                claim: None,
             },
         };
         let value = serde_json::to_value(&browser).unwrap();
         assert_eq!(value["type"], "terminal_command");
         assert_eq!(value["deviceId"], "device-1");
         assert_eq!(value["command"]["sessionId"], "terminal-1");
+        assert!(value["command"].get("claim").is_none());
         assert_eq!(
             serde_json::from_value::<BrowserToServerFrame>(value).unwrap(),
             browser
+        );
+
+        let web_claim = TerminalCommand::Resize {
+            session_id: "terminal-1".into(),
+            cols: 160,
+            rows: 44,
+            claim: Some("web".into()),
+        };
+        let web_claim_value = serde_json::to_value(&web_claim).unwrap();
+        assert_eq!(web_claim_value["claim"], "web");
+        assert_eq!(
+            serde_json::from_value::<TerminalCommand>(web_claim_value).unwrap(),
+            web_claim
+        );
+        let legacy_resize =
+            serde_json::json!({"type": "resize", "sessionId": "terminal-1", "cols": 100, "rows": 30});
+        assert_eq!(
+            serde_json::from_value::<TerminalCommand>(legacy_resize).unwrap(),
+            TerminalCommand::Resize {
+                session_id: "terminal-1".into(),
+                cols: 100,
+                rows: 30,
+                claim: None,
+            }
         );
 
         let attach = TerminalCommand::Attach {
@@ -679,22 +713,53 @@ mod tests {
             control_mode: Some("desktop".into()),
             cols: Some(120),
             rows: Some(32),
+            activity: Some("running".into()),
         };
         let value = serde_json::to_value(&status).unwrap();
         assert_eq!(value["cols"], 120);
         assert_eq!(value["rows"], 32);
+        assert_eq!(value["activity"], "running");
         assert_eq!(serde_json::from_value::<DeviceToServerFrame>(value).unwrap(), status);
         let legacy = serde_json::json!({
             "type": "terminal_status",
             "sessionId": "terminal-1",
             "status": "running"
         });
-        let DeviceToServerFrame::TerminalStatus { cols, rows, .. } =
+        let DeviceToServerFrame::TerminalStatus { cols, rows, activity, .. } =
             serde_json::from_value::<DeviceToServerFrame>(legacy).unwrap()
         else {
             panic!("expected terminal status");
         };
-        assert_eq!((cols, rows), (None, None));
+        assert_eq!((cols, rows, activity), (None, None, None));
+
+        let browser_status = BrowserSocketFrame::TerminalStatus {
+            device_id: "device-1".into(),
+            session_id: "terminal-1".into(),
+            status: "running".into(),
+            exit_code: None,
+            control_mode: Some("web".into()),
+            cols: Some(120),
+            rows: Some(32),
+            activity: Some("attention".into()),
+        };
+        let browser_value = serde_json::to_value(&browser_status).unwrap();
+        assert_eq!(browser_value["activity"], "attention");
+        assert_eq!(
+            serde_json::from_value::<BrowserSocketFrame>(browser_value).unwrap(),
+            browser_status
+        );
+        let legacy_browser = serde_json::json!({
+            "type": "terminal_status",
+            "deviceId": "device-1",
+            "sessionId": "terminal-1",
+            "status": "running"
+        });
+        let BrowserSocketFrame::TerminalStatus { activity: browser_activity, .. } =
+            serde_json::from_value::<BrowserSocketFrame>(legacy_browser).unwrap()
+        else {
+            panic!("expected browser terminal status");
+        };
+        assert_eq!(browser_activity, None);
     }
 
     #[test]

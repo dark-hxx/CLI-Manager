@@ -21,6 +21,7 @@ export {
   fetchHistoryStatsPayload,
   fetchRemoteHistoryStatsPayload,
   fetchLatestProjectSessionDetail,
+  type LatestProjectSessionDetail,
   fetchDiscoveredModels,
   fetchTodayProjectStats,
   fetchTodayProjectStatsMerged,

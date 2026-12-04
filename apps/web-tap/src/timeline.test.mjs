@@ -9,13 +9,18 @@ import * as tools from "./tools.ts";
 import * as chatFind from "./chatFind.ts";
 import * as rail from "./rail.ts";
 import * as chatScroll from "./chatScroll.ts";
+import * as attachments from "./attachments.ts";
+import * as cliAdapters from "./cliAdapters/index.ts";
 import { hookHarness, loadModule, nodes, textContent } from "../tests/reactHarness.mjs";
 
 const deps = (react) => ({
   ...(react ? { react } : {}), "react-markdown": { default: "Markdown" }, "remark-gfm": {},
   "./turns": { groupTurns, stableTurns, mergeTranscript }, "./format": format, "./i18n": { fill }, "./ConversationCodeBlock": {},
+  "./AgentIcon": { AgentIcon: "AgentIcon" }, "./markdown": { remarkCjkEmphasis: () => () => {} },
   "./ConversationActivity": { ConversationActivity: "Activity" }, "./ConversationStep": { ConversationStep: "Step" },
   "./tools": tools, "./chatFind": chatFind, "./rail": rail, "./chatScroll": chatScroll, "./ConversationTurnRail": { TurnRail: "TurnRail" },
+  "./attachments": attachments, "./ImageLightbox": { ImageLightbox: "ImageLightbox" },
+  "./cliAdapters/index.ts": cliAdapters,
   "./ChatSearch": { SearchProvider: "SearchProvider", useChatSearch: () => ({ hits: null, bar: null, button: null, layer: null }) },
 });
 const part = (id, kind, text, extra = {}) => ({ id, kind, text, ...extra });
@@ -204,4 +209,79 @@ test("讀取更早的對話失敗時不留下讀取前的位置：之後的刷�
   assert.equal(view.calls.at(-1).before, undefined);
   assert.equal(scroller.scrollTop, 500);
   view.h.dispose();
+});
+
+test("TurnView renders .tap-recap card below completed answer and collapses process card", () => {
+  for (const language of ["zh-CN", "en-US"]) {
+    const h = hookHarness(), t = translator(language);
+    const { TurnView } = loadModule("Conversation.tsx", deps(h.react), {}, ["TurnView"]);
+    const [turn] = groupTurns([
+      ...turnMessages,
+      {
+        id: "s:4",
+        role: "system",
+        text: "You asked me to fix **the parser**. Done.",
+        at: "2026-10-17T09:05:10Z",
+        parts: [part("s:4:part:0", "recap", "")],
+      },
+    ], { source: "claude" });
+    h.mount(() => TurnView({ turn, live: false, isLatest: true, hostRunning: false, t }));
+    const process = nodes(h.value).find((node) => node.props?.className === "tap-process");
+    assert.equal(process.props.hidden, true, "completed turn with recap keeps process collapsed");
+    const recapCard = nodes(h.value).find((node) => node.props?.className === "tap-recap");
+    assert.ok(recapCard);
+    assert.equal(recapCard.props["aria-label"], t("recapLabel"));
+    assert.ok(textContent(recapCard).includes(t("recapLabel")));
+    assert.ok(textContent(recapCard).includes(format.clock("2026-10-17T09:05:10Z")));
+    const body = nodes(recapCard).find((node) => node.props?.className === "tap-recap-body");
+    assert.ok(body);
+    assert.equal(body.props["data-find"], "");
+    h.dispose();
+  }
+});
+
+test("DSH 執行過程列依執行中/已完成/無耗時顯示對應標題與展開摘要，執行中自動展開並在回答到達後自動收起", () => {
+  for (const language of ["zh-CN", "en-US"]) {
+    const h = hookHarness(), t = translator(language);
+    const { TurnView } = loadModule("Conversation.tsx", deps(h.react), {}, ["TurnView"]);
+    const liveMessages = [
+      { id: "s:0", role: "user", text: "Check files" },
+      { id: "s:1", role: "assistant", text: "", model: "claude-sonnet-4-5", parts: [
+        part("s:1:p0", "tool_call", json({ file_path: "/repo/a.ts" }), { toolName: "Read", callId: "r1" }),
+        part("s:1:p1", "tool_call", json({ command: "npm test" }), { toolName: "Bash", callId: "b1" }),
+      ] },
+      { id: "s:2", role: "tool", text: "", parts: [part("s:2:p0", "tool_result", "Exit code 1\nfail", { callId: "b1" })] },
+    ];
+    let live = true;
+    let turn = groupTurns(liveMessages)[0];
+    h.mount(() => TurnView({ turn, live, t }));
+    const fold = () => nodes(h.value).find((node) => node.props?.className === "tap-fold");
+    const process = () => nodes(h.value).find((node) => node.props?.className === "tap-process");
+    assert.equal(fold().props["aria-expanded"], true);
+    assert.equal(process().props.hidden, false);
+    assert.ok(textContent(fold()).includes(fill(t("workingSteps"), { n: 2 })));
+    assert.ok(textContent(fold()).includes(fill(t("stepsFailed"), { n: 1 })));
+
+    live = false;
+    h.render();
+    assert.ok(textContent(fold()).includes(fill(t("completedSteps"), { n: 2 })));
+    assert.equal(process().props.hidden, false, "stays visible until final answer arrives");
+
+    turn = groupTurns([
+      { ...liveMessages[0], at: "2026-10-17T09:00:00Z" },
+      ...liveMessages.slice(1),
+      { id: "s:3", role: "assistant", text: "Done.", at: "2026-10-17T09:01:05Z", model: "claude-sonnet-4-5" },
+    ])[0];
+    h.render();
+    assert.equal(fold().props["aria-expanded"], false);
+    assert.equal(process().props.hidden, true);
+    assert.ok(textContent(fold()).includes(fill(t("completedIn"), { time: "1m 5s" })));
+
+    fold().props.onClick();
+    h.render();
+    const summary = nodes(h.value).find((node) => node.props?.className === "tap-process-summary");
+    assert.equal(summary.props.hidden, false);
+    assert.equal(textContent(summary), [t("stepSummaryRead"), t("stepSummaryRun")].join(t("stepSummarySep")));
+    h.dispose();
+  }
 });

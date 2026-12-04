@@ -13,6 +13,7 @@ import {
   fetchLatestProjectSessionDetail,
   fetchRemoteLatestProjectSessionDetail,
   fetchTodayProjectStatsMerged,
+  type LatestProjectSessionDetail,
   type TodayProjectStats,
 } from "../../history/index";
 import { buildSshAgentHistoryContext, type SshAgentHistoryContext } from "../../remote/api/sshAgentHistory";
@@ -78,10 +79,10 @@ const TERMINAL_PANEL_SCROLLBAR_STYLE = {
 // 避免重复解析 jsonl 时的「加载中」闪烁。stats 视图轮询后单条记录仅数十 KB，上限覆盖常见多 Tab 场景，
 // 同时防止长时间切换大量 Tab 后把 detail 对象无限常驻内存。
 const SESSION_DETAIL_CACHE_MAX = 12;
-const sessionDetailCache = new Map<string, HistorySessionDetail>();
+const sessionDetailCache = new Map<string, LatestProjectSessionDetail>();
 
 /** 读取并刷新 LRU 顺序：Map 保序，删除后重插即把该 key 推到末尾。 */
-function touchSessionDetail(key: string): HistorySessionDetail | undefined {
+function touchSessionDetail(key: string): LatestProjectSessionDetail | undefined {
   const cached = sessionDetailCache.get(key);
   if (cached === undefined) return undefined;
   sessionDetailCache.delete(key);
@@ -89,7 +90,7 @@ function touchSessionDetail(key: string): HistorySessionDetail | undefined {
   return cached;
 }
 
-function storeSessionDetail(key: string, value: HistorySessionDetail): void {
+function storeSessionDetail(key: string, value: LatestProjectSessionDetail): void {
   sessionDetailCache.delete(key);
   sessionDetailCache.set(key, value);
   while (sessionDetailCache.size > SESSION_DETAIL_CACHE_MAX) {
@@ -477,7 +478,7 @@ export function TerminalStatsPanel({ activeSessionId, open, visible = true, embe
   const [refreshSeq, setRefreshSeq] = useState(0);
   const [pollTrigger, setPollTrigger] = useState(0); // A6: 统一轮询触发器
   const [diffFileChange, setDiffFileChange] = useState<HistoryFileChangeSummary | null>(null);
-  const latestRef = useRef<HistorySessionDetail | null>(null);
+  const latestRef = useRef<LatestProjectSessionDetail | null>(null);
   const lastPathRef = useRef<string | null>(null);
   const sessionLoadInFlightRef = useRef(new Set<string>());
   const remoteHistoryContextRef = useRef<SshAgentHistoryContext | null>(null);
@@ -641,10 +642,7 @@ export function TerminalStatsPanel({ activeSessionId, open, visible = true, embe
       const freshDetail = !isSshProject && freshDetailRef.current;
       freshDetailRef.current = false;
       const current = latestRef.current;
-      const prev = current
-        ? { filePath: current.file_path, updatedAt: current.updated_at, fileSize: current.file_size }
-        : undefined;
-      let result: HistorySessionDetail | "unchanged" | null;
+      let result: LatestProjectSessionDetail | "unchanged" | null;
       try {
         if (isSshProject && project) {
           if (remoteHistoryContextRef.current?.launch.projectId !== project.id) {
@@ -652,7 +650,7 @@ export function TerminalStatsPanel({ activeSessionId, open, visible = true, embe
           }
           const remote = await fetchRemoteLatestProjectSessionDetail(
             remoteHistoryContextRef.current,
-            prev,
+            current ? { filePath: current.file_path, updatedAt: current.updated_at } : undefined,
             terminalSession?.cliSessionId,
             terminalSession?.remoteTranscriptRef,
             "stats",
@@ -663,7 +661,7 @@ export function TerminalStatsPanel({ activeSessionId, open, visible = true, embe
           remoteHistoryContextRef.current = null;
           result = await fetchLatestProjectSessionDetail(
             lookupProjectPath,
-            prev,
+            current?.summaryPollKey,
             sourceFilter,
             terminalSession?.cliSessionId,
             {
@@ -677,7 +675,7 @@ export function TerminalStatsPanel({ activeSessionId, open, visible = true, embe
           );
         }
       } catch {
-        result = !isAgy && prev ? "unchanged" : null;
+        result = !isAgy && current ? "unchanged" : null;
       }
       sessionLoadInFlightRef.current.delete(scopeKey);
       if (lastPathRef.current !== scopeKey) return;
