@@ -11,16 +11,16 @@
   !macroend
 !endif
 
-!macro CLI_MANAGER_STOP_INSTALLED_PROCESSES
+!macro CLI_MANAGER_STOP_INSTALLED_PROCESSES phase
   InitPluginsDir
   File /oname=$PLUGINSDIR\cli-manager-cleanup.ps1 "${CLI_MANAGER_CLEANUP_SCRIPT}"
   StrCpy $1 "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe"
   IfFileExists "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" 0 +2
     StrCpy $1 "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
-  nsExec::ExecToLog /TIMEOUT=30000 '"$1" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\cli-manager-cleanup.ps1" -InstallDirectory "$INSTDIR"'
+  nsExec::ExecToLog /TIMEOUT=30000 '"$1" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\cli-manager-cleanup.ps1" -InstallDirectory "$INSTDIR" -Phase "${phase}" -LogPath "$TEMP\CLI-Manager-${phase}-cleanup.log"'
   Pop $0
   ${If} $0 != 0
-    MessageBox MB_OK|MB_ICONSTOP "CLI-Manager processes could not be stopped. Close CLI-Manager and retry. / 无法停止 CLI-Manager 进程，请退出应用后重试。" /SD IDOK
+    MessageBox MB_OK|MB_ICONSTOP "CLI-Manager cleanup failed or timed out. See Details and log: / 清理失败或超时，请查看详情和日志：$\r$\n$TEMP\CLI-Manager-${phase}-cleanup.log" /SD IDOK
     SetErrorLevel 1
     Abort
   ${EndIf}
@@ -43,11 +43,11 @@
 !macroend
 
 !macro NSIS_HOOK_PREINSTALL
-  !insertmacro CLI_MANAGER_STOP_INSTALLED_PROCESSES
+  !insertmacro CLI_MANAGER_STOP_INSTALLED_PROCESSES install
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
-  !insertmacro CLI_MANAGER_STOP_INSTALLED_PROCESSES
+  !insertmacro CLI_MANAGER_STOP_INSTALLED_PROCESSES uninstall
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
