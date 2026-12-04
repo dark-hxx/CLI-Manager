@@ -1,0 +1,12 @@
+{
+  "id": "settings-ui-phase2",
+  "name": "settings-ui-phase2",
+  "title": "Settings UI Linear/Raycast Redesign — Phase 2 Batch 1",
+  "description": "扩展 Linear / Raycast 极简精致风界面优化至第 2 期批次 1（终端、命令模板、同步、远程连接、历史会话共 5 个设置页），保持零业务逻辑、零 IPC/Store/Schema 变更。",
+  "status": "completed",
+  "dev_type": "frontend",
+  "scope": "settings, terminal-theme, templates, sync, cc-connect, history-sources, styles",
+  "createdAt": "2026-12-01",
+  "branch": "master",
+  "base_branch": "master"
+}

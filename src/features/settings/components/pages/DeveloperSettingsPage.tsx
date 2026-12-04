@@ -242,11 +242,11 @@ export function DeveloperSettingsPage() {
           )}
 
           {osPlatform === "linux" && (
-            <Box className="rounded-lg border border-border bg-surface-container-lowest p-3">
+            <Box className="settings-subpanel">
               <Text size="xs" fw={600} c="var(--on-surface)">
                 {t("settings.developer.linuxGraphicsMode")}
               </Text>
-              <Text mt={4} size="xs" lh={1.55} c="var(--text-muted)">
+              <Text mt={4} size="xs" lh={1.55} c="var(--settings-muted)">
                 {t("settings.developer.linuxGraphicsModeDescription")}
               </Text>
               <Select
@@ -273,7 +273,7 @@ export function DeveloperSettingsPage() {
                     <button
                       type="button"
                       onClick={() => void copyGraphicsDiagnostics()}
-                      className="ui-interactive ui-focus-ring inline-flex h-7 items-center gap-1 rounded-md border border-border px-2 text-xs text-on-surface-variant"
+                      className="ui-interactive ui-focus-ring inline-flex h-7 items-center gap-1 rounded-md border border-[var(--settings-line)] bg-[var(--settings-control-bg)] px-2 text-xs text-on-surface-variant hover:text-on-surface"
                       aria-label={t("settings.developer.copyGraphicsDiagnostics")}
                       title={t("settings.developer.copyGraphicsDiagnostics")}
                     >
@@ -281,7 +281,7 @@ export function DeveloperSettingsPage() {
                       {t("common.copy")}
                     </button>
                   </Group>
-                  <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-md bg-surface-container-high p-2 text-[11px] leading-5 text-on-surface-variant">
+                  <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-md border border-[var(--settings-divider)] bg-[var(--settings-group-bg)] p-2.5 font-mono text-[11px] leading-5 text-on-surface-variant">
                     {formatLinuxGraphicsDiagnostics(graphicsDiagnostics)}
                   </pre>
                 </Box>

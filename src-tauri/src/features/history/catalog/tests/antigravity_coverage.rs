@@ -43,7 +43,7 @@ async fn antigravity_sqlite_activity_and_known_zero_or_positive_have_distinct_co
     .unwrap();
 
     let unmeasured_only_facts =
-        stats_session_facts_from_v2(&mut conn, &roots, Some("antigravity"), None, &[], None)
+        stats_range::fixture_facts(&mut conn, &roots, Some("antigravity"), None, &[], None)
             .await
             .unwrap();
     let unmeasured_only = build_history_stats_response(
@@ -89,7 +89,7 @@ async fn antigravity_sqlite_activity_and_known_zero_or_positive_have_distinct_co
     .unwrap();
 
     let agy_mixed_facts =
-        stats_session_facts_from_v2(&mut conn, &roots, Some("antigravity"), None, &[], None)
+        stats_range::fixture_facts(&mut conn, &roots, Some("antigravity"), None, &[], None)
             .await
             .unwrap();
     let agy_mixed = build_history_stats_response(
@@ -136,7 +136,7 @@ async fn antigravity_sqlite_activity_and_known_zero_or_positive_have_distinct_co
         .execute(&mut conn)
         .await
         .unwrap();
-        let facts = stats_session_facts_from_v2(&mut conn, &roots, None, None, &[], None)
+        let facts = stats_range::fixture_facts(&mut conn, &roots, None, None, &[], None)
             .await
             .unwrap();
         let result =
@@ -151,7 +151,7 @@ async fn antigravity_sqlite_activity_and_known_zero_or_positive_have_distinct_co
         &temp.path().join("other/.gemini/antigravity-cli"),
     )));
     assert!(
-        stats_session_facts_from_v2(&mut conn, &wrong, Some("antigravity"), None, &[], None)
+        stats_range::fixture_facts(&mut conn, &wrong, Some("antigravity"), None, &[], None)
             .await
             .unwrap()
             .is_empty()

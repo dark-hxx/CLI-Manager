@@ -364,53 +364,59 @@ function PaletteCard({
   swatches: [string, string, string];
   onClick: () => void;
 }) {
+  const [surface, ink, accent] = swatches;
   return (
     <UnstyledButton
       type="button"
       onClick={onClick}
-      className="settings-choice"
+      className="settings-choice settings-palette-card"
       data-selected={active ? "true" : "false"}
       aria-pressed={active}
       w="100%"
     >
-      {active && <span className="settings-choice-mark" role="img" aria-label={activeLabel}><Check size={16} aria-hidden="true" /></span>}
-      <Stack gap={8} pr={22} style={{ minWidth: 0 }}>
-        <Group gap={8}>
-          {swatches.map((color, index) => (
-            <Box
-              key={`${color}-${index}`}
-              component="span"
-              w={16}
-              h={16}
-              style={{
-                backgroundColor: color,
-                border: "1px solid var(--border)",
-                borderColor: active ? "color-mix(in srgb, var(--primary) 48%, var(--border))" : "var(--border)",
-                borderRadius: 4,
-                boxShadow: "none",
-              }}
-            />
-          ))}
-        </Group>
-        <Stack gap={2}>
+      <Box className="settings-palette-preview" style={{ backgroundColor: surface }} aria-hidden="true">
+        <Box
+          className="settings-palette-preview-nav"
+          style={{ backgroundColor: `color-mix(in srgb, ${ink} 5%, ${surface})` }}
+        >
+          <Box className="settings-palette-preview-line" style={{ width: "78%", backgroundColor: accent, opacity: 0.9 }} />
+          <Box className="settings-palette-preview-line" style={{ width: "62%", backgroundColor: ink, opacity: 0.24 }} />
+          <Box className="settings-palette-preview-line" style={{ width: "70%", backgroundColor: ink, opacity: 0.18 }} />
+        </Box>
+        <Box className="settings-palette-preview-main">
+          <Stack gap={4}>
+            <Box className="settings-palette-preview-line" style={{ width: "58%", backgroundColor: ink, opacity: 0.72 }} />
+            <Box className="settings-palette-preview-line" style={{ width: "82%", backgroundColor: ink, opacity: 0.28 }} />
+          </Stack>
+          <Box className="settings-palette-preview-accent" style={{ backgroundColor: accent }} />
+        </Box>
+      </Box>
+      <Group justify="space-between" align="flex-start" gap={6} wrap="nowrap">
+        <Stack gap={2} style={{ minWidth: 0, flex: 1 }}>
           <Text
             size="sm"
             fw={600}
-            c={active ? "var(--on-surface)" : "var(--on-surface-variant)"}
-            style={{ whiteSpace: "normal", overflowWrap: "anywhere", lineHeight: 1.25 }}
+            c="var(--on-surface)"
+            style={{ whiteSpace: "normal", overflowWrap: "anywhere", lineHeight: 1.3 }}
           >
             {label}
           </Text>
           <Text
             size="xs"
-            lh={1.55}
-            c={active ? "var(--on-surface-variant)" : "var(--text-muted)"}
+            lh={1.45}
+            lineClamp={2}
+            c="var(--settings-muted)"
             style={{ whiteSpace: "normal", overflowWrap: "anywhere" }}
           >
             {description}
           </Text>
         </Stack>
-      </Stack>
+        {active && (
+          <span className="settings-palette-check" role="img" aria-label={activeLabel}>
+            <Check size={11} strokeWidth={2.5} aria-hidden="true" />
+          </span>
+        )}
+      </Group>
     </UnstyledButton>
   );
 }
@@ -557,7 +563,6 @@ export function GeneralSettingsPage() {
                 onChange={(value) => void setTheme(value)}
                 data={themeOptions}
                 color="cliPrimary"
-                fullWidth
                 aria-label={t("settings.general.theme")}
               />
             </SettingsRow>
@@ -639,11 +644,22 @@ export function GeneralSettingsPage() {
             />
             </SettingsRow>
 
-            <Stack gap={6}>
-              <Group justify="space-between" align="center">
-                <Text size="xs" c="var(--on-surface-variant)">
-                  {t("settings.general.uiFontSize")}
-                </Text>
+            <SettingsRow
+              title={t("settings.general.uiFontSize")}
+              description={t("settings.general.uiFontSizeDescription")}
+            >
+              <Group gap="sm" align="center" wrap="nowrap">
+                <Slider
+                  min={UI_FONT_SIZE_MIN}
+                  max={UI_FONT_SIZE_MAX}
+                  step={1}
+                  value={uiFontSizeDraft}
+                  onChange={setUiFontSizeDraft}
+                  onChangeEnd={(value) => commitUiFontSize(value)}
+                  color="cliPrimary"
+                  style={{ width: 168, maxWidth: "100%" }}
+                  aria-label={t("settings.general.uiFontSizeSlider")}
+                />
                 <NumberInput
                   min={UI_FONT_SIZE_MIN}
                   max={UI_FONT_SIZE_MAX}
@@ -654,46 +670,43 @@ export function GeneralSettingsPage() {
                     if (event.key === "Enter") commitUiFontSize();
                   }}
                   size="xs"
-                  w={84}
+                  w={68}
                   aria-label={t("settings.general.uiFontSizeValue")}
                 />
               </Group>
-              <Slider
-                min={UI_FONT_SIZE_MIN}
-                max={UI_FONT_SIZE_MAX}
-                step={1}
-                value={uiFontSizeDraft}
-                onChange={setUiFontSizeDraft}
-                onChangeEnd={(value) => commitUiFontSize(value)}
-                color="cliPrimary"
-                aria-label={t("settings.general.uiFontSizeSlider")}
-              />
-              <Text size="xs" c="var(--text-muted)">
-                {t("settings.general.uiFontSizeDescription")}
-              </Text>
-            </Stack>
+            </SettingsRow>
 
-            <Stack gap={6}>
-              <Text size="xs" c="var(--on-surface-variant)">
-                {t("settings.general.uiTextColor")}
-              </Text>
-              <Group gap="xs" align="flex-start" wrap="wrap">
-                <TextInput
-                  type="color"
-                  value={colorPickerValue}
-                  onChange={(event) => {
-                    // 原生取色器产出的总是合法 #rrggbb，onChange 直接提交实现实时生效；
-                    // onBlur 保留作兜底（如浏览器实现差异导致 change 未触发）。
-                    const value = event.currentTarget.value;
-                    setUiTextColorDraft(value);
-                    commitUiTextColor(value);
-                  }}
-                  onBlur={() => commitUiTextColor()}
-                  w={52}
-                  size="xs"
-                  aria-label={t("settings.general.uiTextColorPicker")}
-                  styles={{ input: { cursor: "pointer", padding: 4 } }}
-                />
+            <SettingsRow
+              title={t("settings.general.uiTextColor")}
+              description={
+                <Stack gap={2}>
+                  <span>
+                    {uiTextColor
+                      ? t("settings.general.currentCustomColor", { color: uiTextColor })
+                      : t("settings.general.currentThemeColor", { color: defaultUiTextColor })}
+                  </span>
+                  <Text size="xs" c={uiTextColorHintColor}>
+                    {uiTextColorHint}
+                  </Text>
+                </Stack>
+              }
+            >
+              <Group gap="xs" align="center" wrap="nowrap">
+                <label className="settings-color-swatch-input" title={t("settings.general.uiTextColorPicker")}>
+                  <input
+                    type="color"
+                    value={colorPickerValue}
+                    onChange={(event) => {
+                      // 原生取色器产出的总是合法 #rrggbb，onChange 直接提交实现实时生效；
+                      // onBlur 保留作兜底（如浏览器实现差异导致 change 未触发）。
+                      const value = event.currentTarget.value;
+                      setUiTextColorDraft(value);
+                      commitUiTextColor(value);
+                    }}
+                    onBlur={() => commitUiTextColor()}
+                    aria-label={t("settings.general.uiTextColorPicker")}
+                  />
+                </label>
                 <TextInput
                   value={uiTextColorDraft}
                   onChange={(event) => {
@@ -707,7 +720,7 @@ export function GeneralSettingsPage() {
                   }}
                   placeholder={defaultUiTextColor}
                   size="xs"
-                  w={120}
+                  w={104}
                   aria-label={t("settings.general.uiTextColorHex")}
                   aria-invalid={uiTextColorDraftInvalid}
                   styles={{ input: { fontFamily: "var(--font-ui-mono)", fontSize: 12 } }}
@@ -716,43 +729,18 @@ export function GeneralSettingsPage() {
                   <Button
                     type="button"
                     size="xs"
-                    variant="light"
-                    color="cliPrimary"
+                    variant="default"
                     onClick={() => {
                       setUiTextColorDraft("");
                       void update("uiTextColor", "");
                     }}
                     className="shrink-0"
-                    style={{
-                      backgroundColor: "color-mix(in srgb, var(--primary) 10%, transparent)",
-                      border: "1px solid color-mix(in srgb, var(--primary) 22%, transparent)",
-                      color: "var(--primary)",
-                  }}
-                >
+                  >
                     {t("settings.general.restoreThemeColor")}
                   </Button>
                 )}
               </Group>
-              <Group gap="xs" c="var(--text-muted)">
-                <Box
-                  w={16}
-                  h={16}
-                  style={{
-                    backgroundColor: uiTextColor || defaultUiTextColor,
-                    border: "1px solid var(--border)",
-                    borderRadius: 999,
-                  }}
-                />
-                <Text size="xs">
-                  {uiTextColor
-                    ? t("settings.general.currentCustomColor", { color: uiTextColor })
-                    : t("settings.general.currentThemeColor", { color: defaultUiTextColor })}
-                </Text>
-              </Group>
-              <Text size="xs" c={uiTextColorHintColor}>
-                {uiTextColorHint}
-              </Text>
-            </Stack>
+            </SettingsRow>
         </Stack>
       </SettingsSection>
 

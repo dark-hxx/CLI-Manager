@@ -332,12 +332,12 @@ export function GlobalSkillsPanel({
       </Group>
 
       {loading && packages.length === 0 ? (
-        <Text size="sm" c="dimmed">{t("extensions.loading")}</Text>
+        <Text size="sm" c="var(--settings-muted)">{t("extensions.loading")}</Text>
       ) : filteredPackages.length === 0 ? (
-        <Card withBorder radius="lg" padding="xl" className="border-border/60 bg-surface-container-low text-center">
+        <div className="settings-empty-box py-8">
           <Text fw={600}>{t("extensions.skills.noPackages")}</Text>
-          <Text size="sm" c="dimmed" className="mt-1">{t("extensions.skills.noPackagesDescription")}</Text>
-        </Card>
+          <Text size="sm" c="var(--settings-muted)" className="mt-1">{t("extensions.skills.noPackagesDescription")}</Text>
+        </div>
       ) : (
         <ExtensionSortableList items={filteredPackages} itemId={item => item.packageId} kind="skills" disabled={loading || Boolean(working)}>
           {(group, dragHandle) => {

@@ -70,7 +70,7 @@ export function NativeProviderCommonConfigSection({ appType, state }: NativeProv
     : "providerCatalog.commonConfig.editorLabelToml");
 
   return (
-    <Card withBorder radius="lg" padding="sm" className="min-w-0 overflow-hidden border-border/70 bg-surface-container-low">
+    <Card withBorder radius="lg" padding="sm" className="min-w-0 overflow-hidden rounded-[10px] border-[var(--settings-card-border)] bg-[var(--settings-group-bg)]">
       <Stack gap="sm">
         {/* 收成单行：折叠态只占一行高度。标题区整体作为展开触发器，
             说明与优先级文案移入展开内容，避免收起时仍堆三行文字。 */}

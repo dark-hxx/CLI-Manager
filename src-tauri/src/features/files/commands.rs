@@ -31,6 +31,8 @@ pub mod clipboard_import;
 use path_guards::{move_paths_ignore_case, path_components_equal, path_starts_with_components};
 #[path = "commands/bounded_read.rs"]
 mod bounded_read;
+#[path = "commands/attachment_read.rs"]
+mod attachment_read;
 #[path = "commands/replay_patch.rs"]
 pub mod replay_patch;
 
@@ -603,6 +605,25 @@ pub async fn file_read_project_text(
     .await
     .map_err(|err| err.to_string())?
 }
+// 校验图片文件类型、大小与像素尺寸后读取并返回 Base64 载荷。
+fn read_validated_image_payload(path: &Path) -> Result<ImageFilePayload, String> {
+    let metadata = fs::metadata(path).map_err(|err| format!("metadata_failed: {err}"))?;
+    if !metadata.is_file() {
+        return Err("not_file".into());
+    }
+    if metadata.len() > IMAGE_FILE_MAX_BYTES {
+        return Err("image_file_too_large".into());
+    }
+    let mime_type = image_mime_type(path).ok_or_else(|| "unsupported_image".to_string())?;
+    validate_image_dimensions(path)?;
+    let bytes = fs::read(path).map_err(|err| format!("read_file_failed: {err}"))?;
+    Ok(ImageFilePayload {
+        data_base64: general_purpose::STANDARD.encode(bytes),
+        mime_type: mime_type.into(),
+        size_bytes: metadata.len(),
+    })
+}
+
 #[tauri::command]
 // 校验根内图片文件的大小与尺寸后返回 Base64 和媒体类型。
 pub async fn file_read_image(
@@ -612,21 +633,18 @@ pub async fn file_read_image(
     tokio::task::spawn_blocking(move || {
         let root = canonical_root(&root_path)?;
         let path = resolve_existing_path(&root, &relative_path)?;
-        let metadata = fs::metadata(&path).map_err(|err| format!("metadata_failed: {err}"))?;
-        if !metadata.is_file() {
-            return Err("not_file".into());
-        }
-        if metadata.len() > IMAGE_FILE_MAX_BYTES {
-            return Err("image_file_too_large".into());
-        }
-        let mime_type = image_mime_type(&path).ok_or_else(|| "unsupported_image".to_string())?;
-        validate_image_dimensions(&path)?;
-        let bytes = fs::read(&path).map_err(|err| format!("read_file_failed: {err}"))?;
-        Ok(ImageFilePayload {
-            data_base64: general_purpose::STANDARD.encode(bytes),
-            mime_type: mime_type.into(),
-            size_bytes: metadata.len(),
-        })
+        read_validated_image_payload(&path)
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+// 校验受管附件单段文件名并安全读取图片载荷，不隐式创建缺失目录。
+pub async fn file_read_attachment_image(file_name: String) -> Result<ImageFilePayload, String> {
+    tokio::task::spawn_blocking(move || {
+        let data_dir = cli_manager_data_dir()?;
+        attachment_read::read_attachment_image_from_data_dir(&data_dir, &file_name)
     })
     .await
     .map_err(|err| err.to_string())?
@@ -1052,7 +1070,7 @@ fn ensure_plain_dir(path: &Path) -> Result<(), String> {
 }
 
 // 确保应用数据和附件目录为普通目录，并验证附件目录归属。
-fn ensure_attachment_dir(data_dir: &Path) -> Result<PathBuf, String> {
+pub(crate) fn ensure_attachment_dir(data_dir: &Path) -> Result<PathBuf, String> {
     ensure_plain_dir(data_dir)?;
     let canonical_data_dir = data_dir
         .canonicalize()
@@ -1116,7 +1134,7 @@ fn cleanup_expired_attachments(data_dir: &Path, max_age: Duration) -> Result<u64
 }
 
 // 将附件名称中的空白、控制符和路径危险字符替换为下划线。
-fn sanitize_attachment_file_name(name: &str) -> String {
+pub(crate) fn sanitize_attachment_file_name(name: &str) -> String {
     let sanitized = name
         .trim()
         .chars()
@@ -1143,7 +1161,7 @@ fn sanitize_attachment_file_name(name: &str) -> String {
 }
 
 // 逐次追加数字后缀寻找未占用的附件路径，最多尝试一万个名称。
-fn unique_attachment_target(dir: &Path, file_name: &str) -> Result<PathBuf, String> {
+pub(crate) fn unique_attachment_target(dir: &Path, file_name: &str) -> Result<PathBuf, String> {
     let path = Path::new(file_name);
     let stem = path
         .file_stem()

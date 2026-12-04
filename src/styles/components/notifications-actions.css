@@ -227,12 +227,13 @@
 }
 
 .ui-primary-action {
-  background-image: linear-gradient(135deg, var(--primary-gradient-start), var(--primary-gradient-end));
+  background-image: none;
+  background-color: var(--primary);
   color: var(--on-primary);
 }
 
 .ui-primary-action:hover:not(:disabled) {
-  filter: brightness(1.04);
+  background-color: var(--accent-hover, var(--primary));
   box-shadow: var(--interactive-shadow);
   color: var(--on-primary);
 }

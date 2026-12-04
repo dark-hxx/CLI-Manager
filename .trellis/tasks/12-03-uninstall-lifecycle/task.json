@@ -1,0 +1,15 @@
+{
+  "id": "uninstall-lifecycle",
+  "name": "uninstall-lifecycle",
+  "title": "Windows 卸载进程退出竞态与阶段诊断",
+  "status": "completed",
+  "dev_type": "backend",
+  "scope": "NSIS lifecycle hooks, process cleanup, isolated tests",
+  "createdAt": "2026-12-03",
+  "branch": "fix/uninstall-lifecycle-20261203",
+  "base_branch": "master",
+  "base_commit": "037a6bd3",
+  "targetVersion": "1.5.3",
+  "completedAt": "2026-12-03",
+  "verification": "16 isolated tests and strict architecture passed; no installed-app uninstall"
+}

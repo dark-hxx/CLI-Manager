@@ -25,7 +25,7 @@ use uuid::Uuid;
 const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(10);
 const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 const SESSION_RECHECK_INTERVAL: Duration = Duration::from_secs(60);
-const MAX_SOCKET_FRAME_BYTES: usize = 1024 * 1024;
+const MAX_SOCKET_FRAME_BYTES: usize = 4 * 1024 * 1024;
 const DEVICE_SEND_QUEUE: usize = 64;
 const MAX_WALLPAPER_BYTES: usize = 384 * 1024;
 const MAX_WALLPAPER_DIMENSION: u32 = 1024;
@@ -294,8 +294,14 @@ fn valid_terminal_command(command: &TerminalCommand) -> bool {
         TerminalCommand::Input { data, .. } => {
             !data.is_empty() && data.len() <= MAX_TERMINAL_DATA_BYTES
         }
-        TerminalCommand::Resize { cols, rows, .. } => {
-            (2..=500).contains(cols) && (1..=300).contains(rows)
+        TerminalCommand::Resize {
+            cols, rows, claim, ..
+        } => {
+            (2..=500).contains(cols)
+                && (1..=300).contains(rows)
+                && claim
+                    .as_deref()
+                    .is_none_or(|value| value == "web" || value == "desktop")
         }
         _ => true,
     }
@@ -764,7 +770,7 @@ async fn handle_device_socket(mut socket: WebSocket, state: AppState) {
                                     user_id: owner_id.to_string(),
                                     frame: BrowserSocketFrame::TerminalStatus {
                                         device_id: device_id.clone(), session_id, status: "error".into(), exit_code: None, control_mode: None,
-                                        cols: None, rows: None,
+                                        cols: None, rows: None, activity: None,
                                     },
                                 });
                             }
@@ -776,7 +782,7 @@ async fn handle_device_socket(mut socket: WebSocket, state: AppState) {
                             frame: BrowserSocketFrame::TerminalOutput { device_id: device_id.clone(), session_id, sequence, frames },
                         });
                     }
-                    DeviceToServerFrame::TerminalStatus { session_id, status, exit_code, control_mode, cols, rows } => {
+                    DeviceToServerFrame::TerminalStatus { session_id, status, exit_code, control_mode, cols, rows, activity } => {
                         let Some(owner_id) = user_id.as_deref() else { continue; };
                         let valid_control_mode = control_mode
                             .as_deref()
@@ -786,10 +792,18 @@ async fn handle_device_socket(mut socket: WebSocket, state: AppState) {
                             (Some(cols), Some(rows)) => (2..=500).contains(&cols) && (1..=300).contains(&rows),
                             _ => false,
                         };
-                        if session_id.is_empty() || session_id.len() > 128 || !valid_control_mode || !valid_geometry || !matches!(status.as_str(), "running" | "exited" | "error") { continue; }
+                        if session_id.is_empty()
+                            || session_id.len() > 128
+                            || !valid_control_mode
+                            || !valid_geometry
+                            || !valid_terminal_activity(activity.as_deref())
+                            || !matches!(status.as_str(), "running" | "exited" | "error")
+                        {
+                            continue;
+                        }
                         state.registry.broadcast_browser(crate::registry::BrowserBroadcast {
                             user_id: owner_id.to_string(),
-                            frame: BrowserSocketFrame::TerminalStatus { device_id: device_id.clone(), session_id, status, exit_code, control_mode, cols, rows },
+                            frame: BrowserSocketFrame::TerminalStatus { device_id: device_id.clone(), session_id, status, exit_code, control_mode, cols, rows, activity },
                         });
                     }
                     DeviceToServerFrame::OperationAccepted { operation_id } => {
@@ -1047,6 +1061,7 @@ fn validate_workspace_snapshot(
                 || !ids.insert(&terminal.session_id)
                 || terminal.title.len() > 512
                 || terminal.worktree_id.as_ref().is_some_and(|id| !is_opaque_id(id))
+                || terminal.cli_tool.as_ref().is_some_and(|tool| tool.len() > 64 || tool.chars().any(char::is_control))
         }) {
             return Err("invalid workspace terminals".to_string());
         }
@@ -1241,6 +1256,10 @@ where
     }
 }
 
+fn valid_terminal_activity(activity: Option<&str>) -> bool {
+    activity.is_none_or(|value| matches!(value, "idle" | "running" | "attention" | "done" | "failed"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1390,11 +1409,31 @@ mod tests {
             session_id: "terminal-1".into(),
             cols: 1,
             rows: 24,
+            claim: None,
         }));
         assert!(valid_terminal_command(&TerminalCommand::Resize {
             session_id: "terminal-1".into(),
             cols: 120,
             rows: 36,
+            claim: None,
+        }));
+        assert!(valid_terminal_command(&TerminalCommand::Resize {
+            session_id: "terminal-1".into(),
+            cols: 120,
+            rows: 36,
+            claim: Some("web".into()),
+        }));
+        assert!(valid_terminal_command(&TerminalCommand::Resize {
+            session_id: "terminal-1".into(),
+            cols: 120,
+            rows: 36,
+            claim: Some("desktop".into()),
+        }));
+        assert!(!valid_terminal_command(&TerminalCommand::Resize {
+            session_id: "terminal-1".into(),
+            cols: 120,
+            rows: 36,
+            claim: Some("other".into()),
         }));
     }
 
@@ -1439,7 +1478,7 @@ mod tests {
                 content: "actual transcript".into(), truncated: false,
             }],
             terminals: Some(vec![WorkspaceTerminalSummary {
-                session_id: "parent".into(), project_id: "project".into(), worktree_id: None, title: "Parent".into(),
+                session_id: "parent".into(), project_id: "project".into(), worktree_id: None, title: "Parent".into(), cli_tool: Some("codex".into()),
             }]),
             groups: vec![], projects: vec![], worktrees: vec![], updated_at: 1,
         };
@@ -1456,6 +1495,16 @@ mod tests {
         let agent = snapshot.subagents[0].clone();
         snapshot.subagents = (0..5).map(|index| WorkspaceSubagentSummary { session_id: format!("child-{index}"), ..agent.clone() }).collect();
         assert!(validate_workspace_snapshot(&snapshot).is_err());
+    }
+
+    #[test]
+    fn terminal_activity_validation_accepts_known_states_only() {
+        for valid in [None, Some("idle"), Some("running"), Some("attention"), Some("done"), Some("failed")] {
+            assert!(valid_terminal_activity(valid));
+        }
+        for invalid in [Some(""), Some("busy"), Some("error"), Some("running\n")] {
+            assert!(!valid_terminal_activity(invalid));
+        }
     }
 
 }

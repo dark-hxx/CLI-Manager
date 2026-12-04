@@ -53,3 +53,70 @@ export function preparePaste(text: string, bracketed: boolean): string {
   const safe = text.replace(/\x1b\[20[01]~/g, "");
   return bracketed ? `\x1b[200~${safe}\x1b[201~` : safe;
 }
+
+const IMAGE_EXTENSION = /\.(png|jpe?g|webp|gif|bmp)$/i;
+
+export function isImageFile(file: Pick<File, "type" | "name"> | null | undefined): file is File {
+  return Boolean(file && (file.type.startsWith("image/") || IMAGE_EXTENSION.test(file.name)));
+}
+
+function isAnyFile(file: File | null | undefined): file is File {
+  return Boolean(file);
+}
+
+function collectClipboardFiles(
+  clipboard: { items?: ArrayLike<{ kind?: string; type?: string; getAsFile?: () => File | null }>; files?: ArrayLike<File> } | null | undefined,
+  accept: (file: File | null | undefined) => file is File,
+): File[] {
+  if (!clipboard) return [];
+  const fromItems: File[] = [];
+  if (clipboard.items) {
+    for (let index = 0; index < clipboard.items.length; index += 1) {
+      const item = clipboard.items[index];
+      if (!item || item.kind !== "file") continue;
+      const file = item.getAsFile?.() ?? null;
+      if (accept(file)) fromItems.push(file);
+    }
+  }
+  if (fromItems.length > 0) return fromItems;
+  const fromFiles: File[] = [];
+  if (clipboard.files) {
+    for (let index = 0; index < clipboard.files.length; index += 1) {
+      const file = clipboard.files[index];
+      if (accept(file)) fromFiles.push(file);
+    }
+  }
+  return fromFiles;
+}
+
+/** Extract clipboard files without duplicating items that browsers also expose in `files`. */
+export function clipboardFiles(
+  clipboard: { items?: ArrayLike<{ kind?: string; type?: string; getAsFile?: () => File | null }>; files?: ArrayLike<File> } | null | undefined,
+): File[] {
+  return collectClipboardFiles(clipboard, isAnyFile);
+}
+
+/** Extract clipboard image files without duplicating items that browsers also expose in `files`. */
+export function clipboardImageFiles(
+  clipboard: { items?: ArrayLike<{ kind?: string; type?: string; getAsFile?: () => File | null }>; files?: ArrayLike<File> } | null | undefined,
+): File[] {
+  return collectClipboardFiles(clipboard, isImageFile);
+}
+
+/** Insert an uploaded attachment token at the caret, spacing adjacent non-whitespace cleanly. */
+export function insertAttachmentText(
+  draft: string,
+  caret: readonly [number, number],
+  insertion: string,
+  limit: number,
+): { text: string; caret: number } | null {
+  const start = Math.max(0, Math.min(draft.length, caret[0]));
+  const end = Math.max(start, Math.min(draft.length, caret[1]));
+  const before = draft.slice(0, start);
+  const after = draft.slice(end);
+  const lead = before.length > 0 && !/\s$/.test(before) ? " " : "";
+  const trail = after.length > 0 && !/^\s/.test(after) ? " " : "";
+  const text = `${before}${lead}${insertion}${trail}${after}`;
+  if (text.length > limit) return null;
+  return { text, caret: before.length + lead.length + insertion.length };
+}

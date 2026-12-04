@@ -35,14 +35,20 @@ test("older pages preserve stable source message identity and bound output", () 
   assert.equal(older.messages.at(-1).text, "message 64");
   assert.notEqual(older.messages.at(-1).id, tail.messages[0].id);
 });
-test("truncating text at the wire budget must not split a surrogate pair", () => {
+test("truncating tool parts at the wire budget must not split a surrogate pair while answers stay full", () => {
   const text = "a".repeat(3999) + "🚀" + " remainder";
   const page = terminalTranscriptPage(session, { ...detail, messages: [
-    { role: "assistant", parts: [{ kind: "text", content: text }] },
-  ] });
-  assert.equal(page.messages[0].text.isWellFormed(), true, "Rust JSON decoding rejects a lone surrogate");
-  assert.equal(page.messages[0].text, "a".repeat(3999));
-  assert.equal(page.messages[0].truncated, true);
+    { role: "assistant", parts: [
+      { kind: "tool_call", content: text, tool_name: "Bash", call_id: "c1" },
+      { kind: "text", content: text },
+    ] },
+  ] }, undefined, true);
+  assert.equal(page.messages[0].text, text);
+  assert.equal(page.messages[0].truncated, false);
+  const toolPart = page.messages[0].parts.find((p) => p.kind === "tool_call");
+  assert.equal(toolPart.text.isWellFormed(), true, "Rust JSON decoding rejects a lone surrogate");
+  assert.equal(toolPart.text, "a".repeat(3999));
+  assert.equal(toolPart.truncated, true);
 });
 
 test("opt-in exports tool/thought blocks with identity, omitting system and unknown data", () => {
@@ -99,8 +105,29 @@ test("verbose activity cannot consume the ordinary answer's reserved budget", ()
     ...Array.from({ length: 50 }, () => ({ kind: "tool_call", content: "x".repeat(4000) })),
     { kind: "text", content: "Final answer" },
   ] }] }, undefined, true);
-  assert.equal(page.messages[0].parts.at(-1).text, "Final answer");
+  assert.equal(page.messages[0].text, "Final answer");
+  assert.equal(page.messages[0].parts.at(-1).kind, "text");
+  assert.equal(page.messages[0].parts.at(-1).text, "");
   assert.equal(page.messages[0].partsTruncated, true);
+});
+
+test("long answers are never truncated and single messages exceeding PAGE_BYTES do not stall pagination", () => {
+  const hugeAnswer = "长文本回答🚀".repeat(120_000); // > 512 KiB
+  const page = terminalTranscriptPage(session, { ...detail, messages: [
+    { role: "user", parts: [{ kind: "text", content: "Explain everything" }] },
+    { role: "assistant", parts: [{ kind: "text", content: hugeAnswer }] },
+  ] }, undefined, true);
+  assert.equal(page.start, 1);
+  assert.equal(page.messages.length, 1);
+  assert.equal(page.messages[0].truncated, false);
+  assert.equal(page.messages[0].text, hugeAnswer);
+  assert.equal(page.messages[0].parts[0].text, "");
+  const older = terminalTranscriptPage(session, { ...detail, messages: [
+    { role: "user", parts: [{ kind: "text", content: "Explain everything" }] },
+    { role: "assistant", parts: [{ kind: "text", content: hugeAnswer }] },
+  ] }, page.start, true);
+  assert.equal(older.start, 0);
+  assert.equal(older.messages[0].text, "Explain everything");
 });
 
 test("oversized display metadata cannot stall pagination at an unexportable message", () => {
@@ -111,4 +138,16 @@ test("oversized display metadata cannot stall pagination at an unexportable mess
   assert.equal(page.messages[0].text, "Answer");
   assert.equal(page.messages[0].model.length, 256);
   assert.equal(page.messages[0].at, undefined);
+});
+
+test("explicit system recap parts pass through while ordinary system prompts stay omitted", () => {
+  const page = terminalTranscriptPage(session, { ...detail, messages: [
+    { role: "system", content: "secret system prompt" },
+    { role: "system", content: "ignored", parts: [{ kind: "text", content: "secret system text" }] },
+    { role: "system", timestamp: "2026-12-03T09:04:38Z", content: "summary", parts: [{ kind: "recap", content: "已完成梳理。" }] },
+  ] }, undefined, true);
+  assert.equal(page.messages.length, 1);
+  assert.equal(page.messages[0].role, "system");
+  assert.equal(page.messages[0].text, "已完成梳理。");
+  assert.equal(page.messages[0].parts[0].kind, "recap");
 });

@@ -167,6 +167,8 @@ fn scan_native_session(
     // 与 stats 的 seen_usage_keys 分开，避免消息侧先插入 key 污染 stats 的去重判断。
     let mut messages: Vec<HistoryMessage> = Vec::new();
     let mut msg_seen_usage_keys: HashSet<String> = HashSet::new();
+    let mut display_base_model: Option<String> = None;
+    let mut display_effort: Option<String> = None;
 
     for (physical_line_index, line) in BufReader::with_capacity(READ_BUF_CAPACITY, file)
         .lines()
@@ -194,12 +196,25 @@ fn scan_native_session(
         }
 
         let line_reasoning_effort = extract_reasoning_effort(&value);
-        // model 先于消息解析更新：既供 stats 归因，也供消息 model 回填（assistant 行常不带 model）。
-        let line_model = extract_model(&value)
-            .filter(|model| !is_synthetic_model(model))
-            .map(|model| {
-                qualify_model_with_reasoning_effort(model, line_reasoning_effort.as_deref())
-            });
+        let raw_line_model = extract_model(&value).filter(|model| !is_synthetic_model(model));
+        if let Some(raw_model) = &raw_line_model {
+            let (base, embedded) = super::live_transcript_reader::split_parenthesized_effort(raw_model);
+            if !base.is_empty() {
+                display_base_model = Some(base.to_string());
+            }
+            if let Some(effort) = line_reasoning_effort.clone().or(embedded) {
+                display_effort = Some(effort);
+            } else if value.get("type").and_then(Value::as_str) == Some("turn_context") {
+                display_effort = None;
+            }
+        } else if let Some(effort) = &line_reasoning_effort {
+            display_effort = Some(effort.clone());
+        }
+        // model 先于消息解析更新：stats 归因仍走 qualify_model_with_reasoning_effort，
+        // 消息展示回填保留实时运行时模型与思考强度以与 live_transcript 保持一致。
+        let line_model = raw_line_model.map(|model| {
+            qualify_model_with_reasoning_effort(model, line_reasoning_effort.as_deref())
+        });
         if let Some(model) = &line_model {
             *model_hits.entry(model.clone()).or_insert(0) += 1;
             current_model = Some(model.clone());
@@ -223,8 +238,31 @@ fn scan_native_session(
                 first_user_message = title_candidate;
             }
             if collect_messages {
-                if msg.model.is_none() && msg.role == "assistant" {
-                    msg.model = current_model.clone();
+                if msg.role == "assistant" {
+                    let runtime_model = display_base_model.as_deref().map(|base| {
+                        match display_effort
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            Some(effort) if !base.contains('(') => format!("{base}({effort})"),
+                            _ => base.to_string(),
+                        }
+                    });
+                    if msg.model.is_none() {
+                        msg.model = runtime_model.or_else(|| current_model.clone());
+                    } else if let Some(existing) = &msg.model {
+                        if !existing.contains('(') {
+                            if let Some(effort) = &display_effort {
+                                if display_base_model
+                                    .as_deref()
+                                    .is_some_and(|base| base.eq_ignore_ascii_case(existing))
+                                {
+                                    msg.model = Some(format!("{existing}({effort})"));
+                                }
+                            }
+                        }
+                    }
                 }
                 // 重复 usage 行（同 message.id|requestId）保留消息但清空 token，避免前端逐消息求和虚高。
                 if let Some(key) = extract_usage_dedup_key(&value) {
@@ -392,6 +430,7 @@ fn scan_native_session(
             reasoning_effort,
             token_trend,
             usage_events,
+            deferred_usage: None,
             tool_call_count,
             mcp_calls,
             skill_calls,

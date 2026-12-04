@@ -20,6 +20,9 @@ use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Error as WsError, Message, WebSocket};
 use uuid::Uuid;
 
+#[path = "web_device_attachments.rs"]
+mod attachments;
+
 use crate::shell_resolver::silent_command;
 
 const PROFILE_FILE_NAME: &str = "web-device.json";
@@ -141,6 +144,8 @@ pub struct TerminalStatusRequest {
     pub control_mode: Option<String>,
     pub cols: Option<u16>,
     pub rows: Option<u16>,
+    #[serde(default)]
+    pub activity: Option<String>,
 }
 
 #[derive(Default)]
@@ -627,13 +632,16 @@ fn send_frame(socket: &mut DeviceSocket, frame: &DeviceToServerFrame) -> Result<
         .map_err(|err| format!("send web device frame failed: {err}"))
 }
 
-fn default_capabilities() -> Vec<String> {
+pub(crate) fn default_capabilities() -> Vec<String> {
     vec![
         "history.snapshot".to_string(),
         "conversation".to_string(),
         "terminal.transcript".to_string(),
         "terminal.transcript.incremental".to_string(),
         "terminal.skills".to_string(),
+        "terminal.models".to_string(),
+        "terminal.read_attachment".to_string(),
+        "terminal.attach_file".to_string(),
         "conversation.start".to_string(),
         "conversation.prompt".to_string(),
         "terminal.stream".to_string(),
@@ -678,7 +686,7 @@ fn new_profile(
     })
 }
 
-fn profile_path() -> Result<PathBuf, String> {
+pub(crate) fn profile_path() -> Result<PathBuf, String> {
     Ok(crate::app_paths::cli_manager_data_dir()?.join(profile_file_name()))
 }
 
@@ -690,7 +698,7 @@ fn profile_file_name() -> &'static str {
     }
 }
 
-fn client_kind() -> &'static str {
+pub(crate) fn client_kind() -> &'static str {
     if cfg!(debug_assertions) {
         "development"
     } else {
@@ -698,7 +706,7 @@ fn client_kind() -> &'static str {
     }
 }
 
-fn load_profile() -> Result<Option<WebDeviceProfile>, String> {
+pub(crate) fn load_profile() -> Result<Option<WebDeviceProfile>, String> {
     let path = profile_path()?;
     if !path.exists() {
         return Ok(None);
@@ -715,7 +723,7 @@ fn load_profile() -> Result<Option<WebDeviceProfile>, String> {
     Ok(Some(profile))
 }
 
-fn save_profile_file(profile: &WebDeviceProfile) -> Result<(), String> {
+pub(crate) fn save_profile_file(profile: &WebDeviceProfile) -> Result<(), String> {
     validate_profile(profile)?;
     let path = profile_path()?;
     let raw = serde_json::to_vec_pretty(profile)
@@ -774,7 +782,7 @@ fn normalize_server_url(raw: &str) -> Result<String, String> {
     crate::web_daemon::normalize_device_url(raw, false)
 }
 
-fn is_loopback_host(host: &str) -> bool {
+pub(crate) fn is_loopback_host(host: &str) -> bool {
     host.eq_ignore_ascii_case("localhost")
         || host
             .trim_start_matches('[')
@@ -784,7 +792,7 @@ fn is_loopback_host(host: &str) -> bool {
             .unwrap_or(false)
 }
 
-fn token_account(device_id: &str) -> String {
+pub(crate) fn token_account(device_id: &str) -> String {
     format!("{TOKEN_ACCOUNT_PREFIX}{device_id}")
 }
 
@@ -1539,6 +1547,14 @@ pub(crate) fn publish_transcript_change(app: &AppHandle, session_id: &str) -> Re
     daemon_call::<()>(crate::web_daemon::Request::TranscriptChanged { session_id: session_id.into() })
 }
 
+#[tauri::command]
+pub async fn web_device_download_staged_attachment(
+    upload_id: String,
+    file_name: String,
+) -> Result<attachments::StagedAttachmentResult, String> {
+    attachments::download_staged_attachment(upload_id, file_name).await
+}
+
 pub(crate) fn web_device_terminal_status_blocking(
     manager: WebDeviceManager,
     request: TerminalStatusRequest,
@@ -1550,6 +1566,7 @@ pub(crate) fn web_device_terminal_status_blocking(
         control_mode: request.control_mode.clone(),
         cols: request.cols,
         rows: request.rows,
+        activity: request.activity.clone(),
     };
     if manager
         .runtime
@@ -1566,6 +1583,7 @@ pub(crate) fn web_device_terminal_status_blocking(
         control_mode: request.control_mode,
         cols: request.cols,
         rows: request.rows,
+        activity: request.activity,
     })
 }
 

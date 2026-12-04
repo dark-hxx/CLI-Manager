@@ -34,9 +34,12 @@ export function hasConfiguredCliTool(project: Pick<Project, "cli_tool">): boolea
   return cliTool.length > 0 && !UNCONFIGURED_CLI_TOOL_VALUES.has(cliTool);
 }
 
+const CODEX_TOOL_PATTERN = /(?:^|[\s"'&;|()/\\])codex(?:\.(?:cmd|exe|bat|ps1))?(?:$|[\s"'&;|()])/i;
+
 export function getProviderSwitchAppType(project: Pick<Project, "cli_tool">): ProviderSwitchAppType | null {
   const cliTool = project.cli_tool.trim().toLowerCase();
-  if (cliTool === "codex") return "codex";
+  if (!cliTool) return null;
+  if (cliTool === "codex" || CODEX_TOOL_PATTERN.test(cliTool)) return "codex";
   if (cliTool.includes("claude")) return "claude";
   if (cliTool.includes("grok")) return "grokbuild";
   return null;

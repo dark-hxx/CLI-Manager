@@ -18,8 +18,15 @@
   border-color: var(--mantine-color-dimmed);
 }
 .mcp-editor .mantine-Input-input:not([data-error]):focus-within {
-  border-color: var(--mantine-primary-color-filled);
-  box-shadow: 0 0 0 2px var(--mantine-primary-color-light);
+  --input-bd-focus: var(--mantine-color-default-border);
+  border-color: var(--mantine-color-default-border);
+  outline: none;
+  box-shadow: none;
+}
+.mcp-editor :where(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), textarea, select):focus,
+.mcp-editor :where(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), textarea, select):focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
 }
 .mcp-editor-toolbar { display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
 .mcp-editor .mcp-editor-view { min-width: 180px; border-radius: 8px; }

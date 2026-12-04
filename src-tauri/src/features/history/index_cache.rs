@@ -1,7 +1,7 @@
 use super::{
     apply_codex_thread_name, apply_cursor_metadata_to_computation, catalog,
     codex_thread_name_index, collect_session_files_with_force, cursor_metadata_from_path, excerpt,
-    get_or_scan_session_project, get_stats_aggregation_cache, get_stats_daily_index_cache,
+    get_or_scan_session_project, get_stats_aggregation_cache,
     grok_string_by_paths, grok_summary_value, is_codex_rollout_session_path, is_jsonl, kimi,
     looks_like_antigravity_transcript_file, looks_like_copilot_events_file,
     looks_like_cursor_agent_transcript_file, looks_like_grok_updates_file,
@@ -25,6 +25,14 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 // A single index is shared by background sync and interactive statistics.
 static HISTORY_INDEX_REFRESH_LOCK: Mutex<()> = Mutex::new(());
+
+#[path = "index_summary.rs"]
+mod summary;
+pub(super) use summary::{compact_index_stats, hydrate_index_entry_stats, index_usage_may_overlap,
+    rescan_changed_index_entry};
+#[path = "index_archive.rs"]
+mod archive;
+pub(super) use archive::visit_archived_index_entries;
 
 #[cfg(test)]
 #[path = "tests/index_memory.rs"]
@@ -70,12 +78,9 @@ pub(crate) fn invalidate_history_caches() {
     clear_persisted_history_index();
 }
 
-// 尽力清除聚合统计与每日事实缓存。
+// 清除已经完成的统计响应缓存。
 pub(crate) fn invalidate_history_stats_caches() {
     if let Ok(mut cache) = get_stats_aggregation_cache().lock() {
-        cache.entries.clear();
-    }
-    if let Ok(mut cache) = get_stats_daily_index_cache().lock() {
         cache.entries.clear();
     }
 }
@@ -91,8 +96,10 @@ pub(crate) fn invalidate_history_stats_caches() {
 // 17：Antigravity CLI 解析 PLANNER_RESPONSE Token/模型/趋势，并用 conversation_summaries.db 映射工作区；
 // 另一分支同版本修复 Claude 本地命令注入块标题，带参斜杠命令显示为 "/命令 参数"。
 // 18：合并两条分支的解析修复，使任一旧快照都重新计算。
-pub(super) const HISTORY_INDEX_CACHE_VERSION: u32 = 18;
-pub(super) const HISTORY_INDEX_CACHE_FILE: &str = "history-index-cache.json";
+// v19 keeps the v18 parser semantics, but persists summaries instead of two full event vectors.
+pub(super) const HISTORY_INDEX_CACHE_VERSION: u32 = 19;
+pub(super) const HISTORY_INDEX_CACHE_FILE: &str = "history-index-summary.json";
+const V18_ARCHIVE_FILE: &str = "history-index-cache.json";
 
 pub(super) static HISTORY_INDEX_CACHE_DIR: OnceLock<PathBuf> = OnceLock::new();
 pub(super) static HISTORY_INDEX_DISK_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -105,6 +112,7 @@ pub(super) struct PersistedHistoryIndex {
     pub(super) version: u32,
     pub(super) roots_key: String,
     pub(super) generation: u64,
+    #[serde(deserialize_with = "summary::read_summary_entries")]
     pub(super) entries: Vec<HistoryIndexEntry>,
 }
 
@@ -149,19 +157,35 @@ pub(super) fn set_persisted_generation(roots_key: &str, generation: u64) {
 // 读取并校验持久化索引版本与根目录键，返回标为过期的可复用快照。
 pub(super) fn load_persisted_history_index(roots: &HistoryRoots) -> Option<HistorySessionIndex> {
     let path = history_index_cache_file()?;
-    let persisted: PersistedHistoryIndex = {
-        let _guard = history_index_disk_lock().lock().ok()?;
-        read_persisted_index(&path)?
-    };
-    if persisted.version != HISTORY_INDEX_CACHE_VERSION {
+    let _guard = history_index_disk_lock().lock().ok()?;
+    load_summary_at(&path, roots)
+}
+
+fn load_summary_at(path: &Path, roots: &HistoryRoots) -> Option<HistorySessionIndex> {
+    // Keep the last v18 cache in place. It may be the only remaining copy of an
+    // offline source's events. Never copy or rewrite it during normal refreshes.
+    let migrating = !path.exists();
+    let source = if migrating { path.with_file_name(V18_ARCHIVE_FILE) } else { path.to_owned() };
+    let mut persisted = read_persisted_index(&source)?;
+    let expected_version = if migrating { 18 } else { HISTORY_INDEX_CACHE_VERSION };
+    if persisted.version != expected_version {
         return None;
     }
     let roots_key = roots.cache_key();
     if persisted.roots_key != roots_key {
         return None;
     }
+    if !migrating {
+        set_persisted_generation(&roots_key, persisted.generation);
+    } else {
+        persisted.version = HISTORY_INDEX_CACHE_VERSION;
+        // The untouched v18 archive also allows recovery after a failed first migration.
+        match write_persisted_index(path, &persisted) {
+            Ok(()) => set_persisted_generation(&roots_key, persisted.generation),
+            Err(err) => warn!("history index summary migration deferred: {err}"),
+        }
+    }
     let entries = persisted.entries;
-    set_persisted_generation(&roots_key, persisted.generation);
     Some(HistorySessionIndex {
         roots: roots.clone(),
         entries,
@@ -225,6 +249,8 @@ pub(super) fn clear_persisted_history_index() {
     }
     if let Some(path) = history_index_cache_file() {
         let _guard = history_index_disk_lock().lock();
+        // Explicit invalidation (including deletion/edit) must not revive old entries.
+        let _ = std::fs::remove_file(path.with_file_name(V18_ARCHIVE_FILE));
         let _ = std::fs::remove_file(&path);
     }
 }
@@ -372,6 +398,7 @@ pub(super) fn build_history_index(
                         fingerprint.created_at,
                         fingerprint.updated_at,
                     );
+                    compact_index_stats(Arc::make_mut(&mut computed.stats));
                     apply_codex_thread_name(file_ref, &codex_thread_names, &mut computed);
                     let entry = HistoryIndexEntry {
                         file_ref: file_ref.clone(),

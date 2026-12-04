@@ -39,6 +39,7 @@ fn config() -> Config {
         cookie_secure: false,
         trusted_network: false,
         allowed_origin: None,
+        local_auto_pair: None,
     }
 }
 
@@ -327,5 +328,194 @@ async fn valid_cookie_reads_do_not_wait_for_a_writer_and_invalid_scopes_still_fa
     .await
     .unwrap();
     assert_eq!(desktop_seen, None);
+    cleanup(storage, path).await;
+}
+
+#[tokio::test]
+async fn ensure_local_device_paired_creates_and_is_idempotent() {
+    let (storage, path) = test_storage().await;
+    storage
+        .configure_admin("admin", "test-initial", true)
+        .await
+        .unwrap();
+    let token_hash_1 = auth::hash_secret("local-token-1");
+    let pair = cli_manager_web_server::config::LocalAutoPair {
+        device_id: "local-client-1".into(),
+        machine_id: "machine-a".into(),
+        client_kind: "release".into(),
+        name: "My Desktop".into(),
+        platform: "windows".into(),
+        app_version: "1.5.4".into(),
+        device_token_hash: token_hash_1.clone(),
+    };
+    storage.ensure_local_device_paired(&pair).await.unwrap();
+    assert!(storage
+        .verify_device_token("local-client-1", &token_hash_1)
+        .await
+        .unwrap());
+    let first_paired_at: Option<i64> =
+        sqlx::query_scalar("SELECT paired_at FROM devices WHERE id = 'local-client-1'")
+            .fetch_one(storage.pool())
+            .await
+            .unwrap();
+    assert!(first_paired_at.is_some());
+
+    // Seed workspace snapshot to verify idempotent re-run preserves existing state.
+    sqlx::query("UPDATE devices SET workspace_snapshot_json = '{\"groups\":[]}' WHERE id = 'local-client-1'")
+        .execute(storage.pool())
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    storage.ensure_local_device_paired(&pair).await.unwrap();
+    let (second_paired_at, snapshot): (Option<i64>, Option<String>) = sqlx::query_as(
+        "SELECT paired_at, workspace_snapshot_json FROM devices WHERE id = 'local-client-1'",
+    )
+    .fetch_one(storage.pool())
+    .await
+    .unwrap();
+    assert_eq!(second_paired_at, first_paired_at);
+    assert_eq!(snapshot.as_deref(), Some("{\"groups\":[]}"));
+
+    // Token hash change reconciles cleanly without dropping the device row.
+    let token_hash_2 = auth::hash_secret("local-token-2");
+    let rotated = cli_manager_web_server::config::LocalAutoPair {
+        device_token_hash: token_hash_2.clone(),
+        ..pair
+    };
+    storage.ensure_local_device_paired(&rotated).await.unwrap();
+    assert!(!storage
+        .verify_device_token("local-client-1", &token_hash_1)
+        .await
+        .unwrap());
+    assert!(storage
+        .verify_device_token("local-client-1", &token_hash_2)
+        .await
+        .unwrap());
+    cleanup(storage, path).await;
+}
+
+#[tokio::test]
+async fn ensure_local_device_paired_isolates_dev_and_release_client_ids() {
+    let (storage, path) = test_storage().await;
+    storage
+        .configure_admin("admin", "test-initial", true)
+        .await
+        .unwrap();
+    let release_pair = cli_manager_web_server::config::LocalAutoPair {
+        device_id: "release-client".into(),
+        machine_id: "shared-machine".into(),
+        client_kind: "release".into(),
+        name: "Desktop".into(),
+        platform: "windows".into(),
+        app_version: "1.5.4".into(),
+        device_token_hash: auth::hash_secret("release-token"),
+    };
+    let dev_pair = cli_manager_web_server::config::LocalAutoPair {
+        device_id: "dev-client".into(),
+        machine_id: "shared-machine".into(),
+        client_kind: "development".into(),
+        name: "Desktop".into(),
+        platform: "windows".into(),
+        app_version: "1.5.4".into(),
+        device_token_hash: auth::hash_secret("dev-token"),
+    };
+    storage.ensure_local_device_paired(&release_pair).await.unwrap();
+    storage.ensure_local_device_paired(&dev_pair).await.unwrap();
+
+    assert!(storage
+        .verify_device_token("release-client", &release_pair.device_token_hash)
+        .await
+        .unwrap());
+    assert!(storage
+        .verify_device_token("dev-client", &dev_pair.device_token_hash)
+        .await
+        .unwrap());
+    assert!(!storage
+        .verify_device_token("release-client", &dev_pair.device_token_hash)
+        .await
+        .unwrap());
+    cleanup(storage, path).await;
+}
+
+#[tokio::test]
+async fn auth_status_exposes_trusted_network_only_when_authenticated() {
+    let (storage, path) = test_storage().await;
+    storage
+        .configure_admin("admin", "test-initial", true)
+        .await
+        .unwrap();
+    let mut cfg = config();
+    cfg.trusted_network = true;
+    let router = build_router(AppState::new(cfg, storage.clone())).unwrap();
+
+    // Unauthenticated /api/auth/status must NEVER leak trusted_network = true.
+    let unauth_resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/auth/status")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unauth_resp.status(), StatusCode::OK);
+    let unauth_bytes = axum::body::to_bytes(unauth_resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let unauth_json: serde_json::Value = serde_json::from_slice(&unauth_bytes).unwrap();
+    assert_eq!(unauth_json["authenticated"], false);
+    assert_eq!(unauth_json["trustedNetwork"], false);
+
+    // Authenticated login + /api/auth/status exposes trustedNetwork = true.
+    let login_resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::HOST, "localhost")
+                .header(header::ORIGIN, "http://localhost")
+                .body(Body::from(
+                    serde_json::json!({ "username": "admin", "password": "test-initial" })
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(login_resp.status(), StatusCode::OK);
+    let cookie = login_resp.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let login_bytes = axum::body::to_bytes(login_resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let login_json: serde_json::Value = serde_json::from_slice(&login_bytes).unwrap();
+    assert_eq!(login_json["trustedNetwork"], true);
+
+    let auth_resp = router
+        .oneshot(
+            Request::builder()
+                .uri("/api/auth/status")
+                .header(header::COOKIE, cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(auth_resp.status(), StatusCode::OK);
+    let auth_bytes = axum::body::to_bytes(auth_resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let auth_json: serde_json::Value = serde_json::from_slice(&auth_bytes).unwrap();
+    assert_eq!(auth_json["authenticated"], true);
+    assert_eq!(auth_json["trustedNetwork"], true);
+
     cleanup(storage, path).await;
 }

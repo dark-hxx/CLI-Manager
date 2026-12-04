@@ -62,6 +62,7 @@ pub(crate) fn parse_message(value: &Value) -> Option<HistoryMessage> {
                     content: content.clone(),
                     tool_name: None,
                     call_id: None,
+                    is_error: false,
                 }],
                 content,
                 timestamp: extract_timestamp(value),
@@ -74,9 +75,66 @@ pub(crate) fn parse_message(value: &Value) -> Option<HistoryMessage> {
                 editable: false,
                 editable_text: None,
             });
+        } else if root_type == "event_msg" {
+            let payload = value.get("payload");
+            if payload
+                .and_then(|v| v.get("type"))
+                .and_then(Value::as_str)
+                == Some("turn_aborted")
+            {
+                let reason = payload
+                    .and_then(|v| v.get("reason"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("interrupted");
+                let content = format!("<turn_aborted>{reason}</turn_aborted>");
+                return Some(HistoryMessage {
+                    role: "user".to_string(),
+                    parts: vec![HistoryMessagePart {
+                        kind: "text".to_string(),
+                        content: content.clone(),
+                        tool_name: None,
+                        call_id: None,
+                        is_error: false,
+                    }],
+                    content,
+                    timestamp: extract_timestamp(value),
+                    model: None,
+                    input_tokens: None,
+                    output_tokens: None,
+                    cache_creation_tokens: None,
+                    cache_read_tokens: None,
+                    line_index: None,
+                    editable: false,
+                    editable_text: None,
+                });
+            }
+            return None;
         } else if matches!(
             root_type,
-            "event_msg" | "turn_context" | "session_meta" | "system" | "summary"
+            "turn_context"
+                | "session_meta"
+                | "system"
+                | "summary"
+                | "api-request"
+                | "api-request-blob"
+                | "api-request-shape"
+                | "attachment"
+                | "last-prompt"
+                | "mode"
+                | "permission-mode"
+                | "atis-latch"
+                | "tools-used"
+                | "queue-operation"
+                | "file-history-delta"
+                | "cost-state"
+                | "progress"
+                | "custom-title"
+                | "agent-name"
+                | "pr-link"
+                | "compact_boundary"
+                | "microcompact_boundary"
         ) {
             return None;
         }
@@ -514,7 +572,7 @@ pub(super) fn extract_role(value: &Value) -> Option<String> {
     None
 }
 
-// 按首行及已知上下文标签启发式识别注入提示正文。
+// 按首行及锚定前缀标签识别注入提示正文，避免普通用户正文提及标签时被误判为系统消息。
 pub(super) fn is_injected_prompt_content(content: &str) -> bool {
     let trimmed = content.trim_start();
     let lower = trimmed.to_lowercase();
@@ -527,15 +585,18 @@ pub(super) fn is_injected_prompt_content(content: &str) -> bool {
     is_injected_prompt_title_line(first_line)
         || first_line.starts_with("base directory for this skill:")
         || first_line.starts_with("base directory for this skill ")
+        || first_line == "available skills"
+        || first_line.starts_with("available skills:")
         || lower.starts_with("<system-reminder")
         || lower.starts_with("<codex_internal_context")
         || lower.starts_with("<session-context")
-        || lower.contains("<skills_instructions")
-        || lower.contains("<permissions instructions")
-        || lower.contains("<environment_context>")
-        || lower.contains("<collaboration_mode>")
-        || lower.contains("<workflow-state:")
-        || lower.contains("### available skills")
+        || lower.starts_with("<skills_instructions")
+        || lower.starts_with("<permissions instructions")
+        || lower.starts_with("<environment_context>")
+        || lower.starts_with("<environment_context ")
+        || lower.starts_with("<collaboration_mode>")
+        || lower.starts_with("<collaboration_mode ")
+        || lower.starts_with("<workflow-state:")
 }
 
 // 先识别注入系统内容，再依据消息角色选择默认分块类型。
@@ -558,6 +619,7 @@ pub(super) fn fallback_history_message_part(role: &str, content: &str) -> Histor
         content: content.to_string(),
         tool_name: None,
         call_id: None,
+        is_error: false,
     }
 }
 
@@ -663,6 +725,15 @@ pub(super) fn extract_message_part_content(value: &Value) -> Option<String> {
     .filter(|content| !content.is_empty())
 }
 
+// 提取工具结果块上的显式错误标记（Claude is_error / 兼容 isError）。
+pub(super) fn message_part_is_error(value: &Value) -> bool {
+    value
+        .get("is_error")
+        .or_else(|| value.get("isError"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
 // 将内容数组或单值转换为分类分块，无法提取时使用扁平正文回退。
 pub(super) fn extract_message_parts(
     value: &Value,
@@ -674,11 +745,13 @@ pub(super) fn extract_message_parts(
         .and_then(|message| message.get("content"))
         .or_else(|| value.get("content"));
     let Some(content_value) = content_value else {
+        let kind = message_part_kind(value, role, flat_content);
         return vec![HistoryMessagePart {
-            kind: message_part_kind(value, role, flat_content).to_string(),
+            kind: kind.to_string(),
             content: flat_content.to_string(),
             tool_name: message_part_tool_name(value),
             call_id: message_part_call_id(value),
+            is_error: kind == "tool_result" && message_part_is_error(value),
         }];
     };
 
@@ -690,11 +763,13 @@ pub(super) fn extract_message_parts(
         .into_iter()
         .filter_map(|part| {
             let content = extract_message_part_content(part)?;
+            let kind = message_part_kind(part, role, &content);
             Some(HistoryMessagePart {
-                kind: message_part_kind(part, role, &content).to_string(),
+                kind: kind.to_string(),
                 content,
                 tool_name: message_part_tool_name(part),
                 call_id: message_part_call_id(part),
+                is_error: kind == "tool_result" && message_part_is_error(part),
             })
         })
         .collect();

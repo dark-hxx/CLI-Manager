@@ -3,8 +3,18 @@
    命令輸出與原生終端一樣固定用深色底。 */
 
 /* 搜尋列在對話上方，內容往下讓；捲動區要 relative，標示色塊才能跟著內容捲動。 */
-.tap-chat-wrap { display: flex; flex-direction: column; --diff-add: var(--success); --diff-del: var(--danger); }
-:root[data-theme="dark"] .tap-chat-wrap { --diff-add: oklch(.78 .15 150); --diff-del: oklch(.74 .16 24); }
+.tap-chat-wrap {
+  display: flex; flex-direction: column; --diff-add: var(--success); --diff-del: var(--danger);
+  --prompt-bg: #fff6f2;
+  --prompt-border: color-mix(in oklch, var(--brand) 18%, var(--border));
+  --process-bg: var(--surface);
+}
+:root[data-theme="dark"] .tap-chat-wrap {
+  --diff-add: oklch(.78 .15 150); --diff-del: oklch(.74 .16 24);
+  --prompt-bg: color-mix(in oklch, var(--brand) 9%, var(--muted));
+  --prompt-border: color-mix(in oklch, var(--brand) 22%, var(--border-strong));
+  --process-bg: var(--surface);
+}
 .tap-chat-wrap > .tap-chat { position: relative; flex: 1; min-height: 0; height: auto; }
 /* 對話裡的增刪行數跟差異用同一組顏色；深色時調亮，數字才讀得清楚。 */
 .tap-chat-wrap .tap-add { color: var(--diff-add); }
@@ -12,21 +22,83 @@
 /* 對話欄貼近右緣時（窄視窗、手機），頂端留出搜尋鈕的位置，第一則提問不被蓋住。 */
 @container session (max-width: 920px) { .tap-chat-wrap > .tap-chat { padding-top: 50px; } }
 
-/* 執行過程：小字的步驟軌跡，左邊一條細線把它和最終回答分開。 */
-.tap-process { gap: 2px; margin-left: 6px; padding-left: 10px; border-left: 1px solid var(--border); }
-.tap-process > .tap-message { margin: 6px 0 6px 4px; }
-.tap-process > .tap-truncated { padding: 4px; }
+/* 執行過程：DSH 扁平無框標題列 + 底部分隔細線 + 輕盈平鋪步驟列。 */
+.tap-fold-card {
+  border: 0; border-radius: 0; background: transparent; overflow: visible;
+}
+.tap-agent-body > .tap-fold-card {
+  border: 1px solid var(--border); border-radius: 12px;
+  background: color-mix(in oklch, var(--surface) 70%, var(--bg));
+  padding: 2px 10px; overflow: hidden;
+}
+.tap-agent-body > .tap-fold-card.is-live {
+  border-color: color-mix(in oklch, var(--brand) 36%, var(--border));
+}
+.tap-fold {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px;
+  width: 100%; min-height: 32px; padding: 6px 2px;
+  border-bottom: 1px solid color-mix(in oklch, var(--border) 75%, transparent);
+  color: var(--muted-fg); font-size: 12.5px; text-align: left;
+  transition: border-color 150ms ease, color 150ms ease;
+}
+.tap-agent-body > .tap-fold-card > .tap-fold {
+  min-height: 32px; padding: 5px 2px; border-bottom-color: transparent;
+}
+.tap-agent-body > .tap-fold-card.is-open > .tap-fold {
+  border-bottom-color: color-mix(in oklch, var(--border) 75%, transparent);
+}
+.tap-fold-primary { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.tap-fold-label { color: var(--fg-2); font-weight: 500; }
+.tap-fold-chevron { flex-shrink: 0; color: var(--muted-fg); transition: transform 150ms ease; }
+.tap-fold-chevron.is-open { transform: rotate(180deg); }
+.tap-fold-right { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+.tap-fold-model {
+  padding: 0; border: 0; border-radius: 0; background: transparent;
+  color: var(--muted-fg); font-size: 11.5px; line-height: 1.4;
+}
+.tap-fold-changes { margin-left: 0; }
+.tap-fold-failures, .tap-step-exit {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 1px 7px; border-radius: 999px;
+  background: color-mix(in oklch, var(--danger) 12%, transparent);
+  color: var(--danger); font-size: 11px; font-weight: 500; line-height: 1.45;
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.tap-fold-failures i, .tap-step-exit i {
+  width: 5px; height: 5px; border-radius: 50%; background: currentColor; flex-shrink: 0;
+}
+.tap-chat-notice.is-error {
+  border-color: var(--warning-border); background: var(--warning-surface);
+  color: color-mix(in oklch, var(--warning) 65%, var(--fg));
+}
+.tap-process-summary {
+  margin: 0; padding: 8px 2px 0; color: var(--muted-fg); font-size: 12px; line-height: 1.5;
+}
+.tap-process {
+  gap: 3px; margin: 0; padding: 8px 0 4px;
+  border-left: 0; border-top: 0;
+}
+.tap-process > .tap-message { margin: 6px 0 6px 20px; }
+.tap-process > .tap-truncated { padding: 4px 2px; }
 
-/* 一個步驟一列：箭頭、圖示、工具標籤、關鍵參數（等寬小字）、右邊的增刪行數或結束碼。 */
+/* 一個步驟一列：14px 圖示、動詞 · 摘要、右邊增刪行數／失敗圓點膠囊與 hover 箭頭。 */
 .tap-step { min-width: 0; }
 .tap-step-row, .tap-process .tap-activity-toggle {
-  display: flex; align-items: center; gap: 7px; width: 100%; min-height: 30px; padding: 4px 8px 4px 4px; border-radius: 7px;
-  color: var(--fg-2); font-size: 12.5px; line-height: 1.4; text-align: left;
+  display: flex; align-items: center; gap: 6px; width: 100%; min-height: 28px; padding: 4px 6px; border-radius: 7px;
+  color: var(--fg-2); font-size: 12.5px; line-height: 1.45; text-align: left;
+  transition: background-color 140ms ease, color 140ms ease;
 }
-.tap-step-caret { flex-shrink: 0; color: var(--muted-fg); transition: transform 150ms ease; }
-.tap-step-caret.is-open { transform: rotate(90deg); }
-.tap-step-icon { flex-shrink: 0; color: var(--muted-fg); }
+.tap-step-caret, .tap-process .tap-activity-caret {
+  flex-shrink: 0; color: var(--muted-fg); opacity: 0;
+  transition: opacity 140ms ease, transform 150ms ease;
+}
+.tap-step-caret.is-open, .tap-process .tap-activity-caret.is-open { opacity: 1; transform: rotate(90deg); }
+.tap-step-row:focus-visible .tap-step-caret,
+.tap-process .tap-activity-toggle:focus-visible .tap-activity-caret { opacity: 1; }
+.tap-step-icon, .tap-process .tap-activity-icon { flex-shrink: 0; color: var(--muted-fg); }
+.tap-process .tap-activity-toggle > svg:first-child { transform: none; }
 .tap-step-verb { flex-shrink: 0; color: var(--fg-2); font-weight: 500; }
+.tap-step-sep { flex-shrink: 0; color: var(--muted-fg); opacity: .7; }
 .tap-step-summary {
   flex: 1; min-width: 0; overflow: hidden; color: var(--muted-fg); font: 12px/1.4 var(--mono); white-space: nowrap; text-overflow: ellipsis;
 }
@@ -41,16 +113,39 @@
   font-variant-numeric: tabular-nums; white-space: nowrap;
 }
 .tap-step-changes { display: inline-flex; align-items: baseline; gap: 4px; font-variant-numeric: tabular-nums; }
-.tap-step-exit, .tap-step-failed { color: var(--danger); }
-.tap-step-detail { display: flex; flex-direction: column; gap: 8px; min-width: 0; margin: 2px 0 8px 24px; }
+.tap-step-failed { color: var(--danger); }
+.tap-step-detail { display: flex; flex-direction: column; gap: 8px; min-width: 0; margin: 4px 0 8px 20px; }
 
 /* 原本的過程卡（思考、讀不出參數的工具）在過程裡排成同一種列，展開內容和工具步驟對齊。 */
 .tap-process .tap-activity { border: 0; border-radius: 7px; background: none; overflow: visible; }
-.tap-process .tap-activity-toggle { min-height: 30px; }
-.tap-process .tap-activity-toggle > svg { color: var(--muted-fg); }
+.tap-process .tap-activity-toggle { min-height: 28px; }
 .tap-process .tap-activity-toggle > small { font-size: 11.5px; }
-.tap-process .tap-activity-body { margin: 2px 0 8px 24px; padding: 0; border-top: 0; }
+.tap-process .tap-activity-body { margin: 4px 0 8px 20px; padding: 0; border-top: 0; }
 .tap-process .tap-activity-part pre, .tap-step-outputs .tap-activity-part pre { border: 1px solid var(--border); background: var(--surface); }
+.tap-activity.is-reasoning .tap-activity-toggle { color: var(--muted-fg); }
+.tap-activity.is-reasoning .tap-activity-body { border-left: 2px solid var(--border-strong); }
+.tap-process .tap-activity.is-reasoning .tap-activity-body {
+  margin: 4px 0 8px 20px; padding: 2px 0 2px 12px; border-left: 2px solid var(--border-strong);
+}
+.tap-process .tap-activity.is-reasoning .tap-activity-part pre {
+  margin: 0; padding: 2px 0; border: 0; border-radius: 0; background: transparent;
+  color: var(--muted-fg); font: 12.5px/1.6 var(--sans); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.tap-process .tap-activity.is-reasoning .tap-reasoning-md {
+  color: var(--muted-fg); font: 12.5px/1.6 var(--sans); overflow-wrap: anywhere;
+}
+.tap-process .tap-activity.is-reasoning .tap-reasoning-md > :first-child { margin-top: 0; }
+.tap-process .tap-activity.is-reasoning .tap-reasoning-md > :last-child { margin-bottom: 0; }
+.tap-process .tap-activity.is-reasoning .tap-reasoning-md p,
+.tap-process .tap-activity.is-reasoning .tap-reasoning-md ul,
+.tap-process .tap-activity.is-reasoning .tap-reasoning-md ol,
+.tap-process .tap-activity.is-reasoning .tap-reasoning-md blockquote { margin: 0 0 .6em; }
+.tap-process .tap-activity.is-reasoning .tap-reasoning-md ul { padding-left: 1.3em; list-style: disc; }
+.tap-process .tap-activity.is-reasoning .tap-reasoning-md ol { padding-left: 1.6em; list-style: decimal; }
+.tap-process .tap-activity.is-reasoning .tap-reasoning-md :not(pre) > code {
+  padding: .1em .3em; border-radius: 4px; background: var(--muted); font: .88em var(--mono);
+}
+.tap-process .tap-activity.is-reasoning .tap-reasoning-md strong { color: var(--fg-2); font-weight: 600; }
 .tap-step-detail .tap-activity-part > p { margin: 4px 0 5px; }
 .tap-step-detail .tap-activity-part pre { margin-top: 0; }
 
@@ -93,15 +188,15 @@
 .tap-command-note { color: var(--muted-fg); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
 .tap-term {
   min-width: 0; max-height: 420px; padding: 8px 10px; overflow: auto; overscroll-behavior: contain; border: 1px solid var(--term-border);
-  border-radius: 8px; background: var(--term-bg); color: #e4e4e7; font: 12px/1.5 "Tap Mono", var(--mono);
+  border-radius: 8px; background: var(--term-bg); color: #ece8e2; font: 12px/1.5 "Tap Mono", var(--mono);
 }
 .tap-term pre { margin: 0; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; }
-.tap-term-command { color: #fafafa; }
-.tap-term-prompt { color: #a78bfa; user-select: none; }
+.tap-term-command { color: #faf8f5; }
+.tap-term-prompt { color: var(--brand); user-select: none; }
 .tap-term > pre + pre { margin-top: 6px; padding-top: 6px; border-top: 1px solid oklch(1 0 0 / .09); }
 .tap-term-output.is-laid { overflow-x: auto; white-space: pre; overflow-wrap: normal; line-height: 1.35; }
-.tap-term-note { display: block; margin-top: 6px; color: #a1a1aa; font: 11.5px/1.5 var(--sans); }
-.tap-term-note.is-error { color: #fca5a5; }
+.tap-term-note { display: block; margin-top: 6px; color: #8e877e; font: 11.5px/1.5 var(--sans); }
+.tap-term-note.is-error { color: #f29b8b; }
 /* 字型裡沒有的符號與全形字各佔固定的 1 或 2 欄，像終端一樣對齊。 */
 .tap-ansi-cell { display: inline-block; width: 1ch; text-align: center; }
 .tap-ansi-cell.is-wide { width: 2ch; }
@@ -118,6 +213,38 @@
 .tap-todos li.is-in_progress { color: var(--fg); }
 .tap-todos li.is-in_progress > svg { color: var(--brand); }
 .tap-todos li > small { flex-shrink: 0; margin-left: auto; color: var(--muted-fg); font-size: 11px; }
+
+/* 回合结束后的会话回顾（away_summary / ※ recap）：安静的暖色微提示卡，与正式回复区分开。 */
+.tap-recap {
+  display: flex; flex-direction: column; gap: 5px; margin-top: 4px; padding: 9px 13px;
+  border: 1px solid color-mix(in oklch, var(--brand) 24%, var(--border));
+  border-left: 3px solid color-mix(in oklch, var(--brand) 72%, transparent);
+  border-radius: 10px;
+  background: color-mix(in oklch, var(--brand) 4.5%, var(--surface));
+}
+:root[data-theme="dark"] .tap-recap {
+  background: color-mix(in oklch, var(--brand) 6%, var(--surface));
+}
+.tap-recap-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  color: var(--muted-fg); font-size: 11.5px; line-height: 1.3; font-variant-numeric: tabular-nums;
+}
+.tap-recap-badge {
+  display: inline-flex; align-items: center; gap: 5px;
+  color: color-mix(in oklch, var(--brand) 76%, var(--fg-2)); font-weight: 600;
+}
+.tap-recap-mark { font-size: 12px; line-height: 1; }
+.tap-recap-body {
+  color: var(--fg-2); font-size: 13px; line-height: 1.55; overflow-wrap: anywhere;
+}
+.tap-recap-body > :first-child { margin-top: 0; }
+.tap-recap-body > :last-child { margin-bottom: 0; }
+.tap-recap-body p, .tap-recap-body ul, .tap-recap-body ol { margin: 0 0 .55em; }
+.tap-recap-body ul { padding-left: 1.3em; list-style: disc; }
+.tap-recap-body ol { padding-left: 1.6em; list-style: decimal; }
+.tap-recap-body :not(pre) > code {
+  padding: .08em .32em; border-radius: 4px; background: var(--muted); font: .88em var(--mono);
+}
 
 /* 收尾列：時刻、用時與增刪行數沿用維護者的圓點分隔；複製只寫出部分或失敗的回饋。 */
 .tap-turn-foot .tap-meta { gap: 4px; white-space: nowrap; }
@@ -154,9 +281,11 @@
 .tap-chat-find-note { display: flex; align-items: center; gap: 4px; padding: 4px 2px 0; color: var(--muted-fg); font-size: 12px; }
 .tap-chat-find-note .tap-text-button { min-height: 26px; padding: 0 6px; font-size: 12px; }
 .tap-chat-find-open {
-  position: absolute; top: 10px; right: 14px; z-index: 3; display: grid; place-items: center; width: 32px; height: 32px;
-  border: 1px solid var(--border); border-radius: 50%; background: color-mix(in oklch, var(--bg) 82%, transparent); color: var(--muted-fg);
-  -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); box-shadow: var(--shadow-float); transition: opacity 200ms, color 150ms;
+  position: absolute; top: 12px; right: 16px; z-index: 3; display: grid; place-items: center; width: 34px; height: 34px;
+  border: 1px solid var(--border-strong); border-radius: 50%;
+  background: color-mix(in oklch, var(--surface-elevated, var(--bg)) 88%, transparent); color: var(--muted-fg);
+  -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); box-shadow: var(--shadow-float);
+  transition: opacity 200ms, color 150ms, border-color 150ms;
 }
 .tap-chat-wrap.is-scrolling .tap-chat-find-open { opacity: 0; pointer-events: none; }
 /* 符合處：全部淡黃，目前這一處實心；深色的命令輸出裡一樣看得清楚。 */
@@ -168,13 +297,25 @@
 .tap-chat-find-marks i.is-current { background: color-mix(in oklch, var(--warning) 62%, transparent); }
 
 @media (hover: hover) {
+  .tap-fold:hover:not(:disabled) {
+    background: transparent; border-bottom-color: var(--border-strong); color: var(--fg);
+  }
+  .tap-agent-body > .tap-fold-card:not(.is-open) > .tap-fold:hover:not(:disabled) {
+    border-bottom-color: transparent;
+  }
   .tap-step-row:hover, .tap-step-outputs > button:hover { background: var(--muted); }
-  .tap-chat-find-open:hover { color: var(--fg); }
+  .tap-step-row:hover .tap-step-caret,
+  .tap-process .tap-activity-toggle:hover .tap-activity-caret { opacity: 1; }
+  .tap-chat-find-open:hover { border-color: var(--ring); color: var(--fg); }
   .tap-chat-find-button:hover:not(:disabled) { background: var(--muted); color: var(--fg); }
 }
+@media (hover: none), (pointer: coarse) {
+  .tap-step-caret, .tap-process .tap-activity-caret { opacity: .55; }
+  .tap-step-caret.is-open, .tap-process .tap-activity-caret.is-open { opacity: 1; }
+}
 @media (max-width: 767px), (pointer: coarse) and (max-height: 500px) {
-  .tap-process { margin-left: 2px; padding-left: 7px; }
-  .tap-step-detail, .tap-process .tap-activity-body { margin-left: 6px; }
+  .tap-process { padding: 6px 0 4px; }
+  .tap-step-detail, .tap-process .tap-activity-body { margin-left: 12px; }
   .tap-step-dir { display: none; }
   .tap-chat-find { padding: 6px 10px; }
   .tap-chat-find-row input { font-size: 15px; }

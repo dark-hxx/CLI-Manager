@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Alert, Badge, Button, Card, Group, Stack, Text } from "@mantine/core";
+import { Alert, Badge, Button, Group, Stack, Text } from "@mantine/core";
 import { useI18n, type TranslationKey } from "../../../shared/i18n";
 import { inspectSkillInventory, type SkillInventoryEntry } from "../api/native";
 import { ExtensionImportDialog } from "./ExtensionImportDialog";
@@ -38,41 +38,45 @@ export function SkillInventoryPanel({ searchValue, homeIdentity, onChanged, sort
   }, [refresh, homeIdentity, expanded]);
   const query = searchValue.trim().toLocaleLowerCase();
   const filtered = sortExtensions(entries, sortOrder).filter((entry) => `${entry.name} ${entry.path} ${entry.cli}`.toLocaleLowerCase().includes(query));
-  return <Stack gap="sm">
-    <Group justify="space-between"><Text fw={600}>{t("extensions.inventory.title")}</Text>
-      <Group gap="xs">
-        {expanded && <Button variant="subtle" loading={busy} onClick={() => void refresh()}>{t("extensions.refresh")}</Button>}
-        <Button variant="light" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
-          {t(expanded ? "extensions.inventory.collapse" : "extensions.inventory.expand")}
-        </Button>
-      </Group>
-    </Group>
-    {expanded && <>
-    <Text size="sm" c="dimmed">{t("extensions.inventory.description")}</Text>
-    {error && <Alert color="red">{t("extensions.errors.generic")}</Alert>}
-    {warnings.length > 0 && <Alert color="yellow">{t("extensions.inventory.partial")}<Text size="xs" className="break-all">{warnings.join("\n")}</Text></Alert>}
-    {!busy && !error && !filtered.length && <Text c="dimmed">{t("extensions.inventory.empty")}</Text>}
-    <div style={{ maxHeight: 420, overflowY: "auto" }}>
-    <Stack gap="xs">
-      {filtered.map((entry) => <Card key={`${entry.cli}:${entry.path}`} withBorder radius="md" padding="sm">
-        <Group justify="space-between" wrap="wrap">
-          <Stack gap={3} style={{ minWidth: 0, flex: 1 }}>
-            <Group gap="xs"><Text fw={600}>{entry.name}</Text><Badge>{entry.cli}</Badge>
-              <Badge color="gray">{t(entry.managed ? "extensions.inventory.managed" : kinds[entry.sourceKind] ?? "extensions.inventory.external")}</Badge>
-              {entry.linkTarget && <Badge color="gray">{t("extensions.inventory.link")}</Badge>}
-              {entry.status !== "present" && <Badge color="yellow">{t(entry.status === "missing" ? "extensions.inventory.missing" : "extensions.inventory.unscanned")}</Badge>}
-            </Group>
-            <Text size="xs" c="dimmed" className="break-all">{entry.path}</Text>
-            {entry.linkTarget && <Text size="xs" c="dimmed" className="break-all">→ {entry.linkTarget}</Text>}
-          </Stack>
-          {!entry.managed && entry.importPath && entry.sourceKind !== "builtin" && <Button variant="light" size="compact-sm" onClick={() => setSelected(entry)}>{t("extensions.inventory.import")}</Button>}
+  return <div className="settings-subpanel">
+    <Stack gap="sm">
+      <Group justify="space-between"><Text fw={600} c="var(--on-surface)">{t("extensions.inventory.title")}</Text>
+        <Group gap="xs">
+          {expanded && <Button variant="subtle" loading={busy} onClick={() => void refresh()}>{t("extensions.refresh")}</Button>}
+          <Button variant="light" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
+            {t(expanded ? "extensions.inventory.collapse" : "extensions.inventory.expand")}
+          </Button>
         </Group>
-      </Card>)}
+      </Group>
+      {expanded && <>
+      <Text size="sm" c="var(--settings-muted)">{t("extensions.inventory.description")}</Text>
+      {error && <Alert color="red">{t("extensions.errors.generic")}</Alert>}
+      {warnings.length > 0 && <Alert color="yellow">{t("extensions.inventory.partial")}<Text size="xs" className="break-all">{warnings.join("\n")}</Text></Alert>}
+      {!busy && !error && !filtered.length && <Text c="var(--settings-muted)">{t("extensions.inventory.empty")}</Text>}
+      {filtered.length > 0 && (
+        <div style={{ maxHeight: 420, overflowY: "auto" }}>
+          <div className="settings-flat-list">
+            {filtered.map((entry) => <div key={`${entry.cli}:${entry.path}`} className="settings-flat-list-row">
+              <Group justify="space-between" wrap="wrap">
+                <Stack gap={3} style={{ minWidth: 0, flex: 1 }}>
+                  <Group gap="xs"><Text fw={600} c="var(--on-surface)">{entry.name}</Text><Badge>{entry.cli}</Badge>
+                    <Badge color="gray">{t(entry.managed ? "extensions.inventory.managed" : kinds[entry.sourceKind] ?? "extensions.inventory.external")}</Badge>
+                    {entry.linkTarget && <Badge color="gray">{t("extensions.inventory.link")}</Badge>}
+                    {entry.status !== "present" && <Badge color="yellow">{t(entry.status === "missing" ? "extensions.inventory.missing" : "extensions.inventory.unscanned")}</Badge>}
+                  </Group>
+                  <Text size="xs" ff="var(--font-ui-mono)" c="var(--settings-muted)" className="break-all">{entry.path}</Text>
+                  {entry.linkTarget && <Text size="xs" ff="var(--font-ui-mono)" c="var(--settings-muted)" className="break-all">→ {entry.linkTarget}</Text>}
+                </Stack>
+                {!entry.managed && entry.importPath && entry.sourceKind !== "builtin" && <Button variant="light" size="compact-sm" onClick={() => setSelected(entry)}>{t("extensions.inventory.import")}</Button>}
+              </Group>
+            </div>)}
+          </div>
+        </div>
+      )}
+      </>}
     </Stack>
-    </div>
-    </>}
     <ExtensionImportDialog open={Boolean(selected)} onClose={() => setSelected(null)}
       initialSource={{ sourceKind: "skillDirectory", sourcePath: selected?.importPath ?? "" }}
       onApplied={() => { void onChanged(); void refresh(); }} />
-  </Stack>;
+  </div>;
 }

@@ -4,6 +4,8 @@ import { performance } from "node:perf_hooks";
 import { stableTurns, mergeTranscript, groupTurns } from "./turns.ts";
 import { createTranscriptSignals } from "./transcriptSignals.ts";
 import { createOperationRunner } from "./operations.ts";
+import * as attachments from "./attachments.ts";
+import * as cliAdapters from "./cliAdapters/index.ts";
 import { hookHarness, loadModule, nodes, deferred } from "../tests/reactHarness.mjs";
 
 function fixture(respond, incremental = true) {
@@ -14,8 +16,11 @@ function fixture(respond, incremental = true) {
   const { Conversation } = loadModule("Conversation.tsx", {
     react: h.react, "react-markdown": {}, "remark-gfm": {}, "./i18n": {},
     "./turns": { stableTurns, mergeTranscript }, "./format": {}, "./ConversationCodeBlock": {},
+    "./AgentIcon": { AgentIcon: "AgentIcon" }, "./markdown": { remarkCjkEmphasis: () => () => {} },
     "./ConversationActivity": {}, "./ConversationStep": {}, "./ConversationTurnRail": {}, "./chatScroll": {},
     "./chatFind": {}, "./tools": {}, "./rail": { railPrompts: () => [] },
+    "./attachments": attachments, "./ImageLightbox": { ImageLightbox: "ImageLightbox" },
+    "./cliAdapters/index.ts": cliAdapters,
     "./ChatSearch": { SearchProvider: "SearchProvider", useChatSearch: () => ({ hits: null }) },
   }, { document, setTimeout: (f, delay) => { const id = ++nextId; timers.set(id, { at: now + delay, f }); return id; }, clearTimeout: (id) => timers.delete(id) });
   props = { sessionId: "pty", scope: "user:device", context: { projectId: "project" },

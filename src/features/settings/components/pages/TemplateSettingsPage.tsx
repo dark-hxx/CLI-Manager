@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Badge, Box, Button, Card, Group, List, Select, Stack, Text, TextInput } from "@mantine/core";
+import { Badge, Box, Button, Group, List, Select, Stack, Text, TextInput } from "@mantine/core";
 import { ChevronRight, Plus, TerminalSquare } from "../../../../shared/ui/icons";
 import { useTemplateStore } from "../../../prompts/api/templateStore";
 import { useProjectStore } from "../../../projects/api/projectStore";
@@ -218,8 +218,8 @@ export function TemplateSettingsPage({ searchValue }: TemplateSettingsPageProps)
 
   return (
     <div className="settings-template-layout">
-      <section className="ui-surface-card min-w-0 rounded-2xl border border-border p-3">
-        <Stack gap="sm">
+      <section className="settings-template-panel">
+        <Box className="settings-template-panel-header">
           <Group justify="space-between" align="center" gap="sm">
             <Text size="sm" fw={600} c="var(--on-surface)">
               {t("settings.templates.list")}
@@ -235,11 +235,13 @@ export function TemplateSettingsPage({ searchValue }: TemplateSettingsPageProps)
               {t("settings.templates.new")}
             </Button>
           </Group>
+        </Box>
 
+        <Box p={10}>
           {visibleTemplates.length > 0 ? (
             <List
               listStyleType="none"
-              spacing="sm"
+              spacing={6}
               className="min-h-0 overflow-auto pr-1 ui-thin-scroll"
               styles={{ root: { paddingInlineStart: 0 } }}
             >
@@ -264,14 +266,20 @@ export function TemplateSettingsPage({ searchValue }: TemplateSettingsPageProps)
                   >
                     <Group justify="space-between" align="center" gap="sm" wrap="nowrap">
                       <Group gap="sm" wrap="nowrap" className="min-w-0">
-                        <Box className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-surface-container-high text-primary">
-                          <TerminalSquare size={20} strokeWidth={1.8} aria-hidden="true" />
+                        <Box className="settings-template-icon flex shrink-0 items-center justify-center">
+                          <TerminalSquare size={15} strokeWidth={1.8} aria-hidden="true" />
                         </Box>
                         <Box className="min-w-0">
                           <Text size="xs" fw={600} c="var(--on-surface)" truncate>
                             {template.name}
                           </Text>
-                          <Text mt={3} size="xs" c="var(--on-surface-variant)" truncate>
+                          <Text
+                            mt={2}
+                            size="xs"
+                            ff={template.command ? "var(--font-ui-mono)" : undefined}
+                            c="var(--settings-muted)"
+                            truncate
+                          >
                             {template.command || template.description}
                           </Text>
                         </Box>
@@ -281,9 +289,9 @@ export function TemplateSettingsPage({ searchValue }: TemplateSettingsPageProps)
                           {scopeLabel(template)}
                         </Badge>
                         <ChevronRight
-                          size={16}
+                          size={15}
                           strokeWidth={1.8}
-                          style={{ color: "var(--on-surface-variant)" }}
+                          style={{ color: "var(--settings-muted)" }}
                           aria-hidden="true"
                         />
                       </Group>
@@ -293,23 +301,23 @@ export function TemplateSettingsPage({ searchValue }: TemplateSettingsPageProps)
               })}
             </List>
           ) : (
-            <Box className="rounded-lg border border-dashed border-border bg-surface-container-lowest px-3 py-6 text-center">
+            <div className="settings-empty-box">
               <Text size="xs" c="var(--on-surface-variant)">
                 {t("settings.templates.empty")}
               </Text>
-            </Box>
+            </div>
           )}
-        </Stack>
+        </Box>
       </section>
 
-      <section className="ui-surface-card min-w-0 rounded-2xl border border-border p-0">
-        <Box className="sticky top-0 z-10 border-b border-border bg-surface-container px-4 py-3">
+      <section className="settings-template-panel">
+        <Box className="settings-template-panel-header sticky top-0 z-10">
           <Group justify="space-between" align="flex-start" gap="md">
             <Box>
               <Text size="sm" fw={600} c="var(--on-surface)">
                 {mode === "create" ? t("settings.templates.createTitle") : t("settings.templates.editTitle")}
               </Text>
-              <Text mt={2} size="xs" c="var(--on-surface-variant)">
+              <Text mt={2} size="xs" c="var(--settings-muted)">
                 {t("settings.templates.formDescription")}
               </Text>
             </Box>
@@ -388,6 +396,7 @@ export function TemplateSettingsPage({ searchValue }: TemplateSettingsPageProps)
               placeholder={t("settings.templates.commandPlaceholder")}
               size="xs"
               aria-label={t("settings.templates.command")}
+              styles={{ input: { fontFamily: "var(--font-ui-mono)" } }}
           />
 
           <TextInput
@@ -399,33 +408,34 @@ export function TemplateSettingsPage({ searchValue }: TemplateSettingsPageProps)
               aria-label={t("settings.templates.description")}
           />
 
-          <Box>
-            <Select<Scope>
-              label={t("settings.templates.scopeLabel")}
-              value={form.scope}
-              onChange={(value) => {
-                if (value) setForm((prev) => ({ ...prev, scope: value }));
-              }}
-              data={scopeOptions}
-              allowDeselect={false}
-              disabled={mode === "edit"}
-              size="xs"
-              aria-label={t("settings.templates.scopeLabel")}
-            />
-            {!activeSessionId && form.scope === "session" && (
-              <Text mt={4} size="xs" c="var(--warning)">
-                {t("settings.templates.noActiveSession")}
-              </Text>
-            )}
-            {mode === "edit" && (
-              <Text mt={4} size="xs" c="var(--on-surface-variant)">
-                {t("settings.templates.lockedScope")}
-              </Text>
-            )}
-          </Box>
+          <div className="settings-form-grid">
+            <Box>
+              <Select<Scope>
+                label={t("settings.templates.scopeLabel")}
+                value={form.scope}
+                onChange={(value) => {
+                  if (value) setForm((prev) => ({ ...prev, scope: value }));
+                }}
+                data={scopeOptions}
+                allowDeselect={false}
+                disabled={mode === "edit"}
+                size="xs"
+                aria-label={t("settings.templates.scopeLabel")}
+              />
+              {!activeSessionId && form.scope === "session" && (
+                <Text mt={4} size="xs" c="var(--warning)">
+                  {t("settings.templates.noActiveSession")}
+                </Text>
+              )}
+              {mode === "edit" && (
+                <Text mt={4} size="xs" c="var(--settings-muted)">
+                  {t("settings.templates.lockedScope")}
+                </Text>
+              )}
+            </Box>
 
-          {form.scope === "project" && (
-            <Select<string>
+            {form.scope === "project" && (
+              <Select<string>
                 label={t("settings.templates.targetProject")}
                 value={form.projectId ?? ""}
                 onChange={(value) => setForm((prev) => ({ ...prev, projectId: value || null }))}
@@ -434,17 +444,18 @@ export function TemplateSettingsPage({ searchValue }: TemplateSettingsPageProps)
                 disabled={mode === "edit"}
                 size="xs"
                 aria-label={t("settings.templates.targetProject")}
-            />
-          )}
+              />
+            )}
+          </div>
 
           {form.scope === "session" && (
-            <Card className="border border-border bg-surface-container-lowest" p="sm" radius="lg">
+            <div className="settings-subpanel">
               <Text size="xs" c="var(--on-surface-variant)">
                 {activeSessionId
                   ? t("settings.templates.bindSession", { sessionId: activeSessionId })
                   : t("settings.templates.activateSessionFirst")}
               </Text>
-            </Card>
+            </div>
           )}
 
         </Stack>

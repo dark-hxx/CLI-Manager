@@ -9,12 +9,15 @@ import { useProjectStore } from "../../projects/api/projectStore";
 import { useSettingsStore } from "../../../shared/preferences/settingsStore";
 import {
   getVisibleDesktopViewportSize,
+  hasFocusedDesktopViewport,
   hasVisibleDesktopViewport,
   restoreDesktopViewportSize,
+  subscribeDesktopOwnershipChanges,
 } from "../../../shared/lib/terminalSizeOwnership";
 import { useTerminalStore } from "../state";
 import { PtyHostSocket, type TerminalBinaryFrame } from "../transport/PtyHostSocket";
 import { normalizeProjectPath, projectWithWorktreeProviderOverrides } from "../api/terminalProject";
+import { parseWslPath, windowsPathToLinux } from "../../../shared/lib/wslPaths";
 import { formatShellPathList } from "../lib/terminalShellPath";
 import { resolveProjectPath } from "../../projects/api/groupPath";
 import { resolveProjectStartupCommand } from "../../projects/api/projectStartupCommand";
@@ -26,6 +29,7 @@ import { getHistoryPathArgsSync } from "../../history/api/historyPathArgs";
 import { batchWebTerminalFrames } from "../../../shared/lib/webTerminalFrames";
 import { startWebBridgePolling } from "../../../shared/lib/webBridgePolling";
 import { createWebOperationLanes } from "../../../shared/lib/webOperationLanes";
+import type { TerminalActivity } from "../../../shared/types/webBrowser";
 import {
   webDeviceApi,
   type WebHistorySessionSummary,
@@ -69,17 +73,27 @@ interface WebTerminalBridge {
   restartOutput: () => void;
   status: () => void;
   controlMode: WebTerminalControlMode;
+  sizeOwnerOverride: "web" | "desktop" | null;
   terminalStatus: string;
   exitCode: number | null;
+  activity: TerminalActivity;
   publishedGeometry: string | null;
 }
 
 const terminalBridges = new Map<string, WebTerminalBridge>();
 let drainingTerminalCommands = false;
+let syncingControlModes = false;
+let syncControlModesQueued = false;
+let clearOverridesQueued = false;
 const terminalOutputSequences = new Map<string, number>();
 
-function terminalControlMode(sessionId: string): WebTerminalControlMode {
-  return hasVisibleDesktopViewport(sessionId) ? "desktop" : "web";
+function resolveTerminalControlMode(
+  sessionId: string,
+  override: "web" | "desktop" | null = null,
+): WebTerminalControlMode {
+  if (override === "web") return "web";
+  if (override === "desktop" && hasVisibleDesktopViewport(sessionId)) return "desktop";
+  return hasFocusedDesktopViewport(sessionId) ? "desktop" : "web";
 }
 
 function isMissingTerminalSessionError(error: unknown): boolean {
@@ -87,8 +101,66 @@ function isMissingTerminalSessionError(error: unknown): boolean {
   return /session .* not found/i.test(message) || /terminal session .* not found/i.test(message);
 }
 
+function resolveCanonicalWebCliSource(
+  cliTool: string | null | undefined,
+  project?: { cli_tool: string } | null,
+): CliSource | null {
+  const trimmed = cliTool?.trim();
+  const resolved = trimmed
+    ? getProviderSwitchAppType({ cli_tool: trimmed })
+    : project
+      ? getProviderSwitchAppType(project)
+      : null;
+  return resolved === "claude" || resolved === "codex" ? resolved : null;
+}
+
+function trimTrailingSlashes(path: string): string {
+  const cleaned = path.replace(/\\/g, "/").replace(/\/+$/, "");
+  return cleaned || "/";
+}
+
+function pathsMatchLocalOrWsl(left: string | null | undefined, right: string | null | undefined): boolean {
+  const a = left?.trim();
+  const b = right?.trim();
+  if (!a || !b) return false;
+  if (normalizeProjectPath(a) === normalizeProjectPath(b)) return true;
+
+  const aWsl = parseWslPath(a);
+  const bWsl = parseWslPath(b);
+  if (aWsl && bWsl) {
+    return aWsl.distro.toLowerCase() === bWsl.distro.toLowerCase()
+      && trimTrailingSlashes(aWsl.linuxPath) === trimTrailingSlashes(bWsl.linuxPath);
+  }
+  if (aWsl && b.startsWith("/")) {
+    return trimTrailingSlashes(aWsl.linuxPath) === trimTrailingSlashes(b);
+  }
+  if (bWsl && a.startsWith("/")) {
+    return trimTrailingSlashes(bWsl.linuxPath) === trimTrailingSlashes(a);
+  }
+
+  const aMount = windowsPathToLinux(a)
+    ?? (aWsl?.linuxPath.toLowerCase().startsWith("/mnt/") ? aWsl.linuxPath : null)
+    ?? (a.toLowerCase().startsWith("/mnt/") ? a.replace(/\\/g, "/") : null);
+  const bMount = windowsPathToLinux(b)
+    ?? (bWsl?.linuxPath.toLowerCase().startsWith("/mnt/") ? bWsl.linuxPath : null)
+    ?? (b.toLowerCase().startsWith("/mnt/") ? b.replace(/\\/g, "/") : null);
+  if (aMount && bMount) {
+    return trimTrailingSlashes(aMount).toLowerCase() === trimTrailingSlashes(bMount).toLowerCase();
+  }
+  return false;
+}
+
+function resolveTerminalActivity(sessionId: string): TerminalActivity {
+  const hook = useTerminalStore.getState().tabStatuses[sessionId]?.hook;
+  if (hook === "running" || hook === "attention" || hook === "done" || hook === "failed") {
+    return hook;
+  }
+  return "idle";
+}
+
 async function publishTerminalBridgeStatus(sessionId: string, bridge: WebTerminalBridge): Promise<void> {
   const geometry = bridge.controlMode === "desktop" ? getVisibleDesktopViewportSize(sessionId) : null;
+  bridge.activity = resolveTerminalActivity(sessionId);
   await webDeviceApi.terminalStatus(
     sessionId,
     bridge.terminalStatus,
@@ -96,22 +168,41 @@ async function publishTerminalBridgeStatus(sessionId: string, bridge: WebTermina
     bridge.controlMode,
     geometry?.cols,
     geometry?.rows,
+    bridge.activity,
   );
   bridge.publishedGeometry = geometry ? `${geometry.cols}:${geometry.rows}` : "";
 }
 
-async function syncTerminalControlModes() {
-  for (const [sessionId, bridge] of terminalBridges) {
-    const nextMode = terminalControlMode(sessionId);
-    const modeChanged = nextMode !== bridge.controlMode;
-    if (modeChanged) {
-      bridge.controlMode = nextMode;
-      if (nextMode === "desktop") restoreDesktopViewportSize(sessionId);
-    }
-    const geometry = nextMode === "desktop" ? getVisibleDesktopViewportSize(sessionId) : null;
-    const geometryKey = geometry ? `${geometry.cols}:${geometry.rows}` : "";
-    if (!modeChanged && geometryKey === bridge.publishedGeometry) continue;
-    await publishTerminalBridgeStatus(sessionId, bridge);
+async function syncTerminalControlModes(clearOverridesOnFocus = false) {
+  if (clearOverridesOnFocus) clearOverridesQueued = true;
+  if (syncingControlModes) {
+    syncControlModesQueued = true;
+    return;
+  }
+  syncingControlModes = true;
+  try {
+    do {
+      syncControlModesQueued = false;
+      const clearOverrides = clearOverridesQueued;
+      clearOverridesQueued = false;
+      for (const [sessionId, bridge] of terminalBridges) {
+        if (clearOverrides && hasFocusedDesktopViewport(sessionId)) {
+          bridge.sizeOwnerOverride = null;
+        }
+        const nextMode = resolveTerminalControlMode(sessionId, bridge.sizeOwnerOverride);
+        const modeChanged = nextMode !== bridge.controlMode;
+        if (modeChanged) {
+          bridge.controlMode = nextMode;
+          if (nextMode === "desktop") restoreDesktopViewportSize(sessionId);
+        }
+        const geometry = nextMode === "desktop" ? getVisibleDesktopViewportSize(sessionId) : null;
+        const geometryKey = geometry ? `${geometry.cols}:${geometry.rows}` : "";
+        if (!modeChanged && geometryKey === bridge.publishedGeometry) continue;
+        await publishTerminalBridgeStatus(sessionId, bridge);
+      }
+    } while (syncControlModesQueued);
+  } finally {
+    syncingControlModes = false;
   }
 }
 
@@ -119,7 +210,7 @@ async function attachWebTerminal(sessionId: string, afterSequence?: number) {
   const existing = terminalBridges.get(sessionId);
   if (existing) {
     existing.restartOutput();
-    existing.controlMode = terminalControlMode(sessionId);
+    existing.controlMode = resolveTerminalControlMode(sessionId, existing.sizeOwnerOverride);
     const attached = await existing.socket.attach(sessionId, afterSequence === undefined, afterSequence);
     existing.terminalStatus = attached.attached && attached.alive ? "running" : attached.attached ? "exited" : "error";
     await publishTerminalBridgeStatus(sessionId, existing);
@@ -187,9 +278,11 @@ async function attachWebTerminal(sessionId: string, afterSequence?: number) {
     output,
     restartOutput,
     status: () => undefined,
-    controlMode: terminalControlMode(sessionId),
+    controlMode: resolveTerminalControlMode(sessionId, null),
+    sizeOwnerOverride: null,
     terminalStatus: "connecting",
     exitCode: null,
+    activity: resolveTerminalActivity(sessionId),
     publishedGeometry: null,
   };
   const status = socket.subscribeStatus(sessionId, (event) => {
@@ -260,14 +353,27 @@ async function executeTerminalCommand(command: WebTerminalCommand) {
     }
   }
   if (command.type === "resize") {
-    const nextMode = terminalControlMode(command.sessionId);
-    if (nextMode !== bridge.controlMode) {
+    if (command.claim === "web") {
+      bridge.sizeOwnerOverride = "web";
+      bridge.controlMode = "web";
+      await bridge.socket.resize(command.sessionId, command.cols, command.rows);
+      await publishTerminalBridgeStatus(command.sessionId, bridge);
+    } else if (command.claim === "desktop") {
+      bridge.sizeOwnerOverride = "desktop";
+      const nextMode = resolveTerminalControlMode(command.sessionId, bridge.sizeOwnerOverride);
       bridge.controlMode = nextMode;
       if (nextMode === "desktop") restoreDesktopViewportSize(command.sessionId);
       await publishTerminalBridgeStatus(command.sessionId, bridge);
-    }
-    if (!hasVisibleDesktopViewport(command.sessionId)) {
-      await bridge.socket.resize(command.sessionId, command.cols, command.rows);
+    } else {
+      const nextMode = resolveTerminalControlMode(command.sessionId, bridge.sizeOwnerOverride);
+      if (nextMode !== bridge.controlMode) {
+        bridge.controlMode = nextMode;
+        if (nextMode === "desktop") restoreDesktopViewportSize(command.sessionId);
+        await publishTerminalBridgeStatus(command.sessionId, bridge);
+      }
+      if (nextMode === "web") {
+        await bridge.socket.resize(command.sessionId, command.cols, command.rows);
+      }
     }
   }
 }
@@ -287,6 +393,30 @@ async function executeTerminalImageAttachment(operation: WebDeviceOperation) {
   // The browser's xterm owns paste framing (including bracketed-paste mode).
   // Preparing a file must not type its path as ordinary keyboard input.
   return { delivery: "browser_paste", sessionId, pasteText: formatShellPathList([path], session.shell) };
+}
+
+async function executeTerminalFileAttachment(operation: WebDeviceOperation) {
+  const payload = operation.payload;
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) throw new Error("invalid_operation_payload");
+  const data = payload as Record<string, unknown>;
+  const sessionId = String(data.sessionId ?? "");
+  const bridge = terminalBridges.get(sessionId);
+  const session = useTerminalStore.getState().sessions.find((item) => item.id === sessionId);
+  if (!bridge || !session) throw new Error("terminal_session_not_found");
+  const staged = await invoke<{ path: string; fileName: string; sizeBytes: number }>(
+    "web_device_download_staged_attachment",
+    {
+      uploadId: String(data.uploadId ?? ""),
+      fileName: String(data.fileName ?? ""),
+    },
+  );
+  return {
+    delivery: "browser_paste",
+    sessionId,
+    pasteText: formatShellPathList([staged.path], session.shell),
+    fileName: staged.fileName,
+    sizeBytes: staged.sizeBytes,
+  };
 }
 
 async function drainTerminalCommands() {
@@ -439,7 +569,9 @@ async function executeOperation(operation: WebDeviceOperation) {
       executionStarted = true;
       const result = operation.kind === "terminal.attach_image"
         ? await executeTerminalImageAttachment(operation)
-        : await executeWebManagementOperation(operation, true);
+        : operation.kind === "terminal.attach_file"
+          ? await executeTerminalFileAttachment(operation)
+          : await executeWebManagementOperation(operation, true);
       await reportCompletion(operation.id, "succeeded", result, null);
       activeOperationIds.delete(operation.id);
       return;
@@ -462,11 +594,15 @@ async function executeOperation(operation: WebDeviceOperation) {
     const resolvedCwd = worktree?.path ?? (project.environment_type === "ssh" ? project.remote_path : project.path);
     if (!resolvedCwd?.trim()) throw operationError("project_path_required", "project path is not configured");
     if (project.environment_type === "ssh") throw operationError("ssh_not_supported", "SSH projects are not supported by Web P0");
-    if (getProviderSwitchAppType(project) !== payload.source) {
+    const terminals = useTerminalStore.getState();
+    const matchedSession = payload.sessionId
+      ? terminals.sessions.find((session) => session.cliSessionId === payload.sessionId && session.projectId === project.id)
+      : undefined;
+    const effectiveSource = resolveCanonicalWebCliSource(matchedSession?.cliTool, project);
+    if (effectiveSource !== payload.source) {
       throw operationError("cli_source_mismatch", "project CLI does not match the requested source");
     }
     if (operation.kind !== "conversation.start") {
-      const terminals = useTerminalStore.getState();
       if (operation.kind === "conversation.prompt" && terminals.sessions.some((session) => session.cliSessionId === payload.sessionId
         && terminals.sessionStatuses[session.id] === "running")) {
         throw operationError("conversation_owned_by_terminal", "Close the active desktop CLI session before resuming it on the Web.");
@@ -482,7 +618,7 @@ async function executeOperation(operation: WebDeviceOperation) {
         || matchedHistory === "unchanged"
         || matchedHistory.source !== payload.source
         || matchedHistory.session_id !== payload.sessionId
-        || normalizeProjectPath(matchedHistory.cwd?.trim() || "") !== normalizeProjectPath(resolvedCwd)) {
+        || !pathsMatchLocalOrWsl(matchedHistory.cwd, resolvedCwd)) {
         throw operationError("history_context_not_found", "operation context does not match desktop history");
       }
       if (operation.kind === "conversation.history") {
@@ -561,12 +697,12 @@ async function publishWorkspace(workspaceOnly = false) {
     const publishedSessions: WebHistorySessionSummary[] = sessions.map((session) => {
       const sessionCwd = session.cwd?.trim() || "";
       const worktree = sessionCwd
-        ? worktrees.find((item) => normalizeProjectPath(item.path) === normalizeProjectPath(sessionCwd))
+        ? worktrees.find((item) => pathsMatchLocalOrWsl(item.path, sessionCwd))
         : undefined;
       const project = worktree
         ? projects.find((item) => item.id === worktree.project_id)
         : sessionCwd
-          ? projects.find((item) => item.environment_type !== "ssh" && normalizeProjectPath(item.path) === normalizeProjectPath(sessionCwd))
+          ? projects.find((item) => item.environment_type !== "ssh" && pathsMatchLocalOrWsl(item.path, sessionCwd))
           : undefined;
       return {
         sessionId: session.session_id,
@@ -589,7 +725,17 @@ async function publishWorkspace(workspaceOnly = false) {
     const terminalState = useTerminalStore.getState();
     const terminals = terminalState.sessions
       .filter((session) => (!session.kind || session.kind === "pty") && session.projectId && session.environmentType !== "ssh")
-      .map((session) => ({ sessionId: session.id, projectId: session.projectId!, worktreeId: session.worktreeId ?? null, title: session.title }));
+      .map((session) => {
+        const project = projects.find((item) => item.id === session.projectId);
+        const cliTool = resolveCanonicalWebCliSource(session.cliTool, project);
+        return {
+          sessionId: session.id,
+          projectId: session.projectId!,
+          worktreeId: session.worktreeId ?? null,
+          title: session.title,
+          ...(cliTool ? { cliTool } : {}),
+        };
+      });
     const workspace: WebWorkspaceSnapshot = {
       terminals,
       subagents: buildWebSubagentSnapshots(terminalState.sessions, terminalState.subagentTranscripts, new Set(terminals.map((terminal) => terminal.sessionId))),
@@ -651,6 +797,29 @@ export function useWebDeviceBridge(ready: boolean) {
     const workspaceTimer = window.setInterval(() => void publishWorkspace(), WORKSPACE_PUBLISH_MS);
     let transcriptPublishTimer: number | null = null;
     const unsubscribeTerminals = useTerminalStore.subscribe((state, previous) => {
+      if (state.tabStatuses !== previous.tabStatuses) {
+        for (const [sessionId, bridge] of terminalBridges) {
+          if (bridge.terminalStatus !== "running") continue;
+          const nextActivity = resolveTerminalActivity(sessionId);
+          if (nextActivity !== bridge.activity) {
+            bridge.activity = nextActivity;
+            void publishTerminalBridgeStatus(sessionId, bridge).catch((error) =>
+              logWarn("Failed to publish Web terminal activity", error),
+            );
+          }
+        }
+      }
+      if (state.sessions !== previous.sessions) {
+        const liveIds = new Set(state.sessions.map((session) => session.id));
+        for (const [sessionId, bridge] of terminalBridges) {
+          if (liveIds.has(sessionId)) continue;
+          bridge.output();
+          bridge.status();
+          bridge.socket.dispose();
+          terminalBridges.delete(sessionId);
+          terminalOutputSequences.delete(sessionId);
+        }
+      }
       if (state.sessions === previous.sessions && state.subagentTranscripts === previous.subagentTranscripts) return;
       // Do not reset this deadline: continuous transcript chunks must still reach the Web.
       if (transcriptPublishTimer !== null) return;
@@ -659,8 +828,33 @@ export function useWebDeviceBridge(ready: boolean) {
         void publishWorkspace(true);
       }, state.sessions !== previous.sessions ? 100 : 1000);
     });
+    let focusSyncTimer: number | null = null;
+    let focusCoalesceFrame: number | null = null;
+    const unsubscribeOwnership = subscribeDesktopOwnershipChanges((reason) => {
+      if (reason === "focus" || (reason === "visibility" && document.visibilityState === "visible" && document.hasFocus())) {
+        if (focusSyncTimer !== null) {
+          window.clearTimeout(focusSyncTimer);
+          focusSyncTimer = null;
+        }
+        if (focusCoalesceFrame === null) {
+          focusCoalesceFrame = window.requestAnimationFrame(() => {
+            focusCoalesceFrame = null;
+            void syncTerminalControlModes(true).catch((error) => logWarn("Failed to sync Web terminal control modes on focus", error));
+          });
+        }
+        return;
+      }
+      if (focusSyncTimer !== null) window.clearTimeout(focusSyncTimer);
+      focusSyncTimer = window.setTimeout(() => {
+        focusSyncTimer = null;
+        void syncTerminalControlModes(false).catch((error) => logWarn("Failed to sync Web terminal control modes on blur", error));
+      }, 250);
+    });
     return () => {
       polling.stop();
+      unsubscribeOwnership();
+      if (focusSyncTimer !== null) window.clearTimeout(focusSyncTimer);
+      if (focusCoalesceFrame !== null) window.cancelAnimationFrame(focusCoalesceFrame);
       window.clearInterval(workspaceTimer);
       if (workspacePublishTimer !== null) window.clearTimeout(workspacePublishTimer);
       unsubscribeProjects();

@@ -22,6 +22,7 @@ async fn optional_tap_spa_and_assets_do_not_fall_back_to_classic_web() {
         cookie_secure: false,
         trusted_network: false,
         allowed_origin: None,
+        local_auto_pair: None,
     };
     let storage = Storage::open(&config.database_path).await.unwrap();
     let router = build_router(AppState::new(config, storage.clone())).unwrap();

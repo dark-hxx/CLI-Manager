@@ -1,11 +1,38 @@
 param(
     [Parameter(Mandatory = $true)][string]$InstallDirectory,
-    [string]$DiscoveryDirectory = (Join-Path $env:USERPROFILE '.cli-manager')
+    [string]$DiscoveryDirectory = (Join-Path $env:USERPROFILE '.cli-manager'),
+    [ValidateSet('install', 'uninstall')][string]$Phase = 'install',
+    [string]$LogPath
 )
 
 $ErrorActionPreference = 'Stop'
+$script:CleanupStage = 'bootstrap'
 
-Add-Type -TypeDefinition @'
+function Write-CleanupDiagnostic([string]$Message) {
+    $line = '{0:o} phase={1} stage={2} {3}' -f [DateTime]::UtcNow, $Phase, $script:CleanupStage, $Message
+    Write-Output $line
+    if ($LogPath) {
+        try {
+            # Keep the preceding attempt when a user retries, without an unbounded log.
+            if ((Test-Path -LiteralPath $LogPath) -and (Get-Item -LiteralPath $LogPath).Length -gt 64KB) {
+                [IO.File]::Copy($LogPath, "$LogPath.previous", $true)
+                [IO.File]::WriteAllText($LogPath, '', (New-Object Text.UTF8Encoding($false)))
+            }
+            [IO.File]::AppendAllText($LogPath, "$line`r`n", (New-Object Text.UTF8Encoding($false)))
+        } catch {
+            # Diagnostics must not turn an otherwise safe uninstall into a failure.
+            Write-Output 'Cleanup diagnostic file unavailable; see installer details.'
+        }
+    }
+}
+
+function Set-CleanupStage([string]$Stage) {
+    $script:CleanupStage = $Stage
+    Write-CleanupDiagnostic 'started'
+}
+
+function Initialize-InstallerProcessPath {
+    Add-Type -TypeDefinition @'
 using System;
 using System.Text;
 using System.Runtime.InteropServices;
@@ -27,19 +54,34 @@ public static class InstallerProcessPath {
     }
 }
 '@
+}
+
+function Test-ProcessExited($Process, [switch]$CheckThreads) {
+    try {
+        $exited = $Process.HasExited
+        if ($exited -eq $true) { return $true }
+        if ($exited -eq $false -and -not $CheckThreads) { return $false }
+    } catch { }
+    try {
+        # A retained PID is not proof of a live process. Only absent/zero-thread
+        # native state proves exit when the process handle cannot answer.
+        $details = Get-CimInstance Win32_Process -Filter "ProcessId=$($Process.Id)" -OperationTimeoutSec 2
+        return (-not $details -or ($null -ne $details.ThreadCount -and $details.ThreadCount -eq 0))
+    } catch { return $false }
+}
 
 function Get-InstalledProcesses([string[]]$ExecutablePaths) {
     # An inaccessible process path is never guessed from its name.
     $names = @($ExecutablePaths | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) } | Select-Object -Unique)
     @(Get-Process -Name $names -ErrorAction SilentlyContinue | ForEach-Object {
         $candidate = $_
+        if (Test-ProcessExited $candidate) { return }
         $processPath = [InstallerProcessPath]::Read($candidate.Id)
         if ($processPath -eq '<exited>') { return }
         if (-not $processPath) {
             # Windows can retain terminated process objects while other handles
             # reference them. They have no threads and cannot hold image files.
-            $details = Get-CimInstance Win32_Process -Filter "ProcessId=$($candidate.Id)"
-            if (-not $details -or ($null -ne $details.ThreadCount -and $details.ThreadCount -eq 0)) { return }
+            if (Test-ProcessExited $candidate -CheckThreads) { return }
             if (Get-Process -Id $candidate.Id -ErrorAction SilentlyContinue) {
                 throw "Cannot verify executable path for PID $($candidate.Id). Close the application or retry with administrator permissions."
             }
@@ -52,13 +94,14 @@ function Stop-VerifiedProcess($Process, [string[]]$ExecutablePaths) {
     # termination so a recycled PID cannot target another installation.
     try {
         $current = Get-Process -Id $Process.Id -ErrorAction Stop
+        if (Test-ProcessExited $current) { return }
         if ($current.StartTime -eq $Process.StartTime -and
             $ExecutablePaths -contains [IO.Path]::GetFullPath([InstallerProcessPath]::Read($current.Id))) {
             $current.Kill()
             if (-not $current.WaitForExit(2000)) { throw 'Process did not exit.' }
         }
     } catch {
-        if (Get-Process -Id $Process.Id -ErrorAction SilentlyContinue) { throw }
+        if (-not (Test-ProcessExited $Process -CheckThreads)) { throw }
     }
 }
 
@@ -101,13 +144,14 @@ function Request-DaemonShutdown([string]$InfoFile, [string]$ExecutablePath, [boo
     } catch {
         # Missing/stale discovery and unresponsive old protocols fall back to
         # verified executable paths. Never log discovery contents or tokens.
-        Write-Output 'Graceful daemon shutdown unavailable; checking installed process paths.'
+        Write-CleanupDiagnostic 'graceful shutdown unavailable; checking installed process paths'
     } finally {
         if ($client) { $client.Dispose() }
     }
 }
 
 function Invoke-InstallationCleanup {
+    Set-CleanupStage 'validate-directory'
     $installRoot = [IO.Path]::GetFullPath($InstallDirectory).TrimEnd('\', '/')
     if (-not [IO.Path]::IsPathRooted($InstallDirectory) -or
         $installRoot -eq [IO.Path]::GetPathRoot($installRoot).TrimEnd('\', '/') -or
@@ -126,21 +170,32 @@ function Invoke-InstallationCleanup {
 
     # Stop the UI first so its reconnect loop cannot respawn a daemon while
     # files are being replaced. CloseMainWindow may only minimize to tray.
+    Set-CleanupStage 'close-main'
     $mainProcesses = @(Get-InstalledProcesses @($mainPath))
-    foreach ($process in $mainProcesses) { [void]$process.CloseMainWindow() }
     foreach ($process in $mainProcesses) {
-        if (-not $process.WaitForExit(1500)) { Stop-VerifiedProcess $process @($mainPath) }
+        try {
+            if (Test-ProcessExited $process) { continue }
+            [void]$process.CloseMainWindow()
+            if (-not $process.WaitForExit(1500)) { Stop-VerifiedProcess $process @($mainPath) }
+        } catch {
+            if (-not (Test-ProcessExited $process -CheckThreads)) { throw }
+        }
     }
+    Set-CleanupStage 'shutdown-web-daemon'
     Request-DaemonShutdown (Join-Path $DiscoveryDirectory 'web-daemon.json') $webPath $true
+    Set-CleanupStage 'shutdown-pty-daemon'
     Request-DaemonShutdown (Join-Path $DiscoveryDirectory 'daemon.json') $ptyPath $false
 
+    Set-CleanupStage 'wait-process-exit'
     $deadline = [DateTime]::UtcNow.AddSeconds(2)
     do {
         $remaining = @(Get-InstalledProcesses $paths)
         if ($remaining.Count -eq 0) { return }
         Start-Sleep -Milliseconds 100
     } while ([DateTime]::UtcNow -lt $deadline)
+    Set-CleanupStage 'stop-verified-processes'
     foreach ($process in $remaining) { Stop-VerifiedProcess $process $paths }
+    Set-CleanupStage 'verify-process-exit'
     if (@(Get-InstalledProcesses $paths).Count -ne 0) {
         throw 'Installed CLI-Manager processes are still running.'
     }
@@ -148,6 +203,17 @@ function Invoke-InstallationCleanup {
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
-    try { Invoke-InstallationCleanup; exit 0 }
-    catch { [Console]::Error.WriteLine("CLI-Manager installation cleanup failed: " + $_.Exception.Message); exit 1 }
+    try {
+        Write-CleanupDiagnostic 'started'
+        Initialize-InstallerProcessPath
+        Invoke-InstallationCleanup
+        Set-CleanupStage 'complete'
+        exit 0
+    } catch {
+        $message = $_.Exception.Message -replace '[\r\n]', ' '
+        if ($message.Length -gt 512) { $message = $message.Substring(0, 512) }
+        Write-CleanupDiagnostic "failed: $message"
+        [Console]::Error.WriteLine("CLI-Manager installation cleanup failed at ${script:CleanupStage}: $message")
+        exit 1
+    }
 }

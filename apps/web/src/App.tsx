@@ -72,6 +72,7 @@ export function App() {
     return (
       <HostHome
         restricted={Boolean(model.deviceScope)}
+        trustedNetwork={model.trustedNetwork}
         t={t}
         userName={model.user?.username ?? t("developer")}
         devices={model.devices}

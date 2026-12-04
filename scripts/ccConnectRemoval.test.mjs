@@ -47,18 +47,34 @@ function sessionFixture({ failSave = false, backup = [] } = {}) {
   return { state: module.useSessionStore, data, operations, regular, retired };
 }
 
-test("the actual remote page exposes both existing Web sections without cc-connect", () => {
+test("the actual remote page switches cleanly between local and remote Web sections without cc-connect", () => {
   const server = () => null;
   const devices = () => null;
-  const page = load("src/features/settings/components/pages/RemoteConnectionsSettingsPage.tsx", {
-    "@mantine/core": { Stack: "stack" },
+  let currentMode = "local";
+  const refs = [];
+  const react = {
+    useState: (initial) => [currentMode ?? initial, (next) => { currentMode = next; }],
+    useRef: (initial) => { const ref = { current: initial }; refs.push(ref); return ref; },
+    useEffect: () => {},
+  };
+  const { RemoteConnectionsSettingsPage } = load("src/features/settings/components/pages/RemoteConnectionsSettingsPage.tsx", {
+    react,
+    "@mantine/core": { Stack: "stack", SegmentedControl: "segmented" },
+    "../../../../shared/i18n/index": { useI18n: () => ({ t: (key) => key }) },
+    "../../../../shared/lib/webServer": { webServerApi: { getStatus: async () => ({ running: false }) } },
+    "../../../../shared/lib/webDevice": { webDeviceApi: { getStatus: async () => ({ profile: null }) } },
+    "../../../../shared/lib/webDeviceStatus": { webDeviceStatusSource: { subscribe: () => () => {} } },
+    "../../lib/webRemoteMode": { detectInitialRemoteMode: () => "local" },
     "../WebServerSettingsSection": { WebServerSettingsSection: server },
     "../WebDeviceSettingsSection": { WebDeviceSettingsSection: devices },
-  }).RemoteConnectionsSettingsPage();
-  assert.equal(page.type, "stack");
-  assert.equal(page.props.children.length, 2);
-  assert.equal(page.props.children[0].type, server);
-  assert.equal(page.props.children[1].type, devices);
+  });
+  const localPage = RemoteConnectionsSettingsPage();
+  assert.equal(localPage.type, "stack");
+  assert.equal(localPage.props.children[0].type, "segmented");
+  assert.equal(localPage.props.children[1].type, server);
+  localPage.props.children[0].props.onChange("remote");
+  const remotePage = RemoteConnectionsSettingsPage();
+  assert.equal(remotePage.props.children[1].type, devices);
 });
 
 test("ordinary local, WSL, SSH and split session objects are unchanged", () => {

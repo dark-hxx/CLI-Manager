@@ -1,5 +1,5 @@
 import { Check } from "lucide-react";
-import { Box, Card, Group, Stack, Text, UnstyledButton } from "@mantine/core";
+import { Box, Group, Stack, Text, UnstyledButton } from "@mantine/core";
 import type { TerminalThemeGroupId, TerminalThemePreset } from "../../../../shared/lib/terminalThemes";
 import { pickByLanguage, useI18n } from "../../../../shared/i18n/index";
 
@@ -70,48 +70,67 @@ export function TerminalThemePresetGrid({ groups, isSelected, onSelect }: Termin
           <div className="settings-palette-grid settings-terminal-palette-grid">
             {group.presets.map((preset) => {
               const active = isSelected(preset);
+              const bg = preset.theme.background ?? "var(--surface-container-lowest)";
+              const fg = preset.theme.foreground ?? "var(--on-surface)";
+              const promptGreen = preset.theme.green ?? "var(--success)";
+              const branchCyan = preset.theme.cyan ?? preset.theme.blue ?? fg;
               return (
                 <UnstyledButton
                   key={preset.id}
                   onClick={() => onSelect(preset)}
-                  className="settings-choice"
+                  className="settings-choice settings-palette-card"
                   data-selected={active ? "true" : "false"}
                   aria-pressed={active}
                   w="100%"
                 >
-                  {active && <span className="settings-choice-mark" role="img" aria-label={t("common.current")}><Check size={16} aria-hidden="true" /></span>}
-                  <Stack gap={8} pr={22} style={{ minWidth: 0 }}>
-                    <Stack gap={2}>
-                      <Text
-                        size="sm"
-                        fw={600}
-                        c={active ? "var(--on-surface)" : "var(--on-surface-variant)"}
-                        style={{ whiteSpace: "normal", overflowWrap: "anywhere", lineHeight: 1.25 }}
-                      >
-                        {preset.nameKey ? t(preset.nameKey) : preset.name}
-                      </Text>
-                      <Text
-                        size="xs"
-                        lh={1.55}
-                        c={active ? "var(--on-surface-variant)" : "var(--text-muted)"}
-                        style={{ whiteSpace: "normal", overflowWrap: "anywhere" }}
-                      >
-                        {preset.tone === "light" ? text("浅色", "Light") : text("深色", "Dark")}{preset.family ? ` · ${preset.family}` : ""}
-                      </Text>
-                    </Stack>
-                    <Group gap={6}>
+                  <div
+                    className="settings-terminal-mini-preview"
+                    style={{ backgroundColor: bg, color: fg }}
+                    aria-hidden="true"
+                  >
+                    <span style={{ color: promptGreen }}>❯</span>
+                    <span>cli</span>
+                    <span style={{ color: branchCyan, opacity: 0.9 }}>main</span>
+                  </div>
+                  <Stack gap={8} style={{ minWidth: 0 }}>
+                    <Group justify="space-between" align="flex-start" gap={8} wrap="nowrap">
+                      <Stack gap={2} style={{ minWidth: 0 }}>
+                        <Text
+                          size="sm"
+                          fw={600}
+                          c="var(--on-surface)"
+                          style={{ whiteSpace: "normal", overflowWrap: "anywhere", lineHeight: 1.25 }}
+                        >
+                          {preset.nameKey ? t(preset.nameKey) : preset.name}
+                        </Text>
+                        <Text
+                          size="xs"
+                          lh={1.45}
+                          c="var(--settings-muted)"
+                          style={{ whiteSpace: "normal", overflowWrap: "anywhere" }}
+                        >
+                          {preset.tone === "light" ? text("浅色", "Light") : text("深色", "Dark")}{preset.family ? ` · ${preset.family}` : ""}
+                        </Text>
+                      </Stack>
+                      {active && (
+                        <span className="settings-palette-check" role="img" aria-label={t("common.current")}>
+                          <Check size={11} strokeWidth={2.5} aria-hidden="true" />
+                        </span>
+                      )}
+                    </Group>
+                    <Group gap={5}>
                       {SWATCH_KEYS.map((key) => (
                         <Box
                           key={key}
                           component="span"
-                          w={16}
-                          h={16}
-                          className="h-4 w-4 rounded-[4px] border"
+                          w={15}
+                          h={15}
+                          className="rounded-[4px] border"
                           style={{
                             backgroundColor:
                               (preset.theme as Record<string, string | undefined>)[key] ??
                               "var(--surface-container-lowest)",
-                            borderColor: active ? "color-mix(in srgb, var(--primary) 48%, var(--border))" : "var(--border)",
+                            borderColor: active ? "color-mix(in srgb, var(--primary) 48%, var(--settings-line))" : "var(--settings-line)",
                             boxShadow: "none",
                           }}
                         />
@@ -125,11 +144,11 @@ export function TerminalThemePresetGrid({ groups, isSelected, onSelect }: Termin
         </section>
       ))}
       {groups.length === 0 && (
-        <Card className="border border-dashed border-border bg-surface-container-lowest text-center" p="lg" radius="lg">
+        <div className="settings-empty-box">
           <Text size="xs" c="var(--on-surface-variant)">
             {text("未找到匹配主题", "No matching themes")}
           </Text>
-        </Card>
+        </div>
       )}
     </Stack>
   );

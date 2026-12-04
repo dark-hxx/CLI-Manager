@@ -1,4 +1,4 @@
-import { ActionIcon, Badge, Button, Card, Group, Stack, Switch, Text, Tooltip } from "@mantine/core";
+import { ActionIcon, Badge, Button, Group, Stack, Switch, Text, Tooltip } from "@mantine/core";
 import { DndContext, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
 import { SortableContext, arrayMove, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
@@ -39,27 +39,26 @@ function SortableStatusBarItemRow({
 
   return (
     <div ref={setNodeRef} style={style}>
-      <Card className="border border-border bg-surface-container-lowest" p="sm" radius="lg">
-        <Group justify="space-between" align="center" gap="md" wrap="nowrap">
-          <Group gap="xs" wrap="nowrap" style={{ minWidth: 0 }}>
-            <Tooltip label={dragLabel} withArrow>
-              <ActionIcon
-                variant="subtle"
-                color="gray"
-                size="sm"
-                aria-label={dragLabel}
-                style={{ cursor: isDragging ? "grabbing" : "grab", touchAction: "none" }}
-                {...attributes}
-                {...listeners}
-              >
-                <GripVertical size={14} />
-              </ActionIcon>
-            </Tooltip>
-            {children}
-          </Group>
-          {actions}
+      <div className="settings-sortable-row" data-dragging={isDragging ? "true" : undefined}>
+        <Group gap="xs" wrap="nowrap" style={{ minWidth: 0, flex: 1 }}>
+          <Tooltip label={dragLabel} withArrow>
+            <ActionIcon
+              variant="subtle"
+              color="gray"
+              size="sm"
+              className="settings-sortable-handle"
+              aria-label={dragLabel}
+              style={{ cursor: isDragging ? "grabbing" : "grab", touchAction: "none" }}
+              {...attributes}
+              {...listeners}
+            >
+              <GripVertical size={14} />
+            </ActionIcon>
+          </Tooltip>
+          {children}
         </Group>
-      </Card>
+        {actions}
+      </div>
     </div>
   );
 }
@@ -120,7 +119,7 @@ export function TerminalStatusBarSettingsPage() {
         <Stack gap="sm" style={{ opacity: enabled ? 1 : 0.6 }}>
           <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
             <SortableContext items={[...order]} strategy={verticalListSortingStrategy}>
-              <Stack gap="xs">
+              <div className="settings-sortable-list">
                 {order.map((key, index) => {
                   const meta = TERMINAL_STATUS_BAR_ITEM_META[key];
                   const Icon = meta.icon;
@@ -132,14 +131,14 @@ export function TerminalStatusBarSettingsPage() {
                       dragLabel={t("settings.terminalStatusBar.dragHandle")}
                       actions={(
                         <Group gap="xs" wrap="nowrap">
-                          <Text size="xs" c="var(--on-surface-variant)" ff="monospace" visibleFrom="sm">
+                          <Text size="xs" c="var(--settings-muted)" ff="monospace" visibleFrom="sm">
                             {meta.sample}
                           </Text>
-                          <Group gap={4} wrap="nowrap">
+                          <Group gap={2} wrap="nowrap" className="settings-sortable-arrows">
                             <Tooltip label={t("settings.terminalStatusBar.moveUp")} withArrow>
                               <ActionIcon
                                 variant="subtle"
-                                color="cliPrimary"
+                                color="gray"
                                 size="sm"
                                 disabled={index === 0}
                                 onClick={() => moveItem(key, -1)}
@@ -151,7 +150,7 @@ export function TerminalStatusBarSettingsPage() {
                             <Tooltip label={t("settings.terminalStatusBar.moveDown")} withArrow>
                               <ActionIcon
                                 variant="subtle"
-                                color="cliPrimary"
+                                color="gray"
                                 size="sm"
                                 disabled={index === order.length - 1}
                                 onClick={() => moveItem(key, 1)}
@@ -174,26 +173,27 @@ export function TerminalStatusBarSettingsPage() {
                       )}
                     >
                       <Icon size={14} aria-hidden="true" style={{ flexShrink: 0, color: "var(--primary)" }} />
-                      <Stack gap={0} style={{ minWidth: 0 }}>
+                      <Stack gap={1} style={{ minWidth: 0 }}>
                         <Group gap={6} wrap="nowrap">
-                          <Text size="sm" c="var(--on-surface)">{label}</Text>
+                          <Text size="sm" fw={500} c="var(--on-surface)">{label}</Text>
                           <Badge size="xs" variant="light" color={meta.group === "ai" ? "violet" : "gray"}>
                             {t(meta.group === "ai" ? "terminalStatusBar.group.ai" : "terminalStatusBar.group.system")}
                           </Badge>
                         </Group>
-                        <Text size="xs" c="var(--on-surface-variant)" truncate>
+                        <Text size="xs" c="var(--settings-muted)" truncate>
                           {t(meta.descriptionKey)}
                         </Text>
                       </Stack>
                     </SortableStatusBarItemRow>
                   );
                 })}
-              </Stack>
+              </div>
             </SortableContext>
           </DndContext>
           <Group justify="flex-end">
             <Button
               variant="subtle"
+              color="gray"
               size="xs"
               onClick={() => void update("terminalStatusBarOrder", [...TERMINAL_STATUS_BAR_ITEM_KEYS])}
             >

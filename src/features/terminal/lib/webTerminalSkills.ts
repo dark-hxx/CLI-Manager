@@ -6,7 +6,11 @@ import type { Project, TerminalSession } from "../../../shared/types/index";
 type SkillContext = { project: Project; rootPath: string; session: TerminalSession };
 
 function requestFor({ project, rootPath, session }: SkillContext) {
-  const source = session.cliTool ?? getProviderSwitchAppType(project) ?? "";
+  const rawTool = session.cliTool?.trim();
+  const resolved = rawTool
+    ? getProviderSwitchAppType({ cli_tool: rawTool })
+    : getProviderSwitchAppType(project);
+  const source = resolved === "claude" || resolved === "codex" ? resolved : "";
   const environment = session.environmentType === "wsl" || project.environment_type === "wsl"
     || session.shell === "wsl" || inferWslDistroName(session.cwd, rootPath) ? "wsl" : "local";
   const configKey = source === "codex" ? "CODEX_HOME" : "CLAUDE_CONFIG_DIR";

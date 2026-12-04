@@ -105,6 +105,7 @@ export function GlobalErrorPage({ t, error, onRetry }: { t: T; error: string; on
 
 type HostHomeProps = {
   restricted: boolean;
+  trustedNetwork?: boolean;
   t: T;
   userName: string;
   devices: Device[];
@@ -452,7 +453,7 @@ export function HostHome(props: HostHomeProps) {
           closeLabel={props.t("close")}
           onClose={() => setMobileDeviceId(undefined)}
         >
-          <MobileQr t={props.t} deviceId={mobileDeviceId} />
+          <MobileQr t={props.t} deviceId={mobileDeviceId} trustedNetwork={Boolean(props.trustedNetwork)} />
         </OverlayPanel>
       )}
       {pairingOpen && (

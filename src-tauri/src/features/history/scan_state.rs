@@ -5,7 +5,7 @@ use super::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -95,6 +95,9 @@ pub(super) struct SessionStatsScan {
     pub(super) token_trend: Vec<HistoryTokenTrendPoint>,
     #[serde(default)]
     pub(super) usage_events: Vec<SessionUsageEventScan>,
+    // Only the resident history index defers these vectors. Full parser results never do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) deferred_usage: Option<IndexUsageSummary>,
     /// 工具调用总次数（Claude tool_use 块 / Codex function_call）。
     pub(super) tool_call_count: u64,
     /// MCP 服务器 -> 调用次数（工具名 mcp__<server>__<tool>）。
@@ -103,6 +106,15 @@ pub(super) struct SessionStatsScan {
     pub(super) skill_calls: HashMap<String, u64>,
     /// 内置工具 -> 调用次数（既非 MCP 也非 Skill 的工具，如 Read / Edit / Bash）。
     pub(super) builtin_calls: HashMap<String, u64>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct IndexUsageSummary {
+    pub(super) events: usize,
+    pub(super) trend_points: usize,
+    pub(super) first: Option<i64>,
+    pub(super) last: Option<i64>,
+    pub(super) undated: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -274,29 +286,15 @@ pub(super) struct OpenCodeParsedSession {
     pub(super) tool_events: Vec<HistoryToolEvent>,
 }
 
-#[derive(Clone)]
-pub(super) struct CachedHistoryStatsDailyIndex {
-    pub(super) days: BTreeMap<i64, Vec<HistoryStatsSessionFact>>,
-    pub(super) cached_at: i64,
-}
-
-#[derive(Default)]
-pub(super) struct HistoryStatsDailyIndexCache {
-    pub(super) entries: HashMap<String, CachedHistoryStatsDailyIndex>,
-}
-
 pub(super) const HOUR_MS: i64 = 60 * 60 * 1000;
 pub(super) const DAY_MS: i64 = 24 * HOUR_MS;
 pub(super) const MAX_STATS_RANGE_DAYS: usize = 366;
 pub(super) const HISTORY_STATS_AGGREGATION_CACHE_MAX: usize = 32;
-pub(super) const HISTORY_STATS_DAILY_INDEX_CACHE_MAX: usize = 16;
 pub(super) static SESSION_PROJECT_CACHE: OnceLock<Mutex<SessionProjectCache>> = OnceLock::new();
 pub(super) static SESSION_FILES_CACHE: OnceLock<Mutex<SessionFilesCache>> = OnceLock::new();
 pub(super) static WSL_SESSION_FINGERPRINT_CACHE: OnceLock<Mutex<WslSessionFingerprintCache>> =
     OnceLock::new();
 pub(super) static HISTORY_STATS_AGGREGATION_CACHE: OnceLock<Mutex<HistoryStatsAggregationCache>> =
-    OnceLock::new();
-pub(super) static HISTORY_STATS_DAILY_INDEX_CACHE: OnceLock<Mutex<HistoryStatsDailyIndexCache>> =
     OnceLock::new();
 pub(super) static REMOTE_HISTORY_DETAIL_CACHE: OnceLock<Mutex<RemoteHistoryDetailCache>> =
     OnceLock::new();

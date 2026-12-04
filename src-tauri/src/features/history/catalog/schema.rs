@@ -332,6 +332,8 @@ pub(super) async fn ensure_v2_schema(
             FOREIGN KEY(session_id) REFERENCES history_sessions(id) ON DELETE CASCADE,
             UNIQUE(session_id, event_index)
         )",
+        "CREATE INDEX IF NOT EXISTS idx_history_usage_events_session_time
+            ON history_usage_events(session_id, timestamp_ms)",
         "CREATE INDEX IF NOT EXISTS idx_history_usage_events_session
             ON history_usage_events(session_id)",
         "CREATE TABLE IF NOT EXISTS history_session_model_usage (
@@ -471,7 +473,8 @@ pub(super) async fn ensure_v2_schema(
     ] {
         ensure_column(conn, table, column, definition).await?;
     }
-    if current_version > 0 && current_version < HISTORY_INDEX_SCHEMA_VERSION {
+    // v7 only adds a range index; never rebuild a healthy v6 FTS or VACUUM for it.
+    if current_version > 0 && (current_version < 6 || !compact_fts_schema_ready(conn).await?) {
         rebuild_compact_fts(conn).await?;
     }
     sqlx::query("DROP INDEX IF EXISTS idx_history_source_instances_one_active")

@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-3.md`
-- **Total Sessions**: 144
-- **Last Active**: 2026-11-30
+- **Total Sessions**: 145
+- **Last Active**: 2026-12-02
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-3.md` | ~365 | Active |
+| `journal-3.md` | ~386 | Active |
 | `journal-2.md` | ~1975 | Archived |
 | `journal-1.md` | ~2014 | Archived |
 <!-- @@@/auto:active-documents -->
@@ -31,6 +31,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 145 | 2026-12-02 | V1.5.4 Remote Connection UX Simplification | - | `master` |
 | 144 | 2026-11-30 | V1.5.4 Hook 外部终端隔离与策略开关 | - | `master` |
 | 143 | 2026-11-27 | V1.5.3 发布前合并与验证 | `25d44587`, `da9dddc2` | `master` |
 | 142 | 2026-11-15 | V1.5.1 补修 Codex Skill 配置根与链接发现 | - | `master` |

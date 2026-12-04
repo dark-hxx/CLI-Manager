@@ -1,5 +1,88 @@
 # Changelog
 
+## [V1.5.4] - 2026-12-03
+
+### Tap Web 终端关闭同步与重排闪烁修复
+
+- **会话关闭权威对账与桌面桥接清理（`apps/web-tap/src/useWorkspace.ts`、`src/features/terminal/hooks/useWebDeviceBridge.ts`）**：
+  - `useWorkspace.ts` 新增权威 `applyWorkspace` 对账逻辑（统一覆盖 `refresh()` 与 WS `workspace.updated`，维护 `workspaceUpdatedAt`、`pendingCloses` 与 10s TTL `pendingStarts` 并在切换设备/过期/重新扫码时清空）：会话在桌面端或 Web-Tap 关闭后自动 `detach`、清理输出流与状态，优先切换至最近存活的已挂载会话或退回 Launchpad，同时清理 `localStorage` 选中项并重置 URL 为 `/tap/`；`end(id)` 立即乐观移除并阻止过期快照复活（WS `ready` 时补发未完成 `close`），而在**仍打开的桌面标签页**内进程自然退出时继续保留上下文不误驱逐。
+  - 桌面端 `useWebDeviceBridge.ts` 在 `unsubscribeTerminals` 中同步销毁并移除已关闭会话对应的 `terminalBridges` 与 `terminalOutputSequences`，消除本地关闭标签页后的桥接残留。
+- **消除「文本重排 ↔ 原生画面」高频闪烁（`apps/web-tap/src/Terminal.tsx`、`apps/web-tap/src/session.css`）**：
+  - 将 `.is-mirrored` 严格绑定至 `!webOwned`、新增仅改变背景绘制的 `.is-reading`（与 `.tap-terminal-reader` 共享 `var(--term-bg)`，零 padding/尺寸/滚动条变化），打破切换 `reading` 触发 `ResizeObserver` 的 60fps 振荡环；为 `narrow` 判定增加 2 列滞回（`usingReader ? term.cols > fitCols : term.cols > fitCols + 2`），并在终端未连接（`!connected`）时禁用尺寸控制权切换与 `claimSizeOwner` 调用。
+
+### Tap Web 对话完整展示、Markdown 修复与聊天化布局
+
+- **消除回答截断（`live_transcript_projection.rs`、`live_transcript_reader.rs`、`webTerminalTranscript.ts`、`webManagement.ts`、`apps/server/src/ws.rs`）**：
+  - 取消 `project()` 与 `terminalTranscriptPage()` 对消息正文 `message.text` 的 `4000` 字符截断并置 `truncated: false`，将 `kind: "text"` 位置标记项 `text` 置空以避免正文翻倍序列化；工具调用/结果/思考块仍保持单块有界。
+  - `live_transcript_reader.rs` 与 `webTerminalTranscript.ts` 为 `CACHE_BYTES` 淘汰与 `PAGE_BYTES` 分页补充单条超大消息保底逻辑（`ring.len() > 1` / `!messages.is_empty()`），并将 `MAX_WEB_RESULT_BYTES` 提升至 `3 MiB`、`MAX_SOCKET_FRAME_BYTES` 提升至 `4 MiB`，确保超长 Markdown 回答不断行不丢字且翻页不卡死。
+- **修复中文标点邻接 Markdown 渲染（`apps/web-tap/src/markdown.ts`、`Conversation.tsx`、`session.css`）**：
+  - 新增零外部依赖 remark AST 插件 `remarkCjkEmphasis`（配合 `remarkGfm` `singleTilde: false`），修复 `**...。**其中`、`中文**“引号”**中文`、`这是**\`code\`**后面`、`~~旧。~~新`、`***重点！***继续` 等在 CommonMark 严格边界规则下未被解析或跨段错配的问题，并保留反斜杠转义、HTML 实体、行内代码、数学公式与通配符字面量语义。
+- **执行过程自动展开、回答到达自动收起（`Conversation.tsx`、`ConversationActivity.tsx`）**：
+  - `TurnView` 与 `ConversationActivity` 新增自动/手动折叠状态机：执行中自动展开过程卡片与思考（`reasoning` 以 Markdown 渲染），工具单步维持单行摘要按需点开，暂态空闲不闪烁收起，尊重执行期间手动折叠；当 LLM 最终回答到达时自动收起过程与思考，已完成的独立历史回合默认保持折叠。
+- **左右对称聊天化布局与 Agent 头像（`Conversation.tsx`、`session.css`、`chat.css`、`AgentIcon.tsx`）**：
+  - 对话区升级为聊天风格：右侧保持暖色用户气泡（`16px 16px 4px 16px`），左侧新增 `.tap-agent-row`，使用新设计的 `AgentIcon`（Claude Code Clawd / Codex 花瓣 / 通用终端回退）作为左侧 `.tap-agent-avatar` 头像（运行中附带陶土橙光晕），配合显示名称、有界执行过程卡与 `.tap-agent-bubble` 回答气泡（`4px 16px 16px 16px`），并同步更新 `apps/web-tap/DESIGN.md`。
+
+### Tap Web 对话栏宽度拖拽、模型选择器升级、会话 Recap 与发送态对账
+
+- **左侧悬停拖拽调整对话栏宽度（`preferences.ts`、`SessionView.tsx`、`Conversation.tsx`、`session.css`、`i18n.ts`）**：
+  - 桌面端在居中对话栏左边缘新增默认隐形、悬停显隐的柔和渐变细线拖把（`.tap-chat-resize-handle` / `.tap-chat-resize-bar`）：拖动过程使用 `requestAnimationFrame` 流畅预览对称列宽（`600–1440px`，默认 `840px`，联动搜索栏、消息流与底部输入栏），松手或双击重置（`840px`）后再持久化至 `preferences.chatWidth`；支持方向键（`ArrowLeft` / `ArrowRight` / `Home`）无障碍调节，移动端/触屏（`<= 767px` / `pointer: coarse`）自动隐藏。
+- **模型选择器结构重构与 `/model` 自动回显（`live_transcript_reader.rs`、`modelPicker.ts`、`useSessionModels.ts`、`ModelControls.tsx`、`Conversation.tsx`、`session.css`）**：
+  - Rust `live_transcript_reader.rs` 解析 `<command-name>/model</command-name>` + `<command-args>` 与 `<local-command-stdout>`（兼容带反引号 `` `model · tag` ``、`[1m]` 上下文后缀及 `Set model to ...` / `Kept model as ...` / `Set effort ...`），优先还原含供应商前缀的完整目录 ID 并经 `TranscriptPage.runtimeModel` 回传前端（向后翻页不丢失）；`modelPicker.ts` 归一化上下文后缀与大小写并支持唯一斜杠后缀匹配。
+  - 重构 `ModelControls.tsx` 浮层：顶部新增当前生效模型摘要横幅（`.tap-model-current`，自定义/未收录模型亦可直观展示）、按模型家族分段（超过 6 项且跨家族时显示 `Claude` / `GPT / Codex` / `DeepSeek` / `Gemini` / `Qwen` / `GLM` / `Kimi` / 其他）、独立提供商/通道标签徽章（`.tap-model-tag`，清理重复 `via ...` 文本）、搜索清除钮与打开时自动滚动高亮至 `[aria-selected="true"]`。
+- **执行过程紧凑实时展开、Claude Recap 总结卡片与完成态发送钮对账（`live_transcript_projection.rs`、`live_transcript_reader.rs`、`terminalStatus.ts`、`turns.ts`、`Conversation.tsx`、`SessionView.tsx`、`chat.css`）**：
+  - 执行过程 `.tap-fold-card` 在本轮执行中自动展开外层步骤流（呈紧凑单行 `思考 / 摘要` 与 `运行 · ...` 行），回合结束自动收起，单步推理与命令细节保持按需点开。
+  - Rust 实时读取解析 Claude Code `type: "system"` / `subtype: "away_summary"`（清理尾部 `(turn off recaps in /config)` 提示）并经 `role: "system"` / `kind: "recap"` 投影至 `Turn.recaps`，在回答脚注下方渲染带 `※` 标识与 24 小时时间戳的暖色微提示卡（`.tap-recap`），支持对话搜索高亮且不覆盖正式回答。
+  - 根因修复完成后红框停止按钮卡死：桌面端 `resolveDaemonAttachTaskStatus` 不再将缺省 `taskStatus` 的存活 daemon 终端伪造为 `"running"`（改为 `"none"`）；Rust `Reader` 基于 `system/turn_duration`、`stop_hook_summary`（排除 `preventedContinuation: true`）、`away_summary`、`task_started` / `task_complete` / `turn_aborted` 维护权威 `turnState` / `turnSettledSeq`（通过 `state_version` 失效 `revision`）；`SessionView.tsx` 与 `Conversation.tsx` 在转录已落定 `idle` 时即时解除陈旧 `activity === "running"`，恢复发送按钮与模型切换控制。
+
+### Tap Web Claude Code 与 Codex 品牌图标及像素伙伴升级
+
+- **仅限 `apps/web-tap` 范围的品牌图标与像素伙伴焕新（桌面端 `src/shared/ui/CliToolIcon.tsx` 保持不变）**：
+  - `AgentMascot.tsx` 将 `claude` 替换为官方 Claude Code **Clawd** 像素形象（`#d97757` 身体与四足齐平 `y=20`、`#1c1410` 高对比双眼），将 `codex` 替换为源自官方 `codex-2` 的对称六瓣 **Blossom-Prompt** 像素伙伴（`#9e95ff → #687eff → #4b5aff` 渐变 + 居中白色 `>_` 提示符 + 齐平双足），并将休眠 `.tap-mascot-sleep` `zZ` 上移 1px 避免与 Clawd 右上角重叠。
+  - `AgentIcon.tsx` 为 `claude-code` 与 `codex` 提供无白框内联 `24×24` SVG（`CodexMark` 通过 `useId()` 隔离 `<linearGradient>` ID，`aria-hidden="true"`、`focusable="false"`），其余 CLI 继续沿用既有 `CliToolIcon` / `TerminalSquare` 回退；同步更新 `apps/web-tap/DESIGN.md` 与 `agentMascot.test.mjs`。
+
+### Claude Code 与 Codex 跨层集成修复
+
+- **WSL 实时对话记录、自定义配置目录与跨边界路径匹配（P0）**：
+  - `history_read_live_transcript`（`live_transcript.rs`、`live_transcript_reader.rs`）新增可选 `wslDistroName` 与 `resolve_live_config_dir`（将 POSIX / `~` / 默认 WSL `~/.claude`、`~/.codex` 映射至 WSL UNC 路径），并以 `cwd_matches_live_project` 替换简单字符串相等以准确匹配 Windows 盘符 ↔ `/mnt/<drive>` 及 WSL UNC ↔ Linux 项目根路径；桌面端 `webManagement.ts` 透传会话级 `CLAUDE_CONFIG_DIR` / `CODEX_HOME` / `project.cli_config_root` 与 `wslDistroName` 并在 I/O 后重校验，`useWebDeviceBridge.ts` 改用 WSL 感知 `pathsMatchLocalOrWsl`。
+- **Codex 宽边界识别与 `WorkspaceTerminal.cliTool` 透传（P0）**：
+  - 放宽 `providerSwitching.ts` `getProviderSwitchAppType` 对 Codex 可执行名与命令变体（`codex.cmd`、`codex.exe`、完整路径、`wsl codex`、`codex --...`）的匹配；`crates/web-protocol`（`WorkspaceTerminalSummary.cli_tool`）与 `apps/server`（`ws.rs` 校验 `<= 64` 字节且无控制字符）新增可选 `cliTool` 字段；桌面桥接 5 处入口（`useWebDeviceBridge.ts`、`webManagement.ts`、`webTerminalModels.ts`、`webTerminalSkills.ts`）统一归一化为规范 `"claude" | "codex"`（保留显式非支持工具如 `"shell"` 不误回退）；Tap `SessionView.tsx`、`Sidebar.tsx`、`Inspector.tsx` 与 `cliAdapters/` 优先按 `session.cliTool ?? project.source` 解析适配器，避免退化为 `genericAdapter` 丢失对话/技能/模型能力及误发 `Ctrl+C`（`\x03`）杀进程。
+- **模型目录分层、提供商覆盖与推理强度状态修正（P1）**：
+  - `agent_model_catalog_read`（`model_catalog.rs`）与 `webTerminalModels.ts` 透传 `session.providerSnapshot`（`claudeSettingsPath`、`codexProfileName`、`codexConfigOverrides`，含异步后上下文变更守卫）、按 Agent 隔离的 `launch_args`（防止 Claude 布尔 `-c`/`-p` 吞掉后续 `--model`/`--settings`）及项目级 `.claude/settings{.local,}.json` / `.codex/config.toml`；Claude 支持读取 `env.ANTHROPIC_MODEL` 并在无 `modelPicker` 时解析别名，Codex 支持 `[profiles.<name>]`、`-c` 覆盖、`visibility: "hide"` 过滤（保留当前模型）与每模型 `defaultEffort`；全链路保留显式空数组 `efforts: []`，避免 `=none` 模型被误回退为默认推理强度。
+  - 修复模型切换乐观状态与非 `gpt-X.Y` 模型运行时强度追踪：`cliAdapters/` 新增 `modelSwitchSetsEffort`，Claude 切模型不再虚构乐观 effort，Codex 未知 effort 优先使用 `defaultEffort` 或省略而不再静默降级为 `"low"`；Rust `live_transcript_reader.rs` 与 `scanner.rs` 支持追踪 `*-codex`、`o3` 等模型及仅含 `effort` 的 `turn_context`（保持 `usage.rs` 统计口径不变）。
+- **工具失败态、Codex 中断事件、注入内容锚定与任务通知解析（P1 / P2）**：
+  - `message_content.rs` → `TranscriptPart.isError` → `apps/web-tap/src/tools.ts` 全链路透传 Claude `tool_result.is_error`，准确标记失败步骤并将失败编辑排除出 `turnChanges` Diff 统计；新增 Codex `event_msg.turn_aborted` 解析并与相邻 `response_item` `<turn_aborted>` 去重。
+  - 锚定 `is_injected_prompt_content` 至消息起始/独立 XML 包裹边界，避免提及 `<environment_context>`、`### Available Skills` 等字面的真实用户提问被误判为系统注入并丢弃；升级 `parse_task_notifications` 支持 `<task-notification ...>` 属性、嵌套 `</result>`（`rfind`）、批量多块通知及 `failed`/`error` 失败态透传。
+- **Hook 分来源命令抑制、会话协议加固与控制命令隔离（P1 / P2）**：
+  - `src-tauri/src/features/hooks/client.rs` 按 `claude` / `codex` 拆分本地命令抑制表：移出需调用 LLM 的 `/compact` 与 `/init`，补齐本地命令抑制（Claude `/effort`、`/exit`、`/quit`；Codex `/new`、`/diff`、`/reasoning`、`/approvals`、`/ps`、`/personality`、`/exit`、`/quit`），避免触发无 `Stop` 的假 `running` 卡死。
+  - `src-tauri/src/commands/web_conversation.rs` 新增 `claude_launcher_args` 拒绝越权审批参数并清理冲突 `--print`/`--output-format`/`--resume` 参数；新增 `codex_approval_response` 兼容 v2 与 v1（`execCommandApproval`、`applyPatchApproval`）审批请求，并对 `item/tool/requestUserInput` 返回明确 `cli_user_input_unsupported`。
+  - `Terminal.tsx` 新增 `TerminalHandle.controlCommand` 用于 `/model` 与 `/effort` 派发：校验单行斜杠命令、先发送 `\x15\x0b`（Ctrl+U + Ctrl+K）清理未发草稿再直写提交并做断连代际保护；`useSessionModels.ts`、`ModelControls.tsx` 与 `i18n.ts` 新增 10 秒确认超时回滚及中英文（`zh-CN` / `en-US`）失败/未确认提示。
+
+## [TEMP] - 2026-12-03
+
+### Tap Web 工作台暖炭黑视觉与交互重塑
+
+- **暖炭黑深色 / 晴白浅色 + 陶土橙配色体系（单会话 `apps/web-tap` 范围）**：
+  - 将 `styles.css`、`panels.css`、`turnRail.css`、`completion.css`、`chat.css`、`session.css`、`Terminal.tsx`、`ansi.ts`、`preferences.ts` 与 `index.html` 全面切换为 Warm Obsidian Dark（保持 `#121110` 画布、`#191816` 表面、`#22201d` 浮层、`#151412` 终端、`#d47451` 陶土光标与 `#121110` `theme-color`）与提亮后的晴白浅色模式（`#ffffff` 画布与浮层卡、`#fbfaf8` 侧栏表面、`#f4f2ef` 柔灰、`#ece9e4` 边框、`#fff6f2` 用户提问气泡、`#fffbeb` 暖琥珀提示、`oklch(.58 .16 36)` 晴朗陶土橙与 `#ffffff` `theme-color`），清零旧冷紫（`280`/`283`/`285`/`#a78bfa`/`#c4b5fd`/`#1c1b22`/`#0e0e13`）硬编码值。
+  - 优化桌面与手机端顶栏（`SessionHeader.tsx` 清晰双行手机标题与等宽副标题、带 `1px` 边框与浮层滑块的 `[对话 | 终端]` 分段切换、陶土橙运行态圆点）、右侧栏/设置/快速启动器、TurnRail 跳点与补全浮层。
+- **左侧会话栏沉静化与树形对齐精修（`panels.css`、`Sidebar.tsx`）**：
+  - 将 `.tap-nav-row-wrap.is-current` / `.tap-folder-row.is-current` 选中态由红褐色背景改回中性浮层（深色 `#22201d` `--surface-elevated` + `1px` `--border` 内描边，浅色 `#f1efec`）配 2px 陶土橙左侧竖条（`.tap-open-mark`）；`.tap-cli-tag` 与 `.tap-count` 改用中性沉静灰阶，统一 `.tap-folder-caret` / `.tap-folder-indent` 宽度至 `18px`、行高 `34px`、柔和分组图标与 `.tap-folder-items` 树形引导线，并为 `.tap-search` 提供 `1px` 边框与 `--bg` 底色（浅色 `#ffffff`、深色 `#121110`）。
+- **对话像素伙伴装饰（`AgentMascot.tsx`、`Composer.tsx`、`SessionView.tsx`、`Settings.tsx`、`preferences.ts`、`session.css`）**：
+  - 新增 `AgentMascot` 在对话视图顶部边框蹲坐对应当前 CLI 的 `24x20` 像素小角色：`claude`/`claude-code`（陶土橙像素小蟹）、`codex`（薰衣草蓝猫）、`gemini`/`agy`（金蜜靛蓝蜂）、`kimi`（薄荷绿兔）与默认 `cli`（终端 `>_` 机器人），随会话状态呈现 `idle`（呼吸）、`working`（跳动与像素火花）或 `sleeping`（半透明配像素 `zZ`）；点击触发 450ms 轻跳 (`is-booped`) 且 `onPointerDown` 阻止抢夺输入框焦点，支持 `prefers-reduced-motion`。
+  - 当存在 `TaskDrawer` 时自动切换停靠于任务抽屉上方（`.tap-dock-mascot`），无任务卡时停靠于输入栏右上缘（`.tap-composer-mascot`）并在打开补全浮层或显示内联提示横幅时自动隐藏；增加底部安全间距避免遮挡末条消息或跳回最新按钮，可在「设置 → 显示 → 对话角色装饰」（`mascot`）中一键开关并持久化保存。
+- **DSH 风格无框执行过程流与步骤排版（`Conversation.tsx`、`ConversationStep.tsx`、`ConversationActivity.tsx`、`chat.css`、`tools.ts`）**：
+  - `tools.ts` 新增 `turnStepBreakdown` 统计步骤数与失败/编辑/运行/读取/搜索分类；`.tap-fold-card` 去除外框盒改用扁平排版折叠头与底部分隔细线，按状态显示 `workingSteps` / `completedIn` / `completedSteps` + 内联 `ChevronDown`、右侧柔和珊瑚红圆点失败胶囊（`• {n} 个失败`）、模型与 `+N −M`，并继续严格保持执行过程与步骤详情默认收起（`expanded === false`）。
+  - 展开 `.tap-process` 时顶部展示行动摘要句（`stepSummaryRead` / `stepSummaryEdit` / `stepSummaryRun` / `stepSummarySearch` / `stepSummaryTool`），下方所有步骤与命令按 `[14px 图标] 动词 · 摘要` 垂直左对齐平铺（隐藏常规左侧折叠箭直至悬停/聚焦/展开，`.tap-step-exit` 使用柔和珊瑚红圆点胶囊，`.tap-activity.is-reasoning` 保留左侧细竖线），`.tap-chat-find-open` 调整为圆形悬浮搜索钮。
+- **真实数据任务清单抽屉与终端任务徽章**：
+  - `tools.ts` 新增 `latestSessionTodos` 从真实对话记录的 `TodoWrite`/`update_plan` 工具调用推导当前任务进展（无记录时不渲染、不伪造数据）；新增 `TaskDrawer.tsx`（`.tap-task-card` 可折叠任务抽屉 + `--brand` 进度条，以及终端视图右上角 `TerminalTaskPill` 紧凑胶囊），经由 `SessionView.tsx` 与 `Terminal.tsx`（`taskPill`）联动，同时覆盖 `zh-CN` / `en-US` 双语并补充 `tools.test.mjs` 与 `taskDrawer.test.mjs`。
+- **修复 `<task-notification>` 与本地命令 XML 误渲染、模型切换回弹及停止钮卡死**：
+  - Rust（`src-tauri/src/features/history/live_transcript_projection.rs`）与 Tap（`apps/web-tap/src/turns.ts`）双端协同：将 `<task-notification>...</task-notification>` 后台子代理回传清洗剥离 XML 标签后投影为 `role: "tool"` / `toolName: "Agent"` 过程步骤（按 `<tool-use-id>` 配对），不再生成 `role: "user"` 气泡；将仅含 `<local-command-caveat>` / `<command-name>` / `<command-message>` / `<command-args>` / `<local-command-stdout>` / `<local-command-stderr>` 的本地斜杠命令包装块静默过滤（保留包含普通 `<` 字符的正常用户输入）。
+  - 解除模型/强度切换卡死与回弹：`src-tauri/src/features/hooks/client.rs` 新增 `should_suppress_local_command_prompt` 在 `UserPromptSubmit` 阶段抑制 `/model`、`/effort`、`/status` 等 38 个本地非 LLM 命令（不触发无对应 `Stop` 的假 `running`）；`SessionView.tsx` 新增 `suppressedRunningCycle` 与 8s `localCommandGuardUntil`，点击中断立即解除停止钮与模型锁并在下次发送或新 `idle -> running` 周期重武装；`useSessionModels.ts` 修复目录刷新时乐观模型/强度被旧 `runtimeModel` 覆盖回弹的问题，直至新回复返回更新 `runtimeModel` 后自然接管。
+- **界面与终端字体切换（`preferences.ts`、`styles.css`、`Settings.tsx`、`Terminal.tsx`、`session.css`）**：
+  - 新增持久化的 `uiFont`（`system` / `sans` / `serif` / `mono`）与 `monoFont`（`system` / `tap` / `cascadia` / `jetbrains` / `fira`）预设，在 `Settings.tsx` 提供带实时字体预览的可换行单选胶囊，同步写入 `root.dataset.uiFont` / `root.dataset.monoFont` 与 `--sans` / `--mono` 变量，并在 `Terminal.tsx` 初始化及切换 `monoFont` 时通过 `resolveTerminalFontFamily` 动态更新 xterm `fontFamily` 并触发重排。
+- **暖琥珀内联横幅、触控按键条与悬浮输入栏**：
+  - `Composer.tsx` 的 `.tap-inline-error` 升级为 `--warning-surface` / `--warning-border` 暖琥珀提示卡，提供可选「查看终端」直达按钮与 `×` 关闭按钮（`dismissAlert`）；`KeyBar` 采用带微高光与底边阴影的立体键帽（`--keycap-bg` / `--keycap-border`，手机 `34px` / 桌面 `32px`，陶土橙回车与锁定态）；输入卡采用圆角浮层设计并将 `modelControls` 右对齐置于圆形陶土橙发送/停止按钮旁；手机端终端右上角芯片条改为不遮挡首行的顶部紧凑条。
+  - `DockStatus` 与 `TerminalCompactBar` 严格只展示主机真实上报状态（连接、终端尺寸、项目/文件、Git 分支与 `+N −M`），不虚构配额或用量百分比。
+
 ## [TEMP] - 2026-12-02
 
 ### WebView2 崩溃与卡死恢复（#301）
@@ -14,7 +97,69 @@
 
 - 修复 Codex 会话日志持续追加、文件修改时间暂未更新时，实时统计的会话时长停在几分钟的问题。时长随日志中的最后活动时间更新，本地实时统计和回放仍按摘要文件信息判断是否需要重新读取。
 
+### Tap Web 工作台界面重整与终端尺寸自适应
+
+- **终端宽度脱离桌面窗口（聚焦感知自动让权 + 手动一键切换 + 镜像居中画布）**：
+  - 修复桌面端 CLI-Manager 被浏览器遮挡或后台失焦时仍持续锁定 PTY 尺寸导致网页端无法自适应宽度的根因：`useXTermController` 与 `terminalSizeOwnership` 新增窗口聚焦（`document.hasFocus()` + `focus`/`blur`/`visibilitychange`）感知，桌面窗口失焦/最小化/切离标签页 250ms 防抖后自动向 Web 释放 PTY 尺寸权（移动端默认保持「跟随桌面 / 文本重排」，不反向挤压桌面 PTY）；重新聚焦桌面窗口时立即收回桌面尺寸并恢复原生排版。
+  - `crates/web-protocol`（`TerminalCommand::Resize` 新增向后兼容可选字段 `claim?: "web" | "desktop"`）与 `apps/server` 校验同步支持显式接管/归还尺寸声明，经典 Web 及旧版桌面端保持兼容。
+  - Tap 终端右上角与底栏新增「适应网页 / 跟随桌面」快捷切换（设置页同步新增「终端宽度模式：自动 / 适应网页 / 跟随桌面」）；处于「跟随桌面」镜像态且未开启文本重排时，终端画布在深色舞台中居中并以细边线成框呈现，消除右侧大块留白。
+- **左侧会话栏结构重构**：
+  - 顶部新增置顶「运行中」会话区，直接展示实时运行会话，支持搜索同步过滤与一键切换，不再被淹没在多层项目树中。
+  - 同目录配置多 CLI 的重名项目不再反复打印相同本地路径，改为右侧 CLI 徽标（`Claude` / `Codex` / `终端`）消歧（仅不同目录的重名项目保留路径区分）。
+  - 消除同名唯一子会话嵌套套娃：单无 worktree 且与项目同名的会话直接点击项目行即可进入，不再额外展开一层同名子行；桌面端支持收起/展开侧栏，底部修复设备名称过短截断的问题。
+- **顶栏、底栏与终端空间精简**：
+  - 清理顶栏与底栏反复出现的冗余项目名及右侧面包屑，桌面端顶栏以状态点、标题、CLI/Worktree 徽标呈现，仅在连接异常/非运行态展示状态文案。
+  - 桌面浏览器处于「终端」视图且无草稿时，底部大型输入卡默认收起为单行紧凑终端底栏（提供展开输入栏、中断、终端按键开关、尺寸模式、Git 分支与文件入口），把垂直可视空间还给终端；有未发送草稿或手动展开时随时切换完整输入卡。
+- **对话模式秩序优化**：
+  - 统一右侧搜索浮钮、TurnRail 跳转刻度与「回到最新」按钮的右缘对齐轴线，优化 Markdown 表格圆角边框、表头衬底与行分隔线间距；同步覆盖 `zh-CN` 与 `en-US` 双语及浅/深色主题。
+  - 支持在网页 Tap 对话框与原生终端中直接粘贴剪贴板图片（自动上传，不干扰纯文本粘贴），并移除输入框底部冗余的 `输入 / 选择 Skill，@ 选择项目文件` 提示文案。
+- **Claude Code v2.1+ 对话记录去重**：
+  - 修复 Claude Code v2.1+ JSONL 写入 `api-request-blob` 及辅助元数据记录导致历史索引与实时对话（`live_transcript_reader`）重复输出同一条消息的根因：`parse_message` 统一跳过 `api-request`、`api-request-blob`、`api-request-shape`、`attachment`、`last-prompt`、`mode`、`permission-mode`、`atis-latch`、`tools-used`、`queue-operation`、`file-history-delta`、`cost-state`、`progress`、`custom-title`、`agent-name`、`pr-link`、`compact_boundary` 与 `microcompact_boundary` 根类型，保持 `user`、`assistant`、`response_item`、`file-history-snapshot` 及 Pi `message` 解析不受影响。
+- **Web 附件缩略图安全读取通道（`terminal.read_attachment`）**：
+  - 新增 `file_read_attachment_image` Tauri 命令与 `terminal.read_attachment` Web 能力/操作：严格校验单段安全图片文件名（拒绝 `/`、`\`、`..`、控制字符、超长名与非图片扩展名），通过既有附件目录查找与规范父目录/符号链接检查阻止路径越界（不隐式新建缺失目录），并将操作接入 `reads` 并发通道；旧主机未注册该能力或附件超过 2 天保留期清理后安全回退，不影响基础对话使用。
+- **Antigravity (AGY) 风格 Tap 输入框与对话界面升级**：
+  - **输入框附件体验（`Composer` / `SessionView`）**：粘贴或上传的图片在输入栏上方以 56×56 横向缩略图条呈现（不再把 `C:\...\attachments\...` 等原始主机路径插入文本框），支持即时本地预览（会话内 64 项 LRU 内存缓存 + `URL.createObjectURL`/`FileReader` 并在移除/发送/卸载时释放）、上传转圈状态、悬停/聚焦/触屏可及的 `×` 移除、点击缩略图灯箱预览、工具栏一键图片上传按钮，以及「仅发图」或「图文混发」（仅发送成功时清空草稿与待发附件并更新 `onPresence`）。
+  - **AGY 对话呈现与实时反馈（`Conversation` / `ImageLightbox`）**：用户提问升级为带轻量化浮层底色与描边的 AGY 卡片（`zh-CN`/`en-US` 及浅/深双主题自适应），自动剥离已知宿主附件路径并展示可点击缩略图画廊（失败或无能力时回退为干净的文件名徽标，不泄露原始路径）、灯箱大图查看（固定遮罩 + `Escape`/点击遮罩/关闭按钮，遵循 Tap 弹层栈，不使用 `<dialog>.showModal()` 或 `inert`）与静默「复制提问」按钮；发送后立即在最新轮次下方（含首条消息尚未落盘时）展示实时「正在思考…」/当前活跃步骤摘要与转圈反馈，随回复到达或 15 秒空闲自动清除；「执行过程」重塑为结构化 AGY 折叠卡（状态图标/转圈、步骤计数、模型胶囊、耗时与内联 `+N −M` 摘要）与清晰时间轴。
+
+### Tap Web CLI 架构解耦、发送中断融合、20 MiB 文件上传与模型切换
+
+- **Web 端统一 CLI 适配器注册架构、中断去泡与跨端执行态同步**：
+  - 新增 `apps/web-tap/src/cliAdapters/`（`types.ts`、`claude.ts`、`codex.ts`、`generic.ts`、`index.ts`），通过 `getCliAdapter` / `registerCliAdapter` / `unregisterCliAdapter` / `listCliAdapters` 统一收口 Claude Code、Codex 与通用终端的显示名、图标键、Skill 前缀（`/` 与 `$`）、中断字节（`\x1b` / `\x03`）、中断标记匹配、运行期 `model(effort)` 解析与 `/model`/`/effort` 命令构造，并重构 `format.ts`、`turns.ts`、`completion.ts`、`useComposerCompletion.ts`、`Sidebar.tsx`、`AgentIcon.tsx`、`Conversation.tsx` 与 `SessionView.tsx` 对接适配器，方便后续接入新 CLI。
+  - 修复中断后残留「正在思考…」与孤立中断气泡：`turns.ts`（`groupTurns` / `stableTurns`）将 `[Request interrupted by user]`、`[Request interrupted by user for tool use]` 与 `<turn_aborted>` 折叠至所属（或首条）轮次，不再生成虚假用户提问气泡；`Conversation.tsx` 渲染安静的 `.tap-turn-interrupted`（`已由用户中断` / `Interrupted by user`）状态胶囊，并在收到 `interruptedAt`、日志中断标记或已落定 `TerminalStatus.activity` 时立即清除 `awaitingResponse` / `flowing` / `.tap-turn-live`（附 2.5 秒防回显抑制窗，同时向 `SessionView` 上报 `onBusyChange` 与 `onRuntimeModelChange`）。
+  - 跨端同步实时执行状态：`crates/web-protocol`（`TerminalStatus.activity`）、`apps/server`（`ws.rs` / `api.rs`）、桌面桥接（`web_device.rs`、`web_daemon.rs`、`useWebDeviceBridge.ts`）与 Tap `useWorkspace.ts` 统一透传 `idle | running | attention | done | failed`，让 Tap 在切回会话或页面重连后也能准确识别 CLI 运行中/结束状态。
+- **输入框交互升级与 20 MiB 统一文件上传通道**：
+  - 发送/中断位融合：移除左下角独立「中断」按钮与分隔线，在右下角 `.tap-composer-send` 统一承接——CLI 执行中且草稿/待发附件为空时主按钮变形为红色可点中断钮（`.tap-send.is-stop`，即使正在上传附件也不阻塞中断）；有待发输入时保留主发送钮并在其左侧显示紧凑中断钮（`.tap-send-stop`）。
+  - 统一 20 MiB 文件上传与渲染：工具栏与 `+` 菜单改为 `Paperclip`「上传文件」，支持多选、文本域及 `Terminal.tsx` 内粘贴任意文件（`clipboardFiles`）、以及整个输入卡拖放高亮上传（`.is-dragging`），校验 20 MiB 上限并按类型分别展示 56×56 图片缩略图（灯箱预览）或 `.tap-composer-file-chip` 文件芯片（文件名 + 格式化大小 + 移除）；对话 `UserBubble` 自动剥离通用文件附件路径并区分展示图片画廊或 `.tap-attachment-pill.is-file` 文件徽标。
+  - 20 MiB 临时中转通道：服务端 `apps/server/src/attachments.rs`（`AttachmentStore`，单文件 20 MiB / 总缓存 100 MiB / 最多 32 个 / 5 分钟 TTL）新增独立挂载于 1 MiB 操作限制之外的 `POST /api/attachments/upload`（严格校验源站、登录态、设备归属及单段安全文件名）与 Bearer 设备鉴权、一次性下载即删的 `GET /api/device/attachments/{uploadId}`；桌面端新增 `web_device_download_staged_attachment` 与 `terminal.attach_file` 能力/操作，保留既有 1 MiB `/operations` 限制、旧主机图片回退（`terminal.attach_image`）及旧主机非图片上传升级提示（`fileUploadUpgradeRequired`）。
+- **AGY 风格模型与思考强度切换**：
+  - 后端安全发现：`src-tauri/src/features/agents/model_catalog.rs`（`agent_model_catalog_read`）与 `src/features/terminal/lib/webTerminalModels.ts`（`executeTerminalModels`）通过 `terminal.models` 能力按严格白名单只读读取本机或 WSL 会话配置——Claude 读取 `settings.json` / `settings.local.json`、`modelPicker.options`、`modelSettings` 与 `env.CLAUDE_CODE_MODEL_CAPABILITIES`（支持 `[1m]` 等后缀匹配与默认别名回退）；Codex 读取 `config.toml`、`model_catalog_json`（严格规范 `CODEX_HOME` 边界 containment，拒绝 `..`、越界文件与符号链接逃逸）及 `models_cache.json` 回退；上限 100 项、过滤控制字符/换行、对 SSH/不支持工具返回 `unsupported` 并在 `await` 后重新校验会话绑定，绝不导出 Token、API Key、Base URL、请求头或无关环境变量。
+  - 前端模型/推理强度控制：新增 `useSessionModels.ts` 与 `ModelControls.tsx`，在工具栏渲染紧凑模型与推理强度胶囊及遵循 Tap 弹层栈的向上浮层（不使用 `<dialog>.showModal()` 或 `inert`，超过 6 项提供搜索过滤，支持自定义模型 ID 应用、`runtimeModel` 与乐观状态对账、执行中自动禁用），选中后直接向原生 PTY 发送 `/model` 或 `/effort` 而不误触发「正在思考…」，并在 `zh-CN`/`en-US` 与浅/深双主题下完整生效。
+
+### Tap Web 新建会话模型发现放开、启动态修正与项目导航重塑
+
+- **未绑定/新建会话模型目录放开与 Claude 别名解析**：
+  - `src-tauri/src/features/agents/model_catalog.rs` 新增专用 `validate_model_catalog_request` 校验（放行空 `cli_session_id`，继续严格校验 `terminal_session_id`、非空 `cli_session_id` 长度与控制字符、`cwd`、`launch_args`、`config_root` 及环境字段），`src/features/terminal/lib/webTerminalModels.ts` 移除 `cliSessionId` 前置拒绝并在 `await` 后基于稳定身份字段（`terminalSessionId`、`agent`、`environment`、`cwd`、`configRoot`、`wslDistroName`）重校验会话上下文，使新建或未绑定会话即可直接发现模型与思考强度。
+  - `build_claude_catalog` 仅读取白名单允许的 `env.ANTHROPIC_DEFAULT_{OPUS,SONNET,HAIKU}_MODEL`（`settings.local.json` 覆盖 `settings.json`，绝不读取或导出凭据及其他环境变量），将 `"opus"` / `"sonnet"` / `"haiku"` 别名解析为 `modelPicker.options` 中的具体模型 ID 并同时按解析后 ID 与原始别名保留每模型默认思考强度；`ModelControls.tsx` 模型弹窗新增顶部自动刷新与手动刷新按钮（`RefreshCw`），明确区分加载中（`modelCatalogLoading`）、旧主机缺少 `terminal.models` 能力（`modelCatalogNeedsHostUpdate`）与读取失败重试提示（`modelCatalogRetryHint`）。
+- **修复新建/空闲会话启动输出误显示红色停止钮**：
+  - 修复 `Conversation.tsx` 中 `conversationBusy` 因独立包含 `|| flowing` 导致新建会话收到 CLI 启动横幅、Resize 重绘或普通 PTY 输出时误亮红色「停止」钮并禁用模型/强度选择器的问题：`conversationBusy` 现收紧为 `hostActivity === "running" || awaitingResponse || (openTurn && flowing && !settledHost)`（`openTurn` 仅当末轮存在 `prompt` 且尚无 `answer` 与 `interrupted` 时成立）。
+- **左侧项目树交互修复、快捷启动器与工作区启动台**：
+  - `projectTree.ts` 与 `Sidebar.tsx` 移除隐藏单会话折叠箭头的 `isDirectSingleSession` 逻辑，新增 `flattenProjectNodes` 与 `sessionDisplayLabels`：0 会话且无 Worktree 的空闲项目不显示假箭头（`.tap-folder-indent` 占位）、点击项目行直接启动会话；有 ≥1 个会话或 Worktree 的项目永久保留独立可点 `.tap-folder-caret`（`<ChevronRight />`）折叠箭头、`#1`/`#2` 多会话编号、`.is-live` 运行脉搏、同项目 `+` 并发新建与二次内联确认 `×` 关闭（`.tap-row-end.is-confirm`，同步覆盖顶部「运行中」区）及未启动 Worktree 快捷行。
+  - `Settings.tsx` 中的 `NewSession` 升级为带置顶搜索框（过滤分组/项目/路径/Worktree，支持 `ArrowUp`/`ArrowDown` + `Enter` 启动）、CLI 筛选胶囊（`全部` / `Claude` / `Codex` / `终端`）、运行计数徽标与可点击 Worktree 分支胶囊的快速启动器；`App.tsx` 未选中会话时展示运行中快捷恢复卡、最多 6 个非 SSH 快速启动项目卡与「浏览全部项目…」入口；`SessionHeader.tsx` 顶栏 `⋯` 菜单新增「在此项目新建会话」。
+
 ## [V1.5.4] - 2026-11-30
+
+### 远程连接配置体验简化
+
+- **模式拆分与自动识别**：将「设置 → 远程连接」拆分为「本机 Web 服务（默认）」与「连接远程服务器」两种模式，消除原本两张底层设施卡片的重复填写与割裂感；若升级用户已配置指向非本机的远程 `serverUrl` 且本机服务未运行，首次加载自动切入远程模式（不覆写用户手动切换）。
+- **本机模式一键启停与自动配对**：
+  - 新增统一本机编排命令 `web_remote_enable_local` / `web_remote_disable_local` 与脏状态感知单主按钮（「开启 Web 服务」/「保存并重启」+「还原更改」/「停止服务」）；内嵌服务启动时在端口绑定与管理员凭据同步后原子执行幂等 `LocalAutoPair`（独立部署的 `apps/server` 不受影响，保留 Dev 与安装版各自独立 `clientId` 及已有远程令牌，启动失败时回滚配置、凭据与当次新铸造令牌），自动同步回环设备配置并即时连入本机设备。
+  - 修复冷启动顺序：桌面自启改为先启动内嵌 Web 服务再启动本地设备连接，消除本机模式开机瞬间的 `os error 10061` 告警；停止本机服务仅断开指向回环地址的本地设备连接，不干扰已配置的独立远程服务器。
+- **三合一访问范围、就绪操作栏与 DHCP 一键恢复**：
+  - 本机模式提供「仅本机访问 / 局域网或虚拟组网 / 自定义域名与 HTTPS 反向代理」三预设；局域网/虚拟组网自动预览 `http://<网卡IP>:<端口>` 并保留单一显式内网 HTTP 风险勾选（绝不静默默认开启，未勾选时以独立边框子框醒目提示），同时通过 `preferredInterface` / `bindIpMissing` / `suggestedRebindIp` 检测 DHCP 网卡 IP 失效并提供一键重绑重启。
+  - 校验与错误引导同步升级：清理遗留的「高级网络设置」过期文案，中英文提示统一指向当前真实控件位置；本机与远程模式在提交前校验或后端返回校验错误时自动切换预设/展开折叠区、平滑滚动聚焦并短暂高亮目标控件，同时在内联语义提示条提供一键跳转按钮（如「去勾选信任确认」「改用自定义域名 / HTTPS」「去填写 HTTPS 域名」「去填写管理员密码」「前往高级设置修改」「定位到内网信任开关」等），消除重复红黄双提示。
+  - 服务运行后直接展示就绪操作栏（有效访问地址、「在浏览器打开」、「复制地址」、本机桥接状态与内联即时手机扫码二维码）；首次未配置管理员密码时以明确必填提示替代“留空表示保持不变”（已配置后折叠为「修改管理员账号 / 密码」），端口、手动监听、设备名、统一开机自启、终端批处理上限、壁纸上传与重置设备统一收纳至折叠「高级设置」。
+  - 交互与视觉细节打磨：升级设置页 `SegmentedControl`（含「本机 Web 服务 / 连接远程服务器」与「访问范围」分段切换）在浅/深双模式下的凹陷轨道、主色描边高亮滑块与文字对比度；本机局域网网卡选择由扁平下拉重构为分类卡片网格（默认过滤回环、`0.0.0.0`/`::`、APIPA `169.254.x.x`、IPv6 链路本地 `fe80::` 与组播地址，优先展示「局域网」与「虚拟组网」网卡，虚拟/代理网卡与全局 IPv6 收纳至可按需展开的「显示其他虚拟网卡 / IPv6」并始终保留当前已选监听地址）；统一本机高级设置与远程连接多列表单的标签/输入框/说明顺序，修复多列输入框高低错位问题。
+- **Web 端受信任局域网 HTTP 手机扫码对齐**：`AuthStatusResponse` 新增 `trustedNetwork` 字段（`/api/auth/status` 仅在已登录状态下暴露，未登录恒为 `false`），经典 Web `MobileQr` 与桌面端保持一致——支持非回环 HTTPS 及已显式启用受信任网络的非回环 HTTP 生成手机扫码二维码，继续禁止回环地址扫码；中英文文案同步更新。
 
 ### Hook 外部终端隔离与策略开关
 
@@ -27,7 +172,48 @@
 
 - 修复新建、编辑及克隆项目弹框中「环境变量（JSON）」字段旁 `?` 帮助浮层无法点击复制的问题（#299）：鼠标移向「复制」按钮跨越间距或触发焦点切换时不再立即收起，支持悬停延迟关闭、点击 `?` 固定展开/再次点击或外部点击收起、键盘聚焦展开及 `Escape` 关闭并将焦点还回触发按钮；并修复「环境变量（JSON）」标签与 `?` 图标垂直未对齐的问题。
 
+### 设置页视觉改版（首期）
+
+- **全局壳层与 Linear / Raycast 极简精致风视觉底座（全 19 页生效）**：
+  - 重构 `.settings-scope` 明暗双模式 5 级表面色阶、3 级低噪细边框与轻卡片投影，修正浅色模式下导航底色亮于画布、大面积高饱和淡蓝选中态及说明文字对比度偏深（`themes.css` `--on-surface-variant`）的问题，并使 `AppMantineThemeProvider` 的 `fontSizes.sm` 与 `--settings-font` 对齐。
+  - 为 `SettingsLayout` / `SettingsTopBar` 保持右侧全宽流体填充（配 `clamp(24px, 3vw, 40px)` 响应式留白），顶栏补齐底部分隔微线，消除全屏下左右两侧出现大片空白的问题，同时避免 `应用主题` 分段控件「跟随系统」文字换行；同步更新 `.trellis/spec/frontend/settings-visual-contracts.md` 视觉契约。
+  - 左侧导航（`SettingsNav` / `SettingsModal`）在不改变 `SETTINGS_TAB_ORDER` 顺序的前提下划分为 5 个逻辑分组；`SettingsIcons` 中的 `NavTile` 重构为 Raycast 低饱和微透色块 + 细描边 + 自适应符号（`classic` 保留单色线性图标，首页图标不变）。
+  - 新增自适应 `auto-fill` 与基于 `@container settings-page` 的 `.settings-palette-grid`、`.settings-skin-grid`、`.settings-choice-grid`、`.settings-toggle-grid`、`.settings-sortable-list` 等纯 CSS 布局类，既修复 `SimpleGrid type="container"` 在常规窗口宽度下导致 2 列网格塌陷的问题，又支持全屏宽屏自动扩展为多列排布。
+- **首期 6 个纯界面设置页精修（零业务逻辑改动）**：
+  - **通用（`GeneralSettingsPage` / `DataStorageSection`）**：12 套浅/深色调色板升级为微缩 UI 预览卡，界面字号滑块与字色拾色器收拢为紧凑 `SettingsRow`，数据存储区迁入标准 `SettingsSection` 与 `.settings-subpanel` 容器。
+  - **侧边栏（`SidebarSettingsPage`）与终端信息栏（`TerminalStatusBarSettingsPage`）**：取消「精简模式」双层蓝框嵌套，恢复标准 `SettingsRow`；「侧栏密度」与「侧边面板皮肤」改为 2 列选择卡；「终端工具栏」10 项开关改为 2 列紧凑网格；统计/监控/终端信息栏拖拽列表改用轻量分隔行。
+  - **快捷键（`ShortcutSettingsPage`）**：合并零碎单控分组，按键绑定改为分组内扁平分隔行与立体感 `Kbd` 键帽。
+  - **开发者（`DeveloperSettingsPage`）与关于（`AboutSection`）**：统一开关前置图标微底徽章与 Linux 诊断代码块；重构关于页头部、更新卡片、2 列资源外链与作者卡，并修正暗色主题下更新下载按钮使用 `--on-primary` 前景色。
+  - **按钮配色遵循主题令牌**：移除 `themes.css`、`focus-controls.css` 与 `notifications-actions.css` 中 `saas-analytics-dashboard` / `investment-platform` 等遗留双色渐变主按钮样式及硬编码白色前景色（覆盖供应商页「新增供应商」「已保存」等 `.native-provider-control--primary` 与通用 `.ui-btn-primary` / `.ui-primary-action` / `.ui-worktree-prompt-action-primary` 按钮），统一改为严格遵循当前主题的 `--primary` / `--on-primary` / `--accent-hover`，并使 `.settings-scope` 内的 `.native-provider-control` 控件外观对齐设置页标准尺寸与边框。
+- **第 2 期批次 1（5 个高频设置页界面重塑，零业务逻辑改动）**：
+  - **终端（`ThemeSettingsPage` / `TerminalThemePresetGrid` / `TerminalBackgroundSection`）**：终端颜色组与 Shell 扫描列表迁入 `.settings-flat-list` + `.settings-color-swatch-input` 统一拾色器；5 项行为选择器改用 2 列 `.settings-form-grid`；批量分屏与背景设置消除嵌套 `<Card>` 并采用 `.settings-subpanel` 与 `.settings-bg-controls-grid` 紧凑排布；终端主题卡顶部新增微型命令行预览条并按 `auto-fill` 铺满行宽，预览分段开关与搜索框同行并列。
+  - **命令模板（`TemplateSettingsPage`）**：左右面板统一采用 `.settings-template-panel` 与微底线顶栏，模板图标与命令/副标题改用等宽紧凑规格，作用域选择器收拢入 `.settings-form-grid`。
+  - **同步（`SyncSettingsPage`）**：明文警告与旧蓝/黄硬编码提示迁移为语义低噪 `.settings-callout`，备份方式迁入标准 `SettingsRow`，WebDAV 表单改用 `.settings-form-grid`，云端快照列表改用 `SettingsSection` + `.settings-flat-list`，并修正「撤销最近一次恢复」按钮宽度。
+  - **远程连接（`WebServerSettingsSection` / `WebDeviceSettingsSection` / `WebMobileAccess`）**：移除 `bg-primary/5 border-primary/25` 蓝底卡片与手动分割线，迁移至标准 `SettingsSection`、`.settings-form-grid`、`.settings-disclosure-trigger` 与语义 `.settings-callout`，并统一二维码白底容器圆角边框。
+  - **历史会话（`HistorySourceSettingsPage`）**：智能标题、目录备份与各 CLI 来源统一迁入 `SettingsSection`、`.settings-form-grid`、`.settings-subpanel` 与自适应 `.settings-card-grid` + `.settings-source-card`。
+- **第 2 期批次 2（6 个复杂设置页视觉精修，零业务逻辑改动）**：
+  - **模型价格（`ModelPricingSettingsPage`）**：表格边框/悬浮与次要操作按钮改为设置页中性低噪令牌，上下区外框迁入 `.settings-template-panel`，缺失模型改用 `.settings-flat-list`，同步候选审查改用 `.settings-subpanel`，编辑弹框 4 项价格改为 2×2 `.settings-form-grid`。
+  - **桌面宠物（`DesktopPetSettingsPage`）**：`ToggleRow` 接入标准 `SettingsRow`，4 个区块迁入 `SettingsSection`，提示条改用语义 `.settings-callout`，已安装与目录网格改为自适应 `.settings-pet-grid` + `.settings-pet-card`（内置微幅选中高亮）。
+  - **状态栏（`StatuslineSettingsPage` / `StatuslineProfileBar` / `CodexStatuslineEditor` / `AgyStatuslineEditor`）**：顶部工具切换栏收敛为不铺满的 `SegmentedControl` + 导入导出操作组；Claude、Codex 与 Agy 外层面板与内部子区分别统一至 `.settings-template-panel`、`.settings-subpanel`、`.settings-flat-list` 与 `.settings-form-grid`，外部配置警告条改用 `.settings-callout[data-tone="warning"]`。
+  - **SSH 主机（`SshHostsSettingsPage`）**：修复顶栏按钮原引用未定义 `.ui-button-*` 类名的问题并切换为 `.settings-ssh-btn` 主题令牌；工具栏、后台安装队列、主机树与分级行迁入 `.settings-ssh-toolbar` / `.settings-ssh-tree` / `.settings-ssh-group-header` / `.settings-ssh-row`，错误提示改用 `.settings-callout`。
+  - **MCP 与 Skills（`ExtensionCompactRow` / `GlobalMcpPanel` / `GlobalSkillsPanel` / `SkillInventoryPanel`）**及**供应商（`NativeProviderTypeTabs` / `NativeProviderCommonConfigSection` / `NativeProviderCatalog` / `NativeProviderCard`）**：统一行卡片 `.settings-ext-row`、空状态 `.settings-empty-box`、状态提示 `.settings-callout`、Skill 库存列表 `.settings-subpanel` + `.settings-flat-list` 以及供应商选项卡与图标徽章表面层级。
+  - **交互与外观微调**：移除设置左侧导航顶部的「筛选设置…」输入框及其本地过滤逻辑（保留 5 组导航分组），并取消设置页内输入框聚焦时的外圈高亮轮廓与阴影效果（保留按钮等可点击控件的键盘 `:focus-visible` 焦点提示）。
+
 ## [V1.5.3] - 2026-11-27
+
+### Windows 安装与卸载进程清理（2026-12-03）
+
+- 修复安装／卸载前清理的退出竞态：主窗口在关闭、等待或身份复核后自然退出，以及系统仍保留已退出进程对象时，不再仅因 PID 可枚举就判定停止失败；仍校验精确安装路径与进程启动时间，保留托盘进程强制退出和真实权限／超时错误。
+- 安装与卸载清理按阶段记录到临时目录 `CLI-Manager-install-cleanup.log`／`CLI-Manager-uninstall-cleanup.log`，失败提示指向日志与安装器详情；连续重试保留前次结果，日志有容量限制、不记录发现文件或令牌。
+- 增加确定性退出竞态、跨安装隔离、日志脱敏和隔离 NSIS 生命周期回归；不按名称批量结束 WebView2，不修改卸载的数据删除选项。
+
+### 历史统计查询（本地修复，2026-12-02）
+
+- 历史列表的常驻索引不再保留每个会话的逐次用量和 Token 趋势。兼容升级旧缓存；更新单个会话不再重写其他会话的上述明细。已入库统计仍按日期查 SQLite，旧来源按需读取；原始会话和请求日志不删除。
+
+- 修复查询「今日用量」或指定日期时，后端仍一次加载全部历史用量事件的问题。历史目录现按会话与时间索引取数，逐行聚合；不再缓存整套逐事件明细。跨日会话按事件发生时间归属，路由去重仍保留必要的完成时间匹配窗口。
+
+- 2026-12-02 本地定制：取消系统提交量达到 85% 或 95% 时的应用内弹窗；保留状态栏、后台诊断日志和 WebView2 崩溃恢复。
 
 ### 版本信息
 

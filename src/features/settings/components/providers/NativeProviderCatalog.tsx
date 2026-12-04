@@ -152,17 +152,19 @@ export function NativeProviderCatalog({
           <Text size="sm" c="dimmed">{t("providerCatalog.loading")}</Text>
         </Stack>
       ) : providers.length === 0 ? (
-        <Stack align="center" justify="center" gap="xs" py="xl" px="md" className="text-center">
-          <Text fw={600}>{t(hasSearchQuery ? "providerCatalog.noSearchResults" : "providerCatalog.emptyTitle")}</Text>
-          <Text size="sm" c="dimmed">
-            {t(hasSearchQuery ? "providerCatalog.noSearchResultsDescription" : "providerCatalog.emptyDescription")}
-          </Text>
-          {!hasSearchQuery && (
-            <Button size="compact-sm" color="cliPrimary" leftSection={<Plus size={15} />} onClick={onCreate}>
-              {t("providerCatalog.add")}
-            </Button>
-          )}
-        </Stack>
+        <div className="settings-empty-box">
+          <Stack align="center" justify="center" gap="xs" py="md" px="md" className="text-center">
+            <Text fw={600} c="var(--on-surface)">{t(hasSearchQuery ? "providerCatalog.noSearchResults" : "providerCatalog.emptyTitle")}</Text>
+            <Text size="sm" c="var(--settings-muted)">
+              {t(hasSearchQuery ? "providerCatalog.noSearchResultsDescription" : "providerCatalog.emptyDescription")}
+            </Text>
+            {!hasSearchQuery && (
+              <Button size="compact-sm" color="cliPrimary" leftSection={<Plus size={15} />} onClick={onCreate}>
+                {t("providerCatalog.add")}
+              </Button>
+            )}
+          </Stack>
+        </div>
       ) : (
         <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
           <SortableContext items={providers.map((provider) => provider.id)} strategy={verticalListSortingStrategy}>

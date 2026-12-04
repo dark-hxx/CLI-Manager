@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { webDeviceStatusSource } from "./webDeviceStatus";
+import type { TerminalActivity } from "../types/webBrowser";
 
 export interface WebDeviceProfile {
   serverUrl: string;
@@ -50,7 +51,7 @@ export interface WebDeviceOperation {
 
 export interface WebWorkspaceSnapshot {
   subagents?: Array<{ sessionId: string; parentSessionId: string; title: string; sourceKind: string; ended: boolean; content: string; truncated: boolean }>;
-  terminals?: Array<{ sessionId: string; projectId: string; worktreeId: string | null; title: string }>;
+  terminals?: Array<{ sessionId: string; projectId: string; worktreeId: string | null; title: string; cliTool?: string | null }>;
   groups: Array<{ id: string; name: string; parentId: string | null; sortOrder: number }>;
   projects: Array<{
     id: string;
@@ -77,7 +78,7 @@ export type WebTerminalCommand =
   | { type: "detach"; sessionId: string }
   | { type: "close"; sessionId: string }
   | { type: "input"; sessionId: string; data: string }
-  | { type: "resize"; sessionId: string; cols: number; rows: number };
+  | { type: "resize"; sessionId: string; cols: number; rows: number; claim?: "web" | "desktop" };
 
 export interface WebTerminalOutputFrame {
   sequence: number;
@@ -131,8 +132,9 @@ export const webDeviceApi = {
     controlMode?: "desktop" | "web",
     cols?: number,
     rows?: number,
+    activity?: TerminalActivity,
   ) => invoke<void>("web_device_terminal_status", {
-    request: { sessionId, status, exitCode, controlMode, cols, rows },
+    request: { sessionId, status, exitCode, controlMode, cols, rows, activity },
   }),
   publishWorkspace: (workspace: WebWorkspaceSnapshot, sessions: WebHistorySessionSummary[] = [], workspaceOnly = false) =>
     invoke<void>("web_device_publish_history", { request: { sessions, workspace, workspaceOnly } }),

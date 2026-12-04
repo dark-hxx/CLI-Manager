@@ -88,7 +88,7 @@ export function AppMantineThemeProvider({ children }: AppMantineThemeProviderPro
     resolvedTheme === "dark" ? DARK_PRIMARY_COLORS[darkThemePalette] : LIGHT_PRIMARY_COLORS[lightThemePalette];
 
   const mantineTheme = useMemo(() => {
-    const metaSize = Math.max(9, uiFontSize - 1);
+    const metaSize = Math.max(10, uiFontSize - 1);
     return createTheme({
       colors: {
         cliPrimary: buildPrimaryShades(primaryColor),
@@ -100,10 +100,10 @@ export function AppMantineThemeProvider({ children }: AppMantineThemeProviderPro
       fontFamilyMonospace: effectiveUiFontFamily,
       fontSizes: {
         xs: `${metaSize}px`,
-        sm: `${uiFontSize + 1}px`,
-        md: `${uiFontSize + 3}px`,
-        lg: `${uiFontSize + 5}px`,
-        xl: `${uiFontSize + 7}px`,
+        sm: `${uiFontSize}px`,
+        md: `${uiFontSize + 2}px`,
+        lg: `${uiFontSize + 4}px`,
+        xl: `${uiFontSize + 6}px`,
       },
       headings: {
         fontFamily: effectiveUiFontFamily,

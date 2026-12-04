@@ -515,7 +515,7 @@ export function SshHostsSettingsPage({ searchValue, onTerminalOpened }: Props) {
 
   return (
     <div className="space-y-4">
-      <div className="ui-surface-low flex items-center justify-between rounded-2xl border border-border px-4 py-3">
+      <div className="settings-ssh-toolbar">
         <div className="flex items-center gap-3">
           {client?.available ? (
             <CheckCircle2 className="h-5 w-5 text-primary" />
@@ -523,7 +523,7 @@ export function SshHostsSettingsPage({ searchValue, onTerminalOpened }: Props) {
             <CircleAlert className="h-5 w-5 text-warning" />
           )}
           <div>
-            <div className="text-sm font-bold text-text-primary">
+            <div className="text-sm font-semibold text-text-primary">
               {t("settings.sshHosts.openSsh")}
             </div>
             <div className="text-xs text-text-muted">
@@ -531,23 +531,26 @@ export function SshHostsSettingsPage({ searchValue, onTerminalOpened }: Props) {
             </div>
           </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
-            className="ui-button-secondary flex items-center gap-2 rounded-xl px-3 py-2 text-sm font-bold"
+            type="button"
+            className="settings-ssh-btn settings-ssh-btn--secondary"
             onClick={() => void addGroup(null)}
           >
             <FolderPlus className="h-4 w-4" />
             {t("settings.sshHosts.groupAdd")}
           </button>
           <button
-            className="ui-button-secondary flex items-center gap-2 rounded-xl px-3 py-2 text-sm font-bold"
+            type="button"
+            className="settings-ssh-btn settings-ssh-btn--secondary"
             onClick={() => setImportOpen(true)}
           >
             <ImportIcon className="h-4 w-4" />
             {t("settings.sshHosts.import.action")}
           </button>
           <button
-            className="ui-button-primary flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-bold"
+            type="button"
+            className="settings-ssh-btn settings-ssh-btn--primary"
             onClick={() => openCreate(null)}
           >
             <Plus className="h-4 w-4" />
@@ -557,10 +560,10 @@ export function SshHostsSettingsPage({ searchValue, onTerminalOpened }: Props) {
       </div>
       {visibleAgentInstallJobs.length > 0 && (
         <section
-          className="space-y-2 rounded-xl border border-border bg-surface-lowest p-3"
+          className="settings-template-panel space-y-2 p-3.5"
           aria-label={t("settings.sshHosts.cliIntegration.agent.queueTitle")}
         >
-          <div className="text-sm font-bold text-text-primary">
+          <div className="text-sm font-semibold text-text-primary">
             {t("settings.sshHosts.cliIntegration.agent.queueTitle")}
           </div>
           {visibleAgentInstallJobs.map((job) => {
@@ -645,13 +648,13 @@ export function SshHostsSettingsPage({ searchValue, onTerminalOpened }: Props) {
           })}
         </section>
       )}
-      <div className="overflow-hidden rounded-2xl border border-border bg-surface-lowest">
+      <div className="settings-ssh-tree">
         {!loaded ? (
           <div className="p-8 text-center text-sm text-text-muted">{t("common.loading")}</div>
         ) : filteredHosts.length === 0 && groups.length === 0 ? (
           <div className="p-10 text-center">
             <SettingsGlyph name="server" classic={Server} className="mx-auto mb-3 h-8 w-8 text-text-muted" />
-            <div className="font-bold text-text-primary">{t("settings.sshHosts.empty")}</div>
+            <div className="font-semibold text-text-primary">{t("settings.sshHosts.empty")}</div>
             <div className="mt-1 text-xs text-text-muted">
               {t("settings.sshHosts.emptyDescription")}
             </div>
@@ -681,12 +684,12 @@ export function SshHostsSettingsPage({ searchValue, onTerminalOpened }: Props) {
         )}
       </div>
       {visibleLoadError && (
-        <div className="rounded-xl border border-warning/40 bg-warning/10 px-4 py-3 text-sm text-warning">
+        <div className="settings-callout text-sm text-warning" data-tone="warning">
           {visibleLoadError}
         </div>
       )}
       {visibleError && !editorOpen && (
-        <div className="rounded-xl border border-danger/40 bg-danger/10 px-4 py-3 text-sm text-danger">
+        <div className="settings-callout text-sm text-danger" data-tone="danger">
           {visibleError}
         </div>
       )}
@@ -788,9 +791,9 @@ function SshHostTree({
     );
     const isCollapsed = collapsed.has(group.id);
     return (
-      <div key={group.id} className="border-b border-border last:border-b-0">
+      <div key={group.id} className="border-b border-[var(--settings-divider)] last:border-b-0">
         <div
-          className="flex h-11 items-center gap-2 bg-surface-low px-3"
+          className="settings-ssh-group-header"
           style={{ paddingLeft: 12 + depth * 18 }}
         >
           <button
@@ -808,7 +811,7 @@ function SshHostTree({
             />
           </button>
           <Folder className="h-4 w-4 shrink-0 text-primary" />
-          <span className="min-w-0 flex-1 truncate text-sm font-bold text-text-primary">
+          <span className="min-w-0 flex-1 truncate text-sm font-semibold text-text-primary">
             {group.name}
           </span>
           <span className="text-xs text-text-muted">{groupHosts.length}</span>
@@ -871,9 +874,9 @@ function SshHostTree({
       {roots.map((group) => renderGroup(group, 0, new Set()))}
       {ungrouped.length > 0 && (
         <div>
-          <div className="flex h-10 items-center gap-2 border-b border-border bg-surface-low px-4">
+          <div className="settings-ssh-group-header px-4">
             <Folder className="h-4 w-4 text-text-muted" />
-            <span className="text-xs font-bold text-text-muted">
+            <span className="text-xs font-semibold text-text-muted">
               {t("settings.sshHosts.groupNone")}
             </span>
           </div>
@@ -915,13 +918,13 @@ function SshHostRow({
   const { t } = useI18n();
   return (
     <div
-      className="flex items-center gap-3 border-t border-border px-4 py-2.5"
+      className="settings-ssh-row"
       style={{ paddingLeft: 16 + depth * 18 }}
     >
       <SettingsGlyph name="server" classic={Server} className="h-4 w-4 shrink-0 text-primary" />
       <div className="min-w-0 flex-1">
-        <div className="truncate text-sm font-bold text-text-primary">{host.name}</div>
-        <div className="truncate text-xs text-text-muted">
+        <div className="truncate text-sm font-medium text-text-primary">{host.name}</div>
+        <div className="truncate font-mono text-xs text-text-muted">
           {host.config_alias ||
             `${host.username ? `${host.username}@` : ""}${host.host}:${host.port}`}
         </div>

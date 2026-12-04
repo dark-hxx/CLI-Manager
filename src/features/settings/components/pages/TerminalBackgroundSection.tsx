@@ -5,7 +5,6 @@ import { toast } from "sonner";
 import {
   Box,
   Button,
-  Card,
   Group,
   Select,
   SimpleGrid,
@@ -227,19 +226,19 @@ export function TerminalBackgroundSection({ embedded = false }: { embedded?: boo
         )}
 
         {enabled && terminalBackgroundMissing && (
-          <Card className="border border-warning/40 bg-warning/10" p="sm" radius="lg" role="alert">
+          <div className="settings-callout" data-tone="warning" role="alert">
             <Text size="xs" c="var(--warning)">
               {text("此前选择的背景图已丢失（可能被外部删除或移动）。请重新选择图片或关闭背景。", "The previous background image is missing. Choose it again or disable the background.")}
             </Text>
-          </Card>
+          </div>
         )}
 
         {enabled && !imagePath && !terminalBackgroundMissing && (
-          <Card className="border border-dashed border-border bg-surface-container-low" p="sm" radius="lg">
+          <div className="settings-empty-box">
             <Text size="xs" c="var(--on-surface-variant)">
               {text("尚未选择图片。点击下方“选择图片”上传一张本地图片以启用背景。", "No image selected. Use Choose Image below to add a local image.")}
             </Text>
-          </Card>
+          </div>
         )}
 
         <Group justify="space-between" align="flex-start" gap="md" wrap="nowrap">
@@ -270,7 +269,7 @@ export function TerminalBackgroundSection({ embedded = false }: { embedded?: boo
         </Group>
 
         <Stack gap="md" style={detailsDisabled ? { opacity: 0.55, pointerEvents: "none" } : undefined} aria-disabled={detailsDisabled}>
-          <Card className="border border-border bg-surface-container-lowest" p="sm" radius="lg">
+          <div className="settings-subpanel">
             <Stack gap="sm">
               <Text size="xs" fw={600} c="var(--on-surface)">
                 {text("图片", "Image")}
@@ -341,98 +340,100 @@ export function TerminalBackgroundSection({ embedded = false }: { embedded?: boo
                 </Stack>
               </Group>
             </Stack>
-          </Card>
+          </div>
 
-          <Card className="border border-border bg-surface-container-lowest" p="sm" radius="lg">
-            <Stack gap="sm">
-              <Text size="xs" fw={600} c="var(--on-surface)">
-                {text("显示设置", "Display Settings")}
-              </Text>
-              <SliderRow
-                label={text("透明度", "Opacity")}
-                min={0}
-                max={100}
-                step={1}
-                value={opacity}
-                suffix="%"
-                ariaLabel={text("背景图透明度", "Background opacity")}
-                onChange={(v) => patch({ opacity: v })}
-              />
-              <Select<TerminalBackgroundFit>
-                label={text("适配模式", "Fit Mode")}
-                value={fit}
-                onChange={(value) => {
-                  if (value) patch({ fit: value });
-                }}
-                data={FIT_OPTIONS.map((option) => ({
-                  value: option.value,
-                  label: pickByLanguage(language, option.label, option.labelEn),
-                }))}
-                allowDeselect={false}
-                size="xs"
-                aria-label={text("适配模式", "Fit Mode")}
-              />
-              <SliderRow
-                label={text("模糊", "Blur")}
-                min={0}
-                max={20}
-                step={1}
-                value={blur}
-                suffix="px"
-                ariaLabel={text("背景图模糊", "Background blur")}
-                onChange={(v) => patch({ blur: v })}
-              />
-              <SliderRow
-                label={text("暗化覆盖", "Dark Overlay")}
-                min={0}
-                max={80}
-                step={1}
-                value={overlayDarken}
-                suffix="%"
-                ariaLabel={text("暗化覆盖强度", "Dark overlay strength")}
-                onChange={(v) => patch({ overlayDarken: v })}
-              />
-            </Stack>
-          </Card>
+          <div className="settings-bg-controls-grid">
+            <div className="settings-subpanel">
+              <Stack gap="sm">
+                <Text size="xs" fw={600} c="var(--on-surface)">
+                  {text("显示设置", "Display Settings")}
+                </Text>
+                <SliderRow
+                  label={text("透明度", "Opacity")}
+                  min={0}
+                  max={100}
+                  step={1}
+                  value={opacity}
+                  suffix="%"
+                  ariaLabel={text("背景图透明度", "Background opacity")}
+                  onChange={(v) => patch({ opacity: v })}
+                />
+                <Select<TerminalBackgroundFit>
+                  label={text("适配模式", "Fit Mode")}
+                  value={fit}
+                  onChange={(value) => {
+                    if (value) patch({ fit: value });
+                  }}
+                  data={FIT_OPTIONS.map((option) => ({
+                    value: option.value,
+                    label: pickByLanguage(language, option.label, option.labelEn),
+                  }))}
+                  allowDeselect={false}
+                  size="xs"
+                  aria-label={text("适配模式", "Fit Mode")}
+                />
+                <SliderRow
+                  label={text("模糊", "Blur")}
+                  min={0}
+                  max={20}
+                  step={1}
+                  value={blur}
+                  suffix="px"
+                  ariaLabel={text("背景图模糊", "Background blur")}
+                  onChange={(v) => patch({ blur: v })}
+                />
+                <SliderRow
+                  label={text("暗化覆盖", "Dark Overlay")}
+                  min={0}
+                  max={80}
+                  step={1}
+                  value={overlayDarken}
+                  suffix="%"
+                  ariaLabel={text("暗化覆盖强度", "Dark overlay strength")}
+                  onChange={(v) => patch({ overlayDarken: v })}
+                />
+              </Stack>
+            </div>
 
-          <Card className="border border-border bg-surface-container-lowest" p="sm" radius="lg">
-            <Stack gap="xs">
-              <Text size="xs" fw={600} c="var(--on-surface)">
-                {text("位置对齐", "Position Alignment")}
-              </Text>
-              <Text size="xs" c="var(--on-surface-variant)">
-                {text("适配为 Center 时尤其有用，其它模式下也保留作为偏好。", "Most useful with Center fit; kept as a preference for other modes too.")}
-              </Text>
-              <SimpleGrid cols={3} spacing={6} w={128}>
-                {POSITION_GRID.map((pos) => {
-                  const active = position === pos;
-                  return (
-                    <UnstyledButton
-                      key={pos}
-                      type="button"
-                      onClick={() => patch({ position: pos })}
-                      className="ui-interactive ui-focus-ring ui-selection-card flex h-10 w-10 items-center justify-center rounded-lg border text-[10px]"
-                      data-selected={active ? "true" : "false"}
-                      aria-pressed={active}
-                      aria-label={text(`位置：${POSITION_LABEL[pos]}`, `Position: ${POSITION_LABEL_EN[pos]}`)}
-                      title={pickByLanguage(language, POSITION_LABEL[pos], POSITION_LABEL_EN[pos])}
-                    >
-                      <Box
-                        component="span"
-                        w={8}
-                        h={8}
-                        style={{
-                          borderRadius: 999,
-                          backgroundColor: active ? "var(--primary)" : "var(--on-surface-variant)",
-                          opacity: active ? 1 : 0.45,
-                        }}
-                      />
-                    </UnstyledButton>
-                  );
-                })}
-              </SimpleGrid>
-            </Stack>
-          </Card>
+            <div className="settings-subpanel">
+              <Stack gap="xs">
+                <Text size="xs" fw={600} c="var(--on-surface)">
+                  {text("位置对齐", "Position Alignment")}
+                </Text>
+                <Text size="xs" c="var(--on-surface-variant)" maw={200}>
+                  {text("适配为 Center 时尤其有用，其它模式下也保留作为偏好。", "Most useful with Center fit; kept as a preference for other modes too.")}
+                </Text>
+                <SimpleGrid cols={3} spacing={6} w={128}>
+                  {POSITION_GRID.map((pos) => {
+                    const active = position === pos;
+                    return (
+                      <UnstyledButton
+                        key={pos}
+                        type="button"
+                        onClick={() => patch({ position: pos })}
+                        className="ui-interactive ui-focus-ring ui-selection-card flex h-10 w-10 items-center justify-center rounded-lg border text-[10px]"
+                        data-selected={active ? "true" : "false"}
+                        aria-pressed={active}
+                        aria-label={text(`位置：${POSITION_LABEL[pos]}`, `Position: ${POSITION_LABEL_EN[pos]}`)}
+                        title={pickByLanguage(language, POSITION_LABEL[pos], POSITION_LABEL_EN[pos])}
+                      >
+                        <Box
+                          component="span"
+                          w={8}
+                          h={8}
+                          style={{
+                            borderRadius: 999,
+                            backgroundColor: active ? "var(--primary)" : "var(--on-surface-variant)",
+                            opacity: active ? 1 : 0.45,
+                          }}
+                        />
+                      </UnstyledButton>
+                    );
+                  })}
+                </SimpleGrid>
+              </Stack>
+            </div>
+          </div>
         </Stack>
       </Stack>
       {confirmDialog}

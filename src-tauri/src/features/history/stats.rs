@@ -3,17 +3,18 @@ use super::{
     history_stats_total_tokens, hour_of_day_for_stats, normalize_history_path, normalize_text,
     now_millis, opencode_catalog_sessions, resolve_opencode_database_path,
     session_file_fingerprint, session_matches_project_path, summary_from_computation,
-    usage_stats_total_tokens, CachedHistoryStatsAggregation, CachedHistoryStatsDailyIndex,
+    usage_stats_total_tokens, CachedHistoryStatsAggregation,
     DayStatsAggregate, HistoryIndexEntry, HistoryPromptItem, HistoryRoots, HistorySessionSummary,
-    HistoryStatsAggregationCache, HistoryStatsDailyIndexCache, HistoryStatsDailySeriesItem,
+    HistoryStatsAggregationCache, HistoryStatsDailySeriesItem,
     HistoryStatsDataQuality, HistoryStatsHeatmapDay, HistoryStatsHourlyActivityItem,
     HistoryStatsModelItem, HistoryStatsProjectEfficiencyItem, HistoryStatsProjectItem,
     HistoryStatsResponse, HistoryStatsSessionFact, HistoryStatsSourceItem, HourStatsAggregate,
-    OpenCodeParsedSession, SessionStatsScan, SessionUsageEventScan, StatsTimeBounds,
+    OpenCodeParsedSession, SessionStatsScan, SessionUsageEventScan, StatsRouteScope,
+    StatsSessionBuckets, StatsTimeBounds,
     UsageStatsScan, UsageTokenScan, DAY_MS, HISTORY_STATS_AGGREGATION_CACHE,
-    HISTORY_STATS_AGGREGATION_CACHE_MAX, HISTORY_STATS_DAILY_INDEX_CACHE,
-    HISTORY_STATS_DAILY_INDEX_CACHE_MAX, HOUR_MS, MAX_STATS_RANGE_DAYS,
+    HISTORY_STATS_AGGREGATION_CACHE_MAX, HOUR_MS, MAX_STATS_RANGE_DAYS,
 };
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -134,17 +135,19 @@ pub(super) async fn opencode_list_prompts(
     Ok(prompts)
 }
 
-// 从 OpenCode 解析会话提取范围内用量事件，匹配项目并按本地价格重计价。
-pub(super) async fn opencode_stats_facts(
+// OpenCode 只合并请求区间内的事件；V2 已接管的会话不从旧来源重复累计。
+pub(super) async fn append_opencode_stats_days(
     source_filter: Option<&str>,
     target_project: Option<&str>,
     target_project_paths: &[String],
     bounds: StatsTimeBounds,
-) -> Result<Vec<HistoryStatsSessionFact>, String> {
+    covered: &HashSet<String>,
+    routes: &mut StatsRouteScope,
+    days: &mut BTreeMap<i64, Vec<HistoryStatsSessionFact>>,
+) -> Result<(), String> {
     if source_filter.is_some_and(|source| source != "opencode") {
-        return Ok(Vec::new());
+        return Ok(());
     }
-    let mut facts = Vec::new();
     for parsed in opencode_catalog_sessions().await?.unwrap_or_default() {
         if target_project.is_some_and(|project| parsed.file_ref.project_key != project) {
             continue;
@@ -160,21 +163,30 @@ pub(super) async fn opencode_stats_facts(
             continue;
         }
         let summary = opencode_summary_from_parsed(&parsed);
-        for event in stats_usage_events_or_fallback(&summary, &parsed.computed.stats) {
-            let occurred_at = event.timestamp_ms.unwrap_or(summary.updated_at);
-            if occurred_at < bounds.start_at || occurred_at > bounds.end_at {
-                continue;
-            }
-            facts.push(HistoryStatsSessionFact {
-                usage_measured: true,
-                summary: summary.clone(),
-                occurred_at,
-                stats: reprice_usage_stats(event.model.as_deref(), event.usage),
-                model: event.model,
-            });
+        if covered.contains(&history_stats_session_key(&summary)) {
+            continue;
         }
+        let events = stats_usage_event_slice(&summary, &parsed.computed.stats);
+        let mut selected = events
+            .iter()
+            .filter(|event| {
+                let at = event.timestamp_ms.unwrap_or(summary.updated_at);
+                (bounds.start_at..=bounds.end_at).contains(&at)
+            })
+            .peekable();
+        if selected.peek().is_none() {
+            continue;
+        }
+        routes.note_project_session(&summary, target_project_paths);
+        let mut buckets = StatsSessionBuckets::new(&summary, bounds, routes);
+        for event in selected {
+            let at = event.timestamp_ms.unwrap_or(summary.updated_at);
+            let model = event.model.as_deref();
+            buckets.push(at, model, reprice_usage_stats(model, event.usage), true);
+        }
+        buckets.finish_into(days);
     }
-    Ok(facts)
+    Ok(())
 }
 
 // 组合 OpenCode 数据库及 WAL 的文件元数据作为统计缓存代次。
@@ -226,16 +238,36 @@ pub(super) fn opencode_cwd_matches_project_path(cwd: &str, target_project_path: 
             .unwrap_or(false)
 }
 
-// 过滤索引条目的来源和项目，将重计价后的用量事实按事件日期分桶。
-pub(super) fn build_history_stats_daily_index(
+#[cfg(test)]
+pub(super) fn build_legacy_stats_days(
     entries: Vec<HistoryIndexEntry>,
     source_filter: Option<&str>,
     target_project: Option<&str>,
     target_project_paths: &[String],
     bounds: StatsTimeBounds,
-) -> CachedHistoryStatsDailyIndex {
+    covered: &HashSet<String>,
+    routes: &mut StatsRouteScope,
+) -> Result<BTreeMap<i64, Vec<HistoryStatsSessionFact>>, String> {
+    build_legacy_stats_days_with_archive(
+        entries, source_filter, target_project, target_project_paths, bounds, covered, routes,
+        |_| Err("history_index_source_unavailable".into()),
+    ).map(|(days, _)| days)
+}
+
+// 跳过已入库与不相交的会话，每次只处理一份原始明细；必要时整批只读一次旧档。
+pub(super) fn build_legacy_stats_days_with_archive(
+    entries: Vec<HistoryIndexEntry>,
+    source_filter: Option<&str>,
+    target_project: Option<&str>,
+    target_project_paths: &[String],
+    bounds: StatsTimeBounds,
+    covered: &HashSet<String>,
+    routes: &mut StatsRouteScope,
+    visit_archive: impl FnOnce(&mut dyn FnMut(HistoryIndexEntry) -> Result<(), String>) -> Result<(), String>,
+) -> Result<(BTreeMap<i64, Vec<HistoryStatsSessionFact>>, bool), String> {
     let mut days: BTreeMap<i64, Vec<HistoryStatsSessionFact>> = BTreeMap::new();
-    let day_offset = stats_day_start_offset(bounds);
+    let mut changed = false;
+    let mut offline: HashMap<PathBuf, Vec<HistoryIndexEntry>> = HashMap::new();
 
     for entry in entries {
         if let Some(filter) = source_filter {
@@ -248,6 +280,25 @@ pub(super) fn build_history_stats_daily_index(
                 continue;
             }
         }
+        if !covered.is_empty()
+            && covered.contains(&stats_session_key_parts(
+                &entry.file_ref.source,
+                &entry.file_ref.project_key,
+                &entry.computed.session_id,
+                &entry.file_ref.path.to_string_lossy(),
+            ))
+        {
+            continue;
+        }
+        let source = &entry.file_ref.source;
+        let id = &entry.computed.session_id;
+        let overlaps = |start, end| super::index_cache::index_usage_may_overlap(&entry, start, end);
+        let needs_events = overlaps(bounds.start_at, bounds.end_at)
+            || (routes.has_match_candidates(source, id)
+                && routes.read_windows(source, id, bounds).into_iter().any(|(a, b)| overlaps(a, b)));
+        if !needs_events && !routes.needs_project_membership(id, target_project_paths) {
+            continue;
+        }
         if !target_project_paths.is_empty()
             && !target_project_paths
                 .iter()
@@ -256,43 +307,97 @@ pub(super) fn build_history_stats_daily_index(
             continue;
         }
 
-        let computed = entry.computed;
-        let summary = summary_from_computation(&entry.file_ref, &computed);
-        let events = stats_usage_events_or_fallback(&summary, &computed.stats);
-        if events.is_empty() {
-            if summary.source == "antigravity" {
-                days.entry(stats_day_start_with_offset(summary.updated_at, day_offset))
-                    .or_default()
-                    .push(HistoryStatsSessionFact {
-                        usage_measured: false,
-                        occurred_at: summary.updated_at,
-                        summary,
-                        stats: UsageStatsScan::default(),
-                        model: None,
-                    });
+        if !needs_events {
+            // A route can need project membership without needing any event values.
+            let summary = summary_from_computation(&entry.file_ref, &entry.computed);
+            let stats = &entry.computed.stats;
+            if stats.deferred_usage.as_ref().is_some_and(|s| s.events != 0)
+                || summary.source == "antigravity" || !stats_usage_event_slice(&summary, stats).is_empty()
+            {
+                routes.note_project_session(&summary, target_project_paths);
             }
             continue;
         }
-        for event in events {
-            let occurred_at = event.timestamp_ms.unwrap_or(summary.updated_at);
-            let repriced_stats = reprice_usage_stats(event.model.as_deref(), event.usage);
-            let day_start = stats_day_start_with_offset(occurred_at, day_offset);
-            days.entry(day_start)
-                .or_default()
-                .push(HistoryStatsSessionFact {
-                    usage_measured: true,
-                    summary: summary.clone(),
-                    occurred_at,
-                    stats: repriced_stats,
-                    model: event.model,
-                });
-        }
+        let mut entry = entry;
+        let stats = match super::index_cache::hydrate_index_entry_stats(&entry) {
+            Err(err) if err == "history_index_source_changed" => {
+                // An append invalidates only this file. Do not refresh away unrelated offline
+                // entries or attach a newer result to the old generation's response cache.
+                changed = true;
+                super::index_cache::rescan_changed_index_entry(&entry).map(|fresh| {
+                    entry = fresh;
+                    entry.computed.stats.clone()
+                })
+            }
+            other => other,
+        };
+        let stats = match stats {
+            Ok(stats) => stats,
+            Err(err) if err == "history_index_source_unavailable" => {
+                offline.entry(entry.file_ref.path.clone()).or_default().push(entry);
+                continue;
+            }
+            Err(err) => return Err(err),
+        };
+        let summary = summary_from_computation(&entry.file_ref, &entry.computed);
+        append_legacy_session(&summary, &stats, target_project_paths, bounds, routes, &mut days);
     }
 
-    CachedHistoryStatsDailyIndex {
-        days,
-        cached_at: now_millis(),
+    if !offline.is_empty() {
+        visit_archive(&mut |archived| {
+            let Some(pending) = offline.get_mut(&archived.file_ref.path) else { return Ok(()) };
+            let stats = &archived.computed.stats;
+            pending.retain(|entry| {
+                if archived.file_ref.source != entry.file_ref.source
+                    || archived.file_ref.project_key != entry.file_ref.project_key
+                    || archived.computed.session_id != entry.computed.session_id
+                    || archived.fingerprint != entry.fingerprint
+                    || stats.deferred_usage.is_some()
+                    || !entry.computed.stats.deferred_usage.as_ref().is_some_and(|expected|
+                        expected.events == stats.usage_events.len() && expected.trend_points == stats.token_trend.len())
+                {
+                    return true;
+                }
+                // Attribution, fallback timestamps and message counts come from the selected
+                // current summary. Only the matching archive's event values are used here.
+                let summary = summary_from_computation(&entry.file_ref, &entry.computed);
+                append_legacy_session(&summary, stats, target_project_paths, bounds, routes, &mut days);
+                false
+            });
+            Ok(())
+        })?;
+        if offline.values().any(|pending| !pending.is_empty()) {
+            return Err("history_index_source_unavailable".into());
+        }
     }
+    Ok((days, changed))
+}
+
+fn append_legacy_session(
+    summary: &HistorySessionSummary,
+    stats: &SessionStatsScan,
+    paths: &[String],
+    bounds: StatsTimeBounds,
+    routes: &mut StatsRouteScope,
+    days: &mut BTreeMap<i64, Vec<HistoryStatsSessionFact>>,
+) {
+    let events = stats_usage_event_slice(summary, stats);
+    if events.is_empty() && summary.source != "antigravity" {
+        return;
+    }
+    routes.note_project_session(summary, paths);
+    let mut buckets = StatsSessionBuckets::new(summary, bounds, routes);
+    if events.is_empty() {
+        buckets.push(summary.updated_at, None, UsageStatsScan::default(), false);
+    }
+    for event in events.iter() {
+        let at = event.timestamp_ms.unwrap_or(summary.updated_at);
+        if buckets.accepts(at) {
+            let model = event.model.as_deref();
+            buckets.push(at, model, reprice_usage_stats(model, event.usage), true);
+        }
+    }
+    buckets.finish_into(days);
 }
 
 // 在时间范围内累计用量并按会话身份去重计数，生成项目、模型、来源和时间维度。
@@ -735,8 +840,16 @@ pub(super) fn stats_usage_events_or_fallback(
     summary: &HistorySessionSummary,
     stats: &SessionStatsScan,
 ) -> Vec<SessionUsageEventScan> {
+    stats_usage_event_slice(summary, stats).into_owned()
+}
+
+// 只读统计直接遍历原事件；仅没有事件但有总量时分配一条回退事件。
+fn stats_usage_event_slice<'a>(
+    summary: &HistorySessionSummary,
+    stats: &'a SessionStatsScan,
+) -> Cow<'a, [SessionUsageEventScan]> {
     if !stats.usage_events.is_empty() {
-        return stats.usage_events.clone();
+        return Cow::Borrowed(&stats.usage_events);
     }
 
     let usage = UsageStatsScan {
@@ -748,16 +861,16 @@ pub(super) fn stats_usage_events_or_fallback(
         unpriced_tokens: stats.unpriced_tokens,
     };
     if usage_stats_total_tokens(usage) == 0 {
-        return Vec::new();
+        return Cow::Borrowed(&[]);
     }
 
-    vec![SessionUsageEventScan {
+    Cow::Owned(vec![SessionUsageEventScan {
         event_key: format!("fallback:{}:{}", summary.session_id, summary.updated_at),
         event_index: 0,
         timestamp_ms: Some(summary.updated_at),
         model: stats.dominant_model.clone(),
         usage,
-    }]
+    }])
 }
 
 // 保留四类 token，使用当前本地模型价格重新计算成本与未计价用量。
@@ -776,32 +889,17 @@ pub(super) fn reprice_usage_stats(model: Option<&str>, usage: UsageStatsScan) ->
 
 // 组合来源、项目、会话 ID 与文件路径为统计去重身份。
 pub(super) fn history_stats_session_key(summary: &HistorySessionSummary) -> String {
-    format!(
-        "{}|{}|{}|{}",
-        summary.source, summary.project_key, summary.session_id, summary.file_path
+    stats_session_key_parts(
+        &summary.source,
+        &summary.project_key,
+        &summary.session_id,
+        &summary.file_path,
     )
 }
 
-// 组合根目录、过滤范围、日偏移和索引代次作为每日事实缓存键。
-pub(super) fn make_history_stats_daily_index_cache_key(
-    roots: &HistoryRoots,
-    source_filter: Option<&str>,
-    target_project: Option<&str>,
-    target_project_paths: &[String],
-    target_source_instance: Option<&str>,
-    bounds: StatsTimeBounds,
-    index_generation: u64,
-) -> String {
-    format!(
-        "{}|source={}|project={}|project_paths={}|source_instance={}|day_offset={}|gen={}",
-        roots.cache_key(),
-        source_filter.unwrap_or("__all__"),
-        target_project.unwrap_or("__all__"),
-        history_stats_project_paths_cache_key(target_project_paths),
-        target_source_instance.unwrap_or("__all__"),
-        stats_day_start_offset(bounds),
-        index_generation
-    )
+// 优先按原始身份判断覆盖关系，不为已经由 V2 提供的会话重扫项目元数据。
+fn stats_session_key_parts(source: &str, project_key: &str, session_id: &str, path: &str) -> String {
+    format!("{source}|{project_key}|{session_id}|{path}")
 }
 
 // 组合范围、时间与本地、OpenCode 和路由代次作为聚合缓存键。
@@ -865,36 +963,5 @@ pub(super) fn stats_aggregation_cache_set(key: String, response: HistoryStatsRes
                 cached_at: now_millis(),
             },
         );
-    }
-}
-
-// 惰性初始化并返回每日事实缓存互斥锁。
-pub(super) fn get_stats_daily_index_cache() -> &'static Mutex<HistoryStatsDailyIndexCache> {
-    HISTORY_STATS_DAILY_INDEX_CACHE
-        .get_or_init(|| Mutex::new(HistoryStatsDailyIndexCache::default()))
-}
-
-// 克隆指定键的每日事实索引，锁失败或未命中时返回空值。
-pub(super) fn stats_daily_index_cache_get(key: &str) -> Option<CachedHistoryStatsDailyIndex> {
-    let cache = get_stats_daily_index_cache().lock().ok()?;
-    cache.entries.get(key).cloned()
-}
-
-// 写入每日事实索引，新键超容量时按缓存时间淘汰最旧项。
-pub(super) fn stats_daily_index_cache_set(key: String, daily_index: CachedHistoryStatsDailyIndex) {
-    if let Ok(mut cache) = get_stats_daily_index_cache().lock() {
-        if !cache.entries.contains_key(&key)
-            && cache.entries.len() >= HISTORY_STATS_DAILY_INDEX_CACHE_MAX
-        {
-            if let Some(oldest_key) = cache
-                .entries
-                .iter()
-                .min_by_key(|(_, entry)| entry.cached_at)
-                .map(|(key, _)| key.clone())
-            {
-                cache.entries.remove(&oldest_key);
-            }
-        }
-        cache.entries.insert(key, daily_index);
     }
 }

@@ -113,14 +113,16 @@ export function StatuslineProfileBar<T>({
         </Menu>
       </Group>
       {state?.externalPayload != null && (
-        <Group justify="space-between" mt="xs" p="xs" className="rounded-lg border border-[var(--warning)] bg-surface-container-lowest">
-          <Text size="xs">{t("settings.statuslineProfiles.externalDetected")}</Text>
-          <Button size="xs" variant="light" onClick={() => {
-            void prompt({ title: t("settings.statuslineProfiles.externalPrompt") }).then((name) => {
-              if (name) void run(() => onCaptureExternal(name));
-            });
-          }}>{t("settings.statuslineProfiles.saveExternal")}</Button>
-        </Group>
+        <div className="settings-callout mt-2" data-tone="warning">
+          <Group justify="space-between" gap="xs" wrap="wrap">
+            <Text size="xs" c="var(--warning)">{t("settings.statuslineProfiles.externalDetected")}</Text>
+            <Button size="xs" variant="light" onClick={() => {
+              void prompt({ title: t("settings.statuslineProfiles.externalPrompt") }).then((name) => {
+                if (name) void run(() => onCaptureExternal(name));
+              });
+            }}>{t("settings.statuslineProfiles.saveExternal")}</Button>
+          </Group>
+        </div>
       )}
       {promptDialog}
       {confirmDialog}

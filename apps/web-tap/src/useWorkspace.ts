@@ -2,13 +2,32 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   api, ApiError, connectBrowserSocket, createTerminalStream,
   type AuthUser, type Device, type WorkspaceSnapshot, type JsonObject, type BrowserSocketConnection,
-  type TerminalControlMode, type WorkspaceProject,
+  type TerminalActivity, type TerminalControlMode, type WorkspaceProject,
 } from "./protocol";
 import { createOperationRunner } from "./operations";
 import { createTranscriptSignals } from "./transcriptSignals";
 
-export type TerminalState = { status: string; controlMode: TerminalControlMode; cols?: number; rows?: number };
+export type TerminalState = {
+  status: string;
+  controlMode: TerminalControlMode;
+  cols?: number;
+  rows?: number;
+  activity?: TerminalActivity;
+};
+type WorkspaceTerminal = NonNullable<WorkspaceSnapshot["terminals"]>[number];
 const EMPTY: WorkspaceSnapshot = { groups: [], projects: [], worktrees: [], terminals: [], updatedAt: 0 };
+const PENDING_START_TTL_MS = 10_000;
+
+function persistSelectedSession(userId: string | undefined, deviceId: string | undefined, sessionId: string | undefined) {
+  const key = JSON.stringify(["cli-manager.tap.selected", userId, deviceId]);
+  if (sessionId) {
+    try { localStorage.setItem(key, sessionId); } catch { /* Optional selection persistence. */ }
+    history.replaceState(null, "", `/tap/#/s/${encodeURIComponent(sessionId)}`);
+    return;
+  }
+  try { localStorage.removeItem?.(key); } catch { /* Optional selection persistence. */ }
+  history.replaceState(null, "", "/tap/");
+}
 
 /** Scrub a single-use authorization from browser history before any network request. */
 function takeMobileToken(): string | null {
@@ -51,6 +70,11 @@ export function useWorkspace() {
   const socket = useRef<BrowserSocketConnection | null>(null);
   const scope = useRef({ deviceId, user, mounted, activeId, link });
   scope.current = { deviceId, user, mounted, activeId, link };
+  const statesRef = useRef(states);
+  statesRef.current = states;
+  const workspaceUpdatedAt = useRef(0);
+  const pendingCloses = useRef(new Set<string>());
+  const pendingStarts = useRef(new Map<string, { session: WorkspaceTerminal; expiresAt: number }>());
   const refreshRef = useRef(() => {});
   const sequence = useRef(0);
   const startingRef = useRef(false);
@@ -62,9 +86,51 @@ export function useWorkspace() {
   const ownsScope = () => Boolean(user && deviceId && generation === authGeneration.current
     && deviceId === scope.current.deviceId && user.id === scope.current.user?.id);
 
+  const pruneSessions = useCallback((removedIds: readonly string[], sendDetach: boolean) => {
+    if (!removedIds.length) return;
+    const removed = new Set(removedIds);
+    const current = scope.current;
+    const remainingMounted = current.mounted.filter((key) => !removed.has(key));
+    for (const id of removed) {
+      if (current.mounted.includes(id)) {
+        if (sendDetach && current.deviceId) {
+          socket.current?.sendTerminal(current.deviceId, { type: "detach", sessionId: id });
+        }
+        stream.clear(id);
+      }
+    }
+    let nextActiveId = current.activeId;
+    if (nextActiveId && removed.has(nextActiveId)) {
+      const liveMounted = remainingMounted.filter((key) => !["exited", "closed"].includes(statesRef.current[key]?.status ?? ""));
+      nextActiveId = liveMounted.at(-1) ?? remainingMounted.at(-1);
+    }
+    const mountedChanged = remainingMounted.length !== current.mounted.length;
+    const activeChanged = nextActiveId !== current.activeId;
+    scope.current = { ...current, mounted: remainingMounted, activeId: nextActiveId };
+    if (mountedChanged) setMounted(remainingMounted);
+    if (activeChanged) {
+      setActiveId(nextActiveId);
+      setRequestedSession(nextActiveId);
+      persistSelectedSession(current.user?.id, current.deviceId, nextActiveId);
+    }
+    setStates((prev) => {
+      let changed = false;
+      for (const id of removed) {
+        if (id in prev) { changed = true; break; }
+      }
+      if (!changed) return prev;
+      const next = { ...prev };
+      for (const id of removed) delete next[id];
+      return next;
+    });
+  }, [stream]);
+
   const expire = useCallback(() => {
     runner.cancel(); socket.current?.close(); stream.clear();
     sequence.current = 0;
+    workspaceUpdatedAt.current = 0;
+    pendingCloses.current.clear();
+    pendingStarts.current.clear();
     account.current = null; authGeneration.current++;
     accountDeviceScope.current = null;
     setUser(null); setDevices([]); setDeviceId(undefined); setWorkspace(EMPTY);
@@ -125,6 +191,9 @@ export function useWorkspace() {
       if (generation !== authGeneration.current || !result.user) return;
       runner.cancel(); socket.current?.close(); stream.clear();
       sequence.current = 0;
+      workspaceUpdatedAt.current = 0;
+      pendingCloses.current.clear();
+      pendingStarts.current.clear();
       setMounted([]); setActiveId(undefined); setStates({}); setLink("closed"); setDeviceId(undefined); setWorkspace(EMPTY);
       account.current = result.user.id; setUser(result.user);
       await loadDevices(result.deviceScope ?? null); setMobileToken(null);
@@ -144,6 +213,9 @@ export function useWorkspace() {
 
   useEffect(() => {
     restoredScope.current = "";
+    workspaceUpdatedAt.current = 0;
+    pendingCloses.current.clear();
+    pendingStarts.current.clear();
     runner.cancel(); stream.clear(); setMounted([]); setActiveId(undefined); setStates({});
     setWorkspace(EMPTY); setError("");
     if (!user || !deviceId) return;
@@ -156,6 +228,41 @@ export function useWorkspace() {
     let pendingDeviceUpdates = new Set<string>();
     const ownsDeviceRefresh = () => !disposed && generation === authGeneration.current
       && user.id === account.current && deviceId === scope.current.deviceId;
+    const applyWorkspace = (incoming: WorkspaceSnapshot | null | undefined) => {
+      if (disposed || !incoming) return;
+      if (incoming.updatedAt < workspaceUpdatedAt.current) return;
+      workspaceUpdatedAt.current = incoming.updatedAt;
+      const now = Date.now();
+      let effective = incoming;
+      if (Array.isArray(incoming.terminals)) {
+        const serverIds = new Set(incoming.terminals.map((item) => item.sessionId));
+        for (const id of [...pendingCloses.current]) {
+          if (!serverIds.has(id)) pendingCloses.current.delete(id);
+        }
+        for (const [id, entry] of [...pendingStarts.current]) {
+          if (serverIds.has(id) || entry.expiresAt <= now) pendingStarts.current.delete(id);
+        }
+        let terminals = pendingCloses.current.size
+          ? incoming.terminals.filter((item) => !pendingCloses.current.has(item.sessionId))
+          : incoming.terminals;
+        if (pendingStarts.current.size) {
+          const existingIds = new Set(terminals.map((item) => item.sessionId));
+          const extras: WorkspaceTerminal[] = [];
+          for (const [id, entry] of pendingStarts.current) {
+            if (!existingIds.has(id) && !pendingCloses.current.has(id)) extras.push(entry.session);
+          }
+          if (extras.length) terminals = [...terminals, ...extras];
+        }
+        if (terminals !== incoming.terminals) effective = { ...incoming, terminals };
+        const liveIds = new Set(terminals.map((item) => item.sessionId));
+        const removed = scope.current.mounted.filter((id) => !liveIds.has(id));
+        if (scope.current.activeId && !liveIds.has(scope.current.activeId) && !removed.includes(scope.current.activeId)) {
+          removed.push(scope.current.activeId);
+        }
+        if (removed.length) pruneSessions(removed, true);
+      }
+      setWorkspace(effective);
+    };
     const refreshDevices = async () => {
       const version = ++deviceRefreshVersion;
       const updated = pendingDeviceUpdates = new Set<string>();
@@ -185,7 +292,7 @@ export function useWorkspace() {
         refreshFlight = new AbortController();
         try {
           const result = await api.workspace(deviceId, refreshFlight.signal);
-          if (!disposed) setWorkspace((old) => result.workspace && result.workspace.updatedAt >= old.updatedAt ? result.workspace : old);
+          applyWorkspace(result.workspace);
         } catch (caught) {
           // Aborting a response body can still surface its 401 headers; only its owning scope may expire.
           if (disposed) return;
@@ -212,25 +319,45 @@ export function useWorkspace() {
           transcripts.publish();
           void refreshDevices();
           if (sequence.current > message.latestSequence) sequence.current = message.latestSequence;
-          for (const id of scope.current.mounted) connection.sendTerminal(deviceId, {
-            type: "attach", sessionId: id, afterSequence: stream.renderedSequence(id),
-          });
+          for (const id of scope.current.mounted) {
+            if (pendingCloses.current.has(id)) continue;
+            connection.sendTerminal(deviceId, {
+              type: "attach", sessionId: id, afterSequence: stream.renderedSequence(id),
+            });
+          }
+          for (const id of pendingCloses.current) {
+            connection.sendTerminal(deviceId, { type: "close", sessionId: id });
+          }
         } else if (message.type === "transcript_changed" && message.deviceId === deviceId) {
           transcripts.publish(message.sessionId);
         } else if (message.type === "terminal_output" && message.deviceId === deviceId) {
           stream.publish(message.sessionId, { sequence: message.sequence, frames: message.frames });
         } else if (message.type === "terminal_status" && message.deviceId === deviceId) {
-          setStates((current) => ({ ...current, [message.sessionId]: {
-            status: message.status, controlMode: message.controlMode ?? current[message.sessionId]?.controlMode ?? "desktop",
-            cols: message.cols ?? current[message.sessionId]?.cols, rows: message.rows ?? current[message.sessionId]?.rows,
-          } }));
+          if (pendingCloses.current.has(message.sessionId)) return;
+          if (message.status === "exited" || message.status === "closed" || message.status === "error") {
+            pendingStarts.current.delete(message.sessionId);
+          }
+          const nextActivity = (message as { activity?: TerminalActivity }).activity;
+          setStates((current) => {
+            const prev = current[message.sessionId];
+            return {
+              ...current,
+              [message.sessionId]: {
+                status: message.status,
+                controlMode: message.controlMode ?? prev?.controlMode ?? "desktop",
+                cols: message.cols ?? prev?.cols,
+                rows: message.rows ?? prev?.rows,
+                activity: nextActivity ?? (message.status === "exited" || message.status === "closed" ? "idle" : prev?.activity),
+              },
+            };
+          });
         } else if (message.type === "event") {
           if (message.sequence <= sequence.current) return;
           sequence.current = message.sequence;
           const payload = message.payload;
           if (payload.type === "operation.updated") runner.publish(payload.operation);
           if (payload.type === "workspace.updated" && payload.deviceId === deviceId && message.sequence > highWater)
-            setWorkspace((old) => payload.workspace.updatedAt >= old.updatedAt ? payload.workspace : old);
+            applyWorkspace(payload.workspace);
           if (payload.type === "history.updated" && payload.deviceId === deviceId) refresh();
           if (payload.type === "device.updated" && message.sequence > highWater
             && (!accountDeviceScope.current || payload.device.id === accountDeviceScope.current)) {
@@ -249,11 +376,12 @@ export function useWorkspace() {
       connection.close(); runner.cancel(); stream.clear();
       if (socket.current === connection) socket.current = null;
     };
-  }, [user?.id, deviceId, socketVersion, expire, runner, stream, transcripts]);
+  }, [user?.id, deviceId, socketVersion, expire, pruneSessions, runner, stream, transcripts]);
 
   const attach = useCallback((id: string) => {
     const current = scope.current;
     if (!current.deviceId) return;
+    pendingCloses.current.delete(id);
     const next = [...current.mounted.filter((key) => key !== id), id].slice(-3);
     for (const evicted of current.mounted.filter((key) => !next.includes(key))) {
       socket.current?.sendTerminal(current.deviceId, { type: "detach", sessionId: evicted }); stream.clear(evicted);
@@ -261,14 +389,12 @@ export function useWorkspace() {
     if (!current.mounted.includes(id)) {
       stream.start(id);
       socket.current?.sendTerminal(current.deviceId, { type: "attach", sessionId: id });
-      setStates((old) => ({ ...old, [id]: { status: "connecting", controlMode: "desktop" } }));
+      setStates((old) => ({ ...old, [id]: { status: "connecting", controlMode: "desktop", activity: "idle" } }));
     }
     scope.current = { ...current, mounted: next, activeId: id };
     setMounted(next); setActiveId(id);
     setRequestedSession(id);
-    const key = JSON.stringify(["cli-manager.tap.selected", current.user?.id, current.deviceId]);
-    try { localStorage.setItem(key, id); } catch { /* Optional selection persistence. */ }
-    history.replaceState(null, "", `/tap/#/s/${encodeURIComponent(id)}`);
+    persistSelectedSession(current.user?.id, current.deviceId, id);
     restoredScope.current = `${current.user?.id}:${current.deviceId}`;
   }, [stream]);
 
@@ -316,9 +442,15 @@ export function useWorkspace() {
       if (result && typeof result === "object" && !Array.isArray(result) && Array.isArray(result.sessionIds)) {
         const id = result.sessionIds.find((value) => typeof value === "string");
         if (typeof id === "string") {
-          setWorkspace((old) => ({ ...old, terminals: [...(old.terminals ?? []).filter((item) => item.sessionId !== id), {
+          const optimistic: WorkspaceTerminal = {
             sessionId: id, projectId: project.id, worktreeId: worktreeId ?? null, title: project.name,
-          }] }));
+          };
+          pendingCloses.current.delete(id);
+          pendingStarts.current.set(id, { session: optimistic, expiresAt: Date.now() + PENDING_START_TTL_MS });
+          setWorkspace((old) => ({
+            ...old,
+            terminals: [...(old.terminals ?? []).filter((item) => item.sessionId !== id), optimistic],
+          }));
           attach(id); refreshRef.current();
         }
       }
@@ -342,21 +474,30 @@ export function useWorkspace() {
     setMounted(next);
     requestAnimationFrame(() => { if (ownsScope() && scope.current.deviceId === current.deviceId) attach(id); });
   };
-  const resize = (id: string, cols: number, rows: number) => {
+  const resize = (id: string, cols: number, rows: number, claim?: "web" | "desktop") => {
     if (ownsScope() && scope.current.deviceId && scope.current.activeId === id && scope.current.mounted.includes(id))
-      socket.current?.sendTerminal(scope.current.deviceId, { type: "resize", sessionId: id, cols, rows });
+      socket.current?.sendTerminal(scope.current.deviceId, { type: "resize", sessionId: id, cols, rows, ...(claim ? { claim } : {}) });
   };
   const end = (id: string) => {
     if (!ownsScope()) return;
     if (!scope.current.deviceId || !socket.current?.sendTerminal(scope.current.deviceId, { type: "close", sessionId: id })) {
       setError("sendFailed"); return;
     }
+    pendingStarts.current.delete(id);
+    pendingCloses.current.add(id);
+    setWorkspace((old) => old.terminals?.some((item) => item.sessionId === id)
+      ? { ...old, terminals: old.terminals.filter((item) => item.sessionId !== id) }
+      : old);
+    pruneSessions([id], false);
     refreshRef.current();
   };
   const pair = async (code: string) => { await api.pair(code); await loadDevices(); };
   const selectDevice = (id: string) => {
     if (id === scope.current.deviceId || !devices.some((device) => device.id === id)) return;
     runner.cancel(); socket.current?.close(); stream.clear();
+    workspaceUpdatedAt.current = 0;
+    pendingCloses.current.clear();
+    pendingStarts.current.clear();
     scope.current = { ...scope.current, deviceId: id, mounted: [], activeId: undefined, link: "closed" };
     setMounted([]); setActiveId(undefined); setStates({}); setWorkspace(EMPTY); setLink("closed"); setDeviceId(id);
   };

@@ -1,4 +1,5 @@
 pub mod api;
+pub mod attachments;
 pub mod auth;
 pub mod config;
 pub mod conversations;
@@ -63,10 +64,11 @@ pub fn build_router(state: AppState) -> Result<Router, String> {
         .route("/mobile/sessions/{id}", delete(mobile::revoke))
         .route("/operations", post(api::create_operation))
         .route("/operations/{operation_id}", get(api::get_operation))
+        .route("/device/attachments/{upload_id}", get(attachments::download))
         .fallback(api::not_found)
         .layer(axum::middleware::from_fn_with_state(state.clone(), check_api_origin));
 
-    let mut router = Router::new()
+    let base_router = Router::new()
         .nest("/api", api_router)
         .route("/ws/browser", get(ws::browser_socket))
         .route("/ws/device", get(ws::device_socket))
@@ -78,7 +80,24 @@ pub fn build_router(state: AppState) -> Result<Router, String> {
         .layer(TimeoutLayer::with_status_code(
             StatusCode::REQUEST_TIMEOUT,
             HTTP_TIMEOUT,
+        ));
+
+    let upload_router = Router::new()
+        .route("/api/attachments/upload", post(attachments::upload))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            check_api_origin,
         ))
+        .layer(axum::extract::DefaultBodyLimit::disable())
+        .layer(RequestBodyLimitLayer::new(attachments::MAX_ATTACHMENT_BYTES))
+        .layer(TimeoutLayer::with_status_code(
+            StatusCode::REQUEST_TIMEOUT,
+            Duration::from_secs(60),
+        ))
+        .with_state(state.clone());
+
+    let mut router = upload_router
+        .merge(base_router)
         .layer(TraceLayer::new_for_http());
 
     if let Some(origin) = state.config.allowed_origin.as_deref() {
@@ -162,6 +181,12 @@ where
             )
             .await
             .map_err(|error| error.to_string())?;
+        if let Some(pair) = config.local_auto_pair.as_ref() {
+            storage
+                .ensure_local_device_paired(pair)
+                .await
+                .map_err(|error| error.to_string())?;
+        }
         storage
             .mark_all_devices_offline()
             .await

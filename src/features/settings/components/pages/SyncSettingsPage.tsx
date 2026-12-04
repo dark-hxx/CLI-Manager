@@ -1,8 +1,8 @@
-import { SettingsSection } from "../SettingsPrimitives";
+import { SettingsRow, SettingsSection } from "../SettingsPrimitives";
 import { useEffect, useMemo, useState } from "react";
 import {
+  Box,
   Button,
-  Card,
   Checkbox,
   Group,
   Modal,
@@ -254,18 +254,19 @@ export function SyncSettingsPage() {
 
   return (
     <Stack gap="md">
-      <Card className="border border-yellow-500/30 bg-yellow-500/10" p="md" radius="lg">
-        <Text size="sm" fw={600} c="yellow">
+      <div className="settings-callout" data-tone="warning">
+        <Text size="sm" fw={600} c="var(--warning)">
           {t("settings.sync.backup.plaintextTitle")}
         </Text>
-        <Text mt={4} size="sm" c="var(--on-surface-variant)">
+        <Text mt={4} size="xs" c="var(--on-surface-variant)">
           {t("settings.sync.backup.plaintextWarning")}
         </Text>
-      </Card>
+      </div>
 
       <SettingsSection title={t("settings.sync.backup.modeTitle")}>
-        <Stack gap="md">
+        <SettingsRow title={t("settings.sync.backup.modeTitle")}>
           <Select<BackupMode>
+            className="w-60 max-w-full"
             value={store.backupMode}
             allowDeselect={false}
             data={[
@@ -273,13 +274,17 @@ export function SyncSettingsPage() {
               { value: "local", label: t("settings.sync.backup.modeLocal") },
             ]}
             onChange={(value) => value && void store.setBackupMode(value)}
+            aria-label={t("settings.sync.backup.modeTitle")}
           />
+        </SettingsRow>
+        <SettingsRow title={t("settings.sync.backup.autoOnClose")}>
           <Switch
+            color="cliPrimary"
             checked={store.autoBackupOnClose}
             onChange={(event) => void store.setAutoBackupOnClose(event.currentTarget.checked)}
-            label={t("settings.sync.backup.autoOnClose")}
+            aria-label={t("settings.sync.backup.autoOnClose")}
           />
-        </Stack>
+        </SettingsRow>
       </SettingsSection>
 
       {store.backupMode === "cloud" ? (
@@ -291,7 +296,7 @@ export function SyncSettingsPage() {
                 value={url}
                 onChange={(event) => setUrl(event.currentTarget.value)}
               />
-              <Group grow>
+              <div className="settings-form-grid">
                 <TextInput
                   label={t("settings.sync.backup.username")}
                   value={username}
@@ -302,8 +307,8 @@ export function SyncSettingsPage() {
                   value={password}
                   onChange={(event) => setPassword(event.currentTarget.value)}
                 />
-              </Group>
-              <Group grow>
+              </div>
+              <div className="settings-form-grid">
                 <TextInput
                   label={t("settings.sync.backup.deviceName")}
                   value={deviceName}
@@ -315,8 +320,8 @@ export function SyncSettingsPage() {
                   onChange={(event) => setRemoteDir(event.currentTarget.value)}
                   placeholder="cli-manager"
                 />
-              </Group>
-              <Group>
+              </div>
+              <Group wrap="wrap">
                 <Button size="xs" onClick={() => void saveConnection(true)} loading={testing}>
                   {t("settings.sync.backup.testConnection")}
                 </Button>
@@ -336,87 +341,89 @@ export function SyncSettingsPage() {
             </Stack>
           </SettingsSection>
 
-          <section className="ui-surface-card rounded-2xl border border-border p-4">
-            <Stack gap="md">
-              <Group justify="space-between">
-                <Text fw={600}>{t("settings.sync.backup.cloudSnapshots")}</Text>
-                <Group gap="xs">
-                  <Button
-                    size="xs"
-                    leftSection={<Upload size={14} />}
-                    disabled={!store.hasPassword || busy}
-                    onClick={() => void createBackup()}
-                  >
-                    {t("settings.sync.backup.createNow")}
-                  </Button>
-                  <Button
-                    size="xs"
-                    variant="default"
-                    leftSection={<Cloud size={14} />}
-                    disabled={!store.hasPassword || busy}
-                    onClick={() => void store.listBackups()}
-                  >
-                    {t("settings.sync.backup.refresh")}
-                  </Button>
-                  <Button
-                    size="xs"
-                    variant="subtle"
-                    disabled={!store.hasPassword || busy}
-                    onClick={() => {
-                      setSelectedDomains([...DOMAINS]);
-                      setLegacyImportOpen(true);
-                    }}
-                  >
-                    {t("settings.sync.backup.importLegacyCloud")}
-                  </Button>
-                </Group>
+          <SettingsSection
+            title={t("settings.sync.backup.cloudSnapshots")}
+            actions={
+              <Group gap="xs" wrap="wrap">
+                <Button
+                  size="xs"
+                  leftSection={<Upload size={14} />}
+                  disabled={!store.hasPassword || busy}
+                  onClick={() => void createBackup()}
+                >
+                  {t("settings.sync.backup.createNow")}
+                </Button>
+                <Button
+                  size="xs"
+                  variant="default"
+                  leftSection={<Cloud size={14} />}
+                  disabled={!store.hasPassword || busy}
+                  onClick={() => void store.listBackups()}
+                >
+                  {t("settings.sync.backup.refresh")}
+                </Button>
+                <Button
+                  size="xs"
+                  variant="subtle"
+                  disabled={!store.hasPassword || busy}
+                  onClick={() => {
+                    setSelectedDomains([...DOMAINS]);
+                    setLegacyImportOpen(true);
+                  }}
+                >
+                  {t("settings.sync.backup.importLegacyCloud")}
+                </Button>
               </Group>
-              {store.snapshots.length === 0 ? (
-                <Text size="sm" c="var(--on-surface-variant)">
-                  {t("settings.sync.backup.empty")}
-                </Text>
-              ) : (
-                store.snapshots.map((snapshot) => (
-                  <Card
-                    key={snapshot.remotePath}
-                    className="bg-surface-container-low"
-                    p="sm"
-                    radius="lg"
-                  >
-                    <Group justify="space-between" wrap="nowrap">
-                      <Stack gap={2}>
-                        <Text size="sm" fw={600}>
-                          {snapshot.manifest.deviceName}
-                        </Text>
-                        <Text size="xs" c="var(--on-surface-variant)">
-                          {formatTime(snapshot.manifest.createdAt)} · {snapshot.manifest.appVersion}
-                        </Text>
-                      </Stack>
-                      <Group gap="xs">
-                        <Button
-                          size="xs"
-                          variant="default"
-                          leftSection={<Download size={14} />}
-                          onClick={() => void openRestorePreview(snapshot)}
-                        >
-                          {t("settings.sync.backup.restore")}
-                        </Button>
-                        <Button
-                          size="xs"
-                          variant="subtle"
-                          color="red"
-                          leftSection={<Trash2 size={14} />}
-                          onClick={() => setDeleteSnapshot(snapshot)}
-                        >
-                          {t("settings.sync.backup.delete")}
-                        </Button>
+            }
+          >
+            {store.snapshots.length === 0 ? (
+              <Box py={10}>
+                <div className="settings-empty-box">
+                  <Text size="sm" c="var(--on-surface-variant)">
+                    {t("settings.sync.backup.empty")}
+                  </Text>
+                </div>
+              </Box>
+            ) : (
+              <Box py={10}>
+                <div className="settings-flat-list">
+                  {store.snapshots.map((snapshot) => (
+                    <div key={snapshot.remotePath} className="settings-flat-list-row">
+                      <Group justify="space-between" wrap="wrap" gap="sm">
+                        <Stack gap={2}>
+                          <Text size="sm" fw={600} c="var(--on-surface)">
+                            {snapshot.manifest.deviceName}
+                          </Text>
+                          <Text size="xs" c="var(--settings-muted)">
+                            {formatTime(snapshot.manifest.createdAt)} · {snapshot.manifest.appVersion}
+                          </Text>
+                        </Stack>
+                        <Group gap="xs">
+                          <Button
+                            size="xs"
+                            variant="default"
+                            leftSection={<Download size={14} />}
+                            onClick={() => void openRestorePreview(snapshot)}
+                          >
+                            {t("settings.sync.backup.restore")}
+                          </Button>
+                          <Button
+                            size="xs"
+                            variant="subtle"
+                            color="red"
+                            leftSection={<Trash2 size={14} />}
+                            onClick={() => setDeleteSnapshot(snapshot)}
+                          >
+                            {t("settings.sync.backup.delete")}
+                          </Button>
+                        </Group>
                       </Group>
-                    </Group>
-                  </Card>
-                ))
-              )}
-            </Stack>
-          </section>
+                    </div>
+                  ))}
+                </div>
+              </Box>
+            )}
+          </SettingsSection>
         </>
       ) : (
         <SettingsSection title={t("settings.sync.backup.localTitle")}>
@@ -457,23 +464,25 @@ export function SyncSettingsPage() {
         </SettingsSection>
       )}
 
-      <Button
-        variant="subtle"
-        size="xs"
-        disabled={busy}
-        onClick={() =>
-          void store
-            .undoLastRestore()
-            .then(() => toast.success(t("settings.sync.backup.undoDone")))
-            .catch((error) =>
-              toast.error(t("settings.sync.backup.operationFailed"), {
-                description: errorMessage(error),
-              }),
-            )
-        }
-      >
-        {t("settings.sync.backup.undoRestore")}
-      </Button>
+      <Group justify="flex-start">
+        <Button
+          variant="subtle"
+          size="xs"
+          disabled={busy}
+          onClick={() =>
+            void store
+              .undoLastRestore()
+              .then(() => toast.success(t("settings.sync.backup.undoDone")))
+              .catch((error) =>
+                toast.error(t("settings.sync.backup.operationFailed"), {
+                  description: errorMessage(error),
+                }),
+              )
+          }
+        >
+          {t("settings.sync.backup.undoRestore")}
+        </Button>
+      </Group>
 
       <Modal
         opened={Boolean(selectedSnapshot)}
@@ -486,14 +495,14 @@ export function SyncSettingsPage() {
       >
         <Stack gap="md">
           {selectedPreview && (
-            <Card className="bg-surface-container-low" p="sm" radius="lg">
+            <div className="settings-subpanel">
               <Text size="sm">{previewSummary(selectedPreview)}</Text>
               {providerReentryNote(selectedPreview) && (
                 <Text size="xs" c="dimmed" mt={4}>
                   {providerReentryNote(selectedPreview)}
                 </Text>
               )}
-            </Card>
+            </div>
           )}
           {domainSelector}
           <Text size="sm" c="var(--on-surface-variant)">
@@ -530,14 +539,14 @@ export function SyncSettingsPage() {
       >
         <Stack gap="md">
           {localPreview && (
-            <Card className="bg-surface-container-low" p="sm" radius="lg">
+            <div className="settings-subpanel">
               <Text size="sm">{previewSummary(localPreview)}</Text>
               {providerReentryNote(localPreview) && (
                 <Text size="xs" c="dimmed" mt={4}>
                   {providerReentryNote(localPreview)}
                 </Text>
               )}
-            </Card>
+            </div>
           )}
           {domainSelector}
           <Text size="sm" c="var(--on-surface-variant)">

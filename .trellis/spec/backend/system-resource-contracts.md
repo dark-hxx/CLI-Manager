@@ -68,6 +68,7 @@ let physical_core_count = System::physical_core_count()
 ### 3. Contracts
 
 - App memory `bytes` is per-process commit (Windows `PrivateUsage`, i.e. sysinfo `virtual_memory()`). Working set is reported separately and is not a subset of commit.
+- The `appMemory` status-bar headline, process rows, and optimization results use `totalWorkingSetBytes` / `workingSetBytes`. Commit counters remain available in the IPC for diagnostics; they must not be presented as physical RAM or added to working sets. The independent system commit-pressure monitor remains based on `GetPerformanceInfo`, not the app's working-set display.
 - The total counts only the app main process, WebView, and daemon. Terminal programs are shown with a count but are never counted in the total and never trimmed. Orphan processes are listed separately.
 - Optimization trims working sets of app processes and kills verified orphans only. `freedBytes` is commit that was actually released. Trimming alone reduces `trimmedWorkingSetBytes`, not commit, and the UI must not present it as freed commit.
 - The status-bar `memory` tone is the worse of physical usage and commit usage (≥85% warning, ≥95% danger), and it shows a `commit used / limit` row.
@@ -79,12 +80,12 @@ let physical_core_count = System::physical_core_count()
 |---|---|
 | Commit counters unavailable or limit is zero | `commitBytes`/`commitLimitBytes` are `null`; monitor skips the round without alerting |
 | Commit stays above a threshold | No repeated alert |
-| Commit crosses 85%, then 95% | One `high` alert, then one `critical` alert |
-| Window hidden to tray during an alert | Toast is not seen; the warning is still logged (known limitation) |
+| Commit crosses 85%, then 95% | Backend logs and emits each level. The local desktop UI does not show pressure toasts. |
+| Window hidden to tray during an alert | The backend continues logging; no pressure toast is shown on restore. |
 
 ### 5. Good / Base / Bad Cases
 
-- Good: 54 / 63 GB commit shows a yellow memory item and one warning toast, even though physical memory is only 55% used.
+- Good: 54 / 63 GB commit shows a yellow memory item without a popup, even though physical memory is only 55% used.
 - Base: commit below 85% shows no hint and no toast.
 - Bad: summing working sets as "app memory" and reporting `EmptyWorkingSet` as freed memory, while commit, the resource that actually runs out, is unchanged.
 

@@ -1,14 +1,12 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { SettingsRow, SettingsSection } from "../SettingsPrimitives";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
-  Alert,
   Badge,
   Box,
   Button,
-  Card,
   Group,
-  SimpleGrid,
   Skeleton,
   Slider,
   Stack,
@@ -66,15 +64,7 @@ interface ToggleRowProps {
 
 function ToggleRow({ title, description, checked, disabled, ariaLabel, onChange }: ToggleRowProps) {
   return (
-    <Group justify="space-between" align="flex-start" gap="lg" wrap="nowrap">
-      <Box className="min-w-0 flex-1">
-        <Text size="sm" fw={500} c="var(--on-surface)">
-          {title}
-        </Text>
-        <Text mt={3} size="xs" c="var(--on-surface-variant)">
-          {description}
-        </Text>
-      </Box>
+    <SettingsRow title={title} description={description}>
       <Switch
         color="cliPrimary"
         checked={checked}
@@ -82,7 +72,7 @@ function ToggleRow({ title, description, checked, disabled, ariaLabel, onChange 
         aria-label={ariaLabel}
         onChange={(event) => onChange(event.currentTarget.checked)}
       />
-    </Group>
+    </SettingsRow>
   );
 }
 
@@ -181,7 +171,7 @@ function InstalledPetCard({ pet, selected, busy, onSelect, onUninstall }: Instal
   const codexFormat = pet.format === "codex";
 
   return (
-    <Card withBorder radius="lg" padding="md" className="ui-surface-card">
+    <div className="settings-pet-card" data-selected={selected ? "true" : "false"}>
       <Stack gap="sm">
         <PetPreview pet={pet} alt={t("desktopPet.settings.previewAlt", { name })} />
         <Box>
@@ -195,7 +185,7 @@ function InstalledPetCard({ pet, selected, busy, onSelect, onUninstall }: Instal
               </Badge>
             ) : null}
           </Group>
-          <Text mt={3} size="xs" c="var(--on-surface-variant)" lineClamp={2}>
+          <Text mt={3} size="xs" c="var(--settings-muted)" lineClamp={2}>
             {description}
           </Text>
         </Box>
@@ -213,7 +203,7 @@ function InstalledPetCard({ pet, selected, busy, onSelect, onUninstall }: Instal
               : t("desktopPet.settings.sourceCliManagerDirectory")}
           </Badge>
         </Group>
-        <Text size="xs" c="var(--text-muted)">
+        <Text size="xs" c="var(--settings-muted)">
           {codexFormat
             ? pet.source === "codex"
               ? t("desktopPet.settings.codexManagedDescription")
@@ -254,7 +244,7 @@ function InstalledPetCard({ pet, selected, busy, onSelect, onUninstall }: Instal
           </Button>
         )}
       </Stack>
-    </Card>
+    </div>
   );
 }
 
@@ -280,7 +270,7 @@ function CatalogPetCard({ entry, installed, selected, busy, onInstall, onSelect 
   const preview = entry.previewDataUrl || entry.previewUrl;
 
   return (
-    <Card withBorder radius="lg" padding="md" className="ui-surface-card">
+    <div className="settings-pet-card" data-selected={selected ? "true" : "false"}>
       <Stack gap="sm">
         <PetPreview src={preview} alt={t("desktopPet.settings.previewAlt", { name })} />
         <Box>
@@ -296,13 +286,13 @@ function CatalogPetCard({ entry, installed, selected, busy, onInstall, onSelect 
               </Badge>
             ) : null}
           </Group>
-          <Text mt={3} size="xs" c="var(--on-surface-variant)" lineClamp={2}>
+          <Text mt={3} size="xs" c="var(--settings-muted)" lineClamp={2}>
             {description}
           </Text>
         </Box>
         <Group gap={6} wrap="wrap">
           <Badge size="xs" variant="outline">v{entry.version}</Badge>
-          <Text size="xs" c="var(--text-muted)">
+          <Text size="xs" c="var(--settings-muted)">
             {entry.author} · {entry.license} · {formatFileSize(entry.sizeBytes)}
           </Text>
         </Group>
@@ -335,32 +325,7 @@ function CatalogPetCard({ entry, installed, selected, busy, onInstall, onSelect 
           </Button>
         )}
       </Stack>
-    </Card>
-  );
-}
-
-function SectionHeader({
-  icon,
-  title,
-  description,
-  action,
-}: {
-  icon: ReactNode;
-  title: string;
-  description: string;
-  action?: ReactNode;
-}) {
-  return (
-    <Group justify="space-between" align="flex-start" gap="md" wrap="nowrap">
-      <Group align="flex-start" gap="sm" wrap="nowrap">
-        <Box mt={2} c="var(--primary)">{icon}</Box>
-        <Box>
-          <Text size="sm" fw={600} c="var(--on-surface)">{title}</Text>
-          <Text mt={3} size="xs" c="var(--on-surface-variant)">{description}</Text>
-        </Box>
-      </Group>
-      {action}
-    </Group>
+    </div>
   );
 }
 
@@ -614,59 +579,63 @@ export function DesktopPetSettingsPage() {
 
   return (
     <Stack gap="md">
-      <section className="ui-surface-card rounded-2xl border border-border p-4">
-        <Stack gap="md">
-          <Group justify="space-between" align="flex-start" gap="lg" wrap="nowrap">
-            <Group align="center" gap="md" wrap="nowrap" className="min-w-0">
-              <Box className="w-28 shrink-0">
-                <PetPreview
-                  pet={selectedInstalledPet}
-                  builtin={!selectedInstalledPet}
-                  alt={t("desktopPet.settings.previewAlt", { name: currentPetName })}
-                />
-              </Box>
-              <Box className="min-w-0">
-                <Badge
-                  size="xs"
-                  color="cliPrimary"
-                  variant="light"
-                  leftSection={<Cat size={11} />}
-                >
-                  {t("desktopPet.settings.currentPet")}
-                </Badge>
-                <Text mt={6} size="lg" fw={650} c="var(--on-surface)">
-                  {currentPetName}
-                </Text>
-                <Text mt={3} size="xs" c="var(--on-surface-variant)">
-                  {currentPetDescription}
-                </Text>
-              </Box>
-            </Group>
-            <Switch
-              size="md"
-              color="cliPrimary"
-              checked={desktopPet.enabled}
-              aria-label={
-                desktopPet.enabled
-                  ? t("desktopPet.settings.disableAria")
-                  : t("desktopPet.settings.enableAria")
-              }
-              onChange={(event) => void patch({ enabled: event.currentTarget.checked })}
-            />
+      <SettingsSection
+        title={
+          <Group gap="xs">
+            <SettingsGlyph name="cat" classic={Cat} size={17} />
+            <span>{t("desktopPet.settings.currentPet")}</span>
+          </Group>
+        }
+        actions={
+          <Switch
+            size="md"
+            color="cliPrimary"
+            checked={desktopPet.enabled}
+            aria-label={
+              desktopPet.enabled
+                ? t("desktopPet.settings.disableAria")
+                : t("desktopPet.settings.enableAria")
+            }
+            onChange={(event) => void patch({ enabled: event.currentTarget.checked })}
+          />
+        }
+      >
+        <Stack>
+          <Group align="center" gap="md" wrap="nowrap" className="min-w-0">
+            <Box className="w-28 shrink-0">
+              <PetPreview
+                pet={selectedInstalledPet}
+                builtin={!selectedInstalledPet}
+                alt={t("desktopPet.settings.previewAlt", { name: currentPetName })}
+              />
+            </Box>
+            <Box className="min-w-0">
+              <Text size="md" fw={600} c="var(--on-surface)">
+                {currentPetName}
+              </Text>
+              <Text mt={3} size="xs" c="var(--settings-muted)">
+                {currentPetDescription}
+              </Text>
+            </Box>
           </Group>
 
           {selectedMissing ? (
-            <Alert
-              color="orange"
-              variant="light"
-              icon={<Info size={16} />}
-              title={t("desktopPet.settings.selectedMissingTitle")}
-            >
-              <Group justify="space-between" align="center" gap="sm">
-                <Text size="xs">{t("desktopPet.settings.selectedMissingDescription")}</Text>
+            <div className="settings-callout" data-tone="warning">
+              <Group justify="space-between" align="center" gap="sm" wrap="wrap">
+                <Group gap="xs" wrap="nowrap" className="min-w-0 flex-1">
+                  <Info size={15} className="shrink-0 text-[var(--warning)]" />
+                  <Box className="min-w-0">
+                    <Text size="xs" fw={600} c="var(--warning)">
+                      {t("desktopPet.settings.selectedMissingTitle")}
+                    </Text>
+                    <Text size="xs" c="var(--on-surface-variant)">
+                      {t("desktopPet.settings.selectedMissingDescription")}
+                    </Text>
+                  </Box>
+                </Group>
                 <Button
                   size="xs"
-                  variant="light"
+                  variant="default"
                   onClick={() =>
                     void handleSelect(
                       BUILTIN_DESKTOP_PET_ID,
@@ -677,7 +646,7 @@ export function DesktopPetSettingsPage() {
                   {t("desktopPet.settings.useBuiltin")}
                 </Button>
               </Group>
-            </Alert>
+            </div>
           ) : null}
 
           <Stack gap={8}>
@@ -686,7 +655,7 @@ export function DesktopPetSettingsPage() {
                 <Text size="sm" fw={500} c="var(--on-surface)">
                   {t("desktopPet.settings.size")}
                 </Text>
-                <Text mt={2} size="xs" c="var(--on-surface-variant)">
+                <Text mt={2} size="xs" c="var(--settings-muted)">
                   {t("desktopPet.settings.sizeDescription")}
                 </Text>
               </Box>
@@ -714,56 +683,69 @@ export function DesktopPetSettingsPage() {
                 { value: 100, label: "100%" },
                 { value: 150, label: "150%" },
               ]}
-              mb="lg"
+              mb="md"
             />
           </Stack>
         </Stack>
-      </section>
+      </SettingsSection>
 
-      <section className="ui-surface-card rounded-2xl border border-border p-4">
-        <Stack gap="md">
-          <SectionHeader
-            icon={<SettingsGlyph name="cat" classic={Cat} size={18} />}
-            title={t("desktopPet.settings.behaviorTitle")}
-            description={t("desktopPet.settings.behaviorDescription")}
-          />
-          <ToggleRow
-            title={t("desktopPet.settings.agentSessionsOnly")}
-            description={t("desktopPet.settings.agentSessionsOnlyDescription")}
-            checked={desktopPet.agentSessionsOnly}
-            ariaLabel={t("desktopPet.settings.agentSessionsOnly")}
-            onChange={(checked) => void patch({ agentSessionsOnly: checked })}
-          />
-          <ToggleRow
-            title={t("desktopPet.settings.alwaysOnTop")}
-            description={t("desktopPet.settings.alwaysOnTopDescription")}
-            checked={desktopPet.alwaysOnTop}
-            ariaLabel={t("desktopPet.settings.alwaysOnTop")}
-            onChange={(checked) => void patch({ alwaysOnTop: checked })}
-          />
-          <ToggleRow
-            title={t("desktopPet.settings.showActionMenu")}
-            description={t("desktopPet.settings.showActionMenuDescription")}
-            checked={desktopPet.showActionMenu}
-            ariaLabel={t("desktopPet.settings.showActionMenu")}
-            onChange={(checked) => void patch({ showActionMenu: checked })}
-          />
-          <ToggleRow
-            title={t("desktopPet.settings.openOnHover")}
-            description={t("desktopPet.settings.openOnHoverDescription")}
-            checked={desktopPet.openOnHover}
-            ariaLabel={t("desktopPet.settings.openOnHover")}
-            onChange={(checked) => void patch({ openOnHover: checked })}
-          />
-          <Stack gap={8}>
-            <ToggleRow
-              title={t("desktopPet.settings.workingBounce")}
-              description={t("desktopPet.settings.workingBounceDescription")}
-              checked={desktopPet.workingBounceEnabled}
-              ariaLabel={t("desktopPet.settings.workingBounce")}
-              onChange={(checked) => void patch({ workingBounceEnabled: checked })}
-            />
-            <Stack gap={6} pl="sm">
+      <SettingsSection
+        title={
+          <Group gap="xs">
+            <SettingsGlyph name="cat" classic={Cat} size={17} />
+            <span>{t("desktopPet.settings.behaviorTitle")}</span>
+          </Group>
+        }
+        description={t("desktopPet.settings.behaviorDescription")}
+        actions={
+          <Button
+            size="xs"
+            variant="default"
+            leftSection={<RotateCcw size={14} />}
+            onClick={() => void handleResetPosition()}
+          >
+            {t("desktopPet.settings.resetPosition")}
+          </Button>
+        }
+      >
+        <ToggleRow
+          title={t("desktopPet.settings.agentSessionsOnly")}
+          description={t("desktopPet.settings.agentSessionsOnlyDescription")}
+          checked={desktopPet.agentSessionsOnly}
+          ariaLabel={t("desktopPet.settings.agentSessionsOnly")}
+          onChange={(checked) => void patch({ agentSessionsOnly: checked })}
+        />
+        <ToggleRow
+          title={t("desktopPet.settings.alwaysOnTop")}
+          description={t("desktopPet.settings.alwaysOnTopDescription")}
+          checked={desktopPet.alwaysOnTop}
+          ariaLabel={t("desktopPet.settings.alwaysOnTop")}
+          onChange={(checked) => void patch({ alwaysOnTop: checked })}
+        />
+        <ToggleRow
+          title={t("desktopPet.settings.showActionMenu")}
+          description={t("desktopPet.settings.showActionMenuDescription")}
+          checked={desktopPet.showActionMenu}
+          ariaLabel={t("desktopPet.settings.showActionMenu")}
+          onChange={(checked) => void patch({ showActionMenu: checked })}
+        />
+        <ToggleRow
+          title={t("desktopPet.settings.openOnHover")}
+          description={t("desktopPet.settings.openOnHoverDescription")}
+          checked={desktopPet.openOnHover}
+          ariaLabel={t("desktopPet.settings.openOnHover")}
+          onChange={(checked) => void patch({ openOnHover: checked })}
+        />
+        <ToggleRow
+          title={t("desktopPet.settings.workingBounce")}
+          description={t("desktopPet.settings.workingBounceDescription")}
+          checked={desktopPet.workingBounceEnabled}
+          ariaLabel={t("desktopPet.settings.workingBounce")}
+          onChange={(checked) => void patch({ workingBounceEnabled: checked })}
+        />
+        <Box pb={10}>
+          <div className="settings-subpanel">
+            <Stack gap={6}>
               <Group justify="space-between" align="center">
                 <Text size="xs" c="var(--on-surface-variant)">
                   {t("desktopPet.settings.workingBounceDistance")}
@@ -771,7 +753,7 @@ export function DesktopPetSettingsPage() {
                 <Text
                   size="xs"
                   ff="var(--font-ui-mono)"
-                  c={desktopPet.workingBounceEnabled ? "var(--on-surface)" : "var(--text-muted)"}
+                  c={desktopPet.workingBounceEnabled ? "var(--on-surface)" : "var(--settings-muted)"}
                   className="tabular-nums"
                 >
                   {workingBounceDistanceDraft}px
@@ -790,268 +772,277 @@ export function DesktopPetSettingsPage() {
                 aria-label={t("desktopPet.settings.workingBounceDistance")}
               />
             </Stack>
-          </Stack>
-          <ToggleRow
-            title={t("desktopPet.settings.showStatus")}
-            description={t("desktopPet.settings.showStatusDescription")}
-            checked={desktopPet.showStatus}
-            ariaLabel={t("desktopPet.settings.showStatus")}
-            onChange={(checked) => void patch({ showStatus: checked })}
-          />
-          <ToggleRow
-            title={t("desktopPet.settings.showSessionName")}
-            description={t("desktopPet.settings.showSessionNameDescription")}
-            checked={desktopPet.showSessionName}
-            disabled={!desktopPet.showStatus}
-            ariaLabel={t("desktopPet.settings.showSessionName")}
-            onChange={(checked) => void patch({ showSessionName: checked })}
-          />
-          <ToggleRow
-            title={t("desktopPet.settings.autoHideFullscreen")}
-            description={t("desktopPet.settings.autoHideFullscreenDescription")}
-            checked={desktopPet.autoHideFullscreen}
-            ariaLabel={t("desktopPet.settings.autoHideFullscreen")}
-            onChange={(checked) => void patch({ autoHideFullscreen: checked })}
-          />
-          <ToggleRow
-            title={t("desktopPet.settings.lockPosition")}
-            description={t("desktopPet.settings.lockPositionDescription")}
-            checked={desktopPet.lockPosition}
-            ariaLabel={t("desktopPet.settings.lockPosition")}
-            onChange={(checked) => void patch({ lockPosition: checked })}
-          />
-          <Group justify="flex-end">
+          </div>
+        </Box>
+        <ToggleRow
+          title={t("desktopPet.settings.showStatus")}
+          description={t("desktopPet.settings.showStatusDescription")}
+          checked={desktopPet.showStatus}
+          ariaLabel={t("desktopPet.settings.showStatus")}
+          onChange={(checked) => void patch({ showStatus: checked })}
+        />
+        <ToggleRow
+          title={t("desktopPet.settings.showSessionName")}
+          description={t("desktopPet.settings.showSessionNameDescription")}
+          checked={desktopPet.showSessionName}
+          disabled={!desktopPet.showStatus}
+          ariaLabel={t("desktopPet.settings.showSessionName")}
+          onChange={(checked) => void patch({ showSessionName: checked })}
+        />
+        <ToggleRow
+          title={t("desktopPet.settings.autoHideFullscreen")}
+          description={t("desktopPet.settings.autoHideFullscreenDescription")}
+          checked={desktopPet.autoHideFullscreen}
+          ariaLabel={t("desktopPet.settings.autoHideFullscreen")}
+          onChange={(checked) => void patch({ autoHideFullscreen: checked })}
+        />
+        <ToggleRow
+          title={t("desktopPet.settings.lockPosition")}
+          description={t("desktopPet.settings.lockPositionDescription")}
+          checked={desktopPet.lockPosition}
+          ariaLabel={t("desktopPet.settings.lockPosition")}
+          onChange={(checked) => void patch({ lockPosition: checked })}
+        />
+      </SettingsSection>
+
+      <SettingsSection
+        title={
+          <Group gap="xs">
+            <SettingsGlyph name="hardDrive" classic={HardDrive} size={17} />
+            <span>{t("desktopPet.settings.installedTitle")}</span>
+          </Group>
+        }
+        description={t("desktopPet.settings.installedDescription")}
+        actions={
+          <Group gap="xs" wrap="nowrap">
+            <Button
+              size="xs"
+              variant="subtle"
+              color="gray"
+              loading={scanning}
+              leftSection={<RefreshCw size={14} />}
+              onClick={() => void scanInstalledPets()}
+            >
+              {t("desktopPet.settings.rescan")}
+            </Button>
             <Button
               size="xs"
               variant="light"
-              color="gray"
-              leftSection={<RotateCcw size={14} />}
-              onClick={() => void handleResetPosition()}
+              color="cliPrimary"
+              loading={importing}
+              leftSection={<Upload size={14} />}
+              onClick={() => void handleImport()}
             >
-              {t("desktopPet.settings.resetPosition")}
+              {importing
+                ? t("desktopPet.settings.importing")
+                : t("desktopPet.settings.import")}
             </Button>
           </Group>
-        </Stack>
-      </section>
-
-      <section className="ui-surface-card rounded-2xl border border-border p-4">
-        <Stack gap="md">
-          <SectionHeader
-            icon={<SettingsGlyph name="hardDrive" classic={HardDrive} size={18} />}
-            title={t("desktopPet.settings.installedTitle")}
-            description={t("desktopPet.settings.installedDescription")}
-            action={
-              <Group gap="xs" wrap="nowrap">
-                <Button
-                  size="xs"
-                  variant="subtle"
-                  color="gray"
-                  loading={scanning}
-                  leftSection={<RefreshCw size={14} />}
-                  onClick={() => void scanInstalledPets()}
-                >
-                  {t("desktopPet.settings.rescan")}
-                </Button>
-                <Button
-                  size="xs"
-                  variant="light"
-                  color="cliPrimary"
-                  loading={importing}
-                  leftSection={<Upload size={14} />}
-                  onClick={() => void handleImport()}
-                >
-                  {importing
-                    ? t("desktopPet.settings.importing")
-                    : t("desktopPet.settings.import")}
-                </Button>
-              </Group>
-            }
-          />
-          <Alert color="blue" variant="light" icon={<Archive size={16} />}>
-            <Text size="xs">
-              {t("desktopPet.settings.storageDescription", {
-                managedPath: managedPetsPath
-                  ?? t(managedPetsPathUnavailable
-                    ? "desktopPet.settings.storagePathUnavailable"
-                    : "desktopPet.settings.storagePathLoading"),
-                codexPath: "~/.codex/pets",
-                downloadUrl1: "https://codex-pets.net/",
-                downloadUrl2: "https://petdex.dev/",
-                downloadUrl3: "https://codexpets.net/",
-              })}
-            </Text>
-          </Alert>
-          <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="sm">
-            <Card withBorder radius="lg" padding="md" className="ui-surface-card">
-              <Stack gap="sm">
-                <PetPreview
-                  builtin
-                  alt={t("desktopPet.settings.previewAlt", {
-                    name: t("desktopPet.settings.builtinName"),
+        }
+      >
+        <Box py={12}>
+          <Stack gap="sm">
+            <div className="settings-callout" data-tone="info">
+              <Group gap="xs" align="flex-start" wrap="nowrap">
+                <Archive size={15} className="mt-0.5 shrink-0 text-[var(--primary)]" />
+                <Text size="xs" c="var(--on-surface-variant)">
+                  {t("desktopPet.settings.storageDescription", {
+                    managedPath: managedPetsPath
+                      ?? t(managedPetsPathUnavailable
+                        ? "desktopPet.settings.storagePathUnavailable"
+                        : "desktopPet.settings.storagePathLoading"),
+                    codexPath: "~/.codex/pets",
+                    downloadUrl1: "https://codex-pets.net/",
+                    downloadUrl2: "https://petdex.dev/",
+                    downloadUrl3: "https://codexpets.net/",
                   })}
-                />
-                <Box>
-                  <Group justify="space-between" align="center" gap="xs" wrap="nowrap">
-                    <Text size="sm" fw={600} c="var(--on-surface)">
-                      {t("desktopPet.settings.builtinName")}
-                    </Text>
-                    <Badge size="xs" variant="light">
-                      {t("desktopPet.settings.builtinBadge")}
-                    </Badge>
-                  </Group>
-                  <Text mt={3} size="xs" c="var(--on-surface-variant)" lineClamp={2}>
-                    {t("desktopPet.settings.builtinDescription")}
-                  </Text>
-                </Box>
-                <Button
-                  size="xs"
-                  color="cliPrimary"
-                  variant={
-                    desktopPet.petId === BUILTIN_DESKTOP_PET_ID ? "light" : "filled"
-                  }
-                  disabled={desktopPet.petId === BUILTIN_DESKTOP_PET_ID}
-                  leftSection={
-                    desktopPet.petId === BUILTIN_DESKTOP_PET_ID
-                      ? <Check size={13} />
-                      : undefined
-                  }
-                  onClick={() =>
-                    void handleSelect(
-                      BUILTIN_DESKTOP_PET_ID,
-                      t("desktopPet.settings.builtinName")
-                    )
-                  }
-                >
-                  {desktopPet.petId === BUILTIN_DESKTOP_PET_ID
-                    ? t("desktopPet.settings.selected")
-                    : t("desktopPet.settings.select")}
-                </Button>
-              </Stack>
-            </Card>
-            {installedPets.map((pet) => (
-              <InstalledPetCard
-                key={pet.manifest.id}
-                pet={pet}
-                selected={desktopPet.petId === pet.manifest.id}
-                busy={busyPetId === pet.manifest.id}
-                onSelect={() =>
-                  void handleSelect(
-                    pet.manifest.id,
-                    localizedPetText(pet.manifest.name, language)
-                  )
-                }
-                onUninstall={() => void handleUninstall(pet)}
-              />
-            ))}
-          </SimpleGrid>
-        </Stack>
-      </section>
-
-      <section className="ui-surface-card rounded-2xl border border-border p-4">
-        <Stack gap="md">
-          <SectionHeader
-            icon={<Download size={18} />}
-            title={t("desktopPet.settings.catalogTitle")}
-            description={t("desktopPet.settings.catalogDescription")}
-            action={
-              <Button
-                size="xs"
-                variant="light"
-                color="cliPrimary"
-                loading={refreshing}
-                leftSection={<RefreshCw size={14} />}
-                onClick={() => void loadPets(true)}
+                </Text>
+              </Group>
+            </div>
+            <div className="settings-pet-grid">
+              <div
+                className="settings-pet-card"
+                data-selected={desktopPet.petId === BUILTIN_DESKTOP_PET_ID ? "true" : "false"}
               >
-                {refreshing
-                  ? t("desktopPet.settings.refreshing")
-                  : t("desktopPet.settings.refresh")}
-              </Button>
-            }
-          />
-
-          {catalog ? (
-            <Group gap="xs">
-              <Badge size="xs" variant="light">{t(catalogSourceKey)}</Badge>
-              <Text size="xs" c="var(--text-muted)">
-                {t("desktopPet.settings.catalogCount", { count: catalog.items.length })}
-              </Text>
-            </Group>
-          ) : null}
-
-          {catalog?.warning ? (
-            <Alert
-              color="orange"
-              variant="light"
-              icon={<Info size={16} />}
-              title={t("desktopPet.settings.catalogFallbackTitle")}
-            >
-              <Text size="xs">{t("desktopPet.settings.catalogFallbackDescription")}</Text>
-            </Alert>
-          ) : null}
-
-          {loadError ? (
-            <Alert
-              color="red"
-              variant="light"
-              title={t("desktopPet.settings.catalogLoadFailed")}
-            >
-              <Stack gap="xs">
-                <Text size="xs">{loadError}</Text>
-                <Button
-                  size="xs"
-                  variant="light"
-                  color="red"
-                  onClick={() => void loadPets(true)}
-                >
-                  {t("common.retry")}
-                </Button>
-              </Stack>
-            </Alert>
-          ) : null}
-
-          {loading ? (
-            <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="sm">
-              {[0, 1, 2].map((index) => (
-                <Card key={index} withBorder radius="lg" padding="md">
-                  <Stack gap="sm">
-                    <Skeleton height={112} radius="md" />
-                    <Skeleton height={14} width="65%" />
-                    <Skeleton height={28} />
-                  </Stack>
-                </Card>
-              ))}
-            </SimpleGrid>
-          ) : catalog && catalog.items.length > 0 ? (
-            <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="sm">
-              {catalog.items.map((entry) => {
-                const installed = installedById.get(entry.id) ?? null;
-                return (
-                  <CatalogPetCard
-                    key={entry.id}
-                    entry={entry}
-                    installed={installed}
-                    selected={desktopPet.petId === entry.id}
-                    busy={busyPetId === entry.id}
-                    onInstall={() => void handleInstall(entry)}
-                    onSelect={() =>
+                <Stack gap="sm">
+                  <PetPreview
+                    builtin
+                    alt={t("desktopPet.settings.previewAlt", {
+                      name: t("desktopPet.settings.builtinName"),
+                    })}
+                  />
+                  <Box>
+                    <Group justify="space-between" align="center" gap="xs" wrap="nowrap">
+                      <Text size="sm" fw={600} c="var(--on-surface)">
+                        {t("desktopPet.settings.builtinName")}
+                      </Text>
+                      <Badge size="xs" variant="light">
+                        {t("desktopPet.settings.builtinBadge")}
+                      </Badge>
+                    </Group>
+                    <Text mt={3} size="xs" c="var(--settings-muted)" lineClamp={2}>
+                      {t("desktopPet.settings.builtinDescription")}
+                    </Text>
+                  </Box>
+                  <Button
+                    size="xs"
+                    color="cliPrimary"
+                    variant={
+                      desktopPet.petId === BUILTIN_DESKTOP_PET_ID ? "light" : "filled"
+                    }
+                    disabled={desktopPet.petId === BUILTIN_DESKTOP_PET_ID}
+                    leftSection={
+                      desktopPet.petId === BUILTIN_DESKTOP_PET_ID
+                        ? <Check size={13} />
+                        : undefined
+                    }
+                    onClick={() =>
                       void handleSelect(
-                        entry.id,
-                        localizedPetText(entry.name, language)
+                        BUILTIN_DESKTOP_PET_ID,
+                        t("desktopPet.settings.builtinName")
                       )
                     }
-                  />
-                );
-              })}
-            </SimpleGrid>
-          ) : !loadError ? (
-            <Box className="rounded-xl border border-dashed border-border px-4 py-8 text-center">
-              <Text size="sm" c="var(--on-surface-variant)">
-                {t("desktopPet.settings.catalogEmpty")}
-              </Text>
-            </Box>
-          ) : null}
-        </Stack>
-      </section>
+                  >
+                    {desktopPet.petId === BUILTIN_DESKTOP_PET_ID
+                      ? t("desktopPet.settings.selected")
+                      : t("desktopPet.settings.select")}
+                  </Button>
+                </Stack>
+              </div>
+              {installedPets.map((pet) => (
+                <InstalledPetCard
+                  key={pet.manifest.id}
+                  pet={pet}
+                  selected={desktopPet.petId === pet.manifest.id}
+                  busy={busyPetId === pet.manifest.id}
+                  onSelect={() =>
+                    void handleSelect(
+                      pet.manifest.id,
+                      localizedPetText(pet.manifest.name, language)
+                    )
+                  }
+                  onUninstall={() => void handleUninstall(pet)}
+                />
+              ))}
+            </div>
+          </Stack>
+        </Box>
+      </SettingsSection>
+
+      <SettingsSection
+        title={
+          <Group gap="xs">
+            <Download size={17} className="text-[var(--primary)]" />
+            <span>{t("desktopPet.settings.catalogTitle")}</span>
+          </Group>
+        }
+        description={t("desktopPet.settings.catalogDescription")}
+        actions={
+          <Button
+            size="xs"
+            variant="light"
+            color="cliPrimary"
+            loading={refreshing}
+            leftSection={<RefreshCw size={14} />}
+            onClick={() => void loadPets(true)}
+          >
+            {refreshing
+              ? t("desktopPet.settings.refreshing")
+              : t("desktopPet.settings.refresh")}
+          </Button>
+        }
+      >
+        <Box py={12}>
+          <Stack gap="sm">
+            {catalog ? (
+              <Group gap="xs">
+                <Badge size="xs" variant="light">{t(catalogSourceKey)}</Badge>
+                <Text size="xs" c="var(--settings-muted)">
+                  {t("desktopPet.settings.catalogCount", { count: catalog.items.length })}
+                </Text>
+              </Group>
+            ) : null}
+
+            {catalog?.warning ? (
+              <div className="settings-callout" data-tone="warning">
+                <Group gap="xs" align="flex-start" wrap="nowrap">
+                  <Info size={15} className="mt-0.5 shrink-0 text-[var(--warning)]" />
+                  <Box className="min-w-0">
+                    <Text size="xs" fw={600} c="var(--warning)">
+                      {t("desktopPet.settings.catalogFallbackTitle")}
+                    </Text>
+                    <Text size="xs" c="var(--on-surface-variant)">
+                      {t("desktopPet.settings.catalogFallbackDescription")}
+                    </Text>
+                  </Box>
+                </Group>
+              </div>
+            ) : null}
+
+            {loadError ? (
+              <div className="settings-callout" data-tone="danger">
+                <Group justify="space-between" align="center" gap="sm" wrap="wrap">
+                  <Box className="min-w-0 flex-1">
+                    <Text size="xs" fw={600} c="var(--danger)">
+                      {t("desktopPet.settings.catalogLoadFailed")}
+                    </Text>
+                    <Text size="xs" c="var(--on-surface-variant)">{loadError}</Text>
+                  </Box>
+                  <Button
+                    size="xs"
+                    variant="default"
+                    onClick={() => void loadPets(true)}
+                  >
+                    {t("common.retry")}
+                  </Button>
+                </Group>
+              </div>
+            ) : null}
+
+            {loading ? (
+              <div className="settings-pet-grid">
+                {[0, 1, 2].map((index) => (
+                  <div key={index} className="settings-pet-card">
+                    <Stack gap="sm">
+                      <Skeleton height={112} radius="md" />
+                      <Skeleton height={14} width="65%" />
+                      <Skeleton height={28} />
+                    </Stack>
+                  </div>
+                ))}
+              </div>
+            ) : catalog && catalog.items.length > 0 ? (
+              <div className="settings-pet-grid">
+                {catalog.items.map((entry) => {
+                  const installed = installedById.get(entry.id) ?? null;
+                  return (
+                    <CatalogPetCard
+                      key={entry.id}
+                      entry={entry}
+                      installed={installed}
+                      selected={desktopPet.petId === entry.id}
+                      busy={busyPetId === entry.id}
+                      onInstall={() => void handleInstall(entry)}
+                      onSelect={() =>
+                        void handleSelect(
+                          entry.id,
+                          localizedPetText(entry.name, language)
+                        )
+                      }
+                    />
+                  );
+                })}
+              </div>
+            ) : !loadError ? (
+              <div className="settings-empty-box">
+                <Text size="sm" c="var(--on-surface-variant)">
+                  {t("desktopPet.settings.catalogEmpty")}
+                </Text>
+              </div>
+            ) : null}
+          </Stack>
+        </Box>
+      </SettingsSection>
       {confirmDialog}
     </Stack>
   );

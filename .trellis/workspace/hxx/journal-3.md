@@ -363,3 +363,24 @@ Topics: [.trellis/spec/backend/cli-hook-contracts.md](../../spec/backend/cli-hoo
 ### Status
 
 [OK] **Completed**
+
+
+## Session 145: V1.5.4 Remote Connection UX Simplification
+<!-- trellis-session: v=2 fp=898d841d301353c5 -->
+
+**Date**: 2026-12-02
+**Task**: V1.5.4 Remote Connection UX Simplification
+**Branch**: `master`
+
+### Summary
+
+Simplified Remote Connection with Local/Remote mode split, Access Scope 3-in-1, atomic local enable/auto-pair, startup order fix for 10061, Option B first-time password, DHCP IP recovery, and LAN HTTP QR alignment.
+Topics: [.trellis/spec/backend/web-service-contracts.md](../../spec/backend/web-service-contracts.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Status
+
+[OK] **Completed**

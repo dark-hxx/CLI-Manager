@@ -96,7 +96,9 @@ fn try_notify(source: &str, event: &str) -> Result<(), HookNotifyError> {
     };
 
     let hook_input = read_hook_input(std::io::stdin().lock())?;
-    if should_suppress_codex_permission_request(source, event, &hook_input) {
+    if should_suppress_codex_permission_request(source, event, &hook_input)
+        || should_suppress_local_command_prompt(source, event, &hook_input)
+    {
         return Ok(());
     }
 
@@ -413,11 +415,115 @@ fn should_suppress_codex_permission_request(source: &str, event: &str, hook_inpu
     }
 }
 
+/// 抑制 Claude/Codex 本地无 LLM 往返的斜杠命令触发 `UserPromptSubmit`，避免前端误卡在运行态。
+/// 注意：`/compact` 与 `/init` 会发起真实 LLM 调用并在结束后触发 `Stop`，不得抑制。
+fn should_suppress_local_command_prompt(source: &str, event: &str, hook_input: &Value) -> bool {
+    if event != "UserPromptSubmit" || !matches!(source, "claude" | "codex") {
+        return false;
+    }
+    let Some(prompt) = hook_input.get("prompt").and_then(Value::as_str) else {
+        return false;
+    };
+    let trimmed = prompt.trim();
+    if !trimmed.starts_with('/') {
+        return false;
+    }
+    let Some(command) = trimmed
+        .split_whitespace()
+        .next()
+        .and_then(|token| token.strip_prefix('/'))
+    else {
+        return false;
+    };
+    let cmd = command.to_ascii_lowercase();
+    match source {
+        "claude" => matches!(
+            cmd.as_str(),
+            "model"
+                | "effort"
+                | "fast"
+                | "status"
+                | "cost"
+                | "context"
+                | "help"
+                | "clear"
+                | "config"
+                | "theme"
+                | "vim"
+                | "permissions"
+                | "memory"
+                | "doctor"
+                | "login"
+                | "logout"
+                | "mcp"
+                | "hooks"
+                | "agents"
+                | "tasks"
+                | "todos"
+                | "stats"
+                | "usage"
+                | "copy"
+                | "export"
+                | "rename"
+                | "color"
+                | "resume"
+                | "rewind"
+                | "bug"
+                | "release-notes"
+                | "terminal-setup"
+                | "add-dir"
+                | "ide"
+                | "install-github-app"
+                | "upgrade"
+                | "exit"
+                | "quit"
+        ),
+        "codex" => matches!(
+            cmd.as_str(),
+            "model"
+                | "effort"
+                | "fast"
+                | "status"
+                | "cost"
+                | "context"
+                | "help"
+                | "clear"
+                | "config"
+                | "theme"
+                | "permissions"
+                | "approvals"
+                | "reasoning"
+                | "new"
+                | "diff"
+                | "ps"
+                | "personality"
+                | "login"
+                | "logout"
+                | "mcp"
+                | "hooks"
+                | "agents"
+                | "tasks"
+                | "todos"
+                | "stats"
+                | "usage"
+                | "copy"
+                | "export"
+                | "rename"
+                | "resume"
+                | "rewind"
+                | "bug"
+                | "exit"
+                | "quit"
+        ),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         approval_transcript_bytes, failure_diagnostic_line, read_hook_input, resolve_hook_tab_id,
-        should_suppress_codex_permission_request,
+        should_suppress_codex_permission_request, should_suppress_local_command_prompt,
     };
     use serde_json::json;
     use std::fs;
@@ -599,5 +705,91 @@ mod tests {
             resolve_hook_tab_id(Some("tab-123".to_string()), "codex", false),
             Some("tab-123".to_string())
         );
+    }
+
+    #[test]
+    // 验证 Claude/Codex 本地控制命令在 UserPromptSubmit 下被抑制，而 LLM 命令、普通提示与技能命令放行。
+    fn suppresses_local_non_llm_slash_commands_on_user_prompt_submit() {
+        for prompt in [
+            "/model cc-ds/deepseek-v4.1-flash[1m]",
+            "/effort high",
+            "/status",
+            "  /MODEL opus  ",
+            "/release-notes",
+            "/install-github-app",
+            "/exit",
+            "/quit",
+        ] {
+            assert!(
+                should_suppress_local_command_prompt(
+                    "claude",
+                    "UserPromptSubmit",
+                    &json!({ "prompt": prompt }),
+                ),
+                "expected suppression for source=claude prompt={prompt:?}"
+            );
+        }
+
+        for prompt in [
+            "/model gpt-5.4 high",
+            "/status",
+            "/new",
+            "/diff",
+            "/reasoning",
+            "/approvals",
+            "/permissions",
+            "/exit",
+            "/quit",
+        ] {
+            assert!(
+                should_suppress_local_command_prompt(
+                    "codex",
+                    "UserPromptSubmit",
+                    &json!({ "prompt": prompt }),
+                ),
+                "expected suppression for source=codex prompt={prompt:?}"
+            );
+        }
+
+        for source in ["claude", "codex"] {
+            for prompt in [
+                "/compact",
+                "/compact focus on tests",
+                "/init",
+                "/ac-plan do x",
+                "/trellis:start",
+                "please check /model status",
+                "explain what /status means",
+                "/",
+                "//model",
+                "",
+            ] {
+                assert!(
+                    !should_suppress_local_command_prompt(
+                        source,
+                        "UserPromptSubmit",
+                        &json!({ "prompt": prompt }),
+                    ),
+                    "expected pass-through for source={source} prompt={prompt:?}"
+                );
+            }
+        }
+
+        // 非 UserPromptSubmit 或其他来源不触发抑制。
+        assert!(!should_suppress_local_command_prompt(
+            "claude",
+            "Stop",
+            &json!({ "prompt": "/status" }),
+        ));
+        assert!(!should_suppress_local_command_prompt(
+            "grok",
+            "UserPromptSubmit",
+            &json!({ "prompt": "/model" }),
+        ));
+        assert!(!should_suppress_local_command_prompt(
+            "claude",
+            "UserPromptSubmit",
+            &json!({}),
+        ));
     }
 }

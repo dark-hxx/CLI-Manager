@@ -16,6 +16,19 @@ struct FileConfig {
     port: Option<u16>,
 }
 
+/// Desktop-managed embedded listener local auto-pairing descriptor.
+/// Never populated by standalone `Config::from_env()`.
+#[derive(Debug, Clone)]
+pub struct LocalAutoPair {
+    pub device_id: String,
+    pub machine_id: String,
+    pub client_kind: String,
+    pub name: String,
+    pub platform: String,
+    pub app_version: String,
+    pub device_token_hash: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub bind: SocketAddr,
@@ -28,6 +41,9 @@ pub struct Config {
     pub cookie_secure: bool,
     pub trusted_network: bool,
     pub allowed_origin: Option<String>,
+    /// Embedded desktop listener only: atomically ensures the local desktop
+    /// `client_id` is paired to the single admin account on startup.
+    pub local_auto_pair: Option<LocalAutoPair>,
 }
 
 impl Config {
@@ -63,6 +79,7 @@ impl Config {
                 .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
                 .unwrap_or(false),
             allowed_origin,
+            local_auto_pair: None,
         };
         config.validate_network()?;
         Ok(config)
@@ -130,6 +147,7 @@ impl Config {
             cookie_secure: false,
             trusted_network: false,
             allowed_origin: None,
+            local_auto_pair: None,
         })
     }
 
@@ -145,6 +163,7 @@ impl Config {
             cookie_secure: false,
             trusted_network: false,
             allowed_origin: None,
+            local_auto_pair: None,
         }
     }
 }

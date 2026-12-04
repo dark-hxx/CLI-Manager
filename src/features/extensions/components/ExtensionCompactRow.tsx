@@ -31,9 +31,7 @@ export function ExtensionCompactRow({
       data-selected={selected ? "true" : "false"}
       className={`flex min-w-0 flex-wrap items-center transition-colors ${compact
         ? `gap-x-2 rounded-md border border-transparent px-2 py-1.5 ${selected ? "bg-surface-container-low" : "hover:bg-surface-container-low/60"}`
-        : `gap-x-4 gap-y-2 rounded-xl border px-3 py-2.5 ${selected
-          ? "border-primary/70 bg-primary/10"
-          : "border-border/70 bg-surface-container-low hover:border-border"}`
+        : "settings-ext-row gap-x-4 gap-y-2 px-3 py-2.5"
       } ${className}`}
     >
       <div className="flex min-w-0 flex-[1_1_18rem] items-center gap-2">

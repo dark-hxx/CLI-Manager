@@ -64,7 +64,7 @@ export function normalizeDaemonTaskStatus(status: string | null | undefined): Ta
 }
 
 export function resolveDaemonAttachTaskStatus(attach: DaemonSessionState): TabNotificationState {
-  return normalizeDaemonTaskStatus(attach.taskStatus) ?? (attach.alive ? "running" : "done");
+  return normalizeDaemonTaskStatus(attach.taskStatus) ?? (attach.alive ? "none" : "done");
 }
 
 export function resolveDaemonAttachUpdatedAt(attach: DaemonSessionState): string {

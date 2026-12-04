@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { ActionIcon, Badge, Button, Card, Checkbox, Group, Select, Stack, Switch, Text, TextInput } from "@mantine/core";
+import { ActionIcon, Badge, Button, Checkbox, Group, Select, Stack, Switch, Text, TextInput } from "@mantine/core";
 import { ArrowDown, ArrowUp } from "lucide-react";
 import { toast } from "sonner";
 import { useI18n } from "../../../../shared/i18n/index";
@@ -30,7 +30,7 @@ type Change =
   | { action: "apply"; mode: Mode; layout: Layout; confirmed: boolean }
   | { action: "restore" };
 const DEFAULT: Layout = { items: [...ITEMS], color: true };
-const CARD = "border border-border bg-surface-container-low";
+const CARD = "settings-template-panel p-4";
 
 function errorKey(error: unknown) {
   switch (String(error)) {
@@ -57,15 +57,15 @@ export function AgyStatuslineEditor({ leaveGuard }: { leaveGuard: LeaveGuard }) 
     finally { setLoading(false); }
   };
   return <Stack gap="sm">
-    {windows && <Card className={CARD}>
-      <Group align="end">
+    {windows && <section className={CARD}>
+      <Group align="end" wrap="wrap">
         <Select label={t("agyLine.target")} value={environment} allowDeselect={false}
           onChange={async (value) => { if (value && (!leaveGuard.current || await leaveGuard.current())) setEnvironment(value); }}
           data={[{ value: "local", label: t("agyLine.local") }, ...(distros ?? []).map((name) => ({ value: `wsl:${name}`, label: `WSL · ${name}` }))]} />
         <Button variant="light" size="xs" loading={loading} onClick={() => void list()}>{t("agyLine.wsl")}</Button>
       </Group>
-      {distros && <Text size="xs" c="dimmed" mt="xs">{t("agyLine.wslHelp")}</Text>}
-    </Card>}
+      {distros && <Text size="xs" c="var(--settings-muted)" mt="xs">{t("agyLine.wslHelp")}</Text>}
+    </section>}
     <TargetEditor key={environment} leaveGuard={leaveGuard} distro={environment === "local" ? null : environment.slice(4)} />
   </Stack>;
 }
@@ -153,11 +153,11 @@ function TargetEditor({ distro, leaveGuard }: { distro: string | null; leaveGuar
   };
   const ordered = [...layout.items, ...ITEMS.filter((item) => !layout.items.includes(item))];
   return <Stack gap="sm">
-    <Card className={CARD}>
+    <section className={CARD}>
       <Group justify="space-between" align="start">
         <Stack gap={2}>
-          <Text fw={600}>{t("agyLine.title")}</Text>
-          {status && <><Text size="xs" c="dimmed" style={{ overflowWrap: "anywhere" }}>{status.path}</Text>
+          <Text fw={600} c="var(--on-surface)">{t("agyLine.title")}</Text>
+          {status && <><Text size="xs" c="var(--settings-muted)" ff="var(--font-ui-mono)" style={{ overflowWrap: "anywhere" }}>{status.path}</Text>
             <Text size="sm">{t("agyLine.live")}: {t(`agyLine.${status.mode}`)}</Text>
             <Badge variant="light" color={status.ownership === "managed" ? "teal" : "gray"}>{t(`agyLine.ownership.${status.ownership}`)}</Badge></>}
         </Stack>
@@ -165,36 +165,42 @@ function TargetEditor({ distro, leaveGuard }: { distro: string | null; leaveGuar
       </Group>
       {status?.command && <Text size="xs" mt="xs" style={{ overflowWrap: "anywhere" }}>{t("agyLine.command")}: <code>{status.command}</code></Text>}
       {loadError != null && <Text size="sm" c="red" role="alert">{t(errorKey(loadError))}</Text>}
-    </Card>
-    <Text size="sm" c="dimmed">{t("agyLine.sample")}</Text>
+    </section>
+    <Text size="sm" c="var(--settings-muted)">{t("agyLine.sample")}</Text>
     <StatuslinePreview text={preview} state={state} onChange={setState} emptyText={t(previewError ? "settings.statusline.previewFailed" : "settings.statusline.previewEmpty")} ariaLabel={t("agyLine.title")} />
-    <Card className={CARD}><Stack gap="sm">
-      <Group align="end">
+    <section className={CARD}><Stack gap="sm">
+      <div className="settings-form-grid">
         <Select label={t("agyLine.profile")} value={profile} disabled={busy || !status} data={Object.keys(status?.profiles ?? {})}
           allowDeselect={false} onChange={(value) => void select(value)} />
-        <TextInput label={t("agyLine.name")} value={name} maxLength={80} onChange={(event) => setName(event.currentTarget.value)} />
-        <Button size="xs" variant="light" disabled={!status || busy || !name.trim()} onClick={() => void save()}>{t("agyLine.save")}</Button>
-        {dirty && <Badge variant="light">{t("agyLine.dirty")}</Badge>}
-      </Group>
-      <Text fw={600} size="sm">{t("agyLine.items")}</Text>
-      {ordered.map((item) => {
-        const idx = layout.items.indexOf(item);
-        return <Group key={item} justify="space-between">
-          <Checkbox label={t(`agyLine.${item}`)} checked={idx >= 0} onChange={() => setLayout({ ...layout, items: idx < 0 ? [...layout.items, item] : layout.items.filter((i) => i !== item) })} />
-          {idx >= 0 && <Group gap={4}>
-            <ActionIcon variant="subtle" disabled={idx === 0} aria-label={`${t("agyLine.up")} · ${t(`agyLine.${item}`)}`} onClick={() => shift(idx, -1)}><ArrowUp size={16} /></ActionIcon>
-            <ActionIcon variant="subtle" disabled={idx + 1 === layout.items.length} aria-label={`${t("agyLine.down")} · ${t(`agyLine.${item}`)}`} onClick={() => shift(idx, 1)}><ArrowDown size={16} /></ActionIcon>
-          </Group>}
-        </Group>;
-      })}
+        <Group align="end" gap="xs" wrap="nowrap">
+          <TextInput className="min-w-0 flex-1" label={t("agyLine.name")} value={name} maxLength={80} onChange={(event) => setName(event.currentTarget.value)} />
+          <Button size="xs" variant="light" disabled={!status || busy || !name.trim()} onClick={() => void save()}>{t("agyLine.save")}</Button>
+          {dirty && <Badge variant="light">{t("agyLine.dirty")}</Badge>}
+        </Group>
+      </div>
+      <Text fw={600} size="sm" c="var(--on-surface)">{t("agyLine.items")}</Text>
+      <div className="settings-flat-list">
+        {ordered.map((item) => {
+          const idx = layout.items.indexOf(item);
+          return <div key={item} className="settings-flat-list-row">
+            <Group justify="space-between">
+              <Checkbox label={t(`agyLine.${item}`)} checked={idx >= 0} onChange={() => setLayout({ ...layout, items: idx < 0 ? [...layout.items, item] : layout.items.filter((i) => i !== item) })} />
+              {idx >= 0 && <Group gap={4}>
+                <ActionIcon variant="subtle" disabled={idx === 0} aria-label={`${t("agyLine.up")} · ${t(`agyLine.${item}`)}`} onClick={() => shift(idx, -1)}><ArrowUp size={16} /></ActionIcon>
+                <ActionIcon variant="subtle" disabled={idx + 1 === layout.items.length} aria-label={`${t("agyLine.down")} · ${t(`agyLine.${item}`)}`} onClick={() => shift(idx, 1)}><ArrowDown size={16} /></ActionIcon>
+              </Group>}
+            </Group>
+          </div>;
+        })}
+      </div>
       <Switch label={t("agyLine.color")} checked={layout.color} onChange={(event) => setLayout({ ...layout, color: event.currentTarget.checked })} />
-      <Group align="end">
+      <Group align="end" wrap="wrap">
         <Select label={t("agyLine.mode")} value={mode} allowDeselect={false} data={(["native", "custom", "stacked"] as const).map((value) => ({ value, label: t(`agyLine.${value}`) }))}
           onChange={(value) => { if (value === "native" || value === "custom" || value === "stacked") setMode(value); }} />
         <Button disabled={!status || busy} onClick={() => void apply()}>{t("agyLine.apply")}</Button>
         <Button variant="light" disabled={status?.ownership !== "managed" || busy} onClick={() => void mutate({ action: "restore" })}>{t("agyLine.restore")}</Button>
       </Group>
-    </Stack></Card>
+    </Stack></section>
     {confirmDialog}
   </Stack>;
 }
