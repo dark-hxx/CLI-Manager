@@ -1,6 +1,10 @@
 # Changelog
 
-## [V1.5.4] - 2026-12-03
+## [V1.5.4] - 2026-12-04
+
+### 版本信息
+
+- 桌面应用及本地辅助程序的 npm、Tauri、Rust 和 Windows 资源版本同步至 `1.5.4`；独立 SSH Agent 的版本不变。
 
 ### Tap Web 终端关闭同步与重排闪烁修复
 
@@ -57,8 +61,6 @@
   - `src-tauri/src/commands/web_conversation.rs` 新增 `claude_launcher_args` 拒绝越权审批参数并清理冲突 `--print`/`--output-format`/`--resume` 参数；新增 `codex_approval_response` 兼容 v2 与 v1（`execCommandApproval`、`applyPatchApproval`）审批请求，并对 `item/tool/requestUserInput` 返回明确 `cli_user_input_unsupported`。
   - `Terminal.tsx` 新增 `TerminalHandle.controlCommand` 用于 `/model` 与 `/effort` 派发：校验单行斜杠命令、先发送 `\x15\x0b`（Ctrl+U + Ctrl+K）清理未发草稿再直写提交并做断连代际保护；`useSessionModels.ts`、`ModelControls.tsx` 与 `i18n.ts` 新增 10 秒确认超时回滚及中英文（`zh-CN` / `en-US`）失败/未确认提示。
 
-## [TEMP] - 2026-12-03
-
 ### Tap Web 工作台暖炭黑视觉与交互重塑
 
 - **暖炭黑深色 / 晴白浅色 + 陶土橙配色体系（单会话 `apps/web-tap` 范围）**：
@@ -82,8 +84,6 @@
 - **暖琥珀内联横幅、触控按键条与悬浮输入栏**：
   - `Composer.tsx` 的 `.tap-inline-error` 升级为 `--warning-surface` / `--warning-border` 暖琥珀提示卡，提供可选「查看终端」直达按钮与 `×` 关闭按钮（`dismissAlert`）；`KeyBar` 采用带微高光与底边阴影的立体键帽（`--keycap-bg` / `--keycap-border`，手机 `34px` / 桌面 `32px`，陶土橙回车与锁定态）；输入卡采用圆角浮层设计并将 `modelControls` 右对齐置于圆形陶土橙发送/停止按钮旁；手机端终端右上角芯片条改为不遮挡首行的顶部紧凑条。
   - `DockStatus` 与 `TerminalCompactBar` 严格只展示主机真实上报状态（连接、终端尺寸、项目/文件、Git 分支与 `+N −M`），不虚构配额或用量百分比。
-
-## [TEMP] - 2026-12-02
 
 ### WebView2 崩溃与卡死恢复（#301）
 
@@ -145,8 +145,6 @@
 - **左侧项目树交互修复、快捷启动器与工作区启动台**：
   - `projectTree.ts` 与 `Sidebar.tsx` 移除隐藏单会话折叠箭头的 `isDirectSingleSession` 逻辑，新增 `flattenProjectNodes` 与 `sessionDisplayLabels`：0 会话且无 Worktree 的空闲项目不显示假箭头（`.tap-folder-indent` 占位）、点击项目行直接启动会话；有 ≥1 个会话或 Worktree 的项目永久保留独立可点 `.tap-folder-caret`（`<ChevronRight />`）折叠箭头、`#1`/`#2` 多会话编号、`.is-live` 运行脉搏、同项目 `+` 并发新建与二次内联确认 `×` 关闭（`.tap-row-end.is-confirm`，同步覆盖顶部「运行中」区）及未启动 Worktree 快捷行。
   - `Settings.tsx` 中的 `NewSession` 升级为带置顶搜索框（过滤分组/项目/路径/Worktree，支持 `ArrowUp`/`ArrowDown` + `Enter` 启动）、CLI 筛选胶囊（`全部` / `Claude` / `Codex` / `终端`）、运行计数徽标与可点击 Worktree 分支胶囊的快速启动器；`App.tsx` 未选中会话时展示运行中快捷恢复卡、最多 6 个非 SSH 快速启动项目卡与「浏览全部项目…」入口；`SessionHeader.tsx` 顶栏 `⋯` 菜单新增「在此项目新建会话」。
-
-## [V1.5.4] - 2026-11-30
 
 ### 远程连接配置体验简化
 
