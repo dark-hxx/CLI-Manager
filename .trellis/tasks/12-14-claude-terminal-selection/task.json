@@ -1,0 +1,13 @@
+{
+  "id": "claude-terminal-selection",
+  "name": "claude-terminal-selection",
+  "title": "排查 Claude Code 桌面终端偶发无法选中与复制内容错位",
+  "status": "in_progress",
+  "activeRequirement": "R2",
+  "verification": "verification.md",
+  "dev_type": "frontend",
+  "createdAt": "2026-12-14",
+  "branch": "master",
+  "base_commit": "32e5912f",
+  "targetVersion": "TEMP"
+}

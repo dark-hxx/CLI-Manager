@@ -1,0 +1,3 @@
+{"file":".trellis/spec/guides/fix-triage-guide.md","reason":"检查各现象根因、状态矩阵、触点与排除证据。"}
+{"file":".trellis/spec/frontend/component-guidelines.md","reason":"检查真实选区、TUI 控制与平台手势回归。"}
+{"file":".trellis/spec/guides/task-delivery-checklist.md","reason":"核对测试和交付范围。"}

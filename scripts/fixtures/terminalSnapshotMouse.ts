@@ -3,10 +3,12 @@ import { SerializeAddon } from "@xterm/addon-serialize";
 import "@xterm/xterm/css/xterm.css";
 import { restoreTerminalSnapshot, serializeTerminalSnapshot } from "../../src/shared/lib/terminalSnapshot";
 import { createTerminalMouseInteractionOptions } from "../../src/features/terminal/browser/TerminalMouseInteraction";
+import { attachTerminalSelectionCopy } from "../../src/features/terminal/browser/TerminalSelectionCopy";
 
 const write = (terminal: Terminal, text: string) => new Promise<void>(done => terminal.write(text, done));
 let original: Terminal;
 let restored: Terminal;
+let selectionCopy: ReturnType<typeof attachTerminalSelectionCopy>;
 let originalReports: string[] = [];
 let restoredReports: string[] = [];
 let snapshot = "";
@@ -32,6 +34,7 @@ const api = {
   async setup(sequence: string, options: {
     legacy?: boolean; tail?: boolean; preexisting?: boolean; alternate?: boolean;
   } = {}) {
+    selectionCopy?.dispose();
     original?.dispose();
     restored?.dispose();
     document.getElementById("source")!.replaceChildren();
@@ -40,6 +43,7 @@ const api = {
     const target = create("restored", data => restoredReports.push(data));
     original = source.terminal;
     restored = target.terminal;
+    selectionCopy = attachTerminalSelectionCopy(restored);
     if (options.tail) await write(original, "history row\r\n".repeat(2200));
     if (options.alternate) await write(original, "\x1b[?1049h");
     await write(original, "selectable text for mouse test\r\nsecond row\r\n" + sequence);
@@ -52,6 +56,8 @@ const api = {
     return api.state();
   },
   clear() { originalReports = []; restoredReports = []; },
+  readCopy() { return selectionCopy.read(); },
+  clearSelection() { restored.clearSelection(); },
   state() {
     return {
       original: {

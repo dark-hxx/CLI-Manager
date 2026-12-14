@@ -36,6 +36,66 @@ try {
   let cases = 0;
   const tracking = { none: "", x10: "\x1b[?9h", vt200: "\x1b[?1000h", drag: "\x1b[?1002h", any: "\x1b[?1003h" };
   const encodings = { DEFAULT: "", SGR: "\x1b[?1006h", SGR_PIXELS: "\x1b[?1016h" };
+  const readCopy = () => page.evaluate(() => window.mouseSnapshotTest.readCopy());
+  const redraw = text => page.evaluate(text => window.mouseSnapshotTest.writeRestored(`\x1b[H\x1b[2K${text}`), text);
+  async function selectReply(forceSelection) {
+    const box = await page.locator("#restored .xterm-screen").boundingBox();
+    if (forceSelection) await page.keyboard.down("Shift");
+    await page.mouse.move(box.x + 2, box.y + box.height / 16);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * 0.4, box.y + box.height * 3 / 16, { steps: 5 });
+    await page.mouse.up();
+    if (forceSelection) await page.keyboard.up("Shift");
+  }
+  const reply = "中文回复内容甲乙\r\n中文回复内容丙丁";
+  const separators = "────────────────\r\n────────────────";
+  await setup(tracking.drag + encodings.SGR, { alternate: true });
+  await redraw(reply);
+  await selectReply(true);
+  assert.equal(await readCopy(), reply);
+  await redraw(separators);
+  assert.equal((await state()).restored.text, separators);
+  assert.equal(await readCopy(), reply, "copy the completed local selection, not TUI repaint text");
+  const nativeCopy = await page.evaluate(() => {
+    const clipboardData = new DataTransfer();
+    const target = document.querySelector("#restored .xterm-helper-textarea");
+    target.dispatchEvent(new ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData }));
+    return clipboardData.getData("text/plain");
+  });
+  assert.equal(nativeCopy, reply, "native copy uses the same completed selection");
+  await page.evaluate(() => {
+    const host = document.getElementById("restored");
+    host.addEventListener("contextmenu", event => {
+      event.preventDefault();
+      host.dataset.copied = window.mouseSnapshotTest.readCopy();
+    }, { once: true });
+  });
+  await page.mouse.down({ button: "right" });
+  await page.mouse.up({ button: "right" });
+  assert.equal(await page.locator("#restored").getAttribute("data-copied"), reply);
+  assert.deepEqual((await state()).restored.reports, [], "right-click copy stays local");
+  await page.evaluate(() => window.mouseSnapshotTest.clearSelection());
+  assert.equal(await readCopy(), "");
+  await page.mouse.down({ button: "right" });
+  await page.mouse.up({ button: "right" });
+  assert.ok((await state()).restored.reports.length > 0, "unselected right click belongs to the TUI");
+  await page.evaluate(() => window.mouseSnapshotTest.clear());
+  await selectReply(true);
+  await redraw(reply);
+  assert.equal(await readCopy(), separators, "selecting actual separators at the same coordinates is valid");
+  await page.evaluate(() => window.mouseSnapshotTest.clearSelection());
+  await selectReply(false);
+  assert.equal(await readCopy(), "", "ordinary TUI drag must not reuse a local selection");
+  assert.ok((await state()).restored.reports.length > 0);
+  await selectReply(true);
+  await redraw("\x1b[?1049l");
+  assert.equal(await readCopy(), "", "leaving the alternate screen invalidates the selection");
+  await setup("");
+  await redraw(reply);
+  await selectReply(false);
+  await redraw(separators);
+  assert.equal(await readCopy(), separators, "normal buffer keeps native selection semantics");
+  cases += 8;
   for (const [mode, track] of Object.entries(tracking)) for (const [encoding, encode] of Object.entries(encodings)) {
     const before = await setup(track + encode, { preexisting: true });
     assert.equal(before.restored.tracking, mode);

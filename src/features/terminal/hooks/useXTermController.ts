@@ -59,6 +59,7 @@ import {
   isGrokRuntimeContext, isGrokTerminalContext, isOmpTerminalContext, isOpenCodeTerminalContext,
 } from "../browser/TerminalCliContext";
 import { createTerminalMouseInteractionOptions } from "../browser/TerminalMouseInteraction";
+import { attachTerminalSelectionCopy } from "../browser/TerminalSelectionCopy";
 import { resolveTerminalNewlineKeyEvent } from "../browser/TerminalNewlineShortcut";
 import { attachOpenCodeTuiClipboard } from "../browser/OpenCodeTuiClipboard";
 import {
@@ -96,6 +97,7 @@ export function useXTermController({ sessionId, isActive = true, isVisible = tru
   const wrapperRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const terminalRef = useRef<Terminal | null>(null);
+  const selectionCopyRef = useRef<ReturnType<typeof attachTerminalSelectionCopy> | null>(null);
   const snapshotBeforeUnmountRef = useRef<(() => void) | null>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
   const searchAddonRef = useRef<SearchAddon | null>(null);
@@ -1236,8 +1238,11 @@ export function useXTermController({ sessionId, isActive = true, isVisible = tru
       focusTerminalWithCodexCursorPolicy(terminal);
     }
 
+    const selectionCopy = attachTerminalSelectionCopy(terminal);
+    selectionCopyRef.current = selectionCopy;
+    inputDisposables.push(selectionCopy);
     const copySelection = async () => {
-      const selection = terminal.getSelection();
+      const selection = selectionCopy.read();
       if (!selection) return;
       await copyTextToClipboard(selection);
     };
@@ -1656,6 +1661,7 @@ export function useXTermController({ sessionId, isActive = true, isVisible = tru
       // Release while onData is still attached when a live PTY outlives its view.
       keyRouting.release();
       disposeTerminalSubsystem(inputDisposables);
+      selectionCopyRef.current = null;
       disposeTerminalSubsystem(displayDisposables);
       cancelScheduledFit();
       if (attachOutputTimer !== null) {
@@ -1761,7 +1767,7 @@ export function useXTermController({ sessionId, isActive = true, isVisible = tru
     const terminal = terminalRef.current;
     closeContextMenu();
     if (!terminal) return;
-    void copyTextToClipboard(terminal.getSelection());
+    void copyTextToClipboard(selectionCopyRef.current?.read() ?? "");
     terminal.clearSelection();
     focusTerminalWithCodexCursorPolicy(terminal);
   };
