@@ -1,4 +1,4 @@
-//! 原生目录下仅管理当前可执行文件的三个独立 Hook 组。检查不写盘，写回前再次核对输入。
+//! 原生目录下仅管理当前可执行文件的子代理和任务事件组。检查不写盘，写回前再次核对输入。
 use super::{Workspace, bridge};
 use crate::{
     extensions::{
@@ -24,6 +24,7 @@ use std::{
 use zeroize::Zeroizing;
 
 pub(crate) struct Plan {
+    tasks: bool,
     tool: Tool,
     root: PathBuf,
     home: Option<PathBuf>,
@@ -61,8 +62,16 @@ impl<'de> Deserialize<'de> for Fields<'de> {
     }
 }
 
+#[cfg(test)]
 fn edit(bytes: &[u8], executable: &Path) -> Result<(bool, Zeroizing<Vec<u8>>), Issue> {
-    let fragment = bridge::snippet(executable).ok_or(Issue::Unsafe)?;
+    edit_groups(bytes, executable, false)
+}
+fn edit_groups(
+    bytes: &[u8],
+    executable: &Path,
+    tasks: bool,
+) -> Result<(bool, Zeroizing<Vec<u8>>), Issue> {
+    let fragment = bridge::hook_config(executable, tasks).ok_or(Issue::Unsafe)?;
     let template: Value = serde_json::from_str(&fragment).map_err(|_| Issue::Format)?;
     let wanted = template["hooks"].as_object().ok_or(Issue::Format)?;
     let plain = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
@@ -131,7 +140,7 @@ fn edit(bytes: &[u8], executable: &Path) -> Result<(bool, Zeroizing<Vec<u8>>), I
 }
 
 impl Plan {
-    fn check(tool: Tool, root: PathBuf, home: Option<PathBuf>) -> Result<Self, Issue> {
+    fn check(tool: Tool, tasks: bool, root: PathBuf, home: Option<PathBuf>) -> Result<Self, Issue> {
         if !native_source(tool, &root, home.as_deref())
             || !local_drive_metadata(&root).is_some_and(|m| m.is_dir())
         {
@@ -146,13 +155,18 @@ impl Plan {
         let file = dir.join(name);
         let before = inspect_cli_config(&file)?.map(Zeroizing::new);
         let executable = std::env::current_exe()?;
-        let (remove, after) = edit(before.as_ref().map_or(b"{}", |v| v.as_slice()), &executable)?;
+        let (remove, after) = edit_groups(
+            before.as_ref().map_or(b"{}", |v| v.as_slice()),
+            &executable,
+            tasks,
+        )?;
         let stamp = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_err(|_| Issue::Io)?
             .as_nanos();
         let backup = dir.join(format!("{name}.fardock-{stamp}.bak"));
         Ok(Self {
+            tasks,
             tool,
             root,
             home,
@@ -200,6 +214,19 @@ impl Plan {
                 ),
             )
         };
+        let (title, hint) = if !self.tasks {
+            (title, hint)
+        } else if self.remove {
+            (
+                ui.t("移除任务 Hook？", "Remove task hooks?"),
+                ui.t(
+                    "只移除本程序的四组任务事件，保留子代理设置。",
+                    "Remove only this app's four task groups, keeping subagent settings.",
+                ),
+            )
+        } else {
+            (ui.t("安装任务 Hook？","Install task hooks?"),ui.t("将调用当前程序报告 UserPromptSubmit、PermissionRequest、PostToolUse、Stop。不自动授信，请先确认 CLI 版本支持。","Runs this executable for UserPromptSubmit, PermissionRequest, PostToolUse and Stop. Check CLI support. Trust is not granted."))
+        };
         let save = if self.before.is_some() {
             ui.t(
                 "原文件先备份到同目录，备份可能含敏感配置。",
@@ -244,7 +271,47 @@ impl Workspace {
         self.show(message, cx);
     }
 
-    pub(super) fn review_agent_hooks(&mut self, tool: Tool, cx: &mut Context<Self>) {
+    pub(crate) fn refresh_hook_status(&mut self, cx: &mut Context<Self>) {
+        let sources = self.prefs.session_sources.clone();
+        self.agents.bridge_revision += 1;
+        let revision = self.agents.bridge_revision;
+        self.agents.checking = true;
+        self.agents.bridge_checks = Default::default();
+        cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    [Tool::Claude, Tool::Codex].map(|tool| {
+                        [false, true].map(|tasks| {
+                            let root = sources.get(tool)?;
+                            let home = sources.home(tool);
+                            if !native_source(tool, root, home) {
+                                return None;
+                            }
+                            Some(
+                                Plan::check(tool, tasks, root.to_owned(), home.map(Path::to_owned))
+                                    .map(|plan| plan.remove)
+                                    .map_err(|_| ()),
+                            )
+                        })
+                    })
+                })
+                .await;
+            let _ = view.update(cx, |ui, cx| {
+                if ui.agents.bridge_revision != revision {
+                    return;
+                }
+                ui.agents.checking = false;
+                if ui.page == Page::Settings && ui.section == Section::Hooks {
+                    ui.agents.bridge_checks = result;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn review_agent_hooks(&mut self, tool: Tool, tasks: bool, cx: &mut Context<Self>) {
         if self.agents.setup_busy || !self.provider_writable(cx) {
             return;
         }
@@ -260,7 +327,7 @@ impl Workspace {
             let selected = root.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { Plan::check(tool, root, home) })
+                .spawn(async move { Plan::check(tool, tasks, root, home) })
                 .await;
             let _ = view.update(cx, |ui, cx| {
                 ui.agents.setup_busy = false;
@@ -299,10 +366,13 @@ impl Workspace {
                 .await;
             let _ = view.update(cx, |ui, cx| {
                 ui.agents.setup_busy = false;
+                if ui.page == Page::Settings && ui.section == Section::Hooks {
+                    ui.refresh_hook_status(cx);
+                }
                 match result {
                     Ok(true) => ui.show(
                         ui.t(
-                            "已移除本程序的子代理 Hook，请重开 CLI",
+                            "已移除所选 Hook，请重开 CLI",
                             "FarDock hooks removed. Restart the CLI.",
                         ),
                         cx,
@@ -405,4 +475,19 @@ mod tests {
         assert_eq!(fs::read(&path)?, *after);
         Ok(())
     }
+}
+
+#[test]
+fn task_groups_do_not_take_over_subagent_hooks() -> anyhow::Result<()> {
+    let exe = std::env::current_exe()?;
+    let (_, base) = edit(b"{}", &exe).unwrap();
+    let (remove, all) = edit_groups(&base, &exe, true).unwrap();
+    assert!(!remove);
+    let (remove, back) = edit_groups(&all, &exe, true).unwrap();
+    assert!(remove);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&back)?,
+        serde_json::from_slice::<Value>(&base)?
+    );
+    Ok(())
 }

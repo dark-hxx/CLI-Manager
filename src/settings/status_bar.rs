@@ -1,20 +1,21 @@
 //! The workbench has one status strip, independent of the selected project and dock.
-use super::{Section, palettes::mix};
+use super::palettes::mix;
+use crate::model::Tool;
 use crate::{
-    session_history::{Sources, today_tokens},
+    session_history::{DailyReport, Sources, today_tokens},
     style::*,
     workspace::{Page, Workspace},
 };
 use gpui::{Div, Window, prelude::*, px, rgb, rgba};
 use std::time::{Duration, Instant};
 
-const BOLT: &str = "M14 2 3 14h8l-1 8 11-12h-8z";
-const CPU: &str =
+pub(super) const BOLT: &str = "M14 2 3 14h8l-1 8 11-12h-8z";
+pub(super) const CPU: &str =
     "M5 5h14v14H5z M9 9h6v6H9z M9 2v3 M15 2v3 M9 19v3 M15 19v3 M2 9h3 M2 15h3 M19 9h3 M19 15h3";
-const RAM: &str =
+pub(super) const RAM: &str =
     "M2 6h20v10H2z M5 16v3 M9 16v3 M15 16v3 M19 16v3 M6 10v2 M10 10v2 M14 10v2 M18 10v2";
-const APP: &str = "M3 4h18v16H3z M3 9h18 M8 4v5";
-const RATES: [&str; 4] = [
+pub(super) const APP: &str = "M3 4h18v16H3z M3 9h18 M8 4v5";
+pub(super) const RATES: [&str; 4] = [
     "M12 20V4 M5 11l7-7 7 7",
     "M12 4v16 M5 13l7 7 7-7",
     "M12 3v12 M6 9l6 6 6-6 M3 16v4h18v-4",
@@ -25,7 +26,15 @@ pub(super) struct Daily {
     sources: Sources,
     day: jiff::civil::Date,
     checked: Instant,
-    counts: Option<(u64, bool)>,
+    counts: Option<DailyReport>,
+}
+
+fn short_cost(usd: &str) -> String {
+    match usd.parse::<f64>() {
+        Ok(n) if n > 0. && n < 1. => format!("${n:.4}"),
+        Ok(n) => format!("${n:.2}"),
+        Err(_) => format!("${usd}"),
+    }
 }
 
 fn compact_tokens(n: u64) -> String {
@@ -37,7 +46,7 @@ fn compact_tokens(n: u64) -> String {
     n.to_string()
 }
 
-fn rate(n: u64) -> String {
+pub(super) fn rate(n: u64) -> String {
     if n < 1024 {
         return format!("{n} B/s");
     }
@@ -55,14 +64,17 @@ fn rate(n: u64) -> String {
 }
 
 pub(super) fn resource(id: usize) -> bool {
-    matches!(id, 6..=8 | 11..=14)
+    matches!(id, 6..=8 | 11..=14 | 22 | 23)
 }
 
 const HEIGHT: f32 = 34.;
 
 impl Workspace {
     pub(crate) fn bar_height(&self) -> f32 {
-        if self.page == Page::Desk && self.prefs.appearance.info_enabled {
+        if self.page == Page::Desk
+            && self.prefs.appearance.info_enabled
+            && self.prefs.appearance.info_items().next().is_some()
+        {
             HEIGHT
         } else {
             0.
@@ -70,9 +82,15 @@ impl Workspace {
     }
 
     fn wants_daily(&self) -> bool {
-        let preview = self.page == Page::Settings && self.section == Section::InfoBar;
-        (self.bar_height() > 0. || preview)
-            && self.prefs.appearance.info_items().any(|id| id == 15)
+        ((self.page == Page::Desk
+            && self.is_stats_open()
+            && self.prefs.appearance.sidebar.shows_today())
+            || self.bar_height() > 0.
+                && self
+                    .prefs
+                    .appearance
+                    .info_items()
+                    .any(|id| matches!(id, 15..=18)))
             && !self.prefs.session_sources.empty()
     }
 
@@ -133,13 +151,19 @@ impl Workspace {
         .detach();
     }
 
-    fn daily_label(&self) -> (String, String) {
+    pub(super) fn daily_label(&self) -> (String, String) {
+        self.daily_metric(15)
+    }
+    pub(super) fn daily_cost_label(&self) -> (String, String) {
+        self.daily_metric(16)
+    }
+    fn daily_metric(&self, id: usize) -> (String, String) {
         let daily = self
             .preferences
             .daily
             .as_ref()
             .filter(|d| d.sources == self.prefs.session_sources);
-        let Some((total, partial)) = daily.and_then(|d| d.counts) else {
+        let Some(report) = daily.and_then(|d| d.counts.as_ref()) else {
             let tip = if !self.wants_daily() {
                 self.t(
                     "今日 Token · 请先在历史会话中选择本机来源",
@@ -155,7 +179,43 @@ impl Workspace {
             };
             return ("—".into(), tip.into());
         };
-        let label = self.t("今日 Token", "Today's tokens");
+        let label = self.labels()[id];
+        if id == 16 {
+            let (cost, missing) = self.prefs.pricing.usage_cost(&report.rows);
+            let amount = match cost {
+                Some(cost) => short_cost(&cost),
+                None if report.rows.is_empty() => "$0.00".into(),
+                None => self.t("缺价", "Unpriced").into(),
+            };
+            let partial = missing > 0 || report.partial;
+            let marker = if partial { "*" } else { "" };
+            let note = self.t(
+                "按本地价格估算，非账单。缺价模型",
+                "Local estimate, not a bill. Unpriced models",
+            );
+            return (
+                format!("{amount}{marker}"),
+                format!("{label} · {amount}{marker}\n{note}: {missing}"),
+            );
+        }
+        let (prefix, total) = if matches!(id, 17 | 18) {
+            let tool = if id == 17 { Tool::Claude } else { Tool::Codex };
+            let prefix = if id == 17 { "Claude " } else { "Codex " };
+            if daily.is_none_or(|d| d.sources.get(tool).is_none()) {
+                return (
+                    format!("{prefix}—"),
+                    self.t(
+                        "未选择此工具的本地历史来源",
+                        "No local history source for this CLI",
+                    )
+                    .into(),
+                );
+            }
+            (prefix, report.by_tool[usize::from(id == 17)])
+        } else {
+            ("", report.totals().into_iter().sum())
+        };
+        let partial = report.partial;
         let note = self.t(
             "仅所选本机历史，按本地日期统计，含缓存。约每分钟更新。",
             "Selected local history only. Includes cached tokens. Updated about once a minute.",
@@ -167,7 +227,7 @@ impl Workspace {
             ""
         };
         (
-            format!("{}{marker}", compact_tokens(total)),
+            format!("{prefix}{}{marker}", compact_tokens(total)),
             format!("{label} · {total}{warning}\n{note}"),
         )
     }
@@ -182,24 +242,45 @@ impl Workspace {
                 stats.memory.map(u64::from),
             ),
             8 => (APP, stats.app_mib.map(|n| format!("{n} MB")), None),
+            22 => (
+                self.info_meta(id).0,
+                stats.gpu.map(|n| format!("{n}%")),
+                stats.gpu,
+            ),
+            23 => (
+                self.info_meta(id).0,
+                stats
+                    .vram
+                    .map(|n| format!("{:.1} GB", n as f64 / 1_073_741_824.)),
+                None,
+            ),
             _ => (RATES[id - 11], stats.rates[id - 11].map(rate), None),
         };
         let label = self.labels()[id];
         let hint = match id {
+            23 => self.t("已使用专用显存", "Dedicated video memory in use"),
             8 => self.t("当前应用物理工作集", "Application working set"),
             11 | 12 => self.t("本机网络接口合计", "Local network interfaces combined"),
             13 | 14 => self.t("所有物理磁盘合计", "All physical disks combined"),
             _ => self.t("系统使用率", "System usage"),
         };
         let display = value.as_deref().unwrap_or("—");
-        let title = format!("{label} · {display}\n{hint}");
+        let mut title = format!("{label} · {display}\n{hint}");
+        let mut pressure = percent.unwrap_or_default();
+        if id == 7
+            && let Some((used, limit)) = stats.committed
+        {
+            let name = self.t("系统提交", "Committed");
+            title.push_str(&format!("\n{name}: {used} / {limit} MiB"));
+            pressure = pressure.max(used.saturating_mul(100) / limit.max(1));
+        }
         let mut item = row()
             .gap(px(5.))
             .flex_none()
             .h_full()
             .child(icon(path, 14., sub));
         if !compact && let Some(percent) = percent {
-            let color = match percent {
+            let color = match pressure {
                 90.. => p.red,
                 75.. => p.accent,
                 _ => fg,
@@ -226,27 +307,67 @@ impl Workspace {
         )
     }
 
-    fn left_item(&self, id: usize, fg: u32, sub: u32, p: Theme) -> Div {
+    fn left_item(&self, id: usize, fg: u32, sub: u32, p: Theme, cx: &Context<Self>) -> Div {
         let mut item = row().flex_none().gap(px(5.)).h_full();
-        let (value, tip) = if id == 15 {
-            item = item.child(icon(BOLT, 15., sub));
-            self.daily_label()
-        } else {
-            if id == 5 {
-                item = item.child(icon(BRANCH, 13., sub));
+        let mut jump = None;
+        if (15..=21).contains(&id) {
+            item = item.child(icon(self.info_meta(id).0, 15., sub));
+        }
+        let (value, tip) = match id {
+            15..=18 => self.daily_metric(id),
+            19 | 20 => {
+                let (running, waiting) = self.task_summary();
+                let n = if id == 19 { running } else { waiting.len() };
+                if id == 20 {
+                    jump = waiting.first().copied();
+                }
+                (
+                    n.to_string(),
+                    format!("{} · {n}\n{}", self.labels()[id], self.info_meta(id).2),
+                )
             }
-            let raw = self.info(id);
-            let tip = format!("{} · {raw}", self.labels()[id]);
-            (raw, tip)
+            21 => {
+                let tab = self
+                    .current()
+                    .and_then(|l| l.focus)
+                    .and_then(|i| self.tab(i))
+                    .filter(|t| Tool::CLIS.contains(&t.tool));
+                let Some(t) = tab else { return row().w_0() };
+                let count = self.linked_agent_count(t.id);
+                (
+                    format!("{} · {count}", t.tool.label()),
+                    self.info_meta(id).2.to_owned(),
+                )
+            }
+            _ => {
+                if id == 5 {
+                    item = item.child(icon(BRANCH, 13., sub));
+                }
+                let raw = self.info(id);
+                let tip = format!("{} · {raw}", self.labels()[id]);
+                (raw, tip)
+            }
         };
         row().h_full().child(
             item.id(("terminal-value", id))
+                .when_some(jump, |s, (project, tab)| {
+                    s.cursor_pointer()
+                        .on_click(cx.listener(move |ui, _, _, cx| {
+                            if ui.confirm.is_none()
+                                && ui.editor.is_none()
+                                && ui.task_summary().1.contains(&(project, tab))
+                            {
+                                ui.choose(project, cx);
+                                ui.focus_tab(tab, cx);
+                            }
+                        }))
+                })
                 .tooltip(p.tip(tip))
                 .child(text(value, 12., fg).max_w(px(145.)).truncate()),
         )
     }
 
-    pub(crate) fn info_bar(&self, width: f32, p: Theme) -> Div {
+    pub(crate) fn info_bar(&self, width: f32, p: Theme, cx: &Context<Self>) -> Div {
         let palette = self.prefs.appearance.terminal_palette(self.prefs.light);
         let background = palette.background;
         let fg = mix(background, palette.foreground, 90);
@@ -263,7 +384,7 @@ impl Workspace {
                 order
                     .info_items()
                     .filter(|&id| !resource(id))
-                    .map(|id| self.left_item(id, fg, sub, p)),
+                    .map(|id| self.left_item(id, fg, sub, p, cx)),
             );
         if self.page == Page::Desk
             && let Some(usage) = self.linked_usage()
@@ -295,7 +416,7 @@ impl Workspace {
         } else if width < 557. {
             6
         } else {
-            7
+            7 + ((width - 755.).max(0.) / 112.).min(2.) as usize
         };
         let right = row()
             .flex_none()
@@ -324,6 +445,8 @@ impl Workspace {
 
 #[test]
 fn bytes_per_second_and_tokens_do_not_turn_missing_values_into_zero() {
+    assert_eq!(short_cost("3.445625125"), "$3.45");
+    assert_eq!(short_cost("0.018061"), "$0.0181");
     assert_eq!(rate(0), "0 B/s");
     assert_eq!(rate(3 * 1024), "3.0 KB/s");
     assert_eq!(rate(1536 * 1024), "1.5 MB/s");

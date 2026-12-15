@@ -791,7 +791,7 @@ impl Render for Workspace {
             viewport,
             self.compact,
             self.prefs.left_width,
-            panel.map(|_| self.prefs.right_width),
+            panel.map(|_| self.dock_width()),
         );
 
         self.sync_agent_owner();
@@ -846,7 +846,7 @@ impl Render for Workspace {
             .child(main)
             .when_some(panel, |el, tab| {
                 el.child(self.divider(false, dock, p, cx))
-                    .child(self.dock(tab, dock, p, cx))
+                    .child(self.dock(tab, dock, cx))
             })
             .when(self.page != Page::Settings, |el| {
                 el.child(self.tool_rail(p, side == 0., cx))
@@ -857,7 +857,7 @@ impl Render for Workspace {
             .h_full()
             .child(workspace)
             .when(self.bar_height() > 0., |el| {
-                el.child(self.info_bar(viewport - side, p))
+                el.child(self.info_bar(viewport - side, p, cx))
             });
         let content = row()
             .flex_1()
@@ -897,6 +897,7 @@ impl Render for Workspace {
                     cx,
                 ))
             })
+            .children(self.hook_toast(p, cx))
             .when_some(overlay, |el, overlay| el.child(overlay))
             .when_some(self.menu.as_ref(), |el, menu| {
                 el.child(self.context_menu(menu, p, f32::from(window.viewport_size().height), cx))

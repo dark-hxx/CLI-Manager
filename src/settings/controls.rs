@@ -1,5 +1,6 @@
-//! Shared app/terminal font controls. Keep drafts out of persistent state until confirmation.
+//! Shared preference controls. Keep drafts out of persistent state until confirmation.
 use super::Section;
+use super::integration::HookNumber;
 use crate::{
     find::Line,
     model::Language,
@@ -21,6 +22,7 @@ enum Field {
     Language,
     Face(bool),
     Size(bool),
+    Hook(HookNumber),
     Color,
     Swatches(&'static str),
 }
@@ -124,6 +126,9 @@ impl Workspace {
                     .unwrap_or_default();
             }
             Field::Size(mono) => draft = Line::from_text(self.current_size(mono).to_string()),
+            Field::Hook(key) => {
+                draft = Line::from_text(key.value(&self.prefs.appearance.notifications).to_string())
+            }
             Field::Color => {
                 if let Some(c) = self.prefs.appearance.general.color {
                     draft = Line::from_text(format!("#{c:06x}"));
@@ -197,6 +202,14 @@ impl Workspace {
                     return;
                 }
             }
+            Some(Field::Hook(key)) => {
+                if let Ok(n) = c.draft.query.parse::<u16>()
+                    && self.provider_writable(cx)
+                {
+                    key.set(&mut self.prefs.appearance.notifications, n);
+                    self.save();
+                }
+            }
             Some(Field::Color) => {
                 if let Ok(color) = parse_color(&c.draft.query) {
                     self.set_text_color(color, cx);
@@ -232,8 +245,11 @@ impl Workspace {
     }
     fn control_active(&self) -> bool {
         self.page == Page::Settings
-            && matches!(self.section, Section::General | Section::Terminal)
-            && self.preferences.controls.active.is_some()
+            && match self.preferences.controls.active {
+                Some(Field::Hook(_)) => self.section == Section::Hooks,
+                Some(_) => matches!(self.section, Section::General | Section::Terminal),
+                None => false,
+            }
     }
     pub(crate) fn general_insert(&mut self, input: &str, cx: &mut Context<Self>) -> bool {
         if !self.control_active() {
@@ -248,6 +264,9 @@ impl Workspace {
             }
             Some(Field::Size(_)) if input.bytes().all(|x| x.is_ascii_digit()) => {
                 c.draft.insert(input, 3)
+            }
+            Some(Field::Hook(_)) if input.bytes().all(|x| x.is_ascii_digit()) => {
+                c.draft.insert(input, 4)
             }
             Some(Field::Color) => c.draft.insert(input, 16),
             _ => {}
@@ -274,7 +293,15 @@ impl Workspace {
                 };
             }
             "up" | "down" => {
-                if let Some(Field::Size(mono)) = c.active {
+                if let Some(Field::Hook(key)) = c.active {
+                    let n = c.draft.query.parse::<u16>().unwrap_or_default();
+                    let next = if name == "up" {
+                        n.saturating_add(1)
+                    } else {
+                        n.saturating_sub(1)
+                    };
+                    c.draft = Line::from_text(key.clamp(next).to_string());
+                } else if let Some(Field::Size(mono)) = c.active {
                     let v = c.draft.query.parse::<u8>().unwrap_or(13);
                     let (lo, hi) = size_range(mono);
                     let next = if name == "up" {
@@ -567,6 +594,43 @@ impl Workspace {
                     .child(number)
                     .child(col().child(step(true)).child(step(false))),
             )
+    }
+    pub(super) fn hook_number(
+        &self,
+        key: HookNumber,
+        enabled: bool,
+        p: Theme,
+        cx: &Context<Self>,
+    ) -> Div {
+        let field = Field::Hook(key);
+        let value = key.value(&self.prefs.appearance.notifications);
+        let state = &self.preferences.controls;
+        let active = state.active == Some(field);
+        let control = row().flex_none().w(px(96.)).justify_center();
+        if !enabled {
+            return control.h(px(32.)).rounded_md().bg(rgb(p.bg)).child(text(
+                value.to_string(),
+                13.,
+                p.muted,
+            ));
+        }
+        if active {
+            control
+                .child(self.line_field(&state.draft, "", p, cx))
+                .on_mouse_down_out(cx.listener(move |ui, _, _, cx| {
+                    if ui.preferences.controls.active == Some(field) {
+                        ui.commit_control(cx);
+                    }
+                }))
+        } else {
+            control.child(
+                p.button(("edit-hook-value", key as usize), "")
+                    .w_full()
+                    .bg(rgb(p.bg))
+                    .child(value.to_string())
+                    .on_click(cx.listener(move |ui, _, _, cx| ui.focus_control(field, cx))),
+            )
+        }
     }
     pub(super) fn color_swatch(
         &self,

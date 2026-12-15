@@ -1134,6 +1134,7 @@ dependencies = [
  "gpui_platform",
  "jiff",
  "percent-encoding",
+ "raw-window-handle",
  "regex-syntax",
  "serde",
  "serde_json",

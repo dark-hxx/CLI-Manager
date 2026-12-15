@@ -72,7 +72,7 @@ fn only_complete_messages_open_and_stopping_does_not_extend_the_deadline() -> st
     let before = Instant::now();
     scan(&mut pane);
     let end = pane.closing.unwrap();
-    assert!(end >= before + CLOSE_AFTER && end <= Instant::now() + CLOSE_AFTER);
+    assert!(end >= before && end <= Instant::now());
     pane.schedule_close(end);
     assert_eq!(pane.closing, Some(end));
     pane.select("review".to_owned());

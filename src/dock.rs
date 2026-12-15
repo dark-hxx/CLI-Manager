@@ -109,19 +109,30 @@ fn rail_panel(panel: Panel, light: bool) -> Div {
 }
 
 impl Workspace {
+    pub(crate) fn is_stats_open(&self) -> bool {
+        self.prefs.panel == Some(Panel::Stats) || self.dual_dock()
+    }
+
+    fn dual_dock(&self) -> bool {
+        let s = &self.prefs.appearance.sidebar;
+        self.prefs.panel == Some(Panel::Git)
+            && self.preferences.stats_beside_git
+            && !s.single
+            && !s.merged
+    }
+
+    pub(crate) fn dock_width(&self) -> u16 {
+        self.prefs.right_width + if self.dual_dock() { 272 } else { 0 }
+    }
+
     pub fn toggle_sidebar(&mut self, view: f32, cx: &mut Context<Self>) {
         // A narrow window cannot fit both sidebars. Make the left button useful there too.
         if self.page == Page::Desk
             && self.prefs.panel.is_some()
-            && widths(
-                view,
-                false,
-                self.prefs.left_width,
-                Some(self.prefs.right_width),
-            )
-            .0 == 0.
+            && widths(view, false, self.prefs.left_width, Some(self.dock_width())).0 == 0.
         {
             self.catalog.clear_target();
+            self.preferences.stats_beside_git = false;
             self.prefs.panel = None;
             self.compact = false;
             self.reload_panel(cx);
@@ -135,11 +146,33 @@ impl Workspace {
     pub fn open_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
         self.navigate(Page::Desk, cx);
         self.catalog.clear_target();
+        self.preferences.stats_beside_git = false;
         self.prefs.panel = Some(panel);
         self.reload_panel(cx);
         self.save();
     }
     pub fn toggle_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
+        let options = &self.prefs.appearance.sidebar;
+        if self.page == Page::Desk && !options.merged && !options.single {
+            match (self.prefs.panel, panel) {
+                (Some(Panel::Git), Panel::Stats) => {
+                    self.preferences.stats_beside_git = !self.preferences.stats_beside_git;
+                    cx.notify();
+                    return;
+                }
+                (Some(Panel::Stats), Panel::Git) => {
+                    self.open_panel(Panel::Git, cx);
+                    self.preferences.stats_beside_git = true;
+                    cx.notify();
+                    return;
+                }
+                (Some(Panel::Git), Panel::Git) if self.dual_dock() => {
+                    self.open_panel(Panel::Stats, cx);
+                    return;
+                }
+                _ => {}
+            }
+        }
         if self.page == Page::Desk && self.prefs.panel == Some(panel) {
             self.catalog.clear_target();
             self.prefs.panel = None;
@@ -163,6 +196,7 @@ impl Workspace {
     pub fn preview_file(&mut self, relative: PathBuf, cx: &mut Context<Self>) {
         // From Git: retain the status snapshot and read only the requested document.
         self.navigate(Page::Desk, cx);
+        self.preferences.stats_beside_git = false;
         self.prefs.panel = Some(Panel::Files);
         self.save();
         self.open_preview(relative, cx);
@@ -206,7 +240,8 @@ impl Workspace {
         if drag.left {
             self.prefs.left_width = (drag.width + dx).clamp(196., 400.) as u16;
         } else {
-            self.prefs.right_width = (drag.width - dx).clamp(272., 820.) as u16;
+            let extra = if self.dual_dock() { 272. } else { 0. };
+            self.prefs.right_width = (drag.width - dx - extra).clamp(272., 820.) as u16;
         }
         cx.notify();
     }
@@ -221,6 +256,7 @@ impl Workspace {
         &self,
         panel: Panel,
         rail: bool,
+        show_label: bool,
         p: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
@@ -250,7 +286,13 @@ impl Workspace {
                 self.shortcut_tip("p", self.t("切换供应商", "Providers")),
             ),
         };
-        let active = self.page == Page::Desk && self.prefs.panel == Some(panel);
+        let color = if !rail && crate::settings::contrast_ratio(p.bg, color) < 3. {
+            p.accent
+        } else {
+            color
+        };
+        let active = self.page == Page::Desk
+            && (self.prefs.panel == Some(panel) || panel == Panel::Stats && self.is_stats_open());
         row()
             .id(format!(
                 "{}-{label}",
@@ -281,7 +323,7 @@ impl Workspace {
             .when(!rail || self.prefs.appearance.general.classic, |el| {
                 el.child(icon(glyph, if rail { 17. } else { 15. }, color))
             })
-            .when(!rail, |el| el.child(label))
+            .when(show_label, |el| el.child(label))
             .tooltip(p.tip(hint))
             .on_click(cx.listener(move |ui, _, _, cx| {
                 if rail {
@@ -292,7 +334,41 @@ impl Workspace {
             }))
     }
 
-    pub fn dock(&self, panel: Panel, width: f32, p: Theme, cx: &Context<Self>) -> Div {
+    pub fn dock(&self, panel: Panel, width: f32, cx: &Context<Self>) -> Div {
+        let p = self.side_theme();
+        if !self.dual_dock() {
+            return self.dock_content(panel, width, p, cx);
+        }
+        if width >= 544. {
+            row()
+                .w(px(width))
+                .h_full()
+                .flex_none()
+                .child(self.dock_content(Panel::Git, width - 272., p, cx))
+                .child(
+                    self.dock_content(Panel::Stats, 272., p, cx)
+                        .border_l_1()
+                        .border_color(rgb(p.line)),
+                )
+        } else {
+            col()
+                .w(px(width))
+                .h_full()
+                .flex_none()
+                .child(
+                    self.dock_content(Panel::Git, width, p, cx)
+                        .h(gpui::relative(0.55)),
+                )
+                .child(
+                    self.dock_content(Panel::Stats, width, p, cx)
+                        .h(gpui::relative(0.45))
+                        .border_t_1()
+                        .border_color(rgb(p.line)),
+                )
+        }
+    }
+
+    fn dock_content(&self, panel: Panel, width: f32, p: Theme, cx: &Context<Self>) -> Div {
         let body = if self.project_id().is_none() && matches!(panel, Panel::Files | Panel::Git) {
             col()
                 .flex_1()
@@ -330,18 +406,36 @@ impl Workspace {
                     .flex_none()
                     .border_b_1()
                     .border_color(rgb(p.line))
-                    .children(
-                        self.prefs
-                            .appearance
-                            .panels()
-                            .chain(
-                                (!self.prefs.appearance.panels().any(|v| v == panel))
-                                    .then_some(panel),
+                    .when(self.prefs.appearance.sidebar.merged, |e| {
+                        e.children(
+                            self.prefs
+                                .appearance
+                                .panels()
+                                .chain(
+                                    (!self.prefs.appearance.panels().any(|v| v == panel))
+                                        .then_some(panel),
+                                )
+                                .map(|panel| self.panel_button(panel, false, width >= 332., p, cx)),
+                        )
+                    })
+                    .when(!self.prefs.appearance.sidebar.merged, |e| {
+                        e.child(
+                            text(
+                                match panel {
+                                    Panel::Git => self.t("Git 变更", "Git changes"),
+                                    Panel::Stats => self.t("实时统计", "Live stats"),
+                                    Panel::Files => self.t("文件", "Files"),
+                                    Panel::Providers => self.t("供应商", "Providers"),
+                                },
+                                14.,
+                                p.text,
                             )
-                            .map(|panel| self.panel_button(panel, false, p, cx)),
-                    )
+                            .ml(px(9.))
+                            .flex_1(),
+                        )
+                    })
                     .child(
-                        p.icon_button("close-dock", CROSS)
+                        p.icon_button(("close-dock", panel as usize), CROSS)
                             .on_click(cx.listener(move |ui, _, _, cx| ui.toggle_panel(panel, cx))),
                     ),
             )
@@ -349,6 +443,7 @@ impl Workspace {
     }
 
     pub fn tool_rail(&self, p: Theme, hidden: bool, cx: &Context<Self>) -> Div {
+        let shortcuts = self.prefs.appearance.sidebar.shortcuts;
         let classic = self.prefs.appearance.general.classic;
         let action = |id: &'static str, glyph: &'static str, tile: Div| {
             row()
@@ -387,47 +482,53 @@ impl Workspace {
                 .tooltip(p.tip(self.shortcut_tip("t", self.t("新建终端", "New terminal"))))
                 .on_click(cx.listener(|ui, _, _, cx| ui.new_shell(cx))),
             )
-            .child(
-                action(
-                    "rail-templates",
-                    COMMAND,
-                    rail_tile(COMMAND, 0xeaa7d8, 0xba62b6),
+            .when(shortcuts[0], |e| {
+                e.child(
+                    action(
+                        "rail-templates",
+                        COMMAND,
+                        rail_tile(COMMAND, 0xeaa7d8, 0xba62b6),
+                    )
+                    .tooltip(p.tip(
+                        self.shortcut_tip("templates", self.t("命令模板", "Command templates")),
+                    ))
+                    .on_click(cx.listener(|ui, _, _, cx| {
+                        ui.navigate(Page::Settings, cx);
+                        ui.section = crate::settings::Section::Templates;
+                    })),
                 )
-                .tooltip(
-                    p.tip(self.shortcut_tip("templates", self.t("命令模板", "Command templates"))),
+            })
+            .when(shortcuts[1], |e| {
+                e.child(
+                    action(
+                        "rail-fullscreen",
+                        fullscreen,
+                        rail_tile(fullscreen, 0x90baff, 0x477def),
+                    )
+                    .tooltip(p.tip(
+                        self.shortcut_tip("fullscreen", self.t("切换全屏", "Toggle fullscreen")),
+                    ))
+                    .on_click(cx.listener(|_, _, window, _| window.toggle_fullscreen())),
                 )
-                .on_click(cx.listener(|ui, _, _, cx| {
-                    ui.navigate(Page::Settings, cx);
-                    ui.section = crate::settings::Section::Templates;
-                })),
-            )
-            .child(
-                action(
-                    "rail-fullscreen",
-                    fullscreen,
-                    rail_tile(fullscreen, 0x90baff, 0x477def),
+            })
+            .when(shortcuts[2], |e| {
+                e.child(
+                    action(
+                        "rail-sessions",
+                        clock,
+                        row()
+                            .size(px(14.))
+                            .rounded_full()
+                            .justify_center()
+                            .bg(sheen(0xfbe28b, 0xe8b335))
+                            .child(bold_icon("M12 5v7l5 3", 13., 0xffffff)),
+                    )
+                    .tooltip(
+                        p.tip(self.shortcut_tip("sessions", self.t("历史会话", "Session history"))),
+                    )
+                    .on_click(cx.listener(|ui, _, _, cx| ui.open_sessions(ui.project_id(), cx))),
                 )
-                .tooltip(
-                    p.tip(self.shortcut_tip("fullscreen", self.t("切换全屏", "Toggle fullscreen"))),
-                )
-                .on_click(cx.listener(|_, _, window, _| window.toggle_fullscreen())),
-            )
-            .child(
-                action(
-                    "rail-sessions",
-                    clock,
-                    row()
-                        .size(px(14.))
-                        .rounded_full()
-                        .justify_center()
-                        .bg(sheen(0xfbe28b, 0xe8b335))
-                        .child(bold_icon("M12 5v7l5 3", 13., 0xffffff)),
-                )
-                .tooltip(
-                    p.tip(self.shortcut_tip("sessions", self.t("历史会话", "Session history"))),
-                )
-                .on_click(cx.listener(|ui, _, _, cx| ui.open_sessions(ui.project_id(), cx))),
-            )
+            })
             .when(hidden, |el| {
                 el.child(
                     p.icon_button("rail-history", HISTORY)
@@ -440,7 +541,7 @@ impl Workspace {
                 self.prefs
                     .appearance
                     .panels()
-                    .map(|panel| self.panel_button(panel, true, p, cx)),
+                    .map(|panel| self.panel_button(panel, true, false, p, cx)),
             )
             .child(div().flex_1())
             .child(

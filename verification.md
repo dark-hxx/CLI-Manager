@@ -1,3 +1,18 @@
+# 工作区与集成 · TEMP · 2026-12-15
+
+Windows 开发版，扩展屏 96 DPI，中文深色 1300×900、英文浅色 842×551。独立工作区、CLI Home、临时目录和替身进程，未操作原版窗口或真实账号。一次窗口最小化后停止该轮操作，另开隔离实例复测。
+
+- [Hook](docs/workspace-hooks-dev.png)：关闭测试提醒，方向键和回车将 60 秒改为 61 秒。隔离 Codex 配置取消不写，移除任务组保留三项子代理事件，检查从 2/2 变为 1/2，备份与原件逐字节一致，重装恢复。分工具开关与折叠状态重开保留。替身通过独立通道调用开发版事件入口，任务开始、等待、从 PowerShell 点击返回 Codex、继续与完成提醒走通。
+- [状态栏](docs/workspace-statusline-dev.png)：Codex 搜索 branch，替身收到 -c tui.status_line 和四个字段。Claude 第二行添加输出、切 Powerline、拖排后核对保存和临时 settings 的命令；合成输入经开发版渲染出 ANSI Opus、35% 和第二行 $1.23。
+- [侧边栏](docs/workspace-sidebar-dev.png)：GPU 拖首、隐藏系统项、已开启过滤空态与恢复、暖米纸同时显示 Git 和统计。深色应用下 Git 仍用黑底，改为按面板亮度取色后复测无 Git 的错误态。
+- [终端信息栏](docs/workspace-info-dev.png)：拖排今日 Token、切换显隐并核对落盘。合成 Codex 历史输入 1,253,000、输出 191,100，缓存 28,111 未重复累加；总量和 Codex 均显示 1.4M。修正费用小数过长后显示 $3.45。实机 GPU 和显存样本 38%、1.6 GB。
+
+验证：cargo fmt --all -- --check、离线锁定依赖的 workspace check、test（286 通过，0 失败）、全目标 clippy -D warnings、debug build 通过。开发中补齐接口和锁文件，修复状态栏借用与格式问题；资源卡重排用例误将稳定 ID 当作下标，修正断言后复跑通过。未打包。
+
+边界：未验证真实 CLI 版本、线上服务、系统提示音与闪烁、高 DPI 或其他硬件字体。仅本机 Claude Code / Codex；未覆盖其他桥接、外部推送、自定义音频、状态栏档案和全局安装、CPU 猫、Top 5 与完整趋势、推理强度和点击释放内存。
+
+回退：仍为工作区 v8，兼容旧状态栏和信息栏字段，同版本不会自动备份，试用前另存工作区。若确认安装过 Hook，先在相同程序路径和 CLI Home 移除本次安装的组，再回退程序与工作区；仅恢复工作区不会撤销 CLI 配置。
+
 # 工作台底部与设置入口 · TEMP · 2026-12-15
 
 [工作台实窗](docs/workbench-footer-dev.png) · [供应商实窗](docs/provider-settings-dev.png) · [对照依据](.trellis/research/gpui-migration.md) · [回退说明](README.md#本地数据与卸载)

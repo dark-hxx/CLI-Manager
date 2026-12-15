@@ -1,11 +1,11 @@
+mod hooks;
+pub(super) use hooks::HookNumber;
+pub(crate) use hooks::{HookToast, Notifications};
 #[cfg(windows)]
 mod rates;
-use super::{
-    Section,
-    appearance::{INFO_COUNT, List},
-};
+use super::{Section, appearance::INFO_COUNT};
 use crate::{
-    model::{Panel, Tool},
+    model::Tool,
     style::*,
     workspace::{Page, Workspace},
 };
@@ -17,6 +17,8 @@ pub(crate) enum Event {
     Started,
     Failed,
     Exited(Option<i32>),
+    Waiting,
+    Finished,
 }
 pub(super) struct Notice {
     when: String,
@@ -29,6 +31,9 @@ pub(super) struct Stats {
     pub(super) cpu: Option<u64>,
     pub(super) memory: Option<u32>,
     pub(super) app_mib: Option<usize>,
+    pub(super) gpu: Option<u64>,
+    pub(super) vram: Option<u64>,
+    pub(super) committed: Option<(u64, u64)>,
     pub(super) rates: [Option<u64>; 4],
 }
 
@@ -75,6 +80,13 @@ impl Sample {
                 }
                 if GlobalMemoryStatusEx(&mut memory) != 0 {
                     out.stats.memory = Some(memory.dwMemoryLoad);
+                    let limit = memory.ullTotalPageFile;
+                    if limit > 0 {
+                        out.stats.committed = Some((
+                            limit.saturating_sub(memory.ullAvailPageFile) / 1_048_576,
+                            limit / 1_048_576,
+                        ));
+                    }
                 }
                 if GetProcessMemoryInfo(
                     GetCurrentProcess(),
@@ -99,7 +111,7 @@ impl Workspace {
     fn needs_stats(&self) -> bool {
         match self.page {
             Page::Desk => {
-                self.prefs.panel == Some(Panel::Stats)
+                self.is_stats_open()
                     || (self.prefs.appearance.info_enabled
                         && self
                             .prefs
@@ -107,7 +119,7 @@ impl Workspace {
                             .info_items()
                             .any(super::status_bar::resource))
             }
-            Page::Settings => matches!(self.section, Section::Developer | Section::InfoBar),
+            Page::Settings => matches!(self.section, Section::Developer),
             Page::History => false,
         }
     }
@@ -116,8 +128,10 @@ impl Workspace {
             let mut previous = None;
             #[cfg(windows)]
             let mut query = None;
+            #[cfg(windows)]
+            let mut graphics = None;
             loop {
-                let Ok((needed, show_rates)) = view.update_in(cx, |ui, window, _| {
+                let Ok((needed, show_rates, show_gpu)) = view.update_in(cx, |ui, window, _| {
                     let rates = ui
                         .prefs
                         .appearance
@@ -125,9 +139,19 @@ impl Workspace {
                         .any(|id| matches!(id, 11..=14));
                     (
                         window.is_visible() && ui.needs_stats(),
-                        rates
-                            && (ui.bar_height() > 0.
-                                || ui.section == Section::InfoBar && ui.page == Page::Settings),
+                        (ui.page == Page::Desk
+                            && ui.is_stats_open()
+                            && ui.prefs.appearance.sidebar.needs_rates())
+                            || rates && ui.bar_height() > 0.,
+                        (ui.page == Page::Desk
+                            && ui.is_stats_open()
+                            && ui.prefs.appearance.sidebar.needs_gpu())
+                            || (ui.bar_height() > 0.
+                                && ui
+                                    .prefs
+                                    .appearance
+                                    .info_items()
+                                    .any(|id| matches!(id, 22 | 23))),
                     )
                 }) else {
                     break;
@@ -136,7 +160,7 @@ impl Workspace {
                 if needed {
                     #[cfg(windows)]
                     let sample = {
-                        let (sample, next) = cx
+                        let (sample, next, gpu) = cx
                             .background_executor()
                             .spawn(async move {
                                 let mut sample = Sample::collect(previous);
@@ -148,10 +172,19 @@ impl Workspace {
                                 if let Some(q) = next.as_mut() {
                                     sample.stats.rates = q.sample();
                                 }
-                                (sample, next)
+                                let mut gpu = if show_gpu {
+                                    graphics.or_else(rates::Query::graphics)
+                                } else {
+                                    None
+                                };
+                                if let Some(q) = gpu.as_mut() {
+                                    (sample.stats.gpu, sample.stats.vram) = q.sample_graphics();
+                                }
+                                (sample, next, gpu)
                             })
                             .await;
                         query = next;
+                        graphics = gpu;
                         sample
                     };
                     #[cfg(not(windows))]
@@ -179,6 +212,7 @@ impl Workspace {
                     #[cfg(windows)]
                     {
                         query = None;
+                        graphics = None;
                     }
                 }
                 let delay = if warmup {
@@ -192,12 +226,15 @@ impl Workspace {
         .detach();
     }
     pub(crate) fn hook_event(&mut self, tool: Tool, event: Event, cx: &mut Context<Self>) {
-        let idx = match event {
-            Event::Started => 0,
-            Event::Failed => 1,
-            Event::Exited(_) => 2,
+        let prefs = &self.prefs.appearance;
+        let enabled = match event {
+            Event::Started => prefs.hooks[0],
+            Event::Failed => prefs.hooks[1],
+            Event::Exited(_) => prefs.hooks[2],
+            Event::Waiting => prefs.notifications.waiting,
+            Event::Finished => prefs.notifications.finished,
         };
-        if !self.prefs.appearance.hooks[idx] {
+        if !enabled {
             return;
         }
         let entry = Notice {
@@ -208,10 +245,12 @@ impl Workspace {
         let msg = self.event_label(&entry);
         self.preferences.events.insert(0, entry);
         self.preferences.events.truncate(30);
-        self.show(msg, cx);
+        self.notify_hook(msg, cx);
     }
     fn event_label(&self, entry: &Notice) -> String {
         let label = match entry.event {
+            Event::Waiting => self.t("等待确认", "Awaiting confirmation").to_owned(),
+            Event::Finished => self.t("任务完成", "Task completed").to_owned(),
             Event::Started => self.t("终端已启动", "Terminal started").to_owned(),
             Event::Failed => self.t("无法启动终端", "Launch failed").to_owned(),
             Event::Exited(code) => format!(
@@ -245,6 +284,14 @@ impl Workspace {
             self.t("磁盘读取", "Disk read"),
             self.t("磁盘写入", "Disk write"),
             self.t("今日 Token", "Today's tokens"),
+            self.t("今日费用", "Today's cost"),
+            "Claude Token",
+            "Codex Token",
+            self.t("运行中会话", "Running tasks"),
+            self.t("等待确认", "Waiting for input"),
+            self.t("当前终端 AI", "Active AI"),
+            "GPU",
+            self.t("显存", "Video memory"),
         ]
     }
     pub(super) fn info(&self, id: usize) -> String {
@@ -287,95 +334,6 @@ impl Workspace {
             _ => return String::new(),
         };
         format!("{} {value}", self.labels()[id])
-    }
-    pub(crate) fn stats_panel(&self, p: Theme, cx: &Context<Self>) -> Div {
-        col().flex_1().min_h_0().child(
-            col()
-                .id("stats-scroll")
-                .overflow_y_scroll()
-                .p(px(14.))
-                .gap(px(10.))
-                .child(text(self.t("实时统计", "Live stats"), 16., p.text))
-                .child(text(
-                    self.t(
-                        "系统与本应用 · 每 2 秒采样",
-                        "System and app · sampled every 2s",
-                    ),
-                    12.,
-                    p.muted,
-                ))
-                .child(
-                    p.button(
-                        "stats-usage",
-                        self.t("查看会话用量与费用", "Session usage and costs"),
-                    )
-                    .on_click(cx.listener(|ui, _, _, cx| {
-                        ui.open_sessions(ui.project_id(), cx);
-                        ui.show_session_usage(true, cx);
-                    })),
-                )
-                .children([6, 7, 8, 4, 10].into_iter().map(|i| {
-                    let s = self.preferences.stats;
-                    let percent = match i {
-                        6 => s.cpu,
-                        7 => s.memory.map(u64::from),
-                        _ => None,
-                    };
-                    col()
-                        .p(px(13.))
-                        .gap(px(8.))
-                        .rounded_lg()
-                        .bg(rgb(p.panel))
-                        .child(text(self.info(i), 14., p.text))
-                        .when_some(percent, |el, v| {
-                            el.child(
-                                row().h(px(5.)).rounded_full().bg(rgb(p.line)).child(
-                                    row()
-                                        .h_full()
-                                        .rounded_full()
-                                        .w(gpui::relative(v as f32 / 100.))
-                                        .bg(rgb(if i == 6 { p.green } else { p.blue })),
-                                ),
-                            )
-                        })
-                }))
-                .children(self.tabs.iter().map(|t| {
-                    let id = t.id;
-                    let project = t.project;
-                    row()
-                        .id(("stats-session", id))
-                        .cursor_pointer()
-                        .gap(px(9.))
-                        .px(px(8.))
-                        .h(px(32.))
-                        .rounded_md()
-                        .hover(move |s| s.bg(rgb(p.hover)))
-                        .child(crate::editor::tool_icon(t.tool, p))
-                        .child(
-                            text(
-                                format!(
-                                    "{} · {}",
-                                    self.prefs.project(project).map_or("—", |p| p.name.as_str()),
-                                    self.prefs.tool_label(t.tool)
-                                ),
-                                12.,
-                                p.text,
-                            )
-                            .truncate()
-                            .min_w_0()
-                            .flex_1(),
-                        )
-                        .child(text(
-                            if t.live() { "●" } else { "○" },
-                            14.,
-                            if t.live() { p.green } else { p.muted },
-                        ))
-                        .on_click(cx.listener(move |ui, _, _, cx| {
-                            ui.choose(project, cx);
-                            ui.focus_tab(id, cx);
-                        }))
-                })),
-        )
     }
     fn diagnostics(&self) -> String {
         format!(
@@ -442,129 +400,26 @@ impl Workspace {
             }
             Section::Hooks => (
                 self.t(
-                    "本地进程通知仅保留最近 30 条，退出即清空。子代理 Hook 需单独确认。",
-                    "Last 30 process events in memory. Subagent hooks require separate confirmation.",
+                    "管理通知弹框、终端事件以及 Claude Code 和 Codex 的 Hook 桥接。",
+                    "Manage notifications and CLI hook bridges.",
                 ),
-                body.child(self.switch(
-                    "hook-start",
-                    self.t("终端启动", "Terminal started"),
-                    self.prefs.appearance.hooks[0],
-                    |a| &mut a.hooks[0],
-                    p,
-                    cx,
-                ))
-                .child(self.switch(
-                    "hook-fail",
-                    self.t("启动失败", "Launch failed"),
-                    self.prefs.appearance.hooks[1],
-                    |a| &mut a.hooks[1],
-                    p,
-                    cx,
-                ))
-                .child(self.switch(
-                    "hook-exit",
-                    self.t("进程自行退出", "Process exited"),
-                    self.prefs.appearance.hooks[2],
-                    |a| &mut a.hooks[2],
-                    p,
-                    cx,
-                ))
-                .child(self.switch(
-                    "hook-subagent-split",
-                    self.t("子代理有消息时自动分屏", "Auto-split on subagent activity"),
-                    self.prefs.appearance.subagent_split,
-                    |a| &mut a.subagent_split,
-                    p,
-                    cx,
-                ))
-                .child(self.agent_hook_options(p, cx))
-                .child(
-                    row()
-                        .mt(px(18.))
-                        .mb(px(10.))
-                        .gap(px(10.))
-                        .child(text(self.t("事件记录", "Events"), 14., p.text).flex_1())
-                        .child(
-                            p.button("test-hook", self.t("测试通知", "Test notification"))
-                                .on_click(cx.listener(|ui, _, _, cx| {
-                                    ui.show(
-                                        ui.t(
-                                            "测试 · 本地通知正常",
-                                            "Test · local notification ready",
-                                        ),
-                                        cx,
-                                    )
-                                })),
-                        )
-                        .child(p.button("clear-events", self.t("清空", "Clear")).on_click(
-                            cx.listener(|ui, _, _, cx| {
-                                ui.preferences.events.clear();
-                                cx.notify();
-                            }),
-                        )),
-                )
-                .when(self.preferences.events.is_empty(), |el| {
-                    el.child(text(
-                        self.t(
-                            "暂无事件。启用后请启动一个终端。",
-                            "No events. Enable and launch a terminal.",
-                        ),
-                        13.,
-                        p.muted,
-                    ))
-                })
-                .children(self.preferences.events.iter().map(|e| {
-                    text(self.event_label(e), 13., p.sub)
-                        .line_height(px(28.))
-                        .flex_none()
-                })),
+                body.pb(px(44.)).child(self.hook_settings(p, cx)),
             ),
-            Section::Statusline => {
-                let labels = [
-                    self.t("模型与推理", "Model + reasoning"),
-                    self.t("当前目录", "Directory"),
-                    self.t("Git 分支", "Git branch"),
-                    self.t("剩余上下文", "Context left"),
-                    self.t("已用上下文", "Context used"),
-                    self.t("输入 Token", "Input tokens"),
-                    self.t("输出 Token", "Output tokens"),
-                    self.t("5 小时额度", "5h limit"),
-                    self.t("每周额度", "Weekly limit"),
-                ];
-                let arg = self
-                    .prefs
-                    .appearance
-                    .status_line(Tool::Codex)
-                    .unwrap_or_else(|| {
-                        self.t("跟随 Codex 本机配置", "Use local Codex configuration")
-                            .into()
-                    });
-                (self.t("新建 Codex 终端时传入状态行配置，不改全局文件。可见字段取决于 CLI 版本和账户。","Applies to new Codex terminals only. Field support depends on CLI version and account."),
-                body.child(self.switch(
-                    "status-line",
-                    self.t("自定义 Codex 状态行","Customize Codex status line"),
-                    self.prefs.appearance.status_enabled,
-                    |a| &mut a.status_enabled,
-                    p, cx,
-                ))
-                    .child(text(arg,12.,p.sub).my(px(12.)).line_height(px(18.)).flex_none())
-                    .child(self.order_rows(List::Status,&labels,p,cx)))
-            }
+            Section::Statusline => (
+                self.t(
+                    "可视化配置 Claude Code 与 Codex 新会话的原生状态栏，不改写全局文件。",
+                    "Customize new Claude Code and Codex sessions without editing global files.",
+                ),
+                body.child(self.statusline_settings((width - 72.).max(0.), p, cx)),
+            ),
             _ => (
                 self.t(
-                    "工作台底部左侧显示今日用量和会话信息，右侧显示系统资源。各组内按下方顺序排列，窄窗优先保留靠前项。",
-                    "Usage and session details on the left, system resources on the right. Order applies within each group. Earlier items take priority in narrow windows.",
+                    "在终端区域底部显示今日 Token、AI 会话与系统资源等实时信息，配色跟随终端主题。",
+                    "Customize the terminal’s usage and system metrics.",
                 ),
-                body.child(self.switch(
-                    "info-enabled",
-                    self.t("显示终端信息栏", "Show terminal info"),
-                    self.prefs.appearance.info_enabled,
-                    |a| &mut a.info_enabled,
-                    p,
-                    cx,
-                ))
-                .child(self.info_bar((width-72.).max(0.),p).my(px(12.)))
-                .child(self.order_rows(List::Info, &self.labels(), p, cx)),
+                body.track_scroll(&self.preferences.info_scroll)
+                    .on_drag_move(cx.listener(Self::info_drag_scroll))
+                    .child(self.info_settings((width - 72.).max(0.), p, cx)),
             ),
         }
     }

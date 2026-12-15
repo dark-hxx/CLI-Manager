@@ -18,6 +18,10 @@ use palette::{Group, PRESETS, Preset};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+pub(super) fn preview_presets() -> impl Iterator<Item = (&'static str, TerminalPalette)> {
+    PRESETS.iter().map(|preset| (preset.name, preset.palette()))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct TerminalStyle {

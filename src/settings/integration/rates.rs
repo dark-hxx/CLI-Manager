@@ -29,12 +29,28 @@ impl Drop for Query {
 
 impl Query {
     pub(super) fn new() -> Option<Self> {
+        Self::open(PATHS)
+    }
+
+    pub(super) fn graphics() -> Option<Self> {
+        Self::open([
+            r"\GPU Engine(*)\Utilization Percentage",
+            r"\GPU Adapter Memory(*)\Dedicated Usage",
+            "",
+            "",
+        ])
+    }
+
+    fn open(paths: [&str; 4]) -> Option<Self> {
         let mut handle = null_mut();
         // SAFETY: null data source selects local real-time counters.
         if unsafe { PdhOpenQueryW(null(), 0, &mut handle) } != 0 {
             return None;
         }
-        let counters = PATHS.map(|path| {
+        let counters = paths.map(|path| {
+            if path.is_empty() {
+                return null_mut();
+            }
             let mut counter = null_mut();
             let name: Vec<_> = path.encode_utf16().chain([0]).collect();
             // SAFETY: name is terminated and valid through the call.
@@ -45,6 +61,16 @@ impl Query {
             }
         });
         Some(Self { handle, counters })
+    }
+    pub(super) fn sample_graphics(&mut self) -> (Option<u64>, Option<u64>) {
+        // SAFETY: owned query, never sampled concurrently.
+        if unsafe { PdhCollectQueryData(self.handle) } != 0 {
+            return (None, None);
+        }
+        (
+            sum(self.counters[0], true).map(|v| v.min(100)),
+            sum(self.counters[1], false),
+        )
     }
 
     pub(super) fn sample(&mut self) -> [Option<u64>; 4] {
@@ -58,7 +84,7 @@ impl Query {
                 return None;
             }
             if i < 2 {
-                return network(h);
+                return sum(h, false);
             }
             let mut value = PDH_FMT_COUNTERVALUE::default();
             // SAFETY: an individual physical-disk counter, with a sized output buffer.
@@ -77,14 +103,21 @@ fn bytes(value: &PDH_FMT_COUNTERVALUE) -> Option<u64> {
     u64::try_from(unsafe { value.Anonymous.largeValue }).ok()
 }
 
-fn network(counter: PDH_HCOUNTER) -> Option<u64> {
+fn sum(counter: PDH_HCOUNTER, percent: bool) -> Option<u64> {
+    if counter.is_null() {
+        return None;
+    }
+    let format = if percent {
+        PDH_FMT_DOUBLE
+    } else {
+        PDH_FMT_LARGE
+    };
     let mut size = 0;
     let mut count = 0;
     // SAFETY: first query only requests the required size; names follow the array
     // in the same caller-owned, aligned allocation. Never follow the name pointers.
-    let rc = unsafe {
-        PdhGetFormattedCounterArrayW(counter, PDH_FMT_LARGE, &mut size, &mut count, null_mut())
-    };
+    let rc =
+        unsafe { PdhGetFormattedCounterArrayW(counter, format, &mut size, &mut count, null_mut()) };
     if rc != PDH_MORE_DATA || size == 0 || size > 1024 * 1024 {
         return None;
     }
@@ -93,19 +126,29 @@ fn network(counter: PDH_HCOUNTER) -> Option<u64> {
     // SAFETY: allocation covers size bytes; a changing interface list can fail this
     // sample, in which case the buffer is discarded rather than read.
     let rc = unsafe {
-        PdhGetFormattedCounterArrayW(
-            counter,
-            PDH_FMT_LARGE,
-            &mut size,
-            &mut count,
-            items.as_mut_ptr(),
-        )
+        PdhGetFormattedCounterArrayW(counter, format, &mut size, &mut count, items.as_mut_ptr())
     };
     if rc != 0 || count == 0 {
         return None;
     }
-    items
-        .get(..count as usize)?
+    let samples = items.get(..count as usize)?;
+    if percent {
+        let mut total = None;
+        for item in samples {
+            if matches!(
+                item.FmtValue.CStatus,
+                PDH_CSTATUS_VALID_DATA | PDH_CSTATUS_NEW_DATA
+            ) {
+                // SAFETY: successful double-format sample, never dereference instance names.
+                let n = unsafe { item.FmtValue.Anonymous.doubleValue };
+                if n.is_finite() && n >= 0. {
+                    *total.get_or_insert(0.0_f64) += n;
+                }
+            }
+        }
+        return total.map(|v| v.round() as u64);
+    }
+    samples
         .iter()
         .try_fold(0u64, |sum, item| sum.checked_add(bytes(&item.FmtValue)?))
 }

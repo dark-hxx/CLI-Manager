@@ -507,7 +507,7 @@ impl Workspace {
                 let arrow = if entry.expanded { DOWN } else { CHEVRON };
                 d.child(icon(arrow, 14., p.muted))
             }))
-            .child(icons::entry_icon(entry, self.prefs.light, p))
+            .child(icons::entry_icon(entry, p.light_surface(), p))
             .when(unsaved, |el| el.child(crate::style::dot(p.accent)))
             .child(text(&entry.name, 13., p.text).flex_1().min_w_0().truncate())
             .when(pending, |d| d.child(text("…", 13., p.accent)))

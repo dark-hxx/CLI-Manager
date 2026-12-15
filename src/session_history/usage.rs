@@ -14,7 +14,8 @@ const MAX_MODELS: usize = 512;
 const MAX_COUNT: u64 = 1_000_000_000_000;
 
 #[derive(Default)]
-pub(super) struct Report {
+pub(crate) struct Report {
+    pub by_tool: [u64; 2],
     pub rows: BTreeMap<String, [u64; 4]>,
     pub counted: usize,
     pub skipped: usize,
@@ -288,7 +289,7 @@ pub(super) fn scan_files<'a>(
     scan_period(entries, current, None)
 }
 
-pub(crate) fn today_tokens(sources: &reader::Sources, now: &jiff::Zoned) -> Option<(u64, bool)> {
+pub(crate) fn today_tokens(sources: &reader::Sources, now: &jiff::Zoned) -> Option<Report> {
     if sources.empty() {
         return None;
     }
@@ -299,7 +300,7 @@ pub(crate) fn today_tokens(sources: &reader::Sources, now: &jiff::Zoned) -> Opti
     let today = files
         .iter()
         .filter(|(_, file)| file.modified >= std::time::SystemTime::from(start));
-    let totals = scan_period(
+    let mut totals = scan_period(
         today.map(|(tool, file)| (*tool, file, None)),
         || true,
         Some(&day),
@@ -308,7 +309,8 @@ pub(crate) fn today_tokens(sources: &reader::Sources, now: &jiff::Zoned) -> Opti
     if partial && totals.counted == 0 {
         return None;
     }
-    Some((totals.totals().into_iter().sum(), partial))
+    totals.partial = partial;
+    Some(totals)
 }
 
 fn scan_period<'a>(
@@ -368,6 +370,10 @@ fn scan_period<'a>(
             if total.rows.len() >= MAX_MODELS && !total.rows.contains_key(&name) {
                 total.partial = true;
                 continue;
+            }
+            if day.is_some() {
+                let i = usize::from(tool == Tool::Claude);
+                total.by_tool[i] = total.by_tool[i].saturating_add(counts.into_iter().sum::<u64>());
             }
             total.partial |= !add(total.rows.entry(name).or_default(), counts);
         }

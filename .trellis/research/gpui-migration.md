@@ -2,6 +2,13 @@
 
 ## 当前结论
 
+**2026-12-15 · TEMP / 工作区与集成**：对照 CLI-Manager `local-master` befe1c59 的 HookSettingsPage、StatuslineSettingsPage、CodexStatuslineEditor、SidebarSettingsPage、TerminalStatusBarSettingsPage、settingsStore 和提交 05592075、15cdd4dc、723fe38b、7171b51c、6106b0cb。原版有本地差异，未控制原版窗口。以下为本轮增量，[实窗与边界](../../verification.md)优先于旧版本清单。
+
+- [任务事件和子代理](../../src/subagents/bridge.rs)按工具和新标签隔离。开关、文件检查、CLI 实际执行、提醒偏好是四个独立状态。安装/移除不由开关隐式触发。事件记录与会话正文分离。
+- [原生状态栏](../../src/settings/statusline.rs)保留临时主题预览，不永久写入 CLI；[终端信息栏](../../src/settings/info_settings.rs)按字段 ID 保留偏好，AI 左对齐、系统右对齐，排序重置不改变可见性。今日费用来自所选本机历史，不是标签累计或实收。
+- [侧栏](../../src/settings/sidebar.rs)分组记忆折叠与排序。双开时皮肤明暗独立于应用主题，Git 变更与图标按所在面板背景取色。仅支持统计与 Git 同时显示，统计和资源仍属于同一面板。
+
+
 **2026-12-15 · TEMP / 界面区域职责**：对照原版 NativeProviderSettingsPage、SettingsModal、SidebarFooter、TerminalStatusBar、useTerminalStatusBarData 和提交 91012b69、6106b0cb。[全局目录](../../docs/provider-settings-dev.png)管理供应商，不显示项目目标；设置关闭走统一的离开检查。[工作台](../../docs/workbench-footer-dev.png)将[侧栏工具](../../src/tree.rs)与[终端信息](../../src/settings/status_bar.rs)分开。应用内存取物理工作集，网络和磁盘速率在 Windows 计数器采集到两个样本后展示；今日 Token 仅取手选本机历史。备份与 Hook 指示对应本地目录和进程事件通知，不能据此推断云端状态或 CLI 安装结果。[实测与兼容](../../verification.md)
 
 **2026-12-15 · TEMP / 供应商与扩展复核**（[验证与回退](../../verification.md)）：只读对照 CLI-Manager `local-master` befe1c59 的组件、写回链路与 15cdd4dc、9b933639、f71f4974、38b2c468，原版工作区有本地差异。未操作用户的原版窗口。下方早期清单不是最新状态。
@@ -21,9 +28,9 @@
 
 **2026-12-15 · TEMP / 子代理**：[本机只读分屏](../../docs/subagents-dev.png) · [开发版验收](../../verification.md)。原版 CLI-Manager 的这条链是观察主 CLI 派发的子会话，而不是让应用自己请求模型。以下实现限本机 Codex / Claude Code，并非所有工具等价。
 
-- **不是启动事件即分屏**：原版 `terminalRuntime.ts`、`subagentTranscriptModel.ts`、`terminalStatus.ts` 和 2017a365 用待定窗格避免空白分屏。FarDock [事件接收](../../src/subagents/bridge.rs) → [按主标签串行发现和复核](../../src/subagents.rs) → [独立只读视图](../../src/subagents/view.rs)。只收到启动事件或未写完一行都不挪走终端空间。待定窗口 60 秒；真实消息出现才自动展开，全部结束后约 10 秒收起，点击阅读不自动收。多任务合用一个可切换的子窗，而非每个任务单独挤占一个 PTY 分屏。
+- **不是启动事件即分屏**：原版 `terminalRuntime.ts`、`subagentTranscriptModel.ts`、`terminalStatus.ts` 和 2017a365 用待定窗格避免空白分屏。FarDock [事件接收](../../src/subagents/bridge.rs) → [按主标签串行发现和复核](../../src/subagents.rs) → [独立只读视图](../../src/subagents/view.rs)。只收到启动事件或未写完一行都不挪走终端空间。待定窗口 60 秒；真实消息出现才自动展开，全部结束后按 Hook 弹框设置收起（本轮改为默认 60 秒，可关闭），点击阅读不自动收。多任务合用一个可切换的子窗，而非每个任务单独挤占一个 PTY 分屏。
 - **归属与可读性**：参考原版 `src-tauri/src/features/terminal/subagent_transcript.rs`、`shared/lib/subagentTranscriptMessages.ts`、`SubagentConversation.tsx`、`historySubagents.ts` 与 65691452、deb00765、169190a6。按首行身份、父链、cwd、Codex 的轮次和通信双方识别归属；Claude 依赖父记录和专属子目录。继承的元数据不能覆盖子会话身份，加密块不解密；[转录](../../src/subagents/parse.rs)和[对话](../../src/subagents/conversation.rs)将执行项分组，保留上滚位置，底部才跟随输出。明确父链的 Codex 历史归组但仍参与原用量统计。
-- **接入边界**：原版 `HookSettingsPage.tsx`、`settingsStore.ts` 默认开启子代理分屏，原生 hooks/settings 另有安装、特性与信任管理。FarDock [显式配置](../../src/subagents/setup.rs)只处理选定原生目录内、当前 EXE 的 SessionStart / SubagentStart / SubagentStop，读状态不自动修复。不代替用户授信，不迁移 CLI-Manager 注册项。无 Hook 可以手动关联。未覆盖仅父转录回退、Agent 工具事件、额外 CLI、WSL/SSH、独立多子窗、完整 Markdown、子任务控制或删除。
+- **接入边界**：原版 `HookSettingsPage.tsx`、`settingsStore.ts` 默认开启子代理分屏，原生 hooks/settings 另有安装、特性与信任管理。FarDock [显式配置](../../src/subagents/setup.rs)子代理组只处理选定原生目录内、当前 EXE 的 SessionStart / SubagentStart / SubagentStop，读状态不自动修复。不代替用户授信，不迁移 CLI-Manager 注册项。无 Hook 可以手动关联。未覆盖仅父转录回退、Agent 工具事件、额外 CLI、WSL/SSH、独立多子窗、完整 Markdown、子任务控制或删除。
 
 
 **2026-12-15 · TEMP / 基础偏好**：原版只读，按调用和提交核对；[四页实图](../../docs/preferences-dev.png)与[验证范围](../../verification.md)。未打包，工作区 v8 与正式版 v7 分开。以下增量优先于历史表格。

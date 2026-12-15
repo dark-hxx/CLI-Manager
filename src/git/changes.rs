@@ -119,9 +119,14 @@ impl Workspace {
                 };
                 let (glyph, tint) = match change.path.extension().and_then(|ext| ext.to_str()) {
                     Some("rs") => (CODE, 0xd48557),
-                    Some("json" | "toml" | "yml" | "yaml") => {
-                        (SLIDERS, if self.prefs.light { 0x915900 } else { 0xeab655 })
-                    }
+                    Some("json" | "toml" | "yml" | "yaml") => (
+                        SLIDERS,
+                        if p.light_surface() {
+                            0x915900
+                        } else {
+                            0xeab655
+                        },
+                    ),
                     Some("md" | "txt") => (FILE, p.blue),
                     Some("ts" | "js" | "tsx" | "py" | "java") => (CODE, p.blue),
                     _ => (FILE, p.muted),
@@ -225,14 +230,18 @@ impl Workspace {
             return self.git_detail(detail, p, cx);
         }
         let status = self.git.status();
-        let amber = if self.prefs.light { 0x986100 } else { 0xf0b850 };
+        let amber = if p.light_surface() {
+            0x986100
+        } else {
+            0xf0b850
+        };
         let list = &self.git.changes;
         let folded = !list.tree.folded.is_empty();
         let panel = col()
             .flex_1()
             .min_h_0()
             .overflow_hidden()
-            .bg(rgb(if self.prefs.light { p.bg } else { 0x121213 }))
+            .bg(rgb(p.bg))
             .child(
                 row()
                     .flex_none()

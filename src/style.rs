@@ -40,6 +40,11 @@ pub struct Theme {
     pub blue: u32,
 }
 impl Theme {
+    pub fn light_surface(&self) -> bool {
+        crate::settings::contrast_ratio(self.bg, 0)
+            > crate::settings::contrast_ratio(self.bg, 0xffffff)
+    }
+
     pub fn tip(
         self,
         label: impl AsRef<str> + 'static,

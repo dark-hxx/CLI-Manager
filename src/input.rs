@@ -261,7 +261,8 @@ impl Workspace {
             cx.notify();
             return;
         }
-        if self.preference_key(key, cx)
+        if self.status_key(key, cx)
+            || self.preference_key(key, cx)
             || self.backup_key(key, cx)
             || self.pricing_key(key, cx)
             || self.sessions_key(key, cx)
@@ -455,6 +456,7 @@ impl EntityInputHandler for Workspace {
             find.insert(text);
         } else if !self.general_insert(text, cx)
             && !self.terminal_theme_insert(text, cx)
+            && !self.status_input(text, cx)
             && !self.preference_insert(text)
             && !self.pricing_insert(text)
             && !self.connection_insert(text)

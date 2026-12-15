@@ -20,6 +20,10 @@ enum Kind {
     SessionStart,
     SubagentStart,
     SubagentStop,
+    UserPromptSubmit,
+    PermissionRequest,
+    PostToolUse,
+    Stop,
 }
 
 #[derive(Deserialize)]
@@ -37,6 +41,7 @@ struct Payload {
 #[derive(Serialize, Deserialize)]
 struct Signal {
     kind: Kind,
+    sent: u64,
     parent: String,
     agent: Option<String>,
     role: Option<String>,
@@ -51,8 +56,10 @@ impl Signal {
         crate::session_history::valid_id(&self.parent)
             && self.role.as_deref().is_none_or(safe_role)
             && match self.kind {
-                Kind::SessionStart => self.agent.is_none(),
-                _ => self.agent.as_deref().is_some_and(valid_child),
+                Kind::SubagentStart | Kind::SubagentStop => {
+                    self.agent.as_deref().is_some_and(valid_child)
+                }
+                _ => self.agent.is_none() && self.role.is_none(),
             }
     }
 
@@ -64,6 +71,12 @@ impl Signal {
             serde_json::from_slice(input.strip_prefix(b"\xef\xbb\xbf").unwrap_or(input)).ok()?;
         let signal = Self {
             kind: raw.hook_event_name,
+            sent: SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .ok()?
+                .as_micros()
+                .try_into()
+                .ok()?,
             parent: raw.session_id,
             agent: raw.agent_id,
             role: raw.agent_type.filter(|s| safe_role(s)),
@@ -72,8 +85,45 @@ impl Signal {
     }
 }
 
+#[derive(Default)]
+struct Task {
+    parent: Option<String>,
+    phase: Option<Kind>,
+}
+impl Task {
+    fn transition(&mut self, event: &Signal) -> Option<crate::settings::Event> {
+        use crate::settings::Event;
+        if !matches!(
+            event.kind,
+            Kind::SessionStart
+                | Kind::UserPromptSubmit
+                | Kind::PermissionRequest
+                | Kind::PostToolUse
+                | Kind::Stop
+        ) {
+            return None;
+        }
+        if self.parent.is_none()
+            && matches!(event.kind, Kind::SessionStart | Kind::UserPromptSubmit)
+        {
+            self.parent = Some(event.parent.clone());
+        }
+        if self.parent.as_ref() != Some(&event.parent) {
+            return None;
+        }
+        let prev = self.phase;
+        self.phase = Some(event.kind);
+        match event.kind {
+            Kind::PermissionRequest if prev != self.phase => Some(Event::Waiting),
+            Kind::Stop if prev != self.phase => Some(Event::Finished),
+            _ => None,
+        }
+    }
+}
+
 pub(crate) struct Bridge {
     dir: tempfile::TempDir,
+    task: Task,
     pub(super) started: SystemTime,
 }
 
@@ -85,6 +135,7 @@ impl Bridge {
             .tempdir()
             .map(|dir| Self {
                 dir,
+                task: Task::default(),
                 started: SystemTime::now(),
             })
     }
@@ -115,7 +166,7 @@ impl Bridge {
             let _ = fs::remove_file(path);
         }
         // 同批开始与结束即使文件系统枚举逆序，也不能复活已结束的子任务。
-        events.sort_by_key(|event| event.kind as u8);
+        events.sort_by_key(|event| (event.sent, event.kind as u8));
         events
     }
 }
@@ -159,7 +210,7 @@ pub(crate) fn handle() {
     }
 }
 
-pub(super) fn snippet(executable: &Path) -> Option<String> {
+pub(super) fn hook_config(executable: &Path, tasks: bool) -> Option<String> {
     let path = executable.to_str()?;
     if !executable.is_absolute()
         || !crate::terminal::safe_argument(path)
@@ -172,7 +223,17 @@ pub(super) fn snippet(executable: &Path) -> Option<String> {
         "powershell.exe -NoLogo -NoProfile -NonInteractive -Command \"& '{exe}' --subagent-hook\""
     );
     let mut hooks = serde_json::Map::new();
-    for event in ["SessionStart", "SubagentStart", "SubagentStop"] {
+    let events: &[&str] = if tasks {
+        &[
+            "UserPromptSubmit",
+            "PermissionRequest",
+            "PostToolUse",
+            "Stop",
+        ]
+    } else {
+        &["SessionStart", "SubagentStart", "SubagentStop"]
+    };
+    for &event in events {
         hooks.insert(
             event.into(),
             serde_json::json!([{"hooks":[{"type":"command","command":command,"timeout":5}]}]),
@@ -183,105 +244,299 @@ pub(super) fn snippet(executable: &Path) -> Option<String> {
 
 impl Workspace {
     pub(crate) fn agent_hook_options(&self, p: Theme, cx: &Context<Self>) -> Div {
-        let sources = p
-            .button("agent-sources", self.t("选择来源", "Sources"))
-            .on_click(cx.listener(|ui, _, _, cx| ui.open_sessions(None, cx)));
-        let copy = p
-            .button("agent-hook-config", self.t("复制 Hook 配置", "Copy hooks"))
-            .on_click(cx.listener(|ui, _, _, cx| {
-                if let Some(config) = std::env::current_exe().ok().and_then(|path| snippet(&path)) {
-                    cx.write_to_clipboard(ClipboardItem::new_string(config));
-                    ui.show(
-                        ui.t(
-                            "已复制片段，请手动合并，勿覆盖已有 Hook",
-                            "Copied. Merge with existing hooks; do not overwrite them.",
-                        ),
-                        cx,
-                    );
-                } else {
-                    ui.show(
-                        ui.t(
-                            "当前程序路径不支持生成 Hook 命令",
-                            "Unsupported application path for hook command",
-                        ),
-                        cx,
-                    );
-                }
-            }));
-        let mut status = col().gap(px(6.));
-        for (index, tool) in [Tool::Codex, Tool::Claude].into_iter().enumerate() {
-            let source = self.prefs.session_sources.get(tool);
-            let native = source.is_some_and(|root| {
-                crate::session_history::native_source(
-                    tool,
-                    root,
-                    self.prefs.session_sources.home(tool),
-                )
-            });
-            let state = if native {
-                self.t("已选择原生目录", "Native folder selected")
-            } else if source.is_some() {
-                self.t("外部目录 · 手动关联", "External folder · Manual link")
-            } else {
-                self.t("未选择历史来源", "No history folder selected")
-            };
-            let action = if self.agents.setup_busy {
-                self.t("处理中…", "Working…")
-            } else if native {
-                self.t("检查安装 / 移除", "Check install / removal")
-            } else {
-                self.t("选择来源", "Choose folder")
-            };
-            let button = p
-                .button(("agent-setup", index), action)
-                .h(px(28.))
-                .on_click(cx.listener(move |ui, _, _, cx| {
-                    if native {
-                        ui.review_agent_hooks(tool, cx);
-                    } else {
-                        ui.open_sessions(None, cx);
-                    }
-                }));
-            status = status.child(
-                row()
-                    .gap(px(8.))
-                    .child(crate::editor::tool_icon(tool, p))
-                    .child(text(tool.label(), 13., p.text).w(px(98.)))
-                    .child(
-                        text(state, 12., if native { p.accent } else { p.sub })
-                            .min_w_0()
-                            .flex_1()
-                            .truncate(),
-                    )
-                    .child(button),
-            );
-        }
-        let help = self.t(
-            "检查后确认才写入。请在 CLI 中核对启用与信任，重开 CLI 后生效。也可以不安装，从终端栏手动关联主会话。",
-            "Review before writing. Check enablement and trust in the CLI, then relaunch. Or link a parent from the tab bar without installing hooks.",
-        );
+        let n = self.prefs.appearance.notifications;
+        let count = n.bridges.iter().filter(|v| **v).count();
+        let refreshing = self.agents.checking || self.agents.setup_busy;
         col()
-            .gap(px(8.))
+            .gap(px(10.))
             .flex_none()
-            .mt(px(18.))
             .child(
                 row()
-                    .gap(px(8.))
-                    .child(icon(BRANCH, 16., p.accent))
+                    .gap(px(10.))
                     .child(
-                        text(self.t("子代理", "Subagents"), 14., p.text)
-                            .flex_1()
-                            .min_w_0()
-                            .truncate(),
+                        text(self.t("CLI Hook 桥接", "CLI hook bridges"), 14., p.text)
+                            .font_weight(gpui::FontWeight::SEMIBOLD),
                     )
-                    .child(sources)
-                    .child(copy),
+                    .child(p.badge(format!("{count} / 2 {}", self.t("已启用", "enabled"))))
+                    .child(row().flex_1())
+                    .child(
+                        p.button(
+                            "refresh-bridges",
+                            if refreshing {
+                                self.t("检查中…", "Checking…")
+                            } else {
+                                self.t("刷新全部", "Refresh all")
+                            },
+                        )
+                        .when(!refreshing, |r| {
+                            r.on_click(cx.listener(|ui, _, _, cx| {
+                                ui.refresh_hook_status(cx);
+                                cx.notify();
+                            }))
+                        }),
+                    ),
             )
-            .child(status)
-            .child(text(help, 12., p.sub).line_height(px(19.)))
+            .children(
+                [Tool::Claude, Tool::Codex]
+                    .into_iter()
+                    .map(|tool| self.hook_card(tool, p, cx)),
+            )
     }
 
+    fn hook_card(&self, tool: Tool, p: Theme, cx: &Context<Self>) -> Div {
+        let n = self.prefs.appearance.notifications;
+        let i = usize::from(tool == Tool::Codex);
+        let refreshing = self.agents.checking || self.agents.setup_busy;
+
+        let root = self.prefs.session_sources.get(tool);
+        let native = root.is_some_and(|root| {
+            crate::session_history::native_source(tool, root, self.prefs.session_sources.home(tool))
+        });
+        let checked = self.agents.bridge_checks[i];
+        let installed = checked.iter().filter(|v| **v == Some(Ok(true))).count();
+        let status = if !native {
+            self.t("未选原生目录", "Choose native folder").to_owned()
+        } else if refreshing {
+            self.t("检查中…", "Checking…").to_owned()
+        } else if checked.contains(&Some(Err(()))) {
+            self.t("检查异常", "Check failed").to_owned()
+        } else {
+            format!("{installed} / 2 {}", self.t("已配置", "configured"))
+        };
+        let open = n.bridge_open[i];
+        let title = match tool {
+            Tool::Claude => self.t("Claude Code Hook 桥接", "Claude Code Hook Bridge"),
+            _ => self.t("Codex CLI Hook 桥接", "Codex CLI Hook Bridge"),
+        };
+        let subtitle = self.t(
+            "接收新会话的运行、待审批、完成及子代理事件。",
+            "Receive task and subagent events in new sessions.",
+        );
+        let switch_hint = self.t(
+            "只影响新会话的事件接收，不写入或删除配置",
+            "New sessions only. Does not install or remove hooks.",
+        );
+        let header = row()
+            .gap(px(10.))
+            .px(px(16.))
+            .py(px(12.))
+            .child(
+                row()
+                    .id(("hook-bridge", i))
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(10.))
+                    .cursor_pointer()
+                    .child(crate::editor::tool_icon(tool, p))
+                    .child(
+                        col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(4.))
+                            .child(
+                                text(title, 13., p.text)
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .truncate(),
+                            )
+                            .child(text(subtitle, 12., p.muted).truncate()),
+                    )
+                    .child(p.badge(status))
+                    .child(icon(
+                        if open { "M6 15l6-6 6 6" } else { DOWN },
+                        15.,
+                        p.muted,
+                    ))
+                    .on_click(cx.listener(move |ui, _, _, cx| {
+                        if ui.provider_writable(cx) {
+                            ui.prefs.appearance.notifications.bridge_open[i] = !open;
+                            ui.save();
+                            cx.notify();
+                        }
+                    })),
+            )
+            .child(
+                self.switch_view(("enable-bridge", i), n.bridges[i], p)
+                    .tooltip(p.tip(switch_hint))
+                    .on_click(cx.listener(move |ui, _, _, cx| {
+                        if ui.provider_writable(cx) {
+                            ui.prefs.appearance.notifications.bridges[i] ^= true;
+                            ui.save();
+                            cx.notify();
+                        }
+                    })),
+            );
+        let card = col()
+            .flex_none()
+            .rounded(px(10.))
+            .border_1()
+            .border_color(gpui::rgb(p.line))
+            .bg(gpui::rgb(p.panel))
+            .child(header);
+        if !open {
+            return card;
+        }
+        let config = if tool == Tool::Claude {
+            "settings.json"
+        } else {
+            "hooks.json"
+        };
+        let path = root
+            .and_then(Path::parent)
+            .filter(|_| native)
+            .map(|dir| dir.join(config).display().to_string())
+            .unwrap_or_else(|| {
+                self.t(
+                    "请在历史会话中选择原生来源",
+                    "Choose a native session source",
+                )
+                .to_owned()
+            });
+        let path_row = row()
+            .gap(px(8.))
+            .child(
+                text(&path, 12., p.sub)
+                    .min_w_0()
+                    .flex_1()
+                    .truncate()
+                    .id(("hook-config-path", i))
+                    .tooltip(p.tip(path.clone())),
+            )
+            .child(
+                p.button(("hook-source", i), self.t("选择来源", "Sources"))
+                    .on_click(cx.listener(|ui, _, _, cx| ui.open_sessions(None, cx))),
+            );
+        let note=self.t(
+            "检查结果只代表文件配置，确认后才写入。请在 CLI 中核对版本、启用与信任，再重开会话。",
+            "Configuration only. Confirm to write, then verify CLI support, enablement and trust before relaunching.",
+        );
+        card.child(
+            col()
+                .border_t_1()
+                .border_color(gpui::rgb(p.line))
+                .p(px(15.))
+                .gap(px(10.))
+                .child(path_row)
+                .children(
+                    [true, false]
+                        .into_iter()
+                        .map(|tasks| self.hook_module(tool, tasks, native && !refreshing, p, cx)),
+                )
+                .child(text(note, 12., p.muted).line_height(px(18.))),
+        )
+    }
+
+    fn hook_module(
+        &self,
+        tool: Tool,
+        tasks: bool,
+        enabled: bool,
+        p: Theme,
+        cx: &Context<Self>,
+    ) -> Div {
+        let i = usize::from(tool == Tool::Codex);
+        let checked = self.agents.bridge_checks[i];
+        let id = i * 2 + usize::from(tasks);
+        let title = if tasks {
+            self.t("任务状态", "Task status")
+        } else {
+            self.t("子代理", "Subagents")
+        };
+        let description = if tasks {
+            "UserPromptSubmit · PermissionRequest · PostToolUse · Stop"
+        } else {
+            "SessionStart · SubagentStart · SubagentStop"
+        };
+        let action = match checked[usize::from(tasks)] {
+            Some(Ok(true)) => self.t("检查移除", "Review removal"),
+            Some(Ok(false)) => self.t("检查安装", "Review install"),
+            _ => self.t("检查配置", "Check setup"),
+        };
+        row()
+            .gap(px(8.))
+            .child(
+                col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(3.))
+                    .child(text(title, 13., p.text))
+                    .child(
+                        text(description, 12., p.muted)
+                            .truncate()
+                            .id(("event-list", id))
+                            .tooltip(p.tip(description)),
+                    ),
+            )
+            .child(
+                p.icon_button(("copy-hook-config", id), COPY)
+                    .tooltip(p.tip(self.t("复制 Hook 片段", "Copy hook snippet")))
+                    .on_click(cx.listener(move |ui, _, _, cx| {
+                        if let Some(config) = std::env::current_exe()
+                            .ok()
+                            .and_then(|path| hook_config(&path, tasks))
+                        {
+                            cx.write_to_clipboard(ClipboardItem::new_string(config));
+                            ui.show(
+                                ui.t(
+                                    "已复制，请合并，勿覆盖已有配置",
+                                    "Copied. Merge with existing hooks.",
+                                ),
+                                cx,
+                            );
+                        } else {
+                            ui.show(
+                                ui.t("当前程序路径不支持生成命令", "Unsupported executable path"),
+                                cx,
+                            );
+                        }
+                    })),
+            )
+            .child(
+                p.button(("review-hooks", id), action)
+                    .when(!enabled, |b| b.opacity(0.4).cursor_default())
+                    .when(enabled, |b| {
+                        b.on_click(
+                            cx.listener(move |ui, _, _, cx| ui.review_agent_hooks(tool, tasks, cx)),
+                        )
+                    }),
+            )
+    }
+
+    pub(crate) fn task_summary(&self) -> (usize, Vec<(u64, u64)>) {
+        let mut running = 0;
+        let mut waiting = Vec::new();
+        for t in &self.tabs {
+            if !t.live() {
+                continue;
+            }
+            let Some((_, bridge)) = self.agents.channels.get(&t.id) else {
+                continue;
+            };
+            match bridge.task.phase {
+                Some(Kind::PermissionRequest) => waiting.push((t.project, t.id)),
+                Some(Kind::UserPromptSubmit | Kind::PostToolUse) => running += 1,
+                _ => {}
+            }
+        }
+        (running, waiting)
+    }
+    pub(crate) fn linked_agent_count(&self, id: u64) -> usize {
+        self.agents.panes.get(&id).map_or(0, |p| {
+            p.items.iter().filter(|child| !p.ended(child)).count()
+        })
+    }
     fn receive_agent_event(&mut self, tab: u64, tool: Tool, event: Signal, cx: &mut Context<Self>) {
+        if let Some((_, bridge)) = self.agents.channels.get_mut(&tab)
+            && let Some(notice) = bridge.task.transition(&event)
+        {
+            self.hook_event(tool, notice, cx);
+        }
+        if !matches!(
+            event.kind,
+            Kind::SubagentStart | Kind::SubagentStop | Kind::SessionStart
+        ) {
+            cx.notify();
+            return;
+        }
         let stop = event.kind == Kind::SubagentStop;
         let parent = event.parent;
         let Some(root) = self.prefs.session_sources.get(tool) else {
@@ -391,6 +646,37 @@ mod tests {
         drop(first);
         assert!(inbox(&key).is_none());
         Ok(())
+    }
+    #[test]
+    fn task_hooks_follow_one_parent_and_drop_payloads() {
+        let signal = |kind: &str, id: &str| {
+            Signal::decode(
+                serde_json::json!({"hook_event_name":kind,"session_id":id,"prompt":"private"})
+                    .to_string()
+                    .as_bytes(),
+            )
+            .unwrap()
+        };
+        let mut task = Task::default();
+        let id = "018f0012-aaaa-4000-8181-0123456789ab";
+        task.transition(&signal("UserPromptSubmit", id));
+        task.transition(&signal(
+            "PermissionRequest",
+            "018f0012-bbbb-4000-8181-0123456789ab",
+        ));
+        assert_eq!(task.phase, Some(Kind::UserPromptSubmit));
+        let wait = signal("PermissionRequest", id);
+        assert!(!serde_json::to_string(&wait).unwrap().contains("private"));
+        assert!(matches!(
+            task.transition(&wait),
+            Some(crate::settings::Event::Waiting)
+        ));
+        assert!(task.transition(&wait).is_none());
+        task.transition(&signal("PostToolUse", id));
+        assert!(matches!(
+            task.transition(&signal("Stop", id)),
+            Some(crate::settings::Event::Finished)
+        ));
     }
     #[test]
     fn rejects_unknown_and_inherited_hooks() {

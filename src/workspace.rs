@@ -282,6 +282,7 @@ impl Workspace {
         } else {
             ui.reload_project(cx);
         }
+        ui.preferences.hook_window = Some(window.window_handle());
         ui.start_stats(window, cx);
         ui.start_daily_usage(window, cx);
         ui.start_linked_estimates(window, cx);
@@ -434,6 +435,7 @@ impl Workspace {
         self.extensions.blur();
         self.connection_editor = Default::default();
         self.preferences.recording = None;
+        self.preferences.searching_status = false;
         self.preferences.searching_key = false;
         self.preferences.dropdown = None;
         self.preferences.controls.blur();
@@ -816,9 +818,11 @@ impl Workspace {
         let agent_root = self.prefs.session_sources.get(tool).map(ToOwned::to_owned);
         let home = self.prefs.session_sources.home(tool).map(ToOwned::to_owned);
         let launch_home = home.clone();
-        let enable_hook = agent_root
-            .as_deref()
-            .is_some_and(|path| crate::session_history::native_source(tool, path, home.as_deref()));
+        let enable_hook = self.prefs.appearance.notifications.bridges
+            [usize::from(tool == Tool::Codex)]
+            && agent_root.as_deref().is_some_and(|path| {
+                crate::session_history::native_source(tool, path, home.as_deref())
+            });
         let resume_ok = resume.as_ref().is_none_or(|r| r.matches(item, &self.prefs));
         let args = if resume.is_none() && item.tool == Some(tool) && Tool::CLIS.contains(&tool) {
             item.args.clone()
@@ -829,7 +833,11 @@ impl Workspace {
         let ssh = self.tab(id).and_then(|tab| tab.ssh.clone());
         let history = self.prefs.appearance.scrollback();
         let connections = self.prefs.connections.for_project(item.proxy);
-        let status = self.prefs.appearance.status_line(tool);
+        let status = if tool == Tool::Claude {
+            self.prefs.appearance.claude_status_line()
+        } else {
+            self.prefs.appearance.status_line(tool)
+        };
         let custom_shell = self
             .prefs
             .custom_shell(tool)
@@ -1124,6 +1132,7 @@ impl Workspace {
         }
         if self.general_insert(&text, cx)
             || self.terminal_theme_insert(&text, cx)
+            || self.status_input(&text, cx)
             || self.preference_insert(&text)
             || self.pricing_insert(&text)
             || self.connection_insert(&text)

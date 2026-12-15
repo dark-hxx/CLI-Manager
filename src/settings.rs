@@ -1,9 +1,12 @@
 mod appearance;
 mod controls;
 mod general;
+mod info_settings;
 mod integration;
 mod palettes;
+mod sidebar;
 mod status_bar;
+pub(crate) mod statusline;
 pub(crate) use palettes::ratio as contrast_ratio;
 mod shortcuts;
 pub(crate) mod terminal;
@@ -11,7 +14,7 @@ use crate::{
     editor::tool_icon,
     model::Tool,
     style::*,
-    workspace::{Confirm, Page, Workspace},
+    workspace::{Page, Workspace},
 };
 pub use appearance::{Appearance, Preferences};
 use gpui::{Div, FontWeight, Keystroke, div, prelude::*, px, rgb, rgba};
@@ -55,6 +58,7 @@ impl Workspace {
     pub(crate) fn refresh_settings_section(&mut self, cx: &mut Context<Self>) {
         match self.section {
             Section::General => self.refresh_data_storage(cx),
+            Section::Hooks => self.refresh_hook_status(cx),
             Section::Extensions => self.resolve_extension_homes(),
             Section::Terminal if self.prefs.appearance.terminal.expanded[1] => self.scan_shells(cx),
             _ => {}
@@ -216,14 +220,14 @@ impl Workspace {
                     .child(item(Section::Backup, REFRESH, p.green))
                     .child(item(Section::Sessions, HISTORY, gold))
                     .child(group(self.t("工作区与集成", "Workspace")))
-                    .child(item(Section::Hooks, BRANCH, purple))
+                    .child(item(Section::Hooks, "M8 3a2 2 0 1 0 .01 4A2 2 0 1 0 8 3 M8 7v8a5 5 0 0 0 10 0v-3 M4 15l4-5 4 5 M18 7a2.5 2.5 0 1 0 .01 5A2.5 2.5 0 1 0 18 7", if light {0xb74b67} else {0xeaa2b5}))
                     .child(item(
                         Section::Statusline,
-                        "M3 5h18v14H3z M3 14h18 M7 9h4",
-                        p.green,
+                        "M3 4h18v16H3z M3 12h18 M6 16h6 M16 16h2",
+                        if light {0x3978a0} else {0x9ac7e3},
                     ))
-                    .child(item(Section::Workspace, PANEL, slate))
-                    .child(item(Section::InfoBar, SLIDERS, p.blue))
+                    .child(item(Section::Workspace, "M3 4h18v16H3z M10 4v16 M6.5 8h.1 M6.5 12h.1 M6.5 16h.1 M14 8h4 M14 12h4", slate))
+                    .child(item(Section::InfoBar, "M2 4h20v16H2z M2 15h20 M6 7l3 2.5L6 12 M6 17.5h1 M11 17.5h1 M16 17.5h2", if light {0x277365} else {0x9acfc3}))
                     .child(group(self.t("系统", "System")))
                     .child(item(Section::Developer, CODE, gold))
                     .child(item(Section::About, INFO, p.blue)),
@@ -431,19 +435,6 @@ impl Workspace {
             .py(px(20.))
             .min_h_0()
             .flex_1();
-        let setting = |title: &str| {
-            row()
-                .h(px(58.))
-                .flex_none()
-                .rounded_lg()
-                .px(px(16.))
-                .mb(px(8.))
-                .bg(rgb(p.panel))
-                .border_1()
-                .border_color(rgb(p.line))
-                .gap(px(7.))
-                .child(text(title, 14., p.text).flex_1().min_w_0().truncate())
-        };
         let area = width - px(212.);
         let (description, body) = match self.section {
             Section::General => return self.general_settings(p, area, cx),
@@ -451,53 +442,12 @@ impl Workspace {
             Section::Shortcuts => return self.shortcuts_page(p, cx),
             Section::Workspace => (
                 self.t(
-                    "调整项目树与右侧工具面板。隐藏入口后仍可使用快捷键。",
-                    "Customize the tree and panels. Hidden tools remain accessible by shortcut.",
+                    "配置侧边栏行为、终端侧边面板皮肤与实时统计卡片。",
+                    "Customize sidebar layout, cards and tools.",
                 ),
-                body.child(
-                    setting(self.t("侧栏宽度 · 左 / 右", "Panel widths · left / right"))
-                        .child(p.badge(format!(
-                            "{} / {} px",
-                            self.prefs.left_width, self.prefs.right_width
-                        )))
-                        .child(p.button("reset-widths", self.t("还原", "Reset")).on_click(
-                            cx.listener(|ui, _, _, cx| {
-                                let defaults = crate::model::Settings::default();
-                                ui.prefs.left_width = defaults.left_width;
-                                ui.prefs.right_width = defaults.right_width;
-                                ui.save();
-                                cx.notify();
-                            }),
-                        )),
-                )
-                .child(
-                    setting(self.t("启动记录", "Launch history"))
-                        .child(p.badge(format!("{} / 50", self.prefs.history.len())))
-                        .child(
-                            p.button("history", self.t("查看", "View")).on_click(
-                                cx.listener(|ui, _, _, cx| ui.navigate(Page::History, cx)),
-                            ),
-                        )
-                        .when(!self.prefs.history.is_empty(), |el| {
-                            el.child(
-                                p.button("clear", self.t("清空", "Clear")).on_click(
-                                    cx.listener(|ui, _, _, cx| ui.ask(Confirm::Clear, cx)),
-                                ),
-                            )
-                        }),
-                )
-                .child(self.sidebar_settings(p, cx))
-                .child(
-                    text(
-                        self.t(
-                            "拖动分隔线调节宽度。窄窗会暂时收起项目栏。",
-                            "Drag to resize. Narrow windows hide the project list.",
-                        ),
-                        13.,
-                        p.muted,
-                    )
-                    .mt(px(14.)),
-                ),
+                body.track_scroll(&self.preferences.sidebar_scroll)
+                    .on_drag_move(cx.listener(Self::sidebar_drag_scroll))
+                    .child(self.sidebar_settings((f32::from(area) - 72.).max(0.), p, cx)),
             ),
             Section::About => (
                 self.t(

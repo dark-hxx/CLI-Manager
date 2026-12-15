@@ -317,12 +317,22 @@ impl Workspace {
                         .filter_map(|i| {
                             let line = ui.git.patch()?.lines.get(i)?;
                             let (fg, bg) = match line.as_bytes().first() {
-                                Some(b'+') => {
-                                    (p.green, if ui.prefs.light { 0xe3f6e8 } else { 0x203b2f })
-                                }
-                                Some(b'-') => {
-                                    (p.red, if ui.prefs.light { 0xffeded } else { 0x39212c })
-                                }
+                                Some(b'+') => (
+                                    p.green,
+                                    if p.light_surface() {
+                                        0xe3f6e8
+                                    } else {
+                                        0x203b2f
+                                    },
+                                ),
+                                Some(b'-') => (
+                                    p.red,
+                                    if p.light_surface() {
+                                        0xffeded
+                                    } else {
+                                        0x39212c
+                                    },
+                                ),
                                 Some(b'@') => (p.blue, p.hover),
                                 _ => (p.sub, p.bg),
                             };

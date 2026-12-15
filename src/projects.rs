@@ -64,9 +64,14 @@ impl Workspace {
             .map(|t| t.id)
             .collect()
     }
+    fn folder_batch_scope(&self, id: u64) -> Vec<u64> {
+        let mut projects = self.prefs.project_ids_in(id);
+        projects.retain(|id| self.matches_project_filter(*id));
+        projects
+    }
     pub fn select_for_batch(&mut self, id: u64, cx: &mut Context<Self>) {
         let projects = if self.prefs.folder(id).is_some() {
-            self.prefs.project_ids_in(id)
+            self.folder_batch_scope(id)
         } else {
             vec![id]
         };
@@ -85,14 +90,14 @@ impl Workspace {
             .order
             .iter()
             .copied()
-            .filter(|id| self.selected.contains(id))
+            .filter(|id| self.selected.contains(id) && self.matches_project_filter(*id))
             .collect();
         if self.launch_batch(ids, cx) {
             self.selected.clear();
         }
     }
     pub fn start_folder(&mut self, id: u64, cx: &mut Context<Self>) {
-        let projects = self.prefs.project_ids_in(id);
+        let projects = self.folder_batch_scope(id);
         if projects.is_empty() {
             self.show(self.t("目录中尚无终端", "No terminals in this folder"), cx);
             return;
@@ -214,6 +219,7 @@ impl Workspace {
                 self.history_filter = Some(id);
             }
             Action::Git | Action::Files => {
+                self.preferences.stats_beside_git = false;
                 self.prefs.panel = Some(if matches!(action, Action::Git) {
                     Panel::Git
                 } else {
@@ -380,7 +386,7 @@ impl Workspace {
         let folder = self.prefs.folder(id).is_some();
         let pinned = self.prefs.project(id).is_some_and(|p| p.pinned);
         let scope = if folder {
-            self.prefs.project_ids_in(id)
+            self.folder_batch_scope(id)
         } else {
             vec![id]
         };

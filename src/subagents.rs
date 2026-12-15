@@ -26,12 +26,14 @@ use std::{
 // 真实终端 ID 从 1 开始；历史页只在预览期间持有此项。
 const HISTORY: u64 = 0;
 const PENDING: Duration = Duration::from_secs(60);
-const CLOSE_AFTER: Duration = Duration::from_secs(10);
 
 #[derive(Default)]
 pub(crate) struct Agents {
     panes: HashMap<u64, Pane>,
     pub(crate) setup_busy: bool,
+    bridge_checks: [[Option<Result<bool, ()>>; 2]; 2],
+    bridge_revision: u64,
+    checking: bool,
     channels: HashMap<u64, (Tool, bridge::Bridge)>,
     owner: Option<u64>,
     pub(crate) reading: bool,
@@ -124,7 +126,7 @@ impl Pane {
             && !self.items.is_empty()
             && self.items.iter().all(|item| self.ended(item))
         {
-            self.closing.get_or_insert(now + CLOSE_AFTER);
+            self.closing.get_or_insert(now);
         } else {
             self.closing = None;
         }
@@ -515,7 +517,12 @@ impl Workspace {
         let live = self.tab(id).is_some_and(|t| t.live());
         let pane = self.agents.panes.get_mut(&id)?;
         let now = Instant::now();
-        if pane.closing.is_some_and(|end| end <= now) && pane.requested.is_none() {
+        if let Some(delay) = self.prefs.appearance.notifications.close_delay()
+            && pane
+                .closing
+                .is_some_and(|since| now.duration_since(since) >= delay)
+            && pane.requested.is_none()
+        {
             pane.hide();
             cx.notify();
         }

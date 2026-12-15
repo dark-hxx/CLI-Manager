@@ -596,7 +596,7 @@ impl Workspace {
                                         .cursor_pointer()
                                         .when(edit.highlighted == i, |el| el.bg(rgb(p.active)))
                                         .hover(move |s| s.bg(rgb(p.hover)))
-                                        .child(icons::entry_icon(entry, ui.prefs.light, p))
+                                        .child(icons::entry_icon(entry, p.light_surface(), p))
                                         .child(
                                             col()
                                                 .flex_1()

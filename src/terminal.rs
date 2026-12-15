@@ -248,11 +248,21 @@ impl Session {
             let shell = launcher::custom_shell(path, program, runtime.lang)?;
             return Self::start_with_snapshot(path, shell, env, None, runtime.history);
         }
-        let plan = provider
+        let mut plan = provider
             .map(|p| p.prepare(tool, &mut args, &mut env))
             .transpose()?
             .unwrap_or_default();
         runtime.configure(tool, &mut args, &mut env)?;
+        if tool == Tool::Claude
+            && let Some(layout) = runtime.status.as_deref()
+        {
+            crate::settings::statusline::prepare(
+                layout,
+                &args,
+                &mut plan.target,
+                &mut plan.snapshot,
+            )?;
+        }
         if let Some(channel) = runtime.agent_key
             && matches!(tool, Tool::Codex | Tool::Claude)
         {

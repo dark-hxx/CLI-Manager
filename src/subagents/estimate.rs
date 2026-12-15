@@ -62,7 +62,11 @@ fn sample(
 
 impl Workspace {
     fn estimate_pane(&self) -> Option<&Pane> {
-        if !self.prefs.appearance.info_enabled || (self.active().is_none() && !self.agents.reading)
+        let usage_card = self.page == crate::workspace::Page::Desk
+            && self.is_stats_open()
+            && self.prefs.appearance.sidebar.shows_usage();
+        if !(self.prefs.appearance.info_enabled || usage_card)
+            || (self.active().is_none() && !self.agents.reading)
         {
             return None;
         }

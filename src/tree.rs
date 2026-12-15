@@ -19,6 +19,14 @@ pub struct TreeEdit {
     parent: Option<u64>,
 }
 
+#[derive(Clone, Copy, PartialEq, Default)]
+pub(crate) enum ProjectFilter {
+    #[default]
+    All,
+    Open,
+    Pinned,
+}
+
 pub struct TreeRow<'a> {
     node: u64,
     parent: Option<u64>,
@@ -44,6 +52,14 @@ impl TreeRow<'_> {
 // Build the visible order and recursive counts together. Even a folded folder
 // includes all descendants. Pinned projects appear once but still belong to a folder.
 fn rows<'a>(prefs: &'a Settings, selected: &HashSet<u64>) -> Vec<TreeRow<'a>> {
+    filtered_rows(prefs, selected, None)
+}
+
+fn filtered_rows<'a>(
+    prefs: &'a Settings,
+    selected: &HashSet<u64>,
+    open: Option<&HashSet<u64>>,
+) -> Vec<TreeRow<'a>> {
     let mut nodes = HashMap::new();
     for f in &prefs.folders {
         nodes.insert(
@@ -71,6 +87,9 @@ fn rows<'a>(prefs: &'a Settings, selected: &HashSet<u64>) -> Vec<TreeRow<'a>> {
         .map(|v| (v.id, v.name.as_str()))
         .collect();
     for p in &prefs.projects {
+        if open.is_some_and(|ids| !ids.contains(&p.id)) {
+            continue;
+        }
         nodes.insert(
             p.id,
             TreeRow {
@@ -144,6 +163,9 @@ fn rows<'a>(prefs: &'a Settings, selected: &HashSet<u64>) -> Vec<TreeRow<'a>> {
             .filter(|(_, visible)| *visible)
             .filter_map(|(id, _)| nodes.remove(&id)),
     );
+    if open.is_some() {
+        ordered.retain(|item| item.count > 0);
+    }
     ordered
 }
 
@@ -228,11 +250,38 @@ fn node_icon(folder: bool, color: Option<u32>, p: Theme) -> Div {
 }
 
 impl Workspace {
+    fn project_filter(&self) -> ProjectFilter {
+        if self.prefs.appearance.sidebar.filter {
+            self.preferences.project_filter
+        } else {
+            ProjectFilter::All
+        }
+    }
+
+    pub(crate) fn matches_project_filter(&self, id: u64) -> bool {
+        match self.project_filter() {
+            ProjectFilter::All => true,
+            ProjectFilter::Open => self.tabs.iter().any(|t| t.project == id),
+            ProjectFilter::Pinned => self.prefs.project(id).is_some_and(|p| p.pinned),
+        }
+    }
+
     pub fn project_rows(&self) -> Vec<TreeRow<'_>> {
-        rows(&self.prefs, &self.selected)
+        match self.project_filter() {
+            ProjectFilter::Open => {
+                let open = self.tabs.iter().map(|t| t.project).collect();
+                filtered_rows(&self.prefs, &self.selected, Some(&open))
+            }
+            ProjectFilter::Pinned => rows(&self.prefs, &self.selected)
+                .into_iter()
+                .filter(|r| r.pinned)
+                .collect(),
+            ProjectFilter::All => rows(&self.prefs, &self.selected),
+        }
     }
 
     pub fn new_folder(&mut self, parent: Option<u64>, cx: &mut Context<Self>) {
+        self.preferences.project_filter = ProjectFilter::All;
         self.reset_input();
         self.prefs.expand_ancestors(parent);
         self.tree_edit = Some(TreeEdit {
@@ -376,8 +425,13 @@ impl Workspace {
             .filter(|t| t.project == id && t.live())
             .count();
         // 同层图标对齐；窄栏收紧缩进和标签，而不是把供应商挤掉。
+        let step = if self.prefs.appearance.dense {
+            16.
+        } else {
+            23.
+        };
         let indent =
-            (item.level as f32 * 23. + if folder { 8. } else { 15. }).min((width - 171.).max(0.));
+            (item.level as f32 * step + if folder { 8. } else { 15. }).min((width - 171.).max(0.));
         let badge_width = (width - indent - 125.).clamp(38., 64.);
         let drag = DragNode {
             id,
@@ -609,6 +663,8 @@ impl Workspace {
     }
 
     pub fn sidebar(&self, width: f32, p: Theme, cx: &Context<Self>) -> Div {
+        let filter = self.prefs.appearance.sidebar.filter;
+        let current = self.project_filter();
         let editing = self.tree_edit.as_ref();
         let mut entries = vec![];
         if let Some(edit) = editing
@@ -618,7 +674,12 @@ impl Workspace {
             entries.push(self.inline_name(edit, 4., p, cx).into_any_element());
         }
         for item in self.project_rows() {
-            let indent = (item.level as f32 * 23. + 6.).min(width - 164.);
+            let step = if self.prefs.appearance.dense {
+                16.
+            } else {
+                23.
+            };
+            let indent = (item.level as f32 * step + 6.).min(width - 164.);
             if let Some(edit) = editing
                 && edit.rename == Some(item.node)
             {
@@ -720,15 +781,39 @@ impl Workspace {
                         .mt(px(22.))
                         .gap(px(8.))
                         .child(
-                            text(self.t("还没有项目", "No projects yet"), 13., p.sub)
-                                .font_weight(FontWeight::MEDIUM),
+                            text(
+                                match current {
+                                    ProjectFilter::Open => {
+                                        self.t("没有已开启的项目", "No open projects")
+                                    }
+                                    ProjectFilter::Pinned => {
+                                        self.t("没有已置顶的项目", "No pinned projects")
+                                    }
+                                    ProjectFilter::All => self.t("还没有项目", "No projects yet"),
+                                },
+                                13.,
+                                p.sub,
+                            )
+                            .font_weight(FontWeight::MEDIUM),
                         )
                         .child(
                             text(
-                                self.t(
-                                    "新建目录后，右击目录新增终端。",
-                                    "Create a folder, then right-click it to add a terminal.",
-                                ),
+                                if current == ProjectFilter::Pinned {
+                                    self.t(
+                                        "切换到“全部”，右击项目置顶。",
+                                        "Switch to All and right-click a project to pin it.",
+                                    )
+                                } else if current == ProjectFilter::Open {
+                                    self.t(
+                                        "切换到“全部”以打开终端。",
+                                        "Switch to All to open a terminal.",
+                                    )
+                                } else {
+                                    self.t(
+                                        "新建目录后，右击目录新增终端。",
+                                        "Create a folder, then right-click it to add a terminal.",
+                                    )
+                                },
                                 12.,
                                 p.muted,
                             )
@@ -770,6 +855,60 @@ impl Workspace {
             .border_r_1()
             .border_color(rgb(p.line))
             .child(heading)
+            .when(filter && editing.is_none(), |el| {
+                let opened = self
+                    .tabs
+                    .iter()
+                    .map(|t| t.project)
+                    .collect::<HashSet<_>>()
+                    .len();
+                let pinned = self.prefs.projects.iter().filter(|p| p.pinned).count();
+                let filters = [
+                    (
+                        ProjectFilter::All,
+                        self.t("全部", "All"),
+                        self.prefs.projects.len(),
+                    ),
+                    (ProjectFilter::Open, self.t("已开启", "Open"), opened),
+                    (ProjectFilter::Pinned, self.t("已置顶", "Pinned"), pinned),
+                ];
+                el.child(
+                    row()
+                        .flex_none()
+                        .mx(px(if self.prefs.appearance.dense { 8. } else { 10. }))
+                        .mb(px(7.))
+                        .children(filters.into_iter().map(|(kind, label, count)| {
+                            let selected = kind == current;
+                            let caption = format!("{label} {count}");
+                            row()
+                                .id(("tree-filter", kind as usize))
+                                .flex_1()
+                                .min_w_0()
+                                .h(px(28.))
+                                .rounded_md()
+                                .justify_center()
+                                .cursor_pointer()
+                                .when(selected, |e| e.bg(rgb(p.panel)))
+                                .when(!selected, |e| e.hover(move |s| s.bg(rgb(p.hover))))
+                                .when(width < 245. && !dragging, |e| {
+                                    e.tooltip(p.tip(caption.clone()))
+                                })
+                                .child(
+                                    text(caption, 11., if selected { p.accent } else { p.muted })
+                                        .min_w_0()
+                                        .truncate(),
+                                )
+                                .on_click(cx.listener(move |ui, _, _, cx| {
+                                    if ui.preferences.project_filter != kind {
+                                        ui.preferences.project_filter = kind;
+                                        ui.selected.clear();
+                                        ui.project_scroll.scroll_to_item(0);
+                                    }
+                                    cx.notify();
+                                }))
+                        })),
+                )
+            })
             .when(!self.selected.is_empty(), |el| {
                 el.child(
                     row()
@@ -808,13 +947,13 @@ impl Workspace {
         let hooks = self.prefs.appearance.local_hooks_enabled();
         let hook_tip = if hooks {
             self.t(
-                "Hook · 已开启本地终端事件通知",
-                "Hooks · Local terminal notifications on",
+                "Hook · 已开启终端或任务事件通知",
+                "Hooks · Terminal or task notifications on",
             )
         } else {
             self.t(
-                "Hook · 未开启本地终端事件通知",
-                "Hooks · Local terminal notifications off",
+                "Hook · 未开启终端或任务事件通知",
+                "Hooks · Terminal or task notifications off",
             )
         };
         let action = |id: &'static str, tip: &'static str| {
@@ -868,6 +1007,22 @@ impl Workspace {
                     .on_click(cx.listener(|ui,_,_,cx|ui.open_settings(cx)))
             )
     }
+}
+
+#[test]
+fn open_filter_prunes_empty_folders_but_keeps_collapsed_parents() {
+    let mut prefs = Settings::default();
+    let a = prefs.create_folder("Open".into(), None).unwrap();
+    prefs.create_folder("Empty".into(), None).unwrap();
+    let first = prefs.select("A".into());
+    let other = prefs.select("B".into());
+    prefs.move_node(first, Some(a), None).unwrap();
+    prefs.move_node(other, Some(a), None).unwrap();
+    prefs.folder_mut(a).unwrap().collapsed = true;
+    let visible = filtered_rows(&prefs, &HashSet::new(), Some(&HashSet::from([first])));
+    assert_eq!(visible.len(), 1);
+    assert_eq!((visible[0].node, visible[0].count), (a, 1));
+    assert_eq!(rows(&prefs, &HashSet::new()).len(), 2);
 }
 
 #[test]

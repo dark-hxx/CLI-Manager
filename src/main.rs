@@ -33,6 +33,10 @@ use workspace::Workspace;
 
 fn main() {
     let initial = std::env::args_os().nth(1).map(std::path::PathBuf::from);
+    if initial.as_deref() == Some(std::path::Path::new("--claude-statusline")) {
+        settings::statusline::handle();
+        return;
+    }
     if initial.as_deref() == Some(std::path::Path::new("--subagent-hook")) {
         subagents::bridge::handle();
         return;
