@@ -1,0 +1,547 @@
+//! 终端设置与实时预览。主题与运行中的网格共用解析，默认 Shell 和回滚量只影响新进程。
+mod fields;
+mod palette;
+mod preview;
+mod shells;
+
+use super::{Appearance, Section};
+use crate::{
+    editor::tool_icon,
+    find::Line,
+    model::Tool,
+    style::*,
+    workspace::{Page, Workspace},
+};
+use gpui::{Div, FontWeight, div, prelude::*, px, rgb};
+pub(crate) use palette::TerminalPalette;
+use palette::{Group, PRESETS, Preset};
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct TerminalStyle {
+    preset: Option<String>,
+    follow: bool,
+    foreground: Option<u32>,
+    background: Option<u32>,
+    cursor: Option<u32>,
+    pub(crate) tab_hover: bool,
+    pub(crate) scrollback: usize,
+    pub(super) expanded: [bool; 3],
+}
+
+impl Default for TerminalStyle {
+    fn default() -> Self {
+        Self {
+            preset: None,
+            follow: false,
+            foreground: None,
+            background: None,
+            cursor: None,
+            tab_hover: true,
+            scrollback: 6000,
+            expanded: [true, false, true],
+        }
+    }
+}
+
+impl TerminalStyle {
+    pub(super) fn valid(&self) -> bool {
+        (1000..=50000).contains(&self.scrollback)
+            && self
+                .preset
+                .as_ref()
+                .is_none_or(|name| PRESETS.iter().any(|t| t.name == *name))
+            && [self.foreground, self.cursor, self.background]
+                .into_iter()
+                .flatten()
+                .all(|v| v <= 0xffffff)
+    }
+}
+
+#[test]
+fn legacy_background_and_terminal_defaults_survive_v7() {
+    for (i, expected) in [crate::terminal::BG, 0x0d1117, 0x16141e, 0x002b36]
+        .into_iter()
+        .enumerate()
+    {
+        let mut a: Appearance = serde_json::from_value(serde_json::json!({"palette":i})).unwrap();
+        assert_eq!(a.background(true), expected);
+        assert_eq!(
+            a.terminal_palette(false).ansi,
+            std::array::from_fn(crate::terminal::indexed)
+        );
+        assert_eq!(a.scrollback(), 6000);
+        a.terminal.scrollback = 50000;
+        assert_eq!(a.scrollback(), 50000);
+        a.low_memory = true;
+        assert_eq!(a.scrollback(), 1000);
+        a.terminal.scrollback = 50001;
+        assert!(!a.valid());
+    }
+}
+
+#[test]
+fn named_presets_and_overrides_survive_reload_and_follow_appearance() {
+    let mut names = std::collections::HashSet::new();
+    let mut a = Appearance::default();
+    for item in PRESETS {
+        assert!(names.insert(item.name));
+        a.terminal.preset = Some(item.name.to_string());
+        let loaded: Appearance = serde_json::from_slice(&serde_json::to_vec(&a).unwrap()).unwrap();
+        assert!(loaded.valid());
+        assert_eq!(
+            loaded.terminal_palette(!item.light).ansi,
+            item.palette().ansi
+        );
+        assert_eq!(loaded.background(!item.light), item.background);
+    }
+    a.terminal.follow = true;
+    assert_ne!(a.background(true), a.background(false));
+    a.terminal.foreground = Some(0xabcdef);
+    assert_eq!(a.terminal_palette(false).foreground, 0xabcdef);
+    a.terminal.foreground = Some(0x1000000);
+    assert!(!a.valid());
+}
+
+#[derive(Default)]
+pub(crate) struct EditState {
+    field: Option<fields::Field>,
+    filter: Line,
+    draft: Line,
+    shells: Vec<(Tool, bool)>,
+    pub(super) shell_scroll: gpui::ScrollHandle,
+    shell_name: Line,
+    shell_path: Line,
+    shell_error: Option<String>,
+    checking: Option<Arc<()>>,
+    removing: Option<Tool>,
+    scanning: Option<Arc<()>>,
+    scrollback_drag: Option<(f32, usize)>,
+}
+
+impl Workspace {
+    fn edit_style(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut TerminalStyle)) {
+        if self.provider_writable(cx) {
+            edit(&mut self.prefs.appearance.terminal);
+            self.save();
+            cx.notify();
+        }
+    }
+
+    fn term_section(
+        &self,
+        index: usize,
+        title: &'static str,
+        body: impl FnOnce() -> Div,
+        p: Theme,
+        cx: &Context<Self>,
+    ) -> Div {
+        let open = self.prefs.appearance.terminal.expanded[index];
+        col()
+            .gap(px(7.))
+            .flex_none()
+            .child(
+                row()
+                    .id(("terminal-section", index))
+                    .cursor_pointer()
+                    .gap(px(7.))
+                    .h(px(25.))
+                    .child(icon(if open { DOWN } else { CHEVRON }, 14., p.muted))
+                    .child(text(title, 13., p.sub).font_weight(FontWeight::SEMIBOLD))
+                    .on_click(cx.listener(move |ui, _, _, cx| {
+                        if index == 0 {
+                            ui.catalog.shell_choice = None;
+                        }
+                        if index == 1 {
+                            let edit = &mut ui.preferences.terminal_edit;
+                            edit.removing = None;
+                            edit.checking = None;
+                            if !open && edit.shells.is_empty() && edit.scanning.is_none() {
+                                ui.scan_shells(cx);
+                            }
+                        }
+                        ui.edit_style(cx, |s| s.expanded[index] = !open);
+                    })),
+            )
+            .when(open, |el| {
+                el.child(
+                    body()
+                        .flex_none()
+                        .rounded_lg()
+                        .bg(rgb(p.panel))
+                        .border_1()
+                        .border_color(rgb(p.line))
+                        .px(px(15.)),
+                )
+            })
+    }
+
+    fn term_row(&self, label: &str, description: &str, p: Theme) -> Div {
+        row()
+            .gap(px(10.))
+            .flex_none()
+            .py(px(12.))
+            .border_b_1()
+            .border_color(rgb(p.line))
+            .child(
+                col()
+                    .gap(px(3.))
+                    .min_w_0()
+                    .flex_1()
+                    .child(text(label, 13., p.text).font_weight(FontWeight::MEDIUM))
+                    .when(!description.is_empty(), |el| {
+                        el.child(text(description, 12., p.muted).line_height(gpui::rems(17. / 16.)))
+                    }),
+            )
+    }
+
+    fn behavior(&self, p: Theme, cx: &Context<Self>) -> Div {
+        let hover = self.prefs.appearance.terminal.tab_hover;
+        col()
+            .child(
+                self.term_row(
+                    self.t("终端字体大小", "Terminal font size"),
+                    self.t(
+                        "仅影响内置终端，不改变应用界面字体。",
+                        "Built-in terminals only; the app font is not affected.",
+                    ),
+                    p,
+                )
+                .child(self.font_size_control(true, p, cx)),
+            )
+            .child(self.scrollback_control(p, cx))
+            .child(
+                self.term_row(
+                    self.t("终端字体族", "Terminal font family"),
+                    self.t(
+                        "建议使用等宽字体，以保持列对齐。",
+                        "Choose a monospace font for column alignment.",
+                    ),
+                    p,
+                )
+                .child(self.font_dropdown(true, p, cx)),
+            )
+            .children(
+                [
+                    fields::Field::Foreground,
+                    fields::Field::Cursor,
+                    fields::Field::Background,
+                ]
+                .map(|f| self.color_control(f, p, cx)),
+            )
+            .child(
+                self.term_row(
+                    self.t("默认 Shell", "Default shell"),
+                    self.t(
+                        "项目指定的 Shell 优先；只应用到新标签。",
+                        "Applies to new tabs unless the project specifies a shell.",
+                    ),
+                    p,
+                )
+                .child(self.default_shell_picker(p, cx)),
+            )
+            .child(
+                self.term_row(
+                    self.t("标签悬停信息", "Tab hover details"),
+                    self.t(
+                        "指向标签时查看项目和会话信息。",
+                        "Show project and session details when hovering a tab.",
+                    ),
+                    p,
+                )
+                .border_b_0()
+                .child(self.preference_switch(
+                    "tab-hover-setting",
+                    hover,
+                    p,
+                    move |ui, _| {
+                        ui.prefs.appearance.terminal.tab_hover = !hover;
+                    },
+                    cx,
+                )),
+            )
+    }
+
+    fn preset_label(&self, item: &Preset) -> &'static str {
+        let zh = match item.name {
+            "Code Midnight" => "Code 深空",
+            "Code Daylight" => "Code 晴昼",
+            "Nord Frost" => "Nord 极夜",
+            "Nord Snow" => "Nord 雪原",
+            "Rosé Moon" => "Rosé 松月",
+            "Rosé Dawn" => "Rosé 晨曦",
+            _ => item.name,
+        };
+        self.t(zh, item.name)
+    }
+
+    fn theme_card(
+        &self,
+        item: &'static Preset,
+        index: usize,
+        selected: bool,
+        p: Theme,
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let palette = item.palette();
+        let colors = [
+            item.background,
+            item.foreground,
+            palette.ansi[1],
+            palette.ansi[2],
+            palette.ansi[4],
+            palette.ansi[6],
+        ];
+        col()
+            .id(("term-preset", index))
+            .min_w_0()
+            .gap(px(7.))
+            .p(px(9.))
+            .cursor_pointer()
+            .rounded_lg()
+            .border_1()
+            .bg(rgb(if selected { p.active } else { p.rail }))
+            .border_color(rgb(if selected { p.primary } else { p.line }))
+            .hover(move |s| s.border_color(rgb(p.accent)))
+            .child(
+                row()
+                    .h(px(32.))
+                    .rounded_md()
+                    .px(px(8.))
+                    .gap(px(6.))
+                    .bg(rgb(item.background))
+                    .font_family("Consolas")
+                    .child(text("❯", 13., palette.ansi[2]))
+                    .child(text("cli", 13., item.foreground))
+                    .child(text("main", 13., palette.ansi[6])),
+            )
+            .child(
+                row()
+                    .gap(px(4.))
+                    .child(
+                        text(self.preset_label(item), 13., p.text)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .min_w_0()
+                            .flex_1()
+                            .truncate(),
+                    )
+                    .when(selected, |el| {
+                        el.child(
+                            row()
+                                .size(px(16.))
+                                .rounded_full()
+                                .justify_center()
+                                .bg(rgb(p.primary))
+                                .child(icon(CHECK, 11., p.on_primary)),
+                        )
+                    }),
+            )
+            .child(row().gap(px(4.)).children(colors.map(|color| {
+                div()
+                    .size(px(14.))
+                    .rounded(px(4.))
+                    .bg(rgb(color))
+                    .border_1()
+                    .border_color(rgb(p.line))
+            })))
+            .tooltip(p.tip(item.name))
+            .on_click(cx.listener(move |ui, _, _, cx| ui.select_theme(Some(item.name), cx)))
+    }
+
+    fn select_theme(&mut self, preset: Option<&'static str>, cx: &mut Context<Self>) {
+        self.edit_style(cx, |style| {
+            style.follow = preset.is_none();
+            style.preset = preset.map(str::to_owned);
+        });
+    }
+
+    fn theme_library(&self, width: f32, wide: bool, p: Theme, cx: &Context<Self>) -> Div {
+        let a = &self.prefs.appearance;
+        let selected = a.terminal_preset(self.prefs.light);
+        let light = selected.light;
+        let follow = a.terminal.follow;
+        let query = self
+            .preferences
+            .terminal_edit
+            .filter
+            .query
+            .trim()
+            .to_lowercase()
+            .replace('é', "e");
+        let modes = [
+            (Some(true), self.t("浅色", "Light")),
+            (Some(false), self.t("深色", "Dark")),
+            (None, self.t("跟随应用", "Follow app")),
+        ];
+        let controls =
+            row()
+                .flex_none()
+                .gap(px(10.))
+                .justify_between()
+                .child(
+                    row()
+                        .rounded_lg()
+                        .p(px(3.))
+                        .gap(px(2.))
+                        .bg(rgb(p.bg))
+                        .children(modes.into_iter().enumerate().map(|(i, (mode, label))| {
+                            let current = if follow {
+                                mode.is_none()
+                            } else {
+                                mode == Some(light)
+                            };
+                            p.button(("term-tone", i), label)
+                                .px(px(9.))
+                                .h(px(28.))
+                                .text_size(px(12.))
+                                .bg(rgb(if current { p.active } else { p.bg }))
+                                .text_color(rgb(if current { p.accent } else { p.sub }))
+                                .border_color(rgb(if current { p.primary } else { p.bg }))
+                                .on_click(cx.listener(move |ui, _, _, cx| {
+                                    if !current {
+                                        let name = mode.map(|light| {
+                                            if light { "Code Daylight" } else { "One Dark" }
+                                        });
+                                        ui.select_theme(name, cx);
+                                    }
+                                }))
+                        })),
+                )
+                .child(self.theme_search(p, cx));
+        let mut body = col().py(px(13.)).gap(px(13.)).child(controls);
+        if !wide {
+            body = body.child(self.terminal_preview(false, p, cx));
+        }
+        let groups = [
+            (Group::Cool, self.t("冷色 · 蓝紫", "Cool · Blue & violet")),
+            (Group::Warm, self.t("暖色 · 复古", "Warm · Vintage")),
+            (Group::Nature, self.t("自然绿", "Nature green")),
+            (Group::Soft, self.t("粉紫 · 柔和", "Soft · Pink & violet")),
+            (
+                Group::Contrast,
+                self.t("经典高对比", "Classic high contrast"),
+            ),
+            (Group::Office, self.t("浅色办公", "Light office")),
+        ];
+        let mut count = 0;
+        let columns = (width / 180.).floor().clamp(2., 6.) as u16;
+        for (group, label) in groups {
+            let rows = PRESETS
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| {
+                    item.group == group
+                        && item.light == light
+                        && (!follow || item.name == selected.name)
+                        && (query.is_empty()
+                            || [item.name, self.preset_label(item)]
+                                .iter()
+                                .any(|s| s.to_lowercase().replace('é', "e").contains(&query)))
+                })
+                .collect::<Vec<_>>();
+            count += rows.len();
+            if rows.is_empty() {
+                continue;
+            }
+            let grid =
+                div()
+                    .grid()
+                    .grid_cols(columns)
+                    .gap(px(9.))
+                    .flex_none()
+                    .children(rows.into_iter().map(|(i, item)| {
+                        self.theme_card(item, i, item.name == selected.name, p, cx)
+                    }));
+            body = body.child(
+                col()
+                    .flex_none()
+                    .gap(px(7.))
+                    .child(text(label, 12., p.sub).font_weight(FontWeight::SEMIBOLD))
+                    .child(grid),
+            );
+        }
+        if count == 0 {
+            body = body.child(text(
+                self.t(
+                    "当前分组无匹配主题，请切换明暗或清空搜索。",
+                    "No matches. Try the other tone or clear the search.",
+                ),
+                13.,
+                p.muted,
+            ));
+        }
+        body
+    }
+
+    pub(super) fn terminal_settings(&self, p: Theme, width: f32, cx: &Context<Self>) -> Div {
+        let wide = width >= 1372.;
+        let available = width - 290. - if wide { 496. } else { 0. };
+        let heading = self
+            .settings_heading(
+                self.t("终端设置", "Terminal settings"),
+                self.t(
+                    "配置终端行为、Shell 类型与配色，预览字体和 ANSI 色彩。",
+                    "Choose shell, font and scrollback settings. Preview terminal and ANSI colors.",
+                ),
+                p,
+                cx,
+            )
+            .px(px(16.))
+            .pt(px(10.))
+            .pb(px(12.));
+        let controls = col()
+            .id("term-settings-body")
+            .overflow_y_scroll()
+            .min_h_0()
+            .min_w_0()
+            .flex_1()
+            .gap(px(16.))
+            .py(px(15.))
+            .child(self.term_section(
+                0,
+                self.t("终端行为", "Terminal behavior"),
+                || self.behavior(p, cx),
+                p,
+                cx,
+            ))
+            .child(self.term_section(
+                1,
+                self.t("Shell / 终端类型", "Shell / Terminal types"),
+                || self.shell_choices(p, cx),
+                p,
+                cx,
+            ))
+            .child(self.term_section(
+                2,
+                self.t("终端主题库", "Terminal theme library"),
+                || self.theme_library(available, wide, p, cx),
+                p,
+                cx,
+            ));
+        col().flex_1().min_h_0().min_w_0().child(heading).child(
+            row()
+                .px(px(16.))
+                .gap(px(16.))
+                .items_stretch()
+                .flex_1()
+                .min_h_0()
+                .child(controls)
+                .when(wide, |el| {
+                    el.child(
+                        col()
+                            .w(px(480.))
+                            .flex_none()
+                            .py(px(18.))
+                            .gap(px(10.))
+                            .child(
+                                text(self.t("终端预览", "Terminal preview"), 13., p.sub)
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            )
+                            .child(self.terminal_preview(true, p, cx)),
+                    )
+                }),
+        )
+    }
+}

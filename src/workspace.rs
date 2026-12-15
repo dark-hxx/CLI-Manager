@@ -1,0 +1,1225 @@
+mod restore;
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use crate::{
+    model::{self, Language, Layout, Panel, Project, Settings, Tool},
+    surface::Geometry,
+    terminal::Session,
+};
+use alacritty_terminal::{grid::Scroll, term::TermMode};
+use gpui::{
+    AppContext, Bounds, ClipboardItem, Context, FocusHandle, PathPromptOptions, Pixels,
+    ScrollHandle, Window,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Page {
+    Desk,
+    History,
+    Settings,
+}
+
+pub enum Confirm {
+    Close(u64),
+    Quit,
+    Remove(u64),
+    RemoveProvider(u64),
+    RemoveFolder(u64),
+    StopFolder(u64),
+    Clear,
+    Paste(u64, String),
+    AgentHooks(Box<crate::subagents::setup::Plan>),
+    ProviderDefault(Tool, Option<u64>),
+}
+
+pub enum Process {
+    Starting,
+    Failed(String),
+    Open(Session),
+}
+
+pub struct Tab {
+    pub id: u64,
+    pub project: u64,
+    pub provider: Option<String>,
+    pub tool: Tool,
+    pub ssh: Option<crate::connections::Host>,
+    pub(crate) resumed: bool,
+    pub process: Process,
+    pub geometry: Option<Geometry>,
+    pub unread: bool,
+}
+impl Tab {
+    pub fn live(&self) -> bool {
+        match &self.process {
+            Process::Starting => true,
+            Process::Open(s) => !s.done(),
+            Process::Failed(_) => false,
+        }
+    }
+    pub fn session(&self) -> Option<&Session> {
+        if let Process::Open(s) = &self.process {
+            Some(s)
+        } else {
+            None
+        }
+    }
+}
+
+// 一个写线程按序保存最新快照，不让频繁的字号调整或延迟写入覆盖新配置。
+struct Writer {
+    queue: async_channel::Sender<(u64, Settings, bool)>,
+    revision: u64,
+    completed: u64,
+    restoring: Option<Settings>,
+    provider_notice: Option<(u64, String)>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    _lock: std::fs::File,
+}
+impl Drop for Writer {
+    fn drop(&mut self) {
+        self.queue.close();
+        if let Some(worker) = self.thread.take() {
+            let _ = worker.join();
+        }
+    }
+}
+impl Writer {
+    fn new(file: PathBuf, lock: std::fs::File, cx: &mut Context<Workspace>) -> Self {
+        let (queue, reader) = async_channel::bounded::<(u64, Settings, bool)>(1);
+        let (errors, results) = async_channel::bounded(1);
+        let thread = std::thread::spawn(move || {
+            while let Ok((revision, snapshot, restore)) = reader.recv_blocking() {
+                let res = if restore {
+                    snapshot.restore_over(&file)
+                } else {
+                    snapshot.save(&file)
+                }
+                .err()
+                .map(|e| e.to_string());
+                let _ = errors.force_send((revision, res));
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            while let Ok((revision, result)) = results.recv().await {
+                if this
+                    .update(cx, |ui, cx| {
+                        if let Some(writer) = &mut ui.writer {
+                            writer.completed = revision;
+                            if let Some(replacement) = writer.restoring.take() {
+                                ui.finish_restore(replacement, result.is_none(), cx);
+                                return;
+                            }
+                        }
+                        if let Some(writer) = &mut ui.writer
+                            && writer
+                                .provider_notice
+                                .as_ref()
+                                .is_some_and(|(id, _)| revision >= *id)
+                            && let Some((_, msg)) = writer.provider_notice.take()
+                        {
+                            if result.is_none() {
+                                ui.show(msg, cx);
+                            } else {
+                                ui.show(
+                                    ui.t(
+                                        "写入失败，本次修改尚未保存；请检查配置目录后重试",
+                                        "Changes not saved. Check storage and retry.",
+                                    ),
+                                    cx,
+                                );
+                            }
+                        }
+                        if ui.storage_error != result {
+                            ui.storage_error = result;
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        Self {
+            queue,
+            revision: 0,
+            completed: 0,
+            restoring: None,
+            provider_notice: None,
+            thread: Some(thread),
+            _lock: lock,
+        }
+    }
+}
+
+pub struct Workspace {
+    pub prefs: Settings,
+    pub focus: FocusHandle,
+    pub page: Page,
+    pub section: crate::settings::Section,
+    pub tabs: Vec<Tab>,
+    pub confirm: Option<Confirm>,
+    pub message: Option<String>,
+    pub storage_error: Option<String>,
+    pub preedit: String,
+    pub find: Option<crate::find::Find>,
+    pub cursor: Option<Bounds<Pixels>>,
+    pub selecting: Option<u64>,
+    pub tab_scroll: ScrollHandle,
+    pub project_scroll: ScrollHandle,
+    pub compact: bool,
+    pub branch: Option<String>,
+    pub picking: bool,
+    writer: Option<Writer>,
+    pub files: crate::files::Files,
+    pub git: crate::git::GitPanel,
+    pub tree_edit: Option<crate::tree::TreeEdit>,
+    pub tree_drop: Option<crate::tree::DropHint>,
+    pub templates: crate::templates::Templates,
+    pub sessions: crate::session_history::Sessions,
+    pub(crate) agents: crate::subagents::Agents,
+    pub prices: crate::pricing::PriceEditor,
+    pub backups: crate::backup::Backups,
+    pub connection_editor: crate::connections::ConnectionEditor,
+    pub preferences: crate::settings::Preferences,
+    pub restoring: bool,
+    pub extensions: crate::extensions::Extensions,
+    pub catalog: crate::providers::Catalog,
+    pub menu: Option<crate::projects::Menu>,
+    pub editor: Option<crate::editor::Editor>,
+    pub selected: HashSet<u64>,
+    pub provider_tool: Tool,
+    pub history_filter: Option<u64>,
+    pub dragging: Option<crate::dock::Resize>,
+    layouts: HashMap<u64, Layout>,
+    next: u64,
+    pub(crate) request: u64,
+    notice: u64,
+}
+
+impl Workspace {
+    pub fn new(initial: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        let view = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            view.update(cx, |ui, cx| {
+                if ui.restoring || ui.agents.setup_busy || ui.extensions.publishing() {
+                    false
+                } else if ui.tabs.iter().any(Tab::live) || ui.files.has_unsaved(None) {
+                    ui.ask(Confirm::Quit, cx);
+                    false
+                } else {
+                    ui.agents.shutdown();
+                    true
+                }
+            })
+            .unwrap_or(true)
+        });
+        let loaded = model::config_file().and_then(|path| {
+            let lock = model::claim_writer(&path);
+            let prefs = Settings::load(&path)?;
+            Ok((path, prefs, lock))
+        });
+        let (prefs, writer, storage_error) = match loaded {
+            Ok((path, prefs, Ok(lock))) => (prefs, Some(Writer::new(path, lock, cx)), None),
+            Ok((_, prefs, Err(e))) => (prefs, None, Some(format!("workspace.lock: {e}"))),
+            Err(e) => (Settings::default(), None, Some(e.to_string())),
+        };
+        let mut ui = Self {
+            prefs,
+            focus,
+            writer,
+            storage_error,
+            page: Page::Desk,
+            section: Default::default(),
+            tabs: vec![],
+            layouts: HashMap::new(),
+            files: Default::default(),
+            git: Default::default(),
+            editor: None,
+            tree_edit: None,
+            tree_drop: None,
+            templates: Default::default(),
+            sessions: Default::default(),
+            agents: Default::default(),
+            prices: Default::default(),
+            backups: Default::default(),
+            connection_editor: Default::default(),
+            preferences: Default::default(),
+            restoring: false,
+            extensions: Default::default(),
+            catalog: Default::default(),
+            menu: None,
+            selected: HashSet::new(),
+            provider_tool: Tool::Codex,
+            history_filter: None,
+            dragging: None,
+            next: 1,
+            request: 0,
+            notice: 0,
+            confirm: None,
+            message: None,
+            cursor: None,
+            preedit: String::new(),
+            find: None,
+            selecting: None,
+            tab_scroll: ScrollHandle::new(),
+            project_scroll: ScrollHandle::new(),
+            compact: false,
+            branch: None,
+            picking: false,
+        };
+        ui.configure_appearance(window, cx);
+        if let Some(path) = initial {
+            ui.open_path(path, cx);
+        } else {
+            ui.reload_project(cx);
+        }
+        ui.start_stats(window, cx);
+        ui.start_daily_usage(window, cx);
+        ui.start_linked_estimates(window, cx);
+        ui
+    }
+    pub fn lang(&self) -> Language {
+        self.prefs.lang
+    }
+    pub fn t(&self, zh: &'static str, en: &'static str) -> &'static str {
+        self.lang().t(zh, en)
+    }
+    pub fn save(&mut self) {
+        if self.restoring {
+            return;
+        }
+        if let Some(writer) = &mut self.writer {
+            writer.revision += 1;
+            if writer
+                .queue
+                .force_send((writer.revision, self.prefs.clone(), false))
+                .is_err()
+            {
+                self.storage_error = Some(self.t("写入线程已停止", "Storage stopped").into());
+            }
+        }
+    }
+
+    pub(crate) fn provider_writable(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.writer.as_ref().is_none_or(|w| w.queue.is_closed()) {
+            self.show(
+                self.t(
+                    "工作区只读，请先关闭占用它的实例并重新打开",
+                    "Read-only workspace. Close the other instance and reopen.",
+                ),
+                cx,
+            );
+            return false;
+        }
+        true
+    }
+
+    // 写队列会合并快照；后续版本包含本次变更，也可以确认这次保存。
+    pub(crate) fn save_provider_change(&mut self, msg: String, cx: &mut Context<Self>) {
+        self.save();
+        if let Some(writer) = &mut self.writer {
+            writer.provider_notice = Some((writer.revision, msg));
+        }
+        self.show(self.t("正在保存…", "Saving…"), cx);
+    }
+    pub fn show(&mut self, msg: impl Into<String>, cx: &mut Context<Self>) {
+        self.message = Some(msg.into());
+        self.notice += 1;
+        let key = self.notice;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(5)).await;
+            let _ = this.update(cx, |ui, cx| {
+                if key == ui.notice {
+                    ui.message = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+    pub fn project_id(&self) -> Option<u64> {
+        self.prefs.last
+    }
+    pub fn project(&self) -> Option<&Project> {
+        self.prefs.project(self.project_id()?)
+    }
+    pub fn project_dir(&self) -> Option<&Path> {
+        self.project().map(|p| p.path.as_path())
+    }
+    pub fn project_shell(&self) -> Tool {
+        self.project()
+            .map_or(self.prefs.shell, |p| p.shell_or(self.prefs.shell))
+    }
+    pub fn default_tool(&self) -> Tool {
+        self.project()
+            .and_then(Project::default_app)
+            .unwrap_or_else(|| self.project_shell())
+    }
+
+    fn reload_project(&mut self, cx: &mut Context<Self>) {
+        self.branch = None;
+        if let Some(path) = self.project_dir().map(Path::to_owned) {
+            self.read_branch(path, cx);
+        }
+        self.reload_panel(cx);
+    }
+
+    pub(crate) fn reload_panel(&mut self, cx: &mut Context<Self>) {
+        match self.prefs.panel {
+            Some(Panel::Files) => {
+                self.load_files(cx);
+                self.load_git(cx);
+            }
+            Some(Panel::Git) => self.load_git(cx),
+            Some(Panel::Providers | Panel::Stats) | None => self.git = Default::default(),
+        }
+    }
+    pub fn current(&self) -> Option<&Layout> {
+        self.layouts.get(self.prefs.last.as_ref()?)
+    }
+    pub fn tab(&self, id: u64) -> Option<&Tab> {
+        self.tabs.iter().find(|t| t.id == id)
+    }
+    pub fn active(&self) -> Option<u64> {
+        if self.page != Page::Desk
+            || self.agents.reading
+            || self.confirm.is_some()
+            || self.editor.is_some()
+            || self.git.log_open()
+            || (self.prefs.panel == Some(Panel::Git) && self.git.reviewing())
+            || (self.prefs.panel == Some(Panel::Files) && self.files.editing())
+        {
+            return None;
+        }
+        self.current()?.focus
+    }
+    pub fn session(&self, id: u64) -> Option<&Session> {
+        self.tab(id)?.session()
+    }
+    pub fn here(&self) -> impl Iterator<Item = &Tab> {
+        self.tabs
+            .iter()
+            .filter(|t| Some(t.project) == self.prefs.last)
+    }
+    pub fn visible(&self, id: u64) -> bool {
+        self.page == Page::Desk
+            && self.confirm.is_none()
+            && self.editor.is_none()
+            && self.current().is_some_and(|l| l.visible(id))
+    }
+    pub fn reset_input(&mut self) {
+        self.preedit.clear();
+        self.find = None;
+        self.menu = None;
+        self.tree_edit = None;
+        self.tree_drop = None;
+        self.catalog.blur();
+        self.files.blur();
+        self.templates.blur();
+        self.prices.blur();
+        self.sessions.blur();
+        self.agents.reading = false;
+        self.agents.clear_history();
+        self.backups.blur();
+        self.extensions.blur();
+        self.connection_editor = Default::default();
+        self.preferences.recording = None;
+        self.preferences.searching_key = false;
+        self.preferences.dropdown = None;
+        self.preferences.controls.blur();
+        self.preferences.terminal_edit = Default::default();
+        self.git.blur();
+        self.editor = None;
+        self.dragging = None;
+        self.cursor = None;
+        self.selecting = None;
+    }
+    pub fn navigate(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.request += 1;
+        self.reset_input();
+        self.page = page;
+        if page == Page::Settings {
+            self.refresh_settings_section(cx);
+        }
+        self.history_filter = None;
+        for tab in &mut self.tabs {
+            if page == Page::Desk
+                && self.prefs.last == Some(tab.project)
+                && self
+                    .layouts
+                    .get(&tab.project)
+                    .is_some_and(|l| l.visible(tab.id))
+            {
+                tab.unread = false;
+            }
+        }
+        cx.notify();
+    }
+    pub fn pick(&mut self, cx: &mut Context<Self>) {
+        if self.picking {
+            return;
+        }
+        self.picking = true;
+        cx.notify();
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(self.t("打开项目", "Open project").into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let selected = rx.await;
+            let _ = this.update(cx, |ui, cx| {
+                ui.picking = false;
+                if ui.confirm.is_none() {
+                    match selected {
+                        Ok(Ok(Some(paths))) => {
+                            if let Some(p) = paths.into_iter().next() {
+                                ui.open_path(p, cx)
+                            }
+                        }
+                        Ok(Ok(None)) => {}
+                        _ => ui.show(ui.t("无法打开目录选择器", "Folder picker unavailable"), cx),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    pub fn open_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.request += 1;
+        let seq = self.request;
+        let check = cx.background_spawn(async move { model::project_path(&path) });
+        cx.spawn(async move |this, cx| {
+            let checked = check.await;
+            let _ = this.update(cx, |ui, cx| {
+                if ui.request != seq
+                    || ui.confirm.is_some()
+                    || ui.editor.is_some()
+                    || ui.menu.is_some()
+                {
+                    return;
+                }
+                match checked {
+                    Ok(dir) => {
+                        let id = ui.prefs.select(dir);
+                        ui.choose(id, cx);
+                        if ui.active().is_none() && ui.default_tool() != Tool::Ssh {
+                            ui.launch(ui.default_tool(), false, cx);
+                        }
+                    }
+                    Err(e) => ui.show(
+                        format!("{}: {e}", ui.t("目录不可用", "Folder unavailable")),
+                        cx,
+                    ),
+                }
+            });
+        })
+        .detach();
+    }
+    pub fn choose(&mut self, project: u64, cx: &mut Context<Self>) {
+        let Some(item) = self.prefs.project(project) else {
+            return;
+        };
+        if !item.pinned {
+            self.prefs.expand_ancestors(item.parent);
+        }
+        self.catalog.clear_target();
+        self.prefs.last = Some(project);
+        self.navigate(Page::Desk, cx);
+        if let Some(index) = self
+            .project_rows()
+            .iter()
+            .position(|row| row.id() == Some(project))
+        {
+            self.project_scroll.scroll_to_item(index);
+        }
+        self.reload_project(cx);
+        if let Some(id) = self.active() {
+            self.focus_tab(id, cx);
+        }
+        self.save();
+    }
+    pub fn read_branch(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.branch = None;
+        let dir = path.clone();
+        let task = cx.background_spawn(async move { git_head(&dir) });
+        cx.spawn(async move |this, cx| {
+            let label = task.await;
+            let _ = this.update(cx, |ui, cx| {
+                if ui.project_dir() == Some(path.as_path()) {
+                    ui.branch = label;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn focus_tab(&mut self, id: u64, cx: &mut Context<Self>) {
+        if !self.here().any(|t| t.id == id) {
+            return;
+        }
+        if self.active() != Some(id) || self.find.is_some() {
+            self.reset_input();
+        }
+        self.page = Page::Desk;
+        if let Some(project) = self.prefs.last {
+            self.layouts.entry(project).or_default().activate(id);
+        }
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+            tab.unread = false;
+        }
+        if let Some(idx) = self.tabs.iter().position(|t| t.id == id) {
+            self.tab_scroll.scroll_to_item(idx);
+        }
+        cx.notify();
+    }
+    pub fn cycle(&mut self, back: bool, cx: &mut Context<Self>) {
+        let count = self.tabs.len();
+        if count == 0 {
+            return;
+        }
+        let current = self
+            .tabs
+            .iter()
+            .position(|tab| Some(tab.id) == self.active());
+        let next = match (current, back) {
+            (Some(i), true) => (i + count - 1) % count,
+            (Some(i), false) => (i + 1) % count,
+            (None, true) => count - 1,
+            (None, false) => 0,
+        };
+        let (project, id) = (self.tabs[next].project, self.tabs[next].id);
+        if self.project_id() != Some(project) {
+            self.choose(project, cx);
+        }
+        self.focus_tab(id, cx);
+    }
+    pub fn split(&mut self, cx: &mut Context<Self>) {
+        if let Some(layout) = self.prefs.last.and_then(|id| self.layouts.get_mut(&id))
+            && layout.right.is_some()
+        {
+            layout.collapse();
+            cx.notify();
+        } else {
+            self.split_toward(false, cx)
+        }
+    }
+
+    pub fn split_toward(&mut self, vertical: bool, cx: &mut Context<Self>) {
+        let Some(project) = self.project_id() else {
+            return;
+        };
+        let layout = self.layouts.entry(project).or_default();
+        layout.vertical = vertical;
+        if layout.right.is_some() {
+            cx.notify();
+            return;
+        }
+        if layout.left.is_none() {
+            self.launch(self.default_tool(), false, cx);
+        }
+        if let Some(active) = self.active() {
+            let other = self
+                .here()
+                .find(|t| t.id != active && t.live())
+                .map(|t| t.id);
+            if let Some(id) = other {
+                if let Some(layout) = self
+                    .prefs
+                    .last
+                    .as_ref()
+                    .and_then(|p| self.layouts.get_mut(p))
+                {
+                    layout.right = Some(id);
+                }
+                self.focus_tab(id, cx);
+                return;
+            }
+        }
+        if self.active().is_some() {
+            self.launch(self.project_shell(), true, cx);
+        }
+    }
+    pub fn launch(&mut self, tool: Tool, split: bool, cx: &mut Context<Self>) {
+        let mut ssh = None;
+        if tool == Tool::Ssh {
+            ssh = self
+                .project()
+                .and_then(|item| item.ssh.as_deref())
+                .and_then(|name| self.prefs.connections.host(name))
+                .cloned();
+            if ssh.is_none() {
+                self.show(self.t("未选择 SSH 主机", "No SSH host selected"), cx);
+                return;
+            }
+        }
+        self.launch_terminal(tool, split, ssh, None, cx);
+    }
+
+    pub(crate) fn connect_host(&mut self, host: crate::connections::Host, cx: &mut Context<Self>) {
+        if self.project_id().is_none() {
+            self.show(
+                self.t(
+                    "请先选择终端所属的本地项目",
+                    "Choose a local project for this tab first",
+                ),
+                cx,
+            );
+            return;
+        }
+        self.launch_terminal(Tool::Ssh, false, Some(host), None, cx);
+    }
+
+    pub(crate) fn launch_resume(
+        &mut self,
+        project: u64,
+        resume: crate::session_history::Resume,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tabs.len() >= 32 {
+            self.show(
+                self.t("请先关闭部分标签", "Close a tab before resuming"),
+                cx,
+            );
+            return;
+        }
+        self.choose(project, cx);
+        self.launch_terminal(resume.tool, false, None, Some(resume), cx);
+    }
+
+    fn launch_terminal(
+        &mut self,
+        tool: Tool,
+        split: bool,
+        ssh: Option<crate::connections::Host>,
+        resume: Option<crate::session_history::Resume>,
+        cx: &mut Context<Self>,
+    ) {
+        if tool.is_shell() && !self.prefs.shell_enabled(tool) {
+            self.show(
+                self.t(
+                    "请先在终端设置中启用该 Shell",
+                    "Enable this shell in Terminal settings first",
+                ),
+                cx,
+            );
+            return;
+        }
+        let Some(project) = self.project_id() else {
+            self.new_project(None, cx);
+            return;
+        };
+        if self.tabs.len() >= 32 {
+            self.show(
+                self.t(
+                    "最多打开 32 个会话，请先关闭部分标签",
+                    "32 sessions open. Close a tab first.",
+                ),
+                cx,
+            );
+            return;
+        }
+        let id = self.next;
+        self.next += 1;
+        self.tabs.push(Tab {
+            id,
+            project,
+            provider: None,
+            ssh,
+            resumed: resume.is_some(),
+            tool,
+            process: Process::Starting,
+            geometry: None,
+            unread: false,
+        });
+        let layout = self.layouts.entry(project).or_default();
+        if split && layout.left.is_some() {
+            layout.right = Some(id);
+        }
+        self.focus_tab(id, cx);
+        self.spawn_in_tab(project, tool, id, resume, cx);
+    }
+
+    pub fn relaunch(&mut self, previous: u64, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == previous && !t.live()) else {
+            return;
+        };
+        if tab.tool.is_shell() && !self.prefs.shell_enabled(tab.tool) {
+            self.show(
+                self.t(
+                    "请先在终端设置中启用该 Shell",
+                    "Enable this shell in Terminal settings first",
+                ),
+                cx,
+            );
+            return;
+        }
+        if tab.resumed {
+            // 退出后记录与项目绑定都可能改变。重选时再次确认供应商，而非复用上次的会话 ID。
+            let project = tab.project;
+            self.open_sessions(Some(project), cx);
+            return;
+        }
+        let id = self.next;
+        self.next += 1;
+        self.agents.close(previous);
+        self.templates.drop_tab(previous);
+        tab.id = id;
+        tab.process = Process::Starting;
+        tab.geometry = None;
+        let project = tab.project;
+        let tool = tab.tool;
+        if let Some(layout) = self.layouts.get_mut(&project) {
+            layout.replace(previous, id);
+        }
+        self.focus_tab(id, cx);
+        self.spawn_in_tab(project, tool, id, None, cx);
+    }
+
+    fn spawn_in_tab(
+        &mut self,
+        project: u64,
+        tool: Tool,
+        id: u64,
+        resume: Option<crate::session_history::Resume>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(item) = self.prefs.project(project) else {
+            return;
+        };
+        let path = item.path.clone();
+        let profile = self.prefs.provider(item, tool);
+        // Capture the target now, never retarget a running child when the binding changes.
+        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
+            tab.provider = None;
+        }
+        let provider_name = profile.map(|p| p.name.clone());
+        let provider = profile.map(|p| crate::provider::LaunchProvider::capture(p, &self.prefs));
+        // 只对项目指定的 CLI 追加参数；手动启动其他工具不能继承错误的参数。
+        let lang = self.lang();
+        let agent_source = resume
+            .as_ref()
+            .and_then(crate::session_history::Resume::agent_source);
+        let agent_root = self.prefs.session_sources.get(tool).map(ToOwned::to_owned);
+        let home = self.prefs.session_sources.home(tool).map(ToOwned::to_owned);
+        let launch_home = home.clone();
+        let enable_hook = agent_root
+            .as_deref()
+            .is_some_and(|path| crate::session_history::native_source(tool, path, home.as_deref()));
+        let resume_ok = resume.as_ref().is_none_or(|r| r.matches(item, &self.prefs));
+        let args = if resume.is_none() && item.tool == Some(tool) && Tool::CLIS.contains(&tool) {
+            item.args.clone()
+        } else {
+            String::new()
+        };
+        let env = item.env.clone();
+        let ssh = self.tab(id).and_then(|tab| tab.ssh.clone());
+        let history = self.prefs.appearance.scrollback();
+        let connections = self.prefs.connections.for_project(item.proxy);
+        let status = self.prefs.appearance.status_line(tool);
+        let custom_shell = self
+            .prefs
+            .custom_shell(tool)
+            .map(|shell| shell.path.clone());
+        let launch = cx.background_spawn(async move {
+            if let Some(host) = ssh {
+                return Session::spawn_ssh(&path, host, history).map(|result| (result, None));
+            }
+            let bridge = enable_hook
+                .then(crate::subagents::bridge::Bridge::new)
+                .and_then(Result::ok);
+            let runtime = crate::terminal::Runtime {
+                home,
+                agent_key: bridge.as_ref().and_then(|b| b.key()),
+                lang,
+                custom_shell,
+                connections,
+                status,
+                history,
+            };
+            let args = match resume {
+                Some(request) => {
+                    anyhow::ensure!(
+                        resume_ok,
+                        lang.t(
+                            "目标配置已变更，请重选会话",
+                            "Project changed. Select the session again."
+                        )
+                    );
+                    request.arguments(tool, &env, runtime.home.as_deref(), lang)?
+                }
+                None => args,
+            };
+            Session::spawn_project(&path, tool, provider, &args, &env, runtime)
+                .map(|result| (result, bridge))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = launch.await;
+            let Ok(Some(rx)) = this.update(cx, |ui, cx| {
+                let index = ui.tabs.iter().position(|t| t.id == id)?;
+                let focused = ui.active() == Some(id);
+                let lang = ui.lang();
+                let tab = &mut ui.tabs[index];
+                cx.notify();
+                match result {
+                    Err(err) => {
+                        let hint = if tab.resumed {
+                            lang.t("无法续聊", "Cannot resume")
+                        } else if provider_name.is_some() {
+                            lang.t(
+                                "启动失败，请检查工具和供应商配置",
+                                "Check CLI and provider configuration",
+                            )
+                        } else {
+                            lang.t("无法启动，请检查目录和程序", "Check folder and executable")
+                        };
+                        tab.process = Process::Failed(format!("{hint}: {err}"));
+                        ui.hook_event(tool, crate::settings::Event::Failed, cx);
+                        None
+                    }
+                    Ok(((session, rx), bridge)) => {
+                        // 启动完成后供应商名会加宽标签，只为当前会话重新定位。
+                        if focused && provider_name.is_some() {
+                            ui.tab_scroll.scroll_to_item(index);
+                        }
+                        tab.provider = provider_name;
+                        tab.process = Process::Open(session);
+                        if tool != Tool::Ssh {
+                            ui.prefs.record(tab.project, tool);
+                            ui.save();
+                        }
+                        if agent_root.as_deref() == ui.prefs.session_sources.get(tool)
+                            && launch_home.as_deref() == ui.prefs.session_sources.home(tool)
+                        {
+                            if let Some(channel) = bridge {
+                                ui.listen_for_agents(id, tool, channel, cx);
+                            }
+                            if let Some(source) = agent_source {
+                                ui.watch_agents(id, source, false, cx);
+                            }
+                        }
+                        ui.hook_event(tool, crate::settings::Event::Started, cx);
+                        Some(rx)
+                    }
+                }
+            }) else {
+                return;
+            };
+            while rx.recv().await.is_ok() {
+                let follow = this.update(cx, |ui, cx| {
+                    let visible = ui.visible(id);
+                    let Some(tab) = ui.tabs.iter_mut().find(|t| t.id == id) else {
+                        return false;
+                    };
+                    let done = !tab.live();
+                    if visible || done || !tab.unread {
+                        cx.notify();
+                    }
+                    tab.unread = !visible;
+                    if done {
+                        let code = tab.session().and_then(Session::code);
+                        ui.templates.drop_tab(id);
+                        ui.agent_parent_exited(id);
+                        ui.hook_event(tool, crate::settings::Event::Exited(code), cx);
+                    }
+                    !done
+                });
+                if !matches!(follow, Ok(true)) {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
+            }
+        })
+        .detach();
+    }
+
+    pub fn ask(&mut self, action: Confirm, cx: &mut Context<Self>) {
+        self.request += 1;
+        // 取消退出后，正在编辑的文件必须仍是输入目标，不能把下一次按键发给终端。
+        if matches!(action, Confirm::Quit) && self.files.editing() && self.files.has_unsaved(None) {
+            self.preedit.clear();
+        } else {
+            self.reset_input();
+        }
+        if let Confirm::RemoveProvider(id) = action {
+            if !self.provider_writable(cx) {
+                return;
+            }
+            if self.prefs.provider_in_use(id) {
+                self.show(
+                    self.t(
+                        "仍在使用，请先解除项目绑定或工作区默认",
+                        "Remove project bindings or workspace default first",
+                    ),
+                    cx,
+                );
+                return;
+            }
+        }
+        self.confirm = Some(action);
+        cx.notify();
+    }
+    pub fn request_close(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.tab(id).is_some_and(Tab::live) {
+            self.ask(Confirm::Close(id), cx)
+        } else {
+            self.close_tab(id, cx)
+        }
+    }
+    pub fn close_tab(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.reset_input();
+        if let Some(i) = self.tabs.iter().position(|tab| tab.id == id) {
+            let tab = self.tabs.remove(i);
+            self.agents.close(tab.id);
+            self.templates.drop_tab(tab.id);
+            let fallback = self
+                .tabs
+                .iter()
+                .rev()
+                .find(|t| t.project == tab.project)
+                .map(|t| t.id);
+            if let Some(layout) = self.layouts.get_mut(&tab.project) {
+                layout.remove(id, fallback);
+            }
+            if let Some(next) = self.active() {
+                self.focus_tab(next, cx);
+            }
+        }
+        cx.notify();
+    }
+    pub fn answer(&mut self, yes: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let action = self.confirm.take();
+        cx.notify();
+        if !yes {
+            return;
+        }
+        match action {
+            Some(Confirm::Quit) => {
+                self.agents.shutdown();
+                window.remove_window()
+            }
+            Some(Confirm::Close(id)) => self.close_tab(id, cx),
+            Some(Confirm::Remove(id)) => {
+                let current = self.project_id() == Some(id);
+                for tab in self.tabs.iter().filter(|t| t.project == id) {
+                    self.agents.close(tab.id);
+                }
+                self.tabs.retain(|tab| tab.project != id);
+                self.templates.drop_project(id);
+                self.layouts.remove(&id);
+                self.selected.remove(&id);
+                self.catalog.clear_target();
+                self.files.discard_project(id);
+                self.prefs.remove(id);
+                if self.history_filter == Some(id) {
+                    self.history_filter = None;
+                }
+                if current {
+                    self.reload_project(cx);
+                }
+                self.save();
+            }
+            Some(Confirm::RemoveFolder(id)) => {
+                self.prefs.remove_folder(id);
+                self.save();
+            }
+            Some(Confirm::StopFolder(id)) => {
+                for tab in self.folder_sessions(id) {
+                    self.close_tab(tab, cx);
+                }
+            }
+            Some(Confirm::RemoveProvider(id)) => {
+                if self.provider_writable(cx) {
+                    if self.prefs.remove_provider(id) {
+                        self.save_provider_change(
+                            self.t("供应商已删除", "Provider removed").into(),
+                            cx,
+                        );
+                    } else {
+                        self.show(
+                            self.t(
+                                "供应商无法删除，请检查关联项目",
+                                "Cannot delete; check linked projects",
+                            ),
+                            cx,
+                        );
+                    }
+                }
+            }
+            Some(Confirm::ProviderDefault(tool, id)) => self.apply_provider_default(tool, id, cx),
+            Some(Confirm::AgentHooks(plan)) => self.apply_agent_hooks(*plan, cx),
+            Some(Confirm::Clear) => {
+                self.prefs
+                    .history
+                    .retain(|l| self.history_filter.is_some_and(|id| id != l.project));
+                self.save();
+            }
+            Some(Confirm::Paste(id, text)) if self.active() == Some(id) => {
+                self.paste_to(id, &text, cx)
+            }
+            _ => {}
+        }
+    }
+
+    pub fn zoom(&mut self, delta: i8, cx: &mut Context<Self>) {
+        self.prefs.font_size = if delta == 0 {
+            15
+        } else {
+            (self.prefs.font_size as i8 + delta).clamp(8, 32) as u8
+        };
+        self.save();
+        cx.notify();
+    }
+    pub fn copy(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = self
+            .active()
+            .and_then(|id| self.session(id))
+            .and_then(Session::selected)
+            .filter(|s| !s.is_empty())
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            self.show(self.t("已复制选区", "Selection copied"), cx);
+        } else {
+            self.show(self.t("请先拖选终端文本", "Select terminal text first"), cx);
+        }
+    }
+    pub fn paste(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            self.paste_text(text, cx);
+        }
+    }
+    pub fn paste_text(&mut self, text: String, cx: &mut Context<Self>) {
+        if let Some(editor) = &mut self.editor {
+            editor.insert(&text);
+            cx.notify();
+            return;
+        }
+        if self.menu.is_some() || self.confirm.is_some() {
+            return;
+        }
+        if let Some(draft) = &mut self.tree_edit {
+            draft.line.insert(&text, 80);
+            cx.notify();
+            return;
+        }
+        if let Some(find) = &mut self.find {
+            find.insert(&text);
+            cx.notify();
+            return;
+        }
+        if self.general_insert(&text, cx)
+            || self.terminal_theme_insert(&text, cx)
+            || self.preference_insert(&text)
+            || self.pricing_insert(&text)
+            || self.connection_insert(&text)
+            || self.extension_insert(&text)
+            || self.files_insert(&text)
+            || self.template_insert(&text)
+            || self.catalog_insert(&text)
+            || self.git.insert(&text)
+        {
+            cx.notify();
+            return;
+        }
+        let Some(id) = self.active() else {
+            return;
+        };
+        if text.len() > 1024 * 1024 {
+            self.show(self.t("粘贴上限为 1 MiB", "Paste limit: 1 MiB"), cx);
+        } else if text.contains(['\n', '\r']) {
+            self.ask(Confirm::Paste(id, text), cx);
+        } else {
+            self.paste_to(id, &text, cx);
+        }
+    }
+    fn paste_to(&mut self, id: u64, text: &str, cx: &mut Context<Self>) {
+        if let Some(session) = self.session(id) {
+            session.input(crate::keys::paste(text, session.mode()));
+            cx.notify();
+        }
+    }
+    pub fn scroll(&self, id: u64, delta: i32, cx: &mut Context<Self>) {
+        if let Some(session) = self.session(id) {
+            let mode = session.mode();
+            if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
+                let key = if delta > 0 { b'A' } else { b'B' };
+                let prefix = if mode.contains(TermMode::APP_CURSOR) {
+                    b'O'
+                } else {
+                    b'['
+                };
+                session.input([27, prefix, key].repeat(delta.unsigned_abs().min(10) as usize));
+            } else {
+                session.scroll(Scroll::Delta(delta));
+            }
+            cx.notify();
+        }
+    }
+}
+
+// 只读当前项目自身的 HEAD；兼容 .git 是文件的 linked worktree，不执行仓库脚本。
+fn git_head(dir: &Path) -> Option<String> {
+    use std::io::Read;
+    fn read(file: &Path) -> Option<String> {
+        let mut text = String::new();
+        std::fs::File::open(file)
+            .ok()?
+            .take(4096)
+            .read_to_string(&mut text)
+            .ok()?;
+        Some(text.trim().to_string())
+    }
+    let git = dir.join(".git");
+    let git = if git.is_file() {
+        dir.join(read(&git)?.strip_prefix("gitdir: ")?)
+    } else {
+        git
+    };
+    let head = read(&git.join("HEAD"))?;
+    if let Some(branch) = head.strip_prefix("ref: refs/heads/") {
+        Some(branch.to_owned())
+    } else if head.len() >= 8 && head.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(head[..8].to_string())
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_normal_and_linked_worktree_heads() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path();
+        let git = dir.join(".git");
+        std::fs::create_dir(&git)?;
+        std::fs::write(git.join("HEAD"), "ref: refs/heads/feature/中文\n")?;
+        assert_eq!(git_head(dir).as_deref(), Some("feature/中文"));
+        let linked = dir.join("checkout");
+        std::fs::create_dir(&linked)?;
+        std::fs::write(linked.join(".git"), "gitdir: ../.git\n")?;
+        std::fs::write(
+            git.join("HEAD"),
+            "0123456789abcdef0123456789abcdef01234567\n",
+        )?;
+        assert_eq!(git_head(&linked).as_deref(), Some("01234567"));
+        Ok(())
+    }
+}

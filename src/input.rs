@@ -1,0 +1,532 @@
+use std::{ops::Range, path::Path};
+
+use crate::{
+    keys,
+    model::{Language, Panel, Tool},
+    workspace::{Page, Workspace},
+};
+use alacritty_terminal::grid::Scroll;
+use gpui::{
+    Bounds, ClipboardItem, Context, EntityInputHandler, KeyDownEvent, MouseButton, MouseUpEvent,
+    NavigationDirection, Pixels, Point, UTF16Selection, Window,
+};
+
+fn mouse_tab_back(button: MouseButton, tabs: usize) -> Option<bool> {
+    match button {
+        MouseButton::Navigate(direction) if tabs >= 2 => {
+            Some(direction == NavigationDirection::Back)
+        }
+        _ => None,
+    }
+}
+
+fn ai_path(relative: &Path, folder: bool) -> Option<String> {
+    if relative
+        .components()
+        .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        return None;
+    }
+    let path = relative.to_str()?.replace('\\', "/");
+    let path = path.trim_matches('/');
+    let suffix = if folder && !path.is_empty() { "/" } else { "" };
+    Some(format!("@{path}{suffix}"))
+}
+
+impl Workspace {
+    pub(crate) fn mouse_tab_shortcut(
+        &mut self,
+        event: &MouseUpEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(back) = mouse_tab_back(event.button, self.tabs.len()) else {
+            return;
+        };
+        if self.restoring
+            || self.active().is_none()
+            || self.menu.is_some()
+            || self.tree_edit.is_some()
+            || self.find.is_some()
+            || !self.preedit.is_empty()
+            || self.selecting.is_some()
+            || self.dragging.is_some()
+            || self.picking
+            || cx.has_active_drag()
+        {
+            return;
+        }
+        self.cycle(back, cx);
+        cx.stop_propagation();
+    }
+
+    fn copy_ai_path_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        if self.page != Page::Desk
+            || self.prefs.panel != Some(Panel::Files)
+            || !self.files.editing()
+            || self
+                .prefs
+                .appearance
+                .shortcut_action(&event.keystroke, false)
+                != Some("copy-ai")
+        {
+            return false;
+        }
+        let Some((path, folder)) = self
+            .project_id()
+            .and_then(|id| self.files.shortcut_target(id))
+        else {
+            return false;
+        };
+        if !event.is_held {
+            if let Some(value) = ai_path(path, folder) {
+                cx.write_to_clipboard(ClipboardItem::new_string(value));
+                self.show(self.t("AI 路径已复制", "AI path copied"), cx);
+            } else {
+                self.show(self.t("无法复制此路径", "Cannot copy this path"), cx);
+            }
+        }
+        true
+    }
+
+    pub fn toggle_language(&mut self, cx: &mut Context<Self>) {
+        self.prefs.appearance.general.auto_language = false;
+        self.prefs.lang = match self.lang() {
+            Language::Chinese => Language::English,
+            Language::English => Language::Chinese,
+        };
+        self.message = None;
+        self.save();
+        cx.notify();
+    }
+    pub fn new_shell(&mut self, cx: &mut Context<Self>) {
+        if self.prefs.last.is_none() {
+            self.new_project(None, cx);
+        } else {
+            self.launch(self.project_shell(), false, cx);
+        }
+    }
+
+    fn configured_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let key = &event.keystroke;
+        let active = self.active();
+        let Some(action) = self.prefs.appearance.shortcut_action(key, active.is_some()) else {
+            return false;
+        };
+        if action == "copy-ai" {
+            return false;
+        }
+        let scroll = matches!(action, "up" | "down" | "top" | "bottom");
+        if event.is_held && !scroll {
+            return true;
+        }
+        match action {
+            "fullscreen" => window.toggle_fullscreen(),
+            "prev" | "next" if self.page == Page::Desk => {
+                // 原有 Alt + 方向键分屏焦点优先，不在一次按键中同时切换标签。
+                if key.modifiers.alt
+                    && matches!(key.key.as_str(), "left" | "right")
+                    && self
+                        .current()
+                        .is_some_and(|l| !l.vertical && l.right.is_some())
+                {
+                    return false;
+                }
+                self.cycle(action == "prev", cx);
+            }
+            "b" if self.page != Page::Settings => {
+                self.toggle_sidebar(window.viewport_size().width.into(), cx)
+            }
+            "h" => self.navigate(Page::History, cx),
+            "sessions" => self.open_sessions(self.project_id(), cx),
+            "templates" => {
+                self.navigate(Page::Settings, cx);
+                self.section = crate::settings::Section::Templates;
+            }
+            "e" | "g" | "p" => self.toggle_panel(
+                match action {
+                    "e" => Panel::Files,
+                    "g" => Panel::Git,
+                    _ => Panel::Providers,
+                },
+                cx,
+            ),
+            "t" => self.new_shell(cx),
+            "d" if active.is_some() => self.split(cx),
+            "w" if let Some(id) = active => self.request_close(id, cx),
+            "c" if active.is_some() => self.copy(cx),
+            "f" if active.is_some() => self.open_find(cx),
+            "v" if active.is_some() => self.paste(cx),
+            _ if scroll => {
+                let Some(session) = active.and_then(|id| self.session(id)) else {
+                    return false;
+                };
+                if session
+                    .mode()
+                    .contains(alacritty_terminal::term::TermMode::ALT_SCREEN)
+                {
+                    return false;
+                }
+                session.scroll(match action {
+                    "up" => Scroll::PageUp,
+                    "down" => Scroll::PageDown,
+                    "top" => Scroll::Top,
+                    _ => Scroll::Bottom,
+                });
+                cx.notify();
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    pub fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.restoring {
+            cx.stop_propagation();
+            return;
+        }
+        let key = &event.keystroke;
+        let name = key.key.as_str();
+        let m = key.modifiers;
+        if self.confirm.is_some() {
+            if !event.is_held && matches!(name, "enter" | "escape") {
+                self.answer(name == "enter", window, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if event.prefer_character_input
+            || !self.preedit.is_empty()
+            || m.platform
+            || (m.alt && matches!(name, "f4" | "space" | "tab"))
+        {
+            return;
+        }
+        if name == "escape" && cx.stop_active_drag(window) {
+            self.tree_drop = None;
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        if self.menu.is_some() {
+            self.menu_key(name, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if self.find.is_some() || self.editor.is_some() || self.tree_edit.is_some() {
+            // Windows only calls TranslateMessage for unhandled keydowns.
+            if m.control
+                || (self.editor.is_some() && matches!(name, "up" | "down" | "f4"))
+                || matches!(
+                    name,
+                    "enter"
+                        | "escape"
+                        | "backspace"
+                        | "delete"
+                        | "left"
+                        | "right"
+                        | "home"
+                        | "end"
+                        | "tab"
+                )
+            {
+                if self.tree_edit.is_some() {
+                    self.tree_key(key, cx);
+                } else if self.editor.is_some() {
+                    self.editor_key(key, cx);
+                } else {
+                    self.find_key(key, cx);
+                }
+                cx.stop_propagation();
+            }
+            return;
+        }
+        if self.agents.reading && self.page == Page::Desk && !m.control && !m.alt {
+            self.agent_read_key(name, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if self.general_key(key, cx) || self.terminal_theme_key(key, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if self.preferences.dropdown.is_some() && matches!(name, "escape" | "tab") {
+            self.preferences.dropdown = None;
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        if self.preference_key(key, cx)
+            || self.backup_key(key, cx)
+            || self.pricing_key(key, cx)
+            || self.sessions_key(key, cx)
+            || self.connection_key(key, cx)
+            || self.extension_key(key, cx)
+            || self.copy_ai_path_key(event, cx)
+            || self.files_key(key, cx)
+            || self.template_key(key, cx)
+            || self.catalog_key(key, cx)
+            || self.git_key(key, cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
+        if self.configured_key(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if m.control && !m.alt {
+            let handled = match (m.shift, name) {
+                (false, "o") => {
+                    self.pick(cx);
+                    true
+                }
+                (false, ",") => {
+                    self.open_settings(cx);
+                    true
+                }
+                (_, "tab") => {
+                    self.cycle(m.shift, cx);
+                    true
+                }
+                (_, "=" | "+") => {
+                    self.zoom(1, cx);
+                    true
+                }
+                (_, "-") => {
+                    self.zoom(-1, cx);
+                    true
+                }
+                (false, "0") => {
+                    self.zoom(0, cx);
+                    true
+                }
+                (false, "v") if self.active().is_some() => {
+                    self.paste(cx);
+                    true
+                }
+                (false, n) if n.len() == 1 && matches!(n.as_bytes()[0], b'1'..=b'9') => {
+                    let idx = (n.as_bytes()[0] - b'1') as usize;
+                    if let Some(id) = self
+                        .project_rows()
+                        .iter()
+                        .filter_map(|row| row.id())
+                        .nth(idx)
+                    {
+                        self.choose(id, cx);
+                    }
+                    true
+                }
+                (true, "1" | "2") | (_, "!" | "@") if self.prefs.last.is_some() => {
+                    if !event.is_held {
+                        self.launch(
+                            if matches!(name, "1" | "!") {
+                                Tool::Codex
+                            } else {
+                                Tool::Claude
+                            },
+                            false,
+                            cx,
+                        );
+                    }
+                    true
+                }
+                _ => false,
+            };
+            if handled {
+                cx.stop_propagation();
+                return;
+            }
+        }
+        if name == "escape" && self.page != Page::Desk {
+            if self.page == Page::Settings {
+                self.leave_settings_for(None, cx);
+            } else {
+                self.navigate(Page::Desk, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
+        let Some(id) = self.active() else {
+            return;
+        };
+        if m.alt
+            && !m.control
+            && let Some(layout) = self.current()
+            && (if layout.vertical {
+                matches!(name, "up" | "down")
+            } else {
+                matches!(name, "left" | "right")
+            })
+            && let Some(right) = layout.right
+            && let Some(left) = layout.left
+        {
+            self.focus_tab(
+                if matches!(name, "left" | "up") {
+                    left
+                } else {
+                    right
+                },
+                cx,
+            );
+            cx.stop_propagation();
+            return;
+        }
+        if let Some(session) = self.session(id) {
+            let mode = session.mode();
+            if name == "enter"
+                && let Some(tab) = self.tab(id)
+                && let Some(bytes) = self.prefs.appearance.composer_newline(key, tab.tool, mode)
+            {
+                if !bytes.is_empty() {
+                    session.input(bytes.to_vec());
+                }
+            } else if let Some(bytes) = keys::encode(key, mode) {
+                session.input(bytes);
+            } else {
+                return;
+            }
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+}
+
+// Windows 的 WM_CHAR 和 IME 提交统一走此处；KeyDown 仅处理控制键，避免一个字符输入两次。
+impl EntityInputHandler for Workspace {
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        actual: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        let units: Vec<_> = self.preedit.encode_utf16().collect();
+        let start = range.start.min(units.len());
+        let end = range.end.clamp(start, units.len());
+        *actual = Some(start..end);
+        Some(String::from_utf16_lossy(&units[start..end]))
+    }
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let pos = self.preedit.encode_utf16().count();
+        Some(UTF16Selection {
+            range: pos..pos,
+            reversed: false,
+        })
+    }
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        (!self.preedit.is_empty()).then(|| 0..self.preedit.encode_utf16().count())
+    }
+    fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.preedit.clear();
+        window.notify_text_input_changed(&self.focus);
+        cx.notify();
+    }
+    fn paste(&mut self, item: ClipboardItem, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = item.text() {
+            self.paste_text(text, cx);
+        }
+    }
+    fn replace_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.restoring || self.menu.is_some() || self.confirm.is_some() {
+            return;
+        }
+        if let Some(draft) = &mut self.tree_edit {
+            draft.line.insert(text, 80);
+        } else if let Some(editor) = &mut self.editor {
+            editor.insert(text);
+        } else if let Some(find) = &mut self.find {
+            find.insert(text);
+        } else if !self.general_insert(text, cx)
+            && !self.terminal_theme_insert(text, cx)
+            && !self.preference_insert(text)
+            && !self.pricing_insert(text)
+            && !self.connection_insert(text)
+            && !self.extension_insert(text)
+            && !self.files_insert(text)
+            && !self.template_insert(text)
+            && !self.catalog_insert(text)
+            && !self.git.insert(text)
+            && let Some(session) = self.active().and_then(|id| self.session(id))
+        {
+            session.input(text.as_bytes().to_vec());
+        }
+        self.unmark_text(window, cx);
+    }
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        text: &str,
+        _: Option<Range<usize>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.preedit = text.chars().filter(|c| !c.is_control()).collect();
+        window.notify_text_input_changed(&self.focus);
+        cx.notify();
+    }
+    fn bounds_for_range(
+        &mut self,
+        _: Range<usize>,
+        bounds: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        self.cursor.or(Some(bounds))
+    }
+    fn character_index_for_point(
+        &mut self,
+        _: Point<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_mouse_side_buttons_switch_multiple_tabs() {
+        let back = MouseButton::Navigate(NavigationDirection::Back);
+        let forward = MouseButton::Navigate(NavigationDirection::Forward);
+        assert_eq!(mouse_tab_back(back, 2), Some(true));
+        assert_eq!(mouse_tab_back(forward, 3), Some(false));
+        assert_eq!(mouse_tab_back(back, 1), None);
+        assert_eq!(mouse_tab_back(forward, 0), None);
+        assert_eq!(mouse_tab_back(MouseButton::Middle, 3), None);
+    }
+
+    #[test]
+    fn ai_path_contains_only_the_relative_file_or_folder() {
+        assert_eq!(ai_path(Path::new(""), true).as_deref(), Some("@"));
+        assert_eq!(
+            ai_path(Path::new(r"src\文件 a.rs"), false).as_deref(),
+            Some("@src/文件 a.rs")
+        );
+        assert_eq!(
+            ai_path(Path::new("src/gui"), true).as_deref(),
+            Some("@src/gui/")
+        );
+        assert_eq!(ai_path(Path::new("../secret"), false), None);
+        assert_eq!(ai_path(Path::new("/abs/path"), false), None);
+    }
+}

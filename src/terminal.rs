@@ -1,0 +1,620 @@
+use crate::model::{Language, Tool};
+use alacritty_terminal::{
+    Term,
+    event::{Event, EventListener, WindowSize},
+    event_loop::{EventLoop, EventLoopSender, Msg},
+    grid::{Dimensions, Scroll},
+    index::{Boundary, Column, Direction, Line, Point, Side},
+    selection::{Selection, SelectionType},
+    sync::FairMutex,
+    term::{Config, Osc52, TermMode, search::RegexSearch},
+    tty,
+    vte::ansi::Rgb,
+};
+use anyhow::{Result, ensure};
+use std::{
+    borrow::Cow,
+    collections::HashMap,
+    path::Path,
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, AtomicI64, Ordering},
+    },
+};
+
+mod launcher;
+mod options;
+pub(crate) use launcher::{check_shell_file, valid_shell_path, validate_target};
+pub(crate) use options::{parse_env, safe_argument, validate_launch};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Size {
+    pub cols: u16,
+    pub rows: u16,
+    pub width: u16,
+    pub height: u16,
+}
+
+impl Size {
+    pub const INITIAL: Self = Self {
+        cols: 96,
+        rows: 28,
+        width: 8,
+        height: 21,
+    };
+    fn window(self) -> WindowSize {
+        WindowSize {
+            num_lines: self.rows,
+            num_cols: self.cols,
+            cell_width: self.width,
+            cell_height: self.height,
+        }
+    }
+}
+impl Dimensions for Size {
+    fn columns(&self) -> usize {
+        self.cols as usize
+    }
+    fn screen_lines(&self) -> usize {
+        self.rows as usize
+    }
+    fn total_lines(&self) -> usize {
+        self.screen_lines()
+    }
+}
+
+const ANSI: [u32; 16] = [
+    0x19212e, 0xff838c, 0x83dfaa, 0xffd38b, 0x83b6ff, 0xca9cfe, 0x61d8d4, 0xdce4ed, 0x758298,
+    0xffa1aa, 0xa3edbc, 0xffe4a7, 0xa3caff, 0xdab8ff, 0x90ece2, 0xffffff,
+];
+pub const BG: u32 = 0x282c34;
+pub const FG: u32 = 0xe2e2e5;
+pub fn indexed(n: usize) -> u32 {
+    match n {
+        0..16 => ANSI[n],
+        16..232 => {
+            let id = n - 16;
+            let c = |i: usize| [0u32, 95, 135, 175, 215, 255][i % 6];
+            c(id / 36) << 16 | c(id / 6) << 8 | c(id)
+        }
+        232..256 => (8 + (n as u32 - 232) * 10) * 0x010101,
+        256 | 267 => FG,
+        257 | 268 => BG,
+        258 => 0x5ce0c4,
+        259..267 => ANSI[n - 259],
+        _ => FG,
+    }
+}
+
+struct Signals {
+    pulse: async_channel::Sender<()>,
+    sender: OnceLock<EventLoopSender>,
+    size: std::sync::Mutex<WindowSize>,
+    exited: AtomicBool,
+    exit_code: AtomicI64,
+}
+
+impl Signals {
+    fn reply(&self, text: String) {
+        if let Some(tx) = self.sender.get() {
+            let _ = tx.send(Msg::Input(Cow::Owned(text.into_bytes())));
+        }
+    }
+    fn wake(&self) {
+        // 队列只合并“需要重绘”通知，字节流由 PTY 线程按序直接解析到网格中。
+        let _ = self.pulse.try_send(());
+    }
+}
+
+#[derive(Clone)]
+pub struct Bridge(Arc<Signals>);
+impl EventListener for Bridge {
+    fn send_event(&self, event: Event) {
+        let s = &self.0;
+        match event {
+            Event::PtyWrite(text) => s.reply(text),
+            Event::TextAreaSizeRequest(format) => {
+                if let Ok(size) = s.size.lock() {
+                    s.reply(format(*size));
+                }
+            }
+            Event::ColorRequest(index, format) => {
+                let n = indexed(index);
+                s.reply(format(Rgb {
+                    r: (n >> 16) as u8,
+                    g: (n >> 8) as u8,
+                    b: n as u8,
+                }));
+            }
+            Event::ChildExit(status) => {
+                if let Some(code) = status.code() {
+                    s.exit_code.store(code as i64, Ordering::Release);
+                }
+            }
+            Event::Exit => {
+                s.exited.store(true, Ordering::Release);
+                s.wake();
+            }
+            Event::Wakeup => s.wake(),
+            _ => {}
+        }
+    }
+}
+
+pub struct Session {
+    pub term: Arc<FairMutex<Term<Bridge>>>,
+    signals: Arc<Signals>,
+    tx: EventLoopSender,
+    pub size: Size,
+}
+
+// 程序名仅来自固定选项。项目路径只传工作目录字段，不把用户路径拼入命令行。
+fn system_program(name: &str) -> String {
+    let system = std::env::var_os("SystemRoot")
+        .map(std::path::PathBuf::from)
+        .filter(|root| root.is_absolute())
+        .unwrap_or_else(|| "C:\\Windows".into())
+        .join("System32");
+    format!("\"{}\"", system.join(name).display())
+}
+
+// 和启动时使用同一套 System32 / PATH 规则。只探测程序，不启动进程或 WSL 发行版。
+pub(crate) fn available_shells(project: &Path) -> [bool; Tool::SHELLS.len()] {
+    Tool::SHELLS.map(|tool| {
+        let system = match tool {
+            Tool::PowerShell => "WindowsPowerShell\\v1.0\\powershell.exe",
+            Tool::Cmd => "cmd.exe",
+            Tool::Wsl => "wsl.exe",
+            _ => return launcher::shell(project, tool, None, &[]).is_ok(),
+        };
+        Path::new(system_program(system).trim_matches('"')).is_file()
+    })
+}
+
+pub struct Runtime {
+    pub agent_key: Option<String>,
+    pub home: Option<std::path::PathBuf>,
+    pub lang: Language,
+    pub custom_shell: Option<std::path::PathBuf>,
+    pub connections: crate::connections::Connections,
+    pub history: usize,
+    pub status: Option<String>,
+}
+
+impl Runtime {
+    fn configure(
+        &self,
+        tool: Tool,
+        args: &mut Vec<String>,
+        env: &mut HashMap<String, String>,
+    ) -> Result<()> {
+        if let Some(home) = &self.home {
+            crate::model::cli_home::apply_home(tool, home, env, self.lang)?;
+        }
+        self.connections.apply(tool, env)?;
+        if tool == Tool::Codex
+            && let Some(status) = &self.status
+        {
+            ensure!(
+                !args
+                    .iter()
+                    .any(|arg| arg.contains("tui.status_line") || arg.starts_with("tui=")),
+                "重复配置 Codex 状态行 / Duplicate Codex status line"
+            );
+            ensure!(options::safe_argument(status), "Invalid status line");
+            args.splice(0..0, ["-c".to_string(), status.clone()]);
+        }
+        Ok(())
+    }
+}
+
+impl Session {
+    pub fn spawn_ssh(
+        path: &Path,
+        host: crate::connections::Host,
+        history: usize,
+    ) -> Result<(Self, async_channel::Receiver<()>)> {
+        ensure!(
+            path.is_absolute() && path.is_dir(),
+            "Project directory unavailable"
+        );
+        let program = tty::Shell::new(system_program("OpenSSH\\ssh.exe"), host.args()?);
+        Self::start_with_snapshot(path, program, HashMap::new(), None, history)
+    }
+
+    // 调用方在后台执行；项目、程序和供应商文件的磁盘检查都不能在渲染线程进行。
+    pub fn spawn_project(
+        path: &Path,
+        tool: Tool,
+        provider: Option<crate::provider::LaunchProvider>,
+        args: &str,
+        env: &str,
+        runtime: Runtime,
+    ) -> Result<(Self, async_channel::Receiver<()>)> {
+        ensure!(
+            path.is_absolute() && path.is_dir(),
+            "Project directory unavailable"
+        );
+        let mut args = options::parse_args(args, runtime.lang).map_err(anyhow::Error::msg)?;
+        let mut env = options::parse_env(env, runtime.lang).map_err(anyhow::Error::msg)?;
+        if matches!(tool, Tool::CustomShell(_)) {
+            ensure!(
+                provider.is_none() && args.is_empty(),
+                "Unexpected shell arguments"
+            );
+            let Some(program) = runtime.custom_shell.as_deref() else {
+                anyhow::bail!(runtime.lang.t("未找到 Shell 配置", "Missing shell profile"))
+            };
+            let shell = launcher::custom_shell(path, program, runtime.lang)?;
+            return Self::start_with_snapshot(path, shell, env, None, runtime.history);
+        }
+        let plan = provider
+            .map(|p| p.prepare(tool, &mut args, &mut env))
+            .transpose()?
+            .unwrap_or_default();
+        runtime.configure(tool, &mut args, &mut env)?;
+        if let Some(channel) = runtime.agent_key
+            && matches!(tool, Tool::Codex | Tool::Claude)
+        {
+            env.insert(crate::subagents::bridge::KEY.into(), channel);
+        }
+        let program = launcher::shell(path, tool, plan.target.as_deref(), &args)?;
+        launcher::shell_env(tool, &mut env);
+        Self::start_with_snapshot(path, program, env, plan.snapshot, runtime.history)
+    }
+
+    #[cfg(test)]
+    fn start(
+        path: &Path,
+        program: tty::Shell,
+        env: HashMap<String, String>,
+    ) -> Result<(Self, async_channel::Receiver<()>)> {
+        Self::start_with_snapshot(path, program, env, None, 6000)
+    }
+
+    fn start_with_snapshot(
+        path: &Path,
+        program: tty::Shell,
+        mut env: HashMap<String, String>,
+        snapshot: Option<tempfile::NamedTempFile>,
+        history: usize,
+    ) -> Result<(Self, async_channel::Receiver<()>)> {
+        env.extend(
+            [
+                ("TERM", "xterm-256color"),
+                ("COLORTERM", "truecolor"),
+                ("TERM_PROGRAM", "FarDock"),
+                ("NoDefaultCurrentDirectoryInExePath", "1"),
+            ]
+            .map(|(k, v)| (k.to_string(), v.to_string())),
+        );
+        let mut options = tty::Options {
+            shell: Some(program),
+            working_directory: Some(path.to_path_buf()),
+            env,
+            drain_on_exit: true,
+            ..Default::default()
+        };
+        let size = Size::INITIAL;
+        let result = tty::new(&options, size.window(), 0);
+        for value in options.env.values_mut() {
+            zeroize::Zeroize::zeroize(value);
+        }
+        let pty = result?;
+        let (pulse, notices) = async_channel::bounded(1);
+        let signals = Arc::new(Signals {
+            pulse,
+            sender: OnceLock::new(),
+            size: std::sync::Mutex::new(size.window()),
+            exited: AtomicBool::new(false),
+            exit_code: AtomicI64::new(i64::MIN),
+        });
+        let listener = Bridge(signals.clone());
+        let config = Config {
+            scrolling_history: history,
+            kitty_keyboard: true,
+            osc52: Osc52::Disabled,
+            ..Default::default()
+        };
+        let term = Arc::new(FairMutex::new(Term::new(config, &size, listener.clone())));
+        let event_loop = EventLoop::new(term.clone(), listener, pty, options.drain_on_exit, false)?;
+        let tx = event_loop.channel();
+        let _ = signals.sender.set(tx.clone());
+        let reader = event_loop.spawn();
+        let end = signals.clone();
+        // 处理正常子进程退出之外的管道断开；不能在 GPUI 线程等待 ConPTY 关闭。
+        std::thread::spawn(move || {
+            let _ = reader.join();
+            drop(snapshot);
+            end.exited.store(true, Ordering::Release);
+            end.wake();
+        });
+        Ok((
+            Self {
+                term,
+                tx,
+                signals,
+                size,
+            },
+            notices,
+        ))
+    }
+
+    pub fn done(&self) -> bool {
+        self.signals.exited.load(Ordering::Acquire)
+    }
+    pub fn code(&self) -> Option<i32> {
+        i32::try_from(self.signals.exit_code.load(Ordering::Acquire)).ok()
+    }
+    pub fn mode(&self) -> TermMode {
+        *self.term.lock().mode()
+    }
+
+    pub fn input(&self, bytes: Vec<u8>) -> bool {
+        if self.done() || bytes.is_empty() {
+            return false;
+        }
+        {
+            let mut term = self.term.lock();
+            term.selection = None;
+            if term.grid().display_offset() != 0 {
+                term.scroll_display(Scroll::Bottom);
+            }
+        }
+        self.tx.send(Msg::Input(bytes.into())).is_ok()
+    }
+
+    pub fn resize(&mut self, size: Size) {
+        if size == self.size {
+            return;
+        }
+        self.size = size;
+        self.term.lock().resize(size);
+        if let Ok(mut metric) = self.signals.size.lock() {
+            *metric = size.window();
+        }
+        if !self.done() {
+            let _ = self.tx.send(Msg::Resize(size.window()));
+        }
+    }
+
+    pub fn scroll(&self, scroll: Scroll) {
+        self.term.lock().scroll_display(scroll);
+    }
+    pub fn selected(&self) -> Option<String> {
+        self.term.lock().selection_to_string()
+    }
+    pub fn find(&self, query: &str, newer: bool, repeat: bool) -> bool {
+        find_in_grid(&mut self.term.lock(), query, newer, repeat)
+    }
+
+    pub fn select(&self, col: usize, row: usize, side: Side, start: Option<SelectionType>) {
+        let mut term = self.term.lock();
+        let point = Point::new(
+            Line(row as i32 - term.grid().display_offset() as i32),
+            Column(col),
+        );
+        if let Some(kind) = start {
+            term.selection = Some(Selection::new(kind, point, side));
+        } else if let Some(sel) = &mut term.selection {
+            sel.update(point, side);
+        }
+    }
+
+    #[cfg(test)]
+    fn text(&self) -> String {
+        let term = self.term.lock();
+        term.bounds_to_string(
+            Point::new(term.topmost_line(), Column(0)),
+            Point::new(term.bottommost_line(), term.last_column()),
+        )
+    }
+}
+
+// 用网格原生搜索保留软换行和宽字符的坐标。只在用户提交时查找，不在每帧扫描历史。
+fn find_in_grid<T: EventListener>(
+    term: &mut Term<T>,
+    query: &str,
+    newer: bool,
+    repeat: bool,
+) -> bool {
+    let previous = term
+        .selection
+        .take()
+        .and_then(|s| s.to_range(term))
+        .filter(|_| repeat);
+    if query.is_empty() {
+        return false;
+    }
+    let Ok(mut regex) = RegexSearch::new(&regex_syntax::escape(query)) else {
+        return false;
+    };
+    let (origin, direction, side) = if newer {
+        let point = previous.map_or_else(
+            || Point::new(term.topmost_line(), Column(0)),
+            |range| range.end.add(term, Boundary::None, 1),
+        );
+        (point, Direction::Right, Side::Left)
+    } else {
+        let point = previous.map_or_else(
+            || Point::new(term.bottommost_line(), term.last_column()),
+            |range| range.start.sub(term, Boundary::None, 1),
+        );
+        (point, Direction::Left, Side::Right)
+    };
+    let Some(found) = term.search_next(&mut regex, origin, direction, side, None) else {
+        return false;
+    };
+    let mut selection = Selection::new(SelectionType::Simple, *found.start(), Side::Left);
+    selection.update(*found.end(), Side::Right);
+    term.scroll_to_point(*found.start());
+    term.selection = Some(selection);
+    true
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = self.tx.send(Msg::Shutdown);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alacritty_terminal::{event::VoidListener, vte::ansi::Processor};
+    #[test]
+    fn search_scrollback_wraps_and_treats_metacharacters_literally() {
+        let size = Size {
+            rows: 3,
+            ..Size::INITIAL
+        };
+        let mut term = Term::new(Config::default(), &size, VoidListener);
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut term, "中[1]\r\n2\r\n3\r\n4\r\n中[1]".as_bytes());
+        assert!(find_in_grid(&mut term, "中[1]", false, false));
+        assert_eq!(term.selection_to_string().as_deref(), Some("中[1]"));
+        assert_eq!(term.grid().display_offset(), 0);
+        assert!(find_in_grid(&mut term, "中[1]", false, true));
+        assert_eq!(term.grid().display_offset(), 2);
+        assert!(find_in_grid(&mut term, "中[1]", true, true));
+        assert_eq!(term.grid().display_offset(), 0);
+        assert!(find_in_grid(&mut term, "中[1]", true, true));
+        assert_eq!(term.grid().display_offset(), 2);
+        assert!(!find_in_grid(&mut term, ".*", false, false));
+        assert!(term.selection.is_none());
+    }
+
+    #[test]
+    fn split_utf8_ansi_and_wide_cells() {
+        let mut term = Term::new(Config::default(), &Size::INITIAL, VoidListener);
+        let mut parser: Processor = Processor::new();
+        for byte in "\x1b[31m中A\x1b[0m".as_bytes() {
+            parser.advance(&mut term, std::slice::from_ref(byte));
+        }
+        assert_eq!(term.grid()[Line(0)][Column(0)].c, '中');
+        assert_eq!(term.grid()[Line(0)][Column(2)].c, 'A');
+        assert_eq!(term.grid().cursor.point.column, Column(3));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn powershell_burst_preserves_order_with_one_unread_wakeup() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path().join("PS 中文");
+        std::fs::create_dir(&dir)?;
+        let program = tty::Shell::new(
+            system_program("WindowsPowerShell\\v1.0\\powershell.exe"),
+            ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
+             "[Console]::WriteLine($PWD.Path); 1..500 | ForEach-Object { [Console]::WriteLine('line:' + $_ + ';') }"]
+                .map(String::from).into(),
+        );
+        let (session, wakeups) = Session::start(&dir, program, HashMap::new())?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while !session.done() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+        assert_eq!(session.code(), Some(0));
+        assert_eq!(wakeups.len(), 1);
+        let output = session.text();
+        assert!(output.contains("PS 中文"));
+        let mut lines = output.lines().filter(|s| s.starts_with("line:"));
+        for n in 1..=500 {
+            assert_eq!(lines.next(), Some(format!("line:{n};").as_str()));
+        }
+        assert_eq!(lines.next(), None);
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn explicit_shell_uses_its_executable_and_rejects_cli_arguments() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let spawn = |args: &str, custom_shell| {
+            Session::spawn_project(
+                dir.path(),
+                Tool::CustomShell(7),
+                None,
+                args,
+                r#"{"FARDOCK_PREFERENCE_TEST":"custom-ok"}"#,
+                Runtime {
+                    agent_key: None,
+                    home: None,
+                    custom_shell,
+                    lang: Language::English,
+                    connections: Default::default(),
+                    status: None,
+                    history: 1000,
+                },
+            )
+        };
+        let cmd = std::path::PathBuf::from(system_program("cmd.exe").trim_matches('"'));
+        assert!(spawn("", None).is_err());
+        assert!(spawn("--help", Some(cmd.clone())).is_err());
+        let (session, _) = spawn("", Some(cmd))?;
+        assert!(session.input(b"@echo off\recho %FARDOCK_PREFERENCE_TEST%\r".to_vec()));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !session.text().contains("custom-ok") && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+        assert!(session.text().contains("custom-ok"));
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn real_conpty_routes_input_resizes_and_exits() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path().join("local 中文");
+        std::fs::create_dir(&dir)?;
+        let runtime = || Runtime {
+            agent_key: None,
+            home: None,
+            lang: Language::English,
+            custom_shell: None,
+            connections: Default::default(),
+            history: 6000,
+            status: None,
+        };
+        let (mut a, _) = Session::spawn_project(
+            &dir,
+            Tool::Cmd,
+            None,
+            "",
+            r#"{"FARDOCK_TEST_MODE":"test-local"}"#,
+            runtime(),
+        )?;
+        let (b, _) = Session::spawn_project(tmp.path(), Tool::Cmd, None, "", "", runtime())?;
+        a.resize(Size {
+            cols: 110,
+            rows: 30,
+            ..Size::INITIAL
+        });
+        assert!(a.input(
+            b"@echo off\rset /a 2000+59\recho %FARDOCK_TEST_MODE%\recho _A_%CD%\r".to_vec()
+        ));
+        assert!(b.input(b"@echo off\recho %FARDOCK_TEST_MODE%\recho _B_%CD%\r".to_vec()));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(12);
+        while !(a.text().contains("_A_") && a.text().contains("2059") && b.text().contains("_B_"))
+            && std::time::Instant::now() < until
+        {
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+        assert!(
+            a.text().contains("2059") && a.text().contains("local 中文"),
+            "{:?}",
+            a.text()
+        );
+        assert!(b.text().contains("_B_") && !b.text().contains("2059"));
+        assert!(a.text().contains("test-local") && !b.text().contains("test-local"));
+        assert!(!a.text().contains("_B_"));
+        assert_eq!(a.term.lock().columns(), 110);
+        assert!(a.input(b"exit 7\r".to_vec()));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !a.done() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+        assert!(a.done() && !b.done());
+        assert_eq!(a.code(), Some(7));
+        Ok(())
+    }
+}

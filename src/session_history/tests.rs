@@ -1,0 +1,309 @@
+use super::{
+    Sessions,
+    parse::parse,
+    reader::{self, Sources},
+};
+use crate::model::Tool;
+use serde_json::json;
+use std::fs;
+
+#[test]
+fn codex_only_projects_role_text_and_deduplicates_events() {
+    let data = r#"{"type":"session_meta","payload":{"cwd":"C:\\work","instructions":"hidden"}}
+{"type":"event_msg","payload":{"type":"user_message","message":"问题"}}
+{"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"internal"}]}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>not user</environment_context>"}]}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"问题"}]}}
+{"type":"response_item","payload":{"type":"function_call_output","output":"tool result"}}
+{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"答复"},{"type":"tool_use","text":"hidden"}]}}
+bad json"#;
+    let result = parse(Tool::Codex, data.as_bytes(), || true);
+    assert_eq!(result.turns.len(), 2);
+    assert!(result.turns[0].user);
+    assert_eq!(result.turns[0].text, "问题");
+    assert!(!result.turns[1].user);
+    assert_eq!(result.turns[1].text, "答复");
+    assert_eq!(result.malformed, 1);
+    let old = br#"{"type":"event_msg","payload":{"type":"agent_message","message":"fallback"}}"#;
+    assert_eq!(parse(Tool::Codex, old, || true).turns[0].text, "fallback");
+}
+
+#[test]
+fn claude_ignores_tool_results_thinking_and_sidechains() {
+    let data=br#"{"type":"user","message":{"role":"user","content":"hello"}}
+{"type":"user","isMeta":true,"message":{"role":"user","content":"hidden"}}
+{"type":"assistant","isSidechain":true,"message":{"role":"assistant","content":"hidden"}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":[{"type":"text","text":"hidden"}]}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"thinking","thinking":"hidden"},{"type":"text","text":"A"},{"type":"text","text":"B"}]}}"#;
+    let result = parse(Tool::Claude, data, || true);
+    assert_eq!(result.turns.len(), 2);
+    assert_eq!(result.turns[0].text, "hello");
+    assert_eq!(result.turns[1].text, "A\nB");
+    assert!(parse(Tool::Codex, data, || true).turns.is_empty());
+    let repeated = br#"{"type":"user","message":{"role":"user","content":"hello"}}
+"#
+    .repeat(150);
+    let bounded = parse(Tool::Claude, &repeated, || true);
+    assert_eq!(bounded.turns.len(), 120);
+    assert!(bounded.limited);
+}
+
+#[test]
+fn local_sources_are_opt_in_project_scoped_and_read_only() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("项目 sessions");
+    let logs = root.join("2026/12/14");
+    fs::create_dir_all(&logs)?;
+    let project = tmp.path().join("中文 project");
+    let file = logs.join("rollout-demo.jsonl");
+    let input = format!(
+        "{}\n{}\n",
+        json!({"type":"session_meta","payload":{"cwd":project}}),
+        json!({"type":"event_msg","payload":{"type":"user_message","message":"synthetic-only"}})
+    );
+    fs::write(&file, &input)?;
+    fs::write(logs.join("ignored.txt"), &input)?;
+    fs::write(logs.join("bad.jsonl"), b"not-json\n")?;
+    let mut sources = Sources::default();
+    assert!(reader::scan(&sources, None, || true).entries.is_empty());
+    sources.set(Tool::Codex, Some(root.clone()));
+    assert!(sources.valid());
+    assert!(!serde_json::to_string(&sources)?.contains("synthetic-only"));
+    assert!(reader::scan(&sources, None, || false).entries.is_empty());
+    let index = reader::scan(&sources, None, || true);
+    assert_eq!(index.entries.len(), 1);
+    assert_eq!(index.stats[0].skipped, 1);
+    assert!(
+        reader::scan(&sources, Some(tmp.path()), || true)
+            .entries
+            .is_empty()
+    );
+    let scoped = reader::scan(&sources, Some(&project), || true);
+    assert_eq!(scoped.entries.len(), 1);
+    assert_eq!(scoped.entries[0].id, index.entries[0].id);
+    let item = &index.entries[0];
+    assert_eq!(
+        reader::preview(item, || true)?.turns[0].text,
+        "synthetic-only"
+    );
+    sources.set(Tool::Codex, None);
+    assert!(sources.empty());
+    assert_eq!(fs::read_to_string(&file)?, input);
+    fs::write(&file, b"new")?;
+    assert!(reader::preview(item, || true).is_err());
+    sources.set(Tool::Codex, Some(root.join("missing")));
+    assert!(reader::scan(&sources, None, || true).stats[0].unavailable);
+    sources.set(Tool::Codex, Some("../outside".into()));
+    assert!(!sources.valid());
+    Ok(())
+}
+
+#[test]
+fn price_discovery_is_not_limited_to_the_recent_session_list() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let mut sources = Sources::default();
+    sources.set(Tool::Codex, Some(root.to_owned()));
+    for i in 0..81 {
+        let rows = [
+            json!({"type":"event_msg","payload":{"type":"user_message","message":"demo"}}),
+            json!({"type":"turn_context","payload":{"model":format!("model-{i}")}}),
+            json!({"type":"event_msg","payload":{"type":"token_count","info":{
+                "total_token_usage":{"input_tokens":12,"cached_input_tokens":4,"output_tokens":2}
+            }}}),
+        ];
+        fs::write(
+            root.join(format!("rollout-{i}.jsonl")),
+            rows.map(|row| row.to_string()).join("\n"),
+        )?;
+    }
+    let recent = reader::scan(&sources, None, || true);
+    assert_eq!(recent.entries.len(), 80);
+    assert!(recent.stats[0].limited);
+    let history = sources.price_history(|| true);
+    assert!(!history.partial);
+    assert_eq!(history.rows.len(), 81);
+    assert!(history.rows.values().all(|row| *row == [8, 2, 4, 0]));
+
+    let calls = std::cell::Cell::new(0);
+    let cancelled = sources.price_history(|| {
+        calls.set(calls.get() + 1);
+        calls.get() < 100
+    });
+    assert!(cancelled.partial && cancelled.rows.is_empty());
+    Ok(())
+}
+
+#[test]
+fn price_discovery_accepts_usage_without_preview_and_marks_skipped_files() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let mut sources = Sources::default();
+    sources.set(Tool::Claude, Some(root.to_owned()));
+    let row = json!({"type":"assistant","sessionId":"12345678-9abc-1234-8abc-112233445566",
+        "message":{"role":"assistant","model":"claude-demo","usage":{
+            "input_tokens":1,"output_tokens":2,"cache_read_input_tokens":3,"cache_creation_input_tokens":4
+        }}
+    }).to_string();
+    fs::write(root.join("a.jsonl"), &row)?;
+    assert!(reader::scan(&sources, None, || true).entries.is_empty());
+    let one = sources.price_history(|| true);
+    assert!(!one.partial);
+    assert_eq!(one.rows["claude-demo"], [1, 2, 3, 4]);
+    fs::write(root.join("copy.jsonl"), &row)?;
+    let duplicate = sources.price_history(|| true);
+    assert!(duplicate.partial);
+    assert_eq!(duplicate.rows, one.rows);
+    fs::File::create(root.join("copy.jsonl"))?.set_len(25 * 1024 * 1024)?;
+    let large = sources.price_history(|| true);
+    assert!(large.partial);
+    assert_eq!(large.rows, one.rows);
+    Ok(())
+}
+
+#[test]
+fn grouped_codex_descendants_are_read_only_and_still_counted() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let mut sources = Sources::default();
+    sources.set(Tool::Codex, Some(root.to_owned()));
+    let main = "12345678-abcd-4000-8181-0123456789ab";
+    let child = "12345678-abcd-4000-8181-0123456789ac";
+    let nested = "12345678-abcd-4000-8181-0123456789ad";
+    let file = |id: &str| root.join(format!("rollout-{id}.jsonl"));
+    for (id, parent) in [(main, None), (child, Some(main)), (nested, Some(child))] {
+        let mut meta = json!({"id":id,"cwd":root});
+        if let Some(parent) = parent {
+            meta["source"] = json!({"subagent":{"thread_spawn":{"parent_thread_id":parent}}});
+        }
+        let body=[
+            json!({"type":"session_meta","payload":meta}),
+            json!({"type":"event_msg","payload":{"type":"user_message","message":"fixture"}}),
+            json!({"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":4,"output_tokens":1}}}})
+        ].map(|row|row.to_string()).join("\n")+"\n";
+        fs::write(file(id), body)?;
+    }
+    let mut index = reader::scan(&sources, Some(root), || true);
+    assert_eq!(
+        (
+            index.stats[0].shown,
+            index.entries.len(),
+            index.related.len()
+        ),
+        (1, 1, 2)
+    );
+    assert_eq!(index.entries[0].agent_count, 2);
+    assert_eq!(index.entries[0].agent_source().unwrap().parent, main);
+    for entry in &mut index.related {
+        entry.native_source = true;
+        assert!(!entry.can_resume() && entry.agent_source().is_none());
+    }
+    index.entries.extend(index.related);
+    let report = super::usage::scan(&index.entries, || true);
+    assert_eq!(report.totals(), [12, 3, 0, 0]);
+    let duplicate = root.join(format!("rollout-copy-{main}.jsonl"));
+    fs::copy(file(main), &duplicate)?;
+    let index = reader::scan(&sources, None, || true);
+    assert_eq!(index.entries.len(), 4);
+    assert!(index.related.is_empty());
+    fs::remove_file(duplicate)?;
+    fs::remove_file(file(main))?;
+    let index = reader::scan(&sources, None, || true);
+    assert_eq!(index.entries.len(), 2);
+    assert!(index.entries.iter().all(|e| e.agent_source().is_none()));
+    Ok(())
+}
+
+#[test]
+fn unproven_codex_subagent_cannot_become_a_resumable_parent() {
+    for meta in [
+        json!({"source":{"subagent":{"thread_spawn":{}}}}),
+        json!({"parent_thread_id":"not-a-uuid"}),
+        json!({"parent_thread_id":"12345678-abcd-4000-8181-0123456789ac",
+           "source":{"subagent":{"thread_spawn":{"parent_thread_id":"12345678-abcd-4000-8181-0123456789ad"}}}}),
+    ] {
+        let mut row = json!({"type":"session_meta","payload":meta});
+        row["payload"]["id"] = json!("12345678-abcd-4000-8181-0123456789ab");
+        let head = parse(Tool::Codex, row.to_string().as_bytes(), || true);
+        assert!(head.identity.value().is_none());
+    }
+}
+
+#[test]
+fn usage_deduplicates_per_tool_and_rejects_changed_or_oversized_sources() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let sid = "12345678-9abc-1234-8abc-112233445566";
+    let mut sources = Sources::default();
+    for tool in [Tool::Codex, Tool::Claude] {
+        let dir = root.join(tool.command());
+        fs::create_dir(&dir)?;
+        sources.set(tool, Some(dir.clone()));
+        let body = if tool == Tool::Codex {
+            [json!({"type":"session_meta","payload":{"cwd":root,"id":sid}}),
+             json!({"type":"event_msg","payload":{"type":"user_message","message":"Usage"}}),
+             json!({"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":10,"output_tokens":20}}}})]
+        } else {
+            [json!({"type":"user","sessionId":sid,"cwd":root,"message":{"role":"user","content":"Usage"}}),
+             json!({"type":"assistant","sessionId":sid,"message":{"role":"assistant","content":"ok","usage":{"input_tokens":30,"output_tokens":40}}}),
+             json!({"type":"end"})]
+        }.map(|x| x.to_string()).join("\n") + "\n";
+        for name in ["a.jsonl", "b.jsonl"] {
+            fs::write(dir.join(name), &body)?;
+        }
+        let large = dir.join("large.jsonl");
+        fs::write(&large, &body)?;
+        fs::OpenOptions::new()
+            .write(true)
+            .open(large)?
+            .set_len(25 * 1024 * 1024)?;
+    }
+    let index = reader::scan(&sources, Some(root), || true);
+    assert_eq!(index.entries.len(), 6);
+    let report = super::usage::scan(&index.entries, || true);
+    assert_eq!((report.counted, report.skipped), (2, 4));
+    assert_eq!(report.totals(), [40, 60, 0, 0]);
+    for name in ["a.jsonl", "b.jsonl"] {
+        fs::write(sources.get(Tool::Codex).unwrap().join(name), b"changed")?;
+    }
+    let report = super::usage::scan(&index.entries, || true);
+    assert_eq!((report.counted, report.skipped), (1, 5));
+    assert_eq!(report.totals(), [30, 40, 0, 0]);
+    Ok(())
+}
+
+#[test]
+fn blur_drops_preview_and_rejects_late_results() {
+    let mut sessions = Sessions::default();
+    let old = sessions.begin();
+    let new = sessions.begin();
+    assert!(!sessions.finish(&old));
+    assert!(sessions.finish(&new));
+    let pending = sessions.begin();
+    sessions.content = Some(parse(Tool::Claude, b"", || true));
+    sessions.blur();
+    assert!(sessions.content.is_none() && !sessions.finish(&pending));
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_sources_and_nested_links_are_skipped() -> anyhow::Result<()> {
+    use std::os::unix::fs::symlink;
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("logs");
+    let other = tmp.path().join("other");
+    fs::create_dir(&root)?;
+    fs::create_dir(&other)?;
+    let file = other.join("demo.jsonl");
+    fs::write(
+        &file,
+        br#"{"type":"user","message":{"role":"user","content":"hidden"}}"#,
+    )?;
+    symlink(&other, root.join("linked"))?;
+    symlink(&file, root.join("shortcut.jsonl"))?;
+    let mut sources = Sources::default();
+    sources.set(Tool::Claude, Some(root.clone()));
+    assert!(reader::scan(&sources, None, || true).entries.is_empty());
+    assert!(!reader::directory(&root.join("linked")));
+    Ok(())
+}

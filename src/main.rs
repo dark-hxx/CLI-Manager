@@ -1,0 +1,73 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+
+mod backup;
+mod connections;
+mod dock;
+mod editor;
+mod extensions;
+mod files;
+mod find;
+mod git;
+mod input;
+mod keys;
+mod model;
+mod online;
+mod pricing;
+mod projects;
+mod provider;
+mod providers;
+mod session_history;
+mod settings;
+mod style;
+mod subagents;
+mod surface;
+mod templates;
+mod terminal;
+mod titlebar;
+mod tree;
+mod ui;
+mod workspace;
+
+use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
+use workspace::Workspace;
+
+fn main() {
+    let initial = std::env::args_os().nth(1).map(std::path::PathBuf::from);
+    if initial.as_deref() == Some(std::path::Path::new("--subagent-hook")) {
+        subagents::bridge::handle();
+        return;
+    }
+    gpui_platform::application().run(move |cx: &mut App| {
+        let minimum = size(px(820.), px(540.));
+        let mut initial_size = size(px(1180.), px(760.));
+        if let Some(display) = cx.primary_display() {
+            let usable = display.visible_bounds().size;
+            initial_size.width = (usable.width - px(32.)).clamp(minimum.width, initial_size.width);
+            initial_size.height =
+                (usable.height - px(76.)).clamp(minimum.height, initial_size.height);
+        }
+        let bounds = Bounds::centered(None, initial_size, cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(minimum),
+            titlebar: Some(TitlebarOptions {
+                title: Some("FarDock".into()),
+                appears_transparent: cfg!(windows),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let opened = cx.open_window(options, move |window, cx| {
+            cx.new(|cx| Workspace::new(initial, window, cx))
+        });
+        cx.spawn(async move |cx| {
+            if let Err(error) = opened.await {
+                eprintln!("FarDock: {error:#}");
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
+        cx.on_window_closed(|cx, _| cx.quit()).detach();
+        cx.activate(true);
+    });
+}

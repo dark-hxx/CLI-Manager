@@ -1,0 +1,14 @@
+# Rust build artifacts; keep Cargo.lock for the desktop application.
+target/
+
+# Keep shared assistant configuration and hooks, not local working files.
+/.codex/*
+!/.codex/config.toml
+!/.codex/hooks.json
+!/.codex/hooks/
+/.claude/settings.local.json
+/.claude/worktrees/
+/.codebase-memory/
+/.gitnexus/
+__pycache__/
+*.pyc

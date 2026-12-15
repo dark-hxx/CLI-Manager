@@ -1,0 +1,631 @@
+//! 仅查找用户选定的本机历史目录。目录和文件名是候选条件，不是会话身份证明。
+use crate::{
+    extensions::{local_drive_metadata, local_path},
+    files::is_link,
+    model::Tool,
+};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    fs::{self, File},
+    io::{self, BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
+
+const MAX_ENTRIES: usize = 8192;
+const MAX_FILES: usize = 96;
+pub(crate) const MAX_GENERATIONS: usize = 8;
+const HEADER: u64 = 256 * 1024;
+const PROBE: u64 = 64 * 1024;
+const PREVIEW: u64 = 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Source {
+    pub(crate) tool: Tool,
+    pub(crate) root: PathBuf,
+    pub(crate) cwd: PathBuf,
+    pub(crate) parent: String,
+    pub(crate) file: PathBuf,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Child {
+    pub(crate) id: String,
+    pub(crate) parent: String,
+    pub(crate) name: String,
+    pub(crate) file: PathBuf,
+    pub(crate) size: u64,
+    pub(crate) modified: SystemTime,
+    pub(crate) ended: bool,
+    // 从根会话到直接上级之间的中间记录，打开时逐级重验，不能只信列表的 parent。
+    pub(crate) ancestors: Vec<PathBuf>,
+}
+
+#[derive(Default)]
+pub(crate) struct Listing {
+    pub(crate) items: Vec<Child>,
+    pub(crate) limited: bool,
+}
+
+fn require(condition: bool) -> io::Result<()> {
+    if condition {
+        Ok(())
+    } else {
+        Err(ErrorKind::InvalidData.into())
+    }
+}
+
+fn check(current: &impl Fn() -> bool) -> io::Result<()> {
+    if current() {
+        Ok(())
+    } else {
+        Err(ErrorKind::Interrupted.into())
+    }
+}
+
+pub(super) fn valid_child(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+// Windows 版 CLI 可能将规范化的工作目录写作 \\?\C:\...。仅供比较，不据此访问磁盘。
+fn project_path(path: &Path) -> Option<&Path> {
+    let raw = path.to_str()?;
+    let plain = Path::new(raw.strip_prefix(r"\\?\").unwrap_or(raw));
+    local_path(plain).then_some(plain)
+}
+
+fn same_cwd(raw: &str, expected: &Path) -> bool {
+    project_path(Path::new(raw))
+        .zip(project_path(expected))
+        .is_some_and(|(a, b)| crate::session_history::same_directory(a, b))
+}
+
+fn folder(path: &Path) -> bool {
+    path.file_name().is_some() && local_drive_metadata(path).is_some_and(|m| m.is_dir())
+}
+
+fn open(root: &Path, path: &Path) -> io::Result<File> {
+    if !path.starts_with(root) || !local_drive_metadata(path).is_some_and(|m| m.is_file()) {
+        return Err(ErrorKind::PermissionDenied.into());
+    }
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+    }
+    let file = options.open(path)?;
+    let meta = file.metadata()?;
+    require(meta.is_file() && !is_link(&meta))?;
+    Ok(file)
+}
+
+fn stem(file: &Path) -> Option<&str> {
+    file.file_name()?.to_str()?.strip_suffix(".jsonl")
+}
+
+pub(crate) fn native_filename(tool: Tool, path: &Path, id: &str) -> bool {
+    stem(path).is_some_and(|name| parent_name(tool, name, id))
+}
+
+fn parent_name(tool: Tool, name: &str, id: &str) -> bool {
+    match tool {
+        Tool::Claude => name == id,
+        Tool::Codex => {
+            name.starts_with("rollout-") && name.strip_suffix(id).is_some_and(|s| s.ends_with('-'))
+        }
+        _ => false,
+    }
+}
+
+// 找父记录时仅比对文件名。轮询只检查最近的一批候选，不顺着链接或历史中的路径继续找。
+fn candidates(
+    start: &Path,
+    depth: usize,
+    accept: impl Fn(&str) -> bool,
+    current: &impl Fn() -> bool,
+) -> io::Result<(Vec<PathBuf>, bool)> {
+    let mut pending = vec![(start.to_owned(), depth)];
+    let mut found = Vec::new();
+    let mut visited = 0;
+    let mut limited = false;
+    'walk: while let Some((dir, remaining)) = pending.pop() {
+        check(current)?;
+        if !folder(&dir) {
+            return Err(ErrorKind::PermissionDenied.into());
+        }
+        let first_new = pending.len();
+        for entry in fs::read_dir(&dir)? {
+            check(current)?;
+            if visited >= MAX_ENTRIES {
+                limited = true;
+                break 'walk;
+            }
+            visited += 1;
+            let Ok(entry) = entry else {
+                limited = true;
+                continue;
+            };
+            let path = entry.path();
+            let Ok(meta) = entry.metadata() else {
+                limited = true;
+                continue;
+            };
+            if is_link(&meta) || !local_path(&path) {
+                continue;
+            }
+            if meta.is_file() && stem(&path).is_some_and(&accept) {
+                found.push((meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), path));
+            } else if meta.is_dir()
+                && remaining > 0
+                && path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                    !n.starts_with('.')
+                        && !matches!(n, "node_modules" | "subagents" | "tool-results")
+                })
+            {
+                pending.push((path, remaining - 1));
+            }
+        }
+        // Codex 的年/月/日分层按倒序访问，碰到上限也优先覆盖最近记录。
+        pending[first_new..].sort_unstable();
+    }
+    found.sort_unstable_by(|a, b| b.cmp(a));
+    limited |= found.len() > MAX_FILES;
+    Ok((
+        found.into_iter().take(MAX_FILES).map(|(_, p)| p).collect(),
+        limited,
+    ))
+}
+
+pub(super) fn locate(
+    tool: Tool,
+    root: &Path,
+    cwd: &Path,
+    parent: &str,
+    current: impl Fn() -> bool,
+) -> io::Result<Source> {
+    require(matches!(tool, Tool::Codex | Tool::Claude) && project_path(cwd).is_some())?;
+    require(crate::session_history::valid_id(parent))?;
+    let (mut paths, limited) =
+        candidates(root, 4, |name| parent_name(tool, name, parent), &current)?;
+    require(!limited && paths.len() <= 1)?;
+    let source = Source {
+        tool,
+        root: root.to_owned(),
+        cwd: cwd.to_owned(),
+        parent: parent.to_owned(),
+        file: paths.pop().ok_or(ErrorKind::NotFound)?,
+    };
+    check(&current)?;
+    verified_parent(&source)?;
+    Ok(source)
+}
+
+struct Identity {
+    id: String,
+    parent: String,
+    name: String,
+    // 大文件补头只保留归属与时间，不复制 cwd、指令、密钥或消息正文。
+    head: String,
+}
+
+fn short(v: &Value) -> Option<&str> {
+    v.as_str().map(str::trim).filter(|s| {
+        !s.is_empty()
+            && s.len() <= 512
+            && !s.chars().any(|c| {
+                c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            })
+    })
+}
+
+fn codex(row: &Value, path: &Path, cwd: &Path, parent_file: bool) -> io::Result<Identity> {
+    require(row["type"] == "session_meta")?;
+    let p = &row["payload"];
+    let id = p["id"]
+        .as_str()
+        .filter(|id| valid_child(id))
+        .ok_or(ErrorKind::InvalidData)?;
+    require(stem(path).is_some_and(|s| parent_name(Tool::Codex, s, id)))?;
+    require(
+        (!parent_file && p["cwd"].is_null()) || p["cwd"].as_str().is_some_and(|s| same_cwd(s, cwd)),
+    )?;
+    let spawn = &p["source"]["subagent"]["thread_spawn"];
+    let mut parent = "";
+    for field in [
+        &p["parent_thread_id"],
+        &p["parentThreadId"],
+        &spawn["parent_thread_id"],
+        &spawn["parentThreadId"],
+    ] {
+        if !field.is_null() {
+            let value = field
+                .as_str()
+                .filter(|s| valid_child(s))
+                .ok_or(ErrorKind::InvalidData)?;
+            require(parent.is_empty() || value == parent)?;
+            parent = value;
+        }
+    }
+    require(parent != id && parent_file == parent.is_empty())?;
+    require(!parent_file || p["source"]["subagent"].is_null())?;
+    let label = |key: &str| short(&p[key]).or_else(|| short(&spawn[key]));
+    let agent = match (short(&p["agent_path"]), short(&spawn["agent_path"])) {
+        (Some(a), Some(b)) if a != b => None,
+        (a, b) => a.or(b).filter(|s| s.starts_with("/root/")),
+    };
+    let name = label("agent_nickname")
+        .or_else(|| agent?.rsplit('/').find(|v| !v.is_empty()))
+        .or_else(|| label("agent_role"))
+        .unwrap_or(id);
+    let timestamp = short(&p["timestamp"]).or_else(|| short(&row["timestamp"]));
+    let projected = json!({
+        "type":"session_meta",
+        "payload":{"id":id,"parent_thread_id":parent,"agent_path":agent,"timestamp":timestamp}
+    });
+    Ok(Identity {
+        id: id.into(),
+        parent: parent.into(),
+        name: name.chars().take(80).collect(),
+        head: format!("{projected}\n"),
+    })
+}
+
+fn claude_scope(row: &Value, source: &Source, child: Option<&str>) -> bool {
+    let matches =
+        |key: &str, expected: &str| row[key].is_null() || row[key].as_str() == Some(expected);
+    if !matches("sessionId", &source.parent)
+        || (!row["cwd"].is_null()
+            && !row["cwd"]
+                .as_str()
+                .is_some_and(|s| same_cwd(s, &source.cwd)))
+    {
+        return false;
+    }
+    if let Some(id) = child {
+        row["isSidechain"] != false
+            && matches("agentId", id)
+            && matches("parentSessionId", &source.parent)
+    } else {
+        row["isSidechain"] != true && row["sessionId"] == source.parent && row["cwd"].is_string()
+    }
+}
+
+fn claude_directory(source: &Source) -> PathBuf {
+    source.file.with_extension("").join("subagents")
+}
+
+fn identity(
+    file: &mut File,
+    path: &Path,
+    source: &Source,
+    parent_file: bool,
+) -> io::Result<Identity> {
+    let mut input = BufReader::new(file.take(HEADER));
+    let mut buf = Vec::new();
+    for _ in 0..256 {
+        buf.clear();
+        input.read_until(b'\n', &mut buf)?;
+        if buf.last() != Some(&b'\n') && input.get_ref().limit() == 0 {
+            return Err(ErrorKind::FileTooLarge.into());
+        }
+        require(buf.last() == Some(&b'\n'))?;
+        let line = buf.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&buf);
+        let row: Value = serde_json::from_slice(line).map_err(|_| ErrorKind::InvalidData)?;
+        if source.tool == Tool::Codex {
+            return codex(&row, path, &source.cwd, parent_file);
+        }
+        if !matches!(row["type"].as_str(), Some("user" | "assistant")) {
+            continue;
+        }
+        let id: &str = if parent_file {
+            require(claude_scope(&row, source, None))?;
+            &source.parent
+        } else {
+            let id = stem(path)
+                .and_then(|s| s.strip_prefix("agent-"))
+                .filter(|s| valid_child(s))
+                .ok_or(ErrorKind::InvalidData)?;
+            require(
+                path.parent() == Some(claude_directory(source).as_path())
+                    && claude_scope(&row, source, Some(id)),
+            )?;
+            id
+        };
+        let name = short(&row["agentName"])
+            .or_else(|| short(&row["agentType"]))
+            .unwrap_or(id);
+        return Ok(Identity {
+            id: id.into(),
+            parent: source.parent.clone(),
+            name: name.chars().take(80).collect(),
+            head: String::new(),
+        });
+    }
+    Err(ErrorKind::InvalidData.into())
+}
+
+pub(super) fn verified_parent(source: &Source) -> io::Result<File> {
+    require(
+        folder(&source.root)
+            && project_path(&source.cwd).is_some()
+            && valid_child(&source.parent)
+            && native_filename(source.tool, &source.file, &source.parent),
+    )?;
+    let mut file = open(&source.root, &source.file)?;
+    require(identity(&mut file, &source.file, source, true)?.id == source.parent)?;
+    Ok(file)
+}
+
+// 取打开时长度的快照。追加留给下次；截断后不沿用旧偏移。额外读一字节识别恰好在行首的窗口。
+fn tail(file: &mut File, size: u64, max: u64) -> io::Result<(String, bool)> {
+    let offset = size.saturating_sub(max);
+    let start = offset.saturating_sub(1);
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = vec![0; (size - start) as usize];
+    file.read_exact(&mut bytes)?;
+    let first = if offset > 0 {
+        bytes
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or(bytes.len(), |i| i + 1)
+    } else {
+        0
+    };
+    let last = bytes[first..]
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(first, |i| first + i + 1);
+    let complete = &bytes[first..last];
+    let text = String::from_utf8_lossy(complete.strip_prefix(b"\xef\xbb\xbf").unwrap_or(complete));
+    Ok((text.into_owned(), offset > 0))
+}
+
+fn has_content(v: &Value) -> bool {
+    v.as_str().is_some_and(|s| !s.trim().is_empty()) || v.as_array().is_some_and(|a| !a.is_empty())
+}
+
+// 探针只决定是否值得交给转录解析器，不将文件年龄、空文件或单独的启动/结束事件当作消息。
+fn evidence(body: &str, source: &Source, id: &str) -> io::Result<Option<bool>> {
+    let mut ended = None;
+    let mut content = false;
+    for line in body.lines().rev() {
+        let Ok(row) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let kind = row["type"].as_str().unwrap_or_default();
+        let message = if source.tool == Tool::Codex {
+            let p = &row["payload"];
+            let event = p["type"].as_str().unwrap_or_default();
+            match (kind, event) {
+                ("event_msg", "task_complete" | "turn_aborted" | "shutdown_complete") => {
+                    ended.get_or_insert(true);
+                    false
+                }
+                ("event_msg", "task_started") => {
+                    ended.get_or_insert(false);
+                    false
+                }
+                ("response_item", "" | "message" | "agent_message") => {
+                    let msg = if event != "agent_message" && p["message"].is_object() {
+                        &p["message"]
+                    } else {
+                        p
+                    };
+                    has_content(&msg["content"])
+                }
+                ("response_item", "function_call" | "custom_tool_call") => has_content(&p["name"]),
+                ("response_item", "function_call_output" | "custom_tool_call_output") => {
+                    has_content(&p["output"])
+                }
+                ("response_item", "reasoning") => has_content(&p["summary"]),
+                _ => false,
+            }
+        } else {
+            if !matches!(kind, "user" | "assistant" | "result") {
+                continue;
+            }
+            require(claude_scope(&row, source, Some(id)))?;
+            let msg = &row["message"];
+            if kind == "result"
+                || matches!(
+                    msg["stop_reason"].as_str(),
+                    Some("end_turn" | "stop_sequence")
+                )
+            {
+                ended.get_or_insert(true);
+            }
+            kind != "result" && row["isMeta"] != true && has_content(&msg["content"])
+        };
+        if message {
+            content = true;
+            ended.get_or_insert(false);
+            if source.tool == Tool::Codex {
+                break;
+            }
+        }
+    }
+    Ok(content.then_some(ended.unwrap_or(false)))
+}
+
+struct Candidate {
+    path: PathBuf,
+    file: File,
+    identity: Identity,
+}
+
+impl Candidate {
+    fn load(source: &Source, path: PathBuf) -> io::Result<Self> {
+        require(path != source.file)?;
+        let mut file = open(&source.root, &path)?;
+        let identity = identity(&mut file, &path, source, false)?;
+        require(identity.id != source.parent)?;
+        Ok(Self {
+            path,
+            file,
+            identity,
+        })
+    }
+
+    fn probe(mut self, source: &Source, ancestors: Vec<PathBuf>) -> io::Result<Option<Child>> {
+        let meta = self.file.metadata()?;
+        let size = meta.len();
+        let (body, clipped) = tail(&mut self.file, size, PROBE)?;
+        let mut status = evidence(&body, source, &self.identity.id)?;
+        // 末尾可能是一条较大的工具输出，普通轮询不直接付出预览窗口的读取成本。
+        if status.is_none() && clipped {
+            let (more, still_clipped) = tail(&mut self.file, size, PREVIEW)?;
+            status = evidence(&more, source, &self.identity.id)?;
+            if status.is_none() && still_clipped {
+                return Err(ErrorKind::FileTooLarge.into());
+            }
+        }
+        let Some(ended) = status else {
+            return Ok(None);
+        };
+        Ok(Some(Child {
+            id: self.identity.id,
+            parent: self.identity.parent,
+            name: self.identity.name,
+            file: self.path,
+            size,
+            modified: meta.modified()?,
+            ended,
+            ancestors,
+        }))
+    }
+}
+
+pub(super) fn discover(source: &Source, current: impl Fn() -> bool) -> io::Result<Listing> {
+    check(&current)?;
+    verified_parent(source)?;
+    let (paths, limited) = if source.tool == Tool::Claude {
+        let dir = claude_directory(source);
+        // 尚未出现子代理很正常。存在同名链接时不能将它误报成空目录，也不能穿过链接探测。
+        for part in [dir.parent().ok_or(ErrorKind::InvalidData)?, &dir] {
+            if !folder(part) {
+                if fs::symlink_metadata(part).is_err_and(|e| e.kind() == ErrorKind::NotFound) {
+                    return Ok(Listing::default());
+                }
+                return Err(ErrorKind::PermissionDenied.into());
+            }
+        }
+        candidates(&dir, 0, |name| name.starts_with("agent-"), &current)?
+    } else {
+        candidates(
+            &source.root,
+            4,
+            |name| name.starts_with("rollout-"),
+            &current,
+        )?
+    };
+    let mut listing = Listing {
+        items: Vec::new(),
+        limited,
+    };
+    let mut by_id = HashMap::new();
+    for path in paths {
+        check(&current)?;
+        if path == source.file {
+            continue;
+        }
+        let candidate = match Candidate::load(source, path) {
+            Ok(candidate) => candidate,
+            Err(e) => {
+                listing.limited |= e.kind() != ErrorKind::InvalidData;
+                continue;
+            }
+        };
+        // 同一个 ID 对应多个文件时，不猜哪份是当前会话，也不把它当作可信的中间节点。
+        by_id
+            .entry(candidate.identity.id.clone())
+            .and_modify(|value| *value = None)
+            .or_insert(Some(candidate));
+    }
+    let mut chains = HashMap::new();
+    'child: for child in by_id.values().flatten() {
+        let mut ancestors = Vec::new();
+        let mut parent = &child.identity.parent;
+        while parent != &source.parent {
+            let Some(Some(ancestor)) = by_id.get(parent) else {
+                continue 'child;
+            };
+            if ancestors.len() >= MAX_GENERATIONS - 1 || ancestors.contains(&ancestor.path) {
+                listing.limited = true;
+                continue 'child;
+            }
+            ancestors.push(ancestor.path.clone());
+            parent = &ancestor.identity.parent;
+        }
+        ancestors.reverse();
+        chains.insert(child.identity.id.clone(), ancestors);
+    }
+    for (id, ancestors) in chains {
+        check(&current)?;
+        if let Some(Some(child)) = by_id.remove(&id) {
+            match child.probe(source, ancestors) {
+                Ok(Some(item)) => listing.items.push(item),
+                Ok(None) => {}
+                Err(_) => listing.limited = true,
+            }
+        }
+    }
+    listing.items.sort_by(|a, b| {
+        a.ancestors
+            .len()
+            .cmp(&b.ancestors.len())
+            .then_with(|| b.modified.cmp(&a.modified))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    check(&current)?;
+    Ok(listing)
+}
+
+// 活跃项追加时只重读这一项，而不是每次输出都遍历历史目录。read 仍复核整条父链。
+pub(super) fn refresh(source: &Source, child: &mut Child) -> io::Result<()> {
+    if local_drive_metadata(&child.file).is_some_and(|m| {
+        m.is_file() && m.len() == child.size && m.modified().ok() == Some(child.modified)
+    }) {
+        return Ok(());
+    }
+    let candidate = Candidate::load(source, child.file.clone())?;
+    require(candidate.identity.id == child.id && candidate.identity.parent == child.parent)?;
+    *child = candidate
+        .probe(source, child.ancestors.clone())?
+        .ok_or(ErrorKind::InvalidData)?;
+    Ok(())
+}
+
+pub(super) fn read(source: &Source, child: &Child) -> io::Result<(String, String, bool)> {
+    verified_parent(source)?;
+    require(child.ancestors.len() < MAX_GENERATIONS)?;
+    let mut parent = source.parent.clone();
+    for path in &child.ancestors {
+        let ancestor = Candidate::load(source, path.clone())?;
+        require(ancestor.identity.parent == parent)?;
+        parent = ancestor.identity.id;
+    }
+    require(parent == child.parent)?;
+    let mut loaded = Candidate::load(source, child.file.clone())?;
+    require(loaded.identity.id == child.id && loaded.identity.parent == child.parent)?;
+    let size = loaded.file.metadata()?.len();
+    let (body, clipped) = tail(&mut loaded.file, size, PREVIEW)?;
+    if source.tool == Tool::Claude {
+        evidence(&body, source, &child.id)?;
+    }
+    let head = if clipped {
+        loaded.identity.head
+    } else {
+        String::new()
+    };
+    Ok((head, body, clipped))
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,11 @@
+# FarDock 知识入口
+
+以下路径相对仓库根目录。SessionStart 只提供导航，不代表已经阅读正文。
+
+- .trellis/spec/index.md — 组织 Rust 代码、审查模块边界、文件规模或编译与打包效率时读
+- .trellis/spec/guides/index.md — 开始工作、修复分诊、验收交付或更新项目记忆时读
+- .trellis/spec/frontend/index.md — 变更 GPUI 视图、焦点、快捷键、多语言或窗口状态时读
+- .trellis/spec/backend/index.md — 变更 Rust 服务、持久化、进程和平台适配时读
+- .trellis/spec/backend/terminal-contracts.md — 变更终端输入、输出、分屏或会话恢复时读
+- .trellis/research/gpui-migration.md — 评估 CLI-Manager 迁移边界、首版选型与后续兼容性时读
+- docs/功能清单.md — 核对 v1.3.5 与 TEMP 开发增量、功能入口、主要模块和不支持的范围时读
