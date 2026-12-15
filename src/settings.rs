@@ -5,6 +5,7 @@ mod info_settings;
 mod integration;
 mod palettes;
 mod sidebar;
+pub(crate) use sidebar::SideView;
 mod status_bar;
 pub(crate) mod statusline;
 pub(crate) use palettes::ratio as contrast_ratio;

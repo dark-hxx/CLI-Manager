@@ -153,6 +153,75 @@ fn sum(counter: PDH_HCOUNTER, percent: bool) -> Option<u64> {
         .try_fold(0u64, |sum, item| sum.checked_add(bytes(&item.FmtValue)?))
 }
 
+pub(super) fn top_memory() -> Vec<(String, u64)> {
+    let Some(query) = Query::open([r"\Process(*)\Working Set", "", "", ""]) else {
+        return vec![];
+    };
+    let counter = query.counters[0];
+    // SAFETY: local, owned query. No process handles or command lines are accessed.
+    if counter.is_null() || unsafe { PdhCollectQueryData(query.handle) } != 0 {
+        return vec![];
+    }
+    let mut size = 0;
+    let mut count = 0;
+    // SAFETY: size-only request, followed by a bounded aligned allocation.
+    if unsafe {
+        PdhGetFormattedCounterArrayW(counter, PDH_FMT_LARGE, &mut size, &mut count, null_mut())
+    } != PDH_MORE_DATA
+        || size == 0
+        || size > 4 * 1024 * 1024
+    {
+        return vec![];
+    }
+    let len = (size as usize).div_ceil(size_of::<PDH_FMT_COUNTERVALUE_ITEM_W>());
+    let mut buf = vec![PDH_FMT_COUNTERVALUE_ITEM_W::default(); len];
+    // SAFETY: buffer size covers the requested byte count. Reject a changing result.
+    if unsafe {
+        PdhGetFormattedCounterArrayW(
+            counter,
+            PDH_FMT_LARGE,
+            &mut size,
+            &mut count,
+            buf.as_mut_ptr(),
+        )
+    } != 0
+        || count as usize > len
+    {
+        return vec![];
+    }
+    let end = buf.as_ptr() as usize + size_of_val(buf.as_slice());
+    let mut rows = Vec::new();
+    for item in &buf[..count as usize] {
+        let Some(value) = bytes(&item.FmtValue) else {
+            continue;
+        };
+        let start = item.szName as usize;
+        if start < buf.as_ptr() as usize + count as usize * size_of_val(item)
+            || start >= end
+            || !start.is_multiple_of(2)
+        {
+            continue;
+        }
+        // SAFETY: PDH stores terminated UTF-16 names following the item array.
+        // Bound every read to this allocation, and never read past the terminator.
+        let mut units = Vec::new();
+        for i in 0..((end - start) / 2).min(260) {
+            let unit = unsafe { *item.szName.add(i) };
+            if unit == 0 {
+                break;
+            }
+            units.push(unit);
+        }
+        let name = String::from_utf16_lossy(&units);
+        if !name.is_empty() && name != "_Total" && name != "Idle" {
+            rows.push((name, value / 1_048_576));
+        }
+    }
+    rows.sort_unstable_by_key(|v| std::cmp::Reverse(v.1));
+    rows.truncate(5);
+    rows
+}
+
 #[test]
 fn counters_warm_up_without_publishing_an_invented_rate() {
     let Some(mut query) = Query::new() else {

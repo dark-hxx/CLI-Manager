@@ -15,6 +15,11 @@ const MAX_COUNT: u64 = 1_000_000_000_000;
 
 #[derive(Default)]
 pub(crate) struct Report {
+    pub projects: HashMap<std::path::PathBuf, BTreeMap<String, [u64; 4]>>,
+    pub changes: Vec<String>,
+    pub trend: Vec<u64>,
+    pub active_model: String,
+    pub context: Option<(u64, u64)>,
     pub by_tool: [u64; 2],
     pub rows: BTreeMap<String, [u64; 4]>,
     pub counted: usize,
@@ -55,6 +60,8 @@ struct Event {
 }
 #[derive(Deserialize)]
 struct Info {
+    model_context_window: Option<serde_json::Value>,
+    last_token_usage: Option<serde_json::Value>,
     total_token_usage: Option<Counts>,
 }
 #[derive(Deserialize)]
@@ -121,13 +128,10 @@ pub(crate) fn linked_usage(
     parent: &str,
     bytes: &[u8],
     current: &impl Fn() -> bool,
-) -> Option<crate::pricing::History> {
+) -> Option<Report> {
     let end = bytes.iter().rposition(|b| *b == b'\n')?;
     let report = parse_counts(tool, &bytes[..=end], current, Some(parent), None)?;
-    current().then_some(crate::pricing::History {
-        rows: report.rows,
-        partial: report.partial,
-    })
+    current().then_some(report)
 }
 
 type Day = std::ops::Range<jiff::Timestamp>;
@@ -144,6 +148,42 @@ fn in_day(day: Option<&Day>, stamp: Option<&serde_json::Value>, report: &mut Rep
         None => {
             report.partial = true;
             false
+        }
+    }
+}
+
+// File names are display-only. Never open paths or keep the patch body.
+fn edited_files(tool: Tool, line: &[u8], out: &mut Vec<String>) {
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(line) else {
+        return;
+    };
+    let mut remember = |name: &str| {
+        if name.is_empty() || name.len() > 512 || name.contains(char::is_control) {
+            return;
+        }
+        out.retain(|s| s != name);
+        out.push(name.into());
+        if out.len() > 5 {
+            out.remove(0);
+        }
+    };
+    if tool == Tool::Claude {
+        if let Some(parts) = v.pointer("/message/content").and_then(|v| v.as_array()) {
+            for part in parts {
+                if part["type"] == "tool_use"
+                    && matches!(part["name"].as_str(), Some("Edit" | "Write" | "MultiEdit"))
+                    && let Some(path) = part.pointer("/input/file_path").and_then(|v| v.as_str())
+                {
+                    remember(path);
+                }
+            }
+        }
+    } else if v["payload"]["type"] == "patch_apply_end"
+        && v["payload"]["success"] == true
+        && let Some(changes) = v.pointer("/payload/changes").and_then(|v| v.as_object())
+    {
+        for name in changes.keys().take(5) {
+            remember(name);
         }
     }
 }
@@ -194,6 +234,16 @@ fn parse_counts(
                 _ => {}
             }
         }
+        if linked.is_some()
+            && matches!(
+                (tool, record.kind.as_str()),
+                (Tool::Claude, "assistant") | (Tool::Codex, "event_msg")
+            )
+            && (line.windows(8).any(|w| w == b"tool_use")
+                || line.windows(15).any(|w| w == b"patch_apply_end"))
+        {
+            edited_files(tool, line, &mut result.changes);
+        }
         match (tool, record.kind.as_str()) {
             (Tool::Codex, "turn_context") => {
                 active = model(record.payload.and_then(|p| p.model));
@@ -205,7 +255,18 @@ fn parse_counts(
                 else {
                     continue;
                 };
-                let Some(count) = event.info.and_then(|info| info.total_token_usage) else {
+                let Some(info) = event.info else {
+                    continue;
+                };
+                if linked.is_some() {
+                    result.context = info
+                        .last_token_usage
+                        .as_ref()
+                        .and_then(|v| v.get("input_tokens")?.as_u64())
+                        .zip(info.model_context_window.as_ref().and_then(|v| v.as_u64()))
+                        .filter(|&(n, m)| n <= m && m > 0);
+                }
+                let Some(count) = info.total_token_usage else {
                     continue;
                 };
                 let now = [
@@ -229,6 +290,10 @@ fn parse_counts(
                 let read = now[1] - last[1];
                 // Yesterday's cumulative snapshot still supplies today's baseline.
                 if in_day(day, record.timestamp.as_ref(), &mut result) {
+                    if linked.is_some() {
+                        result.active_model.clone_from(&active);
+                        result.trend.push(now[0] - last[0] + now[2] - last[2]);
+                    }
                     result.record(
                         &active,
                         [now[0] - last[0] - read, now[2] - last[2], read, 0],
@@ -253,23 +318,37 @@ fn parse_counts(
                     c.cache_creation_input_tokens,
                 ];
                 let label = model(message.model);
+                if linked.is_some() {
+                    result.active_model.clone_from(&label);
+                }
                 let included = in_day(day, record.timestamp.as_ref(), &mut result);
                 if let Some(id) = message.id.filter(|s| !s.is_empty()) {
                     // 同一条流式回复可能出现多次，只保留最终快照。
                     messages.insert(
                         (id, record.request_id),
-                        (label, if included { counts } else { [0; 4] }),
+                        (i, label, if included { counts } else { [0; 4] }),
                     );
                 } else if included {
+                    if linked.is_some() && counts.iter().all(|&n| n <= MAX_COUNT) {
+                        result.trend.push(counts.iter().sum());
+                    }
                     result.record(&label, counts);
                 }
             }
             _ => {}
         }
     }
-    for (_, (name, values)) in messages {
+    let mut messages: Vec<_> = messages.into_values().collect();
+    if linked.is_some() {
+        messages.sort_by_key(|v| v.0);
+    }
+    for (_, name, values) in messages {
+        if linked.is_some() && values.iter().all(|&n| n <= MAX_COUNT) {
+            result.trend.push(values.iter().sum());
+        }
         result.record(&name, values);
     }
+    result.trend.drain(..result.trend.len().saturating_sub(20));
     Some(result)
 }
 
@@ -349,8 +428,11 @@ fn scan_period<'a>(
             total.skipped += 1;
             continue;
         }
+        let mut cwd = None;
         let identity = known.or_else(|| {
-            reader::usage_identity(tool, &data, &current).map(|id| (tool.command(), id))
+            let (id, path) = reader::usage_source(tool, &data, &current);
+            cwd = path;
+            id.map(|id| (tool.command(), id))
         });
         if identity.as_ref().is_some_and(|id| seen.contains(id)) {
             total.skipped += 1;
@@ -372,6 +454,13 @@ fn scan_period<'a>(
                 continue;
             }
             if day.is_some() {
+                if let Some(path) = cwd
+                    .as_ref()
+                    .filter(|p| p.is_absolute() && p.as_os_str().len() <= 4096)
+                {
+                    let rows = total.projects.entry(path.clone()).or_default();
+                    total.partial |= !add(rows.entry(name.clone()).or_default(), counts);
+                }
                 let i = usize::from(tool == Tool::Claude);
                 total.by_tool[i] = total.by_tool[i].saturating_add(counts.into_iter().sum::<u64>());
             }
@@ -448,6 +537,22 @@ mod tests {
         }))?;
         assert_eq!(rates.usage_cost(&report.rows), (Some("0.022".into()), 1));
         Ok(())
+    }
+
+    #[test]
+    fn linked_details_keep_only_file_names_and_latest_snapshots() {
+        let message = json!({"type":"assistant","sessionId":"parent","message":{"role":"assistant","model":"demo","id":"one","usage":{"input_tokens":22,"output_tokens":9},"content":[{"type":"tool_use","name":"Edit","input":{"file_path":"demo.rs","new_string":"not for display"}}]}});
+        let data = format!("{message}\n{message}\n");
+        let report = linked_usage(Tool::Claude, "parent", data.as_bytes(), &|| true).unwrap();
+        assert_eq!(report.trend, [31]);
+        assert_eq!(report.changes, ["demo.rs"]);
+        assert!(linked_usage(Tool::Claude, "different", data.as_bytes(), &|| true).is_none());
+        let mut changes = vec![];
+        for i in 0..7 {
+            let patch = json!({"payload":{"type":"patch_apply_end","success":i!=6,"changes":{format!("{i}.rs"): {}}}});
+            edited_files(Tool::Codex, patch.to_string().as_bytes(), &mut changes);
+        }
+        assert_eq!(changes, ["1.rs", "2.rs", "3.rs", "4.rs", "5.rs"]);
     }
 
     #[test]

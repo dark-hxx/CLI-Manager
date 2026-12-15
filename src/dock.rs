@@ -1,3 +1,4 @@
+use crate::settings::SideView;
 use crate::{
     model::{Panel, Tool},
     style::*,
@@ -113,6 +114,20 @@ impl Workspace {
         self.prefs.panel == Some(Panel::Stats) || self.dual_dock()
     }
 
+    pub(crate) fn resources_open(&self) -> bool {
+        self.page == Page::Desk
+            && self.is_stats_open()
+            && self.preferences.side_view == SideView::Resources
+    }
+    fn show_side_view(&mut self, view: SideView, cx: &mut Context<Self>) {
+        if self.page == Page::Desk && self.is_stats_open() && self.preferences.side_view != view {
+            self.preferences.side_view = view;
+            cx.notify();
+        } else {
+            self.toggle_panel(Panel::Stats, cx);
+            self.preferences.side_view = view;
+        }
+    }
     fn dual_dock(&self) -> bool {
         let s = &self.prefs.appearance.sidebar;
         self.prefs.panel == Some(Panel::Git)
@@ -292,6 +307,7 @@ impl Workspace {
             color
         };
         let active = self.page == Page::Desk
+            && (panel != Panel::Stats || self.preferences.side_view == SideView::Stats)
             && (self.prefs.panel == Some(panel) || panel == Panel::Stats && self.is_stats_open());
         row()
             .id(format!(
@@ -326,9 +342,12 @@ impl Workspace {
             .when(show_label, |el| el.child(label))
             .tooltip(p.tip(hint))
             .on_click(cx.listener(move |ui, _, _, cx| {
-                if rail {
+                if panel == Panel::Stats && rail {
+                    ui.show_side_view(SideView::Stats, cx);
+                } else if rail {
                     ui.toggle_panel(panel, cx);
                 } else {
+                    ui.preferences.side_view = SideView::Stats;
                     ui.open_panel(panel, cx);
                 }
             }))
@@ -423,7 +442,7 @@ impl Workspace {
                             text(
                                 match panel {
                                     Panel::Git => self.t("Git 变更", "Git changes"),
-                                    Panel::Stats => self.t("实时统计", "Live stats"),
+                                    Panel::Stats => self.side_name(),
                                     Panel::Files => self.t("文件", "Files"),
                                     Panel::Providers => self.t("供应商", "Providers"),
                                 },
@@ -443,7 +462,8 @@ impl Workspace {
     }
 
     pub fn tool_rail(&self, p: Theme, hidden: bool, cx: &Context<Self>) -> Div {
-        let shortcuts = self.prefs.appearance.sidebar.shortcuts;
+        let sidebar = &self.prefs.appearance.sidebar;
+        let shortcuts = sidebar.shortcuts;
         let classic = self.prefs.appearance.general.classic;
         let action = |id: &'static str, glyph: &'static str, tile: Div| {
             row()
@@ -457,118 +477,164 @@ impl Workspace {
                 .when(classic, |el| el.child(icon(glyph, 16., p.sub)))
                 .when(!classic, |el| el.child(tile))
         };
+        let extra = |view: SideView, id, glyph, label: &'static str, color| {
+            action(id, glyph, rail_tile(glyph, color, color))
+                .tooltip(p.tip(label))
+                .when(
+                    self.is_stats_open() && self.preferences.side_view == view,
+                    |e| e.bg(rgb(p.hover)),
+                )
+                .on_click(cx.listener(move |ui, _, _, cx| ui.show_side_view(view, cx)))
+        };
         let fullscreen = "M3 10V4h6M15 4h6v6M21 14v6h-6M9 20H3v-6";
         let clock = "M12 3a9 9 0 1 1 0 18 9 9 0 1 1 0-18 M12 7v5l4 2";
-        col()
-            .w(px(44.))
-            .h_full()
-            .flex_none()
-            .items_center()
-            .bg(rgb(if self.prefs.light || classic {
-                p.nav
-            } else {
-                crate::style::darken(p.bg)
-            }))
-            .border_l_1()
-            .border_color(rgb(p.line))
-            .py(px(8.))
-            .gap(px(6.))
-            .child(
-                action(
-                    "rail-shell",
-                    ADD,
-                    rail_tile("M12 5v14M5 12h14", 0x68e4a5, 0x21be75),
-                )
-                .tooltip(p.tip(self.shortcut_tip("t", self.t("新建终端", "New terminal"))))
-                .on_click(cx.listener(|ui, _, _, cx| ui.new_shell(cx))),
-            )
-            .when(shortcuts[0], |e| {
-                e.child(
+        div().h_full().w(px(44.)).flex_none().child(
+            col()
+                .id("terminal-rail-scroll")
+                .overflow_y_scroll()
+                .w(px(44.))
+                .h_full()
+                .flex_none()
+                .items_center()
+                .bg(rgb(if self.prefs.light || classic {
+                    p.nav
+                } else {
+                    crate::style::darken(p.bg)
+                }))
+                .border_l_1()
+                .border_color(rgb(p.line))
+                .py(px(8.))
+                .gap(px(6.))
+                .child(
                     action(
-                        "rail-templates",
-                        COMMAND,
-                        rail_tile(COMMAND, 0xeaa7d8, 0xba62b6),
+                        "rail-shell",
+                        ADD,
+                        rail_tile("M12 5v14M5 12h14", 0x68e4a5, 0x21be75),
                     )
-                    .tooltip(p.tip(
-                        self.shortcut_tip("templates", self.t("命令模板", "Command templates")),
+                    .tooltip(p.tip(self.shortcut_tip("t", self.t("新建终端", "New terminal"))))
+                    .on_click(cx.listener(|ui, _, _, cx| ui.new_shell(cx))),
+                )
+                .when(shortcuts[0], |e| {
+                    e.child(
+                        action(
+                            "rail-templates",
+                            COMMAND,
+                            rail_tile(COMMAND, 0xeaa7d8, 0xba62b6),
+                        )
+                        .tooltip(p.tip(
+                            self.shortcut_tip("templates", self.t("命令模板", "Command templates")),
+                        ))
+                        .on_click(cx.listener(|ui, _, _, cx| {
+                            ui.navigate(Page::Settings, cx);
+                            ui.section = crate::settings::Section::Templates;
+                        })),
+                    )
+                })
+                .when(shortcuts[1], |e| {
+                    e.child(
+                        action(
+                            "rail-fullscreen",
+                            fullscreen,
+                            rail_tile(fullscreen, 0x90baff, 0x477def),
+                        )
+                        .tooltip(p.tip(
+                            self.shortcut_tip(
+                                "fullscreen",
+                                self.t("切换全屏", "Toggle fullscreen"),
+                            ),
+                        ))
+                        .on_click(cx.listener(|_, _, window, _| window.toggle_fullscreen())),
+                    )
+                })
+                .when(shortcuts[2], |e| {
+                    e.child(
+                        action(
+                            "rail-sessions",
+                            clock,
+                            row()
+                                .size(px(14.))
+                                .rounded_full()
+                                .justify_center()
+                                .bg(sheen(0xfbe28b, 0xe8b335))
+                                .child(bold_icon("M12 5v7l5 3", 13., 0xffffff)),
+                        )
+                        .tooltip(p.tip(
+                            self.shortcut_tip("sessions", self.t("历史会话", "Session history")),
+                        ))
+                        .on_click(
+                            cx.listener(|ui, _, _, cx| ui.open_sessions(ui.project_id(), cx)),
+                        ),
+                    )
+                })
+                .when(sidebar.extra[0], |e| {
+                    e.child(extra(
+                        SideView::Timeline,
+                        "rail-timeline",
+                        "M3 6h18M3 12h12M3 18h7M17 13l5 4-5 4z",
+                        self.t("时间轴", "Timeline"),
+                        0x9b85dd,
                     ))
-                    .on_click(cx.listener(|ui, _, _, cx| {
-                        ui.navigate(Page::Settings, cx);
-                        ui.section = crate::settings::Section::Templates;
-                    })),
-                )
-            })
-            .when(shortcuts[1], |e| {
-                e.child(
-                    action(
-                        "rail-fullscreen",
-                        fullscreen,
-                        rail_tile(fullscreen, 0x90baff, 0x477def),
+                })
+                .when(hidden, |el| {
+                    el.child(
+                        p.icon_button("rail-history", HISTORY)
+                            .size(px(32.))
+                            .tooltip(p.tip(self.t("启动记录", "Recent launches")))
+                            .on_click(cx.listener(|ui, _, _, cx| ui.navigate(Page::History, cx))),
                     )
-                    .tooltip(p.tip(
-                        self.shortcut_tip("fullscreen", self.t("切换全屏", "Toggle fullscreen")),
+                })
+                .children(
+                    self.prefs
+                        .appearance
+                        .panels()
+                        .map(|panel| self.panel_button(panel, true, false, p, cx)),
+                )
+                .when(sidebar.extra[1], |e| {
+                    e.child(extra(
+                        SideView::Resources,
+                        "rail-resources",
+                        "M2 12h5l3-8 4 16 3-8h5",
+                        self.t("系统资源监控", "System resources"),
+                        0x46bca6,
                     ))
-                    .on_click(cx.listener(|_, _, window, _| window.toggle_fullscreen())),
-                )
-            })
-            .when(shortcuts[2], |e| {
-                e.child(
-                    action(
-                        "rail-sessions",
-                        clock,
-                        row()
-                            .size(px(14.))
-                            .rounded_full()
-                            .justify_center()
-                            .bg(sheen(0xfbe28b, 0xe8b335))
-                            .child(bold_icon("M12 5v7l5 3", 13., 0xffffff)),
-                    )
-                    .tooltip(
-                        p.tip(self.shortcut_tip("sessions", self.t("历史会话", "Session history"))),
-                    )
-                    .on_click(cx.listener(|ui, _, _, cx| ui.open_sessions(ui.project_id(), cx))),
-                )
-            })
-            .when(hidden, |el| {
-                el.child(
-                    p.icon_button("rail-history", HISTORY)
+                })
+                .when(sidebar.extra[2], |e| {
+                    e.child(extra(
+                        SideView::Tasks,
+                        "rail-tasks",
+                        "M3 6l2 2 4-5M12 6h9M3 15l2 2 4-5M12 15h9",
+                        self.t("后台任务", "Background tasks"),
+                        0xe1a348,
+                    ))
+                })
+                .child(div().flex_1())
+                .when(sidebar.cpu_cat, |e| e.child(self.cpu_cat(p)))
+                .child(
+                    p.icon_button("language", GLOBE)
                         .size(px(32.))
-                        .tooltip(p.tip(self.t("启动记录", "Recent launches")))
-                        .on_click(cx.listener(|ui, _, _, cx| ui.navigate(Page::History, cx))),
+                        .tooltip(p.tip(self.t("切换至 English", "Switch to 简体中文")))
+                        .on_click(cx.listener(|ui, _, _, cx| ui.toggle_language(cx))),
                 )
-            })
-            .children(
-                self.prefs
-                    .appearance
-                    .panels()
-                    .map(|panel| self.panel_button(panel, true, false, p, cx)),
-            )
-            .child(div().flex_1())
-            .child(
-                p.icon_button("language", GLOBE)
-                    .size(px(32.))
-                    .tooltip(p.tip(self.t("切换至 English", "Switch to 简体中文")))
-                    .on_click(cx.listener(|ui, _, _, cx| ui.toggle_language(cx))),
-            )
-            .child(
-                p.icon_button("theme", if self.prefs.light { MOON } else { SUN })
-                    .size(px(32.))
-                    .tooltip(p.tip(self.t("切换主题", "Change theme")))
-                    .on_click(cx.listener(|ui, _, _, cx| {
-                        ui.prefs.appearance.general.follow = false;
-                        ui.prefs.light = !ui.prefs.light;
-                        ui.save();
-                        cx.notify();
-                    })),
-            )
-            .when(hidden, |el| {
-                el.child(
-                    p.icon_button("rail-settings", GEAR)
+                .child(
+                    p.icon_button("theme", if self.prefs.light { MOON } else { SUN })
                         .size(px(32.))
-                        .tooltip(p.tip(self.t("设置  Ctrl+,", "Settings  Ctrl+,")))
-                        .on_click(cx.listener(|ui, _, _, cx| ui.open_settings(cx))),
+                        .tooltip(p.tip(self.t("切换主题", "Change theme")))
+                        .on_click(cx.listener(|ui, _, _, cx| {
+                            ui.prefs.appearance.general.follow = false;
+                            ui.prefs.light = !ui.prefs.light;
+                            ui.save();
+                            cx.notify();
+                        })),
                 )
-            })
+                .when(hidden, |el| {
+                    el.child(
+                        p.icon_button("rail-settings", GEAR)
+                            .size(px(32.))
+                            .tooltip(p.tip(self.t("设置  Ctrl+,", "Settings  Ctrl+,")))
+                            .on_click(cx.listener(|ui, _, _, cx| ui.open_settings(cx))),
+                    )
+                }),
+        )
     }
 }
 

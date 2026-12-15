@@ -1,3 +1,10 @@
+# 侧边栏复核与应用内存 · TEMP · 2026-12-15
+
+- 对照 SidebarSettingsPage、settings.css、settingsStore、TerminalStatusBarSettingsPage 和 app_memory.rs。Windows 扩展屏隔离开发窗 1574×973，核对[四列皮肤和八张统计卡](docs/workspace-sidebar-dev.png)、[七张资源卡计数与工具栏](docs/workspace-toolbar-dev.png)、[信息栏分组](docs/workspace-info-dev.png)及[内存悬浮说明](docs/workspace-memory-dev.png)。实测开启资源入口后看到 GPU 和进程排行；避免保存进程名截图。时间轴开关落盘，复测只保留单一入口。点击内存前后工作集即时读数 70 → 5 MB，不能保证持续下降。仅调用当前进程 K32EmptyWorkingSet；未在真实用户终端或高 DPI 上验证。
+- 开发中发现时间轴入口重复、开关赋值间距触发 Clippy、信息栏分组括号缺失，均修正。最终 fmt 检查、离线锁定依赖的 check、build、workspace test（288 通过）和全目标 Clippy -D warnings 通过。新增旧布局、文件名提取和流式去重测试。索引排除 integration 子目录，计数器按源码和实窗复核。
+- v8 旧 3/6 卡片按稳定 ID 扩展，保留原顺序和开关；旧程序不识别扩展布局，回退需还原试用前自行另存的 workspace.json。未打包。
+- 仍有差异：工具和 Agent 卡显示本地清单、桥接开关及活跃子代理，不代表 CLI 已加载。变更仅取关联记录的 Codex 成功补丁和 Claude 编辑请求，不代表 Git 状态。趋势只取最近增量，非完整时间序列；项目用量仅匹配已选择来源中的工作目录。时间轴为 Hook 事件、后台任务为 Hook 运行/等待状态，不提供终端回放、全量后台作业或外部启动器精简模式。Hook 其他桥接和状态栏档案仍按下文边界。
+
 # 工作区与集成 · TEMP · 2026-12-15
 
 Windows 开发版，扩展屏 96 DPI，中文深色 1300×900、英文浅色 842×551。独立工作区、CLI Home、临时目录和替身进程，未操作原版窗口或真实账号。一次窗口最小化后停止该轮操作，另开隔离实例复测。

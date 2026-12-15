@@ -91,6 +91,9 @@ impl From<std::io::Error> for Issue {
 }
 
 impl Library {
+    pub(crate) fn local_counts(&self) -> (usize, usize) {
+        (self.mcp.servers.len(), self.skills.len())
+    }
     pub fn valid(&self) -> bool {
         self.mcp.preview().is_ok()
             && self.native.valid()

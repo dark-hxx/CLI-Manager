@@ -185,8 +185,8 @@ impl Workspace {
                 APP,
                 "412 MB",
                 self.t(
-                    "FarDock 主进程的物理内存占用。",
-                    "Physical working set of the FarDock process.",
+                    "FarDock 主进程物理工作集，点击优化内存，不清理终端。",
+                    "Click to trim the FarDock working set, excluding terminals.",
                 ),
             ),
             22 => (
@@ -408,73 +408,94 @@ impl Workspace {
         );
         col()
             .flex_none()
-            .gap(px(12.))
+            .gap(px(22.))
             .child(
-                text(self.t("终端信息栏", "Terminal info bar"), 14., p.text)
-                    .font_weight(FontWeight::SEMIBOLD),
-            )
-            .child(
-                row()
+                col()
+                    .flex_none()
+                    .rounded_lg()
                     .bg(rgb(p.panel))
-                    .gap(px(15.))
-                    .px(px(15.))
-                    .py(px(13.))
                     .border_1()
                     .border_color(rgb(p.line))
-                    .rounded_lg()
+                    .overflow_hidden()
                     .child(
-                        col()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(4.))
+                        text(self.t("终端信息栏", "Terminal info bar"), 14., p.text)
+                            .px(px(15.))
+                            .py(px(14.))
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .child(
+                        row()
+                            .bg(rgb(p.panel))
+                            .gap(px(15.))
+                            .px(px(15.))
+                            .py(px(13.))
+                            .border_t_1()
+                            .border_color(rgb(p.line))
                             .child(
-                                text(
-                                    self.t("显示终端信息栏", "Show terminal info bar"),
-                                    13.,
-                                    p.text,
-                                )
-                                .font_weight(FontWeight::MEDIUM),
+                                col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(4.))
+                                    .child(
+                                        text(
+                                            self.t("显示终端信息栏", "Show terminal info bar"),
+                                            13.,
+                                            p.text,
+                                        )
+                                        .font_weight(FontWeight::MEDIUM),
+                                    )
+                                    .child(text(hint, 12., p.muted)),
                             )
-                            .child(text(hint, 12., p.muted)),
-                    )
-                    .child(self.preference_switch(
-                        "info-enabled",
-                        a.info_enabled,
-                        p,
-                        |ui, _| ui.prefs.appearance.info_enabled ^= true,
-                        cx,
-                    )),
-            )
-            .child(
-                row()
-                    .mt(px(6.))
-                    .gap(px(10.))
-                    .child(
-                        text(self.t("显示项", "Items"), 14., p.text)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .flex_1(),
-                    )
-                    .child(
-                        text(format!("{visible} / 16"), 11., p.primary)
-                            .px(px(8.))
-                            .py(px(2.))
-                            .rounded_full()
-                            .bg(rgba((p.primary << 8) | 0x20)),
+                            .child(self.preference_switch(
+                                "info-enabled",
+                                a.info_enabled,
+                                p,
+                                |ui, _| ui.prefs.appearance.info_enabled ^= true,
+                                cx,
+                            )),
                     ),
             )
-            .child(text(description, 12., p.muted).line_height(px(19.)))
-            .child(self.info_list(false, width, p, cx))
             .child(
-                row().justify_end().child(
-                    p.button("reset-info-order", self.t("重置顺序", "Reset order"))
-                        .on_click(cx.listener(|ui, _, _, cx| {
-                            if ui.provider_writable(cx) {
-                                reset_order(&mut ui.prefs.appearance.info);
-                                ui.save();
-                                cx.notify();
-                            }
-                        })),
-                ),
+                col()
+                    .flex_none()
+                    .rounded_lg()
+                    .bg(rgb(p.panel))
+                    .border_1()
+                    .border_color(rgb(p.line))
+                    .p(px(15.))
+                    .gap(px(10.))
+                    .child(
+                        row()
+                            .gap(px(10.))
+                            .child(
+                                text(self.t("显示项", "Items"), 14., p.text)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .flex_1(),
+                            )
+                            .child(
+                                text(format!("{visible}/16"), 11., p.text)
+                                    .px(px(8.))
+                                    .py(px(2.))
+                                    .rounded_full()
+                                    .bg(rgba((p.primary << 8) | 0x20)),
+                            ),
+                    )
+                    .child(text(description, 12., p.muted).line_height(px(19.)))
+                    .child(self.info_list(false, width - 32., p, cx))
+                    .child(
+                        row().justify_end().child(
+                            p.button("reset-info-order", self.t("恢复默认顺序", "Reset order"))
+                                .bg(rgb(p.panel))
+                                .border_0()
+                                .on_click(cx.listener(|ui, _, _, cx| {
+                                    if ui.provider_writable(cx) {
+                                        reset_order(&mut ui.prefs.appearance.info);
+                                        ui.save();
+                                        cx.notify();
+                                    }
+                                })),
+                        ),
+                    ),
             )
             .child(
                 row()
@@ -497,19 +518,20 @@ impl Workspace {
                         cx.notify()
                     })),
             )
-            .when(open, |r| r.child(self.info_list(true, width, p, cx)))
-            .child(
-                row().justify_end().child(
-                    p.button("reset-info", self.t("还原默认", "Reset defaults"))
-                        .on_click(cx.listener(|ui, _, _, cx| {
-                            if ui.provider_writable(cx) {
-                                ui.prefs.appearance.info = default_info();
-                                ui.save();
-                                cx.notify();
-                            }
-                        })),
-                ),
-            )
+            .when(open, |r| {
+                r.child(self.info_list(true, width, p, cx)).child(
+                    row().justify_end().child(
+                        p.button("reset-info", self.t("还原默认", "Reset defaults"))
+                            .on_click(cx.listener(|ui, _, _, cx| {
+                                if ui.provider_writable(cx) {
+                                    ui.prefs.appearance.info = default_info();
+                                    ui.save();
+                                    cx.notify();
+                                }
+                            })),
+                    ),
+                )
+            })
     }
 }
 #[test]

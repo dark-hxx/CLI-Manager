@@ -501,6 +501,14 @@ impl Workspace {
             )
     }
 
+    pub(crate) fn task_state(&self, id: u64) -> Option<&'static str> {
+        let (_, bridge) = self.agents.channels.get(&id)?;
+        match bridge.task.phase {
+            Some(Kind::PermissionRequest) => Some(self.t("等待确认", "Waiting")),
+            Some(Kind::UserPromptSubmit | Kind::PostToolUse) => Some(self.t("运行中", "Running")),
+            _ => None,
+        }
+    }
     pub(crate) fn task_summary(&self) -> (usize, Vec<(u64, u64)>) {
         let mut running = 0;
         let mut waiting = Vec::new();

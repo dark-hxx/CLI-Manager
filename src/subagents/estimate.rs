@@ -1,6 +1,6 @@
 //! 只跟随已经定位的主转录，不为估算另扫目录、不根据工作目录推断会话。
 use super::{Pane, Source, Workspace, discovery};
-use crate::{pricing::History, session_history};
+use crate::{session_history, session_history::DailyReport as History};
 use gpui::{Context, Window};
 use std::{
     fs::File,
@@ -64,6 +64,7 @@ impl Workspace {
     fn estimate_pane(&self) -> Option<&Pane> {
         let usage_card = self.page == crate::workspace::Page::Desk
             && self.is_stats_open()
+            && self.preferences.side_view == crate::settings::SideView::Stats
             && self.prefs.appearance.sidebar.shows_usage();
         if !(self.prefs.appearance.info_enabled || usage_card)
             || (self.active().is_none() && !self.agents.reading)
@@ -190,6 +191,8 @@ mod tests {
         writeln!(file, "\n{event}")?;
         let (_, history) = sample(&source, Some(stamp), || true)?.unwrap();
         assert_eq!(history.rows["demo"], [75, 4, 25, 0]);
+        assert_eq!(history.trend, [104]);
+        assert_eq!(history.active_model, "demo");
         let pricing: Pricing = serde_json::from_value(json!({
             "demo":{"usd_e8":[100000000,200000000,100000000,0]}
         }))?;

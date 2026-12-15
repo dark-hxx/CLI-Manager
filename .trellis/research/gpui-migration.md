@@ -6,7 +6,7 @@
 
 - [任务事件和子代理](../../src/subagents/bridge.rs)按工具和新标签隔离。开关、文件检查、CLI 实际执行、提醒偏好是四个独立状态。安装/移除不由开关隐式触发。事件记录与会话正文分离。
 - [原生状态栏](../../src/settings/statusline.rs)保留临时主题预览，不永久写入 CLI；[终端信息栏](../../src/settings/info_settings.rs)按字段 ID 保留偏好，AI 左对齐、系统右对齐，排序重置不改变可见性。今日费用来自所选本机历史，不是标签累计或实收。
-- [侧栏](../../src/settings/sidebar.rs)分组记忆折叠与排序。双开时皮肤明暗独立于应用主题，Git 变更与图标按所在面板背景取色。仅支持统计与 Git 同时显示，统计和资源仍属于同一面板。
+- [侧栏](../../src/settings/sidebar.rs)分组记忆折叠与排序。双开时皮肤明暗独立于应用主题，Git 变更与图标按所在面板背景取色。仅支持统计与 Git 同时显示，统计和资源共用面板位置但由独立入口切换。原版 SidebarSettingsPage 的工具栏是开关网格，不是卡片排序列表；settingsStore 默认关闭时间轴、系统资源入口和 CPU 猫。app_memory.rs 的 WebView2 处理不适用于原生 GPUI；Windows 仅修剪当前进程。
 
 
 **2026-12-15 · TEMP / 界面区域职责**：对照原版 NativeProviderSettingsPage、SettingsModal、SidebarFooter、TerminalStatusBar、useTerminalStatusBarData 和提交 91012b69、6106b0cb。[全局目录](../../docs/provider-settings-dev.png)管理供应商，不显示项目目标；设置关闭走统一的离开检查。[工作台](../../docs/workbench-footer-dev.png)将[侧栏工具](../../src/tree.rs)与[终端信息](../../src/settings/status_bar.rs)分开。应用内存取物理工作集，网络和磁盘速率在 Windows 计数器采集到两个样本后展示；今日 Token 仅取手选本机历史。备份与 Hook 指示对应本地目录和进程事件通知，不能据此推断云端状态或 CLI 安装结果。[实测与兼容](../../verification.md)

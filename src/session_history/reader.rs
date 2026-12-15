@@ -230,21 +230,19 @@ fn complete_head(bytes: &[u8]) -> &[u8] {
         .map_or(&[][..], |i| &bytes[..i])
 }
 
-pub(super) fn usage_identity(
+pub(super) fn usage_source(
     tool: Tool,
     bytes: &[u8],
     current: &impl Fn() -> bool,
-) -> Option<String> {
+) -> (Option<String>, Option<PathBuf>) {
     // 用已读字节复用会话页的身份判定，不为目录中每个文件额外读取 192 KiB。
     let head = if bytes.len() > HEAD as usize {
         complete_head(&bytes[..HEAD as usize])
     } else {
         bytes
     };
-    parse::parse(tool, head, current)
-        .identity
-        .value()
-        .map(str::to_owned)
+    let parsed = parse::parse(tool, head, current);
+    (parsed.identity.value().map(str::to_owned), parsed.cwd)
 }
 
 impl Candidate {

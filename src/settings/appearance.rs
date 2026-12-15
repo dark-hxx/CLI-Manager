@@ -34,6 +34,9 @@ pub struct Preferences {
     pub shortcut_search: crate::find::Line,
     pub dropdown: Option<&'static str>,
     pub(super) stats: Stats,
+    pub(super) trimming: bool,
+    pub(super) top_memory: Vec<(String, u64)>,
+    pub(crate) side_view: super::SideView,
     pub(super) daily: Option<super::status_bar::Daily>,
     pub(super) events: Vec<Notice>,
 }

@@ -22,6 +22,57 @@ pub(super) const RATES: [&str; 4] = [
     "M12 15V3 M6 9l6-6 6 6 M3 16v4h18v-4",
 ];
 
+#[derive(Clone)]
+struct MemoryTip {
+    p: Theme,
+    label: &'static str,
+    amount: String,
+    main: &'static str,
+    terminals: String,
+    excluded: &'static str,
+    hint: &'static str,
+}
+impl gpui::Render for MemoryTip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let p = self.p;
+        col()
+            .w(px(284.))
+            .p(px(12.))
+            .gap(px(6.))
+            .rounded_lg()
+            .border_1()
+            .border_color(rgb(p.line))
+            .bg(rgb(p.panel))
+            .shadow_md()
+            .child(
+                row()
+                    .gap(px(7.))
+                    .mb(px(5.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(icon(APP, 15., p.text))
+                    .child(text(self.label, 14., p.text).flex_1())
+                    .child(text(&self.amount, 14., p.text)),
+            )
+            .child(
+                row()
+                    .child(text(self.main, 12., p.sub).flex_1())
+                    .child(text(&self.amount, 12., p.text)),
+            )
+            .child(
+                row()
+                    .child(text(&self.terminals, 12., p.sub).flex_1())
+                    .child(text(self.excluded, 12., p.muted)),
+            )
+            .child(
+                text(self.hint, 12., p.sub)
+                    .line_height(px(18.))
+                    .pt(px(8.))
+                    .border_t_1()
+                    .border_color(rgb(p.line)),
+            )
+    }
+}
+
 pub(super) struct Daily {
     sources: Sources,
     day: jiff::civil::Date,
@@ -84,6 +135,7 @@ impl Workspace {
     fn wants_daily(&self) -> bool {
         ((self.page == Page::Desk
             && self.is_stats_open()
+            && self.preferences.side_view == super::SideView::Stats
             && self.prefs.appearance.sidebar.shows_today())
             || self.bar_height() > 0.
                 && self
@@ -151,11 +203,49 @@ impl Workspace {
         .detach();
     }
 
-    pub(super) fn daily_label(&self) -> (String, String) {
-        self.daily_metric(15)
-    }
-    pub(super) fn daily_cost_label(&self) -> (String, String) {
-        self.daily_metric(16)
+    pub(super) fn project_usage(&self) -> Option<(String, String)> {
+        let report = self
+            .preferences
+            .daily
+            .as_ref()
+            .filter(|d| d.sources == self.prefs.session_sources)?
+            .counts
+            .as_ref()?;
+        let project = self.project()?;
+        let mut rows = std::collections::BTreeMap::new();
+        for (_, models) in report
+            .projects
+            .iter()
+            .filter(|(cwd, _)| crate::session_history::same_directory(cwd, &project.path))
+        {
+            for (name, counts) in models {
+                let row = rows.entry(name.clone()).or_insert([0u64; 4]);
+                for (slot, n) in row.iter_mut().zip(counts) {
+                    *slot = slot.saturating_add(*n);
+                }
+            }
+        }
+        if rows.is_empty() {
+            return None;
+        }
+        let total = rows
+            .values()
+            .flatten()
+            .copied()
+            .fold(0u64, u64::saturating_add);
+        let (cost, missing) = self.prefs.pricing.usage_cost(&rows);
+        let marker = if report.partial || missing > 0 {
+            "*"
+        } else {
+            ""
+        };
+        Some((
+            compact_tokens(total),
+            format!(
+                "{}{marker}",
+                cost.as_deref().map_or_else(|| "—".into(), short_cost)
+            ),
+        ))
     }
     fn daily_metric(&self, id: usize) -> (String, String) {
         let daily = self
@@ -232,7 +322,15 @@ impl Workspace {
         )
     }
 
-    fn system_item(&self, id: usize, compact: bool, fg: u32, sub: u32, p: Theme) -> Div {
+    fn system_item(
+        &self,
+        id: usize,
+        compact: bool,
+        fg: u32,
+        sub: u32,
+        p: Theme,
+        cx: &Context<Self>,
+    ) -> Div {
         let stats = self.preferences.stats;
         let (path, value, percent) = match id {
             6 => (CPU, stats.cpu.map(|n| format!("{n}%")), stats.cpu),
@@ -259,7 +357,10 @@ impl Workspace {
         let label = self.labels()[id];
         let hint = match id {
             23 => self.t("已使用专用显存", "Dedicated video memory in use"),
-            8 => self.t("当前应用物理工作集", "Application working set"),
+            8 => self.t(
+                "FarDock 主进程物理工作集 · 不含终端子进程。",
+                "FarDock working set · excludes terminal processes.",
+            ),
             11 | 12 => self.t("本机网络接口合计", "Local network interfaces combined"),
             13 | 14 => self.t("所有物理磁盘合计", "All physical disks combined"),
             _ => self.t("系统使用率", "System usage"),
@@ -302,7 +403,26 @@ impl Workspace {
         }
         row().h_full().child(
             item.id(("terminal-resource", id))
-                .tooltip(p.tip(title))
+                .when(id == 8 && cfg!(windows), |e| {
+                    e.cursor_pointer()
+                        .rounded_md()
+                        .px(px(5.))
+                        .hover(move |s| s.bg(rgba((fg << 8) | 0x18)))
+                        .on_click(cx.listener(|ui, _, _, cx| ui.trim_memory(cx)))
+                })
+                .when(id==8 && cfg!(windows),|e|{
+                    let tip=MemoryTip{
+                        p,
+                        label,
+                        amount:display.to_string(),
+                        main:self.t("主进程","Main process"),
+                        terminals:format!("{} · {}",self.t("运行中终端","Live terminals"),self.tabs.iter().filter(|t|t.live()).count()),
+                        excluded:self.t("不计入、不清理","Excluded"),
+                        hint:self.t("点击优化：仅修剪 FarDock 主进程的物理工作集，不影响终端中运行的程序。内存可能随使用回升。","Click to trim only FarDock’s working set. Terminal processes are excluded. Memory may grow again."),
+                    };
+                    e.tooltip(move|_,cx|cx.new(|_|tip.clone()).into())
+                })
+                .when(id!=8 || !cfg!(windows),|e|e.tooltip(p.tip(title)))
                 .child(text(display, 12., fg).whitespace_nowrap()),
         )
     }
@@ -427,7 +547,7 @@ impl Workspace {
                     .info_items()
                     .filter(|&id| resource(id))
                     .take(max_metrics)
-                    .map(|id| self.system_item(id, compact, fg, sub, p)),
+                    .map(|id| self.system_item(id, compact, fg, sub, p, cx)),
             );
         row()
             .w_full()

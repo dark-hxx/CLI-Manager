@@ -108,10 +108,55 @@ impl Sample {
 }
 
 impl Workspace {
+    pub(super) fn trim_memory(&mut self, cx: &mut Context<Self>) {
+        if self.preferences.trimming {
+            return;
+        }
+        self.preferences.trimming = true;
+        self.show(
+            self.t("正在优化应用内存…", "Trimming application memory…"),
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            let (ok, before, after) = cx
+                .background_executor()
+                .spawn(async move {
+                    let before = Sample::collect(None).stats.app_mib;
+                    #[cfg(windows)]
+                    // SAFETY: the pseudo handle always refers to this process. Never trim a PTY child.
+                    let ok = unsafe {
+                        windows_sys::Win32::System::ProcessStatus::K32EmptyWorkingSet(
+                            windows_sys::Win32::System::Threading::GetCurrentProcess(),
+                        ) != 0
+                    };
+                    #[cfg(not(windows))]
+                    let ok = false;
+                    (ok, before, Sample::collect(None).stats.app_mib)
+                })
+                .await;
+            let _ = this.update(cx, |ui, cx| {
+                ui.preferences.trimming = false;
+                ui.preferences.stats.app_mib = after;
+                let message = match (ok, before, after) {
+                    (true, Some(a), Some(b)) => format!(
+                        "{} · {a} MB → {b} MB",
+                        ui.t("已修剪应用工作集", "Working set trimmed")
+                    ),
+                    (true, _, _) => ui.t("已修剪应用工作集", "Working set trimmed").to_owned(),
+                    _ => ui
+                        .t("无法优化应用内存", "Could not trim application memory")
+                        .to_owned(),
+                };
+                ui.show(message, cx);
+            });
+        })
+        .detach();
+    }
     fn needs_stats(&self) -> bool {
         match self.page {
             Page::Desk => {
-                self.is_stats_open()
+                self.prefs.appearance.sidebar.cpu_cat
+                    || self.is_stats_open()
                     || (self.prefs.appearance.info_enabled
                         && self
                             .prefs
@@ -131,36 +176,39 @@ impl Workspace {
             #[cfg(windows)]
             let mut graphics = None;
             loop {
-                let Ok((needed, show_rates, show_gpu)) = view.update_in(cx, |ui, window, _| {
-                    let rates = ui
-                        .prefs
-                        .appearance
-                        .info_items()
-                        .any(|id| matches!(id, 11..=14));
-                    (
-                        window.is_visible() && ui.needs_stats(),
-                        (ui.page == Page::Desk
-                            && ui.is_stats_open()
-                            && ui.prefs.appearance.sidebar.needs_rates())
-                            || rates && ui.bar_height() > 0.,
-                        (ui.page == Page::Desk
-                            && ui.is_stats_open()
-                            && ui.prefs.appearance.sidebar.needs_gpu())
-                            || (ui.bar_height() > 0.
-                                && ui
-                                    .prefs
-                                    .appearance
-                                    .info_items()
-                                    .any(|id| matches!(id, 22 | 23))),
-                    )
-                }) else {
+                let Ok((needed, show_rates, show_gpu, show_top)) =
+                    view.update_in(cx, |ui, window, _| {
+                        let rates = ui
+                            .prefs
+                            .appearance
+                            .info_items()
+                            .any(|id| matches!(id, 11..=14));
+                        (
+                            window.is_visible() && ui.needs_stats(),
+                            (ui.page == Page::Desk
+                                && ui.resources_open()
+                                && ui.prefs.appearance.sidebar.needs_rates())
+                                || rates && ui.bar_height() > 0.,
+                            (ui.page == Page::Desk
+                                && ui.resources_open()
+                                && ui.prefs.appearance.sidebar.needs_gpu())
+                                || (ui.bar_height() > 0.
+                                    && ui
+                                        .prefs
+                                        .appearance
+                                        .info_items()
+                                        .any(|id| matches!(id, 22 | 23))),
+                            ui.resources_open() && ui.prefs.appearance.sidebar.needs_top(),
+                        )
+                    })
+                else {
                     break;
                 };
                 let warmup = needed && previous.is_none();
                 if needed {
                     #[cfg(windows)]
                     let sample = {
-                        let (sample, next, gpu) = cx
+                        let (sample, next, gpu, top) = cx
                             .background_executor()
                             .spawn(async move {
                                 let mut sample = Sample::collect(previous);
@@ -180,26 +228,36 @@ impl Workspace {
                                 if let Some(q) = gpu.as_mut() {
                                     (sample.stats.gpu, sample.stats.vram) = q.sample_graphics();
                                 }
-                                (sample, next, gpu)
+                                let top = if show_top {
+                                    rates::top_memory()
+                                } else {
+                                    Vec::new()
+                                };
+                                (sample, next, gpu, top)
                             })
                             .await;
                         query = next;
                         graphics = gpu;
-                        sample
+                        (sample, top)
                     };
                     #[cfg(not(windows))]
                     let sample = cx
                         .background_executor()
                         .spawn(async move { Sample::collect(previous) })
                         .await;
+                    #[cfg(not(windows))]
+                    let sample = (sample, Vec::new());
+                    let (sample, top) = sample;
                     previous = sample.counters;
                     if view
                         .update_in(cx, |ui, window, cx| {
                             if window.is_visible()
                                 && ui.needs_stats()
-                                && ui.preferences.stats != sample.stats
+                                && (ui.preferences.stats != sample.stats
+                                    || ui.preferences.top_memory != top)
                             {
                                 ui.preferences.stats = sample.stats;
+                                ui.preferences.top_memory = top;
                                 cx.notify();
                             }
                         })
@@ -247,7 +305,7 @@ impl Workspace {
         self.preferences.events.truncate(30);
         self.notify_hook(msg, cx);
     }
-    fn event_label(&self, entry: &Notice) -> String {
+    pub(super) fn event_label(&self, entry: &Notice) -> String {
         let label = match entry.event {
             Event::Waiting => self.t("等待确认", "Awaiting confirmation").to_owned(),
             Event::Finished => self.t("任务完成", "Task completed").to_owned(),
@@ -276,7 +334,7 @@ impl Workspace {
             self.t("分支", "Branch"),
             "CPU",
             self.t("系统内存", "RAM"),
-            "FarDock",
+            self.t("应用内存", "App memory"),
             self.t("启动状态", "Process"),
             self.t("标签", "Tabs"),
             self.t("网络上行", "Upload"),

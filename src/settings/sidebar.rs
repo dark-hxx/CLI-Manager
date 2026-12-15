@@ -1,6 +1,15 @@
 //! Keep the order and visibility of the two card lists independent of the rail.
 mod cards;
 
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(crate) enum SideView {
+    #[default]
+    Stats,
+    Resources,
+    Timeline,
+    Tasks,
+}
+
 use super::appearance::Appearance;
 use crate::{style::*, workspace::Workspace};
 use gpui::{Div, FontWeight, Render, Window, prelude::*, px, rgb};
@@ -15,7 +24,11 @@ pub(crate) struct Sidebar {
     pub(crate) merged: bool,
     pub(crate) single: bool,
     pub(crate) shortcuts: [bool; 3],
+    pub(crate) extra: [bool; 3],
+    pub(crate) cpu_cat: bool,
+    #[serde(deserialize_with = "read_stats")]
     stats: Vec<(usize, bool)>,
+    #[serde(deserialize_with = "read_resources")]
     resources: Vec<(usize, bool)>,
 }
 
@@ -28,18 +41,44 @@ impl Default for Sidebar {
             merged: true,
             single: true,
             shortcuts: [true; 3],
-            stats: (0..3).map(|i| (i, true)).collect(),
-            resources: (0..6).map(|i| (i, true)).collect(),
+            extra: [false, false, true],
+            cpu_cat: false,
+            stats: [0, 1, 3, 4, 5, 6, 7, 2]
+                .into_iter()
+                .map(|i| (i, true))
+                .collect(),
+            resources: (0..7).map(|i| (i, true)).collect(),
         }
     }
 }
 
+type Cards = Vec<(usize, bool)>;
+
+fn read_stats<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Cards, D::Error> {
+    let mut list = Cards::deserialize(d)?;
+    if list.len() == 3 && (0..3).all(|id| list.iter().any(|v| v.0 == id)) {
+        let at = list.iter().position(|v| v.0 == 2).unwrap();
+        let show = list.iter().any(|v| v.1);
+        list.splice(at..at, (3..8).map(|id| (id, show)));
+    }
+    Ok(list)
+}
+fn read_resources<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Cards, D::Error> {
+    let mut list = Cards::deserialize(d)?;
+    if list.len() == 6 && (0..6).all(|id| list.iter().any(|v| v.0 == id)) {
+        list.push((6, list.iter().any(|v| v.1)));
+    }
+    Ok(list)
+}
 impl Sidebar {
     pub(super) fn valid(&self) -> bool {
         let valid = |list: &[(usize, bool)], len| {
             list.len() == len && (0..len).all(|id| list.iter().any(|x| x.0 == id))
         };
-        self.skin < 6 && valid(&self.stats, 3) && valid(&self.resources, 6)
+        self.skin < 6 && valid(&self.stats, 8) && valid(&self.resources, 7)
+    }
+    pub(super) fn needs_top(&self) -> bool {
+        self.resources.contains(&(6, true))
     }
     pub(super) fn needs_rates(&self) -> bool {
         self.resources
@@ -53,7 +92,7 @@ impl Sidebar {
         self.stats.contains(&(2, true))
     }
     pub(crate) fn shows_usage(&self) -> bool {
-        self.stats.contains(&(1, true))
+        self.stats.iter().any(|&(id, on)| on && id != 0 && id != 2)
     }
 }
 
@@ -61,21 +100,18 @@ impl Sidebar {
 enum Group {
     Stats,
     Resources,
-    Rail,
 }
 impl Group {
     fn entries(self, a: &Appearance) -> &[(usize, bool)] {
         match self {
             Group::Stats => &a.sidebar.stats,
             Group::Resources => &a.sidebar.resources,
-            Group::Rail => &a.rail,
         }
     }
     fn edit(self, a: &mut Appearance) -> &mut Vec<(usize, bool)> {
         match self {
             Group::Stats => &mut a.sidebar.stats,
             Group::Resources => &mut a.sidebar.resources,
-            Group::Rail => &mut a.rail,
         }
     }
     fn reorder(self, a: &mut Appearance, from: usize, to: usize) {
@@ -115,7 +151,7 @@ impl Render for Drag {
                     .shadow_md()
                     .p(px(9.))
                     .gap(px(7.))
-                    .child(bold_icon(GRIP, 16., p.muted))
+                    .child(bold_icon(GRIP, 16., p.text))
                     .child(text(self.title, 13., p.text)),
             )
     }
@@ -161,10 +197,10 @@ impl Workspace {
         } else {
             (2, usize::from(a.dense))
         };
-        let cols = if width < 450. {
+        let cols = if skin {
+            (((width - 24.) / 290.) as usize).clamp(1, 6)
+        } else if width < 450. {
             1
-        } else if skin && width >= 780. {
-            3
         } else {
             2
         };
@@ -179,7 +215,7 @@ impl Workspace {
             (
                 self.t("经典终端", "Classic Terminal"),
                 self.t(
-                    "保留黑底实时统计配色。",
+                    "保留旧版黑底实时统计配色。",
                     "Black background and green accents.",
                 ),
             ),
@@ -232,17 +268,25 @@ impl Workspace {
                     .items_stretch()
                     .gap(px(9.))
                     .children((i..i + cols).map(|id| {
+                        if id >= count {
+                            return col()
+                                .id(("skin-spacer", id))
+                                .flex_1()
+                                .p(px(12.))
+                                .border_1()
+                                .border_color(gpui::transparent_black());
+                        }
                         let (title, desc) = if skin { options[id] } else { density[id] };
                         let on = id == selected;
                         col()
                             .id((if skin { "side-skin" } else { "side-density" }, id))
                             .flex_1()
                             .min_w_0()
-                            .gap(px(5.))
+                            .gap(px(3.))
                             .border_1()
                             .rounded_lg()
                             .p(px(12.))
-                            .bg(rgb(if on { p.active } else { p.bg }))
+                            .bg(rgb(if on { p.hover } else { p.nav }))
                             .border_color(rgb(if on { p.accent } else { p.line }))
                             .cursor_pointer()
                             .hover(move |s| s.border_color(rgb(p.accent)))
@@ -362,50 +406,14 @@ impl Workspace {
             },
             cx,
         ));
-        let counts = row()
-            .h(px(42.))
-            .child(
-                text(
-                    self.t("目录与运行数量", "Folder and running counts"),
-                    13.,
-                    p.text,
-                )
-                .flex_1(),
-            )
-            .child(self.preference_switch(
-                "side-count",
-                a.counts,
-                p,
-                |ui, _| ui.prefs.appearance.counts = !ui.prefs.appearance.counts,
-                cx,
-            ));
-        let widths = row()
-            .gap(px(8.))
-            .child(
-                text(
-                    self.t("侧栏宽度 · 左 / 右", "Panel widths · left / right"),
-                    13.,
-                    p.text,
-                )
-                .flex_1(),
-            )
-            .child(p.badge(format!(
-                "{} / {} px",
-                self.prefs.left_width, self.prefs.right_width
-            )))
-            .child(
-                p.button("reset-widths", self.t("还原", "Reset"))
-                    .on_click(cx.listener(|ui, _, _, cx| {
-                        if !ui.provider_writable(cx) {
-                            return;
-                        }
-                        let d = crate::model::Settings::default();
-                        ui.prefs.left_width = d.left_width;
-                        ui.prefs.right_width = d.right_width;
-                        ui.save();
-                        cx.notify();
-                    })),
-            );
+        let cat = option(
+            self.t("系统资源cat","CPU cat"),
+            self.t(
+                "只控制终端侧边栏下方 CPU 小猫的显示隐藏；系统资源监控按钮在工具栏设置中控制。",
+                "Show the CPU cat at the bottom of the terminal toolbar. The resource monitor has its own switch.",
+            ),
+        )
+        .child(self.preference_switch("side-cat",a.sidebar.cpu_cat,p,|ui,_|{let s=&mut ui.prefs.appearance.sidebar;s.cpu_cat = !s.cpu_cat;},cx));
         col()
             .gap(px(4.))
             .child(text(self.t("侧栏密度", "Sidebar density"), 12., p.sub).mb(px(5.)))
@@ -413,8 +421,7 @@ impl Workspace {
             .child(filter)
             .child(merged)
             .child(single)
-            .child(counts)
-            .child(widths)
+            .child(cat)
     }
 
     fn side_title(&self, group: Group, id: usize) -> &'static str {
@@ -422,7 +429,12 @@ impl Workspace {
             Group::Stats => [
                 self.t("会话", "Session"),
                 self.t("Token 用量", "Token usage"),
-                self.t("今日用量", "Today's usage"),
+                self.t("今日项目用量", "Project usage today"),
+                self.t("Token 趋势", "Token trend"),
+                self.t("模型与上下文", "Model and context"),
+                self.t("工具与扩展", "Tools and extensions"),
+                self.t("Agent 能力", "Agent capabilities"),
+                self.t("最新变更", "Latest changes"),
             ][id],
             Group::Resources => [
                 self.t("系统", "System"),
@@ -431,154 +443,193 @@ impl Workspace {
                 self.t("网络", "Network"),
                 self.t("磁盘", "Disk"),
                 "GPU",
-            ][id],
-            Group::Rail => [
-                self.t("实时统计", "Live stats"),
-                self.t("Git 变更", "Git changes"),
-                self.t("文件", "Files"),
-                self.t("供应商", "Providers"),
+                self.t("进程排行", "Top processes"),
             ][id],
         }
+    }
+
+    fn toolbar_grid(&self, width: f32, p: Theme, cx: &Context<Self>) -> Div {
+        let a = &self.prefs.appearance;
+        let labels = [
+            self.t("命令模板", "Templates"),
+            self.t("全屏", "Fullscreen"),
+            self.t("历史会话", "Session history"),
+            self.t("时间轴", "Timeline"),
+            self.t("文件", "Files"),
+            self.t("实时统计", "Live stats"),
+            self.t("供应商", "Providers"),
+            self.t("Git 工作区", "Git workspace"),
+            self.t("系统资源监控", "System resources"),
+            self.t("后台任务", "Background tasks"),
+        ];
+        let cols = (((width - 26.) / 248.) as usize).clamp(1, 10);
+        col()
+            .gap(px(8.))
+            .child(text(self.t("终端工具栏", "Terminal toolbar"), 12., p.sub))
+            .children((0..10).step_by(cols).map(|base| {
+                row().gap(px(8.)).children((base..base + cols).map(|i| {
+                    let cell = row().flex_1().min_w_0();
+                    if i >= 10 {
+                        return cell;
+                    }
+                    let rail = if (4..8).contains(&i) {
+                        Some([2, 0, 3, 1][i - 4])
+                    } else {
+                        None
+                    };
+                    let on = match rail {
+                        Some(id) => a.rail.contains(&(id, true)),
+                        None if i < 3 => a.sidebar.shortcuts[i],
+                        None => a.sidebar.extra[if i == 3 { 0 } else { i - 7 }],
+                    };
+                    cell.h(px(44.))
+                        .px(px(12.))
+                        .gap(px(8.))
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(rgb(p.line))
+                        .child(text(labels[i], 13., p.text).flex_1().min_w_0().truncate())
+                        .child(self.preference_switch(
+                            ("side-action", i),
+                            on,
+                            p,
+                            move |ui, cx| {
+                                let a = &mut ui.prefs.appearance;
+                                if let Some(id) = rail {
+                                    if on && a.rail.iter().filter(|v| v.1).count() == 1 {
+                                        ui.show(
+                                            ui.t(
+                                                "至少保留一个面板入口",
+                                                "Keep at least one panel visible",
+                                            ),
+                                            cx,
+                                        );
+                                        return;
+                                    }
+                                    if let Some(v) = a.rail.iter_mut().find(|v| v.0 == id) {
+                                        v.1 = !on;
+                                    }
+                                } else if i < 3 {
+                                    a.sidebar.shortcuts[i] = !on;
+                                } else {
+                                    a.sidebar.extra[if i == 3 { 0 } else { i - 7 }] = !on;
+                                }
+                            },
+                            cx,
+                        ))
+                }))
+            }))
     }
 
     fn sidebar_order(&self, group: Group, p: Theme, cx: &Context<Self>) -> Div {
         let a = &self.prefs.appearance;
         let list = group.entries(a);
         let gid = group as usize;
-        let visible = list.iter().filter(|x| x.1).count();
         col()
-            .gap(px(5.))
-            .when(group == Group::Rail, |el| {
-                let actions = [
-                    self.t("命令模板", "Templates"),
-                    self.t("全屏", "Fullscreen"),
-                    self.t("历史会话", "Session history"),
-                ];
-                el.child(text(self.t("终端工具栏", "Terminal toolbar"), 12., p.sub))
-                    .children(actions.into_iter().enumerate().map(|(i, label)| {
+            .flex_none()
+            .child(
+                col()
+                    .flex_none()
+                    .rounded_lg()
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(rgb(p.line))
+                    .py(px(10.))
+                    .children(list.iter().enumerate().map(|(index, &(key, on))| {
+                        let title = self.side_title(group, key);
+                        let drag = Drag {
+                            group,
+                            key,
+                            index,
+                            title,
+                            theme: p,
+                        };
+                        let uid = gid * 10 + key;
+                        let arrow = |up: bool| {
+                            let target = if up {
+                                index.checked_sub(1)
+                            } else {
+                                Some(index + 1)
+                            }
+                            .and_then(|j| list.get(j))
+                            .map(|x| x.0);
+                            let path = if up {
+                                "M12 20V4 M5 11l7-7 7 7"
+                            } else {
+                                "M12 4v16 M5 13l7 7 7-7"
+                            };
+                            p.icon_button((if up { "card-up" } else { "card-down" }, uid), path)
+                                .when(target.is_none(), |e| e.opacity(0.25).cursor_default())
+                                .when_some(target, |e, to| {
+                                    e.tooltip(p.tip(if up {
+                                        self.t("上移", "Move up")
+                                    } else {
+                                        self.t("下移", "Move down")
+                                    }))
+                                    .on_click(cx.listener(move |ui, _, _, cx| {
+                                        ui.edit_sidebar(cx, |a| group.reorder(a, key, to))
+                                    }))
+                                })
+                        };
                         row()
-                            .h(px(38.))
-                            .px(px(10.))
-                            .child(text(label, 13., p.text).flex_1())
+                            .id(("side-card", uid))
+                            .flex_none()
+                            .px(px(12.))
+                            .h(px(47.))
+                            .gap(px(7.))
+                            .when(index > 0, |e| e.border_t_1().border_color(rgb(p.line)))
+                            .hover(move |s| s.bg(rgb(p.hover)))
+                            .drag_over::<Drag>(move |s, d, _, _| {
+                                if d.group != group || d.key == key {
+                                    return s;
+                                }
+                                let s = s.bg(rgb(p.active)).border_color(rgb(p.accent));
+                                if d.index < index {
+                                    s.border_b_2()
+                                } else {
+                                    s.border_t_2()
+                                }
+                            })
+                            .on_drop(cx.listener(move |ui, d: &Drag, _, cx| {
+                                if d.group == group && d.key != key {
+                                    ui.edit_sidebar(cx, |a| group.reorder(a, d.key, key));
+                                }
+                            }))
+                            .child(
+                                row()
+                                    .id(("side-handle", uid))
+                                    .w(px(24.))
+                                    .h(px(32.))
+                                    .justify_center()
+                                    .rounded_md()
+                                    .cursor(gpui::CursorStyle::OpenHand)
+                                    .hover(move |s| s.bg(rgb(p.hover)))
+                                    .child(bold_icon(GRIP, 16., p.text))
+                                    .when(!cx.has_active_drag(), |e| {
+                                        e.tooltip(p.tip(self.t("拖动排序", "Drag to reorder")))
+                                    })
+                                    .on_drag(drag, |d, _, _, cx| cx.new(|_| *d)),
+                            )
+                            .child(text(title, 13., p.text).flex_1().min_w_0().truncate())
+                            .child(arrow(true))
+                            .child(arrow(false))
                             .child(self.preference_switch(
-                                ("side-action", i),
-                                a.sidebar.shortcuts[i],
+                                ("side-visible", uid),
+                                on,
                                 p,
                                 move |ui, _| {
-                                    let v = &mut ui.prefs.appearance.sidebar.shortcuts[i];
-                                    *v = !*v;
+                                    if let Some(item) = group
+                                        .edit(&mut ui.prefs.appearance)
+                                        .iter_mut()
+                                        .find(|v| v.0 == key)
+                                    {
+                                        item.1 = !item.1;
+                                    }
                                 },
                                 cx,
                             ))
-                    }))
-            })
-            .children(list.iter().enumerate().map(|(index, &(key, on))| {
-                let title = self.side_title(group, key);
-                let drag = Drag {
-                    group,
-                    key,
-                    index,
-                    title,
-                    theme: p,
-                };
-                let uid = gid * 10 + key;
-                let arrow = |up: bool| {
-                    let target = if up {
-                        index.checked_sub(1)
-                    } else {
-                        Some(index + 1)
-                    }
-                    .and_then(|j| list.get(j))
-                    .map(|x| x.0);
-                    let path = if up {
-                        "M12 20V4 M5 11l7-7 7 7"
-                    } else {
-                        "M12 4v16 M5 13l7 7 7-7"
-                    };
-                    p.icon_button((if up { "card-up" } else { "card-down" }, uid), path)
-                        .when(target.is_none(), |e| e.opacity(0.25).cursor_default())
-                        .when_some(target, |e, to| {
-                            e.tooltip(p.tip(if up {
-                                self.t("上移", "Move up")
-                            } else {
-                                self.t("下移", "Move down")
-                            }))
-                            .on_click(cx.listener(
-                                move |ui, _, _, cx| {
-                                    ui.edit_sidebar(cx, |a| group.reorder(a, key, to))
-                                },
-                            ))
-                        })
-                };
-                row()
-                    .id(("side-card", uid))
-                    .flex_none()
-                    .px(px(9.))
-                    .h(px(42.))
-                    .gap(px(6.))
-                    .bg(rgb(p.bg))
-                    .border_1()
-                    .border_color(rgb(p.line))
-                    .rounded_md()
-                    .drag_over::<Drag>(move |s, d, _, _| {
-                        if d.group != group || d.key == key {
-                            return s;
-                        }
-                        let s = s.bg(rgb(p.active)).border_color(rgb(p.accent));
-                        if d.index < index {
-                            s.border_b_2()
-                        } else {
-                            s.border_t_2()
-                        }
-                    })
-                    .on_drop(cx.listener(move |ui, d: &Drag, _, cx| {
-                        if d.group == group && d.key != key {
-                            ui.edit_sidebar(cx, |a| group.reorder(a, d.key, key));
-                        }
-                    }))
-                    .child(
-                        row()
-                            .id(("side-handle", uid))
-                            .w(px(24.))
-                            .h(px(32.))
-                            .justify_center()
-                            .rounded_md()
-                            .cursor(gpui::CursorStyle::OpenHand)
-                            .hover(move |s| s.bg(rgb(p.hover)))
-                            .child(bold_icon(GRIP, 16., p.muted))
-                            .when(!cx.has_active_drag(), |e| {
-                                e.tooltip(p.tip(self.t("拖动排序", "Drag to reorder")))
-                            })
-                            .on_drag(drag, |d, _, _, cx| cx.new(|_| *d)),
-                    )
-                    .child(text(title, 13., p.text).flex_1().min_w_0().truncate())
-                    .child(arrow(true))
-                    .child(arrow(false))
-                    .child(if group == Group::Rail && on && visible == 1 {
-                        self.switch_view(("side-visible", uid), on, p)
-                            .cursor_default()
-                            .opacity(0.6)
-                            .tooltip(p.tip(
-                                self.t("至少保留一个面板入口", "Keep at least one panel visible"),
-                            ))
-                    } else {
-                        self.preference_switch(
-                            ("side-visible", uid),
-                            on,
-                            p,
-                            move |ui, _| {
-                                if let Some(item) = group
-                                    .edit(&mut ui.prefs.appearance)
-                                    .iter_mut()
-                                    .find(|v| v.0 == key)
-                                {
-                                    item.1 = !item.1;
-                                }
-                            },
-                            cx,
-                        )
-                    })
-            }))
+                    })),
+            )
             .child(
                 row()
                     .justify_end()
@@ -586,12 +637,14 @@ impl Workspace {
                     .gap(px(7.))
                     .child(
                         p.button(("side-reset", gid), self.t("恢复默认排序", "Reset order"))
+                            .border_0()
+                            .bg(rgb(p.panel))
                             .on_click(cx.listener(move |ui, _, _, cx| {
                                 ui.edit_sidebar(cx, |a| {
                                     let list = group.edit(a);
                                     list.sort_by_key(|v| {
-                                        if group == Group::Rail {
-                                            [1, 3, 0, 2][v.0]
+                                        if group == Group::Stats {
+                                            [0, 1, 7, 2, 3, 4, 5, 6][v.0]
                                         } else {
                                             v.0
                                         }
@@ -600,25 +653,17 @@ impl Workspace {
                             })),
                     )
                     .child(
-                        p.button(
-                            ("side-all", gid),
-                            if group == Group::Rail {
-                                self.t("显示全部", "Show all")
-                            } else {
-                                self.t("显示全部卡片", "Show all cards")
-                            },
-                        )
-                        .text_color(rgb(p.accent))
-                        .on_click(cx.listener(move |ui, _, _, cx| {
-                            ui.edit_sidebar(cx, |a| {
-                                for (_, on) in group.edit(a) {
-                                    *on = true;
-                                }
-                                if group == Group::Rail {
-                                    a.sidebar.shortcuts = [true; 3];
-                                }
-                            })
-                        })),
+                        p.button(("side-all", gid), self.t("显示全部卡片", "Show all cards"))
+                            .border_0()
+                            .bg(rgb(p.panel))
+                            .text_color(rgb(p.text))
+                            .on_click(cx.listener(move |ui, _, _, cx| {
+                                ui.edit_sidebar(cx, |a| {
+                                    for (_, on) in group.edit(a) {
+                                        *on = true;
+                                    }
+                                })
+                            })),
                     ),
             )
     }
@@ -636,10 +681,10 @@ impl Workspace {
                 self.t("资源监控卡片", "Resource monitor cards"),
                 Some(Group::Resources),
             ),
-            (self.t("工具栏", "Toolbar"), Some(Group::Rail)),
+            (self.t("工具栏", "Toolbar"), None),
         ];
         col()
-            .gap(px(14.))
+            .gap(px(22.))
             .flex_none()
             .children(groups.into_iter().enumerate().map(|(id, (title, group))| {
                 let open = a.sidebar.expanded[id];
@@ -658,13 +703,17 @@ impl Workspace {
                             .gap(px(9.))
                             .rounded_lg()
                             .hover(move |s| s.bg(rgb(p.hover)))
-                            .child(icon(if open { DOWN } else { CHEVRON }, 15., p.muted))
                             .child(
                                 text(title, 14., p.text)
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .flex_1(),
                             )
-                            .when_some(group.filter(|&g| g != Group::Rail), |e, g| {
+                            .child(icon(
+                                if open { "M5 15l7-7 7 7" } else { DOWN },
+                                16.,
+                                p.muted,
+                            ))
+                            .when_some(group, |e, g| {
                                 let list = g.entries(a);
                                 let shown = list.iter().filter(|x| x.1).count();
                                 e.child(
@@ -673,7 +722,8 @@ impl Workspace {
                                         list.len(),
                                         self.t("显示", "shown")
                                     ))
-                                    .text_color(rgb(p.accent))
+                                    .text_color(rgb(p.text))
+                                    .rounded_full()
                                     .bg(rgb(p.active)),
                                 )
                             })
@@ -685,9 +735,18 @@ impl Workspace {
                         let content = match group {
                             Some(g) => self.sidebar_order(g, p, cx),
                             None if id == 0 => self.sidebar_behavior(width, p, cx),
+                            None if id == 4 => self.toolbar_grid(width, p, cx),
                             None => self.sidebar_choices(true, width, p, cx),
                         };
-                        e.child(content.flex_none().px(px(16.)).pb(px(15.)))
+                        e.child(
+                            content
+                                .flex_none()
+                                .border_t_1()
+                                .border_color(rgb(p.line))
+                                .pt(px(if group.is_some() { 4. } else { 15. }))
+                                .px(px(16.))
+                                .pb(px(15.)),
+                        )
                     })
             }))
     }
@@ -711,4 +770,20 @@ fn sidebar_card_visibility_follows_the_dragged_key() {
     assert!(a.sidebar.valid());
     a.sidebar.stats[1].0 = 0;
     assert!(!a.sidebar.valid());
+}
+
+#[test]
+fn old_card_layout_keeps_hidden_keys_and_order() {
+    let s:Sidebar=serde_json::from_str(r#"{"stats":[[2,false],[1,true],[0,false]],"resources":[[0,false],[1,false],[2,false],[3,false],[4,false],[5,false]]}"#).unwrap();
+    assert!(s.valid());
+    assert_eq!(&s.stats[5..], &[(2, false), (1, true), (0, false)]);
+    assert!(!s.needs_top());
+    assert_eq!(
+        Sidebar::default()
+            .stats
+            .iter()
+            .map(|v| v.0)
+            .collect::<Vec<_>>(),
+        [0, 1, 3, 4, 5, 6, 7, 2]
+    );
 }
