@@ -1,5 +1,5 @@
 //! 每次启动固定一次供应商选择。只向实际目标子进程提供运行配置，不改写 CLI Home。
-use super::{Language, Provider, Settings, Tool};
+use super::{Language, Provider, Settings, Tool, codex};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 use std::{collections::HashMap, io::Write};
@@ -9,12 +9,28 @@ pub(crate) struct LaunchProvider {
     item: Provider,
     common: String,
     lang: Language,
+    resume_id: Option<String>,
 }
 
 #[derive(Default)]
 pub(crate) struct Prepared {
     pub target: Option<String>,
     pub snapshot: Option<NamedTempFile>,
+    codex_id: Option<String>,
+}
+
+impl Prepared {
+    pub(crate) fn check_native(
+        &self,
+        home: Option<&std::path::Path>,
+        project: &std::path::Path,
+        lang: Language,
+    ) -> Result<()> {
+        if let Some(id) = &self.codex_id {
+            codex::check_native(id, home, project, lang)?;
+        }
+        Ok(())
+    }
 }
 
 // 为 Codex CLI 的 -c 构造 TOML 字面量，不做命令行插值，也不在 argv 中放密钥。
@@ -49,25 +65,21 @@ fn literal(value: &Value) -> Result<String> {
 pub(super) fn codex_args(root: &Value) -> Result<Vec<String>> {
     let mut args = Vec::new();
     for (name, v) in root.as_object().context("Invalid provider")? {
-        if name == "tui" {
-            for (key, option) in v.as_object().context("Invalid TUI settings")? {
+        if matches!(name.as_str(), "tui" | "features" | "model_providers") {
+            for (key, option) in v.as_object().context("Invalid settings table")? {
+                if name == "model_providers" {
+                    ensure!(
+                        codex::valid_id(key) && root["model_provider"] == *key,
+                        "Invalid Codex provider ID"
+                    );
+                }
                 args.push("-c".into());
-                args.push(format!("tui.{key}={}", literal(option)?));
+                args.push(format!("{name}.{key}={}", literal(option)?));
             }
             continue;
         }
-        let path = if name == "model_providers" {
-            "model_providers.fardock"
-        } else {
-            name
-        };
-        let data = if name == "model_providers" {
-            &v["fardock"]
-        } else {
-            v
-        };
         args.push("-c".into());
-        args.push(format!("{path}={}", literal(data)?));
+        args.push(format!("{name}={}", literal(v)?));
     }
     ensure!(
         args.iter()
@@ -133,7 +145,21 @@ impl LaunchProvider {
             common: prefs.common(item.tool).into(),
             item,
             lang: prefs.lang,
+            resume_id: None,
         }
+    }
+
+    pub(crate) fn resume_codex(&mut self, id: String) -> Result<()> {
+        if self.item.managed.is_none() {
+            return Ok(());
+        }
+        ensure!(self.item.tool == Tool::Codex && codex::valid_id(&id),
+            self.lang.t(
+                "此会话的供应商 ID 无法托管，请使用原 CLI 配置续聊，或新建会话",
+                "Cannot override this provider ID. Resume with the original CLI configuration or start a new session.",
+            ));
+        self.resume_id = Some(id);
+        Ok(())
     }
 
     pub(crate) fn prepare(
@@ -146,7 +172,7 @@ impl LaunchProvider {
         let Some(m) = &self.item.managed else {
             return Ok(Prepared {
                 target: Some(self.item.target.clone()),
-                snapshot: None,
+                ..Prepared::default()
             });
         };
         ensure!(
@@ -154,8 +180,8 @@ impl LaunchProvider {
             "供应商未就绪 / Provider not configured"
         );
         check_options(tool, args, env)?;
-        let config = m
-            .effective(tool, &self.common, self.lang)
+        let mut config = m
+            .effective(tool, self.item.id, &self.common, self.lang)
             .map_err(anyhow::Error::msg)?;
         let key = m.unlock(tool).map_err(|_| {
             anyhow::anyhow!(
@@ -166,8 +192,33 @@ impl LaunchProvider {
         let mut plan = Prepared::default();
         match tool {
             Tool::Codex => {
+                // 只改该进程的表名；端点、模型、认证和 Header 仍来自用户确认的启动快照。
+                if let Some(id) = &self.resume_id {
+                    let root = &mut config.root;
+                    let current = root["model_provider"]
+                        .as_str()
+                        .context("Missing provider ID")?
+                        .to_owned();
+                    let table = root["model_providers"][&current].take();
+                    root["model_providers"] = serde_json::json!({(id):table});
+                    root["model_provider"] = Value::String(id.clone());
+                }
+                let id = config.root["model_provider"]
+                    .as_str()
+                    .context("Missing provider ID")?;
+                let env_key = config.root["model_providers"][id]["env_key"]
+                    .as_str()
+                    .context("Missing API key variable")?;
+                ensure!(
+                    !env.keys().any(|k| k.eq_ignore_ascii_case(env_key)),
+                    self.lang.t(
+                        "项目环境与供应商密钥变量冲突",
+                        "Conflicting provider key variable"
+                    )
+                );
+                plan.codex_id = Some(id.to_owned());
                 args.splice(..0, codex_args(&config.root)?);
-                env.insert("FARDOCK_PROVIDER_API_KEY".into(), key.to_string());
+                env.insert(env_key.into(), key.to_string());
             }
             Tool::Claude => {
                 let mut settings = tempfile::Builder::new()

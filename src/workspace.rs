@@ -809,7 +809,8 @@ impl Workspace {
             tab.provider = None;
         }
         let provider_name = profile.map(|p| p.name.clone());
-        let provider = profile.map(|p| crate::provider::LaunchProvider::capture(p, &self.prefs));
+        let mut provider =
+            profile.map(|p| crate::provider::LaunchProvider::capture(p, &self.prefs));
         // 只对项目指定的 CLI 追加参数；手动启动其他工具不能继承错误的参数。
         let lang = self.lang();
         let agent_source = resume
@@ -873,7 +874,13 @@ impl Workspace {
                             "Project changed. Select the session again."
                         )
                     );
-                    request.arguments(tool, &env, runtime.home.as_deref(), lang)?
+                    request.arguments(
+                        tool,
+                        &env,
+                        runtime.home.as_deref(),
+                        lang,
+                        provider.as_mut(),
+                    )?
                 }
                 None => args,
             };

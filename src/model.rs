@@ -587,8 +587,13 @@ impl Settings {
         self.providers.len() != count
     }
 
+    pub(crate) fn next_id(&self) -> u64 {
+        // 加载时通用配置可能先于序号校验，损坏的最大序号应由 validate 拒绝。
+        self.sequence.saturating_add(1)
+    }
+
     pub fn allocate(&mut self) -> u64 {
-        self.sequence += 1;
+        self.sequence = self.next_id();
         self.sequence
     }
 

@@ -772,7 +772,7 @@ mod tests {
         assert_eq!(saved.claude_roles.len(), 9);
         assert!(
             saved
-                .preview_draft(Tool::Claude, "", Language::English)
+                .preview_draft(Tool::Claude, 1, "", Language::English)
                 .is_ok()
         );
     }

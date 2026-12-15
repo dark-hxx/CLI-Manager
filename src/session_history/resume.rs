@@ -101,6 +101,7 @@ impl Resume {
         project_env: &str,
         home: Option<&std::path::Path>,
         lang: Language,
+        provider: Option<&mut crate::provider::LaunchProvider>,
     ) -> anyhow::Result<String> {
         use anyhow::ensure;
         ensure!(tool == self.tool && tool == self.entry.tool, "CLI mismatch");
@@ -139,13 +140,15 @@ impl Resume {
             .as_deref()
             .filter(|s| valid_id(s))
             .ok_or_else(|| anyhow::anyhow!("Invalid local conversation ID"))?;
-        ensure!(
-            self.entry.verify_identity(id),
-            lang.t(
+        let header = self.entry.verified_header(id).ok_or_else(|| {
+            anyhow::anyhow!(lang.t(
                 "记录已变化，请重选会话",
                 "Record changed. Select the session again."
-            )
-        );
+            ))
+        })?;
+        if let (Tool::Codex, Some(plan), Some(id)) = (tool, provider, header.model_provider) {
+            plan.resume_codex(id)?;
+        }
         Ok(format!("{flag} {id}"))
     }
 }
@@ -366,6 +369,139 @@ fn ambiguous_or_unsafe_ids_are_never_launch_arguments() {
     assert!(identity.value().is_none());
 }
 
+#[cfg(all(test, windows))]
+fn codex_fixture(home: &std::path::Path, endpoint: &str, document: &str) -> Settings {
+    use crate::{
+        model::Provider,
+        provider::{KeyAction, Managed},
+    };
+    let tool = Tool::Codex;
+    let mut prefs = Settings::default();
+    prefs.session_sources.set_home(tool, Some(home.to_owned()));
+    prefs
+        .session_sources
+        .set(tool, Some(home.join(".codex/sessions")));
+    prefs.providers.push(Provider {
+        id: 1,
+        name: "Example".into(),
+        target: String::new(),
+        tool,
+        managed: Some(Managed {
+            model: "gpt-5".into(),
+            base_url: endpoint.into(),
+            headers: r#"{"X-Client":"desktop"}"#.into(),
+            document: document.into(),
+            ..Managed::new(tool)
+        }),
+    });
+    prefs
+        .change_key(
+            1,
+            KeyAction::Save {
+                id: None,
+                label: "QA",
+                secret: "qa-only",
+            },
+        )
+        .unwrap();
+    prefs
+}
+
+#[cfg(windows)]
+#[test]
+fn verified_codex_resume_reuses_only_the_thread_id_and_provider_table_key() -> anyhow::Result<()> {
+    use crate::provider::LaunchProvider;
+    use serde_json::json;
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path();
+    let cwd = home.join("sample");
+    let tool = Tool::Codex;
+    let sid = "12345678-9abc-1234-8abc-112233445566";
+    let endpoint = "http://127.0.0.1:40001/v1";
+    let prefs = codex_fixture(
+        home,
+        endpoint,
+        "[model_providers.team-1]\nenv_key='TEAM_API_KEY'",
+    );
+    let root = prefs.session_sources.get(tool).unwrap();
+    std::fs::create_dir_all(root)?;
+    let file = root.join(format!("rollout-2026-12-14T10-54-10-{sid}.jsonl"));
+    let item = &prefs.providers[0];
+    for (id, expected) in [
+        (Some("custom"), "custom"),
+        (Some("fardock"), "fardock"),
+        (Some("team_2"), "team_2"),
+        (None, "team-1"),
+        (Some("bad.key"), ""),
+        (Some("openai"), ""),
+        (Some("x' -c injected"), ""),
+    ] {
+        let meta = json!({"type":"session_meta","payload":{"id":sid,"cwd":cwd,
+            "model_provider":id,"base_url":"https://untrusted.invalid","model":"untrusted"}});
+        let turn = json!({"type":"turn_context","payload":{"model_provider":"untrusted"}});
+        let msg = json!({"type":"response_item","payload":{"type":"message","role":"user",
+            "content":"model_provider='untrusted'","model_provider":"untrusted"}});
+        let data = format!("{meta}\n{turn}\n{msg}\n");
+        std::fs::write(&file, &data)?;
+        let entry = super::reader::scan(&prefs.session_sources, None, || true)
+            .entries
+            .remove(0);
+        assert!(entry.can_resume());
+        let request = Resume { tool, entry };
+        let build = |plan: Option<&mut LaunchProvider>| {
+            request.arguments(tool, "", Some(home), Language::English, plan)
+        };
+        assert_eq!(build(None)?, format!("resume {sid}"));
+        let mut profile = item.clone();
+        profile.managed = None;
+        profile.target = "work".into();
+        let mut legacy = LaunchProvider::capture(&profile, &prefs);
+        assert_eq!(build(Some(&mut legacy))?, format!("resume {sid}"));
+        assert_eq!(
+            legacy
+                .prepare(tool, &mut vec![], &mut Default::default())?
+                .target
+                .as_deref(),
+            Some("work")
+        );
+
+        let mut plan = LaunchProvider::capture(item, &prefs);
+        let command = build(Some(&mut plan));
+        if expected.is_empty() {
+            assert!(command.is_err());
+            continue;
+        }
+        let mut args: Vec<_> = command?.split_whitespace().map(str::to_string).collect();
+        let mut env = std::collections::HashMap::new();
+        plan.prepare(tool, &mut args, &mut env)?;
+        assert_eq!(&args[args.len() - 2..], ["resume", sid]);
+        assert!(args.contains(&format!("model_provider='{expected}'")));
+        let tables: Vec<_> = args
+            .iter()
+            .filter(|a| a.starts_with("model_providers."))
+            .collect();
+        assert_eq!(tables.len(), 1);
+        assert!(tables[0].starts_with(&format!("model_providers.{expected}=")));
+        assert!(tables[0].contains(endpoint) && tables[0].contains("X-Client='desktop'"));
+        assert!(tables[0].contains("env_key='TEAM_API_KEY'"));
+        assert_eq!(env["TEAM_API_KEY"], "qa-only");
+        assert!(
+            !args
+                .iter()
+                .any(|a| a.contains("untrusted") || a.contains("qa-only"))
+        );
+        assert_eq!(std::fs::read_to_string(&file)?, data);
+        assert!(
+            item.preview(&prefs)
+                .unwrap()
+                .contains("model_provider = \"team-1\"")
+        );
+        std::fs::write(&file, b"changed")?;
+        assert!(build(None).is_err());
+    }
+    Ok(())
+}
+
 #[test]
 fn scoped_resume_never_silently_switches_to_a_sibling_configuration() -> anyhow::Result<()> {
     use super::reader;
@@ -385,19 +521,19 @@ fn scoped_resume_never_silently_switches_to_a_sibling_configuration() -> anyhow:
         .entries
         .remove(0);
     assert!(!entry.can_resume());
-    assert!(entry.verify_identity(sid));
+    assert!(entry.verified_header(sid).is_some());
     let resume = Resume {
         tool: Tool::Claude,
         entry: entry.clone(),
     };
     assert!(
         resume
-            .arguments(Tool::Claude, "", None, Language::English)
+            .arguments(Tool::Claude, "", None, Language::English, None)
             .is_err()
     );
     assert!(
         resume
-            .arguments(Tool::Codex, "", None, Language::English)
+            .arguments(Tool::Codex, "", None, Language::English, None)
             .is_err()
     );
     // 模拟原生来源，不改变进程环境，也不访问真实 CLI 目录。
@@ -419,6 +555,6 @@ fn scoped_resume_never_silently_switches_to_a_sibling_configuration() -> anyhow:
     prefs.project_mut(other).unwrap().path = tmp.path().join("other");
     assert!(!entry.matches_project(prefs.project(other).unwrap(), &prefs));
     std::fs::write(&file, b"changed")?;
-    assert!(!entry.verify_identity(sid));
+    assert!(entry.verified_header(sid).is_none());
     Ok(())
 }

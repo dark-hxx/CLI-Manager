@@ -8,6 +8,38 @@ use serde_json::json;
 use std::fs;
 
 #[test]
+fn only_consistent_session_metadata_can_supply_a_codex_provider_id() {
+    let sid = "12345678-9abc-1234-8abc-112233445566";
+    let metadata =
+        |provider| json!({"type":"session_meta","payload":{"id":sid,"model_provider":provider}});
+    let head = metadata(json!("custom"));
+    for second in [json!("other"), json!(true), json!({"name":"custom"})] {
+        let bytes = format!("{head}\n{}", metadata(second));
+        assert!(
+            parse(Tool::Codex, bytes.as_bytes(), || true)
+                .identity
+                .value()
+                .is_none()
+        );
+    }
+    let data = format!("{head}\n{head}");
+    let parsed = parse(Tool::Codex, data.as_bytes(), || true);
+    assert_eq!(parsed.identity.value(), Some(sid));
+    assert_eq!(parsed.model_provider.as_deref(), Some("custom"));
+
+    let data = format!(
+        r#"{{"type":"session_meta","payload":{{"id":"{sid}"}}}}
+{{"type":"turn_context","payload":{{"model_provider":"other"}}}}
+{{"type":"session_meta","payload":{{"model_provider":"other"}}}}"#
+    );
+    assert!(
+        parse(Tool::Codex, data.as_bytes(), || true)
+            .model_provider
+            .is_none()
+    );
+}
+
+#[test]
 fn codex_only_projects_role_text_and_deduplicates_events() {
     let data = r#"{"type":"session_meta","payload":{"cwd":"C:\\work","instructions":"hidden"}}
 {"type":"event_msg","payload":{"type":"user_message","message":"问题"}}

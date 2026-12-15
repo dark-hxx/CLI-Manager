@@ -252,6 +252,7 @@ impl Session {
             .map(|p| p.prepare(tool, &mut args, &mut env))
             .transpose()?
             .unwrap_or_default();
+        plan.check_native(runtime.home.as_deref(), path, runtime.lang)?;
         runtime.configure(tool, &mut args, &mut env)?;
         if tool == Tool::Claude
             && let Some(layout) = runtime.status.as_deref()

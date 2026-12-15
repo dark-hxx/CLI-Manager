@@ -32,6 +32,30 @@ fn field(title: &'static str, value: impl Into<String>, p: Theme) -> Div {
         .child(text(value, 14., p.text).line_height(px(20.)))
 }
 
+fn config_line(line: &str, toml: bool, p: Theme) -> Div {
+    if toml && let Some((name, value)) = line.split_once(" = ") {
+        let color = if value.starts_with('"') {
+            p.green
+        } else {
+            p.blue
+        };
+        return row()
+            .gap(px(7.))
+            .child(text(name, 13., p.text))
+            .child(text("=", 13., p.muted))
+            .child(text(value, 13., color));
+    }
+    text(
+        line,
+        13.,
+        if toml && line.starts_with('[') {
+            p.accent
+        } else {
+            p.text
+        },
+    )
+}
+
 impl Workspace {
     fn provider_identity(&self, item: &Provider, p: Theme, cx: &Context<Self>) -> Div {
         let id = item.id;
@@ -209,7 +233,7 @@ impl Workspace {
     fn provider_preview(&self, item: &Provider, p: Theme, cx: &Context<Self>) -> Div {
         let content = card(p).child(self.provider_identity(item, p, cx));
         let layer = self.catalog.layer;
-        let Ok(preview) = item.preview_layer(&self.prefs, layer) else {
+        let Ok(projection) = item.preview_layer(&self.prefs, layer) else {
             return content.child(text(
                 self.t(
                     "无法生成配置预览，请编辑并检查专属配置和通用配置。",
@@ -219,6 +243,7 @@ impl Workspace {
                 p.red,
             ));
         };
+        let preview = projection.text;
         if item.managed.is_none() {
             return content
                 .child(field(self.t("供应商启动参数", "Provider launch arguments"), preview, p))
@@ -227,10 +252,11 @@ impl Workspace {
                     "Only the reference arguments are shown. External files and profiles are not resolved here.",
                 ),12., p.muted));
         }
+        let codex = item.tool == Tool::Codex;
         let layers = [
+            (Layer::Common, self.t("类型通用", "Common")),
+            (Layer::Provider, self.t("供应商配置", "Provider")),
             (Layer::Effective, self.t("生效配置", "Effective")),
-            (Layer::Common, self.t("通用配置", "Common")),
-            (Layer::Provider, self.t("专属配置", "Overrides")),
         ];
         let uses_common = item.managed.as_ref().is_some_and(|m| m.use_common);
         let note = match layer {
@@ -245,6 +271,10 @@ impl Workspace {
             Layer::Provider => self.t(
                 "仅列出专属文档中的选项，地址、模型等由表单生成。",
                 "Document overrides only. The form supplies the endpoint and model.",
+            ),
+            Layer::Effective if codex => self.t(
+                "新会话使用下方 ID 和 API 密钥认证。从历史继续时保留原供应商 ID，地址与密钥仍取当前所选供应商。",
+                "New sessions use the ID below and API key auth. History resumes retain the thread’s provider ID with the selected endpoint and key.",
             ),
             Layer::Effective => self.t(
                 "按新会话的合并顺序生成，未发起网络请求。",
@@ -283,14 +313,18 @@ impl Workspace {
             .enumerate()
             .max_by_key(|(_, line)| line.chars().count())
             .map(|(i, _)| i);
-        let height = (lines.len().clamp(3, 12) * 21) as f32;
+        let height = (lines.len().clamp(3, 17) * 21) as f32;
         content
             .child(
                 row()
                     .gap(px(8.))
                     .child(
                         text(
-                            self.t("生成配置预览", "Generated configuration"),
+                            if layer == Layer::Effective {
+                                self.t("生效配置预览", "Effective configuration")
+                            } else {
+                                self.t("配置预览", "Configuration preview")
+                            },
                             14.,
                             p.text,
                         )
@@ -329,7 +363,7 @@ impl Workspace {
                                                     .flex_none(),
                                             )
                                             .child(
-                                                text(&lines[i], 13., p.text)
+                                                config_line(&lines[i], codex, p)
                                                     .whitespace_nowrap()
                                                     .flex_none()
                                                     .pr(px(14.)),
@@ -345,6 +379,30 @@ impl Workspace {
                         .size_full(),
                     ),
             )
+            .when(!projection.fields.is_empty(), |el| {
+                el.child(
+                    text(self.t("字段来源", "Field sources"), 14., p.text)
+                        .font_weight(FontWeight::SEMIBOLD),
+                )
+                .child(col().gap(px(4.)).children(
+                    projection.fields.into_iter().map(|(label, value, source)| {
+                        row()
+                            .gap(px(10.))
+                            .rounded_md()
+                            .bg(rgb(p.bg))
+                            .px(px(10.))
+                            .h(px(34.))
+                            .child(text(label, 13., p.sub).w(px(132.)).flex_none())
+                            .child(
+                                text(if value.is_empty() { "—" } else { &value }, 13., p.text)
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate(),
+                            )
+                            .child(p.badge(source).text_color(rgb(p.accent)))
+                    }),
+                ))
+            })
             .child(text(
                 self.t(
                     "只读预览，不代表 CLI 已启动或 API 已连通。",
@@ -531,6 +589,9 @@ impl Workspace {
                         let title = match option {
                             Details::Basic => self.t("基本信息", "Basic info"),
                             Details::Keys => self.t("API 密钥", "API keys"),
+                            Details::Preview if item.managed.is_some() => {
+                                self.t("生效配置", "Effective config")
+                            }
                             Details::Preview => self.t("配置预览", "Configuration preview"),
                             Details::Projects => self.t("关联项目", "Linked projects"),
                         };
@@ -593,7 +654,7 @@ impl Workspace {
             .w(relative(0.94))
             .max_w(px(1100.))
             .h(relative(0.93))
-            .max_h(px(610.))
+            .max_h(px(920.))
             .rounded_xl()
             .shadow_lg()
             .overflow_hidden()

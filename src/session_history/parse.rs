@@ -1,4 +1,4 @@
-//! JSONL 投影：只提取用户/助手消息、原生会话 ID 和用于项目筛选的 cwd，跳过工具调用、工具结果和思考过程。
+//! JSONL 投影：提取用户/助手消息与原生会话元数据，跳过工具调用、工具结果和思考过程。
 use crate::model::Tool;
 use serde::{
     Deserialize, Deserializer,
@@ -19,6 +19,7 @@ pub(super) struct Turn {
 pub(super) struct Conversation {
     pub cwd: Option<PathBuf>,
     pub identity: super::resume::Identity,
+    pub model_provider: Option<String>,
     pub parent_id: Option<String>,
     pub turns: VecDeque<Turn>,
     pub limited: bool,
@@ -43,6 +44,7 @@ struct Record {
 #[derive(Deserialize)]
 struct Message {
     id: Option<String>,
+    model_provider: Option<serde_json::Value>,
     #[serde(alias = "parentThreadId")]
     parent_thread_id: Option<String>,
     source: Option<serde_json::Value>,
@@ -179,6 +181,19 @@ pub(super) fn parse(tool: Tool, bytes: &[u8], current: impl Fn() -> bool) -> Con
             }
             (Tool::Codex, "session_meta" | "turn_context") => {
                 if record.kind == "session_meta" {
+                    // 只有携带线程 ID 的原生元数据可以指定续聊表名，不能从消息或 turn_context 猜测。
+                    if let Some(meta) = record.payload.as_ref().filter(|p| p.id.is_some())
+                        && let Some(provider) = &meta.model_provider
+                    {
+                        match provider.as_str() {
+                            Some(id)
+                                if data.model_provider.as_deref().is_none_or(|old| old == id) =>
+                            {
+                                data.model_provider = Some(id.to_owned());
+                            }
+                            _ => data.identity.reject(),
+                        }
+                    }
                     if data.identity.value().is_none()
                         && let Some(meta) = &record.payload
                     {

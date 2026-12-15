@@ -1,11 +1,12 @@
 //! 预览和启动共用同一份无密钥配置。公共配置是底，专属配置覆盖，受管字段只来自表单。
-use super::{ClaudeRole, Language, Managed, Tool, native_protocol, platform, strip_one_m};
+use super::{ClaudeRole, Language, Managed, Tool, codex, native_protocol, platform, strip_one_m};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashSet};
 
 pub(super) struct Effective {
     pub tool: Tool,
     pub root: Value,
+    sources: Option<codex::Sources>,
 }
 
 impl Effective {
@@ -80,6 +81,17 @@ fn public_header(name: &str, value: &str) -> bool {
 // 额外设置只接受非敏感的模型和交互参数，不能由配置文档另设端点、认证、命令或 Hook。
 fn allowed_field(tool: Tool, key: &str, value: &Value) -> bool {
     match (tool, key) {
+        (Tool::Codex, "model_provider") => value.as_str().is_some_and(codex::valid_id),
+        (Tool::Codex, "model_providers") => codex::valid_table(value),
+        (Tool::Codex, "approvals_reviewer") => value == "user",
+        (Tool::Codex, "features") => value.as_object().is_some_and(|obj| {
+            obj.iter().all(|(k, v)| {
+                matches!(
+                    k.as_str(),
+                    "fast_mode" | "enable_request_compression" | "api_key_model_discovery"
+                ) && v.is_boolean()
+            })
+        }),
         (Tool::Codex, "model") => value.as_str().is_some_and(model_name),
         (
             Tool::Codex,
@@ -160,6 +172,19 @@ fn extras(raw: &str, tool: Tool, lang: Language) -> Result<Value, String> {
             )
             .into());
     };
+    if tool == Tool::Codex
+        && !value["model_provider"].is_null()
+        && !value["model_provider"]
+            .as_str()
+            .is_some_and(codex::valid_id)
+    {
+        return Err(lang
+            .t(
+                "model_provider 须为非内置 ID，仅支持 1–64 位字母、数字、下划线或短横线",
+                "Use a non-built-in model_provider (1–64 ASCII letters, digits, _ or -)",
+            )
+            .into());
+    }
     if !value
         .as_object()
         .is_some_and(|obj| obj.iter().all(|(k, v)| allowed_field(tool, k, v)))
@@ -182,12 +207,19 @@ pub(crate) enum Layer {
     Provider,
 }
 
+#[derive(Default)]
+pub(crate) struct LayerPreview {
+    pub text: String,
+    pub fields: Vec<(&'static str, String, &'static str)>,
+}
+
 impl super::Provider {
     pub(crate) fn effective_models(&self, prefs: &super::Settings) -> Vec<String> {
         let Some(managed) = &self.managed else {
             return Vec::new();
         };
-        let Ok(config) = managed.effective(self.tool, prefs.common(self.tool), prefs.lang) else {
+        let Ok(config) = managed.effective(self.tool, self.id, prefs.common(self.tool), prefs.lang)
+        else {
             return Vec::new();
         };
         let mut models = Vec::new();
@@ -216,12 +248,24 @@ impl super::Provider {
         &self,
         prefs: &super::Settings,
         layer: Layer,
-    ) -> Result<String, String> {
+    ) -> Result<LayerPreview, String> {
+        let plain = |text| LayerPreview {
+            text,
+            ..Default::default()
+        };
         let Some(config) = &self.managed else {
-            return self.preview(prefs);
+            return self.preview(prefs).map(plain);
         };
         let raw = match layer {
-            Layer::Effective => return self.preview(prefs),
+            Layer::Effective => {
+                let common = prefs.common(self.tool);
+                let effective = config.effective(self.tool, self.id, common, prefs.lang)?;
+                let mut preview = plain(effective.preview()?);
+                if let Some(sources) = effective.sources {
+                    sources.describe(&mut preview, &effective.root, prefs.lang)?;
+                }
+                return Ok(preview);
+            }
             Layer::Common => prefs.common(self.tool),
             Layer::Provider => &config.document,
         };
@@ -231,13 +275,15 @@ impl super::Provider {
             merge(&mut root, json!({"env": config.claude_roles}));
         }
         if root.as_object().is_some_and(Map::is_empty) {
-            return Ok(String::new());
+            return Ok(LayerPreview::default());
         }
         Effective {
             tool: self.tool,
             root,
+            sources: None,
         }
         .preview()
+        .map(plain)
     }
 }
 
@@ -245,10 +291,11 @@ impl Managed {
     pub(crate) fn preview_draft(
         &self,
         tool: Tool,
+        provider_id: u64,
         common: &str,
         lang: Language,
     ) -> Result<String, String> {
-        self.effective(tool, common, lang)?.preview()
+        self.effective(tool, provider_id, common, lang)?.preview()
     }
 
     pub(super) fn source_model(&self, tool: Tool, common: &str) -> String {
@@ -276,6 +323,7 @@ impl Managed {
     pub(super) fn effective(
         &self,
         tool: Tool,
+        provider_id: u64,
         common: &str,
         lang: Language,
     ) -> Result<Effective, String> {
@@ -351,7 +399,10 @@ impl Managed {
         }
         let base = extras(common, tool, lang)?;
         let mut root = if self.use_common { base } else { json!({}) };
-        merge(&mut root, extras(&self.document, tool, lang)?);
+        let document = extras(&self.document, tool, lang)?;
+        let mut sources =
+            (tool == Tool::Codex).then(|| codex::Sources::new(&root, &document, lang));
+        merge(&mut root, document);
         // 仅投影到生效配置，不重写用户的 TOML，也不将映射目标二次映射。
         let selected = if tool == Tool::Codex && self.model.is_empty() {
             root["model"].as_str().unwrap_or_default()
@@ -364,25 +415,15 @@ impl Managed {
             .to_owned();
         match tool {
             Tool::Codex => {
-                root["model_provider"] = json!("fardock");
-                root["model"] = json!(model);
-                // Codex 直接拼接 /responses。只在裸域名时补 /v1，保留自定义网关路径。
-                let endpoint = if url::Url::parse(base_url).is_ok_and(|u| u.path() == "/") {
-                    format!("{base_url}/v1")
-                } else {
-                    base_url.to_owned()
-                };
-                let mut native = json!({
-                    "name":"FarDock",
-                    "base_url":endpoint,
-                    "wire_api":"responses",
-                    "env_key":"FARDOCK_PROVIDER_API_KEY",
-                    "requires_openai_auth":false
-                });
-                if !headers.is_empty() {
-                    native["http_headers"] = json!(headers)
+                if let Some(origin) = &mut sources {
+                    if model != selected {
+                        origin.model = lang.t("模型映射", "Mapping");
+                    } else if !self.model.is_empty() {
+                        origin.model = lang.t("供应商", "Provider form");
+                    }
                 }
-                root["model_providers"] = json!({"fardock":native});
+                root["model"] = json!(model);
+                codex::project(&mut root, provider_id, base_url, headers, lang)?;
                 // 同样的参数必须能通过 Windows 的 .exe 和 npm .cmd 启动路径。
                 super::launch::codex_args(&root).map_err(|_| {
                     lang.t(
@@ -419,6 +460,10 @@ impl Managed {
             }
             _ => return Err("Unsupported CLI".into()),
         }
-        Ok(Effective { tool, root })
+        Ok(Effective {
+            tool,
+            root,
+            sources,
+        })
     }
 }

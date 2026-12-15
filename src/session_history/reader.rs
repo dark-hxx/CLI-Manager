@@ -320,10 +320,15 @@ impl Entry {
     pub(super) fn belongs_to(&self, root: &Path) -> bool {
         same_directory(&self.root, root)
     }
-    pub(super) fn verify_identity(&self, id: &str) -> bool {
+    pub(super) fn verified_header(&self, id: &str) -> Option<Conversation> {
         self.file
             .read(self.tool, false, || true)
-            .is_ok_and(|head| head.identity.value() == Some(id) && head.cwd == self.cwd)
+            .ok()
+            .filter(|head| {
+                head.identity.value() == Some(id)
+                    && head.cwd == self.cwd
+                    && head.parent_id.is_none()
+            })
     }
 }
 

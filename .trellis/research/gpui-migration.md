@@ -184,6 +184,8 @@
 
 ## 供应商业务复核
 
+**2026-12-15 · TEMP / Codex**：原版前端 `nativeProviderAdvancedConfig.ts::generateCodexConfig` 的 `custom` 是新建模板，不是不可变的线程 ID。对照后端 `global/materialize.rs::materialize_codex_config` 的显式选择与单表推断、`runtime.rs::parse_runtime_config` 的选中表密钥变量和按供应商生成变量的回退。另一路 `scope.rs::codex_config_overrides` 采用固定的路由别名，不适合作为已有线程的恢复依据。FarDock [托管配置](../../src/provider/codex.rs)与[历史续聊](../../src/session_history/resume.rs)遵守[终端约定](../spec/backend/terminal-contracts.md)。原版模板的登录标志不能直接照搬到仅通过进程环境提供密钥的路径，见[原生 TUI 验证](../../verification.md)。
+
 **2026-12-14 · Provider，CLI-Manager `befe1c59` 对照 FarDock v1.3.0**。用户指出「新增供应商」做错了。原版从供应商配置生成启动所需的 profile 或 settings；FarDock 反过来要求用户先有它们。**引用已有配置不能替代创建供应商。** 下述是原版行为和差距，不是 FarDock 已实现或必须照搬的存储方案。见[复现实测](../../verification.md#供应商业务复测)。
 
 ### 从新增到真正使用

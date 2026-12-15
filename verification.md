@@ -1,3 +1,10 @@
+# 托管 Codex 供应商与原生续聊 · TEMP · 2026-12-15
+
+- **复现**：Windows，本机 Codex 0.177.4，独立临时 Home、合成 JSONL、占位密钥和回环服务。相同原生历史，用 app-server 显式指定不同的 `modelProvider` 恢复，重现 `custom` → `fardock` 的 `-32600`。只把表名替换还不够：实测同名表深合并会把旧的模型目录和 Header 带到新进程；只有环境密钥时，`requires_openai_auth=true` 仍让 TUI 停在登录页。
+- **修复验证**：临时测试入口经历史扫描、启动前复核、供应商快照与真实 ConPTY 启动本机 Codex（含 npm `.cmd`）。用新版本跑 5 组：原版 `custom`、旧 `fardock`、`team_old` 配单表推断与自定义 `env_key`、显式多表选择与 `OPENAI_API_KEY`、新建单表。四次恢复均显示历史标记，回环 `/responses` 收到含标记的请求，原合成线程新增消息；新建未带历史。五组均校验了测试认证与自定义头，未命中旧端点。开启模型发现时只访问新端点的 `/models`。Codex 自己在临时配置追加了屏幕阅读器检测标记，未替换供应商配置。
+- **界面**：扩展屏独立工作区，深色中文和浅色英文，通过设置 → 供应商 → 生效配置核对[表名、密钥变量、滚动和字段来源](docs/codex-provider-dev.png)。未操作用户工作区、原版应用或真实供应商。回环服务未提供模型元数据，CLI 有回退提示；旧 `disable_response_storage` 在该版本被忽略。线上模型可用性、费用、WSL 与在已运行进程里跨供应商 `/resume` 未验证。
+- **构建**：移除临时测试入口后，`cargo fmt --all -- --check`、离线锁定的 workspace check、301 个测试、Clippy 全目标 `-D warnings` 和开发版构建通过。仍为工作区 v8，未打包。
+
 # 状态栏与 Hook 二次核对 · TEMP · 2026-12-15
 
 - Windows 扩展屏 1574×973，深色中文，独立 FARDOCK_HOME、CLAUDE_CONFIG_DIR、CODEX_HOME 和四个合成配置根目录。对照[状态栏](docs/workspace-statusline-dev.png)与[Hook](docs/workspace-hooks-dev.png)。未修改真实配置，未打包。

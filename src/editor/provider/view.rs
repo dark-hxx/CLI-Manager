@@ -586,7 +586,8 @@ impl Workspace {
 
     fn provider_draft_preview(&self, form: &Form, p: Theme) -> Div {
         let preview = form.managed().map_err(str::to_owned).and_then(|managed| {
-            managed.preview_draft(form.tool, &form.value(Field::Common), form.lang)
+            let id = form.id.unwrap_or_else(|| self.prefs.next_id());
+            managed.preview_draft(form.tool, id, &form.value(Field::Common), form.lang)
         });
         let hint_text = self.t(
             "草稿生效配置 · 不含密钥，不写入 CLI 主目录。映射仅在启动时应用一次。",
@@ -639,7 +640,7 @@ impl Workspace {
         };
         let format = if codex { "TOML" } else { "JSON" };
         let example = if codex {
-            r#"model_reasoning_effort = "high""#
+            r#"model_provider = "custom""#
         } else {
             r#"{"effortLevel":"high"}"#
         };
@@ -873,8 +874,8 @@ impl Workspace {
             ))
             .child(hint(
                 if codex {self.t(
-                    "上方模型优先于专属 TOML 的 model，其次为公共配置。仅公共层有模型时，保存会固定该选择。",
-                    "Model priority: form, provider TOML, then shared TOML. A shared-only model is pinned on save.",
+                    "按 model_provider 或唯一表名选择供应商。模型优先取表单，其次为专属、通用 TOML。地址须与表单一致。",
+                    "Select by model_provider or a single provider table. Model: form → provider → common. Match the form URL.",
                 )} else {self.t(
                     "仅填写非敏感额外设置。上方角色模型优先于 JSON 的同名配置。",
                     "Non-secret extras only. Role fields override matching JSON values.",

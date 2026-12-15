@@ -40,8 +40,8 @@ fn tabs_for(managed: bool) -> &'static [Details] {
     if managed {
         &[
             Details::Basic,
-            Details::Keys,
             Details::Preview,
+            Details::Keys,
             Details::Projects,
         ]
     } else {

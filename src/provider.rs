@@ -1,4 +1,5 @@
 //! 供应商目录与项目绑定分开保存；旧版本的本地配置引用不隐式转成托管配置。
+mod codex;
 mod config;
 pub(crate) use config::{Layer, model_name};
 mod roles;
@@ -167,7 +168,7 @@ impl Provider {
             Some(m) => {
                 self.target.is_empty()
                     && m.valid_keys()
-                    && m.effective(self.tool, prefs.common(self.tool), prefs.lang)
+                    && m.effective(self.tool, self.id, prefs.common(self.tool), prefs.lang)
                         .is_ok()
             }
             None => !self.target.is_empty(),
@@ -176,7 +177,8 @@ impl Provider {
 
     pub(crate) fn preview(&self, prefs: &Settings) -> Result<String, String> {
         if let Some(managed) = &self.managed {
-            let config = managed.effective(self.tool, prefs.common(self.tool), prefs.lang)?;
+            let config =
+                managed.effective(self.tool, self.id, prefs.common(self.tool), prefs.lang)?;
             return config.preview();
         }
         let flag = if self.tool == Tool::Codex {
@@ -212,14 +214,14 @@ impl Settings {
         common: &str,
         except: Option<u64>,
     ) -> Result<(), String> {
-        Managed::new(tool).effective(tool, common, self.lang)?;
+        Managed::new(tool).effective(tool, self.next_id(), common, self.lang)?;
         for item in self
             .providers
             .iter()
             .filter(|item| item.tool == tool && Some(item.id) != except)
         {
             if let Some(other) = item.managed.as_ref().filter(|v| v.use_common) {
-                other.effective(tool, common, self.lang)?;
+                other.effective(tool, item.id, common, self.lang)?;
                 if self.provider_in_use(item.id) && !item.ready(common) {
                     return Err(self.lang.t("项目或工作区默认依赖此模型，请先指定专属模型或解除绑定","A project or workspace default uses this model. Set a provider model or unbind first.").into());
                 }
@@ -278,7 +280,12 @@ impl Settings {
         };
         m.base_url = m.base_url.trim().to_owned();
         m.model = m.model.trim().to_owned();
-        m.effective(tool, &common, lang)?;
+        let id = if item.id == 0 {
+            self.next_id()
+        } else {
+            item.id
+        };
+        m.effective(tool, id, &common, lang)?;
         if self.common(tool) != common {
             self.check_common(tool, &common, Some(item.id))?;
         }
