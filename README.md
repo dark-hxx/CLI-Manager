@@ -10,9 +10,11 @@
 
 运行 `target\debug\fardock.exe`，打开设置。以下功能仅指开发版，四页的[实测与未覆盖项](verification.md)独立记录。
 
-- **[Hook](docs/workspace-hooks-dev.png)**：通知弹框可测试，自动关闭默认 60 秒（可关，5–3600 秒）。等待确认、任务完成与进程启动、失败、退出分别勾选。可选 Windows 系统音、前台静音及后台任务栏闪烁；默认关闭声音和闪烁。
-- **桥接**：先在「历史会话」选本机原生来源，再展开对应 CLI 卡片。开关控制新会话是否接收，**不等于已安装**。「刷新全部」只读检查当前 EXE 配置；任务和子代理两组独立确认安装、移除，安装后还需 CLI 支持和授信。任务组接收 UserPromptSubmit、PermissionRequest、PostToolUse、Stop，不接管权限决策。详见[子代理与移除步骤](#开发中--子代理temp)。
-- **[状态栏](docs/workspace-statusline-dev.png)**：切换 Claude Code / Codex，搜索字段、增删或拖排。Claude 可跨三行拖动、点色块换色、切换粗体和 Powerline（需支持相关字形的字体）。预览用示例，主题与宽度只影响预览。开关默认关闭，开启仅影响新会话；Claude 用临时 JSON，不覆盖外部 `--settings`，有冲突请关闭自定义状态栏。Codex 使用原生 `tui.status_line`，可用字段随版本与账户变化。
+- **[Hook](docs/workspace-hooks-dev.png)**：通知弹框可测试，自动关闭默认 60 秒（可关，5–3600 秒）。等待确认、任务完成与进程启动、失败、退出分别勾选。可选 Windows 系统音或本地 WAV（≤8 MiB）、前台静音及后台任务栏闪烁；默认关闭声音和闪烁。
+- **Claude Code / Codex 桥接**：先在「历史会话」选本机原生来源，再展开对应 CLI 卡片。开关控制新会话是否接收，**不等于已安装**。「刷新全部」只读检查当前 EXE 配置；任务和子代理两组独立确认安装、移除，安装后还需 CLI 支持和授信。任务组接收 UserPromptSubmit、PermissionRequest、PostToolUse、Stop，不接管权限决策。详见[子代理与移除步骤](#开发中--子代理temp)。
+- **其他四种桥接**：Kimi Code、Pi Coding Agent、Grok Build、Antigravity CLI 只接收 FarDock 新直启的本机任务事件，默认关闭。配置根目录分别为 `.kimi`、`.pi/agent`、`.grok`、`.gemini`，目标分别是 `config.toml`、`extensions/fardock.ts`、`hooks/fardock.json`、`config/hooks.json`。要求目标父目录存在。自选目录不会改变 CLI 环境变量，须自行核对；Antigravity 状态栏与桥接共用所选根目录。Pi 和 Grok 移除时保留无事件的占位文件，不修改 Grok 跨工具设置。
+- **[状态栏](docs/workspace-statusline-dev.png)**：切换 Claude Code / Codex / Antigravity CLI，支持搜索和保存方案。Antigravity 支持原生、自定义、叠加原生，六项可显隐、排序、切换彩色。Claude 可跨三行拖动、点色块换色、切换粗体和 Powerline（需支持相关字形的字体）。预览用示例，主题与宽度只影响预览。开关默认关闭，开启仅影响新会话；Claude 用临时 JSON，不覆盖外部 `--settings`，有冲突请关闭自定义状态栏。Codex 使用原生 `tui.status_line`，可用字段随版本与账户变化。
+- **状态栏写入**：上面的本机会话覆盖和「检查并应用」是两条路径。后者需要单独确认，写入目标 CLI 的用户级配置，会影响从其他终端启动的 CLI。已有外部配置冲突时不接管。WSL 需手选可信发行版、已有配置目录、Python 3 和互操作。**更换或移动 EXE 前**，先用原路径移除托管配置和 Hook。写已有文件前会同目录备份，备份可能含密钥；仅恢复工作区不会撤销原生配置。
 - **[侧边栏](docs/workspace-sidebar-dev.png)**：项目过滤器默认隐藏，可选全部、已开启或已置顶，批量启动受筛选限制。支持六种侧栏皮肤、8 张统计卡、7 张资源卡分别拖排；[工具栏](docs/workspace-toolbar-dev.png)提供十项显隐，时间轴（Hook 事件）和系统资源监控默认关闭。Windows 点击底部[应用内存](docs/workspace-memory-dev.png)仅修剪 FarDock 工作集，不清理终端进程，数值可回升。关闭「侧边栏快捷切换」及「一次只打开一个终端侧边面板」后，可同时打开统计与 Git。
 - **[终端信息栏](docs/workspace-info-dev.png)**：16 项分 AI 与系统两组，拖柄或箭头排序。示例不是实测值。「重置顺序」保留开关，「还原默认」同时恢复默认显示项。旧布局的八项附加信息独立折叠。任务计数依赖已接入的任务事件，点等待数可跳转；今日费用按所选历史、模型与本地价格估算，并非账单。
 

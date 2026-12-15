@@ -149,7 +149,7 @@ pub struct Session {
 }
 
 // 程序名仅来自固定选项。项目路径只传工作目录字段，不把用户路径拼入命令行。
-fn system_program(name: &str) -> String {
+pub(crate) fn system_program(name: &str) -> String {
     let system = std::env::var_os("SystemRoot")
         .map(std::path::PathBuf::from)
         .filter(|root| root.is_absolute())
@@ -264,7 +264,7 @@ impl Session {
             )?;
         }
         if let Some(channel) = runtime.agent_key
-            && matches!(tool, Tool::Codex | Tool::Claude)
+            && Tool::CLIS.contains(&tool)
         {
             env.insert(crate::subagents::bridge::KEY.into(), channel);
         }

@@ -25,6 +25,8 @@ pub struct Preferences {
     pub(super) status_theme: Option<usize>,
     pub(super) status_width: Option<u16>,
     pub(super) extra_info: bool,
+    pub(super) editing_agy: bool,
+    pub(crate) native: super::native::Controls,
     pub(super) editing_codex: bool,
     pub(super) status_row: usize,
     pub(super) status_selected: Option<usize>,
@@ -102,6 +104,10 @@ pub struct Appearance {
     pub(super) status_enabled: bool,
     pub(super) hooks: [bool; 3],
     pub(crate) subagent_split: bool,
+    pub(super) agy: super::statusline::agy::Layout,
+    pub(super) hook_sound: Option<std::path::PathBuf>,
+    pub(crate) bridge_dirs: [Option<std::path::PathBuf>; 4],
+    pub(super) layouts: Vec<super::native::Profile>,
     pub(super) claude_status: super::statusline::ClaudeStatus,
     pub(crate) notifications: super::integration::Notifications,
     pub(crate) sidebar: super::sidebar::Sidebar,
@@ -142,6 +148,10 @@ impl Default for Appearance {
             status_enabled: false,
             hooks: [false, false, false],
             subagent_split: true,
+            agy: Default::default(),
+            hook_sound: None,
+            bridge_dirs: Default::default(),
+            layouts: vec![],
             claude_status: Default::default(),
             notifications: Default::default(),
             sidebar: Default::default(),
@@ -174,6 +184,20 @@ impl Appearance {
             && self.info.len() == INFO_COUNT
             && (0..INFO_COUNT).all(|id| self.info.iter().any(|e| e.0 == id))
             && self.claude_status.valid()
+            && self.agy.valid()
+            && self.hook_sound.as_ref().is_none_or(|path| {
+                crate::extensions::local_path(path)
+                    && path
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
+            })
+            && self.layouts.len() <= 24
+            && self.layouts.iter().all(|v| v.valid())
+            && self
+                .bridge_dirs
+                .iter()
+                .flatten()
+                .all(|p| crate::extensions::local_path(p))
             && self.notifications.valid()
             && self.sidebar.valid()
             && self.terminal.valid()

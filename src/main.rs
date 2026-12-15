@@ -37,6 +37,10 @@ fn main() {
         settings::statusline::handle();
         return;
     }
+    if initial.as_deref() == Some(std::path::Path::new("--agy-statusline")) {
+        settings::statusline::agy::handle();
+        return;
+    }
     if initial.as_deref() == Some(std::path::Path::new("--subagent-hook")) {
         subagents::bridge::handle();
         return;

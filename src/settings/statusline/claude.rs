@@ -33,7 +33,7 @@ pub(super) const WIDGETS:&[Field]=&[
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct ClaudeStatus {
-    pub(super) enabled: bool,
+    pub(crate) enabled: bool,
     pub(super) lines: [Vec<usize>; 3],
     pub(super) inks: [usize; WIDGETS.len()],
     pub(super) powerline: bool,

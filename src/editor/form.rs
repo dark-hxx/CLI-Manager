@@ -70,6 +70,7 @@ pub(crate) fn tool_icon(tool: Tool, p: Theme) -> Div {
         Tool::Codex => return base.child(codex_mark(16., p.sub)),
         Tool::Pi => return base.child(text("π", 16., p.sub)),
         Tool::Agy => ("M3 19l6-13q3-5 6 0l6 13-9-8z", p.blue),
+        Tool::Kimi => ("M5 3v18M19 3L6 14M11 10l8 11", p.blue),
         Tool::Grok => ("M19 5a9 9 0 1 1-5-2M2 22L22 2", p.sub),
         Tool::OpenCode => (CODE, p.accent),
         Tool::Gemini => (

@@ -44,6 +44,7 @@ pub enum Tool {
     Pi,
     Agy,
     Grok,
+    Kimi,
     OpenCode,
     Gemini,
     // SSH lives only in an open tab, never as a persisted CLI or shell.
@@ -59,12 +60,13 @@ impl Tool {
         Self::Pwsh,
         Self::Wsl,
     ];
-    pub const CLIS: [Self; 7] = [
+    pub const CLIS: [Self; 8] = [
         Self::Claude,
         Self::Codex,
         Self::Pi,
         Self::Agy,
         Self::Grok,
+        Self::Kimi,
         Self::OpenCode,
         Self::Gemini,
     ];
@@ -86,6 +88,7 @@ impl Tool {
             Self::Pi => "pi",
             Self::Agy => "agy",
             Self::Grok => "grok",
+            Self::Kimi => "kimi",
             Self::OpenCode => "opencode",
             Self::Gemini => "gemini",
             Self::Ssh => "ssh",
@@ -105,6 +108,7 @@ impl Tool {
             Self::Pi => "Pi Coding Agent",
             Self::Agy => "Antigravity CLI",
             Self::Grok => "Grok Build",
+            Self::Kimi => "Kimi Code",
             Self::OpenCode => "OpenCode",
             Self::Gemini => "Gemini CLI",
             Self::Ssh => "SSH",

@@ -38,7 +38,7 @@ pub(crate) struct Plan {
 
 // 只解开需要改动的两层对象，保留其余 JSON 值（包括精度、嵌套顺序）。重复键拒绝覆写。
 #[derive(Default)]
-struct Fields<'a>(BTreeMap<String, &'a RawValue>);
+pub(crate) struct Fields<'a>(pub(crate) BTreeMap<String, &'a RawValue>);
 
 impl<'de> Deserialize<'de> for Fields<'de> {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -272,6 +272,7 @@ impl Workspace {
     }
 
     pub(crate) fn refresh_hook_status(&mut self, cx: &mut Context<Self>) {
+        self.refresh_extra_hooks(cx);
         let sources = self.prefs.session_sources.clone();
         self.agents.bridge_revision += 1;
         let revision = self.agents.bridge_revision;

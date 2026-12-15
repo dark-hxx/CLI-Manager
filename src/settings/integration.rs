@@ -458,15 +458,15 @@ impl Workspace {
             }
             Section::Hooks => (
                 self.t(
-                    "管理通知弹框、终端事件以及 Claude Code 和 Codex 的 Hook 桥接。",
+                    "管理通知弹框、任务提醒与六种 CLI 的 Hook 桥接。",
                     "Manage notifications and CLI hook bridges.",
                 ),
                 body.pb(px(44.)).child(self.hook_settings(p, cx)),
             ),
             Section::Statusline => (
                 self.t(
-                    "可视化配置 Claude Code 与 Codex 新会话的原生状态栏，不改写全局文件。",
-                    "Customize new Claude Code and Codex sessions without editing global files.",
+                    "可视化配置并安装 Claude Code、Codex 与 Antigravity CLI 状态栏。",
+                    "Configure and install Claude Code, Codex and Antigravity CLI status lines.",
                 ),
                 body.child(self.statusline_settings((width - 72.).max(0.), p, cx)),
             ),

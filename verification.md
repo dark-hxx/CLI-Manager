@@ -1,3 +1,12 @@
+# 状态栏与 Hook 二次核对 · TEMP · 2026-12-15
+
+- Windows 扩展屏 1574×973，深色中文，独立 FARDOCK_HOME、CLAUDE_CONFIG_DIR、CODEX_HOME 和四个合成配置根目录。对照[状态栏](docs/workspace-statusline-dev.png)与[Hook](docs/workspace-hooks-dev.png)。未修改真实配置，未打包。
+- 三种状态栏均在隔离目录经界面确认写入。Claude 的命令用合成输入输出 DemoModel / 22%；Codex TOML 读回四个原生字段。Antigravity 保存叠加方案、重开、目录移到首位，确认 stack_with_default 为真，按写入参数调用 EXE，输出目录、模型、状态、22% 和输入 83，缺失输出项未伪造。
+- Kimi 从关闭到启用，实测安装、移除、重装。初版移除最后一组后空 TOML 被误判冲突，修正后用原空文件复测已配置并增加回归。四种新适配分别向测试进程传递开始、停止，收件箱 8 条且不含合成提示词；Antigravity 返回被动响应。单测含配置往返、外部冲突、取消、过时原件拒写、非目标精度保留和事件状态变化。
+- 开发中修正括号、TOML 数值类型、动态按钮文本和两项 Clippy 诊断。最终 cargo fmt --all -- --check、锁定离线依赖的 workspace check / test（294 通过）、debug build、全目标 Clippy -D warnings 通过。
+- 未实测真实 CLI、WSL 发行版写入、音频硬件、Pi 加载与高 DPI。新增桥接仅本机直启、UUID 会话、任务事件；不接管授权，不接收外部终端或 WSL 的 Hook，不代管 Grok 兼容开关。无第三方推送、方案命名和导入导出，遇外部状态栏拒绝接管；非原版全量等效。
+- 回退：工作区仍 v8，新枚举 Kimi 旧版本可能无法读取。试用前另存工作区。先在原 EXE 路径、同一环境移除所装 Hook 和状态栏，再回退工作区与程序；必要时停用 CLI 后核对同目录的备份再恢复。仅工作区回滚无效。
+
 # 侧边栏复核与应用内存 · TEMP · 2026-12-15
 
 - 对照 SidebarSettingsPage、settings.css、settingsStore、TerminalStatusBarSettingsPage 和 app_memory.rs。Windows 扩展屏隔离开发窗 1574×973，核对[四列皮肤和八张统计卡](docs/workspace-sidebar-dev.png)、[七张资源卡计数与工具栏](docs/workspace-toolbar-dev.png)、[信息栏分组](docs/workspace-info-dev.png)及[内存悬浮说明](docs/workspace-memory-dev.png)。实测开启资源入口后看到 GPU 和进程排行；避免保存进程名截图。时间轴开关落盘，复测只保留单一入口。点击内存前后工作集即时读数 70 → 5 MB，不能保证持续下降。仅调用当前进程 K32EmptyWorkingSet；未在真实用户终端或高 DPI 上验证。

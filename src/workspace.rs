@@ -818,11 +818,17 @@ impl Workspace {
         let agent_root = self.prefs.session_sources.get(tool).map(ToOwned::to_owned);
         let home = self.prefs.session_sources.home(tool).map(ToOwned::to_owned);
         let launch_home = home.clone();
-        let enable_hook = self.prefs.appearance.notifications.bridges
-            [usize::from(tool == Tool::Codex)]
-            && agent_root.as_deref().is_some_and(|path| {
-                crate::session_history::native_source(tool, path, home.as_deref())
-            });
+        let enable_hook = if let Some(i) = crate::settings::native::EXTRA
+            .iter()
+            .position(|t| *t == tool)
+        {
+            self.prefs.appearance.notifications.extra[i]
+        } else {
+            self.prefs.appearance.notifications.bridges[usize::from(tool == Tool::Codex)]
+                && agent_root.as_deref().is_some_and(|path| {
+                    crate::session_history::native_source(tool, path, home.as_deref())
+                })
+        };
         let resume_ok = resume.as_ref().is_none_or(|r| r.matches(item, &self.prefs));
         let args = if resume.is_none() && item.tool == Some(tool) && Tool::CLIS.contains(&tool) {
             item.args.clone()

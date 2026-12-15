@@ -2,6 +2,8 @@
 
 ## 当前结论
 
+**2026-12-15 · TEMP / 状态栏与 Hook 复核**：对照原版 StatuslineSettingsPage、AgyStatuslineEditor、statusline/agy、HookSettingsPage、hooks/settings 和 hook-schema。状态栏有三种目标；[用户级应用](../../src/settings/native/config.rs)与启动覆盖分离，目标是本机或所选 WSL。六种 Hook 的接收开关不是安装状态；新增四种只跟随 FarDock 直启的任务，不能据此推断可读取子代理转录或外部事件。[实测及差异](../../verification.md)。
+
 **2026-12-15 · TEMP / 工作区与集成**：对照 CLI-Manager `local-master` befe1c59 的 HookSettingsPage、StatuslineSettingsPage、CodexStatuslineEditor、SidebarSettingsPage、TerminalStatusBarSettingsPage、settingsStore 和提交 05592075、15cdd4dc、723fe38b、7171b51c、6106b0cb。原版有本地差异，未控制原版窗口。以下为本轮增量，[实窗与边界](../../verification.md)优先于旧版本清单。
 
 - [任务事件和子代理](../../src/subagents/bridge.rs)按工具和新标签隔离。开关、文件检查、CLI 实际执行、提醒偏好是四个独立状态。安装/移除不由开关隐式触发。事件记录与会话正文分离。

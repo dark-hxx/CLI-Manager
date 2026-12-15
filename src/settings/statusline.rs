@@ -1,4 +1,5 @@
 //! Native Codex fields and Claude command layouts have independent launch snapshots.
+pub(crate) mod agy;
 mod claude;
 pub(crate) use claude::{ClaudeStatus, handle, prepare};
 type Field = (
@@ -182,7 +183,10 @@ impl Workspace {
                     self.preferences.searching_status = false;
                 }
                 "enter" => {
-                    if let Some(id) = matching(&line.query, self.preferences.editing_codex).next() {
+                    if !self.preferences.editing_agy
+                        && let Some(id) =
+                            matching(&line.query, self.preferences.editing_codex).next()
+                    {
                         self.toggle_status(id, cx)
                     }
                 }
@@ -282,10 +286,10 @@ impl Workspace {
         let (_, zh, en, ..) = self.status_field(id);
         self.t(zh, en)
     }
-    fn status_search_box(&self, p: Theme, cx: &Context<Self>) -> Div {
+    pub(super) fn status_search_box(&self, p: Theme, cx: &Context<Self>) -> Div {
         let s = &self.preferences;
         let line = &s.status_search;
-        let label = self.t("搜索组件或字段 ID  Ctrl+F", "Find component or ID  Ctrl+F");
+        let label = self.t("搜索状态栏组件", "Find component or ID  Ctrl+F");
         row()
             .gap(px(5.))
             .min_w_0()
@@ -644,14 +648,10 @@ impl Workspace {
             .min_w_0()
             .gap(px(10.))
             .child(
-                row()
-                    .gap(px(10.))
-                    .h(px(32.))
-                    .child(
-                        text(self.t("可用组件", "Available"), 14., p.text)
-                            .font_weight(FontWeight::SEMIBOLD),
-                    )
-                    .child(self.status_search_box(p, cx)),
+                row().gap(px(10.)).h(px(32.)).child(
+                    text(self.t("可用组件", "Available"), 14., p.text)
+                        .font_weight(FontWeight::SEMIBOLD),
+                ),
             )
             .child(
                 col()
@@ -722,105 +722,162 @@ impl Workspace {
         let a = &self.prefs.appearance;
         let ids = self.line_ids();
         let codex = self.preferences.editing_codex;
+        let agy = self.preferences.editing_agy;
+        let tools = [
+            crate::model::Tool::Claude,
+            crate::model::Tool::Codex,
+            crate::model::Tool::Agy,
+        ];
+        let switcher = row()
+            .flex_none()
+            .p(px(14.))
+            .bg(rgb(p.panel))
+            .rounded_lg()
+            .border_1()
+            .border_color(rgb(p.line))
+            .child(
+                row()
+                    .flex_wrap()
+                    .gap(px(4.))
+                    .p(px(4.))
+                    .rounded_lg()
+                    .bg(rgb(p.bg))
+                    .children(tools.into_iter().enumerate().map(|(i, tool)| {
+                        let active = if agy { i == 2 } else { i == usize::from(codex) };
+                        p.button(("status-tool", i), "")
+                            .px(px(9.))
+                            .h(px(36.))
+                            .gap(px(7.))
+                            .bg(rgb(if active { p.active } else { p.bg }))
+                            .border_color(rgb(if active { p.primary } else { p.bg }))
+                            .child(crate::editor::tool_icon(tool, p))
+                            .child(
+                                text(
+                                    ["Claude Code", "Codex", "Antigravity CLI"][i],
+                                    14.,
+                                    if active { p.primary } else { p.text },
+                                )
+                                .font_weight(FontWeight::SEMIBOLD),
+                            )
+                            .when(width >= 640. && i < 2, |e| {
+                                e.child(
+                                    p.badge(if i == 0 {
+                                        self.t("内置", "Built-in")
+                                    } else {
+                                        self.t("原生", "Native")
+                                    })
+                                    .text_color(rgb(if i == 0 { p.accent } else { p.green })),
+                                )
+                            })
+                            .on_click(cx.listener(move |ui, _, _, cx| {
+                                if !active {
+                                    ui.preferences.editing_agy = i == 2;
+                                    ui.preferences.editing_codex = i == 1;
+                                    ui.preferences.searching_status = false;
+                                    ui.preferences.status_search = Line::default();
+                                    ui.preferences.status_selected = None;
+                                    ui.preferences.dropdown = None;
+                                    ui.preferences.native.clear_review();
+                                    ui.preedit.clear();
+                                    cx.notify();
+                                }
+                            }))
+                    })),
+            );
+        let page = col()
+            .flex_none()
+            .gap(px(22.))
+            .child(switcher)
+            .child(self.status_target(p, cx));
+        if agy {
+            return page.child(
+                self.agy_editor(p, cx)
+                    .p(px(16.))
+                    .rounded_lg()
+                    .bg(rgb(p.panel))
+                    .border_1()
+                    .border_color(rgb(p.line)),
+            );
+        }
         let wide = width >= 765.;
         let selected = self.status_selected(&ids, p, cx);
         let available = self.status_available(&ids, !wide || width >= 845., p, cx);
-        col()
-            .min_w_0()
-            .flex_none()
-            .gap(px(14.))
-            .rounded_lg()
-            .bg(rgb(p.panel))
-            .border_1()
-            .border_color(rgb(p.line))
-            .p(px(16.))
-            .child(
-                row()
-                    .gap(px(9.))
-                    .min_w_0()
-                    .children(
-                        [crate::model::Tool::Claude, crate::model::Tool::Codex]
-                            .into_iter()
-                            .enumerate()
-                            .map(|(index, tool)| {
-                                let current = tool == crate::model::Tool::Codex;
-                                p.button(("status-tool", index), "")
-                                    .px(px(7.))
-                                    .child(crate::editor::tool_icon(tool, p))
-                                    .child(text(
-                                        if current { "Codex" } else { "Claude Code" },
-                                        13.,
-                                        p.text,
-                                    ))
-                                    .when(current == codex, |el| {
-                                        el.bg(rgb(p.active)).border_color(rgb(p.accent))
-                                    })
-                                    .on_click(cx.listener(move |ui, _, _, cx| {
-                                        if current != ui.preferences.editing_codex {
-                                            ui.preferences.editing_codex = current;
-                                            ui.preferences.searching_status = false;
-                                            ui.preferences.status_search = Line::default();
-                                            ui.preferences.status_selected = None;
-                                            ui.preedit.clear();
-                                            cx.notify();
-                                        }
-                                    }))
-                            }),
-                    )
-                    .child(
-                        text(self.t("自定义状态栏", "Custom status line"), 13., p.sub)
+        page.child(
+            col()
+                .min_w_0()
+                .flex_none()
+                .gap(px(14.))
+                .rounded_lg()
+                .bg(rgb(p.panel))
+                .border_1()
+                .border_color(rgb(p.line))
+                .p(px(16.))
+                .child(
+                    row()
+                        .gap(px(9.))
+                        .min_w_0()
+                        .child(
+                            text(
+                                self.t("新建本机会话覆盖", "Override new local sessions"),
+                                13.,
+                                p.sub,
+                            )
                             .flex_1()
                             .min_w_0()
                             .truncate(),
-                    )
-                    .child(
-                        p.button("reset-status", self.t("还原默认", "Reset"))
-                            .on_click(cx.listener(|ui, _, _, cx| {
-                                if ui.preferences.editing_codex {
-                                    ui.apply_status(&Appearance::default().selected_status(), cx);
-                                } else if ui.provider_writable(cx) {
-                                    let cfg = &mut ui.prefs.appearance.claude_status;
-                                    *cfg = ClaudeStatus {
-                                        enabled: cfg.enabled,
-                                        ..Default::default()
-                                    };
-                                    ui.preferences.status_row = 0;
-                                    ui.preferences.status_selected = None;
-                                    ui.save();
-                                    cx.notify();
-                                }
-                            })),
-                    )
-                    .child(self.preference_switch(
-                        "status-enabled",
-                        if codex {
-                            a.status_enabled
-                        } else {
-                            a.claude_status.enabled
-                        },
-                        p,
-                        |ui, _| {
-                            let flag = if ui.preferences.editing_codex {
-                                &mut ui.prefs.appearance.status_enabled
+                        )
+                        .child(
+                            p.button("reset-status", self.t("还原默认", "Reset"))
+                                .on_click(cx.listener(|ui, _, _, cx| {
+                                    if ui.preferences.editing_codex {
+                                        ui.apply_status(
+                                            &Appearance::default().selected_status(),
+                                            cx,
+                                        );
+                                    } else if ui.provider_writable(cx) {
+                                        let cfg = &mut ui.prefs.appearance.claude_status;
+                                        *cfg = ClaudeStatus {
+                                            enabled: cfg.enabled,
+                                            ..Default::default()
+                                        };
+                                        ui.preferences.status_row = 0;
+                                        ui.preferences.status_selected = None;
+                                        ui.save();
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                        .child(self.preference_switch(
+                            "status-enabled",
+                            if codex {
+                                a.status_enabled
                             } else {
-                                &mut ui.prefs.appearance.claude_status.enabled
-                            };
-                            *flag = !*flag;
-                        },
-                        cx,
-                    )),
-            )
-            .child(self.status_preview(&ids, p, cx))
-            .when(!codex, |el| el.child(self.claude_rows(p, cx)))
-            .child(if wide {
-                row()
-                    .items_start()
-                    .gap(px(16.))
-                    .child(selected.w(px(326.)).flex_none())
-                    .child(available.flex_1())
-            } else {
-                col().gap(px(14.)).child(selected).child(available)
-            })
+                                a.claude_status.enabled
+                            },
+                            p,
+                            |ui, _| {
+                                let flag = if ui.preferences.editing_codex {
+                                    &mut ui.prefs.appearance.status_enabled
+                                } else {
+                                    &mut ui.prefs.appearance.claude_status.enabled
+                                };
+                                *flag = !*flag;
+                            },
+                            cx,
+                        )),
+                )
+                .child(self.status_preview(&ids, p, cx))
+                .when(!codex, |el| el.child(self.claude_rows(p, cx)))
+                .child(if wide {
+                    row()
+                        .items_start()
+                        .gap(px(16.))
+                        .child(selected.w(px(326.)).flex_none())
+                        .child(available.flex_1())
+                } else {
+                    col().gap(px(14.)).child(selected).child(available)
+                }),
+        )
     }
 }
 

@@ -3,6 +3,7 @@ mod controls;
 mod general;
 mod info_settings;
 mod integration;
+pub(crate) mod native;
 mod palettes;
 mod sidebar;
 pub(crate) use sidebar::SideView;
@@ -499,6 +500,17 @@ impl Workspace {
             .flex_1()
             .min_h_0()
             .child(self.settings_heading(self.section_name(self.section), description, p, cx))
+            .when(self.section == Section::Statusline, |el| {
+                el.child(
+                    row()
+                        .h(px(52.))
+                        .flex_none()
+                        .px(px(36.))
+                        .border_b_1()
+                        .border_color(rgb(p.line))
+                        .child(self.status_search_box(p, cx).max_w(px(340.))),
+                )
+            })
             .child(body)
     }
 }

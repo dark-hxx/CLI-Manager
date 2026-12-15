@@ -40,6 +40,8 @@ struct Payload {
 
 #[derive(Serialize, Deserialize)]
 struct Signal {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<Tool>,
     kind: Kind,
     sent: u64,
     parent: String,
@@ -70,6 +72,7 @@ impl Signal {
         let raw: Payload =
             serde_json::from_slice(input.strip_prefix(b"\xef\xbb\xbf").unwrap_or(input)).ok()?;
         let signal = Self {
+            source: None,
             kind: raw.hook_event_name,
             sent: SystemTime::now()
                 .duration_since(SystemTime::UNIX_EPOCH)
@@ -196,6 +199,17 @@ fn send(path: &Path, event: Signal) -> std::io::Result<()> {
 
 // CLI 在非 FarDock 终端也可能执行已配置的 Hook。没有本次启动标识时立即静默返回。
 pub(crate) fn handle() {
+    let args: Vec<_> = std::env::args_os().skip(2).collect();
+    let adapter = args.first().and_then(|s| s.to_str());
+    let event = args.get(1).and_then(|s| s.to_str());
+    if adapter == Some("agy") {
+        let response = if event == Some("Stop") {
+            r#"{"decision":"stop"}"#
+        } else {
+            "{}"
+        };
+        let _ = writeln!(std::io::stdout(), "{response}");
+    }
     let Some(path) = std::env::var(KEY).ok().and_then(|key| inbox(&key)) else {
         return;
     };
@@ -204,10 +218,61 @@ pub(crate) fn handle() {
         .take((MAX_BYTES + 1) as u64)
         .read_to_end(&mut data)
         .is_ok()
-        && let Some(signal) = Signal::decode(&data)
+        && let Some(signal) = match (adapter, event) {
+            (Some(source), Some(name)) => adapt(source, name, &data),
+            (None, None) => Signal::decode(&data),
+            _ => None,
+        }
     {
         let _ = send(&path, signal);
     }
+}
+
+fn adapt(source: &str, name: &str, bytes: &[u8]) -> Option<Signal> {
+    if bytes.len() > MAX_BYTES {
+        return None;
+    }
+    let input: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let kind = match (source, name) {
+        ("agy", "PreInvocation") | ("kimi", "TurnStarted") => Kind::UserPromptSubmit,
+        ("kimi", "PermissionResult") => Kind::PostToolUse,
+        ("kimi", "StopFailure" | "Interrupt") => Kind::Stop,
+        ("grok" | "pi", "UserPromptSubmit") => Kind::UserPromptSubmit,
+        ("grok", "PostToolUse") => Kind::PostToolUse,
+        ("grok" | "kimi", "PermissionRequest") => Kind::PermissionRequest,
+        ("grok" | "pi" | "agy" | "kimi", "SessionStart") => Kind::SessionStart,
+        ("grok" | "pi" | "agy" | "kimi", "Stop") => Kind::Stop,
+        _ => return None,
+    };
+    if input
+        .get("hookEventName")
+        .or_else(|| input.get("hook_event_name"))
+        .and_then(|v| v.as_str())
+        .is_some_and(|event| event != name)
+    {
+        return None;
+    }
+    if source == "agy" && name == "Stop" && input["fullyIdle"] == false {
+        return None;
+    }
+    let id = if source == "agy" {
+        input.get("conversationId")
+    } else {
+        input.get("sessionId").or_else(|| input.get("session_id"))
+    }?
+    .as_str()?;
+    if !crate::session_history::valid_id(id) {
+        return None;
+    }
+    let data =
+        serde_json::to_vec(&serde_json::json!({"hook_event_name":kind,"session_id":id})).ok()?;
+    let mut signal = Signal::decode(&data)?;
+    signal.source = Some(
+        crate::settings::native::EXTRA
+            .into_iter()
+            .find(|tool| tool.command() == source)?,
+    );
+    Some(signal)
 }
 
 pub(super) fn hook_config(executable: &Path, tasks: bool) -> Option<String> {
@@ -243,9 +308,84 @@ pub(super) fn hook_config(executable: &Path, tasks: bool) -> Option<String> {
 }
 
 impl Workspace {
+    fn choose_native_hook_dir(&mut self, tool: Tool, cx: &mut Context<Self>) {
+        if self.picking || !self.provider_writable(cx) {
+            return;
+        }
+        self.picking = true;
+        let folder = if tool == Tool::Claude {
+            ".claude"
+        } else {
+            ".codex"
+        };
+        let picker = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(
+                format!(
+                    "{} {folder}",
+                    self.t("选择并采用 Home 和历史来源", "Use Home and history from")
+                )
+                .into(),
+            ),
+        });
+        cx.spawn(async move |this, cx| {
+            let selected = picker.await;
+            let _ = this.update(cx, |ui, cx| {
+                ui.picking = false;
+                let Ok(Ok(Some(paths))) = selected else {
+                    return;
+                };
+                let Some(path) = paths.into_iter().next() else {
+                    return;
+                };
+                let Some(home) = path
+                    .parent()
+                    .filter(|h| crate::model::cli_home::valid_parent(h))
+                else {
+                    return;
+                };
+                let Some(root) = crate::model::cli_home::history_dir(tool, Some(home)) else {
+                    return;
+                };
+                if !path
+                    .file_name()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(folder))
+                    || !crate::model::cli_home::readable(&root)
+                {
+                    ui.show(
+                        ui.t(
+                            "请选择包含历史目录的本机 .claude 或 .codex",
+                            "Choose the local .claude or .codex folder containing history",
+                        ),
+                        cx,
+                    );
+                    return;
+                }
+                if !ui.provider_writable(cx) {
+                    return;
+                }
+                ui.agents.forget_source(tool);
+                ui.prefs
+                    .session_sources
+                    .set_home(tool, Some(home.to_owned()));
+                ui.prefs.session_sources.set(tool, Some(root));
+                ui.save();
+                ui.refresh_hook_status(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
     pub(crate) fn agent_hook_options(&self, p: Theme, cx: &Context<Self>) -> Div {
         let n = self.prefs.appearance.notifications;
-        let count = n.bridges.iter().filter(|v| **v).count();
+        let count = n
+            .bridges
+            .iter()
+            .chain(n.extra.iter())
+            .filter(|v| **v)
+            .count();
         let refreshing = self.agents.checking || self.agents.setup_busy;
         col()
             .gap(px(10.))
@@ -257,7 +397,7 @@ impl Workspace {
                         text(self.t("CLI Hook 桥接", "CLI hook bridges"), 14., p.text)
                             .font_weight(gpui::FontWeight::SEMIBOLD),
                     )
-                    .child(p.badge(format!("{count} / 2 {}", self.t("已启用", "enabled"))))
+                    .child(p.badge(format!("{count} / 6 {}", self.t("已启用", "enabled"))))
                     .child(row().flex_1())
                     .child(
                         p.button(
@@ -280,6 +420,12 @@ impl Workspace {
                 [Tool::Claude, Tool::Codex]
                     .into_iter()
                     .map(|tool| self.hook_card(tool, p, cx)),
+            )
+            .children(
+                crate::settings::native::EXTRA
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, tool)| self.extra_hook_card(i, tool, p, cx)),
             )
     }
 
@@ -400,6 +546,13 @@ impl Workspace {
                     .truncate()
                     .id(("hook-config-path", i))
                     .tooltip(p.tip(path.clone())),
+            )
+            .child(
+                p.button(
+                    ("bridge-dir", i),
+                    self.t("采用目录和历史", "Use Home & history"),
+                )
+                .on_click(cx.listener(move |ui, _, _, cx| ui.choose_native_hook_dir(tool, cx))),
             )
             .child(
                 p.button(("hook-source", i), self.t("选择来源", "Sources"))
@@ -533,15 +686,24 @@ impl Workspace {
         })
     }
     fn receive_agent_event(&mut self, tab: u64, tool: Tool, event: Signal, cx: &mut Context<Self>) {
+        if event.source
+            != crate::settings::native::EXTRA
+                .contains(&tool)
+                .then_some(tool)
+        {
+            return;
+        }
         if let Some((_, bridge)) = self.agents.channels.get_mut(&tab)
             && let Some(notice) = bridge.task.transition(&event)
         {
             self.hook_event(tool, notice, cx);
         }
-        if !matches!(
-            event.kind,
-            Kind::SubagentStart | Kind::SubagentStop | Kind::SessionStart
-        ) {
+        if !matches!(tool, Tool::Claude | Tool::Codex)
+            || !matches!(
+                event.kind,
+                Kind::SubagentStart | Kind::SubagentStop | Kind::SessionStart
+            )
+        {
             cx.notify();
             return;
         }
@@ -686,6 +848,33 @@ mod tests {
             Some(crate::settings::Event::Finished)
         ));
     }
+    #[test]
+    fn adapter_events_do_not_forward_content() {
+        let id = "018f0012-aaaa-4000-8181-0123456789ab";
+        for (source, start, key) in [
+            ("pi", "UserPromptSubmit", "sessionId"),
+            ("kimi", "TurnStarted", "session_id"),
+            ("grok", "UserPromptSubmit", "session_id"),
+            ("agy", "PreInvocation", "conversationId"),
+        ] {
+            let data = serde_json::to_vec(&serde_json::json!({(key):id,"prompt":"do-not-forward"}))
+                .unwrap();
+            let mut task = Task::default();
+            let event = adapt(source, start, &data).unwrap();
+            assert!(
+                !serde_json::to_string(&event)
+                    .unwrap()
+                    .contains("do-not-forward")
+            );
+            task.transition(&event);
+            assert!(matches!(
+                task.transition(&adapt(source, "Stop", &data).unwrap()),
+                Some(crate::settings::Event::Finished)
+            ));
+            assert!(adapt(source, "PreToolUse", &data).is_none());
+        }
+    }
+
     #[test]
     fn rejects_unknown_and_inherited_hooks() {
         for (event, id, agent) in [

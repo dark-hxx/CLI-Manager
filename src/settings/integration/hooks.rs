@@ -11,6 +11,8 @@ const VOLUME: &str = "M3 9h4l5-4v14l-5-4H3z M16 8a6 6 0 0 1 0 8 M19 5a10 10 0 0 
 pub(crate) struct Notifications {
     pub(crate) waiting: bool,
     pub(crate) finished: bool,
+    pub(crate) extra: [bool; 4],
+    pub(crate) extra_open: [bool; 4],
     pub(crate) bridges: [bool; 2],
     pub(crate) bridge_open: [bool; 2],
     expanded: [bool; 3],
@@ -29,6 +31,8 @@ impl Default for Notifications {
         Self {
             waiting: false,
             finished: false,
+            extra: [false; 4],
+            extra_open: [false; 4],
             bridges: [true; 2],
             bridge_open: [false; 2],
             expanded: [false; 3],
@@ -96,7 +100,25 @@ pub(crate) struct HookToast {
 }
 
 #[cfg(windows)]
-fn play_sound() -> bool {
+fn play_sound(path: Option<&std::path::Path>) -> bool {
+    if let Some(path) = path {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Media::Audio::{
+            PlaySoundW, SND_ASYNC, SND_FILENAME, SND_NODEFAULT,
+        };
+        if !valid_wav(path) {
+            return false;
+        }
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        // SAFETY: SND_FILENAME consumes this terminated path during the call, not an audio buffer.
+        return unsafe {
+            PlaySoundW(
+                wide.as_ptr(),
+                std::ptr::null_mut(),
+                SND_FILENAME | SND_ASYNC | SND_NODEFAULT,
+            ) != 0
+        };
+    }
     use windows_sys::Win32::{
         System::Diagnostics::Debug::MessageBeep, UI::WindowsAndMessaging::MB_ICONINFORMATION,
     };
@@ -156,7 +178,60 @@ fn setting(title: &str, subtitle: &str, p: Theme) -> Div {
         .child(description(title, subtitle, p))
 }
 
+#[cfg(windows)]
+fn valid_wav(path: &std::path::Path) -> bool {
+    use std::io::Read;
+    let mut header = [0; 12];
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("wav"))
+        && crate::extensions::local_drive_metadata(path)
+            .is_some_and(|m| m.is_file() && m.len() <= 8 * 1024 * 1024)
+        && std::fs::File::open(path)
+            .and_then(|mut f| f.read_exact(&mut header))
+            .is_ok()
+        && &header[..4] == b"RIFF"
+        && &header[8..] == b"WAVE"
+}
+
 impl Workspace {
+    #[cfg(windows)]
+    fn choose_wav(&mut self, cx: &mut Context<Self>) {
+        if self.picking || !self.provider_writable(cx) {
+            return;
+        }
+        self.picking = true;
+        let picker = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(self.t("选择 WAV 文件", "Choose WAV file").into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let result = picker.await;
+            let _ = this.update(cx, |ui, cx| {
+                ui.picking = false;
+                if let Ok(Ok(Some(paths))) = result
+                    && let Some(path) = paths.into_iter().next()
+                    && ui.provider_writable(cx)
+                {
+                    if !valid_wav(&path) {
+                        ui.show(
+                            ui.t(
+                                "请选择本机 WAV 文件（最多 8 MiB）",
+                                "Select a local WAV file up to 8 MiB",
+                            ),
+                            cx,
+                        );
+                        return;
+                    }
+                    ui.prefs.appearance.hook_sound = Some(path);
+                    ui.save();
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
     pub(crate) fn notify_hook(&mut self, msg: String, cx: &mut Context<Self>) {
         let prefs = self.prefs.appearance.notifications;
         #[cfg(windows)]
@@ -165,8 +240,8 @@ impl Workspace {
         {
             let _ = handle.update(cx, |_, window, _| {
                 let (beep, attention) = prefs.effects(window.is_window_active());
-                if beep {
-                    play_sound();
+                if beep && !play_sound(self.prefs.appearance.hook_sound.as_deref()) {
+                    play_sound(None);
                 }
                 if attention {
                     flash(window, prefs);
@@ -550,8 +625,8 @@ impl Workspace {
                     setting(
                         self.t("系统提示音", "System sound"),
                         self.t(
-                            "使用 Windows 当前的系统提示音。",
-                            "Use the current Windows notification sound.",
+                            "可选择本机 WAV，文件不可用时回退到系统提示音。",
+                            "Use a local WAV or fall back to the Windows notification sound.",
                         ),
                         p,
                     )
@@ -562,7 +637,7 @@ impl Workspace {
                         p.button("preview-sound", self.t("试听", "Preview"))
                             .child(icon(VOLUME, 14., p.sub))
                             .on_click(cx.listener(|ui, _, _, cx| {
-                                if !play_sound() {
+                                if !play_sound(ui.prefs.appearance.hook_sound.as_deref()) {
                                     ui.show(
                                         ui.t("无法播放系统提示音", "Cannot play the system sound"),
                                         cx,
@@ -577,6 +652,43 @@ impl Workspace {
                         move |ui, _| ui.prefs.appearance.notifications.sound = !n.sound,
                         cx,
                     )),
+                )
+                .child(
+                    row()
+                        .gap(px(8.))
+                        .child(
+                            text(
+                                self.prefs
+                                    .appearance
+                                    .hook_sound
+                                    .as_ref()
+                                    .map(|v| v.display().to_string())
+                                    .unwrap_or_else(|| {
+                                        self.t("Windows 默认提示音", "Windows default sound").into()
+                                    }),
+                                12.,
+                                p.sub,
+                            )
+                            .flex_1()
+                            .min_w_0()
+                            .truncate(),
+                        )
+                        .child(
+                            p.button("sound-file", self.t("选择 WAV", "Choose WAV"))
+                                .on_click(cx.listener(|ui, _, _, cx| ui.choose_wav(cx))),
+                        )
+                        .when(self.prefs.appearance.hook_sound.is_some(), |el| {
+                            el.child(
+                                p.button("sound-reset", self.t("恢复默认", "Reset"))
+                                    .on_click(cx.listener(|ui, _, _, cx| {
+                                        if ui.provider_writable(cx) {
+                                            ui.prefs.appearance.hook_sound = None;
+                                            ui.save();
+                                            cx.notify();
+                                        }
+                                    })),
+                            )
+                        }),
                 )
                 .child(
                     setting(
