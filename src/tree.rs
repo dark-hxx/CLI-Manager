@@ -1,4 +1,5 @@
 mod drag;
+mod hook_light;
 use crate::{
     find::Line,
     model::{Settings, Tool},
@@ -982,18 +983,7 @@ impl Workspace {
         } else {
             self.t("未配置", "Not set")
         };
-        let hooks = self.prefs.appearance.local_hooks_enabled();
-        let hook_tip = if hooks {
-            self.t(
-                "Hook · 已开启终端或任务事件通知",
-                "Hooks · Terminal or task notifications on",
-            )
-        } else {
-            self.t(
-                "Hook · 未开启终端或任务事件通知",
-                "Hooks · Terminal or task notifications off",
-            )
-        };
+        let (light, hook_tip) = self.sidebar_hook_light(p);
         let action = |id: &'static str, tip: &'static str| {
             row()
                 .id(id)
@@ -1002,7 +992,6 @@ impl Workspace {
                 .rounded_md()
                 .justify_center()
                 .cursor_pointer()
-                .hover(move |s| s.bg(rgb(p.hover)))
                 .tooltip(p.tip(tip))
         };
         row()
@@ -1023,6 +1012,7 @@ impl Workspace {
             )
             .child(
                 action("sidebar-usage",self.t("会话用量与费用","Session usage and costs"))
+                    .hover(move |el|el.bg(rgb(p.hover)))
                     .child(row().items_end().gap(px(2.)).children([10.,16.,7.].map(|h|{
                         div().w(px(3.)).h(px(h)).rounded_full().bg(rgb(p.green))
                     })))
@@ -1033,7 +1023,8 @@ impl Workspace {
             )
             .child(
                 action("sidebar-hooks",hook_tip)
-                    .child(dot(if hooks {p.green} else {p.muted}).size(px(11.)))
+                    .hover(move |el|el.bg(gpui::rgba(light<<8|0x24)))
+                    .child(hook_light::indicator(light,self.prefs.appearance.low_memory))
                     .on_click(cx.listener(|ui,_,_,cx|{
                         ui.section=Section::Hooks;
                         ui.navigate(Page::Settings,cx)
@@ -1041,6 +1032,7 @@ impl Workspace {
             )
             .child(
                 action("settings-side",self.t("设置  Ctrl+,", "Settings  Ctrl+,"))
+                    .hover(move |el|el.bg(rgb(p.hover)))
                     .child(icon(SLIDERS,16.,p.muted))
                     .on_click(cx.listener(|ui,_,_,cx|ui.open_settings(cx)))
             )

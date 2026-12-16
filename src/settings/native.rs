@@ -46,8 +46,12 @@ pub(crate) struct Controls {
     busy: bool,
     review: Option<Review>,
     state: [Option<Action>; 4],
+    hook_revision: u64,
 }
 impl Controls {
+    pub(crate) fn hook_installed(&self, index: usize) -> Option<bool> {
+        self.state[index].map(|action| action == Action::Remove)
+    }
     pub(super) fn clear_review(&mut self) {
         self.review = None;
     }
@@ -115,6 +119,14 @@ impl Workspace {
         }))
     }
     pub(crate) fn refresh_extra_hooks(&mut self, cx: &mut Context<Self>) {
+        let enabled = self.prefs.appearance.notifications.extra;
+        let inspect_all =
+            self.page == crate::workspace::Page::Settings && self.section == super::Section::Hooks;
+        self.preferences.native.hook_revision += 1;
+        let revision = self.preferences.native.hook_revision;
+        if !inspect_all && !enabled.iter().any(|v| *v) {
+            return;
+        }
         let paths = EXTRA.map(|t| self.native_path(t, true));
         self.preferences.native.state = Default::default();
         let original = paths.clone();
@@ -122,13 +134,18 @@ impl Workspace {
             let state = cx
                 .background_spawn(async move {
                     std::array::from_fn(|i| {
+                        if !inspect_all && !enabled[i] {
+                            return None;
+                        }
                         Review::prepare(EXTRA[i], paths[i].clone()?, None, false, None)
                             .map(|v| v.action)
                     })
                 })
                 .await;
             let _ = this.update(cx, |ui, cx| {
-                if EXTRA.map(|t| ui.native_path(t, true)) == original && !ui.preferences.native.busy
+                if ui.preferences.native.hook_revision == revision
+                    && EXTRA.map(|t| ui.native_path(t, true)) == original
+                    && !ui.preferences.native.busy
                 {
                     ui.preferences.native.state = state;
                     cx.notify();

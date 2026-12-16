@@ -273,6 +273,10 @@ impl Workspace {
 
     pub(crate) fn refresh_hook_status(&mut self, cx: &mut Context<Self>) {
         self.refresh_extra_hooks(cx);
+        self.refresh_primary_hooks(cx);
+    }
+
+    pub(crate) fn refresh_primary_hooks(&mut self, cx: &mut Context<Self>) {
         let sources = self.prefs.session_sources.clone();
         self.agents.bridge_revision += 1;
         let revision = self.agents.bridge_revision;
@@ -303,10 +307,8 @@ impl Workspace {
                     return;
                 }
                 ui.agents.checking = false;
-                if ui.page == Page::Settings && ui.section == Section::Hooks {
-                    ui.agents.bridge_checks = result;
-                    cx.notify();
-                }
+                ui.agents.bridge_checks = result;
+                cx.notify();
             });
         })
         .detach();
@@ -371,9 +373,7 @@ impl Workspace {
                 .await;
             let _ = view.update(cx, |ui, cx| {
                 ui.agents.setup_busy = false;
-                if ui.page == Page::Settings && ui.section == Section::Hooks {
-                    ui.refresh_hook_status(cx);
-                }
+                ui.refresh_primary_hooks(cx);
                 match result {
                     Ok(true) => ui.show(
                         ui.t(

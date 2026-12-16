@@ -163,12 +163,6 @@ impl Default for Appearance {
     }
 }
 impl Appearance {
-    pub(crate) fn local_hooks_enabled(&self) -> bool {
-        self.notifications.waiting
-            || self.notifications.finished
-            || self.hooks.iter().any(|&enabled| enabled)
-    }
-
     pub fn valid(&self) -> bool {
         let valid_order = |list: &[(usize, bool)], n: usize| {
             list.len() == n

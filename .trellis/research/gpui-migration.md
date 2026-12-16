@@ -23,7 +23,7 @@ FileExplorerSidebar、PathCopyMenu 与 7acd79f4、c1163a2d、1b39e584：区分�
 - [侧栏](../../src/settings/sidebar.rs)分组记忆折叠与排序。双开时皮肤明暗独立于应用主题，Git 变更与图标按所在面板背景取色。仅支持统计与 Git 同时显示，统计和资源共用面板位置但由独立入口切换。原版 SidebarSettingsPage 的工具栏是开关网格，不是卡片排序列表；settingsStore 默认关闭时间轴、系统资源入口和 CPU 猫。app_memory.rs 的 WebView2 处理不适用于原生 GPUI；Windows 仅修剪当前进程。
 
 
-**2026-12-15 · TEMP / 界面区域职责**：对照原版 NativeProviderSettingsPage、SettingsModal、SidebarFooter、TerminalStatusBar、useTerminalStatusBarData 和提交 91012b69、6106b0cb。[全局目录](../../docs/provider-settings-dev.png)管理供应商，不显示项目目标；设置关闭走统一的离开检查。[工作台](../../docs/workbench-footer-dev.png)将[侧栏工具](../../src/tree.rs)与[终端信息](../../src/settings/status_bar.rs)分开。应用内存取物理工作集，网络和磁盘速率在 Windows 计数器采集到两个样本后展示；今日 Token 仅取手选本机历史。备份与 Hook 指示对应本地目录和进程事件通知，不能据此推断云端状态或 CLI 安装结果。[实测与兼容](../../verification.md)
+**2026-12-15 · TEMP / 界面区域职责**：对照原版 NativeProviderSettingsPage、SettingsModal、SidebarFooter、TerminalStatusBar、useTerminalStatusBarData 和提交 91012b69、6106b0cb。[全局目录](../../docs/provider-settings-dev.png)管理供应商，不显示项目目标；设置关闭走统一的离开检查。[工作台](../../docs/workbench-footer-dev.png)将[侧栏工具](../../src/tree.rs)与[终端信息](../../src/settings/status_bar.rs)分开。应用内存取物理工作集，网络和磁盘速率在 Windows 计数器采集到两个样本后展示；今日 Token 仅取手选本机历史。备份只表示已选本地目录。2026-12-16 复核 SidebarFooter、focus-controls.css、animations.css 和提交 4499bae9 后，[Hook 灯](../../src/tree/hook_light.rs)改按已启用桥接的本机配置显示灰、黄、绿，三色都使用 1.8 秒呼吸周期。灯不是通知开关，不推断 CLI 信任状态；点击进入设置，不直接重装。[实测与兼容](../../verification.md)
 
 **2026-12-15 · TEMP / 供应商与扩展复核**（[验证与回退](../../verification.md)）：只读对照 CLI-Manager `local-master` befe1c59 的组件、写回链路与 15cdd4dc、9b933639、f71f4974、38b2c468，原版工作区有本地差异。未操作用户的原版窗口。下方早期清单不是最新状态。
 

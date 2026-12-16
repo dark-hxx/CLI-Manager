@@ -299,6 +299,7 @@ impl Workspace {
             ui.reload_project(cx);
         }
         ui.preferences.hook_window = Some(window.window_handle());
+        ui.refresh_hook_status(cx);
         ui.start_stats(window, cx);
         ui.start_daily_usage(window, cx);
         ui.start_linked_estimates(window, cx);

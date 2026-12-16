@@ -433,6 +433,9 @@ impl Workspace {
         self.sessions.invalidate_index();
         self.sessions.sources.cards[slot] = Card::default();
         self.save_provider_change(msg.into(), cx);
+        if slot < ORDER.len() {
+            self.refresh_primary_hooks(cx);
+        }
         self.refresh_history_backups(cx);
     }
 
@@ -469,6 +472,9 @@ impl Workspace {
             .into(),
             cx,
         );
+        if slot < ORDER.len() {
+            self.refresh_primary_hooks(cx);
+        }
         self.refresh_history_backups(cx);
     }
 

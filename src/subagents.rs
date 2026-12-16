@@ -31,7 +31,7 @@ const PENDING: Duration = Duration::from_secs(60);
 pub(crate) struct Agents {
     panes: HashMap<u64, Pane>,
     pub(crate) setup_busy: bool,
-    bridge_checks: [[Option<Result<bool, ()>>; 2]; 2],
+    pub(crate) bridge_checks: [[Option<Result<bool, ()>>; 2]; 2],
     bridge_revision: u64,
     checking: bool,
     channels: HashMap<u64, (Tool, bridge::Bridge)>,

@@ -155,6 +155,7 @@ impl Workspace {
                     Action::Preview => return,
                 };
                 ui.save_provider_change(notice.into(), cx);
+                ui.refresh_primary_hooks(cx);
             });
         })
         .detach();
