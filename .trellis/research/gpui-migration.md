@@ -23,7 +23,7 @@ FileExplorerSidebar、PathCopyMenu 与 7acd79f4、c1163a2d、1b39e584：区分�
 - [侧栏](../../src/settings/sidebar.rs)分组记忆折叠与排序。双开时皮肤明暗独立于应用主题，Git 变更与图标按所在面板背景取色。仅支持统计与 Git 同时显示，统计和资源共用面板位置但由独立入口切换。原版 SidebarSettingsPage 的工具栏是开关网格，不是卡片排序列表；settingsStore 默认关闭时间轴、系统资源入口和 CPU 猫。app_memory.rs 的 WebView2 处理不适用于原生 GPUI；Windows 仅修剪当前进程。
 
 
-**2026-12-15 · TEMP / 界面区域职责**：对照原版 NativeProviderSettingsPage、SettingsModal、SidebarFooter、TerminalStatusBar、useTerminalStatusBarData 和提交 91012b69、6106b0cb。[全局目录](../../docs/provider-settings-dev.png)管理供应商，不显示项目目标；设置关闭走统一的离开检查。[工作台](../../docs/workbench-footer-dev.png)将[侧栏工具](../../src/tree.rs)与[终端信息](../../src/settings/status_bar.rs)分开。应用内存取物理工作集，网络和磁盘速率在 Windows 计数器采集到两个样本后展示；今日 Token 仅取手选本机历史。备份只表示已选本地目录。2026-12-16 复核 SidebarFooter、focus-controls.css、animations.css 和提交 4499bae9 后，[Hook 灯](../../src/tree/hook_light.rs)改按已启用桥接的本机配置显示灰、黄、绿，三色都使用 1.8 秒呼吸周期。灯不是通知开关，不推断 CLI 信任状态；点击进入设置，不直接重装。[实测与兼容](../../verification.md)
+**2026-12-15 · TEMP / 界面区域职责**：对照原版 NativeProviderSettingsPage、SettingsModal、SidebarFooter、TerminalStatusBar、useTerminalStatusBarData 和提交 91012b69、6106b0cb。全局目录管理供应商，不显示项目目标；设置关闭走统一的离开检查。工作台将[侧栏工具](../../src/tree.rs)与[终端信息](../../src/settings/status_bar.rs)分开。应用内存取物理工作集，网络和磁盘速率在 Windows 计数器采集到两个样本后展示；今日 Token 仅取手选本机历史。备份只表示已选本地目录。2026-12-16 复核 SidebarFooter、focus-controls.css、animations.css 和提交 4499bae9 后，[Hook 灯](../../src/tree/hook_light.rs)改按已启用桥接的本机配置显示灰、黄、绿，三色都使用 1.8 秒呼吸周期。灯不是通知开关，不推断 CLI 信任状态；点击进入设置，不直接重装。[实测与兼容](../../verification.md)
 
 **2026-12-15 · TEMP / 供应商与扩展复核**（[验证与回退](../../verification.md)）：只读对照 CLI-Manager `local-master` befe1c59 的组件、写回链路与 15cdd4dc、9b933639、f71f4974、38b2c468，原版工作区有本地差异。未操作用户的原版窗口。下方早期清单不是最新状态。
 
@@ -31,23 +31,23 @@ FileExplorerSidebar、PathCopyMenu 与 7acd79f4、c1163a2d、1b39e584：区分�
 - **MCP**：GlobalMcpPanel、NativeMcpPanel、mcpSaving.tsx 与 src-tauri 的 extensions/native.rs。按[选择和确认](../../src/extensions/controls.rs)分离本地意图、最后托管定义与当前原件。只读预览通过同一冲突检查单独生成选中片段，不暴露原件或授予写权限；[写回](../../src/extensions/native.rs)逐 CLI 核对。同一 Home 的 Claude 默认配置和显式环境变量有不同文件位置。Codex 采用 toml_edit 保留无关表和注释。
 - **Skills**：GlobalSkillsPanel、ExtensionCliToggle、ExtensionCompactRow、ExtensionSortableList。两表按[过滤后仍可见的槽位排序](../../src/extensions/order.rs)。[来源与安装结果](../../src/extensions/records.rs)按引用和真实目标记录，区分本地引用、复制成功、文件一致、冲突与 CLI 实际加载；不推测旧来源，不做卸载、恢复或链接。仅本机 Claude Code / Codex，不覆盖 Grok 与原版全部管理能力。
 
-**2026-12-15 · TEMP / AI 与扩展**：本轮只对照原版 CLI-Manager 源码及提交，未操作原版实窗。开发版[整组实图](../../docs/ai-extensions-dev.png)及[隔离验收](../../verification.md)。以下为当前增量，表中旧版本缺口保留作历史参照。
+**2026-12-15 · TEMP / AI 与扩展**：本轮只对照原版 CLI-Manager 源码及提交，未操作原版实窗。开发版见[隔离验收](../../verification.md)。以下为当前增量，表中旧版本缺口保留作历史参照。
 
 - **供应商**：对照 NativeProviderSettingsPage、NativeProviderCard、NativeProviderFormModal、NativeClaudeConfigSection、providerModelCandidates.ts 和 15cdd4dc、d9abb028、040c2c14、b63acd59。复制按原版 repository/catalog.rs、support.rs 另分 ID，不复制密钥和绑定；已获取的模型候选不与本地推断混排。Claude 角色进入有效配置，Codex 不将公共模型固化到每个表单。见[目录](../../src/providers.rs)、[模型配置](../../src/provider/config.rs)和[启动约定](../spec/backend/terminal-contracts.md)。
 - **CLI Home 与路由**：NativeProviderHomeSection 使用父目录解析，NativeProviderRoutingSection 依赖守护进程。FarDock [Home](../../src/providers/home.rs)限本机，按工具检查元数据，选择历史来源是独立动作；[路由](../../src/providers/routes.rs)只决定 FarDock 新会话。没有全局应用和恢复、cc-switch.db 导入、Grok 供应商、WSL、HTTP 接管、故障转移或请求整流。不能用切换启动参数的验证代替下文[原版路由验证](#供应商业务复核)。
 - **扩展**：对照原版 features/extensions、SettingsModal 与 9b933639、b1616c2c，[清单](../../src/extensions/catalog.rs)与[项目投放](../../src/extensions/project.rs)按项目、定义和路径复核。对照 GithubSkillDialog、github.rs、d9e04ace，[GitHub 安装](../../src/extensions/github.rs)将入库和 CLI 复制分开报告；按固定提交拉取并校验所选 Git blob，不解压整仓。状态只代表最后一次磁盘检查，不判断 CLI 加载情况；不做链接同步、HTTP/密钥型 MCP 或卸载。
-- **模型价格**：对照 ModelPricingSettingsPage、modelPricingStore.ts、model_pricing.rs 与 af5a5643、6d62a024、b285b4e0、15cdd4dc。见[开发版实窗](../../docs/model-pricing-dev.png)、[操作实测](../../docs/model-pricing-flow-dev.png)。[列表](../../src/pricing/list.rs)将已存价、缺价和候选分开；[工具栏](../../src/pricing/toolbar.rs)区分不受搜索影响的全部缺价、当前筛选和行内目标。首次初始化空表使用 [36 条参考价](../../src/pricing/reference.rs)，之后尊重清空结果。
+- **模型价格**：对照 ModelPricingSettingsPage、modelPricingStore.ts、model_pricing.rs 与 af5a5643、6d62a024、b285b4e0、15cdd4dc。见[开发版验收](../../verification.md)。[列表](../../src/pricing/list.rs)将已存价、缺价和候选分开；[工具栏](../../src/pricing/toolbar.rs)区分不受搜索影响的全部缺价、当前筛选和行内目标。首次初始化空表使用 [36 条参考价](../../src/pricing/reference.rs)，之后尊重清空结果。
 - **报价合并**：[联网同步](../../src/pricing/sync.rs)并行读取 LiteLLM/OpenRouter，独立缓存两分钟，不持久化远程快照。未提供的分项不能当作明确报价 0；按目标模型补旧价、无旧价才补 0，不能修改共享快照。单条与批量共用预览值，精确命中也需确认。确认后保存报价平台、源 ID、获取时间和缺项标识，不反推旧记录。手动改价标记为手动。
 - **费用使用范围**：参考 historyRequests.ts、useTerminalStatusBarData.ts 和 TerminalStatusBar.tsx。[模型识别](../../src/session_history/report.rs)读取手选历史来源，按修改时间合并，在资源上限内不设时间窗，不再复用 80 条历史列表。[候选](../../src/pricing/catalog.rs)中的别名、版本归一不作为计费键；历史与[终端信息栏](../../src/settings/integration.rs)只取完整模型 ID 的本地价。[主会话估算](../../src/subagents/estimate.rs)只跟随已绑定并复核的本机主记录，不由 cwd 猜测归属，不含子会话，不等同于原版全局今日费用或实际账单。
 
-**2026-12-15 · TEMP / 子代理**：[本机只读分屏](../../docs/subagents-dev.png) · [开发版验收](../../verification.md)。原版 CLI-Manager 的这条链是观察主 CLI 派发的子会话，而不是让应用自己请求模型。以下实现限本机 Codex / Claude Code，并非所有工具等价。
+**2026-12-15 · TEMP / 子代理**：[开发版验收](../../verification.md)。原版 CLI-Manager 的这条链是观察主 CLI 派发的子会话，而不是让应用自己请求模型。以下实现限本机 Codex / Claude Code，并非所有工具等价。
 
 - **不是启动事件即分屏**：原版 `terminalRuntime.ts`、`subagentTranscriptModel.ts`、`terminalStatus.ts` 和 2017a365 用待定窗格避免空白分屏。FarDock [事件接收](../../src/subagents/bridge.rs) → [按主标签串行发现和复核](../../src/subagents.rs) → [独立只读视图](../../src/subagents/view.rs)。只收到启动事件或未写完一行都不挪走终端空间。待定窗口 60 秒；真实消息出现才自动展开，全部结束后按 Hook 弹框设置收起（本轮改为默认 60 秒，可关闭），点击阅读不自动收。多任务合用一个可切换的子窗，而非每个任务单独挤占一个 PTY 分屏。
 - **归属与可读性**：参考原版 `src-tauri/src/features/terminal/subagent_transcript.rs`、`shared/lib/subagentTranscriptMessages.ts`、`SubagentConversation.tsx`、`historySubagents.ts` 与 65691452、deb00765、169190a6。按首行身份、父链、cwd、Codex 的轮次和通信双方识别归属；Claude 依赖父记录和专属子目录。继承的元数据不能覆盖子会话身份，加密块不解密；[转录](../../src/subagents/parse.rs)和[对话](../../src/subagents/conversation.rs)将执行项分组，保留上滚位置，底部才跟随输出。明确父链的 Codex 历史归组但仍参与原用量统计。
 - **接入边界**：原版 `HookSettingsPage.tsx`、`settingsStore.ts` 默认开启子代理分屏，原生 hooks/settings 另有安装、特性与信任管理。FarDock [显式配置](../../src/subagents/setup.rs)子代理组只处理选定原生目录内、当前 EXE 的 SessionStart / SubagentStart / SubagentStop，读状态不自动修复。不代替用户授信，不迁移 CLI-Manager 注册项。无 Hook 可以手动关联。未覆盖仅父转录回退、Agent 工具事件、额外 CLI、WSL/SSH、独立多子窗、完整 Markdown、子任务控制或删除。
 
 
-**2026-12-15 · TEMP / 基础偏好**：原版只读，按调用和提交核对；[四页实图](../../docs/preferences-dev.png)与[验证范围](../../verification.md)。未打包，工作区 v8 与正式版 v7 分开。以下增量优先于历史表格。
+**2026-12-15 · TEMP / 基础偏好**：原版只读，按调用和提交核对；见[验证范围](../../verification.md)。未打包，工作区 v8 与正式版 v7 分开。以下增量优先于历史表格。
 
 - **通用**：对照 DataStorageSection 与 PerformanceSettingsSection，接入[异步本地用量](../../src/settings/general/storage.rs)、低内存实际回滚提示。只统计配置和同目录原名备份，不做迁移、右键注册、删除数据或隐藏 WebGL 资源回收。
 - **终端**：参考 e2ce03c2、terminalShellProfiles.ts、ThemeSettingsPage 和后端 shell.rs。用[稳定 ID](../../src/model/shells.rs)关联默认值和项目；[扫描与添加](../../src/settings/terminal/shells.rs)不会执行程序或重置禁用项。[启动](../../src/terminal/launcher.rs)再次检查，禁用只限制新建和重开。不同于原版，不支持自定义任意参数或 573ad8d6 的项目批改，暂未覆盖图片背景、角色色、后台保活和进程恢复。
@@ -82,7 +82,7 @@ FileExplorerSidebar、PathCopyMenu 与 7acd79f4、c1163a2d、1b39e584：区分�
 
 ### 1.3.5 基础偏好、右侧工具栏与终端空态
 
-用户补图按模块核对。原版实窗只截取正在运行的 CLI-Manager 右栏，不操作使用中的终端；原版空态、通用与导航对照用户截图，其他状态结合源码和提交核对。FarDock [四页实图](../../docs/preferences-135.png) · [工作台](../../docs/workspace-135.png)。以下提交哈希均属参照仓库，不代表复用代码。其他图的进展及缺口沿用下方历次记录。
+用户补图按模块核对。原版实窗只截取正在运行的 CLI-Manager 右栏，不操作使用中的终端；原版空态、通用与导航对照用户截图，其他状态结合源码和提交核对。以下提交哈希均属参照仓库，不代表复用代码。其他图的进展及缺口沿用下方历次记录。
 
 | 模块与原版依据 | FarDock 已接入与核对 | 差异与未覆盖 |
 |---|---|---|
@@ -94,7 +94,7 @@ FileExplorerSidebar、PathCopyMenu 与 7acd79f4、c1163a2d、1b39e584：区分�
 
 ### 1.3.4 进展与待办（历史）
 
-按原图号继续核对，表中只描述现有桌面端覆盖，不将替身验证视为实际账号可用。[窗口实图](../../docs/workflow-134.png) · [验收](../../verification.md) · [入口及限制](../../docs/功能清单.md)
+按原图号继续核对，表中只描述现有桌面端覆盖，不将替身验证视为实际账号可用。[验收](../../verification.md) · [入口及限制](../../docs/功能清单.md)
 
 | 图号 / 场景 | 已有操作和本轮变化 | 仍未覆盖 |
 |---|---|---|
@@ -117,7 +117,7 @@ FileExplorerSidebar、PathCopyMenu 与 7acd79f4、c1163a2d、1b39e584：区分�
 |---|---|---|
 | 1–3、4 | 延续 1.3.2：手动试算、模板选择项目和同项目 Shell | 账号额度、自动费用、远程报价与会话恢复 |
 | 5–7 | 设置 → 供应商 → 详情 → 配置预览：同工具通用、专属文档、生效结果三层；受管值只取表单，引用仅显示参数 | CLI Home 全局预览、写入与回滚，Grok 与跨协议路由 |
-| 8–11 | [API 密钥](../../docs/keys-133.png)按供应商新增、修改、启停、手动切换、移动和确认删除；删除当前项要选替代。回环获取模型和本机新进程分别验证 | 自动轮换、故障转移、任意原生文档与协议转换 |
+| 8–11 | API 密钥按供应商新增、修改、启停、手动切换、移动和确认删除；删除当前项要选替代。回环获取模型和本机新进程分别验证 | 自动轮换、故障转移、任意原生文档与协议转换 |
 | 12 | 本地清单之外，预览并确认新建 Claude 项目 `.mcp.json`，复查文件是否一致 | 已有文档合并、逐项启停和 CLI 实际加载状态 |
 | 13–18 | 本地单个 Skill 预览文件列表、确认、项目复制并复查；不下载或执行 | GitHub、包管理、增量更新、全局安装或卸载 |
 | 19–23、右键补图 | 保留目录、终端下拉、SSH 与代理；新增项目扩展，右击目标与工作台选择分开，支持在设置下拉改目标 | 原终端编辑框内扩展控制、Worktree 覆盖、远程文件与独立参数历史 |
@@ -126,7 +126,7 @@ FileExplorerSidebar、PathCopyMenu 与 7acd79f4、c1163a2d、1b39e584：区分�
 
 ### 1.3.2 历史增量与当时缺口
 
-按下表追踪原 23 张与补图，1.3.1 的原始缺口保留在后面。[窗口实图](../../docs/settings-132.jpg) · [功能入口](../../docs/功能清单.md) · [验证与限制](../../verification.md)。桌宠、浏览器、Web/Tap 继续暂缓，远程连接页不以 SSH 冒充。
+按下表追踪原 23 张与补图，1.3.1 的原始缺口保留在后面。[功能入口](../../docs/功能清单.md) · [验证与限制](../../verification.md)。桌宠、浏览器、Web/Tap 继续暂缓，远程连接页不以 SSH 冒充。
 
 | 图号 / 场景 | 本次接入 | 仍未覆盖 |
 |---|---|---|
@@ -142,7 +142,7 @@ FileExplorerSidebar、PathCopyMenu 与 7acd79f4、c1163a2d、1b39e584：区分�
 
 ### 1.3.1 复核基线
 
-**2026-12-14 · CLI-Manager `befe1c59` 本地源码与用户截图，对照 FarDock 1.3.1**。[左右实图](../../docs/settings-audit-131.png) · [现有功能](../../docs/功能清单.md) · [已执行测试](../../verification.md)。此次只核对，不把发现的缺口算作交付。
+**2026-12-14 · CLI-Manager `befe1c59` 本地源码与用户截图，对照 FarDock 1.3.1**。[现有功能](../../docs/功能清单.md) · [已执行测试](../../verification.md)。此次只核对，不把发现的缺口算作交付。
 
 ### 19 个设置入口
 
@@ -190,7 +190,7 @@ FileExplorerSidebar、PathCopyMenu 与 7acd79f4、c1163a2d、1b39e584：区分�
 | 21–23 | [CLI / Shell 下拉](../../src/editor/form.rs)和[行内建目录](../../src/tree.rs)已接入 | 仅确认这些入口，不代表所有 CLI、Shell 和自定义预设均已验证。 |
 | 最初两批各 4 张 | [项目右键](../../src/projects.rs)、可拖目录、主题标题栏、[文件树](../../src/files.rs)及[右栏](../../src/dock.rs) | 项目菜单缺会话历史及项目扩展；文件只读。右侧缺模板快捷操作、沉浸全屏、回放、用量、资源、后台任务、天气和工具显隐排序。浏览器暂缓。 |
 | Git 2 张与右侧树补图 1 张 | [右栏变更](../../src/git/changes.rs)、[三栏日志](../../src/git/history.rs)、提交详情目录树 | 仅只读，缺暂存、提交、拉取推送、分支及工作树操作。 |
-| 新增供应商 2 张、小标签 1 张、设置导航 1 张 | [新增表单](../../docs/provider-form-131.png)、[项目小标签](../../docs/provider-tree-131.png)已接实际启动与绑定 | 只支持原生协议，未做上游转换、请求体覆盖；完整导航见上表。 |
+| 新增供应商 2 张、小标签 1 张、设置导航 1 张 | 新增表单、项目小标签已接实际启动与绑定 | 只支持原生协议，未做上游转换、请求体覆盖；完整导航见上表。 |
 
 交互差距以原版 `NativeProviderSettingsPage.tsx`、`NativeProviderDetailModal.tsx`、`ConfigModal.tsx`、`useTerminalToolbarRenderer.tsx` 和 `GitWorkspace.tsx` 等入口复核。原版全局应用和路由的区别见[供应商业务复核](#供应商业务复核)。
 

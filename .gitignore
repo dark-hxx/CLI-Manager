@@ -1,5 +1,17 @@
 # Rust build artifacts; keep Cargo.lock for the desktop application.
 target/
+/dist/
+/data/
+
+# Local UI captures and recordings, not application assets.
+/screenshots/
+/docs/**/*.png
+/docs/**/*.jpg
+/docs/**/*.jpeg
+/docs/**/*.gif
+/docs/**/*.webp
+/docs/**/*.mp4
+/docs/**/*.webm
 
 # Keep shared assistant configuration and hooks, not local working files.
 /.codex/*
