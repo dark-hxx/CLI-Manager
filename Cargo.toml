@@ -31,6 +31,7 @@ url = "2"
 zeroize = "1"
 
 [target.'cfg(windows)'.dependencies]
+polling = "3"
 windows = { version = "0.62.2", features = ["Win32_System_Com", "Win32_UI_Shell"] }
 windows-core = "0.62.2"
 raw-window-handle = "0.6"

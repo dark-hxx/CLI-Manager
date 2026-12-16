@@ -1146,6 +1146,7 @@ dependencies = [
  "image",
  "jiff",
  "percent-encoding",
+ "polling",
  "raw-window-handle",
  "regex-syntax",
  "serde",

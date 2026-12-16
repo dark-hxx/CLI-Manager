@@ -24,6 +24,8 @@ use std::{
 
 mod launcher;
 mod options;
+#[cfg(windows)]
+mod windows_pty;
 pub(crate) use launcher::{check_shell_file, valid_shell_path, validate_target};
 pub(crate) use options::{parse_env, reserved as reserved_env, safe_argument, validate_launch};
 
@@ -314,6 +316,8 @@ impl Session {
             zeroize::Zeroize::zeroize(value);
         }
         let pty = result?;
+        #[cfg(windows)]
+        let pty = windows_pty::WindowsPty::new(pty);
         let (pulse, notices) = async_channel::bounded(1);
         let signals = Arc::new(Signals {
             pulse,
@@ -544,6 +548,71 @@ mod tests {
             assert_eq!(lines.next(), Some(format!("line:{n};").as_str()));
         }
         assert_eq!(lines.next(), None);
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn conpty_burst_keeps_reading_without_input_or_process_exit() -> Result<()> {
+        use std::time::{Duration, Instant};
+        let tmp = tempfile::tempdir()?;
+        let script = r#"
+            $body = 'abcdefghijklmnopqrstuvwxyz0123456789' * 2
+            $rows = (1..2200 | ForEach-Object { 'row:' + $_ + ';' + $body }) -join [Environment]::NewLine
+            while (!(Test-Path go)) { Start-Sleep -Milliseconds 20 }
+            [Console]::WriteLine($rows)
+            New-Item first.done | Out-Null
+            while (!(Test-Path next)) { Start-Sleep -Milliseconds 20 }
+            [Console]::WriteLine('AFTER-BURST')
+            [Console]::ReadLine() | Out-Null
+        "#;
+        let program = tty::Shell::new(
+            system_program("WindowsPowerShell\\v1.0\\powershell.exe"),
+            [
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                script,
+            ]
+            .map(String::from)
+            .into(),
+        );
+        let (session, wakeups) = Session::start(tmp.path(), program, HashMap::new())?;
+        // 让首批输出积存在 ConPTY 读缓冲中，后续输出由文件触发，避免输入唤醒。
+        let deadline = Instant::now() + Duration::from_secs(10);
+        {
+            let _lease = session.term.lease();
+            std::fs::write(tmp.path().join("go"), "")?;
+            while !tmp.path().join("first.done").exists() {
+                assert!(Instant::now() < deadline && !session.done());
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        let wait_for = |marker: &str| {
+            loop {
+                assert!(!session.done(), "unexpected exit before {marker}");
+                assert!(
+                    Instant::now() < deadline,
+                    "missing wakeup or output: {marker}"
+                );
+                if wakeups.try_recv().is_ok() && session.text().contains(marker) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        wait_for("row:2200;");
+        std::fs::write(tmp.path().join("next"), "")?;
+        wait_for("AFTER-BURST");
+        let output = session.text();
+        let mut rows = output.lines().filter(|s| s.starts_with("row:"));
+        let body = "abcdefghijklmnopqrstuvwxyz0123456789".repeat(2);
+        for i in 1..=2200 {
+            assert_eq!(rows.next(), Some(format!("row:{i};{body}").as_str()));
+        }
+        assert_eq!(rows.next(), None);
+        assert!(session.input(b"\r".to_vec()));
         Ok(())
     }
 
