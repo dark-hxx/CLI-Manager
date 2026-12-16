@@ -122,6 +122,7 @@ impl Writer {
                                 .is_some_and(|(id, _)| revision >= *id)
                             && let Some((_, msg)) = writer.provider_notice.take()
                         {
+                            ui.finish_document_save(result.is_none());
                             if result.is_none() {
                                 ui.show(msg, cx);
                             } else {
@@ -210,7 +211,11 @@ impl Workspace {
         let view = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
             view.update(cx, |ui, cx| {
-                if ui.restoring || ui.agents.setup_busy || ui.extensions.publishing() {
+                if ui.restoring
+                    || ui.agents.setup_busy
+                    || ui.extensions.publishing()
+                    || !ui.can_leave_provider_editor(cx)
+                {
                     false
                 } else if ui.tabs.iter().any(Tab::live) || ui.files.has_unsaved(None) {
                     ui.ask(Confirm::Quit, cx);

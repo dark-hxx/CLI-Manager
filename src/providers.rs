@@ -6,6 +6,7 @@ mod routes;
 mod row_menu;
 use navigation::Surface;
 mod details;
+mod documents;
 mod keys;
 use crate::provider::Layer;
 mod order;
@@ -29,7 +30,8 @@ const TOOLS: [Tool; 2] = [Tool::Claude, Tool::Codex];
 const GRIP: &str = "M8 5h.1 M16 5h.1 M8 12h.1 M16 12h.1 M8 19h.1 M16 19h.1";
 
 #[derive(Copy, Clone, PartialEq, Eq)]
-enum Details {
+pub(crate) enum Details {
+    Full,
     Basic,
     Keys,
     Preview,
@@ -42,7 +44,7 @@ fn tabs_for(managed: bool) -> &'static [Details] {
             Details::Basic,
             Details::Preview,
             Details::Keys,
-            Details::Projects,
+            Details::Full,
         ]
     } else {
         &[Details::Basic, Details::Preview, Details::Projects]
@@ -69,6 +71,8 @@ pub struct Catalog {
     detail: Option<(u64, Details)>,
     key_dialog: Option<keys::Dialog>,
     layer: Layer,
+    document: Option<documents::Document>,
+    live: Option<Result<documents::Diff, ()>>,
     scroll: UniformListScrollHandle,
     pub(crate) shell_choice: Option<Tool>,
 }
@@ -97,6 +101,8 @@ impl Catalog {
             self.surface = Surface::Catalog;
         }
         self.detail = None;
+        self.document = None;
+        self.live = None;
         self.key_dialog = None;
         self.layer = Layer::Effective;
         self.shell_choice = None;
@@ -163,17 +169,28 @@ impl Workspace {
             .copied()
             .unwrap_or(Details::Basic);
         self.catalog.detail = Some((id, view));
+        if view == Details::Full {
+            self.load_document(false);
+        }
         cx.notify();
     }
 
     fn choose_detail(&mut self, id: u64, tab: Details, cx: &mut Context<Self>) {
         if self.catalog.detail != Some((id, tab)) {
+            if !self.leave_document(documents::Leave::Tab(tab), cx) {
+                return;
+            }
+            self.catalog.document = None;
+            self.catalog.live = None;
             self.preedit.clear();
             self.cursor = None;
             self.catalog.key_dialog = None;
             self.catalog.layer = Layer::Effective;
             self.catalog.detail_views.insert(id, tab);
             self.catalog.detail = Some((id, tab));
+            if tab == Details::Full {
+                self.load_document(false);
+            }
             cx.notify();
         }
     }
@@ -195,12 +212,19 @@ impl Workspace {
 
     fn start_provider_editor(&mut self, tool: Tool, id: Option<u64>, cx: &mut Context<Self>) {
         self.provider_tool = tool;
-        self.catalog.search = Line::default();
         self.catalog.focused = id;
         self.edit_provider(id, cx);
     }
 
     pub(crate) fn catalog_insert(&mut self, text: &str) -> bool {
+        if self.in_catalog()
+            && let Some(d) = &mut self.catalog.document
+        {
+            if d.editable() {
+                d.code.insert(text);
+            }
+            return true;
+        }
         if self.in_catalog()
             && let Some(dialog) = &mut self.catalog.key_dialog
         {
@@ -248,6 +272,9 @@ impl Workspace {
             return self.key_dialog_input(key, cx);
         }
         let name = key.key.as_str();
+        if self.catalog.document.is_some() {
+            return self.document_key(key, cx);
+        }
         let surface_shortcut = key.modifiers.control && matches!(name, "1" | "2" | "3");
         if self.catalog.common.is_some() && !surface_shortcut {
             return self.common_key(key, cx);

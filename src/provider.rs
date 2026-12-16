@@ -1,6 +1,7 @@
 //! 供应商目录与项目绑定分开保存；旧版本的本地配置引用不隐式转成托管配置。
 mod codex;
 mod config;
+mod documents;
 pub(crate) use config::{Layer, model_name};
 mod roles;
 pub(crate) use roles::{ClaudeRole, strip_one_m};
@@ -33,6 +34,14 @@ pub(crate) struct Managed {
     pub headers: String,
     pub user_agent: String,
     pub document: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub auth_document: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub claude_token: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub full_url: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub body: String,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub claude_roles: std::collections::BTreeMap<String, String>,
     pub use_common: bool,
@@ -45,6 +54,7 @@ pub(crate) enum KeyChange<'a> {
     Keep,
     Remove,
     Replace(&'a str),
+    Selected(u64, &'a str),
 }
 
 fn native_protocol(tool: Tool) -> &'static str {
@@ -105,6 +115,8 @@ pub(crate) fn fetch_models(
     base_url: &str,
     draft_key: &str,
     original: Option<&Managed>,
+    token: bool,
+    full_url: bool,
 ) -> Result<Vec<String>, String> {
     let url = base_url.trim();
     let draft = draft_key.trim();
@@ -122,7 +134,14 @@ pub(crate) fn fetch_models(
     } else {
         return Err("请填写 API 密钥 / Enter an API key".into());
     };
-    platform::fetch_models(tool, url, key).map_err(|e| format!("获取模型失败 / {e}"))
+    let endpoint = if full_url {
+        url.trim_end_matches('/')
+            .strip_suffix("/v1/messages")
+            .ok_or("Expected /v1/messages")?
+    } else {
+        url
+    };
+    platform::fetch_models(tool, endpoint, key, token).map_err(|e| format!("获取模型失败 / {e}"))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

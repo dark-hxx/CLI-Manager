@@ -908,3 +908,200 @@ fn layer_previews_filter_comments_and_keep_common_separate_from_overrides() {
     item.managed.as_mut().unwrap().document = "unsupported=true".into();
     assert!(item.preview_layer(&prefs, Layer::Provider).is_err());
 }
+
+#[test]
+fn independent_source_patch_preserves_toml_and_projects_supported_fields() {
+    let tool = Tool::Codex;
+    let mut prefs = Settings::default();
+    let common = "model_reasoning_effort='low'\n[tui]\nanimations=false";
+    prefs
+        .put_managed(record(tool), common.into(), KeyChange::Keep)
+        .unwrap();
+    let mut item = prefs.providers[0].clone();
+    let raw = r#"model_provider = "studio"
+model = "another"
+disable_response_storage = true
+model_reasoning_effort = "high"
+personality = "pragmatic"
+# 使用快速服务层
+service_tier = "default"
+model_auto_compact_token_limit = 272000
+approvals_reviewer = "user"
+model_context_window = 272000
+# 自动压缩 token 限制
+[model_providers.studio]
+env_key = "STUDIO_API_KEY"
+"#;
+    let m = item.managed.as_ref().unwrap();
+    let edited = m.edit_document(tool, item.id, &prefs, false, raw).unwrap();
+    assert_ne!(edited.model, m.model);
+    item.managed = Some(edited);
+    prefs
+        .put_managed(item, common.into(), KeyChange::Keep)
+        .unwrap();
+    let loaded = Settings::from_bytes(&serde_json::to_vec(&prefs).unwrap()).unwrap();
+    let item = &loaded.providers[0];
+    let m = item.managed.as_ref().unwrap();
+    assert_eq!(
+        item.preview_layer(&loaded, Layer::Source).unwrap().text,
+        raw
+    );
+    let actual: serde_json::Value = toml::from_str(&item.preview(&loaded).unwrap()).unwrap();
+    assert_eq!(actual["tui"]["animations"], false);
+    let expected: serde_json::Value = toml::from_str(raw).unwrap();
+    for (key, v) in expected.as_object().unwrap() {
+        if !matches!(key.as_str(), "model_providers" | "disable_response_storage") {
+            assert_eq!(&actual[key], v, "{key}");
+        }
+    }
+    assert_eq!(
+        actual["model_providers"]["studio"]["env_key"],
+        "STUDIO_API_KEY"
+    );
+    assert!(
+        item.preview_layer(&loaded, Layer::Effective)
+            .unwrap()
+            .legacy_storage
+    );
+    assert!(actual.get("disable_response_storage").is_none());
+    let args = super::launch::codex_args(&actual).unwrap();
+    assert!(
+        !args
+            .iter()
+            .any(|arg| arg.contains("disable_response_storage"))
+    );
+    assert!(args.iter().any(|v| v == "model_context_window=272000"));
+    assert!(
+        args.iter()
+            .any(|v| v == "model_auto_compact_token_limit=272000")
+    );
+    for invalid in [
+        "bad [",
+        "# sk-qa-secret\nmodel='gpt-test'",
+        "[model_providers.example]\nbase_url='https://other.invalid'",
+    ] {
+        assert!(
+            m.edit_document(tool, item.id, &loaded, false, invalid)
+                .is_err()
+        );
+    }
+    assert_eq!(m.document, raw);
+}
+
+#[test]
+#[cfg(windows)]
+fn editing_one_key_or_auth_does_not_activate_it_or_rewrite_other_documents() {
+    let mut prefs = Settings::default();
+    let tool = Tool::Codex;
+    let mut item = record(tool);
+    let m = item.managed.as_mut().unwrap();
+    m.document = "model_provider='team'".into();
+    m.body = r#"{"reasoning":{"effort":"high"}}"#.into();
+    prefs
+        .put_managed(item, String::new(), KeyChange::Replace("first-placeholder"))
+        .unwrap();
+    let id = prefs.providers[0].id;
+    prefs
+        .change_key(
+            id,
+            KeyAction::Save {
+                id: None,
+                label: "Other",
+                secret: "second-placeholder",
+            },
+        )
+        .unwrap();
+    let mut item = prefs.providers[0].clone();
+    let m = item.managed.as_ref().unwrap();
+    let active = m.keys[0].sealed.clone();
+    for bad in [
+        r#"{"OPENAI_API_KEY":"plaintext"}"#,
+        r#"{"tokens":{}}"#,
+        "{}",
+        "[]",
+    ] {
+        assert!(m.edit_document(tool, id, &prefs, true, bad).is_err());
+    }
+    let auth = r#"{"OPENAI_API_KEY":"***","auth_mode":"apikey"}"#;
+    item.managed = Some(m.edit_document(tool, id, &prefs, true, auth).unwrap());
+    prefs
+        .put_managed(
+            item,
+            String::new(),
+            KeyChange::Selected(2, "replacement-placeholder"),
+        )
+        .unwrap();
+    let disk = serde_json::to_string(&prefs).unwrap();
+    assert!(!disk.contains("-placeholder"));
+    let mut loaded = Settings::from_bytes(disk.as_bytes()).unwrap();
+    let m = loaded.providers[0].managed.as_ref().unwrap();
+    assert_eq!(m.keys[0].sealed, active);
+    assert_eq!(&*m.unlock(tool).unwrap(), "first-placeholder");
+    assert_eq!(m.document, "model_provider='team'");
+    assert!(m.source(tool, "", true).contains("***"));
+    loaded.change_key(id, KeyAction::Activate(2)).unwrap();
+    let mut args = vec![];
+    let mut env = HashMap::new();
+    LaunchProvider::capture(&loaded.providers[0], &loaded)
+        .prepare(tool, &mut args, &mut env)
+        .unwrap();
+    assert!(args.iter().any(|a| a == "model_reasoning_effort='high'"));
+    assert!(env.values().any(|v| v == "replacement-placeholder"));
+    assert!(!args.join(" ").contains("placeholder"));
+}
+
+#[test]
+#[cfg(windows)]
+fn claude_full_document_round_trip_token_and_request_url() {
+    let mut item = record(Tool::Claude);
+    let mut prefs = Settings::default();
+    let m = item.managed.as_mut().unwrap();
+    m.claude_token = true;
+    m.full_url = true;
+    m.base_url.push_str("/messages");
+    m.body = r#"{"thinking":{"budget_tokens":4096}}"#.into();
+    let raw = r#"{"env":{"ANTHROPIC_MODEL":"unit","ANTHROPIC_DEFAULT_OPUS_MODEL":"new","ANTHROPIC_DEFAULT_OPUS_MODEL_NAME":"测试"}} "#;
+    *m = m
+        .edit_document(Tool::Claude, 1, &prefs, false, raw)
+        .unwrap();
+    prefs
+        .put_managed(item, String::new(), KeyChange::Replace("local-test"))
+        .unwrap();
+    let loaded = Settings::from_bytes(&serde_json::to_vec(&prefs).unwrap()).unwrap();
+    let item = &loaded.providers[0];
+    let mut env = HashMap::new();
+    let plan = LaunchProvider::capture(item, &loaded)
+        .prepare(Tool::Claude, &mut vec![], &mut env)
+        .unwrap();
+    assert_eq!(env["ANTHROPIC_AUTH_TOKEN"], "local-test");
+    assert_eq!(env["ANTHROPIC_API_KEY"], "");
+    assert_eq!(env["ANTHROPIC_BASE_URL"], "http://127.0.0.1:40001");
+    assert_eq!(env["ANTHROPIC_MODEL"], "unit");
+    assert_eq!(env["ANTHROPIC_DEFAULT_OPUS_MODEL_NAME"], "测试");
+    assert_eq!(env["MAX_THINKING_TOKENS"], "4096");
+    assert!(
+        !fs::read_to_string(plan.target.unwrap())
+            .unwrap()
+            .contains("local-test")
+    );
+}
+
+#[test]
+fn unsupported_body_cannot_be_silently_persisted() {
+    for tool in [Tool::Codex, Tool::Claude] {
+        for body in [
+            r#"{"authorization":"example"}"#,
+            r#"{"reasoning":{"effort":"high"},"model":"different"}"#,
+            "null",
+            "[]",
+        ] {
+            let mut item = record(tool);
+            item.managed.as_mut().unwrap().body = body.into();
+            assert!(
+                Settings::default()
+                    .put_managed(item, String::new(), KeyChange::Keep)
+                    .is_err()
+            );
+        }
+    }
+}

@@ -237,8 +237,13 @@ impl LaunchProvider {
                     );
                 }
                 // 用当前子进程的 API key；不要从父进程继承其他模式的认证或模型地址。
-                env.insert("ANTHROPIC_AUTH_TOKEN".into(), String::new());
-                env.insert("ANTHROPIC_API_KEY".into(), key.to_string());
+                let (active, unused) = if m.claude_token {
+                    ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY")
+                } else {
+                    ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
+                };
+                env.insert(unused.into(), String::new());
+                env.insert(active.into(), key.to_string());
                 env.entry("ANTHROPIC_CUSTOM_HEADERS".into()).or_default();
                 for mode in ["BEDROCK", "VERTEX", "FOUNDRY"] {
                     env.insert(format!("CLAUDE_CODE_USE_{mode}"), "0".into());

@@ -100,6 +100,7 @@ impl Form {
             self.fields.insert(field, Line::from_text(model.clone()));
         }
         self.showing = false;
+        self.generate();
     }
 
     pub(super) fn suggest(&mut self, prefs: &Settings) {

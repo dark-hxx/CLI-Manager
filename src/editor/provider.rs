@@ -1,4 +1,6 @@
 //! 托管供应商的草稿。已经保存的密钥不进入表单，也不展示或复制本次输入。
+pub(crate) mod code;
+use code::Code;
 mod roles;
 mod view;
 use super::{Draft, Editor, Line, Tool, Workspace};
@@ -33,15 +35,16 @@ enum Field {
     Name,
     Url,
     Model,
-    Key,
     Website,
     Category,
-    Notes,
+    Key,
     Role(ClaudeRole, RolePart),
     Mapping(usize, Side),
     UserAgent,
     Headers,
+    Body,
     Document,
+    Notes,
     Common,
 }
 
@@ -49,7 +52,7 @@ impl Field {
     fn multiline(self) -> bool {
         matches!(
             self,
-            Self::Headers | Self::Common | Self::Document | Self::Notes
+            Self::Headers | Self::Body | Self::Common | Self::Document | Self::Notes
         )
     }
     fn limit(self) -> usize {
@@ -59,7 +62,7 @@ impl Field {
             Self::Model | Self::Role(..) | Self::Mapping(..) | Self::UserAgent => 512,
             Self::Key => 8192,
             Self::Notes => 4096,
-            Self::Headers | Self::Document | Self::Common => 65536,
+            Self::Headers | Self::Body | Self::Document | Self::Common => 65536,
         }
     }
     fn model_choice(self) -> bool {
@@ -68,36 +71,6 @@ impl Field {
             Self::Model | Self::Role(_, RolePart::Request) | Self::Mapping(_, Side::Target)
         )
     }
-}
-
-// 在单行编辑器中保留实际换行、制表符和字面上的反斜线，复制或提交时还原。
-pub(crate) fn encode(raw: &str) -> String {
-    raw.replace('↵', "↵e")
-        .replace("\r\n", "\n")
-        .replace(['\r', '\n'], "↵ ")
-        .replace('\t', "↵t")
-}
-
-pub(crate) fn decode(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    let mut chars = value.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '↵' {
-            match chars.peek() {
-                Some('e') => out.push('↵'),
-                Some('t') => out.push('\t'),
-                Some(' ') => out.push('\n'),
-                _ => {
-                    out.push(c);
-                    continue;
-                }
-            }
-            chars.next();
-        } else {
-            out.push(c);
-        }
-    }
-    out
 }
 
 #[derive(Default)]
@@ -171,8 +144,15 @@ pub(super) struct Form {
     tool: Tool,
     lang: Language,
     original_url: String,
+    selected_key: Option<u64>,
+    key_menu: bool,
+    auth_menu: bool,
+    token: bool,
+    full_url: bool,
     key_count: usize,
     remove_key: bool,
+    codes: BTreeMap<Field, Code>,
+    auth_document: String,
     fields: BTreeMap<Field, Line>,
     next_mapping: usize,
     key: KeyInput,
@@ -184,7 +164,6 @@ pub(super) struct Form {
     showing: bool,
     highlighted: usize,
     roles_open: bool,
-    advanced: bool,
     previewing: bool,
     one_m: BTreeSet<Field>,
     local_models: Vec<(String, &'static str)>,
@@ -201,6 +180,7 @@ impl Form {
         lang: Language,
     ) -> Self {
         use Field::*;
+        let mut codes = BTreeMap::new();
         let mut fields: BTreeMap<_, _> = [
             (Name, name),
             (Url, &source.base_url),
@@ -210,18 +190,29 @@ impl Form {
             (Key, ""),
             (UserAgent, &source.user_agent),
             (Headers, &source.headers),
+            (
+                Body,
+                if source.body.is_empty() {
+                    "{}"
+                } else {
+                    &source.body
+                },
+            ),
             (Document, &source.document),
             (Common, common),
             (Notes, &source.notes),
         ]
         .into_iter()
         .map(|(field, raw)| {
-            let value = if field.multiline() {
-                encode(raw)
+            if field.multiline() {
+                let mut code = Code::new(raw);
+                code.buffer.notes = field == Notes;
+                code.touched = !raw.trim().is_empty();
+                codes.insert(field, code);
+                (field, Line::default())
             } else {
-                raw.to_owned()
-            };
-            (field, Line::from_text(value))
+                (field, Line::from_text(raw.into()))
+            }
         })
         .collect();
         // 入库和载入时已验证为字符串映射，空字符串也是允许的空配置。
@@ -234,11 +225,18 @@ impl Form {
         }
         let mut form = Self {
             next_mapping,
+            codes,
+            auth_document: source.auth_document.clone(),
             id,
             tool,
             lang,
             fields,
             original_url: source.base_url.clone(),
+            selected_key: source.active_key().map(|k| k.id),
+            key_menu: false,
+            auth_menu: false,
+            token: source.claude_token || (id.is_none() && tool == Tool::Claude),
+            full_url: source.full_url,
             key_count: source.keys.len(),
             remove_key: false,
             key: KeyInput::default(),
@@ -250,7 +248,6 @@ impl Form {
             showing: false,
             highlighted: 0,
             roles_open: false,
-            advanced: false,
             previewing: false,
             one_m: BTreeSet::new(),
             local_models: Vec::new(),
@@ -259,14 +256,32 @@ impl Form {
         if tool == Tool::Claude {
             form.load_roles(source);
         }
+        form.generate();
         form
     }
+    fn generate(&mut self) {
+        if self.codes[&Field::Document].touched {
+            return;
+        }
+        let mut data = Managed::new(self.tool);
+        data.model = self.request_value(Field::Model);
+        data.base_url = self.value(Field::Url);
+        data.use_common = self.use_common;
+        if self.tool == Tool::Claude {
+            self.store_roles(&mut data);
+        }
+        let raw = data.template(self.tool, self.get(Field::Common));
+        self.codes.insert(Field::Document, Code::new(&raw));
+    }
     fn get(&self, field: Field) -> &str {
+        if let Some(code) = self.codes.get(&field) {
+            return code.raw();
+        }
         &self.fields[&field].query
     }
     fn value(&self, field: Field) -> String {
         if field.multiline() {
-            decode(self.get(field))
+            self.get(field).into()
         } else {
             self.get(field).trim().to_owned()
         }
@@ -279,7 +294,6 @@ impl Form {
     }
 
     fn add_mapping(&mut self) {
-        self.advanced = true;
         let id = self.next_mapping;
         self.next_mapping += 1;
         for side in [Side::Source, Side::Target] {
@@ -301,40 +315,39 @@ impl Form {
     }
 
     fn active_row(&self) -> usize {
-        let advanced = 5
+        let advanced = 3
             + usize::from(self.tool == Tool::Claude)
             + if self.roles_open {
                 1 + ClaudeRole::ALL.len()
             } else {
                 0
             };
-        let first = advanced + 3;
+        let first = advanced + 4;
         match self.active {
             Field::Name => 0,
             Field::Url | Field::Model => 1,
-            Field::Key => 2,
-            Field::Website | Field::Category => 3,
-            Field::Notes => 4,
-            Field::Role(role, _) => 7 + role as usize,
+            Field::Key => 4,
+            Field::Website | Field::Category => 2,
+            Field::Notes => first + self.mapping_ids().count() + 3,
+            Field::Role(role, _) => 8 + role as usize,
             Field::Mapping(id, _) => first + self.mapping_ids().take_while(|&n| n < id).count(),
-            Field::UserAgent | Field::Headers => first + self.mapping_ids().count(),
-            Field::Document => first + self.mapping_ids().count() + 1,
-            Field::Common => first + self.mapping_ids().count() + 2,
+            Field::UserAgent => first + self.mapping_ids().count(),
+            Field::Headers | Field::Body => first + self.mapping_ids().count() + 1,
+            Field::Document | Field::Common => first + self.mapping_ids().count() + 2,
         }
     }
 
     fn visible(&self, field: Field) -> bool {
         match field {
             Field::Role(..) => self.roles_open,
-            Field::Common => self.advanced && self.use_common,
-            Field::Document | Field::Headers | Field::UserAgent | Field::Mapping(..) => {
-                self.advanced
-            }
+            Field::Common => false,
             _ => true,
         }
     }
 
     fn next_field(&mut self, back: bool) {
+        self.auth_menu = false;
+        self.key_menu = false;
         let order: Vec<_> = self
             .fields
             .keys()
@@ -365,6 +378,8 @@ impl Form {
         if self.tool == Tool::Claude {
             self.store_roles(&mut data);
         }
+        data.claude_token = self.token;
+        data.full_url = self.full_url;
         data.website = self.value(Field::Website);
         data.category = self.value(Field::Category);
         let mut mapping = BTreeMap::new();
@@ -386,10 +401,23 @@ impl Form {
         data.mapping = serde_json::to_string(&mapping)
             .map_err(|_| self.lang.t("模型映射无效", "Invalid model mapping"))?;
         data.user_agent = self.value(Field::UserAgent);
+        data.auth_document = self.auth_document.clone();
+        data.body = self.value(Field::Body);
+        if self.codes.values().any(|c| c.error) {
+            return Err(self
+                .lang
+                .t("请先修正未插入的内容", "Resolve rejected input first"));
+        }
         data.headers = self.value(Field::Headers);
         data.document = self.value(Field::Document);
         data.use_common = self.use_common;
         data.notes = self.value(Field::Notes);
+        data.validate_source(self.lang).map_err(|_| {
+            self.lang.t(
+                "疑似凭据，请检查配置与注释。",
+                "Remove credentials from settings and comments.",
+            )
+        })?;
         Ok(data)
     }
     fn key_change(&self) -> KeyChange<'_> {
@@ -397,12 +425,21 @@ impl Form {
             KeyChange::Remove
         } else if self.key.value.is_empty() {
             KeyChange::Keep
+        } else if let Some(id) = self.selected_key {
+            KeyChange::Selected(id, &self.key.value)
         } else {
             KeyChange::Replace(&self.key.value)
         }
     }
     fn changed(&mut self) {
-        self.showing = false;
+        if matches!(self.active, Field::Url | Field::Model | Field::Role(..)) {
+            self.generate();
+        }
+        if self.showing && self.active.model_choice() {
+            self.refresh_choices(true);
+        } else {
+            self.showing = false;
+        }
         if self.active == Field::Url {
             self.key = KeyInput::default();
         }
@@ -425,11 +462,11 @@ impl Form {
             }
             self.remove_key = false;
         } else {
-            let input = if self.active.multiline() {
-                encode(text)
-            } else {
-                text.to_owned()
-            };
+            if let Some(code) = self.codes.get_mut(&self.active) {
+                code.insert(text);
+                return Ok(());
+            }
+            let input = text.to_owned();
             let line = self
                 .fields
                 .get_mut(&self.active)
@@ -492,6 +529,7 @@ impl Form {
             self.sync_role(old);
             self.showing = false;
             self.highlighted = index;
+            self.generate();
         }
     }
 }
@@ -526,12 +564,20 @@ impl Workspace {
             )
         };
         form.suggest(&self.prefs);
+        let detail = self.catalog.take_detail();
         self.show_editor(
             Editor::new(Draft::Managed(Box::new(form)), String::new(), None, None),
             cx,
         );
+        self.catalog.restore_detail(detail);
     }
 
+    fn cancel_provider_form(&mut self, cx: &mut Context<Self>) {
+        self.resume_preview(cx);
+        self.editor = None;
+        self.preedit.clear();
+        self.cursor = None;
+    }
     pub(super) fn save_managed_form(
         &mut self,
         form: &Form,
@@ -561,7 +607,9 @@ impl Workspace {
             form.value(Field::Common),
             form.key_change(),
             cx,
-        )
+        )?;
+        self.resume_preview(cx);
+        Ok(())
     }
 
     fn fetch_provider_models(&mut self, cx: &mut Context<Self>) {
@@ -581,7 +629,7 @@ impl Workspace {
         let tool = form.tool;
         let origin = form.active;
         let key = form.key.value.clone();
-        let original = if key.is_empty() {
+        let mut original = if key.is_empty() {
             form.id
                 .and_then(|id| {
                     self.prefs
@@ -596,14 +644,21 @@ impl Workspace {
         } else {
             None
         };
+        if let (Some(m), Some(selected)) = (&mut original, form.selected_key) {
+            for entry in &mut m.keys {
+                entry.active = entry.id == selected;
+            }
+        }
         let request = Arc::new(());
         form.fetching = Some(request.clone());
         form.replace_models(Vec::new());
         form.showing = false;
         editor.error = None;
         cx.notify();
+        let token = form.token;
+        let full_url = form.full_url;
         let task = cx.background_spawn(async move {
-            provider::fetch_models(tool, &url, &key, original.as_ref())
+            provider::fetch_models(tool, &url, &key, original.as_ref(), token, full_url)
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -667,10 +722,18 @@ impl Workspace {
             }
             return;
         }
+        if let Some(code) = form.codes.get_mut(&form.active)
+            && code.key(key, cx)
+        {
+            editor.error = None;
+            return;
+        }
         let len = form.models.len();
         match name {
+            "escape" if form.auth_menu => form.auth_menu = false,
+            "escape" if form.key_menu => form.key_menu = false,
             "escape" if form.showing => form.showing = false,
-            "escape" => self.reset_input(),
+            "escape" => self.cancel_provider_form(cx),
             "up" | "down" if form.showing && len > 0 => {
                 form.highlighted =
                     (form.highlighted + if name == "up" { len - 1 } else { 1 }) % len;
@@ -704,9 +767,6 @@ impl Workspace {
                 }
             }
             "v" if ctrl => self.paste(cx),
-            "enter" if !ctrl && form.active.multiline() => {
-                editor.error = form.insert("\n").err().map(str::to_owned)
-            }
             "s" if ctrl => self.submit_editor(cx),
             "enter" => self.submit_editor(cx),
             "left" | "right" | "home" | "end" | "backspace" | "delete" => {
@@ -783,9 +843,11 @@ mod tests {
         f.active = Field::Notes;
         f.next_field(false);
         assert_eq!(f.active, Field::Name);
-        f.advanced = true;
         f.next_field(true);
-        assert_eq!(f.active, Field::Common);
+        assert_eq!(f.active, Field::Notes);
+        f.next_field(true);
+        assert_eq!(f.active, Field::Document);
+        assert!(!f.visible(Field::Common));
         f.local_models = vec![("configured".into(), "Local")];
         f.replace_models(vec!["fetched".into()]);
         assert_eq!(f.models, ["fetched"]);
@@ -888,6 +950,11 @@ mod tests {
         let claude = Managed::new(Tool::Claude);
         let mut f = Form::new(None, Tool::Claude, "", &claude, "", Language::English);
         f.active = Field::Document;
+        f.codes
+            .get_mut(&Field::Document)
+            .unwrap()
+            .buffer
+            .select_all();
         f.insert("{\n  \"effortLevel\": \"high\"\n}").unwrap();
         assert_eq!(
             f.managed().unwrap().document,
@@ -895,5 +962,45 @@ mod tests {
         );
         assert_eq!(f.managed().unwrap().protocol, "anthropic_messages");
         assert!(!f.can_fetch());
+    }
+
+    #[test]
+    fn generated_documents_follow_the_form_until_manual_input() {
+        let mut f = form();
+        f.active = Field::Model;
+        f.insert("unit-model").unwrap();
+        let generated = f.value(Field::Document);
+        assert!(generated.contains("unit-model") && generated.contains("one.example.invalid"));
+        f.active = Field::Document;
+        f.insert("# 中文注释\n").unwrap();
+        let manual = f.value(Field::Document);
+        f.active = Field::Model;
+        f.models = vec!["different".into()];
+        f.select(0);
+        assert_eq!(f.value(Field::Document), manual);
+        let d = f.codes.get_mut(&Field::Document).unwrap();
+        d.buffer.history(false);
+        assert_eq!(d.raw(), generated);
+        d.buffer.history(true);
+        assert_eq!(d.raw(), manual);
+        d.buffer.mark_saved();
+        assert!(!d.buffer.dirty());
+        d.buffer.history(false);
+        assert!(d.buffer.dirty());
+        let mut claude = Form::new(
+            None,
+            Tool::Claude,
+            "",
+            &Managed::new(Tool::Claude),
+            "",
+            Language::Chinese,
+        );
+        claude.active = Field::Model;
+        claude.insert("unit").unwrap();
+        claude.fill_roles();
+        let parsed: serde_json::Value = serde_json::from_str(claude.get(Field::Document)).unwrap();
+        assert_eq!(parsed["env"]["ANTHROPIC_MODEL"], "unit");
+        assert_eq!(parsed["env"]["CLAUDE_CODE_SUBAGENT_MODEL"], "unit");
+        assert_eq!(parsed["api_format"], "anthropic");
     }
 }

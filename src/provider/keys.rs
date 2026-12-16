@@ -131,6 +131,15 @@ impl Managed {
             }
             KeyChange::Keep => (),
             KeyChange::Remove => self.keys.clear(),
+            KeyChange::Selected(id, key) => {
+                let sealed = self.encrypt(tool, key, lang)?;
+                let target = self
+                    .keys
+                    .iter_mut()
+                    .find(|entry| entry.id == id)
+                    .ok_or_else(|| lang.t("找不到所选密钥", "Selected key not found"))?;
+                target.sealed = sealed;
+            }
             KeyChange::Replace(key) => {
                 let sealed = self.encrypt(tool, key, lang)?;
                 if let Some(active) = self.keys.iter_mut().find(|k| k.active) {

@@ -92,7 +92,7 @@ fn allowed_field(tool: Tool, key: &str, value: &Value) -> bool {
                 ) && v.is_boolean()
             })
         }),
-        (Tool::Codex, "model") => value.as_str().is_some_and(model_name),
+        (Tool::Claude | Tool::Codex, "model") => value.as_str().is_some_and(model_name),
         (
             Tool::Codex,
             "model_reasoning_effort"
@@ -130,11 +130,26 @@ fn allowed_field(tool: Tool, key: &str, value: &Value) -> bool {
                     && v.is_boolean()
             })
         }),
+        (Tool::Claude, "api_format") => value == "anthropic",
         (Tool::Claude, "env") => value.as_object().is_some_and(|obj| {
             obj.iter().all(|(k, v)| {
+                if ClaudeRole::ALL
+                    .iter()
+                    .any(|role| role.label_key().as_ref() == Some(k))
+                {
+                    return v.as_str().is_some_and(|s| {
+                        !s.trim().is_empty() && s.len() <= 512 && !s.chars().any(char::is_control)
+                    });
+                }
+                if k == "ANTHROPIC_BASE_URL" {
+                    return v
+                        .as_str()
+                        .is_some_and(|u| platform::validate_url(u).is_ok());
+                }
                 matches!(
                     k.as_str(),
-                    "ANTHROPIC_DEFAULT_OPUS_MODEL"
+                    "ANTHROPIC_MODEL"
+                        | "ANTHROPIC_DEFAULT_OPUS_MODEL"
                         | "ANTHROPIC_DEFAULT_SONNET_MODEL"
                         | "ANTHROPIC_DEFAULT_HAIKU_MODEL"
                         | "ANTHROPIC_DEFAULT_FABLE_MODEL"
@@ -155,13 +170,29 @@ pub(super) fn toml_model(raw: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn extras(raw: &str, tool: Tool, lang: Language) -> Result<Value, String> {
+pub(super) fn extras(raw: &str, tool: Tool, lang: Language) -> Result<Value, String> {
     if raw.trim().is_empty() {
         return Ok(json!({}));
     }
     let parsed: Option<Value> = match tool {
-        Tool::Codex => toml::from_str(raw).ok(),
-        Tool::Claude => serde_json::from_str(raw).ok(),
+        Tool::Codex => Some(toml::from_str(raw).map_err(|e: toml::de::Error| {
+            let line = e.span().map_or(1, |span| {
+                raw.as_bytes()[..span.start.min(raw.len())]
+                    .iter()
+                    .filter(|&&c| c == b'\n')
+                    .count()
+                    + 1
+            });
+            format!("TOML · {} {line}", lang.t("请检查行", "Check line"))
+        })?),
+        Tool::Claude => Some(serde_json::from_str(raw).map_err(|e| {
+            format!(
+                "JSON · {} {}:{}",
+                lang.t("请检查行列", "Check line and column"),
+                e.line(),
+                e.column()
+            )
+        })?),
         _ => None,
     };
     let Some(value @ Value::Object(_)) = parsed else {
@@ -203,6 +234,8 @@ fn extras(raw: &str, tool: Tool, lang: Language) -> Result<Value, String> {
 pub(crate) enum Layer {
     #[default]
     Effective,
+    Source,
+    Live,
     Common,
     Provider,
 }
@@ -210,6 +243,7 @@ pub(crate) enum Layer {
 #[derive(Default)]
 pub(crate) struct LayerPreview {
     pub text: String,
+    pub legacy_storage: bool,
     pub fields: Vec<(&'static str, String, &'static str)>,
 }
 
@@ -257,13 +291,61 @@ impl super::Provider {
             return self.preview(prefs).map(plain);
         };
         let raw = match layer {
-            Layer::Effective => {
+            Layer::Source => {
+                let source = config.source(self.tool, prefs.common(self.tool), false);
+                extras(&source, self.tool, prefs.lang)?;
+                config.validate_source(prefs.lang)?;
+                return Ok(plain(source));
+            }
+            Layer::Live | Layer::Effective => {
                 let common = prefs.common(self.tool);
                 let effective = config.effective(self.tool, self.id, common, prefs.lang)?;
                 let mut preview = plain(effective.preview()?);
                 if let Some(sources) = effective.sources {
+                    preview.legacy_storage = sources.legacy_storage;
                     sources.describe(&mut preview, &effective.root, prefs.lang)?;
                 }
+                let form = prefs.lang.t("供应商", "Provider");
+                if self.tool == Tool::Claude {
+                    preview.fields.push((
+                        prefs.lang.t("认证字段", "Auth field"),
+                        if config.claude_token {
+                            "ANTHROPIC_AUTH_TOKEN"
+                        } else {
+                            "ANTHROPIC_API_KEY"
+                        }
+                        .into(),
+                        form,
+                    ));
+                    for (title, value) in [
+                        (
+                            prefs.lang.t("API 基础 URL", "API base URL"),
+                            &effective.root["env"]["ANTHROPIC_BASE_URL"],
+                        ),
+                        (
+                            prefs.lang.t("请求模型", "Requested model"),
+                            &effective.root["model"],
+                        ),
+                    ] {
+                        preview.fields.push((
+                            title,
+                            value.as_str().unwrap_or_default().into(),
+                            form,
+                        ));
+                    }
+                }
+                preview.fields.push((
+                    prefs.lang.t("API 格式", "Protocol"),
+                    config.protocol.clone(),
+                    form,
+                ));
+                preview.fields.push((
+                    prefs.lang.t("激活密钥", "Active key"),
+                    config
+                        .active_key()
+                        .map_or_else(|| "—".into(), |k| k.label.clone()),
+                    "API",
+                ));
                 return Ok(preview);
             }
             Layer::Common => prefs.common(self.tool),
@@ -299,6 +381,18 @@ impl Managed {
     }
 
     pub(super) fn source_model(&self, tool: Tool, common: &str) -> String {
+        if tool == Tool::Claude && self.model.is_empty() {
+            let extract = |raw: &str| {
+                let value = serde_json::from_str::<Value>(raw).ok()?;
+                value["env"]["ANTHROPIC_MODEL"]
+                    .as_str()
+                    .or_else(|| value["model"].as_str())
+                    .map(str::to_owned)
+            };
+            return extract(&self.document)
+                .or_else(|| self.use_common.then(|| extract(common)).flatten())
+                .unwrap_or_default();
+        }
         if tool == Tool::Codex && self.model.is_empty() {
             return toml_model(&self.document)
                 .or_else(|| {
@@ -327,6 +421,7 @@ impl Managed {
         common: &str,
         lang: Language,
     ) -> Result<Effective, String> {
+        self.check_auth(tool, lang)?;
         if self.protocol != native_protocol(tool) || self.protocol.is_empty() {
             return Err(lang.t("不支持的上游协议", "Unsupported protocol").into());
         }
@@ -342,6 +437,7 @@ impl Managed {
             common,
             &self.document,
             &self.headers,
+            &self.body,
             &self.mapping,
             &self.notes,
             &self.category,
@@ -352,7 +448,20 @@ impl Managed {
         {
             return Err(lang.t("配置过长", "Configuration too large").into());
         }
-        let base_url = self.base_url.trim_end_matches('/');
+        let entered = self.base_url.trim_end_matches('/');
+        if tool != Tool::Claude && (self.full_url || self.claude_token) {
+            return Err("Invalid CLI option".into());
+        }
+        let base_url = if self.full_url {
+            entered.strip_suffix("/v1/messages").ok_or_else(|| {
+                lang.t(
+                    "原生 Claude 完整地址必须以 /v1/messages 结尾",
+                    "Native Claude full URLs must end in /v1/messages",
+                )
+            })?
+        } else {
+            entered
+        };
         if !self.base_url.is_empty()
             && (platform::validate_url(&self.base_url).is_err()
                 || ["/models", "/responses", "/messages", "/chat/completions"]
@@ -400,11 +509,24 @@ impl Managed {
         let base = extras(common, tool, lang)?;
         let mut root = if self.use_common { base } else { json!({}) };
         let document = extras(&self.document, tool, lang)?;
+        if tool == Tool::Claude
+            && document["env"]["ANTHROPIC_BASE_URL"]
+                .as_str()
+                .is_some_and(|url| url.trim_end_matches('/') != entered)
+        {
+            return Err(lang
+                .t("专属配置的地址须匹配表单", "Match the endpoint to the form")
+                .into());
+        }
         let mut sources =
             (tool == Tool::Codex).then(|| codex::Sources::new(&root, &document, lang));
         merge(&mut root, document);
         // 仅投影到生效配置，不重写用户的 TOML，也不将映射目标二次映射。
-        let selected = if tool == Tool::Codex && self.model.is_empty() {
+        let fallback;
+        let selected = if tool == Tool::Claude && self.model.is_empty() {
+            fallback = self.source_model(tool, common);
+            fallback.as_str()
+        } else if tool == Tool::Codex && self.model.is_empty() {
             root["model"].as_str().unwrap_or_default()
         } else {
             &self.model
@@ -422,6 +544,11 @@ impl Managed {
                         origin.model = lang.t("供应商", "Provider form");
                     }
                 }
+                // Codex 0.177.4 can open an older TOML, but rejects this field in -c.
+                // Preserve the provider source and exclude it from both preview and launch.
+                if let Some(obj) = root.as_object_mut() {
+                    obj.remove("disable_response_storage");
+                }
                 root["model"] = json!(model);
                 codex::project(&mut root, provider_id, base_url, headers, lang)?;
                 // 同样的参数必须能通过 Windows 的 .exe 和 npm .cmd 启动路径。
@@ -433,6 +560,9 @@ impl Managed {
                 })?;
             }
             Tool::Claude => {
+                if let Some(obj) = root.as_object_mut() {
+                    obj.remove("api_format");
+                }
                 let mut env = Map::new();
                 for (name, value) in &self.claude_roles {
                     env.insert(name.clone(), json!(value));
@@ -440,7 +570,11 @@ impl Managed {
                 // Anthropic SDK 自带 /v1/messages；避免用户填写的 /v1 重复。
                 env.insert(
                     "ANTHROPIC_BASE_URL".into(),
-                    json!(base_url.strip_suffix("/v1").unwrap_or(base_url)),
+                    json!(if self.full_url {
+                        base_url
+                    } else {
+                        base_url.strip_suffix("/v1").unwrap_or(base_url)
+                    }),
                 );
                 env.insert("ANTHROPIC_MODEL".into(), json!(model));
                 if !headers.is_empty() {
@@ -460,6 +594,7 @@ impl Managed {
             }
             _ => return Err("Unsupported CLI".into()),
         }
+        self.apply_body(tool, &mut root, lang)?;
         Ok(Effective {
             tool,
             root,

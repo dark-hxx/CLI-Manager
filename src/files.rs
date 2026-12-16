@@ -1,8 +1,10 @@
 mod controls;
 mod editor;
+mod syntax;
+pub(crate) use syntax::code_text;
 mod icons;
 mod operations;
-mod text_buffer;
+pub(crate) mod text_buffer;
 
 use controls::FileEdit;
 use operations::{Action, allowed_name};
@@ -31,7 +33,7 @@ const MAX_LINES: usize = 20_000;
 const MAX_LINE_BYTES: usize = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Issue {
+pub(crate) enum Issue {
     Unavailable,
     Outside,
     Unsupported,

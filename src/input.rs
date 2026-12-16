@@ -221,7 +221,8 @@ impl Workspace {
         if self.find.is_some() || self.editor.is_some() || self.tree_edit.is_some() {
             // Windows only calls TranslateMessage for unhandled keydowns.
             if m.control
-                || (self.editor.is_some() && matches!(name, "up" | "down" | "f4"))
+                || (self.editor.is_some()
+                    && matches!(name, "up" | "down" | "pageup" | "pagedown" | "f4"))
                 || matches!(
                     name,
                     "enter"

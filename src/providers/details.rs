@@ -32,30 +32,6 @@ fn field(title: &'static str, value: impl Into<String>, p: Theme) -> Div {
         .child(text(value, 14., p.text).line_height(px(20.)))
 }
 
-fn config_line(line: &str, toml: bool, p: Theme) -> Div {
-    if toml && let Some((name, value)) = line.split_once(" = ") {
-        let color = if value.starts_with('"') {
-            p.green
-        } else {
-            p.blue
-        };
-        return row()
-            .gap(px(7.))
-            .child(text(name, 13., p.text))
-            .child(text("=", 13., p.muted))
-            .child(text(value, 13., color));
-    }
-    text(
-        line,
-        13.,
-        if toml && line.starts_with('[') {
-            p.accent
-        } else {
-            p.text
-        },
-    )
-}
-
 impl Workspace {
     fn provider_identity(&self, item: &Provider, p: Theme, cx: &Context<Self>) -> Div {
         let id = item.id;
@@ -233,18 +209,9 @@ impl Workspace {
     fn provider_preview(&self, item: &Provider, p: Theme, cx: &Context<Self>) -> Div {
         let content = card(p).child(self.provider_identity(item, p, cx));
         let layer = self.catalog.layer;
-        let Ok(projection) = item.preview_layer(&self.prefs, layer) else {
-            return content.child(text(
-                self.t(
-                    "无法生成配置预览，请编辑并检查专属配置和通用配置。",
-                    "Could not generate a preview. Check provider and common settings.",
-                ),
-                13.,
-                p.red,
-            ));
-        };
-        let preview = projection.text;
+        let result = item.preview_layer(&self.prefs, layer);
         if item.managed.is_none() {
+            let preview = result.map(|p| p.text).unwrap_or_else(|e| e);
             return content
                 .child(field(self.t("供应商启动参数", "Provider launch arguments"), preview, p))
                 .child(text(self.t(
@@ -254,12 +221,16 @@ impl Workspace {
         }
         let codex = item.tool == Tool::Codex;
         let layers = [
+            (Layer::Source, self.t("源文档", "Source")),
             (Layer::Common, self.t("类型通用", "Common")),
             (Layer::Provider, self.t("供应商配置", "Provider")),
             (Layer::Effective, self.t("生效配置", "Effective")),
+            (Layer::Live, self.t("实时差异", "Live diff")),
         ];
         let uses_common = item.managed.as_ref().is_some_and(|m| m.use_common);
         let note = match layer {
+            Layer::Source=>self.t("供应商原始配置，不含密钥。可在完整配置中单独编辑。","Source without credentials. Edit in Full config."),
+            Layer::Live=>self.t("对比本机 CLI Home 和新会话覆盖项，不写入文件。","Local CLI Home vs. new session overrides. No files are written."),
             Layer::Common if !uses_common => self.t(
                 "此供应商未启用通用配置，以下内容不生效。",
                 "Common settings are not applied to this provider.",
@@ -285,6 +256,7 @@ impl Workspace {
             .child(
                 row()
                     .gap(px(6.))
+                    .flex_wrap()
                     .children(layers.into_iter().map(|(choice, label)| {
                         p.button(("preview-layer", choice as usize), label)
                             .when(choice == layer, |el| {
@@ -294,11 +266,26 @@ impl Workspace {
                             })
                             .on_click(cx.listener(move |ui, _, _, cx| {
                                 ui.catalog.layer = choice;
+                                if choice == Layer::Live {
+                                    ui.refresh_live(cx)
+                                }
                                 cx.notify();
                             }))
                     })),
             )
             .child(text(note, 12., p.sub));
+        if layer == Layer::Live {
+            return content.child(self.live_panel(p, cx));
+        }
+        let projection = match result {
+            Ok(v) => v,
+            Err(e) => return content.child(text(e, 13., p.red)),
+        };
+        let content=content.when(projection.legacy_storage,|el|el.child(text(self.t(
+            "已保留旧字段 disable_response_storage。Codex 0.177.4 不接受此启动参数，本次不传递。",
+            "Legacy disable_response_storage is preserved in the source but omitted from launch: Codex 0.177.4 rejects it.",
+        ),12.,p.accent)));
+        let preview = projection.text;
         if preview.is_empty() {
             return content.child(text(
                 self.t("此层暂无配置", "No settings in this layer"),
@@ -306,7 +293,6 @@ impl Workspace {
                 p.muted,
             ));
         }
-        // Never render the raw provider document or a decryption result here.
         let lines: Vec<_> = preview.lines().map(str::to_owned).collect();
         let widest = lines
             .iter()
@@ -344,7 +330,7 @@ impl Workspace {
                     .min_w_0()
                     .overflow_hidden()
                     .rounded_md()
-                    .bg(rgb(p.bg))
+                    .bg(rgb(0xffffff))
                     .child(
                         uniform_list(
                             format!("configuration-preview-{}-{}", item.id, layer as usize),
@@ -356,17 +342,21 @@ impl Workspace {
                                             .h(px(21.))
                                             .font_family("Consolas")
                                             .child(
-                                                text((i + 1).to_string(), 11., p.muted)
+                                                text((i + 1).to_string(), 11., 0x08709b)
                                                     .text_right()
                                                     .w(px(42.))
                                                     .pr(px(10.))
                                                     .flex_none(),
                                             )
                                             .child(
-                                                config_line(&lines[i], codex, p)
-                                                    .whitespace_nowrap()
-                                                    .flex_none()
-                                                    .pr(px(14.)),
+                                                crate::files::code_text(
+                                                    &lines[i],
+                                                    0,
+                                                    lines[i].clone(),
+                                                )
+                                                .whitespace_nowrap()
+                                                .flex_none()
+                                                .pr(px(14.)),
                                             )
                                     })
                                     .collect()
@@ -572,7 +562,7 @@ impl Workspace {
                 p.icon_button("dismiss-provider", CROSS)
                     .tooltip(p.tip(self.t("关闭  Esc", "Close  Esc")))
                     .on_click(cx.listener(|ui, _, _, cx| {
-                        ui.reset_input();
+                        ui.close_details(cx);
                         cx.notify();
                     })),
             );
@@ -593,6 +583,7 @@ impl Workspace {
                                 self.t("生效配置", "Effective config")
                             }
                             Details::Preview => self.t("配置预览", "Configuration preview"),
+                            Details::Full => self.t("完整配置", "Full config"),
                             Details::Projects => self.t("关联项目", "Linked projects"),
                         };
                         row()
@@ -641,12 +632,17 @@ impl Workspace {
             .gap(px(16.))
             .overflow_y_scroll()
             .child(match tab {
-                Details::Basic => self.provider_info(item, linked.len(), p, cx),
+                Details::Basic => self
+                    .provider_info(item, linked.len(), p, cx)
+                    .when(item.managed.is_some() && !linked.is_empty(), |el| {
+                        el.child(self.linked_projects(&linked, p))
+                    }),
+                Details::Full => self.document_panel(item, p, cx),
                 Details::Keys => self.provider_keys(item, p, cx),
                 Details::Preview => self.provider_preview(item, p, cx),
                 Details::Projects => self.linked_projects(&linked, p),
             })
-            .when(tab != Details::Keys, |el| {
+            .when(tab == Details::Basic, |el| {
                 el.child(self.provider_binding(item, tab, p, cx))
             });
         let dialog = col()
@@ -678,7 +674,7 @@ impl Workspace {
                         .absolute()
                         .inset_0()
                         .on_click(cx.listener(|ui, _, _, cx| {
-                            ui.reset_input();
+                            ui.close_details(cx);
                             cx.notify();
                         })),
                 )

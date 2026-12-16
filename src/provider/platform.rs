@@ -110,7 +110,12 @@ fn parse_models(body: &[u8], key: &str) -> Result<Vec<String>> {
 }
 
 #[cfg(windows)]
-pub(crate) fn fetch_models(tool: Tool, base_url: &str, key: &str) -> Result<Vec<String>> {
+pub(crate) fn fetch_models(
+    tool: Tool,
+    base_url: &str,
+    key: &str,
+    token: bool,
+) -> Result<Vec<String>> {
     ensure!(
         matches!(tool, Tool::Codex | Tool::Claude),
         "Unsupported provider"
@@ -120,12 +125,12 @@ pub(crate) fn fetch_models(tool: Tool, base_url: &str, key: &str) -> Result<Vec<
         "Invalid API key"
     );
     let url = models_url(base_url)?;
-    let body = native::request(tool, &url, key)?;
+    let body = native::request(tool, &url, key, token)?;
     parse_models(&body, key)
 }
 
 #[cfg(not(windows))]
-pub(crate) fn fetch_models(_: Tool, _: &str, _: &str) -> Result<Vec<String>> {
+pub(crate) fn fetch_models(_: Tool, _: &str, _: &str, _: bool) -> Result<Vec<String>> {
     anyhow::bail!("Windows WinHTTP required")
 }
 
@@ -222,14 +227,19 @@ mod native {
         Ok(Zeroizing::new(plain.to_owned()))
     }
 
-    pub(super) fn request(tool: Tool, url: &Url, key: &str) -> Result<Zeroizing<Vec<u8>>> {
+    pub(super) fn request(
+        tool: Tool,
+        url: &Url,
+        key: &str,
+        token: bool,
+    ) -> Result<Zeroizing<Vec<u8>>> {
         let mut headers = Zeroizing::new(Vec::<u16>::with_capacity(key.len() + 160));
         headers.extend("Accept: application/json\r\n".encode_utf16());
         if tool == Tool::Claude {
             headers.extend("anthropic-version: 2023-06-01\r\n".encode_utf16());
         }
         if !key.is_empty() {
-            let prefix = if tool == Tool::Claude {
+            let prefix = if tool == Tool::Claude && !token {
                 "x-api-key: "
             } else {
                 "Authorization: Bearer "
@@ -367,9 +377,31 @@ mod tests {
     #[test]
     #[cfg(windows)]
     fn loopback_get_uses_only_the_selected_auth_scheme() -> Result<()> {
+        let (url, handle) = serve_once("200 OK", br#"{"data":[{"id":"test"}]}"#.to_vec());
+        assert_eq!(
+            crate::provider::fetch_models(
+                Tool::Claude,
+                &format!("{url}/v1/messages"),
+                "qa",
+                None,
+                true,
+                true
+            )
+            .unwrap(),
+            ["test"]
+        );
+        let headers = handle.join().unwrap();
+        assert!(
+            headers.starts_with("get /v1/models http/")
+                && headers.contains("authorization: bearer qa")
+                && !headers.contains("x-api-key:")
+        );
         for tool in [Tool::Claude, Tool::Codex] {
             let (url, handle) = serve_once("200 OK", br#"{"data":[{"id":"local"}]}"#.to_vec());
-            assert_eq!(fetch_models(tool, &url, "local-placeholder")?, ["local"]);
+            assert_eq!(
+                fetch_models(tool, &url, "local-placeholder", false)?,
+                ["local"]
+            );
             let headers = handle.join().unwrap();
             assert!(headers.starts_with("get /v1/models http/"));
             assert_eq!(
@@ -427,10 +459,18 @@ mod tests {
         prefs.change_key(id, KeyAction::Activate(2)).unwrap();
         let original = prefs.providers[0].managed.as_ref();
         assert!(
-            crate::provider::fetch_models(tool, &format!("{url}/other"), "", original).is_err()
+            crate::provider::fetch_models(
+                tool,
+                &format!("{url}/other"),
+                "",
+                original,
+                false,
+                false
+            )
+            .is_err()
         );
         assert_eq!(
-            crate::provider::fetch_models(tool, &url, "", original).unwrap(),
+            crate::provider::fetch_models(tool, &url, "", original, false, false).unwrap(),
             ["local"]
         );
         let headers = handle.join().unwrap();
@@ -445,17 +485,17 @@ mod tests {
             "302 Found\r\nLocation: /redirect",
             b"local-response".to_vec(),
         );
-        let err = fetch_models(Tool::Codex, &url, "local-placeholder")
+        let err = fetch_models(Tool::Codex, &url, "local-placeholder", false)
             .unwrap_err()
             .to_string();
         handle.join().unwrap();
         assert!(err.contains("302") && !err.contains(&url) && !err.contains("local-"));
         let (url, handle) = serve_once("200 OK", vec![b' '; 1024 * 1024 + 1]);
-        let err = fetch_models(Tool::Claude, &url, "local-placeholder")
+        let err = fetch_models(Tool::Claude, &url, "local-placeholder", false)
             .unwrap_err()
             .to_string();
         handle.join().unwrap();
         assert!(err.contains("too large"));
-        assert!(fetch_models(Tool::Claude, &url, "line\r\ninjected").is_err());
+        assert!(fetch_models(Tool::Claude, &url, "line\r\ninjected", false).is_err());
     }
 }

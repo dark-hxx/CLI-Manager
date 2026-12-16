@@ -1,3 +1,10 @@
+# 供应商文档与表单 · TEMP · 2026-12-16
+
+- **实窗**：Windows 扩展屏，独立 FARDOCK_HOME、CODEX_HOME 与 CLAUDE_CONFIG_DIR，合成供应商、非生产密钥。核对[表单](docs/provider-form-dev.png)和[完整配置](docs/provider-document-dev.png)。实测编辑 TOML 注释、无效输入定位与禁用保存、切换文件与关闭时继续编辑/放弃、保存 auth_mode、改通用开关、返回实时差异、退出重开及切换活动密钥，读取工作区核对。Claude 新建表单保存完整 /v1/messages 地址、认证选择及自动生成的 JSON。修复取消后实时差异一直加载的问题。
+- **真实启动**：临时测试入口读取上述工作区，经 LaunchProvider、Session::spawn_project 和 ConPTY 启动本机 Codex 0.177.4。起初空白 Home 有初始化交互，改用预置独立项目和测试 Home。补图同结构的 TOML 在传入 disable_response_storage 时出现 unknown configuration field；保留原文、从生效层和启动参数剔除后，同一份配置可发出请求。最终回环服务两次 POST 均核对 /v1/responses、第二把测试密钥、模型、Header 和 reasoning.effort=high。仅证明请求到达，不证明线上生成效果；测试服务不提供完整模型元数据，TUI 有警告。
+- **自动化**：旧测试中反向 Tab 仍期望进入已移出表单的公共配置，已改为检查备注、专属文档顺序。移除临时入口后 cargo fmt --all -- --check、离线锁定 workspace check / test（307 通过）、Clippy 全目标 -D warnings、debug build 通过。新增测试覆盖完整文档往返与密钥保护、单独替换非活动密钥、模型生成与手改、差异脱敏、Body 白名单、Claude 子进程设置，以及回环模型发现认证。
+- **边界**：本机配置只读比对受管字段，不写 CLI Home、不加载本机 auth.json 的凭据。未实现代理接管、跨协议转换和任意 Body 注入。Claude 的实际模型推理、真实账号、WSL、高 DPI 与中文输入法候选窗没有端到端验证。工作区仍为 v8，新增可选字段；旧开发版重新保存可能丢弃这些选项。未打包。
+
 # 托管 Codex 供应商与原生续聊 · TEMP · 2026-12-15
 
 - **复现**：Windows，本机 Codex 0.177.4，独立临时 Home、合成 JSONL、占位密钥和回环服务。相同原生历史，用 app-server 显式指定不同的 `modelProvider` 恢复，重现 `custom` → `fardock` 的 `-32600`。只把表名替换还不够：实测同名表深合并会把旧的模型目录和 Header 带到新进程；只有环境密钥时，`requires_openai_auth=true` 仍让 TUI 停在登录页。

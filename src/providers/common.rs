@@ -1,14 +1,13 @@
-use super::{Line, Tool, Workspace};
+use super::{Tool, Workspace};
 use crate::{
-    editor::provider::{decode, encode},
+    editor::provider::code::{Code, Slot},
     style::*,
 };
-use gpui::{ClipboardItem, Div, Keystroke, prelude::*, px, rgb};
+use gpui::{Div, Keystroke, prelude::*, px, rgb};
 
 pub(super) struct Draft {
     tool: Tool,
-    line: Line,
-    original: String,
+    pub(super) code: Code,
     error: Option<String>,
     validated: bool,
     discard: bool,
@@ -16,11 +15,11 @@ pub(super) struct Draft {
 
 impl Draft {
     fn new(tool: Tool, raw: &str) -> Self {
-        let original = encode(raw);
+        let mut code = Code::new(raw);
+        code.buffer.select_all();
         Self {
             tool,
-            line: Line::from_text(original.clone()),
-            original,
+            code,
             error: None,
             validated: false,
             discard: false,
@@ -28,33 +27,24 @@ impl Draft {
     }
 
     fn dirty(&self) -> bool {
-        self.line.query != self.original
+        self.code.buffer.dirty()
     }
 
     pub(super) fn insert(&mut self, text: &str) {
         if self.discard {
             return;
         }
-        let encoded = encode(text);
-        let retained = if self.line.all {
-            0
-        } else {
-            self.line.query.len()
-        };
         self.validated = false;
-        if encoded.len().saturating_add(retained) > 131072 || encoded.chars().any(char::is_control)
-        {
-            self.error =
-                Some("输入过长或包含控制字符 / Oversized input or control characters".into());
-            return;
-        }
-        self.line.insert(&encoded, 131072);
+        self.code.insert(text);
         self.error = None;
     }
 }
 
 impl Workspace {
     pub(crate) fn can_leave_provider_editor(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.leave_document(super::documents::Leave::Close, cx) {
+            return false;
+        }
         if self.in_catalog()
             && let Some(draft) = &mut self.catalog.common
             && draft.dirty()
@@ -87,7 +77,7 @@ impl Workspace {
         if let Some(draft) = &mut self.catalog.common {
             draft.error = self
                 .prefs
-                .check_common(draft.tool, &decode(&draft.line.query), None)
+                .check_common(draft.tool, draft.code.raw(), None)
                 .err();
             draft.validated = draft.error.is_none();
             cx.notify();
@@ -106,7 +96,7 @@ impl Workspace {
         }
         if let Err(error) = self
             .prefs
-            .update_common(draft.tool, decode(&draft.line.query))
+            .update_common(draft.tool, draft.code.raw().to_owned())
         {
             draft.validated = false;
             draft.error = Some(error);
@@ -142,19 +132,10 @@ impl Workspace {
         match name {
             "escape" => self.toggle_common(self.provider_tool, cx),
             "enter" if ctrl => self.validate_common(cx),
-            "enter" => draft.insert("\n"),
-            "a" if ctrl => draft.line.all = true,
-            "v" if ctrl => self.paste(cx),
             "s" if ctrl => self.save_common(cx),
-            "c" if ctrl && draft.line.all => {
-                cx.write_to_clipboard(ClipboardItem::new_string(decode(&draft.line.query)))
-            }
-            "left" | "right" | "home" | "end" | "backspace" | "delete" => {
-                draft.line.edit(name);
-                if matches!(name, "backspace" | "delete") {
-                    draft.validated = false;
-                    draft.error = None;
-                }
+            _ if draft.code.key(key, cx) => {
+                draft.validated = false;
+                draft.error = None;
             }
             _ => return ctrl || key.modifiers.alt,
         }
@@ -277,11 +258,6 @@ impl Workspace {
         let Some(draft) = draft else {
             return panel.flex_none();
         };
-        let example = if codex {
-            r#"model_reasoning_effort = "high""#
-        } else {
-            r#"{"alwaysThinkingEnabled":true}"#
-        };
         let linked = self
             .prefs
             .providers
@@ -302,11 +278,7 @@ impl Workspace {
                 p.muted,
             ))
             .when(!draft.discard, |el| {
-                el.child(
-                    row()
-                        .flex_none()
-                        .child(self.line_field(&draft.line, example, p, cx)),
-                )
+                el.child(self.code_box(Slot::Common, &draft.code, true, 222., p, cx))
             })
             .when_some(draft.error.clone(), |el, error| {
                 el.child(text(error, 13., p.red))
@@ -318,39 +290,6 @@ impl Workspace {
                     p.green,
                 ))
             })
-            .child(
-                col()
-                    .flex_1()
-                    .min_h_0()
-                    .id("common-preview")
-                    .overflow_y_scroll()
-                    .rounded_md()
-                    .p(px(12.))
-                    .bg(rgb(p.bg))
-                    .gap(px(8.))
-                    .child(text(
-                        if draft.line.query.is_empty() {
-                            self.t("示例 · 尚未输入", "Example · No input yet")
-                        } else {
-                            self.t("配置预览", "Configuration preview")
-                        },
-                        12.,
-                        p.muted,
-                    ))
-                    .child(
-                        text(
-                            if draft.line.query.is_empty() {
-                                example.to_owned()
-                            } else {
-                                decode(&draft.line.query)
-                            },
-                            13.,
-                            p.sub,
-                        )
-                        .font_family("Consolas")
-                        .line_height(px(20.)),
-                    ),
-            )
     }
 }
 
@@ -365,7 +304,7 @@ fn editing_common_does_not_mark_normalized_newlines_dirty_or_apply_during_discar
     draft.discard = true;
     draft.insert("ignored");
     assert_eq!(
-        decode(&draft.line.query),
+        draft.code.raw().to_owned(),
         "model='gpt-5'\nmodel_reasoning_effort='high'"
     );
 }

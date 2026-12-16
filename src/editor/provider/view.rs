@@ -76,9 +76,21 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Div {
         let active = form.active == field;
+        if let Some(code) = form.codes.get(&field) {
+            use super::code::Slot;
+            let (slot, height) = match field {
+                Field::Headers => (Slot::Headers, 84.),
+                Field::Body => (Slot::Body, 84.),
+                Field::Notes => (
+                    Slot::Notes,
+                    (code.buffer.lines.len().clamp(3, 7) * 21 + 12) as f32,
+                ),
+                _ => (Slot::Document, 220.),
+            };
+            return self.code_box(slot, code, active, height, p, cx);
+        }
         let line = &form.fields[&field];
-        let tall = matches!(field, Field::Document | Field::Common | Field::Headers);
-        let height = if tall { 68. } else { 36. };
+        let height = 36.;
         let content = if field == Field::Key {
             self.secret_input(&form.key, form.active == Field::Key, placeholder, p, cx)
         } else if active {
@@ -104,12 +116,7 @@ impl Workspace {
                 .border_1()
                 .border_color(rgb(p.line))
                 .overflow_hidden()
-                .when(tall, |el| el.items_start().py(px(8.)))
-                .child(if tall {
-                    label.font_family("Consolas").line_height(px(17.))
-                } else {
-                    label.truncate()
-                })
+                .child(label.truncate())
         };
         row()
             .w_full()
@@ -133,6 +140,8 @@ impl Workspace {
                                     ui.preedit.clear();
                                 }
                                 form.active = field;
+                                form.key_menu = false;
+                                form.auth_menu = false;
                                 form.showing = false;
                                 window.focus(&ui.focus, cx);
                                 cx.notify();
@@ -141,7 +150,34 @@ impl Workspace {
                     ),
             )
             .when(
+                matches!(field, Field::Mapping(_, Side::Target))
+                    && !form.remote.is_empty()
+                    && !line.query.is_empty(),
+                |el| {
+                    el.child(
+                        p.icon_button(format!("clear-{field:?}"), CROSS)
+                            .size(px(24.))
+                            .tooltip(p.tip(self.t("清空目标模型", "Clear target model")))
+                            .on_click(cx.listener(move |ui, _, _, cx| {
+                                if let Some(Editor {
+                                    draft: Draft::Managed(f),
+                                    ..
+                                }) = &mut ui.editor
+                                {
+                                    ui.preedit.clear();
+                                    f.fields.insert(field, Default::default());
+                                    f.active = field;
+                                    f.refresh_choices(false);
+                                    f.showing = true;
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                },
+            )
+            .when(
                 field.model_choice()
+                    && (!matches!(field, Field::Mapping(..)) || !form.remote.is_empty())
                     && (!form.models.is_empty()
                         || form
                             .fields
@@ -259,14 +295,21 @@ impl Workspace {
     }
 
     fn provider_key_row(&self, form: &Form, p: Theme, cx: &Context<Self>) -> Div {
+        let keys = form
+            .id
+            .and_then(|id| self.prefs.providers.iter().find(|item| item.id == id))
+            .and_then(|item| item.managed.as_ref())
+            .map(|m| m.keys.as_slice())
+            .unwrap_or_default();
+        let selected = keys.iter().find(|k| Some(k.id) == form.selected_key);
         let info = if form.remove_key {
             self.t(
                 "保存后移除原密钥。输入新密钥将取消移除。",
                 "Saving removes the stored key. Entering a new key cancels removal.",
             )
         } else if form.key_count > 1 {
-            self.t("留空保留全部密钥，输入仅替换当前项。更换地址前请在详情中移除其他密钥。",
-                "Leave blank to keep all keys. Enter a key to replace the active one. Remove other keys before changing the URL.")
+            self.t("留空保留原密钥，输入仅替换所选项，不改变激活状态。",
+                "Leave blank to keep all keys. Enter a key to replace the selected one without activating it.")
         } else if form.needs_new_key() {
             self.t(
                 "请求 URL 已修改，必须重新输入密钥或移除原密钥。",
@@ -289,30 +332,6 @@ impl Workspace {
             .child(
                 row()
                     .child(heading(self.t("API 密钥", "API key"), p).flex_1())
-                    .child(
-                        p.button("fetch-provider-models", "")
-                            .h(px(27.))
-                            .text_size(px(12.))
-                            .mr(px(6.))
-                            .bg(rgb(p.active))
-                            .text_color(rgb(p.accent))
-                            .child(icon(REFRESH, 13., p.accent))
-                            .child(if form.fetching.is_some() {
-                                self.t("获取中…", "Fetching…")
-                            } else {
-                                self.t("获取模型", "Fetch models")
-                            })
-                            .tooltip(p.tip(self.t(
-                                "需要请求 URL 和密钥，将使用该密钥查询该地址。",
-                                "Requires a URL and key. Authenticates to the entered endpoint.",
-                            )))
-                            .when(!form.can_fetch(), |el| el.opacity(0.55).cursor_default())
-                            .when(form.can_fetch(), |el| {
-                                el.on_click(
-                                    cx.listener(|ui, _, _, cx| ui.fetch_provider_models(cx)),
-                                )
-                            }),
-                    )
                     .when(form.key_count == 1, |el| {
                         el.child(
                             p.button(
@@ -346,38 +365,206 @@ impl Workspace {
                     }),
             )
             .child(hint(info, p).when(form.needs_new_key(), |el| el.text_color(rgb(p.red))))
-            .child(self.managed_field(
-                form,
-                Field::Key,
-                self.t("粘贴 API 密钥（可留空）", "Paste API key (optional)"),
-                p,
-                cx,
-            ))
+            .child(
+                row()
+                    .gap(px(6.))
+                    .child(col().flex_1().min_w_0().child(self.managed_field(
+                        form,
+                        Field::Key,
+                        self.t("粘贴 API 密钥（可留空）", "Paste API key (optional)"),
+                        p,
+                        cx,
+                    )))
+                    .when_some(selected, |el, k| {
+                        el.child(
+                            p.button("provider-edit-key", "")
+                                .max_w(px(190.))
+                                .child(text(&k.label, 13., p.text).truncate())
+                                .child(icon(DOWN, 14., p.sub))
+                                .on_click(cx.listener(|ui, _, _, cx| {
+                                    if let Some(Editor {
+                                        draft: Draft::Managed(f),
+                                        ..
+                                    }) = &mut ui.editor
+                                    {
+                                        f.key_menu = !f.key_menu;
+                                        f.showing = false;
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                    }),
+            )
+            .when(form.key_menu, |el| {
+                el.child(
+                    col()
+                        .id("edit-key-options")
+                        .max_h(px(148.))
+                        .overflow_y_scroll()
+                        .rounded_md()
+                        .bg(rgb(p.bg))
+                        .children(keys.iter().map(|k| {
+                            let id = k.id;
+                            let status = if k.active {
+                                self.t("当前", "Active")
+                            } else if k.enabled {
+                                ""
+                            } else {
+                                self.t("已禁用", "Disabled")
+                            };
+                            row()
+                                .id(("edit-key-choice", id))
+                                .cursor_pointer()
+                                .h(px(32.))
+                                .px(px(10.))
+                                .gap(px(8.))
+                                .flex_none()
+                                .hover(move |s| s.bg(rgb(p.hover)))
+                                .when(Some(id) == form.selected_key, |el| {
+                                    el.child(icon(CHECK, 14., p.accent))
+                                })
+                                .child(text(&k.label, 13., p.text).flex_1().truncate())
+                                .child(text(status, 12., p.sub))
+                                .on_click(cx.listener(move |ui, _, _, cx| {
+                                    if let Some(Editor {
+                                        draft: Draft::Managed(f),
+                                        error,
+                                        ..
+                                    }) = &mut ui.editor
+                                    {
+                                        f.key_menu = false;
+                                        if f.selected_key != Some(id) {
+                                            ui.preedit.clear();
+                                            f.selected_key = Some(id);
+                                            f.active = Field::Key;
+                                            f.key = Default::default();
+                                            f.changed();
+                                            *error = None;
+                                        }
+                                        cx.notify();
+                                    }
+                                }))
+                        })),
+                )
+            })
     }
 
-    fn provider_section(&self, form: &Form, roles: bool, p: Theme, cx: &Context<Self>) -> Div {
-        let (title, detail, open) = if roles {
-            (
-                self.t("角色模型", "Role models"),
-                self.t(
-                    "Sonnet / Opus / Fable / Haiku / 子代理",
-                    "Sonnet / Opus / Fable / Haiku / Subagent",
-                ),
-                form.roles_open,
-            )
-        } else {
-            (
-                self.t("高级选项", "Advanced options"),
-                self.t(
-                    "模型映射 · 请求头 · 专属与公共配置",
-                    "Mapping · Headers · Provider & shared config",
-                ),
-                form.advanced,
-            )
+    fn claude_auth(&self, form: &Form, p: Theme, cx: &Context<Self>) -> Div {
+        let name = |token| {
+            if token {
+                "ANTHROPIC_AUTH_TOKEN"
+            } else {
+                "ANTHROPIC_API_KEY"
+            }
         };
+        col()
+            .gap(px(6.))
+            .mt(px(6.))
+            .child(heading(self.t("认证字段", "Authentication field"), p))
+            .child(
+                row()
+                    .id("select-auth")
+                    .cursor_pointer()
+                    .px(px(11.))
+                    .h(px(36.))
+                    .bg(rgb(p.bg))
+                    .rounded_md()
+                    .child(text(name(form.token), 13., p.text).flex_1())
+                    .child(icon(DOWN, 14., p.sub))
+                    .on_click(cx.listener(|ui, _, _, cx| {
+                        if let Some(Editor {
+                            draft: Draft::Managed(f),
+                            ..
+                        }) = &mut ui.editor
+                        {
+                            f.auth_menu = !f.auth_menu;
+                            f.key_menu = false;
+                            cx.notify();
+                        }
+                    })),
+            )
+            .when(form.auth_menu, |el| {
+                el.children([true, false].map(|token| {
+                    row()
+                        .id(("auth-option", token as usize))
+                        .h(px(34.))
+                        .cursor_pointer()
+                        .px(px(11.))
+                        .rounded_md()
+                        .bg(rgb(p.bg))
+                        .hover(move |s| s.bg(rgb(p.hover)))
+                        .child(text(
+                            name(token),
+                            13.,
+                            if token == form.token {
+                                p.accent
+                            } else {
+                                p.text
+                            },
+                        ))
+                        .on_click(cx.listener(move |ui, _, _, cx| {
+                            if let Some(Editor {
+                                draft: Draft::Managed(f),
+                                ..
+                            }) = &mut ui.editor
+                            {
+                                f.auth_menu = false;
+                                f.token = token;
+                                f.replace_models(Vec::new());
+                                f.fetching = None;
+                                cx.notify();
+                            }
+                        }))
+                }))
+            })
+            .child(
+                row()
+                    .id("use-full-url")
+                    .gap(px(8.))
+                    .cursor_pointer()
+                    .child(
+                        row()
+                            .w(px(35.))
+                            .h(px(20.))
+                            .p(px(3.))
+                            .rounded_full()
+                            .bg(rgb(if form.full_url { p.primary } else { p.muted }))
+                            .when(form.full_url, |el| el.justify_end())
+                            .child(div().size(px(14.)).rounded_full().bg(rgb(0xffffff))),
+                    )
+                    .child(text(
+                        self.t(
+                            "完整请求地址（以 /v1/messages 结尾）",
+                            "Full request URL (ending in /v1/messages)",
+                        ),
+                        13.,
+                        p.text,
+                    ))
+                    .on_click(cx.listener(|ui, _, _, cx| {
+                        if let Some(Editor {
+                            draft: Draft::Managed(f),
+                            ..
+                        }) = &mut ui.editor
+                        {
+                            f.full_url = !f.full_url;
+                            f.replace_models(Vec::new());
+                            f.fetching = None;
+                            cx.notify();
+                        }
+                    })),
+            )
+    }
+
+    fn role_section(&self, form: &Form, p: Theme, cx: &Context<Self>) -> Div {
+        let title = self.t("角色模型", "Role models");
+        let detail = self.t(
+            "Sonnet / Opus / Fable / Haiku / 子代理",
+            "Sonnet / Opus / Fable / Haiku / Subagent",
+        );
+        let open = form.roles_open;
         col().flex_none().child(
             row()
-                .id(("provider-fold", roles as usize))
+                .id("provider-roles")
                 .gap(px(9.))
                 .px(px(9.))
                 .h(px(40.))
@@ -397,31 +584,12 @@ impl Workspace {
                     {
                         ui.preedit.clear();
                         form.showing = false;
-                        if roles {
-                            form.roles_open = !open;
-                        } else {
-                            form.advanced = !open;
-                        }
-                        if !form.visible(form.active) {
+                        form.roles_open = !open;
+                        if open {
                             form.active = Field::Model;
-                        }
-                        if !open {
-                            form.active = if roles {
-                                Field::Role(ClaudeRole::Sonnet, RolePart::Request)
-                            } else {
-                                Field::UserAgent
-                            };
-                            let section = if roles {
-                                5
-                            } else {
-                                5 + usize::from(form.tool == Tool::Claude)
-                                    + if form.roles_open {
-                                        ClaudeRole::ALL.len() + 1
-                                    } else {
-                                        0
-                                    }
-                            };
-                            form_scroll.scroll_to_item(section);
+                        } else {
+                            form.active = Field::Role(ClaudeRole::Sonnet, RolePart::Request);
+                            form_scroll.scroll_to_item(6);
                         }
                         cx.notify();
                     }
@@ -508,6 +676,7 @@ impl Workspace {
                             if !form.one_m.remove(&field) {
                                 form.one_m.insert(field);
                             }
+                            form.generate();
                             form.showing = false;
                             *error = None;
                             cx.notify();
@@ -639,11 +808,7 @@ impl Workspace {
             self.t("Anthropic Messages（原生）", "Anthropic Messages (native)")
         };
         let format = if codex { "TOML" } else { "JSON" };
-        let example = if codex {
-            r#"model_provider = "custom""#
-        } else {
-            r#"{"effortLevel":"high"}"#
-        };
+
         let field = |id, placeholder| self.managed_field(form, id, placeholder, p, cx);
         let section =
             |name: &'static str| col().flex_1().min_w_0().gap(px(6.)).child(heading(name, p));
@@ -655,7 +820,7 @@ impl Workspace {
             .border_b_1()
             .border_color(rgb(p.line))
             .child(
-                text(format!("{title} · {}", form.tool.label()), 17., p.text)
+                text(title, 17., p.text)
                     .flex_1()
                     .font_weight(FontWeight::SEMIBOLD),
             )
@@ -688,7 +853,7 @@ impl Workspace {
                 p.icon_button("close-edit", CROSS)
                     .size(px(32.))
                     .on_click(cx.listener(|ui, _, _, cx| {
-                        ui.reset_input();
+                        ui.cancel_provider_form(cx);
                         cx.notify();
                     })),
             );
@@ -768,6 +933,7 @@ impl Workspace {
                     .child(text(protocol, 13.5, p.text).flex_1())
                     .child(text(self.t("只读", "Read-only"), 12., p.muted)),
             );
+        let format_row = format_row.when(!codex, |el| el.child(self.claude_auth(form, p, cx)));
         let mapping = col().flex_none().gap(px(6.)).child(
             row()
                 .gap(px(8.))
@@ -807,25 +973,65 @@ impl Workspace {
                                 cx.notify();
                             }
                         })),
+                )
+                .child(div().flex_1())
+                .child(
+                    p.button("fetch-provider-models", "")
+                        .h(px(27.))
+                        .text_size(px(12.))
+                        .mr(px(6.))
+                        .bg(rgb(p.active))
+                        .text_color(rgb(p.accent))
+                        .child(icon(REFRESH, 13., p.accent))
+                        .child(if form.fetching.is_some() {
+                            self.t("获取中…", "Fetching…")
+                        } else {
+                            self.t("获取模型", "Fetch models")
+                        })
+                        .tooltip(p.tip(self.t(
+                            "需要请求 URL 和密钥，将使用该密钥查询该地址。",
+                            "Requires a URL and key. Authenticates to the entered endpoint.",
+                        )))
+                        .when(!form.can_fetch(), |el| el.opacity(0.55).cursor_default())
+                        .when(form.can_fetch(), |el| {
+                            el.on_click(cx.listener(|ui, _, _, cx| ui.fetch_provider_models(cx)))
+                        }),
                 ),
         );
-        let mappings = form.mapping_ids().map(|id| {
+        let mappings = form.mapping_ids().enumerate().map(|(index, id)| {
             let source = Field::Mapping(id, Side::Source);
             let target = Field::Mapping(id, Side::Target);
             row()
                 .flex_none()
                 .items_start()
                 .gap(px(8.))
-                .child(col().flex_1().min_w_0().child(field(
-                    source,
-                    self.t("源模型 · CLI 模型名", "Source · CLI model"),
-                )))
-                .child(row().h(px(36.)).child(icon(ARROW, 16., p.muted)))
                 .child(
                     col()
                         .flex_1()
                         .min_w_0()
                         .gap(px(4.))
+                        .when(index == 0, |el| {
+                            el.child(heading(self.t("源模型", "Source model"), p))
+                        })
+                        .child(field(
+                            source,
+                            self.t("源模型 · CLI 模型名", "Source · CLI model"),
+                        )),
+                )
+                .child(
+                    row()
+                        .h(px(36.))
+                        .when(index == 0, |el| el.mt(px(24.)))
+                        .child(icon(ARROW, 16., p.muted)),
+                )
+                .child(
+                    col()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(4.))
+                        .when(index == 0, |el| {
+                            el.child(heading(self.t("目标模型", "Target model"), p))
+                        })
                         .child(field(
                             target,
                             self.t("实际模型 · 供应商模型名", "Target · Provider model"),
@@ -836,6 +1042,7 @@ impl Workspace {
                 )
                 .child(
                     p.icon_button(("delete-model-mapping", id), TRASH)
+                        .when(index == 0, |el| el.mt(px(24.)))
                         .size(px(36.))
                         .tooltip(p.tip(self.t("删除映射", "Remove mapping")))
                         .on_click(cx.listener(move |ui, _, _, cx| {
@@ -853,56 +1060,69 @@ impl Workspace {
                         })),
                 )
         });
-        let headers = pair()
-            .child(
-                section(self.t("自定义 User-Agent", "Custom User-Agent"))
-                    .child(field(Field::UserAgent, "Mozilla/5.0 …")),
-            )
-            .child(
-                section(self.t("Header 覆盖 · JSON", "Header overrides · JSON"))
-                    .child(field(Field::Headers, r#"{"X-Client":"FarDock"}"#)),
-            );
-        let document = col()
+        let agent = col()
             .flex_none()
             .gap(px(6.))
-            .child(heading(
-                format!(
-                    "{} · {format}",
-                    self.t("供应商专属配置", "Provider configuration")
-                ),
-                p,
-            ))
-            .child(hint(
-                if codex {self.t(
-                    "按 model_provider 或唯一表名选择供应商。模型优先取表单，其次为专属、通用 TOML。地址须与表单一致。",
-                    "Select by model_provider or a single provider table. Model: form → provider → common. Match the form URL.",
-                )} else {self.t(
-                    "仅填写非敏感额外设置。上方角色模型优先于 JSON 的同名配置。",
-                    "Non-secret extras only. Role fields override matching JSON values.",
-                )},
-                p,
-            ))
-            .child(field(Field::Document, example))
+            .child(heading(self.t("自定义 User-Agent", "Custom User-Agent"), p))
             .child(hint(
                 self.t(
-                    "支持粘贴多行；编辑时 ↵ 表示换行，Enter 插入换行，Ctrl+S 保存。",
-                    "Paste multiple lines. ↵ marks line breaks. Enter adds a line; Ctrl+S saves.",
+                    "通过当前 CLI 的请求头配置传递。",
+                    "Passed via native CLI headers.",
                 ),
                 p,
-            ));
+            ))
+            .child(field(Field::UserAgent, "Mozilla/5.0 …"));
+        let body_note = if codex {
+            self.t(
+                "使用 JSON 覆盖请求字段。直连 Body 支持 reasoning.effort；密钥字段由密钥管理区维护。",
+                "JSON overrides. Direct Body supports reasoning.effort. Manage secrets under API keys.",
+            )
+        } else {
+            self.t(
+                "使用 JSON 覆盖请求字段。直连 Body 支持 thinking.budget_tokens；密钥单独管理。",
+                "JSON overrides. Direct Body supports thinking.budget_tokens. Manage secrets separately.",
+            )
+        };
+        let headers = col()
+            .gap(px(8.))
+            .flex_none()
+            .child(
+                pair()
+                    .child(
+                        section(self.t("Header 覆盖", "Header overrides"))
+                            .child(field(Field::Headers, "{}")),
+                    )
+                    .child(
+                        section(self.t("Body 覆盖", "Body overrides"))
+                            .child(field(Field::Body, "{}")),
+                    ),
+            )
+            .child(hint(body_note, p));
+        let document_note = if form.codes[&Field::Document].touched {
+            self.t(
+                "此配置只属于当前供应商，不会被类型通用配置覆盖；敏感字段仍由密钥管理区维护。",
+                "Provider-specific settings override common settings. Manage sensitive fields under API keys.",
+            )
+        } else {
+            self.t(
+                "随地址与模型生成，手动编辑后停止同步；敏感字段由密钥管理区维护。",
+                "Generated until manually edited. Manage sensitive fields under API keys.",
+            )
+        };
+        let document = col()
+            .flex_none()
+            .gap(px(9.))
+            .child(heading(
+                self.t("供应商专属配置", "Provider configuration"),
+                p,
+            ))
+            .child(hint(format, p))
+            .child(field(Field::Document, ""))
+            .child(hint(document_note, p));
         let switch = row()
             .id("use-common")
             .gap(px(7.))
             .cursor_pointer()
-            .child(text(
-                if form.use_common {
-                    self.t("已启用", "Enabled")
-                } else {
-                    self.t("未启用", "Disabled")
-                },
-                12.,
-                p.sub,
-            ))
             .child(
                 row()
                     .w(px(35.))
@@ -913,6 +1133,11 @@ impl Workspace {
                     .when(form.use_common, |el| el.justify_end())
                     .child(div().size(px(14.)).rounded_full().bg(rgb(0xffffff))),
             )
+            .child(text(
+                self.t("启用通用配置", "Use common settings"),
+                13.,
+                p.text,
+            ))
             .on_click(cx.listener(|ui, _, _, cx| {
                 if let Some(Editor {
                     draft: Draft::Managed(form),
@@ -922,34 +1147,20 @@ impl Workspace {
                     ui.preedit.clear();
                     form.showing = false;
                     form.use_common = !form.use_common;
-                    if !form.use_common && form.active == Field::Common {
-                        form.active = Field::Document;
-                    }
+                    form.generate();
                     cx.notify();
                 }
             }));
-        let common_label = format!(
-            "{} {} · {format}",
-            form.tool.label(),
-            self.t("公共配置", "shared configuration")
-        );
-        let common_hint = self.t(
-            "修改会影响所有启用它的同类供应商。专属配置优先。",
-            "Changes affect all enabled providers of this CLI. Provider-specific values win.",
-        );
-        let common = col()
-            .flex_none()
-            .gap(px(6.))
-            .child(
-                row()
-                    .gap(px(8.))
-                    .child(heading(common_label, p).flex_1())
-                    .child(switch),
+        let common = col().flex_none().gap(px(6.)).child(switch).child(
+            hint(
+                self.t(
+                    "启用后，通用配置会作为本供应商配置的基础层。",
+                    "When enabled, common settings form this provider’s base layer.",
+                ),
+                p,
             )
-            .child(hint(common_hint, p))
-            .when(form.use_common, |el| {
-                el.child(field(Field::Common, example))
-            });
+            .ml(px(43.)),
+        );
         let notes = col()
             .flex_none()
             .gap(px(6.))
@@ -963,30 +1174,45 @@ impl Workspace {
             .px(px(16.))
             .pt(px(7.))
             .pb(px(16.))
-            .gap(px(14.))
+            .gap(px(11.))
             .child(name_row)
             .child(endpoint)
-            .child(self.provider_key_row(form, p, cx))
             .child(details)
-            .child(notes)
-            .when(!codex, |el| {
-                el.child(self.provider_section(form, true, p, cx))
-            })
+            .child(
+                col()
+                    .border_t_1()
+                    .border_color(rgb(p.line))
+                    .pt(px(12.))
+                    .child(heading(self.t("高级选项", "Advanced options"), p)),
+            )
+            .child(self.provider_key_row(form, p, cx))
+            .child(format_row)
+            .when(!codex, |el| el.child(self.role_section(form, p, cx)))
             .when(form.roles_open, |el| {
                 el.child(self.role_head(form, p, cx))
                     .children(ClaudeRole::ALL.map(|role| self.role_row(form, role, p, cx)))
             })
-            .child(self.provider_section(form, false, p, cx))
-            .when(form.advanced, |el| {
-                el.child(format_row)
-                    .child(mapping)
-                    .children(mappings)
-                    .child(headers)
-                    .child(document)
-                    .child(common)
-            });
+            .child(mapping)
+            .children(mappings)
+            .child(agent)
+            .child(headers)
+            .child(document)
+            .child(notes)
+            .child(common);
+        let validation = form
+            .managed()
+            .map_err(str::to_owned)
+            .and_then(|m| {
+                m.preview_draft(
+                    form.tool,
+                    form.id.unwrap_or_else(|| self.prefs.next_id()),
+                    form.get(Field::Common),
+                    form.lang,
+                )
+            })
+            .err();
         let mut status = col().flex_1().min_w_0();
-        if let Some(error) = &e.error {
+        if let Some(error) = e.error.as_ref().or(validation.as_ref()) {
             status = status.child(text(error, 12., p.red));
         } else if (form.key_count == 0 || form.remove_key) && form.key.value.is_empty() {
             let note = self.t(
@@ -1007,7 +1233,7 @@ impl Workspace {
                 p.button("cancel-edit", self.t("取消", "Cancel"))
                     .min_w(px(70.))
                     .on_click(cx.listener(|ui, _, _, cx| {
-                        ui.reset_input();
+                        ui.cancel_provider_form(cx);
                         cx.notify();
                     })),
             )
@@ -1016,7 +1242,10 @@ impl Workspace {
                     .min_w(px(68.))
                     .h(px(33.))
                     .child(self.t("保存", "Save"))
-                    .on_click(cx.listener(|ui, _, _, cx| ui.submit_editor(cx))),
+                    .when(validation.is_some(), |el| el.opacity(0.5).cursor_default())
+                    .when(validation.is_none(), |el| {
+                        el.on_click(cx.listener(|ui, _, _, cx| ui.submit_editor(cx)))
+                    }),
             );
         col()
             .absolute()

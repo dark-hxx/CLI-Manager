@@ -27,31 +27,56 @@ pub(super) struct Draft {
 
 impl Draft {
     fn reveal(&self) {
-        let row = self.buffer.row();
-        self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
-        let handle = self.scroll.0.borrow().base_handle.clone();
+        self.buffer.reveal_in(&self.scroll);
+    }
+    fn position(&self, row: usize, x: f32) -> usize {
+        self.buffer.position_in(&self.scroll, row, x)
+    }
+}
+impl Buffer {
+    fn gutter(&self) -> f32 {
+        if self.notes {
+            11.
+        } else if self.memory {
+            62.
+        } else {
+            44.
+        }
+    }
+    pub(crate) fn line_height(&self) -> f32 {
+        if self.memory && !self.notes { 18. } else { 21. }
+    }
+    pub(crate) fn reveal_in(&self, scroll: &UniformListScrollHandle) {
+        let row = self.row();
+        scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+        let handle = scroll.0.borrow().base_handle.clone();
         let width = f32::from(handle.bounds().size.width);
         if width < 80. {
             return;
         }
-        let x = columns(&self.buffer.text[self.buffer.lines[row].start..self.buffer.caret]) as f32
-            * 7.15;
+        let x = columns(&self.text[self.lines[row].start..self.caret]) as f32 * 7.15;
         let offset = handle.offset();
         let left = -f32::from(offset.x);
         let next = if x < left {
             x
         } else {
-            left.max(x - width + 68.)
+            left.max(x - width + self.gutter() + 24.)
         };
         handle.set_offset(point(px(-next), offset.y));
     }
 
-    fn position(&self, row: usize, x: f32) -> usize {
-        let handle = self.scroll.0.borrow().base_handle.clone();
-        let local = x - f32::from(handle.bounds().origin.x) - f32::from(handle.offset().x) - 44.;
-        let line = &self.buffer.lines[row];
+    pub(crate) fn position_in(
+        &self,
+        scroll: &UniformListScrollHandle,
+        row: usize,
+        x: f32,
+    ) -> usize {
+        let handle = scroll.0.borrow().base_handle.clone();
+        let local =
+            x - f32::from(handle.bounds().origin.x) - f32::from(handle.offset().x) - self.gutter();
+        let line = &self.lines[row];
         let mut width = 0.;
-        for (index, c) in self.buffer.text[line.clone()].char_indices() {
+        for (index, c) in self.text[line.clone()].char_indices() {
             let size = if c == '\t' {
                 4.
             } else if c.is_ascii() {
@@ -364,10 +389,16 @@ impl Workspace {
         true
     }
 
-    fn text_line(&self, d: &Draft, index: usize, p: Theme, cx: &Context<Self>) -> Div {
-        let b = &d.buffer;
+    pub(crate) fn buffer_line(
+        &self,
+        b: &Buffer,
+        index: usize,
+        active: bool,
+        p: Theme,
+        cx: &Context<Self>,
+    ) -> Div {
         let span = &b.lines[index];
-        let active = self.files.focused && index == b.row() && !d.discard && !d.saving;
+
         let selected = b.selection();
         let parts = [
             span.start,
@@ -376,17 +407,21 @@ impl Workspace {
             span.end,
         ];
         let mut line = row()
-            .h(px(21.))
+            .h(px(b.line_height()))
             .font_family("Consolas")
             .text_size(px(13.))
             .when(active, |el| el.bg(rgb(p.rail)))
             .child(
                 text(
-                    (index + 1).to_string(),
+                    if b.notes {
+                        String::new()
+                    } else {
+                        (index + 1).to_string()
+                    },
                     11.,
                     if active { p.accent } else { p.muted },
                 )
-                .w(px(44.))
+                .w(px(b.gutter()))
                 .text_right()
                 .pr(px(10.))
                 .flex_none(),
@@ -420,8 +455,15 @@ impl Workspace {
             }
             if i + 1 < parts.len() && parts[i + 1] > at {
                 let value = b.text[at..parts[i + 1]].replace('\t', "    ");
-                line = line.child(
+                let chunk = if b.memory && !b.notes && !selected.contains(&at) {
+                    let raw = &b.text[span.clone()];
+                    let offset = b.text[span.start..at].replace('\t', "    ").len();
+                    code_text(&raw.replace('\t', "    "), offset, value)
+                } else {
                     text(value, 13., p.text)
+                };
+                line = line.child(
+                    chunk
                         .whitespace_nowrap()
                         .flex_none()
                         .when(selected.contains(&at), |el| {
@@ -430,6 +472,12 @@ impl Workspace {
                 );
             }
         }
+        line
+    }
+
+    fn text_line(&self, d: &Draft, index: usize, p: Theme, cx: &Context<Self>) -> Div {
+        let active = self.files.focused && index == d.buffer.row() && !d.discard && !d.saving;
+        let line = self.buffer_line(&d.buffer, index, active, p, cx);
         let width = f32::from(d.scroll.0.borrow().base_handle.bounds().size.width).max(80.);
         let item = line
             .id(("edit-file-line", index))

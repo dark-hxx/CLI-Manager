@@ -152,8 +152,10 @@ struct Change {
     inserted: String,
 }
 
-pub(super) struct Buffer {
-    pub original: Snapshot,
+pub(crate) struct Buffer {
+    pub(super) original: Snapshot,
+    pub(crate) memory: bool,
+    pub(crate) notes: bool,
     pub text: String,
     pub lines: Vec<Range<usize>>,
     pub caret: usize,
@@ -164,7 +166,7 @@ pub(super) struct Buffer {
     redo: Vec<Change>,
 }
 
-pub(super) fn columns(s: &str) -> usize {
+pub(crate) fn columns(s: &str) -> usize {
     s.chars()
         .map(|c| {
             if c == '\t' {
@@ -179,7 +181,18 @@ pub(super) fn columns(s: &str) -> usize {
 }
 
 impl Buffer {
-    pub fn new(original: Snapshot) -> Self {
+    pub(crate) fn document(raw: &str) -> Self {
+        let mut b = Self::new(Snapshot {
+            raw: raw.replace("\r\n", "\n").replace('\r', "\n"),
+            modified: SystemTime::UNIX_EPOCH,
+            identity: (0, 0),
+            linked: true,
+        });
+        b.newline = "\n";
+        b.memory = true;
+        b
+    }
+    pub(super) fn new(original: Snapshot) -> Self {
         let text = original.raw.clone();
         let start = text.len() - text.strip_prefix('\u{feff}').unwrap_or(&text).len();
         let newline = match text.find(['\r', '\n']) {
@@ -191,6 +204,8 @@ impl Buffer {
         };
         let mut this = Self {
             original,
+            memory: false,
+            notes: false,
             text,
             caret: start,
             anchor: start,
@@ -204,6 +219,9 @@ impl Buffer {
         this
     }
 
+    pub(crate) fn mark_saved(&mut self) {
+        self.original.raw.clone_from(&self.text);
+    }
     pub fn dirty(&self) -> bool {
         self.original.raw != self.text
     }
@@ -332,7 +350,17 @@ impl Buffer {
         }
         let mut next = self.text.clone();
         next.replace_range(range.clone(), &inserted);
-        validate(&next)?;
+        if self.memory {
+            if next.len() > 32768
+                || next
+                    .chars()
+                    .any(|c| c.is_control() && !matches!(c, '\t' | '\n'))
+            {
+                return Err(Issue::Unsupported);
+            }
+        } else {
+            validate(&next)?;
+        }
         self.text = next;
         self.index();
         self.jump(range.start + inserted.len(), false);

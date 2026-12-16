@@ -5,12 +5,13 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
 
 // 与原版新建表单的空模板兼容；已有配置和历史记录都有更高优先级。
-const TEMPLATE_ID: &str = "custom";
+pub(super) const TEMPLATE_ID: &str = "custom";
 
 // 合并时记录归属，不在详情页重复解析 TOML 或重新计算模型映射。
 pub(super) struct Sources {
     id: &'static str,
     pub model: &'static str,
+    pub legacy_storage: bool,
 }
 
 impl Sources {
@@ -33,6 +34,9 @@ impl Sources {
                 source("model_providers")
             },
             model: source("model"),
+            legacy_storage: [common, document]
+                .iter()
+                .any(|v| v.get("disable_response_storage").is_some()),
         }
     }
 
