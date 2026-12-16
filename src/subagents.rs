@@ -47,6 +47,7 @@ struct Pane {
     revision: u64,
     rescan: Instant,
     source: Source,
+    linked_manually: bool,
     items: Vec<Child>,
     selected: Option<String>,
     snapshot: Option<(Child, Transcript)>,
@@ -74,6 +75,7 @@ impl Pane {
             revision: 0,
             rescan: now,
             source,
+            linked_manually: manual,
             items: Vec::new(),
             selected: None,
             snapshot: None,
@@ -272,6 +274,14 @@ impl Agents {
     pub(crate) fn linked_source(&self, tab: u64) -> Option<&Source> {
         let source = &self.panes.get(&tab)?.source;
         (!source.file.as_os_str().is_empty()).then_some(source)
+    }
+
+    // 用户关联的历史只是阅读目标，并非该进程正在使用的 CLI 会话。
+    pub(crate) fn live_source(&self, tab: u64) -> Option<&Source> {
+        if self.panes.get(&tab)?.linked_manually {
+            return None;
+        }
+        self.linked_source(tab)
     }
 
     pub(crate) fn shutdown(&mut self) {

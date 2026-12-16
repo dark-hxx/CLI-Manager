@@ -10,6 +10,7 @@ pub struct Menu {
     pub target: u64,
     pub(crate) layout: Option<usize>,
     pub(crate) tab: Option<crate::terminal_tabs::TabMenu>,
+    pub(crate) files: Option<crate::files::FileMenu>,
     pub(crate) position: Point<Pixels>,
     colors: bool,
     launch: Option<Tool>,
@@ -21,6 +22,7 @@ impl Menu {
             target: 0,
             layout: Some(0),
             tab: None,
+            files: None,
             position: Point::default(),
             colors: false,
             launch: None,
@@ -272,6 +274,7 @@ impl Workspace {
             target: id,
             layout: None,
             tab: None,
+            files: None,
             position,
             colors: false,
             launch: None,
@@ -292,6 +295,10 @@ impl Workspace {
     }
 
     pub fn menu_key(&mut self, key: &str, viewport: f32, cx: &mut Context<Self>) {
+        if self.menu.as_ref().is_some_and(|m| m.files.is_some()) {
+            self.file_menu_key(key, cx);
+            return;
+        }
         if self.menu.as_ref().is_some_and(|m| m.layout.is_some()) {
             self.layout_key(key, viewport, cx);
             return;

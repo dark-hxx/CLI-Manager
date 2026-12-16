@@ -42,9 +42,11 @@ impl Workspace {
     }
 
     pub(super) fn answer_tab_close(&mut self, yes: bool, cx: &mut Context<Self>) {
-        let Some(TabMenu::Close { ids, .. }) = self.menu.as_mut().and_then(|m| m.tab.take()) else {
+        let Some(TabMenu::Close { ids, .. }) = self.menu.as_mut().and_then(|m| m.tab.as_mut())
+        else {
             return;
         };
+        let ids = std::mem::take(ids);
         self.menu = None;
         if yes {
             self.close_tabs(&ids, cx);

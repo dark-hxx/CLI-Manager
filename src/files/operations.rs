@@ -73,7 +73,7 @@ pub(super) fn checked_root(root: &Path) -> Result<PathBuf, Issue> {
     Ok(canonical)
 }
 
-fn write_error(err: io::Error) -> Issue {
+pub(super) fn write_error(err: io::Error) -> Issue {
     if err.kind() == io::ErrorKind::AlreadyExists {
         Issue::Conflict
     } else {
@@ -117,7 +117,7 @@ pub(super) fn pin_parents(root: &Path, parent: &Path) -> Result<Vec<fs::File>, I
 }
 
 #[cfg(windows)]
-fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
+pub(super) fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::MoveFileW;
     let wide = |path: &Path| {
@@ -136,7 +136,7 @@ fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
+pub(super) fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
     use std::{
         ffi::{CString, c_char, c_int, c_uint},
         os::unix::ffi::OsStrExt,
@@ -171,7 +171,7 @@ fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
-fn rename_exclusive(_from: &Path, _to: &Path) -> io::Result<()> {
+pub(super) fn rename_exclusive(_from: &Path, _to: &Path) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 

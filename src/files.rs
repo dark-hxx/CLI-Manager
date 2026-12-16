@@ -1,10 +1,17 @@
+mod commands;
 mod controls;
+mod menu;
+pub(crate) use commands::Selection;
+pub(crate) use menu::FileMenu;
 mod editor;
 mod syntax;
 pub(crate) use syntax::code_text;
 mod icons;
+pub(crate) mod ignore;
 mod operations;
+mod paths;
 pub(crate) mod text_buffer;
+mod transfer;
 
 use controls::FileEdit;
 use operations::{Action, allowed_name};
@@ -245,7 +252,7 @@ impl Request {
 }
 
 enum Content {
-    Entries(Listing),
+    Entries(Listing, Option<ignore::Rules>),
     Text(Document),
 }
 
@@ -262,6 +269,9 @@ pub(crate) struct Files {
     pending: Option<PathBuf>,
     error: Option<Issue>,
     tree: Vec<Entry>,
+    rules: ignore::Rules,
+    marked: std::collections::BTreeSet<PathBuf>,
+    clipboard: Option<commands::FileClipboard>,
     selected: Option<PathBuf>,
     preview: Option<PathBuf>,
     document: Option<Document>,
@@ -292,6 +302,10 @@ impl Files {
     fn reset(&mut self, project: Option<u64>) {
         self.leave_draft();
         *self = Self {
+            clipboard: self
+                .clipboard
+                .take()
+                .filter(|clip| Some(clip.source.project) == project),
             project,
             drafts: std::mem::take(&mut self.drafts),
             serial: self.serial + 1,
@@ -306,7 +320,9 @@ impl Files {
             .iter()
             .take_while(|e| e.relative.starts_with(&self.tree[index].relative))
             .count();
-        self.tree.drain(index + 1..index + 1 + children);
+        for entry in self.tree.drain(index + 1..index + 1 + children) {
+            self.marked.remove(&entry.relative);
+        }
     }
 
     fn add_entries(&mut self, parent: &Path, entries: Vec<Entry>) -> Result<(), Issue> {
@@ -336,6 +352,7 @@ impl Workspace {
             self.files.reset(self.project_id());
         }
         self.files.focused = true;
+        self.files.marked.clear();
         self.files.selected = Some(relative.clone());
         self.files.preview = Some(relative.clone());
         self.files.document = None;
@@ -379,7 +396,14 @@ impl Workspace {
                             let content = if job.preview {
                                 read_text(&job.root, &job.relative).map(Content::Text)
                             } else {
-                                list_folder(&job.root, &job.relative).map(Content::Entries)
+                                list_folder(&job.root, &job.relative).map(|listing| {
+                                    let rules = job
+                                        .relative
+                                        .as_os_str()
+                                        .is_empty()
+                                        .then(|| ignore::Rules::load(&job.root));
+                                    Content::Entries(listing, rules)
+                                })
                             };
                             (job, content)
                         })
@@ -427,7 +451,10 @@ impl Workspace {
         self.files.pending = None;
         match result {
             Ok(Content::Text(doc)) => self.files.document = Some(doc),
-            Ok(Content::Entries(listing)) => {
+            Ok(Content::Entries(listing, rules)) => {
+                if let Some(rules) = rules {
+                    self.files.rules = rules;
+                }
                 let empty = listing.entries.is_empty();
                 if let Err(issue) = self.files.add_entries(&job.relative, listing.entries) {
                     self.show(issue.message(self), cx);
@@ -465,6 +492,7 @@ impl Workspace {
             return;
         };
         self.reset_input();
+        self.files.marked.clear();
         self.files.selected = Some(relative.to_owned());
         self.files.focused = true;
         let entry = &self.files.tree[index];
@@ -481,8 +509,11 @@ impl Workspace {
     }
 
     fn copy_relative(&mut self, path: &Path, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
-        self.show(self.t("已复制相对路径", "Relative path copied"), cx);
+        self.copy_file_text(
+            paths::relative(path),
+            self.t("已复制相对路径", "Relative path copied"),
+            cx,
+        );
     }
 
     fn tree_row(&self, entry: &Entry, p: Theme, cx: &Context<Self>) -> Div {
@@ -491,7 +522,11 @@ impl Workspace {
         let rename = path.clone();
         let depth = path.components().count().saturating_sub(1).min(10);
         let mark = self.git.mark(&path);
-        let selected = self.files.selected.as_ref() == Some(&path);
+        let selected =
+            self.files.selected.as_ref() == Some(&path) || self.files.marked.contains(&path);
+        let context = path.clone();
+        let folder = entry.folder;
+        let dim = self.dim_entry(entry);
         let unsaved = self.files.unsaved_below(&path);
         let pending = self.files.pending.as_ref() == Some(&path);
         let item = row()
@@ -503,8 +538,20 @@ impl Workspace {
             .pr(px(8.))
             .gap(px(6.))
             .cursor_pointer()
-            .when(selected, |d| d.bg(rgb(p.active)))
-            .hover(move |d| d.bg(rgb(p.hover)))
+            .when(selected, |d| {
+                d.bg(rgb(p.active)).border_l_2().border_color(rgb(p.accent))
+            })
+            .when(dim, |d| d.opacity(if selected { 0.75 } else { 0.45 }))
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(move |ui, e: &gpui::MouseDownEvent, w, cx| {
+                    cx.stop_propagation();
+                    w.focus(&ui.focus, cx);
+                    ui.open_file_menu(Some(context.clone()), folder, e.position, cx);
+                }),
+            )
+            .hover(move |d| d.bg(rgb(p.hover)).opacity(if dim { 0.75 } else { 1. }))
             .child(row().w(px(14.)).flex_none().when(entry.folder, |d| {
                 let arrow = if entry.expanded { DOWN } else { CHEVRON };
                 d.child(icon(arrow, 14., p.muted))
@@ -537,7 +584,15 @@ impl Workspace {
                     })),
             )
             .when_some(mark, |d, m| d.child(icons::git_badge(m, self, p)))
-            .on_click(cx.listener(move |ui, _, _, cx| ui.choose_entry(&path, cx)));
+            .on_click(cx.listener(move |ui, e: &gpui::ClickEvent, w, cx| {
+                w.focus(&ui.focus, cx);
+                let m = e.modifiers();
+                if m.control || m.shift {
+                    ui.mark_file(&path, m.control, m.shift, cx);
+                } else {
+                    ui.choose_entry(&path, cx);
+                }
+            }));
         row().w_full().h(px(27.)).child(item)
     }
 
@@ -729,27 +784,55 @@ impl Workspace {
         if let Some(doc) = self.files.document.as_ref() {
             return panel.child(self.preview_lines(doc, p, cx));
         }
+        let tree = col()
+            .flex_1()
+            .min_h_0()
+            .when(self.files.preview.is_none(), |tree| {
+                tree.on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(|ui, _, window, cx| {
+                        if !ui.files.writing {
+                            window.focus(&ui.focus, cx);
+                            ui.reset_input();
+                            ui.files.selected = None;
+                            ui.files.marked.clear();
+                            ui.files.focused = true;
+                            cx.notify();
+                        }
+                    }),
+                )
+                .on_mouse_down(
+                    gpui::MouseButton::Right,
+                    cx.listener(|ui, e: &gpui::MouseDownEvent, w, cx| {
+                        cx.stop_propagation();
+                        w.focus(&ui.focus, cx);
+                        ui.open_file_menu(None, true, e.position, cx);
+                    }),
+                )
+            });
         if self.files.tree.is_empty() || self.files.preview.is_some() {
             let msg = if self.files.pending.is_some() {
                 self.t("正在读取…", "Loading…")
             } else {
                 self.t("没有可显示的条目", "No visible entries")
             };
-            return panel.child(text(msg, 13., p.sub).p(px(14.)));
+            return panel.child(tree.child(text(msg, 13., p.sub).p(px(14.))));
         }
         panel.child(
-            uniform_list(
-                "file-tree",
-                self.files.tree.len(),
-                cx.processor(move |ui, range: Range<usize>, _, cx| {
-                    range
-                        .filter_map(|i| ui.files.tree.get(i).map(|e| ui.tree_row(e, p, cx)))
-                        .collect()
-                }),
-            )
-            .track_scroll(&self.files.tree_scroll)
-            .flex_1()
-            .min_h_0(),
+            tree.child(
+                uniform_list(
+                    "file-tree",
+                    self.files.tree.len(),
+                    cx.processor(move |ui, range: Range<usize>, _, cx| {
+                        range
+                            .filter_map(|i| ui.files.tree.get(i).map(|e| ui.tree_row(e, p, cx)))
+                            .collect()
+                    }),
+                )
+                .track_scroll(&self.files.tree_scroll)
+                .flex_1()
+                .min_h_0(),
+            ),
         )
     }
 }

@@ -1,5 +1,7 @@
 //! 标签只显示会话标题；运行时信息放在悬浮提示中，操作按右击的标签 ID 分发。
 mod close;
+mod hover;
+pub(crate) use hover::Hover;
 mod menu;
 mod panes;
 pub(crate) use menu::TabMenu;
@@ -112,27 +114,9 @@ impl Workspace {
             .id(("tab", id))
             .group("terminal-tab")
             .when(self.prefs.appearance.terminal.tab_hover, |el| {
-                let project = self.prefs.project(tab.project);
-                let tool = tab
-                    .ssh
-                    .as_ref()
-                    .map_or(self.prefs.tool_label(tab.tool), |h| h.name.as_str());
-                let provider = tab
-                    .provider
-                    .as_ref()
-                    .map(|s| format!(" · {s}"))
-                    .unwrap_or_default();
-                let resume = if tab.resumed {
-                    self.t(" · 续聊", " · Resume")
-                } else {
-                    ""
-                };
-                let path = project
-                    .map(|p| p.path.display().to_string())
-                    .unwrap_or_default();
-                el.tooltip(p.tip(format!(
-                    "{title}  ·  {tool} #{id}{provider}{resume}\n{path}"
-                )))
+                el.on_hover(
+                    cx.listener(move |ui, inside, _, cx| ui.hover_tab(id, *inside, false, cx)),
+                )
             })
             .flex_none()
             .h(px(28.))
@@ -186,6 +170,12 @@ impl Workspace {
                     .hover(move |s| s.bg(rgb(mix(bg, fg, 20))))
                     .child(icon(CROSS, 13., mix(bg, fg, 65)))
                     .tooltip(p.tip(self.t("关闭会话", "Close session")))
+                    .on_hover(cx.listener(move |ui, inside, _, cx| {
+                        if *inside {
+                            ui.tab_hover = Default::default();
+                            cx.notify();
+                        }
+                    }))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |ui, _, _, cx| {
                         cx.stop_propagation();
@@ -207,6 +197,7 @@ impl Workspace {
                 }),
             )
             .on_click(cx.listener(move |ui, e: &ClickEvent, _, cx| {
+                ui.tab_hover = Default::default();
                 ui.select_tab(id, cx);
                 if e.click_count() == 2
                     && let Some(tab) = ui.tab(id)

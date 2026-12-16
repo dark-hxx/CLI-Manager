@@ -142,6 +142,8 @@ impl EventListener for Bridge {
 }
 
 pub struct Session {
+    pub(crate) id: uuid::Uuid,
+    pub(crate) cwd: std::path::PathBuf,
     pub term: Arc<FairMutex<Term<Bridge>>>,
     signals: Arc<Signals>,
     tx: EventLoopSender,
@@ -342,6 +344,8 @@ impl Session {
         });
         Ok((
             Self {
+                id: uuid::Uuid::new_v4(),
+                cwd: path.to_owned(),
                 term,
                 tx,
                 signals,

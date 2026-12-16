@@ -24,6 +24,7 @@ pub enum Page {
 }
 
 pub enum Confirm {
+    Trash(crate::files::Selection),
     Quit,
     Remove(u64),
     RemoveProvider(u64),
@@ -43,6 +44,7 @@ pub enum Process {
 
 pub struct Tab {
     pub id: u64,
+    pub shell_label: String,
     pub title: Option<String>,
     pub project: u64,
     pub provider: Option<String>,
@@ -175,6 +177,7 @@ pub struct Workspace {
     pub cursor: Option<Bounds<Pixels>>,
     pub selecting: Option<u64>,
     pub tab_scroll: ScrollHandle,
+    pub(crate) tab_hover: crate::terminal_tabs::Hover,
     pub project_scroll: ScrollHandle,
     pub branch: Option<String>,
     pub picking: bool,
@@ -277,6 +280,7 @@ impl Workspace {
             find: None,
             selecting: None,
             tab_scroll: ScrollHandle::new(),
+            tab_hover: Default::default(),
             project_scroll: ScrollHandle::new(),
             branch: None,
             picking: false,
@@ -425,6 +429,7 @@ impl Workspace {
             && self.current().is_some_and(|l| l.visible(id))
     }
     pub fn reset_input(&mut self) {
+        self.tab_hover = Default::default();
         self.preedit.clear();
         self.find = None;
         self.menu = None;
@@ -759,6 +764,7 @@ impl Workspace {
         self.next += 1;
         self.tabs.push(Tab {
             id,
+            shell_label: String::new(),
             title: None,
             project,
             provider: None,
@@ -836,6 +842,12 @@ impl Workspace {
         // Capture the target now, never retarget a running child when the binding changes.
         if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
             tab.provider = None;
+            let shell = if tool.is_shell() || tool == Tool::Ssh {
+                tool
+            } else {
+                item.shell_or(self.prefs.shell)
+            };
+            tab.shell_label = self.prefs.tool_label(shell).to_owned();
         }
         let provider_name = profile.map(|p| p.name.clone());
         let mut provider =
@@ -1070,11 +1082,15 @@ impl Workspace {
     }
     pub fn answer(&mut self, yes: bool, window: &mut Window, cx: &mut Context<Self>) {
         let action = self.confirm.take();
+        if matches!(action, Some(Confirm::Trash(_))) {
+            self.files.restore_tree_focus();
+        }
         cx.notify();
         if !yes {
             return;
         }
         match action {
+            Some(Confirm::Trash(selection)) => self.trash_files(selection, cx),
             Some(Confirm::Quit) => {
                 self.agents.shutdown();
                 window.remove_window()

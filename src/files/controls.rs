@@ -11,8 +11,8 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-const NEW_FILE: &str = "M13 2H5v20h14V8z M13 2v6h6 M8 14h8 M12 10v8";
-const NEW_FOLDER: &str = "M3 5h6l2 3h10v12H3z M8 14h8 M12 10v8";
+pub(super) const NEW_FILE: &str = "M13 2H5v20h14V8z M13 2v6h6 M8 14h8 M12 10v8";
+pub(super) const NEW_FOLDER: &str = "M3 5h6l2 3h10v12H3z M8 14h8 M12 10v8";
 
 pub(super) struct FileEdit {
     pub(super) action: Action,
@@ -82,7 +82,7 @@ impl Files {
 }
 
 impl Workspace {
-    fn in_files(&self) -> bool {
+    pub(super) fn in_files(&self) -> bool {
         self.page == Page::Desk
             && !self.prefs.workspace_layout.panel_hidden
             && self.prefs.panel == Some(Panel::Files)
@@ -90,7 +90,7 @@ impl Workspace {
             && self.project_id() == self.files.project
     }
 
-    fn file_job(&mut self, relative: PathBuf) -> Option<Request> {
+    pub(super) fn file_job(&mut self, relative: PathBuf) -> Option<Request> {
         let project = self.project_id()?;
         let root = self.project_dir()?.to_owned();
         self.files.serial += 1;
@@ -108,7 +108,7 @@ impl Workspace {
             return;
         }
         if let Action::Rename(path) = &action
-            && self.files.unsaved_below(path)
+            && self.file_in_use(path)
         {
             self.show(Issue::Unsaved.message(self), cx);
             return;
@@ -120,6 +120,7 @@ impl Workspace {
             return;
         };
         let search = matches!(action, Action::Search);
+        self.files.marked.clear();
         let line = match &action {
             Action::Rename(path) => {
                 self.files.selected = Some(path.clone());
@@ -383,10 +384,13 @@ impl Workspace {
                 "f" if m.alt || (m.control && !m.shift) => {
                     self.begin_file_action(Action::Search, cx)
                 }
-                "f2" if let Some(path) = self.files.selected.clone() => {
+                "f2" if self.files.marked.len() <= 1
+                    && let Some(path) = self.files.selected.clone() =>
+                {
                     self.begin_file_action(Action::Rename(path), cx)
                 }
                 _ if self.files.preview.is_some() => return !(m.control && m.shift),
+                _ if self.tree_command_key(key, cx) => {}
                 "enter" if let Some(path) = self.files.selected.clone() => {
                     self.choose_entry(&path, cx)
                 }
@@ -402,6 +406,7 @@ impl Workspace {
                         "up" => old.unwrap_or_default().saturating_sub(1),
                         _ => old.map_or(0, |i| (i + 1).min(last)),
                     };
+                    self.files.marked.clear();
                     self.files.selected = Some(self.files.tree[index].relative.clone());
                     self.files
                         .tree_scroll
@@ -456,6 +461,7 @@ impl Workspace {
                         window.focus(&ui.focus, cx);
                         ui.reset_input();
                         ui.files.selected = None;
+                        ui.files.marked.clear();
                         ui.files.focused = true;
                         cx.notify();
                     })),
@@ -588,6 +594,9 @@ impl Workspace {
                                     let edit = ui.files.editor.as_ref()?;
                                     let entry = edit.result(i)?;
                                     let path = entry.relative.clone();
+                                    let context = path.clone();
+                                    let folder = entry.folder;
+                                    let dim = ui.dim_entry(entry);
                                     let label = path.display().to_string();
                                     let item = row()
                                         .id(format!("result:{label}"))
@@ -596,7 +605,31 @@ impl Workspace {
                                         .px(px(11.))
                                         .cursor_pointer()
                                         .when(edit.highlighted == i, |el| el.bg(rgb(p.active)))
-                                        .hover(move |s| s.bg(rgb(p.hover)))
+                                        .when(dim, |el| {
+                                            el.opacity(if edit.highlighted == i {
+                                                0.75
+                                            } else {
+                                                0.45
+                                            })
+                                        })
+                                        .on_mouse_down(
+                                            gpui::MouseButton::Right,
+                                            cx.listener(
+                                                move |ui, e: &gpui::MouseDownEvent, w, cx| {
+                                                    cx.stop_propagation();
+                                                    w.focus(&ui.focus, cx);
+                                                    ui.open_file_menu(
+                                                        Some(context.clone()),
+                                                        folder,
+                                                        e.position,
+                                                        cx,
+                                                    );
+                                                },
+                                            ),
+                                        )
+                                        .hover(move |s| {
+                                            s.bg(rgb(p.hover)).opacity(if dim { 0.75 } else { 1. })
+                                        })
                                         .child(icons::entry_icon(entry, p.light_surface(), p))
                                         .child(
                                             col()

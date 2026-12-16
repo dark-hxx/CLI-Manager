@@ -404,6 +404,11 @@ impl Workspace {
 impl Workspace {
     fn confirmation(&self, action: &Confirm, p: Theme, cx: &Context<Self>) -> Div {
         let (title, body, verb) = match action {
+            Confirm::Trash(selection) => (
+                self.t("移到回收站？","Move to Recycle Bin?"),
+                selection.description(self),
+                self.t("移到回收站","Move to Recycle Bin"),
+            ),
             Confirm::Quit if self.files.has_unsaved(None) => (
                 self.t("仍有文件未保存","Unsaved files"),
                 self.t("退出会丢弃所有未保存的文件草稿，并关闭活动终端。","Quitting discards unsaved file edits and closes running terminals.").to_owned(),
@@ -688,12 +693,15 @@ impl Render for Workspace {
                 },
             )
             .children(self.hook_toast(p, cx))
+            .children(self.tab_hover_card(cx))
             .when_some(overlay, |el, overlay| el.child(overlay))
             .when_some(self.menu.as_ref(), |el, menu| {
                 if let Some(cursor) = menu.layout {
                     el.child(self.layout_menu(cursor, p, viewport, cx))
                 } else if let Some(tab) = &menu.tab {
                     el.child(self.tab_menu(tab, menu.position, p, window.viewport_size(), cx))
+                } else if let Some(files) = &menu.files {
+                    el.child(self.file_menu(files, menu.position, p, window.viewport_size(), cx))
                 } else {
                     el.child(self.context_menu(
                         menu,

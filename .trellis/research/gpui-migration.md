@@ -2,6 +2,10 @@
 
 ## 当前结论
 
+**2026-12-16 · 用户补图：终端回滚、标签详情与文件右键（TEMP）**。对照 CLI-Manager 的 37cc08a3、TerminalTabHoverCard、useTerminalTabHoverCard 和 terminalTabsModel：[回滚](../../src/surface/scrollbar.rs)要用可命中的轨道与跨边界释放，不能只绘制偏移；在分屏中用非焦点窗格测试，不能把拖动转成文字选择。[悬停卡](../../src/terminal_tabs/hover.rs)需要允许从标签移入卡片，复制完整值，不复制缩略文字；手动关联历史只供阅读。
+
+FileExplorerSidebar、PathCopyMenu 与 7acd79f4、c1163a2d、1b39e584：区分右键行、批选集与空白根，菜单不能被文件视口裁掉。「忽略」只影响显示，不写 .gitignore。FarDock 的[批量操作](../../src/files/transfer.rs)目前限本地同项目、拒绝覆盖、仅请求回收，不等同于原版的系统文件剪贴板与覆盖流程。[验证边界](../../verification.md)。
+
 **2026-12-16 · 终端工作区（TEMP）**：对照 CLI-Manager 的 PaneTabBar、SortableTerminalTabs、WorkspaceLayoutMenu、useTerminalTabsController、useTerminalInput、terminalClipboardRead、clipboard_image 及 0e29c79f、f81d31be。布局入口在标题栏，右上角眼睛是回答预览，不是天气开关。GPUI Windows 的 CF_DIB 已转为 BMP，单取 `ClipboardItem::text()` 会丢截图。Codex 0.178.0 在 ConPTY 下对初始化时间、引号和连续输入敏感，不能用普通 Shell 的路径拼接代替多附件。实测范围和保留差异见[验收](../../verification.md)，行为约束见[终端约定](../spec/backend/terminal-contracts.md)。
 
 **2026-12-16 · 原生供应商配置**：CLI-Manager 的 `service/runtime.rs::materialize_codex_profile` 复用 `service/global/materialize.rs::materialize_codex_config`；9115a5e5 与 ffa4989f 区分来源设置和目标 Home 的本地状态。旧 FarDock 将原生文档缩成模型选项，再按 Windows 命令行规则拒绝整份文档，合法的 MCP 工具表甚至无法保存。当前按[启动约定](../spec/backend/terminal-contracts.md)区分源文档、合并结果和进程临时文件；不使用真实全局配置作为写入目标。见[验证](../../verification.md)。

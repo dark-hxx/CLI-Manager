@@ -76,6 +76,15 @@ impl Drop for GitPanel {
 }
 
 impl GitPanel {
+    fn file_change(&self, path: &Path) -> Option<&Change> {
+        self.status()?.items.iter().find_map(|item| match item {
+            reader::Item::File(c) if c.path == path && c.group != Group::Untracked => Some(c),
+            _ => None,
+        })
+    }
+    pub(crate) fn can_diff(&self, path: &Path) -> bool {
+        self.file_change(path).is_some()
+    }
     pub(crate) fn reviewing(&self) -> bool {
         self.commit.is_some() || (self.edit.is_some() && !self.updating)
     }
@@ -103,6 +112,21 @@ impl GitPanel {
 }
 
 impl Workspace {
+    pub(crate) fn open_file_diff(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let Some(change) = self.git.file_change(path).cloned() else {
+            self.show(
+                self.t("变更已失效，请刷新", "Change unavailable. Refresh first."),
+                cx,
+            );
+            return;
+        };
+        self.navigate(crate::workspace::Page::Desk, cx);
+        self.prefs.panel = Some(crate::model::Panel::Git);
+        self.prefs.workspace_layout.panel_hidden = false;
+        self.preferences.stats_beside_git = false;
+        self.save();
+        self.view_change(change, cx);
+    }
     pub(crate) fn load_git(&mut self, cx: &mut Context<Self>) {
         self.git = GitPanel::default();
         cx.notify();

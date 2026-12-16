@@ -251,6 +251,8 @@ pub struct Settings {
     pub extensions: crate::extensions::Library,
     pub panel: Option<Panel>,
     pub(crate) workspace_layout: WorkspaceLayout,
+    #[serde(skip_serializing_if = "crate::files::ignore::Ignored::is_empty")]
+    pub(crate) file_ignored: crate::files::ignore::Ignored,
     pub left_width: u16,
     pub right_width: u16,
     sequence: u64,
@@ -286,6 +288,7 @@ impl Default for Settings {
             extensions: Default::default(),
             panel: None,
             workspace_layout: Default::default(),
+            file_ignored: Default::default(),
             left_width: 288,
             right_width: 330,
             last: None,
@@ -657,6 +660,7 @@ impl Settings {
         self.order.retain(|&item| item != id);
         self.history.retain(|entry| entry.project != id);
         self.templates.retain(|t| t.project != Some(id));
+        self.file_ignored.remove(id);
         if self.last == Some(id) {
             self.last = self.projects.first().map(|p| p.id);
         }

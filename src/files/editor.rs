@@ -107,7 +107,9 @@ impl Files {
     }
     pub(super) fn unsaved_below(&self, path: &Path) -> bool {
         self.drafts.iter().any(|(key, d)| {
-            Some(key.project) == self.project && key.path.starts_with(path) && d.buffer.dirty()
+            Some(key.project) == self.project
+                && key.path.starts_with(path)
+                && (d.saving || d.buffer.dirty())
         })
     }
     pub(super) fn current_draft(&self) -> Option<&Draft> {
@@ -129,6 +131,15 @@ impl Files {
 }
 
 impl Workspace {
+    pub(super) fn file_in_use(&self, path: &Path) -> bool {
+        let Some(root) = self.project_dir() else {
+            return true;
+        };
+        let target = root.join(path);
+        self.files.drafts.iter().any(|(key, d)| {
+            (d.saving || d.buffer.dirty()) && key.root.join(&key.path).starts_with(&target)
+        })
+    }
     pub(super) fn draft_link(&self, p: Theme, cx: &Context<Self>) -> Option<Div> {
         // The disk entry may no longer exist. Keep a way to recover its in-memory edits.
         let paths: Vec<_> = self

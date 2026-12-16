@@ -25,7 +25,7 @@ fn mouse_tab_back(button: MouseButton, tabs: usize) -> Option<bool> {
     }
 }
 
-fn ai_path(relative: &Path, folder: bool) -> Option<String> {
+pub(crate) fn ai_path(relative: &Path, folder: bool) -> Option<String> {
     if relative
         .components()
         .any(|c| !matches!(c, std::path::Component::Normal(_)))
