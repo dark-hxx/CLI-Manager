@@ -188,7 +188,10 @@ impl Workspace {
         let Some(item) = self.sessions.selected() else {
             return;
         };
-        if !item.can_resume() || self.sessions.content.is_none() || self.sessions.request.is_some()
+        if !item.can_resume()
+            || !self.sessions.transcript.ready()
+            || self.sessions.request.is_some()
+            || self.history_writing()
         {
             return;
         }

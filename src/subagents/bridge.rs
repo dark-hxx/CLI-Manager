@@ -556,7 +556,7 @@ impl Workspace {
             )
             .child(
                 p.button(("hook-source", i), self.t("选择来源", "Sources"))
-                    .on_click(cx.listener(|ui, _, _, cx| ui.open_sessions(None, cx))),
+                    .on_click(cx.listener(|ui, _, _, cx| ui.open_history_sources(cx))),
             );
         let note=self.t(
             "检查结果只代表文件配置，确认后才写入。请在 CLI 中核对版本、启用与信任，再重开会话。",

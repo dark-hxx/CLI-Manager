@@ -15,6 +15,7 @@ impl Workspace {
                 .map(|p| p.name.clone())
                 .unwrap_or_else(|| self.t("工作台", "Workspace").into()),
             Page::Settings => self.t("设置", "Settings").into(),
+            Page::Sessions => self.t("会话历史", "Session history").into(),
             Page::History => {
                 let title = self.t("启动记录", "Recent launches");
                 self.history_filter
@@ -404,6 +405,11 @@ impl Workspace {
 impl Workspace {
     fn confirmation(&self, action: &Confirm, p: Theme, cx: &Context<Self>) -> Div {
         let (title, body, verb) = match action {
+            Confirm::ArchiveSessions(ids) => (
+                self.t("从历史目录移除会话？","Remove sessions from history?"),
+                self.history_archive_summary(ids),
+                self.t("备份并移除","Back up and remove"),
+            ),
             Confirm::Trash(selection) => (
                 self.t("移到回收站？","Move to Recycle Bin?"),
                 selection.description(self),
@@ -538,12 +544,14 @@ impl Render for Workspace {
                     ui.slider_end(cx);
                 }
                 ui.resize_dock(e, cx);
+                ui.resize_sessions(e, cx);
             }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|ui, _, _, cx| {
                     ui.slider_end(cx);
                     ui.finish_resize(cx);
+                    ui.finish_sessions_resize(cx);
                 }),
             )
             .on_mouse_up_out(
@@ -551,6 +559,7 @@ impl Render for Workspace {
                 cx.listener(|ui, _, _, cx| {
                     ui.slider_end(cx);
                     ui.finish_resize(cx);
+                    ui.finish_sessions_resize(cx);
                 }),
             )
             .on_key_down(cx.listener(Self::key_down))
@@ -590,6 +599,9 @@ impl Render for Workspace {
                 .desk(p, side == 0., widths.terminal, cx)
                 .into_any_element(),
             Page::History => self.recent(p, cx).into_any_element(),
+            Page::Sessions => self
+                .history_workspace(p, widths.terminal, window.viewport_size().height, cx)
+                .into_any_element(),
             Page::Settings => self
                 .settings(
                     p,

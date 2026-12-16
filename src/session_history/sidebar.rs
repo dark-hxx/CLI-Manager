@@ -1,0 +1,561 @@
+use super::*;
+use crate::{editor::tool_icon, style::*};
+use gpui::{
+    ClickEvent, Div, FontWeight, ListAlignment, MouseButton, MouseDownEvent, div, list, px, rgb,
+};
+
+#[derive(Clone, Copy)]
+pub(super) enum Row {
+    Group(&'static str),
+    Session { id: u64, index: usize, child: bool },
+}
+
+impl Row {
+    pub(super) fn id(&self) -> Option<u64> {
+        match self {
+            Self::Group(_) => None,
+            Self::Session { id, .. } => Some(*id),
+        }
+    }
+}
+
+struct Calendar {
+    today: String,
+    yesterday: String,
+    monday: String,
+}
+
+impl Calendar {
+    fn new(day: jiff::civil::Date) -> Self {
+        let monday = day
+            .checked_sub(jiff::Span::new().days(i64::from(day.weekday().to_monday_zero_offset())))
+            .unwrap_or(day);
+        Self {
+            today: day.to_string(),
+            yesterday: day.yesterday().unwrap_or(day).to_string(),
+            monday: monday.to_string(),
+        }
+    }
+    fn group(&self, date: &str) -> usize {
+        let Some(day) = date.get(..10) else { return 4 };
+        if day >= self.today.as_str() {
+            0
+        } else if day == self.yesterday {
+            1
+        } else if day >= self.monday.as_str() {
+            2
+        } else if day.get(..7) == self.today.get(..7) {
+            3
+        } else {
+            4
+        }
+    }
+}
+
+impl Workspace {
+    pub(super) fn history_title(&self, e: &Entry) -> String {
+        self.prefs
+            .history_notes
+            .get(&e.id)
+            .filter(|m| !m.alias.is_empty())
+            .map(|m| m.alias.clone())
+            .unwrap_or_else(|| {
+                if e.title.is_empty() {
+                    self.t("本地会话", "Local session").into()
+                } else {
+                    e.title.clone()
+                }
+            })
+    }
+
+    fn history_match(&self, e: &Entry, query: &str) -> bool {
+        let s = &self.sessions;
+        let note = self.prefs.history_notes.get(&e.id);
+        if !self.in_history_scope(e) || s.favorites && !note.is_some_and(|m| m.favorite) {
+            return false;
+        }
+        query.is_empty()
+            || s.hits.contains_key(&e.id)
+            || e.title.to_lowercase().contains(query)
+            || e.native_id
+                .as_ref()
+                .is_some_and(|id| id.to_lowercase().contains(query))
+            || note.is_some_and(|m| {
+                m.alias.to_lowercase().contains(query)
+                    || m.tags.iter().any(|t| t.to_lowercase().contains(query))
+            })
+    }
+
+    pub(super) fn rebuild_history_rows(&mut self) {
+        let s = &self.sessions;
+        let query = s.global.query.trim().to_lowercase();
+        let calendar = Calendar::new(jiff::Zoned::now().date());
+        let headings = [
+            self.t("今天", "Today"),
+            self.t("昨天", "Yesterday"),
+            self.t("本周", "This Week"),
+            self.t("本月", "This Month"),
+            self.t("更早", "Earlier"),
+        ];
+        let mut children = HashMap::<u64, Vec<(usize, &Entry)>>::new();
+        for (i, e) in s.index.related.iter().enumerate() {
+            if let Some(root) = e.root_id
+                && self.history_match(e, &query)
+            {
+                children.entry(root).or_default().push((i, e));
+            }
+        }
+        let mut rows = Vec::new();
+        let mut last = None;
+        for (index, e) in s.index.entries.iter().enumerate() {
+            let matched = self.history_match(e, &query);
+            let related = children.get(&e.id);
+            if !matched && related.is_none() {
+                continue;
+            }
+            let group = calendar.group(&e.when);
+            if last != Some(group) {
+                rows.push(Row::Group(headings[group]));
+                last = Some(group);
+            }
+            if matched {
+                rows.push(Row::Session {
+                    id: e.id,
+                    index,
+                    child: false,
+                });
+            }
+            if let Some(items) = related
+                && (!matched || !query.is_empty() || s.favorites || s.expanded.contains(&e.id))
+            {
+                rows.extend(items.iter().map(|(index, child)| Row::Session {
+                    id: child.id,
+                    index: *index,
+                    child: true,
+                }));
+            }
+        }
+        let s = &mut self.sessions;
+        let visible: HashSet<_> = rows.iter().filter_map(Row::id).collect();
+        s.checked.retain(|id| visible.contains(id));
+        s.list = Some(ListState::new(rows.len(), ListAlignment::Top, px(220.)));
+        s.rows = rows;
+    }
+
+    pub(super) fn history_sidebar(&self, width: f32, p: Theme, cx: &Context<Self>) -> Div {
+        let s = &self.sessions;
+        let header = col()
+            .flex_none()
+            .p(px(12.))
+            .gap(px(8.))
+            .child(
+                row()
+                    .gap(px(7.))
+                    .child(
+                        row()
+                            .id("history-cli")
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(38.))
+                            .px(px(12.))
+                            .gap(px(9.))
+                            .rounded(px(11.))
+                            .bg(rgb(p.bg))
+                            .border_1()
+                            .border_color(rgb(p.line))
+                            .cursor_pointer()
+                            .hover(move |d| d.bg(rgb(p.hover)))
+                            .when_some(s.tool, |r, tool| r.child(tool_icon(tool, p)))
+                            .child(
+                                text(self.history_tool_name(s.tool), 13., p.text)
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate(),
+                            )
+                            .child(icon(DOWN, 13., p.sub))
+                            .on_click(cx.listener(|ui, e: &ClickEvent, _, cx| {
+                                ui.pick_history(Picker::Tool, e.position(), cx)
+                            })),
+                    )
+                    .child(
+                        p.icon_button("history-refresh", REFRESH)
+                            .rounded_lg()
+                            .bg(rgb(p.active))
+                            .tooltip(p.tip(self.t("刷新索引  F5", "Refresh index  F5")))
+                            .on_click(cx.listener(|ui, _, _, cx| ui.refresh_sessions(cx))),
+                    )
+                    .child(
+                        p.icon_button("history-settings", GEAR)
+                            .rounded_lg()
+                            .bg(rgb(p.active))
+                            .tooltip(p.tip(self.t("管理历史来源", "Manage sources")))
+                            .on_click(cx.listener(|ui, _, _, cx| ui.open_history_sources(cx))),
+                    )
+                    .child(
+                        p.icon_button("history-close", CROSS)
+                            .rounded_lg()
+                            .bg(rgb(p.red))
+                            .tooltip(p.tip(self.t("关闭会话历史  Esc", "Close history  Esc")))
+                            .on_click(cx.listener(|ui, _, _, cx| ui.navigate(Page::Desk, cx))),
+                    ),
+            )
+            .child(self.history_field(
+                Field::Global,
+                self.t(
+                    "全局搜索（标题/消息/标签/ID）",
+                    "Find title, messages, tags, ID",
+                ),
+                p,
+                cx,
+            ))
+            .when_some(s.progress, |el, (done, total)| {
+                el.child(text(
+                    format!(
+                        "{} {done}/{total}",
+                        self.t("正在建立历史索引", "Indexing sessions")
+                    ),
+                    11.,
+                    p.sub,
+                ))
+            })
+            .when(s.searching.is_some(), |el| {
+                el.child(text(
+                    self.t("正在搜索消息…", "Searching messages…"),
+                    11.,
+                    p.sub,
+                ))
+            })
+            .when(
+                s.partial
+                    || s.index
+                        .stats
+                        .iter()
+                        .any(|i| i.unavailable || i.skipped > 0 || i.limited),
+                |el| {
+                    el.child(text(
+                        self.t(
+                            "部分记录不可用或读取受限",
+                            "Some records are unavailable or limited",
+                        ),
+                        11.,
+                        p.accent,
+                    ))
+                },
+            )
+            .child(
+                row()
+                    .id("history-project")
+                    .h(px(35.))
+                    .gap(px(6.))
+                    .rounded(px(11.))
+                    .px(px(12.))
+                    .bg(rgb(p.bg))
+                    .border_1()
+                    .border_color(rgb(p.line))
+                    .cursor_pointer()
+                    .hover(move |d| d.bg(rgb(p.hover)))
+                    .child(icon(FOLDER, 13., p.sub))
+                    .child(text(self.t("项目来源", "Project"), 11., p.sub).flex_none())
+                    .child(
+                        text(
+                            s.project
+                                .and_then(|id| self.prefs.project(id))
+                                .map_or(self.t("全部项目", "All projects"), |p| {
+                                    p.name.as_str()
+                                }),
+                            13.,
+                            p.text,
+                        )
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .flex_1()
+                        .min_w_0()
+                        .truncate(),
+                    )
+                    .child(icon(DOWN, 13., p.sub))
+                    .on_click(cx.listener(|ui, e: &ClickEvent, _, cx| {
+                        ui.pick_history(Picker::Project, e.position(), cx)
+                    })),
+            )
+            .child(self.history_selection_bar(p, cx));
+        let mut body = col()
+            .w(px(width))
+            .h_full()
+            .flex_none()
+            .min_h_0()
+            .bg(rgb(p.rail))
+            .child(header);
+        if let Some(scroll) = &s.list
+            && !s.rows.is_empty()
+        {
+            let cards = list(
+                scroll.clone(),
+                cx.processor(move |ui, index: usize, _, cx| {
+                    match ui.sessions.rows.get(index).copied() {
+                        Some(Row::Group(title)) => text(title, 12., p.sub)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .h(px(30.))
+                            .px(px(12.))
+                            .pt(px(6.))
+                            .bg(rgb(p.rail))
+                            .into_any_element(),
+                        Some(Row::Session { index, child, .. }) => {
+                            let entries = if child {
+                                &ui.sessions.index.related
+                            } else {
+                                &ui.sessions.index.entries
+                            };
+                            entries
+                                .get(index)
+                                .map(|e| ui.history_card(e, child, p, cx))
+                                .unwrap_or_else(div)
+                                .into_any_element()
+                        }
+                        None => div().into_any_element(),
+                    }
+                }),
+            )
+            .flex_1()
+            .min_w_0()
+            .h_full();
+            body = body.child(scroll::pane("history-scroll", scroll.clone(), cards, p));
+        } else if s.progress.is_none() && s.searching.is_none() {
+            body = body.child(
+                text(
+                    if self.prefs.session_sources.empty() {
+                        self.t("尚未启用历史来源", "No sources enabled")
+                    } else {
+                        self.t("没有匹配的会话", "No matching sessions")
+                    },
+                    12.,
+                    p.sub,
+                )
+                .p(px(16.)),
+            );
+        }
+        body
+    }
+
+    fn history_selection_bar(&self, p: Theme, cx: &Context<Self>) -> Div {
+        let s = &self.sessions;
+        let line = row().gap(px(5.)).justify_between();
+        if s.batch {
+            return line
+                .child(
+                    p.button("history-select-all", self.t("全选", "All"))
+                        .h(px(28.))
+                        .px(px(7.))
+                        .on_click(cx.listener(|ui, _, _, cx| ui.select_history_all(cx))),
+                )
+                .child(
+                    p.button("history-batch-action", self.t("删除", "Delete"))
+                        .text_color(rgb(p.red))
+                        .h(px(28.))
+                        .px(px(7.))
+                        .child(format!("({})", s.checked.len()))
+                        .on_click(cx.listener(|ui, _, _, cx| {
+                            ui.request_archive(ui.sessions.checked.clone(), cx)
+                        })),
+                )
+                .child(
+                    p.icon_button("history-batch-end", CROSS)
+                        .tooltip(p.tip(self.t("取消", "Cancel")))
+                        .on_click(cx.listener(|ui, _, _, cx| ui.end_history_batch(cx))),
+                );
+        }
+        line.child(
+            p.icon_button("history-favorites", FAVORITE)
+                .bg(rgb(if s.favorites { p.active } else { p.hover }))
+                .tooltip(p.tip(self.t("仅收藏", "Favorites only")))
+                .on_click(cx.listener(|ui, _, _, cx| {
+                    ui.sessions.favorites = !ui.sessions.favorites;
+                    ui.change_history_scope(cx);
+                })),
+        )
+        .child(
+            p.icon_button("history-usage", SLIDERS)
+                .bg(rgb(p.hover))
+                .tooltip(p.tip(self.t("用量与费用", "Usage and costs")))
+                .on_click(cx.listener(|ui, _, _, cx| ui.show_session_usage(true, cx))),
+        )
+        .child(div().flex_1())
+        .child(
+            p.button("history-batch", self.t("批量选择", "Select"))
+                .h(px(28.))
+                .px(px(8.))
+                .on_click(cx.listener(|ui, _, _, cx| {
+                    ui.sessions.batch = true;
+                    ui.sessions.field = None;
+                    cx.notify();
+                })),
+        )
+    }
+
+    fn history_card(&self, e: &Entry, child: bool, p: Theme, cx: &Context<Self>) -> Div {
+        let s = &self.sessions;
+        let id = e.id;
+        let active = s.selected == Some(id);
+        let checked = s.checked.contains(&id);
+        let favorite = self
+            .prefs
+            .history_notes
+            .get(&id)
+            .is_some_and(|n| n.favorite);
+        let expanded = s.expanded.contains(&id);
+        let title = self.history_title(e);
+        let mut card = col()
+            .id(("session-card", id))
+            .group("session-card")
+            .flex_1()
+            .min_w_0()
+            .px(px(9.))
+            .py(px(8.))
+            .gap(px(6.))
+            .rounded(px(if child { 8. } else { 13. }))
+            .border_1()
+            .border_color(rgb(if checked { p.accent } else { p.line }))
+            .bg(rgb(if checked {
+                p.active
+            } else if active {
+                p.hover
+            } else if child {
+                p.panel
+            } else {
+                p.bg
+            }))
+            .cursor_pointer()
+            .when(!active, |el| el.hover(move |s| s.bg(rgb(p.hover))))
+            .on_click(cx.listener(move |ui, _, _, cx| ui.select_history(id, cx)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |ui, e: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    ui.pick_history(Picker::Menu(id), e.position, cx)
+                }),
+            );
+        let heading = row()
+            .gap(px(6.))
+            .w_full()
+            .when(s.batch, |r| {
+                r.child(icon(
+                    if checked { CHECK } else { GRID },
+                    14.,
+                    if checked { p.accent } else { p.muted },
+                ))
+            })
+            .when(e.agent_count > 0, |r| {
+                r.child(
+                    p.icon_button(("expand-agents", id), if expanded { DOWN } else { CHEVRON })
+                        .size(px(18.))
+                        .on_click(cx.listener(move |ui, _, _, cx| {
+                            cx.stop_propagation();
+                            if !ui.sessions.expanded.remove(&id) {
+                                ui.sessions.expanded.insert(id);
+                            }
+                            ui.rebuild_history_rows();
+                            ui.reveal_history_row(id);
+                            cx.notify();
+                        })),
+                )
+            })
+            .child(tool_icon(e.tool, p))
+            .when(child, |r| r.child(icon(BRANCH, 12., p.sub)))
+            .child(
+                text(&title, 14., p.text)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .min_w_0()
+                    .flex_1()
+                    .truncate()
+                    .id(("session-title", id))
+                    .tooltip(p.tip(title)),
+            )
+            .when(favorite, |r| r.child(icon(FAVORITE, 12., p.accent)))
+            .when(e.agent_count > 0, |r| {
+                r.child(p.badge(format!(
+                    "{} {}",
+                    e.agent_count,
+                    self.t("个子会话", "children")
+                )))
+            })
+            .when(!s.batch, |r| {
+                r.child(
+                    p.icon_button(("archive", id), CROSS)
+                        .size(px(18.))
+                        .opacity(0.45)
+                        .group_hover("session-card", |s| s.opacity(1.))
+                        .tooltip(p.tip(self.t("删除会话", "Delete session")))
+                        .on_click(cx.listener(move |ui, _, _, cx| {
+                            cx.stop_propagation();
+                            ui.request_archive(HashSet::from([id]), cx);
+                        })),
+                )
+            });
+        let clock = "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0 M12 6v6l4 2";
+        let bubble = "M4 4h16v13H8l-4 4Z";
+        card = card.child(heading).child(
+            row()
+                .gap(px(5.))
+                .pl(px(if e.agent_count > 0 { 24. } else { 0. }))
+                .child(icon(clock, 11., p.muted))
+                .child(text(e.when.get(5..).unwrap_or(&e.when), 11., p.sub))
+                .child(icon(bubble, 11., p.muted))
+                .child(
+                    text(
+                        format!(
+                            "{}{} {}",
+                            e.message_count,
+                            if e.partial { "+" } else { "" },
+                            self.t("条消息", "messages")
+                        ),
+                        11.,
+                        p.sub,
+                    )
+                    .truncate(),
+                ),
+        );
+        if let Some(hit) = s.hits.get(&id) {
+            card = card.child(text(hit, 11., p.sub).w_full().truncate())
+        }
+        row()
+            .pl(px(8.))
+            .pr(px(3.))
+            .py(px(4.))
+            .w_full()
+            .items_stretch()
+            .when(child, |r| {
+                r.child(
+                    row()
+                        .w(px(33.))
+                        .justify_center()
+                        .child(div().w(px(1.)).my(px(-4.)).self_stretch().bg(rgb(p.line)))
+                        .child(div().w(px(10.)).h(px(1.)).bg(rgb(p.line)))
+                        .child(dot(p.muted)),
+                )
+            })
+            .child(card)
+    }
+
+    pub(super) fn reveal_history_row(&self, id: u64) {
+        if let Some(list) = &self.sessions.list
+            && let Some(index) = self.sessions.rows.iter().position(|r| r.id() == Some(id))
+        {
+            if list.viewport_bounds().size.height > px(0.) {
+                list.scroll_to_reveal_item(index);
+            } else {
+                // 首次布局前视口高为零，按像素 reveal 会把选中的卡片滚出屏幕。
+                list.scroll_to(gpui::ListOffset {
+                    item_ix: index.saturating_sub(1),
+                    offset_in_item: px(0.),
+                });
+            }
+        }
+    }
+}
+
+#[test]
+fn calendar_groups_cross_month_and_year() {
+    let days = Calendar::new(jiff::civil::date(2026, 1, 2));
+    assert_eq!(days.group("2026-01-02 09:12"), 0);
+    assert_eq!(days.group("2026-01-01 13:00"), 1);
+    assert_eq!(days.group("2025-12-31 09:45"), 2);
+    assert_eq!(days.group("2025-12-25 18:12"), 4);
+}

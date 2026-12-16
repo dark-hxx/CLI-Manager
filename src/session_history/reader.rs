@@ -1,3 +1,6 @@
+mod catalog;
+pub(super) use catalog::{catalog, search};
+
 use super::parse::{self, Conversation};
 use crate::{
     extensions::{local_metadata, local_path},
@@ -6,25 +9,26 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::hash_map::DefaultHasher,
     fs::{self, File},
-    hash::{Hash, Hasher},
-    io::{self, Read, Seek, SeekFrom},
+    io::{self, Read},
     path::{Path, PathBuf},
     time::SystemTime,
 };
 
 pub(super) const TOOLS: [Tool; 2] = [Tool::Codex, Tool::Claude];
 const MAX_VISITS: usize = 8192;
-const MAX_FILES: usize = 80;
 const HEAD: u64 = 192 * 1024;
-const PREVIEW: u64 = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Sources {
     codex: Option<PathBuf>,
     claude: Option<PathBuf>,
+    // 停用的路径单独保留。旧版只读取 codex/claude，回退时也不会继续索引停用的目录。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    disabled_codex: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    disabled_claude: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     codex_home: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -34,7 +38,8 @@ pub struct Sources {
 impl Sources {
     pub fn valid(&self) -> bool {
         TOOLS.into_iter().all(|tool| {
-            self.get(tool).is_none_or(local)
+            (self.get(tool).is_none() || self.disabled(tool).is_none())
+                && self.configured(tool).is_none_or(local)
                 && self
                     .home(tool)
                     .is_none_or(crate::model::cli_home::valid_parent)
@@ -61,10 +66,33 @@ impl Sources {
             _ => None,
         }
     }
+    fn disabled(&self, tool: Tool) -> Option<&Path> {
+        match tool {
+            Tool::Codex => self.disabled_codex.as_deref(),
+            Tool::Claude => self.disabled_claude.as_deref(),
+            _ => None,
+        }
+    }
+    pub(super) fn configured(&self, tool: Tool) -> Option<&Path> {
+        self.get(tool).or_else(|| self.disabled(tool))
+    }
+    pub(super) fn disable(&mut self, tool: Tool) {
+        match tool {
+            Tool::Codex if self.codex.is_some() => self.disabled_codex = self.codex.take(),
+            Tool::Claude if self.claude.is_some() => self.disabled_claude = self.claude.take(),
+            _ => {}
+        }
+    }
     pub(crate) fn set(&mut self, tool: Tool, path: Option<PathBuf>) {
         match tool {
-            Tool::Codex => self.codex = path,
-            Tool::Claude => self.claude = path,
+            Tool::Codex => {
+                self.codex = path;
+                self.disabled_codex = None;
+            }
+            Tool::Claude => {
+                self.claude = path;
+                self.disabled_claude = None;
+            }
             _ => {}
         }
     }
@@ -73,7 +101,7 @@ impl Sources {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Stats {
     pub unavailable: bool,
     pub skipped: usize,
@@ -81,11 +109,47 @@ pub(super) struct Stats {
     pub shown: usize,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Index {
     pub stats: [Stats; 2],
     pub entries: Vec<Entry>,
     pub related: Vec<Entry>,
+}
+
+impl Index {
+    // 仅用于首次扫描期间的只读首屏。最终索引会重新判断父链、排序与数量。
+    pub(super) fn preview(
+        entries: &[Entry],
+        tool: Option<Tool>,
+        cwd: Option<&Path>,
+    ) -> Option<Self> {
+        let mut index = Self::default();
+        for item in entries
+            .iter()
+            .filter(|item| {
+                tool.is_none_or(|tool| item.tool == tool)
+                    && cwd.is_none_or(|path| {
+                        item.cwd.as_deref().is_some_and(|p| same_directory(path, p))
+                    })
+            })
+            .take(20)
+        {
+            index.entries.push(item.clone());
+        }
+        if index.entries.is_empty() {
+            return None;
+        }
+        index
+            .entries
+            .sort_by_key(|item| std::cmp::Reverse(item.file.modified));
+        index.stats[0].shown = index
+            .entries
+            .iter()
+            .filter(|e| e.tool == Tool::Codex)
+            .count();
+        catalog::group(&mut index);
+        Some(index)
+    }
 }
 
 #[derive(Clone)]
@@ -97,7 +161,11 @@ pub(super) struct Entry {
     pub cwd: Option<PathBuf>,
     pub native_id: Option<String>,
     pub parent_id: Option<String>,
+    pub root_id: Option<u64>,
     pub agent_count: usize,
+    pub message_count: usize,
+    pub partial: bool,
+    spans: std::sync::Arc<[std::ops::Range<u64>]>,
     pub native_source: bool,
     pub(super) root: PathBuf,
     pub(super) file: Candidate,
@@ -106,6 +174,8 @@ pub(super) struct Entry {
 #[derive(Clone)]
 pub(super) struct Candidate {
     path: PathBuf,
+    // 目录枚举不逐项开文件。只有索引后的记录绑定到读取时的卷与文件 ID。
+    pub(super) file_id: Option<(u64, u64)>,
     pub(super) modified: SystemTime,
     pub(super) size: u64,
 }
@@ -186,6 +256,7 @@ fn collect(root: &Path, stats: &mut Stats, current: &impl Fn() -> bool) -> Vec<C
             {
                 found.push(Candidate {
                     path,
+                    file_id: None,
                     modified: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
                     size: meta.len(),
                 });
@@ -246,27 +317,21 @@ pub(super) fn usage_source(
 }
 
 impl Candidate {
-    fn read(&self, tool: Tool, tail: bool, current: impl Fn() -> bool) -> io::Result<Conversation> {
-        let mut file = self.open()?;
-        let max = if tail { PREVIEW } else { HEAD };
-        if tail && self.size > max {
-            file.seek(SeekFrom::End(-(max as i64)))?;
-        }
+    fn header(
+        &self,
+        file: &mut File,
+        tool: Tool,
+        current: impl Fn() -> bool,
+    ) -> io::Result<Conversation> {
         let mut bytes = Vec::new();
-        file.take(max).read_to_end(&mut bytes)?;
-        let mut slice = bytes.as_slice();
-        if self.size > max {
-            slice = if tail {
-                slice
-                    .iter()
-                    .position(|&b| b == b'\n')
-                    .map_or(&[][..], |i| &slice[i + 1..])
-            } else {
-                complete_head(slice)
-            };
-        }
+        file.take(HEAD).read_to_end(&mut bytes)?;
+        let slice = if self.size > HEAD {
+            complete_head(&bytes)
+        } else {
+            &bytes
+        };
         let mut data = parse::parse(tool, slice, current);
-        data.limited |= self.size > max;
+        data.limited |= self.size > HEAD;
         Ok(data)
     }
 
@@ -286,6 +351,11 @@ impl Candidate {
             options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
         }
         let file = options.open(&self.path)?;
+        self.verify(&file)?;
+        Ok(file)
+    }
+
+    fn verify(&self, file: &File) -> io::Result<()> {
         let meta = file.metadata()?;
         if !meta.is_file()
             || is_link(&meta)
@@ -294,11 +364,20 @@ impl Candidate {
         {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        Ok(file)
+        if let Some(expected) = self.file_id
+            && crate::files::text_buffer::identity(file)?.0 != expected
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(())
     }
 }
 
 impl Entry {
+    pub fn path(&self) -> &Path {
+        &self.file.path
+    }
+
     pub(super) fn agent_source(&self) -> Option<crate::subagents::Source> {
         if self.parent_id.is_some()
             || !crate::subagents::native_filename(
@@ -321,14 +400,11 @@ impl Entry {
         same_directory(&self.root, root)
     }
     pub(super) fn verified_header(&self, id: &str) -> Option<Conversation> {
-        self.file
-            .read(self.tool, false, || true)
-            .ok()
-            .filter(|head| {
-                head.identity.value() == Some(id)
-                    && head.cwd == self.cwd
-                    && head.parent_id.is_none()
-            })
+        let mut file = self.file.open().ok()?;
+        let head = self.file.header(&mut file, self.tool, || true).ok()?;
+        self.file.verify(&file).ok()?;
+        (head.identity.value() == Some(id) && head.cwd == self.cwd && head.parent_id.is_none())
+            .then_some(head)
     }
 }
 
@@ -347,139 +423,7 @@ pub(crate) fn same_directory(cwd: &Path, project: &Path) -> bool {
         .eq_ignore_ascii_case(plain(project).as_os_str())
 }
 
+#[cfg(test)]
 pub(super) fn scan(sources: &Sources, project: Option<&Path>, current: impl Fn() -> bool) -> Index {
-    let mut index = Index::default();
-    let zone = jiff::tz::TimeZone::system();
-    for (slot, tool) in TOOLS.into_iter().enumerate() {
-        let Some(root) = sources.get(tool) else {
-            continue;
-        };
-        let stats = &mut index.stats[slot];
-        let native_source = super::resume::native_source(tool, root, sources.home(tool));
-        let mut files = collect(root, stats, &current);
-        if files.len() > MAX_FILES {
-            stats.limited = true;
-            files.truncate(MAX_FILES);
-        }
-        for file in files {
-            if !current() {
-                return Index::default();
-            }
-            let Ok(head) = file.read(tool, false, &current) else {
-                stats.skipped += 1;
-                continue;
-            };
-            if let Some(project) = project
-                && !head
-                    .cwd
-                    .as_ref()
-                    .is_some_and(|cwd| same_directory(cwd, project))
-            {
-                continue;
-            }
-            let first = head
-                .turns
-                .iter()
-                .find(|t| t.user)
-                .or_else(|| head.turns.front());
-            if first.is_none() && head.parent_id.is_none() && (!head.limited || head.cwd.is_none())
-            {
-                if head.malformed != 0 || head.limited {
-                    stats.skipped += 1;
-                }
-                continue;
-            }
-            let title = first
-                .map(|t| {
-                    t.text
-                        .chars()
-                        .take(100)
-                        .collect::<String>()
-                        .split_whitespace()
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                })
-                .unwrap_or_default();
-            let when = jiff::Timestamp::try_from(file.modified)
-                .map(|ts| {
-                    ts.to_zoned(zone.clone())
-                        .strftime("%Y-%m-%d %H:%M")
-                        .to_string()
-                })
-                .unwrap_or_default();
-            let mut key = DefaultHasher::new();
-            tool.command().hash(&mut key);
-            file.path.hash(&mut key);
-            index.entries.push(Entry {
-                id: key.finish(),
-                tool,
-                title,
-                when,
-                root: root.to_owned(),
-                native_source,
-                parent_id: head.parent_id,
-                agent_count: 0,
-                native_id: head.identity.value().map(str::to_owned),
-                cwd: head.cwd,
-                file,
-            });
-            stats.shown += 1;
-        }
-    }
-    // 列表分组不改变用量输入，缺失、重名、循环或跨目录的父链保留为独立的只读记录。
-    let roots: Vec<_> = index
-        .entries
-        .iter()
-        .map(|e| root_session(e, &index.entries))
-        .collect();
-    for root in roots.iter().flatten() {
-        index.entries[*root].agent_count += 1;
-    }
-    let mut visible = Vec::new();
-    for (entry, root) in index.entries.into_iter().zip(roots) {
-        if root.is_some() {
-            index.related.push(entry);
-        } else {
-            visible.push(entry);
-        }
-    }
-    index.stats[0].shown -= index.related.len();
-    index.entries = visible;
-    index
-        .entries
-        .sort_by_key(|item| std::cmp::Reverse(item.file.modified));
-    index
-}
-
-fn root_session(item: &Entry, entries: &[Entry]) -> Option<usize> {
-    let mut parent = item.parent_id.as_deref()?;
-    let child_id = item.native_id.as_deref()?;
-    if !crate::subagents::native_filename(item.tool, &item.file.path, child_id)
-        || entries.iter().any(|other| {
-            other.id != item.id && other.tool == item.tool && other.native_id == item.native_id
-        })
-    {
-        return None;
-    }
-    let cwd = item.cwd.as_deref()?;
-    // 每个来源至多 80 条，无须维护另一份可变索引。
-    for _ in 0..crate::subagents::MAX_GENERATIONS {
-        let mut matches = entries.iter().enumerate().filter(|(_, entry)| {
-            entry.tool == Tool::Codex && entry.native_id.as_deref() == Some(parent)
-        });
-        let (index, entry) = matches.next()?;
-        if matches.next().is_some() || !same_directory(cwd, entry.cwd.as_deref()?) {
-            return None;
-        }
-        if let Some(next) = &entry.parent_id {
-            parent = next;
-        } else {
-            return entry.agent_source().map(|_| index);
-        }
-    }
-    None
-}
-
-pub(super) fn preview(item: &Entry, current: impl Fn() -> bool) -> io::Result<Conversation> {
-    item.file.read(item.tool, true, current)
+    catalog(sources, project, Index::default(), current, |_, _, _| {})
 }

@@ -165,7 +165,7 @@ impl Workspace {
                             .any(super::status_bar::resource))
             }
             Page::Settings => matches!(self.section, Section::Developer),
-            Page::History => false,
+            Page::History | Page::Sessions => false,
         }
     }
     pub(crate) fn start_stats(&self, window: &gpui::Window, cx: &mut Context<Self>) {

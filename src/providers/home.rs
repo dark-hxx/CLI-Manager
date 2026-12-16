@@ -460,7 +460,7 @@ impl Workspace {
                         )
                         .child(
                             p.button("home-history", self.t("历史会话", "History"))
-                                .on_click(cx.listener(|ui, _, _, cx| ui.open_sessions(None, cx))),
+                                .on_click(cx.listener(|ui, _, _, cx| ui.open_history_sources(cx))),
                         )
                         .child(p.button("home-hooks", "Hook").on_click(cx.listener(
                             |ui, _, _, cx| {

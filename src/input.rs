@@ -149,6 +149,7 @@ impl Workspace {
                 self.toggle_sidebar(window.viewport_size().width.into(), cx)
             }
             "h" => self.navigate(Page::History, cx),
+            "sessions" if self.page == Page::Sessions => self.navigate(Page::Desk, cx),
             "sessions" => self.open_sessions(self.project_id(), cx),
             "templates" => {
                 self.navigate(Page::Settings, cx);
@@ -280,6 +281,7 @@ impl Workspace {
             || self.preference_key(key, cx)
             || self.backup_key(key, cx)
             || self.pricing_key(key, cx)
+            || self.history_source_key(key, cx)
             || self.sessions_key(key, cx)
             || self.connection_key(key, cx)
             || self.extension_key(key, cx)
@@ -483,6 +485,8 @@ impl EntityInputHandler for Workspace {
             && !self.pricing_insert(text)
             && !self.connection_insert(text)
             && !self.extension_insert(text)
+            && !self.history_source_insert(text)
+            && !self.history_insert(text, cx)
             && !self.files_insert(text)
             && !self.template_insert(text)
             && !self.catalog_insert(text)

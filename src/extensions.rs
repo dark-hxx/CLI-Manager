@@ -724,7 +724,6 @@ impl Workspace {
     fn finish_leave(&mut self, destination: Destination, cx: &mut Context<Self>) {
         match destination {
             Destination::Settings(None) => self.navigate(Page::Desk, cx),
-            Destination::Settings(Some(Section::Sessions)) => self.open_sessions(None, cx),
             Destination::Settings(Some(section)) => {
                 self.reset_input();
                 self.section = section;

@@ -114,15 +114,14 @@ fn local_sources_are_opt_in_project_scoped_and_read_only() -> anyhow::Result<()>
     assert_eq!(scoped.entries.len(), 1);
     assert_eq!(scoped.entries[0].id, index.entries[0].id);
     let item = &index.entries[0];
-    assert_eq!(
-        reader::preview(item, || true)?.turns[0].text,
-        "synthetic-only"
-    );
+    let matches = reader::search(&scoped.entries, "synthetic", || true);
+    assert_eq!(matches.hits[&item.id], "synthetic-only");
     sources.set(Tool::Codex, None);
     assert!(sources.empty());
     assert_eq!(fs::read_to_string(&file)?, input);
     fs::write(&file, b"new")?;
-    assert!(reader::preview(item, || true).is_err());
+    let changed = reader::search(&scoped.entries, "synthetic", || true);
+    assert!(changed.partial && changed.hits.is_empty());
     sources.set(Tool::Codex, Some(root.join("missing")));
     assert!(reader::scan(&sources, None, || true).stats[0].unavailable);
     sources.set(Tool::Codex, Some("../outside".into()));
@@ -131,7 +130,7 @@ fn local_sources_are_opt_in_project_scoped_and_read_only() -> anyhow::Result<()>
 }
 
 #[test]
-fn price_discovery_is_not_limited_to_the_recent_session_list() -> anyhow::Result<()> {
+fn price_discovery_and_catalog_include_older_sessions() -> anyhow::Result<()> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path();
     let mut sources = Sources::default();
@@ -149,9 +148,15 @@ fn price_discovery_is_not_limited_to_the_recent_session_list() -> anyhow::Result
             rows.map(|row| row.to_string()).join("\n"),
         )?;
     }
-    let recent = reader::scan(&sources, None, || true);
-    assert_eq!(recent.entries.len(), 80);
-    assert!(recent.stats[0].limited);
+    let catalog = reader::catalog(
+        &sources,
+        None,
+        reader::Index::default(),
+        || true,
+        |_, _, _| {},
+    );
+    assert_eq!(catalog.entries.len(), 81);
+    assert!(!catalog.stats[0].limited);
     let history = sources.price_history(|| true);
     assert!(!history.partial);
     assert_eq!(history.rows.len(), 81);
@@ -216,6 +221,27 @@ fn grouped_codex_descendants_are_read_only_and_still_counted() -> anyhow::Result
         fs::write(file(id), body)?;
     }
     let mut index = reader::scan(&sources, Some(root), || true);
+    let entries: Vec<_> = index
+        .entries
+        .iter()
+        .chain(&index.related)
+        .cloned()
+        .map(|mut e| {
+            e.root_id = None;
+            e.agent_count = 0;
+            e
+        })
+        .collect();
+    assert!(reader::Index::preview(&entries, Some(Tool::Claude), Some(root)).is_none());
+    let preview = reader::Index::preview(&entries, Some(Tool::Codex), Some(root)).unwrap();
+    assert_eq!(
+        (
+            preview.entries.len(),
+            preview.related.len(),
+            preview.entries[0].agent_count
+        ),
+        (1, 2, 2)
+    );
     assert_eq!(
         (
             index.stats[0].shown,
@@ -305,6 +331,50 @@ fn usage_deduplicates_per_tool_and_rejects_changed_or_oversized_sources() -> any
 }
 
 #[test]
+fn history_metadata_survives_a_workspace_reload_without_record_text() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let mut prefs = crate::model::Settings::default();
+    prefs
+        .session_sources
+        .set(Tool::Codex, Some(root.to_owned()));
+    let path = root.join("rollout-demo.jsonl");
+    let write = |text: &str| {
+        fs::write(
+            &path,
+            json!({"type":"event_msg","payload":{"type":"user_message","message":text}})
+                .to_string(),
+        )
+    };
+    write("not workspace data")?;
+    let index = reader::scan(&prefs.session_sources, None, || true);
+    let id = index.entries[0].id;
+    let note = super::Note {
+        alias: "项目测试".into(),
+        tags: vec!["test".into()],
+        favorite: true,
+    };
+    prefs.history_notes.insert(id, note.clone());
+    prefs.history_width = 328;
+    prefs.history_descending = 5;
+    let file = root.join("workspace.json");
+    prefs.save(&file)?;
+    assert!(!fs::read_to_string(&file)?.contains("not workspace data"));
+    write("updated first prompt")?;
+    let restored = crate::model::Settings::load(&file)?;
+    assert_eq!(
+        (restored.history_width, restored.history_descending),
+        (328, 5)
+    );
+    let changed = reader::scan(&restored.session_sources, None, || true);
+    assert_eq!(
+        restored.history_notes.get(&changed.entries[0].id),
+        Some(&note)
+    );
+    Ok(())
+}
+
+#[test]
 fn blur_drops_preview_and_rejects_late_results() {
     let mut sessions = Sessions::default();
     let old = sessions.begin();
@@ -312,9 +382,9 @@ fn blur_drops_preview_and_rejects_late_results() {
     assert!(!sessions.finish(&old));
     assert!(sessions.finish(&new));
     let pending = sessions.begin();
-    sessions.content = Some(parse(Tool::Claude, b"", || true));
+    sessions.selected = Some(123);
     sessions.blur();
-    assert!(sessions.content.is_none() && !sessions.finish(&pending));
+    assert!(sessions.selected.is_none() && !sessions.finish(&pending));
 }
 
 #[cfg(unix)]

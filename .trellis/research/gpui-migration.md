@@ -2,6 +2,10 @@
 
 ## 当前结论
 
+**2026-12-16 · TEMP / 历史会话（HistoryWorkspace）**：用户补图确认，项目右键「会话历史」进入工作台，不是设置页或启动记录。对照 CLI-Manager 的 `useSidebarController`、`TerminalTabsView`、`HistoryWorkspace`、`HistoryListPane`、`SessionDetailPane`、`HistorySourceSettingsPage`，以及 7171b51c、844dd83e、8898d6e0、169190a6、3a32e9fb。项目 ID 负责定位目标及续聊绑定；读取按工作目录与 CLI 过滤，同目录不同配置可以看到同一份记录。原版「打开文件」未传 `open_file`，Windows 实际在资源管理器中选中文件。
+
+FarDock [工作台](../../src/session_history.rs)用独立 `Page::Sessions`，保留原终端；`Section::Sessions` 管本机来源和还原，`Page::History` 仍是启动记录。索引页不可作为续聊授权，启动时仍需复核原生来源和记录。当前只有 Codex / Claude 两个适配器，功能与差异见[清单](../../docs/功能清单.md)和[实测](../../verification.md)。
+
 **2026-12-16 · 用户补图：终端回滚、标签详情与文件右键（TEMP）**。对照 CLI-Manager 的 37cc08a3、TerminalTabHoverCard、useTerminalTabHoverCard 和 terminalTabsModel：[回滚](../../src/surface/scrollbar.rs)要用可命中的轨道与跨边界释放，不能只绘制偏移；在分屏中用非焦点窗格测试，不能把拖动转成文字选择。[悬停卡](../../src/terminal_tabs/hover.rs)需要允许从标签移入卡片，复制完整值，不复制缩略文字；手动关联历史只供阅读。
 
 FileExplorerSidebar、PathCopyMenu 与 7acd79f4、c1163a2d、1b39e584：区分右键行、批选集与空白根，菜单不能被文件视口裁掉。「忽略」只影响显示，不写 .gitignore。FarDock 的[批量操作](../../src/files/transfer.rs)目前限本地同项目、拒绝覆盖、仅请求回收，不等同于原版的系统文件剪贴板与覆盖流程。[验证边界](../../verification.md)。

@@ -502,6 +502,18 @@ impl Workspace {
 
 // 只对可见对话做轻量排版；工具输出按原文显示，不加载图片或执行链接。
 pub(crate) fn markdown(body: &str, mono: &str, p: Theme, font_size: f32) -> Vec<Div> {
+    markdown_with_search(body, mono, p, font_size, &|_| Vec::new())
+}
+
+type Marks = Vec<(std::ops::Range<usize>, HighlightStyle)>;
+
+pub(crate) fn markdown_with_search(
+    body: &str,
+    mono: &str,
+    p: Theme,
+    font_size: f32,
+    marks: &dyn Fn(&str) -> Marks,
+) -> Vec<Div> {
     let mut blocks = Vec::new();
     let mut start = 0;
     let mut cursor = 0;
@@ -511,23 +523,24 @@ pub(crate) fn markdown(body: &str, mono: &str, p: Theme, font_size: f32) -> Vec<
             break;
         }
         if language.is_none()
-            && let Some((marks, heading)) = line.split_once(' ')
-            && (1..=6).contains(&marks.len())
-            && marks.bytes().all(|b| b == b'#')
+            && let Some((hashes, heading)) = line.split_once(' ')
+            && (1..=6).contains(&hashes.len())
+            && hashes.bytes().all(|b| b == b'#')
             && !heading.trim().is_empty()
         {
             let part = body[start..cursor].trim_end();
             if !part.is_empty() {
-                blocks.push(block(part, None, mono, p, font_size));
+                blocks.push(block(part, None, mono, p, font_size, marks));
             }
             let size = font_size
-                * match marks.len() {
+                * match hashes.len() {
                     1 => 1.45,
                     2 => 1.3,
                     _ => 1.12,
                 };
-            blocks
-                .push(block(heading.trim(), None, mono, p, size).font_weight(FontWeight::SEMIBOLD));
+            blocks.push(
+                block(heading.trim(), None, mono, p, size, marks).font_weight(FontWeight::SEMIBOLD),
+            );
             cursor += line.len();
             start = cursor;
             continue;
@@ -541,7 +554,7 @@ pub(crate) fn markdown(body: &str, mono: &str, p: Theme, font_size: f32) -> Vec<
                 .strip_suffix('\n')
                 .unwrap_or(&body[start..cursor]);
             if !part.is_empty() {
-                blocks.push(block(part, language, mono, p, font_size));
+                blocks.push(block(part, language, mono, p, font_size, marks));
             }
             language = if language.is_some() {
                 None
@@ -553,15 +566,22 @@ pub(crate) fn markdown(body: &str, mono: &str, p: Theme, font_size: f32) -> Vec<
         cursor += line.len();
     }
     if start < body.len() {
-        blocks.push(block(&body[start..], language, mono, p, font_size));
+        blocks.push(block(&body[start..], language, mono, p, font_size, marks));
     }
     if blocks.is_empty() && !body.is_empty() {
-        blocks.push(block(body, None, mono, p, font_size));
+        blocks.push(block(body, None, mono, p, font_size, marks));
     }
     blocks
 }
 
-fn block(body: &str, language: Option<&str>, mono: &str, p: Theme, font_size: f32) -> Div {
+fn block(
+    body: &str,
+    language: Option<&str>,
+    mono: &str,
+    p: Theme,
+    font_size: f32,
+    marks: &dyn Fn(&str) -> Marks,
+) -> Div {
     if let Some(language) = language {
         return col()
             .min_w_0()
@@ -573,9 +593,13 @@ fn block(body: &str, language: Option<&str>, mono: &str, p: Theme, font_size: f3
                 el.child(text(language, 10.5, p.muted).truncate())
             })
             .child(
-                text(body, font_size - 1., p.text)
+                div()
+                    .min_w_0()
+                    .text_size(px(font_size - 1.))
+                    .text_color(rgb(p.text))
                     .font_family(mono.to_owned())
-                    .line_height(px(font_size * 1.5)),
+                    .line_height(px(font_size * 1.5))
+                    .child(StyledText::new(body.to_owned()).with_highlights(marks(body))),
             );
     }
 
@@ -622,6 +646,11 @@ fn block(body: &str, language: Option<&str>, mono: &str, p: Theme, font_size: f3
             }
         }
         plain.push_str(rest);
+    }
+    // 搜索区间必须基于去掉排版标记后的文本，不能与行内样式直接拼接重叠区间。
+    let search = marks(&plain);
+    if !search.is_empty() {
+        highlights = gpui::combine_highlights(highlights, search).collect();
     }
     div()
         .min_w_0()

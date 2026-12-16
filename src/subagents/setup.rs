@@ -317,7 +317,7 @@ impl Workspace {
             return;
         }
         let Some(root) = self.prefs.session_sources.get(tool).map(Path::to_path_buf) else {
-            self.open_sessions(None, cx);
+            self.open_history_sources(cx);
             return;
         };
         self.agents.setup_busy = true;

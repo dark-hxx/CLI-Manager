@@ -1,508 +1,498 @@
-use super::{
-    Workspace,
-    reader::{self, Entry},
-};
-use crate::{editor::tool_icon, model::Tool, style::*};
-use gpui::{Context, Div, FontWeight, div, prelude::*, px, relative, rgb, uniform_list};
-use std::ops::Range;
-
-fn blank(label: &'static str, p: Theme) -> Div {
-    col()
-        .flex_1()
-        .min_w_0()
-        .items_center()
-        .justify_center()
-        .gap(px(9.))
-        .p(px(16.))
-        .child(icon(HISTORY, 24., p.muted))
-        .child(text(label, 13., p.sub).line_height(px(21.)).text_center())
-}
-
-fn panel(p: Theme) -> Div {
-    col()
-        .min_w_0()
-        .min_h_0()
-        .overflow_hidden()
-        .rounded_lg()
-        .bg(rgb(p.panel))
-        .border_1()
-        .border_color(rgb(p.line))
-}
+use super::*;
+use crate::{editor::tool_icon, style::*};
+use gpui::{CursorStyle, Div, FontWeight, MouseButton, MouseDownEvent, div, px, rgb};
+use transcript::View;
 
 impl Workspace {
-    fn session_source_card(&self, tool: Tool, slot: usize, p: Theme, cx: &Context<Self>) -> Div {
-        let dir = self.prefs.session_sources.get(tool);
-        let stats = &self.sessions.index.stats[slot];
-        let busy = self.picking || self.sessions.request.is_some();
-        let label = if dir.is_some() {
-            self.t("更换", "Change")
-        } else {
-            self.t("选择目录", "Choose folder")
-        };
-        let mut header = row()
-            .gap(px(6.))
-            .child(tool_icon(tool, p))
-            .child(
-                text(tool.label(), 14., p.text)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .flex_1()
-                    .min_w_0()
-                    .truncate(),
-            )
-            .child(
-                p.button(("pick-history-source", slot), label)
-                    .h(px(27.))
-                    .px(px(8.))
-                    .text_size(px(12.))
-                    .when(dir.is_none(), |el| {
-                        el.bg(rgb(p.active)).text_color(rgb(p.accent))
-                    })
-                    .when(busy, |el| el.opacity(0.5).cursor_default())
-                    .when(!busy, |el| {
-                        el.on_click(
-                            cx.listener(move |ui, _, _, cx| ui.choose_history_source(tool, cx)),
+    pub(crate) fn history_workspace(
+        &self,
+        p: Theme,
+        width: f32,
+        height: Pixels,
+        cx: &Context<Self>,
+    ) -> Div {
+        let s = &self.sessions;
+        let narrow = width < 710.;
+        let list_width = f32::from(self.prefs.history_width)
+            .clamp(240., 540.)
+            .min((width - 448.).max(240.));
+        let mut panel = row()
+            .size_full()
+            .p(px(12.))
+            .items_stretch()
+            .min_w_0()
+            .min_h_0();
+        if s.reporting {
+            return panel.child(
+                col()
+                    .size_full()
+                    .rounded_xl()
+                    .bg(rgb(p.panel))
+                    .gap(px(14.))
+                    .p(px(16.))
+                    .child(
+                        row()
+                            .gap(px(10.))
+                            .child(p.icon_button("back-history", BACK).on_click(
+                                cx.listener(|ui, _, _, cx| ui.show_session_usage(false, cx)),
+                            ))
+                            .child(
+                                text(self.t("用量与费用", "Usage and costs"), 16., p.text)
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            ),
+                    )
+                    .child(if s.progress.is_some() {
+                        text(
+                            self.t("正在建立历史索引…", "Indexing sessions…"),
+                            13.,
+                            p.sub,
                         )
+                    } else if s.index.entries.is_empty() {
+                        self.history_empty(p, cx)
+                    } else {
+                        self.usage_report(p, cx)
                     }),
             );
-        if dir.is_some() {
-            header = header.child(
-                p.icon_button(("remove-history-source", slot), TRASH)
-                    .tooltip(p.tip(self.t(
-                        "移除来源，不删除文件",
-                        "Remove source without deleting files",
-                    )))
-                    .on_click(
-                        cx.listener(move |ui, _, _, cx| ui.set_history_source(tool, None, cx)),
+        }
+        let mut body = row()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .rounded(px(16.))
+            .overflow_hidden()
+            .bg(rgb(p.panel))
+            .items_stretch();
+        if !narrow || !s.narrow_detail {
+            body = body.child(self.history_sidebar(
+                if narrow {
+                    (width - 24.).max(230.)
+                } else {
+                    list_width
+                },
+                p,
+                cx,
+            ));
+        }
+        if !narrow {
+            body = body.child(
+                div()
+                    .w(px(5.))
+                    .flex_none()
+                    .h_full()
+                    .id("resize-history")
+                    .bg(rgb(if s.resize.is_some() { p.accent } else { p.line }))
+                    .hover(move |d| d.bg(rgb(p.accent)))
+                    .cursor(CursorStyle::ResizeLeftRight)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |ui, e: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            ui.sessions.resize = Some((e.position.x.into(), list_width));
+                            cx.notify();
+                        }),
                     ),
             );
         }
-        let card = panel(p)
-            .flex_1()
-            .gap(px(4.))
-            .py(px(10.))
-            .px(px(12.))
-            .child(header);
-        let Some(dir) = dir else {
-            let prompt = if tool == Tool::Codex {
-                self.t(
-                    "选择 Codex 的 sessions 目录。",
-                    "Select the Codex sessions folder.",
-                )
+        if !narrow || s.narrow_detail {
+            let inner = if narrow {
+                width - 24.
             } else {
-                self.t(
-                    "选择 Claude 的 projects 目录。",
-                    "Select the Claude projects folder.",
-                )
+                width - list_width - 29.
             };
-            return card.child(text(prompt, 12., p.sub).line_height(px(18.)));
-        };
-        let path = dir.display().to_string();
-        let status = if stats.unavailable {
-            self.t("目录不可访问或包含链接", "Folder inaccessible or linked")
-                .to_owned()
-        } else if busy && self.sessions.selected.is_none() {
-            self.t("正在读取…", "Reading…").to_owned()
-        } else {
-            let label = if stats.shown == 1 {
-                self.t("个会话", "session")
-            } else {
-                self.t("个会话", "sessions")
-            };
-            let mut report = format!("{} {label}", stats.shown);
-            let children = self.sessions.index.related.len();
-            if tool == Tool::Codex && children > 0 {
-                let label = if children == 1 {
-                    self.t("个子代理", "subagent")
+            let detail = col().flex_1().min_w_0().min_h_0().overflow_hidden();
+            body = body.child(detail.child(if self.agents.history_open() {
+                self.agent_history(p, cx)
+            } else if let Some(item) = s.selected() {
+                if let Some(review) = &s.review {
+                    self.resume_review(item, review, p, cx)
                 } else {
-                    self.t("个子代理", "subagents")
-                };
-                report.push_str(&format!(" · {children} {label}"));
-            }
-            if stats.skipped > 0 {
-                report.push_str(&format!(
-                    " · {} {}",
-                    self.t("跳过", "Skipped"),
-                    stats.skipped
-                ));
-            }
-            if stats.limited {
-                report.push_str(self.t(" · 已达上限", " · Limit reached"));
-            }
-            report
-        };
-        card.child(
-            row()
-                .id(("history-path", slot))
-                .tooltip(p.tip(path.clone()))
-                .child(text(path, 12., p.sub).min_w_0().truncate()),
-        )
-        .child(text(status, 12., if stats.unavailable { p.red } else { p.muted }).truncate())
+                    self.history_detail(item, inner, narrow, p, cx)
+                }
+            } else {
+                self.history_empty(p, cx)
+            }));
+        }
+        panel = panel.child(body);
+        panel.children(self.history_popup(p, height, cx))
     }
 
-    fn session_list_row(&self, item: &Entry, p: Theme, cx: &Context<Self>) -> Div {
-        let id = item.id;
-        let active = self.sessions.selected == Some(id);
-        let title = if item.title.is_empty() {
-            self.t("本地会话", "Local session")
-        } else {
-            &item.title
-        };
-        let folder = item
+    fn history_empty(&self, p: Theme, cx: &Context<Self>) -> Div {
+        let loading = self.sessions.progress.is_some();
+        let empty = self.prefs.session_sources.empty();
+        col()
+            .size_full()
+            .p(px(20.))
+            .items_center()
+            .justify_center()
+            .gap(px(12.))
+            .child(icon(HISTORY, 34., p.muted))
+            .child(
+                text(
+                    if loading {
+                        self.t("正在建立历史索引…", "Indexing history…")
+                    } else if empty {
+                        self.t("还没有启用历史来源", "No history sources enabled")
+                    } else {
+                        self.t("从列表选择会话", "Select a session")
+                    },
+                    16.,
+                    p.text,
+                )
+                .font_weight(FontWeight::SEMIBOLD),
+            )
+            .when(!loading, |d| {
+                d.child(text(
+                    if empty {
+                        self.t(
+                            "请先在设置中确认 Codex 或 Claude 的本机目录。",
+                            "Confirm a local Codex or Claude directory in settings.",
+                        )
+                    } else {
+                        self.t(
+                            "可切换项目或 CLI，使用全局搜索定位消息。",
+                            "Switch project or CLI, or search across sessions.",
+                        )
+                    },
+                    12.,
+                    p.sub,
+                ))
+                .child(
+                    p.button("open-sources", self.t("历史会话设置", "History settings"))
+                        .on_click(cx.listener(|ui, _, _, cx| ui.open_history_sources(cx))),
+                )
+            })
+    }
+
+    fn history_detail(
+        &self,
+        e: &Entry,
+        width: f32,
+        narrow: bool,
+        p: Theme,
+        cx: &Context<Self>,
+    ) -> Div {
+        let id = e.id;
+        let s = &self.sessions;
+        let folder = e
             .cwd
             .as_deref()
             .map(crate::model::folder_name)
-            .unwrap_or_else(|| self.t("未记录目录", "No folder recorded").to_owned());
-        col().w_full().h(px(79.)).px(px(5.)).py(px(3.)).child(
-            col()
-                .id(("history-record", id))
-                .size_full()
-                .rounded_md()
-                .gap(px(4.))
-                .px(px(9.))
-                .py(px(7.))
-                .cursor_pointer()
-                .when(active, |el| el.bg(rgb(p.active)))
-                .when(!active, |el| el.hover(move |s| s.bg(rgb(p.hover))))
-                .child(
-                    row()
-                        .gap(px(5.))
-                        .child(tool_icon(item.tool, p))
-                        .when(item.parent_id.is_some(), |el| {
-                            el.child(icon(BRANCH, 14., p.sub))
-                        })
-                        .when(item.agent_count > 0, |el| {
-                            el.child(icon(BRANCH, 14., p.accent)).child(text(
-                                item.agent_count.to_string(),
-                                11.5,
-                                p.accent,
-                            ))
-                        })
-                        .child(text(&item.when, 11.5, p.sub).min_w_0().truncate()),
-                )
-                .child(
-                    text(title, 13., if active { p.accent } else { p.text })
-                        .font_weight(FontWeight::MEDIUM)
-                        .truncate(),
-                )
-                .child(text(folder, 11.5, p.muted).truncate())
-                .on_click(cx.listener(move |ui, _, _, cx| ui.preview_session(id, cx))),
-        )
-    }
-
-    fn session_list(&self, p: Theme, cx: &Context<Self>) -> Div {
-        panel(p)
-            .w(relative(0.32))
-            .min_w(px(190.))
-            .max_w(px(370.))
-            .flex_none()
-            .child(
-                uniform_list(
-                    "local-history-items",
-                    self.sessions.index.entries.len(),
-                    cx.processor(move |ui, range: Range<usize>, _, cx| {
-                        range
-                            .filter_map(|index| ui.sessions.index.entries.get(index))
-                            .map(|entry| ui.session_list_row(entry, p, cx))
-                            .collect()
-                    }),
-                )
-                .track_scroll(&self.sessions.list_scroll)
-                .flex_1()
-                .min_h_0(),
-            )
-    }
-
-    fn session_preview(&self, p: Theme, cx: &Context<Self>) -> Div {
-        let state = &self.sessions;
-        let pane = panel(p).flex_1();
-        let Some(item) = state.selected() else {
-            return pane.child(blank(
-                self.t(
-                    "选择会话查看内容，也可按 ↑ ↓ 切换。",
-                    "Select a conversation or use ↑ ↓.",
-                ),
-                p,
-            ));
-        };
-        if self.agents.history_open() {
-            return pane.child(self.agent_history(p, cx));
-        }
-        let path = item
-            .cwd
-            .as_ref()
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|| {
-                self.t("未记录工作目录", "No working folder recorded")
-                    .to_owned()
-            });
-        let source = item
-            .agent_source()
-            .filter(|_| state.content.is_some() && state.review.is_none());
-        let eligible = state.linking.is_none()
-            && state.content.is_some()
-            && state.review.is_none()
-            && item.can_resume();
-        let pane = pane.child(
-            row()
-                .flex_none()
-                .h(px(40.))
-                .px(px(12.))
-                .gap(px(8.))
-                .border_b_1()
-                .border_color(rgb(p.line))
-                .child(tool_icon(item.tool, p))
-                .child(text(path, 12., p.sub).min_w_0().flex_1().truncate())
-                .when_some(source, |el, source| {
-                    let link = state.linking.filter(|id| self.agent_can_link(*id, &source));
-                    let agents = p.button("view-session-agents", self.t("子代理", "Agents"))
-                        .h(px(27.))
-                        .child(icon(BRANCH, 13., p.accent))
-                        .when(item.agent_count > 0, |el| el.child(item.agent_count.to_string()))
-                        .on_click(cx.listener({
-                            let source = source.clone();
-                            move |ui, _, _, cx| ui.view_agent_history(source.clone(), cx)
-                        }));
-                    el.child(agents).when_some(link, |el, id| {
-                        el.child(p.button("attach-session-agents", self.t("关联终端", "Link tab"))
-                            .h(px(27.))
-                            .text_color(rgb(p.accent))
-                            .on_click(cx.listener(move |ui, _, _, cx| {
-                                ui.link_agent_history(id, source.clone(), cx)
-                            })))
-                    })
-                })
-                .when(eligible, |el| {
-                    el.child(
-                        p.button("resume-session", self.t("继续会话", "Resume"))
-                            .h(px(27.))
-                            .text_color(rgb(p.accent))
-                            .tooltip(p.tip(self.t(
-                                "核对项目与供应商  Enter",
-                                "Review project and provider  Enter",
-                            )))
-                            .on_click(cx.listener(|ui, _, _, cx| ui.review_resume(cx))),
-                    )
-                })
-                .when(!eligible && state.linking.is_none() && state.review.is_none(), |el| {
-                    el.child(p.badge(self.t("仅预览", "Preview only"))
-                        .id("preview-only")
-                        .tooltip(p.tip(if !item.native_source {
-                            self.t("续聊需选择 CLI 原生历史目录：Codex sessions 或 Claude projects。",
-                                "To resume, select your CLI’s own Codex sessions or Claude projects folder.")
-                        } else {
-                            self.t("需要可读取的会话、原生会话 ID 和项目路径。",
-                                "Requires a readable conversation with a native ID and project path.")
-                        })))
-                }),
-        );
-        if let Some(review) = &state.review {
-            return pane.child(self.resume_review(item, review, p, cx));
-        }
-        if let Some(error) = state.error {
-            return pane.child(blank(error, p));
-        }
-        let Some(data) = &state.content else {
-            return pane.child(blank(self.t("正在读取会话…", "Reading conversation…"), p));
-        };
-        if data.turns.is_empty() {
-            return pane.child(blank(
-                self.t(
-                    "预览范围内没有可显示的用户或助手文本。",
-                    "No user or assistant text in the preview range.",
-                ),
-                p,
-            ));
-        }
-        let pane =
-            if data.limited || data.malformed > 0 {
-                pane.child(text(self.t(
-                "部分内容已截断或跳过。最多显示末尾 4 MiB 内的 120 条消息。",
-                "Some data was skipped or shortened. Up to 120 messages in the last 4 MiB."
-            ),12.,p.accent).px(px(12.)).py(px(6.)).flex_none())
-            } else {
-                pane
-            };
-        let messages = col()
-            .id(("history-preview", item.id))
+            .unwrap_or_default();
+        let title = self.history_title(e);
+        let heading = row()
+            .min_w_0()
             .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .p(px(12.))
-            .gap(px(11.))
-            .children(data.turns.iter().map(|turn| {
-                let (who, color) = if turn.user {
-                    (self.t("用户", "You"), p.accent)
+            .gap(px(6.))
+            .when(narrow, |r| {
+                r.child(p.icon_button("history-list", BACK).on_click(cx.listener(
+                    |ui, _, _, cx| {
+                        ui.sessions.narrow_detail = false;
+                        ui.sessions.field = None;
+                        cx.notify();
+                    },
+                )))
+            })
+            .child(
+                col()
+                    .min_w_0()
+                    .flex_1()
+                    .gap(px(5.))
+                    .child(
+                        text(&title, 15., p.text)
+                            .font_weight(FontWeight::BOLD)
+                            .truncate()
+                            .id("current-session-title")
+                            .tooltip(p.tip(title)),
+                    )
+                    .child(
+                        row().gap(px(6.)).child(tool_icon(e.tool, p)).child(
+                            text(
+                                format!(
+                                    "{} · {folder} · {} {}",
+                                    e.tool.command(),
+                                    self.t("更新于", "Updated"),
+                                    e.when
+                                ),
+                                12.,
+                                p.sub,
+                            )
+                            .truncate(),
+                        ),
+                    ),
+            );
+        let actions = self.history_detail_actions(e, p, cx);
+        let roomy = width > 870.;
+        let header = if roomy {
+            row().gap(px(10.)).child(heading).child(actions)
+        } else {
+            col()
+                .gap(px(6.))
+                .child(heading.w_full().flex_none())
+                .child(actions)
+        };
+        let mut ids = row().gap(px(8.)).min_w_0();
+        if let Some(sid) = &e.native_id {
+            ids = ids
+                .child(
+                    text(format!("sessionId: {sid}"), 11.5, p.sub)
+                        .px(px(7.))
+                        .py(px(3.))
+                        .border_1()
+                        .border_color(rgb(p.line))
+                        .rounded_md()
+                        .min_w_0()
+                        .truncate()
+                        .id("native-id")
+                        .tooltip(p.tip(sid.clone())),
+                )
+                .child(
+                    p.button("copy-session-id", "")
+                        .h(px(27.))
+                        .px(px(8.))
+                        .text_color(rgb(p.accent))
+                        .child(icon(COPY, 13., p.accent))
+                        .child(self.t("复制ID", "Copy ID"))
+                        .on_click(cx.listener(move |ui, _, _, cx| ui.copy_history_id(id, cx))),
+                );
+        }
+        ids = ids.child(
+            p.button("reveal-session", "")
+                .h(px(27.))
+                .px(px(8.))
+                .text_color(rgb(p.accent))
+                .child(icon(FOLDER, 13., p.accent))
+                .child(self.t("打开文件", "Show file"))
+                .tooltip(p.tip(e.path().display().to_string()))
+                .on_click(cx.listener(move |ui, _, _, cx| ui.reveal_history_file(id, cx))),
+        );
+        let edit = row()
+            .gap(px(8.))
+            .child(
+                self.history_field(
+                    Field::Alias,
+                    self.t("会话别名（重命名）", "Session alias"),
+                    p,
+                    cx,
+                )
+                .flex_1(),
+            )
+            .child(
+                self.history_field(
+                    Field::Tags,
+                    self.t("标签，逗号分隔", "Comma-separated tags"),
+                    p,
+                    cx,
+                )
+                .flex_1(),
+            )
+            .child(
+                p.primary("save-history-note")
+                    .h(px(30.))
+                    .px(px(10.))
+                    .child(self.t("保存", "Save"))
+                    .on_click(cx.listener(|ui, _, _, cx| ui.save_history_note(cx))),
+            );
+        let (position, count) = s.transcript.matches();
+        let search = row()
+            .rounded(px(11.))
+            .bg(rgb(p.hover))
+            .gap(px(4.))
+            .pr(px(8.))
+            .child(
+                self.history_field(Field::Local, self.t("会话内搜索", "Find in session"), p, cx)
+                    .flex_1(),
+            )
+            .child(
+                p.icon_button("history-up", "M12 20V4 M5 11l7-7 7 7")
+                    .size(px(24.))
+                    .tooltip(p.tip(self.t("上一个  Shift+Enter", "Previous  Shift+Enter")))
+                    .on_click(cx.listener(|ui, _, _, cx| ui.transcript_jump(false, cx))),
+            )
+            .child(
+                p.icon_button("history-down", "M12 4v16 M5 13l7 7 7-7")
+                    .size(px(24.))
+                    .tooltip(p.tip(self.t("下一个  Enter", "Next  Enter")))
+                    .on_click(cx.listener(|ui, _, _, cx| ui.transcript_jump(true, cx))),
+            )
+            .child(text(
+                if count == 0 {
+                    "0".into()
                 } else {
-                    (self.t("助手", "Assistant"), p.blue)
-                };
+                    format!("{position}/{count}")
+                },
+                11.,
+                p.sub,
+            ));
+        col()
+            .size_full()
+            .min_h_0()
+            .min_w_0()
+            .child(
                 col()
                     .flex_none()
-                    .min_w_0()
-                    .gap(px(5.))
-                    .rounded_md()
-                    .px(px(10.))
-                    .py(px(8.))
-                    .when(turn.user, |el| el.bg(rgb(p.rail)))
-                    .child(
-                        row()
-                            .gap(px(6.))
-                            .child(dot(color))
-                            .child(text(who, 12., color).font_weight(FontWeight::SEMIBOLD)),
-                    )
-                    .child(
-                        text(&turn.text, 13., p.text)
-                            .line_height(px(20.))
-                            .overflow_hidden(),
-                    )
-            }));
-        pane.child(messages)
+                    .gap(px(7.))
+                    .p(px(12.))
+                    .child(header)
+                    .child(ids)
+                    .child(edit)
+                    .child(search),
+            )
+            .child(self.history_tabs(p, cx))
+            .child(self.transcript_body(p, cx))
     }
 
-    fn session_filter(&self, p: Theme, cx: &Context<Self>) -> Div {
-        let state = &self.sessions;
-        let mut filters = row()
-            .gap(px(7.))
+    fn history_detail_actions(&self, e: &Entry, p: Theme, cx: &Context<Self>) -> Div {
+        let s = &self.sessions;
+        let id = e.id;
+        let ready = s.transcript.ready();
+        let eligible = e.can_resume()
+            && ready
+            && s.linking.is_none()
+            && s.progress.is_none()
+            && !self.history_writing();
+        let star = self
+            .prefs
+            .history_notes
+            .get(&id)
+            .is_some_and(|n| n.favorite);
+        let action = |name: &'static str, label: &'static str, glyph: &'static str, color: u32| {
+            p.button(name, "")
+                .h(px(28.))
+                .px(px(8.))
+                .gap(px(5.))
+                .bg(rgb(p.hover))
+                .text_size(px(12.))
+                .text_color(rgb(color))
+                .child(icon(glyph, 13., color))
+                .child(label)
+        };
+        let mut actions = row()
+            .gap(px(6.))
+            .flex_wrap()
             .flex_none()
             .child(
-                p.button("session-history-mode", self.t("最近会话", "Sessions"))
-                    .h(px(30.))
-                    .when(!state.reporting, |el| {
-                        el.bg(rgb(p.active)).border_color(rgb(p.accent))
-                    })
-                    .on_click(cx.listener(|ui, _, _, cx| ui.show_session_usage(false, cx))),
+                action(
+                    "history-resume",
+                    self.t("继续对话", "Resume"),
+                    TERMINAL,
+                    p.on_primary,
+                )
+                .bg(rgb(p.primary))
+                .when(eligible, |b| {
+                    b.on_click(cx.listener(|ui, _, _, cx| {
+                        ui.sessions.blur_controls();
+                        ui.review_resume(cx)
+                    }))
+                })
+                .when(!eligible, |b| {
+                    b.opacity(0.48).cursor_default().tooltip(p.tip(self.t(
+                        "需可用的原生主会话、CLI 与项目路径",
+                        "Requires a verified native main session and project path",
+                    )))
+                }),
             )
             .child(
-                p.button("session-usage-mode", self.t("用量与费用", "Usage"))
-                    .h(px(30.))
-                    .when(state.reporting, |el| {
-                        el.bg(rgb(p.active)).border_color(rgb(p.accent))
-                    })
-                    .on_click(cx.listener(|ui, _, _, cx| ui.show_session_usage(true, cx))),
+                action(
+                    "history-prompts",
+                    self.t("历史Prompt", "Prompts"),
+                    COPY,
+                    p.green,
+                )
+                .on_click(cx.listener(|ui, _, _, cx| ui.transcript_view(View::Prompts, cx))),
             )
-            .child(div().flex_1());
-        if let Some(item) = state.project.and_then(|id| self.prefs.project(id)) {
-            for scoped in [false, true] {
-                let label = if scoped {
-                    item.name.as_str()
-                } else {
-                    self.t("全部项目", "All projects")
-                };
-                let active = state.scoped == scoped;
-                filters = filters.child(
-                    p.button(("history-scope", scoped as usize), "")
-                        .h(px(30.))
-                        .px(px(9.))
-                        .when(active, |el| {
-                            el.bg(rgb(p.active)).border_color(rgb(p.accent))
-                        })
-                        .when(scoped, |el| el.child(icon(FOLDER, 13., p.muted)))
-                        .child(
-                            text(label, 12., if active { p.accent } else { p.text })
-                                .max_w(px(112.))
-                                .truncate(),
-                        )
-                        .tooltip(p.tip(if scoped {
-                            item.path.display().to_string()
-                        } else {
-                            label.to_owned()
-                        }))
-                        .on_click(cx.listener(move |ui, _, _, cx| {
-                            if ui.sessions.scoped != scoped {
-                                ui.sessions.scoped = scoped;
-                                ui.refresh_sessions(cx);
-                            }
-                        })),
+            .child(
+                action("history-diff", "Diff", BRANCH, p.red)
+                    .on_click(cx.listener(|ui, _, _, cx| ui.transcript_view(View::Changes, cx))),
+            )
+            .child(
+                action(
+                    "favorite",
+                    if star {
+                        self.t("已收藏", "Starred")
+                    } else {
+                        self.t("收藏", "Favorite")
+                    },
+                    FAVORITE,
+                    p.accent,
+                )
+                .on_click(cx.listener(move |ui, _, _, cx| ui.favorite_session(id, cx))),
+            );
+        if let Some(source) = e.agent_source().filter(|_| ready) {
+            if let Some(tab) = s.linking.filter(|tab| self.agent_can_link(*tab, &source)) {
+                actions = actions.child(
+                    action(
+                        "link-history",
+                        self.t("关联终端", "Link tab"),
+                        TERMINAL,
+                        p.blue,
+                    )
+                    .on_click(cx.listener(move |ui, _, _, cx| {
+                        ui.link_agent_history(tab, source.clone(), cx)
+                    })),
+                );
+            } else {
+                actions = actions.child(
+                    action("history-agents", self.t("子代理", "Agents"), BRANCH, p.sub).on_click(
+                        cx.listener(move |ui, _, _, cx| {
+                            ui.sessions.blur_controls();
+                            ui.view_agent_history(source.clone(), cx)
+                        }),
+                    ),
                 );
             }
         }
-        filters.child(
-            p.button("refresh-sessions", "")
-                .h(px(30.))
-                .px(px(9.))
-                .child(icon(REFRESH, 14., p.sub))
-                .child(self.t("刷新", "Refresh"))
-                .tooltip(p.tip(self.t("重新读取所选目录  F5", "Reload selected sources  F5")))
-                .on_click(cx.listener(|ui, _, _, cx| ui.refresh_sessions(cx))),
-        )
+        actions
     }
 
-    pub fn sessions_page(&self, p: Theme, height: gpui::Pixels, cx: &Context<Self>) -> Div {
-        let sessions = &self.sessions;
-        let show_sources = height >= px(656.)
-            || sessions.index.entries.is_empty()
-            || (!sessions.reporting && sessions.review.is_none());
-        let (title, hint) = if sessions.linking.is_some() {
-            (
-                self.t("子代理 · 关联主会话", "Subagents · Link a parent session"),
-                self.t(
-                    "选择当前项目和工具对应的主会话，点击「关联终端」。只读跟随，不启动新的进程。",
-                    "Select the matching parent and click Link tab. Read-only; no new process.",
-                ),
-            )
-        } else {
-            (
-                self.t("历史会话", "Session history"),
-                self.t("从所选 JSONL 查看历史和用量。续聊由原生 CLI 处理，不回放终端。",
-                    "Local JSONL history and usage. Resume via the native CLI, not terminal replay."),
-            )
-        };
-        let heading = self
-            .settings_heading(title, hint, p, cx)
-            .when(show_sources, |el| {
+    fn history_tabs(&self, p: Theme, cx: &Context<Self>) -> Div {
+        let tr = &self.sessions.transcript;
+        let current = tr.view();
+        row()
+            .px(px(12.))
+            .pb(px(10.))
+            .gap(px(5.))
+            .flex_none()
+            .flex_wrap()
+            .border_b_1()
+            .border_color(rgb(p.line))
+            .children(View::TABS.into_iter().enumerate().map(|(i, view)| {
+                let on = current == view;
+                p.button(("history-tab", i), view.label(self))
+                    .h(px(29.))
+                    .px(px(9.))
+                    .text_size(px(12.))
+                    .bg(rgb(if on { p.active } else { p.bg }))
+                    .text_color(rgb(if on { p.accent } else { p.text }))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .border_color(rgb(if on { p.accent } else { p.line }))
+                    .on_click(cx.listener(move |ui, _, _, cx| {
+                        ui.sessions.field = None;
+                        ui.transcript_view(view, cx);
+                    }))
+            }))
+            .child(div().flex_1())
+            .when(current.sortable(), |el| {
                 el.child(
-                    row().items_start().gap(px(12.)).children(
-                        reader::TOOLS
-                            .into_iter()
-                            .enumerate()
-                            .map(|(slot, tool)| self.session_source_card(tool, slot, p, cx)),
-                    ),
+                    p.button("history-order", "")
+                        .h(px(28.))
+                        .px(px(7.))
+                        .bg(rgb(p.hover))
+                        .child(icon(
+                            if tr.descending() {
+                                "M4 7h15 M4 12h10 M4 17h5"
+                            } else {
+                                "M4 7h5 M4 12h10 M4 17h15"
+                            },
+                            13.,
+                            p.sub,
+                        ))
+                        .child(if tr.descending() {
+                            self.t("倒序", "Newest")
+                        } else {
+                            self.t("正序", "Oldest")
+                        })
+                        .on_click(cx.listener(|ui, _, _, cx| ui.transcript_sort(cx))),
                 )
-            });
-        let body = if self.prefs.session_sources.empty() {
-            blank(
-                self.t(
-                    "请选择自己的 Codex 或 Claude 会话目录。",
-                    "Select your own Codex or Claude history folder.",
-                ),
-                p,
-            )
-        } else if sessions.request.is_some() && sessions.index.entries.is_empty() {
-            blank(self.t("正在读取本地历史…", "Reading local history…"), p)
-        } else if sessions.index.entries.is_empty() {
-            blank(
-                sessions.error.unwrap_or_else(|| {
-                    self.t(
-                "没有匹配的会话。请检查来源目录或项目筛选后刷新。",
-                "No matching sessions. Check source folders and project scope, then refresh."
-            )
-                }),
-                p,
-            )
-        } else if sessions.reporting {
-            self.usage_report(p, cx)
-        } else {
-            row()
-                .flex_1()
-                .min_h_0()
-                .items_stretch()
-                .gap(px(12.))
-                .child(self.session_list(p, cx))
-                .child(self.session_preview(p, cx))
-        };
-        let caption=self.t(
-            "每个来源按修改时间读取最近 80 个文件。项目按工作目录匹配，同路径项目共用结果。",
-            "Up to 80 recent files per source. Projects with the same working folder share results.",
-        );
-        col().flex_1().min_h_0().child(heading).child(
-            col()
-                .flex_1()
-                .min_h_0()
-                .px(px(36.))
-                .py(px(16.))
-                .gap(px(10.))
-                .child(self.session_filter(p, cx))
-                .child(body)
-                .child(text(caption, 11.5, p.muted).flex_none()),
-        )
+            })
     }
 }

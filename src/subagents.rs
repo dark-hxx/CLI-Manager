@@ -9,11 +9,10 @@ mod view;
 
 use crate::{
     model::Tool,
-    settings::Section,
     workspace::{Page, Workspace},
 };
 use conversation::Conversation;
-pub(crate) use conversation::markdown;
+pub(crate) use conversation::{markdown, markdown_with_search};
 use discovery::{Child, Listing};
 pub(crate) use discovery::{MAX_GENERATIONS, Source, native_filename};
 use gpui::{Context, ScrollHandle};
@@ -421,9 +420,7 @@ impl Workspace {
     fn agent_owner(&self) -> Option<u64> {
         match self.page {
             Page::Desk => self.current()?.focus,
-            Page::Settings if self.section == Section::Sessions && self.agents.history_open() => {
-                Some(HISTORY)
-            }
+            Page::Sessions if self.agents.history_open() => Some(HISTORY),
             _ => None,
         }
     }

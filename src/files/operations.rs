@@ -16,7 +16,7 @@ pub(super) enum Action {
     Rename(PathBuf),
 }
 
-pub(super) fn allowed_name(name: &OsStr) -> bool {
+pub(crate) fn allowed_name(name: &OsStr) -> bool {
     let Some(name) = name.to_str() else {
         return false;
     };
@@ -84,7 +84,7 @@ pub(super) fn write_error(err: io::Error) -> Issue {
 // Keep directory handles open without FILE_SHARE_DELETE during the final check and write.
 // This also rejects junctions swapped in after enumeration.
 #[cfg(windows)]
-pub(super) fn pin_parents(root: &Path, parent: &Path) -> Result<Vec<fs::File>, Issue> {
+pub(crate) fn pin_parents(root: &Path, parent: &Path) -> Result<Vec<fs::File>, Issue> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,

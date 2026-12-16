@@ -50,15 +50,12 @@ pub enum Section {
 
 impl Workspace {
     pub(crate) fn open_settings(&mut self, cx: &mut Context<Self>) {
-        if self.section == Section::Sessions {
-            self.open_sessions(None, cx);
-        } else {
-            self.navigate(Page::Settings, cx);
-        }
+        self.navigate(Page::Settings, cx);
     }
 
     pub(crate) fn refresh_settings_section(&mut self, cx: &mut Context<Self>) {
         match self.section {
+            Section::Sessions => self.refresh_history_backups(cx),
             Section::General => self.refresh_data_storage(cx),
             Section::Hooks => self.refresh_hook_status(cx),
             Section::Extensions => self.resolve_extension_homes(),

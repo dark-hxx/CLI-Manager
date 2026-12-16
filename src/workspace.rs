@@ -20,10 +20,12 @@ use gpui::{
 pub enum Page {
     Desk,
     History,
+    Sessions,
     Settings,
 }
 
 pub enum Confirm {
+    ArchiveSessions(Vec<u64>),
     Trash(crate::files::Selection),
     Quit,
     Remove(u64),
@@ -216,6 +218,7 @@ impl Workspace {
         window.on_window_should_close(cx, move |_, cx| {
             view.update(cx, |ui, cx| {
                 if ui.restoring
+                    || ui.history_writing()
                     || ui.agents.setup_busy
                     || ui.extensions.publishing()
                     || !ui.can_leave_provider_editor(cx)
@@ -439,7 +442,11 @@ impl Workspace {
         self.files.blur();
         self.templates.blur();
         self.prices.blur();
-        self.sessions.blur();
+        if self.page == Page::Sessions {
+            self.sessions.blur_controls();
+        } else {
+            self.sessions.blur();
+        }
         self.agents.reading = false;
         self.agents.clear_history();
         self.backups.blur();
@@ -459,6 +466,9 @@ impl Workspace {
     }
     pub fn navigate(&mut self, page: Page, cx: &mut Context<Self>) {
         self.request += 1;
+        if self.page == Page::Sessions {
+            self.sessions.blur();
+        }
         self.reset_input();
         self.page = page;
         if page == Page::Settings {
@@ -592,6 +602,9 @@ impl Workspace {
         }
         if self.active() != Some(id) || self.find.is_some() {
             self.reset_input();
+        }
+        if self.page == Page::Sessions {
+            self.sessions.blur();
         }
         self.page = Page::Desk;
         if let Some(layout) = self.current().copied()
@@ -1090,6 +1103,7 @@ impl Workspace {
             return;
         }
         match action {
+            Some(Confirm::ArchiveSessions(ids)) => self.confirm_session_archive(&ids, cx),
             Some(Confirm::Trash(selection)) => self.trash_files(selection, cx),
             Some(Confirm::Quit) => {
                 self.agents.shutdown();
@@ -1204,6 +1218,8 @@ impl Workspace {
             || self.pricing_insert(&text)
             || self.connection_insert(&text)
             || self.extension_insert(&text)
+            || self.history_source_insert(&text)
+            || self.history_insert(&text, cx)
             || self.files_insert(&text)
             || self.template_insert(&text)
             || self.catalog_insert(&text)

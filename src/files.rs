@@ -14,7 +14,10 @@ pub(crate) mod text_buffer;
 mod transfer;
 
 use controls::FileEdit;
-use operations::{Action, allowed_name};
+use operations::Action;
+pub(crate) use operations::allowed_name;
+#[cfg(windows)]
+pub(crate) use operations::pin_parents;
 
 use std::{
     fs,

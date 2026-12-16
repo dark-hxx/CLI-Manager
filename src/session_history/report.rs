@@ -60,16 +60,18 @@ impl Workspace {
         }
         self.sessions.review = None;
         self.agents.clear_history();
+        self.sessions.blur_controls();
         self.sessions.reporting = enabled;
-        if self.sessions.selected.is_some() {
-            self.sessions.content = None;
-            self.sessions.selected = None;
-            self.sessions.request = None;
-        }
         if enabled && self.sessions.request.is_none() && self.sessions.report.is_none() {
             self.calculate_usage(cx);
-        } else if !enabled && !self.sessions.index.entries.is_empty() {
+        } else if !enabled && self.sessions.progress.is_none() {
             self.sessions.request = None;
+            if self.sessions.list.is_none() {
+                self.refresh_history_results(cx);
+                if let Some(id) = self.first_history_row() {
+                    self.preview_session(id, cx);
+                }
+            }
         }
         cx.notify();
     }
@@ -78,8 +80,12 @@ impl Workspace {
         if self.sessions.index.entries.is_empty() {
             return;
         }
-        let mut entries = self.sessions.index.entries.clone();
-        entries.extend(self.sessions.index.related.iter().cloned());
+        let entries = self
+            .sessions
+            .all()
+            .filter(|item| self.in_history_scope(item))
+            .cloned()
+            .collect::<Vec<_>>();
         let pending = self.sessions.begin();
         let current = pending.clone();
         let task = cx
@@ -170,7 +176,10 @@ impl Workspace {
                 format!(
                     "{} / {}",
                     report.counted,
-                    self.sessions.index.entries.len() + self.sessions.index.related.len()
+                    self.sessions
+                        .all()
+                        .filter(|entry| self.in_history_scope(entry))
+                        .count()
                 ),
                 p.blue,
             ),

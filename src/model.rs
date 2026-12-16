@@ -226,6 +226,10 @@ pub struct Settings {
     pub appearance: crate::settings::Appearance,
     pub connections: crate::connections::Connections,
     pub session_sources: crate::session_history::Sources,
+    pub history_descending: u16,
+    pub history_width: u16,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub history_notes: std::collections::BTreeMap<u64, crate::session_history::Note>,
     pub pricing: crate::pricing::Pricing,
     // Distinguish a pre-catalog workspace from a deliberately emptied price list.
     pricing_initialized: bool,
@@ -269,6 +273,9 @@ impl Default for Settings {
             appearance: Default::default(),
             connections: Default::default(),
             session_sources: Default::default(),
+            history_descending: 0,
+            history_width: 276,
+            history_notes: Default::default(),
             pricing: Default::default(),
             pricing_initialized: false,
             shell: Tool::default(),
@@ -375,6 +382,7 @@ impl Settings {
         state.font_size = state.font_size.clamp(8, 32);
         state.left_width = state.left_width.clamp(196, 400);
         state.right_width = state.right_width.clamp(272, 820);
+        state.history_width = state.history_width.clamp(240, 540);
         state.sequence = state.validate()?;
         state.initialize_prices();
         state.history.truncate(50);

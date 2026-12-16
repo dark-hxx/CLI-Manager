@@ -1,4 +1,4 @@
-//! 仅从显式选择的本地会话目录提取预览与统计。续聊交给对应 CLI，不保存或回放正文。
+//! 会话工作台与来源设置分离；正文仅按需读取，不随偏好保存。
 mod parse;
 pub(crate) use parse::assistant_answers;
 mod reader;
@@ -9,47 +9,109 @@ pub(crate) use reader::same_directory;
 pub(crate) use resume::{Resume, native_source, valid_id};
 pub(crate) use usage::{FILE_LIMIT as USAGE_FILE_LIMIT, linked_usage};
 pub(crate) use usage::{Report as DailyReport, today_tokens};
+mod controls;
+mod recovery;
+mod scroll;
+mod sidebar;
+mod sources;
 #[cfg(test)]
 mod tests;
+mod transcript;
 mod view;
 
 use crate::{
+    find::Line,
     model::Tool,
     settings::Section,
     workspace::{Page, Workspace},
 };
-use gpui::{
-    Context, Keystroke, PathPromptOptions, ScrollStrategy, UniformListScrollHandle, prelude::*,
-};
+use gpui::{Context, ListState, Pixels, Point, prelude::*};
+use reader::Entry;
 pub use reader::Sources;
 use std::{
-    path::PathBuf,
+    collections::{HashMap, HashSet},
     sync::{Arc, Weak},
+    time::Duration,
 };
+
+const FAVORITE: &str = "M12 2l3 6.4 7 .9-5 5 1.2 7-6.2-3.4-6.2 3.4 1.2-7-5-5 7-.9Z";
+
+#[derive(Debug, Default, Clone, serde::Deserialize, serde::Serialize, PartialEq)]
+#[serde(default)]
+pub(crate) struct Note {
+    alias: String,
+    tags: Vec<String>,
+    favorite: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Field {
+    Global,
+    Project,
+    Alias,
+    Tags,
+    Local,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Picker {
+    Tool,
+    Project,
+    Menu(u64),
+}
 
 #[derive(Default)]
 pub struct Sessions {
     project: Option<u64>,
     scoped: bool,
+    tool: Option<Tool>,
     linking: Option<u64>,
     index: reader::Index,
     selected: Option<u64>,
     review: Option<resume::Review>,
     reporting: bool,
     report: Option<usage::Report>,
-    list_scroll: UniformListScrollHandle,
-    content: Option<parse::Conversation>,
-    error: Option<&'static str>,
     request: Option<Arc<()>>,
+    progress: Option<(usize, usize)>,
+    transcript: transcript::Transcript,
+    sources: sources::Draft,
+    recovery: recovery::State,
+    field: Option<Field>,
+    global: Line,
+    filter: Line,
+    local: Line,
+    alias: Line,
+    tags: Line,
+    picker: Option<(Picker, Point<Pixels>)>,
+    favorites: bool,
+    batch: bool,
+    checked: HashSet<u64>,
+    expanded: HashSet<u64>,
+    rows: Vec<sidebar::Row>,
+    list: Option<ListState>,
+    hits: HashMap<u64, String>,
+    searching: Option<Arc<()>>,
+    partial: bool,
+    resize: Option<(f32, f32)>,
+    narrow_detail: bool,
 }
 
 impl Sessions {
     pub fn blur(&mut self) {
-        *self = Self::default();
+        // 仅保留条目元数据用于下一次增量扫描，查询、正文、后台请求均失效。
+        let index = std::mem::take(&mut self.index);
+        *self = Self {
+            index,
+            recovery: self.recovery.on_blur(),
+            ..Self::default()
+        };
     }
-    // 只有当前页面持有强引用。离开、刷新或改选会话会取消旧读取，并阻止迟到的结果覆盖新内容。
+    pub(crate) fn blur_controls(&mut self) {
+        self.picker = None;
+        self.field = None;
+        self.resize = None;
+    }
     fn begin(&mut self) -> Weak<()> {
-        self.error = None;
         let request = Arc::new(());
         let id = Arc::downgrade(&request);
         self.request = Some(request);
@@ -62,18 +124,48 @@ impl Sessions {
         self.request = None;
         true
     }
-    fn selected(&self) -> Option<&reader::Entry> {
-        let id = self.selected?;
-        self.index.entries.iter().find(|entry| entry.id == id)
+    fn all(&self) -> impl Iterator<Item = &Entry> {
+        self.index.entries.iter().chain(&self.index.related)
+    }
+    fn entry(&self, id: u64) -> Option<&Entry> {
+        self.all().find(|e| e.id == id)
+    }
+    fn selected(&self) -> Option<&Entry> {
+        self.entry(self.selected?)
+    }
+    fn field_mut(&mut self, field: Field) -> &mut Line {
+        match field {
+            Field::Global => &mut self.global,
+            Field::Project => &mut self.filter,
+            Field::Alias => &mut self.alias,
+            Field::Tags => &mut self.tags,
+            Field::Local => &mut self.local,
+        }
+    }
+    fn reset_detail(&mut self) {
+        self.selected = None;
+        self.transcript = Default::default();
+        self.review = None;
+        self.local = Default::default();
+        self.narrow_detail = false;
     }
 }
 
 impl Workspace {
-    pub fn open_sessions(&mut self, project: Option<u64>, cx: &mut Context<Self>) {
-        self.navigate(Page::Settings, cx);
+    pub(crate) fn open_history_sources(&mut self, cx: &mut Context<Self>) {
         self.section = Section::Sessions;
-        self.sessions.project = project.or(self.project_id());
+        self.navigate(Page::Settings, cx);
+    }
+
+    pub fn open_sessions(&mut self, project: Option<u64>, cx: &mut Context<Self>) {
+        self.navigate(Page::Sessions, cx);
+        self.sessions.project = project;
         self.sessions.scoped = project.is_some();
+        self.sessions.tool = project
+            .and_then(|id| self.prefs.project(id))
+            .and_then(|p| p.default_app())
+            .filter(|t| reader::TOOLS.contains(t));
+        self.sessions.field = Some(Field::Global);
         self.refresh_sessions(cx);
     }
 
@@ -81,216 +173,233 @@ impl Workspace {
         if let Some(project) = self.tab(tab).map(|t| t.project) {
             self.open_sessions(Some(project), cx);
             self.sessions.linking = Some(tab);
+            self.sessions.tool = None;
         }
+    }
+
+    fn in_history_scope(&self, entry: &Entry) -> bool {
+        let s = &self.sessions;
+        s.tool.is_none_or(|tool| tool == entry.tool)
+            && (!s.scoped
+                || s.project
+                    .and_then(|id| self.prefs.project(id))
+                    .is_some_and(|p| {
+                        entry
+                            .cwd
+                            .as_deref()
+                            .is_some_and(|cwd| same_directory(cwd, &p.path))
+                    }))
     }
 
     fn refresh_sessions(&mut self, cx: &mut Context<Self>) {
         self.agents.clear_history();
-        self.sessions.index = reader::Index::default();
-        self.sessions.review = None;
-        self.sessions.report = None;
-        self.sessions.selected = None;
-        self.sessions.content = None;
-        self.sessions.request = None;
-        self.sessions.error = None;
-        self.sessions.list_scroll = UniformListScrollHandle::new();
-        cx.notify();
         let sources = self.prefs.session_sources.clone();
-        if sources.empty() {
-            return;
-        }
-        let project = if self.sessions.scoped {
-            let Some(project) = self.sessions.project.and_then(|id| self.prefs.project(id)) else {
-                self.sessions.error = Some(self.t(
-                    "项目已移除，请查看全部项目。",
-                    "Project removed. Select all projects.",
-                ));
-                return;
-            };
-            Some(project.path.clone())
-        } else {
-            None
-        };
-        let request = self.sessions.begin();
-        let current = request.clone();
-        let scan = cx.background_spawn(async move {
-            reader::scan(&sources, project.as_deref(), || current.strong_count() != 0)
-        });
-        cx.spawn(async move |this, cx| {
-            let index = scan.await;
-            let _ = this.update(cx, |ui, cx| {
-                if ui.sessions.finish(&request) {
-                    ui.sessions.index = index;
-                    if ui.sessions.reporting {
-                        ui.calculate_usage(cx);
-                    }
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
-    fn choose_history_source(&mut self, tool: Tool, cx: &mut Context<Self>) {
-        if self.picking || self.sessions.request.is_some() {
-            return;
-        }
-        let prompt = if tool == Tool::Codex {
-            self.t(
-                "选择自己的 Codex sessions 目录",
-                "Select your Codex sessions folder",
-            )
-        } else {
-            self.t(
-                "选择自己的 Claude projects 目录",
-                "Select your Claude projects folder",
-            )
-        };
-        self.picking = true;
-        let request = self.sessions.begin();
-        let selected = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some(prompt.into()),
-        });
+        let s = &mut self.sessions;
+        s.picker = None;
+        s.report = None;
+        s.searching = None;
+        s.checked.clear();
+        s.batch = false;
+        s.hits.clear();
+        s.partial = false;
+        let selected = s.selected;
+        s.reset_detail();
+        s.rows.clear();
+        s.list = None;
+        let previous = std::mem::take(&mut s.index);
+        let request = s.begin();
         cx.notify();
+        if sources.empty() {
+            s.request = None;
+            s.progress = None;
+            return;
+        }
+        s.progress = Some((0, 0));
+        let (send, recv) = async_channel::bounded(2);
+        let tool = s.tool;
+        let cwd = s
+            .project
+            .and_then(|id| self.prefs.project(id))
+            .map(|p| p.path.clone());
+        let current = request.clone();
+        let task = cx.background_spawn(async move {
+            let mut previewed = selected.is_some();
+            let mut checked = 0;
+            reader::catalog(
+                &sources,
+                None,
+                previous,
+                || current.strong_count() != 0,
+                |n, total, entries| {
+                    if n == 0 || n == total || n % 16 == 0 {
+                        let preview = if !previewed && n > 0 && n < total {
+                            let snapshot =
+                                reader::Index::preview(&entries[checked..], tool, cwd.as_deref());
+                            if snapshot.is_none() {
+                                checked = entries.len();
+                            }
+                            snapshot
+                        } else {
+                            None
+                        };
+                        let sent = preview.is_some();
+                        if send.try_send(((n, total), preview)).is_ok() {
+                            previewed |= sent;
+                        }
+                    }
+                },
+            )
+        });
         cx.spawn(async move |this, cx| {
-            let result = selected.await;
-            let path = match result {
-                Ok(Ok(Some(paths))) => paths.into_iter().next().ok_or(()).map(Some),
-                Ok(Ok(None)) => Ok(None),
-                _ => Err(()),
-            };
-            let path = if let Ok(Some(dir)) = path {
-                cx.background_spawn(async move {
-                    reader::directory(&dir).then_some(Some(dir)).ok_or(())
-                })
-                .await
-            } else {
-                path
-            };
+            while let Ok((progress, preview)) = recv.recv().await {
+                if request.strong_count() == 0 {
+                    return;
+                }
+                if this
+                    .update(cx, |ui, cx| {
+                        ui.sessions.progress = Some(progress);
+                        if let Some(index) = preview
+                            && !ui.sessions.reporting
+                        {
+                            ui.sessions.index = index;
+                            ui.rebuild_history_rows();
+                            if let Some(id) = ui.first_history_row() {
+                                ui.preview_session(id, cx);
+                            }
+                        }
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            let index = task.await;
             let _ = this.update(cx, |ui, cx| {
-                ui.picking = false;
-                cx.notify();
                 if !ui.sessions.finish(&request) {
                     return;
                 }
-                match path {
-                    Ok(Some(dir))=>ui.set_history_source(tool,Some(dir),cx),
-                    Ok(None)=>{},
-                    Err(())=>ui.show(ui.t(
-                        "请选择可访问的本地目录，不支持链接、网络路径或驱动器根目录。",
-                        "Choose a readable local folder, not a link, network path or drive root.",
-                    ),cx),
+                ui.sessions.progress = None;
+                ui.sessions.index = index;
+                if ui.sessions.reporting {
+                    ui.calculate_usage(cx);
+                } else {
+                    ui.refresh_history_results(cx);
+                    let next = ui
+                        .sessions
+                        .selected
+                        .or(selected)
+                        .filter(|id| ui.sessions.rows.iter().any(|r| r.id() == Some(*id)))
+                        .or_else(|| ui.first_history_row());
+                    if let Some(id) = next
+                        && Some(id) != ui.sessions.selected
+                    {
+                        ui.preview_session(id, cx);
+                        ui.sessions.narrow_detail = false;
+                    } else if ui.sessions.selected().is_none() {
+                        ui.sessions.reset_detail();
+                    }
                 }
+                cx.notify();
             });
         })
         .detach();
     }
 
-    fn set_history_source(&mut self, tool: Tool, path: Option<PathBuf>, cx: &mut Context<Self>) {
-        self.agents.forget_source(tool);
-        self.prefs.session_sources.set(tool, path);
-        self.save();
-        self.refresh_sessions(cx);
+    fn first_history_row(&self) -> Option<u64> {
+        self.sessions.rows.iter().find_map(sidebar::Row::id)
+    }
+
+    fn refresh_history_results(&mut self, cx: &mut Context<Self>) {
+        let s = &mut self.sessions;
+        s.searching = None;
+        s.hits.clear();
+        s.partial = false;
+        s.checked.clear();
+        let q = s.global.query.trim().to_owned();
+        self.rebuild_history_rows();
+        cx.notify();
+        if q.is_empty() || self.sessions.progress.is_some() {
+            return;
+        }
+        let token = Arc::new(());
+        let current = Arc::downgrade(&token);
+        self.sessions.searching = Some(token);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(150))
+                .await;
+            if current.strong_count() == 0 {
+                return;
+            }
+            let Ok(entries) = this.update(cx, |ui, _| {
+                ui.sessions
+                    .all()
+                    .filter(|e| ui.in_history_scope(e))
+                    .cloned()
+                    .collect::<Vec<_>>()
+            }) else {
+                return;
+            };
+            let active = current.clone();
+            let result = cx
+                .background_spawn(async move {
+                    reader::search(&entries, &q, || active.strong_count() != 0)
+                })
+                .await;
+            if current.strong_count() == 0 {
+                return;
+            }
+            let _ = this.update(cx, |ui, cx| {
+                ui.sessions.searching = None;
+                ui.sessions.hits = result.hits;
+                ui.sessions.partial = result.partial;
+                ui.rebuild_history_rows();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn change_history_scope(&mut self, cx: &mut Context<Self>) {
+        self.agents.clear_history();
+        self.sessions.blur_controls();
+        self.sessions.reset_detail();
+        self.sessions.report = None;
+        self.sessions.expanded.clear();
+        self.refresh_history_results(cx);
+        if let Some(first) = self.first_history_row() {
+            self.preview_session(first, cx);
+            self.sessions.narrow_detail = false;
+        }
     }
 
     fn preview_session(&mut self, id: u64, cx: &mut Context<Self>) {
-        let Some(position) = self
-            .sessions
-            .index
-            .entries
-            .iter()
-            .position(|entry| entry.id == id)
-        else {
+        let Some(item) = self.sessions.entry(id).cloned() else {
             return;
         };
         self.agents.clear_history();
-        self.sessions.review = None;
-        let item = self.sessions.index.entries[position].clone();
-        self.sessions
-            .list_scroll
-            .scroll_to_item(position, ScrollStrategy::Nearest);
-        self.sessions.selected = Some(id);
-        self.sessions.content = None;
-        let request = self.sessions.begin();
-        let current = request.clone();
+        let note = self
+            .prefs
+            .history_notes
+            .get(&id)
+            .cloned()
+            .unwrap_or_default();
+        let s = &mut self.sessions;
+        s.picker = None;
+        s.review = None;
+        s.selected = Some(id);
+        s.alias = Line::from_text(note.alias);
+        s.tags = Line::from_text(note.tags.join(", "));
+        let query = if s.hits.contains_key(&id) {
+            s.global.query.trim().to_owned()
+        } else {
+            String::new()
+        };
+        s.local = Line::from_text(query.clone());
+        self.reveal_history_row(id);
+        self.load_transcript(item, cx);
+        self.transcript_query(&query, cx);
         cx.notify();
-        let read =
-            cx.background_spawn(
-                async move { reader::preview(&item, || current.strong_count() != 0) },
-            );
-        cx.spawn(async move |this, cx| {
-            let result = read.await;
-            let _ = this.update(cx, |ui, cx| {
-                if !ui.sessions.finish(&request) {
-                    return;
-                }
-                match result {
-                    Ok(data) => ui.sessions.content = Some(data),
-                    Err(_) => {
-                        ui.sessions.error = Some(ui.t(
-                            "记录已变化或不可访问，请刷新。",
-                            "Record changed or unavailable. Refresh to retry.",
-                        ))
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    pub fn sessions_key(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
-        if self.page != Page::Settings || self.section != Section::Sessions || self.picking {
-            return false;
-        }
-        if self.agents.history_open() && self.agent_history_key(&key.key, cx) {
-            return true;
-        }
-        if self.sessions.review.is_some() {
-            if key.key == "escape" {
-                self.sessions.review = None;
-                cx.notify();
-            }
-            return true;
-        }
-        if self.sessions.reporting && key.key == "escape" {
-            self.show_session_usage(false, cx);
-            return true;
-        }
-        let entries = &self.sessions.index.entries;
-        match key.key.as_str() {
-            "f5" => self.refresh_sessions(cx),
-            "enter" if !self.sessions.reporting && self.sessions.content.is_some() => {
-                if let Some(id) = self.sessions.linking {
-                    if let Some(source) = self
-                        .sessions
-                        .selected()
-                        .and_then(reader::Entry::agent_source)
-                    {
-                        self.link_agent_history(id, source, cx);
-                    }
-                } else {
-                    self.review_resume(cx)
-                }
-            }
-            "up" | "down" if !self.sessions.reporting && !entries.is_empty() => {
-                let selected = entries
-                    .iter()
-                    .position(|e| Some(e.id) == self.sessions.selected);
-                let index = match selected {
-                    None => 0,
-                    Some(n) if key.key == "up" => n.saturating_sub(1),
-                    Some(n) => (n + 1).min(entries.len() - 1),
-                };
-                if Some(index) != selected {
-                    self.preview_session(entries[index].id, cx);
-                }
-            }
-            _ => return false,
-        }
-        true
     }
 }
