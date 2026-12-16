@@ -74,8 +74,12 @@ impl Workspace {
             return None;
         }
         let id = self.tab_hover.target?;
-        let index = self.tabs.iter().position(|t| t.id == id)?;
-        let tab = &self.tabs[index];
+        let (index, tab) = self
+            .tabs
+            .iter()
+            .filter(|t| !t.parked)
+            .enumerate()
+            .find(|(_, t)| t.id == id)?;
         let rect = self.tab_scroll.bounds_for_item(index)?;
         let x = rect.left() + self.tab_scroll.offset().x;
         let strip = self.tab_scroll.bounds();

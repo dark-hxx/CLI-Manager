@@ -170,6 +170,7 @@ pub fn dot(color: u32) -> Div {
 pub const GRID: &str = "M3 4h18v16H3z M3 9h18 M9 9v11";
 pub const HISTORY: &str = "M4 11a8 8 0 1 1 2 7 M4 5v6h6 M12 8v5l3 2";
 pub const REFRESH: &str = "M20 10a8 8 0 1 0 0 5 M20 4v6h-6";
+pub const LAYERS: &str = "M2 7l10-5 10 5-10 5z M2 12l10 5 10-5 M2 17l10 5 10-5";
 pub const FILE: &str = "M5 3h9l5 5v13H5z M14 3v6h5 M9 13h6 M9 17h4";
 pub const BACK: &str = "M10 5l-7 7 7 7 M3 12h17";
 pub const GEAR: &str = "M9 3h6l.5 2.5L18 7l2-.5 2 4-2 2v2l1.5 2-3 4-2.5-1-2 1-.5 2h-4l-.7-2.4-2-.9-2 1L2 16l2-2v-3l-1.5-2 2.5-4 2.3 1L9 5z M15.3 12a3.3 3.3 0 1 1-6.6 0 3.3 3.3 0 1 1 6.6 0";

@@ -26,6 +26,11 @@ enum Kind {
     Stop,
 }
 
+pub(crate) enum TaskPhase {
+    Waiting,
+    Running,
+}
+
 #[derive(Deserialize)]
 struct Payload {
     #[serde(alias = "hookEventName", alias = "event")]
@@ -652,11 +657,11 @@ impl Workspace {
             )
     }
 
-    pub(crate) fn task_state(&self, id: u64) -> Option<&'static str> {
+    pub(crate) fn task_state(&self, id: u64) -> Option<TaskPhase> {
         let (_, bridge) = self.agents.channels.get(&id)?;
         match bridge.task.phase {
-            Some(Kind::PermissionRequest) => Some(self.t("等待确认", "Waiting")),
-            Some(Kind::UserPromptSubmit | Kind::PostToolUse) => Some(self.t("运行中", "Running")),
+            Some(Kind::PermissionRequest) => Some(TaskPhase::Waiting),
+            Some(Kind::UserPromptSubmit | Kind::PostToolUse) => Some(TaskPhase::Running),
             _ => None,
         }
     }
@@ -667,13 +672,10 @@ impl Workspace {
             if !t.live() {
                 continue;
             }
-            let Some((_, bridge)) = self.agents.channels.get(&t.id) else {
-                continue;
-            };
-            match bridge.task.phase {
-                Some(Kind::PermissionRequest) => waiting.push((t.project, t.id)),
-                Some(Kind::UserPromptSubmit | Kind::PostToolUse) => running += 1,
-                _ => {}
+            match self.task_state(t.id) {
+                Some(TaskPhase::Waiting) => waiting.push((t.project, t.id)),
+                Some(TaskPhase::Running) => running += 1,
+                None => {}
             }
         }
         (running, waiting)

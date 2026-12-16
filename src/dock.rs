@@ -585,6 +585,36 @@ impl Workspace {
         };
         let fullscreen = "M3 10V4h6M15 4h6v6M21 14v6h-6M9 20H3v-6";
         let clock = "M12 3a9 9 0 1 1 0 18 9 9 0 1 1 0-18 M12 7v5l4 2";
+        let show_tasks = sidebar.extra[2] || self.tabs.iter().any(|tab| tab.parked);
+        let tasks = || {
+            let count = self.background_tasks().count();
+            let tile = col()
+                .size(px(18.))
+                .relative()
+                .child(filled_icon("M1 13l11 6 11-6v4l-11 6-11-6z", 18., 0x8e4766).absolute())
+                .child(filled_icon("M1 8l11 6 11-6v4l-11 6-11-6z", 18., 0xc36b88).absolute())
+                .child(filled_icon("M1 7L12 1L23 7L12 13Z", 18., 0xf29abb).absolute());
+            action("rail-tasks", LAYERS, tile)
+                .relative()
+                .tooltip(p.tip(self.t("后台任务", "Background tasks")))
+                .when(count > 0, |e| {
+                    e.child(
+                        text(count.to_string(), 10., 0xffffff)
+                            .absolute()
+                            .top(px(0.))
+                            .right(px(0.))
+                            .rounded_full()
+                            .px(px(3.))
+                            .bg(rgb(p.red)),
+                    )
+                })
+                .when(self.menu.as_ref().is_some_and(|m| m.tasks), |e| {
+                    e.bg(rgb(p.hover))
+                })
+                .on_click(
+                    cx.listener(|ui, e: &gpui::ClickEvent, _, cx| ui.open_tasks(e.position(), cx)),
+                )
+        };
         div().h_full().w(px(RAIL)).flex_none().child(
             col()
                 .id("terminal-rail-scroll")
@@ -693,12 +723,18 @@ impl Workspace {
                             .on_click(cx.listener(|ui, _, _, cx| ui.navigate(Page::History, cx))),
                     )
                 })
-                .children(
-                    self.prefs
-                        .appearance
-                        .panels()
-                        .map(|panel| self.panel_button(panel, true, false, p, cx)),
+                .when(
+                    show_tasks && !self.prefs.appearance.panels().any(|v| v == Panel::Files),
+                    |e| e.child(tasks()),
                 )
+                .children(self.prefs.appearance.panels().map(|panel| {
+                    col()
+                        .flex_none()
+                        .child(self.panel_button(panel, true, false, p, cx))
+                        .when(panel == Panel::Files && show_tasks, |e| {
+                            e.gap(px(6.)).child(tasks())
+                        })
+                }))
                 .when(sidebar.extra[1], |e| {
                     e.child(extra(
                         SideView::Resources,
@@ -706,15 +742,6 @@ impl Workspace {
                         "M2 12h5l3-8 4 16 3-8h5",
                         self.t("系统资源监控", "System resources"),
                         0x46bca6,
-                    ))
-                })
-                .when(sidebar.extra[2], |e| {
-                    e.child(extra(
-                        SideView::Tasks,
-                        "rail-tasks",
-                        "M3 6l2 2 4-5M12 6h9M3 15l2 2 4-5M12 15h9",
-                        self.t("后台任务", "Background tasks"),
-                        0xe1a348,
                     ))
                 })
                 .child(div().flex_1())

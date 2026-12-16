@@ -21,6 +21,7 @@ pub(crate) struct TabActions {
 #[derive(Clone, Copy, PartialEq)]
 enum Action {
     Close,
+    Park,
     Rename,
     Others,
     Left,
@@ -120,7 +121,7 @@ impl Workspace {
                     .enabled(available)
                     .group(),
             ];
-            for peer in self.tabs.iter().filter(|t| t.id != menu.id) {
+            for peer in self.tabs.iter().filter(|t| t.id != menu.id && !t.parked) {
                 items.push(Entry::new(
                     Existing(peer.id),
                     format!(
@@ -150,14 +151,25 @@ impl Workspace {
             }
             return items;
         }
+        let visible: Vec<_> = self.tabs.iter().filter(|t| !t.parked).collect();
+        let index = visible
+            .iter()
+            .position(|t| t.id == menu.id)
+            .unwrap_or_default();
         let mut entries = vec![
             Entry::new(Close, t("关闭当前标签", "Close tab"), CROSS),
             Entry::new(Rename, t("重命名", "Rename"), PEN),
+            Entry::new(
+                Park,
+                t("转入后台", "Move to background"),
+                crate::style::LAYERS,
+            )
+            .enabled(tab.live()),
             Entry::new(Others, t("关闭其他标签", "Close other tabs"), GRID)
-                .enabled(self.tabs.len() > 1),
+                .enabled(visible.len() > 1),
             Entry::new(Left, t("关闭左侧标签", "Close tabs to the left"), BACK).enabled(index > 0),
             Entry::new(Right, t("关闭右侧标签", "Close tabs to the right"), ARROW)
-                .enabled(index + 1 < self.tabs.len()),
+                .enabled(index + 1 < visible.len()),
             Entry::new(New, t("新建终端", "New terminal"), ADD)
                 .group()
                 .enabled(available),
@@ -363,10 +375,16 @@ impl Workspace {
                 self.menu = Some(menu);
             }
             Close => self.request_close(id, cx),
+            Park => self.park_tab(id, cx),
             Rename => self.rename_tab(id, title, cx),
             Others | Left | Right => {
                 let ids = targets(
-                    &self.tabs.iter().map(|t| t.id).collect::<Vec<_>>(),
+                    &self
+                        .tabs
+                        .iter()
+                        .filter(|t| !t.parked)
+                        .map(|t| t.id)
+                        .collect::<Vec<_>>(),
                     id,
                     action,
                 );

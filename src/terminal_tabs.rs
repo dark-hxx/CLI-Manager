@@ -265,7 +265,12 @@ impl Workspace {
                     ui.launch_menu(e.position, cx);
                 }),
             )
-            .children(self.tabs.iter().map(|t| self.tab_chip(t, p, cx)));
+            .children(
+                self.tabs
+                    .iter()
+                    .filter(|t| !t.parked)
+                    .map(|t| self.tab_chip(t, p, cx)),
+            );
         row()
             .flex_none()
             .h(px(36.))

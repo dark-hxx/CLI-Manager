@@ -1,4 +1,6 @@
+mod reopen;
 mod restore;
+mod tasks;
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -32,6 +34,8 @@ pub enum Confirm {
     },
     Trash(crate::files::Selection),
     Quit,
+    Reopen,
+    DiscardTask(u64),
     Remove(u64),
     RemoveProvider(u64),
     RemoveFolder(u64),
@@ -50,6 +54,9 @@ pub enum Process {
 
 pub struct Tab {
     pub id: u64,
+    pub(crate) parked: bool,
+    source: Option<crate::subagents::Source>,
+    signature: Vec<u8>,
     pub shell_label: String,
     pub title: Option<String>,
     pub project: u64,
@@ -170,6 +177,9 @@ impl Writer {
 }
 
 pub struct Workspace {
+    pub(crate) saving_tabs: bool,
+    reopening: Option<reopen::Snapshot>,
+    initial_path: Option<PathBuf>,
     pub prefs: Settings,
     pub focus: FocusHandle,
     pub page: Page,
@@ -249,6 +259,9 @@ impl Workspace {
             Err(e) => (Settings::default(), None, Some(e.to_string())),
         };
         let mut ui = Self {
+            saving_tabs: false,
+            reopening: None,
+            initial_path: initial,
             prefs,
             focus,
             writer,
@@ -293,11 +306,7 @@ impl Workspace {
             picking: false,
         };
         ui.configure_appearance(window, cx);
-        if let Some(path) = initial {
-            ui.open_path(path, cx);
-        } else {
-            ui.reload_project(cx);
-        }
+        ui.begin_reopen(cx);
         ui.preferences.hook_window = Some(window.window_handle());
         ui.refresh_hook_status(cx);
         ui.start_stats(window, cx);
@@ -432,7 +441,7 @@ impl Workspace {
     pub fn here(&self) -> impl Iterator<Item = &Tab> {
         self.tabs
             .iter()
-            .filter(|t| Some(t.project) == self.prefs.last)
+            .filter(|t| !t.parked && Some(t.project) == self.prefs.last)
     }
     pub fn visible(&self, id: u64) -> bool {
         self.page == Page::Desk
@@ -627,29 +636,33 @@ impl Workspace {
         }
         self.layouts.entry(owner).or_default().activate(id);
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+            tab.parked = false;
             tab.unread = false;
         }
-        if let Some(idx) = self.tabs.iter().position(|t| t.id == id) {
+        if let Some(idx) = self
+            .tabs
+            .iter()
+            .filter(|t| !t.parked)
+            .position(|t| t.id == id)
+        {
             self.tab_scroll.scroll_to_item(idx);
         }
         cx.notify();
     }
     pub fn cycle(&mut self, back: bool, cx: &mut Context<Self>) {
-        let count = self.tabs.len();
+        let visible: Vec<_> = self.tabs.iter().filter(|t| !t.parked).collect();
+        let count = visible.len();
         if count == 0 {
             return;
         }
-        let current = self
-            .tabs
-            .iter()
-            .position(|tab| Some(tab.id) == self.active());
+        let current = visible.iter().position(|tab| Some(tab.id) == self.active());
         let next = match (current, back) {
             (Some(i), true) => (i + count - 1) % count,
             (Some(i), false) => (i + 1) % count,
             (None, true) => count - 1,
             (None, false) => 0,
         };
-        let (project, id) = (self.tabs[next].project, self.tabs[next].id);
+        let (project, id) = (visible[next].project, visible[next].id);
         if self.project_id() != Some(project) {
             self.choose(project, cx);
         }
@@ -782,16 +795,39 @@ impl Workspace {
             );
             return;
         }
+        let origin = resume
+            .as_ref()
+            .and_then(crate::session_history::Resume::agent_source);
+        let id = self.insert_tab(project, tool, ssh, origin, resume.is_some());
+        let layout = self.layouts.entry(project).or_default();
+        if split && layout.left.is_some() {
+            layout.right = Some(id);
+        }
+        self.focus_tab(id, cx);
+        self.spawn_in_tab(project, tool, id, resume, cx);
+    }
+
+    fn insert_tab(
+        &mut self,
+        project: u64,
+        tool: Tool,
+        ssh: Option<crate::connections::Host>,
+        source: Option<crate::subagents::Source>,
+        resumed: bool,
+    ) -> u64 {
         let id = self.next;
         self.next += 1;
         self.tabs.push(Tab {
             id,
+            source,
+            parked: false,
+            signature: Vec::new(),
             shell_label: String::new(),
             title: None,
             project,
             provider: None,
             ssh,
-            resumed: resume.is_some(),
+            resumed,
             tool,
             process: Process::Starting,
             geometry: None,
@@ -799,12 +835,7 @@ impl Workspace {
             paste: Default::default(),
             preview: Default::default(),
         });
-        let layout = self.layouts.entry(project).or_default();
-        if split && layout.left.is_some() {
-            layout.right = Some(id);
-        }
-        self.focus_tab(id, cx);
-        self.spawn_in_tab(project, tool, id, resume, cx);
+        id
     }
 
     pub fn relaunch(&mut self, previous: u64, cx: &mut Context<Self>) {
@@ -863,6 +894,7 @@ impl Workspace {
         let profile = self.prefs.provider(item, tool);
         // Capture the target now, never retarget a running child when the binding changes.
         if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
+            tab.signature = reopen::signature(&self.prefs, item, tool, tab.ssh.as_ref());
             tab.provider = None;
             let shell = if tool.is_shell() || tool == Tool::Ssh {
                 tool
@@ -876,9 +908,8 @@ impl Workspace {
             profile.map(|p| crate::provider::LaunchProvider::capture(p, &self.prefs));
         // 只对项目指定的 CLI 追加参数；手动启动其他工具不能继承错误的参数。
         let lang = self.lang();
-        let agent_source = resume
-            .as_ref()
-            .and_then(crate::session_history::Resume::agent_source);
+        let agent_source = self.tab(id).and_then(|tab| tab.source.clone());
+        let restart = agent_source.clone();
         let agent_root = self.prefs.session_sources.get(tool).map(ToOwned::to_owned);
         let home = self.prefs.session_sources.home(tool).map(ToOwned::to_owned);
         let launch_home = home.clone();
@@ -945,7 +976,16 @@ impl Workspace {
                         provider.as_mut(),
                     )?
                 }
-                None => args,
+                None => match restart {
+                    Some(source) => crate::session_history::Resume::restart(
+                        &source,
+                        &env,
+                        runtime.home.as_deref(),
+                        lang,
+                        provider.as_mut(),
+                    )?,
+                    None => args,
+                },
             };
             Session::spawn_project(&path, tool, provider, &args, &env, runtime)
                 .map(|result| (result, bridge))
@@ -955,6 +995,7 @@ impl Workspace {
             let Ok(Some(rx)) = this.update(cx, |ui, cx| {
                 let index = ui.tabs.iter().position(|t| t.id == id)?;
                 let focused = ui.active() == Some(id);
+                let position = ui.tabs[..index].iter().filter(|t| !t.parked).count();
                 let lang = ui.lang();
                 let tab = &mut ui.tabs[index];
                 cx.notify();
@@ -977,7 +1018,7 @@ impl Workspace {
                     Ok(((session, rx), bridge)) => {
                         // 启动完成后供应商名会加宽标签，只为当前会话重新定位。
                         if focused && provider_name.is_some() {
-                            ui.tab_scroll.scroll_to_item(index);
+                            ui.tab_scroll.scroll_to_item(position);
                         }
                         tab.provider = provider_name;
                         tab.process = Process::Open(session);
@@ -1086,7 +1127,7 @@ impl Workspace {
                 .tabs
                 .iter()
                 .rev()
-                .find(|t| t.project == tab.project && !ids.contains(&t.id))
+                .find(|t| !t.parked && t.project == tab.project && !ids.contains(&t.id))
                 .map(|t| t.id);
             if let Some(layout) = self.layouts.get_mut(&tab.project) {
                 layout.remove(id, fallback);
@@ -1094,9 +1135,14 @@ impl Workspace {
         }
         // 整组关闭后只切换一次项目，避免依次加载即将关闭的项目及其文件面板。
         if let Some(i) = index
-            && let Some(next) = survivor
-                .or_else(|| self.active())
-                .or_else(|| self.tabs.get(i).or_else(|| self.tabs.last()).map(|t| t.id))
+            && let Some(next) = survivor.or_else(|| self.active()).or_else(|| {
+                self.tabs
+                    .iter()
+                    .skip(i)
+                    .find(|t| !t.parked)
+                    .or_else(|| self.tabs.iter().rev().find(|t| !t.parked))
+                    .map(|t| t.id)
+            })
         {
             self.select_tab(next, cx);
         }
@@ -1108,6 +1154,10 @@ impl Workspace {
             self.files.restore_tree_focus();
         }
         cx.notify();
+        if matches!(action, Some(Confirm::Reopen)) {
+            self.resolve_reopen(yes, cx);
+            return;
+        }
         if !yes {
             return;
         }
@@ -1117,9 +1167,14 @@ impl Workspace {
             }
             Some(Confirm::Trash(selection)) => self.trash_files(selection, cx),
             Some(Confirm::Quit) => {
-                self.agents.shutdown();
-                window.remove_window()
+                self.quit_with_snapshot(window, cx);
             }
+            Some(Confirm::DiscardTask(id)) => {
+                if self.tab(id).is_some_and(|t| t.parked) {
+                    self.close_tabs(&[id], cx)
+                }
+            }
+            Some(Confirm::Reopen) => unreachable!(),
             Some(Confirm::Remove(id)) => {
                 let current = self.project_id() == Some(id);
                 if let Some(focus) = self.layouts.get(&id).and_then(|l| l.focus) {

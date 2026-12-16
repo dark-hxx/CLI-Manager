@@ -764,7 +764,7 @@ fn from_legacy(raw: serde_json::Value) -> Result<Settings> {
     Ok(state)
 }
 
-#[derive(Default, Debug, Clone, Copy)]
+#[derive(Default, Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct Layout {
     pub vertical: bool,
     pub split_percent: Option<u8>,

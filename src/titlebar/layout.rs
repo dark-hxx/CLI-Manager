@@ -70,7 +70,7 @@ impl Workspace {
 
     fn apply_layout(&mut self, action: Action, viewport: f32, cx: &mut Context<Self>) {
         self.menu = None;
-        if action.enabled(!self.tabs.is_empty()) {
+        if action.enabled(self.tabs.iter().any(|t| !t.parked)) {
             let reveal = matches!(action, Action::ToggleSidebar)
                 && self.workspace_widths(viewport).sidebar == 0.;
             action.apply(&mut self.prefs.workspace_layout);
@@ -93,7 +93,7 @@ impl Workspace {
         match key {
             "escape" => self.menu = None,
             "up" | "down" | "tab" => {
-                *cursor = Action::step(*cursor, key == "up", !self.tabs.is_empty());
+                *cursor = Action::step(*cursor, key == "up", self.tabs.iter().any(|t| !t.parked));
             }
             "enter" | "space" => {
                 let action = Action::ITEMS[*cursor];
@@ -118,7 +118,7 @@ impl Workspace {
         const BOTTOM: &str = "M3 4h18v16H3z M3 14h18";
         let layout = self.prefs.workspace_layout;
         let sidebar = self.workspace_widths(viewport).sidebar > 0.;
-        let has_tabs = !self.tabs.is_empty();
+        let has_tabs = self.tabs.iter().any(|t| !t.parked);
         let mut menu = col()
             .id("workspace-layout")
             .occlude()

@@ -318,7 +318,12 @@ impl Workspace {
     }
     pub(crate) fn rename_tab(&mut self, id: u64, name: String, cx: &mut Context<Self>) {
         self.reset_input();
-        if let Some(index) = self.tabs.iter().position(|t| t.id == id) {
+        if let Some(index) = self
+            .tabs
+            .iter()
+            .filter(|t| !t.parked)
+            .position(|t| t.id == id)
+        {
             self.tab_scroll.scroll_to_item(index);
         }
         self.tree_edit = Some(TreeEdit {

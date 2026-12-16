@@ -106,8 +106,73 @@ impl Resume {
         lang: Language,
         provider: Option<&mut crate::provider::LaunchProvider>,
     ) -> anyhow::Result<String> {
+        anyhow::ensure!(tool == self.tool && tool == self.entry.tool, "CLI mismatch");
+        let id = self
+            .entry
+            .native_id
+            .as_deref()
+            .filter(|s| valid_id(s))
+            .ok_or_else(|| anyhow::anyhow!("Invalid local conversation ID"))?;
+        let header = self.entry.verified_header(id).ok_or_else(|| {
+            anyhow::anyhow!(lang.t(
+                "记录已变化，请重选会话",
+                "Record changed. Select the session again."
+            ))
+        })?;
+        Self::verified_arguments(
+            tool,
+            &self.entry.root,
+            project_env,
+            home,
+            lang,
+            provider,
+            header,
+        )
+    }
+
+    // 闭窗后原生记录可能仍会追加；重新打开并校验主会话，不用旧索引长度或最近一条历史猜测。
+    pub(crate) fn restart(
+        source: &crate::subagents::Source,
+        project_env: &str,
+        home: Option<&std::path::Path>,
+        lang: Language,
+        provider: Option<&mut crate::provider::LaunchProvider>,
+    ) -> anyhow::Result<String> {
+        use std::io::{Read, Seek};
+        let mut file = crate::subagents::verified_parent(source)?;
+        file.rewind()?;
+        let mut head = Vec::new();
+        file.take(256 * 1024).read_to_end(&mut head)?;
+        let header = super::parse::parse(source.tool, &head, || true);
+        anyhow::ensure!(
+            header.identity.value() == Some(source.parent.as_str())
+                && header.parent_id.is_none()
+                && header
+                    .cwd
+                    .as_deref()
+                    .is_some_and(|cwd| same_directory(cwd, &source.cwd)),
+            "Conversation changed"
+        );
+        Self::verified_arguments(
+            source.tool,
+            &source.root,
+            project_env,
+            home,
+            lang,
+            provider,
+            header,
+        )
+    }
+    fn verified_arguments(
+        tool: Tool,
+        root: &std::path::Path,
+        project_env: &str,
+        home: Option<&std::path::Path>,
+        lang: Language,
+        provider: Option<&mut crate::provider::LaunchProvider>,
+        header: super::parse::Conversation,
+    ) -> anyhow::Result<String> {
         use anyhow::ensure;
-        ensure!(tool == self.tool && tool == self.entry.tool, "CLI mismatch");
         let (variable, flag) = match tool {
             Tool::Codex => ("CODEX_HOME", "resume"),
             Tool::Claude => ("CLAUDE_CONFIG_DIR", "--resume"),
@@ -131,24 +196,17 @@ impl Resume {
             )
         );
         ensure!(
-            native_source(tool, &self.entry.root, home),
+            native_source(tool, root, home),
             lang.t(
                 "请选择 CLI 原生历史目录",
                 "Select the CLI's own history folder"
             )
         );
-        let id = self
-            .entry
-            .native_id
-            .as_deref()
+        let id = header
+            .identity
+            .value()
             .filter(|s| valid_id(s))
             .ok_or_else(|| anyhow::anyhow!("Invalid local conversation ID"))?;
-        let header = self.entry.verified_header(id).ok_or_else(|| {
-            anyhow::anyhow!(lang.t(
-                "记录已变化，请重选会话",
-                "Record changed. Select the session again."
-            ))
-        })?;
         if let (Tool::Codex, Some(plan), Some(id)) = (tool, provider, header.model_provider) {
             plan.resume_codex(id)?;
         }
@@ -458,6 +516,12 @@ fn verified_codex_resume_reuses_only_the_thread_id_and_provider_table_key() -> a
             request.arguments(tool, "", Some(home), Language::English, plan)
         };
         assert_eq!(build(None)?, format!("resume {sid}"));
+        let source = request.agent_source().unwrap();
+        let restart = |s| Resume::restart(s, "", Some(home), Language::English, None);
+        assert_eq!(restart(&source)?, format!("resume {sid}"));
+        let mut different = source.clone();
+        different.cwd = home.join("other");
+        assert!(restart(&different).is_err());
         let mut profile = item.clone();
         profile.managed = None;
         profile.target = "work".into();
@@ -511,7 +575,38 @@ fn verified_codex_resume_reuses_only_the_thread_id_and_provider_table_key() -> a
         );
         std::fs::write(&file, b"changed")?;
         assert!(build(None).is_err());
+        assert!(restart(&source).is_err());
     }
+    Ok(())
+}
+
+#[test]
+fn restart_claude_rechecks_native_root_and_rejects_sidechains() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path();
+    let root = home.join(".claude/projects");
+    let cwd = home.join("project");
+    let sid = "12345678-9abc-1234-8abc-112233445566";
+    std::fs::create_dir_all(&root)?;
+    let file = root.join(format!("{sid}.jsonl"));
+    let source = crate::subagents::Source {
+        tool: Tool::Claude,
+        root,
+        cwd: cwd.clone(),
+        parent: sid.to_string(),
+        file: file.clone(),
+    };
+    let mut row = serde_json::json!({
+        "type":"user", "sessionId":sid, "cwd":cwd,
+        "message":{"role":"user","content":"never replay this"}
+    });
+    std::fs::write(&file, format!("{row}\n"))?;
+    let restart = |path| Resume::restart(&source, "", Some(path), Language::English, None);
+    assert_eq!(restart(home)?, format!("--resume {sid}"));
+    assert!(restart(&cwd).is_err());
+    row["isSidechain"] = true.into();
+    std::fs::write(&file, format!("{row}\n"))?;
+    assert!(restart(home).is_err());
     Ok(())
 }
 

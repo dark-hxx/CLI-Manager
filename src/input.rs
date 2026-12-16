@@ -45,7 +45,9 @@ impl Workspace {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(back) = mouse_tab_back(event.button, self.tabs.len()) else {
+        let Some(back) =
+            mouse_tab_back(event.button, self.tabs.iter().filter(|t| !t.parked).count())
+        else {
             return;
         };
         if self.restoring
@@ -207,6 +209,10 @@ impl Workspace {
         let name = key.key.as_str();
         let m = key.modifiers;
         if self.confirm.is_some() {
+            if name == "escape" && matches!(self.confirm, Some(crate::workspace::Confirm::Reopen)) {
+                cx.stop_propagation();
+                return;
+            }
             if !event.is_held && matches!(name, "enter" | "escape") {
                 self.answer(name == "enter", window, cx);
             }

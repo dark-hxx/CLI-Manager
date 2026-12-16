@@ -14,7 +14,7 @@ use crate::{
 use conversation::Conversation;
 pub(crate) use conversation::{markdown, markdown_with_search};
 use discovery::{Child, Listing};
-pub(crate) use discovery::{MAX_GENERATIONS, Source, native_filename};
+pub(crate) use discovery::{MAX_GENERATIONS, Source, native_filename, verified_parent};
 use gpui::{Context, ScrollHandle};
 use parse::Transcript;
 use std::{

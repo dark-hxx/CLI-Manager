@@ -15,6 +15,8 @@ const MIN_APPLY_CONTRAST: f64 = 1.6;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct General {
+    pub restore_tabs: bool,
+    pub auto_restore_tabs: bool,
     pub auto_language: bool,
     pub follow: bool,
     pub classic: bool,
@@ -28,6 +30,8 @@ pub(crate) struct General {
 impl Default for General {
     fn default() -> Self {
         Self {
+            restore_tabs: true,
+            auto_restore_tabs: false,
             auto_language: false,
             follow: false,
             classic: false,
@@ -507,6 +511,39 @@ impl Workspace {
                 cx,
             ),
         );
+        let restore = setting(
+            self.t("恢复上次终端会话", "Restore terminal sessions"),
+            self.t(
+                "正常退出时保留活动标签，下次启动可重新打开。",
+                "Keep open tabs on normal exit so they can be reopened at startup.",
+            ),
+            p,
+        )
+        .child(self.preference_switch(
+            "restore-tabs",
+            g.restore_tabs,
+            p,
+            |ui, _| {
+                let g = &mut ui.prefs.appearance.general;
+                g.restore_tabs = !g.restore_tabs;
+                g.auto_restore_tabs = false;
+            },
+            cx,
+        ));
+        let sessions = col().child(restore).when(g.restore_tabs, |el| {
+            let auto = setting(
+                self.t("自动恢复", "Restore automatically"),
+                self.t(
+                    "跳过询问，重新启动标签，包括其启动参数和 SSH 连接。",
+                    "Skip the prompt and relaunch tabs, including startup arguments and SSH connections.",
+                ),
+                p,
+            ).child(self.preference_switch("restore-tabs-auto", g.auto_restore_tabs, p, |ui, _| {
+                let g = &mut ui.prefs.appearance.general;
+                g.auto_restore_tabs = !g.auto_restore_tabs;
+            }, cx));
+            el.child(separator(p)).child(auto)
+        });
         col().flex_1().min_h_0().child(heading).child(
             col()
                 .id("general-scroll")
@@ -522,6 +559,9 @@ impl Workspace {
                     col().child(usage),
                 ))
                 .child(group(self.t("性能", "Performance"), p, col().child(perf)))
+                .when(cfg!(windows), |el| {
+                    el.child(group(self.t("终端会话", "Terminal sessions"), p, sessions))
+                })
                 .child(group(
                     self.t("数据存储", "Data storage"),
                     p,
@@ -542,6 +582,7 @@ mod tests {
         )?;
         let a = &settings.appearance;
         assert!(!a.general.auto_language);
+        assert!(a.general.restore_tabs && !a.general.auto_restore_tabs);
         assert_eq!(a.ui_font(), "Microsoft YaHei UI");
         assert_eq!(a.theme(false).primary, 0x21745d);
         Ok(())

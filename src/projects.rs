@@ -7,6 +7,7 @@ use gpui::{Pixels, Point, anchored, deferred, prelude::*, px, rgb};
 use std::path::Path;
 
 pub struct Menu {
+    pub(crate) tasks: bool,
     pub target: u64,
     pub(crate) layout: Option<usize>,
     pub(crate) tab: Option<crate::terminal_tabs::TabMenu>,
@@ -19,6 +20,7 @@ pub struct Menu {
 impl Menu {
     pub(crate) fn layout() -> Self {
         Self {
+            tasks: false,
             target: 0,
             layout: Some(0),
             tab: None,
@@ -150,7 +152,15 @@ impl Workspace {
         {
             return;
         }
-        let existing = self.here().find(|t| t.live()).map(|t| t.id);
+        let existing = self
+            .here()
+            .find(|t| t.live())
+            .or_else(|| {
+                self.tabs
+                    .iter()
+                    .find(|t| t.parked && t.project == id && t.live())
+            })
+            .map(|t| t.id);
         if let Some(tab) = existing {
             self.focus_tab(tab, cx);
         } else {
@@ -271,6 +281,7 @@ impl Workspace {
     pub fn popup(&mut self, id: u64, position: Point<Pixels>, cx: &mut Context<Self>) {
         self.reset_input();
         self.menu = Some(Menu {
+            tasks: false,
             target: id,
             layout: None,
             tab: None,
@@ -295,6 +306,13 @@ impl Workspace {
     }
 
     pub fn menu_key(&mut self, key: &str, viewport: f32, cx: &mut Context<Self>) {
+        if self.menu.as_ref().is_some_and(|m| m.tasks) {
+            if key == "escape" {
+                self.menu = None;
+                cx.notify();
+            }
+            return;
+        }
         if self.menu.as_ref().is_some_and(|m| m.files.is_some()) {
             self.file_menu_key(key, cx);
             return;

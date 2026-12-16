@@ -7,7 +7,6 @@ pub(crate) enum SideView {
     Stats,
     Resources,
     Timeline,
-    Tasks,
 }
 
 use super::appearance::Appearance;

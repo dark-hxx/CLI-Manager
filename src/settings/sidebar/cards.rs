@@ -326,7 +326,6 @@ impl Workspace {
             SideView::Stats => self.t("实时统计", "Live stats"),
             SideView::Resources => self.t("系统资源监控", "System resources"),
             SideView::Timeline => self.t("时间轴", "Timeline"),
-            SideView::Tasks => self.t("后台任务", "Background tasks"),
         }
     }
     pub(crate) fn cpu_cat(&self, p: Theme) -> gpui::Stateful<Div> {
@@ -358,47 +357,6 @@ impl Workspace {
                 color,
             ))
     }
-    fn task_list(&self, p: Theme, cx: &Context<Self>) -> Div {
-        let items: Vec<_> = self
-            .tabs
-            .iter()
-            .filter(|t| t.live())
-            .filter_map(|t| self.task_state(t.id).map(|state| (t, state)))
-            .collect();
-        col()
-            .gap(px(8.))
-            .when(items.is_empty(), |e| {
-                e.child(text(
-                    self.t("暂无 Hook 任务", "No Hook tasks"),
-                    13.,
-                    p.muted,
-                ))
-            })
-            .children(items.into_iter().map(|(tab, state)| {
-                let (project, id) = (tab.project, tab.id);
-                row()
-                    .id(("hook-task", id))
-                    .cursor_pointer()
-                    .p(px(8.))
-                    .rounded_md()
-                    .hover(move |s| s.bg(rgb(p.hover)))
-                    .child(
-                        text(
-                            self.prefs.project(project).map_or("—", |p| p.name.as_str()),
-                            13.,
-                            p.text,
-                        )
-                        .flex_1()
-                        .min_w_0()
-                        .truncate(),
-                    )
-                    .child(text(state, 12., p.green))
-                    .on_click(cx.listener(move |ui, _, _, cx| {
-                        ui.choose(project, cx);
-                        ui.focus_tab(id, cx);
-                    }))
-            }))
-    }
     pub(crate) fn stats_panel(&self, p: Theme, cx: &Context<Self>) -> Div {
         let sidebar = &self.prefs.appearance.sidebar;
         let groups = [
@@ -420,10 +378,6 @@ impl Workspace {
                 .overflow_y_scroll()
                 .p(px(12.))
                 .gap(px(14.))
-                .when(view == SideView::Tasks, |e| {
-                    e.child(text(self.side_name(), 14., p.text))
-                        .child(self.task_list(p, cx))
-                })
                 .when(view == SideView::Timeline, |e| {
                     e.child(text(
                         self.t(

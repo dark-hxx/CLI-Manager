@@ -274,8 +274,8 @@ impl Workspace {
             .tree_edit
             .as_ref()
             .is_some_and(|edit| edit.tab.is_some());
-        let show_tabs =
-            !self.tabs.is_empty() && (!placement.tabs_hidden || self.find.is_some() || renaming);
+        let show_tabs = self.tabs.iter().any(|t| !t.parked)
+            && (!placement.tabs_hidden || self.find.is_some() || renaming);
         let desk = col()
             .flex_1()
             .min_h_0()
@@ -405,6 +405,29 @@ impl Workspace {
 impl Workspace {
     fn confirmation(&self, action: &Confirm, p: Theme, cx: &Context<Self>) -> Div {
         let (title, body, verb) = match action {
+            Confirm::Reopen => (
+                self.t("恢复上次会话", "Restore previous session"),
+                format!(
+                    "{} {} {}",
+                    self.t("上次退出时有", "Restore"),
+                    self.reopen_count(),
+                    self.t(
+                        "个终端标签未关闭，是否恢复？可验证的会话将尝试续聊，其余标签将按原配置重新启动，包括启动参数和 SSH 连接。",
+                        "open terminal tabs? Verified sessions will try to resume. Others will restart with their startup arguments and SSH connections.",
+                    )
+                ),
+                self.t("恢复", "Restore"),
+            ),
+            Confirm::DiscardTask(id) if self.tab(*id).is_some_and(Tab::live)=>(
+                self.t("丢弃后台任务？","Discard background task?"),
+                self.t("确定丢弃这个后台任务吗？任务将立即终止。","This will terminate the background process immediately.").into(),
+                self.t("丢弃","Discard"),
+            ),
+            Confirm::DiscardTask(_)=>(
+                self.t("删除后台任务记录？","Delete task record?"),
+                self.t("删除已结束的标签，不会删除 CLI 会话历史。","Remove the finished tab without deleting CLI history.").into(),
+                self.t("删除","Delete"),
+            ),
             Confirm::ArchiveSessions{body,..} => (
                 self.t("删除历史会话","Delete session"),
                 body.clone(),
@@ -423,8 +446,8 @@ impl Workspace {
             Confirm::Quit => (
                 self.t("退出 FarDock？", "Quit FarDock?"),
                 self.t(
-                    "所有项目的活动终端都将关闭，进程不会在后台继续运行。",
-                    "All active terminals will close. Processes will not continue in the background.",
+                    "退出将终止所有活动进程。选择「转入后台」只会最小化 FarDock，任务将继续运行。",
+                    "Quit stops all processes. Background minimizes FarDock and keeps tasks running.",
                 ).to_owned(),
                 self.t("退出", "Quit"),
             ),
@@ -522,16 +545,40 @@ impl Workspace {
                             .mt(px(12.))
                             .gap(px(10.))
                             .child(
-                                p.button("cancel", self.t("取消  Esc", "Cancel  Esc"))
-                                    .on_click(cx.listener(|ui, _, w, cx| ui.answer(false, w, cx))),
+                                p.button(
+                                    "cancel",
+                                    if matches!(action, Confirm::Reopen) {
+                                        self.t("不恢复", "Don't restore")
+                                    } else {
+                                        self.t("取消  Esc", "Cancel  Esc")
+                                    },
+                                )
+                                .on_click(cx.listener(|ui, _, w, cx| ui.answer(false, w, cx))),
+                            )
+                            .when(
+                                matches!(action, Confirm::Quit)
+                                    && !self.files.has_unsaved(None)
+                                    && self.tabs.iter().any(Tab::live),
+                                |e| {
+                                    e.child(
+                                        p.button("keep-running", self.t("转入后台", "Background"))
+                                            .on_click(
+                                                cx.listener(|ui, _, w, cx| {
+                                                    ui.background_all(w, cx)
+                                                }),
+                                            ),
+                                    )
+                                },
                             )
                             .child(
                                 p.button("accept", verb)
-                                    .text_color(rgb(if matches!(action, Confirm::Paste(..)) {
-                                        p.accent
-                                    } else {
-                                        p.red
-                                    }))
+                                    .text_color(rgb(
+                                        if matches!(action, Confirm::Paste(..) | Confirm::Reopen) {
+                                            p.accent
+                                        } else {
+                                            p.red
+                                        },
+                                    ))
                                     .on_click(cx.listener(|ui, _, w, cx| ui.answer(true, w, cx))),
                             ),
                     ),
@@ -582,10 +629,14 @@ impl Render for Workspace {
         if self.restoring {
             return root.child(
                 text(
-                    self.t(
-                        "正在备份原配置并恢复…",
-                        "Backing up current settings and restoring…",
-                    ),
+                    if self.saving_tabs {
+                        self.t("正在保存终端标签…", "Saving terminal tabs…")
+                    } else {
+                        self.t(
+                            "正在备份原配置并恢复…",
+                            "Backing up current settings and restoring…",
+                        )
+                    },
                     14.,
                     p.text,
                 )
@@ -630,7 +681,8 @@ impl Render for Workspace {
             .flex_1()
             .h_full()
             .when(
-                self.page == Page::History || (self.page == Page::Desk && self.tabs.is_empty()),
+                self.page == Page::History
+                    || (self.page == Page::Desk && self.tabs.iter().all(|t| t.parked)),
                 |el| el.child(self.header(p, side == 0., cx)),
             )
             .when_some(self.storage_error.as_ref(), |el, err| {
@@ -722,7 +774,9 @@ impl Render for Workspace {
             .children(self.tab_hover_card(cx))
             .when_some(overlay, |el, overlay| el.child(overlay))
             .when_some(self.menu.as_ref(), |el, menu| {
-                if let Some(cursor) = menu.layout {
+                if menu.tasks {
+                    el.child(self.tasks_popover(menu.position, p, window.viewport_size(), cx))
+                } else if let Some(cursor) = menu.layout {
                     el.child(self.layout_menu(cursor, p, viewport, cx))
                 } else if let Some(tab) = &menu.tab {
                     el.child(self.tab_menu(tab, menu.position, p, window.viewport_size(), cx))

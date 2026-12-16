@@ -20,7 +20,7 @@ const HEADER: u64 = 256 * 1024;
 const PROBE: u64 = 64 * 1024;
 const PREVIEW: u64 = 1024 * 1024;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Source {
     pub(crate) tool: Tool,
     pub(crate) root: PathBuf,
@@ -351,7 +351,7 @@ fn identity(
     Err(ErrorKind::InvalidData.into())
 }
 
-pub(super) fn verified_parent(source: &Source) -> io::Result<File> {
+pub(crate) fn verified_parent(source: &Source) -> io::Result<File> {
     require(
         folder(&source.root)
             && project_path(&source.cwd).is_some()

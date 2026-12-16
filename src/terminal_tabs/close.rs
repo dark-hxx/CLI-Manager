@@ -67,6 +67,7 @@ impl Workspace {
         let (corner, at) = self
             .tabs
             .iter()
+            .filter(|tab| !tab.parked)
             .position(|tab| tab.id == id)
             .filter(|_| !layout.tabs_hidden)
             .and_then(|i| self.tab_scroll.bounds_for_item(i))
