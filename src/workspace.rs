@@ -24,13 +24,11 @@ pub enum Page {
 }
 
 pub enum Confirm {
-    Close(u64),
-    CloseTabs(Vec<u64>),
     Quit,
     Remove(u64),
     RemoveProvider(u64),
     RemoveFolder(u64),
-    StopFolder(u64),
+    StopFolder(u64, Vec<u64>),
     Clear,
     Paste(u64, String),
     AgentHooks(Box<crate::subagents::setup::Plan>),
@@ -1026,13 +1024,6 @@ impl Workspace {
         self.confirm = Some(action);
         cx.notify();
     }
-    pub fn request_close(&mut self, id: u64, cx: &mut Context<Self>) {
-        if self.tab(id).is_some_and(Tab::live) {
-            self.ask(Confirm::Close(id), cx)
-        } else {
-            self.close_tabs(&[id], cx)
-        }
-    }
     pub(crate) fn close_tabs(&mut self, ids: &[u64], cx: &mut Context<Self>) {
         self.reset_input();
         let focus = self.current().and_then(|l| l.focus);
@@ -1088,8 +1079,6 @@ impl Workspace {
                 self.agents.shutdown();
                 window.remove_window()
             }
-            Some(Confirm::Close(id)) => self.close_tabs(&[id], cx),
-            Some(Confirm::CloseTabs(ids)) => self.close_tabs(&ids, cx),
             Some(Confirm::Remove(id)) => {
                 let current = self.project_id() == Some(id);
                 if let Some(focus) = self.layouts.get(&id).and_then(|l| l.focus) {
@@ -1117,9 +1106,7 @@ impl Workspace {
                 self.prefs.remove_folder(id);
                 self.save();
             }
-            Some(Confirm::StopFolder(id)) => {
-                self.close_tabs(&self.folder_sessions(id), cx);
-            }
+            Some(Confirm::StopFolder(_, ids)) => self.close_tabs(&ids, cx),
             Some(Confirm::RemoveProvider(id)) => {
                 if self.provider_writable(cx) {
                     if self.prefs.remove_provider(id) {

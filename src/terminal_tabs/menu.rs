@@ -1,8 +1,17 @@
 use super::*;
-use crate::workspace::Confirm;
-use gpui::{Pixels, Point, ScrollHandle, deferred};
+use gpui::{Pixels, Point, ScrollHandle, Size, deferred};
+use std::time::Instant;
 
-pub(crate) struct TabMenu {
+pub(crate) enum TabMenu {
+    Actions(TabActions),
+    Close {
+        anchor: u64,
+        ids: Vec<u64>,
+        opened: Instant,
+    },
+}
+
+pub(crate) struct TabActions {
     id: u64,
     split: Option<bool>,
     cursor: Option<usize>,
@@ -79,16 +88,16 @@ impl Workspace {
         }
         self.popup(0, at, cx);
         if let Some(menu) = &mut self.menu {
-            menu.tab = Some(TabMenu {
+            menu.tab = Some(TabMenu::Actions(TabActions {
                 id,
                 split: None,
                 cursor: None,
                 scroll: ScrollHandle::new(),
-            });
+            }));
         }
     }
 
-    fn tab_entries(&self, menu: &TabMenu) -> Vec<Entry> {
+    fn tab_entries(&self, menu: &TabActions) -> Vec<Entry> {
         use Action::*;
         let Some(index) = self.tabs.iter().position(|t| t.id == menu.id) else {
             return vec![];
@@ -198,9 +207,16 @@ impl Workspace {
         menu: &TabMenu,
         at: Point<Pixels>,
         p: Theme,
-        height: f32,
+        viewport: Size<Pixels>,
         cx: &Context<Self>,
-    ) -> impl IntoElement + use<> {
+    ) -> gpui::AnyElement {
+        let menu = match menu {
+            TabMenu::Close { anchor, opened, .. } => {
+                return self.close_bubble(*anchor, *opened, viewport, p, cx);
+            }
+            TabMenu::Actions(menu) => menu,
+        };
+        let height = f32::from(viewport.height);
         let entries = self.tab_entries(menu);
         let list = col()
             .id("tab-context")
@@ -269,10 +285,19 @@ impl Workspace {
                 .child(list),
         )
         .with_priority(1)
+        .into_any_element()
     }
 
     pub(crate) fn tab_menu_key(&mut self, key: &str, cx: &mut Context<Self>) {
         let Some(menu) = self.menu.as_ref().and_then(|m| m.tab.as_ref()) else {
+            return;
+        };
+        let TabMenu::Actions(menu) = menu else {
+            match key {
+                "escape" => self.answer_tab_close(false, cx),
+                "enter" => self.answer_tab_close(true, cx),
+                _ => {}
+            }
             return;
         };
         let entries = self.tab_entries(menu);
@@ -298,7 +323,8 @@ impl Workspace {
                 if let Some(next) = (1..=n)
                     .map(|d| (start + d * step) % n)
                     .find(|&i| entries[i].enabled)
-                    && let Some(menu) = self.menu.as_mut().and_then(|m| m.tab.as_mut())
+                    && let Some(TabMenu::Actions(menu)) =
+                        self.menu.as_mut().and_then(|m| m.tab.as_mut())
                 {
                     menu.cursor = Some(next);
                     menu.scroll.scroll_to_item(next);
@@ -314,7 +340,9 @@ impl Workspace {
         let Some(mut menu) = self.menu.take() else {
             return;
         };
-        let Some(details) = &mut menu.tab else { return };
+        let Some(TabMenu::Actions(details)) = &mut menu.tab else {
+            return;
+        };
         let id = details.id;
         let vertical = details.split.unwrap_or(false);
         cx.notify();
@@ -342,11 +370,7 @@ impl Workspace {
                     id,
                     action,
                 );
-                if ids.iter().any(|&id| self.tab(id).is_some_and(Tab::live)) {
-                    self.ask(Confirm::CloseTabs(ids), cx);
-                } else {
-                    self.close_tabs(&ids, cx);
-                }
+                self.request_tab_close(id, ids, cx);
             }
             ToggleBackground => self.toggle_background(id, cx),
             Existing(peer) => self.pair_tabs(id, peer, vertical, cx),

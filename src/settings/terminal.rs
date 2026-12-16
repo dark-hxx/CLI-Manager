@@ -30,6 +30,7 @@ pub(crate) struct TerminalStyle {
     foreground: Option<u32>,
     background: Option<u32>,
     cursor: Option<u32>,
+    pub(crate) confirm_tab_close: bool,
     pub(crate) tab_hover: bool,
     #[serde(skip_serializing_if = "crate::terminal_view::Backdrop::empty")]
     pub(crate) backdrop: crate::terminal_view::Backdrop,
@@ -45,6 +46,7 @@ impl Default for TerminalStyle {
             foreground: None,
             background: None,
             cursor: None,
+            confirm_tab_close: false,
             tab_hover: true,
             backdrop: Default::default(),
             scrollback: 6000,
@@ -65,6 +67,18 @@ impl TerminalStyle {
                 .into_iter()
                 .flatten()
                 .all(|v| v <= 0xffffff)
+    }
+}
+
+#[test]
+fn terminal_close_confirmation_is_opt_in_and_round_trips() {
+    let mut style: TerminalStyle = serde_json::from_str(r#"{"tab_hover":false}"#).unwrap();
+    assert!(!style.confirm_tab_close);
+    for enabled in [true, false] {
+        style.confirm_tab_close = enabled;
+        style = serde_json::from_slice(&serde_json::to_vec(&style).unwrap()).unwrap();
+        assert_eq!(style.confirm_tab_close, enabled);
+        assert!(!style.tab_hover);
     }
 }
 
@@ -211,6 +225,7 @@ impl Workspace {
 
     fn behavior(&self, p: Theme, cx: &Context<Self>) -> Div {
         let hover = self.prefs.appearance.terminal.tab_hover;
+        let confirm = self.prefs.appearance.terminal.confirm_tab_close;
         col()
             .child(
                 self.term_row(
@@ -254,6 +269,26 @@ impl Workspace {
                     p,
                 )
                 .child(self.default_shell_picker(p, cx)),
+            )
+            .child(
+                self.term_row(
+                    self.t(
+                        "关闭终端标签页前确认",
+                        "Confirm before closing terminal tabs",
+                    ),
+                    self.t(
+                        "关闭单个或多个标签、停止目录内终端时先确认，避免误关。",
+                        "Ask before closing tabs or stopping terminals in a folder.",
+                    ),
+                    p,
+                )
+                .child(self.preference_switch(
+                    "confirm-tab-close",
+                    confirm,
+                    p,
+                    move |ui, _| ui.prefs.appearance.terminal.confirm_tab_close = !confirm,
+                    cx,
+                )),
             )
             .child(
                 self.term_row(

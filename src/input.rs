@@ -226,7 +226,9 @@ impl Workspace {
             return;
         }
         if self.menu.is_some() {
-            self.menu_key(name, window.viewport_size().width.into(), cx);
+            if !event.is_held || matches!(name, "up" | "down") {
+                self.menu_key(name, window.viewport_size().width.into(), cx);
+            }
             cx.stop_propagation();
             return;
         }

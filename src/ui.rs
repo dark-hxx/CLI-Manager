@@ -404,16 +404,6 @@ impl Workspace {
 impl Workspace {
     fn confirmation(&self, action: &Confirm, p: Theme, cx: &Context<Self>) -> Div {
         let (title, body, verb) = match action {
-            Confirm::Close(id) => (
-                self.t("关闭会话？", "Close this session?"),
-                format!("#{id}  ·  {}", self.t("此终端中运行的进程将结束。", "Running programs in this terminal will stop.")),
-                self.t("关闭会话", "Close session"),
-            ),
-            Confirm::CloseTabs(ids) => (
-                self.t("关闭多个会话？", "Close multiple sessions?"),
-                format!("{} {}", ids.len(), self.t("个标签将关闭，其中运行的进程将结束。", "tabs will close and their running programs will stop.")),
-                self.t("确认关闭", "Close tabs"),
-            ),
             Confirm::Quit if self.files.has_unsaved(None) => (
                 self.t("仍有文件未保存","Unsaved files"),
                 self.t("退出会丢弃所有未保存的文件草稿，并关闭活动终端。","Quitting discards unsaved file edits and closes running terminals.").to_owned(),
@@ -447,10 +437,10 @@ impl Workspace {
                          "Items move up one level. Projects, sessions and files are kept.")),
                 self.t("删除目录","Delete folder"),
             ),
-            Confirm::StopFolder(id) => (
+            Confirm::StopFolder(id, ids) => (
                 self.t("停止本目录终端？","Stop folder terminals?"),
                 format!("{} · {} {}",self.prefs.folder(*id).map(|f|f.name.as_str()).unwrap_or(""),
-                    self.folder_sessions(*id).len(),
+                    ids.len(),
                     self.t("个运行中的终端将关闭，含子目录。","active terminals will close, including subfolders.")),
                 self.t("停止终端","Stop terminals"),
             ),
@@ -702,6 +692,8 @@ impl Render for Workspace {
             .when_some(self.menu.as_ref(), |el, menu| {
                 if let Some(cursor) = menu.layout {
                     el.child(self.layout_menu(cursor, p, viewport, cx))
+                } else if let Some(tab) = &menu.tab {
+                    el.child(self.tab_menu(tab, menu.position, p, window.viewport_size(), cx))
                 } else {
                     el.child(self.context_menu(
                         menu,

@@ -182,7 +182,17 @@ impl Workspace {
         if self.prefs.folder(id).is_some() {
             match action {
                 Action::StartFolder => self.start_folder(id, cx),
-                Action::StopFolder => self.ask(Confirm::StopFolder(id), cx),
+                Action::StopFolder => {
+                    let ids = self.folder_sessions(id);
+                    if ids.is_empty() {
+                        return;
+                    }
+                    if self.prefs.appearance.terminal.confirm_tab_close {
+                        self.ask(Confirm::StopFolder(id, ids), cx);
+                    } else {
+                        self.close_tabs(&ids, cx);
+                    }
+                }
                 Action::Child => self.new_folder(Some(id), cx),
                 Action::AddProject => self.new_project(Some(id), cx),
                 Action::Edit => self.edit_folder(id, cx),
@@ -408,11 +418,6 @@ impl Workspace {
         height: f32,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        if let Some(tab) = &menu.tab {
-            return self
-                .tab_menu(tab, menu.position, p, height, cx)
-                .into_any_element();
-        }
         let id = menu.target;
         let folder = self.prefs.folder(id).is_some();
         let pinned = self.prefs.project(id).is_some_and(|p| p.pinned);

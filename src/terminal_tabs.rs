@@ -1,4 +1,5 @@
 //! 标签只显示会话标题；运行时信息放在悬浮提示中，操作按右击的标签 ID 分发。
+mod close;
 mod menu;
 mod panes;
 pub(crate) use menu::TabMenu;
