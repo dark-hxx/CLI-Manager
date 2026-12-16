@@ -546,8 +546,8 @@ impl Workspace {
         if !self.prefs.set_provider_enabled(id, enabled) {
             self.show(
                 self.t(
-                    "供应商不可用，或需先解除项目绑定或工作区默认",
-                    "Provider unavailable or in use. Clear project and workspace defaults first.",
+                    "供应商不可用，或仍被项目、工作区默认或历史会话智能命名使用",
+                    "Provider unavailable or in use by projects, workspace defaults or smart session titles.",
                 ),
                 cx,
             );
@@ -573,6 +573,20 @@ impl Workspace {
         self.save_provider_change(message.into(), cx);
     }
 
+    fn provider_binding_hint(&self, id: u64) -> &'static str {
+        if self.prefs.history_naming.provider == Some(id) {
+            self.t(
+                "请先在设置 → 历史会话 → 智能命名中取消此供应商",
+                "Clear this provider under Settings → Session history → Smart session titles first",
+            )
+        } else {
+            self.t(
+                "请先取消工作区默认和项目绑定",
+                "Remove the workspace default and project bindings first",
+            )
+        }
+    }
+
     fn provider_toggle(
         &self,
         id: u64,
@@ -596,10 +610,7 @@ impl Workspace {
             return button
                 .opacity(0.45)
                 .cursor(gpui::CursorStyle::Arrow)
-                .tooltip(p.tip(self.t(
-                    "请先取消工作区默认和项目绑定",
-                    "Remove workspace default and project bindings before disabling",
-                )));
+                .tooltip(p.tip(self.provider_binding_hint(id)));
         }
         let hint = if self.catalog.detail.is_some()
             || (self.catalog.keyboard_focus && self.catalog.focused == Some(id))
@@ -629,10 +640,7 @@ impl Workspace {
             button
                 .opacity(0.45)
                 .cursor(gpui::CursorStyle::Arrow)
-                .tooltip(p.tip(self.t(
-                    "请先取消工作区默认和项目绑定",
-                    "Remove workspace default and project bindings before deleting",
-                )))
+                .tooltip(p.tip(self.provider_binding_hint(id)))
         } else {
             button
                 .tooltip(p.tip(self.t("删除供应商", "Delete provider")))

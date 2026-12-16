@@ -1,5 +1,5 @@
 //! 历史来源只决定哪些目录可以被读取；不会修改 CLI Home，也不会写入会话正文。
-use super::{Sources, reader};
+use super::{Sources, adapters::Kind, reader};
 use crate::{
     editor::tool_icon,
     extensions::local_path,
@@ -19,10 +19,57 @@ use std::{
 };
 
 const ORDER: [Tool; 2] = [Tool::Claude, Tool::Codex];
+const COUNT: usize = ORDER.len() + Kind::ALL.len();
+fn extra(slot: usize) -> Option<Kind> {
+    Kind::ALL.get(slot.checked_sub(ORDER.len())?).copied()
+}
+
+impl Kind {
+    pub(super) fn icon(self, p: Theme) -> Div {
+        let (mark, color) = match self {
+            Self::Gemini => ("✦", 0x538dfa),
+            Self::Copilot => ("Co", 0xa78bfa),
+            Self::Antigravity => ("A", 0x09ae96),
+            Self::Grok => ("G", p.text),
+            Self::Kimi => ("K", 0x4384fb),
+            Self::Pi => ("π", 0xe48436),
+            Self::OpenCode => ("O", p.text),
+            Self::Kiro => ("Ki", 0xa475f8),
+            Self::Cursor => ("◆", p.text),
+            Self::Cline => ("C", 0x328de3),
+        };
+        row()
+            .size(px(18.))
+            .flex_none()
+            .justify_center()
+            .rounded_md()
+            .bg(rgba(color << 8 | 0x21))
+            .child(text(mark, 12., color).font_weight(FontWeight::BOLD))
+    }
+}
+
+fn display_path<'a>(tool: Tool, path: &'a Path, home: Option<&Path>) -> &'a Path {
+    if let Some(config) = path.parent()
+        && (super::native_source(tool, path, home)
+            || config
+                .parent()
+                .is_some_and(|h| super::native_source(tool, path, Some(h))))
+    {
+        return config;
+    }
+    path
+}
+
+fn enabled(sources: &Sources, slot: usize) -> bool {
+    match extra(slot) {
+        Some(k) => sources.extra.get(&k).is_some_and(|v| v.enabled),
+        None => sources.get(ORDER[slot]).is_some(),
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Draft {
-    cards: [Card; 2],
+    cards: [Card; COUNT],
     focus: Option<usize>,
 }
 
@@ -133,8 +180,17 @@ fn detect(tool: Tool, home: Option<&Path>) -> Result<PathBuf, Issue> {
 }
 
 fn saved(sources: &Sources, slot: usize) -> &str {
+    if let Some(kind) = extra(slot) {
+        return sources
+            .extra
+            .get(&kind)
+            .and_then(|v| v.path.to_str())
+            .unwrap_or_default();
+    }
+    let tool = ORDER[slot];
     sources
-        .configured(ORDER[slot])
+        .configured(tool)
+        .map(|path| display_path(tool, path, sources.home(tool)))
         .and_then(Path::to_str)
         .unwrap_or_default()
 }
@@ -145,6 +201,7 @@ impl Workspace {
     }
 
     fn focus_source(&mut self, slot: usize) {
+        self.sessions.naming.blur();
         self.sessions.recovery.close();
         let card = &mut self.sessions.sources.cards[slot];
         if card.pending.is_some() {
@@ -167,6 +224,9 @@ impl Workspace {
         if !self.in_history_sources() {
             return false;
         }
+        if self.naming_insert(text) {
+            return true;
+        }
         let Some(slot) = self.sessions.sources.focus else {
             return self.sessions.recovery.insert(text);
         };
@@ -178,12 +238,15 @@ impl Workspace {
         if !self.in_history_sources() || self.picking {
             return false;
         }
+        if self.naming_key(key, cx) {
+            return true;
+        }
         let Some(slot) = self.sessions.sources.focus else {
             if self.recovery_key(key, cx) {
                 return true;
             }
             if key.key == "tab" {
-                self.focus_source(usize::from(key.modifiers.shift));
+                self.focus_source(if key.modifiers.shift { COUNT - 1 } else { 0 });
                 cx.notify();
                 return true;
             }
@@ -210,7 +273,7 @@ impl Workspace {
             }
             "tab" => {
                 self.blur_source();
-                self.focus_source(1 - slot);
+                self.focus_source((slot + if key.modifiers.shift { COUNT - 1 } else { 1 }) % COUNT);
             }
             "enter" => self.check_source(slot, false, cx),
             name @ ("backspace" | "delete" | "left" | "right" | "home" | "end") => {
@@ -232,9 +295,10 @@ impl Workspace {
         self.blur_source();
         self.picking = true;
         let token = self.sessions.sources.cards[slot].begin();
+        let database = extra(slot).is_some_and(Kind::database);
         let selected = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
+            files: database,
+            directories: !database,
             multiple: false,
             prompt: Some(self.t("选择历史读取位置", "Choose history location").into()),
         });
@@ -274,9 +338,9 @@ impl Workspace {
             return;
         }
         self.blur_source();
-        let tool = ORDER[slot];
+        let tool = ORDER.get(slot).copied();
         let sources = &self.prefs.session_sources;
-        let home = sources.home(tool).map(Path::to_owned);
+        let home = tool.and_then(|t| sources.home(t)).map(Path::to_owned);
         let card = &mut self.sessions.sources.cards[slot];
         let raw = card.line.as_ref().map_or_else(
             || saved(sources, slot).to_owned(),
@@ -284,8 +348,20 @@ impl Workspace {
         );
         let token = card.begin();
         let task = cx.background_spawn(async move {
+            let Some(tool) = tool else {
+                let kind = extra(slot).ok_or(Issue::Invalid)?;
+                let path = if detect_only {
+                    kind.detect().ok_or(Issue::Missing)?
+                } else {
+                    PathBuf::from(raw.trim().trim_matches('"'))
+                };
+                return (local_path(&path) && kind.valid(&path))
+                    .then_some(path)
+                    .ok_or(Issue::Invalid);
+            };
             if detect_only {
                 detect(tool, home.as_deref())
+                    .map(|p| display_path(tool, &p, home.as_deref()).to_owned())
             } else {
                 validate(tool, &raw, home.as_deref())
             }
@@ -326,11 +402,6 @@ impl Workspace {
             return;
         }
         self.blur_source();
-        let tool = ORDER[slot];
-        if self.prefs.session_sources.get(tool) != path.as_deref() {
-            self.agents.forget_source(tool);
-            self.sessions.index = Default::default();
-        }
         let msg = if path.is_some() {
             self.t("历史读取位置已保存", "History location saved")
         } else {
@@ -339,32 +410,57 @@ impl Workspace {
                 "Source cleared. History files were not deleted.",
             )
         };
-        self.prefs.session_sources.set(tool, path);
+        let sources = &mut self.prefs.session_sources;
+        if let Some(kind) = extra(slot) {
+            if let Some(path) = path {
+                sources.extra.insert(
+                    kind,
+                    reader::Extra {
+                        path,
+                        enabled: true,
+                    },
+                );
+            } else {
+                sources.extra.remove(&kind);
+            }
+        } else {
+            let tool = ORDER[slot];
+            if sources.get(tool) != path.as_deref() {
+                self.agents.forget_source(tool);
+            }
+            sources.set(tool, path);
+        }
+        self.sessions.invalidate_index();
         self.sessions.sources.cards[slot] = Card::default();
         self.save_provider_change(msg.into(), cx);
         self.refresh_history_backups(cx);
     }
 
     fn toggle_source(&mut self, slot: usize, cx: &mut Context<Self>) {
-        let tool = ORDER[slot];
         if self.history_writing()
             || self.sessions.sources.cards[slot].pending.is_some()
             || !self.provider_writable(cx)
         {
             return;
         }
-        if self.prefs.session_sources.get(tool).is_none() {
+        if !enabled(&self.prefs.session_sources, slot) {
             // 已确认过的位置重新启用时不能顺带采用尚未保存的检测结果或输入。
-            if self.prefs.session_sources.configured(tool).is_some() {
+            if !saved(&self.prefs.session_sources, slot).is_empty() {
                 self.sessions.sources.cards[slot] = Card::default();
             }
             self.check_source(slot, false, cx);
             return;
         }
         self.blur_source();
-        self.agents.forget_source(tool);
-        self.prefs.session_sources.disable(tool);
-        self.sessions.index = Default::default();
+        if let Some(kind) = extra(slot) {
+            if let Some(v) = self.prefs.session_sources.extra.get_mut(&kind) {
+                v.enabled = false;
+            }
+        } else {
+            self.agents.forget_source(ORDER[slot]);
+            self.prefs.session_sources.disable(ORDER[slot]);
+        }
+        self.sessions.invalidate_index();
         self.save_provider_change(
             self.t(
                 "已停用此历史来源，位置已保留",
@@ -379,7 +475,11 @@ impl Workspace {
     fn source_field(&self, slot: usize, p: Theme, cx: &Context<Self>) -> Div {
         let draft = &self.sessions.sources;
         let card = &draft.cards[slot];
-        let hint = self.t("选择目录", "Choose folder");
+        let hint = if extra(slot).is_some_and(Kind::database) {
+            self.t("选择数据库文件", "Choose database")
+        } else {
+            self.t("选择目录", "Choose folder")
+        };
         let value = card.line.as_ref().map_or_else(
             || saved(&self.prefs.session_sources, slot),
             |l| l.query.as_str(),
@@ -447,15 +547,27 @@ impl Workspace {
     }
 
     fn history_source_card(&self, slot: usize, p: Theme, cx: &Context<Self>) -> Div {
-        let tool = ORDER[slot];
-        let (label, id, leaf) = if tool == Tool::Claude {
-            ("Claude Code", "claude", "projects")
+        let kind = extra(slot);
+        let (label, id, leaf) = if let Some(k) = kind {
+            (
+                k.label(),
+                k.id(),
+                if k.database() {
+                    self.t("数据库文件", "Database")
+                } else if k.config_root() {
+                    self.t("配置目录", "Config folder")
+                } else {
+                    self.t("会话目录", "Sessions")
+                },
+            )
+        } else if ORDER[slot] == Tool::Claude {
+            ("Claude Code", "claude", ".claude")
         } else {
-            ("Codex CLI", "codex", "sessions")
+            ("Codex CLI", "codex", ".codex")
         };
         let sources = &self.prefs.session_sources;
         let card = &self.sessions.sources.cards[slot];
-        let active = sources.get(tool).is_some();
+        let active = enabled(sources, slot);
         let busy = card.pending.is_some();
         let original = saved(sources, slot);
         let dirty = card.line.as_ref().is_some_and(|l| l.query != original);
@@ -504,8 +616,8 @@ impl Workspace {
                     .child(icon(REFRESH, 13., p.sub))
                     .child(self.t("检测", "Detect"))
                     .tooltip(p.tip(self.t(
-                        "按当前 CLI Home 查找历史目录",
-                        "Find the history folder under the current CLI Home",
+                        "查找此 CLI 的默认历史位置",
+                        "Find the default history location for this CLI",
                     )))
                     .on_click(cx.listener(move |ui, _, _, cx| ui.check_source(slot, true, cx))),
             )
@@ -513,7 +625,7 @@ impl Workspace {
                 button("save-history", self.t("保存", "Save"))
                     .tooltip(p.tip(self.t(
                         "检查并启用这个位置  Enter",
-                        "Validate and enable this folder  Enter",
+                        "Validate and enable this location  Enter",
                     )))
                     .on_click(cx.listener(move |ui, _, _, cx| ui.check_source(slot, false, cx))),
             )
@@ -538,7 +650,7 @@ impl Workspace {
             .on_click(cx.listener(move |ui, _, _, cx| ui.toggle_source(slot, cx)));
         col()
             .flex_1()
-            .flex_basis(px(360.))
+            .flex_basis(px(326.))
             .min_w_0()
             .max_w_full()
             .p(px(14.))
@@ -557,7 +669,7 @@ impl Workspace {
                             .justify_center()
                             .rounded_lg()
                             .bg(rgb(p.hover))
-                            .child(tool_icon(tool, p)),
+                            .child(kind.map_or_else(|| tool_icon(ORDER[slot], p), |k| k.icon(p))),
                     )
                     .child(
                         col()
@@ -572,7 +684,11 @@ impl Workspace {
                 col()
                     .gap(px(5.))
                     .child(text(
-                        format!("{} · {leaf}", self.t("历史读取位置", "History folder")),
+                        if kind.is_some() {
+                            leaf.to_owned()
+                        } else {
+                            format!("{} · {leaf}", self.t("配置目录", "Config folder"))
+                        },
                         12.,
                         p.sub,
                     ))
@@ -584,18 +700,24 @@ impl Workspace {
                     .gap(px(6.))
                     .child(
                         p.badge("list: supported")
+                            .text_size(px(10.))
                             .text_color(rgb(p.green))
                             .bg(rgba(p.green << 8 | 0x19)),
                     )
-                    .child(p.badge("from: unsupported"))
-                    .child(p.badge("to: unsupported")),
+                    .child(p.badge("from: unsupported").text_size(px(10.)))
+                    .child(p.badge("to: unsupported").text_size(px(10.))),
             )
             .child(
                 row()
                     .flex_wrap()
                     .justify_between()
                     .gap(px(8.))
-                    .child(text(status, 12., tint).line_height(px(17.)))
+                    .child(
+                        text(status, 11., tint)
+                            .flex_1()
+                            .min_w(px(96.))
+                            .line_height(px(16.)),
+                    )
                     .child(action.when(busy, |el| el.opacity(0.6))),
             )
     }
@@ -610,9 +732,8 @@ impl Workspace {
             p,
             cx,
         );
-        let active = ORDER
-            .iter()
-            .filter(|&&t| self.prefs.session_sources.get(t).is_some())
+        let active = (0..COUNT)
+            .filter(|&slot| enabled(&self.prefs.session_sources, slot))
             .count();
         let count = format!("{} {active}", self.t("已启用", "Enabled"));
         let title = row()
@@ -636,8 +757,8 @@ impl Workspace {
                     .on_click(cx.listener(|ui, _, _, cx| ui.open_sessions(None, cx))),
             );
         let hint = self.t(
-            "每个 CLI 使用一个读取位置，可填写配置根目录或直接选择历史目录。这里只影响历史、用量和子代理读取，不会更改 CLI Home。",
-            "One folder per CLI. Enter the config root or select the history folder directly. This controls history, usage and subagent reads without changing CLI Home.",
+            "Claude Code 和 Codex 的配置目录与 Hook 同步，不改变启动 Home。其他来源只读。检测只填入候选位置，保存后生效。",
+            "Claude Code and Codex share config folders with Hooks without changing launch Home. Other sources are read-only. Save to enable detected locations.",
         );
         let body = col()
             .id("history-settings")
@@ -647,6 +768,7 @@ impl Workspace {
             .px(px(36.))
             .py(px(20.))
             .gap(px(14.))
+            .child(self.naming_panel(p, cx))
             .child(self.history_backup_panel(p, cx))
             .child(
                 col()
@@ -662,7 +784,7 @@ impl Workspace {
                     .items_stretch()
                     .gap(px(12.))
                     .flex_none()
-                    .children((0..ORDER.len()).map(|slot| self.history_source_card(slot, p, cx))),
+                    .children((0..COUNT).map(|slot| self.history_source_card(slot, p, cx))),
             );
         col()
             .flex_1()
@@ -711,6 +833,39 @@ mod tests {
                 ),
                 Ok(path)
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn hook_follows_confirmed_source_but_not_launch_home() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let home = dir.path().join("custom");
+        let mut s = Sources::default();
+        for (slot, tool) in ORDER.into_iter().enumerate() {
+            let path = cli_home::history_dir(tool, Some(&home)).unwrap();
+            fs::create_dir_all(&path)?;
+            s.set(tool, Some(path.clone()));
+            assert_eq!(s.hook_home(tool), Some(home.as_path()));
+            assert_eq!(s.home(tool), None);
+            assert_eq!(saved(&s, slot), path.parent().unwrap().to_str().unwrap());
+            s.disable(tool);
+            assert_eq!(s.hook_home(tool), None);
+            s.set(tool, Some(home.join("copy")));
+            assert_eq!(s.hook_home(tool), None);
+        }
+        for slot in ORDER.len()..COUNT {
+            let kind = extra(slot).unwrap();
+            s.extra.insert(
+                kind,
+                reader::Extra {
+                    path: home.clone(),
+                    enabled: true,
+                },
+            );
+            let restored: Sources = serde_json::from_slice(&serde_json::to_vec(&s)?)?;
+            assert!(enabled(&restored, slot));
+            assert_eq!(saved(&restored, slot), home.to_str().unwrap());
         }
         Ok(())
     }

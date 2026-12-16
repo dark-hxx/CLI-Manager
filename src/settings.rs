@@ -55,7 +55,10 @@ impl Workspace {
 
     pub(crate) fn refresh_settings_section(&mut self, cx: &mut Context<Self>) {
         match self.section {
-            Section::Sessions => self.refresh_history_backups(cx),
+            Section::Sessions => {
+                self.reset_naming_panel();
+                self.refresh_history_backups(cx);
+            }
             Section::General => self.refresh_data_storage(cx),
             Section::Hooks => self.refresh_hook_status(cx),
             Section::Extensions => self.resolve_extension_homes(),

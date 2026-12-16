@@ -205,19 +205,25 @@ impl Workspace {
                             .tooltip(p.tip(title)),
                     )
                     .child(
-                        row().gap(px(6.)).child(tool_icon(e.tool, p)).child(
-                            text(
-                                format!(
-                                    "{} · {folder} · {} {}",
-                                    e.tool.command(),
-                                    self.t("更新于", "Updated"),
-                                    e.when
-                                ),
-                                12.,
-                                p.sub,
+                        row()
+                            .gap(px(6.))
+                            .child(
+                                e.adapter
+                                    .map_or_else(|| tool_icon(e.tool, p), |k| k.icon(p)),
                             )
-                            .truncate(),
-                        ),
+                            .child(
+                                text(
+                                    format!(
+                                        "{} · {folder} · {} {}",
+                                        e.adapter.map_or_else(|| e.tool.command(), |k| k.id()),
+                                        self.t("更新于", "Updated"),
+                                        e.when
+                                    ),
+                                    12.,
+                                    p.sub,
+                                )
+                                .truncate(),
+                            ),
                     ),
             );
         let actions = self.history_detail_actions(e, p, cx);
@@ -370,27 +376,30 @@ impl Workspace {
             .gap(px(6.))
             .flex_wrap()
             .flex_none()
-            .child(
-                action(
-                    "history-resume",
-                    self.t("继续对话", "Resume"),
-                    TERMINAL,
-                    p.on_primary,
+            .when(e.adapter.is_none(), |r| {
+                r.child(
+                    action(
+                        "history-resume",
+                        self.t("继续对话", "Resume"),
+                        TERMINAL,
+                        p.on_primary,
+                    )
+                    .bg(rgb(p.primary))
+                    .when(eligible, |b| {
+                        b.on_click(cx.listener(|ui, _, _, cx| {
+                            ui.sessions.blur_controls();
+                            ui.review_resume(cx)
+                        }))
+                    })
+                    .when(!eligible, |b| {
+                        b.opacity(0.48).cursor_default().tooltip(p.tip(self.t(
+                            "需可用的原生主会话、CLI 与项目路径",
+                            "Requires a verified native main session and project path",
+                        )))
+                    }),
                 )
-                .bg(rgb(p.primary))
-                .when(eligible, |b| {
-                    b.on_click(cx.listener(|ui, _, _, cx| {
-                        ui.sessions.blur_controls();
-                        ui.review_resume(cx)
-                    }))
-                })
-                .when(!eligible, |b| {
-                    b.opacity(0.48).cursor_default().tooltip(p.tip(self.t(
-                        "需可用的原生主会话、CLI 与项目路径",
-                        "Requires a verified native main session and project path",
-                    )))
-                }),
-            )
+            })
+            .child(self.naming_button(e.id, p, cx))
             .child(
                 action(
                     "history-prompts",

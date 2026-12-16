@@ -250,7 +250,7 @@ mod native {
         }
         headers.push(0);
 
-        crate::online::request(url, headers, 1024 * 1024, false, &|| true)
+        crate::online::request(url, headers, 1024 * 1024, false, None, &|| true)
     }
 }
 

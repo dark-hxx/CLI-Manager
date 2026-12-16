@@ -285,7 +285,7 @@ impl Workspace {
                     [Tool::Claude, Tool::Codex].map(|tool| {
                         [false, true].map(|tasks| {
                             let root = sources.get(tool)?;
-                            let home = sources.home(tool);
+                            let home = sources.hook_home(tool);
                             if !native_source(tool, root, home) {
                                 return None;
                             }
@@ -321,7 +321,11 @@ impl Workspace {
             return;
         };
         self.agents.setup_busy = true;
-        let home = self.prefs.session_sources.home(tool).map(Path::to_path_buf);
+        let home = self
+            .prefs
+            .session_sources
+            .hook_home(tool)
+            .map(Path::to_path_buf);
         let request = self.request;
         cx.notify();
         cx.spawn(async move |view, cx| {
@@ -354,7 +358,7 @@ impl Workspace {
         if self.agents.setup_busy
             || !self.provider_writable(cx)
             || self.prefs.session_sources.get(plan.tool) != Some(&plan.root)
-            || self.prefs.session_sources.home(plan.tool) != plan.home.as_deref()
+            || self.prefs.session_sources.hook_home(plan.tool) != plan.home.as_deref()
         {
             return;
         }

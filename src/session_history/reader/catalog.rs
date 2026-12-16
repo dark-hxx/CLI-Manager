@@ -113,6 +113,7 @@ fn inspect(
     }
     let native = head.identity.value();
     Ok(Some(Entry {
+        adapter: None,
         id: key(tool, &file.path, native),
         tool,
         title: messages.title,
@@ -139,10 +140,19 @@ pub(in crate::session_history) fn catalog(
     mut progress: impl FnMut(usize, usize, &[Entry]),
 ) -> Index {
     let mut result = Index::default();
+    let mut extras = HashMap::<_, Vec<Entry>>::new();
     let mut previous: HashMap<_, _> = previous
         .entries
         .into_iter()
         .chain(previous.related)
+        .filter_map(|entry| {
+            if let Some(kind) = entry.adapter {
+                extras.entry(kind).or_default().push(entry);
+                None
+            } else {
+                Some(entry)
+            }
+        })
         .map(|entry| ((entry.tool.command(), entry.file.path.clone()), entry))
         .collect();
     let mut work = Vec::new();
@@ -226,6 +236,31 @@ pub(in crate::session_history) fn catalog(
     }
     if !current() {
         return Index::default();
+    }
+    for (i, kind) in super::super::adapters::Kind::ALL.into_iter().enumerate() {
+        let Some(source) = sources.extra.get(&kind).filter(|v| v.enabled) else {
+            continue;
+        };
+        if !current() {
+            return Index::default();
+        }
+        let (entries, mut stats) = super::super::adapters::scan(
+            kind,
+            &source.path,
+            extras.remove(&kind).unwrap_or_default(),
+            &current,
+        );
+        let before = result.entries.len();
+        result.entries.extend(entries.into_iter().filter(|entry| {
+            project.is_none_or(|p| {
+                entry
+                    .cwd
+                    .as_deref()
+                    .is_some_and(|cwd| same_directory(cwd, p))
+            }) && seen.insert(entry.id)
+        }));
+        stats.shown = result.entries.len() - before;
+        result.stats[i + 2] = stats;
     }
     result
         .entries
@@ -320,6 +355,9 @@ fn search_file(
     query: &str,
     current: &impl Fn() -> bool,
 ) -> io::Result<Option<String>> {
+    if entry.adapter.is_some() {
+        return super::super::adapters::search(entry, query, current);
+    }
     let mut file = entry.file.open()?;
     let mut hit = None;
     if entry.spans.is_empty() {

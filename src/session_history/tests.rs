@@ -251,6 +251,27 @@ fn grouped_codex_descendants_are_read_only_and_still_counted() -> anyhow::Result
         (1, 1, 2)
     );
     assert_eq!(index.entries[0].agent_count, 2);
+    let id = |native: &str| {
+        entries
+            .iter()
+            .find(|e| e.native_id.as_deref() == Some(native))
+            .unwrap()
+            .id
+    };
+    let s = super::Sessions {
+        index: index.clone().into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        s.archive_order(&[id(main), id(child)]),
+        Some(vec![id(nested), id(child), id(main)])
+    );
+    assert_eq!(
+        s.archive_order(&[id(child)]),
+        Some(vec![id(nested), id(child)])
+    );
+    assert_eq!(s.archive_order(&[id(nested)]), Some(vec![id(nested)]));
+    assert_eq!(s.archive_order(&[u64::MAX]), None);
     assert_eq!(index.entries[0].agent_source().unwrap().parent, main);
     for entry in &mut index.related {
         entry.native_source = true;
@@ -350,6 +371,7 @@ fn history_metadata_survives_a_workspace_reload_without_record_text() -> anyhow:
     let index = reader::scan(&prefs.session_sources, None, || true);
     let id = index.entries[0].id;
     let note = super::Note {
+        generated: Default::default(),
         alias: "项目测试".into(),
         tags: vec!["test".into()],
         favorite: true,
@@ -377,6 +399,8 @@ fn history_metadata_survives_a_workspace_reload_without_record_text() -> anyhow:
 #[test]
 fn blur_drops_preview_and_rejects_late_results() {
     let mut sessions = Sessions::default();
+    let sources = Sources::default();
+    sessions.indexed = Some((sources.clone(), std::time::Instant::now()));
     let old = sessions.begin();
     let new = sessions.begin();
     assert!(!sessions.finish(&old));
@@ -385,6 +409,11 @@ fn blur_drops_preview_and_rejects_late_results() {
     sessions.selected = Some(123);
     sessions.blur();
     assert!(sessions.selected.is_none() && !sessions.finish(&pending));
+    assert!(sessions.recent(&sources));
+    sessions.indexed.as_mut().unwrap().1 -= std::time::Duration::from_secs(11);
+    assert!(!sessions.recent(&sources));
+    sessions.invalidate_index();
+    assert!(sessions.indexed.is_none());
 }
 
 #[cfg(unix)]

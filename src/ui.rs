@@ -405,10 +405,10 @@ impl Workspace {
 impl Workspace {
     fn confirmation(&self, action: &Confirm, p: Theme, cx: &Context<Self>) -> Div {
         let (title, body, verb) = match action {
-            Confirm::ArchiveSessions(ids) => (
-                self.t("从历史目录移除会话？","Remove sessions from history?"),
-                self.history_archive_summary(ids),
-                self.t("备份并移除","Back up and remove"),
+            Confirm::ArchiveSessions{body,..} => (
+                self.t("删除历史会话","Delete session"),
+                body.clone(),
+                self.t("删除","Delete"),
             ),
             Confirm::Trash(selection) => (
                 self.t("移到回收站？","Move to Recycle Bin?"),
@@ -500,7 +500,21 @@ impl Workspace {
                     .border_color(rgb(p.line))
                     .p(px(26.))
                     .gap(px(13.))
-                    .child(text(title, 20., p.text).font_weight(FontWeight::SEMIBOLD))
+                    .child(
+                        text(
+                            match action {
+                                Confirm::ArchiveSessions { count, .. } if *count > 0 => format!(
+                                    "{} {count} {}",
+                                    self.t("删除", "Delete"),
+                                    self.t("条历史会话", "sessions")
+                                ),
+                                _ => title.to_owned(),
+                            },
+                            20.,
+                            p.text,
+                        )
+                        .font_weight(FontWeight::SEMIBOLD),
+                    )
                     .child(text(body, 14., p.sub).line_height(px(22.)))
                     .child(
                         row()

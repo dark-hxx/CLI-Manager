@@ -4,6 +4,46 @@ use gpui::{
     ClipboardItem, Div, Keystroke, MouseButton, MouseMoveEvent, anchored, deferred, px, rgb,
 };
 
+impl Sessions {
+    // 只沿已校验的同根父链向下走，不从子项回溯到父项或兄弟项。
+    pub(super) fn archive_order(&self, selected: &[u64]) -> Option<Vec<u64>> {
+        let entries: HashMap<_, _> = self.all().map(|e| (e.id, e)).collect();
+        let mut children = HashMap::<_, Vec<_>>::new();
+        for e in &self.index.related {
+            children
+                .entry((e.root_id?, e.parent_id.as_deref()?))
+                .or_default()
+                .push(e.id);
+        }
+        let mut seen = HashSet::new();
+        let mut result = Vec::new();
+        for &id in selected {
+            let mut stack = vec![(id, false)];
+            while let Some((id, visited)) = stack.pop() {
+                if visited {
+                    result.push(id);
+                    continue;
+                }
+                if !seen.insert(id) {
+                    continue;
+                }
+                let entry = entries.get(&id)?;
+                if entry.adapter.is_some() {
+                    return None;
+                }
+                stack.push((id, true));
+                if entry.tool == Tool::Codex
+                    && let Some(native) = entry.native_id.as_deref()
+                    && let Some(list) = children.get(&(entry.root_id.unwrap_or(id), native))
+                {
+                    stack.extend(list.iter().map(|&child| (child, false)));
+                }
+            }
+        }
+        Some(result)
+    }
+}
+
 impl Workspace {
     pub(super) fn history_tool_name(&self, tool: Option<Tool>) -> &'static str {
         match tool {
@@ -15,6 +55,9 @@ impl Workspace {
 
     pub(super) fn select_history(&mut self, id: u64, cx: &mut Context<Self>) {
         if self.sessions.batch {
+            if self.sessions.entry(id).is_none_or(|e| e.adapter.is_some()) {
+                return;
+            }
             if !self.sessions.checked.remove(&id) {
                 self.sessions.checked.insert(id);
             }
@@ -31,11 +74,18 @@ impl Workspace {
     }
 
     pub(super) fn select_history_all(&mut self, cx: &mut Context<Self>) {
+        let writable: HashSet<_> = self
+            .sessions
+            .all()
+            .filter(|e| e.adapter.is_none())
+            .map(|e| e.id)
+            .collect();
         let all: HashSet<_> = self
             .sessions
             .rows
             .iter()
             .filter_map(sidebar::Row::id)
+            .filter(|id| writable.contains(id))
             .collect();
         if all == self.sessions.checked {
             self.sessions.checked.clear()
@@ -62,7 +112,7 @@ impl Workspace {
             );
             return;
         }
-        if ids.is_empty() || self.history_writing() {
+        if ids.is_empty() || self.history_writing() || !self.provider_writable(cx) {
             return;
         }
         let ordered: Vec<_> = self
@@ -75,44 +125,49 @@ impl Workspace {
         if ordered.len() != ids.len() {
             return;
         }
-        if self
-            .sessions
-            .index
-            .related
-            .iter()
-            .any(|e| e.root_id.is_some_and(|r| ids.contains(&r)) && !ids.contains(&e.id))
-        {
-            self.show(
-                self.t(
-                    "请先展开主会话，并明确选中全部关联子会话",
-                    "Expand and select all related sessions first",
-                ),
+        if let Some(targets) = self.sessions.archive_order(&ordered) {
+            let count = if self.sessions.batch || ordered.len() > 1 {
+                ordered.len()
+            } else {
+                0
+            };
+            let id = ordered[0];
+            let Some(e) = self.sessions.entry(id) else {
+                return;
+            };
+            let name = self.history_title(e).chars().take(100).collect::<String>();
+            let body = if count > 0 {
+                format!(
+                    "{} {count} {}",
+                    self.t("将删除所选的", "Delete"),
+                    self.t(
+                        "条历史会话记录及其明确关联的子代理记录。",
+                        "selected sessions and their explicitly linked subagents."
+                    )
+                )
+            } else if e.tool == Tool::Codex {
+                format!("{}{name}{}",self.t("将删除原始 Codex 历史会话记录：","Delete the original Codex session: "),
+                    self.t("，及其明确关联的子代理记录（如有）。不会删除父会话、兄弟会话或普通分叉。"," and its linked subagents, if any. Parents, siblings and ordinary forks will not be deleted."))
+            } else {
+                format!(
+                    "{}{name}{}",
+                    self.t("将删除原始历史会话记录：", "Delete the original session: "),
+                    self.t("。", ".")
+                )
+            };
+            self.ask(
+                crate::workspace::Confirm::ArchiveSessions {
+                    targets,
+                    count,
+                    body,
+                },
                 cx,
             );
-            return;
         }
-        let children: HashSet<_> = self.sessions.index.related.iter().map(|e| e.id).collect();
-        let (mut ordered, parents): (Vec<_>, Vec<_>) =
-            ordered.into_iter().partition(|id| children.contains(id));
-        ordered.extend(parents);
-        self.ask(crate::workspace::Confirm::ArchiveSessions(ordered), cx);
-    }
-
-    pub(crate) fn history_archive_summary(&self, ids: &[u64]) -> String {
-        let names = ids
-            .iter()
-            .take(3)
-            .filter_map(|id| self.sessions.entry(*id))
-            .map(|e| self.history_title(e).chars().take(38).collect::<String>())
-            .collect::<Vec<_>>()
-            .join(" · ");
-        format!("{} {}\n{names}\n{}",self.t("选中会话：","Sessions:"),ids.len(),
-            self.t("请先关闭对应 CLI（包括外部窗口）。会话文件将移出历史列表，可在设置 → 历史会话中还原。批量操作可能只有部分成功。",
-            "Close the CLI, including external windows. Files move to recoverable backups in Settings → Session history. A batch can partially succeed."))
     }
 
     pub(crate) fn confirm_session_archive(&mut self, ids: &[u64], cx: &mut Context<Self>) {
-        if self.page != Page::Sessions || self.history_writing() {
+        if self.page != Page::Sessions || self.history_writing() || !self.provider_writable(cx) {
             return;
         }
         let by_id: HashMap<_, _> = self.sessions.all().map(|e| (e.id, e)).collect();
@@ -125,7 +180,12 @@ impl Workspace {
         }
     }
 
-    fn update_note(&mut self, id: u64, update: impl FnOnce(&mut Note), cx: &mut Context<Self>) {
+    pub(super) fn update_note(
+        &mut self,
+        id: u64,
+        update: impl FnOnce(&mut Note),
+        cx: &mut Context<Self>,
+    ) {
         let note = self.prefs.history_notes.entry(id).or_default();
         update(note);
         if *note == Note::default() {
@@ -488,7 +548,7 @@ impl Workspace {
             } else {
                 204.
             }))
-            .max_h((height - px(70.)).min(px(380.)))
+            .max_h((height - px(70.)).min(px(if picker == Picker::Tool { 476. } else { 380. })))
             .overflow_y_scroll()
             .p(px(6.))
             .gap(px(3.))
@@ -520,14 +580,32 @@ impl Workspace {
                     .enumerate()
                 {
                     menu = menu.child(
-                        option(i as u64, tool == self.sessions.tool)
-                            .when_some(tool, |el, t| el.child(tool_icon(t, p)))
-                            .child(text(self.history_tool_name(tool), 13., p.text))
-                            .on_click(cx.listener(move |ui, _, _, cx| {
-                                ui.sessions.tool = tool;
-                                ui.change_history_scope(cx);
-                            })),
+                        option(
+                            i as u64,
+                            tool == self.sessions.tool && self.sessions.adapter.is_none(),
+                        )
+                        .when_some(tool, |el, t| el.child(tool_icon(t, p)))
+                        .child(text(self.history_tool_name(tool), 13., p.text))
+                        .on_click(cx.listener(move |ui, _, _, cx| {
+                            ui.sessions.tool = tool;
+                            ui.sessions.adapter = None;
+                            ui.change_history_scope(cx);
+                        })),
                     );
+                }
+                if self.sessions.linking.is_none() {
+                    for (i, kind) in adapters::Kind::ALL.into_iter().enumerate() {
+                        menu = menu.child(
+                            option(i as u64 + 3, self.sessions.adapter == Some(kind))
+                                .child(kind.icon(p))
+                                .child(text(kind.label(), 13., p.text))
+                                .on_click(cx.listener(move |ui, _, _, cx| {
+                                    ui.sessions.tool = None;
+                                    ui.sessions.adapter = Some(kind);
+                                    ui.change_history_scope(cx);
+                                })),
+                        );
+                    }
                 }
             }
             Picker::Project => {
@@ -587,9 +665,19 @@ impl Workspace {
                     ),
                     (2, self.t("复制会话 ID", "Copy session ID"), COPY),
                     (3, self.t("打开所在文件夹", "Show in Explorer"), FOLDER),
+                    (5, self.t("生成智能标题", "Generate title"), REFRESH),
+                    (6, self.t("清除智能标题", "Clear generated title"), CROSS),
                     (4, self.t("删除会话", "Delete session"), TRASH),
                 ] {
-                    if i == 2 && e.native_id.is_none() {
+                    if i == 2 && e.native_id.is_none()
+                        || i >= 4 && e.adapter.is_some()
+                        || i == 6
+                            && !self
+                                .prefs
+                                .history_notes
+                                .get(&id)
+                                .is_some_and(|n| !n.generated.title.is_empty())
+                    {
                         continue;
                     }
                     menu = menu.child(
@@ -603,6 +691,8 @@ impl Workspace {
                                     1 => ui.favorite_session(id, cx),
                                     2 => ui.copy_history_id(id, cx),
                                     3 => ui.reveal_history_file(id, cx),
+                                    5 => ui.generate_title(id, false, cx),
+                                    6 => ui.clear_title(id, cx),
                                     _ => ui.request_archive(HashSet::from([id]), cx),
                                 }
                                 cx.notify();

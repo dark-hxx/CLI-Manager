@@ -26,20 +26,25 @@ fn synthetic(root: &Path, names: &[&str]) -> (Sources, Vec<Entry>) {
 }
 
 #[test]
-fn archive_check_restore_only_selected_and_preserve_identity() {
+fn archive_check_restore_only_selected_and_preserve_contents() {
     let tmp = tempfile::tempdir().unwrap();
+    let repository = tempfile::tempdir().unwrap();
+    let base = repository.path();
     let (sources, entries) = synthetic(tmp.path(), &["中文 路径/今天/记录.jsonl", "其他.jsonl"]);
     let entry = entries
         .iter()
         .find(|e| e.path().ends_with("记录.jsonl"))
         .unwrap();
-    assert_eq!(archive_batch(&sources, vec![entry.clone()]), (1, None));
+    assert_eq!(
+        archive_batch(base, &sources, vec![entry.clone()]),
+        (1, None)
+    );
     assert!(!entry.path().exists());
     assert_eq!(
         fs::read_to_string(tmp.path().join("其他.jsonl")).unwrap(),
         MESSAGE
     );
-    let list = store::list(&sources);
+    let list = store::list(Some(base), &sources);
     assert!(!list.partial);
     assert_eq!(list.backups.len(), 1);
     let item = &list.backups[0];
@@ -48,60 +53,108 @@ fn archive_check_restore_only_selected_and_preserve_identity() {
             .unwrap()
             .contains("Do not include")
     );
-    store::restore(&sources, item, Action::Check).unwrap();
+    store::restore(base, &sources, item, Action::Check).unwrap();
     assert!(!entry.path().exists());
     assert_eq!(
-        store::restore(&Sources::default(), item, Action::Restore),
+        store::restore(base, &Sources::default(), item, Action::Restore),
         Err(Issue::Changed)
     );
     fs::write(entry.path(), "new").unwrap();
     assert_eq!(
-        store::restore(&sources, item, Action::Restore),
+        store::restore(base, &sources, item, Action::Restore),
         Err(Issue::Conflict)
     );
     assert_eq!(fs::read_to_string(entry.path()).unwrap(), "new");
     fs::remove_file(entry.path()).unwrap();
-    store::restore(&sources, item, Action::Restore).unwrap();
+    store::restore(base, &sources, item, Action::Restore).unwrap();
     assert_eq!(fs::read_to_string(entry.path()).unwrap(), MESSAGE);
-    entry.file.open().unwrap();
-    assert!(store::list(&sources).backups.is_empty());
-    assert!(store::restore(&sources, item, Action::Restore).is_err());
+    assert_eq!(
+        fs::metadata(entry.path()).unwrap().modified().unwrap(),
+        entry.file.modified
+    );
+    assert!(item.dir.starts_with(base));
+    assert!(!tmp.path().join(".fardock-history-backups").exists());
+    assert!(item.dir.join("session.bak").exists());
+    let dest = tmp.path().join("manifest.json");
+    store::export(base, item, &dest).unwrap();
+    assert_eq!(fs::read(item.manifest()).unwrap(), fs::read(&dest).unwrap());
+    assert_eq!(store::export(base, item, &dest), Err(Issue::Conflict));
+    assert!(store::list(Some(base), &sources).backups.is_empty());
+    assert!(store::restore(base, &sources, item, Action::Restore).is_err());
 }
 
 #[test]
 fn archive_rejects_stale_hardlinked_or_busy_entries_and_preserves_blocked_parent() {
     let tmp = tempfile::tempdir().unwrap();
+    let repository = tempfile::tempdir().unwrap();
+    let base = repository.path();
     let (sources, mut entries) =
         synthetic(tmp.path(), &["a.jsonl", "b.jsonl", "c.jsonl", "d.jsonl"]);
-    entries[0].root_id = Some(entries[1].id);
+    let main = "12345678-abcd-4000-8181-0123456789ab";
+    let child = "12345678-abcd-4000-8181-0123456789ac";
+    for (i, id) in [child, main].into_iter().enumerate() {
+        fs::remove_file(entries[i].path()).unwrap();
+        let mut meta = serde_json::json!({"id":id,"cwd":tmp.path()});
+        if id == child {
+            meta["source"] =
+                serde_json::json!({"subagent":{"thread_spawn":{"parent_thread_id":main}}});
+        }
+        let header = serde_json::json!({"type":"session_meta","payload":meta});
+        fs::write(
+            tmp.path().join(format!("rollout-{id}.jsonl")),
+            format!("{header}\n{MESSAGE}"),
+        )
+        .unwrap();
+    }
+    let mut index = crate::session_history::reader::scan(&sources, None, || true);
+    entries[0] = index.related.pop().unwrap();
+    entries[1] = index
+        .entries
+        .into_iter()
+        .find(|e| e.native_id.as_deref() == Some(main))
+        .unwrap();
+    let mut spoofed = entries[0].clone();
+    spoofed.parent_id = None;
+    assert_eq!(
+        store::archive(base, &sources, &[spoofed]),
+        Err(Issue::Changed)
+    );
     let busy = fs::File::open(entries[0].path()).unwrap();
     let link = tmp.path().join("copy");
     fs::hard_link(entries[2].path(), &link).unwrap();
-    assert_eq!(store::archive(&sources, &entries[2]), Err(Issue::Unsafe));
-    fs::write(entries[3].path(), "changed").unwrap();
-    assert_eq!(store::archive(&sources, &entries[3]), Err(Issue::Changed));
     assert_eq!(
-        archive_batch(&sources, entries.clone()),
+        store::archive(base, &sources, &entries[2..3]),
+        Err(Issue::Unsafe)
+    );
+    fs::write(entries[3].path(), "changed").unwrap();
+    assert_eq!(
+        store::archive(base, &sources, &entries[3..4]),
+        Err(Issue::Changed)
+    );
+    assert_eq!(
+        archive_batch(base, &sources, entries.clone()),
         (0, Some(Issue::Occupied))
     );
     assert!(entries.iter().all(|e| e.path().exists()));
     drop(busy);
     assert_eq!(
-        archive_batch(&sources, entries.clone()),
+        archive_batch(base, &sources, entries.clone()),
         (2, Some(Issue::Unsafe))
     );
     assert!(entries[2].path().exists() && entries[3].path().exists());
-    assert_eq!(store::list(&sources).backups.len(), 2);
+    assert_eq!(store::list(Some(base), &sources).backups.len(), 2);
 }
 
 #[test]
 fn restore_revalidates_content_manifest_and_target() {
     let tmp = tempfile::tempdir().unwrap();
+    let repository = tempfile::tempdir().unwrap();
+    let base = repository.path();
     let (sources, entries) = synthetic(tmp.path(), &["abc.jsonl"]);
     let entry = &entries[0];
-    store::archive(&sources, entry).unwrap();
-    let item = store::list(&sources).backups.pop().unwrap();
-    store::restore(&sources, &item, Action::Check).unwrap();
+    store::archive(base, &sources, std::slice::from_ref(entry)).unwrap();
+    let item = store::list(Some(base), &sources).backups.pop().unwrap();
+    store::restore(base, &sources, &item, Action::Check).unwrap();
     let path = item.dir.join("session.bak");
     fs::write(&path, vec![b'x'; MESSAGE.len()]).unwrap();
     fs::File::options()
@@ -111,17 +164,17 @@ fn restore_revalidates_content_manifest_and_target() {
         .set_times(FileTimes::new().set_modified(entry.file.modified))
         .unwrap();
     assert_eq!(
-        store::restore(&sources, &item, Action::Restore),
+        store::restore(base, &sources, &item, Action::Restore),
         Err(Issue::Changed)
     );
     let mut edited = item.clone();
     edited.record.relative = "../outside.jsonl".into();
     fs::write(item.manifest(), serde_json::to_vec(&edited.record).unwrap()).unwrap();
     assert_eq!(
-        store::restore(&sources, &edited, Action::Restore),
+        store::restore(base, &sources, &edited, Action::Restore),
         Err(Issue::Invalid)
     );
-    assert!(store::list(&sources).partial);
+    assert!(store::list(Some(base), &sources).partial);
     assert!(path.exists() && !entry.path().exists());
 }
 
@@ -136,4 +189,60 @@ fn leaving_settings_invalidates_prechecks_but_not_writes() {
     let next = next.on_blur();
     assert_eq!(write.strong_count(), 1);
     assert!(next.busy() && next.writing);
+}
+
+#[test]
+fn cleanup_protects_unrestored_expired_missing_and_unrelated_files() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let repository = tempfile::tempdir()?;
+    let base = repository.path();
+    let (sources, entries) = synthetic(tmp.path(), &["one.jsonl", "two.jsonl"]);
+    assert_eq!(archive_batch(base, &sources, entries), (2, None));
+    let expired = SystemTime::now() + std::time::Duration::from_secs(9 * 86400);
+    let listing = store::list(Some(base), &sources);
+    assert_eq!(listing.protected, 2);
+    let item = &listing.backups[0];
+    let active = tmp.path().join(&item.record.relative);
+    let unrelated = base.join("unrelated");
+    fs::write(&unrelated, "untouched")?;
+    assert_eq!(store::cleanup(base, &sources, expired), Ok(0));
+    store::restore(base, &sources, item, Action::Restore).unwrap();
+    assert_eq!(store::cleanup(base, &sources, SystemTime::now()), Ok(0));
+    fs::write(&active, "new")?;
+    assert_eq!(store::cleanup(base, &sources, expired), Ok(0));
+    fs::remove_file(&active)?;
+    assert_eq!(store::cleanup(base, &sources, expired), Ok(0));
+    assert_eq!(store::list(Some(base), &sources).backups.len(), 2);
+    fs::write(&active, MESSAGE)?;
+    assert_eq!(store::cleanup(base, &sources, expired), Ok(1));
+    assert_eq!(fs::read_to_string(active)?, MESSAGE);
+    assert_eq!(fs::read_to_string(unrelated)?, "untouched");
+    assert_eq!(store::list(Some(base), &sources).backups.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn failed_parent_chain_preflight_keeps_all_originals_and_rejects_malformed_base()
+-> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let repository = tempfile::tempdir()?;
+    let base = repository.path();
+    let (sources, mut entries) = synthetic(tmp.path(), &["child.jsonl", "main.jsonl"]);
+    entries[0].root_id = Some(entries[1].id);
+    fs::write(entries[1].path(), "stale")?;
+    assert_eq!(
+        archive_batch(base, &sources, entries.clone()),
+        (0, Some(Issue::Changed))
+    );
+    assert!(entries.iter().all(|e| e.path().exists()));
+    assert!(store::list(Some(base), &sources).backups.is_empty());
+    let bad = base.join("not-dir");
+    fs::write(&bad, "")?;
+    assert_eq!(
+        archive_batch(&bad, &sources, entries.clone()),
+        (0, Some(Issue::Unsafe))
+    );
+    assert!(entries.iter().all(|e| e.path().exists()));
+    assert_eq!(fs::read(&bad)?, Vec::<u8>::new());
+    Ok(())
 }

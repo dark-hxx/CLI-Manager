@@ -1,4 +1,4 @@
-//! 每条归档与原件同卷。先落盘清单，再按已核验的独占句柄改名；还原只允许反向改名，不覆盖。
+//! 先在应用数据目录写清单和可验证副本，再按独占句柄删除。旧同卷归档仍支持原位恢复。
 use super::super::{
     Sources,
     reader::{self, Entry},
@@ -12,11 +12,14 @@ use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 use std::{
     fs::{self, File},
-    io::{self, Read, Write},
+    io::{self, Read, Seek, Write},
     path::{Component, Path, PathBuf},
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
+const RESTORED: &str = "restored";
+const RETENTION: Duration = Duration::from_secs(7 * 86400);
+pub(super) const MAX_BYTES: u64 = 1024 * 1024 * 1024;
 const DIRECTORY: &str = ".fardock-history-backups";
 const DATA: &str = "session.bak";
 const MANIFEST: &str = "manifest.json";
@@ -41,6 +44,8 @@ impl From<io::Error> for Issue {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Record {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<PathBuf>,
     nonce: String,
     pub tool: Tool,
     pub relative: PathBuf,
@@ -68,6 +73,10 @@ impl Backup {
 #[derive(Default)]
 pub(super) struct Listing {
     pub backups: Vec<Backup>,
+    pub base: Option<PathBuf>,
+    pub bytes: u64,
+    pub protected: usize,
+    restored: Vec<Backup>,
     pub partial: bool,
 }
 
@@ -207,24 +216,132 @@ fn key(bytes: &[u8]) -> String {
     hash.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-pub(super) fn archive(sources: &Sources, entry: &Entry) -> Result<(), Issue> {
-    let root = &entry.root;
-    if !reader::TOOLS.contains(&entry.tool) || sources.get(entry.tool) != Some(root) {
+pub(super) fn base() -> Result<PathBuf, Issue> {
+    let data = crate::model::data_dir().map_err(|_| Issue::Io)?;
+    let _data = lock_root(&data)?;
+    let path = data.join("backups");
+    if let Err(e) = fs::create_dir(&path)
+        && e.kind() != io::ErrorKind::AlreadyExists
+    {
+        return Err(Issue::Io);
+    }
+    lock_root(&path)?;
+    Ok(path)
+}
+
+#[cfg(windows)]
+fn dispose(file: &File, delete: bool) -> Result<(), Issue> {
+    use std::{mem::size_of, os::windows::io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_DISPOSITION_INFO, FileDispositionInfo, SetFileInformationByHandle,
+    };
+    let info = FILE_DISPOSITION_INFO { DeleteFile: delete };
+    // SAFETY: 已取得 DELETE 权限的独占句柄；操作始终作用于已核对的文件，不按路径重开。
+    let ok = unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileDispositionInfo,
+            (&info as *const FILE_DISPOSITION_INFO).cast(),
+            size_of::<FILE_DISPOSITION_INFO>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(Issue::Io);
+    }
+    Ok(())
+}
+#[cfg(not(windows))]
+fn dispose(_: &File, _: bool) -> Result<(), Issue> {
+    Err(Issue::Unsafe)
+}
+
+fn create(path: &Path) -> Result<File, Issue> {
+    let mut options = File::options();
+    options.create_new(true).read(true).write(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::DELETE;
+        options.access_mode(0xc0000000 | DELETE).share_mode(0);
+    }
+    options.open(path).map_err(|err| {
+        if err.kind() == io::ErrorKind::AlreadyExists {
+            Issue::Conflict
+        } else {
+            Issue::Io
+        }
+    })
+}
+
+fn write_new(path: &Path, bytes: &[u8]) -> Result<File, Issue> {
+    let mut file = create(path)?;
+    if let Err(e) = file.write_all(bytes).and_then(|_| file.sync_all()) {
+        let _ = dispose(&file, true);
+        return Err(e.into());
+    }
+    Ok(file)
+}
+
+fn verify(file: &mut File, record: &Record) -> Result<(), Issue> {
+    file.rewind()?;
+    let meta = file.metadata()?;
+    if meta.len() != record.size
+        || check(file, identity(file)?.0, meta.modified()?, record.size)? != record.digest
+    {
         return Err(Issue::Changed);
     }
-    let dirs = lock_root(root)?;
+    Ok(())
+}
+
+fn copy_checked(file: &mut File, record: &Record, target: &Path) -> Result<File, Issue> {
+    file.rewind()?;
+    let mut dest = create(target)?;
+    let copied = (|| {
+        io::copy(file, &mut dest)?;
+        dest.set_times(fs::FileTimes::new().set_modified(record.modified))?;
+        dest.sync_all()?;
+        verify(&mut dest, record)
+    })();
+    if let Err(e) = copied {
+        let _ = dispose(&dest, true);
+        return Err(e);
+    }
+    Ok(dest)
+}
+
+struct Prepared {
+    original: File,
+    _dirs: Vec<File>,
+    _copy: File,
+    _manifest: File,
+}
+
+fn prepare(base: &Path, sources: &Sources, entry: &Entry) -> Result<Prepared, Issue> {
+    let root = &entry.root;
+    if entry.adapter.is_some()
+        || !reader::TOOLS.contains(&entry.tool)
+        || sources.get(entry.tool) != Some(root)
+    {
+        return Err(Issue::Changed);
+    }
+    let mut dirs = lock_root(root)?;
+    let root_id = identity(dirs.last().ok_or(Issue::Unsafe)?)?.0;
     let relative = entry.path().strip_prefix(root).map_err(|_| Issue::Unsafe)?;
-    let _parents = pin(root, checked_relative(relative)?)?;
-    let file = exclusive(entry.path(), true)?;
+    dirs.extend(pin(root, checked_relative(relative)?)?);
+    let mut file = exclusive(entry.path(), true)?;
+    if !entry.verify_relation(&mut file) {
+        return Err(Issue::Changed);
+    }
     let id = entry.file.file_id.ok_or(Issue::Changed)?;
-    let modified = entry.file.modified;
     let size = entry.file.size;
+    let modified = entry.file.modified;
     let record = Record {
         nonce: uuid::Uuid::new_v4().to_string(),
+        source: Some(root.clone()),
         time: SystemTime::now(),
         tool: entry.tool,
         relative: relative.to_owned(),
-        root_id: identity(dirs.last().ok_or(Issue::Unsafe)?)?.0,
+        root_id,
         id,
         modified,
         size,
@@ -234,28 +351,47 @@ pub(super) fn archive(sources: &Sources, entry: &Entry) -> Result<(), Issue> {
     if bytes.len() as u64 > LIMIT {
         return Err(Issue::Invalid);
     }
-    let base = root.join(DIRECTORY);
-    if let Err(e) = fs::create_dir(&base)
-        && e.kind() != io::ErrorKind::AlreadyExists
-    {
-        return Err(Issue::Io);
-    }
-    let _base = pin(root, Path::new(DIRECTORY))?;
     let name = key(&bytes);
     let dir = base.join(&name);
     fs::create_dir(&dir)?;
-    let _backup = pin(&base, Path::new(&name))?;
-    let mut options = File::options();
-    options.create_new(true).write(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        options.share_mode(0);
+    dirs.extend(pin(base, Path::new(&name))?);
+    let copy = copy_checked(&mut file, &record, &dir.join(DATA))?;
+    let manifest = write_new(&dir.join(MANIFEST), &bytes).inspect_err(|_| {
+        let _ = dispose(&copy, true);
+    })?;
+    Ok(Prepared {
+        original: file,
+        _dirs: dirs,
+        _copy: copy,
+        _manifest: manifest,
+    })
+}
+
+// 同一父链全部写盘、读回复核后才允许删除任何一个文件。保留全部独占句柄到提交结束。
+pub(super) fn archive(base: &Path, sources: &Sources, entries: &[Entry]) -> Result<(), Issue> {
+    let _base = lock_root(base)?;
+    let mut pending: Vec<Prepared> = Vec::new();
+    for entry in entries {
+        match prepare(base, sources, entry) {
+            Ok(item) => pending.push(item),
+            Err(e) => {
+                for prior in pending {
+                    let _ = dispose(&prior._copy, true);
+                    let _ = dispose(&prior._manifest, true);
+                }
+                return Err(e);
+            }
+        }
     }
-    let mut manifest = options.open(dir.join(MANIFEST))?;
-    manifest.write_all(&bytes)?;
-    manifest.sync_all()?;
-    move_handle(&file, &dir.join(DATA))
+    for (i, item) in pending.iter().enumerate() {
+        if let Err(e) = dispose(&item.original, true) {
+            for prior in &pending[..i] {
+                let _ = dispose(&prior.original, false);
+            }
+            return Err(e);
+        }
+    }
+    Ok(())
 }
 
 fn read_manifest(dir: &Path) -> Result<Record, Issue> {
@@ -271,18 +407,15 @@ fn read_manifest(dir: &Path) -> Result<Record, Issue> {
     Ok(record)
 }
 
-fn scan(root: &Path, tool: Tool, listing: &mut Listing) -> Result<(), Issue> {
-    let dirs = lock_root(root)?;
-    let root_id = identity(dirs.last().ok_or(Issue::Unsafe)?)?.0;
-    let base = root.join(DIRECTORY);
-    match fs::symlink_metadata(&base) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Ok(meta) if meta.is_dir() && !is_link(&meta) => {}
-        _ => return Err(Issue::Unsafe),
-    }
-    let _base = pin(root, Path::new(DIRECTORY))?;
-    for (n, entry) in fs::read_dir(&base)?.enumerate() {
-        if n >= 20_000 {
+fn scan(
+    base: &Path,
+    sources: &Sources,
+    legacy: Option<(&Path, Tool)>,
+    listing: &mut Listing,
+) -> Result<(), Issue> {
+    let _base = lock_root(base)?;
+    for (n, entry) in fs::read_dir(base)?.enumerate() {
+        if n >= 20000 {
             listing.partial = true;
             break;
         }
@@ -295,44 +428,181 @@ fn scan(root: &Path, tool: Tool, listing: &mut Listing) -> Result<(), Issue> {
             continue;
         }
         let dir = entry.path();
-        let Ok(_backup) = pin(&base, Path::new(&name)) else {
+        let Ok(_backup) = pin(base, Path::new(&name)) else {
             listing.partial = true;
+            listing.protected += 1;
             continue;
         };
-        match fs::symlink_metadata(dir.join(DATA)) {
+        let size = match fs::symlink_metadata(dir.join(DATA)) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            Ok(meta) if meta.is_file() && !is_link(&meta) => {}
+            Ok(meta) if meta.is_file() && !is_link(&meta) => meta.len(),
             _ => {
                 listing.partial = true;
+                listing.protected += 1;
                 continue;
             }
+        };
+        let Ok(record) = read_manifest(&dir) else {
+            listing.bytes = listing.bytes.saturating_add(size);
+            listing.partial = true;
+            listing.protected += 1;
+            continue;
+        };
+        let root = match (legacy, &record.source) {
+            (Some((root, tool)), None) if tool == record.tool => root.to_owned(),
+            (None, Some(root)) if local_path(root) && reader::TOOLS.contains(&record.tool) => {
+                root.clone()
+            }
+            _ => continue,
+        };
+        let item = Backup { root, dir, record };
+        listing.bytes = listing.bytes.saturating_add(size);
+        if size != item.record.size {
+            listing.partial = true;
+            listing.protected += 1;
+            continue;
         }
-        match read_manifest(&dir) {
-            Ok(record) if record.tool != tool => continue,
-            Ok(record) if record.root_id == root_id => listing.backups.push(Backup {
-                root: root.to_owned(),
-                dir,
-                record,
-            }),
-            _ => listing.partial = true,
+        // 恢复后原件又被移走时，这份副本重新进入可恢复列表。
+        if legacy.is_none()
+            && marker(&item).is_ok()
+            && pin_source(sources, &item).is_ok_and(|_pins| {
+                fs::symlink_metadata(item.root.join(&item.record.relative))
+                    .is_ok_and(|meta| meta.is_file() && !is_link(&meta))
+            })
+        {
+            listing.restored.push(item);
+        } else {
+            listing.protected += 1;
+            listing.backups.push(item);
         }
     }
     Ok(())
 }
 
-pub(super) fn list(sources: &Sources) -> Listing {
-    let mut listing = Listing::default();
+pub(super) fn list(base: Option<&Path>, sources: &Sources) -> Listing {
+    let mut listing = Listing {
+        base: base.map(Path::to_owned),
+        ..Default::default()
+    };
+    if base.is_none_or(|path| scan(path, sources, None, &mut listing).is_err()) {
+        listing.partial = true;
+    }
     for tool in reader::TOOLS {
-        if let Some(root) = sources.get(tool)
-            && scan(root, tool, &mut listing).is_err()
-        {
-            listing.partial = true;
+        if let Some(root) = sources.get(tool) {
+            let path = root.join(DIRECTORY);
+            if lock_root(root).is_err()
+                || (path.try_exists().unwrap_or(true)
+                    && scan(&path, sources, Some((root, tool)), &mut listing).is_err())
+            {
+                listing.partial = true;
+            }
         }
     }
     listing
         .backups
-        .sort_by_key(|b| std::cmp::Reverse(b.record.time));
+        .sort_by_key(|item| std::cmp::Reverse(item.record.time));
     listing
+}
+
+fn marker(item: &Backup) -> Result<File, Issue> {
+    let file = exclusive(&item.dir.join(RESTORED), true)?;
+    let mut nonce = String::new();
+    (&file).take(80).read_to_string(&mut nonce)?;
+    if nonce != item.record.nonce {
+        return Err(Issue::Invalid);
+    }
+    Ok(file)
+}
+
+fn pin_item(base: &Path, item: &Backup) -> Result<Vec<File>, Issue> {
+    let root = if let Some(path) = &item.record.source {
+        if *path != item.root {
+            return Err(Issue::Changed);
+        }
+        base.to_owned()
+    } else {
+        item.root.join(DIRECTORY)
+    };
+    if item.dir.parent() != Some(root.as_path()) {
+        return Err(Issue::Unsafe);
+    }
+    let pins = lock_root(&item.dir)?;
+    if read_manifest(&item.dir)? != item.record {
+        return Err(Issue::Changed);
+    }
+    Ok(pins)
+}
+
+fn pin_source(sources: &Sources, item: &Backup) -> Result<Vec<File>, Issue> {
+    let record = &item.record;
+    if !reader::TOOLS.contains(&record.tool) || sources.get(record.tool) != Some(&item.root) {
+        return Err(Issue::Changed);
+    }
+    let mut dirs = lock_root(&item.root)?;
+    if identity(dirs.last().ok_or(Issue::Unsafe)?)?.0 != record.root_id {
+        return Err(Issue::Changed);
+    }
+    dirs.extend(pin(&item.root, checked_relative(&record.relative)?)?);
+    Ok(dirs)
+}
+
+pub(super) fn export(base: &Path, item: &Backup, destination: &Path) -> Result<(), Issue> {
+    let _pins = pin_item(base, item)?;
+    if !local_path(destination)
+        || !destination
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        || !destination.file_name().is_some_and(allowed_name)
+    {
+        return Err(Issue::Unsafe);
+    }
+    let _target = lock_root(destination.parent().ok_or(Issue::Unsafe)?)?;
+    let bytes = serde_json::to_vec_pretty(&item.record).map_err(|_| Issue::Invalid)?;
+    write_new(destination, &bytes)?;
+    Ok(())
+}
+
+fn reclaim(base: &Path, sources: &Sources, item: &Backup) -> Result<(), Issue> {
+    let _source = pin_source(sources, item)?;
+    let _pins = pin_item(base, item)?;
+    let restored = marker(item)?;
+    let mut original = exclusive(&item.root.join(&item.record.relative), false)?;
+    verify(&mut original, &item.record)?;
+    let mut copy = exclusive(&item.dir.join(DATA), true)?;
+    verify(&mut copy, &item.record)?;
+    let mut manifest = exclusive(&item.manifest(), true)?;
+    let mut bytes = Vec::new();
+    (&mut manifest).take(LIMIT + 1).read_to_end(&mut bytes)?;
+    if item.dir.file_name().and_then(|f| f.to_str()) != Some(&key(&bytes)) {
+        return Err(Issue::Changed);
+    }
+    dispose(&copy, true)?;
+    dispose(&restored, true)?;
+    dispose(&manifest, true)?;
+    Ok(())
+}
+
+// 永不自动删除未还原的最后一份会话数据；旧版归档、损坏或无法验证的目录也不处理。
+pub(super) fn cleanup(base: &Path, sources: &Sources, now: SystemTime) -> Result<usize, Issue> {
+    let _base = lock_root(base)?;
+    let mut listing = list(Some(base), sources);
+    listing.restored.sort_by_key(|item| item.record.time);
+    let mut removed = 0;
+    for item in listing.restored {
+        if listing.bytes <= MAX_BYTES
+            && now
+                .duration_since(item.record.time)
+                .is_ok_and(|age| age <= RETENTION)
+        {
+            continue;
+        }
+        if reclaim(base, sources, &item).is_ok() {
+            let _ = fs::remove_dir(item.dir);
+            listing.bytes = listing.bytes.saturating_sub(item.record.size);
+            removed += 1;
+        }
+    }
+    Ok(removed)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -341,39 +611,86 @@ pub(super) enum Action {
     Restore,
 }
 
-pub(super) fn restore(sources: &Sources, item: &Backup, action: Action) -> Result<(), Issue> {
-    let root = &item.root;
+pub(super) fn restore(
+    base: &Path,
+    sources: &Sources,
+    item: &Backup,
+    action: Action,
+) -> Result<(), Issue> {
     let record = &item.record;
-    if !reader::TOOLS.contains(&record.tool) || sources.get(record.tool) != Some(root) {
-        return Err(Issue::Changed);
-    }
-    let dirs = lock_root(root)?;
-    let base = root.join(DIRECTORY);
-    if item.dir.parent() != Some(base.as_path())
-        || identity(dirs.last().ok_or(Issue::Unsafe)?)?.0 != record.root_id
-    {
-        return Err(Issue::Unsafe);
-    }
-    let _backup = pin(
-        root,
-        item.dir.strip_prefix(root).map_err(|_| Issue::Unsafe)?,
-    )?;
-    if read_manifest(&item.dir)? != *record {
-        return Err(Issue::Changed);
-    }
-    let _parents = pin(root, checked_relative(&record.relative)?)?;
-    let target = root.join(&record.relative);
+    let _pins = pin_item(base, item)?;
+    let _source = pin_source(sources, item)?;
+    let target = item.root.join(&record.relative);
     match fs::symlink_metadata(&target) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         _ => return Err(Issue::Conflict),
     }
-    let file = exclusive(&item.dir.join(DATA), true)?;
-    if check(&file, record.id, record.modified, record.size)? != record.digest {
-        return Err(Issue::Changed);
+    let mut file = exclusive(&item.dir.join(DATA), record.source.is_none())?;
+    if record.source.is_none() {
+        if check(&file, record.id, record.modified, record.size)? != record.digest {
+            return Err(Issue::Changed);
+        }
+        if action == Action::Restore {
+            move_handle(&file, &target)?;
+        }
+        return Ok(());
     }
+    verify(&mut file, record)?;
     if action == Action::Restore {
-        move_handle(&file, &target)?;
+        let temp = target.with_file_name(format!(".fardock-restore-{}.tmp", uuid::Uuid::new_v4()));
+        let staged = copy_checked(&mut file, record, &temp)?;
+        move_handle(&staged, &target).inspect_err(|_| {
+            let _ = dispose(&staged, true);
+        })?;
+        // 标记失败时保守地继续保护备份，不误报已恢复的原件丢失。
+        let _ = write_new(&item.dir.join(RESTORED), record.nonce.as_bytes());
     }
+    Ok(())
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn legacy_backup_without_source_is_listed_and_restored_in_place() -> Result<(), Issue> {
+    let temp = tempfile::tempdir()?;
+    let repository = tempfile::tempdir()?;
+    let root = temp.path();
+    let mut sources = Sources::default();
+    sources.set(Tool::Codex, Some(root.to_owned()));
+    let relative = PathBuf::from("legacy.jsonl");
+    let target = root.join(&relative);
+    fs::write(&target, "legacy content")?;
+    let file = exclusive(&target, true)?;
+    let meta = file.metadata()?;
+    let id = identity(&file)?.0;
+    let record = Record {
+        source: None,
+        nonce: uuid::Uuid::new_v4().to_string(),
+        tool: Tool::Codex,
+        relative,
+        size: meta.len(),
+        time: SystemTime::now(),
+        root_id: identity(lock_root(root)?.last().ok_or(Issue::Unsafe)?)?.0,
+        id,
+        modified: meta.modified()?,
+        digest: check(&file, id, meta.modified()?, meta.len())?,
+    };
+    let bytes = serde_json::to_vec_pretty(&record).unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("\"source\""));
+    let dir = root.join(DIRECTORY).join(key(&bytes));
+    fs::create_dir_all(&dir)?;
+    fs::write(dir.join(MANIFEST), bytes)?;
+    move_handle(&file, &dir.join(DATA))?;
+    drop(file);
+    let listing = list(Some(repository.path()), &sources);
+    assert_eq!(listing.backups.len(), 1);
+    restore(
+        repository.path(),
+        &sources,
+        &listing.backups[0],
+        Action::Restore,
+    )?;
+    assert_eq!(fs::read_to_string(target)?, "legacy content");
+    assert!(!dir.join(DATA).exists());
     Ok(())
 }
 

@@ -93,7 +93,7 @@ impl Managed {
         platform::protect(&envelope)
     }
 
-    fn unlock(&self, tool: Tool) -> anyhow::Result<Zeroizing<String>> {
+    pub(crate) fn unlock(&self, tool: Tool) -> anyhow::Result<Zeroizing<String>> {
         let data = self
             .active_key()
             .map(|entry| entry.sealed.as_slice())
@@ -315,8 +315,8 @@ impl Settings {
         if !ready && self.provider_in_use(item.id) {
             return Err(lang
                 .t(
-                    "请先解除项目绑定或工作区默认，再清空必需配置",
-                    "Clear project and workspace defaults before removing required settings",
+                    "请先解除项目、工作区默认或历史会话智能命名的绑定，再清空必需配置",
+                    "Unbind projects, workspace defaults or smart session titles before removing required settings",
                 )
                 .into());
         }

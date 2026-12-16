@@ -57,8 +57,15 @@ impl Workspace {
         self.prefs
             .history_notes
             .get(&e.id)
-            .filter(|m| !m.alias.is_empty())
-            .map(|m| m.alias.clone())
+            .map(|m| {
+                if m.alias.is_empty() {
+                    &m.generated.title
+                } else {
+                    &m.alias
+                }
+            })
+            .filter(|title| !title.is_empty())
+            .cloned()
             .unwrap_or_else(|| {
                 if e.title.is_empty() {
                     self.t("本地会话", "Local session").into()
@@ -82,6 +89,7 @@ impl Workspace {
                 .is_some_and(|id| id.to_lowercase().contains(query))
             || note.is_some_and(|m| {
                 m.alias.to_lowercase().contains(query)
+                    || m.generated.title.to_lowercase().contains(query)
                     || m.tags.iter().any(|t| t.to_lowercase().contains(query))
             })
     }
@@ -166,11 +174,19 @@ impl Workspace {
                             .cursor_pointer()
                             .hover(move |d| d.bg(rgb(p.hover)))
                             .when_some(s.tool, |r, tool| r.child(tool_icon(tool, p)))
+                            .when_some(s.adapter, |r, kind| r.child(kind.icon(p)))
                             .child(
-                                text(self.history_tool_name(s.tool), 13., p.text)
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate(),
+                                text(
+                                    s.adapter.map_or_else(
+                                        || self.history_tool_name(s.tool),
+                                        |k| k.label(),
+                                    ),
+                                    13.,
+                                    p.text,
+                                )
+                                .flex_1()
+                                .min_w_0()
+                                .truncate(),
                             )
                             .child(icon(DOWN, 13., p.sub))
                             .on_click(cx.listener(|ui, e: &ClickEvent, _, cx| {
@@ -208,16 +224,19 @@ impl Workspace {
                 p,
                 cx,
             ))
-            .when_some(s.progress, |el, (done, total)| {
-                el.child(text(
-                    format!(
-                        "{} {done}/{total}",
-                        self.t("正在建立历史索引", "Indexing sessions")
-                    ),
-                    11.,
-                    p.sub,
-                ))
-            })
+            .when_some(
+                s.progress.filter(|_| s.indexed.is_none()),
+                |el, (done, total)| {
+                    el.child(text(
+                        format!(
+                            "{} {done}/{total}",
+                            self.t("正在建立历史索引", "Indexing sessions")
+                        ),
+                        11.,
+                        p.sub,
+                    ))
+                },
+            )
             .when(s.searching.is_some(), |el| {
                 el.child(text(
                     self.t("正在搜索消息…", "Searching messages…"),
@@ -435,7 +454,7 @@ impl Workspace {
         let heading = row()
             .gap(px(6.))
             .w_full()
-            .when(s.batch, |r| {
+            .when(s.batch && e.adapter.is_none(), |r| {
                 r.child(icon(
                     if checked { CHECK } else { GRID },
                     14.,
@@ -457,7 +476,10 @@ impl Workspace {
                         })),
                 )
             })
-            .child(tool_icon(e.tool, p))
+            .child(
+                e.adapter
+                    .map_or_else(|| tool_icon(e.tool, p), |k| k.icon(p)),
+            )
             .when(child, |r| r.child(icon(BRANCH, 12., p.sub)))
             .child(
                 text(&title, 14., p.text)
@@ -476,7 +498,7 @@ impl Workspace {
                     self.t("个子会话", "children")
                 )))
             })
-            .when(!s.batch, |r| {
+            .when(!s.batch && e.adapter.is_none(), |r| {
                 r.child(
                     p.icon_button(("archive", id), CROSS)
                         .size(px(18.))

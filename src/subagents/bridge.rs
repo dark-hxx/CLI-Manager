@@ -325,7 +325,7 @@ impl Workspace {
             prompt: Some(
                 format!(
                     "{} {folder}",
-                    self.t("选择并采用 Home 和历史来源", "Use Home and history from")
+                    self.t("选择 Hook 与历史配置目录", "Choose Hook and history folder")
                 )
                 .into(),
             ),
@@ -367,9 +367,6 @@ impl Workspace {
                     return;
                 }
                 ui.agents.forget_source(tool);
-                ui.prefs
-                    .session_sources
-                    .set_home(tool, Some(home.to_owned()));
                 ui.prefs.session_sources.set(tool, Some(root));
                 ui.save();
                 ui.refresh_hook_status(cx);
@@ -436,7 +433,11 @@ impl Workspace {
 
         let root = self.prefs.session_sources.get(tool);
         let native = root.is_some_and(|root| {
-            crate::session_history::native_source(tool, root, self.prefs.session_sources.home(tool))
+            crate::session_history::native_source(
+                tool,
+                root,
+                self.prefs.session_sources.hook_home(tool),
+            )
         });
         let checked = self.agents.bridge_checks[i];
         let installed = checked.iter().filter(|v| **v == Some(Ok(true))).count();
@@ -548,11 +549,8 @@ impl Workspace {
                     .tooltip(p.tip(path.clone())),
             )
             .child(
-                p.button(
-                    ("bridge-dir", i),
-                    self.t("采用目录和历史", "Use Home & history"),
-                )
-                .on_click(cx.listener(move |ui, _, _, cx| ui.choose_native_hook_dir(tool, cx))),
+                p.button(("bridge-dir", i), self.t("选择配置目录", "Config folder"))
+                    .on_click(cx.listener(move |ui, _, _, cx| ui.choose_native_hook_dir(tool, cx))),
             )
             .child(
                 p.button(("hook-source", i), self.t("选择来源", "Sources"))

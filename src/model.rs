@@ -226,6 +226,8 @@ pub struct Settings {
     pub appearance: crate::settings::Appearance,
     pub connections: crate::connections::Connections,
     pub session_sources: crate::session_history::Sources,
+    #[serde(default)]
+    pub history_naming: crate::session_history::naming::Config,
     pub history_descending: u16,
     pub history_width: u16,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -273,6 +275,7 @@ impl Default for Settings {
             appearance: Default::default(),
             connections: Default::default(),
             session_sources: Default::default(),
+            history_naming: Default::default(),
             history_descending: 0,
             history_width: 276,
             history_notes: Default::default(),
@@ -603,6 +606,7 @@ impl Settings {
     }
     pub fn provider_in_use(&self, id: u64) -> bool {
         self.codex_default == Some(id)
+            || self.history_naming.provider == Some(id)
             || self.claude_default == Some(id)
             || self
                 .projects

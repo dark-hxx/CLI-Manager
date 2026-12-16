@@ -22,6 +22,8 @@ const HEAD: u64 = 192 * 1024;
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Sources {
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(super) extra: std::collections::BTreeMap<super::adapters::Kind, Extra>,
     codex: Option<PathBuf>,
     claude: Option<PathBuf>,
     // 停用的路径单独保留。旧版只读取 codex/claude，回退时也不会继续索引停用的目录。
@@ -35,15 +37,22 @@ pub struct Sources {
     claude_home: Option<PathBuf>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Extra {
+    pub path: PathBuf,
+    pub enabled: bool,
+}
+
 impl Sources {
     pub fn valid(&self) -> bool {
-        TOOLS.into_iter().all(|tool| {
-            (self.get(tool).is_none() || self.disabled(tool).is_none())
-                && self.configured(tool).is_none_or(local)
-                && self
-                    .home(tool)
-                    .is_none_or(crate::model::cli_home::valid_parent)
-        })
+        self.extra.values().all(|v| local(&v.path))
+            && TOOLS.into_iter().all(|tool| {
+                (self.get(tool).is_none() || self.disabled(tool).is_none())
+                    && self.configured(tool).is_none_or(local)
+                    && self
+                        .home(tool)
+                        .is_none_or(crate::model::cli_home::valid_parent)
+            })
     }
     pub(crate) fn home(&self, tool: Tool) -> Option<&Path> {
         match tool {
@@ -51,6 +60,18 @@ impl Sources {
             Tool::Claude => self.claude_home.as_deref(),
             _ => None,
         }
+    }
+    // Hook 与历史共享用户确认的配置根，不把历史读取位置注入新终端的环境变量。
+    pub(crate) fn hook_home(&self, tool: Tool) -> Option<&Path> {
+        let root = self.get(tool)?;
+        let home = self.home(tool);
+        if super::native_source(tool, root, home) {
+            return home;
+        }
+        let parent = root.parent()?.parent()?;
+        (crate::model::cli_home::valid_parent(parent)
+            && super::native_source(tool, root, Some(parent)))
+        .then_some(parent)
     }
     pub(crate) fn set_home(&mut self, tool: Tool, path: Option<PathBuf>) {
         match tool {
@@ -97,7 +118,7 @@ impl Sources {
         }
     }
     pub(crate) fn empty(&self) -> bool {
-        self.codex.is_none() && self.claude.is_none()
+        self.codex.is_none() && self.claude.is_none() && !self.extra.values().any(|v| v.enabled)
     }
 }
 
@@ -111,7 +132,7 @@ pub(super) struct Stats {
 
 #[derive(Clone, Default)]
 pub(super) struct Index {
-    pub stats: [Stats; 2],
+    pub stats: [Stats; 12],
     pub entries: Vec<Entry>,
     pub related: Vec<Entry>,
 }
@@ -152,8 +173,9 @@ impl Index {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Entry {
+    pub(super) adapter: Option<super::adapters::Kind>,
     pub id: u64,
     pub tool: Tool,
     pub title: String,
@@ -165,15 +187,16 @@ pub(super) struct Entry {
     pub agent_count: usize,
     pub message_count: usize,
     pub partial: bool,
-    spans: std::sync::Arc<[std::ops::Range<u64>]>,
+    #[serde(skip)]
+    pub(super) spans: std::sync::Arc<[std::ops::Range<u64>]>,
     pub native_source: bool,
     pub(super) root: PathBuf,
     pub(super) file: Candidate,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Candidate {
-    path: PathBuf,
+    pub(super) path: PathBuf,
     // 目录枚举不逐项开文件。只有索引后的记录绑定到读取时的卷与文件 ID。
     pub(super) file_id: Option<(u64, u64)>,
     pub(super) modified: SystemTime,
@@ -379,7 +402,8 @@ impl Entry {
     }
 
     pub(super) fn agent_source(&self) -> Option<crate::subagents::Source> {
-        if self.parent_id.is_some()
+        if self.adapter.is_some()
+            || self.parent_id.is_some()
             || !crate::subagents::native_filename(
                 self.tool,
                 &self.file.path,
@@ -398,6 +422,20 @@ impl Entry {
     }
     pub(super) fn belongs_to(&self, root: &Path) -> bool {
         same_directory(&self.root, root)
+    }
+    pub(super) fn verify_relation(&self, file: &mut File) -> bool {
+        use std::io::Seek;
+        if self.tool != Tool::Codex || self.root_id.is_none() && self.agent_count == 0 {
+            return true;
+        }
+        let Ok(head) = self.file.header(file, self.tool, || true) else {
+            return false;
+        };
+        file.rewind().is_ok()
+            && self.native_id.is_some()
+            && head.identity.value() == self.native_id.as_deref()
+            && self.cwd == head.cwd
+            && self.parent_id == head.parent_id
     }
     pub(super) fn verified_header(&self, id: &str) -> Option<Conversation> {
         let mut file = self.file.open().ok()?;

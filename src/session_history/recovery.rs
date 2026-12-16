@@ -1,4 +1,4 @@
-//! 已启用来源下的本地归档。检查可放弃；已确认的移动在离开页面后继续，写入期间不接受重复请求。
+//! 历史会话备份与恢复。检查可放弃，已确认的写入在离开页面后继续。
 mod store;
 #[cfg(all(test, windows))]
 mod tests;
@@ -14,8 +14,10 @@ use gpui::{
     prelude::*, px, rgb, uniform_list,
 };
 use std::{
-    collections::HashSet,
+    collections::HashMap,
+    path::Path,
     sync::{Arc, Weak},
+    time::SystemTime,
 };
 use store::{Action, Backup, Issue, Listing};
 
@@ -26,6 +28,7 @@ pub(super) struct State {
     list: Listing,
     selected: Option<usize>,
     plan: Option<Result<(), Issue>>,
+    confirm_restore: bool,
     menu: bool,
     cursor: usize,
     query: String,
@@ -51,6 +54,7 @@ impl State {
         self.writing = writing;
         self.menu = false;
         self.plan = None;
+        self.confirm_restore = false;
         owner
     }
     fn selected(&self) -> Option<&Backup> {
@@ -59,6 +63,7 @@ impl State {
     fn select(&mut self, i: usize) {
         self.menu = false;
         self.selected = Some(i);
+        self.confirm_restore = false;
         self.plan = None;
     }
     pub(super) fn close(&mut self) {
@@ -117,24 +122,31 @@ impl Issue {
     }
 }
 
-fn archive_batch(sources: &Sources, entries: Vec<Entry>) -> (usize, Option<Issue>) {
+fn archive_batch(base: &Path, sources: &Sources, entries: Vec<Entry>) -> (usize, Option<Issue>) {
     let mut count = 0;
     let mut issue = None;
-    let mut blocked = HashSet::new();
-    // 工作台提交顺序为子项优先；若某个子项失败，不再移走其主会话。
+    // 父子会话为一组，子项锁定或备份失败时整组保留；独立会话仍可继续。
+    let mut groups: Vec<Vec<Entry>> = Vec::new();
+    let mut by_root = HashMap::new();
     for entry in entries {
-        if blocked.contains(&entry.id) {
-            continue;
-        }
-        match store::archive(sources, &entry) {
-            Ok(()) => count += 1,
+        let group = *by_root
+            .entry(entry.root_id.unwrap_or(entry.id))
+            .or_insert_with(|| {
+                groups.push(Vec::new());
+                groups.len() - 1
+            });
+        groups[group].push(entry);
+    }
+    for group in groups {
+        match store::archive(base, sources, &group) {
+            Ok(()) => count += group.len(),
             Err(e) => {
                 issue.get_or_insert(e);
-                if let Some(root) = entry.root_id {
-                    blocked.insert(root);
-                }
             }
         }
+    }
+    if count > 0 {
+        let _ = store::cleanup(base, sources, SystemTime::now());
     }
     (count, issue)
 }
@@ -142,6 +154,23 @@ fn archive_batch(sources: &Sources, entries: Vec<Entry>) -> (usize, Option<Issue
 impl Workspace {
     pub(crate) fn history_writing(&self) -> bool {
         self.sessions.recovery.writing
+    }
+
+    fn active_history_record(&self, entry: &Entry) -> bool {
+        let parent = entry
+            .root_id
+            .and_then(|id| self.sessions.entry(id))
+            .unwrap_or(entry);
+        self.tabs
+            .iter()
+            .filter(|t| t.live() && t.tool == entry.tool)
+            .filter_map(|t| self.agents.live_source(t.id))
+            .any(|s| {
+                super::same_directory(&s.file, entry.path())
+                    || super::same_directory(&s.file, parent.path())
+                    || (super::same_directory(&s.root, &parent.root)
+                        && parent.native_id.as_deref() == Some(&s.parent))
+            })
     }
 
     fn active_cli(&self, tool: Tool) -> bool {
@@ -162,7 +191,7 @@ impl Workspace {
         if entries.is_empty() || self.page != Page::Sessions || self.sessions.recovery.busy() {
             return;
         }
-        if entries.iter().any(|e| self.active_cli(e.tool)) {
+        if entries.iter().any(|e| self.active_history_record(e)) {
             self.show(
                 self.t(
                     "请先关闭对应 CLI 终端",
@@ -175,7 +204,12 @@ impl Workspace {
         let sources = self.prefs.session_sources.clone();
         let total = entries.len();
         let token = self.sessions.recovery.begin(true);
-        let task = cx.background_spawn(async move { archive_batch(&sources, entries) });
+        let task = cx.background_spawn(async move {
+            match store::base() {
+                Ok(base) => archive_batch(&base, &sources, entries),
+                Err(issue) => (0, Some(issue)),
+            }
+        });
         cx.spawn(async move |this, cx| {
             let (done, error) = task.await;
             let _ = this.update(cx, |ui, cx| {
@@ -185,7 +219,7 @@ impl Workspace {
                 let msg = if let Some(e) = error {
                     format!(
                         "{} {done} · {} {} · {}",
-                        ui.t("已归档", "Archived"),
+                        ui.t("已删除", "Deleted"),
                         ui.t("失败", "Failed"),
                         total - done,
                         e.label(ui)
@@ -193,13 +227,16 @@ impl Workspace {
                 } else {
                     format!(
                         "{} {done} · {}",
-                        ui.t("已归档", "Archived"),
+                        ui.t("已删除", "Deleted"),
                         ui.t(
                             "可从历史会话设置还原",
                             "Restore from session history settings"
                         )
                     )
                 };
+                if done > 0 {
+                    ui.sessions.invalidate_index();
+                }
                 ui.writing_complete(msg, cx);
             });
         })
@@ -214,7 +251,8 @@ impl Workspace {
         self.sessions.recovery = State::default();
         let token = self.sessions.recovery.begin(false);
         let sources = self.prefs.session_sources.clone();
-        let task = cx.background_spawn(async move { store::list(&sources) });
+        let task = cx
+            .background_spawn(async move { store::list(store::base().ok().as_deref(), &sources) });
         cx.spawn(async move |this, cx| {
             let list = task.await;
             let _ = this.update(cx, |ui, cx| {
@@ -224,6 +262,7 @@ impl Workspace {
                 let state = &mut ui.sessions.recovery;
                 state.owner = None;
                 state.list = list;
+                state.selected = (!state.list.backups.is_empty()).then_some(0);
                 cx.notify();
             });
         })
@@ -232,11 +271,14 @@ impl Workspace {
     }
 
     fn restore_history(&mut self, action: Action, cx: &mut Context<Self>) {
+        if action == Action::Restore && !self.provider_writable(cx) {
+            return;
+        }
         let state = &self.sessions.recovery;
         if !self.in_history_sources()
             || state.busy()
             || state.menu
-            || (action == Action::Restore && state.plan != Some(Ok(())))
+            || (action == Action::Restore && (state.plan != Some(Ok(())) || !state.confirm_restore))
         {
             return;
         }
@@ -251,7 +293,9 @@ impl Workspace {
         self.blur_source();
         let token = self.sessions.recovery.begin(action == Action::Restore);
         let sources = self.prefs.session_sources.clone();
-        let task = cx.background_spawn(async move { store::restore(&sources, &item, action) });
+        let task = cx.background_spawn(async move {
+            store::base().and_then(|base| store::restore(&base, &sources, &item, action))
+        });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |ui, cx| {
@@ -260,7 +304,10 @@ impl Workspace {
                 }
                 if action == Action::Restore {
                     let msg = match result {
-                        Ok(()) => ui.t("已还原会话文件", "Session file restored"),
+                        Ok(()) => {
+                            ui.sessions.invalidate_index();
+                            ui.t("已还原会话文件", "Session file restored")
+                        }
                         Err(e) => e.label(ui),
                     };
                     ui.writing_complete(msg.to_owned(), cx);
@@ -276,8 +323,111 @@ impl Workspace {
         cx.notify();
     }
 
+    fn cleanup_history(&mut self, cx: &mut Context<Self>) {
+        if !self.provider_writable(cx) {
+            return;
+        }
+        if !self.in_history_sources() || self.sessions.recovery.busy() {
+            return;
+        }
+        self.blur_source();
+        let token = self.sessions.recovery.begin(true);
+        let sources = self.prefs.session_sources.clone();
+        let task = cx.background_spawn(async move {
+            store::base().and_then(|base| store::cleanup(&base, &sources, SystemTime::now()))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |ui, cx| {
+                if token.strong_count() == 0 {
+                    return;
+                }
+                let message = match result {
+                    Ok(count) => format!("{} {count}", ui.t("已清理备份：", "Backups removed:")),
+                    Err(issue) => issue.label(ui).to_owned(),
+                };
+                ui.writing_complete(message, cx);
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn export_manifest(&mut self, cx: &mut Context<Self>) {
+        if self.picking || !self.in_history_sources() || self.sessions.recovery.busy() {
+            return;
+        }
+        let Some(item) = self.sessions.recovery.selected().cloned() else {
+            return;
+        };
+        self.picking = true;
+        let rx = cx.prompt_for_new_path(Path::new(""), Some("FarDock-manifest.json"));
+        cx.spawn(async move |this, cx| {
+            let chosen = rx.await;
+            let _ = this.update(cx, |ui, cx| {
+                ui.picking = false;
+                cx.notify();
+                if !ui.in_history_sources()
+                    || ui.sessions.recovery.busy()
+                    || ui.sessions.recovery.selected() != Some(&item)
+                {
+                    return;
+                }
+                let path = match chosen {
+                    Ok(Ok(Some(path))) => path,
+                    Ok(Ok(None)) => return,
+                    _ => {
+                        ui.show(
+                            ui.t("无法选择清单保存位置", "Could not select an export path"),
+                            cx,
+                        );
+                        return;
+                    }
+                };
+                let state = &mut ui.sessions.recovery;
+                let plan = state.plan;
+                let token = state.begin(true);
+                let task = cx.background_spawn(async move {
+                    store::base().and_then(|base| store::export(&base, &item, &path))
+                });
+                cx.spawn(async move |this, cx| {
+                    let result = task.await;
+                    let _ = this.update(cx, |ui, cx| {
+                        if token.strong_count() == 0 {
+                            return;
+                        }
+                        if ui.in_history_sources() {
+                            let state = &mut ui.sessions.recovery;
+                            state.writing = false;
+                            state.owner = None;
+                            state.plan = plan;
+                        } else {
+                            ui.sessions.recovery = State::default();
+                        }
+                        let msg = match result {
+                            Ok(()) => ui.t("已导出备份清单", "Backup manifest exported"),
+                            Err(Issue::Conflict) => ui.t(
+                                "目标已存在，请另选文件名",
+                                "File exists. Choose a new filename.",
+                            ),
+                            Err(e) => e.label(ui),
+                        };
+                        ui.show(msg, cx);
+                    });
+                })
+                .detach();
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn recovery_key(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
         let state = &mut self.sessions.recovery;
+        if state.confirm_restore && key.key == "escape" {
+            state.confirm_restore = false;
+            cx.notify();
+            return true;
+        }
         if !state.menu {
             return false;
         }
@@ -315,53 +465,84 @@ impl Workspace {
     pub(super) fn history_backup_panel(&self, p: Theme, cx: &Context<Self>) -> Div {
         let state = &self.sessions.recovery;
         let count = state.list.backups.len();
-        let total = state
-            .list
-            .backups
-            .iter()
-            .fold(0u64, |n, b| n.saturating_add(b.record.size));
+        let ready_root = state.list.base.is_some() && !state.busy();
         let mut heading = row()
             .gap(px(8.))
             .flex_wrap()
             .child(
-                text(self.t("历史备份", "History backups"), 15., p.text)
+                text(self.t("备份与恢复", "Backup and recovery"), 14., p.sub)
                     .font_weight(FontWeight::SEMIBOLD),
             )
-            .child(p.badge(format!(
-                "{count} {} · {:.2} MiB",
-                self.t("条", "items"),
-                total as f64 / 1048576.
-            )))
             .child(gpui::div().flex_1());
-        if let Some(item) = state.selected() {
-            let path = item.dir.clone();
+        if let Some(path) = state.list.base.clone() {
             heading = heading.child(
-                p.button("backup-open", self.t("打开备份目录", "Open backup folder"))
-                    .h(px(28.))
-                    .on_click(cx.listener(move |_, _, _, cx| cx.reveal_path(&path))),
+                p.button("backup-open", self.t("打开目录", "Open folder"))
+                    .h(px(30.))
+                    .on_click(cx.listener(move |_, _, _, cx| cx.open_with_system(&path))),
             );
         }
-        let description = self.t(
-            "删除会话时，原件会移到该来源下的 .fardock-history-backups，不自动清理。仅列出已启用来源中的 FarDock 归档。",
-            "Deleted sessions move to .fardock-history-backups under their source. No automatic cleanup. Only FarDock archives from enabled sources are listed.",
-        );
+        heading = heading
+            .child(
+                p.button("backup-cleanup", self.t("立即清理", "Clean up now"))
+                    .h(px(30.))
+                    .when(ready_root, |b| {
+                        b.on_click(cx.listener(|ui, _, _, cx| ui.cleanup_history(cx)))
+                    })
+                    .when(!ready_root, |b| b.opacity(0.45)),
+            )
+            .child(
+                p.icon_button("backup-refresh", REFRESH)
+                    .tooltip(p.tip(self.t("刷新", "Refresh")))
+                    .when(!state.busy(), |b| {
+                        b.on_click(cx.listener(|ui, _, _, cx| ui.refresh_history_backups(cx)))
+                    })
+                    .when(state.busy(), |b| b.opacity(0.45)),
+            );
+        let description=self.t("历史会话安全备份保存在 FarDock 数据目录的 backups 子目录。默认保留 7 天或 1 GiB，只清理已恢复且原件内容一致的副本。未恢复、执行中及异常备份受保护。",
+            "Session backups are stored in the FarDock data folder under backups. After 7 days or above 1 GiB, only restored, identical copies are removed. Pending, incomplete and unrecovered backups are protected.");
         let mut panel = col()
             .gap(px(7.))
             .flex_none()
             .min_w_0()
-            .child(
-                heading.child(
-                    p.button("backup-refresh", "")
-                        .h(px(28.))
-                        .child(icon(REFRESH, 13., p.sub))
-                        .child(self.t("刷新", "Refresh"))
-                        .when(!state.busy(), |b| {
-                            b.on_click(cx.listener(|ui, _, _, cx| ui.refresh_history_backups(cx)))
-                        })
-                        .when(state.busy(), |b| b.opacity(0.5)),
-                ),
-            )
+            .child(heading)
             .child(text(description, 12., p.sub).line_height(px(18.)));
+        let mut card = col()
+            .min_w_0()
+            .gap(px(11.))
+            .bg(rgb(p.rail))
+            .border_1()
+            .border_color(rgb(p.line))
+            .p(px(15.))
+            .rounded_lg();
+        if let Some(path) = &state.list.base {
+            card = card
+                .child(
+                    text(path.display().to_string(), 13., p.sub)
+                        .truncate()
+                        .id("backup-root")
+                        .tooltip(p.tip(path.display().to_string())),
+                )
+                .child(
+                    row()
+                        .gap(px(7.))
+                        .flex_wrap()
+                        .child(p.badge("windows").text_color(rgb(p.blue)))
+                        .child(p.badge(format!(
+                            "{:.2} MiB / {:.1} GiB",
+                            state.list.bytes as f64 / 1048576.,
+                            store::MAX_BYTES as f64 / 1073741824.
+                        )))
+                        .child(p.badge("7d"))
+                        .child(
+                            p.badge(format!(
+                                "{} {}",
+                                self.t("受保护", "Protected"),
+                                state.list.protected
+                            ))
+                            .text_color(rgb(p.accent)),
+                        ),
+                );
+        }
         if state.list.partial {
             panel = panel.child(text(
                 self.t(
@@ -379,7 +560,7 @@ impl Workspace {
         } else if count == 0 {
             self.t("暂无可还原的备份", "No recoverable backups")
         } else {
-            self.t("选择待还原的会话", "Select a session to restore")
+            self.t("选择要恢复的会话备份", "Select a session backup")
         };
         let label = if state.menu {
             if state.query.is_empty() {
@@ -394,7 +575,7 @@ impl Workspace {
             prompt.to_owned()
         };
         let guide = self.t(
-            "还原前需检查原位置、文件身份与内容。原位置已有文件时不会覆盖。",
+            "先选择一条自动识别到的备份，再检查恢复条件。请启用原来源并关闭对应 CLI，不会覆盖已有文件。",
             "Check the original location, file identity and contents before restoring. Existing files are never overwritten.",
         );
         let mut body = col()
@@ -403,12 +584,20 @@ impl Workspace {
             .border_1()
             .border_color(rgb(p.line))
             .rounded_lg()
-            .bg(rgb(p.rail))
+            .bg(rgb(p.panel))
             .child(
-                text(self.t("还原备份", "Restore backup"), 13., p.text)
+                text(self.t("恢复历史会话", "Restore history"), 14., p.text)
                     .font_weight(FontWeight::SEMIBOLD),
             )
             .child(text(guide, 12., p.sub).line_height(px(17.)))
+            .child(
+                text(
+                    self.t("选择要恢复的会话备份", "Select a session backup"),
+                    12.,
+                    p.text,
+                )
+                .font_weight(FontWeight::SEMIBOLD),
+            )
             .child(
                 row()
                     .id("backup-picker")
@@ -426,8 +615,10 @@ impl Workspace {
                         el.cursor_pointer().on_click(cx.listener(|ui, _, w, cx| {
                             w.focus(&ui.focus, cx);
                             ui.blur_source();
+                            ui.sessions.naming.blur();
                             let state = &mut ui.sessions.recovery;
                             state.menu = !state.menu;
+                            state.confirm_restore = false;
                             state.plan = None;
                             state.query.clear();
                             state.cursor = state.selected.unwrap_or_default();
@@ -487,7 +678,7 @@ impl Workspace {
             }
         } else if let Some(item) = state.selected() {
             let path = item.root.join(&item.record.relative).display().to_string();
-            let manifest = item.manifest();
+
             let ready = state.plan == Some(Ok(()));
             body = body
                 .child(
@@ -520,7 +711,7 @@ impl Workspace {
                                 if state.busy() {
                                     prompt
                                 } else {
-                                    self.t("检查还原条件", "Check restore")
+                                    self.t("检查恢复条件", "Check restore")
                                 },
                             )
                             .h(px(28.))
@@ -533,25 +724,60 @@ impl Workspace {
                             }),
                         )
                         .child(
-                            p.button("backup-manifest", self.t("定位清单", "Show manifest"))
-                                .h(px(28.))
-                                .on_click(
-                                    cx.listener(move |_, _, _, cx| cx.reveal_path(&manifest)),
-                                ),
+                            p.button(
+                                "backup-manifest",
+                                self.t("导出 manifest", "Export manifest"),
+                            )
+                            .h(px(28.))
+                            .when(!state.busy(), |b| {
+                                b.on_click(cx.listener(|ui, _, _, cx| ui.export_manifest(cx)))
+                            })
+                            .when(state.busy(), |b| b.opacity(0.45)),
                         )
                         .child(
-                            p.button("backup-restore", self.t("确认还原", "Confirm restore"))
+                            p.button("backup-restore", self.t("执行恢复", "Restore"))
+                                .h(px(28.))
+                                .when(ready && !state.confirm_restore, |b| {
+                                    b.on_click(cx.listener(|ui, _, _, cx| {
+                                        ui.sessions.recovery.confirm_restore = true;
+                                        cx.notify();
+                                    }))
+                                })
+                                .when(!ready || state.confirm_restore, |b| b.opacity(0.45)),
+                        ),
+                );
+            if state.confirm_restore {
+                body = body.child(
+                    row()
+                        .gap(px(8.))
+                        .flex_wrap()
+                        .child(text(
+                            self.t(
+                                "确定将会话恢复到上述原位置？",
+                                "Restore this session at its original location?",
+                            ),
+                            12.,
+                            p.text,
+                        ))
+                        .child(
+                            p.button("backup-cancel", self.t("取消", "Cancel"))
+                                .h(px(28.))
+                                .on_click(cx.listener(|ui, _, _, cx| {
+                                    ui.sessions.recovery.confirm_restore = false;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            p.button("backup-confirm", self.t("确认恢复", "Confirm restore"))
                                 .h(px(28.))
                                 .bg(rgb(p.red))
                                 .text_color(rgb(p.on_primary))
-                                .when(ready, |b| {
-                                    b.on_click(cx.listener(|ui, _, _, cx| {
-                                        ui.restore_history(Action::Restore, cx)
-                                    }))
-                                })
-                                .when(!ready, |b| b.opacity(0.45)),
+                                .on_click(cx.listener(|ui, _, _, cx| {
+                                    ui.restore_history(Action::Restore, cx)
+                                })),
                         ),
                 );
+            }
             if let Some(result) = state.plan {
                 let (message, color) = match result {
                     Ok(()) => (
@@ -566,12 +792,12 @@ impl Workspace {
                 body = body.child(text(message, 12., color));
             }
         }
-        panel.child(body.when(state.menu, |body| {
+        panel.child(card.child(body.when(state.menu, |body| {
             body.on_mouse_down_out(cx.listener(|ui, _, _, cx| {
                 ui.sessions.recovery.close();
                 cx.notify();
             }))
-        }))
+        })))
     }
 }
 
@@ -589,7 +815,7 @@ fn backup_label(item: &Backup) -> String {
     format!(
         "{} · {} · {}",
         item.record.tool.label(),
-        backup_time(item),
-        item.record.relative.display()
+        item.record.relative.display(),
+        backup_time(item)
     )
 }

@@ -25,7 +25,11 @@ pub enum Page {
 }
 
 pub enum Confirm {
-    ArchiveSessions(Vec<u64>),
+    ArchiveSessions {
+        targets: Vec<u64>,
+        count: usize,
+        body: String,
+    },
     Trash(crate::files::Selection),
     Quit,
     Remove(u64),
@@ -322,8 +326,12 @@ impl Workspace {
         }
     }
 
+    pub(crate) fn workspace_writable(&self) -> bool {
+        self.writer.as_ref().is_some_and(|w| !w.queue.is_closed())
+    }
+
     pub(crate) fn provider_writable(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.writer.as_ref().is_none_or(|w| w.queue.is_closed()) {
+        if !self.workspace_writable() {
             self.show(
                 self.t(
                     "工作区只读，请先关闭占用它的实例并重新打开",
@@ -1103,7 +1111,9 @@ impl Workspace {
             return;
         }
         match action {
-            Some(Confirm::ArchiveSessions(ids)) => self.confirm_session_archive(&ids, cx),
+            Some(Confirm::ArchiveSessions { targets, .. }) => {
+                self.confirm_session_archive(&targets, cx)
+            }
             Some(Confirm::Trash(selection)) => self.trash_files(selection, cx),
             Some(Confirm::Quit) => {
                 self.agents.shutdown();

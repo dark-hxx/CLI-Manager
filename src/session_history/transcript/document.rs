@@ -3,7 +3,10 @@ use super::{
     decode::{self, Block},
     reader::Entry,
 };
-use crate::session_history::usage;
+use crate::session_history::{
+    adapters::{self, Role},
+    usage,
+};
 use jiff::{Timestamp, tz::TimeZone};
 use serde_json::Value;
 use std::{
@@ -38,7 +41,12 @@ impl LineReader {
         })
     }
 
-    fn load(&mut self, doc: &Document, index: usize) -> io::Result<&Block> {
+    fn load<'a>(&'a mut self, doc: &'a Document, index: usize) -> io::Result<&'a Block> {
+        if let Some(parts) = &doc.projected {
+            return parts
+                .get(index)
+                .ok_or_else(|| io::ErrorKind::InvalidData.into());
+        }
         let event = doc.events.get(index).ok_or(io::ErrorKind::InvalidData)?;
         let pos = &event.source;
         if self.offset != Some(pos.offset) {
@@ -64,6 +72,8 @@ pub(super) struct Event {
 }
 
 pub(super) struct Document {
+    // 非逐行来源不能用 JSONL 偏移定位；只保留当前会话的有界投影，关闭详情即释放。
+    projected: Option<Vec<Block>>,
     pub item: Entry,
     pub events: Vec<Event>,
     pub partial: bool,
@@ -106,45 +116,84 @@ impl Document {
         let mut partial = false;
         let mut real = false;
         let zone = TimeZone::system();
-        let limited = decode::read_lines(&mut file, current, |offset, line| {
-            if line.iter().all(u8::is_ascii_whitespace) {
-                return true;
-            }
-            let Ok(row) = record(line) else {
-                partial = true;
-                return true;
-            };
-            let parts = decode::blocks(item.tool, &row);
-            if parts.is_empty() {
-                return true;
-            }
-            let time = row["timestamp"]
-                .as_str()
-                .and_then(|t| t.parse::<Timestamp>().ok())
-                .map(|t| t.to_zoned(zone.clone()).strftime("%H:%M:%S").to_string())
-                .unwrap_or_default();
-            for (part, block) in parts.into_iter().enumerate() {
-                if events.len() >= MAX_EVENTS {
-                    partial = true;
-                    return false;
-                }
-                real |= block.kind.message() && !block.fallback;
+        let mut projected = None;
+        if item.adapter.is_some() {
+            let data = adapters::read(&item, current)?;
+            let mut blocks = Vec::with_capacity(data.messages.len());
+            partial = data.partial;
+            for msg in data.messages {
+                let kind = match msg.role {
+                    Role::User => Kind::User,
+                    Role::Assistant => Kind::Assistant,
+                    Role::Call => Kind::Call,
+                    Role::Result => Kind::Result,
+                    Role::Error => Kind::Error,
+                };
+                let time = msg
+                    .timestamp
+                    .map(|t| t.to_zoned(zone.clone()).strftime("%H:%M:%S").to_string())
+                    .unwrap_or_default();
                 events.push(Event {
                     source: Location {
-                        offset,
-                        len: line.len() as u32,
-                        part: part as u32,
+                        offset: 0,
+                        len: 0,
+                        part: 0,
                     },
-                    kind: block.kind,
+                    kind,
                     turn: 0,
-                    time: time.clone(),
-                    fallback: block.fallback,
+                    time,
+                    fallback: false,
+                });
+                blocks.push(Block {
+                    kind,
+                    body: msg.text,
+                    label: msg.label,
+                    fallback: false,
                 });
             }
-            true
-        })?;
-        if real {
-            events.retain(|e| !e.fallback);
+            projected = Some(blocks);
+        } else {
+            let limited = decode::read_lines(&mut file, current, |offset, line| {
+                if line.iter().all(u8::is_ascii_whitespace) {
+                    return true;
+                }
+                let Ok(row) = record(line) else {
+                    partial = true;
+                    return true;
+                };
+                let parts = decode::blocks(item.tool, &row);
+                if parts.is_empty() {
+                    return true;
+                }
+                let time = row["timestamp"]
+                    .as_str()
+                    .and_then(|t| t.parse::<Timestamp>().ok())
+                    .map(|t| t.to_zoned(zone.clone()).strftime("%H:%M:%S").to_string())
+                    .unwrap_or_default();
+                for (part, block) in parts.into_iter().enumerate() {
+                    if events.len() >= MAX_EVENTS {
+                        partial = true;
+                        return false;
+                    }
+                    real |= block.kind.message() && !block.fallback;
+                    events.push(Event {
+                        source: Location {
+                            offset,
+                            len: line.len() as u32,
+                            part: part as u32,
+                        },
+                        kind: block.kind,
+                        turn: 0,
+                        time: time.clone(),
+                        fallback: block.fallback,
+                    });
+                }
+                true
+            })?;
+            partial |= limited;
+            if real {
+                events.retain(|e| !e.fallback);
+            }
         }
         let (mut turns, mut messages, mut calls, mut errors, mut changes) = (0, 0, 0, 0, 0);
         for event in &mut events {
@@ -158,9 +207,10 @@ impl Document {
         active(current)?;
         item.file.open()?;
         Ok(Self {
+            projected,
             item,
             events,
-            partial: partial || limited,
+            partial,
             messages,
             calls,
             errors,
@@ -238,7 +288,7 @@ impl Document {
     }
 
     pub fn usage(&self, current: &impl Fn() -> bool) -> io::Result<Option<usage::Report>> {
-        if self.item.file.size > usage::FILE_LIMIT {
+        if self.item.adapter.is_some() || self.item.file.size > usage::FILE_LIMIT {
             return Ok(None);
         }
         let mut bytes = Vec::new();
@@ -331,4 +381,23 @@ pub(super) fn snippet(body: &str, query: &str, bytes: usize) -> Range<usize> {
     let hit = ranges(body, query, 1).first().map_or(0, |r| r.start);
     let start = body.floor_char_boundary(hit.saturating_sub(bytes / 4));
     start..body.floor_char_boundary(start + bytes)
+}
+
+#[test]
+fn projected_copilot_detail_keeps_tool_calls_separate_from_conversation() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("demo");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("events.jsonl"),r#"{"type":"user.message","data":{"content":"你好"}}
+{"type":"assistant.message","data":{"content":"已处理","toolRequests":[{"name":"Read","toolCallId":"r","arguments":{"path":"sample"}}]}}
+{"type":"tool.execution_start","data":{"toolCallId":"r","toolName":"Read","arguments":{"path":"sample"}}}
+{"type":"tool.execution_complete","data":{"toolCallId":"r","result":{"detailedContent":"完成"}}}"#).unwrap();
+    let (entries, _) = adapters::scan(adapters::Kind::Copilot, root.path(), vec![], &|| true);
+    let doc = Document::scan(entries[0].clone(), &|| true).unwrap();
+    assert_eq!((doc.turns, doc.messages, doc.calls), (1, 2, 1));
+    assert_eq!(doc.indexes(View::Conversation, Filter::All, false), [0, 1]);
+    let tools = doc.indexes(View::Tools, Filter::All, false);
+    assert_eq!(doc.full(tools[1]).unwrap(), "完成");
+    assert_eq!(doc.search(&tools, "sample", &|| true).unwrap(), [0]);
+    assert!(doc.usage(&|| true).unwrap().is_none());
 }

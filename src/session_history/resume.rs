@@ -59,6 +59,9 @@ pub(crate) fn native_source(
 
 impl Entry {
     pub(super) fn can_resume(&self) -> bool {
+        if self.adapter.is_some() {
+            return false;
+        }
         self.parent_id.is_none()
             && self.native_source
             && self.native_id.is_some()

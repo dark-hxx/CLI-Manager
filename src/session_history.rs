@@ -1,4 +1,7 @@
 //! 会话工作台与来源设置分离；正文仅按需读取，不随偏好保存。
+mod adapters;
+mod cache;
+pub(crate) mod naming;
 mod parse;
 pub(crate) use parse::assistant_answers;
 mod reader;
@@ -39,6 +42,7 @@ const FAVORITE: &str = "M12 2l3 6.4 7 .9-5 5 1.2 7-6.2-3.4-6.2 3.4 1.2-7-5-5 7-.
 #[derive(Debug, Default, Clone, serde::Deserialize, serde::Serialize, PartialEq)]
 #[serde(default)]
 pub(crate) struct Note {
+    generated: naming::Generated,
     alias: String,
     tags: Vec<String>,
     favorite: bool,
@@ -62,11 +66,14 @@ enum Picker {
 
 #[derive(Default)]
 pub struct Sessions {
+    naming: naming::State,
+    adapter: Option<adapters::Kind>,
+    indexed: Option<(Sources, std::time::Instant)>,
     project: Option<u64>,
     scoped: bool,
     tool: Option<Tool>,
     linking: Option<u64>,
-    index: reader::Index,
+    index: Arc<reader::Index>,
     selected: Option<u64>,
     review: Option<resume::Review>,
     reporting: bool,
@@ -97,11 +104,21 @@ pub struct Sessions {
 }
 
 impl Sessions {
+    fn recent(&self, sources: &Sources) -> bool {
+        self.indexed
+            .as_ref()
+            .is_some_and(|(cached, at)| cached == sources && at.elapsed() < Duration::from_secs(10))
+    }
+    fn invalidate_index(&mut self) {
+        self.indexed = None;
+        self.index = Default::default();
+    }
     pub fn blur(&mut self) {
         // 仅保留条目元数据用于下一次增量扫描，查询、正文、后台请求均失效。
         let index = std::mem::take(&mut self.index);
         *self = Self {
             index,
+            indexed: self.indexed.take(),
             recovery: self.recovery.on_blur(),
             ..Self::default()
         };
@@ -166,7 +183,22 @@ impl Workspace {
             .and_then(|p| p.default_app())
             .filter(|t| reader::TOOLS.contains(t));
         self.sessions.field = Some(Field::Global);
-        self.refresh_sessions(cx);
+        let sources = &self.prefs.session_sources;
+        if self
+            .sessions
+            .indexed
+            .as_ref()
+            .is_some_and(|(s, _)| s == sources)
+        {
+            let fresh = self.sessions.recent(sources);
+            self.change_history_scope(cx);
+            self.sessions.field = Some(Field::Global);
+            if !fresh {
+                self.scan_sessions(true, cx);
+            }
+        } else {
+            self.refresh_sessions(cx);
+        }
     }
 
     pub(crate) fn pick_agent_parent(&mut self, tab: u64, cx: &mut Context<Self>) {
@@ -174,12 +206,16 @@ impl Workspace {
             self.open_sessions(Some(project), cx);
             self.sessions.linking = Some(tab);
             self.sessions.tool = None;
+            self.change_history_scope(cx);
         }
     }
 
     fn in_history_scope(&self, entry: &Entry) -> bool {
         let s = &self.sessions;
-        s.tool.is_none_or(|tool| tool == entry.tool)
+        s.adapter.is_none_or(|kind| Some(kind) == entry.adapter)
+            && (s.linking.is_none() || entry.adapter.is_none())
+            && s.tool
+                .is_none_or(|tool| tool == entry.tool && entry.adapter.is_none())
             && (!s.scoped
                 || s.project
                     .and_then(|id| self.prefs.project(id))
@@ -192,6 +228,11 @@ impl Workspace {
     }
 
     fn refresh_sessions(&mut self, cx: &mut Context<Self>) {
+        self.scan_sessions(false, cx);
+    }
+
+    fn scan_sessions(&mut self, background: bool, cx: &mut Context<Self>) {
+        let writable = self.workspace_writable();
         self.agents.clear_history();
         let sources = self.prefs.session_sources.clone();
         let s = &mut self.sessions;
@@ -203,10 +244,19 @@ impl Workspace {
         s.hits.clear();
         s.partial = false;
         let selected = s.selected;
-        s.reset_detail();
-        s.rows.clear();
-        s.list = None;
-        let previous = std::mem::take(&mut s.index);
+        let previous = s
+            .indexed
+            .as_ref()
+            .filter(|(cached, _)| cached == &sources)
+            .map(|_| s.index.clone());
+        if previous.is_none() {
+            s.invalidate_index();
+        }
+        if !background {
+            s.reset_detail();
+            s.rows.clear();
+            s.list = None;
+        }
         let request = s.begin();
         cx.notify();
         if sources.empty() {
@@ -222,15 +272,23 @@ impl Workspace {
             .and_then(|id| self.prefs.project(id))
             .map(|p| p.path.clone());
         let current = request.clone();
+        let expected = sources.clone();
         let task = cx.background_spawn(async move {
-            let mut previewed = selected.is_some();
+            let mut previewed = previous.is_some() || selected.is_some();
             let mut checked = 0;
-            reader::catalog(
+            let path = writable
+                .then(crate::model::data_dir)
+                .and_then(Result::ok)
+                .map(|d| d.join("history-cache/catalog.bin"));
+            cache::refresh(
+                path.as_deref(),
                 &sources,
-                None,
                 previous,
                 || current.strong_count() != 0,
                 |n, total, entries| {
+                    if background {
+                        return;
+                    }
                     if n == 0 || n == total || n % 16 == 0 {
                         let preview = if !previewed && n > 0 && n < total {
                             let snapshot =
@@ -261,7 +319,7 @@ impl Workspace {
                         if let Some(index) = preview
                             && !ui.sessions.reporting
                         {
-                            ui.sessions.index = index;
+                            ui.sessions.index = Arc::new(index);
                             ui.rebuild_history_rows();
                             if let Some(id) = ui.first_history_row() {
                                 ui.preview_session(id, cx);
@@ -276,11 +334,21 @@ impl Workspace {
             }
             let index = task.await;
             let _ = this.update(cx, |ui, cx| {
-                if !ui.sessions.finish(&request) {
+                if !ui.sessions.finish(&request) || expected != ui.prefs.session_sources {
                     return;
                 }
+                let old = ui
+                    .sessions
+                    .selected()
+                    .map(|e| (e.file.modified, e.file.size, e.file.file_id));
                 ui.sessions.progress = None;
-                ui.sessions.index = index;
+                ui.sessions.index = Arc::new(index);
+                ui.sessions.indexed = Some((expected, std::time::Instant::now()));
+                let changed = old
+                    != ui
+                        .sessions
+                        .selected()
+                        .map(|e| (e.file.modified, e.file.size, e.file.file_id));
                 if ui.sessions.reporting {
                     ui.calculate_usage(cx);
                 } else {
@@ -292,7 +360,7 @@ impl Workspace {
                         .filter(|id| ui.sessions.rows.iter().any(|r| r.id() == Some(*id)))
                         .or_else(|| ui.first_history_row());
                     if let Some(id) = next
-                        && Some(id) != ui.sessions.selected
+                        && (Some(id) != ui.sessions.selected || changed)
                     {
                         ui.preview_session(id, cx);
                         ui.sessions.narrow_detail = false;

@@ -30,7 +30,10 @@ impl Workspace {
         let details = panel(self.t("会话信息", "Session"), p)
             .child(metric(
                 self.t("来源", "Source"),
-                self.prefs.tool_label(doc.item.tool),
+                doc.item.adapter.map_or_else(
+                    || self.prefs.tool_label(doc.item.tool).to_owned(),
+                    |k| k.label().to_owned(),
+                ),
                 p,
             ))
             .child(metric(

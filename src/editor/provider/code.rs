@@ -8,6 +8,7 @@ use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Slot {
+    HistoryPrompt,
     Common,
     Full,
     Document,
@@ -100,6 +101,9 @@ impl Code {
 
 impl Workspace {
     fn code_mut(&mut self, slot: Slot, activate: bool) -> Option<&mut Code> {
+        if slot == Slot::HistoryPrompt {
+            return self.history_prompt_mut(activate);
+        }
         if let Some(field) = slot.field() {
             let Draft::Managed(form) = &mut self.editor.as_mut()?.draft else {
                 return None;
@@ -128,7 +132,7 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Div {
         let b = &code.buffer;
-        let p = if slot == Slot::Notes {
+        let p = if matches!(slot, Slot::Notes | Slot::HistoryPrompt) {
             p
         } else {
             Theme {
@@ -146,7 +150,9 @@ impl Workspace {
             format!("code-{slot:?}"),
             b.lines.len(),
             cx.processor(move |ui, range: Range<usize>, _, cx| {
-                let current = if let Some(field) = slot.field() {
+                let current = if slot == Slot::HistoryPrompt {
+                    ui.history_prompt()
+                } else if let Some(field) = slot.field() {
                     ui.editor.as_ref().and_then(|e| match &e.draft {
                         Draft::Managed(f) => f.codes.get(&field),
                         _ => None,

@@ -20,6 +20,7 @@ fn partial(index: &reader::Index, report: &usage::Report) -> bool {
         || index
             .stats
             .iter()
+            .take(2)
             .any(|s| s.limited || s.unavailable || s.skipped > 0)
 }
 
@@ -83,7 +84,7 @@ impl Workspace {
         let entries = self
             .sessions
             .all()
-            .filter(|item| self.in_history_scope(item))
+            .filter(|item| item.adapter.is_none() && self.in_history_scope(item))
             .cloned()
             .collect::<Vec<_>>();
         let pending = self.sessions.begin();
@@ -178,7 +179,7 @@ impl Workspace {
                     report.counted,
                     self.sessions
                         .all()
-                        .filter(|entry| self.in_history_scope(entry))
+                        .filter(|entry| entry.adapter.is_none() && self.in_history_scope(entry))
                         .count()
                 ),
                 p.blue,

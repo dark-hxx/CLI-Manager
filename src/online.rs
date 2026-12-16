@@ -1,4 +1,4 @@
-//! 仅显式触发的公共目录下载。与供应商模型发现共用 WinHTTP，但不继承其认证和请求头。
+//! 公共目录 GET 和私有供应商请求共用 WinHTTP；不共用认证、代理或重定向。
 use url::Url;
 
 pub(crate) fn get(url: &str, limit: usize, current: &dyn Fn() -> bool) -> Result<Vec<u8>, String> {
@@ -22,7 +22,8 @@ pub(crate) fn get(url: &str, limit: usize, current: &dyn Fn() -> bool) -> Result
     #[cfg(windows)]
     {
         let headers = zeroize::Zeroizing::new("Accept: */*\r\n\0".encode_utf16().collect());
-        let mut data = request(&url, headers, limit, true, current).map_err(|e| e.to_string())?;
+        let mut data =
+            request(&url, headers, limit, true, None, current).map_err(|e| e.to_string())?;
         Ok(std::mem::take(&mut data))
     }
     #[cfg(not(windows))]
@@ -82,10 +83,22 @@ mod native {
         mut headers: Zeroizing<Vec<u16>>,
         limit: usize,
         public: bool,
+        json: Option<&[u8]>,
         current: &dyn Fn() -> bool,
     ) -> Result<Zeroizing<Vec<u8>>> {
         const FAILED: &str = "HTTPS request failed";
         ensure!(current(), "Cancelled");
+        let (method, data, bytes) = match json {
+            Some(body) => {
+                ensure!(!public && body.len() <= 64 * 1024, FAILED);
+                (
+                    w!("POST"),
+                    body.as_ptr().cast::<c_void>(),
+                    body.len() as u32,
+                )
+            }
+            None => (w!("GET"), null(), 0),
+        };
         let start = Instant::now();
         let secure = url.scheme() == "https";
         let host = url.host_str().ok_or_else(|| anyhow!(FAILED))?;
@@ -117,7 +130,13 @@ mod native {
                     3000,
                     if public { 8000 } else { 4000 },
                     4000,
-                    if public { 12000 } else { 5000 }
+                    if json.is_some() {
+                        25000
+                    } else if public {
+                        12000
+                    } else {
+                        5000
+                    }
                 ) != 0,
                 FAILED
             );
@@ -126,7 +145,7 @@ mod native {
             let flags = if secure { WINHTTP_FLAG_SECURE } else { 0 };
             let request = Handle::new(WinHttpOpenRequest(
                 connection.0,
-                w!("GET"),
+                method,
                 path.as_ptr(),
                 null(),
                 null(),
@@ -146,14 +165,15 @@ mod native {
                 )?;
             }
             request.set(WINHTTP_OPTION_MAX_RESPONSE_HEADER_SIZE, 64 * 1024)?;
+            ensure!(current(), "Cancelled");
             ensure!(
                 WinHttpSendRequest(
                     request.0,
                     headers.as_ptr(),
                     (headers.len() - 1) as u32,
-                    null(),
-                    0,
-                    0,
+                    data,
+                    bytes,
+                    bytes,
                     0
                 ) != 0,
                 FAILED
@@ -185,7 +205,14 @@ mod native {
             let mut buffer = Zeroizing::new([0u8; 8192]);
             loop {
                 ensure!(
-                    start.elapsed() < Duration::from_secs(if public { 25 } else { 15 }),
+                    start.elapsed()
+                        < Duration::from_secs(if json.is_some() {
+                            30
+                        } else if public {
+                            25
+                        } else {
+                            15
+                        }),
                     "Request timed out"
                 );
                 ensure!(current(), "Cancelled");

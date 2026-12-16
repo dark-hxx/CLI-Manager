@@ -183,6 +183,7 @@ impl Workspace {
                     Ok(doc) => {
                         state.doc = Some(Arc::new(doc));
                         ui.rebuild_transcript(None, false, cx);
+                        ui.maybe_name_session(cx);
                     }
                     Err(_) => state.error = true,
                 }
