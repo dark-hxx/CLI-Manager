@@ -42,13 +42,13 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 
 LangString Unsupported ${LANG_ENGLISH} "This package requires 64-bit Windows."
 LangString Unsupported ${LANG_SIMPCHINESE} "此安装包需要 64 位 Windows。"
-LangString Conflict ${LANG_ENGLISH} "The installation location or shortcut is not owned by this installation. No files were changed."
-LangString Conflict ${LANG_SIMPCHINESE} "安装目录或快捷方式不属于当前安装，未更改文件。"
+LangString Conflict ${LANG_ENGLISH} "Unsafe or unrelated installation folder, data folder or shortcut. Use an empty, local folder without links."
+LangString Conflict ${LANG_SIMPCHINESE} "安装目录、数据目录或快捷方式不安全或不属于当前安装。请使用不含链接的本地空目录。"
 LangString Busy ${LANG_ENGLISH} "Cannot replace FarDock. Close the running application and try again."
 LangString Busy ${LANG_SIMPCHINESE} "无法更新 FarDock 文件，请退出应用后重试。"
 
-LangString RemoveData ${LANG_ENGLISH} "Also delete $INSTDIR\data, including settings, index and recovery backups? This cannot be undone. Choose No to keep them."
-LangString RemoveData ${LANG_SIMPCHINESE} "同时删除 $INSTDIR\data 中的设置、索引和恢复备份吗？删除后无法撤销。选择「否」保留数据。"
+LangString RemoveData ${LANG_ENGLISH} "Also delete ALL files in $INSTDIR\data, including settings, index and recovery backups? This cannot be undone. Choose No to keep them."
+LangString RemoveData ${LANG_SIMPCHINESE} "同时删除 $INSTDIR\data 中的全部文件（包括设置、索引和恢复备份）吗？删除后无法撤销。选择「否」保留数据。"
 LangString Kept ${LANG_ENGLISH} "Some data was retained. Check $INSTDIR\data for links or locked files."
 LangString Kept ${LANG_SIMPCHINESE} "部分数据已保留，请检查 $INSTDIR\data 中的链接或占用文件。"
 
@@ -81,38 +81,150 @@ Function .onInit
   done:
 FunctionEnd
 
+; Reject volume roots, aliases, network drives and reparse points in any ancestor.
+; Only the installer may encounter components that do not yet exist.
+!macro DirectoryChecks PREFIX
+Function ${PREFIX}CheckInstallationPath
+  StrLen $0 "$INSTDIR"
+  IntCmp $0 3 invalid invalid
+  IntCmp $0 220 +1 +1 invalid
+  StrCpy $0 "$INSTDIR" 2 1
+  StrCmp $0 ":\" 0 invalid
+  StrCpy $0 "$INSTDIR" 3
+  System::Call 'kernel32::GetDriveTypeW(w r0) i.r1'
+  StrCmp $1 2 local
+  StrCmp $1 3 0 invalid
+  local:
+  ; Normalize lexically even for a new directory that has not been created yet.
+  System::Call 'kernel32::GetFullPathNameW(w "$INSTDIR", i 260, w .r0, p 0) i.r1'
+  IntCmp $1 0 invalid invalid
+  StrCmp $0 "$INSTDIR" 0 invalid
+  ancestor:
+  System::Call 'kernel32::GetFileAttributesW(w r0) i.r1 ?e'
+  Pop $2
+  IntCmp $1 -1 missing
+  IntOp $1 $1 & 0x410
+  IntCmp $1 16 parent invalid invalid
+  missing:
+  !if "${PREFIX}" == ""
+    StrCmp $2 2 parent
+    StrCmp $2 3 parent
+  !endif
+  Goto invalid
+  parent:
+  ${GetParent} "$0" $0
+  StrLen $1 "$0"
+  IntCmp $1 2 valid invalid ancestor
+  valid:
+  ClearErrors
+  Return
+  invalid:
+  SetErrors
+FunctionEnd
+
+; Validate the directory and the marker itself. Never read a symlink target.
+Function ${PREFIX}CheckDataOwner
+  System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR\data") i.r0'
+  IntOp $0 $0 & 0x410
+  IntCmp $0 16 +1 invalid invalid
+  System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR\data\${MARKER}") i.r0'
+  IntOp $0 $0 & 0x410
+  IntCmp $0 0 +1 invalid invalid
+  ; OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT: bind the read to the marker itself.
+  System::Call 'kernel32::CreateFileW(w "$INSTDIR\data\${MARKER}", i 0x80000000, i 0, p 0, i 3, i 0x200000, p 0) p.r1'
+  StrCmp $1 -1 invalid
+  ClearErrors
+  FileSeek $1 0 END $2
+  FileSeek $1 0 SET
+  FileRead $1 $0
+  FileClose $1
+  IfErrors invalid
+  StrLen $1 "${APP}"
+  StrCmp $2 $1 0 invalid
+  StrCmpS $0 "${APP}" 0 invalid
+  ClearErrors
+  Return
+  invalid:
+  SetErrors
+FunctionEnd
+!macroend
+!insertmacro DirectoryChecks ""
+!insertmacro DirectoryChecks "un."
+
+; A fresh install can reuse a retained data folder, not an unrelated project.
+; Before removing the marker, the same check protects any undeleted children.
+!macro CheckContents DIR ALLOWED FAILURE
+  ClearErrors
+  FindFirst $1 $2 "${DIR}\*.*"
+  IfErrors ${FAILURE}
+  contents_loop:
+    StrCmp $2 "" contents_done
+    StrCmp $2 "." contents_next
+    StrCmp $2 ".." contents_next
+    StrCmpS $2 "${ALLOWED}" contents_next
+    FindClose $1
+    Goto ${FAILURE}
+    contents_next:
+    FindNext $1 $2
+    Goto contents_loop
+  contents_done:
+  FindClose $1
+  ClearErrors
+!macroend
+
+!macro CheckPayload PATH
+  System::Call 'kernel32::GetFileAttributesW(w "${PATH}") i.r0 ?e'
+  Pop $1
+  ${If} $0 == -1
+    StrCmp $1 2 +1 conflict
+  ${Else}
+    IntOp $0 $0 & 0x410
+    IntCmp $0 0 +1 conflict conflict
+  ${EndIf}
+!macroend
+
 Section
   ; Recheck after directory selection, including silent and /D installs.
+  Call CheckInstallationPath
+  IfErrors conflict
   StrCmp $ExistingDir "" fresh
   StrCmp $ExistingDir $INSTDIR checked conflict
   fresh:
   IfFileExists "${LINK}" conflict
-  IfFileExists "$INSTDIR\fardock.exe" conflict
-  IfFileExists "$INSTDIR\uninstall.exe" conflict
-  IfFileExists "$INSTDIR\THIRD-PARTY-NOTICES.txt" conflict
   checked:
-  CreateDirectory "$INSTDIR"
-  System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR") i.r0'
-  IntOp $0 $0 & 0x400
-  IntCmp $0 0 +1 conflict conflict
-  System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR\data") i.r0'
-  IntCmp $0 -1 newdata
-  IntOp $0 $0 & 0x400
-  IntCmp $0 0 +1 conflict conflict
   ClearErrors
-  FileOpen $1 "$INSTDIR\data\${MARKER}" r
+  CreateDirectory "$INSTDIR"
   IfErrors conflict
-  FileRead $1 $0
-  FileClose $1
-  StrCmp $0 "${APP}" ready conflict
-  newdata:
+  Call CheckInstallationPath
+  IfErrors conflict
+  StrCmp $ExistingDir "" 0 upgrade
+  !insertmacro CheckContents "$INSTDIR" "data" conflict
+  Goto data
+  upgrade:
+  ; Upgrades must not redirect writes through a replaced program or shortcut.
+  !insertmacro CheckPayload "$INSTDIR\fardock.exe"
+  !insertmacro CheckPayload "$INSTDIR\uninstall.exe"
+  !insertmacro CheckPayload "$INSTDIR\THIRD-PARTY-NOTICES.txt"
+  !insertmacro CheckPayload "${LINK}"
+  data:
   ClearErrors
   CreateDirectory "$INSTDIR\data"
-  FileOpen $1 "$INSTDIR\data\${MARKER}" w
   IfErrors conflict
+  System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR\data") i.r0'
+  IntOp $0 $0 & 0x410
+  IntCmp $0 16 +1 conflict conflict
+  System::Call 'shlwapi::PathIsDirectoryEmptyW(w "$INSTDIR\data") i.r0'
+  IntCmp $0 0 verify
+  ; CREATE_NEW prevents following/truncating an existing file at the marker path.
+  System::Call 'kernel32::CreateFileW(w "$INSTDIR\data\${MARKER}", i 0x40000000, i 0, p 0, i 1, i 0x80, p 0) p.r1'
+  StrCmp $1 -1 conflict
+  ClearErrors
   FileWrite $1 "${APP}"
   FileClose $1
-  Goto ready
+  IfErrors conflict
+  verify:
+  Call CheckDataOwner
+  IfErrors conflict ready
   conflict:
   MessageBox MB_ICONSTOP|MB_OK "$(Conflict)" /SD IDOK
   Abort
@@ -141,20 +253,28 @@ Section
   WriteRegDWORD HKCU "${REGKEY}" "NoRepair" 1
 SectionEnd
 
-; Do not descend into junctions or symbolic links.
+; Do not descend into junctions or symbolic links. Keep the ownership marker
+; until a final enumeration confirms that every other child was removed.
 Function un.RemoveDataTree
   Exch $0
   Push $1
   Push $2
   Push $3
   System::Call 'kernel32::GetFileAttributesW(w r0) i.r3'
-  IntOp $3 $3 & 0x400
-  IntCmp $3 0 +1 done done
+  IntOp $3 $3 & 0x410
+  IntCmp $3 16 +1 done done
+  ClearErrors
   FindFirst $1 $2 "$0\*.*"
+  IfErrors done
   loop:
     StrCmp $2 "" close
     StrCmp $2 "." next
     StrCmp $2 ".." next
+    ; Win32 strips trailing dots and spaces; never descend through such aliases.
+    StrCpy $3 $2 1 -1
+    StrCmp $3 "." next
+    StrCmp $3 " " next
+    StrCmp "$0\$2" "$INSTDIR\data\${MARKER}" next
     StrLen $3 "$0\$2"
     IntCmp $3 1000 next +1 next
     System::Call 'kernel32::GetFileAttributesW(w "$0\$2") i.r3'
@@ -172,6 +292,7 @@ Function un.RemoveDataTree
     Goto loop
   close:
   FindClose $1
+  StrCmp $0 "$INSTDIR\data" done
   RMDir "$0"
   done:
   Pop $3
@@ -180,42 +301,55 @@ Function un.RemoveDataTree
   Pop $0
 FunctionEnd
 
+Function un.FinishDataRemoval
+  Call un.CheckInstallationPath
+  IfErrors retained
+  Call un.CheckDataOwner
+  IfErrors retained
+  !insertmacro CheckContents "$INSTDIR\data" "${MARKER}" retained
+  Delete "$INSTDIR\data\${MARKER}"
+  RMDir "$INSTDIR\data"
+  IfErrors retained
+  Return
+  retained:
+  MessageBox MB_OK|MB_ICONEXCLAMATION "$(Kept)" /SD IDOK
+FunctionEnd
+
 Section "Uninstall"
   SetRegView 64
-  ReadRegStr $0 HKCU "${REGKEY}" "InstallLocation"
-  System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR") i.r1'
-  IntOp $1 $1 & 0x400
-  ${If} $0 != "$INSTDIR"
-  ${OrIf} $1 != 0
-  ${OrIf} $0 == ""
-    MessageBox MB_ICONSTOP|MB_OK "$(Conflict)" /SD IDOK
-    Abort
-  ${EndIf}
+  ReadRegStr $ExistingDir HKCU "${REGKEY}" "InstallLocation"
+  StrCmp $ExistingDir "$INSTDIR" 0 conflict
+  Call un.CheckInstallationPath
+  IfErrors conflict
+  SetOutPath "$TEMP"
   ClearErrors
   Delete "$INSTDIR\fardock.exe"
   ${If} ${Errors}
     MessageBox MB_ICONSTOP|MB_OK "$(Busy)" /SD IDOK
     Abort
   ${EndIf}
-  System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR\data") i.r0'
-  IntOp $0 $0 & 0x400
-  IntCmp $0 0 +1 keep keep
-  ClearErrors
-  FileOpen $1 "$INSTDIR\data\${MARKER}" r
+  Call un.CheckDataOwner
   IfErrors keep
-  FileRead $1 $0
-  FileClose $1
-  StrCmp $0 "${APP}" 0 keep
   MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "$(RemoveData)" /SD IDNO IDNO keep
+  Call un.CheckInstallationPath
+  IfErrors conflict
+  Call un.CheckDataOwner
+  IfErrors keep
   Push "$INSTDIR\data"
   Call un.RemoveDataTree
-  IfFileExists "$INSTDIR\data\*.*" 0 keep
-  MessageBox MB_OK|MB_ICONEXCLAMATION "$(Kept)" /SD IDOK
+  Call un.FinishDataRemoval
   keep:
+  Call un.CheckInstallationPath
+  IfErrors conflict
   Delete "$INSTDIR\THIRD-PARTY-NOTICES.txt"
   Delete "$INSTDIR\uninstall.exe"
   Delete "${LINK}"
   DeleteRegKey HKCU "${REGKEY}"
   ; Unknown files outside data always remain.
   RMDir "$INSTDIR"
+  Goto done
+  conflict:
+  MessageBox MB_ICONSTOP|MB_OK "$(Conflict)" /SD IDOK
+  Abort
+  done:
 SectionEnd
