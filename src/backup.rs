@@ -69,6 +69,32 @@ impl Backups {
 }
 
 impl Workspace {
+    pub(crate) fn preview_legacy_workspace(&mut self, file: PathBuf, cx: &mut Context<Self>) {
+        if self.picking || self.backups.busy || self.history_writing() {
+            return;
+        }
+        self.reset_input();
+        self.section = Section::Backup;
+        let generation = self.backups.begin();
+        self.backup_io(
+            generation,
+            move || {
+                if !crate::extensions::local_drive_metadata(&file)
+                    .is_some_and(|m| m.is_file() && m.len() <= 32 * 1024 * 1024)
+                {
+                    return Err(Issue::Io);
+                }
+                let data = std::fs::read(&file).map_err(|_| Issue::Io)?;
+                let snapshot = Settings::from_bytes(&data).map_err(|_| Issue::Format)?;
+                Ok(Update::Preview(Box::new(Preview {
+                    file,
+                    snapshot,
+                    confirming: false,
+                })))
+            },
+            cx,
+        );
+    }
     pub(crate) fn backup_key(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
         if self.page != Page::Settings || self.section != Section::Backup {
             return false;

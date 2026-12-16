@@ -16,6 +16,7 @@ pub(crate) struct Storage {
 struct Snapshot {
     directory: Option<PathBuf>,
     default_dir: Option<PathBuf>,
+    legacy: Option<PathBuf>,
     usage: Option<Usage>,
     time: String,
 }
@@ -25,13 +26,21 @@ impl Snapshot {
         let directory = crate::model::config_file()
             .ok()
             .and_then(|p| p.parent().map(Path::to_owned));
-        let default_dir = dirs::data_local_dir().map(|dir| dir.join("FarDock"));
+        let default_dir = crate::model::default_data_dir().ok();
+        let legacy = dirs::data_local_dir()
+            .map(|dir| dir.join("FarDock/workspace.json"))
+            .filter(|p| {
+                std::env::var_os("FARDOCK_HOME").is_none()
+                    && p.parent() != directory.as_deref()
+                    && crate::extensions::local_drive_metadata(p).is_some_and(|m| m.is_file())
+            });
         let usage = directory
             .as_deref()
             .and_then(|dir| Usage::scan(dir, ENTRY_LIMIT));
         Self {
             directory,
             default_dir,
+            legacy,
             usage,
             time: jiff::Zoned::now().strftime("%H:%M:%S").to_string(),
         }
@@ -305,6 +314,18 @@ impl Workspace {
                                 cx.reveal_path(&path);
                             },
                         )))
+                    })
+                    .when_some(snapshot.and_then(|s| s.legacy.clone()), |r, file| {
+                        r.child(
+                            p.button(
+                                "legacy-workspace",
+                                self.t("预览旧版工作区", "Preview legacy workspace"),
+                            )
+                            .tooltip(p.tip(file.display().to_string()))
+                            .on_click(cx.listener(
+                                move |ui, _, _, cx| ui.preview_legacy_workspace(file.clone(), cx),
+                            )),
+                        )
                     })
                     .child(
                         p.button("backup-workspace", self.t("备份与恢复", "Backup & restore"))

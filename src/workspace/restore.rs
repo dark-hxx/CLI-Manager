@@ -39,6 +39,7 @@ impl Workspace {
             return;
         }
         if self.restoring
+            || self.history_writing()
             || !self.tabs.is_empty()
             || self.picking
             || self.extensions.busy

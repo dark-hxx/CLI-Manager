@@ -304,18 +304,43 @@ impl Default for Settings {
     }
 }
 
+pub(crate) fn default_data_dir() -> Result<PathBuf> {
+    storage_root(&std::env::current_exe()?, None)
+}
+
+fn storage_root(exe: &Path, custom: Option<PathBuf>) -> Result<PathBuf> {
+    if let Some(dir) = custom {
+        ensure!(dir.is_absolute(), "FARDOCK_HOME: expected an absolute path");
+        return Ok(dir);
+    }
+    Ok(exe
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("Missing installation directory"))?
+        .join("data"))
+}
+
+pub(crate) fn data_dir() -> Result<PathBuf> {
+    storage_root(
+        &std::env::current_exe()?,
+        std::env::var_os("FARDOCK_HOME").map(PathBuf::from),
+    )
+}
+
 pub fn config_file() -> Result<PathBuf> {
-    let dir = match std::env::var_os("FARDOCK_HOME") {
-        Some(dir) => {
-            let dir = PathBuf::from(dir);
-            ensure!(dir.is_absolute(), "FARDOCK_HOME: expected an absolute path");
-            dir
-        }
-        None => dirs::data_local_dir()
-            .ok_or_else(|| anyhow::anyhow!("LOCALAPPDATA"))?
-            .join("FarDock"),
-    };
-    Ok(dir.join("workspace.json"))
+    Ok(data_dir()?.join("workspace.json"))
+}
+
+#[test]
+fn portable_storage_follows_the_program_not_the_working_directory() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let exe = root.path().join("应用").join("fardock.exe");
+    assert_eq!(storage_root(&exe, None)?, root.path().join("应用/data"));
+    assert_eq!(
+        storage_root(&exe, Some(root.path().to_owned()))?,
+        root.path()
+    );
+    assert!(storage_root(&exe, Some("relative".into())).is_err());
+    Ok(())
 }
 
 // Atomic replacement changes the JSON file's identity. Lock a stable sibling instead.
