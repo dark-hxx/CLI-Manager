@@ -115,7 +115,13 @@ fn displayed(body: &str) -> bool {
         .any(|prefix| body.starts_with(prefix))
 }
 
-fn append(turns: &mut VecDeque<Turn>, user: bool, body: String, limited: &mut bool) {
+fn append(
+    turns: &mut VecDeque<Turn>,
+    user: bool,
+    body: String,
+    limited: &mut bool,
+    max_text: usize,
+) {
     if !displayed(&body) {
         return;
     }
@@ -123,7 +129,7 @@ fn append(turns: &mut VecDeque<Turn>, user: bool, body: String, limited: &mut bo
         .trim()
         .chars()
         .filter(|&c| !c.is_control() || matches!(c, '\n' | '\t'));
-    let mut text: String = chars.by_ref().take(MAX_TEXT).collect();
+    let mut text: String = chars.by_ref().take(max_text).collect();
     if chars.next().is_some() {
         text.push('…');
         *limited = true;
@@ -139,6 +145,36 @@ fn append(turns: &mut VecDeque<Turn>, user: bool, body: String, limited: &mut bo
 }
 
 pub(super) fn parse(tool: Tool, bytes: &[u8], current: impl Fn() -> bool) -> Conversation {
+    parse_with_limit(tool, bytes, current, MAX_TEXT)
+}
+
+pub(crate) fn assistant_answers(
+    tool: Tool,
+    session: &str,
+    bytes: &[u8],
+    current: impl Fn() -> bool,
+) -> Option<(Vec<String>, bool)> {
+    let mut data = parse_with_limit(tool, bytes, current, 64 * 1024);
+    // 尾部切片可能不含头部；完整记录中的任何身份冲突均不可忽略。
+    data.identity.observe(Some(session));
+    if data.identity.value() != Some(session) || data.parent_id.is_some() {
+        return None;
+    }
+    let answers = data
+        .turns
+        .into_iter()
+        .filter(|t| !t.user)
+        .map(|t| t.text)
+        .collect();
+    Some((answers, data.limited || data.malformed != 0))
+}
+
+fn parse_with_limit(
+    tool: Tool,
+    bytes: &[u8],
+    current: impl Fn() -> bool,
+    max_text: usize,
+) -> Conversation {
     let mut data = Conversation::default();
     let mut events = VecDeque::new();
     let mut event_limit = false;
@@ -244,7 +280,7 @@ pub(super) fn parse(tool: Tool, bytes: &[u8], current: impl Fn() -> bool) -> Con
                     _ => continue,
                 };
                 if let Some(body) = event.message {
-                    append(&mut events, user, body, &mut event_limit);
+                    append(&mut events, user, body, &mut event_limit, max_text);
                 }
                 continue;
             }
@@ -255,7 +291,13 @@ pub(super) fn parse(tool: Tool, bytes: &[u8], current: impl Fn() -> bool) -> Con
             Some("assistant") => false,
             _ => continue,
         };
-        append(&mut data.turns, user, msg.content.0, &mut data.limited);
+        append(
+            &mut data.turns,
+            user,
+            msg.content.0,
+            &mut data.limited,
+            max_text,
+        );
     }
     // Codex 常同时写 response_item 和 event_msg；后者仅供缺少正式消息的旧记录使用。
     if data.turns.is_empty() {

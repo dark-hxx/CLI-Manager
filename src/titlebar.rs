@@ -1,11 +1,16 @@
+mod layout;
+
 use crate::{
-    style::{Theme, logo, row, text},
+    style::{MORE, Theme, bold_icon, logo, row, text},
     workspace::Workspace,
 };
 use gpui::{Div, FontWeight, Role, Window, WindowControlArea as Area, div, prelude::*, px, rgb};
 
+const HEIGHT: f32 = 26.;
+const WINDOW_BUTTON_WIDTH: f32 = 40.;
+
 impl Workspace {
-    pub fn title_bar(&self, window: &Window, p: Theme, _cx: &Context<Self>) -> Div {
+    pub fn title_bar(&self, window: &Window, p: Theme, cx: &Context<Self>) -> Div {
         if !cfg!(windows) || window.is_fullscreen() {
             return div();
         }
@@ -30,7 +35,7 @@ impl Workspace {
                 .aria_label(label)
                 .window_control_area(area)
                 .flex_none()
-                .w(px(46.))
+                .w(px(WINDOW_BUTTON_WIDTH))
                 .h_full()
                 .justify_center()
                 .font_family("Segoe MDL2 Assets")
@@ -46,10 +51,40 @@ impl Workspace {
                 .when(area != Area::Max, |el| el.tooltip(p.tip(label)))
                 .child(glyph)
         };
+        let open = self.menu.as_ref().is_some_and(|m| m.layout.is_some());
+        let label = self.t("自定义工作区布局", "Customize workspace layout");
+        let enabled = !self.restoring
+            && self.confirm.is_none()
+            && self.editor.is_none()
+            && self.tree_edit.is_none()
+            && self.preedit.is_empty();
+        let layout = row()
+            .id("customize-layout")
+            .role(Role::Button)
+            .aria_label(label)
+            .aria_expanded(open)
+            .flex_none()
+            .mx(px(3.))
+            .w(px(24.))
+            .h(px(22.))
+            .justify_center()
+            .rounded(px(5.))
+            .bg(rgb(if open { p.active } else { p.panel }))
+            .when(!enabled, |el| el.opacity(0.42))
+            .when(enabled, |el| {
+                el.cursor_pointer()
+                    .when(self.menu.is_none(), |el| el.tooltip(p.tip(label)))
+                    .hover(move |s| s.bg(rgb(p.hover)))
+                    .on_click(cx.listener(move |ui, _, _, cx| {
+                        ui.menu = (!open).then(crate::projects::Menu::layout);
+                        cx.notify();
+                    }))
+            })
+            .child(bold_icon(MORE, 15., if open { p.accent } else { p.sub }));
         row()
             .flex_none()
             .w_full()
-            .h(px(30.))
+            .h(px(HEIGHT))
             .bg(rgb(p.rail))
             .border_b_1()
             .border_color(rgb(p.line))
@@ -60,9 +95,10 @@ impl Workspace {
                     .window_control_area(Area::Drag)
                     .px(px(12.))
                     .gap(px(7.))
-                    .child(logo(18., p.accent))
-                    .child(text("FarDock", 12., ink).font_weight(FontWeight::SEMIBOLD)),
+                    .child(logo(16., p.accent))
+                    .child(text("FarDock", 13., ink).font_weight(FontWeight::SEMIBOLD)),
             )
+            .child(layout)
             .child(control(
                 "window-min",
                 Area::Min,

@@ -395,6 +395,13 @@ impl Session {
     pub fn selected(&self) -> Option<String> {
         self.term.lock().selection_to_string()
     }
+    pub fn has_selection(&self) -> bool {
+        self.term
+            .lock()
+            .selection
+            .as_ref()
+            .is_some_and(|s| !s.is_empty())
+    }
     pub fn find(&self, query: &str, newer: bool, repeat: bool) -> bool {
         find_in_grid(&mut self.term.lock(), query, newer, repeat)
     }

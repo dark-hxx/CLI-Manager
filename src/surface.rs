@@ -341,7 +341,7 @@ impl Workspace {
         }
     }
 
-    pub fn surface(&self, id: u64, cx: &Context<Self>) -> impl IntoElement + use<> {
+    pub(crate) fn terminal_grid(&self, id: u64, cx: &Context<Self>) -> impl IntoElement + use<> {
         let view = cx.entity();
         let input = view.clone();
         let focus = self.focus.clone();
@@ -391,11 +391,7 @@ impl Workspace {
                 MouseButton::Right,
                 cx.listener(move |ui, _, _, cx| {
                     ui.focus_tab(id, cx);
-                    if ui
-                        .session(id)
-                        .and_then(Session::selected)
-                        .is_some_and(|s| !s.is_empty())
-                    {
+                    if ui.session(id).is_some_and(Session::has_selection) {
                         ui.copy(cx);
                         if let Some(session) = ui.session(id) {
                             session.term.lock().selection = None;

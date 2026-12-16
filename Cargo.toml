@@ -15,6 +15,7 @@ async-channel = "2"
 dirs = "6"
 gpui = { version = "=0.3.0", default-features = false, features = ["windows-manifest"] }
 gpui_platform = { version = "=0.3.0", default-features = false }
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "tiff", "webp"] }
 jiff = "0.2"
 percent-encoding = "2"
 sha1 = "0.11"

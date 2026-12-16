@@ -84,6 +84,7 @@ impl Files {
 impl Workspace {
     fn in_files(&self) -> bool {
         self.page == Page::Desk
+            && !self.prefs.workspace_layout.panel_hidden
             && self.prefs.panel == Some(Panel::Files)
             && self.project_id().is_some()
             && self.project_id() == self.files.project

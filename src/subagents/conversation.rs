@@ -457,7 +457,7 @@ impl Workspace {
             }
             let mono = self.prefs.appearance.mono_font();
             if chat {
-                bubble = bubble.children(markdown(body, mono, p));
+                bubble = bubble.children(markdown(body, mono, p, 13.));
             } else {
                 bubble = bubble.child(
                     text(body, 12., p.text)
@@ -501,7 +501,7 @@ impl Workspace {
 }
 
 // 只对可见对话做轻量排版；工具输出按原文显示，不加载图片或执行链接。
-fn markdown(body: &str, mono: &str, p: Theme) -> Vec<Div> {
+pub(crate) fn markdown(body: &str, mono: &str, p: Theme, font_size: f32) -> Vec<Div> {
     let mut blocks = Vec::new();
     let mut start = 0;
     let mut cursor = 0;
@@ -509,6 +509,28 @@ fn markdown(body: &str, mono: &str, p: Theme) -> Vec<Div> {
     for line in body.split_inclusive('\n') {
         if blocks.len() >= 48 {
             break;
+        }
+        if language.is_none()
+            && let Some((marks, heading)) = line.split_once(' ')
+            && (1..=6).contains(&marks.len())
+            && marks.bytes().all(|b| b == b'#')
+            && !heading.trim().is_empty()
+        {
+            let part = body[start..cursor].trim_end();
+            if !part.is_empty() {
+                blocks.push(block(part, None, mono, p, font_size));
+            }
+            let size = font_size
+                * match marks.len() {
+                    1 => 1.45,
+                    2 => 1.3,
+                    _ => 1.12,
+                };
+            blocks
+                .push(block(heading.trim(), None, mono, p, size).font_weight(FontWeight::SEMIBOLD));
+            cursor += line.len();
+            start = cursor;
+            continue;
         }
         if let Some(info) = line.trim().strip_prefix("```")
             && (language.is_none() || info.is_empty())
@@ -519,7 +541,7 @@ fn markdown(body: &str, mono: &str, p: Theme) -> Vec<Div> {
                 .strip_suffix('\n')
                 .unwrap_or(&body[start..cursor]);
             if !part.is_empty() {
-                blocks.push(block(part, language, mono, p));
+                blocks.push(block(part, language, mono, p, font_size));
             }
             language = if language.is_some() {
                 None
@@ -531,15 +553,15 @@ fn markdown(body: &str, mono: &str, p: Theme) -> Vec<Div> {
         cursor += line.len();
     }
     if start < body.len() {
-        blocks.push(block(&body[start..], language, mono, p));
+        blocks.push(block(&body[start..], language, mono, p, font_size));
     }
     if blocks.is_empty() && !body.is_empty() {
-        blocks.push(block(body, None, mono, p));
+        blocks.push(block(body, None, mono, p, font_size));
     }
     blocks
 }
 
-fn block(body: &str, language: Option<&str>, mono: &str, p: Theme) -> Div {
+fn block(body: &str, language: Option<&str>, mono: &str, p: Theme, font_size: f32) -> Div {
     if let Some(language) = language {
         return col()
             .min_w_0()
@@ -551,9 +573,9 @@ fn block(body: &str, language: Option<&str>, mono: &str, p: Theme) -> Div {
                 el.child(text(language, 10.5, p.muted).truncate())
             })
             .child(
-                text(body, 12., p.text)
+                text(body, font_size - 1., p.text)
                     .font_family(mono.to_owned())
-                    .line_height(px(19.)),
+                    .line_height(px(font_size * 1.5)),
             );
     }
 
@@ -561,7 +583,16 @@ fn block(body: &str, language: Option<&str>, mono: &str, p: Theme) -> Div {
     let mut highlights = Vec::new();
     let mut fonts = Vec::new();
     for line in body.split_inclusive('\n') {
-        let mut rest = line;
+        let mut rest =
+            if let Some(text) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
+                plain.push_str("•  ");
+                text
+            } else if let Some(text) = line.strip_prefix("> ") {
+                plain.push_str("▎ ");
+                text
+            } else {
+                line
+            };
         while highlights.len() < 128 {
             let Some(pos) = rest.find(['*', '`']) else {
                 break;
@@ -594,8 +625,8 @@ fn block(body: &str, language: Option<&str>, mono: &str, p: Theme) -> Div {
     }
     div()
         .min_w_0()
-        .text_size(px(13.))
-        .line_height(px(21.))
+        .text_size(px(font_size))
+        .line_height(px(font_size * 1.62))
         .child(
             StyledText::new(plain)
                 .with_highlights(highlights)
@@ -693,11 +724,24 @@ mod tests {
     }
 
     #[test]
+    fn headings_do_not_split_code_or_hide_trailing_text() {
+        let p = Theme::new(false);
+        let body = "# 标题\n- 内容\n```sh\n# 注释\necho ok\n```\n## 结果\n> 完成";
+        assert_eq!(markdown(body, "Consolas", p, 13.).len(), 5);
+    }
+
+    #[test]
     fn code_fences_do_not_hide_an_incomplete_streamed_message() {
         let p = Theme::new(false);
-        assert_eq!(markdown("```rust", "Consolas", p).len(), 1);
+        assert_eq!(markdown("```rust", "Consolas", p, 13.).len(), 1);
         assert_eq!(
-            markdown("前言\n```rust\nlet a = 1;\n```\n**完毕**", "Consolas", p).len(),
+            markdown(
+                "前言\n```rust\nlet a = 1;\n```\n**完毕**",
+                "Consolas",
+                p,
+                13.
+            )
+            .len(),
             3
         );
     }

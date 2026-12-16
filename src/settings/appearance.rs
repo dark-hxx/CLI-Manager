@@ -99,7 +99,7 @@ pub struct Appearance {
     pub(super) palette: usize,
     pub dense: bool,
     pub counts: bool,
-    pub(super) low_memory: bool,
+    pub(crate) low_memory: bool,
     pub info_enabled: bool,
     pub(super) status_enabled: bool,
     pub(super) hooks: [bool; 3],

@@ -2,6 +2,8 @@
 
 ## 当前结论
 
+**2026-12-16 · 终端工作区（TEMP）**：对照 CLI-Manager 的 PaneTabBar、SortableTerminalTabs、WorkspaceLayoutMenu、useTerminalTabsController、useTerminalInput、terminalClipboardRead、clipboard_image 及 0e29c79f、f81d31be。布局入口在标题栏，右上角眼睛是回答预览，不是天气开关。GPUI Windows 的 CF_DIB 已转为 BMP，单取 `ClipboardItem::text()` 会丢截图。Codex 0.178.0 在 ConPTY 下对初始化时间、引号和连续输入敏感，不能用普通 Shell 的路径拼接代替多附件。实测范围和保留差异见[验收](../../verification.md)，行为约束见[终端约定](../spec/backend/terminal-contracts.md)。
+
 **2026-12-16 · 原生供应商配置**：CLI-Manager 的 `service/runtime.rs::materialize_codex_profile` 复用 `service/global/materialize.rs::materialize_codex_config`；9115a5e5 与 ffa4989f 区分来源设置和目标 Home 的本地状态。旧 FarDock 将原生文档缩成模型选项，再按 Windows 命令行规则拒绝整份文档，合法的 MCP 工具表甚至无法保存。当前按[启动约定](../spec/backend/terminal-contracts.md)区分源文档、合并结果和进程临时文件；不使用真实全局配置作为写入目标。见[验证](../../verification.md)。
 
 **2026-12-15 · TEMP / 状态栏与 Hook 复核**：对照原版 StatuslineSettingsPage、AgyStatuslineEditor、statusline/agy、HookSettingsPage、hooks/settings 和 hook-schema。状态栏有三种目标；[用户级应用](../../src/settings/native/config.rs)与启动覆盖分离，目标是本机或所选 WSL。六种 Hook 的接收开关不是安装状态；新增四种只跟随 FarDock 直启的任务，不能据此推断可读取子代理转录或外部事件。[实测及差异](../../verification.md)。

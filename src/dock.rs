@@ -1,6 +1,6 @@
 use crate::settings::SideView;
 use crate::{
-    model::{Panel, Tool},
+    model::{Panel, Tool, WorkspaceLayout},
     style::*,
     workspace::{Page, Workspace},
 };
@@ -14,23 +14,80 @@ use std::path::PathBuf;
 pub struct Resize {
     start: f32,
     width: f32,
-    left: bool,
+    sidebar: bool,
+    grows_right: bool,
 }
 
-pub fn widths(view: f32, compact: bool, left: u16, right: Option<u16>) -> (f32, f32) {
-    let mut side = if compact { 0. } else { left as f32 };
-    let mut dock = right.map(f32::from).unwrap_or(0.);
-    // Preserve room to type on small displays, without changing saved widths.
-    let room = (view - 44. - 420.).max(0.);
-    if side + dock > room {
-        if dock > 0. && room < 468. {
-            side = 0.;
-        } else if side > 0. {
-            side = side.min(room - if dock > 0. { 272. } else { 0. });
+const GRIP: f32 = 4.;
+const RAIL: f32 = 44.;
+
+pub(crate) struct Widths {
+    pub sidebar: f32,
+    pub dock: f32,
+    pub terminal: f32,
+}
+
+impl Widths {
+    pub fn sidebar_total(&self) -> f32 {
+        if self.sidebar > 0. {
+            self.sidebar + GRIP
+        } else {
+            0.
         }
-        dock = dock.min((room - side).max(0.));
     }
-    (side, dock)
+}
+
+// 左右停靠都按实际占用计算；在窄窗临时收起项目栏，不改变持久化的宽度和可见性。
+fn widths(view: f32, layout: WorkspaceLayout, project_width: u16, panel: Option<u16>) -> Widths {
+    // 隐藏辅助面板时仍可通过竖向工具栏唤回它（与原版 frame 和 actions 的职责一致）。
+    let panel = panel.filter(|_| !layout.panel_hidden);
+    let room = (view - RAIL - 420.).max(0.);
+    let mut free = room;
+    let sidebar_budget = room - GRIP - if panel.is_some() { 272. + GRIP } else { 0. };
+    let sidebar = if layout.sidebar_hidden || sidebar_budget < 196. {
+        0.
+    } else {
+        let width = f32::from(project_width).min(sidebar_budget);
+        free -= width + GRIP;
+        width
+    };
+    let dock = if let Some(width) = panel {
+        let width = f32::from(width).min((free - GRIP).max(0.));
+        free -= width + GRIP;
+        width
+    } else {
+        0.
+    };
+    Widths {
+        sidebar,
+        dock,
+        terminal: view - RAIL - (room - free),
+    }
+}
+
+impl Resize {
+    fn new(sidebar: bool, start: f32, width: f32, layout: WorkspaceLayout) -> Self {
+        let grows_right = if sidebar {
+            !layout.sidebar_right
+        } else {
+            layout.panel_left
+        };
+        Self {
+            start,
+            width,
+            sidebar,
+            grows_right,
+        }
+    }
+
+    fn width_at(self, x: f32) -> f32 {
+        let delta = x - self.start;
+        if self.grows_right {
+            self.width + delta
+        } else {
+            self.width - delta
+        }
+    }
 }
 
 // Keep the hit target larger than the artwork. Only functional icons opt into the color set.
@@ -111,7 +168,8 @@ fn rail_panel(panel: Panel, light: bool) -> Div {
 
 impl Workspace {
     pub(crate) fn is_stats_open(&self) -> bool {
-        self.prefs.panel == Some(Panel::Stats) || self.dual_dock()
+        !self.prefs.workspace_layout.panel_hidden
+            && (self.prefs.panel == Some(Panel::Stats) || self.dual_dock())
     }
 
     pub(crate) fn resources_open(&self) -> bool {
@@ -140,25 +198,32 @@ impl Workspace {
         self.prefs.right_width + if self.dual_dock() { 272 } else { 0 }
     }
 
-    pub fn toggle_sidebar(&mut self, view: f32, cx: &mut Context<Self>) {
-        // A narrow window cannot fit both sidebars. Make the left button useful there too.
-        if self.page == Page::Desk
-            && self.prefs.panel.is_some()
-            && widths(view, false, self.prefs.left_width, Some(self.dock_width())).0 == 0.
-        {
-            self.catalog.clear_target();
-            self.preferences.stats_beside_git = false;
-            self.prefs.panel = None;
-            self.compact = false;
-            self.reload_panel(cx);
-            self.save();
-        } else {
-            self.compact = !self.compact;
+    pub(crate) fn workspace_widths(&self, viewport: f32) -> Widths {
+        let panel = self.prefs.panel.filter(|_| self.page == Page::Desk);
+        let layout = self.prefs.workspace_layout;
+        let measured = widths(
+            viewport,
+            layout,
+            self.prefs.left_width,
+            panel.map(|_| self.dock_width()),
+        );
+        // 缩窄窗口也不能把正在接收输入的目录编辑框挤出视口。
+        if measured.sidebar == 0. && self.tree_edit.as_ref().is_some_and(|e| e.tab.is_none()) {
+            return widths(
+                viewport,
+                WorkspaceLayout {
+                    sidebar_hidden: false,
+                    ..layout
+                },
+                self.prefs.left_width,
+                None,
+            );
         }
-        cx.notify();
+        measured
     }
 
     pub fn open_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
+        self.prefs.workspace_layout.panel_hidden = false;
         self.navigate(Page::Desk, cx);
         self.catalog.clear_target();
         self.preferences.stats_beside_git = false;
@@ -167,11 +232,22 @@ impl Workspace {
         self.save();
     }
     pub fn toggle_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
+        if self.prefs.workspace_layout.panel_hidden {
+            self.prefs.workspace_layout.panel_hidden = false;
+            if self.page == Page::Desk
+                && (self.prefs.panel == Some(panel) || panel == Panel::Stats && self.dual_dock())
+            {
+                self.save();
+                cx.notify();
+                return;
+            }
+        }
         let options = &self.prefs.appearance.sidebar;
         if self.page == Page::Desk && !options.merged && !options.single {
             match (self.prefs.panel, panel) {
                 (Some(Panel::Git), Panel::Stats) => {
                     self.preferences.stats_beside_git = !self.preferences.stats_beside_git;
+                    self.save();
                     cx.notify();
                     return;
                 }
@@ -210,6 +286,7 @@ impl Workspace {
     }
     pub fn preview_file(&mut self, relative: PathBuf, cx: &mut Context<Self>) {
         // From Git: retain the status snapshot and read only the requested document.
+        self.prefs.workspace_layout.panel_hidden = false;
         self.navigate(Page::Desk, cx);
         self.preferences.stats_beside_git = false;
         self.prefs.panel = Some(Panel::Files);
@@ -217,27 +294,40 @@ impl Workspace {
         self.open_preview(relative, cx);
     }
 
-    pub fn divider(&self, left: bool, width: f32, p: Theme, cx: &Context<Self>) -> Stateful<Div> {
+    pub fn divider(
+        &self,
+        sidebar: bool,
+        width: f32,
+        p: Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         div()
-            .id(if left { "left-grip" } else { "right-grip" })
+            .id(if sidebar {
+                "project-grip"
+            } else {
+                "panel-grip"
+            })
             .h_full()
             .flex_none()
-            .w(px(4.))
-            .bg(rgb(if self.dragging.is_some_and(|d| d.left == left) {
-                p.accent
-            } else {
-                p.bg
-            }))
+            .w(px(GRIP))
+            .bg(rgb(
+                if self.dragging.is_some_and(|d| d.sidebar == sidebar) {
+                    p.accent
+                } else {
+                    p.bg
+                },
+            ))
             .cursor(CursorStyle::ResizeLeftRight)
             .hover(move |s| s.bg(rgb(p.accent)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |ui, e: &MouseDownEvent, _, cx| {
-                    ui.dragging = Some(Resize {
-                        left,
-                        start: f32::from(e.position.x),
+                    ui.dragging = Some(Resize::new(
+                        sidebar,
+                        e.position.x.into(),
                         width,
-                    });
+                        ui.prefs.workspace_layout,
+                    ));
                     cx.stop_propagation();
                     cx.notify();
                 }),
@@ -251,12 +341,12 @@ impl Workspace {
             self.finish_resize(cx);
             return;
         }
-        let dx = f32::from(e.position.x) - drag.start;
-        if drag.left {
-            self.prefs.left_width = (drag.width + dx).clamp(196., 400.) as u16;
+        let width = drag.width_at(e.position.x.into());
+        if drag.sidebar {
+            self.prefs.left_width = width.clamp(196., 400.) as u16;
         } else {
             let extra = if self.dual_dock() { 272. } else { 0. };
-            self.prefs.right_width = (drag.width - dx - extra).clamp(272., 820.) as u16;
+            self.prefs.right_width = (width - extra).clamp(272., 820.) as u16;
         }
         cx.notify();
     }
@@ -307,6 +397,7 @@ impl Workspace {
             color
         };
         let active = self.page == Page::Desk
+            && !self.prefs.workspace_layout.panel_hidden
             && (panel != Panel::Stats || self.preferences.side_view == SideView::Stats)
             && (self.prefs.panel == Some(panel) || panel == Panel::Stats && self.is_stats_open());
         row()
@@ -363,10 +454,16 @@ impl Workspace {
                 .w(px(width))
                 .h_full()
                 .flex_none()
+                .when(self.prefs.workspace_layout.panel_left, |el| {
+                    el.flex_row_reverse()
+                })
                 .child(self.dock_content(Panel::Git, width - 272., p, cx))
                 .child(
                     self.dock_content(Panel::Stats, 272., p, cx)
-                        .border_l_1()
+                        .when(self.prefs.workspace_layout.panel_left, |el| el.border_r_1())
+                        .when(!self.prefs.workspace_layout.panel_left, |el| {
+                            el.border_l_1()
+                        })
                         .border_color(rgb(p.line)),
                 )
         } else {
@@ -488,11 +585,11 @@ impl Workspace {
         };
         let fullscreen = "M3 10V4h6M15 4h6v6M21 14v6h-6M9 20H3v-6";
         let clock = "M12 3a9 9 0 1 1 0 18 9 9 0 1 1 0-18 M12 7v5l4 2";
-        div().h_full().w(px(44.)).flex_none().child(
+        div().h_full().w(px(RAIL)).flex_none().child(
             col()
                 .id("terminal-rail-scroll")
                 .overflow_y_scroll()
-                .w(px(44.))
+                .w(px(RAIL))
                 .h_full()
                 .flex_none()
                 .items_center()
@@ -501,7 +598,10 @@ impl Workspace {
                 } else {
                     crate::style::darken(p.bg)
                 }))
-                .border_l_1()
+                .when(self.prefs.workspace_layout.panel_left, |el| el.border_r_1())
+                .when(!self.prefs.workspace_layout.panel_left, |el| {
+                    el.border_l_1()
+                })
                 .border_color(rgb(p.line))
                 .py(px(8.))
                 .gap(px(6.))
@@ -511,7 +611,17 @@ impl Workspace {
                         ADD,
                         rail_tile("M12 5v14M5 12h14", 0x68e4a5, 0x21be75),
                     )
-                    .tooltip(p.tip(self.shortcut_tip("t", self.t("新建终端", "New terminal"))))
+                    .tooltip(p.tip(self.shortcut_tip(
+                        "t",
+                        self.t(
+                            "新建终端 · 右键选择类型",
+                            "New terminal · Right-click for types",
+                        ),
+                    )))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|ui, e: &MouseDownEvent, _, cx| ui.launch_menu(e.position, cx)),
+                    )
                     .on_click(cx.listener(|ui, _, _, cx| ui.new_shell(cx))),
                 )
                 .when(shortcuts[0], |e| {
@@ -640,7 +750,45 @@ impl Workspace {
 
 #[test]
 fn narrow_dock_does_not_cover_terminal() {
-    assert_eq!(widths(820., false, 248, Some(400)), (0., 356.));
-    assert_eq!(widths(1180., false, 248, Some(330)), (248., 330.));
-    assert_eq!(widths(1000., false, 300, Some(440)), (264., 272.));
+    for sidebar_right in [false, true] {
+        for panel_left in [false, true] {
+            let layout = WorkspaceLayout {
+                sidebar_right,
+                panel_left,
+                ..Default::default()
+            };
+            let narrow = widths(820., layout, 248, Some(400));
+            assert_eq!(
+                (narrow.sidebar, narrow.dock, narrow.terminal),
+                (0., 352., 420.)
+            );
+            let wide = widths(1180., layout, 248, Some(330));
+            assert_eq!((wide.sidebar, wide.dock), (248., 330.));
+            let mid = widths(1000., layout, 300, Some(440));
+            assert_eq!((mid.sidebar, mid.dock, mid.terminal), (256., 272., 420.));
+            let hidden = widths(
+                820.,
+                WorkspaceLayout {
+                    panel_hidden: true,
+                    ..layout
+                },
+                248,
+                Some(400),
+            );
+            assert_eq!(
+                (hidden.sidebar, hidden.dock, hidden.terminal),
+                (248., 0., 524.)
+            );
+            let project = Resize::new(true, 10., 250., layout);
+            assert_eq!(
+                project.width_at(16.),
+                if sidebar_right { 244. } else { 256. }
+            );
+            let auxiliary = Resize::new(false, 10., 330., layout);
+            assert_eq!(
+                auxiliary.width_at(16.),
+                if panel_left { 336. } else { 324. }
+            );
+        }
+    }
 }

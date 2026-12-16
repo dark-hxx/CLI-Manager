@@ -23,6 +23,8 @@ mod subagents;
 mod surface;
 mod templates;
 mod terminal;
+mod terminal_tabs;
+mod terminal_view;
 mod titlebar;
 mod tree;
 mod ui;

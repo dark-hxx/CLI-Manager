@@ -84,64 +84,38 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn agent_toggle(&self, p: Theme, cx: &Context<Self>) -> Div {
-        let Some(tab) = self.agent_owner().and_then(|id| self.tab(id)) else {
-            return div();
-        };
-        let id = tab.id;
-        let pane = self.agents.panes.get(&id);
-        if pane.is_none()
-            && (!tab.live()
-                || !(matches!(tab.tool, Tool::Codex | Tool::Claude)
-                    || (tab.tool.is_shell() && tab.tool != Tool::Wsl)))
-        {
-            return div();
+    pub(crate) fn agent_action_label(&self, id: u64) -> Option<&'static str> {
+        let tab = self.tab(id)?;
+        if let Some(pane) = self.agents.panes.get(&id) {
+            return Some(if pane.open {
+                self.t("收起子代理", "Hide subagents")
+            } else {
+                self.t("显示子代理", "Show subagents")
+            });
         }
-        let open = pane.is_some_and(|s| s.open);
-        let count = pane.map_or(0, |s| s.items.len());
-        let hint = if open {
-            self.t(
-                "收起子代理，不停止任务",
-                "Hide subagents without stopping them",
-            )
-        } else if pane.is_some() {
-            self.t("显示子代理转录", "Show subagents")
+        (tab.live()
+            && (matches!(tab.tool, Tool::Codex | Tool::Claude)
+                || (tab.tool.is_shell() && tab.tool != Tool::Wsl)))
+            .then(|| self.t("子代理 · 关联主会话", "Link subagent session"))
+    }
+
+    pub(crate) fn toggle_agents(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.agent_owner() != Some(id) || self.agent_action_label(id).is_none() {
+            return;
+        }
+        if let Some(pane) = self.agents.panes.get_mut(&id) {
+            if pane.open {
+                self.hide_agents(id, cx);
+            } else {
+                pane.manual = true;
+                pane.open = true;
+                pane.closing = None;
+                pane.refresh();
+                cx.notify();
+            }
         } else {
-            self.t("子代理 · 关联主会话", "Subagents · Link a parent session")
-        };
-        row().child(
-            row()
-                .id("toggle-subagents")
-                .h(px(28.))
-                .px(px(7.))
-                .gap(px(5.))
-                .cursor_pointer()
-                .rounded_md()
-                .when(open, |el| el.bg(rgb(p.active)))
-                .hover(move |el| el.bg(rgb(p.hover)))
-                .child(icon(
-                    BRANCH,
-                    16.,
-                    if open || count > 0 { p.accent } else { p.sub },
-                ))
-                .when(count > 0, |el| {
-                    el.child(text(count.to_string(), 12., p.accent))
-                })
-                .tooltip(p.tip(hint))
-                .on_click(cx.listener(move |ui, _, _, cx| {
-                    if open {
-                        ui.hide_agents(id, cx);
-                    } else if let Some(pane) = ui.agents.panes.get_mut(&id) {
-                        pane.manual = true;
-                        pane.open = true;
-                        pane.closing = None;
-                        pane.refresh();
-                        cx.notify();
-                    } else {
-                        ui.pick_agent_parent(id, cx);
-                    }
-                })),
-        )
+            self.pick_agent_parent(id, cx);
+        }
     }
 
     fn hide_agents(&mut self, id: u64, cx: &mut Context<Self>) {

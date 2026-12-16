@@ -51,7 +51,7 @@
 [开发版实窗](docs/subagents-dev.png) · [验证范围](verification.md)。运行 `target\debug\fardock.exe`，不是 1.3.5 发行版。子代理由 Codex 或 Claude Code 自行派发，FarDock 只跟随本机转录，不创建 AI 请求、Shell 或额外的终端进程。
 
 1. 打开 **设置 → 历史会话**，选自己的 Codex `sessions`（通常为 `%USERPROFILE%\.codex\sessions`）或 Claude Code `projects`（通常为 `%USERPROFILE%\.claude\projects`）。选主会话，点「子代理」看历史；←/→ 切任务、F5 刷新、Esc 返回。
-2. **不改 CLI 配置也能用**：在当前本机终端的标签栏点分支图标，选同项目目录、同工具的主会话 →「关联终端」。已关联时可从子窗顶部重新关联。普通本机 Shell 也可以手动关联。仅当前标签有效，不用最新文件猜所属会话。
+2. **不改 CLI 配置也能用**：右击本机终端标签 →「子代理 · 关联主会话」，选同项目目录、同工具的主会话 →「关联终端」。已关联时可从子窗顶部重新关联。普通本机 Shell 也可以手动关联。仅当前标签有效，不用最新文件猜所属会话。
 3. **可选自动分屏**：先选与当前 CLI Home 一致的原生历史目录，再进 **设置 → Hook**。在「Hook 通知弹框」中打开「子任务分屏」，在对应工具的「子代理」行点「检查安装」，核对配置路径和程序路径后确认。仅合并 SessionStart、SubagentStart、SubagentStop；也可以复制片段自行合并。需要 CLI 版本支持并启用这些 Hook，按 CLI 提示审阅信任；FarDock 不改 Codex 的 features.hooks 或信任状态。**安装、更换来源后从 FarDock 新开对应 CLI**。仅收到事件、未写出有效消息时不弹窗。
 4. 分屏里切换「对话 / 执行记录」，可展开工具详情、长文本和复制单条。宽窗可切换方向，窄窗上下排列。点入只读区后普通输入不会转给主终端，Esc 或点击终端回去。自动打开的窗格在全部结束后按通知弹框设置延迟收起（默认 60 秒，可关闭）；主动点开阅读时保留。收起不终止任务。正文和工具输出可能含敏感信息，请只选可信来源、谨慎复制。
 
@@ -70,8 +70,14 @@
 
 1. 在 Windows 11 x64 上解压 `FarDock_1.3.5_x64-portable.zip`，运行 `fardock.exe`；也可使用当前用户安装包 `FarDock_1.3.5_x64-setup.exe`。本地构建未签名，没有发布到远端。
 2. 左上「＋新建」或蓝色文件夹加号 → 输入目录名 → Enter。**右击该目录 → 新增终端**，选择或输入可信的本地工作路径，分别选择 [CLI](docs/cli-130.png) 和 [Shell](docs/shell-130.png)，确认后创建并启动。仅想开命令行就选「不使用 CLI · 仅 Shell」。显式打开已有文件夹仍可用 `Ctrl+O` 或 `fardock.exe "D:\work\项目 A"`。
-3. 标签旁「＋」启动项目的普通 Shell，下拉箭头选择本次会话的 Shell 或 CLI。支持 CMD、Git Bash、Windows PowerShell、PowerShell 7 和 WSL；CLI 支持 claude、codex、pi、agy、grok、opencode、gemini。工具需自行安装，CLI 从本机 PATH 查找 .exe / .cmd，跳过项目自身。CLI 由 Windows 直接启动，选择 WSL 不会把 Windows CLI 转到 Linux 中运行。
-4. 点顶栏的左右或上下分屏图标显示另一个活动标签（没有时新建终端），点击面板切换输入焦点。合并只隐藏另一侧。退出应用会关闭终端；再次打开只恢复项目和偏好，**不会自动恢复进程或对话**。需要续聊时，从历史会话确认启动新的 CLI 进程。
+3. 开发版点击竖工具栏「＋」启动项目的普通 Shell，右击「＋」或标签栏空白处选择本次的 Shell 或 CLI。支持 CMD、Git Bash、Windows PowerShell、PowerShell 7 和 WSL；CLI 支持 claude、codex、pi、agy、grok、kimi、opencode、gemini。工具需自行安装，CLI 从本机 PATH 查找 .exe / .cmd，跳过项目自身。选择 WSL 不会把 Windows 直启的 CLI 转到 Linux 中运行。
+4. **右击标签 → 向右分屏 / 向下分屏**，选择已打开标签（可跨项目）、空白终端或按项目启动。点击窗格切换输入目标，拖分隔线调比例，双击分隔线平分。合并不结束进程。退出应用会关闭终端；再次打开只恢复项目和偏好，**不会自动恢复进程或对话**。需要续聊时，从历史会话确认启动新的 CLI 进程。
+
+### 终端工作区（TEMP）
+
+- 标题栏最小化前的 **···** 调整项目侧栏、辅助面板和终端标签栏的位置与显隐，或恢复默认布局。竖工具栏仍可打开面板。标签按会话标题显示，悬停查看工具、启动供应商等。拖动排序，双击改名，中键关闭。右键可批量关闭、查找、复制、粘贴或复制会话。复制会话按当前项目配置、原工具和标题另起进程，不复制对话或旧进程的环境。
+- **粘贴图片**：在就绪的 Codex 输入框按 Ctrl+V 粘贴截图或单个本机图片文件，看到 `[Image #1]` 后再提交。若在 CLI 刚启动时只出现路径，删除文字，等模型状态行出现后重贴。复制多张图片用 Alt+V（最多 8 张）；普通多文件 Ctrl+V 粘贴路径。原生附件临时 PNG 保留到标签关闭或重开，强制结束可能残留。不要把看见路径当成 CLI 已读图。SSH 不上传剪贴板附件。
+- **右上角眼睛**：预览已关联本机 Codex / Claude 主会话的助手回答，支持历史选择、缩放、调整宽度和复制 Markdown。灰色时先关联主会话，不自动读取最近的会话。**设置 → 终端** 可选本地图片和雨雪装饰；右击标签可单独显隐背景。不联网获取天气。
 
 ### 项目、供应商与侧栏
 
@@ -124,7 +130,8 @@
 | Ctrl+Shift+D / Alt+方向键 | 分屏或合并 / 左右或上下切换焦点 |
 | Ctrl+Shift+E / G / P | 文件 / Git / 供应商 |
 | Ctrl+Shift+F | 查找当前终端，Enter 向前查较早结果、Shift+Enter 查较新结果，Esc 返回 |
-| Ctrl+Shift+C / Ctrl+Shift+V 或 Ctrl+V | 复制选区 / 粘贴。右键有选区则复制，否则粘贴；多行需确认 |
+| Ctrl+Shift+C / Ctrl+V | 复制选区 / 粘贴；右键有选区则复制，否则粘贴。多行文本需确认 |
+| Ctrl+Shift+V / Alt+V（TEMP） | 默认去掉首尾换行并给多行文本加单引号 / 仅粘贴图片，按工具处理 |
 | Shift+PageUp、PageDown / Shift+Home、End | 翻页 / 滚到最早或最新，备用屏让给终端程序 |
 | Ctrl+加号、减号、0 | 调整终端字号 / 重置 |
 | Ctrl+Shift+B / Ctrl+Shift+H | 切换侧栏 / 启动记录 |

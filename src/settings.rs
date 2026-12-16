@@ -9,7 +9,7 @@ mod sidebar;
 pub(crate) use sidebar::SideView;
 mod status_bar;
 pub(crate) mod statusline;
-pub(crate) use palettes::ratio as contrast_ratio;
+pub(crate) use palettes::{mix, ratio as contrast_ratio};
 mod shortcuts;
 pub(crate) mod terminal;
 use crate::{

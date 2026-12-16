@@ -80,14 +80,14 @@ impl Workspace {
             }
         } else if key.is_empty() {
             self.t(
-                "从左侧项目列表双击启动",
-                "Double-click a project on the left to start.",
+                "双击侧栏项目启动",
+                "Double-click a project in the sidebar to start.",
             )
             .to_owned()
         } else if self.lang() == crate::model::Language::Chinese {
-            format!("{key} 新建终端，或从左侧项目列表双击启动")
+            format!("{key} 新建终端，或双击侧栏项目启动")
         } else {
-            format!("Press {key} to create a terminal, or double-click a project on the left.")
+            format!("Press {key} to create a terminal, or double-click a project in the sidebar.")
         };
         let glyph = row()
             .size(px(32.))
@@ -161,211 +161,10 @@ impl Workspace {
             )
     }
 
-    fn tabs_bar(&self, p: Theme, hidden: bool, cx: &Context<Self>) -> Div {
-        if let Some(find) = &self.find {
-            return self.find_bar(find, p, cx);
-        }
-        let split = self.current().is_some_and(|l| l.right.is_some());
-        let tabs = self.tabs.iter().map(|tab| {
-            let project_id = tab.project;
-            let label = self
-                .prefs
-                .project(project_id)
-                .map(|it| it.name.clone())
-                .unwrap_or_default();
-            let id = tab.id;
-            let active = self.current().and_then(|l| l.focus) == Some(id);
-            let hue = if !tab.live() {
-                match &tab.process {
-                    Process::Open(session) if session.code() == Some(0) => p.muted,
-                    _ => p.red,
-                }
-            } else if active || tab.unread {
-                p.accent
-            } else {
-                p.muted
-            };
-            row()
-                .id(("tab", id))
-                .when(self.prefs.appearance.terminal.tab_hover, |el| {
-                    let directory = self
-                        .prefs
-                        .project(project_id)
-                        .map(|project| project.path.display().to_string())
-                        .unwrap_or_default();
-                    let provider = tab
-                        .provider
-                        .as_ref()
-                        .map(|v| format!(" · {v}"))
-                        .unwrap_or_default();
-                    el.tooltip(p.tip(format!(
-                        "{label} · {}{provider}\n{directory}",
-                        self.prefs.tool_label(tab.tool)
-                    )))
-                })
-                .flex_none()
-                .h(px(30.))
-                .rounded_lg()
-                .gap(px(7.))
-                .px(px(10.))
-                .cursor_pointer()
-                .border_1()
-                .border_color(rgb(if active { p.muted } else { p.line }))
-                .bg(rgb(if self.prefs.light {
-                    if active { p.panel } else { p.bg }
-                } else if active {
-                    0x20232a
-                } else {
-                    0x282b32
-                }))
-                .hover(move |s| s.bg(rgb(p.hover)))
-                .child(dot(hue))
-                .child(crate::editor::tool_icon(tab.tool, p))
-                .child(
-                    text(label, 13., if active { p.text } else { p.sub })
-                        .max_w(px(135.))
-                        .truncate(),
-                )
-                .child(
-                    text(
-                        format!(
-                            "{} · {}",
-                            tab.ssh
-                                .as_ref()
-                                .map_or(self.prefs.tool_label(tab.tool), |h| h.name.as_str()),
-                            id
-                        ),
-                        11.,
-                        p.muted,
-                    )
-                    .max_w(px(120.))
-                    .truncate(),
-                )
-                .when(tab.resumed, |el| {
-                    el.child(p.badge(self.t("续聊", "Resume")))
-                })
-                .when_some(tab.provider.as_ref(), |el, name| {
-                    el.child(
-                        text(name, 12., p.accent)
-                            .id(("tab-provider", id))
-                            .max_w(px(112.))
-                            .truncate()
-                            .tooltip(p.tip(format!(
-                                "{}: {name}",
-                                self.t("启动时供应商", "Provider at launch")
-                            ))),
-                    )
-                })
-                .child(
-                    p.icon_button(("close", id), CROSS)
-                        .size(px(21.))
-                        .tooltip(p.tip(self.t("关闭会话", "Close session")))
-                        .on_click(cx.listener(move |ui, _, _, cx| {
-                            cx.stop_propagation();
-                            ui.request_close(id, cx);
-                        })),
-                )
-                .on_mouse_down(
-                    MouseButton::Middle,
-                    cx.listener(move |ui, _, _, cx| ui.request_close(id, cx)),
-                )
-                .on_click(cx.listener(move |ui, _, _, cx| {
-                    if ui.project_id() != Some(project_id) {
-                        ui.choose(project_id, cx);
-                    }
-                    ui.focus_tab(id, cx);
-                }))
-        });
-        row()
-            .flex_none()
-            .h(px(49.))
-            .px(px(7.))
-            .bg(rgb(if self.prefs.light { p.rail } else { 0x30333a }))
-            .gap(px(3.))
-            .when(hidden, |el| {
-                el.child(
-                    p.icon_button("rail", PANEL)
-                        .tooltip(
-                            p.tip(self.shortcut_tip("b", self.t("切换侧栏", "Toggle sidebar"))),
-                        )
-                        .on_click(cx.listener(|ui, _, window, cx| {
-                            ui.toggle_sidebar(window.viewport_size().width.into(), cx);
-                        })),
-                )
-            })
-            .child(
-                row()
-                    .id("tabs")
-                    .gap(px(5.))
-                    .track_scroll(&self.tab_scroll)
-                    .overflow_x_scroll()
-                    .min_w_0()
-                    .h_full()
-                    .children(tabs),
-            )
-            .child(
-                p.icon_button("new", ADD)
-                    .tooltip(p.tip(self.shortcut_tip("t", self.t("新建终端", "New terminal"))))
-                    .on_click(cx.listener(|ui, _, _, cx| ui.new_shell(cx))),
-            )
-            .child(
-                p.icon_button("session-picker", DOWN)
-                    .w(px(20.))
-                    .when(self.menu.is_none(), |el| {
-                        el.tooltip(p.tip(self.t("选择 Shell 或 CLI", "Choose Shell or CLI")))
-                    })
-                    .on_click(cx.listener(|ui, e: &gpui::ClickEvent, _, cx| {
-                        let mut pt = e.position();
-                        pt.y = px(76.);
-                        ui.launch_menu(pt, cx);
-                    })),
-            )
-            .child(div().flex_1())
-            .when(self.current().is_some_and(|l| l.focus.is_some()), |el| {
-                el.child(self.agent_toggle(p, cx))
-                    .child(
-                        p.icon_button("split", if split { GRID } else { SPLIT })
-                            .tooltip(p.tip(self.shortcut_tip(
-                                "d",
-                                if split {
-                                    self.t("合并分屏", "Unsplit")
-                                } else {
-                                    self.t("向右分屏", "Split right")
-                                },
-                            )))
-                            .on_click(cx.listener(|ui, _, _, cx| ui.split(cx))),
-                    )
-                    .when(!split, |el| {
-                        el.child(
-                            p.icon_button("split-down", SPLIT_DOWN)
-                                .tooltip(p.tip(self.t("向下分屏", "Split down")))
-                                .on_click(cx.listener(|ui, _, _, cx| ui.split_toward(true, cx))),
-                        )
-                    })
-                    .child(
-                        p.icon_button("find", SEARCH)
-                            .tooltip(p.tip(self.shortcut_tip("f", self.t("查找", "Find"))))
-                            .on_click(cx.listener(|ui, _, _, cx| ui.open_find(cx))),
-                    )
-                    .child(
-                        p.icon_button("copy", COPY)
-                            .tooltip(
-                                p.tip(self.shortcut_tip("c", self.t("复制选区", "Copy selection"))),
-                            )
-                            .on_click(cx.listener(|ui, _, _, cx| ui.copy(cx))),
-                    )
-                    .child(
-                        p.icon_button("paste", PASTE)
-                            .tooltip(p.tip(self.t("粘贴  Ctrl+V", "Paste  Ctrl+V")))
-                            .on_click(cx.listener(|ui, _, _, cx| ui.paste(cx))),
-                    )
-            })
-    }
-
-    fn pane(&self, tab: &Tab, split: bool, cx: &Context<Self>) -> Stateful<Div> {
+    pub(crate) fn pane(&self, tab: &Tab, split: bool, cx: &Context<Self>) -> Stateful<Div> {
         let id = tab.id;
         let active = self.active() == Some(id);
-        let p = self.prefs.appearance.theme(false);
+        let p = self.prefs.appearance.theme(self.prefs.light);
         let live = tab.live();
         let show_grid = matches!(tab.process, Process::Open(_));
         let hint = match &tab.process {
@@ -407,11 +206,14 @@ impl Workspace {
                             .gap(px(8.))
                             .bg(rgb(p.rail))
                             .child(dot(if active { p.accent } else { p.muted }))
-                            .child(text(
-                                format!("{}  {}", self.prefs.tool_label(tool), id),
-                                12.,
-                                p.sub,
-                            ))
+                            .child(crate::editor::tool_icon(tool, p))
+                            .child(text(self.tab_title(tab), 12., p.sub).truncate())
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |ui, e: &gpui::MouseDownEvent, _, cx| {
+                                    ui.open_tab_menu(id, e.position, cx);
+                                }),
+                            )
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |ui, _, _, cx| ui.focus_tab(id, cx)),
@@ -466,34 +268,23 @@ impl Workspace {
     }
 
     fn desk(&self, p: Theme, hidden: bool, width: f32, cx: &Context<Self>) -> Div {
+        let placement = self.prefs.workspace_layout;
+        let renaming = self
+            .tree_edit
+            .as_ref()
+            .is_some_and(|edit| edit.tab.is_some());
+        let show_tabs =
+            !self.tabs.is_empty() && (!placement.tabs_hidden || self.find.is_some() || renaming);
+        let desk = col()
+            .flex_1()
+            .min_h_0()
+            .when(placement.tabs_bottom, |el| el.flex_col_reverse())
+            .when(show_tabs, |el| el.child(self.tabs_bar(p, hidden, cx)));
         let Some(layout) = self.current().filter(|l| l.left.is_some()) else {
-            return col()
-                .flex_1()
-                .min_h_0()
-                .when(!self.tabs.is_empty(), |el| {
-                    el.child(self.tabs_bar(p, hidden, cx))
-                })
-                .child(self.welcome(p, hidden, cx));
+            return desk.child(self.welcome(p, hidden, cx));
         };
-        let panes = [layout.left, layout.right]
-            .into_iter()
-            .flatten()
-            .filter_map(|id| self.tab(id))
-            .map(|tab| self.pane(tab, layout.right.is_some(), cx));
-        let content = row()
-            .flex_1()
-            .min_h_0()
-            .min_w_0()
-            .items_stretch()
-            .when(layout.vertical, |r| r.flex_col())
-            .gap(px(3.))
-            .bg(rgb(p.line))
-            .children(panes);
-        col()
-            .flex_1()
-            .min_h_0()
-            .child(self.tabs_bar(p, hidden, cx))
-            .child(self.with_agent_pane(content, width, p, cx))
+        let content = self.terminal_panes(layout, p, cx);
+        desk.child(self.with_agent_pane(content, width, p, cx))
     }
 
     fn recent(&self, p: Theme, cx: &Context<Self>) -> Div {
@@ -617,6 +408,11 @@ impl Workspace {
                 self.t("关闭会话？", "Close this session?"),
                 format!("#{id}  ·  {}", self.t("此终端中运行的进程将结束。", "Running programs in this terminal will stop.")),
                 self.t("关闭会话", "Close session"),
+            ),
+            Confirm::CloseTabs(ids) => (
+                self.t("关闭多个会话？", "Close multiple sessions?"),
+                format!("{} {}", ids.len(), self.t("个标签将关闭，其中运行的进程将结束。", "tabs will close and their running programs will stop.")),
+                self.t("确认关闭", "Close tabs"),
             ),
             Confirm::Quit if self.files.has_unsaved(None) => (
                 self.t("仍有文件未保存","Unsaved files"),
@@ -786,18 +582,17 @@ impl Render for Workspace {
             self.provider_details(p, cx)
         };
         let viewport = f32::from(window.viewport_size().width);
-        let panel = self.prefs.panel.filter(|_| self.page == Page::Desk);
-        let (side, dock) = crate::dock::widths(
-            viewport,
-            self.compact,
-            self.prefs.left_width,
-            panel.map(|_| self.dock_width()),
-        );
+        let layout = self.prefs.workspace_layout;
+        let show_tools = self.page != Page::Settings;
+        let widths = self.workspace_widths(viewport);
+        let side = widths.sidebar;
+        let dock = widths.dock;
+        let panel = self.prefs.panel.filter(|_| dock > 0.);
 
         self.sync_agent_owner();
         let body = match self.page {
             Page::Desk => self
-                .desk(p, side == 0., viewport - side - dock - 48., cx)
+                .desk(p, side == 0., widths.terminal, cx)
                 .into_any_element(),
             Page::History => self.recent(p, cx).into_any_element(),
             Page::Settings => self
@@ -843,27 +638,29 @@ impl Render for Workspace {
             .flex_1()
             .min_h_0()
             .w_full()
+            .when(layout.panel_left && show_tools, |el| el.flex_row_reverse())
             .child(main)
             .when_some(panel, |el, tab| {
                 el.child(self.divider(false, dock, p, cx))
                     .child(self.dock(tab, dock, cx))
             })
-            .when(self.page != Page::Settings, |el| {
-                el.child(self.tool_rail(p, side == 0., cx))
-            });
+            .when(show_tools, |el| el.child(self.tool_rail(p, side == 0., cx)));
         let right = col()
             .min_w_0()
             .flex_1()
             .h_full()
             .child(workspace)
             .when(self.bar_height() > 0., |el| {
-                el.child(self.info_bar(viewport - side, p, cx))
+                el.child(self.info_bar(viewport - widths.sidebar_total(), p, cx))
             });
         let content = row()
             .flex_1()
             .min_h_0()
             .w_full()
             .relative()
+            .when(self.page != Page::Settings && layout.sidebar_right, |el| {
+                el.flex_row_reverse()
+            })
             .when(self.page == Page::Settings, |el| {
                 el.child(self.settings_sidebar(p, cx))
             })
@@ -888,19 +685,31 @@ impl Render for Workspace {
                         .child(text(msg, 13., p.text)),
                 )
             })
-            .when(self.git.log_open() && self.page == Page::Desk, |el| {
-                el.child(self.log_view(
-                    p,
-                    side,
-                    viewport,
-                    f32::from(window.viewport_size().height),
-                    cx,
-                ))
-            })
+            .when(
+                self.git.log_open() && self.page == Page::Desk && !layout.panel_hidden,
+                |el| {
+                    el.child(self.log_view(
+                        p,
+                        widths.sidebar_total(),
+                        viewport,
+                        f32::from(window.viewport_size().height),
+                        cx,
+                    ))
+                },
+            )
             .children(self.hook_toast(p, cx))
             .when_some(overlay, |el, overlay| el.child(overlay))
             .when_some(self.menu.as_ref(), |el, menu| {
-                el.child(self.context_menu(menu, p, f32::from(window.viewport_size().height), cx))
+                if let Some(cursor) = menu.layout {
+                    el.child(self.layout_menu(cursor, p, viewport, cx))
+                } else {
+                    el.child(self.context_menu(
+                        menu,
+                        p,
+                        f32::from(window.viewport_size().height),
+                        cx,
+                    ))
+                }
             });
         root.child(content)
     }

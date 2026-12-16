@@ -1,3 +1,8 @@
+mod paste;
+use paste::PasteKind;
+pub(crate) use paste::PendingPaste;
+pub(crate) use paste::images::load_image;
+
 use std::{ops::Range, path::Path};
 
 use crate::{
@@ -63,6 +68,7 @@ impl Workspace {
     fn copy_ai_path_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
         if self.page != Page::Desk
             || self.prefs.panel != Some(Panel::Files)
+            || self.prefs.workspace_layout.panel_hidden
             || !self.files.editing()
             || self
                 .prefs
@@ -161,7 +167,13 @@ impl Workspace {
             "w" if let Some(id) = active => self.request_close(id, cx),
             "c" if active.is_some() => self.copy(cx),
             "f" if active.is_some() => self.open_find(cx),
-            "v" if active.is_some() => self.paste(cx),
+            "v" if active.is_some() => {
+                if key.modifiers.control && key.modifiers.shift && key.key == "v" {
+                    self.paste_clipboard(PasteKind::Quoted, cx);
+                } else {
+                    self.paste(cx);
+                }
+            }
             _ if scroll => {
                 let Some(session) = active.and_then(|id| self.session(id)) else {
                     return false;
@@ -214,7 +226,7 @@ impl Workspace {
             return;
         }
         if self.menu.is_some() {
-            self.menu_key(name, cx);
+            self.menu_key(name, window.viewport_size().width.into(), cx);
             cx.stop_propagation();
             return;
         }
@@ -282,6 +294,13 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
+        if name == "v" && m.alt && !m.control && !m.shift && self.paste_target().is_some() {
+            if !event.is_held {
+                self.paste_clipboard(PasteKind::Image, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
         if m.control && !m.alt {
             let handled = match (m.shift, name) {
                 (false, "o") => {
@@ -309,7 +328,9 @@ impl Workspace {
                     true
                 }
                 (false, "v") if self.active().is_some() => {
-                    self.paste(cx);
+                    if !event.is_held {
+                        self.paste(cx);
+                    }
                     true
                 }
                 (false, n) if n.len() == 1 && matches!(n.as_bytes()[0], b'1'..=b'9') => {
@@ -435,9 +456,7 @@ impl EntityInputHandler for Workspace {
         cx.notify();
     }
     fn paste(&mut self, item: ClipboardItem, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = item.text() {
-            self.paste_text(text, cx);
-        }
+        self.paste_item(item, PasteKind::Normal, cx);
     }
     fn replace_text_in_range(
         &mut self,
@@ -465,7 +484,7 @@ impl EntityInputHandler for Workspace {
             && !self.files_insert(text)
             && !self.template_insert(text)
             && !self.catalog_insert(text)
-            && !self.git.insert(text)
+            && !self.git_insert(text)
             && let Some(session) = self.active().and_then(|id| self.session(id))
         {
             session.input(text.as_bytes().to_vec());

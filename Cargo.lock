@@ -1132,6 +1132,7 @@ dependencies = [
  "dirs",
  "gpui",
  "gpui_platform",
+ "image",
  "jiff",
  "percent-encoding",
  "raw-window-handle",

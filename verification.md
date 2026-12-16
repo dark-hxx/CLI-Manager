@@ -1,3 +1,11 @@
+# 终端工作区与图片粘贴 · TEMP · 2026-12-16
+
+- **根因与回归**：旧入口只读 `ClipboardItem::text()`，截图无文字。现在文件、图片、文字按类型分发；解码和临时 PNG 编码复用 GPUI 已依赖的 image 0.25，未增加第二套图片库。ConPTY 实测 Codex 0.178.0 初始化早期会把粘贴当文本，连发多张还会合为一段；等待就绪后每张独立输入并间隔 180 ms。用 `cargo test codex_accepts_screen_capture_as_an_image_in_conpty -- --ignored` 验证至 `[Image #4]`，包括中文空格路径。此项要求已安装兼容的 Codex。
+- **扩展屏实窗**：隔离 FarDock、Codex 和 Claude 目录，未操作系统剪贴板、原版或实际账号。通过 GPUI 粘贴处理器注入合成位图、单文件和双图片文件，实际 Codex 依次识别到第 1、2、4 个附件；不提交模型请求。双 CMD 核对切换时取消、目标正确、关闭后临时文件清除且源文件保留。深层隔离路径曾启动异常，短路径通过，未覆盖所有安装环境。
+- **交互**：用临时 GPUI 测试入口向测试窗口派发鼠标和键盘事件，并调用实际动作处理器。[标题栏布局](docs/terminal-layout-dev.png)核对三标签、侧栏换边、标签下置、辅助面板隐藏、重启保留、恢复默认、英文浅色与 Esc。[跨项目分屏](docs/terminal-split-dev.png)核对右击非当前标签、改名、左右和上下分屏、交换、复制、批量取消和确认、拖排、拖分隔条至 61%。分屏绘制后输入不同标识，两边 ConPTY 分别只出现自己的文本一次。[眼睛预览](docs/terminal-preview-dev.png)使用手动关联的合成主会话，实看标题、列表、代码块和雨景。
+- **测试边界**：同帧创建分屏并立即输入时曾看见 CMD 换行残影；分屏绘制后输入未重现，尚未排除极快操作的重绘问题。临时测试直接退出 GPUI 曾触发线程局部存储析构异常，改走应用的确认退出和窗口关闭回调后完整通过。临时测试入口已移除。不包含物理剪贴板全链路、所有 CLI 实机、WSL 自定义挂载、SSH 上传、嵌套多窗格、保存原生续聊到侧栏、完整 GFM 或联网天气。
+- **检查**：Windows 下 `cargo fmt --all -- --check`、`cargo check --workspace`、`cargo clippy --workspace --all-targets`、`cargo test --workspace --quiet -- --include-ignored`（329 项）和 `cargo build --bin fardock` 通过。仅开发版，v8 缺失字段取默认，未打包。降级前退出应用，恢复[旧工作区副本](README.md#本地数据与卸载)。
+
 # 原生供应商长文档 · TEMP · 2026-12-16
 
 - **复现与对照**：原 `allowed_field` 会拒绝合法的 `[mcp_servers.chrome-mcp-server.tools.chrome_navigate]`，编辑器还限 32 KiB，`codex_args` 又要求整份配置能通过 Windows 命令行。对照[原版生成与 Home 隔离逻辑](.trellis/research/gpui-migration.md)，改成分层合并与独立 profile。

@@ -31,6 +31,8 @@ pub(crate) struct TerminalStyle {
     background: Option<u32>,
     cursor: Option<u32>,
     pub(crate) tab_hover: bool,
+    #[serde(skip_serializing_if = "crate::terminal_view::Backdrop::empty")]
+    pub(crate) backdrop: crate::terminal_view::Backdrop,
     pub(crate) scrollback: usize,
     pub(super) expanded: [bool; 3],
 }
@@ -44,6 +46,7 @@ impl Default for TerminalStyle {
             background: None,
             cursor: None,
             tab_hover: true,
+            backdrop: Default::default(),
             scrollback: 6000,
             expanded: [true, false, true],
         }
@@ -53,6 +56,7 @@ impl Default for TerminalStyle {
 impl TerminalStyle {
     pub(super) fn valid(&self) -> bool {
         (1000..=50000).contains(&self.scrollback)
+            && self.backdrop.valid()
             && self
                 .preset
                 .as_ref()
@@ -126,7 +130,11 @@ pub(crate) struct EditState {
 }
 
 impl Workspace {
-    fn edit_style(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut TerminalStyle)) {
+    pub(crate) fn edit_style(
+        &mut self,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut TerminalStyle),
+    ) {
         if self.provider_writable(cx) {
             edit(&mut self.prefs.appearance.terminal);
             self.save();
@@ -182,7 +190,7 @@ impl Workspace {
             })
     }
 
-    fn term_row(&self, label: &str, description: &str, p: Theme) -> Div {
+    pub(crate) fn term_row(&self, label: &str, description: &str, p: Theme) -> Div {
         row()
             .gap(px(10.))
             .flex_none()
@@ -235,6 +243,7 @@ impl Workspace {
                 ]
                 .map(|f| self.color_control(f, p, cx)),
             )
+            .child(self.backdrop_settings(p, cx))
             .child(
                 self.term_row(
                     self.t("默认 Shell", "Default shell"),

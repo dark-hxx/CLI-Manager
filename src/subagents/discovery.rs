@@ -387,6 +387,33 @@ fn tail(file: &mut File, size: u64, max: u64) -> io::Result<(String, bool)> {
     Ok((text.into_owned(), offset > 0))
 }
 
+pub(crate) struct AnswerTail {
+    pub(crate) stamp: (u64, SystemTime),
+    pub(crate) text: String,
+    pub(crate) limited: bool,
+}
+
+impl Source {
+    // 已确认的主会话文件。先校验目录、身份和父链，再从同一句柄读取完整行。
+    pub(crate) fn answer_tail(
+        &self,
+        previous: Option<(u64, SystemTime)>,
+    ) -> io::Result<Option<AnswerTail>> {
+        let mut file = verified_parent(self)?;
+        let meta = file.metadata()?;
+        let stamp = (meta.len(), meta.modified()?);
+        if previous == Some(stamp) {
+            return Ok(None);
+        }
+        let (text, limited) = tail(&mut file, stamp.0, 4 * PREVIEW)?;
+        Ok(Some(AnswerTail {
+            stamp,
+            text,
+            limited,
+        }))
+    }
+}
+
 fn has_content(v: &Value) -> bool {
     v.as_str().is_some_and(|s| !s.trim().is_empty()) || v.as_array().is_some_and(|a| !a.is_empty())
 }

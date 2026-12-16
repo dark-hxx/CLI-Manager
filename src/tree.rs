@@ -15,6 +15,7 @@ use std::collections::{HashMap, HashSet};
 
 pub struct TreeEdit {
     pub line: Line,
+    pub(crate) tab: Option<u64>,
     rename: Option<u64>,
     parent: Option<u64>,
 }
@@ -286,6 +287,7 @@ impl Workspace {
         self.prefs.expand_ancestors(parent);
         self.tree_edit = Some(TreeEdit {
             line: Line::default(),
+            tab: None,
             parent,
             rename: None,
         });
@@ -307,16 +309,41 @@ impl Workspace {
         self.reset_input();
         self.tree_edit = Some(TreeEdit {
             line: Line::from_text(name),
+            tab: None,
             parent,
             rename: Some(id),
         });
         cx.notify();
     }
-    fn save_tree_edit(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn rename_tab(&mut self, id: u64, name: String, cx: &mut Context<Self>) {
+        self.reset_input();
+        if let Some(index) = self.tabs.iter().position(|t| t.id == id) {
+            self.tab_scroll.scroll_to_item(index);
+        }
+        self.tree_edit = Some(TreeEdit {
+            line: Line::from_text(name),
+            tab: Some(id),
+            rename: None,
+            parent: None,
+        });
+        cx.notify();
+    }
+    pub(crate) fn save_tree_edit(&mut self, cx: &mut Context<Self>) {
         let Some(draft) = self.tree_edit.take() else {
             return;
         };
         let name = draft.line.query.trim().to_owned();
+        if let Some(id) = draft.tab {
+            if !name.is_empty()
+                && let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id)
+            {
+                tab.title = Some(name);
+            }
+            self.preedit.clear();
+            self.cursor = None;
+            cx.notify();
+            return;
+        }
         let result = match draft.rename {
             None => self.prefs.create_folder(name, draft.parent),
             Some(id) if self.prefs.folder(id).is_some() => {
@@ -665,7 +692,7 @@ impl Workspace {
     pub fn sidebar(&self, width: f32, p: Theme, cx: &Context<Self>) -> Div {
         let filter = self.prefs.appearance.sidebar.filter;
         let current = self.project_filter();
-        let editing = self.tree_edit.as_ref();
+        let editing = self.tree_edit.as_ref().filter(|e| e.tab.is_none());
         let mut entries = vec![];
         if let Some(edit) = editing
             && edit.rename.is_none()
@@ -714,14 +741,20 @@ impl Workspace {
                         .truncate(),
                 )
                 .child(
-                    p.icon_button("collapse-tree", "M15 6l-6 6 6 6")
-                        .size(px(28.))
-                        .bg(rgb(p.panel))
-                        .tooltip(p.tip(self.t("收起侧栏", "Hide sidebar")))
-                        .on_click(cx.listener(|ui, _, _, cx| {
-                            ui.compact = true;
-                            cx.notify();
-                        })),
+                    p.icon_button(
+                        "collapse-tree",
+                        if self.prefs.workspace_layout.sidebar_right {
+                            CHEVRON
+                        } else {
+                            "M15 6l-6 6 6 6"
+                        },
+                    )
+                    .size(px(28.))
+                    .bg(rgb(p.panel))
+                    .tooltip(p.tip(self.t("收起侧栏", "Hide sidebar")))
+                    .on_click(cx.listener(|ui, _, window, cx| {
+                        ui.toggle_sidebar(window.viewport_size().width.into(), cx);
+                    })),
                 )
                 .child(
                     row()
@@ -852,7 +885,12 @@ impl Workspace {
             .flex_none()
             .overflow_hidden()
             .bg(rgb(p.rail))
-            .border_r_1()
+            .when(self.prefs.workspace_layout.sidebar_right, |el| {
+                el.border_l_1()
+            })
+            .when(!self.prefs.workspace_layout.sidebar_right, |el| {
+                el.border_r_1()
+            })
             .border_color(rgb(p.line))
             .child(heading)
             .when(filter && editing.is_none(), |el| {

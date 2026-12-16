@@ -25,6 +25,7 @@ pub enum Page {
 
 pub enum Confirm {
     Close(u64),
+    CloseTabs(Vec<u64>),
     Quit,
     Remove(u64),
     RemoveProvider(u64),
@@ -44,6 +45,7 @@ pub enum Process {
 
 pub struct Tab {
     pub id: u64,
+    pub title: Option<String>,
     pub project: u64,
     pub provider: Option<String>,
     pub tool: Tool,
@@ -52,6 +54,8 @@ pub struct Tab {
     pub process: Process,
     pub geometry: Option<Geometry>,
     pub unread: bool,
+    pub(crate) paste: crate::input::PendingPaste,
+    pub(crate) preview: crate::terminal_view::Preview,
 }
 impl Tab {
     pub fn live(&self) -> bool {
@@ -174,7 +178,6 @@ pub struct Workspace {
     pub selecting: Option<u64>,
     pub tab_scroll: ScrollHandle,
     pub project_scroll: ScrollHandle,
-    pub compact: bool,
     pub branch: Option<String>,
     pub picking: bool,
     writer: Option<Writer>,
@@ -198,7 +201,7 @@ pub struct Workspace {
     pub provider_tool: Tool,
     pub history_filter: Option<u64>,
     pub dragging: Option<crate::dock::Resize>,
-    layouts: HashMap<u64, Layout>,
+    pub(crate) layouts: HashMap<u64, Layout>,
     next: u64,
     pub(crate) request: u64,
     notice: u64,
@@ -277,7 +280,6 @@ impl Workspace {
             selecting: None,
             tab_scroll: ScrollHandle::new(),
             project_scroll: ScrollHandle::new(),
-            compact: false,
             branch: None,
             picking: false,
         };
@@ -401,9 +403,10 @@ impl Workspace {
             || self.agents.reading
             || self.confirm.is_some()
             || self.editor.is_some()
-            || self.git.log_open()
-            || (self.prefs.panel == Some(Panel::Git) && self.git.reviewing())
-            || (self.prefs.panel == Some(Panel::Files) && self.files.editing())
+            || (!self.prefs.workspace_layout.panel_hidden
+                && (self.git.log_open()
+                    || (self.prefs.panel == Some(Panel::Git) && self.git.reviewing())
+                    || (self.prefs.panel == Some(Panel::Files) && self.files.editing())))
         {
             return None;
         }
@@ -575,16 +578,29 @@ impl Workspace {
     }
 
     pub fn focus_tab(&mut self, id: u64, cx: &mut Context<Self>) {
-        if !self.here().any(|t| t.id == id) {
+        let Some(owner) = self.tab(id).map(|t| t.project) else {
+            return;
+        };
+        if self.project_id() != Some(owner) {
+            if self.current().is_some_and(|l| l.visible(id)) {
+                self.choose(owner, cx);
+            }
             return;
         }
         if self.active() != Some(id) || self.find.is_some() {
             self.reset_input();
         }
         self.page = Page::Desk;
-        if let Some(project) = self.prefs.last {
-            self.layouts.entry(project).or_default().activate(id);
+        if let Some(layout) = self.current().copied()
+            && !layout.visible(id)
+            && let (Some(left), Some(right)) = (layout.left, layout.right)
+            && [left, right]
+                .iter()
+                .any(|&other| self.tab(other).is_none_or(|t| t.project != owner))
+        {
+            self.unpair_tab(left);
         }
+        self.layouts.entry(owner).or_default().activate(id);
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
             tab.unread = false;
         }
@@ -615,10 +631,8 @@ impl Workspace {
         self.focus_tab(id, cx);
     }
     pub fn split(&mut self, cx: &mut Context<Self>) {
-        if let Some(layout) = self.prefs.last.and_then(|id| self.layouts.get_mut(&id))
-            && layout.right.is_some()
-        {
-            layout.collapse();
+        if let Some(id) = self.current().and_then(|l| l.right) {
+            self.unpair_tab(id);
             cx.notify();
         } else {
             self.split_toward(false, cx)
@@ -629,12 +643,16 @@ impl Workspace {
         let Some(project) = self.project_id() else {
             return;
         };
-        let layout = self.layouts.entry(project).or_default();
-        layout.vertical = vertical;
-        if layout.right.is_some() {
+        if let Some(id) = self.current().and_then(|l| l.right) {
+            for layout in self.layouts.values_mut().filter(|l| l.visible(id)) {
+                layout.vertical = vertical;
+            }
             cx.notify();
             return;
         }
+        let layout = self.layouts.entry(project).or_default();
+        layout.vertical = vertical;
+        layout.split_percent = None;
         if layout.left.is_none() {
             self.launch(self.default_tool(), false, cx);
         }
@@ -743,6 +761,7 @@ impl Workspace {
         self.next += 1;
         self.tabs.push(Tab {
             id,
+            title: None,
             project,
             provider: None,
             ssh,
@@ -751,6 +770,8 @@ impl Workspace {
             process: Process::Starting,
             geometry: None,
             unread: false,
+            paste: Default::default(),
+            preview: Default::default(),
         });
         let layout = self.layouts.entry(project).or_default();
         if split && layout.left.is_some() {
@@ -785,12 +806,17 @@ impl Workspace {
         self.agents.close(previous);
         self.templates.drop_tab(previous);
         tab.id = id;
+        tab.paste = Default::default();
+        tab.preview = Default::default();
         tab.process = Process::Starting;
         tab.geometry = None;
         let project = tab.project;
         let tool = tab.tool;
-        if let Some(layout) = self.layouts.get_mut(&project) {
+        for layout in self.layouts.values_mut() {
             layout.replace(previous, id);
+        }
+        if self.project_id() != Some(project) {
+            self.choose(project, cx);
         }
         self.focus_tab(id, cx);
         self.spawn_in_tab(project, tool, id, None, cx);
@@ -1004,12 +1030,30 @@ impl Workspace {
         if self.tab(id).is_some_and(Tab::live) {
             self.ask(Confirm::Close(id), cx)
         } else {
-            self.close_tab(id, cx)
+            self.close_tabs(&[id], cx)
         }
     }
-    pub fn close_tab(&mut self, id: u64, cx: &mut Context<Self>) {
+    pub(crate) fn close_tabs(&mut self, ids: &[u64], cx: &mut Context<Self>) {
         self.reset_input();
-        if let Some(i) = self.tabs.iter().position(|tab| tab.id == id) {
+        let focus = self.current().and_then(|l| l.focus);
+        let index = self.tabs.iter().position(|t| Some(t.id) == focus);
+        let survivor = self.current().and_then(|l| {
+            [l.focus, l.left, l.right]
+                .into_iter()
+                .flatten()
+                .find(|id| !ids.contains(id))
+        });
+        for &id in ids {
+            let Some(i) = self.tabs.iter().position(|tab| tab.id == id) else {
+                continue;
+            };
+            let linked = self
+                .layouts
+                .iter()
+                .any(|(&owner, l)| owner != self.tabs[i].project && l.visible(id));
+            if linked {
+                self.unpair_tab(id);
+            }
             let tab = self.tabs.remove(i);
             self.agents.close(tab.id);
             self.templates.drop_tab(tab.id);
@@ -1017,14 +1061,19 @@ impl Workspace {
                 .tabs
                 .iter()
                 .rev()
-                .find(|t| t.project == tab.project)
+                .find(|t| t.project == tab.project && !ids.contains(&t.id))
                 .map(|t| t.id);
             if let Some(layout) = self.layouts.get_mut(&tab.project) {
                 layout.remove(id, fallback);
             }
-            if let Some(next) = self.active() {
-                self.focus_tab(next, cx);
-            }
+        }
+        // 整组关闭后只切换一次项目，避免依次加载即将关闭的项目及其文件面板。
+        if let Some(i) = index
+            && let Some(next) = survivor
+                .or_else(|| self.active())
+                .or_else(|| self.tabs.get(i).or_else(|| self.tabs.last()).map(|t| t.id))
+        {
+            self.select_tab(next, cx);
         }
         cx.notify();
     }
@@ -1039,9 +1088,13 @@ impl Workspace {
                 self.agents.shutdown();
                 window.remove_window()
             }
-            Some(Confirm::Close(id)) => self.close_tab(id, cx),
+            Some(Confirm::Close(id)) => self.close_tabs(&[id], cx),
+            Some(Confirm::CloseTabs(ids)) => self.close_tabs(&ids, cx),
             Some(Confirm::Remove(id)) => {
                 let current = self.project_id() == Some(id);
+                if let Some(focus) = self.layouts.get(&id).and_then(|l| l.focus) {
+                    self.unpair_tab(focus);
+                }
                 for tab in self.tabs.iter().filter(|t| t.project == id) {
                     self.agents.close(tab.id);
                 }
@@ -1065,9 +1118,7 @@ impl Workspace {
                 self.save();
             }
             Some(Confirm::StopFolder(id)) => {
-                for tab in self.folder_sessions(id) {
-                    self.close_tab(tab, cx);
-                }
+                self.close_tabs(&self.folder_sessions(id), cx);
             }
             Some(Confirm::RemoveProvider(id)) => {
                 if self.provider_writable(cx) {
@@ -1124,11 +1175,6 @@ impl Workspace {
             self.show(self.t("请先拖选终端文本", "Select terminal text first"), cx);
         }
     }
-    pub fn paste(&mut self, cx: &mut Context<Self>) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            self.paste_text(text, cx);
-        }
-    }
     pub fn paste_text(&mut self, text: String, cx: &mut Context<Self>) {
         if let Some(editor) = &mut self.editor {
             editor.insert(&text);
@@ -1158,7 +1204,7 @@ impl Workspace {
             || self.files_insert(&text)
             || self.template_insert(&text)
             || self.catalog_insert(&text)
-            || self.git.insert(&text)
+            || self.git_insert(&text)
         {
             cx.notify();
             return;

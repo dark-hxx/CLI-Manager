@@ -13,6 +13,7 @@ use crate::{
     workspace::{Page, Workspace},
 };
 use conversation::Conversation;
+pub(crate) use conversation::markdown;
 use discovery::{Child, Listing};
 pub(crate) use discovery::{MAX_GENERATIONS, Source, native_filename};
 use gpui::{Context, ScrollHandle};
@@ -268,6 +269,11 @@ impl Pane {
 }
 
 impl Agents {
+    pub(crate) fn linked_source(&self, tab: u64) -> Option<&Source> {
+        let source = &self.panes.get(&tab)?.source;
+        (!source.file.as_os_str().is_empty()).then_some(source)
+    }
+
     pub(crate) fn shutdown(&mut self) {
         self.channels.clear();
         self.panes.clear();

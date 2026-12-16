@@ -197,7 +197,7 @@ pub(super) const LIGHT: [Palette; 12] = [
     ),
 ];
 
-pub(super) fn mix(base: u32, tint: u32, pct: u32) -> u32 {
+pub(crate) fn mix(base: u32, tint: u32, pct: u32) -> u32 {
     [0u32, 8, 16]
         .into_iter()
         .map(|n| {

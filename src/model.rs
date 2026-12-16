@@ -204,6 +204,18 @@ pub struct Launch {
     pub when: String,
 }
 
+// Missing values restore the original left sidebar, right tools and top tabs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct WorkspaceLayout {
+    pub sidebar_hidden: bool,
+    pub sidebar_right: bool,
+    pub panel_hidden: bool,
+    pub panel_left: bool,
+    pub tabs_hidden: bool,
+    pub tabs_bottom: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -238,6 +250,7 @@ pub struct Settings {
     pub templates: Vec<crate::templates::Template>,
     pub extensions: crate::extensions::Library,
     pub panel: Option<Panel>,
+    pub(crate) workspace_layout: WorkspaceLayout,
     pub left_width: u16,
     pub right_width: u16,
     sequence: u64,
@@ -272,6 +285,7 @@ impl Default for Settings {
             templates: vec![],
             extensions: Default::default(),
             panel: None,
+            workspace_layout: Default::default(),
             left_width: 288,
             right_width: 330,
             last: None,
@@ -709,9 +723,10 @@ fn from_legacy(raw: serde_json::Value) -> Result<Settings> {
     Ok(state)
 }
 
-#[derive(Default, Debug)]
+#[derive(Default, Debug, Clone, Copy)]
 pub struct Layout {
     pub vertical: bool,
+    pub split_percent: Option<u8>,
     pub left: Option<u64>,
     pub right: Option<u64>,
     pub focus: Option<u64>,
@@ -786,6 +801,7 @@ mod tests {
     fn relaunch_replaces_only_one_pane() {
         let mut layout = Layout {
             vertical: false,
+            split_percent: None,
             left: Some(3),
             right: Some(4),
             focus: Some(4),

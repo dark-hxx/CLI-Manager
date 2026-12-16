@@ -1,5 +1,6 @@
 //! 仅从显式选择的本地会话目录提取预览与统计。续聊交给对应 CLI，不保存或回放正文。
 mod parse;
+pub(crate) use parse::assistant_answers;
 mod reader;
 mod report;
 mod resume;

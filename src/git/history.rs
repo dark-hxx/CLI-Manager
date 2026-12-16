@@ -234,7 +234,14 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(crate) fn git_insert(&mut self, text: &str) -> bool {
+        !self.prefs.workspace_layout.panel_hidden && self.git.insert(text)
+    }
+
     pub(crate) fn git_key(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
+        if self.prefs.workspace_layout.panel_hidden {
+            return false;
+        }
         if self.git.commit.is_some() {
             return self.commit_key(key, cx);
         }
@@ -552,12 +559,13 @@ impl Workspace {
             p.sub = 0xc5cbd5;
             p.muted = 0x9da7b4;
         }
-        let left = if viewport - side > 780. {
-            side + 5.
+        let inset = if viewport - side > 780. { side } else { 0. };
+        let (left, right) = if self.prefs.workspace_layout.sidebar_right {
+            (5., 8. + inset)
         } else {
-            5.
+            (5. + inset, 8.)
         };
-        let width = viewport - left - 8.;
+        let width = viewport - left - right;
         let wide = width > 832.;
         let header = row()
             .h(px(43.))
@@ -738,7 +746,7 @@ impl Workspace {
         col()
             .absolute()
             .left(px(left))
-            .right(px(8.))
+            .right(px(right))
             .bottom(px(self.bar_height()))
             .h(px((height * 0.52).clamp(310., 520.)))
             .occlude()

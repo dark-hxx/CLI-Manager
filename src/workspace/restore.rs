@@ -109,7 +109,6 @@ impl Workspace {
         self.sessions = Default::default();
         self.files = Default::default();
         self.git = Default::default();
-        self.compact = false;
         self.reload_project(cx);
         self.show(
             self.t(

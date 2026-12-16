@@ -8,9 +8,24 @@ use std::path::Path;
 
 pub struct Menu {
     pub target: u64,
-    position: Point<Pixels>,
+    pub(crate) layout: Option<usize>,
+    pub(crate) tab: Option<crate::terminal_tabs::TabMenu>,
+    pub(crate) position: Point<Pixels>,
     colors: bool,
     launch: Option<Tool>,
+}
+
+impl Menu {
+    pub(crate) fn layout() -> Self {
+        Self {
+            target: 0,
+            layout: Some(0),
+            tab: None,
+            position: Point::default(),
+            colors: false,
+            launch: None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -220,6 +235,7 @@ impl Workspace {
             }
             Action::Git | Action::Files => {
                 self.preferences.stats_beside_git = false;
+                self.prefs.workspace_layout.panel_hidden = false;
                 self.prefs.panel = Some(if matches!(action, Action::Git) {
                     Panel::Git
                 } else {
@@ -244,6 +260,8 @@ impl Workspace {
         self.reset_input();
         self.menu = Some(Menu {
             target: id,
+            layout: None,
+            tab: None,
             position,
             colors: false,
             launch: None,
@@ -263,7 +281,15 @@ impl Workspace {
         }
     }
 
-    pub fn menu_key(&mut self, key: &str, cx: &mut Context<Self>) {
+    pub fn menu_key(&mut self, key: &str, viewport: f32, cx: &mut Context<Self>) {
+        if self.menu.as_ref().is_some_and(|m| m.layout.is_some()) {
+            self.layout_key(key, viewport, cx);
+            return;
+        }
+        if self.menu.as_ref().is_some_and(|m| m.tab.is_some()) {
+            self.tab_menu_key(key, cx);
+            return;
+        }
         let Some(menu) = self.menu.as_mut() else {
             return;
         };
@@ -382,6 +408,11 @@ impl Workspace {
         height: f32,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
+        if let Some(tab) = &menu.tab {
+            return self
+                .tab_menu(tab, menu.position, p, height, cx)
+                .into_any_element();
+        }
         let id = menu.target;
         let folder = self.prefs.folder(id).is_some();
         let pinned = self.prefs.project(id).is_some_and(|p| p.pinned);
@@ -653,6 +684,7 @@ impl Workspace {
                 .child(list),
         )
         .with_priority(1)
+        .into_any_element()
     }
 }
 

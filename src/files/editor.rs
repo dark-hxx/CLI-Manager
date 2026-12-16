@@ -295,6 +295,7 @@ impl Workspace {
             let (key, result) = task.await;
             let _ = this.update(cx, |ui, cx| {
                 let visible = ui.page == Page::Desk
+                    && !ui.prefs.workspace_layout.panel_hidden
                     && ui.prefs.panel == Some(Panel::Files)
                     && ui.files.active_draft.as_ref() == Some(&key)
                     && ui.text_file_key(&key.path).as_ref() == Some(&key);
