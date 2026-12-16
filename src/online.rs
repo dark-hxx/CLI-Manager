@@ -102,7 +102,7 @@ mod native {
         let start = Instant::now();
         let secure = url.scheme() == "https";
         let host = url.host_str().ok_or_else(|| anyhow!(FAILED))?;
-        // HTTP 仅限回环。不要通过代理或 DNS 把明文请求转发到其它机器。
+        // 供应商请求由调用方确认明文地址；localhost 固定使用回环，私有请求不经系统代理。
         let host = wide(if !secure && host == "localhost" {
             "127.0.0.1"
         } else {

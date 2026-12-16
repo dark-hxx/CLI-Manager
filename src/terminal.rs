@@ -24,6 +24,7 @@ use std::{
 
 mod launcher;
 mod options;
+pub(crate) mod startup;
 #[cfg(windows)]
 mod windows_pty;
 pub(crate) use launcher::{check_shell_file, valid_shell_path, validate_target};
@@ -176,6 +177,7 @@ pub(crate) fn available_shells(project: &Path) -> [bool; Tool::SHELLS.len()] {
 }
 
 pub struct Runtime {
+    pub cmd_init: bool,
     pub agent_key: Option<String>,
     pub home: Option<std::path::PathBuf>,
     pub lang: Language,
@@ -273,7 +275,17 @@ impl Session {
         {
             env.insert(crate::subagents::bridge::KEY.into(), channel);
         }
-        let program = launcher::shell(path, tool, plan.target.as_deref(), &args)?;
+        // 和原版一致，配置启动命令的 CMD 允许 AutoRun 初始化 Conda 等环境。
+        // 空白终端继续用 /D；命令正文不拼到进程参数。
+        let program = if tool == Tool::Cmd && runtime.cmd_init {
+            ensure!(
+                args.is_empty() && plan.target.is_none(),
+                "Unexpected CMD arguments"
+            );
+            tty::Shell::new(system_program("cmd.exe"), vec!["/Q".into()])
+        } else {
+            launcher::shell(path, tool, plan.target.as_deref(), &args)?
+        };
         launcher::shell_env(tool, &mut env);
         Self::start_with_snapshot(path, program, env, plan.snapshot, runtime.history)
     }
@@ -628,6 +640,7 @@ mod tests {
                 args,
                 r#"{"FARDOCK_PREFERENCE_TEST":"custom-ok"}"#,
                 Runtime {
+                    cmd_init: false,
                     agent_key: None,
                     home: None,
                     custom_shell,
@@ -653,11 +666,54 @@ mod tests {
 
     #[test]
     #[cfg(windows)]
+    fn cmd_startup_runs_once_in_project_and_keeps_shell_open() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let runtime = Runtime {
+            cmd_init: true,
+            agent_key: None,
+            home: None,
+            lang: Language::English,
+            custom_shell: None,
+            connections: Default::default(),
+            history: 100,
+            status: None,
+        };
+        let (session, _) = Session::spawn_project(
+            folder.path(),
+            Tool::Cmd,
+            None,
+            "",
+            r#"{"FD_TEST_LAUNCH":"ready"}"#,
+            runtime,
+        )?;
+        let command = startup::input(
+            "echo hello && ^\r\n echo %FD_TEST_LAUNCH%>>result.txt",
+            Tool::Cmd,
+        )
+        .unwrap();
+        assert!(session.input(command));
+        let path = folder.path().join("result.txt");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        while std::fs::read_to_string(&path)
+            .ok()
+            .is_none_or(|s| s.trim().is_empty())
+        {
+            assert!(!session.done() && std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+        assert_eq!(std::fs::read_to_string(path)?.trim(), "ready");
+        assert!(!session.done());
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(windows)]
     fn real_conpty_routes_input_resizes_and_exits() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let dir = tmp.path().join("local 中文");
         std::fs::create_dir(&dir)?;
         let runtime = || Runtime {
+            cmd_init: false,
             agent_key: None,
             home: None,
             lang: Language::English,

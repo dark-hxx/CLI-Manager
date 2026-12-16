@@ -1,3 +1,11 @@
+# 1.3.6 · 2026-12-16 · Windows x64
+
+- 对照 CLI-Manager 的 ConfigModal、projectStartupCommand、startupCommandText 和 terminalLaunch。原来缺失项目命令字段，普通 Shell 与按项目启动也未区分；供应商校验仅接受 HTTPS 或回环 HTTP。
+- 扩展屏、独立工作区，GPUI 实窗验证编辑回显、保存不执行、CMD 多行续行及环境变量、启动执行一次、重复打开和新建空白 Shell 不重复。用隔离的 conda.cmd 替身与真实 CMD、Python 核对串联执行，不代表验证了实际 Conda 环境。PowerShell、Bash 续行仅测文本转换。
+- 非回环 HTTP 使用合成数据，实窗验证未授权拒绝、勾选后保存。测试覆盖 DPAPI、换地址失效、绑定、重载与 CLI 启动配置；请求验证限回环服务，未连接实际供应商。v8 升级测试核对原字节备份、v9 重读和非法组合。回退先退出并另存当前工作区，再用对应旧备份恢复，见[说明](README.md#本地数据与卸载)。
+- 离线格式检查、check、Clippy、开发构建通过，常规测试 391 项通过，另 2 项隔离 Codex 用例单独通过。正式包复用依赖，Cargo 59.66 秒，打包 15.58 秒。核对主程序和安装包版本、ZIP 完整性、NSIS CRC，解压两份载荷与 release 主程序、许可文本逐字节一致。未在此轮运行安装、卸载或覆盖升级。
+- SHA256：安装包 `7DBB76B7293E9B86CC48FECCDBB0056A41DE92B5FF97E45D0AB4A15968DC4DD7`；便携包 `4E967647FEE13CD1E17A70AE66119FAC34BEB2DF7771E767BA9F8E8D6BDB62F0`。
+
 # 上次会话与后台任务 · 2026-12-16 · TEMP 仅开发版
 
 - 参照 CLI-Manager 的 `App.tsx`、`restoreSessions` 与 `BackgroundTasksPanel.tsx`。原 FarDock 有默认开启的 Hook 活动列表，但没有保留进程的标签状态或退出快照。新版区分同一进程内接回终端、完全退出后重新启动以及复核后原生续聊。

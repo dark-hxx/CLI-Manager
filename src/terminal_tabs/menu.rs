@@ -363,6 +363,7 @@ impl Workspace {
         let title = self.tab_title(tab);
         let alias = tab.title.clone();
         let host = tab.ssh.clone();
+        let run_startup = tab.run_startup;
         match action {
             Split(_) | Back => {
                 details.split = if let Split(down) = action {
@@ -399,12 +400,11 @@ impl Workspace {
                     self.select_tab(id, cx);
                 }
                 let before = self.tabs.len();
-                let tool = if action == Empty {
-                    self.project_shell()
+                if action == Empty {
+                    self.new_shell(cx);
                 } else {
-                    self.default_tool()
-                };
-                self.launch(tool, false, cx);
+                    self.launch_project(cx);
+                }
                 if let Some(new) = self.tabs.get(before) {
                     self.pair_tabs(id, new.id, vertical, cx);
                 }
@@ -417,6 +417,8 @@ impl Workspace {
                         let before = self.tabs.len();
                         if let Some(host) = host {
                             self.connect_host(host, cx)
+                        } else if run_startup && tool == self.default_tool() {
+                            self.launch_project(cx)
                         } else {
                             self.launch(tool, false, cx)
                         }

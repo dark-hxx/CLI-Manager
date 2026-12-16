@@ -170,6 +170,7 @@ trust_level = "trusted"
         ),
     )?;
     let runtime = Runtime {
+        cmd_init: false,
         home: Some(tmp.path().to_owned()),
         lang: Language::English,
         custom_shell: None,

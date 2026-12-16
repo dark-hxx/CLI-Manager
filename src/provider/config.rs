@@ -377,8 +377,16 @@ impl Managed {
         {
             return Err(lang
                 .t(
-                    "请填写 HTTPS 或本机回环基础地址，不含查询、认证或具体接口路径",
-                    "Use an HTTPS or loopback base URL without credentials, query or operation suffix",
+                    "请填写 HTTP 或 HTTPS 基础地址，不含查询、认证或具体接口路径",
+                    "Use an HTTP or HTTPS base URL without credentials, query or operation suffix",
+                )
+                .into());
+        }
+        if !self.allow_http && platform::needs_http_consent(&self.base_url) {
+            return Err(lang
+                .t(
+                    "请先确认此地址允许明文 HTTP。",
+                    "Confirm unencrypted HTTP for this endpoint first.",
                 )
                 .into());
         }

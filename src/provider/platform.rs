@@ -45,13 +45,8 @@ fn models_url(base_url: &str) -> Result<Url> {
             && !url.path().starts_with("//"),
         INVALID
     );
-    let local = match url.host().ok_or_else(|| anyhow!(INVALID))? {
-        Host::Ipv4(ip) => ip.is_loopback(),
-        Host::Ipv6(ip) => ip.is_loopback(),
-        Host::Domain(name) => name == "localhost",
-    };
     ensure!(
-        url.scheme() == "https" || url.scheme() == "http" && local,
+        url.host().is_some() && matches!(url.scheme(), "https" | "http"),
         INVALID
     );
     let path = url.path().trim_end_matches('/');
@@ -68,6 +63,18 @@ fn models_url(base_url: &str) -> Result<Url> {
 
 pub(crate) fn validate_url(base_url: &str) -> Result<()> {
     models_url(base_url).map(|_| ())
+}
+
+pub(crate) fn needs_http_consent(base_url: &str) -> bool {
+    models_url(base_url).is_ok_and(|url| {
+        url.scheme() == "http"
+            && match url.host() {
+                Some(Host::Ipv4(ip)) => !ip.is_loopback(),
+                Some(Host::Ipv6(ip)) => !ip.is_loopback(),
+                Some(Host::Domain(name)) => name != "localhost",
+                None => true,
+            }
+    })
 }
 
 #[cfg(any(windows, test))]
@@ -271,9 +278,24 @@ mod tests {
         ] {
             assert_eq!(models_url(base).unwrap().path(), path);
         }
-        for bad in [
+        for remote in [
             "http://service.invalid",
             "http://localhost.invalid",
+            "http://192.168.1.10:8080/v1",
+            "http://[2001:db8::1]",
+        ] {
+            assert!(validate_url(remote).is_ok() && needs_http_consent(remote));
+        }
+        for safe in [
+            "http://127.0.0.1:8080",
+            "http://localhost",
+            "http://[::1]",
+            "https://example.org",
+        ] {
+            assert!(!needs_http_consent(safe));
+        }
+        for bad in [
+            "ftp://service.invalid",
             "http://127.0.0.1@service.invalid",
             "https://@service.invalid",
             "https://user:example@service.invalid",
@@ -385,7 +407,8 @@ mod tests {
                 "qa",
                 None,
                 true,
-                true
+                true,
+                false
             )
             .unwrap(),
             ["test"]
@@ -465,12 +488,13 @@ mod tests {
                 "",
                 original,
                 false,
+                false,
                 false
             )
             .is_err()
         );
         assert_eq!(
-            crate::provider::fetch_models(tool, &url, "", original, false, false).unwrap(),
+            crate::provider::fetch_models(tool, &url, "", original, false, false, false).unwrap(),
             ["local"]
         );
         let headers = handle.join().unwrap();

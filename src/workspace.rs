@@ -55,6 +55,7 @@ pub enum Process {
 pub struct Tab {
     pub id: u64,
     pub(crate) parked: bool,
+    pub(crate) run_startup: bool,
     source: Option<crate::subagents::Source>,
     signature: Vec<u8>,
     pub shell_label: String,
@@ -692,7 +693,7 @@ impl Workspace {
         layout.vertical = vertical;
         layout.split_percent = None;
         if layout.left.is_none() {
-            self.launch(self.default_tool(), false, cx);
+            self.launch_project(cx);
         }
         if let Some(active) = self.active() {
             let other = self
@@ -716,6 +717,15 @@ impl Workspace {
             self.launch(self.project_shell(), true, cx);
         }
     }
+    pub(crate) fn launch_project(&mut self, cx: &mut Context<Self>) {
+        let tool = self.default_tool();
+        if tool.is_shell() && self.project().is_some_and(|p| !p.startup_cmd.is_empty()) {
+            self.launch_terminal(tool, false, None, None, true, cx);
+        } else {
+            self.launch(tool, false, cx);
+        }
+    }
+
     pub fn launch(&mut self, tool: Tool, split: bool, cx: &mut Context<Self>) {
         let mut ssh = None;
         if tool == Tool::Ssh {
@@ -729,7 +739,7 @@ impl Workspace {
                 return;
             }
         }
-        self.launch_terminal(tool, split, ssh, None, cx);
+        self.launch_terminal(tool, split, ssh, None, false, cx);
     }
 
     pub(crate) fn connect_host(&mut self, host: crate::connections::Host, cx: &mut Context<Self>) {
@@ -743,7 +753,7 @@ impl Workspace {
             );
             return;
         }
-        self.launch_terminal(Tool::Ssh, false, Some(host), None, cx);
+        self.launch_terminal(Tool::Ssh, false, Some(host), None, false, cx);
     }
 
     pub(crate) fn launch_resume(
@@ -760,7 +770,7 @@ impl Workspace {
             return;
         }
         self.choose(project, cx);
-        self.launch_terminal(resume.tool, false, None, Some(resume), cx);
+        self.launch_terminal(resume.tool, false, None, Some(resume), false, cx);
     }
 
     fn launch_terminal(
@@ -769,6 +779,7 @@ impl Workspace {
         split: bool,
         ssh: Option<crate::connections::Host>,
         resume: Option<crate::session_history::Resume>,
+        run_startup: bool,
         cx: &mut Context<Self>,
     ) {
         if tool.is_shell() && !self.prefs.shell_enabled(tool) {
@@ -798,7 +809,7 @@ impl Workspace {
         let origin = resume
             .as_ref()
             .and_then(crate::session_history::Resume::agent_source);
-        let id = self.insert_tab(project, tool, ssh, origin, resume.is_some());
+        let id = self.insert_tab(project, tool, ssh, origin, resume.is_some(), run_startup);
         let layout = self.layouts.entry(project).or_default();
         if split && layout.left.is_some() {
             layout.right = Some(id);
@@ -814,6 +825,7 @@ impl Workspace {
         ssh: Option<crate::connections::Host>,
         source: Option<crate::subagents::Source>,
         resumed: bool,
+        run_startup: bool,
     ) -> u64 {
         let id = self.next;
         self.next += 1;
@@ -821,6 +833,7 @@ impl Workspace {
             id,
             source,
             parked: false,
+            run_startup,
             signature: Vec::new(),
             shell_label: String::new(),
             title: None,
@@ -931,6 +944,17 @@ impl Workspace {
             String::new()
         };
         let env = item.env.clone();
+        // 仅由显式项目启动生成；空白 Shell、SSH 和历史续聊不继承命令。
+        let startup = self
+            .tab(id)
+            .filter(|tab| {
+                tab.run_startup
+                    && !tab.resumed
+                    && item.default_app().is_none()
+                    && item.shell_or(self.prefs.shell) == tool
+            })
+            .and_then(|_| crate::terminal::startup::input(&item.startup_cmd, tool));
+        let cmd_init = tool == Tool::Cmd && startup.is_some();
         let ssh = self.tab(id).and_then(|tab| tab.ssh.clone());
         let history = self.prefs.appearance.scrollback();
         let connections = self.prefs.connections.for_project(item.proxy);
@@ -951,6 +975,7 @@ impl Workspace {
                 .then(crate::subagents::bridge::Bridge::new)
                 .and_then(Result::ok);
             let runtime = crate::terminal::Runtime {
+                cmd_init,
                 home,
                 agent_key: bridge.as_ref().and_then(|b| b.key()),
                 lang,
@@ -992,55 +1017,68 @@ impl Workspace {
         });
         cx.spawn(async move |this, cx| {
             let result = launch.await;
-            let Ok(Some(rx)) = this.update(cx, |ui, cx| {
-                let index = ui.tabs.iter().position(|t| t.id == id)?;
-                let focused = ui.active() == Some(id);
-                let position = ui.tabs[..index].iter().filter(|t| !t.parked).count();
-                let lang = ui.lang();
-                let tab = &mut ui.tabs[index];
-                cx.notify();
-                match result {
-                    Err(err) => {
-                        let hint = if tab.resumed {
-                            lang.t("无法续聊", "Cannot resume")
-                        } else if provider_name.is_some() {
-                            lang.t(
-                                "启动失败，请检查工具和供应商配置",
-                                "Check CLI and provider configuration",
-                            )
-                        } else {
-                            lang.t("无法启动，请检查目录和程序", "Check folder and executable")
-                        };
-                        tab.process = Process::Failed(format!("{hint}: {err}"));
-                        ui.hook_event(tool, crate::settings::Event::Failed, cx);
-                        None
-                    }
-                    Ok(((session, rx), bridge)) => {
-                        // 启动完成后供应商名会加宽标签，只为当前会话重新定位。
-                        if focused && provider_name.is_some() {
-                            ui.tab_scroll.scroll_to_item(position);
+            let Ok(Some(rx)) =
+                this.update(cx, |ui, cx| {
+                    let index = ui.tabs.iter().position(|t| t.id == id)?;
+                    let focused = ui.active() == Some(id);
+                    let position = ui.tabs[..index].iter().filter(|t| !t.parked).count();
+                    let lang = ui.lang();
+                    let tab = &mut ui.tabs[index];
+                    cx.notify();
+                    match result {
+                        Err(err) => {
+                            let hint = if tab.resumed {
+                                lang.t("无法续聊", "Cannot resume")
+                            } else if provider_name.is_some() {
+                                lang.t(
+                                    "启动失败，请检查工具和供应商配置",
+                                    "Check CLI and provider configuration",
+                                )
+                            } else {
+                                lang.t("无法启动，请检查目录和程序", "Check folder and executable")
+                            };
+                            tab.process = Process::Failed(format!("{hint}: {err}"));
+                            ui.hook_event(tool, crate::settings::Event::Failed, cx);
+                            None
                         }
-                        tab.provider = provider_name;
-                        tab.process = Process::Open(session);
-                        if tool != Tool::Ssh {
-                            ui.prefs.record(tab.project, tool);
-                            ui.save();
-                        }
-                        if agent_root.as_deref() == ui.prefs.session_sources.get(tool)
-                            && launch_home.as_deref() == ui.prefs.session_sources.home(tool)
-                        {
-                            if let Some(channel) = bridge {
-                                ui.listen_for_agents(id, tool, channel, cx);
+                        Ok(((session, rx), bridge)) => {
+                            // 必须复核异步返回的标签仍存在，再向它自己的 PTY 提交一次。
+                            if let Some(bytes) = startup
+                                && !session.input(bytes)
+                            {
+                                tab.process = Process::Failed(lang.t(
+                                "终端已结束，未能发送启动命令",
+                                "The terminal exited before the startup command could be sent",
+                            ).into());
+                                ui.hook_event(tool, crate::settings::Event::Failed, cx);
+                                return None;
                             }
-                            if let Some(source) = agent_source {
-                                ui.watch_agents(id, source, false, cx);
+                            // 启动完成后供应商名会加宽标签，只为当前会话重新定位。
+                            if focused && provider_name.is_some() {
+                                ui.tab_scroll.scroll_to_item(position);
                             }
+                            tab.provider = provider_name;
+                            tab.process = Process::Open(session);
+                            if tool != Tool::Ssh {
+                                ui.prefs.record(tab.project, tool);
+                                ui.save();
+                            }
+                            if agent_root.as_deref() == ui.prefs.session_sources.get(tool)
+                                && launch_home.as_deref() == ui.prefs.session_sources.home(tool)
+                            {
+                                if let Some(channel) = bridge {
+                                    ui.listen_for_agents(id, tool, channel, cx);
+                                }
+                                if let Some(source) = agent_source {
+                                    ui.watch_agents(id, source, false, cx);
+                                }
+                            }
+                            ui.hook_event(tool, crate::settings::Event::Started, cx);
+                            Some(rx)
                         }
-                        ui.hook_event(tool, crate::settings::Event::Started, cx);
-                        Some(rx)
                     }
-                }
-            }) else {
+                })
+            else {
                 return;
             };
             while rx.recv().await.is_ok() {

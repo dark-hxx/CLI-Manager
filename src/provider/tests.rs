@@ -478,6 +478,54 @@ fn rejects_conflicting_fields_credentials_and_unsafe_headers_without_mutating_ca
 
 #[test]
 #[cfg(windows)]
+fn remote_http_requires_consent_and_keys_stay_bound_after_reload() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let file = temp.path().join("workspace.json");
+    let mut prefs = Settings::default();
+    let project = prefs.select(temp.path().to_owned());
+    let mut item = record(Tool::Codex);
+    let url = "http://provider.invalid:8080/v1";
+    let key = "not-a-live-api-key";
+    item.managed.as_mut().unwrap().base_url = url.into();
+    assert!(
+        prefs
+            .put_managed(item.clone(), String::new(), KeyChange::Replace(key))
+            .is_err()
+    );
+    assert!(
+        fetch_models(Tool::Codex, url, key, None, false, false, false)
+            .unwrap_err()
+            .contains("Confirm HTTP")
+    );
+    item.managed.as_mut().unwrap().allow_http = true;
+    assert!(
+        prefs
+            .put_managed(item, String::new(), KeyChange::Replace(key))
+            .unwrap()
+    );
+    let id = prefs.providers[0].id;
+    assert!(prefs.bind(project, Tool::Codex, Some(id)));
+    prefs.save(&file)?;
+    assert!(!fs::read_to_string(&file)?.contains(key));
+    let saved = Settings::load(&file)?;
+    let provider = saved
+        .provider(saved.project(project).unwrap(), Tool::Codex)
+        .unwrap();
+    assert!(provider.preview(&saved).unwrap().contains(url));
+    let mut env = HashMap::new();
+    LaunchProvider::capture(provider, &saved).prepare(Tool::Codex, &[], &mut env)?;
+    assert!(env.values().any(|v| v == key));
+    let mut changed = provider.managed.clone().unwrap();
+    changed.allow_http = false;
+    assert!(changed.unlock(Tool::Codex).is_err());
+    changed.allow_http = true;
+    changed.base_url = "http://other.invalid".into();
+    assert!(changed.unlock(Tool::Codex).is_err());
+    Ok(())
+}
+
+#[test]
+#[cfg(windows)]
 fn persisted_codex_uses_captured_snapshot_and_rejects_key_reuse_on_another_endpoint() {
     let folder = tempfile::tempdir().unwrap();
     let file = folder.path().join("workspace.json");
@@ -1253,6 +1301,7 @@ fn codex_reads_long_profile_through_conpty() -> anyhow::Result<()> {
     let saved = Settings::load(&file)?;
     let plan = LaunchProvider::capture(&saved.providers[0], &saved);
     let runtime = Runtime {
+        cmd_init: false,
         home: Some(dir.path().to_owned()),
         lang: Language::English,
         custom_shell: None,

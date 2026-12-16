@@ -12,7 +12,7 @@ pub(crate) mod cli_home;
 mod shells;
 mod tree;
 
-const VERSION: u8 = 8;
+const VERSION: u8 = 9;
 
 #[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Language {
@@ -147,6 +147,8 @@ pub struct Project {
     pub proxy: crate::connections::ProjectProxy,
     #[serde(default)]
     pub args: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub startup_cmd: String,
     #[serde(default)]
     pub env: String,
     pub codex: Option<u64>,
@@ -403,7 +405,7 @@ impl Settings {
         let mut state: Self = match format {
             1 => from_legacy(raw)?,
             2 => Self::from_grouped(raw)?,
-            3..=8 => serde_json::from_value(raw)?,
+            3..=9 => serde_json::from_value(raw)?,
             v => anyhow::bail!("workspace.json v{v}"),
         };
         state.version = VERSION;
@@ -479,6 +481,12 @@ impl Settings {
             );
             crate::terminal::validate_launch(&project.args, &project.env, self.lang)
                 .map_err(anyhow::Error::msg)?;
+            crate::terminal::startup::validate(&project.startup_cmd, self.lang)
+                .map_err(anyhow::Error::msg)?;
+            ensure!(
+                project.startup_cmd.is_empty() || (project.tool.is_none() && project.ssh.is_none()),
+                "Startup command requires a local shell project"
+            );
             for tool in [Tool::Codex, Tool::Claude] {
                 if project.provider(tool).is_some() {
                     ensure!(
@@ -678,6 +686,7 @@ impl Settings {
                 ssh: None,
                 proxy: Default::default(),
                 args: String::new(),
+                startup_cmd: String::new(),
                 env: String::new(),
                 codex: None,
                 claude: None,
@@ -1030,6 +1039,32 @@ mod tests {
     }
 
     #[test]
+    fn upgrade_v8_backs_up_before_persisting_shell_startup() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let file = tmp.path().join("workspace.json");
+        let mut state = Settings::default();
+        let project = state.select(tmp.path().to_owned());
+        let mut old = serde_json::to_value(state)?;
+        old["version"] = 8.into();
+        let original = serde_json::to_vec(&old)?;
+        fs::write(&file, &original)?;
+        let mut loaded = Settings::load(&file)?;
+        let item = loaded.project_mut(project).unwrap();
+        assert!(item.startup_cmd.is_empty());
+        item.startup_cmd = "echo ready && ^\necho done".into();
+        loaded.save(&file)?;
+        assert_eq!(fs::read(file.with_extension("v8.json"))?, original);
+        let mut saved = Settings::load(&file)?;
+        assert_eq!(
+            saved.project(project).unwrap().startup_cmd,
+            "echo ready && ^\necho done"
+        );
+        saved.project_mut(project).unwrap().tool = Some(Tool::Codex);
+        assert!(saved.validate().is_err());
+        Ok(())
+    }
+
+    #[test]
     fn same_folder_distinct_projects_keep_profiles_and_history_isolated() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut settings = Settings::default();
@@ -1081,7 +1116,7 @@ mod tests {
     fn damaged_and_future_settings_are_not_defaults() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let file = temp.path().join("state.json");
-        for bytes in ["{", r#"{"version":9}"#] {
+        for bytes in ["{", r#"{"version":10}"#] {
             fs::write(&file, bytes)?;
             assert!(Settings::load(&file).is_err());
             assert_eq!(fs::read_to_string(&file)?, bytes);

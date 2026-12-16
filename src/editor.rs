@@ -9,6 +9,7 @@ use crate::{
 use form::Picker;
 pub(crate) use form::tool_icon;
 use gpui::{ClipboardItem, Context, Keystroke, PathPromptOptions, ScrollHandle, prelude::*};
+use provider::code::Code;
 use std::{path::PathBuf, sync::Arc};
 
 enum Draft {
@@ -21,7 +22,9 @@ enum Draft {
 
 pub struct Editor {
     draft: Draft,
-    fields: [Line; 4],
+    fields: [Line; 3],
+    startup: Code,
+    environment: Code,
     index: usize,
     parent: Option<u64>,
     picker: Option<Picker>,
@@ -51,12 +54,9 @@ impl Editor {
             highlight: 0,
             menu_scroll: Default::default(),
             form_scroll: Default::default(),
-            fields: [
-                Line::from_text(name),
-                Line::default(),
-                Line::default(),
-                Line::default(),
-            ],
+            fields: [Line::from_text(name), Line::default(), Line::default()],
+            startup: Code::plain(""),
+            environment: Code::plain("{}"),
             index: 0,
             error: None,
             pending: None,
@@ -66,12 +66,30 @@ impl Editor {
     fn terminal(&self) -> bool {
         matches!(self.draft, Draft::New | Draft::Project { .. })
     }
+    fn startup_visible(&self) -> bool {
+        self.terminal() && self.tool.is_none() && self.ssh.is_none()
+    }
+    fn startup_cmd(&self) -> &str {
+        if self.startup_visible() {
+            self.startup.raw().trim()
+        } else {
+            ""
+        }
+    }
+    fn cli_args(&self) -> &str {
+        if self.tool.is_some() {
+            self.fields[2].query.trim()
+        } else {
+            ""
+        }
+    }
     fn focus(&mut self, index: usize) {
         self.index = index;
         self.picker = None;
         let row = match index {
             2 => 4,
-            3 if self.tool.is_some() => 6,
+            4 => 5,
+            3 if self.tool.is_some() || self.startup_visible() => 6,
             3 => 5,
             n => n,
         };
@@ -85,15 +103,10 @@ impl Editor {
             self.error = form.insert(text).err().map(str::to_owned);
             return;
         }
-        let max = [80, 2048, 2048, 8192][self.index];
-        if self.terminal() && self.index == 3 && text.contains(['\n', '\r']) {
-            if let Ok(json) = serde_json::from_str::<serde_json::Value>(text) {
-                self.fields[self.index].insert(&json.to_string(), max);
-            } else {
-                return;
-            }
-        } else {
-            self.fields[self.index].insert(text, max);
+        match self.index {
+            3 => self.environment.insert(text),
+            4 => self.startup.insert(text),
+            i => self.fields[i].insert(text, [80, 2048, 2048][i]),
         }
         self.error = None;
     }
@@ -155,7 +168,8 @@ impl Workspace {
             .or(item.tool.filter(|t| Tool::SHELLS.contains(t)));
         editor.fields[1] = Line::from_text(item.path.display().to_string());
         editor.fields[2] = Line::from_text(item.args.clone());
-        editor.fields[3] = Line::from_text(item.env.clone());
+        editor.startup = Code::plain(&item.startup_cmd);
+        editor.environment = Code::plain(if item.env.is_empty() { "{}" } else { &item.env });
         self.show_editor(editor, cx);
         if group {
             self.toggle_picker(Picker::Parent, cx);
@@ -260,8 +274,8 @@ impl Workspace {
 
     fn check_project(&mut self, mut editor: Editor, cx: &mut Context<Self>) {
         let path = PathBuf::from(editor.fields[1].query.trim());
-        let args = editor.fields[2].query.trim();
-        let env = editor.fields[3].query.trim();
+        let args = editor.cli_args();
+        let env = editor.environment.raw().trim();
         let invalid = if !path.is_absolute() {
             Some((
                 1,
@@ -273,6 +287,10 @@ impl Workspace {
             ))
         } else if let Err(err) = validate_launch(args, "", self.lang()) {
             Some((2, err))
+        } else if let Err(err) =
+            crate::terminal::startup::validate(editor.startup_cmd(), self.lang())
+        {
+            Some((4, err.into()))
         } else if let Err(err) = validate_launch("", env, self.lang()) {
             Some((3, err))
         } else {
@@ -350,6 +368,7 @@ impl Workspace {
                 ssh: None,
                 proxy: Default::default(),
                 args: String::new(),
+                startup_cmd: String::new(),
                 env: String::new(),
                 codex: None,
                 claude: None,
@@ -401,8 +420,9 @@ impl Workspace {
         item.ssh = editor.ssh.clone();
         item.proxy = editor.proxy;
         item.tool = editor.tool;
-        item.args = editor.fields[2].query.trim().to_owned();
-        item.env = editor.fields[3].query.trim().to_owned();
+        item.args = editor.cli_args().to_owned();
+        item.startup_cmd = editor.startup_cmd().to_owned();
+        item.env = editor.environment.raw().trim().to_owned();
         let id = item.id;
         if let Draft::Project {
             duplicate: false, ..
@@ -427,7 +447,7 @@ impl Workspace {
             self.prefs.projects.push(item);
             self.choose(id, cx);
             if matches!(editor.draft, Draft::New) {
-                self.launch(self.default_tool(), false, cx);
+                self.launch_project(cx);
             }
         }
         Ok(())
@@ -569,13 +589,28 @@ impl Workspace {
             return;
         };
         let terminal = editor.terminal();
-        let field = &mut editor.fields[editor.index];
+        if terminal && key.modifiers.control && name == "s" && editor.pending.is_none() {
+            self.submit_editor(cx);
+            return;
+        }
+        if editor.pending.is_none() {
+            let handled = match editor.index {
+                3 => editor.environment.key(key, cx),
+                4 => editor.startup.key(key, cx),
+                _ => false,
+            };
+            if handled {
+                editor.error = None;
+                return;
+            }
+        }
         match name {
             "escape" => self.reset_input(),
             _ if editor.pending.is_some() => return,
             "tab" => {
                 let indices: &[usize] = match editor.draft {
                     Draft::New | Draft::Project { .. } if editor.tool.is_some() => &[0, 1, 2, 3],
+                    Draft::New | Draft::Project { .. } if editor.startup_visible() => &[0, 1, 4, 3],
                     Draft::New | Draft::Project { .. } => &[0, 1, 3],
                     Draft::Folder(_) => &[0],
                     Draft::Reference { .. } => &[0, 1],
@@ -594,13 +629,15 @@ impl Workspace {
                 self.toggle_picker(Picker::Args, cx)
             }
             "f4" if terminal => self.toggle_picker(Picker::Shell, cx),
-            "a" if key.modifiers.control => field.all = true,
-            "c" if key.modifiers.control && field.all => {
-                cx.write_to_clipboard(ClipboardItem::new_string(field.query.clone()))
-            }
+            _ if editor.index >= 3 => return,
+            "a" if key.modifiers.control => editor.fields[editor.index].all = true,
+            "c" if key.modifiers.control && editor.fields[editor.index].all => cx
+                .write_to_clipboard(ClipboardItem::new_string(
+                    editor.fields[editor.index].query.clone(),
+                )),
             "v" if key.modifiers.control => self.paste(cx),
             _ => {
-                field.edit(name);
+                editor.fields[editor.index].edit(name);
                 editor.error = None;
             }
         }

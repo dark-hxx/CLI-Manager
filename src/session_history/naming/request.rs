@@ -76,7 +76,7 @@ pub(super) fn send(
     use serde_json::json;
     use zeroize::Zeroizing;
     let managed = p.managed.as_ref()?;
-    super::platform::validate_url(&managed.base_url).ok()?;
+    managed.check_endpoint().ok()?;
     let base = managed.base_url.trim_end_matches('/');
     let prompt = match config.prompt.trim() {
         "" => {

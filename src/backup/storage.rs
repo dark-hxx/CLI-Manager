@@ -160,7 +160,7 @@ mod tests {
         data.extend(platform::protect(&old).unwrap());
         fs::write(&file, data).unwrap();
         let restored = read(&file).unwrap();
-        assert_eq!(serde_json::to_value(&restored).unwrap()["version"], 8);
+        assert_eq!(serde_json::to_value(&restored).unwrap()["version"], 9);
         restored.validate().unwrap();
     }
 

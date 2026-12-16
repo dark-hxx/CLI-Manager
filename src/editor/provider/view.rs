@@ -1177,6 +1177,24 @@ impl Workspace {
             .gap(px(11.))
             .child(name_row)
             .child(endpoint)
+            .when(form.http_warning(), |el| {
+                el.child(
+                    row().id("allow-provider-http").cursor_pointer().gap(px(8.)).flex_none()
+                        .child(row().size(px(16.)).rounded_sm().border_1().border_color(rgb(p.accent))
+                            .when(form.allow_http, |b| b.bg(rgb(p.primary)).child(icon(CHECK, 13., p.on_primary))))
+                        .child(text(self.t(
+                            "允许此地址使用 HTTP（密钥与会话内容将以明文传输）",
+                            "Allow HTTP for this URL. API keys and messages will be sent unencrypted.",
+                        ), 12., p.accent).flex_1())
+                        .on_click(cx.listener(|ui, _, _, cx| {
+                            if let Some(Editor { draft: Draft::Managed(form), error, .. }) = &mut ui.editor {
+                                form.allow_http = !form.allow_http;
+                                *error = None;
+                                cx.notify();
+                            }
+                        }))
+                )
+            })
             .child(details)
             .child(
                 col()

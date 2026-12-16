@@ -9,7 +9,7 @@ use crate::{
     editor::provider::code::Code,
     find::Line,
     model::{Provider, Settings, Tool},
-    provider::{model_name, platform},
+    provider::model_name,
     workspace::Workspace,
 };
 use gpui::{Context, prelude::*};
@@ -65,9 +65,9 @@ fn provider(prefs: &Settings) -> Option<&Provider> {
 
 fn available(p: &Provider, prefs: &Settings) -> bool {
     matches!(p.tool, Tool::Claude | Tool::Codex)
-        && p.managed.as_ref().is_some_and(|m| {
-            m.active_key().is_some() && platform::validate_url(&m.base_url).is_ok()
-        })
+        && p.managed
+            .as_ref()
+            .is_some_and(|m| m.active_key().is_some() && m.check_endpoint().is_ok())
         && p.valid_for_storage(prefs)
 }
 

@@ -534,8 +534,8 @@ impl Workspace {
             let auto = setting(
                 self.t("自动恢复", "Restore automatically"),
                 self.t(
-                    "跳过询问，重新启动标签，包括其启动参数和 SSH 连接。",
-                    "Skip the prompt and relaunch tabs, including startup arguments and SSH connections.",
+                    "跳过询问，重新启动标签，包括启动命令、参数和 SSH 连接。",
+                    "Skip the prompt and relaunch tabs, including startup commands, arguments and SSH connections.",
                 ),
                 p,
             ).child(self.preference_switch("restore-tabs-auto", g.auto_restore_tabs, p, |ui, _| {

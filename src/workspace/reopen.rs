@@ -14,6 +14,8 @@ struct SavedTab {
     ssh: Option<String>,
     title: Option<String>,
     signature: Vec<u8>,
+    #[serde(default)]
+    run_startup: bool,
     source: Option<crate::subagents::Source>,
 }
 
@@ -41,6 +43,7 @@ pub(super) fn signature(
         &project.path,
         project.tool,
         &project.args,
+        &project.startup_cmd,
         &project.env,
         &project.ssh,
         prefs.connections.for_project(project.proxy),
@@ -106,6 +109,7 @@ impl Snapshot {
                     source,
                     title: tab.title.clone(),
                     signature: tab.signature.clone(),
+                    run_startup: tab.run_startup,
                 })
             })
             .collect();
@@ -170,7 +174,14 @@ impl Snapshot {
                 .and_then(|n| ui.prefs.connections.host(n))
                 .cloned();
             let resumed = saved.source.is_some();
-            let id = ui.insert_tab(saved.project, tool, host, saved.source, resumed);
+            let id = ui.insert_tab(
+                saved.project,
+                tool,
+                host,
+                saved.source,
+                resumed,
+                saved.run_startup,
+            );
             ui.tabs.last_mut().unwrap().title = saved.title;
             ui.layouts.entry(saved.project).or_default().activate(id);
             ids.insert(saved.id, id);
@@ -323,6 +334,7 @@ mod tests {
     fn tab(prefs: &Settings, project: u64) -> SavedTab {
         SavedTab {
             id: 4,
+            run_startup: false,
             project,
             tool: Some(Tool::Cmd),
             ssh: None,

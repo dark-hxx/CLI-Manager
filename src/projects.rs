@@ -136,7 +136,7 @@ impl Workspace {
         }
         for id in ids {
             self.prefs.last = Some(id);
-            self.launch(self.default_tool(), false, cx);
+            self.launch_project(cx);
         }
         if let Some(id) = self.project_id() {
             self.choose(id, cx);
@@ -164,7 +164,7 @@ impl Workspace {
         if let Some(tab) = existing {
             self.focus_tab(tab, cx);
         } else {
-            self.launch(self.default_tool(), false, cx);
+            self.launch_project(cx);
         }
     }
     fn project_action(&mut self, id: u64, action: Action, cx: &mut Context<Self>) {
@@ -269,7 +269,7 @@ impl Workspace {
             Action::Open => self.open_terminal(id, cx),
             Action::New => {
                 self.choose(id, cx);
-                self.launch(self.default_tool(), false, cx);
+                self.launch_project(cx);
             }
             Action::Down | Action::Right => {
                 self.choose(id, cx);

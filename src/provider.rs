@@ -27,6 +27,8 @@ use zeroize::Zeroizing;
 #[serde(default)]
 pub(crate) struct Managed {
     pub base_url: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub allow_http: bool,
     pub model: String,
     pub website: String,
     pub category: String,
@@ -82,13 +84,22 @@ impl Managed {
         !key.is_empty() && key.len() <= 8192 && key.bytes().all(|b| b.is_ascii_graphic())
     }
 
+    pub(crate) fn check_endpoint(&self) -> anyhow::Result<()> {
+        platform::validate_url(&self.base_url)?;
+        anyhow::ensure!(
+            self.allow_http || !platform::needs_http_consent(&self.base_url),
+            "HTTP not authorized"
+        );
+        Ok(())
+    }
+
     // 将工具和接收地址与密钥一同保护。即使有人直接修改 JSON，也不能把旧密钥发往新地址。
     fn seal(&self, tool: Tool, key: &str) -> anyhow::Result<Vec<u8>> {
         anyhow::ensure!(
             Self::valid_key(key) && !self.base_url.is_empty(),
             "Invalid key or endpoint"
         );
-        platform::validate_url(&self.base_url)?;
+        self.check_endpoint()?;
         let envelope = Zeroizing::new(format!("{}\n{}\n{}", tool.command(), self.base_url, key));
         platform::protect(&envelope)
     }
@@ -102,6 +113,7 @@ impl Managed {
     }
 
     fn open_key(&self, tool: Tool, data: &[u8]) -> anyhow::Result<Zeroizing<String>> {
+        self.check_endpoint()?;
         let plain = platform::unprotect(data)?;
         let prefix = format!("{}\n{}\n", tool.command(), self.base_url);
         let key = plain
@@ -119,11 +131,15 @@ pub(crate) fn fetch_models(
     original: Option<&Managed>,
     token: bool,
     full_url: bool,
+    allow_http: bool,
 ) -> Result<Vec<String>, String> {
     let url = base_url.trim();
     let draft = draft_key.trim();
     if platform::validate_url(url).is_err() {
-        return Err("请填写 HTTPS 或本机回环地址 / Invalid API URL".into());
+        return Err("请填写有效的 HTTP 或 HTTPS 地址 / Invalid API URL".into());
+    }
+    if !allow_http && platform::needs_http_consent(url) {
+        return Err("请先确认此地址允许明文 HTTP / Confirm HTTP for this endpoint".into());
     }
     let stored;
     let key = if !draft.is_empty() {

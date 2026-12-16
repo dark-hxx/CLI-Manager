@@ -144,6 +144,7 @@ pub(super) struct Form {
     tool: Tool,
     lang: Language,
     original_url: String,
+    allow_http: bool,
     selected_key: Option<u64>,
     key_menu: bool,
     auth_menu: bool,
@@ -232,6 +233,7 @@ impl Form {
             lang,
             fields,
             original_url: source.base_url.clone(),
+            allow_http: source.allow_http,
             selected_key: source.active_key().map(|k| k.id),
             key_menu: false,
             auth_menu: false,
@@ -323,7 +325,7 @@ impl Form {
                 0
             };
         let first = advanced + 4;
-        match self.active {
+        let row = match self.active {
             Field::Name => 0,
             Field::Url | Field::Model => 1,
             Field::Key => 4,
@@ -334,7 +336,8 @@ impl Form {
             Field::UserAgent => first + self.mapping_ids().count(),
             Field::Headers | Field::Body => first + self.mapping_ids().count() + 1,
             Field::Document | Field::Common => first + self.mapping_ids().count() + 2,
-        }
+        };
+        row + usize::from(row > 1 && self.http_warning())
     }
 
     fn visible(&self, field: Field) -> bool {
@@ -374,6 +377,7 @@ impl Form {
     fn managed(&self) -> Result<Managed, &'static str> {
         let mut data = Managed::new(self.tool);
         data.base_url = self.value(Field::Url);
+        data.allow_http = self.allow_http && self.http_warning();
         data.model = self.request_value(Field::Model);
         if self.tool == Tool::Claude {
             self.store_roles(&mut data);
@@ -442,6 +446,7 @@ impl Form {
         }
         if self.active == Field::Url {
             self.key = KeyInput::default();
+            self.allow_http = false;
         }
         if matches!(self.active, Field::Url | Field::Key) {
             self.replace_models(Vec::new());
@@ -514,8 +519,12 @@ impl Form {
             && self.get(Field::Url).trim() != self.original_url.trim()
             && self.key.value.is_empty()
     }
+    fn http_warning(&self) -> bool {
+        provider::platform::needs_http_consent(self.get(Field::Url).trim())
+    }
     fn can_fetch(&self) -> bool {
         !self.get(Field::Url).trim().is_empty()
+            && (self.allow_http || !self.http_warning())
             && !self.needs_new_key()
             && !self.remove_key
             && (self.key_count != 0 || !self.key.value.is_empty())
@@ -657,8 +666,17 @@ impl Workspace {
         cx.notify();
         let token = form.token;
         let full_url = form.full_url;
+        let allow_http = form.allow_http;
         let task = cx.background_spawn(async move {
-            provider::fetch_models(tool, &url, &key, original.as_ref(), token, full_url)
+            provider::fetch_models(
+                tool,
+                &url,
+                &key,
+                original.as_ref(),
+                token,
+                full_url,
+                allow_http,
+            )
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -876,6 +894,21 @@ mod tests {
         assert_eq!(f.models, ["GPT-A", "other"]);
         f.replace_models(Vec::new());
         assert_eq!(f.models, ["gpt-missing", "local"]);
+    }
+
+    #[test]
+    fn http_consent_expires_when_editing_the_endpoint() {
+        let mut f = form();
+        f.active = Field::Url;
+        f.insert("http://example.invalid:8080/v1").unwrap();
+        f.active = Field::Key;
+        f.insert("synthetic").unwrap();
+        assert!(f.http_warning() && !f.can_fetch());
+        f.allow_http = true;
+        assert!(f.can_fetch() && f.managed().unwrap().allow_http);
+        f.active = Field::Url;
+        f.insert("/changed").unwrap();
+        assert!(!f.allow_http && !f.can_fetch() && f.key.value.is_empty());
     }
 
     #[test]

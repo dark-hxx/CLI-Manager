@@ -301,6 +301,7 @@ mod tests {
         let saved = Settings::load(&config)?;
         let project = saved.project(1).unwrap();
         let runtime = Runtime {
+            cmd_init: false,
             agent_key: None,
             home: None,
             lang: Language::English,

@@ -8,6 +8,8 @@ use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Slot {
+    Startup,
+    Environment,
     HistoryPrompt,
     Common,
     Full,
@@ -36,6 +38,12 @@ pub(crate) struct Code {
     pub touched: bool,
 }
 impl Code {
+    pub(crate) fn plain(raw: &str) -> Self {
+        let mut code = Self::new(raw);
+        code.buffer.notes = true;
+        code
+    }
+
     pub fn new(raw: &str) -> Self {
         Self {
             buffer: Buffer::document(raw),
@@ -101,6 +109,26 @@ impl Code {
 
 impl Workspace {
     fn code_mut(&mut self, slot: Slot, activate: bool) -> Option<&mut Code> {
+        if matches!(slot, Slot::Startup | Slot::Environment) {
+            let e = self.editor.as_mut()?;
+            let startup = slot == Slot::Startup;
+            if !e.terminal() || e.pending.is_some() || (startup && !e.startup_visible()) {
+                return None;
+            }
+            let index = if startup { 4 } else { 3 };
+            if activate {
+                e.picker = None;
+                e.index = index;
+            }
+            if e.index != index {
+                return None;
+            }
+            return Some(if startup {
+                &mut e.startup
+            } else {
+                &mut e.environment
+            });
+        }
         if slot == Slot::HistoryPrompt {
             return self.history_prompt_mut(activate);
         }
@@ -132,7 +160,10 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Div {
         let b = &code.buffer;
-        let p = if matches!(slot, Slot::Notes | Slot::HistoryPrompt) {
+        let p = if matches!(
+            slot,
+            Slot::Notes | Slot::HistoryPrompt | Slot::Startup | Slot::Environment
+        ) {
             p
         } else {
             Theme {
@@ -150,7 +181,11 @@ impl Workspace {
             format!("code-{slot:?}"),
             b.lines.len(),
             cx.processor(move |ui, range: Range<usize>, _, cx| {
-                let current = if slot == Slot::HistoryPrompt {
+                let current = if slot == Slot::Startup {
+                    ui.editor.as_ref().map(|e| &e.startup)
+                } else if slot == Slot::Environment {
+                    ui.editor.as_ref().map(|e| &e.environment)
+                } else if slot == Slot::HistoryPrompt {
                     ui.history_prompt()
                 } else if let Some(field) = slot.field() {
                     ui.editor.as_ref().and_then(|e| match &e.draft {

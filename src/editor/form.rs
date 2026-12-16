@@ -1,4 +1,4 @@
-use super::{Draft, Editor, Line, Tool, Workspace};
+use super::{Draft, Editor, Line, Tool, Workspace, provider::code::Slot};
 use crate::{connections::ProjectProxy, style::*};
 use gpui::{
     Anchor, AnchoredPositionMode, Bounds, Context, Div, FontWeight, MouseButton, anchored,
@@ -105,6 +105,9 @@ impl Editor {
                 self.index = 1;
             }
             Value::Shell(tool) => self.shell = *tool,
+        }
+        if self.index == 4 && !self.startup_visible() {
+            self.index = 0;
         }
         self.picker = None;
         self.error = None;
@@ -479,7 +482,7 @@ impl Workspace {
         let field = |index: usize, hint: &'static str| {
             let focus = e.index == index && e.pending.is_none();
             let value = &e.fields[index];
-            let h = if index == 3 { 48. } else { 36. };
+            let h = 36.;
             row()
                 .id(("field", index))
                 .h(px(h))
@@ -633,9 +636,17 @@ impl Workspace {
                         )
                     })
                     .child(section("Shell", false).child(self.editor_pick(e, Picker::Shell, p, cx)))
+                    .when(e.startup_visible(), |el| {
+                        el.child(section(self.t("启动命令", "Startup command"), false)
+                            .child(self.code_box(Slot::Startup, &e.startup, e.index == 4, 78., p, cx))
+                            .child(text(self.t(
+                                "仅启动此项目时执行，多行会合并为一条命令。留空只打开 Shell。",
+                                "Runs at project launch. Lines are joined. Leave empty for a plain shell.",
+                            ), 11.5, p.muted)))
+                    })
                     .child(
                         section(self.t("环境变量（JSON）", "Environment (JSON)"), false)
-                            .child(row().child(field(3, "{}")))
+                            .child(self.code_box(Slot::Environment, &e.environment, e.index == 3, 78., p, cx))
                             .child(text(
                                 self.t(
                                     "配置以明文保存在本机，请勿填写密钥或密码。",
@@ -764,6 +775,26 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn startup_is_multiline_and_exclusive_with_cli_or_ssh() {
+        let mut editor = Editor::new(Draft::New, String::new(), None, None);
+        editor.focus(4);
+        editor.insert("conda activate qa && ^\r\n python main.py");
+        assert_eq!(
+            editor.startup_cmd(),
+            "conda activate qa && ^\n python main.py"
+        );
+        editor.select(&Value::Cli(Some(Tool::Codex)));
+        assert!(editor.startup_cmd().is_empty());
+        assert_ne!(editor.index, 4);
+        editor.fields[2] = Line::from_text("--version".into());
+        assert_eq!(editor.cli_args(), "--version");
+        editor.select(&Value::Cli(None));
+        assert!(editor.cli_args().is_empty());
+        assert!(!editor.startup_cmd().is_empty());
+        editor.select(&Value::Connection(Some("remote".into())));
+        assert!(editor.startup_cmd().is_empty());
+    }
     #[test]
     fn cli_changes_do_not_reuse_arguments_or_change_shell() {
         let mut editor = Editor::new(Draft::New, String::new(), Some(2), None);

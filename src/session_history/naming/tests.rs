@@ -83,10 +83,9 @@ fn title_post_uses_bound_provider_and_only_selected_input() -> anyhow::Result<()
         managed.base_url = base.clone();
         managed
             .keys
-            .push(ProviderKey::first(platform::protect(&format!(
-                "{}\n{base}\ndummy-token",
-                tool.command()
-            ))?));
+            .push(ProviderKey::first(crate::provider::platform::protect(
+                &format!("{}\n{base}\ndummy-token", tool.command()),
+            )?));
         let p = Provider {
             id: 1,
             tool,
