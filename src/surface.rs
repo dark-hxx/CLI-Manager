@@ -1,3 +1,5 @@
+pub(crate) mod scrollbar;
+
 use crate::{
     settings::terminal::TerminalPalette,
     terminal::{self, Session, Size},
@@ -146,8 +148,6 @@ fn terminal_presets_respect_truecolor_and_program_overrides() {
 struct Frame {
     spans: Vec<Span>,
     cursor: Option<(usize, usize, CursorShape)>,
-    offset: usize,
-    history: usize,
 }
 
 impl Frame {
@@ -230,12 +230,7 @@ impl Frame {
                 flags,
             });
         }
-        Self {
-            spans,
-            cursor,
-            offset: content.display_offset,
-            history: term.history_size(),
-        }
+        Self { spans, cursor }
     }
 
     fn paint(self, geo: Geometry, preedit: &str, focused: bool, window: &mut Window, cx: &mut App) {
@@ -278,19 +273,6 @@ impl Frame {
                     .text_system()
                     .shape_line(span.text.into(), px(geo.font), &[run], force);
             let _ = line.paint(origin, h, TextAlign::Left, None, window, cx);
-        }
-        if self.offset > 0 && self.history > 0 {
-            let track = f32::from(geo.bounds.size.height);
-            let ratio = geo.size.rows as f32 / (self.history + geo.size.rows as usize) as f32;
-            let height = (track * ratio).max(12.);
-            let y = (track - height) * (1. - self.offset as f32 / self.history as f32);
-            window.paint_quad(fill(
-                Bounds::new(
-                    point(geo.bounds.right() - px(3.), geo.bounds.top() + px(y)),
-                    size(px(3.), px(height)),
-                ),
-                rgb(0x66839e),
-            ));
         }
         if focused && let Some((col, row, shape)) = self.cursor {
             let pos = geo.pos(col, row);
@@ -355,7 +337,9 @@ impl Workspace {
             String::new()
         };
         div()
+            .relative()
             .size_full()
+            .pr(px(scrollbar::WIDTH))
             .overflow_hidden()
             .cursor_text()
             .on_mouse_down(
@@ -470,5 +454,6 @@ impl Workspace {
                 )
                 .size_full(),
             )
+            .children(self.terminal_scrollbar(id, cx))
     }
 }

@@ -96,7 +96,7 @@ impl Workspace {
                             )
                             .absolute()
                             .top(px(4.))
-                            .right(px(1.))
+                            .right(px(crate::surface::scrollbar::WIDTH + 2.))
                             .size(px(31.))
                             .border_1()
                             .border_color(rgb(p.line))
