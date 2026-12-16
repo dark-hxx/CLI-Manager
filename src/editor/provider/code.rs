@@ -48,8 +48,7 @@ impl Code {
     }
     pub fn insert(&mut self, s: &str) {
         let b = &mut self.buffer;
-        self.error = s.len().saturating_add(b.text.len() - b.selection().len()) > 32768
-            || b.edit(s).is_err();
+        self.error = b.edit(s).is_err();
         self.touched |= !self.error;
         b.reveal_in(&self.scroll);
     }
@@ -251,8 +250,8 @@ impl Workspace {
             .when(code.error, |el| {
                 el.child(text(
                     self.t(
-                        "未插入：请检查大小、行长和控制字符",
-                        "Not inserted: check size, line length and control characters",
+                        "未插入：文档超过 512 KiB 或含无效控制字符",
+                        "Not inserted: document exceeds 512 KiB or contains control characters",
                     ),
                     12.,
                     p.red,

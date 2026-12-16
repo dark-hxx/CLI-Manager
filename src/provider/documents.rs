@@ -1,13 +1,15 @@
 use super::{Language, Managed, Settings, Tool, codex, config::extras};
 use serde_json::{Value, json};
 
-fn protected(raw: &str) -> bool {
+pub(super) fn protected(raw: &str) -> bool {
     let lower = raw.to_ascii_lowercase();
     [
         "bearer ",
         "-----begin private key",
-        "access_token",
-        "refresh_token",
+        "access_token=",
+        "access_token =",
+        "refresh_token=",
+        "refresh_token =",
         "api_key=",
         "api_key =",
     ]

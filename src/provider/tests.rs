@@ -54,27 +54,15 @@ fn managed_codex_defaults_to_cli_manager_identity_and_projects_the_selected_tabl
     let cfg = m
         .effective(Tool::Codex, item.id, common, prefs.lang)
         .unwrap();
-    let preview: toml::Table = toml::from_str(&cfg.preview().unwrap()).unwrap();
-    let args = launch::codex_args(&cfg.root).unwrap();
-    let cli: toml::Table = toml::from_str(
-        &args
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|a| a[1].as_str())
-            .collect::<Vec<_>>()
-            .join("\n"),
-    )
-    .unwrap();
-    assert_eq!(preview, cli);
+    let cli: toml::Table = toml::from_str(&cfg.preview().unwrap()).unwrap();
     assert_eq!(cli["model_provider"].as_str(), Some("team-a_2"));
     assert_eq!(cli["model_providers"].as_table().unwrap().len(), 1);
     assert_eq!(cli["model"].as_str(), Some("mapped-v1"));
     assert_eq!(cli["model_reasoning_effort"].as_str(), Some("xhigh"));
     assert_eq!(cli["features"]["fast_mode"].as_bool(), Some(true));
-    assert!(
-        args.iter()
-            .any(|s| s == "features.api_key_model_discovery=true")
+    assert_eq!(
+        cli["features"]["api_key_model_discovery"].as_bool(),
+        Some(true)
     );
     let table = &cli["model_providers"]["team-a_2"];
     assert_eq!(table["name"].as_str(), Some("Team"));
@@ -140,7 +128,7 @@ fn codex_uses_only_the_selected_table_and_scopes_fallback_keys_by_catalog_id() {
 }
 
 #[test]
-fn codex_documents_cannot_redirect_keys_or_enable_unrelated_features() {
+fn codex_documents_cannot_redirect_keys_or_use_invalid_managed_fields() {
     let prefs = Settings::default();
     let mut item = record(Tool::Codex);
     for doc in [
@@ -160,9 +148,7 @@ fn codex_documents_cannot_redirect_keys_or_enable_unrelated_features() {
         "[model_providers.custom]\nenv_key='NAME=VALUE_API_KEY'",
         "[model_providers.custom]\nexperimental_bearer_token='fake'",
         "[model_providers.custom]\nhttp_headers={Authorization='fake'}",
-        "[features]\nhooks=true",
         "[features]\nfast_mode='true'",
-        "approvals_reviewer='guardian_subagent'",
     ] {
         item.managed.as_mut().unwrap().document = doc.into();
         assert!(item.preview(&prefs).is_err(), "{doc}");
@@ -227,9 +213,8 @@ fn codex_uses_explicit_then_document_then_shared_model_with_one_mapping() {
         assert_eq!(m.document, raw);
         assert_eq!(config.root["model_verbosity"], "low");
         assert_eq!(config.root["model_reasoning_effort"], "high");
-        let args = launch::codex_args(&config.root).unwrap();
-        assert!(args.contains(&format!("model='{expected}'")));
-        assert_eq!(args.iter().filter(|s| s.starts_with("model=")).count(), 1);
+        let snapshot: toml::Table = toml::from_str(&config.preview().unwrap()).unwrap();
+        assert_eq!(snapshot["model"].as_str(), Some(expected));
     }
     item.managed.as_mut().unwrap().document.clear();
     assert_eq!(item.effective_models(&prefs), ["shared"]);
@@ -320,7 +305,7 @@ fn claude_roles_round_trip_and_reach_both_settings_and_child_environment() {
     assert!(!config.contains("test-placeholder") && !config.contains("old"));
     let launch = LaunchProvider::capture(item, &prefs);
     let mut env = HashMap::new();
-    let prepared = launch.prepare(Tool::Claude, &mut vec![], &mut env).unwrap();
+    let prepared = launch.prepare(Tool::Claude, &[], &mut env).unwrap();
     assert_eq!(env["CLAUDE_CODE_SUBAGENT_MODEL"], "delegate[1M]");
     assert_eq!(env["ANTHROPIC_DEFAULT_FABLE_MODEL_NAME"], "显示名称");
     assert_eq!(
@@ -328,11 +313,7 @@ fn claude_roles_round_trip_and_reach_both_settings_and_child_environment() {
         config
     );
     let mut conflict = HashMap::from([("claude_code_subagent_model".into(), "old".into())]);
-    assert!(
-        launch
-            .prepare(Tool::Claude, &mut vec![], &mut conflict)
-            .is_err()
-    );
+    assert!(launch.prepare(Tool::Claude, &[], &mut conflict).is_err());
 }
 
 #[test]
@@ -537,7 +518,7 @@ fn persisted_codex_uses_captured_snapshot_and_rejects_key_reuse_on_another_endpo
     );
     assert!(
         LaunchProvider::capture(&update, &prefs)
-            .prepare(Tool::Codex, &mut vec![], &mut HashMap::new())
+            .prepare(Tool::Codex, &[], &mut HashMap::new())
             .is_err()
     );
     assert!(
@@ -557,21 +538,20 @@ fn persisted_codex_uses_captured_snapshot_and_rejects_key_reuse_on_another_endpo
             "local-placeholder-b",
         ),
     ] {
-        let mut args = vec![];
+        let args = vec![];
         let mut env = HashMap::new();
-        let prepared = plan.prepare(Tool::Codex, &mut args, &mut env).unwrap();
-        assert!(prepared.target.is_none());
+        let mut prepared = plan.prepare(Tool::Codex, &args, &mut env).unwrap();
+        let dir = folder.path().join(".codex");
+        fs::create_dir_all(&dir).unwrap();
+        prepared
+            .materialize(Some(folder.path()), folder.path(), prefs.lang)
+            .unwrap();
         assert!(!args.join("").contains(expected));
-        let toml = args
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|a| {
-                assert_eq!(a[0], "-c");
-                a[1].clone()
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
+        let path = dir.join(format!("{}.config.toml", prepared.target.as_ref().unwrap()));
+        let toml = fs::read_to_string(&path).unwrap();
+        assert!(!toml.contains(expected));
+        drop(prepared);
+        assert!(!path.exists());
         let parsed: toml::Table = toml::from_str(&toml).unwrap();
         assert_eq!(parsed["model_provider"].as_str(), Some("custom"));
         let endpoint = &parsed["model_providers"]["custom"];
@@ -590,16 +570,12 @@ fn persisted_codex_uses_captured_snapshot_and_rejects_key_reuse_on_another_endpo
             Some("desktop")
         );
         assert!(
-            plan.prepare(Tool::Claude, &mut vec![], &mut HashMap::new())
+            plan.prepare(Tool::Claude, &[], &mut HashMap::new())
                 .is_err()
         );
         assert!(
-            plan.prepare(
-                Tool::Codex,
-                &mut vec!["--model=other".into()],
-                &mut HashMap::new()
-            )
-            .is_err()
+            plan.prepare(Tool::Codex, &["--model=other".into()], &mut HashMap::new())
+                .is_err()
         );
     }
     let remove = prefs.providers[0].clone();
@@ -648,7 +624,7 @@ fn claude_settings_never_contain_key_and_expire_with_process() {
     assert_eq!(prefs.providers.len(), 1);
     let mut env = HashMap::new();
     let plan = LaunchProvider::capture(&prefs.providers[0], &prefs);
-    let prepared = plan.prepare(Tool::Claude, &mut vec![], &mut env).unwrap();
+    let prepared = plan.prepare(Tool::Claude, &[], &mut env).unwrap();
     let path = prepared.target.clone().unwrap();
     let body = fs::read_to_string(&path).unwrap();
     assert!(!body.contains(key));
@@ -733,9 +709,9 @@ fn v6_key_migrates_without_resealing_and_switches_only_future_launches() -> anyh
         assert_eq!(keys[0].label, "QA");
         assert!(keys[0].active && keys[1].sealed == ciphertext);
         for (launch, expected) in [(initial, first_value), (capture(&restored), second_value)] {
-            let mut args = vec![];
+            let args = vec![];
             let mut env = HashMap::new();
-            let plan = launch.prepare(tool, &mut args, &mut env)?;
+            let plan = launch.prepare(tool, &args, &mut env)?;
             let var = if tool == Tool::Codex {
                 "FARDOCK_PROVIDER_0000000000000001_API_KEY"
             } else {
@@ -906,7 +882,12 @@ fn layer_previews_filter_comments_and_keep_common_separate_from_overrides() {
         item.preview_layer(&prefs, Layer::Common).unwrap().text
     );
     item.managed.as_mut().unwrap().document = "unsupported=true".into();
-    assert!(item.preview_layer(&prefs, Layer::Provider).is_err());
+    assert!(
+        item.preview_layer(&prefs, Layer::Provider)
+            .unwrap()
+            .text
+            .contains("unsupported")
+    );
 }
 
 #[test]
@@ -964,17 +945,6 @@ env_key = "STUDIO_API_KEY"
             .legacy_storage
     );
     assert!(actual.get("disable_response_storage").is_none());
-    let args = super::launch::codex_args(&actual).unwrap();
-    assert!(
-        !args
-            .iter()
-            .any(|arg| arg.contains("disable_response_storage"))
-    );
-    assert!(args.iter().any(|v| v == "model_context_window=272000"));
-    assert!(
-        args.iter()
-            .any(|v| v == "model_auto_compact_token_limit=272000")
-    );
     for invalid in [
         "bad [",
         "# sk-qa-secret\nmodel='gpt-test'",
@@ -1040,12 +1010,18 @@ fn editing_one_key_or_auth_does_not_activate_it_or_rewrite_other_documents() {
     assert_eq!(m.document, "model_provider='team'");
     assert!(m.source(tool, "", true).contains("***"));
     loaded.change_key(id, KeyAction::Activate(2)).unwrap();
-    let mut args = vec![];
+    let args = vec![];
     let mut env = HashMap::new();
     LaunchProvider::capture(&loaded.providers[0], &loaded)
-        .prepare(tool, &mut args, &mut env)
+        .prepare(tool, &args, &mut env)
         .unwrap();
-    assert!(args.iter().any(|a| a == "model_reasoning_effort='high'"));
+    assert!(args.is_empty());
+    assert!(
+        loaded.providers[0]
+            .preview(&loaded)
+            .unwrap()
+            .contains("model_reasoning_effort = \"high\"")
+    );
     assert!(env.values().any(|v| v == "replacement-placeholder"));
     assert!(!args.join(" ").contains("placeholder"));
 }
@@ -1065,13 +1041,17 @@ fn claude_full_document_round_trip_token_and_request_url() {
         .edit_document(Tool::Claude, 1, &prefs, false, raw)
         .unwrap();
     prefs
-        .put_managed(item, String::new(), KeyChange::Replace("local-test"))
+        .put_managed(
+            item,
+            r#"{"permissions":{"allow":["Read"]},"future":{"list":[1,2]}}"#.into(),
+            KeyChange::Replace("local-test"),
+        )
         .unwrap();
     let loaded = Settings::from_bytes(&serde_json::to_vec(&prefs).unwrap()).unwrap();
     let item = &loaded.providers[0];
     let mut env = HashMap::new();
     let plan = LaunchProvider::capture(item, &loaded)
-        .prepare(Tool::Claude, &mut vec![], &mut env)
+        .prepare(Tool::Claude, &[], &mut env)
         .unwrap();
     assert_eq!(env["ANTHROPIC_AUTH_TOKEN"], "local-test");
     assert_eq!(env["ANTHROPIC_API_KEY"], "");
@@ -1079,6 +1059,10 @@ fn claude_full_document_round_trip_token_and_request_url() {
     assert_eq!(env["ANTHROPIC_MODEL"], "unit");
     assert_eq!(env["ANTHROPIC_DEFAULT_OPUS_MODEL_NAME"], "测试");
     assert_eq!(env["MAX_THINKING_TOKENS"], "4096");
+    let settings: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(plan.target.as_ref().unwrap()).unwrap()).unwrap();
+    assert_eq!(settings["permissions"]["allow"][0], "Read");
+    assert_eq!(settings["future"]["list"][1], 2);
     assert!(
         !fs::read_to_string(plan.target.unwrap())
             .unwrap()
@@ -1104,4 +1088,202 @@ fn unsupported_body_cannot_be_silently_persisted() {
             );
         }
     }
+}
+
+fn long_codex_source() -> String {
+    let mut doc = r#"# 原文与层级必须保留
+model_provider = "studio"
+model = "gpt-5"
+model_context_window = 272000
+model_auto_compact_token_limit = 220000
+[model_providers.studio]
+wire_api = "responses"
+env_key = "STUDIO_API_KEY"
+request_max_retries = 3
+[profiles.work]
+model = "local"
+[projects.'C:\sample']
+trust_level = "trusted"
+[features]
+future_option = true
+[tui]
+status_line = ["model-name"]
+[mcp_servers.chrome-mcp-server]
+command = "example-only"
+args = ["--test", "hello world"]
+enabled = false
+[mcp_servers.chrome-mcp-server.tools.chrome_navigate]
+approval_mode = "approve"
+[mcp_servers.chrome-mcp-server.tools.get_token]
+approval_mode = "prompt"
+[future]
+items = ["A","B"]
+[[future.rules]]
+key = "keep"
+"#
+    .to_owned();
+    for i in 0..500 {
+        doc.push_str(&format!(
+            "[mcp_servers.chrome-mcp-server.tools.example_{i}]\napproval_mode = \"approve\"\n"
+        ));
+    }
+    doc
+}
+
+#[test]
+fn original_mcp_document_round_trip() -> anyhow::Result<()> {
+    let mut prefs = Settings::default();
+    let mut item = record(Tool::Codex);
+    let doc = long_codex_source();
+    assert!(doc.len() > 32768);
+    let m = item.managed.as_mut().unwrap();
+    let mut editor = crate::editor::provider::code::Code::new("");
+    editor.insert(&doc.replace('\n', "\r\n"));
+    assert!(!editor.error);
+    *m = m
+        .edit_document(item.tool, 1, &prefs, false, editor.raw())
+        .unwrap();
+    editor.buffer.select_all();
+    editor.insert(&"x".repeat(DOCUMENT_BYTES + 1));
+    assert!(editor.error);
+    assert_eq!(editor.raw(), doc);
+    let common = "[future]\nshared=true\nitems=['old']\n[mcp_servers.chrome-mcp-server]\nstartup_timeout_sec=50";
+    prefs
+        .put_managed(item, common.into(), KeyChange::Keep)
+        .unwrap();
+    let folder = tempfile::tempdir()?;
+    let file = folder.path().join("workspace.json");
+    prefs.save(&file)?;
+    let loaded = Settings::load(&file)?;
+    let item = &loaded.providers[0];
+    assert_eq!(
+        item.preview_layer(&loaded, Layer::Source).unwrap().text,
+        doc
+    );
+    let actual: toml::Table = toml::from_str(&item.preview(&loaded).unwrap()).unwrap();
+    assert_eq!(actual["future"]["items"].as_array().unwrap().len(), 2);
+    assert_eq!(actual["future"]["shared"].as_bool(), Some(true));
+    assert_eq!(actual["future"]["rules"][0]["key"].as_str(), Some("keep"));
+    assert_eq!(actual["profiles"]["work"]["model"].as_str(), Some("local"));
+    let server = &actual["mcp_servers"]["chrome-mcp-server"];
+    assert_eq!(server["startup_timeout_sec"].as_integer(), Some(50));
+    assert_eq!(
+        server["tools"]["chrome_navigate"]["approval_mode"].as_str(),
+        Some("approve")
+    );
+    assert_eq!(
+        server["tools"]["example_499"]["approval_mode"].as_str(),
+        Some("approve")
+    );
+    assert!(actual.get("projects").is_none());
+    assert!(actual.get("tui").is_none());
+    Ok(())
+}
+
+#[test]
+fn nested_credentials_or_invalid_syntax_leave_source_intact() {
+    let mut prefs = Settings::default();
+    let source = "[hooks.state]\nsaved=true\n[hooks.definitions]\ncustom=1\n[notice]\nhello=true\n";
+    prefs.update_common(Tool::Codex, source.into()).unwrap();
+    for invalid in [
+        "[[future.rules]]\napi_key='private-example'",
+        "[mcp_servers.local.env]\nSERVICE_TOKEN='private-example'",
+        "[mcp_servers.local.http_headers]\nAuthorization='private-example'",
+        "# sk-private-example\n[future]",
+        "bad = [",
+    ] {
+        let error = prefs
+            .update_common(Tool::Codex, invalid.into())
+            .unwrap_err();
+        assert!(!error.contains("private-example"));
+        assert_eq!(prefs.common(Tool::Codex), source);
+    }
+    let preview = record(Tool::Codex).preview(&prefs).unwrap();
+    let effective: toml::Table = toml::from_str(&preview).unwrap();
+    assert!(!effective.contains_key("notice"));
+    assert!(effective["hooks"].get("state").is_none());
+    assert_eq!(
+        effective["hooks"]["definitions"]["custom"].as_integer(),
+        Some(1)
+    );
+}
+
+#[test]
+fn claude_config_keeps_custom_settings_without_overriding_launch_environment() {
+    let mut prefs = Settings::default();
+    for invalid in [
+        r#"{"env":{"HOME":"tmp"}}"#,
+        r#"{"env":{"ANTHROPIC_AUTH_TOKEN":"test"}}"#,
+        r#"{"env":{"EXAMPLE":"first","Example":"second"}}"#,
+    ] {
+        assert!(prefs.update_common(Tool::Claude, invalid.into()).is_err());
+    }
+    let common = r#"{"env":{"EXAMPLE":"common"}}"#;
+    prefs.update_common(Tool::Claude, common.into()).unwrap();
+    let mut item = record(Tool::Claude);
+    item.managed.as_mut().unwrap().document = r#"{"env":{"Example":"duplicate"}}"#.into();
+    assert!(item.preview(&prefs).is_err());
+    item.managed.as_mut().unwrap().document = r#"{"env":{"EXAMPLE":"custom"}}"#.into();
+    let actual: serde_json::Value = serde_json::from_str(&item.preview(&prefs).unwrap()).unwrap();
+    assert_eq!(actual["env"]["EXAMPLE"], "custom");
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires a local Codex with profile-file support"]
+fn codex_reads_long_profile_through_conpty() -> anyhow::Result<()> {
+    use crate::terminal::{Runtime, Session};
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir()?;
+    let home = dir.path().join(".codex");
+    let project = dir.path().join("project");
+    fs::create_dir(&home)?;
+    fs::create_dir(&project)?;
+    let base = "[tui]\nstatus_line = ['current-dir']\n";
+    fs::write(home.join("config.toml"), base)?;
+    let mut prefs = Settings::default();
+    let mut item = record(Tool::Codex);
+    item.managed.as_mut().unwrap().document = long_codex_source();
+    prefs
+        .put_managed(item, String::new(), KeyChange::Replace("test-only"))
+        .unwrap();
+    let file = dir.path().join("workspace.json");
+    prefs.save(&file)?;
+    let saved = Settings::load(&file)?;
+    let plan = LaunchProvider::capture(&saved.providers[0], &saved);
+    let runtime = Runtime {
+        home: Some(dir.path().to_owned()),
+        lang: Language::English,
+        custom_shell: None,
+        agent_key: None,
+        connections: Default::default(),
+        history: 1000,
+        status: None,
+    };
+    let (session, _) = Session::spawn_project(
+        &project,
+        Tool::Codex,
+        Some(plan),
+        "mcp get chrome-mcp-server --json",
+        "",
+        runtime,
+    )?;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !session.done() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let output = session.text();
+    assert_eq!(session.code(), Some(0), "{output}");
+    assert!(
+        output.contains("example-only") && output.contains("hello world"),
+        "{output}"
+    );
+    assert_eq!(fs::read_to_string(home.join("config.toml"))?, base);
+    assert!(
+        !fs::read_dir(home)?
+            .flatten()
+            .any(|f| f.file_name().to_string_lossy().starts_with("fardock-"))
+    );
+    Ok(())
 }

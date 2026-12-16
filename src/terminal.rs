@@ -25,7 +25,7 @@ use std::{
 mod launcher;
 mod options;
 pub(crate) use launcher::{check_shell_file, valid_shell_path, validate_target};
-pub(crate) use options::{parse_env, safe_argument, validate_launch};
+pub(crate) use options::{parse_env, reserved as reserved_env, safe_argument, validate_launch};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Size {
@@ -249,11 +249,11 @@ impl Session {
             return Self::start_with_snapshot(path, shell, env, None, runtime.history);
         }
         let mut plan = provider
-            .map(|p| p.prepare(tool, &mut args, &mut env))
+            .map(|p| p.prepare(tool, &args, &mut env))
             .transpose()?
             .unwrap_or_default();
-        plan.check_native(runtime.home.as_deref(), path, runtime.lang)?;
         runtime.configure(tool, &mut args, &mut env)?;
+        plan.materialize(runtime.home.as_deref(), path, runtime.lang)?;
         if tool == Tool::Claude
             && let Some(layout) = runtime.status.as_deref()
         {
@@ -413,7 +413,7 @@ impl Session {
     }
 
     #[cfg(test)]
-    fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         let term = self.term.lock();
         term.bounds_to_string(
             Point::new(term.topmost_line(), Column(0)),

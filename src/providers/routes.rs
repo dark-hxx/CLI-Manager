@@ -303,7 +303,7 @@ fn launched_profile_is_stable_when_workspace_default_or_override_changes() -> an
     assert_eq!(route(&stored), Some(b));
     assert!(stored.remove_provider(a));
     assert_eq!(
-        prev.prepare(Tool::Codex, &mut vec![], &mut Default::default())?
+        prev.prepare(Tool::Codex, &[], &mut Default::default())?
             .target
             .as_deref(),
         Some("studio")

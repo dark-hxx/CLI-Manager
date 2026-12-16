@@ -18,6 +18,7 @@ pub(super) struct Document {
     pub code: Code,
     leave: Option<Leave>,
     pending: Option<Provider>,
+    validation: std::cell::RefCell<Option<(String, Option<String>)>>,
 }
 impl Document {
     pub fn editable(&self) -> bool {
@@ -64,6 +65,7 @@ impl Workspace {
             code: Code::new(&raw),
             leave: None,
             pending: None,
+            validation: Default::default(),
         });
     }
     pub(super) fn leave_document(&mut self, action: Leave, cx: &mut Context<Self>) -> bool {
@@ -190,7 +192,12 @@ impl Workspace {
         };
         let dirty = d.code.buffer.dirty();
         let error = if dirty {
-            self.patch_document(item, d).err()
+            // 滚动和光标闪烁时不重复解析大型 MCP 文档。保存仍以当时的供应商和通用配置重新校验。
+            let mut last = d.validation.borrow_mut();
+            if last.as_ref().is_none_or(|(raw, _)| raw != d.code.raw()) {
+                *last = Some((d.code.raw().to_owned(), self.patch_document(item, d).err()));
+            }
+            last.as_ref().and_then(|(_, error)| error.clone())
         } else {
             None
         };
@@ -241,8 +248,8 @@ impl Workspace {
             )
         } else {
             self.t(
-                "只保存当前供应商的文档，不修改 CLI Home。变更地址请使用编辑表单，密钥单独管理。",
-                "Saves this provider document only, not CLI Home. Change endpoints in Edit and credentials in API keys.",
+                "只保存到当前供应商。仅粘贴可信配置，CLI 可能执行 MCP 或 Hook 命令。地址和密钥请单独编辑。",
+                "Saved to this provider only. Use trusted settings: the CLI can run MCP or hook commands. Edit endpoints and keys separately.",
             )
         };
         card(p)

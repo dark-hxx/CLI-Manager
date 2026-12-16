@@ -459,7 +459,7 @@ fn verified_codex_resume_reuses_only_the_thread_id_and_provider_table_key() -> a
         assert_eq!(build(Some(&mut legacy))?, format!("resume {sid}"));
         assert_eq!(
             legacy
-                .prepare(tool, &mut vec![], &mut Default::default())?
+                .prepare(tool, &[], &mut Default::default())?
                 .target
                 .as_deref(),
             Some("work")
@@ -471,19 +471,26 @@ fn verified_codex_resume_reuses_only_the_thread_id_and_provider_table_key() -> a
             assert!(command.is_err());
             continue;
         }
-        let mut args: Vec<_> = command?.split_whitespace().map(str::to_string).collect();
+        let args: Vec<_> = command?.split_whitespace().map(str::to_string).collect();
         let mut env = std::collections::HashMap::new();
-        plan.prepare(tool, &mut args, &mut env)?;
-        assert_eq!(&args[args.len() - 2..], ["resume", sid]);
-        assert!(args.contains(&format!("model_provider='{expected}'")));
-        let tables: Vec<_> = args
-            .iter()
-            .filter(|a| a.starts_with("model_providers."))
-            .collect();
+        let mut prepared = plan.prepare(tool, &args, &mut env)?;
+        prepared.materialize(Some(home), &cwd, Language::English)?;
+        assert_eq!(args, ["resume", sid]);
+        let path = home
+            .join(".codex")
+            .join(format!("{}.config.toml", prepared.target.unwrap()));
+        let raw = std::fs::read_to_string(path)?;
+        assert!(!raw.contains("qa-only") && !raw.contains("untrusted"));
+        let doc: toml::Table = toml::from_str(&raw)?;
+        assert_eq!(doc["model_provider"].as_str(), Some(expected));
+        let tables = doc["model_providers"].as_table().unwrap();
         assert_eq!(tables.len(), 1);
-        assert!(tables[0].starts_with(&format!("model_providers.{expected}=")));
-        assert!(tables[0].contains(endpoint) && tables[0].contains("X-Client='desktop'"));
-        assert!(tables[0].contains("env_key='TEAM_API_KEY'"));
+        assert_eq!(tables[expected]["base_url"].as_str(), Some(endpoint));
+        assert_eq!(
+            tables[expected]["http_headers"]["X-Client"].as_str(),
+            Some("desktop")
+        );
+        assert_eq!(tables[expected]["env_key"].as_str(), Some("TEAM_API_KEY"));
         assert_eq!(env["TEAM_API_KEY"], "qa-only");
         assert!(
             !args

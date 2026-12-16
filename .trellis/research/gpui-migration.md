@@ -2,6 +2,8 @@
 
 ## 当前结论
 
+**2026-12-16 · 原生供应商配置**：CLI-Manager 的 `service/runtime.rs::materialize_codex_profile` 复用 `service/global/materialize.rs::materialize_codex_config`；9115a5e5 与 ffa4989f 区分来源设置和目标 Home 的本地状态。旧 FarDock 将原生文档缩成模型选项，再按 Windows 命令行规则拒绝整份文档，合法的 MCP 工具表甚至无法保存。当前按[启动约定](../spec/backend/terminal-contracts.md)区分源文档、合并结果和进程临时文件；不使用真实全局配置作为写入目标。见[验证](../../verification.md)。
+
 **2026-12-15 · TEMP / 状态栏与 Hook 复核**：对照原版 StatuslineSettingsPage、AgyStatuslineEditor、statusline/agy、HookSettingsPage、hooks/settings 和 hook-schema。状态栏有三种目标；[用户级应用](../../src/settings/native/config.rs)与启动覆盖分离，目标是本机或所选 WSL。六种 Hook 的接收开关不是安装状态；新增四种只跟随 FarDock 直启的任务，不能据此推断可读取子代理转录或外部事件。[实测及差异](../../verification.md)。
 
 **2026-12-15 · TEMP / 工作区与集成**：对照 CLI-Manager `local-master` befe1c59 的 HookSettingsPage、StatuslineSettingsPage、CodexStatuslineEditor、SidebarSettingsPage、TerminalStatusBarSettingsPage、settingsStore 和提交 05592075、15cdd4dc、723fe38b、7171b51c、6106b0cb。原版有本地差异，未控制原版窗口。以下为本轮增量，[实窗与边界](../../verification.md)优先于旧版本清单。

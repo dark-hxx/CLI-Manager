@@ -13,6 +13,10 @@ mod records;
 pub(crate) use deploy::Issue as ConfigIssue;
 pub use local::Library;
 
+pub(crate) fn lock_cli_directory(path: &Path) -> Result<Vec<std::fs::File>, ConfigIssue> {
+    deploy::lock_root(path, false)
+}
+
 // 复用投放清单的目录锁与独占写回；调用方只允许固定的本机 CLI 配置文件名。
 pub(crate) fn inspect_cli_config(path: &Path) -> Result<Option<Vec<u8>>, ConfigIssue> {
     let _parents = deploy::lock_root(&native::lock_anchor(path)?, false)?;

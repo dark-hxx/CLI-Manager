@@ -1,3 +1,10 @@
+# 原生供应商长文档 · TEMP · 2026-12-16
+
+- **复现与对照**：原 `allowed_field` 会拒绝合法的 `[mcp_servers.chrome-mcp-server.tools.chrome_navigate]`，编辑器还限 32 KiB，`codex_args` 又要求整份配置能通过 Windows 命令行。对照[原版生成与 Home 隔离逻辑](.trellis/research/gpui-migration.md)，改成分层合并与独立 profile。
+- **Windows 实窗**：仅扩展屏，临时 GPUI 测试入口调用实际设置页、供应商详情、编辑器和 Ctrl+S 处理器，不操作系统剪贴板。首次测试夹具协议误填 `openai_responses` 导致无可编辑项，改成原生 `responses` 后复测。无效 TOML 未覆盖原件；随后保存 38,595 字节含 500 个附加工具的合成文档，关闭详情再打开，回显及 workspace.json 与输入一致。另测从磁盘重新加载、CRLF、超过 512 KiB 拒绝且原内容不变、嵌套凭据拦截、通用配置合并与 Claude JSON 快照。
+- **实际消费**：独立 Home、合成密钥、本机 Codex 0.178.0。经 `Session::spawn_project` 和 ConPTY 运行 `mcp get`，读回禁用的合成 MCP 命令与数组，未执行 MCP 服务；原 config.toml 字节不变，退出后临时 profile 已清理。另用临时回环测试入口执行 `codex exec --ephemeral`，本机 /v1/responses 收到预期模型、测试认证、自定义头与测试输入，CLI 返回 0。
+- **检查**：`cargo fmt --all -- --check`、`cargo check --workspace`、`cargo test --workspace -- --include-ignored`（311 项，含需要本机 Codex 的测试）、`cargo clippy --workspace --all-targets` 和开发构建通过。未测试真实 MCP 授权弹窗、线上服务、Claude 实机、旧版 Codex 或强制结束后的清理。仍为 v8，回退请恢复[旧工作区副本](README.md#本地数据与卸载)。
+
 # 供应商文档与表单 · TEMP · 2026-12-16
 
 - **实窗**：Windows 扩展屏，独立 FARDOCK_HOME、CODEX_HOME 与 CLAUDE_CONFIG_DIR，合成供应商、非生产密钥。核对[表单](docs/provider-form-dev.png)和[完整配置](docs/provider-document-dev.png)。实测编辑 TOML 注释、无效输入定位与禁用保存、切换文件与关闭时继续编辑/放弃、保存 auth_mode、改通用开关、返回实时差异、退出重开及切换活动密钥，读取工作区核对。Claude 新建表单保存完整 /v1/messages 地址、认证选择及自动生成的 JSON。修复取消后实时差异一直加载的问题。

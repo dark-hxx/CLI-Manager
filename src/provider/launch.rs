@@ -1,4 +1,4 @@
-//! 每次启动固定一次供应商选择。只向实际目标子进程提供运行配置，不改写 CLI Home。
+//! 每次启动固定一次供应商选择。只向实际目标子进程提供运行配置，不覆盖 CLI Home 现有配置。
 use super::{Language, Provider, Settings, Tool, codex};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
@@ -16,79 +16,57 @@ pub(crate) struct LaunchProvider {
 pub(crate) struct Prepared {
     pub target: Option<String>,
     pub snapshot: Option<NamedTempFile>,
-    codex_id: Option<String>,
+    codex_profile: Option<(String, String)>,
 }
 
 impl Prepared {
-    pub(crate) fn check_native(
-        &self,
+    // 等 CLI Home 和续聊身份确定后再生成本次启动的专属文件。
+    pub(crate) fn materialize(
+        &mut self,
         home: Option<&std::path::Path>,
         project: &std::path::Path,
         lang: Language,
     ) -> Result<()> {
-        if let Some(id) = &self.codex_id {
-            codex::check_native(id, home, project, lang)?;
+        let Some((id, body)) = self.codex_profile.take() else {
+            return Ok(());
+        };
+        codex::check_native(&id, home, project, lang)?;
+        let error = lang.t(
+            "无法创建临时 Codex 配置，请检查 CLI Home 目录和写入权限",
+            "Cannot create a temporary Codex profile; check CLI Home and permissions",
+        );
+        let dir = crate::model::cli_home::config_dir(Tool::Codex, home).context(error)?;
+        // 首次安装时默认 ~/.codex 可能不存在。用户手选的目录消失则不得自行重建。
+        if home.is_none()
+            && std::env::var_os("CODEX_HOME").is_none()
+            && !dir.try_exists().context(error)?
+            && let Err(e) = std::fs::create_dir(&dir)
+            && e.kind() != std::io::ErrorKind::AlreadyExists
+        {
+            return Err(e).context(error);
         }
+        let _guards =
+            crate::extensions::lock_cli_directory(&dir).map_err(|_| anyhow::anyhow!(error))?;
+        // 并发启动不能覆盖同一供应商的旧快照。Session 持有文件直到 PTY 退出。
+        let suffix = ".config.toml";
+        let mut snapshot = tempfile::Builder::new()
+            .prefix("fardock-")
+            .rand_bytes(16)
+            .suffix(suffix)
+            .tempfile_in(&dir)
+            .context(error)?;
+        snapshot.write_all(body.as_bytes()).context(error)?;
+        snapshot.flush().context(error)?;
+        let name = snapshot
+            .path()
+            .file_name()
+            .and_then(|s| s.to_str())
+            .and_then(|s| s.strip_suffix(suffix))
+            .context(error)?;
+        self.target = Some(name.into());
+        self.snapshot = Some(snapshot);
         Ok(())
     }
-}
-
-// 为 Codex CLI 的 -c 构造 TOML 字面量，不做命令行插值，也不在 argv 中放密钥。
-fn literal(value: &Value) -> Result<String> {
-    match value {
-        Value::String(s) => {
-            ensure!(
-                !s.contains('\'') && crate::terminal::safe_argument(s),
-                "Unsupported setting"
-            );
-            Ok(format!("'{s}'"))
-        }
-        Value::Bool(_) | Value::Number(_) => Ok(value.to_string()),
-        Value::Object(obj) => {
-            let items = obj
-                .iter()
-                .map(|(name, v)| {
-                    ensure!(
-                        name.bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)),
-                        "Invalid setting"
-                    );
-                    Ok(format!("{name}={}", literal(v)?))
-                })
-                .collect::<Result<Vec<_>>>()?;
-            Ok(format!("{{{}}}", items.join(", ")))
-        }
-        _ => bail!("Invalid setting"),
-    }
-}
-
-pub(super) fn codex_args(root: &Value) -> Result<Vec<String>> {
-    let mut args = Vec::new();
-    for (name, v) in root.as_object().context("Invalid provider")? {
-        if matches!(name.as_str(), "tui" | "features" | "model_providers") {
-            for (key, option) in v.as_object().context("Invalid settings table")? {
-                if name == "model_providers" {
-                    ensure!(
-                        codex::valid_id(key) && root["model_provider"] == *key,
-                        "Invalid Codex provider ID"
-                    );
-                }
-                args.push("-c".into());
-                args.push(format!("{name}.{key}={}", literal(option)?));
-            }
-            continue;
-        }
-        args.push("-c".into());
-        args.push(format!("{name}={}", literal(v)?));
-    }
-    ensure!(
-        args.iter()
-            .map(|s| s.encode_utf16().count() + 3)
-            .sum::<usize>()
-            < 7600,
-        "Configuration too large"
-    );
-    Ok(args)
 }
 
 fn check_options(tool: Tool, args: &[String], env: &HashMap<String, String>) -> Result<()> {
@@ -165,7 +143,7 @@ impl LaunchProvider {
     pub(crate) fn prepare(
         &self,
         tool: Tool,
-        args: &mut Vec<String>,
+        args: &[String],
         env: &mut HashMap<String, String>,
     ) -> Result<Prepared> {
         ensure!(tool == self.item.tool, "Provider CLI mismatch");
@@ -216,8 +194,8 @@ impl LaunchProvider {
                         "Conflicting provider key variable"
                     )
                 );
-                plan.codex_id = Some(id.to_owned());
-                args.splice(..0, codex_args(&config.root)?);
+                plan.codex_profile =
+                    Some((id.to_owned(), config.preview().map_err(anyhow::Error::msg)?));
                 env.insert(env_key.into(), key.to_string());
             }
             Tool::Claude => {
@@ -231,6 +209,13 @@ impl LaunchProvider {
                 plan.target = Some(path.to_string());
                 plan.snapshot = Some(settings);
                 for (k, v) in config.root["env"].as_object().context("Invalid settings")? {
+                    ensure!(
+                        !env.keys().any(|key| key.eq_ignore_ascii_case(k)),
+                        self.lang.t(
+                            "项目与供应商设置了同名环境变量",
+                            "Conflicting project and provider environment variables"
+                        )
+                    );
                     env.insert(
                         k.to_owned(),
                         v.as_str().context("Invalid setting")?.to_string(),

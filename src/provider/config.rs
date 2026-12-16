@@ -44,7 +44,7 @@ pub(crate) fn model_name(value: &str) -> bool {
             .all(|c| c.is_alphanumeric() || "-_./:+@[]".contains(c))
 }
 
-fn public_header(name: &str, value: &str) -> bool {
+pub(super) fn public_header(name: &str, value: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     !name.is_empty()
         && name.len() <= 128
@@ -78,90 +78,6 @@ fn public_header(name: &str, value: &str) -> bool {
         && value.bytes().all(|c| c.is_ascii_graphic() || c == b' ')
 }
 
-// 额外设置只接受非敏感的模型和交互参数，不能由配置文档另设端点、认证、命令或 Hook。
-fn allowed_field(tool: Tool, key: &str, value: &Value) -> bool {
-    match (tool, key) {
-        (Tool::Codex, "model_provider") => value.as_str().is_some_and(codex::valid_id),
-        (Tool::Codex, "model_providers") => codex::valid_table(value),
-        (Tool::Codex, "approvals_reviewer") => value == "user",
-        (Tool::Codex, "features") => value.as_object().is_some_and(|obj| {
-            obj.iter().all(|(k, v)| {
-                matches!(
-                    k.as_str(),
-                    "fast_mode" | "enable_request_compression" | "api_key_model_discovery"
-                ) && v.is_boolean()
-            })
-        }),
-        (Tool::Claude | Tool::Codex, "model") => value.as_str().is_some_and(model_name),
-        (
-            Tool::Codex,
-            "model_reasoning_effort"
-            | "model_reasoning_summary"
-            | "model_verbosity"
-            | "personality"
-            | "service_tier",
-        )
-        | (Tool::Claude, "effortLevel" | "language" | "outputStyle") => {
-            value.as_str().is_some_and(|s| {
-                !s.is_empty()
-                    && s.len() <= 80
-                    && s.chars().all(|c| c.is_alphanumeric() || " _-".contains(c))
-            })
-        }
-        (
-            Tool::Codex,
-            "model_context_window" | "model_auto_compact_token_limit" | "tool_output_token_limit",
-        )
-        | (Tool::Claude, "cleanupPeriodDays") => value.as_u64().is_some_and(|v| v > 0),
-        (
-            Tool::Codex,
-            "disable_response_storage"
-            | "show_raw_agent_reasoning"
-            | "hide_agent_reasoning"
-            | "check_for_update_on_startup",
-        )
-        | (
-            Tool::Claude,
-            "alwaysThinkingEnabled" | "showTurnDuration" | "spinnerTipsEnabled" | "fastMode",
-        ) => value.is_boolean(),
-        (Tool::Codex, "tui") => value.as_object().is_some_and(|obj| {
-            obj.iter().all(|(k, v)| {
-                matches!(k.as_str(), "animations" | "notifications" | "show_tooltips")
-                    && v.is_boolean()
-            })
-        }),
-        (Tool::Claude, "api_format") => value == "anthropic",
-        (Tool::Claude, "env") => value.as_object().is_some_and(|obj| {
-            obj.iter().all(|(k, v)| {
-                if ClaudeRole::ALL
-                    .iter()
-                    .any(|role| role.label_key().as_ref() == Some(k))
-                {
-                    return v.as_str().is_some_and(|s| {
-                        !s.trim().is_empty() && s.len() <= 512 && !s.chars().any(char::is_control)
-                    });
-                }
-                if k == "ANTHROPIC_BASE_URL" {
-                    return v
-                        .as_str()
-                        .is_some_and(|u| platform::validate_url(u).is_ok());
-                }
-                matches!(
-                    k.as_str(),
-                    "ANTHROPIC_MODEL"
-                        | "ANTHROPIC_DEFAULT_OPUS_MODEL"
-                        | "ANTHROPIC_DEFAULT_SONNET_MODEL"
-                        | "ANTHROPIC_DEFAULT_HAIKU_MODEL"
-                        | "ANTHROPIC_DEFAULT_FABLE_MODEL"
-                        | "CLAUDE_CODE_SUBAGENT_MODEL"
-                        | "MAX_THINKING_TOKENS"
-                ) && v.as_str().is_some_and(model_name)
-            })
-        }),
-        _ => false,
-    }
-}
-
 pub(super) fn toml_model(raw: &str) -> Option<String> {
     let doc: toml::Table = toml::from_str(raw).ok()?;
     doc.get("model")?
@@ -171,6 +87,14 @@ pub(super) fn toml_model(raw: &str) -> Option<String> {
 }
 
 pub(super) fn extras(raw: &str, tool: Tool, lang: Language) -> Result<Value, String> {
+    if raw.len() > super::DOCUMENT_BYTES {
+        return Err(lang
+            .t(
+                "单份配置文档不能超过 512 KiB",
+                "Configuration document exceeds 512 KiB",
+            )
+            .into());
+    }
     if raw.trim().is_empty() {
         return Ok(json!({}));
     }
@@ -203,27 +127,12 @@ pub(super) fn extras(raw: &str, tool: Tool, lang: Language) -> Result<Value, Str
             )
             .into());
     };
-    if tool == Tool::Codex
-        && !value["model_provider"].is_null()
-        && !value["model_provider"]
-            .as_str()
-            .is_some_and(codex::valid_id)
-    {
+    super::policy::validate(&value, tool, lang)?;
+    if super::documents::protected(raw) {
         return Err(lang
             .t(
-                "model_provider 须为非内置 ID，仅支持 1–64 位字母、数字、下划线或短横线",
-                "Use a non-built-in model_provider (1–64 ASCII letters, digits, _ or -)",
-            )
-            .into());
-    }
-    if !value
-        .as_object()
-        .is_some_and(|obj| obj.iter().all(|(k, v)| allowed_field(tool, k, v)))
-    {
-        return Err(lang
-            .t(
-                "额外配置包含不支持的字段或值；请只填写非敏感的模型和交互设置",
-                "Unsupported setting. Use only supported non-secret model and UI options.",
+                "配置或注释含疑似凭据，请移除后再保存",
+                "Remove possible credentials from settings and comments",
             )
             .into());
     }
@@ -434,8 +343,6 @@ impl Managed {
                 .into());
         }
         if [
-            common,
-            &self.document,
             &self.headers,
             &self.body,
             &self.mapping,
@@ -521,6 +428,9 @@ impl Managed {
         let mut sources =
             (tool == Tool::Codex).then(|| codex::Sources::new(&root, &document, lang));
         merge(&mut root, document);
+        if tool == Tool::Codex {
+            super::policy::remove_home_state(&mut root);
+        }
         // 仅投影到生效配置，不重写用户的 TOML，也不将映射目标二次映射。
         let fallback;
         let selected = if tool == Tool::Claude && self.model.is_empty() {
@@ -551,13 +461,6 @@ impl Managed {
                 }
                 root["model"] = json!(model);
                 codex::project(&mut root, provider_id, base_url, headers, lang)?;
-                // 同样的参数必须能通过 Windows 的 .exe 和 npm .cmd 启动路径。
-                super::launch::codex_args(&root).map_err(|_| {
-                    lang.t(
-                        "配置过长或包含 Windows 命令行不支持的字符",
-                        "Configuration too large or unsupported characters for Windows",
-                    )
-                })?;
             }
             Tool::Claude => {
                 if let Some(obj) = root.as_object_mut() {
@@ -591,6 +494,18 @@ impl Managed {
                 }
                 root["model"] = json!(model);
                 merge(&mut root, json!({"env":env}));
+                let mut names = HashSet::new();
+                if root["env"].as_object().is_some_and(|env| {
+                    env.keys()
+                        .any(|key| !names.insert(key.to_ascii_uppercase()))
+                }) {
+                    return Err(lang
+                        .t(
+                            "合并后存在重复环境变量",
+                            "Duplicate environment variable after merge",
+                        )
+                        .into());
+                }
             }
             _ => return Err("Unsupported CLI".into()),
         }

@@ -74,7 +74,9 @@ impl Workspace {
         if !self.preedit.is_empty() {
             return;
         }
-        if let Some(draft) = &mut self.catalog.common {
+        if let Some(draft) = &mut self.catalog.common
+            && !draft.code.error
+        {
             draft.error = self
                 .prefs
                 .check_common(draft.tool, draft.code.raw(), None)
@@ -91,7 +93,7 @@ impl Workspace {
         let Some(draft) = &mut self.catalog.common else {
             return;
         };
-        if draft.tool != self.provider_tool || draft.discard || !draft.dirty() {
+        if draft.tool != self.provider_tool || draft.discard || draft.code.error || !draft.dirty() {
             return;
         }
         if let Err(error) = self
@@ -146,6 +148,7 @@ impl Workspace {
     pub(super) fn common_panel(&self, tool: Tool, p: Theme, cx: &Context<Self>) -> Div {
         let draft = self.catalog.common.as_ref();
         let dirty = draft.is_some_and(Draft::dirty);
+        let can_save = draft.is_some_and(|d| dirty && !d.code.error);
         let codex = tool == Tool::Codex;
         let save_label = if dirty {
             self.t("保存", "Save")
@@ -236,8 +239,8 @@ impl Workspace {
                         .text_size(px(13.))
                         .child(icon(CHECK, 14., p.on_primary))
                         .child(save_label)
-                        .when(!dirty, |el| el.opacity(0.45).cursor_default())
-                        .when(dirty, |el| {
+                        .when(!can_save, |el| el.opacity(0.45).cursor_default())
+                        .when(can_save, |el| {
                             el.tooltip(p.tip(
                                 self.t("保存通用配置  Ctrl+S", "Save common settings  Ctrl+S"),
                             ))
@@ -264,8 +267,8 @@ impl Workspace {
             .iter()
             .filter(|item| item.tool == tool && item.managed.as_ref().is_some_and(|m| m.use_common))
             .count();
-        let info = self.t("专属配置优先。可粘贴多行，清空后保存即移除，请勿填写凭据。",
-            "Provider settings override these. Paste multiple lines or save empty to clear. No credentials.");
+        let info = self.t("专属配置优先，清空保存即移除。只用可信配置，勿填凭据；CLI 可能执行命令。",
+            "Provider overrides win. Clear to remove. Trusted settings only: CLI may run commands. No secrets.");
         panel
             .flex_1()
             .min_h_0()
@@ -316,7 +319,7 @@ fn standalone_settings_validate_before_replacing_and_roundtrip() -> anyhow::Resu
     prefs.update_common(Tool::Codex, toml.into()).unwrap();
     assert!(
         prefs
-            .update_common(Tool::Codex, "unsupported=1".into())
+            .update_common(Tool::Codex, "broken = [".into())
             .is_err()
     );
     assert!(prefs.update_common(Tool::Claude, toml.into()).is_err());

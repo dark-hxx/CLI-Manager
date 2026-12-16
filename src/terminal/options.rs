@@ -97,7 +97,7 @@ pub(super) fn parse_args(raw: &str, lang: Language) -> Result<Vec<String>, Strin
     Ok(args)
 }
 
-fn reserved(key: &str) -> bool {
+pub(crate) fn reserved(key: &str) -> bool {
     matches!(
         key,
         "PATH"

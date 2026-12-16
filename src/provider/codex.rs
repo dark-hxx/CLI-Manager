@@ -110,7 +110,18 @@ pub(super) fn valid_table(value: &Value) -> bool {
                         .as_str()
                         .is_some_and(|s| super::platform::validate_url(s).is_ok()),
                     "env_key" => value.as_str().is_some_and(valid_key_name),
-                    _ => false,
+                    "auth"
+                    | "aws"
+                    | "experimental_bearer_token"
+                    | "env_http_headers"
+                    | "query_params" => false,
+                    "http_headers" => value.as_object().is_some_and(|map| {
+                        map.iter().all(|(name, v)| {
+                            v.as_str()
+                                .is_some_and(|v| super::config::public_header(name, v))
+                        })
+                    }),
+                    _ => true,
                 })
             })
     })
@@ -185,14 +196,22 @@ pub(super) fn project(
         native["model_catalog_url"] = json!(catalog);
     }
     if !headers.is_empty() {
-        native["http_headers"] = json!(headers);
+        let mut custom = native["http_headers"]
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        for (name, value) in headers {
+            custom.retain(|k, _| !k.eq_ignore_ascii_case(&name));
+            custom.insert(name, json!(value));
+        }
+        native["http_headers"] = Value::Object(custom);
     }
     root["model_provider"] = json!(id);
     root["model_providers"] = json!({(id):native});
     Ok(())
 }
 
-// -c 覆盖 base_url 但不会清除旧的 Header、认证和查询参数。只读检查本机同名表，
+// profile 覆盖 base_url 但不会清除旧的 Header、认证和查询参数。只读检查本机同名表，
 // 不将原生配置的凭据带到本次绑定的地址，也不在错误里回显配置。
 pub(super) fn check_native(
     id: &str,

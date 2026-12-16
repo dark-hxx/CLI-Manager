@@ -1,6 +1,8 @@
 //! 供应商目录与项目绑定分开保存；旧版本的本地配置引用不隐式转成托管配置。
 mod codex;
 mod config;
+mod policy;
+pub(crate) use policy::DOCUMENT_BYTES;
 mod documents;
 pub(crate) use config::{Layer, model_name};
 mod roles;

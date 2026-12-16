@@ -351,7 +351,7 @@ impl Buffer {
         let mut next = self.text.clone();
         next.replace_range(range.clone(), &inserted);
         if self.memory {
-            if next.len() > 32768
+            if next.len() > MAX_BYTES
                 || next
                     .chars()
                     .any(|c| c.is_control() && !matches!(c, '\t' | '\n'))
