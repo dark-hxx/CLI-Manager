@@ -44,6 +44,8 @@ LangString Unsupported ${LANG_ENGLISH} "This package requires 64-bit Windows."
 LangString Unsupported ${LANG_SIMPCHINESE} "此安装包需要 64 位 Windows。"
 LangString Conflict ${LANG_ENGLISH} "Unsafe or unrelated installation folder, data folder or shortcut. Use an empty, local folder without links."
 LangString Conflict ${LANG_SIMPCHINESE} "安装目录、数据目录或快捷方式不安全或不属于当前安装。请使用不含链接的本地空目录。"
+LangString OtherFile ${LANG_ENGLISH} "The selected folder contains an unrelated item: $2. Choose a separate FarDock folder. FarDock installers can stay in it."
+LangString OtherFile ${LANG_SIMPCHINESE} "所选目录中还有其他文件或文件夹：$2。请选择 FarDock 专用目录，FarDock 安装包可以留在里面。"
 LangString Busy ${LANG_ENGLISH} "Cannot replace FarDock. Close the running application and try again."
 LangString Busy ${LANG_SIMPCHINESE} "无法更新 FarDock 文件，请退出应用后重试。"
 
@@ -151,9 +153,38 @@ FunctionEnd
 !insertmacro DirectoryChecks ""
 !insertmacro DirectoryChecks "un."
 
+; $2 is the entry name. Keep the running installer (even if renamed) and
+; versioned FarDock packages. None of these files are installed or removed.
+Function CheckSetupFile
+  System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR\$2") i.r0'
+  IntOp $0 $0 & 0x410
+  IntCmp $0 0 +1 reject reject
+  StrCmp $2 "fardock.exe" reject
+  StrCmp $2 "uninstall.exe" reject
+  StrCmp $2 "THIRD-PARTY-NOTICES.txt" reject
+  StrCmp "$INSTDIR\$2" "$EXEPATH" accept
+  StrCpy $0 $2 8
+  StrCmp $0 "FarDock_" 0 reject
+  StrCpy $0 $2 "" -10
+  StrCmp $0 "-setup.exe" 0 reject
+  ${GetFileVersion} "$INSTDIR\$2" $0
+  IfErrors reject
+  ; VIProductVersion adds a fourth component to the three-part package version.
+  StrCpy $3 $0 "" -2
+  StrCmp $3 ".0" 0 reject
+  StrCpy $0 $0 -2
+  StrCmp $2 "FarDock_$0_x64-setup.exe" accept
+  StrCmp $2 "FarDock_$0_x64-dev-setup.exe" accept
+  reject:
+  SetErrors
+  Return
+  accept:
+  ClearErrors
+FunctionEnd
+
 ; A fresh install can reuse a retained data folder, not an unrelated project.
 ; Before removing the marker, the same check protects any undeleted children.
-!macro CheckContents DIR ALLOWED FAILURE
+!macro CheckContents DIR ALLOWED ALLOW_SETUP FAILURE
   ClearErrors
   FindFirst $1 $2 "${DIR}\*.*"
   IfErrors ${FAILURE}
@@ -162,8 +193,16 @@ FunctionEnd
     StrCmp $2 "." contents_next
     StrCmp $2 ".." contents_next
     StrCmpS $2 "${ALLOWED}" contents_next
-    FindClose $1
-    Goto ${FAILURE}
+    !if ${ALLOW_SETUP} == 1
+      Call CheckSetupFile
+      IfErrors 0 contents_next
+      FindClose $1
+      MessageBox MB_ICONSTOP|MB_OK "$(OtherFile)" /SD IDOK
+      Abort
+    !else
+      FindClose $1
+      Goto ${FAILURE}
+    !endif
     contents_next:
     FindNext $1 $2
     Goto contents_loop
@@ -198,7 +237,7 @@ Section
   Call CheckInstallationPath
   IfErrors conflict
   StrCmp $ExistingDir "" 0 upgrade
-  !insertmacro CheckContents "$INSTDIR" "data" conflict
+  !insertmacro CheckContents "$INSTDIR" "data" 1 conflict
   Goto data
   upgrade:
   ; Upgrades must not redirect writes through a replaced program or shortcut.
@@ -306,7 +345,7 @@ Function un.FinishDataRemoval
   IfErrors retained
   Call un.CheckDataOwner
   IfErrors retained
-  !insertmacro CheckContents "$INSTDIR\data" "${MARKER}" retained
+  !insertmacro CheckContents "$INSTDIR\data" "${MARKER}" 0 retained
   Delete "$INSTDIR\data\${MARKER}"
   RMDir "$INSTDIR\data"
   IfErrors retained
