@@ -23,6 +23,8 @@ use std::{
 };
 
 mod launcher;
+mod mouse;
+pub(crate) use mouse::Mouse;
 mod options;
 pub(crate) mod startup;
 #[cfg(windows)]
@@ -145,6 +147,7 @@ impl EventListener for Bridge {
 }
 
 pub struct Session {
+    pointer: mouse::Pointer,
     pub(crate) codex_profile: Option<std::path::PathBuf>,
     pub(crate) id: uuid::Uuid,
     pub(crate) cwd: std::path::PathBuf,
@@ -388,6 +391,7 @@ impl Session {
         });
         Ok((
             Self {
+                pointer: Default::default(),
                 id: uuid::Uuid::new_v4(),
                 codex_profile: None,
                 cwd: path.to_owned(),

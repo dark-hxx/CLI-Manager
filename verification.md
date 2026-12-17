@@ -1,3 +1,9 @@
+# 终端鼠标 · TEMP · 2026-12-17 · Windows x64
+
+- 对照 CLI-Manager 的 TerminalMouseInteraction、useXTermController 和提交 18974c85。FarDock 原来左键只进入选区，Codex 0.178.0 实际开启了 MOUSE_MOTION 与 SGR_MOUSE，现由对应会话上报网格坐标，不匹配输出文案。
+- 左侧扩展屏，真实 GPUI 窗口和本机 Codex，隔离 Home 与合成历史。测试目录过长导致 Codex 守护进程套接字无法创建，改用 `--no-daemon resume`。在终端网格派发鼠标移动、按下和松开，验证 previous messages 展开、Show details → Hide details → Show details、5 tool calls 展开五条再收起，Shift 拖选可读取文字。未调用真实 MCP 服务或提交模型请求。
+- fmt、check、Clippy、开发构建通过；工作区 412 通过，3 个依赖本机 Codex 的用例默认跳过。测试覆盖模式开关、按下与释放、移动级别、坐标边界、滚轮编码、CMD 与回滚选区。未实测远程终端、跨屏拖动及每种 TUI 的滚轮速度。
+
 # Codex 运行时 Hook 检查 · TEMP · 2026-12-17 · Windows x64
 
 - 修复前，托管 Codex 刚启动即检查可复现 I/O 错误，仅等 TUI 就绪后检查有时不复现。独立 ConPTY 用例复现写句柄导致的 Windows 共享冲突。改为启动前释放写句柄，保留临时路径到 PTY 结束，不放宽配置读写保护。
