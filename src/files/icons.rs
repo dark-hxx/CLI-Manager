@@ -28,11 +28,10 @@ fn git_label(mark: &'static str) -> (&'static str, &'static str, &'static str) {
 pub(crate) fn git_badge(mark: &'static str, ui: &Workspace, p: Theme) -> impl IntoElement + use<> {
     let (label, zh, en) = git_label(mark);
     let color = match mark {
-        "?" => 0xa9b1d6,
-        "A" => 0x35c46b,
-        "D" => 0xf7768e,
-        "U" => 0xdb4b4b,
-        _ => 0x4f8cff,
+        "?" => p.sub,
+        "A" => p.green,
+        "D" | "U" => p.red,
+        _ => p.blue,
     };
     row()
         .id("file-git-mark")

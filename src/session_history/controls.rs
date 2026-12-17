@@ -273,15 +273,16 @@ impl Workspace {
         };
         let active = s.field == Some(field);
         let search = matches!(field, Field::Global | Field::Project | Field::Local);
+        let surface = crate::settings::mix(p.panel, p.text, 7);
         let frame = row()
             .flex_1()
             .min_w_0()
             .h(px(31.))
             .id(("history-input", field as usize))
             .rounded(px(10.))
-            .bg(rgb(p.hover))
+            .bg(rgb(surface))
             .border_1()
-            .border_color(rgb(if active { p.accent } else { p.line }))
+            .border_color(rgb(if active { p.accent } else { surface }))
             .cursor_text()
             .when(search, |r| r.child(icon(SEARCH, 13., p.sub).ml(px(10.))))
             .on_click(cx.listener(move |ui, _, w, cx| {
@@ -298,7 +299,7 @@ impl Workspace {
                 self.line_field(line, hint, p, cx)
                     .border_0()
                     .h(px(28.))
-                    .bg(rgb(p.hover))
+                    .bg(rgb(surface))
                     .rounded(px(10.)),
             )
         } else {

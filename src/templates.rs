@@ -1,5 +1,7 @@
 //! 只保存用户显式创建的单行模板，不读取或记录终端历史。
 mod picker;
+mod quick;
+pub(crate) use quick::QuickTarget;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -567,7 +569,7 @@ impl Workspace {
     }
 
     pub fn template_editing(&self) -> bool {
-        self.in_templates() && self.templates.focus.is_some()
+        (self.in_templates() || self.quick_target().is_some()) && self.templates.focus.is_some()
     }
 
     pub fn template_insert(&mut self, text: &str) -> bool {

@@ -1,9 +1,7 @@
 use super::*;
 
-const TEMPLATE_ICON: &str = "SquareTerminal";
-
 impl Workspace {
-    fn template_input(
+    pub(super) fn template_input(
         &self,
         field: Field,
         hint: &'static str,
@@ -82,7 +80,7 @@ impl Workspace {
             })
     }
 
-    fn template_filters(&self, p: Theme, cx: &Context<Self>) -> Div {
+    pub(super) fn template_filters(&self, p: Theme, cx: &Context<Self>) -> Div {
         let filters = [
             (Filter::All, self.t("全部", "All")),
             (Filter::Global, self.t("全局", "Global")),
@@ -124,16 +122,14 @@ impl Workspace {
         let items = self.matching_templates();
         let filtered = self.templates.filter != Filter::All
             || !self.templates.value(Field::Search).trim().is_empty();
-        let header = row()
+        let header = p
+            .panel_header()
+            .h(px(46.))
             .gap(px(5.))
-            .flex_none()
-            .px(px(13.))
-            .py(px(12.))
-            .border_b_1()
-            .border_color(rgb(p.line))
+            .px(px(10.))
             .bg(rgb(p.rail))
             .child(
-                text(self.t("模板列表", "Templates"), 14., p.text)
+                text(self.t("模板列表", "Templates"), 13., p.text)
                     .font_weight(FontWeight::SEMIBOLD)
                     .min_w_0()
                     .truncate(),
@@ -156,8 +152,8 @@ impl Workspace {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&self.templates.list_scroll)
-            .p(px(10.))
-            .gap(px(5.))
+            .p(px(8.))
+            .gap(px(6.))
             .when(items.is_empty(), |el| {
                 el.child(
                     row()
@@ -196,23 +192,18 @@ impl Workspace {
                 } else {
                     self.t("尚未填写命令", "No command yet")
                 };
-                row()
+                p.panel_card(selected)
+                    .flex_row()
+                    .items_center()
                     .id(row_id)
-                    .flex_none()
                     .w_full()
-                    .gap(px(8.))
-                    .px(px(9.))
-                    .py(px(8.))
-                    .rounded_lg()
+                    .gap(px(6.))
+                    .px(px(8.))
+                    .py(px(7.))
                     .cursor_pointer()
-                    .border_1()
-                    .border_color(rgb(if highlighted || selected {
-                        p.accent
-                    } else {
-                        p.line
-                    }))
-                    .bg(rgb(if selected { p.active } else { p.rail }))
-                    .when(highlighted && !selected, |el| el.bg(rgb(p.hover)))
+                    .when(highlighted && !selected, |el| {
+                        el.border_color(rgb(p.accent)).bg(rgb(p.hover))
+                    })
                     .when(!selected, |el| el.hover(move |s| s.bg(rgb(p.hover))))
                     .child(
                         row()
@@ -223,7 +214,7 @@ impl Workspace {
                             .rounded(px(7.))
                             .border_1()
                             .border_color(rgb(p.line))
-                            .child(icon(TEMPLATE_ICON, 16., p.accent)),
+                            .child(p.symbol(symbols::TEMPLATE, 16.)),
                     )
                     .child(
                         col()
@@ -259,7 +250,7 @@ impl Workspace {
             .when(!narrow, |el| {
                 el.w(relative(0.34))
                     .min_w(px(260.))
-                    .max_w(px(320.))
+                    .max_w(px(360.))
                     .max_h_full()
             })
             .flex_none()
@@ -430,8 +421,8 @@ impl Workspace {
         let header = col()
             .flex_none()
             .gap(px(4.))
-            .px(px(14.))
-            .py(px(12.))
+            .px(px(12.))
+            .py(px(8.))
             .border_b_1()
             .border_color(rgb(p.line))
             .bg(rgb(p.rail));
@@ -563,8 +554,8 @@ impl Workspace {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&form.form_scroll)
-            .gap(px(13.))
-            .p(px(16.))
+            .gap(px(11.))
+            .p(px(12.))
             .child(label(self.t("名称", "Name")).child(self.template_input(
                 Field::Name,
                 self.t("例如：启动后端服务", "Example: Start backend"),
@@ -705,9 +696,8 @@ impl Workspace {
                     .flex_1()
                     .min_h_0()
                     .items_start()
-                    .gap(px(16.))
-                    .px(px(16.))
-                    .py(px(20.))
+                    .gap(px(12.))
+                    .p(px(12.))
                     .child(self.template_list(narrow, p, cx))
                     .child(self.template_form(p, cx)),
             )

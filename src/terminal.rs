@@ -24,6 +24,7 @@ use std::{
 
 mod launcher;
 mod options;
+mod remote_proxy;
 pub(crate) mod startup;
 #[cfg(windows)]
 mod windows_pty;
@@ -92,6 +93,7 @@ pub fn indexed(n: usize) -> u32 {
 struct Signals {
     pulse: async_channel::Sender<()>,
     sender: OnceLock<EventLoopSender>,
+    remote_proxy: std::sync::Mutex<Option<remote_proxy::Bootstrap>>,
     size: std::sync::Mutex<WindowSize>,
     exited: AtomicBool,
     exit_code: AtomicI64,
@@ -116,6 +118,16 @@ impl EventListener for Bridge {
         let s = &self.0;
         match event {
             Event::PtyWrite(text) => s.reply(text),
+            Event::Title(title) => {
+                if let Ok(mut pending) = s.remote_proxy.lock()
+                    && pending
+                        .as_ref()
+                        .is_some_and(|request| request.ready == title)
+                    && let Some(request) = pending.take()
+                {
+                    s.reply(request.input);
+                }
+            }
             Event::TextAreaSizeRequest(format) => {
                 if let Ok(size) = s.size.lock() {
                     s.reply(format(*size));
@@ -146,6 +158,7 @@ impl EventListener for Bridge {
 
 pub struct Session {
     pub(crate) id: uuid::Uuid,
+    pub(crate) started: std::time::Instant,
     pub(crate) cwd: std::path::PathBuf,
     pub term: Arc<FairMutex<Term<Bridge>>>,
     signals: Arc<Signals>,
@@ -219,13 +232,18 @@ impl Session {
         path: &Path,
         host: crate::connections::Host,
         history: usize,
+        proxy: Option<&crate::connections::ProjectProxy>,
+        env: &str,
+        lang: Language,
     ) -> Result<(Self, async_channel::Receiver<()>)> {
         ensure!(
             path.is_absolute() && path.is_dir(),
             "Project directory unavailable"
         );
-        let program = tty::Shell::new(system_program("OpenSSH\\ssh.exe"), host.args()?);
-        Self::start_with_snapshot(path, program, HashMap::new(), None, history)
+        let mut args = host.args()?;
+        let bootstrap = remote_proxy::prepare(proxy, env, lang, &mut args)?;
+        let program = tty::Shell::new(system_program("OpenSSH\\ssh.exe"), args);
+        Self::start_pty(path, program, HashMap::new(), None, history, bootstrap)
     }
 
     // 调用方在后台执行；项目、程序和供应商文件的磁盘检查都不能在渲染线程进行。
@@ -277,7 +295,14 @@ impl Session {
         }
         // 和原版一致，配置启动命令的 CMD 允许 AutoRun 初始化 Conda 等环境。
         // 空白终端继续用 /D；命令正文不拼到进程参数。
-        let program = if tool == Tool::Cmd && runtime.cmd_init {
+        let aliases = launcher::shell_env(tool, &mut env);
+        let program = if tool == Tool::GitBash && !aliases.is_empty() {
+            ensure!(
+                args.is_empty() && plan.target.is_none(),
+                "Unexpected shell arguments"
+            );
+            launcher::git_bash_with_proxy(path, &aliases)?
+        } else if tool == Tool::Cmd && runtime.cmd_init {
             ensure!(
                 args.is_empty() && plan.target.is_none(),
                 "Unexpected CMD arguments"
@@ -286,7 +311,6 @@ impl Session {
         } else {
             launcher::shell(path, tool, plan.target.as_deref(), &args)?
         };
-        launcher::shell_env(tool, &mut env);
         Self::start_with_snapshot(path, program, env, plan.snapshot, runtime.history)
     }
 
@@ -302,9 +326,20 @@ impl Session {
     fn start_with_snapshot(
         path: &Path,
         program: tty::Shell,
+        env: HashMap<String, String>,
+        snapshot: Option<tempfile::NamedTempFile>,
+        history: usize,
+    ) -> Result<(Self, async_channel::Receiver<()>)> {
+        Self::start_pty(path, program, env, snapshot, history, None)
+    }
+
+    fn start_pty(
+        path: &Path,
+        program: tty::Shell,
         mut env: HashMap<String, String>,
         snapshot: Option<tempfile::NamedTempFile>,
         history: usize,
+        remote_proxy: Option<remote_proxy::Bootstrap>,
     ) -> Result<(Self, async_channel::Receiver<()>)> {
         env.extend(
             [
@@ -332,6 +367,7 @@ impl Session {
         let pty = windows_pty::WindowsPty::new(pty);
         let (pulse, notices) = async_channel::bounded(1);
         let signals = Arc::new(Signals {
+            remote_proxy: std::sync::Mutex::new(remote_proxy),
             pulse,
             sender: OnceLock::new(),
             size: std::sync::Mutex::new(size.window()),
@@ -361,6 +397,7 @@ impl Session {
         Ok((
             Self {
                 id: uuid::Uuid::new_v4(),
+                started: std::time::Instant::now(),
                 cwd: path.to_owned(),
                 term,
                 tx,
@@ -661,6 +698,74 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(40));
         }
         assert!(session.text().contains("custom-ok"));
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn project_proxy_is_snapshotted_and_manual_values_win_in_new_conpty_sessions() -> Result<()> {
+        use crate::connections::{Connections, ProjectProxy};
+        let folder = tempfile::tempdir()?;
+        let settings: Connections = serde_json::from_str(
+            r#"{"global":{"Custom":{"url":"http://localhost:45678","bypass":".global"}},"cli":{"codex":"Direct"}}"#,
+        )?;
+        let project: ProjectProxy = serde_json::from_str(
+            r#"{"Custom":{"url":"socks5h://127.0.0.1:5555","bypass":".local"}}"#,
+        )?;
+        let open = |proxy: &ProjectProxy| {
+            let runtime = Runtime {
+                cmd_init: false,
+                agent_key: None,
+                home: None,
+                lang: Language::English,
+                custom_shell: None,
+                connections: settings.for_launch(proxy, Tool::Cmd, Some("codex --help")),
+                history: 100,
+                status: None,
+            };
+            Session::spawn_project(
+                folder.path(),
+                Tool::Cmd,
+                None,
+                "",
+                r#"{"HTTPS_PROXY":"manual"}"#,
+                runtime,
+            )
+        };
+        let (first, _) = open(&project)?;
+        let (second, _) = open(&ProjectProxy::Follow)?;
+        let (third, _) = open(&ProjectProxy::Global)?;
+        std::fs::write(
+            folder.path().join("observe.cmd"),
+            "@echo [%HTTP_PROXY%][%HTTPS_PROXY%][%NO_PROXY%]>%1.txt\r\n",
+        )?;
+        for (name, session) in [("project", &first), ("agent", &second), ("global", &third)] {
+            assert!(session.input(format!(".\\observe.cmd {name}\r").into_bytes()));
+        }
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        for (name, expected) in [
+            (
+                "project",
+                "[socks5h://127.0.0.1:5555][manual][localhost,127.0.0.1,::1,.local]",
+            ),
+            ("agent", "[][manual][]"),
+            (
+                "global",
+                "[http://localhost:45678][manual][localhost,127.0.0.1,::1,.global]",
+            ),
+        ] {
+            let file = folder.path().join(format!("{name}.txt"));
+            while std::fs::read_to_string(&file).is_ok_and(|value| value.trim().is_empty())
+                || !file.exists()
+            {
+                assert!(
+                    std::time::Instant::now() < until,
+                    "unexpected {name} proxy environment"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(40));
+            }
+            assert_eq!(std::fs::read_to_string(file)?.trim(), expected);
+        }
         Ok(())
     }
 

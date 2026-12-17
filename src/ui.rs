@@ -2,30 +2,60 @@ use gpui::{Div, FontWeight, MouseButton, Render, Stateful, Window, div, prelude:
 
 use crate::{
     model::Tool,
+    settings::mix,
     style::*,
     workspace::{Confirm, Page, Process, Tab, Workspace},
 };
 
-impl Workspace {
-    fn header(&self, p: Theme, hidden: bool, cx: &Context<Self>) -> Div {
-        let project = self.project();
-        let desk = self.page == Page::Desk;
-        let title = match self.page {
-            Page::Desk => project
-                .map(|p| p.name.clone())
-                .unwrap_or_else(|| self.t("工作台", "Workspace").into()),
-            Page::Settings => self.t("设置", "Settings").into(),
-            Page::Sessions => self.t("会话历史", "Session history").into(),
-            Page::History => {
-                let title = self.t("启动记录", "Recent launches");
-                self.history_filter
-                    .and_then(|id| self.prefs.project(id))
-                    .map_or_else(
-                        || title.into(),
-                        |item| format!("{title}   /   {}", item.name),
-                    )
+fn well_corners(color: u32) -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let mut corners = gpui::PathBuilder::fill();
+            for (origin, horizontal, vertical) in [
+                (bounds.origin, 1., 1.),
+                (bounds.top_right(), -1., 1.),
+                (bounds.bottom_left(), 1., -1.),
+                (bounds.bottom_right(), -1., -1.),
+            ] {
+                let along = gpui::point(px(horizontal * 8.), px(0.));
+                let down = gpui::point(px(0.), px(vertical * 8.));
+                corners.move_to(origin);
+                corners.line_to(origin + along);
+                corners.cubic_bezier_to(
+                    origin + down,
+                    origin + along * 0.448,
+                    origin + down * 0.448,
+                );
+                corners.close();
             }
-        };
+            if let Ok(path) = corners.build() {
+                window.paint_path(path, rgb(color));
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
+impl Workspace {
+    pub(crate) fn reveal_sidebar(&self, p: Theme, cx: &Context<Self>) -> Stateful<Div> {
+        p.icon_button("rail", PANEL)
+            .tooltip(p.tip(self.shortcut_tip("b", self.t("切换侧栏", "Toggle sidebar"))))
+            .on_click(cx.listener(|ui, _, window, cx| {
+                ui.toggle_sidebar(window, cx);
+            }))
+    }
+
+    fn recent_header(&self, p: Theme, hidden: bool, cx: &Context<Self>) -> Div {
+        let label = self.t("启动记录", "Recent launches");
+        let title = self
+            .history_filter
+            .and_then(|id| self.prefs.project(id))
+            .map_or_else(
+                || label.into(),
+                |item| format!("{label}   /   {}", item.name),
+            );
         row()
             .flex_none()
             .h(px(49.))
@@ -33,17 +63,7 @@ impl Workspace {
             .gap(px(8.))
             .border_b_1()
             .border_color(rgb(p.line))
-            .when(hidden, |el| {
-                el.child(
-                    p.icon_button("rail", PANEL)
-                        .tooltip(
-                            p.tip(self.shortcut_tip("b", self.t("切换侧栏", "Toggle sidebar"))),
-                        )
-                        .on_click(cx.listener(|ui, _, window, cx| {
-                            ui.toggle_sidebar(window.viewport_size().width.into(), cx);
-                        })),
-                )
-            })
+            .when(hidden, |el| el.child(self.reveal_sidebar(p, cx)))
             .child(
                 text(title, 14., p.text)
                     .font_weight(FontWeight::SEMIBOLD)
@@ -51,12 +71,10 @@ impl Workspace {
                     .flex_1()
                     .min_w_0(),
             )
-            .when(!desk, |el| {
-                el.child(
-                    p.button("desk", self.t("返回工作台", "Back to workspace"))
-                        .on_click(cx.listener(|ui, _, _, cx| ui.navigate(Page::Desk, cx))),
-                )
-            })
+            .child(
+                p.button("desk", self.t("返回工作台", "Back to workspace"))
+                    .on_click(cx.listener(|ui, _, _, cx| ui.navigate(Page::Desk, cx))),
+            )
     }
 
     fn welcome(&self, p: Theme, hidden: bool, cx: &Context<Self>) -> Div {
@@ -90,10 +108,16 @@ impl Workspace {
         } else {
             format!("Press {key} to create a terminal, or double-click a project in the sidebar.")
         };
-        let terminal = Theme {
-            bg: palette.background,
-            sub: palette.foreground,
-            ..p
+        let terminal = self.terminal_theme();
+        let light = terminal.light_surface();
+        let (start, end, icon_color) = if light {
+            (0x111827, 0x030712, 0xf9fafb)
+        } else {
+            (
+                mix(terminal.bg, terminal.text, 22),
+                mix(terminal.bg, terminal.text, 12),
+                terminal.sub,
+            )
         };
         col()
             .flex_1()
@@ -102,31 +126,41 @@ impl Workspace {
             .items_center()
             .justify_center()
             .px(px(20.))
-            .gap(px(9.))
+            .gap(px(8.))
             .bg(rgb(palette.background))
-            .rounded_tl(px(9.))
-            .child(terminal.symbol(symbols::TERMINAL, 36.))
+            .relative()
+            .child(
+                row()
+                    .size(px(72.))
+                    .flex_none()
+                    .justify_center()
+                    .rounded(px(22.))
+                    .bg(sheen(start, end))
+                    .border_1()
+                    .border_color(rgb(mix(start, icon_color, 14)))
+                    .shadow_md()
+                    .child(terminal.status(symbols::TERMINAL, 36., icon_color)),
+            )
             .child(
                 text(
                     self.t("无活跃终端", "No active terminal"),
-                    15.,
-                    palette.foreground,
+                    14.,
+                    terminal.text,
                 )
                 .mt(px(3.))
                 .font_weight(FontWeight::MEDIUM),
             )
             .child(
-                text(hint, 13., palette.foreground)
-                    .opacity(0.78)
+                text(hint, 12., terminal.sub)
                     .text_center()
                     .max_w(px(265.))
                     .line_height(gpui::rems(20. / 16.)),
             )
             .child(
                 p.primary("open-terminal")
-                    .h(px(29.))
-                    .mt(px(7.))
-                    .px(px(11.))
+                    .h(px(32.))
+                    .mt(px(8.))
+                    .px(px(12.))
                     .rounded(px(10.))
                     .text_size(gpui::rems(12. / 16.))
                     .child(if no_project {
@@ -146,8 +180,8 @@ impl Workspace {
 
     pub(crate) fn pane(&self, tab: &Tab, split: bool, cx: &Context<Self>) -> Stateful<Div> {
         let id = tab.id;
-        let active = self.active() == Some(id);
-        let p = self.prefs.appearance.theme(self.prefs.light);
+        let active = self.current().and_then(|layout| layout.focus) == Some(id);
+        let p = self.terminal_theme();
         let live = tab.live();
         let show_grid = matches!(tab.process, Process::Open(_));
         let hint = match &tab.process {
@@ -170,39 +204,14 @@ impl Workspace {
             }
             _ => None,
         };
-        let tool = tab.tool;
         col()
             .id(("pane", id))
             .min_h_0()
             .min_w_0()
             .flex_1()
             .overflow_hidden()
-            .bg(rgb(self.prefs.appearance.background(self.prefs.light)))
-            .when(split, |el| {
-                el.border_1()
-                    .border_color(rgb(if active { p.accent } else { p.line }))
-                    .child(
-                        row()
-                            .flex_none()
-                            .h(px(29.))
-                            .px(px(12.))
-                            .gap(px(8.))
-                            .bg(rgb(p.rail))
-                            .child(dot(if active { p.accent } else { p.muted }))
-                            .child(crate::editor::tool_icon(tool, p))
-                            .child(text(self.tab_title(tab), 12., p.sub).truncate())
-                            .on_mouse_down(
-                                MouseButton::Right,
-                                cx.listener(move |ui, e: &gpui::MouseDownEvent, _, cx| {
-                                    ui.open_tab_menu(id, e.position, cx);
-                                }),
-                            )
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |ui, _, _, cx| ui.focus_tab(id, cx)),
-                            ),
-                    )
-            })
+            .bg(rgb(p.bg))
+            .when(split, |el| el.child(self.pane_header(tab, active, p, cx)))
             .when(show_grid, |el| {
                 el.child(
                     div()
@@ -262,11 +271,23 @@ impl Workspace {
             .flex_1()
             .min_h_0()
             .when(placement.tabs_bottom, |el| el.flex_col_reverse())
-            .when(show_tabs, |el| el.child(self.tabs_bar(p, hidden, cx)));
+            .when(show_tabs, |el| el.child(self.tabs_bar(hidden, width, cx)));
         let Some(layout) = self.current().filter(|l| l.left.is_some()) else {
-            return desk.child(self.welcome(p, hidden, cx));
+            let welcome = self.welcome(p, hidden, cx);
+            let terminal = self.terminal_theme();
+            return desk.child(welcome.when(hidden && !show_tabs, |el| {
+                let right = placement.sidebar_right;
+                el.child(
+                    self.reveal_sidebar(terminal, cx)
+                        .absolute()
+                        .top(px(6.))
+                        .when(right, |button| button.right(px(8.)))
+                        .when(!right, |button| button.left(px(8.)))
+                        .bg(rgb(terminal.panel)),
+                )
+            }));
         };
-        let content = self.terminal_panes(layout, p, cx);
+        let content = self.terminal_panes(layout, self.terminal_theme(), cx);
         desk.child(self.with_agent_pane(content, width, p, cx))
     }
 
@@ -489,42 +510,99 @@ impl Workspace {
                 self.t("粘贴", "Paste"),
             ),
         };
+        let destructive = !matches!(
+            action,
+            Confirm::Reopen
+                | Confirm::Paste(..)
+                | Confirm::ProviderDefault(..)
+                | Confirm::AgentHooks(_)
+        );
+        let color = if destructive { p.red } else { p.accent };
+        let glyph = match action {
+            Confirm::Reopen => TERMINAL,
+            Confirm::Paste(..) => PASTE,
+            Confirm::Quit | Confirm::StopFolder(..) => STOP,
+            Confirm::ProviderDefault(..) | Confirm::AgentHooks(_) => GEAR,
+            _ => TRASH,
+        };
         col()
             .absolute()
             .inset_0()
             .occlude()
             .items_center()
             .justify_center()
-            .bg(gpui::rgba(0x00000099))
+            .bg(gpui::rgba(if p.light_surface() {
+                0x0b13206b
+            } else {
+                0x00000099
+            }))
             .child(
                 col()
                     .w(px(456.))
+                    .max_h(gpui::relative(0.86))
+                    .min_h_0()
+                    .shadow_lg()
                     .bg(rgb(p.panel))
                     .rounded_xl()
                     .border_1()
                     .border_color(rgb(p.line))
-                    .p(px(26.))
-                    .gap(px(13.))
-                    .child(
-                        text(
-                            match action {
-                                Confirm::ArchiveSessions { count, .. } if *count > 0 => format!(
-                                    "{} {count} {}",
-                                    self.t("删除", "Delete"),
-                                    self.t("条历史会话", "sessions")
-                                ),
-                                _ => title.to_owned(),
-                            },
-                            20.,
-                            p.text,
-                        )
-                        .font_weight(FontWeight::SEMIBOLD),
-                    )
-                    .child(text(body, 14., p.sub).line_height(px(22.)))
                     .child(
                         row()
+                            .flex_none()
+                            .gap(px(10.))
+                            .px(px(20.))
+                            .pt(px(18.))
+                            .child(
+                                row()
+                                    .size(px(32.))
+                                    .flex_none()
+                                    .justify_center()
+                                    .rounded_lg()
+                                    .bg(rgb(mix(p.panel, color, 10)))
+                                    .child(icon(glyph, 17., color)),
+                            )
+                            .child(
+                                text(
+                                    match action {
+                                        Confirm::ArchiveSessions { count, .. } if *count > 0 => {
+                                            format!(
+                                                "{} {count} {}",
+                                                self.t("删除", "Delete"),
+                                                self.t("条历史会话", "sessions")
+                                            )
+                                        }
+                                        _ => title.to_owned(),
+                                    },
+                                    16.,
+                                    p.text,
+                                )
+                                .flex_1()
+                                .min_w_0()
+                                .font_weight(FontWeight::SEMIBOLD),
+                            ),
+                    )
+                    .child(
+                        col()
+                            .id("confirm-body")
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .px(px(20.))
+                            .py(px(16.))
+                            .child(
+                                text(body, 13., p.sub)
+                                    .line_height(gpui::rems(21. / 16.))
+                                    .flex_none(),
+                            ),
+                    )
+                    .child(
+                        row()
+                            .flex_none()
+                            .flex_wrap()
+                            .px(px(20.))
+                            .py(px(13.))
+                            .border_t_1()
+                            .border_color(rgb(p.line))
                             .justify_end()
-                            .mt(px(12.))
                             .gap(px(10.))
                             .child(
                                 p.button(
@@ -535,6 +613,10 @@ impl Workspace {
                                         self.t("取消  Esc", "Cancel  Esc")
                                     },
                                 )
+                                .h(px(33.))
+                                .rounded_lg()
+                                .border_color(rgb(p.line))
+                                .bg(rgb(p.panel))
                                 .on_click(cx.listener(|ui, _, w, cx| ui.answer(false, w, cx))),
                             )
                             .when(
@@ -544,6 +626,8 @@ impl Workspace {
                                 |e| {
                                     e.child(
                                         p.button("keep-running", self.t("转入后台", "Background"))
+                                            .h(px(33.))
+                                            .rounded_lg()
                                             .on_click(
                                                 cx.listener(|ui, _, w, cx| {
                                                     ui.background_all(w, cx)
@@ -554,13 +638,12 @@ impl Workspace {
                             )
                             .child(
                                 p.button("accept", verb)
-                                    .text_color(rgb(
-                                        if matches!(action, Confirm::Paste(..) | Confirm::Reopen) {
-                                            p.accent
-                                        } else {
-                                            p.red
-                                        },
-                                    ))
+                                    .h(px(33.))
+                                    .rounded_lg()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .bg(rgb(mix(p.panel, color, 10)))
+                                    .border_color(rgb(mix(p.panel, color, 28)))
+                                    .text_color(rgb(color))
                                     .on_click(cx.listener(|ui, _, w, cx| ui.answer(true, w, cx))),
                             ),
                     ),
@@ -570,6 +653,12 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.zoomed_pane = self.zoomed_pane.filter(|id| {
+            self.page == Page::Desk
+                && self
+                    .current()
+                    .is_some_and(|layout| layout.right.is_some() && layout.focus == Some(*id))
+        });
         window.set_rem_size(px(16. * f32::from(self.prefs.appearance.general.size) / 13.));
         let p = self.prefs.appearance.theme(self.prefs.light);
         let root = col()
@@ -578,8 +667,8 @@ impl Render for Workspace {
             .overflow_hidden()
             .bg(rgb(p.bg))
             .text_color(rgb(p.text))
-            .font_family(self.prefs.appearance.ui_font().to_owned())
-            .text_size(gpui::rems(14. / 16.))
+            .font_family(self.interface_font().to_owned())
+            .text_size(gpui::rems(13. / 16.))
             .on_mouse_move(cx.listener(|ui, e: &gpui::MouseMoveEvent, _, cx| {
                 if e.pressed_button == Some(MouseButton::Left) {
                     ui.slider_move(e.position.x.into(), cx);
@@ -633,9 +722,16 @@ impl Render for Workspace {
             self.provider_details(p, cx)
         };
         let viewport = f32::from(window.viewport_size().width);
+        self.prepare_settings(viewport);
+        let p = if self.page == Page::Settings {
+            p.settings_surface()
+        } else {
+            p
+        };
         let layout = self.prefs.workspace_layout;
-        let show_tools = self.page != Page::Settings;
-        let widths = self.workspace_widths(viewport);
+        let show_tools = self.show_workspace_tools();
+        let inset = self.page.well_inset(window.is_fullscreen());
+        let widths = self.workspace_widths(window);
         let side = widths.sidebar;
         let dock = widths.dock;
         let panel = self.prefs.panel.filter(|_| dock > 0.);
@@ -660,13 +756,12 @@ impl Render for Workspace {
         };
         let main = col()
             .min_w_0()
+            .when(self.page == Page::Settings, |main| main.bg(rgb(p.bg)))
             .flex_1()
             .h_full()
-            .when(
-                self.page == Page::History
-                    || (self.page == Page::Desk && self.tabs.iter().all(|t| t.parked)),
-                |el| el.child(self.header(p, side == 0., cx)),
-            )
+            .when(self.page == Page::History, |el| {
+                el.child(self.recent_header(p, side == 0., cx))
+            })
             .when_some(self.storage_error.as_ref(), |el, err| {
                 el.child(
                     text(
@@ -696,20 +791,27 @@ impl Render for Workspace {
             .when(layout.panel_left && show_tools, |el| el.flex_row_reverse())
             .child(main)
             .when_some(panel, |el, tab| {
-                el.child(self.divider(false, dock, p, cx))
+                el.child(self.divider(false, dock, self.side_theme(), cx))
                     .child(self.dock(tab, dock, cx))
             })
             .when(show_tools, |el| {
-                el.child(self.tool_rail(p, side == 0., window.is_fullscreen(), cx))
+                el.child(self.tool_rail(side == 0., window.is_fullscreen(), cx))
             });
-        let right = col()
+        let well = col()
+            .relative()
             .min_w_0()
             .flex_1()
-            .h_full()
+            .min_h_0()
+            .when(self.page == Page::Desk, |well| {
+                well.bg(rgb(self.prefs.appearance.background(self.prefs.light)))
+                    .overflow_hidden()
+            })
             .child(workspace)
             .when(self.bar_height() > 0., |el| {
-                el.child(self.info_bar(viewport - widths.sidebar_total(), p, cx))
-            });
+                el.child(self.info_bar(viewport - side - inset * 2., p, cx))
+            })
+            .when(inset > 0., |well| well.child(well_corners(p.bg)));
+        let right = col().min_w_0().flex_1().h_full().p(px(inset)).child(well);
         let content = row()
             .flex_1()
             .min_h_0()
@@ -722,14 +824,21 @@ impl Render for Workspace {
                 el.child(self.settings_sidebar(p, cx))
             })
             .when(self.page != Page::Settings && side > 0., |el| {
-                el.child(self.sidebar(side, p, cx))
-                    .child(self.divider(true, side, p, cx))
+                el.child(
+                    self.sidebar(side, p, cx)
+                        .relative()
+                        .when(side > crate::dock::COMPACT_SIDEBAR, |sidebar| {
+                            sidebar.child(self.divider(true, side, p, cx))
+                        }),
+                )
             })
             .child(right)
             .when_some(self.message.clone(), |el, msg| {
                 el.child(
                     row()
                         .absolute()
+                        .gap(px(9.))
+                        .max_w(px(460.))
                         .bottom(px(16. + self.bar_height()))
                         .right(px(26.))
                         .rounded_lg()
@@ -739,7 +848,12 @@ impl Render for Workspace {
                         .border_1()
                         .border_color(rgb(p.line))
                         .bg(rgb(p.panel))
-                        .child(text(msg, 13., p.text)),
+                        .child(dot(p.accent))
+                        .child(
+                            text(msg, 13., p.text)
+                                .min_w_0()
+                                .line_height(gpui::rems(19. / 16.)),
+                        ),
                 )
             })
             .when(
@@ -747,7 +861,7 @@ impl Render for Workspace {
                 |el| {
                     el.child(self.log_view(
                         p,
-                        widths.sidebar_total(),
+                        side,
                         viewport,
                         f32::from(window.viewport_size().height),
                         cx,
@@ -758,10 +872,12 @@ impl Render for Workspace {
             .children(self.tab_hover_card(cx))
             .when_some(overlay, |el, overlay| el.child(overlay))
             .when_some(self.menu.as_ref(), |el, menu| {
-                if menu.tasks {
+                if menu.quick.is_some() {
+                    el.child(self.quick_templates(window.viewport_size(), cx))
+                } else if menu.tasks {
                     el.child(self.tasks_popover(menu.position, p, window.viewport_size(), cx))
                 } else if let Some(cursor) = menu.layout {
-                    el.child(self.layout_menu(cursor, p, viewport, cx))
+                    el.child(self.layout_menu(cursor, p, window, cx))
                 } else if let Some(tab) = &menu.tab {
                     el.child(self.tab_menu(tab, menu.position, p, window.viewport_size(), cx))
                 } else if let Some(files) = &menu.files {

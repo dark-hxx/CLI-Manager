@@ -81,7 +81,7 @@ fn short_cost(usd: &str) -> String {
     }
 }
 
-fn compact_tokens(n: u64) -> String {
+pub(super) fn compact_tokens(n: u64) -> String {
     for (unit, label) in [(1_000_000_000, "B"), (1_000_000, "M"), (1_000, "K")] {
         if n >= unit {
             return format!("{:.1}{label}", n as f64 / unit as f64);
@@ -111,7 +111,7 @@ pub(super) fn resource(id: usize) -> bool {
     matches!(id, 6..=8 | 11..=14 | 22 | 23)
 }
 
-const HEIGHT: f32 = 34.;
+const HEIGHT: f32 = 28.;
 
 impl Workspace {
     pub(crate) fn bar_height(&self) -> f32 {
@@ -369,9 +369,9 @@ impl Workspace {
             pressure = pressure.max(used.saturating_mul(100) / limit.max(1));
         }
         let mut item = row()
-            .gap(px(5.))
+            .gap(px(6.))
             .flex_none()
-            .h_full()
+            .h(px(20.))
             .child(icon(path, 14., sub));
         if !compact && let Some(percent) = percent {
             let color = match pressure {
@@ -416,12 +416,12 @@ impl Workspace {
                     e.tooltip(move|_,cx|cx.new(|_|tip.clone()).into())
                 })
                 .when(id!=8 || !cfg!(windows),|e|e.tooltip(p.tip(title)))
-                .child(text(display, 12., fg).whitespace_nowrap()),
+                .child(text(display, 11.5, fg).whitespace_nowrap()),
         )
     }
 
     fn left_item(&self, id: usize, fg: u32, sub: u32, p: Theme, cx: &Context<Self>) -> Div {
-        let mut item = row().flex_none().gap(px(5.)).h_full();
+        let mut item = row().flex_none().gap(px(6.)).h(px(20.));
         let mut jump = None;
         if (15..=21).contains(&id) {
             let glyph = self.info_meta(id).0;
@@ -481,15 +481,15 @@ impl Workspace {
                         }))
                 })
                 .tooltip(p.tip(tip))
-                .child(text(value, 12., fg).max_w(px(145.)).truncate()),
+                .child(text(value, 11.5, fg).max_w(px(145.)).truncate()),
         )
     }
 
     pub(crate) fn info_bar(&self, width: f32, p: Theme, cx: &Context<Self>) -> Div {
         let palette = self.prefs.appearance.terminal_palette(self.prefs.light);
         let background = palette.background;
-        let fg = mix(background, palette.foreground, 90);
-        let sub = mix(background, fg, 56);
+        let fg = mix(background, palette.foreground, 68);
+        let sub = mix(background, palette.foreground, 46);
         let order = &self.prefs.appearance;
         let compact = width < 755.;
         let mut left = row()
@@ -497,7 +497,7 @@ impl Workspace {
             .min_w_0()
             .h_full()
             .overflow_hidden()
-            .gap(px(12.))
+            .gap(px(if compact { 8. } else { 18. }))
             .children(
                 order
                     .info_items()
@@ -539,7 +539,7 @@ impl Workspace {
         let right = row()
             .flex_none()
             .h_full()
-            .gap(px(if compact { 7. } else { 14. }))
+            .gap(px(if compact { 7. } else { 18. }))
             .children(
                 order
                     .info_items()
@@ -553,8 +553,8 @@ impl Workspace {
             .h(px(HEIGHT))
             .flex_none()
             .overflow_hidden()
-            .px(px(if compact { 8. } else { 16. }))
-            .gap(px(8.))
+            .px(px(if compact { 8. } else { 14. }))
+            .gap(px(if compact { 8. } else { 24. }))
             .bg(rgb(background))
             .child(left)
             .child(right)

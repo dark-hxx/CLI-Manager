@@ -1,9 +1,12 @@
 use super::{Draft, Editor, Line, Tool, Workspace, provider::code::Slot};
-use crate::{connections::ProjectProxy, style::*};
+use crate::{connections::Mode, style::*};
 use gpui::{
     Anchor, AnchoredPositionMode, Bounds, Context, Div, FontWeight, MouseButton, anchored,
     deferred, div, point, prelude::*, px, rgb, rgba, size,
 };
+
+const DIALOG_WIDTH: f32 = 540.;
+const FORM_INSET: f32 = 20.;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Picker {
@@ -24,7 +27,7 @@ pub(super) enum Value {
     Path(String),
     Args(String),
     Connection(Option<String>),
-    Proxy(ProjectProxy),
+    Proxy(Mode),
 }
 
 pub(super) struct Choice {
@@ -40,7 +43,14 @@ fn choice(value: Value, label: impl Into<String>) -> Choice {
 }
 
 pub(crate) fn tool_icon(tool: Tool, p: Theme) -> Div {
-    let base = row().size(px(16.)).flex_none().justify_center();
+    sized_tool_icon(tool, 12., p)
+}
+
+pub(crate) fn sized_tool_icon(tool: Tool, brand_size: f32, p: Theme) -> Div {
+    let base = row()
+        .size(px(brand_size.max(16.)))
+        .flex_none()
+        .justify_center();
     let name = match tool {
         Tool::Cmd => "shell/cmd",
         Tool::PowerShell => "shell/powershell",
@@ -51,14 +61,23 @@ pub(crate) fn tool_icon(tool: Tool, p: Theme) -> Div {
         Tool::Ssh => return base.child(p.symbol(symbols::SSH, 16.)),
         Tool::Claude => "brand/Claude/Color",
         Tool::Codex => "brand/OpenAI/Mono",
-        Tool::Pi => return base.child(icon("Pi", 12., p.text)),
+        Tool::Pi | Tool::Omp => return base.child(icon("Pi", brand_size, p.text)),
         Tool::Agy => "brand/Antigravity/Color",
         Tool::Kimi => "brand/Kimi/Mono",
         Tool::Grok => "brand/Grok/Mono",
         Tool::OpenCode => "brand/OpenCode/Mono",
         Tool::Gemini => "brand/GeminiCLI/Color",
+        Tool::DeepSeek => "brand/DeepSeek/Color",
+        Tool::Qwen => "brand/Qwen/Color",
+        Tool::Copilot => "brand/Copilot/Color",
+        Tool::Cline => "brand/Cline/Mono",
+        Tool::ZCode => "brand/Zhipu/Color",
     };
-    let size = if name.starts_with("brand/") { 12. } else { 16. };
+    let size = if name.starts_with("brand/") {
+        brand_size
+    } else {
+        16.
+    };
     base.child(crate::artwork::brand(name, size, p.text))
 }
 
@@ -79,8 +98,11 @@ impl Editor {
                 self.fields[2] = Line::from_text(args.clone());
                 self.index = 2;
             }
-            Value::Connection(ssh) => self.ssh = ssh.clone(),
-            Value::Proxy(proxy) => self.proxy = *proxy,
+            Value::Connection(ssh) => {
+                self.ssh = ssh.clone();
+                self.proxy.set_mode(self.proxy.mode);
+            }
+            Value::Proxy(proxy) => self.proxy.set_mode(*proxy),
             Value::Path(path) => {
                 self.fields[1] = Line::from_text(path.clone());
                 self.index = 1;
@@ -102,7 +124,7 @@ impl Editor {
             Value::Path(path) => path.is_empty(),
             Value::Args(args) => self.fields[2].query == *args,
             Value::Connection(ssh) => self.ssh == *ssh,
-            Value::Proxy(proxy) => self.proxy == *proxy,
+            Value::Proxy(proxy) => self.proxy.mode == *proxy,
         }
     }
 }
@@ -149,21 +171,33 @@ impl Workspace {
                 }));
                 items
             }
-            Picker::Proxy => vec![
-                choice(
-                    Value::Proxy(ProjectProxy::Follow),
-                    self.t("跟随 CLI 的代理配置", "Follow CLI proxy"),
-                ),
-                choice(Value::Proxy(ProjectProxy::Direct), self.t("直连", "Direct")),
-                choice(
-                    Value::Proxy(ProjectProxy::Global),
-                    self.t("使用全局代理规则", "Global proxy rule"),
-                ),
-                choice(
-                    Value::Proxy(ProjectProxy::System),
-                    self.t("继承系统环境", "Inherit environment"),
-                ),
-            ],
+            Picker::Proxy => {
+                let mut choices = vec![
+                    choice(
+                        Value::Proxy(Mode::Inherit),
+                        self.t("跟随 Agent / 全局设置", "Follow Agent / global settings"),
+                    ),
+                    choice(
+                        Value::Proxy(Mode::Custom),
+                        self.t("自定义项目代理", "Custom project proxy"),
+                    ),
+                    choice(
+                        Value::Proxy(Mode::Direct),
+                        self.t("直连（不使用代理）", "Direct (no proxy)"),
+                    ),
+                ];
+                if matches!(e.proxy.mode, Mode::Global | Mode::System) {
+                    choices.push(choice(
+                        Value::Proxy(Mode::Global),
+                        self.t("使用全局代理规则", "Global proxy rule"),
+                    ));
+                    choices.push(choice(
+                        Value::Proxy(Mode::System),
+                        self.t("继承系统环境", "Inherit environment"),
+                    ));
+                }
+                choices
+            }
             Picker::Args => {
                 let mut items = vec![choice(
                     Value::Args(String::new()),
@@ -237,6 +271,7 @@ impl Workspace {
         if let Some(e) = &mut self.editor {
             self.preedit.clear();
             e.picker = (e.picker != Some(kind)).then_some(kind);
+            e.proxy.blur();
             e.highlight = selected;
             e.menu_scroll = Default::default();
             e.menu_scroll.scroll_to_item(selected);
@@ -254,7 +289,8 @@ impl Workspace {
         let width = match kind {
             Picker::Args => 92.,
             Picker::Path => 128.,
-            _ => 502.,
+            Picker::Proxy => DIALOG_WIDTH - 2. * FORM_INSET - 28.,
+            _ => DIALOG_WIDTH - 2. * FORM_INSET - 2.,
         };
         let menu_width = if kind == Picker::Args { 390. } else { width };
         let option_label = |it: &Choice, active: bool| {
@@ -312,11 +348,11 @@ impl Workspace {
             .px(px(11.))
             .gap(px(8.))
             .rounded_lg()
-            .bg(rgb(p.rail))
+            .bg(rgb(p.panel))
             .border_1()
             .border_color(rgb(if open { p.accent } else { p.line }))
             .cursor_pointer()
-            .hover(move |s| s.bg(rgb(p.hover)))
+            .hover(move |s| s.bg(rgb(p.hover)).border_color(rgb(p.accent)))
             .when_some(selected.filter(|_| kind != Picker::Args), |el, it| {
                 el.child(option_label(it, false))
             })
@@ -341,19 +377,12 @@ impl Workspace {
             .h(px(36.))
             .child(trigger)
             .when(open, |el| {
-                let menu = col()
-                    .id(("options", kind as usize))
-                    .occlude()
+                let menu = p
+                    .floating_menu(("options", kind as usize))
                     .w(px(menu_width))
                     .max_h(px(266.))
                     .overflow_y_scroll()
                     .track_scroll(&e.menu_scroll)
-                    .shadow_lg()
-                    .rounded_lg()
-                    .p(px(4.))
-                    .bg(rgb(p.panel))
-                    .border_1()
-                    .border_color(rgb(p.line))
                     .on_mouse_down_out(cx.listener(move |ui, _, _, cx| {
                         if let Some(e) = &mut ui.editor
                             && e.picker == Some(kind)
@@ -372,8 +401,10 @@ impl Workspace {
                             .h(px(32.))
                             .rounded_md()
                             .px(px(10.))
+                            .gap(px(8.))
                             .cursor_pointer()
-                            .when(index == e.highlight, |r| r.bg(rgb(p.hover)))
+                            .when(checked, |option| option.bg(rgb(p.hover)))
+                            .when(index == e.highlight, |r| r.bg(rgb(p.active)))
                             .hover(move |r| r.bg(rgb(p.active)))
                             .child(option_label(it, checked))
                             .when(checked, |r| r.child(icon(CHECK, 14., p.accent)))
@@ -396,6 +427,7 @@ impl Workspace {
                                     Anchor::BottomLeft,
                                 )
                                 .offset(point(px(width - menu_width), px(4.)))
+                                .snap_to_window_with_margin(px(8.))
                                 .child(menu),
                         )
                         .with_priority(3),
@@ -403,6 +435,69 @@ impl Workspace {
                 )
             })
     }
+    fn project_proxy_section(&self, editor: &Editor, p: Theme, cx: &Context<Self>) -> Div {
+        let ssh = editor.ssh.is_some();
+        let summary =
+            self.project_proxy_summary(&editor.proxy, editor.tool, editor.startup_cmd(), ssh);
+        let expanded = editor.proxy.expanded;
+        col()
+            .flex_none()
+            .rounded_xl()
+            .border_1()
+            .border_color(rgb(p.line))
+            .bg(rgb(p.bg))
+            .child(
+                row()
+                    .id("project-proxy")
+                    .px(px(12.))
+                    .py(px(10.))
+                    .gap(px(8.))
+                    .cursor_pointer()
+                    .rounded_xl()
+                    .hover(move |style| style.bg(rgb(p.hover)))
+                    .child(
+                        col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(2.))
+                            .child(
+                                text(self.t("代理配置", "Proxy settings"), 12., p.sub)
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            )
+                            .child(text(&summary, 11., p.muted).truncate()),
+                    )
+                    .child(icon(
+                        if expanded { "ChevronUp" } else { DOWN },
+                        16.,
+                        p.muted,
+                    ))
+                    .on_click(cx.listener(move |ui, _, _, cx| {
+                        if let Some(editor) = &mut ui.editor
+                            && editor.pending.is_none()
+                        {
+                            ui.preedit.clear();
+                            editor.picker = None;
+                            editor.proxy.blur();
+                            editor.proxy.expanded = !expanded;
+                            if !expanded {
+                                editor.form_scroll.scroll_to_bottom();
+                            }
+                            cx.notify();
+                        }
+                    })),
+            )
+            .when(expanded, |el| {
+                el.child(self.project_proxy_body(
+                    &editor.proxy,
+                    self.editor_pick(editor, Picker::Proxy, p, cx),
+                    &summary,
+                    ssh,
+                    p,
+                    cx,
+                ))
+            })
+    }
+
     fn editor_colors(&self, e: &Editor, p: Theme, cx: &Context<Self>) -> Div {
         row().gap(px(7.)).children(
             std::iter::once(None)
@@ -451,7 +546,7 @@ impl Workspace {
 
     pub fn editor_view(&self, e: &Editor, p: Theme, cx: &Context<Self>) -> Div {
         let title = match e.draft {
-            Draft::New => self.t("新增终端", "Add terminal"),
+            Draft::New => self.t("新建项目", "New project"),
             Draft::Project {
                 duplicate: true, ..
             } => self.t("克隆终端配置", "Clone terminal"),
@@ -467,12 +562,13 @@ impl Workspace {
             col().flex_none().gap(px(5.)).child(
                 row()
                     .gap(px(3.))
-                    .child(text(label, 12.5, p.sub).font_weight(FontWeight::SEMIBOLD))
-                    .when(required, |r| r.child(text("*", 12., p.accent))),
+                    .child(text(label, 13., p.text).font_weight(FontWeight::MEDIUM))
+                    .when(required, |r| r.child(text("*", 12., p.red))),
             )
         };
+        let focused = |index| e.index == index && e.pending.is_none() && e.picker.is_none();
         let field = |index: usize, hint: &'static str| {
-            let focus = e.index == index && e.pending.is_none();
+            let focus = focused(index);
             let value = &e.fields[index];
             let h = 36.;
             row()
@@ -485,7 +581,8 @@ impl Workspace {
                     r.child(
                         self.line_field(value, hint, p, cx)
                             .h(px(h))
-                            .bg(rgb(p.rail))
+                            .bg(rgb(p.panel))
+                            .when(e.error.is_some(), |input| input.border_color(rgb(p.red)))
                             .rounded_lg(),
                     )
                 })
@@ -496,7 +593,7 @@ impl Workspace {
                             .w_full()
                             .h_full()
                             .rounded_lg()
-                            .bg(rgb(p.rail))
+                            .bg(rgb(p.panel))
                             .border_1()
                             .border_color(rgb(p.line))
                             .child(
@@ -524,6 +621,7 @@ impl Workspace {
                             && e.pending.is_none()
                         {
                             e.index = index;
+                            e.proxy.blur();
                             e.picker = None;
                             ui.preedit.clear();
                             window.focus(&ui.focus, cx);
@@ -544,9 +642,9 @@ impl Workspace {
             .track_scroll(&e.form_scroll)
             .min_h_0()
             .overflow_y_scroll()
-            .px(px(19.))
-            .py(px(14.))
-            .gap(px(12.))
+            .px(px(FORM_INSET))
+            .py(px(16.))
+            .gap(px(16.))
             .child(
                 section(self.t("名称", "Name"), !e.terminal()).child(row().child(field(
                     0,
@@ -630,7 +728,7 @@ impl Workspace {
                     .child(section("Shell", false).child(self.editor_pick(e, Picker::Shell, p, cx)))
                     .when(e.startup_visible(), |el| {
                         el.child(section(self.t("启动命令", "Startup command"), false)
-                            .child(self.code_box(Slot::Startup, &e.startup, e.index == 4, 78., p, cx))
+                            .child(self.code_box(Slot::Startup, &e.startup, focused(4), 78., p, cx))
                             .child(text(self.t(
                                 "仅启动此项目时执行，多行会合并为一条命令。留空只打开 Shell。",
                                 "Runs at project launch. Lines are joined. Leave empty for a plain shell.",
@@ -638,7 +736,7 @@ impl Workspace {
                     })
                     .child(
                         section(self.t("环境变量（JSON）", "Environment (JSON)"), false)
-                            .child(self.code_box(Slot::Environment, &e.environment, e.index == 3, 78., p, cx))
+                            .child(self.code_box(Slot::Environment, &e.environment, focused(3), 78., p, cx))
                             .child(text(
                                 self.t(
                                     "配置以明文保存在本机，请勿填写密钥或密码。",
@@ -653,8 +751,7 @@ impl Workspace {
                         .child(text(if e.ssh.is_some(){
                             self.t("SSH 只连接所选主机；文件、Git、CLI 与 Shell 仍在本地。","SSH only connects the selected host. Files, Git, CLI and shell stay local.")
                         }else{self.t("可在设置 → SSH 主机中添加可选连接。","Add connections in Settings → SSH hosts.")},11.5,p.muted)))
-                    .child(section(self.t("本地 CLI 代理","Local CLI proxy"),false)
-                        .child(self.editor_pick(e,Picker::Proxy,p,cx)));
+                    .child(self.project_proxy_section(e, p, cx));
             }
             form = form.child(
                 section(self.t("外观标记", "Color tag"), false).child(self.editor_colors(e, p, cx)),
@@ -672,18 +769,23 @@ impl Workspace {
             self.t("保存", "Save")
         };
         let header = col()
-            .px(px(19.))
-            .py(px(13.))
+            .px(px(FORM_INSET))
+            .pt(px(16.))
+            .pb(px(13.))
             .gap(px(4.))
             .flex_none()
             .border_b_1()
             .border_color(rgb(p.line))
             .child(
                 row()
+                    .gap(px(9.))
+                    .when(e.terminal(), |header| {
+                        header.child(p.home(FOLDER, 18., p.accent))
+                    })
                     .child(
-                        text(title, 17., p.text)
+                        text(title, 16., p.text)
                             .flex_1()
-                            .font_weight(FontWeight::BOLD),
+                            .font_weight(FontWeight::SEMIBOLD),
                     )
                     .child(p.icon_button("close-edit", CROSS).on_click(cx.listener(
                         |ui, _, _, cx| {
@@ -694,22 +796,40 @@ impl Workspace {
             )
             .when(e.terminal(), |r| {
                 r.child(text(
-                    self.t(
-                        "配置本地项目。CLI 独立启动，Shell 用于普通终端。",
-                        "Local project. The CLI launches directly; Shell is for terminal sessions.",
-                    ),
+                    if e.ssh.is_some() {
+                        self.t(
+                            "默认连接使用 SSH，工作目录和 CLI 仍在本机。",
+                            "SSH is the default connection. The project and CLI stay local.",
+                        )
+                    } else {
+                        self.t(
+                            "配置本地项目。CLI 独立启动，Shell 用于普通终端。",
+                            "Local project. The CLI launches directly; Shell is for terminal sessions.",
+                        )
+                    },
                     12.,
                     p.muted,
                 ))
             });
         let footer = col()
             .flex_none()
-            .px(px(19.))
+            .px(px(FORM_INSET))
             .py(px(12.))
             .gap(px(7.))
             .border_t_1()
             .border_color(rgb(p.line))
-            .when_some(e.error.as_ref(), |r, err| r.child(text(err, 12., p.red)))
+            .when_some(e.error.as_ref(), |footer, error| {
+                footer.child(
+                    text(error, 12., p.red)
+                        .line_height(px(18.))
+                        .px(px(12.))
+                        .py(px(8.))
+                        .rounded_lg()
+                        .bg(rgb(crate::settings::mix(p.panel, p.red, 9)))
+                        .border_1()
+                        .border_color(rgb(crate::settings::mix(p.panel, p.red, 22))),
+                )
+            })
             .child(
                 row()
                     .gap(px(9.))
@@ -723,6 +843,10 @@ impl Workspace {
                     .child(div().flex_1())
                     .child(
                         p.button("cancel-edit", self.t("取消", "Cancel"))
+                            .h(px(34.))
+                            .rounded_lg()
+                            .bg(rgb(p.panel))
+                            .border_color(rgb(p.line))
                             .min_w(px(80.))
                             .on_click(cx.listener(|ui, _, _, cx| {
                                 ui.reset_input();
@@ -732,7 +856,8 @@ impl Workspace {
                     .child(
                         p.primary("save-edit")
                             .min_w(px(80.))
-                            .h(px(33.))
+                            .h(px(34.))
+                            .rounded_lg()
                             .child(submit)
                             .when(e.pending.is_some(), |r| r.opacity(0.5))
                             .on_click(cx.listener(|ui, _, _, cx| ui.submit_editor(cx))),
@@ -742,17 +867,22 @@ impl Workspace {
             .absolute()
             .inset_0()
             .occlude()
-            .bg(rgba(0x00000095))
+            .bg(rgba(if p.light_surface() {
+                0x0b13206b
+            } else {
+                0x00000099
+            }))
             .items_center()
             .justify_center()
             .py(px(14.))
             .child(
                 col()
-                    .w(px(542.))
-                    .max_h_full()
+                    .relative()
+                    .w(px(DIALOG_WIDTH))
+                    .max_h(gpui::relative(0.86))
                     .min_h_0()
                     .rounded_xl()
-                    .bg(rgb(p.bg))
+                    .bg(rgb(p.panel))
                     .border_1()
                     .border_color(rgb(p.line))
                     .shadow_lg()

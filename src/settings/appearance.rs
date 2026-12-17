@@ -13,6 +13,11 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Default)]
 pub struct Preferences {
+    pub(super) gutter: f32,
+    pub(super) navigation: gpui::ScrollHandle,
+    pub(super) active_section: Option<super::Section>,
+    pub(super) general_scroll: gpui::ScrollHandle,
+    pub(super) terminal_scroll: gpui::ScrollHandle,
     pub(crate) terminal_edit: super::terminal::EditState,
     pub(crate) controls: super::controls::Controls,
     pub recording: Option<usize>,
@@ -36,6 +41,10 @@ pub struct Preferences {
     pub shortcut_search: crate::find::Line,
     pub dropdown: Option<&'static str>,
     pub(super) stats: Stats,
+    pub(super) samples: std::collections::VecDeque<Stats>,
+    pub(super) machine: Option<super::integration::Machine>,
+    pub(super) sampled_at: String,
+    pub(super) stats_refresh: Option<async_channel::Sender<()>>,
     pub(super) trimming: bool,
     pub(super) top_memory: Vec<(String, u64)>,
     pub(crate) side_view: super::SideView,
@@ -217,6 +226,10 @@ impl Appearance {
             (3, true) => (0x7144ad, 0x7046b5, 0xeee5ff),
             _ => return p,
         };
+        p.primary_hover = super::mix(p.primary, 0, 12);
+        p.on_primary = 0xffffff;
+        p.hover = super::mix(p.panel, p.accent, 8);
+        p.pressed = super::mix(p.panel, p.accent, 14);
         p
     }
     pub fn ui_font(&self) -> &str {

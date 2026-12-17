@@ -1,14 +1,17 @@
-//! SSH 主机只保存连接地址。代理只在新 CLI 子进程中设置，不改系统或父进程环境。
+mod panel;
+mod proxy;
 mod view;
 
 use crate::model::{Language, Tool};
 use anyhow::{Result, ensure};
+pub(crate) use panel::{Mode, ProxyDraft, ProxyPanel};
+use proxy::{Endpoint, Proxy};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use url::Url;
 pub(crate) use view::ConnectionEditor;
 
 const HOST_LIMIT: usize = 128;
+pub(crate) const PROXY_KEYS: [&str; 4] = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"];
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -26,18 +29,6 @@ pub(crate) struct Host {
     host: String,
     username: String,
     port: u16,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-enum Proxy {
-    #[default]
-    Inherit,
-    Direct,
-    Custom {
-        url: String,
-        bypass: String,
-    },
 }
 
 fn address(value: &str) -> bool {
@@ -103,57 +94,20 @@ impl Host {
         Ok(args)
     }
 }
-fn endpoint(value: &str) -> bool {
-    let Some((_, authority)) = value.split_once("://") else {
-        return false;
-    };
-    let authority = authority.strip_suffix('/').unwrap_or(authority);
-    if value.len() > 1024
-        || authority.is_empty()
-        || authority.ends_with(':')
-        || authority.contains(['/', '\\', '@', '?', '#', '%'])
-        || value
-            .chars()
-            .any(|ch| ch.is_whitespace() || ch.is_control())
-    {
-        return false;
-    }
-    let Ok(parsed) = Url::parse(value) else {
-        return false;
-    };
-    matches!(parsed.scheme(), "http" | "https" | "socks5")
-        && parsed.username().is_empty()
-        && parsed.password().is_none()
-        && parsed.query().is_none()
-        && parsed.fragment().is_none()
-        && parsed.port_or_known_default().is_some_and(|port| port > 0)
-        && parsed
-            .host_str()
-            .is_some_and(|name| address(name.trim_matches(['[', ']'])))
-}
-
-impl Proxy {
-    fn valid(&self) -> bool {
-        match self {
-            Self::Direct | Self::Inherit => true,
-            Self::Custom { url, bypass } => {
-                endpoint(url)
-                    && bypass.len() <= 1024
-                    && bypass
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b".:[]-_,*".contains(&b))
-            }
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Default, Debug, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Default, Debug, Serialize, Deserialize)]
 pub enum ProjectProxy {
     #[default]
     Follow,
     System,
     Global,
     Direct,
+    Custom(Endpoint),
+}
+
+impl ProjectProxy {
+    pub(crate) fn valid(&self) -> bool {
+        !matches!(self, Self::Custom(endpoint) if !endpoint.valid())
+    }
 }
 
 impl Connections {
@@ -161,13 +115,14 @@ impl Connections {
         self.hosts.iter().find(|host| host.name == name)
     }
 
-    pub(crate) fn for_project(&self, mode: ProjectProxy) -> Self {
+    pub(crate) fn for_project(&self, mode: &ProjectProxy) -> Self {
         let global = match mode {
+            ProjectProxy::Custom(endpoint) => Proxy::Custom(endpoint.clone()),
             ProjectProxy::Direct => Proxy::Direct,
             ProjectProxy::System => Proxy::Inherit,
             _ => self.global.clone(),
         };
-        let cli = if mode == ProjectProxy::Follow {
+        let cli = if *mode == ProjectProxy::Follow {
             self.cli.clone()
         } else {
             Default::default()
@@ -252,10 +207,11 @@ impl Connections {
                 host.check(Language::English).is_ok() && names.insert(host.name.to_lowercase())
             })
             && self.global.valid()
-            && self
-                .cli
-                .iter()
-                .all(|(id, rule)| Tool::CLIS.iter().any(|t| t.command() == id) && rule.valid())
+            && self.cli.iter().all(|(id, rule)| {
+                Tool::CLIS.iter().any(|t| t.command() == id)
+                    && !matches!(rule, Proxy::Disabled(_))
+                    && rule.valid()
+            })
     }
 
     fn rule(&self, tool: Option<Tool>) -> &Proxy {
@@ -273,36 +229,44 @@ impl Connections {
     }
 
     pub(crate) fn apply(&self, tool: Tool, env: &mut HashMap<String, String>) -> Result<()> {
-        if !Tool::CLIS.contains(&tool) {
+        if matches!(tool, Tool::Ssh | Tool::CustomShell(_)) {
             return Ok(());
         }
+        self.apply_rule(
+            tool,
+            env,
+            !cfg!(windows) || matches!(tool, Tool::GitBash | Tool::Wsl),
+        )
+    }
+
+    pub(crate) fn apply_rule(
+        &self,
+        tool: Tool,
+        env: &mut HashMap<String, String>,
+        case_sensitive: bool,
+    ) -> Result<()> {
         let proxy = self.effective(tool);
         ensure!(proxy.valid(), "Invalid CLI proxy settings");
         // 传入的是项目显式环境；Windows 忽略键名大小写。重复键不得随机决定优先级。
-        const KEYS: [&str; 4] = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"];
         let mut explicit = [false; 4];
         for name in env.keys() {
-            if let Some(index) = KEYS.iter().position(|k| name.eq_ignore_ascii_case(k)) {
+            if let Some(index) = PROXY_KEYS.iter().position(|k| name.eq_ignore_ascii_case(k)) {
                 ensure!(!explicit[index], "Duplicate project proxy variable");
                 explicit[index] = true;
             }
         }
         let (url, bypass) = match proxy {
-            Proxy::Inherit => return Ok(()),
-            // 空值遮蔽系统代理；若项目显式指定代理，不用 * 将它一并绕过。
-            Proxy::Direct => (
-                "",
-                if explicit[..3].contains(&true) {
-                    ""
-                } else {
-                    "*"
-                },
-            ),
-            Proxy::Custom { url, bypass } => (url.as_str(), bypass.as_str()),
+            Proxy::Inherit | Proxy::Disabled(_) => return Ok(()),
+            Proxy::Direct => (String::new(), String::new()),
+            Proxy::Custom(endpoint) => (endpoint.full_url()?, proxy::merge(&endpoint.bypass)),
         };
-        for (index, key) in KEYS.into_iter().enumerate() {
+        for (index, key) in PROXY_KEYS.into_iter().enumerate() {
             if !explicit[index] {
-                env.insert(key.into(), if index == 3 { bypass } else { url }.to_owned());
+                let value = if index == 3 { &bypass } else { &url };
+                env.insert(key.into(), value.clone());
+                if case_sensitive {
+                    env.insert(key.to_ascii_lowercase(), value.clone());
+                }
             }
         }
         Ok(())
@@ -392,25 +356,27 @@ mod tests {
     }
 
     #[test]
-    fn explicit_variables_override_cli_then_global_without_affecting_shells() {
+    fn explicit_variables_override_cli_then_global_in_new_terminals() {
         let mut settings = Connections::default();
         let mut env = HashMap::new();
         settings.apply(Tool::Codex, &mut env).unwrap();
         assert!(env.is_empty());
-        settings.global = Proxy::Custom {
+        settings.global = Proxy::Custom(Endpoint {
             url: "http://127.0.0.1:9000".into(),
             bypass: "localhost".into(),
-        };
+            ..Default::default()
+        });
         settings.cli.insert("codex".into(), Proxy::Direct);
         settings.apply(Tool::Cmd, &mut env).unwrap();
-        assert!(env.is_empty());
+        assert_eq!(env["HTTP_PROXY"], "http://127.0.0.1:9000");
+        env.clear();
         settings.apply(Tool::Codex, &mut env).unwrap();
         assert_eq!(env["HTTP_PROXY"], "");
-        assert_eq!(env["NO_PROXY"], "*");
+        assert_eq!(env["NO_PROXY"], "");
         let mut env = HashMap::from([("https_proxy".into(), "http://localhost:1080".into())]);
         settings.apply(Tool::Claude, &mut env).unwrap();
         assert_eq!(env["ALL_PROXY"], "http://127.0.0.1:9000");
-        assert_eq!(env["NO_PROXY"], "localhost");
+        assert_eq!(env["NO_PROXY"], "localhost,127.0.0.1,::1");
         assert_eq!(env["https_proxy"], "http://localhost:1080");
         assert!(!env.contains_key("HTTPS_PROXY"));
         env.insert("HTTPS_PROXY".into(), "duplicate".into());
@@ -419,10 +385,18 @@ mod tests {
 
     #[test]
     fn proxy_endpoints_reject_credentials_and_non_authority_parts() {
+        let endpoint = |raw: &str| {
+            Endpoint {
+                url: raw.into(),
+                ..Default::default()
+            }
+            .valid()
+        };
         for raw in [
             "https://proxy.invalid",
             "http://127.0.0.1:8000",
             "socks5://localhost:1080",
+            "socks5://localhost",
             "http://[::1]:8000/",
         ] {
             assert!(endpoint(raw));
@@ -431,7 +405,6 @@ mod tests {
             "http://@localhost",
             "http://user:example@localhost:3128",
             "http://example.invalid:0",
-            "socks5://localhost",
             "http://proxy.invalid/a",
             "http://proxy.invalid/?q",
             "https://proxy.invalid#part",

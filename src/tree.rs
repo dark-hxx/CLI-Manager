@@ -1,8 +1,10 @@
 mod drag;
 mod hook_light;
+mod sidebar;
 use crate::{
     find::Line,
     model::{Settings, Tool},
+    settings::mix,
     style::*,
     workspace::{Page, Workspace},
 };
@@ -12,6 +14,7 @@ use gpui::{
     ClickEvent, ClipboardItem, Div, FontWeight, Keystroke, MouseButton, MouseDownEvent, div,
     prelude::*, px, rgb,
 };
+use sidebar::{TreeMetrics, count_label};
 use std::collections::{HashMap, HashSet};
 
 pub struct TreeEdit {
@@ -291,6 +294,9 @@ impl Workspace {
             parent,
             rename: Some(id),
         });
+        if let Some(index) = self.project_rows().iter().position(|row| row.node == id) {
+            self.project_scroll.scroll_to_item(index);
+        }
         cx.notify();
     }
     pub(crate) fn rename_tab(&mut self, id: u64, name: String, cx: &mut Context<Self>) {
@@ -389,10 +395,10 @@ impl Workspace {
         row()
             .id("inline-name")
             .flex_none()
-            .h(px(44.))
-            .gap(px(11.))
-            .pl(px(indent + 7.))
-            .pr(px(16.))
+            .h(px(38.))
+            .gap(px(6.))
+            .pl(px(indent))
+            .pr(px(6.))
             .child(node_icon(
                 project.is_none(),
                 folder
@@ -406,7 +412,7 @@ impl Workspace {
             ))
             .child(
                 self.line_field(&draft.line, "", p, cx)
-                    .h(px(34.))
+                    .h(px(32.))
                     .rounded_lg(),
             )
             .on_mouse_down_out(cx.listener(|ui, _, _, cx| {
@@ -419,7 +425,7 @@ impl Workspace {
     fn tree_entry(
         &self,
         item: &TreeRow,
-        width: f32,
+        metrics: &TreeMetrics,
         p: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -441,14 +447,18 @@ impl Workspace {
             .filter(|t| t.project == id && t.live())
             .count();
         // 同层图标对齐；窄栏收紧缩进和标签，而不是把供应商挤掉。
-        let step = if self.prefs.appearance.dense {
-            16.
+        let dense = self.prefs.appearance.dense;
+        let light = self.prefs.light;
+        let base = if light { p.panel } else { p.rail };
+        let highlight = target || selected || checked;
+        let hover = if highlight {
+            mix(base, p.accent, if light { 15 } else { 17 })
         } else {
-            23.
+            mix(base, p.nav, if light { 62 } else { 26 })
         };
-        let indent =
-            (item.level as f32 * step + if folder { 8. } else { 15. }).min((width - 171.).max(0.));
-        let badge_width = (width - indent - 125.).clamp(38., 64.);
+        let indent = metrics.indent(item.level, folder, item.profile.is_some());
+        let badge_width = metrics.badge_width(indent);
+        let font_size = if dense { 12. } else { 13. } - f32::from(folder);
         let drag = DragNode {
             id,
             folder,
@@ -469,52 +479,62 @@ impl Workspace {
             .group("node")
             .flex_none()
             .w_full()
-            .h(px(if self.prefs.appearance.dense {
-                30.
-            } else {
-                36.
-            }))
+            .h(px(metrics.height))
+            .mb(px(TreeMetrics::ROW_SPACING))
             .pl(px(indent))
-            .pr(px(9.))
-            .gap(px(9.))
-            .rounded_md()
+            .pr(px(metrics.end))
+            .gap(px(metrics.gap))
+            .rounded(px(8.))
             .cursor_pointer()
-            .when(folder, |e| e.bg(gpui::rgba(p.panel << 8 | 0x62)))
-            .when(target || selected || checked, |e| e.bg(rgb(p.hover)))
+            .when(folder && !light, |el| el.bg(rgb(mix(base, p.nav, 18))))
+            .when(highlight, |el| el.bg(rgb(mix(base, p.accent, 12))))
             .when(selected, |e| {
                 e.child(
                     div()
                         .absolute()
-                        .left_0()
-                        .top(px(6.))
-                        .bottom(px(6.))
+                        .left(px(2.))
+                        .top(px((metrics.height - 18.) / 2.))
+                        .h(px(18.))
                         .w(px(2.))
                         .rounded_full()
-                        .bg(rgb(p.accent)),
+                        .bg(rgb(color.unwrap_or(p.accent))),
                 )
             })
-            .hover(move |s| s.bg(rgb(p.hover)))
+            .hover(move |style| style.bg(rgb(hover)))
+            .active(move |style| style.bg(rgb(p.pressed)))
             .when_some(mark, |e, zone| match zone {
                 Zone::Inside => e.bg(rgb(p.active)).border_1().border_color(rgb(p.accent)),
-                other => e.child(insertion_line(p, other == Zone::After)),
+                other => e.child(insertion_line(p, other == Zone::After, indent)),
             })
             .when(folder, |e| {
-                e.child(p.tree_icon(if item.collapsed { CHEVRON } else { DOWN }, 11., p.muted))
+                e.child(p.tree_icon(if item.collapsed { CHEVRON } else { DOWN }, 12., p.muted))
             })
-            .child(node_icon(folder, color, item.icon, item.tool, p))
+            .child(
+                node_icon(folder, color, item.icon, item.tool, p)
+                    .size(px(19.))
+                    .flex_none(),
+            )
             .child(
                 row()
                     .flex_1()
                     .min_w_0()
-                    .gap(px(6.))
+                    .gap(px(4.))
                     .child(
-                        text(item.name, 13., if selected { p.text } else { p.sub })
+                        text(item.name, font_size, if selected { p.text } else { p.sub })
                             .id(("tree-label", id))
-                            .when(folder, |s| s.font_weight(FontWeight::SEMIBOLD))
+                            .font_weight(if folder {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
                             .min_w_0()
                             .truncate()
-                            .when_some(item.path.filter(|_| hover_actions), |label, path| {
-                                label.tooltip(p.tip(format!("{}    {}", item.name, path.display())))
+                            .when(hover_actions, |label| {
+                                let hint = item.path.map_or_else(
+                                    || item.name.to_owned(),
+                                    |path| format!("{}    {}", item.name, path.display()),
+                                );
+                                label.tooltip(p.tree_tip(hint))
                             }),
                     )
                     .when_some(item.profile, |e, name| {
@@ -529,21 +549,22 @@ impl Workspace {
                                 .rounded_full()
                                 .border_1()
                                 .border_color(rgb(if self.prefs.light { p.line } else { p.active }))
-                                .bg(rgb(p.bg))
+                                .bg(rgb(mix(base, p.nav, if light { 38 } else { 14 })))
                                 .child(crate::artwork::brand(
                                     if item.tool == Some(Tool::Claude) {
                                         "brand/Claude/Color"
                                     } else {
                                         "brand/OpenAI/Mono"
                                     },
-                                    10.,
+                                    9.,
                                     p.sub,
                                 ))
                                 .child(text(badge_label(name), 10., p.sub).min_w_0().truncate())
                                 .when(hover_actions, |chip| {
-                                    chip.tooltip(
-                                        p.tip(format!("{}: {name}", self.t("供应商", "Provider"))),
-                                    )
+                                    chip.tooltip(p.tree_tip(format!(
+                                        "{}: {name}",
+                                        self.t("供应商", "Provider")
+                                    )))
                                 }),
                         )
                     }),
@@ -552,10 +573,18 @@ impl Workspace {
                 row()
                     .flex_none()
                     .justify_end()
-                    .gap(px(5.))
-                    .when(!folder, |e| e.min_w(px(45.)))
-                    .when(item.pinned, |e| e.child(p.tree_icon(PIN, 11., 0xff9f0a)))
-                    .when(unread, |e| e.child(dot(p.accent)))
+                    .gap(px(2.))
+                    .w(px(TreeMetrics::ACTIONS))
+                    .when(hover_actions, |el| {
+                        el.group_hover("node", |style| style.invisible())
+                    })
+                    .when(item.pinned && item.checked == 0, |el| {
+                        el.child(p.tree_icon(PIN, 11., 0xff9f0a))
+                    })
+                    .when(
+                        unread && (live == 0 || !self.prefs.appearance.counts),
+                        |el| el.child(dot(p.accent)),
+                    )
                     .when(item.checked > 0, |e| {
                         e.child(icon(if checked { CHECK } else { MINUS }, 13., p.accent))
                     })
@@ -564,13 +593,19 @@ impl Workspace {
                             row()
                                 .flex_none()
                                 .h(px(15.))
-                                .px(px(5.))
+                                .px(px(3.))
+                                .gap(px(2.))
                                 .border_1()
                                 .border_color(rgb(p.active))
                                 .rounded_full()
+                                .when(!folder, |el| {
+                                    el.child(
+                                        dot(if unread { p.accent } else { p.green }).size(px(5.)),
+                                    )
+                                })
                                 .child(text(
-                                    count.to_string(),
-                                    10.5,
+                                    count_label(count),
+                                    10.,
                                     if !folder && live > 0 {
                                         p.green
                                     } else {
@@ -584,22 +619,19 @@ impl Workspace {
                 e.child(
                     row()
                         .absolute()
-                        .right(px(4.))
-                        .px(px(2.))
+                        .right(px(metrics.end))
                         .gap(px(1.))
-                        .rounded_md()
-                        .bg(rgb(p.hover))
                         .invisible()
                         .group_hover("node", |s| s.visible())
                         .when(!folder, |el| {
                             el.child(
                                 row()
                                     .id(("quick-pin", id))
-                                    .size(px(24.))
+                                    .size(px(22.))
                                     .rounded_md()
                                     .justify_center()
                                     .hover(move |s| s.bg(rgb(p.panel)))
-                                    .tooltip(p.tip(if item.pinned {
+                                    .tooltip(p.tree_tip(if item.pinned {
                                         self.t("取消置顶", "Unpin")
                                     } else {
                                         self.t("置顶项目", "Pin project")
@@ -615,11 +647,11 @@ impl Workspace {
                             el.child(
                                 row()
                                     .id(("quick-start", id))
-                                    .size(px(24.))
+                                    .size(px(22.))
                                     .rounded_md()
                                     .justify_center()
                                     .hover(move |s| s.bg(rgb(p.panel)))
-                                    .tooltip(p.tip(if folder {
+                                    .tooltip(p.tree_tip(if folder {
                                         self.t("启动本目录", "Start folder")
                                     } else {
                                         self.t("打开终端", "Open terminal")
@@ -638,8 +670,8 @@ impl Workspace {
                         .when(folder, |el| {
                             el.child(
                                 p.icon_button(("more", id), MORE)
-                                    .size(px(24.))
-                                    .tooltip(p.tip(self.t("更多操作", "More actions")))
+                                    .size(px(22.))
+                                    .tooltip(p.tree_tip(self.t("更多操作", "More actions")))
                                     .on_click(cx.listener(move |ui, e: &ClickEvent, _, cx| {
                                         cx.stop_propagation();
                                         ui.popup(id, e.position(), cx);
@@ -674,51 +706,77 @@ impl Workspace {
     }
 
     pub fn sidebar(&self, width: f32, p: Theme, cx: &Context<Self>) -> Div {
+        let compact = width == crate::dock::COMPACT_SIDEBAR;
+        let dense = self.prefs.appearance.dense;
+        let base = if self.prefs.light { p.panel } else { p.rail };
+        let top = mix(base, p.rail, 82);
+        let bottom = mix(base, p.rail, 78);
+        let frame = col()
+            .w(px(width))
+            .h_full()
+            .flex_none()
+            .overflow_hidden()
+            .bg(rgb(base))
+            .when(self.prefs.workspace_layout.sidebar_right, |el| {
+                el.border_l_1()
+            })
+            .when(!self.prefs.workspace_layout.sidebar_right, |el| {
+                el.border_r_1()
+            })
+            .border_color(rgb(mix(base, p.line, 12)));
+        let footer = self
+            .sidebar_footer(width, p, cx)
+            .bg(rgb(bottom))
+            .border_t_1()
+            .border_color(rgb(mix(bottom, p.line, 16)));
+        if compact {
+            return frame.child(self.compact_projects(p, top, cx)).child(footer);
+        }
         let filter = self.prefs.appearance.sidebar.filter;
         let current = self.project_filter();
         let editing = self.tree_edit.as_ref().filter(|e| e.tab.is_none());
+        let metrics = TreeMetrics::new(width, dense);
         let mut entries = vec![];
         if let Some(edit) = editing
             && edit.rename.is_none()
             && edit.parent.is_none()
         {
-            entries.push(self.inline_name(edit, 4., p, cx).into_any_element());
+            let indent = metrics.indent(0, true, false);
+            entries.push(self.inline_name(edit, indent, p, cx).into_any_element());
         }
         for item in self.project_rows() {
-            let step = if self.prefs.appearance.dense {
-                16.
-            } else {
-                23.
-            };
-            let indent = (item.level as f32 * step + 6.).min(width - 164.);
             if let Some(edit) = editing
                 && edit.rename == Some(item.node)
             {
+                let indent = metrics.indent(item.level, item.folder, item.profile.is_some());
                 entries.push(self.inline_name(edit, indent, p, cx).into_any_element());
                 continue;
             }
-            entries.push(self.tree_entry(&item, width, p, cx).into_any_element());
+            entries.push(self.tree_entry(&item, &metrics, p, cx).into_any_element());
             if let Some(edit) = editing
                 && edit.rename.is_none()
                 && edit.parent == Some(item.node)
             {
-                entries.push(
-                    self.inline_name(edit, indent + 15., p, cx)
-                        .into_any_element(),
-                );
+                let indent = metrics.indent(item.level + 1, true, false);
+                entries.push(self.inline_name(edit, indent, p, cx).into_any_element());
             }
         }
         let empty = entries.is_empty();
         let dragging = cx.has_active_drag();
+        let button_size = if dense { 28. } else { 32. };
         let heading = row()
             .id("tree-heading")
-            .h(px(49.))
+            .h(px(if dense { 45. } else { 53. }))
+            .bg(rgb(top))
+            .border_b_1()
+            .border_color(rgb(mix(top, p.line, 16)))
+            .pt(px(4.))
             .flex_none()
-            .px(px(10.))
-            .gap(px(5.))
+            .px(px(if width < 200. { 5. } else { 10. }))
+            .gap(px(2.))
             .when(!dragging, |el| {
                 el.child(
-                    text(self.t("项目", "Projects"), 13., p.accent)
+                    text(self.t("项目", "Projects"), 12., p.accent)
                         .font_weight(FontWeight::SEMIBOLD)
                         .flex_1()
                         .min_w_0()
@@ -733,38 +791,41 @@ impl Workspace {
                             "ChevronLeft"
                         },
                     )
-                    .size(px(28.))
-                    .bg(rgb(p.panel))
-                    .tooltip(p.tip(self.t("收起侧栏", "Hide sidebar")))
+                    .size(px(button_size))
+                    .bg(rgb(p.raised))
+                    .tooltip(p.tip(self.t("折叠侧栏", "Collapse sidebar")))
                     .on_click(cx.listener(|ui, _, window, cx| {
-                        ui.toggle_sidebar(window.viewport_size().width.into(), cx);
+                        ui.collapse_projects(true, window, cx);
                     })),
                 )
+                .when(width >= 200., |header| {
+                    header.child(
+                        row()
+                            .id("new-folder")
+                            .size(px(button_size))
+                            .flex_none()
+                            .justify_center()
+                            .bg(rgb(p.raised))
+                            .rounded(px(10.))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(rgb(p.hover)))
+                            .active(move |style| style.bg(rgb(p.pressed)))
+                            .tooltip(p.tip(self.t("新增目录", "New folder")))
+                            .child(p.symbol(symbols::ADD_FOLDER, 17.))
+                            .on_click(cx.listener(|ui, _, _, cx| ui.new_folder(None, cx))),
+                    )
+                })
                 .child(
-                    row()
-                        .id("new-folder")
-                        .h(px(28.))
-                        .w(px(34.))
-                        .justify_center()
-                        .bg(rgb(p.panel))
-                        .rounded_lg()
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(rgb(p.hover)))
-                        .tooltip(p.tip(self.t("新增目录", "New folder")))
-                        .child(p.symbol(symbols::ADD_FOLDER, 18.))
-                        .on_click(cx.listener(|ui, _, _, cx| ui.new_folder(None, cx))),
-                )
-                .child(
-                    p.primary("create-folder")
-                        .h(px(29.))
-                        .px(px(9.))
-                        .gap(px(3.))
-                        .rounded_lg()
-                        .text_size(px(12.))
-                        .child(p.tree_icon(ADD, 14., p.on_primary))
+                    p.primary("create-project")
+                        .h(px(button_size))
+                        .px(px(if width < 200. { 6. } else { 10. }))
+                        .gap(px(4.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(gpui::rems(11. / 16.))
+                        .child(p.tree_icon(ADD, 10., p.on_primary))
                         .child(self.t("新建", "New"))
-                        .tooltip(p.tip(self.t("在项目树中新建目录", "Create folder in tree")))
-                        .on_click(cx.listener(|ui, _, _, cx| ui.new_folder(None, cx))),
+                        .tooltip(p.tip(self.t("新建项目", "New project")))
+                        .on_click(cx.listener(|ui, _, _, cx| ui.new_project(None, cx))),
                 )
             })
             .when(dragging, |el| {
@@ -780,56 +841,11 @@ impl Workspace {
             .overflow_y_scroll()
             .flex_1()
             .min_h_0()
-            .px(px(5.))
+            .px(px(metrics.inset))
+            .pt(px(if dense { 2. } else { 4. }))
             .pb(px(8.))
             .children(entries)
-            .when(empty, |e| {
-                e.child(
-                    col()
-                        .px(px(9.))
-                        .mt(px(22.))
-                        .gap(px(8.))
-                        .child(
-                            text(
-                                match current {
-                                    ProjectFilter::Open => {
-                                        self.t("没有已开启的项目", "No open projects")
-                                    }
-                                    ProjectFilter::Pinned => {
-                                        self.t("没有已置顶的项目", "No pinned projects")
-                                    }
-                                    ProjectFilter::All => self.t("还没有项目", "No projects yet"),
-                                },
-                                13.,
-                                p.sub,
-                            )
-                            .font_weight(FontWeight::MEDIUM),
-                        )
-                        .child(
-                            text(
-                                if current == ProjectFilter::Pinned {
-                                    self.t(
-                                        "切换到“全部”，右击项目置顶。",
-                                        "Switch to All and right-click a project to pin it.",
-                                    )
-                                } else if current == ProjectFilter::Open {
-                                    self.t(
-                                        "切换到“全部”以打开终端。",
-                                        "Switch to All to open a terminal.",
-                                    )
-                                } else {
-                                    self.t(
-                                        "新建目录后，右击目录新增终端。",
-                                        "Create a folder, then right-click it to add a terminal.",
-                                    )
-                                },
-                                12.,
-                                p.muted,
-                            )
-                            .line_height(px(20.)),
-                        ),
-                )
-            })
+            .when(empty, |el| el.child(self.empty_projects(current, p, cx)))
             .when(dragging, |e| {
                 e.child(
                     row()
@@ -855,19 +871,7 @@ impl Workspace {
             )
             .on_drag_move(cx.listener(Self::tree_drag_move))
             .on_drop(cx.listener(Self::tree_drop));
-        col()
-            .w(px(width))
-            .h_full()
-            .flex_none()
-            .overflow_hidden()
-            .bg(rgb(p.rail))
-            .when(self.prefs.workspace_layout.sidebar_right, |el| {
-                el.border_l_1()
-            })
-            .when(!self.prefs.workspace_layout.sidebar_right, |el| {
-                el.border_r_1()
-            })
-            .border_color(rgb(p.line))
+        frame
             .child(heading)
             .when(filter && editing.is_none(), |el| {
                 let opened = self
@@ -902,10 +906,11 @@ impl Workspace {
                                 .rounded_md()
                                 .justify_center()
                                 .cursor_pointer()
-                                .when(selected, |e| e.bg(rgb(p.panel)))
+                                .when(selected, |e| e.bg(rgb(p.active)))
                                 .when(!selected, |e| e.hover(move |s| s.bg(rgb(p.hover))))
+                                .active(move |style| style.bg(rgb(p.pressed)))
                                 .when(width < 245. && !dragging, |e| {
-                                    e.tooltip(p.tip(caption.clone()))
+                                    e.tooltip(p.tree_tip(caption.clone()))
                                 })
                                 .child(
                                     text(caption, 11., if selected { p.accent } else { p.muted })
@@ -913,12 +918,7 @@ impl Workspace {
                                         .truncate(),
                                 )
                                 .on_click(cx.listener(move |ui, _, _, cx| {
-                                    if ui.preferences.project_filter != kind {
-                                        ui.preferences.project_filter = kind;
-                                        ui.selected.clear();
-                                        ui.project_scroll.scroll_to_item(0);
-                                    }
-                                    cx.notify();
+                                    ui.set_tree_filter(kind, cx);
                                 }))
                         })),
                 )
@@ -946,12 +946,21 @@ impl Workspace {
                         ))),
                 )
             })
-            .child(tree)
-            .child(self.sidebar_footer(p, cx))
+            .child(
+                col()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(tree)
+                    .child(scroll_hint(&self.project_scroll, p)),
+            )
+            .child(footer)
     }
 
-    fn sidebar_footer(&self, p: Theme, cx: &Context<Self>) -> Div {
+    fn sidebar_footer(&self, width: f32, p: Theme, cx: &Context<Self>) -> Div {
         use crate::settings::Section;
+        let compact = width == crate::dock::COMPACT_SIDEBAR;
+        let narrow = width < 210.;
         let configured = self.backups.directory_selected();
         let label = if configured {
             self.t("本地备份", "Local backup")
@@ -964,30 +973,37 @@ impl Workspace {
                 .id(id)
                 .size(px(30.))
                 .flex_none()
-                .rounded_md()
+                .rounded(px(9.))
                 .justify_center()
                 .cursor_pointer()
+                .active(move |style| style.bg(rgb(p.pressed)))
                 .tooltip(p.tip(tip))
         };
         row()
             .flex_none()
-            .h(px(42.))
-            .gap(px(5.))
-            .px(px(9.))
+            .py(px(if compact { 8. } else { 10. }))
+            .gap(px(if narrow { 2. } else { 8. }))
+            .px(px(if narrow { 6. } else { 10. }))
+            .when(compact, |el| el.flex_col().gap(px(6.)))
             .child(
                 row()
                     .id("sidebar-backup")
-                    .flex_1()
+                    .when(!compact, |el| el.flex_1())
+                    .when(compact, |el| el.w(px(30.)).justify_center())
                     .min_w_0()
                     .h(px(30.))
-                    .gap(px(5.))
+                    .gap(px(if narrow { 2. } else { 5. }))
+                    .rounded(px(9.))
+                    .hover(move |style| style.bg(rgb(p.hover)))
                     .cursor_pointer()
                     .tooltip(p.tip(self.t(
                         "同步与备份 · 本地备份目录",
                         "Sync & backup · Local backup folder",
                     )))
                     .child(p.status(symbols::CLOUD, 15., p.muted))
-                    .child(text(label, 12., p.muted).truncate())
+                    .when(!compact, |el| {
+                        el.child(text(label, 12., p.muted).min_w_0().truncate())
+                    })
                     .on_click(cx.listener(|ui, _, _, cx| {
                         ui.section = Section::Backup;
                         ui.navigate(Page::Settings, cx)

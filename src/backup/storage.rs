@@ -42,7 +42,9 @@ pub(super) fn create(dir: PathBuf, prefs: &Settings) -> Result<PathBuf, Issue> {
     prefs.validate().map_err(|_| Issue::Format)?;
     // 同一个标识也写入 DPAPI 保护范围，防止把其他用途的密文误当作工作区。
     let mut plain = Zeroizing::new(HEADER.as_bytes().to_vec());
-    serde_json::to_writer(&mut *plain, prefs).map_err(|_| Issue::Format)?;
+    let mut snapshot = prefs.clone();
+    snapshot.strip_proxy_credentials();
+    serde_json::to_writer(&mut *plain, &snapshot).map_err(|_| Issue::Format)?;
     if plain.len() > LIMIT {
         return Err(Issue::TooLarge);
     }
@@ -115,7 +117,9 @@ fn decode(bytes: &[u8]) -> Result<Settings, Issue> {
         return Err(Issue::Format);
     }
     drop(raw);
-    Settings::from_bytes(bytes).map_err(|_| Issue::Format)
+    let mut settings = Settings::from_bytes(bytes).map_err(|_| Issue::Format)?;
+    settings.strip_proxy_credentials();
+    Ok(settings)
 }
 
 #[cfg(test)]
@@ -146,6 +150,31 @@ mod tests {
         fs::write(&first, &bytes).unwrap();
         assert!(read(&first).is_err());
         assert_eq!(fs::read(&file).unwrap(), original);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn backup_discards_proxy_credentials_on_export_and_import() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut prefs = Settings::default();
+        let id = prefs.select(dir.path().to_owned());
+        let rule = serde_json::json!({"Custom":{"url":"http://localhost:8080", "bypass":".lan", "sealed":[10,20]}});
+        prefs.project_mut(id).unwrap().proxy = serde_json::from_value(rule.clone()).unwrap();
+        prefs.connections =
+            serde_json::from_value(serde_json::json!({"cli":{"codex":rule},"global":rule}))
+                .unwrap();
+        let file = create(dir.path().to_owned(), &prefs).unwrap();
+        let bytes = fs::read(&file).unwrap();
+        assert!(
+            !platform::unprotect(&bytes[HEADER.len()..])
+                .unwrap()
+                .contains("\"sealed\"")
+        );
+        let original = serde_json::to_string(&prefs).unwrap();
+        assert_eq!(original.matches("\"sealed\"").count(), 3);
+        let restored = serde_json::to_string(&decode(original.as_bytes()).unwrap()).unwrap();
+        assert!(!restored.contains("\"sealed\""));
+        assert_eq!(restored.matches("http://localhost:8080").count(), 3);
     }
 
     #[cfg(windows)]

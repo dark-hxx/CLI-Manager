@@ -173,6 +173,7 @@ impl Workspace {
                             .on_click(cx.listener(|ui, _, _, cx| {
                                 ui.reset_input();
                                 ui.section = Section::Proxy;
+                                ui.refresh_settings_section(cx);
                                 cx.notify();
                             })),
                     ),

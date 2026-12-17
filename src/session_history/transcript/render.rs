@@ -339,7 +339,9 @@ impl Workspace {
                     })),
             );
         let border = if chat && user {
-            crate::settings::mix(p.line, p.green, 56)
+            crate::settings::mix(p.panel, p.green, 48)
+        } else if chat {
+            crate::settings::mix(p.panel, p.line, 32)
         } else {
             p.line
         };
@@ -353,7 +355,8 @@ impl Workspace {
             .py(px(8.))
             .gap(px(5.))
             .border_1()
-            .rounded(px(if chat { 6. } else { 10. }))
+            .rounded(px(if chat { 7. } else { 10. }))
+            .when(chat, |card| card.shadow_sm())
             .border_color(rgb(if focus {
                 p.accent
             } else if matched {
@@ -362,7 +365,7 @@ impl Workspace {
                 border
             }))
             .bg(rgb(if chat && user {
-                crate::settings::mix(p.panel, p.green, 35)
+                crate::settings::mix(p.panel, p.green, 43)
             } else {
                 p.panel
             }));
@@ -479,7 +482,7 @@ impl Workspace {
             let stack = col()
                 .min_w_0()
                 .max_w(px(780.))
-                .gap(px(4.))
+                .gap(px(8.))
                 .when(user, |el| el.items_end())
                 .when(!user, |el| el.items_start())
                 .child(header)
@@ -487,9 +490,9 @@ impl Workspace {
             return row()
                 .w_full()
                 .items_start()
-                .gap(px(9.))
-                .px(px(10.))
-                .py(px(8.))
+                .gap(px(11.))
+                .px(px(17.))
+                .py(px(10.))
                 .when(user, |line| line.justify_end())
                 .when(!user, |line| line.child(avatar()))
                 .child(

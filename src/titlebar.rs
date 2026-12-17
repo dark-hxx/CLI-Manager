@@ -77,12 +77,13 @@ impl Workspace {
             .h(px(22.))
             .justify_center()
             .rounded(px(5.))
-            .bg(rgb(if open { p.active } else { p.panel }))
-            .when(!enabled, |el| el.opacity(0.42))
+            .when(open, |button| button.bg(rgb(p.active)))
+            .when(!enabled, |el| el.opacity(0.45))
             .when(enabled, |el| {
                 el.cursor_pointer()
                     .when(self.menu.is_none(), |el| el.tooltip(p.tip(label)))
                     .hover(move |s| s.bg(rgb(p.hover)))
+                    .active(move |style| style.bg(rgb(p.pressed)))
                     .on_click(cx.listener(move |ui, _, _, cx| {
                         ui.menu = (!open).then(crate::projects::Menu::layout);
                         cx.notify();
@@ -93,9 +94,11 @@ impl Workspace {
             .flex_none()
             .w_full()
             .h(px(HEIGHT))
-            .bg(rgb(p.rail))
-            .border_b_1()
-            .border_color(rgb(p.line))
+            .bg(rgb(if self.prefs.light { p.panel } else { p.rail }))
+            .when(self.prefs.light, |el| {
+                el.border_b_1()
+                    .border_color(rgb(crate::settings::mix(p.panel, p.line, 24)))
+            })
             .child(
                 row()
                     .flex_1()
@@ -104,7 +107,7 @@ impl Workspace {
                     .px(px(10.))
                     .gap(px(8.))
                     .child(logo(16.))
-                    .child(text("CLI-Manager", 13., ink).font_weight(FontWeight::SEMIBOLD)),
+                    .child(text("CLI-Manager", 13., p.text).font_weight(FontWeight::SEMIBOLD)),
             )
             .child(layout)
             .child(control(

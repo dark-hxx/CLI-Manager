@@ -769,7 +769,7 @@ impl Workspace {
             .overflow_y_scroll()
             .flex_1()
             .min_h_0()
-            .px(px(36.))
+            .px(self.settings_gutter())
             .py(px(20.))
             .gap(px(14.))
             .child(self.naming_panel(p, cx))

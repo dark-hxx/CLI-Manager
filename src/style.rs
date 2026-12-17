@@ -4,20 +4,21 @@ use gpui::{
     AnyView, App, Div, ElementId, FontWeight, Stateful, Svg, Window, div, prelude::*, px, rgb, svg,
 };
 
-struct Hint(String, Theme);
+struct Hint(String, Theme, f32);
 
 impl Render for Hint {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         text(&self.0, 12., self.1.text)
+            .mt(px(self.2))
             .max_w(px(470.))
             .overflow_hidden()
-            .font_family("Segoe UI")
             .bg(rgb(self.1.panel))
             .border_1()
             .border_color(rgb(self.1.line))
-            .rounded_md()
-            .px(px(9.))
-            .py(px(5.))
+            .rounded(px(6.))
+            .line_height(gpui::rems(18. / 16.))
+            .px(px(10.))
+            .py(px(6.))
             .shadow_md()
     }
 }
@@ -29,20 +30,35 @@ pub struct Theme {
     pub rail: u32,
     pub nav: u32,
     pub panel: u32,
+    pub raised: u32,
     pub line: u32,
     pub hover: u32,
+    pub pressed: u32,
     pub text: u32,
     pub sub: u32,
     pub muted: u32,
     pub accent: u32,
     pub active: u32,
     pub primary: u32,
+    pub primary_hover: u32,
     pub on_primary: u32,
     pub red: u32,
     pub green: u32,
     pub blue: u32,
 }
 impl Theme {
+    pub(crate) fn floating_menu(self, id: impl Into<ElementId>) -> Stateful<Div> {
+        col()
+            .id(id)
+            .occlude()
+            .p(px(5.))
+            .rounded(px(9.))
+            .border_1()
+            .border_color(rgb(self.line))
+            .bg(rgb(self.panel))
+            .shadow_lg()
+    }
+
     pub fn light_surface(&self) -> bool {
         crate::settings::contrast_ratio(self.bg, 0)
             > crate::settings::contrast_ratio(self.bg, 0xffffff)
@@ -52,7 +68,15 @@ impl Theme {
         self,
         label: impl AsRef<str> + 'static,
     ) -> impl Fn(&mut Window, &mut App) -> AnyView {
-        move |_, cx| cx.new(|_| Hint(label.as_ref().to_owned(), self)).into()
+        move |_, cx| cx.new(|_| Hint(label.as_ref().to_owned(), self, 0.)).into()
+    }
+
+    pub(crate) fn tree_tip(
+        self,
+        label: impl Into<String>,
+    ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+        let label = label.into();
+        move |_, cx| cx.new(|_| Hint(label.clone(), self, 24.)).into()
     }
 
     pub fn new(light: bool) -> Self {
@@ -63,14 +87,17 @@ impl Theme {
                 rail: 0xeff3f7,
                 nav: 0xeff3f7,
                 panel: 0xffffff,
+                raised: 0xe9edf2,
                 line: 0xdce3ea,
                 hover: 0xe4ebf2,
+                pressed: 0xd6dee7,
                 text: 0x172334,
                 sub: 0x475a71,
                 muted: 0x63748a,
                 accent: 0xb34333,
                 active: 0xfce6e2,
                 primary: 0xb84234,
+                primary_hover: 0xa73b2e,
                 on_primary: 0xffffff,
                 red: 0xbc454f,
                 green: 0x177344,
@@ -83,14 +110,17 @@ impl Theme {
                 rail: 0x231f1f,
                 nav: 0x1d1b1b,
                 panel: 0x292627,
+                raised: 0x312e2e,
                 line: 0x383333,
                 hover: 0x343031,
+                pressed: 0x40302f,
                 text: 0xf4efec,
                 sub: 0xd5cac5,
                 muted: 0xaaa3a3,
                 accent: 0xef806c,
                 active: 0x47302e,
                 primary: 0xc95845,
+                primary_hover: 0xd87060,
                 on_primary: 0xffffff,
                 red: 0xff736e,
                 green: 0x89d7a2,
@@ -102,45 +132,56 @@ impl Theme {
     pub fn button(self, id: impl Into<ElementId>, label: &'static str) -> Stateful<Div> {
         row()
             .id(id)
-            .h(px(32.))
-            .px(px(11.))
-            .gap(px(7.))
+            .h(px(28.))
+            .px(px(10.))
+            .gap(px(6.))
             .justify_center()
-            .rounded_md()
+            .rounded(px(10.))
             .flex_none()
             .cursor_pointer()
             .border_1()
-            .border_color(rgb(self.line))
-            .bg(rgb(self.panel))
+            .border_color(gpui::transparent_black())
+            .bg(rgb(self.raised))
             .text_color(rgb(self.text))
-            .text_size(gpui::rems(13. / 16.))
-            .hover(move |s| s.bg(rgb(self.hover)).border_color(rgb(self.muted)))
+            .text_size(gpui::rems(12. / 16.))
+            .font_weight(FontWeight::MEDIUM)
+            .hover(move |style| style.bg(rgb(self.hover)))
+            .active(move |style| style.bg(rgb(self.pressed)))
             .when(!label.is_empty(), |d| d.child(label))
     }
     pub fn primary(self, id: impl Into<ElementId>) -> Stateful<Div> {
+        let shade = if self.on_primary == 0xffffff {
+            0
+        } else {
+            0xffffff
+        };
+        let pressed = crate::settings::mix(self.primary_hover, shade, 20);
         row()
             .id(id)
-            .h(px(38.))
-            .px(px(16.))
-            .gap(px(9.))
+            .h(px(28.))
+            .px(px(10.))
+            .gap(px(6.))
             .justify_center()
-            .rounded_md()
+            .rounded(px(10.))
             .flex_none()
             .cursor_pointer()
             .bg(rgb(self.primary))
             .text_color(rgb(self.on_primary))
-            .font_weight(FontWeight::SEMIBOLD)
-            .hover(move |s| s.bg(rgb(self.primary)).opacity(0.88))
+            .text_size(gpui::rems(12. / 16.))
+            .font_weight(FontWeight::MEDIUM)
+            .hover(move |style| style.bg(rgb(self.primary_hover)))
+            .active(move |style| style.bg(rgb(pressed)))
     }
     pub fn icon_button(self, id: impl Into<ElementId>, path: &'static str) -> Stateful<Div> {
         row()
             .id(id)
             .size(px(28.))
             .justify_center()
-            .rounded_md()
+            .rounded(px(9.))
             .cursor_pointer()
             .flex_none()
             .hover(move |s| s.bg(rgb(self.hover)))
+            .active(move |style| style.bg(rgb(self.pressed)))
             .child(self.home(path, 16., self.sub))
     }
     pub fn badge(self, label: impl Into<String>) -> Div {
@@ -214,9 +255,6 @@ pub const GLOBE: &str = "Globe";
 pub const SUN: &str = "Sun";
 pub const MOON: &str = "Moon";
 
-pub fn darken(color: u32) -> u32 {
-    (color & 0xfefefe) >> 1
-}
 pub fn sheen(top: u32, bottom: u32) -> gpui::Background {
     gpui::linear_gradient(
         180.,

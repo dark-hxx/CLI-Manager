@@ -7,7 +7,7 @@ use crate::{
     workspace::Workspace,
 };
 use form::Picker;
-pub(crate) use form::tool_icon;
+pub(crate) use form::{sized_tool_icon, tool_icon};
 use gpui::{ClipboardItem, Context, Keystroke, PathPromptOptions, ScrollHandle, prelude::*};
 use provider::code::Code;
 use std::{path::PathBuf, sync::Arc};
@@ -33,7 +33,7 @@ pub struct Editor {
     form_scroll: ScrollHandle,
     shell: Option<Tool>,
     ssh: Option<String>,
-    proxy: crate::connections::ProjectProxy,
+    pub(crate) proxy: crate::connections::ProxyDraft,
     color: Option<u32>,
     tool: Option<Tool>,
     error: Option<String>,
@@ -50,7 +50,7 @@ impl Editor {
             picker: None,
             shell: None,
             ssh: None,
-            proxy: Default::default(),
+            proxy: crate::connections::ProxyDraft::project(&Default::default()),
             highlight: 0,
             menu_scroll: Default::default(),
             form_scroll: Default::default(),
@@ -65,6 +65,15 @@ impl Editor {
 
     fn terminal(&self) -> bool {
         matches!(self.draft, Draft::New | Draft::Project { .. })
+    }
+    pub(crate) fn pending_proxy(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub(crate) fn focus_proxy(&mut self) {
+        self.index = 5;
+        self.picker = None;
+        self.error = None;
     }
     fn startup_visible(&self) -> bool {
         self.terminal() && self.tool.is_none() && self.ssh.is_none()
@@ -84,6 +93,7 @@ impl Editor {
         }
     }
     fn focus(&mut self, index: usize) {
+        self.proxy.blur();
         self.index = index;
         self.picker = None;
         let row = match index {
@@ -104,6 +114,9 @@ impl Editor {
             return;
         }
         match self.index {
+            5 => {
+                self.proxy.insert(text);
+            }
             3 => self.environment.insert(text),
             4 => self.startup.insert(text),
             i => self.fields[i].insert(text, [80, 2048, 2048][i]),
@@ -161,7 +174,7 @@ impl Workspace {
             item.color,
         );
         editor.ssh = item.ssh.clone();
-        editor.proxy = item.proxy;
+        editor.proxy = crate::connections::ProxyDraft::project(&item.proxy);
         editor.tool = item.tool.filter(|t| Tool::CLIS.contains(t));
         editor.shell = item
             .shell
@@ -303,6 +316,23 @@ impl Workspace {
             cx.notify();
             return;
         }
+        let proxy = match editor.proxy.project_rule() {
+            Ok(rule) => rule,
+            Err(_) => {
+                editor.error = None;
+                editor.picker = None;
+                editor.form_scroll.scroll_to_top_of_item(
+                    if editor.tool.is_some() || editor.startup_visible() {
+                        8
+                    } else {
+                        7
+                    },
+                );
+                self.editor = Some(editor);
+                cx.notify();
+                return;
+            }
+        };
         let token = Arc::new(());
         editor.pending = Some(token.clone());
         editor.picker = None;
@@ -330,7 +360,7 @@ impl Workspace {
                             )
                             .into())
                     }
-                    Ok(path) => ui.save_project(&editor, path, cx),
+                    Ok(path) => ui.save_project(&editor, path, proxy, cx),
                 };
                 if let Err(e) = result {
                     editor.error = Some(e);
@@ -346,6 +376,7 @@ impl Workspace {
         &mut self,
         editor: &Editor,
         path: PathBuf,
+        proxy: crate::connections::ProjectProxy,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         if editor
@@ -419,7 +450,7 @@ impl Workspace {
         item.parent = editor.parent;
         item.shell = editor.shell;
         item.ssh = editor.ssh.clone();
-        item.proxy = editor.proxy;
+        item.proxy = proxy;
         item.tool = editor.tool;
         item.args = editor.cli_args().to_owned();
         item.startup_cmd = editor.startup_cmd().to_owned();
@@ -596,12 +627,14 @@ impl Workspace {
         }
         if editor.pending.is_none() {
             let handled = match editor.index {
+                5 => editor.proxy.key(key, cx),
                 3 => editor.environment.key(key, cx),
                 4 => editor.startup.key(key, cx),
                 _ => false,
             };
             if handled {
                 editor.error = None;
+                cx.notify();
                 return;
             }
         }

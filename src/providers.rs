@@ -951,15 +951,17 @@ impl Workspace {
             .unwrap_or_else(|| self.t("未选择项目", "No project selected"));
         let title = row()
             .flex_none()
-            .child(text(self.t("目标项目", "Target"), 12., p.muted))
-            .gap(px(7.))
-            .child(icon(FOLDER, 15., p.sub))
+            .gap(px(6.))
+            .child(p.symbol(symbols::FILES, 15.))
+            .child(text(self.t("目标项目", "Target"), 11., p.muted).flex_none())
             .child(
-                text(project_name, 14., p.text)
+                text(project_name, 12., p.text)
                     .font_weight(FontWeight::SEMIBOLD)
                     .flex_1()
                     .min_w_0()
-                    .truncate(),
+                    .truncate()
+                    .id("provider-target-name")
+                    .tooltip(p.tree_tip(project_name)),
             )
             .when(
                 self.catalog.target.is_some() && self.catalog.target != self.project_id(),
@@ -981,11 +983,11 @@ impl Workspace {
                     })),
             );
         let tools = row()
-            .p(px(3.))
-            .gap(px(3.))
-            .rounded_md()
+            .p(px(2.))
+            .gap(px(2.))
+            .rounded(px(10.))
             .flex_none()
-            .bg(rgb(p.rail))
+            .bg(rgb(p.panel))
             .children(TOOLS.map(|candidate| {
                 let active = candidate == tool;
                 row()
@@ -995,19 +997,23 @@ impl Workspace {
                     .rounded_md()
                     .flex_1()
                     .gap(px(5.))
-                    .h(px(30.))
+                    .min_w_0()
+                    .h(px(28.))
                     .when(active, |el| {
-                        el.bg(rgb(p.panel))
+                        el.bg(rgb(p.raised))
                             .shadow_sm()
                             .font_weight(FontWeight::SEMIBOLD)
                     })
                     .when(!active, |el| el.hover(move |s| s.bg(rgb(p.hover))))
                     .child(tool_icon(candidate, p))
-                    .child(text(
-                        candidate.label(),
-                        13.,
-                        if active { p.text } else { p.sub },
-                    ))
+                    .child(
+                        text(
+                            candidate.label(),
+                            11.,
+                            if active { p.accent } else { p.sub },
+                        )
+                        .truncate(),
+                    )
                     .on_click(cx.listener(move |ui, _, _, cx| {
                         ui.provider_tool = candidate;
                         cx.notify();
@@ -1037,20 +1043,17 @@ impl Workspace {
             .gap(px(6.))
             .when_some(project, |el, project| {
                 el.child(
-                    row()
+                    p.panel_card(current.is_none())
+                        .flex_row()
+                        .items_center()
                         .id("follow")
-                        .flex_none()
                         .cursor_pointer()
                         .gap(px(8.))
                         .px(px(10.))
-                        .h(px(38.))
-                        .rounded_md()
-                        .border_1()
-                        .border_color(rgb(if current.is_none() { p.accent } else { p.line }))
-                        .bg(rgb(if current.is_none() { p.active } else { p.panel }))
+                        .h(px(36.))
                         .hover(move |s| s.border_color(rgb(p.accent)))
                         .child(indicator(current.is_none()))
-                        .child(text(self.follow_provider_label(tool), 13., p.text).flex_none())
+                        .child(text(self.follow_provider_label(tool), 12., p.text).truncate())
                         .when_some(
                             self.prefs
                                 .default_provider(tool)
@@ -1086,14 +1089,11 @@ impl Workspace {
                 let active = current == Some(id);
                 let enabled = self.prefs.provider_enabled(id);
                 let ready = enabled && item.ready(self.prefs.common(item.tool));
-                row()
-                    .flex_none()
+                p.panel_card(active)
+                    .flex_row()
+                    .items_center()
                     .gap(px(2.))
                     .pr(px(5.))
-                    .rounded_md()
-                    .border_1()
-                    .border_color(rgb(if active { p.accent } else { p.line }))
-                    .bg(rgb(if active { p.active } else { p.panel }))
                     .when(project.is_some() && ready, |el| {
                         el.hover(move |s| s.border_color(rgb(p.accent)))
                     })
@@ -1118,9 +1118,11 @@ impl Workspace {
                                     .flex_1()
                                     .gap(px(3.))
                                     .child(
-                                        text(&item.name, 13., p.text)
+                                        text(&item.name, 12., p.text)
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .truncate(),
+                                            .truncate()
+                                            .id("profile-name")
+                                            .tooltip(p.tip(item.name.clone())),
                                     )
                                     .child(
                                         text(
@@ -1164,21 +1166,26 @@ impl Workspace {
         col()
             .flex_1()
             .min_h_0()
-            .gap(px(10.))
-            .p(px(12.))
-            .child(title)
-            .when_some(self.provider_target(), |el, target| {
-                let path = target.path.display().to_string();
-                el.child(
-                    text(&path, 11., p.muted)
-                        .id("provider-target-path")
-                        .mt(px(-5.))
-                        .truncate()
-                        .flex_none()
-                        .tooltip(p.tip(path)),
-                )
-            })
+            .gap(px(9.))
+            .p(px(10.))
             .child(tools)
+            .child(
+                p.panel_card(false)
+                    .px(px(9.))
+                    .py(px(7.))
+                    .gap(px(3.))
+                    .child(title)
+                    .when_some(self.provider_target(), |el, target| {
+                        let path = target.path.display().to_string();
+                        el.child(
+                            text(&path, 11., p.muted)
+                                .id("provider-target-path")
+                                .truncate()
+                                .flex_none()
+                                .tooltip(p.tip(path)),
+                        )
+                    }),
+            )
             .child(list)
             .child(
                 text(

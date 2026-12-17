@@ -118,6 +118,7 @@ impl Workspace {
             let index = if startup { 4 } else { 3 };
             if activate {
                 e.picker = None;
+                e.proxy.blur();
                 e.index = index;
             }
             if e.index != index {

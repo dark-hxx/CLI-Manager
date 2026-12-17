@@ -4,7 +4,7 @@ use crate::{
     style::{Theme, col, row, symbols, text},
     workspace::Workspace,
 };
-use gpui::{Anchor, FontWeight, Role, anchored, deferred, div, point, prelude::*, px, rgb};
+use gpui::{Anchor, FontWeight, Role, Window, anchored, deferred, div, point, prelude::*, px, rgb};
 
 #[derive(Clone, Copy)]
 enum Action {
@@ -64,20 +64,20 @@ impl Action {
 }
 
 impl Workspace {
-    pub fn toggle_sidebar(&mut self, viewport: f32, cx: &mut Context<Self>) {
-        self.apply_layout(Action::ToggleSidebar, viewport, cx);
+    pub fn toggle_sidebar(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.apply_layout(Action::ToggleSidebar, window, cx);
     }
 
-    fn apply_layout(&mut self, action: Action, viewport: f32, cx: &mut Context<Self>) {
+    fn apply_layout(&mut self, action: Action, window: &Window, cx: &mut Context<Self>) {
         self.menu = None;
         if action.enabled(self.tabs.iter().any(|t| !t.parked)) {
             let reveal = matches!(action, Action::ToggleSidebar)
-                && self.workspace_widths(viewport).sidebar == 0.;
+                && self.workspace_widths(window).sidebar == 0.;
             action.apply(&mut self.prefs.workspace_layout);
             if reveal {
                 // 窄窗自动折叠不改变保存的偏好。显式展开时保留辅助面板及其编辑状态。
                 self.prefs.workspace_layout.sidebar_hidden = false;
-                if self.workspace_widths(viewport).sidebar == 0. {
+                if self.workspace_widths(window).sidebar == 0. {
                     self.prefs.workspace_layout.panel_hidden = true;
                 }
             }
@@ -86,7 +86,7 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(crate) fn layout_key(&mut self, key: &str, viewport: f32, cx: &mut Context<Self>) {
+    pub(crate) fn layout_key(&mut self, key: &str, window: &Window, cx: &mut Context<Self>) {
         let Some(cursor) = self.menu.as_mut().and_then(|menu| menu.layout.as_mut()) else {
             return;
         };
@@ -97,7 +97,7 @@ impl Workspace {
             }
             "enter" | "space" => {
                 let action = Action::ITEMS[*cursor];
-                self.apply_layout(action, viewport, cx);
+                self.apply_layout(action, window, cx);
                 return;
             }
             _ => return,
@@ -109,11 +109,12 @@ impl Workspace {
         &self,
         cursor: usize,
         p: Theme,
-        viewport: f32,
+        window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let layout = self.prefs.workspace_layout;
-        let sidebar = self.workspace_widths(viewport).sidebar > 0.;
+        let viewport = f32::from(window.viewport_size().width);
+        let sidebar = self.workspace_widths(window).sidebar > 0.;
         let has_tabs = self.tabs.iter().any(|t| !t.parked);
         let mut menu = col()
             .id("workspace-layout")
@@ -255,7 +256,7 @@ impl Workspace {
                             .when(idx == cursor, |el| el.bg(rgb(p.active)))
                             .hover(move |s| s.bg(rgb(p.hover)))
                             .on_click(cx.listener(move |ui, _, window, cx| {
-                                ui.apply_layout(action, window.viewport_size().width.into(), cx)
+                                ui.apply_layout(action, window, cx)
                             }))
                     })
                     .child(p.symbol(glyph, 15.))
@@ -296,6 +297,7 @@ mod tests {
         let mut prefs =
             Settings::from_bytes(br#"{"version":8,"left_width":260,"right_width":373}"#)?;
         assert_eq!(prefs.workspace_layout, WorkspaceLayout::default());
+        prefs.workspace_layout.sidebar_collapsed = Some(true);
         for action in [
             Action::SidebarRight,
             Action::PanelLeft,
@@ -309,6 +311,7 @@ mod tests {
         let layout = loaded.workspace_layout;
         assert!(
             layout.sidebar_right
+                && layout.sidebar_collapsed == Some(true)
                 && layout.panel_left
                 && layout.panel_hidden
                 && layout.tabs_hidden

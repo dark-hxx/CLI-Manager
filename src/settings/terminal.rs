@@ -165,17 +165,22 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Div {
         let open = self.prefs.appearance.terminal.expanded[index];
-        col()
-            .gap(px(7.))
-            .flex_none()
+        p.settings_card()
             .child(
                 row()
                     .id(("terminal-section", index))
                     .cursor_pointer()
-                    .gap(px(7.))
-                    .h(px(25.))
-                    .child(icon(if open { DOWN } else { CHEVRON }, 14., p.muted))
-                    .child(text(title, 13., p.sub).font_weight(FontWeight::SEMIBOLD))
+                    .gap(px(12.))
+                    .min_h(px(43.))
+                    .px(px(16.))
+                    .rounded(px(9.))
+                    .hover(move |style| style.bg(rgb(p.hover)))
+                    .child(
+                        text(title, 13., p.text)
+                            .flex_1()
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .child(icon(if open { DOWN } else { CHEVRON }, 15., p.muted))
                     .on_click(cx.listener(move |ui, _, _, cx| {
                         if index == 0 {
                             ui.catalog.shell_choice = None;
@@ -195,27 +200,31 @@ impl Workspace {
                 el.child(
                     body()
                         .flex_none()
-                        .rounded_lg()
-                        .bg(rgb(p.panel))
-                        .border_1()
-                        .border_color(rgb(p.line))
-                        .px(px(15.)),
+                        .border_t_1()
+                        .border_color(rgb(p.settings_divider()))
+                        .pt(px(4.))
+                        .pb(px(8.))
+                        .px(px(16.)),
                 )
             })
     }
 
     pub(crate) fn term_row(&self, label: &str, description: &str, p: Theme) -> Div {
         row()
-            .gap(px(10.))
+            .gap_x(px(24.))
+            .gap_y(px(10.))
+            .flex_wrap()
+            .justify_between()
             .flex_none()
             .py(px(12.))
             .border_b_1()
-            .border_color(rgb(p.line))
+            .border_color(rgb(p.settings_divider()))
             .child(
                 col()
                     .gap(px(3.))
                     .min_w_0()
                     .flex_1()
+                    .flex_basis(px(240.))
                     .child(text(label, 13., p.text).font_weight(FontWeight::MEDIUM))
                     .when(!description.is_empty(), |el| {
                         el.child(text(description, 12., p.muted).line_height(gpui::rems(17. / 16.)))
@@ -350,8 +359,12 @@ impl Workspace {
             .cursor_pointer()
             .rounded_lg()
             .border_1()
-            .bg(rgb(if selected { p.active } else { p.rail }))
-            .border_color(rgb(if selected { p.primary } else { p.line }))
+            .bg(rgb(if selected { p.hover } else { p.panel }))
+            .border_color(rgb(if selected {
+                super::mix(p.line, p.primary, 60)
+            } else {
+                p.settings_border()
+            }))
             .hover(move |s| s.border_color(rgb(p.accent)))
             .child(
                 row()
@@ -474,7 +487,7 @@ impl Workspace {
             (Group::Office, self.t("浅色办公", "Light office")),
         ];
         let mut count = 0;
-        let columns = (width / 180.).floor().clamp(2., 6.) as u16;
+        let columns = super::palette_columns(width, 215.);
         for (group, label) in groups {
             let rows = PRESETS
                 .iter()
@@ -524,29 +537,34 @@ impl Workspace {
     }
 
     pub(super) fn terminal_settings(&self, p: Theme, width: f32, cx: &Context<Self>) -> Div {
-        let wide = width >= 1372.;
-        let available = width - 290. - if wide { 496. } else { 0. };
-        let heading = self
-            .settings_heading(
-                self.t("终端设置", "Terminal settings"),
-                self.t(
-                    "配置终端行为、Shell 类型与配色，预览字体和 ANSI 色彩。",
-                    "Choose shell, font and scrollback settings. Preview terminal and ANSI colors.",
-                ),
-                p,
-                cx,
-            )
-            .px(px(16.))
-            .pt(px(10.))
-            .pb(px(12.));
+        let inner = width - 2. * self.preferences.gutter;
+        let wide = inner >= 1080.;
+        let available = inner - 34. - if wide { 496. } else { 0. };
+        let heading = self.settings_heading(
+            self.t("终端设置", "Terminal settings"),
+            self.t(
+                "配置终端行为、Shell 类型与配色，预览字体和 ANSI 色彩。",
+                "Choose shell, font and scrollback settings. Preview terminal and ANSI colors.",
+            ),
+            p,
+            cx,
+        );
         let controls = col()
             .id("term-settings-body")
+            .track_scroll(&self.preferences.terminal_scroll)
             .overflow_y_scroll()
             .min_h_0()
             .min_w_0()
             .flex_1()
-            .gap(px(16.))
-            .py(px(15.))
+            .gap(px(14.))
+            .pt(px(20.))
+            .pb(px(44.))
+            .pl(self.settings_gutter())
+            .pr(if wide {
+                px(12.)
+            } else {
+                self.settings_gutter()
+            })
             .child(self.term_section(
                 0,
                 self.t("终端行为", "Terminal behavior"),
@@ -570,12 +588,13 @@ impl Workspace {
             ));
         col().flex_1().min_h_0().min_w_0().child(heading).child(
             row()
-                .px(px(16.))
-                .gap(px(16.))
+                .relative()
+                .when(wide, |layout| layout.pr(self.settings_gutter()).gap(px(4.)))
                 .items_stretch()
                 .flex_1()
                 .min_h_0()
                 .child(controls)
+                .child(scroll_hint(&self.preferences.terminal_scroll, p))
                 .when(wide, |el| {
                     el.child(
                         col()

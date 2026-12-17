@@ -46,7 +46,7 @@ pub(super) fn signature(
         &project.startup_cmd,
         &project.env,
         &project.ssh,
-        prefs.connections.for_project(project.proxy),
+        prefs.connections.for_project(&project.proxy),
         host,
         prefs.common(tool),
         prefs.provider(project, tool),

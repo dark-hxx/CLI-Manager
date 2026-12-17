@@ -45,7 +45,17 @@ impl Geometry {
             .map(f32::from)
             .unwrap_or(f * 0.56)
             .max(5.);
-        let ch = (f * 1.42).ceil();
+        Self::from_cell(bounds, cw, f, face, appearance.terminal_palette(light))
+    }
+
+    fn from_cell(
+        bounds: Bounds<Pixels>,
+        cw: f32,
+        font: f32,
+        face: gpui::SharedString,
+        palette: TerminalPalette,
+    ) -> Self {
+        let ch = (font * 1.42).ceil();
         let size = Size {
             cols: ((f32::from(bounds.size.width) / cw).floor() as u16).clamp(2, 600),
             rows: ((f32::from(bounds.size.height) / ch).floor() as u16).clamp(1, 250),
@@ -56,9 +66,9 @@ impl Geometry {
             bounds,
             cw,
             ch,
-            font: f,
+            font,
             face,
-            palette: appearance.terminal_palette(light),
+            palette,
             size,
         }
     }
@@ -78,6 +88,28 @@ impl Geometry {
                 Side::Left
             },
         )
+    }
+}
+
+#[test]
+fn pane_hit_testing_tracks_grid_after_resize_and_font_zoom() {
+    let palette = crate::settings::Appearance::default().terminal_palette(true);
+    for (origin, width, font, advance, cols, rows) in [
+        (318., 600., 15., 9., 66, 20),
+        (720., 254., 18., 11., 23, 16),
+        (318., 600., 12., 7., 85, 24),
+    ] {
+        let bounds = Bounds::new(point(px(origin), px(132.)), size(px(width), px(440.)));
+        let grid = Geometry::from_cell(bounds, advance, font, "Consolas".into(), palette);
+        assert_eq!((grid.size.cols, grid.size.rows), (cols, rows));
+        assert_eq!(grid.hit(grid.pos(4, 3)), (4, 3, Side::Left));
+        let right = grid.pos(4, 3) + point(px(advance * 0.75), px(1.));
+        assert_eq!(grid.hit(right), (4, 3, Side::Right));
+        let (column, row, _) = grid.hit(bounds.bottom_right());
+        assert_eq!(
+            (column, row),
+            (usize::from(cols - 1), usize::from(rows - 1))
+        );
     }
 }
 

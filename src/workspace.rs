@@ -194,6 +194,8 @@ pub struct Workspace {
     pub cursor: Option<Bounds<Pixels>>,
     pub selecting: Option<u64>,
     pub tab_scroll: ScrollHandle,
+    pub(crate) tab_overflow: Option<crate::terminal_tabs::TabOverflow>,
+    pub(crate) zoomed_pane: Option<u64>,
     pub(crate) tab_hover: crate::terminal_tabs::Hover,
     pub project_scroll: ScrollHandle,
     pub branch: Option<String>,
@@ -209,6 +211,7 @@ pub struct Workspace {
     pub prices: crate::pricing::PriceEditor,
     pub backups: crate::backup::Backups,
     pub connection_editor: crate::connections::ConnectionEditor,
+    pub proxy_panel: Box<crate::connections::ProxyPanel>,
     pub preferences: crate::settings::Preferences,
     pub restoring: bool,
     pub extensions: crate::extensions::Extensions,
@@ -282,6 +285,7 @@ impl Workspace {
             prices: Default::default(),
             backups: Default::default(),
             connection_editor: Default::default(),
+            proxy_panel: Default::default(),
             preferences: Default::default(),
             restoring: false,
             extensions: Default::default(),
@@ -301,6 +305,8 @@ impl Workspace {
             find: None,
             selecting: None,
             tab_scroll: ScrollHandle::new(),
+            tab_overflow: None,
+            zoomed_pane: None,
             tab_hover: Default::default(),
             project_scroll: ScrollHandle::new(),
             branch: None,
@@ -448,6 +454,7 @@ impl Workspace {
         self.page == Page::Desk
             && self.confirm.is_none()
             && self.editor.is_none()
+            && self.zoomed_pane.is_none_or(|zoomed| zoomed == id)
             && self.current().is_some_and(|l| l.visible(id))
     }
     pub fn reset_input(&mut self) {
@@ -471,6 +478,7 @@ impl Workspace {
         self.backups.blur();
         self.extensions.blur();
         self.connection_editor = Default::default();
+        *self.proxy_panel = Default::default();
         self.preferences.recording = None;
         self.preferences.searching_status = false;
         self.preferences.searching_key = false;
@@ -957,7 +965,15 @@ impl Workspace {
         let cmd_init = tool == Tool::Cmd && startup.is_some();
         let ssh = self.tab(id).and_then(|tab| tab.ssh.clone());
         let history = self.prefs.appearance.scrollback();
-        let connections = self.prefs.connections.for_project(item.proxy);
+        let connections = self.prefs.connections.for_launch(
+            &item.proxy,
+            tool,
+            startup.as_ref().map(|_| item.startup_cmd.as_str()),
+        );
+        let remote_proxy = ssh
+            .as_ref()
+            .filter(|host| item.ssh.as_ref() == Some(&host.name))
+            .map(|_| item.proxy.clone());
         let status = if tool == Tool::Claude {
             self.prefs.appearance.claude_status_line()
         } else {
@@ -969,7 +985,8 @@ impl Workspace {
             .map(|shell| shell.path.clone());
         let launch = cx.background_spawn(async move {
             if let Some(host) = ssh {
-                return Session::spawn_ssh(&path, host, history).map(|result| (result, None));
+                return Session::spawn_ssh(&path, host, history, remote_proxy.as_ref(), &env, lang)
+                    .map(|result| (result, None));
             }
             let bridge = enable_hook
                 .then(crate::subagents::bridge::Bridge::new)

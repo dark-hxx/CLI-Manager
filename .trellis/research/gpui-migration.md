@@ -54,7 +54,7 @@ FileExplorerSidebar、PathCopyMenu 与 7acd79f4、c1163a2d、1b39e584：区分�
 - **通用**：对照 DataStorageSection 与 PerformanceSettingsSection，接入[异步本地用量](../../src/settings/general/storage.rs)、低内存实际回滚提示。只统计配置和同目录原名备份，不做迁移、右键注册、删除数据或隐藏 WebGL 资源回收。
 - **终端**：参考 e2ce03c2、terminalShellProfiles.ts、ThemeSettingsPage 和后端 shell.rs。用[稳定 ID](../../src/model/shells.rs)关联默认值和项目；[扫描与添加](../../src/settings/terminal/shells.rs)不会执行程序或重置禁用项。[启动](../../src/terminal/launcher.rs)再次检查，禁用只限制新建和重开。不同于原版，不支持自定义任意参数或 573ad8d6 的项目批改，暂未覆盖图片背景、角色色、后台保活和进程恢复。
 - **快捷键**：对照 7698b254、useKeyboardShortcuts 和 aiPathFormatter。侧键在松开时切换，新增第 21 项 Alt+P 只复制文件树/只读预览的相对路径，不是复制会话正文或自动发送。原有绑定优先。
-- **命令模板**：对照 2490fc71；全局空模板仅作占位，描述不进入命令。列表按作用域筛选，选择和填入仍以稳定目标为准，实际填入不发回车。
+- **命令模板**：对照 2490fc71 和 `master@ef10c4a7` 的 `CommandTemplatePanel.handleRun`；全局空模板仅作占位，描述不进入命令。2026-12-17 用户纠正：右上打开快速执行面板，设置页「填入」仍不发回车。见[输入约定](../spec/backend/terminal-contracts.md)。
 
 **2026-12-14 · FarDock v1.3.5**：按用户指定模块复核基础偏好四页、空态及右栏。对照原版源码、提交和截图，在隔离工作区检查设置如何影响真实操作和已有会话。最容易漏掉的是首次安装与旧偏好分开处理、换肤时的文字对比、输入优先级、作用域与进程生命周期。见[本轮范围](#截图逐项复核)、[验收](../../verification.md)。
 
@@ -82,7 +82,11 @@ FileExplorerSidebar、PathCopyMenu 与 7acd79f4、c1163a2d、1b39e584：区分�
 
 ## 截图逐项复核
 
-### 1.3.5 基础偏好、右侧工具栏与终端空态
+### 1.5.4 开发版 · 主题与基础控件
+
+`master@ef10c4a7` 的 `themes.css` 按特异性覆盖背景和交互色；`terminalThemes.ts` 单独解析自动终端配色。GPUI 沿用原有应用索引，24 个映射覆盖 19 套明确的终端色表；其余独立预设仍保留原有推导。原版 `useTerminalToolbarRenderer` 给工具栏设置 `terminalActionSidebarStyle`，`useTerminalTabsController` 按侧栏皮肤生成该样式。只有选择「跟随终端」时才应要求工具栏与终端同底色。见[阶段记录](../../docs/GPUI界面迁移与验收.md)。
+
+### 1.3.5 基础偏好、右侧工具栏与终端空态（历史）
 
 用户补图按模块核对。原版实窗只截取正在运行的 CLI-Manager 右栏，不操作使用中的终端；原版空态、通用与导航对照用户截图，其他状态结合源码和提交核对。以下提交哈希均属参照仓库，不代表复用代码。其他图的进展及缺口沿用下方历次记录。
 
@@ -91,7 +95,7 @@ FileExplorerSidebar、PathCopyMenu 与 7acd79f4、c1163a2d、1b39e584：区分�
 | 通用：GeneralSettingsPage、settingsStore、App.tsx、contrast.ts，0b36bb30、4b4108b6、7171b51c | [通用](../../src/settings/general.rs)浅深各 12 套、自动语言、系统跟随、精致图标、[字体与色板](../../src/settings/controls.rs)。对比低于 1.6 保留值但不应用，低于 4.5 提醒。统计入口、低内存与现有配置共用状态 | 只支持简中和英文。Windows 集成还涉及 open_terminal.rs 的请求投递和队列；未注册右键菜单、未做存储迁移。低内存限新终端回滚，并非原版全部内存优化 |
 | 终端：ThemeSettingsPage、TerminalThemePresetGrid、TerminalAppearancePreview、terminalThemes、terminalShellProfiles，9d6b31e7、7abdc485 | [折叠状态与扫描](../../src/settings/terminal.rs)、[65 套预设与覆盖](../../src/settings/terminal/palette.rs)、[运行网格](../../src/surface.rs)。预览不执行命令；换皮肤保留原有 CMD 的未发送文本。检测可执行文件不启动 WSL | 颜色是独立实现，不承诺每个 ANSI 值相同。未做自定义/禁用 Shell、图片背景、TUI 角色色、独立 Markdown 配色、分屏标记、后台保活、跨项目混看和进程恢复 |
 | 快捷键：ShortcutSettingsPage、useKeyboardShortcuts、terminalKeyRouting、terminalScrollShortcuts，3ba3d707、b7eb8008、1fbfaf08 | [动作与冲突](../../src/settings/shortcuts.rs)和[键盘分发](../../src/input.rs)共用映射。改绑后核对空态和实际新建；保留终端 Shift 方向键、分屏和备用屏优先级 | 可改 20 个动作，非全量命令；不含复制 AI 内容、鼠标侧键。只对直接启动的 AI 工具分派换行，不等于完整 Kitty 支持 |
-| 命令模板：TemplateSettingsPage、templateStore、CommandTemplatePanel，2490fc71、21c50b0a | [双栏与下拉](../../src/templates/view.rs)、[作用域及填入](../../src/templates.rs)。全局和项目重启保留，会话模板在 CMD 退出后清除；填入时复核原目标，未发送回车 | 保持 v7 非空单行约束，不允许空命令；不自动执行，不向 SSH、AI CLI 或备用屏填入 |
+| 命令模板：TemplateSettingsPage、templateStore、CommandTemplatePanel，2490fc71、21c50b0a | [双栏与下拉](../../src/templates/view.rs)、[作用域及填入](../../src/templates.rs)、[快速执行](../../src/templates/quick.rs)。全局和项目重启保留，会话模板在 CMD 退出后清除 | 全局空草稿不可执行；搜索、选择或设置填入不执行，右栏运行复核活动本地普通 Shell |
 | 右侧栏、空态：SettingsIcons、terminalActionIcons、TerminalTabsView、terminal-empty-tabs.css，d9abb028、18d6b723 | [工作台工具栏](../../src/dock.rs)、[设置导航](../../src/settings.rs)、[空态](../../src/ui.rs)可切精致/经典。新配置按文件、统计、供应商、Git 排列，旧配置不重排。打开终端和热键共用新建逻辑 | 仅绘制已接入的动作，不用图片替代控件，不增加后台任务等空入口。用户已暂缓浏览器、桌宠和 Web/Tap |
 
 ### 1.3.4 进展与待办（历史）

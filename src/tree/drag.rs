@@ -1,4 +1,4 @@
-use super::{TreeRow, node_icon};
+use super::{TreeMetrics, TreeRow, node_icon};
 use crate::{model::Settings, style::*, workspace::Workspace};
 use gpui::{Div, DragMoveEvent, Pixels, Point, Render, Window, prelude::*, px, rgb};
 
@@ -19,13 +19,12 @@ impl Render for DragNode {
         let preview = row()
             .gap(px(8.))
             .h(px(32.))
-            .px(px(10.))
-            .rounded_md()
+            .px(px(12.))
+            .rounded(px(12.))
             .shadow_lg()
             .border_1()
-            .border_color(rgb(p.accent))
-            .bg(rgb(p.panel))
-            .opacity(0.94)
+            .border_color(rgb(p.line))
+            .bg(rgb(p.nav))
             .child(node_icon(
                 self.folder,
                 self.color,
@@ -33,7 +32,12 @@ impl Render for DragNode {
                 self.tool,
                 p,
             ))
-            .child(text(&self.name, 13., p.text).max_w(px(177.)).truncate());
+            .child(
+                text(&self.name, 12., p.text)
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .max_w(px(177.))
+                    .truncate(),
+            );
         // 避开光标所在的行，让目标名称和插入线始终可见。
         gpui::anchored()
             .position(window.mouse_position())
@@ -105,7 +109,7 @@ impl Workspace {
             let Some(bounds) = scroll.bounds_for_item(index) else {
                 continue;
             };
-            if y < bounds.top() || y >= bounds.bottom() {
+            if y < bounds.top() || y >= bounds.bottom() + px(TreeMetrics::ROW_SPACING) {
                 continue;
             }
             if item.pinned {
@@ -204,10 +208,10 @@ impl Workspace {
     }
 }
 
-pub(super) fn insertion_line(p: Theme, after: bool) -> Div {
+pub(super) fn insertion_line(p: Theme, after: bool, indent: f32) -> Div {
     gpui::div()
         .absolute()
-        .left(px(5.))
+        .left(px(indent))
         .right(px(4.))
         .h(px(2.))
         .bg(rgb(p.accent))
@@ -231,6 +235,7 @@ fn drop_edges_and_middle_resolve_to_distinct_levels() {
     assert_eq!(hit(0.1), (None, Some(a)));
     assert_eq!(hit(0.5), (Some(a), None));
     assert_eq!(hit(0.8), (None, Some(b)));
+    assert_eq!(hit(1.03), (None, Some(b)));
     assert_eq!(
         DropHint {
             target: Some(child),

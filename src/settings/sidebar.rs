@@ -1,5 +1,7 @@
 //! Keep the order and visibility of the two card lists independent of the rail.
 mod cards;
+mod charts;
+mod metrics;
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(crate) enum SideView {
@@ -91,7 +93,7 @@ impl Sidebar {
         self.stats.contains(&(2, true))
     }
     pub(crate) fn shows_usage(&self) -> bool {
-        self.stats.iter().any(|&(id, on)| on && id != 0 && id != 2)
+        self.stats.iter().any(|&(id, on)| on && id != 2)
     }
 }
 

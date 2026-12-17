@@ -40,7 +40,7 @@ impl Default for General {
             mono_face: None,
             color: None,
             dark: 5,
-            light: 5,
+            light: 0,
         }
     }
 }
@@ -108,24 +108,21 @@ fn group(title: &str, p: Theme, content: Div) -> Div {
         .flex_none()
         .gap(px(8.))
         .child(text(title, 12., p.muted).font_weight(FontWeight::SEMIBOLD))
-        .child(
-            content
-                .px(px(16.))
-                .rounded(px(11.))
-                .border_1()
-                .border_color(rgb(p.line))
-                .bg(rgb(p.panel)),
-        )
+        .child(p.settings_card().px(px(16.)).py(px(4.)).child(content))
 }
 fn setting(title: &str, description: &str, p: Theme) -> Div {
     row()
-        .min_h(px(60.))
-        .py(px(13.))
-        .gap(px(18.))
+        .min_w_0()
+        .py(px(12.))
+        .gap_x(px(24.))
+        .gap_y(px(10.))
+        .flex_wrap()
+        .justify_between()
         .flex_none()
         .child(
             col()
                 .flex_1()
+                .flex_basis(px(240.))
                 .min_w_0()
                 .gap(px(4.))
                 .child(text(title, 13., p.text).font_weight(FontWeight::MEDIUM))
@@ -139,7 +136,7 @@ fn separator(p: Theme) -> Div {
         .h(px(1.))
         .w_full()
         .flex_none()
-        .bg(rgb(mix(p.panel, p.text, 8)))
+        .bg(rgb(p.settings_divider()))
 }
 impl Workspace {
     pub(crate) fn configure_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -184,8 +181,12 @@ impl Workspace {
         row()
             .flex_none()
             .rounded(px(8.))
-            .p(px(4.))
-            .bg(rgb(mix(p.bg, 0, if self.prefs.light { 5 } else { 38 })))
+            .p(px(3.))
+            .bg(rgb(if self.prefs.light {
+                mix(p.bg, p.text, 7)
+            } else {
+                mix(p.bg, 0, 30)
+            }))
             .border_1()
             .border_color(rgb(p.line))
             .children(
@@ -204,13 +205,16 @@ impl Workspace {
                     };
                     p.button(("mode", i), title)
                         .h(px(28.))
-                        .px(px(11.))
+                        .px(px(12.))
+                        .rounded(px(6.))
+                        .text_size(gpui::rems(13. / 16.))
                         .bg(gpui::transparent_black())
                         .border_color(gpui::transparent_black())
                         .text_color(rgb(p.muted))
                         .when(selected, |el| {
-                            el.bg(rgb(p.active))
-                                .border_color(rgb(p.primary))
+                            el.bg(rgb(mix(p.panel, p.primary, 10)))
+                                .shadow_sm()
+                                .border_color(rgb(mix(p.line, p.primary, 42)))
                                 .text_color(rgb(p.accent))
                                 .font_weight(FontWeight::SEMIBOLD)
                         })
@@ -237,7 +241,8 @@ impl Workspace {
         } else {
             self.t("暗色配色", "Dark palettes")
         };
-        let cols = (((width - 66. + 10.) / 230.).floor() as usize).clamp(2, 6);
+        let inner = width - 2. * self.preferences.gutter - 34.;
+        let cols = usize::from(super::palette_columns(inner, 220.));
         col()
             .flex_none()
             .gap(px(10.))
@@ -262,20 +267,26 @@ impl Workspace {
                             ))
                             .min_w_0()
                             .flex_1()
-                            .p(px(9.))
+                            .p(px(10.))
                             .cursor_pointer()
-                            .bg(rgb(mix(p.panel, p.text, if chosen { 7 } else { 2 })))
+                            .bg(rgb(if chosen { p.hover } else { p.panel }))
                             .border_1()
-                            .border_color(rgb(if chosen { p.primary } else { p.line }))
-                            .rounded(px(10.))
+                            .border_color(rgb(if chosen {
+                                mix(p.line, p.primary, 60)
+                            } else {
+                                p.settings_border()
+                            }))
+                            .rounded(px(9.))
+                            .when(chosen, |card| card.shadow_sm())
                             .hover(move |el| {
                                 el.bg(rgb(p.hover)).border_color(rgb(if chosen {
                                     p.primary
                                 } else {
-                                    p.muted
+                                    p.line
                                 }))
                             })
-                            .child(set.preview(self.lang(), chosen, p))
+                            .active(move |style| style.bg(rgb(p.pressed)))
+                            .child(set.preview(self.lang(), light, chosen, p))
                             .on_click(cx.listener(move |ui, _, _, cx| {
                                 if !ui.provider_writable(cx) {
                                     return;
@@ -303,17 +314,18 @@ impl Workspace {
             .px(px(3.))
             .rounded_full()
             .cursor_pointer()
-            .bg(rgb(if on { p.primary } else { p.muted }))
+            .bg(rgb(if on {
+                p.primary
+            } else {
+                mix(p.panel, p.text, 18)
+            }))
             .when(on, |el| el.justify_end())
             .child(
                 row()
                     .size(px(14.))
                     .rounded_full()
                     .bg(rgb(0xffffff))
-                    .justify_center()
-                    .when(on, |el| {
-                        el.child(div().size(px(5.)).rounded_full().bg(rgb(p.primary)))
-                    }),
+                    .shadow_sm(),
             )
     }
 
@@ -340,19 +352,15 @@ impl Workspace {
         let a = &self.prefs.appearance;
         let g = &a.general;
         let base = g.base_theme(self.prefs.light);
-        let heading = self
-            .settings_heading(
-                self.t("通用设置", "General settings"),
-                self.t(
-                    "配置应用主题、配色、界面字体与全局偏好。",
-                    "Theme, palettes, interface fonts and global preferences.",
-                ),
-                p,
-                cx,
-            )
-            .px(px(16.))
-            .pt(px(10.))
-            .pb(px(12.));
+        let heading = self.settings_heading(
+            self.t("通用设置", "General settings"),
+            self.t(
+                "配置应用主题、配色、界面字体与全局偏好。",
+                "Theme, palettes, interface fonts and global preferences.",
+            ),
+            p,
+            cx,
+        );
         let fonts = match self.preferences.controls.font_count() {
             Some(0) => self
                 .t(
@@ -545,30 +553,39 @@ impl Workspace {
             }, cx));
             el.child(separator(p)).child(auto)
         });
-        col().flex_1().min_h_0().child(heading).child(
-            col()
-                .id("general-scroll")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .p(px(16.))
-                .gap(px(20.))
-                .child(group(self.t("外观", "Appearance"), p, appearance))
-                .child(group(
-                    self.t("用量分析", "Usage analysis"),
-                    p,
-                    col().child(usage),
-                ))
-                .child(group(self.t("性能", "Performance"), p, col().child(perf)))
-                .when(cfg!(windows), |el| {
-                    el.child(group(self.t("终端会话", "Terminal sessions"), p, sessions))
-                })
-                .child(group(
-                    self.t("数据存储", "Data storage"),
-                    p,
-                    self.data_storage(p, cx),
-                )),
-        )
+        col()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .child(heading)
+            .child(
+                col()
+                    .id("general-scroll")
+                    .track_scroll(&self.preferences.general_scroll)
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px(self.settings_gutter())
+                    .pt(px(20.))
+                    .pb(px(44.))
+                    .gap(px(22.))
+                    .child(group(self.t("外观", "Appearance"), p, appearance))
+                    .child(group(
+                        self.t("用量分析", "Usage analysis"),
+                        p,
+                        col().child(usage),
+                    ))
+                    .child(group(self.t("性能", "Performance"), p, col().child(perf)))
+                    .when(cfg!(windows), |el| {
+                        el.child(group(self.t("终端会话", "Terminal sessions"), p, sessions))
+                    })
+                    .child(group(
+                        self.t("数据存储", "Data storage"),
+                        p,
+                        self.data_storage(p, cx),
+                    )),
+            )
+            .child(scroll_hint(&self.preferences.general_scroll, p))
     }
 }
 
@@ -576,6 +593,21 @@ impl Workspace {
 mod tests {
     use super::General;
     use crate::model::Settings;
+    #[test]
+    fn code_daylight_is_only_the_default_for_unset_light_palettes() -> anyhow::Result<()> {
+        let fresh = Settings::default();
+        let missing = Settings::from_bytes(br#"{"version":9,"appearance":{"general":{}}}"#)?;
+        for settings in [fresh, missing] {
+            let light = settings.appearance.theme(true);
+            assert_eq!(light.bg, 0xf5f7fa);
+            assert_eq!(light.primary, 0x0969da);
+            assert_eq!(settings.appearance.theme(false).bg, 0x171616);
+        }
+        let saved = Settings::from_bytes(br#"{"version":9,"appearance":{"general":{"light":5}}}"#)?;
+        assert_eq!(saved.appearance.theme(true).bg, 0xf7f6f4);
+        Ok(())
+    }
+
     #[test]
     fn existing_preferences_keep_explicit_language_and_legacy_accent() -> anyhow::Result<()> {
         let settings = Settings::from_bytes(
@@ -612,7 +644,7 @@ mod tests {
         assert!(a.general.follow && a.general.classic);
         assert_eq!(a.general.size, 17);
         assert_eq!(a.theme(false).bg, 0x24292f);
-        assert_eq!(a.theme(true).bg, 0xf8f4ec);
+        assert_eq!(a.theme(true).bg, 0xf9f9fb);
         assert_eq!(a.theme(false).text, 0x8192ab);
         Ok(())
     }

@@ -39,6 +39,7 @@ pub(crate) struct Agents {
     pub(crate) reading: bool,
     conversation: Conversation,
     estimate: Option<estimate::Estimate>,
+    refresh: Option<async_channel::Sender<()>>,
 }
 
 struct Pane {
@@ -456,6 +457,7 @@ impl Workspace {
         self.navigate(Page::Desk, cx);
         self.focus_tab(id, cx);
         self.watch_agents(id, source, true, cx);
+        self.refresh_linked_estimate();
     }
 
     pub(crate) fn agent_can_link(&self, id: u64, source: &Source) -> bool {

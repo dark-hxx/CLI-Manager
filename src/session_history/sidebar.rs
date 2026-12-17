@@ -152,10 +152,27 @@ impl Workspace {
 
     pub(super) fn history_sidebar(&self, width: f32, p: Theme, cx: &Context<Self>) -> Div {
         let s = &self.sessions;
+        let control = |id: &'static str, glyph, color, background| {
+            row()
+                .id(id)
+                .size(px(30.))
+                .flex_none()
+                .justify_center()
+                .rounded(px(10.))
+                .bg(rgb(background))
+                .border_1()
+                .border_color(rgb(crate::settings::mix(background, color, 28)))
+                .cursor_pointer()
+                .hover(move |style| style.bg(rgb(crate::settings::mix(background, color, 12))))
+                .child(icon(glyph, 14., color))
+        };
         let header = col()
             .flex_none()
             .p(px(12.))
-            .gap(px(8.))
+            .gap(px(9.))
+            .bg(rgb(p.bg))
+            .border_b_1()
+            .border_color(rgb(p.line))
             .child(
                 row()
                     .gap(px(7.))
@@ -168,7 +185,7 @@ impl Workspace {
                             .px(px(12.))
                             .gap(px(9.))
                             .rounded(px(11.))
-                            .bg(rgb(p.bg))
+                            .bg(rgb(p.panel))
                             .border_1()
                             .border_color(rgb(p.line))
                             .cursor_pointer()
@@ -194,23 +211,17 @@ impl Workspace {
                             })),
                     )
                     .child(
-                        p.icon_button("history-refresh", REFRESH)
-                            .rounded_lg()
-                            .bg(rgb(p.active))
+                        control("history-refresh", REFRESH, p.accent, p.active)
                             .tooltip(p.tip(self.t("刷新索引  F5", "Refresh index  F5")))
                             .on_click(cx.listener(|ui, _, _, cx| ui.refresh_sessions(cx))),
                     )
                     .child(
-                        p.icon_button("history-settings", GEAR)
-                            .rounded_lg()
-                            .bg(rgb(p.active))
+                        control("history-settings", GEAR, p.accent, p.active)
                             .tooltip(p.tip(self.t("管理历史来源", "Manage sources")))
                             .on_click(cx.listener(|ui, _, _, cx| ui.open_history_sources(cx))),
                     )
                     .child(
-                        p.icon_button("history-close", CROSS)
-                            .rounded_lg()
-                            .bg(rgb(p.red))
+                        control("history-close", CROSS, 0xffffff, 0xd92d35)
                             .tooltip(p.tip(self.t("关闭会话历史  Esc", "Close history  Esc")))
                             .on_click(cx.listener(|ui, _, _, cx| ui.navigate(Page::Desk, cx))),
                     ),
@@ -264,11 +275,11 @@ impl Workspace {
             .child(
                 row()
                     .id("history-project")
-                    .h(px(35.))
+                    .h(px(36.))
                     .gap(px(6.))
                     .rounded(px(11.))
                     .px(px(12.))
-                    .bg(rgb(p.bg))
+                    .bg(rgb(p.panel))
                     .border_1()
                     .border_color(rgb(p.line))
                     .cursor_pointer()
@@ -301,7 +312,7 @@ impl Workspace {
             .h_full()
             .flex_none()
             .min_h_0()
-            .bg(rgb(p.rail))
+            .bg(rgb(p.panel))
             .child(header);
         if let Some(scroll) = &s.list
             && !s.rows.is_empty()
@@ -315,7 +326,7 @@ impl Workspace {
                             .h(px(30.))
                             .px(px(12.))
                             .pt(px(6.))
-                            .bg(rgb(p.rail))
+                            .bg(rgb(p.bg))
                             .into_any_element(),
                         Some(Row::Session { index, child, .. }) => {
                             let entries = if child {
@@ -338,18 +349,12 @@ impl Workspace {
             .h_full();
             body = body.child(scroll::pane("history-scroll", scroll.clone(), cards, p));
         } else if s.progress.is_none() && s.searching.is_none() {
-            body = body.child(
-                text(
-                    if self.prefs.session_sources.empty() {
-                        self.t("尚未启用历史来源", "No sources enabled")
-                    } else {
-                        self.t("没有匹配的会话", "No matching sessions")
-                    },
-                    12.,
-                    p.sub,
-                )
-                .p(px(16.)),
-            );
+            let message = if self.prefs.session_sources.empty() {
+                self.t("尚未启用历史来源", "No sources enabled")
+            } else {
+                self.t("没有匹配的会话", "No matching sessions")
+            };
+            body = body.child(p.panel_message(SEARCH, message, p.muted));
         }
         body
     }
@@ -426,20 +431,20 @@ impl Workspace {
             .group("session-card")
             .flex_1()
             .min_w_0()
-            .px(px(9.))
-            .py(px(8.))
-            .gap(px(6.))
+            .px(px(11.))
+            .py(px(11.))
+            .gap(px(7.))
             .rounded(px(if child { 8. } else { 13. }))
             .border_1()
             .border_color(rgb(if checked { p.accent } else { p.line }))
             .bg(rgb(if checked {
                 p.active
             } else if active {
-                p.hover
+                crate::settings::mix(p.panel, p.text, 8)
             } else if child {
-                p.panel
-            } else {
                 p.bg
+            } else {
+                p.panel
             }))
             .cursor_pointer()
             .when(!active, |el| el.hover(move |s| s.bg(rgb(p.hover))))
@@ -482,7 +487,7 @@ impl Workspace {
             )
             .when(child, |r| r.child(icon(BRANCH, 12., p.sub)))
             .child(
-                text(&title, 14., p.text)
+                text(&title, 13., p.text)
                     .font_weight(FontWeight::SEMIBOLD)
                     .min_w_0()
                     .flex_1()

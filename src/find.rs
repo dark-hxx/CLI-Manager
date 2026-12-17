@@ -12,6 +12,13 @@ pub struct Line {
 }
 
 impl Line {
+    pub(crate) fn masked(&self) -> Self {
+        Self {
+            query: "•".repeat(self.query.chars().count()),
+            caret: self.query[..self.caret].chars().count() * '•'.len_utf8(),
+            all: self.all,
+        }
+    }
     pub fn from_text(query: String) -> Self {
         Self {
             caret: query.len(),
@@ -83,6 +90,17 @@ impl Workspace {
         p: Theme,
         cx: &Context<Self>,
     ) -> Div {
+        self.line_field_with_preedit(line, placeholder, &self.preedit, p, cx)
+    }
+
+    pub(crate) fn line_field_with_preedit(
+        &self,
+        line: &Line,
+        placeholder: &'static str,
+        preedit: &str,
+        p: Theme,
+        cx: &Context<Self>,
+    ) -> Div {
         let focus = self.focus.clone();
         let input = cx.entity();
         let view = input.clone();
@@ -103,12 +121,12 @@ impl Workspace {
             .h(px(30.))
             .px(px(9.))
             .bg(rgb(p.panel))
-            .border_1()
+            .border_2()
             .border_color(rgb(p.accent))
-            .rounded_md()
+            .rounded(px(9.))
             .overflow_hidden()
             .whitespace_nowrap()
-            .when(line.all && self.preedit.is_empty(), |el| {
+            .when(line.all && preedit.is_empty(), |el| {
                 el.child(text(&line.query, 13., p.text).bg(rgb(p.active)).truncate())
             })
             .when(!line.all, |el| {
@@ -120,12 +138,12 @@ impl Workspace {
                         .child(text(left, 13., p.text).flex_none()),
                 )
             })
-            .child(text(&self.preedit, 13., p.accent).flex_none())
+            .child(text(preedit, 13., p.accent).flex_none())
             .child(caret)
             .when(!line.all, |el| {
                 el.child(text(right, 13., p.text).truncate())
             })
-            .when(line.query.is_empty() && self.preedit.is_empty(), |el| {
+            .when(line.query.is_empty() && preedit.is_empty(), |el| {
                 el.child(text(placeholder, 13., p.muted).pl(px(4.)))
             })
     }
@@ -187,7 +205,7 @@ impl Workspace {
             cx,
         );
         row()
-            .h(px(41.))
+            .h(px(crate::terminal_tabs::BAR_HEIGHT))
             .flex_none()
             .px(px(12.))
             .gap(px(8.))

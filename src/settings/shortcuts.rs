@@ -830,8 +830,9 @@ impl Workspace {
             .min_h_0()
             .min_w_0()
             .overflow_y_scroll()
-            .px(px(18.))
-            .py(px(18.))
+            .px(self.settings_gutter())
+            .pt(px(20.))
+            .pb(px(44.))
             .gap(px(10.));
         if line.query.trim().is_empty() {
             list = list
@@ -955,13 +956,7 @@ impl Workspace {
 }
 
 fn card(p: Theme) -> Div {
-    col()
-        .flex_none()
-        .px(px(16.))
-        .border_1()
-        .border_color(rgb(p.line))
-        .rounded_lg()
-        .bg(rgb(p.panel))
+    p.settings_card().px(px(16.))
 }
 
 fn section(label: &str, p: Theme) -> Div {

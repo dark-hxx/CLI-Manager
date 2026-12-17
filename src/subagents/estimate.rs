@@ -61,6 +61,12 @@ fn sample(
 }
 
 impl Workspace {
+    pub(crate) fn refresh_linked_estimate(&self) {
+        if let Some(sender) = &self.agents.refresh {
+            let _ = sender.try_send(());
+        }
+    }
+
     fn estimate_pane(&self) -> Option<&Pane> {
         let usage_card = self.page == crate::workspace::Page::Desk
             && self.is_stats_open()
@@ -78,17 +84,27 @@ impl Workspace {
     }
 
     pub(crate) fn linked_usage(&self) -> Option<&History> {
-        let estimate = self.agents.estimate.as_ref()?;
-        let pane = self.estimate_pane()?;
-        (estimate.owner.as_ptr() == Arc::as_ptr(&pane.lifetime) && !estimate.usage.rows.is_empty())
-            .then_some(&estimate.usage)
+        self.linked_report()
+            .filter(|report| !report.rows.is_empty())
     }
 
-    pub(crate) fn start_linked_estimates(&self, window: &Window, cx: &mut Context<Self>) {
+    pub(crate) fn linked_report(&self) -> Option<&History> {
+        let estimate = self.agents.estimate.as_ref()?;
+        let pane = self.estimate_pane()?;
+        (estimate.owner.as_ptr() == Arc::as_ptr(&pane.lifetime)).then_some(&estimate.usage)
+    }
+
+    pub(crate) fn start_linked_estimates(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let (sender, refresh) = async_channel::bounded(1);
+        self.agents.refresh = Some(sender);
         // 与系统采样、子窗正文扫描分离，全窗最多一项估算任务，且只缓存一份计数。
         cx.spawn_in(window, async move |view, cx| {
             loop {
-                cx.background_executor().timer(Duration::from_secs(4)).await;
+                Self::wait_for_sample(
+                    cx.background_executor().timer(Duration::from_secs(4)),
+                    &refresh,
+                )
+                .await;
                 let Ok(job) = view.update_in(cx, |ui, window, cx| {
                     let Some(pane) = ui.estimate_pane().filter(|_| window.is_visible()) else {
                         if ui.agents.estimate.take().is_some() {

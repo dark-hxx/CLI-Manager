@@ -13,6 +13,7 @@ pub(crate) enum TabMenu {
 
 pub(crate) struct TabActions {
     id: u64,
+    list: bool,
     split: Option<bool>,
     cursor: Option<usize>,
     scroll: ScrollHandle,
@@ -20,6 +21,7 @@ pub(crate) struct TabActions {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Action {
+    Select(u64),
     Close,
     Park,
     Rename,
@@ -91,6 +93,7 @@ impl Workspace {
         if let Some(menu) = &mut self.menu {
             menu.tab = Some(TabMenu::Actions(TabActions {
                 id,
+                list: false,
                 split: None,
                 cursor: None,
                 scroll: ScrollHandle::new(),
@@ -98,8 +101,49 @@ impl Workspace {
         }
     }
 
+    pub(super) fn open_tab_list(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let focused = self.current().and_then(|layout| layout.focus);
+        let visible = self.tabs.iter().filter(|tab| !tab.parked);
+        let Some(id) = focused.or_else(|| visible.clone().next().map(|tab| tab.id)) else {
+            return;
+        };
+        let cursor = visible.clone().position(|tab| Some(tab.id) == focused);
+        self.open_tab_menu(id, at, cx);
+        if let Some(TabMenu::Actions(menu)) = self.menu.as_mut().and_then(|menu| menu.tab.as_mut())
+        {
+            menu.list = true;
+            menu.cursor = cursor;
+            if let Some(index) = cursor {
+                menu.scroll.scroll_to_item(index);
+            }
+        }
+    }
+
     fn tab_entries(&self, menu: &TabActions) -> Vec<Entry> {
         use Action::*;
+        if menu.list {
+            return self
+                .tabs
+                .iter()
+                .filter(|tab| !tab.parked)
+                .map(|tab| {
+                    Entry::new(
+                        Select(tab.id),
+                        format!(
+                            "#{}  {}  ·  {}",
+                            tab.id,
+                            self.tab_title(tab),
+                            self.prefs.tool_label(tab.tool)
+                        ),
+                        if self.current().and_then(|layout| layout.focus) == Some(tab.id) {
+                            CHECK
+                        } else {
+                            TERMINAL
+                        },
+                    )
+                })
+                .collect();
+        }
         let Some(index) = self.tabs.iter().position(|t| t.id == menu.id) else {
             return vec![];
         };
@@ -229,12 +273,23 @@ impl Workspace {
             TabMenu::Actions(menu) => menu,
         };
         let height = f32::from(viewport.height);
+        let p = if menu.list { self.terminal_theme() } else { p };
         let entries = self.tab_entries(menu);
         let list = col()
             .id("tab-context")
-            .w(px(if menu.split.is_some() { 276. } else { 229. }))
+            .w(px(if menu.list {
+                256.
+            } else if menu.split.is_some() {
+                276.
+            } else {
+                229.
+            }))
             .occlude()
-            .max_h(px((height - 46.).max(150.)))
+            .max_h(px(if menu.list {
+                (height - 90.).clamp(150., 360.)
+            } else {
+                (height - 46.).max(150.)
+            }))
             .track_scroll(&menu.scroll)
             .overflow_y_scroll()
             .p(px(5.))
@@ -290,14 +345,24 @@ impl Workspace {
                             }),
                     )
             }));
-        deferred(
-            anchored()
-                .position(at)
-                .snap_to_window_with_margin(px(7.))
-                .child(list),
-        )
-        .with_priority(1)
-        .into_any_element()
+        let anchor = if menu.list {
+            let bounds = self.tab_scroll.bounds();
+            let right = bounds.right() + px(2. * (BUTTON_WIDTH + BUTTON_GAP));
+            if self.prefs.workspace_layout.tabs_bottom {
+                anchored()
+                    .anchor(gpui::Anchor::BottomRight)
+                    .position(point(right, bounds.top() - px(4.)))
+            } else {
+                anchored()
+                    .anchor(gpui::Anchor::TopRight)
+                    .position(point(right, bounds.bottom() + px(4.)))
+            }
+        } else {
+            anchored().position(at)
+        };
+        deferred(anchor.snap_to_window_with_margin(px(7.)).child(list))
+            .with_priority(1)
+            .into_any_element()
     }
 
     pub(crate) fn tab_menu_key(&mut self, key: &str, cx: &mut Context<Self>) {
@@ -365,6 +430,11 @@ impl Workspace {
         let host = tab.ssh.clone();
         let run_startup = tab.run_startup;
         match action {
+            Select(target) => {
+                if self.tab(target).is_some_and(|tab| !tab.parked) {
+                    self.select_tab(target, cx);
+                }
+            }
             Split(_) | Back => {
                 details.split = if let Split(down) = action {
                     Some(down)

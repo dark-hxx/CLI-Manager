@@ -257,11 +257,7 @@ impl Workspace {
         let request = self.git.cancel.clone();
         let refresh_request = request.clone();
         let panel = col().flex_1().min_w_0().min_h_0().overflow_hidden().child(
-            row()
-                .h(px(39.))
-                .px(px(7.))
-                .gap(px(4.))
-                .flex_none()
+            p.panel_header()
                 .child(
                     p.icon_button("git-back", BACK)
                         .tooltip(p.tip(self.t("返回变更", "Back to changes")))
@@ -272,10 +268,12 @@ impl Workspace {
                         })),
                 )
                 .child(
-                    text(change.path.display().to_string(), 13., p.text)
+                    text(change.path.display().to_string(), 12., p.text)
                         .flex_1()
                         .min_w_0()
-                        .truncate(),
+                        .truncate()
+                        .id("diff-target")
+                        .tooltip(p.tip(change.path.display().to_string())),
                 )
                 .when(change.mark != "D", |d| {
                     d.child(
@@ -304,10 +302,13 @@ impl Workspace {
         );
         let patch = match &detail.data {
             None => {
-                return panel
-                    .child(text(self.t("读取差异…", "Loading diff…"), 13., p.muted).p(px(14.)));
+                return panel.child(p.panel_message(
+                    REFRESH,
+                    self.t("读取差异…", "Loading diff…"),
+                    p.muted,
+                ));
             }
-            Some(Err(e)) => return panel.child(text(self.git_issue(*e), 13., p.sub).p(px(14.))),
+            Some(Err(e)) => return panel.child(p.panel_message(CODE, self.git_issue(*e), p.red)),
             Some(Ok(patch)) => patch,
         };
         let panel = panel.child(
@@ -330,7 +331,7 @@ impl Workspace {
             } else {
                 self.t("没有可显示的文本差异", "No text changes to show")
             };
-            return panel.child(text(label, 13., p.muted).p(px(14.)));
+            return panel.child(p.panel_message(CODE, label, p.muted));
         }
         panel.child(
             uniform_list(

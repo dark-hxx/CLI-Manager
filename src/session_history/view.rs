@@ -18,7 +18,7 @@ impl Workspace {
             .min((width - 448.).max(240.));
         let mut panel = row()
             .size_full()
-            .p(px(12.))
+            .p(px(6.))
             .items_stretch()
             .min_w_0()
             .min_h_0();
@@ -60,12 +60,12 @@ impl Workspace {
             .min_h_0()
             .rounded(px(16.))
             .overflow_hidden()
-            .bg(rgb(p.panel))
+            .bg(rgb(p.bg))
             .items_stretch();
         if !narrow || !s.narrow_detail {
             body = body.child(self.history_sidebar(
                 if narrow {
-                    (width - 24.).max(230.)
+                    (width - 12.).max(230.)
                 } else {
                     list_width
                 },
@@ -80,7 +80,9 @@ impl Workspace {
                     .flex_none()
                     .h_full()
                     .id("resize-history")
-                    .bg(rgb(if s.resize.is_some() { p.accent } else { p.line }))
+                    .border_l_1()
+                    .border_color(rgb(p.line))
+                    .when(s.resize.is_some(), |el| el.bg(rgb(p.accent)))
                     .hover(move |d| d.bg(rgb(p.accent)))
                     .cursor(CursorStyle::ResizeLeftRight)
                     .on_mouse_down(
@@ -95,9 +97,9 @@ impl Workspace {
         }
         if !narrow || s.narrow_detail {
             let inner = if narrow {
-                width - 24.
+                width - 12.
             } else {
-                width - list_width - 29.
+                width - list_width - 17.
             };
             let detail = col().flex_1().min_w_0().min_h_0().overflow_hidden();
             body = body.child(detail.child(if self.agents.history_open() {
@@ -117,45 +119,63 @@ impl Workspace {
     }
 
     fn history_empty(&self, p: Theme, cx: &Context<Self>) -> Div {
-        let loading = self.sessions.progress.is_some();
+        let indexing = self.sessions.progress.is_some();
+        let searching = self.sessions.searching.is_some();
         let empty = self.prefs.session_sources.empty();
+        let no_results = self.sessions.rows.is_empty();
         col()
             .size_full()
             .p(px(20.))
             .items_center()
             .justify_center()
             .gap(px(12.))
-            .child(icon(HISTORY, 34., p.muted))
+            .child(
+                row()
+                    .size(px(54.))
+                    .justify_center()
+                    .rounded(px(15.))
+                    .bg(rgb(p.panel))
+                    .border_1()
+                    .border_color(rgb(p.line))
+                    .child(p.symbol(symbols::HISTORY, 25.)),
+            )
             .child(
                 text(
-                    if loading {
+                    if indexing {
                         self.t("正在建立历史索引…", "Indexing history…")
+                    } else if searching {
+                        self.t("正在搜索会话…", "Searching sessions…")
                     } else if empty {
                         self.t("还没有启用历史来源", "No history sources enabled")
+                    } else if no_results {
+                        self.t("试试其他筛选条件", "Try a different filter")
                     } else {
                         self.t("从列表选择会话", "Select a session")
                     },
-                    16.,
+                    14.,
                     p.text,
                 )
                 .font_weight(FontWeight::SEMIBOLD),
             )
-            .when(!loading, |d| {
-                d.child(text(
-                    if empty {
-                        self.t(
-                            "请先在设置中确认 Codex 或 Claude 的本机目录。",
-                            "Confirm a local Codex or Claude directory in settings.",
-                        )
-                    } else {
-                        self.t(
-                            "可切换项目或 CLI，使用全局搜索定位消息。",
-                            "Switch project or CLI, or search across sessions.",
-                        )
-                    },
-                    12.,
-                    p.sub,
-                ))
+            .when(!indexing && !searching, |d| {
+                d.child(
+                    text(
+                        if empty {
+                            self.t(
+                                "请先在设置中确认 Codex 或 Claude 的本机目录。",
+                                "Confirm a local Codex or Claude directory in settings.",
+                            )
+                        } else {
+                            self.t(
+                                "可切换项目或 CLI，使用全局搜索定位消息。",
+                                "Switch project or CLI, or search across sessions.",
+                            )
+                        },
+                        12.,
+                        p.sub,
+                    )
+                    .text_center(),
+                )
                 .child(
                     p.button("open-sources", self.t("历史会话设置", "History settings"))
                         .on_click(cx.listener(|ui, _, _, cx| ui.open_history_sources(cx))),
@@ -227,20 +247,13 @@ impl Workspace {
                     ),
             );
         let actions = self.history_detail_actions(e, p, cx);
-        let roomy = width > 870.;
-        let header = if roomy {
-            row().gap(px(10.)).child(heading).child(actions)
-        } else {
-            col()
-                .gap(px(6.))
-                .child(heading.w_full().flex_none())
-                .child(actions)
-        };
+        let roomy = width >= 570.;
         let mut ids = row().gap(px(8.)).min_w_0();
         if let Some(sid) = &e.native_id {
             ids = ids
                 .child(
                     text(format!("sessionId: {sid}"), 11.5, p.sub)
+                        .bg(rgb(p.panel))
                         .px(px(7.))
                         .py(px(3.))
                         .border_1()
@@ -253,6 +266,8 @@ impl Workspace {
                 )
                 .child(
                     p.button("copy-session-id", "")
+                        .bg(rgb(p.panel))
+                        .border_0()
                         .h(px(27.))
                         .px(px(8.))
                         .text_color(rgb(p.accent))
@@ -263,6 +278,8 @@ impl Workspace {
         }
         ids = ids.child(
             p.button("reveal-session", "")
+                .bg(rgb(p.panel))
+                .border_0()
                 .h(px(27.))
                 .px(px(8.))
                 .text_color(rgb(p.accent))
@@ -299,49 +316,59 @@ impl Workspace {
                     .on_click(cx.listener(|ui, _, _, cx| ui.save_history_note(cx))),
             );
         let (position, count) = s.transcript.matches();
-        let search = row()
+        let search = col()
             .rounded(px(11.))
-            .bg(rgb(p.hover))
-            .gap(px(4.))
-            .pr(px(8.))
+            .bg(rgb(crate::settings::mix(p.panel, p.text, 7)))
+            .when(!roomy, |area| area.flex_row().items_center())
+            .pr(px(6.))
             .child(
                 self.history_field(Field::Local, self.t("会话内搜索", "Find in session"), p, cx)
-                    .flex_1(),
+                    .when(!roomy, |field| field.flex_1()),
             )
             .child(
-                p.icon_button("history-up", "ArrowUp")
-                    .size(px(24.))
-                    .tooltip(p.tip(self.t("上一个  Shift+Enter", "Previous  Shift+Enter")))
-                    .on_click(cx.listener(|ui, _, _, cx| ui.transcript_jump(false, cx))),
-            )
-            .child(
-                p.icon_button("history-down", "ArrowDown")
-                    .size(px(24.))
-                    .tooltip(p.tip(self.t("下一个  Enter", "Next  Enter")))
-                    .on_click(cx.listener(|ui, _, _, cx| ui.transcript_jump(true, cx))),
-            )
-            .child(text(
-                if count == 0 {
-                    "0".into()
-                } else {
-                    format!("{position}/{count}")
-                },
-                11.,
-                p.sub,
-            ));
+                row()
+                    .justify_end()
+                    .gap(px(6.))
+                    .pb(px(3.))
+                    .child(
+                        p.icon_button("history-up", "ArrowUp")
+                            .size(px(24.))
+                            .tooltip(p.tip(self.t("上一个  Shift+Enter", "Previous  Shift+Enter")))
+                            .on_click(cx.listener(|ui, _, _, cx| ui.transcript_jump(false, cx))),
+                    )
+                    .child(
+                        p.icon_button("history-down", "ArrowDown")
+                            .size(px(24.))
+                            .tooltip(p.tip(self.t("下一个  Enter", "Next  Enter")))
+                            .on_click(cx.listener(|ui, _, _, cx| ui.transcript_jump(true, cx))),
+                    )
+                    .child(text(
+                        if count == 0 {
+                            "0".into()
+                        } else {
+                            format!("{position}/{count}")
+                        },
+                        11.,
+                        p.sub,
+                    )),
+            );
         col()
             .size_full()
             .min_h_0()
             .min_w_0()
             .child(
                 col()
+                    .id("history-details-header")
+                    .max_h(gpui::relative(0.57))
+                    .overflow_y_scroll()
                     .flex_none()
-                    .gap(px(7.))
-                    .p(px(12.))
-                    .child(header)
-                    .child(ids)
-                    .child(edit)
-                    .child(search),
+                    .gap(px(if roomy { 8. } else { 5. }))
+                    .p(px(if roomy { 14. } else { 9. }))
+                    .child(heading.w_full().flex_none())
+                    .child(ids.flex_none())
+                    .child(actions)
+                    .child(edit.flex_none())
+                    .child(search.flex_none()),
             )
             .child(self.history_tabs(p, cx))
             .child(self.transcript_body(p, cx))
@@ -366,7 +393,9 @@ impl Workspace {
                 .h(px(28.))
                 .px(px(8.))
                 .gap(px(5.))
-                .bg(rgb(p.hover))
+                .bg(rgb(p.panel))
+                .border_0()
+                .rounded(px(10.))
                 .text_size(px(12.))
                 .text_color(rgb(color))
                 .child(icon(glyph, 13., color))
@@ -382,9 +411,12 @@ impl Workspace {
                         "history-resume",
                         self.t("继续对话", "Resume"),
                         TERMINAL,
-                        p.on_primary,
+                        p.accent,
                     )
-                    .bg(rgb(p.primary))
+                    .bg(rgb(p.active))
+                    .border_1()
+                    .border_color(rgb(crate::settings::mix(p.active, p.accent, 48)))
+                    .shadow_sm()
                     .when(eligible, |b| {
                         b.on_click(cx.listener(|ui, _, _, cx| {
                             ui.sessions.blur_controls();
@@ -470,10 +502,16 @@ impl Workspace {
                     .h(px(29.))
                     .px(px(9.))
                     .text_size(px(12.))
-                    .bg(rgb(if on { p.active } else { p.bg }))
+                    .rounded(px(10.))
+                    .bg(rgb(if on { p.active } else { p.panel }))
                     .text_color(rgb(if on { p.accent } else { p.text }))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .border_color(rgb(if on { p.accent } else { p.line }))
+                    .border_color(rgb(if on {
+                        crate::settings::mix(p.active, p.accent, 55)
+                    } else {
+                        p.panel
+                    }))
+                    .when(on, |button| button.shadow_sm())
                     .on_click(cx.listener(move |ui, _, _, cx| {
                         ui.sessions.field = None;
                         ui.transcript_view(view, cx);

@@ -16,6 +16,57 @@ use gpui::{
     anchored, div, point, prelude::*, px, rgb,
 };
 
+pub(crate) const BAR_HEIGHT: f32 = 42.;
+const TAB_GAP: f32 = 10.;
+const BAR_PADDING: f32 = 10.;
+const BUTTON_WIDTH: f32 = 28.;
+const BUTTON_GAP: f32 = 4.;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct TabOverflow {
+    back: bool,
+    forward: bool,
+}
+
+impl TabOverflow {
+    fn measure(
+        content: f32,
+        width: f32,
+        hidden: bool,
+        offset: f32,
+        max_offset: f32,
+    ) -> Option<Self> {
+        let slot = BUTTON_WIDTH + BUTTON_GAP;
+        let available = width - 2. * BAR_PADDING - if hidden { slot } else { 0. };
+        (content > available + 0.5).then_some(Self {
+            back: offset < -0.5,
+            forward: max_offset + offset > 0.5,
+        })
+    }
+}
+
+fn tab_colors(theme: Theme, active: bool) -> (u32, u32, u32) {
+    let bg = theme.bg;
+    let fg = theme.text;
+    if theme.light_surface() {
+        let border = mix(bg, fg, 18);
+        let hover = mix(bg, fg, 14);
+        if active {
+            (bg, mix(border, theme.accent, 42), hover)
+        } else {
+            (hover, mix(hover, border, 64), hover)
+        }
+    } else {
+        let fill = if active {
+            mix(bg, 0, 38)
+        } else {
+            mix(bg, fg, 2)
+        };
+        let border = mix(fill, mix(bg, fg, 52), if active { 92 } else { 34 });
+        (fill, border, mix(bg, 0, 28))
+    }
+}
+
 #[derive(Clone)]
 struct TabDrag {
     id: u64,
@@ -89,11 +140,9 @@ impl Workspace {
         }
         let title = self.tab_title(tab);
         let active = self.current().and_then(|l| l.focus) == Some(id);
-        let theme = self.prefs.appearance.terminal_palette(self.prefs.light);
-        let bg = theme.background;
-        let fg = theme.foreground;
-        let light = crate::settings::contrast_ratio(bg, 0x000000) > 5.;
-        let tint = if light { 0xffffff } else { 0 };
+        let (fill, border, hover) = tab_colors(p, active);
+        let bg = p.bg;
+        let fg = p.text;
         let mark = if !tab.live() {
             match &tab.process {
                 Process::Open(session) if session.code() == Some(0) => p.muted,
@@ -102,7 +151,7 @@ impl Workspace {
         } else if tab.unread {
             p.green
         } else {
-            mix(bg, theme.ansi[4], 45)
+            p.accent
         };
         let ink = if active { fg } else { mix(bg, fg, 78) };
         let drag = TabDrag {
@@ -120,18 +169,17 @@ impl Workspace {
             })
             .flex_none()
             .h(px(28.))
-            .min_w(px(118.))
-            .max_w(px(196.))
-            .px(px(8.))
-            .pl(px(10.))
+            .min_w(px(92.))
+            .max_w(px(180.))
+            .px(px(11.))
             .gap(px(6.))
             .rounded(px(8.))
             .cursor_pointer()
             .border_1()
-            .border_color(rgb(mix(bg, fg, if active { 38 } else { 13 })))
-            .bg(rgb(mix(bg, tint, if active { 37 } else { 7 })))
+            .border_color(rgb(border))
+            .bg(rgb(fill))
             .when(!active, |el| {
-                el.hover(move |s| s.bg(rgb(mix(bg, tint, 25))))
+                el.hover(move |style| style.bg(rgb(hover)).border_color(rgb(mix(bg, fg, 40))))
             })
             .child(
                 row()
@@ -139,8 +187,8 @@ impl Workspace {
                     .rounded_full()
                     .justify_center()
                     .flex_none()
-                    .bg(rgb(mix(bg, mark, 24)))
-                    .child(dot(mark).size(px(7.5))),
+                    .bg(rgb(mix(fill, mark, 18)))
+                    .child(dot(mark).size(px(7.))),
             )
             .child(crate::editor::tool_icon(
                 tab.tool,
@@ -151,7 +199,8 @@ impl Workspace {
                 },
             ))
             .child(
-                text(title, 13., ink)
+                text(title, 12., ink)
+                    .font_weight(gpui::FontWeight::MEDIUM)
                     .min_w_0()
                     .flex_1()
                     .truncate()
@@ -160,7 +209,7 @@ impl Workspace {
             .child(
                 row()
                     .id(("close", id))
-                    .size(px(19.))
+                    .size(px(20.))
                     .flex_none()
                     .rounded_full()
                     .justify_center()
@@ -169,7 +218,9 @@ impl Workspace {
                     })
                     .hover(move |s| s.bg(rgb(mix(bg, fg, 20))))
                     .child(p.status(symbols::X, 13., mix(bg, fg, 65)))
-                    .tooltip(p.tip(self.t("关闭会话", "Close session")))
+                    .when(self.menu.is_none(), |el| {
+                        el.tooltip(p.tip(self.t("关闭会话", "Close session")))
+                    })
                     .on_hover(cx.listener(move |ui, inside, _, cx| {
                         if *inside {
                             ui.tab_hover = Default::default();
@@ -213,26 +264,37 @@ impl Workspace {
                     ui.tabs.iter().position(|t| t.id == id),
                 ) {
                     move_tab(&mut ui.tabs, a, b);
-                    ui.tab_scroll.scroll_to_item(b);
+                    let visible = ui.tabs[..b].iter().filter(|tab| !tab.parked).count();
+                    ui.tab_scroll.scroll_to_item(visible);
                     cx.notify();
                 }
             }))
             .into_any_element()
     }
 
-    pub(crate) fn tabs_bar(&self, p: Theme, hidden: bool, cx: &Context<Self>) -> Div {
+    pub(crate) fn tabs_bar(&self, hidden: bool, width: f32, cx: &Context<Self>) -> Div {
+        let p = self.terminal_theme();
         if let Some(find) = &self.find {
             return self.find_bar(find, p, cx);
         }
-        let theme = self.prefs.appearance.terminal_palette(self.prefs.light);
-        let bg = theme.background;
-        let fg = theme.foreground;
+        let bg = p.bg;
+        let fg = p.text;
+        let light = p.light_surface();
+        let overflow = self.tab_overflow;
+        let workspace = cx.weak_entity();
+        let scroll = self.tab_scroll.clone();
+        let last_index = self
+            .tabs
+            .iter()
+            .filter(|tab| !tab.parked)
+            .count()
+            .saturating_sub(1);
         let bar = row()
             .id("tabs")
             .h_full()
             .min_w_0()
             .flex_1()
-            .gap(px(8.))
+            .gap(px(TAB_GAP))
             .track_scroll(&self.tab_scroll)
             .overflow_x_scroll()
             .on_scroll(cx.listener(|ui, e: &ScrollEvent, _, cx| {
@@ -271,26 +333,133 @@ impl Workspace {
                     .filter(|t| !t.parked)
                     .map(|t| self.tab_chip(t, p, cx)),
             );
+        let page = |back: bool, enabled: bool| {
+            let (id, glyph, tip) = if back {
+                (
+                    "tabs-left",
+                    "ChevronLeft",
+                    self.t("向左滚动", "Scroll left"),
+                )
+            } else {
+                ("tabs-right", CHEVRON, self.t("向右滚动", "Scroll right"))
+            };
+            p.icon_button(id, glyph)
+                .size(px(BUTTON_WIDTH))
+                .rounded_full()
+                .border_1()
+                .border_color(rgb(p.line))
+                .bg(rgb(p.panel))
+                .when(!enabled, |el| el.opacity(0.4).cursor_default())
+                .when(enabled, |el| {
+                    el.when(self.menu.is_none(), |el| el.tooltip(p.tip(tip)))
+                        .on_click(cx.listener(move |ui, _, _, cx| {
+                            let scroll = &ui.tab_scroll;
+                            let delta = scroll.bounds().size.width * if back { 0.8 } else { -0.8 };
+                            let next =
+                                (scroll.offset().x + delta).clamp(-scroll.max_offset().x, px(0.));
+                            scroll.set_offset(point(next, px(0.)));
+                            ui.tab_hover = Default::default();
+                            cx.notify();
+                        }))
+                })
+        };
         row()
+            .on_children_prepainted(move |_, window, _| {
+                let content = scroll
+                    .bounds_for_item(0)
+                    .zip(scroll.bounds_for_item(last_index))
+                    .map_or(0., |(first, last)| f32::from(last.right() - first.left()));
+                let needed = TabOverflow::measure(
+                    content,
+                    width,
+                    hidden,
+                    scroll.offset().x.into(),
+                    scroll.max_offset().x.into(),
+                );
+                if needed != overflow {
+                    let workspace = workspace.clone();
+                    window.on_next_frame(move |_, cx| {
+                        let _ = workspace.update(cx, |ui, cx| {
+                            ui.tab_overflow = needed;
+                            if needed.is_some() != overflow.is_some() {
+                                ui.reveal_focused_tab();
+                            }
+                            cx.notify();
+                        });
+                    });
+                }
+            })
             .flex_none()
-            .h(px(36.))
-            .px(px(8.))
-            .gap(px(5.))
-            .bg(sheen(mix(bg, fg, 11), mix(bg, 0, 12)))
-            .border_b_1()
-            .border_color(rgb(mix(bg, 0, 32)))
-            .when(hidden, |el| {
-                el.child(
-                    p.icon_button("rail", PANEL)
-                        .tooltip(
-                            p.tip(self.shortcut_tip("b", self.t("切换侧栏", "Toggle sidebar"))),
-                        )
-                        .on_click(cx.listener(|ui, _, w, cx| {
-                            ui.toggle_sidebar(w.viewport_size().width.into(), cx)
+            .h(px(BAR_HEIGHT))
+            .px(px(BAR_PADDING))
+            .gap(px(BUTTON_GAP))
+            .bg(if light {
+                sheen(mix(bg, fg, 4), mix(bg, fg, 10))
+            } else {
+                sheen(mix(bg, fg, 12), mix(bg, 0, 12))
+            })
+            .when(self.prefs.workspace_layout.tabs_bottom, |el| {
+                el.border_t_1()
+            })
+            .when(!self.prefs.workspace_layout.tabs_bottom, |el| {
+                el.border_b_1()
+            })
+            .border_color(rgb(if light { p.line } else { mix(bg, 0, 28) }))
+            .when(hidden, |el| el.child(self.reveal_sidebar(p, cx)))
+            .when_some(overflow, |el, state| el.child(page(true, state.back)))
+            .child(bar)
+            .when_some(overflow, |el, state| {
+                el.child(page(false, state.forward)).child(
+                    p.icon_button("tab-list", DOWN)
+                        .size(px(BUTTON_WIDTH))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(rgb(p.line))
+                        .bg(rgb(p.panel))
+                        .when(self.menu.is_none(), |el| {
+                            el.tooltip(p.tip(self.t("所有标签", "All tabs")))
+                        })
+                        .on_click(cx.listener(|ui, event: &ClickEvent, _, cx| {
+                            ui.open_tab_list(event.position(), cx);
                         })),
                 )
             })
-            .child(bar)
+    }
+
+    fn reveal_focused_tab(&self) {
+        if let Some(id) = self.current().and_then(|layout| layout.focus)
+            && let Some(index) = self
+                .tabs
+                .iter()
+                .filter(|tab| !tab.parked)
+                .position(|tab| tab.id == id)
+        {
+            self.tab_scroll.scroll_to_item(index);
+        }
+    }
+}
+
+#[test]
+fn overflow_uses_the_unobstructed_strip_width() {
+    assert!(TabOverflow::measure(400., 420., false, 0., 96.).is_none());
+    assert!(TabOverflow::measure(368., 420., true, 0., 0.).is_none());
+    assert!(TabOverflow::measure(400., 420., true, 0., 32.).is_some());
+    let start = TabOverflow::measure(401., 420., false, 0., 96.).unwrap();
+    assert!(!start.back && start.forward);
+    let end = TabOverflow::measure(401., 420., false, -96., 96.).unwrap();
+    assert!(end.back && !end.forward);
+}
+
+#[test]
+fn active_tab_follows_terminal_tone_not_application_tone() {
+    for light in [true, false] {
+        let palette = Theme::new(light);
+        let (selected, border, _) = tab_colors(palette, true);
+        let (rest, inactive_border, _) = tab_colors(palette, false);
+        assert_ne!(selected, rest);
+        assert_ne!(border, inactive_border);
+        assert_eq!(selected == palette.bg, light);
+        assert!(crate::settings::contrast_ratio(selected, palette.text) > 4.5);
     }
 }
 

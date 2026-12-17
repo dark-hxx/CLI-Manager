@@ -33,7 +33,9 @@ use gpui::{
 };
 
 use crate::{
-    style::{BACK, CHEVRON, COPY, DOWN, FOLDER, PEN, REFRESH, Theme, col, icon, row, text},
+    style::{
+        BACK, CHEVRON, COPY, DOWN, FILE, FOLDER, PEN, REFRESH, Theme, col, icon, row, symbols, text,
+    },
     workspace::Workspace,
 };
 
@@ -524,7 +526,7 @@ impl Workspace {
         let path = entry.relative.clone();
         let copy = path.clone();
         let rename = path.clone();
-        let depth = path.components().count().saturating_sub(1).min(10);
+        let depth = path.components().count().saturating_sub(1);
         let mark = self.git.mark(&path);
         let selected =
             self.files.selected.as_ref() == Some(&path) || self.files.marked.contains(&path);
@@ -537,13 +539,18 @@ impl Workspace {
             .id(format!("tree:{}", path.display()))
             .group("entry")
             .w_full()
-            .h(px(27.))
-            .pl(px(13. + 14. * depth as f32))
-            .pr(px(8.))
-            .gap(px(6.))
+            .h(px(crate::dock::TREE_ROW))
+            .pl(px(
+                crate::dock::tree_indent(depth) - if selected { 2. } else { 0. }
+            ))
+            .pr(px(5.))
+            .gap(px(5.))
+            .rounded_sm()
             .cursor_pointer()
             .when(selected, |d| {
-                d.bg(rgb(p.active)).border_l_2().border_color(rgb(p.accent))
+                d.bg(rgb(crate::settings::mix(p.bg, p.accent, 26)))
+                    .border_l_2()
+                    .border_color(rgb(p.accent))
             })
             .when(dim, |d| d.opacity(if selected { 0.75 } else { 0.45 }))
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -555,14 +562,26 @@ impl Workspace {
                     ui.open_file_menu(Some(context.clone()), folder, e.position, cx);
                 }),
             )
-            .hover(move |d| d.bg(rgb(p.hover)).opacity(if dim { 0.75 } else { 1. }))
-            .child(row().w(px(14.)).flex_none().when(entry.folder, |d| {
+            .when(!selected, |el| {
+                el.hover(move |d| {
+                    d.bg(rgb(crate::settings::mix(p.bg, p.accent, 13)))
+                        .opacity(if dim { 0.75 } else { 1. })
+                })
+            })
+            .child(row().w(px(12.)).flex_none().when(entry.folder, |d| {
                 let arrow = if entry.expanded { DOWN } else { CHEVRON };
-                d.child(icon(arrow, 14., p.muted))
+                d.child(icon(arrow, 12., p.muted))
             }))
             .child(icons::entry_icon(entry))
             .when(unsaved, |el| el.child(crate::style::dot(p.accent)))
-            .child(text(&entry.name, 13., p.text).flex_1().min_w_0().truncate())
+            .child(
+                text(&entry.name, 12., p.text)
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .id("entry-label")
+                    .tooltip(p.tree_tip(path.display().to_string())),
+            )
             .when(pending, |d| d.child(text("…", 13., p.accent)))
             .child(
                 p.icon_button("rename-entry", PEN)
@@ -578,7 +597,7 @@ impl Workspace {
             )
             .child(
                 p.icon_button("copy-relative", COPY)
-                    .size(px(24.))
+                    .size(px(22.))
                     .invisible()
                     .group_hover("entry", |d| d.visible())
                     .tooltip(p.tip(self.t("复制相对路径", "Copy relative path")))
@@ -597,7 +616,11 @@ impl Workspace {
                     ui.choose_entry(&path, cx);
                 }
             }));
-        row().w_full().h(px(27.)).child(item)
+        row()
+            .w_full()
+            .h(px(crate::dock::TREE_ROW))
+            .px(px(4.))
+            .child(item)
     }
 
     fn preview_lines(&self, doc: &Document, p: Theme, cx: &Context<Self>) -> Div {
@@ -667,9 +690,11 @@ impl Workspace {
     pub(crate) fn files_panel(&self, p: Theme, cx: &Context<Self>) -> Div {
         let panel = col().flex_1().min_w_0().min_h_0().overflow_hidden();
         let Some(root) = self.project_dir() else {
-            return panel.child(
-                text(self.t("请先打开项目", "Open a project first"), 13., p.sub).p(px(14.)),
-            );
+            return panel.child(p.panel_message(
+                FOLDER,
+                self.t("请先打开项目", "Open a project first"),
+                p.muted,
+            ));
         };
         let preview = self.files.preview.clone();
         let title = preview
@@ -685,13 +710,9 @@ impl Workspace {
             .as_ref()
             .map(|file| root.join(file))
             .unwrap_or_else(|| root.to_owned());
-        let header = row()
-            .h(px(39.))
-            .px(px(8.))
-            .flex_none()
-            .gap(px(3.))
-            .border_b_1()
-            .border_color(rgb(p.line))
+        let header = p
+            .panel_header()
+            .when(preview.is_none(), |el| el.h(px(44.)))
             .when(preview.is_some(), |d| {
                 d.child(
                     p.icon_button("file-back", BACK)
@@ -705,15 +726,32 @@ impl Workspace {
                         .w(px(25.))
                         .justify_center()
                         .flex_none()
-                        .child(icon(FOLDER, 16., p.blue)),
+                        .child(p.symbol(symbols::FILES, 16.)),
                 )
             })
             .child(
-                text(title, 13., p.text)
-                    .font_weight(FontWeight::SEMIBOLD)
+                col()
+                    .id("file-target")
                     .flex_1()
                     .min_w_0()
-                    .truncate(),
+                    .child(
+                        text(
+                            if preview.is_some() {
+                                &title
+                            } else {
+                                self.project()
+                                    .map_or(title.as_str(), |project| &project.name)
+                            },
+                            12.,
+                            p.text,
+                        )
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .truncate(),
+                    )
+                    .when(preview.is_none(), |el| {
+                        el.child(text(&title, 10., p.muted).truncate())
+                    })
+                    .tooltip(p.tip(target.display().to_string())),
             )
             .when_some(preview, |d, path| {
                 d.child(
@@ -783,7 +821,7 @@ impl Workspace {
             panel
         };
         if let Some(e) = self.files.error {
-            return panel.child(text(e.message(self), 13., p.sub).p(px(14.)));
+            return panel.child(p.panel_message(FILE, e.message(self), p.red));
         }
         if let Some(doc) = self.files.document.as_ref() {
             return panel.child(self.preview_lines(doc, p, cx));
@@ -820,7 +858,12 @@ impl Workspace {
             } else {
                 self.t("没有可显示的条目", "No visible entries")
             };
-            return panel.child(tree.child(text(msg, 13., p.sub).p(px(14.))));
+            let glyph = if self.files.pending.is_some() {
+                REFRESH
+            } else {
+                FOLDER
+            };
+            return panel.child(tree.child(p.panel_message(glyph, msg, p.muted)));
         }
         panel.child(
             tree.child(

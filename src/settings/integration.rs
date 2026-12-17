@@ -2,6 +2,8 @@ mod hooks;
 pub(super) use hooks::HookNumber;
 pub(crate) use hooks::{HookToast, Notifications};
 #[cfg(windows)]
+mod machine;
+#[cfg(windows)]
 mod rates;
 use super::{Section, appearance::INFO_COUNT};
 use crate::{
@@ -28,6 +30,7 @@ pub(super) struct Notice {
 
 #[derive(Default, Clone, Copy, PartialEq)]
 pub(super) struct Stats {
+    pub(super) physical: Option<(u64, u64)>,
     pub(super) cpu: Option<u64>,
     pub(super) memory: Option<u32>,
     pub(super) app_mib: Option<usize>,
@@ -35,6 +38,15 @@ pub(super) struct Stats {
     pub(super) vram: Option<u64>,
     pub(super) committed: Option<(u64, u64)>,
     pub(super) rates: [Option<u64>; 4],
+}
+
+pub(super) struct Machine {
+    pub(super) host: String,
+    pub(super) os: String,
+    pub(super) ip: Option<String>,
+    pub(super) processors: Option<(usize, u32)>,
+    pub(super) uptime: u64,
+    pub(super) disk: Option<(String, u64, u64)>,
 }
 
 #[derive(Default)]
@@ -80,6 +92,10 @@ impl Sample {
                 }
                 if GlobalMemoryStatusEx(&mut memory) != 0 {
                     out.stats.memory = Some(memory.dwMemoryLoad);
+                    out.stats.physical = Some((
+                        memory.ullTotalPhys.saturating_sub(memory.ullAvailPhys),
+                        memory.ullTotalPhys,
+                    ));
                     let limit = memory.ullTotalPageFile;
                     if limit > 0 {
                         out.stats.committed = Some((
@@ -168,7 +184,29 @@ impl Workspace {
             Page::History | Page::Sessions => false,
         }
     }
-    pub(crate) fn start_stats(&self, window: &gpui::Window, cx: &mut Context<Self>) {
+    pub(crate) fn refresh_stats(&self) {
+        if let Some(sender) = &self.preferences.stats_refresh {
+            let _ = sender.try_send(());
+        }
+    }
+
+    pub(crate) async fn wait_for_sample(timer: impl Future, refresh: &async_channel::Receiver<()>) {
+        let mut timer = std::pin::pin!(timer);
+        let mut request = std::pin::pin!(refresh.recv());
+        std::future::poll_fn(|context| {
+            if timer.as_mut().poll(context).is_ready() || request.as_mut().poll(context).is_ready()
+            {
+                std::task::Poll::Ready(())
+            } else {
+                std::task::Poll::Pending
+            }
+        })
+        .await;
+    }
+
+    pub(crate) fn start_stats(&mut self, window: &gpui::Window, cx: &mut Context<Self>) {
+        let (sender, refresh) = async_channel::bounded(1);
+        self.preferences.stats_refresh = Some(sender);
         cx.spawn_in(window, async move |view, cx| {
             let mut previous = None;
             #[cfg(windows)]
@@ -176,7 +214,7 @@ impl Workspace {
             #[cfg(windows)]
             let mut graphics = None;
             loop {
-                let Ok((needed, show_rates, show_gpu, show_top)) =
+                let Ok((needed, show_rates, show_gpu, show_top, resources)) =
                     view.update_in(cx, |ui, window, _| {
                         let rates = ui
                             .prefs
@@ -199,6 +237,7 @@ impl Workspace {
                                         .info_items()
                                         .any(|id| matches!(id, 22 | 23))),
                             ui.resources_open() && ui.prefs.appearance.sidebar.needs_top(),
+                            ui.resources_open(),
                         )
                     })
                 else {
@@ -208,7 +247,7 @@ impl Workspace {
                 if needed {
                     #[cfg(windows)]
                     let sample = {
-                        let (sample, next, gpu, top) = cx
+                        let (sample, next, gpu, top, machine) = cx
                             .background_executor()
                             .spawn(async move {
                                 let mut sample = Sample::collect(previous);
@@ -233,12 +272,12 @@ impl Workspace {
                                 } else {
                                     Vec::new()
                                 };
-                                (sample, next, gpu, top)
+                                (sample, next, gpu, top, resources.then(Machine::collect))
                             })
                             .await;
                         query = next;
                         graphics = gpu;
-                        (sample, top)
+                        (sample, top, machine)
                     };
                     #[cfg(not(windows))]
                     let sample = cx
@@ -246,16 +285,33 @@ impl Workspace {
                         .spawn(async move { Sample::collect(previous) })
                         .await;
                     #[cfg(not(windows))]
-                    let sample = (sample, Vec::new());
-                    let (sample, top) = sample;
+                    let sample = (sample, Vec::new(), None);
+                    let (sample, top, machine) = sample;
                     previous = sample.counters;
                     if view
                         .update_in(cx, |ui, window, cx| {
                             if window.is_visible()
                                 && ui.needs_stats()
                                 && (ui.preferences.stats != sample.stats
+                                    || ui.is_stats_open()
                                     || ui.preferences.top_memory != top)
                             {
+                                if ui.resources_open() && resources {
+                                    let samples = &mut ui.preferences.samples;
+                                    if warmup {
+                                        samples.clear();
+                                    }
+                                    if samples.len() >= 60 {
+                                        samples.pop_front();
+                                    }
+                                    samples.push_back(sample.stats);
+                                    ui.preferences.machine = machine;
+                                } else {
+                                    ui.preferences.samples.clear();
+                                    ui.preferences.machine = None;
+                                }
+                                ui.preferences.sampled_at =
+                                    jiff::Zoned::now().strftime("%H:%M:%S").to_string();
                                 ui.preferences.stats = sample.stats;
                                 ui.preferences.top_memory = top;
                                 cx.notify();
@@ -278,7 +334,7 @@ impl Workspace {
                 } else {
                     Duration::from_secs(2)
                 };
-                cx.background_executor().timer(delay).await;
+                Self::wait_for_sample(cx.background_executor().timer(delay), &refresh).await;
             }
         })
         .detach();
@@ -353,6 +409,15 @@ impl Workspace {
         ]
     }
     pub(super) fn info(&self, id: usize) -> String {
+        let value = self.info_value(id);
+        if matches!(id, 4 | 6..=8 | 10) {
+            format!("{} {value}", self.labels()[id])
+        } else {
+            value
+        }
+    }
+
+    pub(super) fn info_value(&self, id: usize) -> String {
         let stats = &self.preferences.stats;
         let tab = self
             .current()
@@ -360,38 +425,31 @@ impl Workspace {
             .and_then(|id| self.tab(id));
         let session = tab.and_then(|t| t.session());
         let none = || "—".to_string();
-        let value = match id {
-            0 => return tab.map_or_else(none, |t| self.prefs.tool_label(t.tool).into()),
-            1 => {
-                return tab
-                    .and_then(|t| t.provider.as_deref())
-                    .unwrap_or("—")
-                    .to_string();
-            }
-            2 => {
-                return session.map_or_else(none, |s| format!("{} × {}", s.size.cols, s.size.rows));
-            }
-            3 => return format!("{} px", self.prefs.font_size),
+        match id {
+            0 => tab.map_or_else(none, |t| self.prefs.tool_label(t.tool).into()),
+            1 => tab
+                .and_then(|t| t.provider.as_deref())
+                .unwrap_or("—")
+                .to_string(),
+            2 => session.map_or_else(none, |s| format!("{} × {}", s.size.cols, s.size.rows)),
+            3 => format!("{} px", self.prefs.font_size),
             4 => self.tabs.iter().filter(|t| t.live()).count().to_string(),
-            5 => return self.branch.clone().unwrap_or_else(none),
+            5 => self.branch.clone().unwrap_or_else(none),
             6 => stats.cpu.map_or_else(none, |v| format!("{v}%")),
             7 => stats.memory.map_or_else(none, |v| format!("{v}%")),
             8 => stats.app_mib.map_or_else(none, |v| format!("{v} MiB")),
-            9 => {
-                return tab.map_or_else(none, |t| {
-                    match &t.process {
-                        crate::workspace::Process::Starting => self.t("启动中", "Starting"),
-                        crate::workspace::Process::Failed(_) => self.t("启动失败", "Failed"),
-                        _ if t.live() => self.t("运行中", "Running"),
-                        _ => self.t("已退出", "Exited"),
-                    }
-                    .into()
-                });
-            }
+            9 => tab.map_or_else(none, |t| {
+                match &t.process {
+                    crate::workspace::Process::Starting => self.t("启动中", "Starting"),
+                    crate::workspace::Process::Failed(_) => self.t("启动失败", "Failed"),
+                    _ if t.live() => self.t("运行中", "Running"),
+                    _ => self.t("已退出", "Exited"),
+                }
+                .into()
+            }),
             10 => self.tabs.len().to_string(),
-            _ => return String::new(),
-        };
-        format!("{} {value}", self.labels()[id])
+            _ => String::new(),
+        }
     }
     fn diagnostics(&self) -> String {
         format!(

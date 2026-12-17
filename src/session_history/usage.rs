@@ -15,6 +15,8 @@ const MAX_COUNT: u64 = 1_000_000_000_000;
 
 #[derive(Default)]
 pub(crate) struct Report {
+    pub activity: [u64; 3],
+    pub tools: BTreeMap<String, u64>,
     pub projects: HashMap<std::path::PathBuf, BTreeMap<String, [u64; 4]>>,
     pub changes: Vec<String>,
     pub trend: Vec<u64>,
@@ -55,6 +57,7 @@ struct Message {
 struct Event {
     #[serde(rename = "type")]
     kind: Option<String>,
+    name: Option<String>,
     model: Option<String>,
     info: Option<Info>,
 }
@@ -89,6 +92,66 @@ fn add(total: &mut [u64; 4], more: [u64; 4]) -> bool {
 }
 
 impl Report {
+    fn tool_call(&mut self, name: &str) {
+        self.activity[2] += 1;
+        if !name.is_empty()
+            && name.len() <= 96
+            && !name.contains(char::is_control)
+            && (self.tools.len() < 128 || self.tools.contains_key(name))
+        {
+            *self.tools.entry(name.into()).or_default() += 1;
+        }
+    }
+
+    fn activity(&mut self, tool: Tool, record: &Line, line: &[u8], seen: &mut HashSet<String>) {
+        let event = record.payload.as_ref();
+        match (
+            tool,
+            record.kind.as_str(),
+            event.and_then(|entry| entry.kind.as_deref()),
+        ) {
+            (Tool::Codex, "event_msg", Some("user_message")) => self.activity[0] += 1,
+            (Tool::Codex, "event_msg", Some("agent_message")) => self.activity[1] += 1,
+            (Tool::Codex, "response_item", Some("function_call" | "custom_tool_call")) => {
+                self.tool_call(
+                    event
+                        .and_then(|entry| entry.name.as_deref())
+                        .unwrap_or_default(),
+                );
+            }
+            (Tool::Claude, "user" | "assistant", _) => {
+                let Ok(value) = serde_json::from_slice::<serde_json::Value>(line) else {
+                    return;
+                };
+                let content = &value["message"]["content"];
+                let blocks = content.as_array().map(Vec::as_slice).unwrap_or_default();
+                if record.kind == "user" {
+                    if content.is_string() || blocks.iter().any(|block| block["type"] == "text") {
+                        self.activity[0] += 1;
+                    }
+                    return;
+                }
+                if record
+                    .message
+                    .as_ref()
+                    .and_then(|message| message.id.as_ref())
+                    .is_none_or(|id| seen.insert(format!("reply:{id}")))
+                {
+                    self.activity[1] += 1;
+                }
+                for block in blocks.iter().filter(|block| block["type"] == "tool_use") {
+                    if block["id"]
+                        .as_str()
+                        .is_none_or(|id| seen.insert(format!("call:{id}")))
+                    {
+                        self.tool_call(block["name"].as_str().unwrap_or_default());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub fn totals(&self) -> [u64; 4] {
         let mut totals = [0; 4];
         for &row in self.rows.values() {
@@ -199,6 +262,7 @@ fn parse_counts(
     let mut last = [0u64; 3];
     let mut active = String::new();
     let mut messages = HashMap::new();
+    let mut seen = HashSet::new();
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     for (i, line) in bytes.split(|b| *b == b'\n').enumerate() {
         if i % 128 == 0 && !current() {
@@ -233,6 +297,7 @@ fn parse_counts(
                 (Tool::Codex, "session_meta") if i != 0 => return None,
                 _ => {}
             }
+            result.activity(tool, &record, line, &mut seen);
         }
         if linked.is_some()
             && matches!(
@@ -348,7 +413,7 @@ fn parse_counts(
         }
         result.record(&name, values);
     }
-    result.trend.drain(..result.trend.len().saturating_sub(20));
+    result.trend.drain(..result.trend.len().saturating_sub(512));
     Some(result)
 }
 
@@ -537,6 +602,21 @@ mod tests {
         }))?;
         assert_eq!(rates.usage_cost(&report.rows), (Some("0.022".into()), 1));
         Ok(())
+    }
+
+    #[test]
+    fn linked_activity_uses_complete_events_without_counting_message_mirrors() {
+        let input = concat!(
+            "{\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\"}}\n",
+            "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\"}}\n",
+            "{\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\",\"name\":\"read\"}}\n",
+            "{\"type\":\"event_msg\",\"payload\":{\"type\":\"agent_message\"}}\n",
+            "{\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\"}}"
+        );
+        let report = linked_usage(Tool::Codex, "parent", input.as_bytes(), &|| true).unwrap();
+        assert_eq!(report.activity, [1, 1, 1]);
+        assert_eq!(report.tools["read"], 1);
+        assert!(report.rows.is_empty());
     }
 
     #[test]

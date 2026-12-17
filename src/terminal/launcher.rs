@@ -36,7 +36,7 @@ pub(crate) fn validate_target(tool: Tool, target: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn shell_env(tool: Tool, vars: &mut HashMap<String, String>) {
+pub(super) fn shell_env(tool: Tool, vars: &mut HashMap<String, String>) -> Vec<&'static str> {
     if tool == Tool::GitBash {
         // Git for Windows 的登录脚本默认会跳回 HOME。
         vars.insert("CHERE_INVOKING".into(), "1".into());
@@ -52,6 +52,29 @@ pub(super) fn shell_env(tool: Tool, vars: &mut HashMap<String, String>) {
         names.extend(inherited);
         vars.insert("WSLENV".into(), names.join(":"));
     }
+    let mut aliases = Vec::new();
+    if cfg!(windows) && matches!(tool, Tool::GitBash | Tool::Wsl) {
+        for key in crate::connections::PROXY_KEYS {
+            if vars.contains_key(key) && vars.remove(&key.to_ascii_lowercase()).is_some() {
+                aliases.push(key);
+            }
+        }
+    }
+    aliases
+}
+
+pub(super) fn git_bash_with_proxy(project: &Path, aliases: &[&str]) -> Result<tty::Shell> {
+    let path = env::var_os("PATH").unwrap_or_default();
+    let program = quoted_program(&program_path(project, Tool::GitBash, &path)?)?;
+    let mut command = String::new();
+    for key in aliases {
+        command.push_str(&format!("export {}=${key}; ", key.to_ascii_lowercase()));
+    }
+    command.push_str("exec /bin/bash --login -i");
+    Ok(tty::Shell::new(
+        program,
+        vec!["-c".into(), quote_arg(&command)],
+    ))
 }
 
 pub(super) fn shell(
@@ -281,7 +304,7 @@ fn cli_shell(bin: &Path, tool: Tool, target: Option<&str>, extra: &[String]) -> 
 mod tests {
     #[cfg(windows)]
     #[test]
-    fn saved_settings_reach_only_cli_processes() -> Result<()> {
+    fn saved_proxy_reaches_new_terminals_and_status_only_reaches_codex() -> Result<()> {
         use super::super::{Runtime, Session};
         use crate::model::Settings;
         use std::time::{Duration, Instant};
@@ -306,7 +329,7 @@ mod tests {
             home: None,
             lang: Language::English,
             custom_shell: None,
-            connections: saved.connections.for_project(project.proxy),
+            connections: saved.connections.for_project(&project.proxy),
             history: saved.appearance.scrollback(),
             status: saved.appearance.status_line(Tool::Codex),
         };
@@ -314,7 +337,9 @@ mod tests {
         let mut env = HashMap::new();
         let mut args = Vec::new();
         runtime.configure(Tool::Cmd, &mut args, &mut env)?;
-        assert!(env.is_empty() && args.is_empty());
+        assert_eq!(env["HTTP_PROXY"], "http://127.0.0.1:7788");
+        assert!(args.is_empty());
+        env.clear();
         let config_dir = tmp.path().join(".codex");
         std::fs::create_dir(&config_dir)?;
         let runtime = Runtime {
@@ -330,7 +355,7 @@ mod tests {
                 "@echo off\r\n",
                 "if /I not \"%CODEX_HOME%\"==\"%~dp0.codex\" exit /b 10\r\n",
                 "if not \"%HTTP_PROXY%\"==\"http://127.0.0.1:7788\" exit /b 11\r\n",
-                "if not \"%NO_PROXY%\"==\"localhost\" exit /b 12\r\n",
+                "if not \"%NO_PROXY%\"==\"localhost,127.0.0.1,::1\" exit /b 12\r\n",
                 "if not \"%~1\"==\"-c\" exit /b 13\r\n",
                 "if not \"%~2\"==\"tui.status_line=['model-with-reasoning','current-dir','git-branch','context-remaining']\" exit /b 14\r\n",
                 "exit /b 0\r\n"
@@ -534,6 +559,15 @@ mod tests {
         shell_env(Tool::Wsl, &mut vars);
         assert!(vars["WSLENV"].split(':').any(|e| e == "DEMO"));
         assert!(!vars["WSLENV"].contains("test value"));
+        if cfg!(windows) {
+            vars.insert("HTTP_PROXY".into(), "proxy".into());
+            vars.insert("http_proxy".into(), "proxy".into());
+            assert_eq!(shell_env(Tool::Wsl, &mut vars), ["HTTP_PROXY"]);
+            assert!(!vars.contains_key("http_proxy"));
+            for name in ["HTTP_PROXY", "http_proxy"] {
+                assert!(vars["WSLENV"].split(':').any(|entry| entry == name));
+            }
+        }
         shell_env(Tool::GitBash, &mut vars);
         assert_eq!(vars["CHERE_INVOKING"], "1");
         Ok(())

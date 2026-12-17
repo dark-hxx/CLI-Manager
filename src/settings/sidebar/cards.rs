@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     settings::{
         palettes::{mix, ratio},
-        status_bar::rate,
+        status_bar::compact_tokens,
     },
     workspace::Page,
 };
@@ -23,7 +23,14 @@ impl Workspace {
     }
 
     pub(crate) fn side_theme(&self) -> Theme {
-        let [bg, fg, accent] = self.skin_colors(self.prefs.appearance.sidebar.skin);
+        self.surface_theme(self.skin_colors(self.prefs.appearance.sidebar.skin))
+    }
+
+    pub(crate) fn terminal_theme(&self) -> Theme {
+        self.surface_theme(self.skin_colors(0))
+    }
+
+    fn surface_theme(&self, [bg, fg, accent]: [u32; 3]) -> Theme {
         let light = ratio(bg, 0) > ratio(bg, 0xffffff);
         let mut p = Theme::new(light);
         p.classic = self.prefs.appearance.general.classic;
@@ -43,14 +50,17 @@ impl Workspace {
         p.rail = bg;
         p.nav = bg;
         p.panel = mix(bg, fg, 5);
+        p.raised = mix(bg, fg, 8);
         p.line = mix(bg, fg, 15);
         p.hover = mix(bg, fg, 10);
+        p.pressed = mix(bg, fg, 16);
         p.text = fg;
         p.sub = mix(bg, fg, 85);
         p.muted = mix(bg, fg, 70);
         p.accent = accent;
         p.active = mix(bg, accent, 19);
         p.primary = accent;
+        p.primary_hover = mix(accent, fg, 16);
         p.on_primary = if ratio(accent, 0) > ratio(accent, 0xffffff) {
             0
         } else {
@@ -60,91 +70,118 @@ impl Workspace {
     }
     fn stats_card(&self, group: Group, id: usize, p: Theme, cx: &Context<Self>) -> Div {
         let title = self.side_title(group, id);
-        let body = col()
-            .flex_none()
-            .p(px(12.))
-            .gap(px(8.))
-            .rounded_lg()
-            .bg(rgb(p.panel))
-            .border_1()
-            .border_color(rgb(p.line))
-            .child(text(title, 13., p.text).font_weight(FontWeight::SEMIBOLD));
+        let symbol = match group {
+            Group::Stats => [
+                symbols::TERMINAL,
+                symbols::COINS,
+                symbols::FILES,
+                symbols::STATS,
+                symbols::BOT,
+                symbols::PUZZLE,
+                symbols::LAYERS,
+                symbols::GIT,
+            ]
+            .get(id),
+            Group::Resources => [
+                symbols::SERVER,
+                symbols::CPU,
+                symbols::DATA,
+                symbols::GLOBE,
+                symbols::FILES,
+                symbols::LAYERS,
+                symbols::STATS,
+            ]
+            .get(id),
+        }
+        .copied()
+        .unwrap_or(symbols::STATS);
+        let tint = if matches!(group, Group::Resources) {
+            p.green
+        } else {
+            symbol.color(p)
+        };
+        let summary = match (group, id) {
+            (Group::Stats, 0) => Some(self.info_value(0)),
+            (Group::Stats, 1) => self
+                .linked_usage()
+                .map(|usage| compact_tokens(usage.totals().iter().sum())),
+            (Group::Stats, 3) => self
+                .linked_usage()
+                .map(|usage| format!("{} {}", usage.trend.len(), self.t("条", "samples"))),
+            (Group::Stats, 5) => self
+                .linked_report()
+                .map(|usage| format!("{} {}", usage.activity[2], self.t("次", "calls"))),
+            (Group::Resources, 1) => Some(self.info_value(6)),
+            (Group::Resources, 2) => Some(self.info_value(7)),
+            _ => None,
+        };
+        let body = p
+            .panel_card(false)
+            .rounded(px(13.))
+            .p(px(11.))
+            .gap(px(7.))
+            .child(
+                row()
+                    .gap(px(8.))
+                    .mb(px(2.))
+                    .child(
+                        row()
+                            .size(px(24.))
+                            .flex_none()
+                            .justify_center()
+                            .rounded_lg()
+                            .border_1()
+                            .border_color(rgb(mix(p.panel, tint, 25)))
+                            .bg(rgb(mix(p.panel, tint, 10)))
+                            .child(p.status(symbol, 15., tint)),
+                    )
+                    .child(
+                        text(
+                            title,
+                            13.,
+                            if matches!(group, Group::Resources) {
+                                tint
+                            } else {
+                                p.text
+                            },
+                        )
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(FontWeight::BOLD),
+                    )
+                    .when_some(summary, |header, summary| {
+                        header.child(gpui::div().flex_1()).child(
+                            text(summary, 11., tint)
+                                .min_w_0()
+                                .truncate()
+                                .px(px(7.))
+                                .py(px(3.))
+                                .rounded_md()
+                                .bg(rgb(mix(p.panel, tint, 9)))
+                                .border_1()
+                                .border_color(rgb(mix(p.panel, tint, 32))),
+                        )
+                    }),
+            );
         let line = |label: &str, value: String| {
             row()
                 .gap(px(7.))
-                .child(text(label, 12., p.muted).flex_1().min_w_0().truncate())
-                .child(text(value, 12., p.text).max_w(px(145.)).truncate())
+                .border_t_1()
+                .border_color(rgb(mix(p.panel, p.text, 9)))
+                .pt(px(6.))
+                .child(text(label, 11., p.muted).flex_1().min_w_0().truncate())
+                .child(
+                    text(value, 12., p.text)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .max_w(px(145.))
+                        .truncate(),
+                )
         };
         let s = self.preferences.stats;
         let labels = self.labels();
         match (group, id) {
-            (Group::Stats, 0) => body
-                .child(line(labels[4], self.info(4)))
-                .child(line(labels[10], self.info(10)))
-                .children(self.tabs.iter().map(|t| {
-                    let id = t.id;
-                    let project = t.project;
-                    row()
-                        .id(("stats-session", id))
-                        .cursor_pointer()
-                        .gap(px(7.))
-                        .px(px(5.))
-                        .h(px(29.))
-                        .rounded_md()
-                        .hover(move |s| s.bg(rgb(p.hover)))
-                        .child(crate::editor::tool_icon(t.tool, p))
-                        .child(
-                            text(
-                                format!(
-                                    "{} · {}",
-                                    self.prefs.project(project).map_or("—", |p| p.name.as_str()),
-                                    self.prefs.tool_label(t.tool)
-                                ),
-                                12.,
-                                p.text,
-                            )
-                            .flex_1()
-                            .min_w_0()
-                            .truncate(),
-                        )
-                        .child(dot(if t.live() { p.green } else { p.muted }))
-                        .on_click(cx.listener(move |ui, _, _, cx| {
-                            ui.choose(project, cx);
-                            ui.focus_tab(id, cx);
-                        }))
-                })),
-            (Group::Stats, 1) => {
-                let Some(usage) = self.linked_usage() else {
-                    return body.child(text(
-                        self.t("尚未关联主会话记录", "No linked parent session"),
-                        12.,
-                        p.muted,
-                    ));
-                };
-                let totals: [u64; 4] =
-                    std::array::from_fn(|n| usage.rows.values().map(|r| r[n]).sum());
-                let labels = [
-                    self.t("输入", "Input"),
-                    self.t("输出", "Output"),
-                    self.t("缓存读取", "Cache read"),
-                    self.t("缓存写入", "Cache write"),
-                ];
-                body.child(text(
-                    if usage.partial {
-                        self.t("主会话 · 部分统计", "Parent session · partial")
-                    } else {
-                        self.t("主会话累计", "Parent session totals")
-                    },
-                    12.,
-                    p.muted,
-                ))
-                .children(
-                    labels
-                        .iter()
-                        .zip(totals)
-                        .map(|(l, n)| line(l, n.to_string())),
-                )
-            }
+            (Group::Stats, 0) => self.session_metrics(body, p, cx),
+            (Group::Stats, 1) => self.tokens_card(body, p, cx),
             (Group::Stats, 2) => {
                 let Some((value, cost)) = self.project_usage() else {
                     return body.child(text(
@@ -167,25 +204,17 @@ impl Workspace {
                         p.muted,
                     ));
                 };
-                let peak = usage.trend.iter().copied().max().unwrap_or(1).max(1);
-                body.child(row().h(px(56.)).items_end().gap(px(3.)).children(
-                    usage.trend.iter().enumerate().map(|(i, n)| {
-                        row()
-                            .id(("token-bar", i))
-                            .flex_1()
-                            .max_w(px(20.))
-                            .rounded_sm()
-                            .bg(rgb(p.green))
-                            .h(px((54. * *n as f32 / peak as f32).max(2.)))
-                            .tooltip(p.tip(format!("{n} tokens")))
-                    }),
+                let peak = usage.trend.iter().copied().max().unwrap_or_default();
+                body.child(charts::plot(
+                    vec![(usage.trend.iter().copied().map(Some).collect(), p.accent)],
+                    1,
+                    p,
                 ))
-                .child(line(
-                    self.t("最近一次增量", "Last increment"),
-                    usage
-                        .trend
-                        .last()
-                        .map_or_else(|| "—".into(), u64::to_string),
+                .child(charts::field(
+                    self.t("Token 增量 · 峰值", "Token delta · peak"),
+                    compact_tokens(peak),
+                    p.accent,
+                    p,
                 ))
             }
             (Group::Stats, 4) => {
@@ -203,11 +232,50 @@ impl Workspace {
                         .and_then(|u| u.context)
                         .map_or_else(|| "—".into(), |(n, m)| format!("{n} / {m}")),
                 ))
-                .child(line(labels[1], self.info(1)))
+                .child(line(labels[1], self.info_value(1)))
+                .when_some(
+                    usage
+                        .and_then(|usage| usage.context)
+                        .filter(|&(_, limit)| limit > 0),
+                    |body, (used, limit)| {
+                        let fraction = used.min(limit) as f32 / limit as f32;
+                        body.child(charts::field(
+                            self.t("上下文占用", "Context used"),
+                            format!("{:.1}%", fraction * 100.),
+                            p.green,
+                            p,
+                        ))
+                        .child(
+                            row()
+                                .h(px(6.))
+                                .rounded_full()
+                                .overflow_hidden()
+                                .bg(rgb(p.bg))
+                                .child(
+                                    gpui::div()
+                                        .h_full()
+                                        .w(gpui::relative(fraction))
+                                        .bg(rgb(p.green)),
+                                ),
+                        )
+                    },
+                )
             }
             (Group::Stats, 5) => {
                 let (mcp, skills) = self.prefs.extensions.local_counts();
-                body.child(line(labels[0], self.info(0)))
+                let mut tools: Vec<_> = self
+                    .linked_report()
+                    .into_iter()
+                    .flat_map(|report| report.tools.iter())
+                    .collect();
+                tools.sort_by_key(|(_, count)| std::cmp::Reverse(**count));
+                body.child(line(labels[0], self.info_value(0)))
+                    .children(
+                        tools
+                            .into_iter()
+                            .take(8)
+                            .map(|(name, count)| line(name, count.to_string())),
+                    )
                     .child(line(self.t("本地 MCP", "Local MCP"), mcp.to_string()))
                     .child(line(
                         self.t("本地 Skills", "Local Skills"),
@@ -272,42 +340,7 @@ impl Workspace {
                         .iter()
                         .map(|(name, n)| line(name, format!("{n} MB"))),
                 ),
-            (Group::Resources, 0) => body
-                .child(line(
-                    self.t("操作系统", "OS"),
-                    format!("{} · {}", std::env::consts::OS, std::env::consts::ARCH),
-                ))
-                .child(text(self.info(8), 12., p.sub)),
-            (Group::Resources, 1 | 2) => {
-                let percent = if id == 1 {
-                    s.cpu
-                } else {
-                    s.memory.map(u64::from)
-                };
-                body.child(text(
-                    percent.map_or_else(|| "—".into(), |v| format!("{v}%")),
-                    16.,
-                    p.text,
-                ))
-                .when_some(percent, |e, v| {
-                    e.child(
-                        row().h(px(5.)).rounded_full().bg(rgb(p.line)).child(
-                            row()
-                                .h_full()
-                                .rounded_full()
-                                .w(gpui::relative(v.min(100) as f32 / 100.))
-                                .bg(rgb(if id == 1 { p.green } else { p.blue })),
-                        ),
-                    )
-                })
-            }
-            (Group::Resources, 3 | 4) => {
-                let offset = if id == 3 { 0 } else { 2 };
-                body.children(
-                    (offset..offset + 2)
-                        .map(|i| line(labels[11 + i], s.rates[i].map_or_else(|| "—".into(), rate))),
-                )
-            }
+            (Group::Resources, 0..=4) => self.resource_metrics(body, id, p),
             (Group::Resources, 5) => body
                 .child(line(
                     self.t("引擎占用率", "Engine usage"),
@@ -351,98 +384,96 @@ impl Workspace {
     pub(crate) fn stats_panel(&self, p: Theme, cx: &Context<Self>) -> Div {
         let sidebar = &self.prefs.appearance.sidebar;
         let groups = [
-            (
-                Group::Stats,
-                &sidebar.stats,
-                self.t("实时统计", "Realtime stats"),
-            ),
-            (
-                Group::Resources,
-                &sidebar.resources,
-                self.t("资源监控", "Resource monitor"),
-            ),
+            (Group::Stats, &sidebar.stats),
+            (Group::Resources, &sidebar.resources),
         ];
         let view = self.preferences.side_view;
-        col().flex_1().min_h_0().child(
-            col()
-                .id(("stats-scroll", view as usize))
-                .overflow_y_scroll()
-                .p(px(12.))
-                .gap(px(14.))
-                .when(view == SideView::Timeline, |e| {
-                    e.child(text(
-                        self.t(
-                            "时间轴 · 本次运行的 Hook 事件",
-                            "Timeline · Hook events this run",
-                        ),
-                        14.,
-                        p.text,
-                    ))
-                    .when(self.preferences.events.is_empty(), |e| {
-                        e.child(text(self.t("暂无事件", "No events"), 13., p.muted))
+        let mut p = p;
+        if sidebar.skin == 1 {
+            p.panel = 0x202020;
+            p.line = 0x3e3e3e;
+            p.accent = 0x55cee5;
+            p.green = 0x3dd68c;
+            p.red = 0xf46668;
+            p.blue = 0x619afa;
+        }
+        col()
+            .flex_1()
+            .min_h_0()
+            .when(view != SideView::Timeline, |body| {
+                body.child(self.metrics_header(p, cx))
+            })
+            .child(
+                col()
+                    .id(("stats-scroll", view as usize))
+                    .overflow_y_scroll()
+                    .min_h_0()
+                    .flex_1()
+                    .p(px(10.))
+                    .gap(px(10.))
+                    .when(view == SideView::Timeline, |e| {
+                        e.child(text(
+                            self.t(
+                                "时间轴 · 本次运行的 Hook 事件",
+                                "Timeline · Hook events this run",
+                            ),
+                            14.,
+                            p.text,
+                        ))
+                        .when(self.preferences.events.is_empty(), |e| {
+                            e.child(text(self.t("暂无事件", "No events"), 13., p.muted))
+                        })
+                        .children(
+                            self.preferences
+                                .events
+                                .iter()
+                                .map(|v| text(self.event_label(v), 12., p.sub)),
+                        )
                     })
                     .children(
-                        self.preferences
-                            .events
-                            .iter()
-                            .map(|v| text(self.event_label(v), 12., p.sub)),
-                    )
-                })
-                .when(view == SideView::Stats, |e| {
-                    e.child(
-                        p.button(
-                            "stats-usage",
-                            self.t("查看会话用量与费用", "Session usage and costs"),
-                        )
-                        .on_click(cx.listener(|ui, _, _, cx| {
-                            ui.open_sessions(ui.project_id(), cx);
-                            ui.show_session_usage(true, cx);
-                        })),
-                    )
-                })
-                .children(
-                    groups
-                        .into_iter()
-                        .filter(|(group, _, _)| {
-                            matches!(
-                                (view, group),
-                                (SideView::Stats, Group::Stats)
-                                    | (SideView::Resources, Group::Resources)
-                            )
-                        })
-                        .map(|(group, list, title)| {
-                            let empty = !list.iter().any(|x| x.1);
-                            col()
-                                .flex_none()
-                                .gap(px(7.))
-                                .child(text(title, 14., p.sub).font_weight(FontWeight::SEMIBOLD))
-                                .children(
-                                    list.iter()
-                                        .filter(|x| x.1)
-                                        .map(|x| self.stats_card(group, x.0, p, cx)),
+                        groups
+                            .into_iter()
+                            .filter(|(group, _)| {
+                                matches!(
+                                    (view, group),
+                                    (SideView::Stats, Group::Stats)
+                                        | (SideView::Resources, Group::Resources)
                                 )
-                                .when(empty, |e| {
-                                    e.child(
-                                        p.button(
-                                            ("side-configure", group as usize),
-                                            self.t(
-                                                "所有卡片已隐藏 · 配置",
-                                                "All cards hidden · Configure",
+                            })
+                            .map(|(group, list)| {
+                                let empty = !list.iter().any(|x| x.1);
+                                col()
+                                    .flex_none()
+                                    .gap(px(10.))
+                                    .children(
+                                        list.iter()
+                                            .filter(|x| x.1)
+                                            .map(|x| self.stats_card(group, x.0, p, cx)),
+                                    )
+                                    .when(empty, |e| {
+                                        e.child(
+                                            p.button(
+                                                ("side-configure", group as usize),
+                                                self.t(
+                                                    "所有卡片已隐藏 · 配置",
+                                                    "All cards hidden · Configure",
+                                                ),
+                                            )
+                                            .on_click(
+                                                cx.listener(move |ui, _, _, cx| {
+                                                    ui.navigate(Page::Settings, cx);
+                                                    ui.section =
+                                                        crate::settings::Section::Workspace;
+                                                    ui.edit_sidebar(cx, |a| {
+                                                        a.sidebar.expanded[group as usize + 2] =
+                                                            true
+                                                    });
+                                                }),
                                             ),
                                         )
-                                        .on_click(
-                                            cx.listener(move |ui, _, _, cx| {
-                                                ui.navigate(Page::Settings, cx);
-                                                ui.section = crate::settings::Section::Workspace;
-                                                ui.edit_sidebar(cx, |a| {
-                                                    a.sidebar.expanded[group as usize + 2] = true
-                                                });
-                                            }),
-                                        ),
-                                    )
-                                })
-                        }),
-                ),
-        )
+                                    })
+                            }),
+                    ),
+            )
     }
 }

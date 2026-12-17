@@ -507,11 +507,19 @@ impl Workspace {
         let action = if exists {
             self.t("重新生成标题", "Regenerate title")
         } else {
-            self.t("生成标题", "Generate title")
+            self.t("生成智能标题", "Generate title")
         };
         row().child(
-            p.icon_button("generate-session-title", STARS)
-                .tooltip(p.tip(action))
+            p.button("generate-session-title", "")
+                .h(px(28.))
+                .px(px(8.))
+                .gap(px(5.))
+                .bg(rgb(p.panel))
+                .rounded(px(10.))
+                .border_0()
+                .text_color(rgb(p.accent))
+                .child(icon(STARS, 13., p.accent))
+                .child(action)
                 .on_click(cx.listener(move |ui, _, _, cx| ui.generate_title(id, false, cx))),
         )
     }

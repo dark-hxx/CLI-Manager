@@ -47,6 +47,12 @@ pub enum Tool {
     Kimi,
     OpenCode,
     Gemini,
+    DeepSeek,
+    Qwen,
+    Copilot,
+    Cline,
+    Omp,
+    ZCode,
     // SSH lives only in an open tab, never as a persisted CLI or shell.
     #[serde(skip)]
     Ssh,
@@ -60,15 +66,21 @@ impl Tool {
         Self::Pwsh,
         Self::Wsl,
     ];
-    pub const CLIS: [Self; 8] = [
+    pub const CLIS: [Self; 14] = [
         Self::Claude,
         Self::Codex,
         Self::Pi,
         Self::Agy,
         Self::Grok,
-        Self::Kimi,
+        Self::DeepSeek,
         Self::OpenCode,
+        Self::Kimi,
+        Self::Qwen,
         Self::Gemini,
+        Self::Copilot,
+        Self::Cline,
+        Self::Omp,
+        Self::ZCode,
     ];
 
     pub fn is_shell(self) -> bool {
@@ -91,6 +103,12 @@ impl Tool {
             Self::Kimi => "kimi",
             Self::OpenCode => "opencode",
             Self::Gemini => "gemini",
+            Self::DeepSeek => "dsh-tui",
+            Self::Qwen => "qwen",
+            Self::Copilot => "copilot",
+            Self::Cline => "cline",
+            Self::Omp => "omp",
+            Self::ZCode => "zcode",
             Self::Ssh => "ssh",
         }
     }
@@ -111,6 +129,12 @@ impl Tool {
             Self::Kimi => "Kimi Code",
             Self::OpenCode => "OpenCode",
             Self::Gemini => "Gemini CLI",
+            Self::DeepSeek => "DeepSeek Harness TUI",
+            Self::Qwen => "Qwen Code",
+            Self::Copilot => "GitHub Copilot CLI",
+            Self::Cline => "Cline CLI",
+            Self::Omp => "Oh My Pi",
+            Self::ZCode => "ZCode",
             Self::Ssh => "SSH",
         }
     }
@@ -210,11 +234,16 @@ pub struct Launch {
     pub when: String,
 }
 
+pub(crate) const SIDEBAR_MIN: u16 = 168;
+pub(crate) const SIDEBAR_MAX: u16 = 500;
+
 // Missing values restore the original left sidebar, right tools and top tabs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct WorkspaceLayout {
     pub sidebar_hidden: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sidebar_collapsed: Option<bool>,
     pub sidebar_right: bool,
     pub panel_hidden: bool,
     pub panel_left: bool,
@@ -305,7 +334,7 @@ impl Default for Settings {
             panel: None,
             workspace_layout: Default::default(),
             file_ignored: Default::default(),
-            left_width: 288,
+            left_width: 248,
             right_width: 330,
             last: None,
             history: vec![],
@@ -411,7 +440,7 @@ impl Settings {
         };
         state.version = VERSION;
         state.font_size = state.font_size.clamp(8, 32);
-        state.left_width = state.left_width.clamp(196, 400);
+        state.left_width = state.left_width.clamp(SIDEBAR_MIN, SIDEBAR_MAX);
         state.right_width = state.right_width.clamp(272, 820);
         state.history_width = state.history_width.clamp(240, 540);
         state.sequence = state.validate()?;
@@ -468,6 +497,7 @@ impl Settings {
         for project in &self.projects {
             ensure!(
                 project.path.is_absolute()
+                    && project.proxy.valid()
                     && !project.name.trim().is_empty()
                     && project.color.is_none_or(|rgb| rgb <= 0xffffff)
                     && project

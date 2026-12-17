@@ -379,7 +379,7 @@ impl Workspace {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .px(px(36.))
+            .px(self.settings_gutter())
             .py(px(20.))
             .gap(px(14.))
             .child(local);

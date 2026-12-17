@@ -7,6 +7,7 @@ use gpui::{Pixels, Point, anchored, deferred, prelude::*, px, rgb};
 use std::path::Path;
 
 pub struct Menu {
+    pub(crate) quick: Option<crate::templates::QuickTarget>,
     pub(crate) tasks: bool,
     pub target: u64,
     pub(crate) layout: Option<usize>,
@@ -20,6 +21,7 @@ pub struct Menu {
 impl Menu {
     pub(crate) fn layout() -> Self {
         Self {
+            quick: None,
             tasks: false,
             target: 0,
             layout: Some(0),
@@ -281,6 +283,7 @@ impl Workspace {
     pub fn popup(&mut self, id: u64, position: Point<Pixels>, cx: &mut Context<Self>) {
         self.reset_input();
         self.menu = Some(Menu {
+            quick: None,
             tasks: false,
             target: id,
             layout: None,
@@ -305,7 +308,7 @@ impl Workspace {
         }
     }
 
-    pub fn menu_key(&mut self, key: &str, viewport: f32, cx: &mut Context<Self>) {
+    pub fn menu_key(&mut self, key: &str, window: &gpui::Window, cx: &mut Context<Self>) {
         if self.menu.as_ref().is_some_and(|m| m.tasks) {
             if key == "escape" {
                 self.menu = None;
@@ -318,7 +321,7 @@ impl Workspace {
             return;
         }
         if self.menu.as_ref().is_some_and(|m| m.layout.is_some()) {
-            self.layout_key(key, viewport, cx);
+            self.layout_key(key, window, cx);
             return;
         }
         if self.menu.as_ref().is_some_and(|m| m.tab.is_some()) {
@@ -712,14 +715,21 @@ impl Workspace {
                     row()
                         .id(("action", action as usize))
                         .gap(px(9.))
-                        .h(px(if folder { 29. } else { 28. }))
+                        .min_h(px(30.))
+                        .py(px(4.))
                         .px(px(9.))
                         .rounded_md()
                         .flex_none()
                         .when(disabled, |e| e.opacity(0.46))
                         .when(!disabled, |e| {
                             e.cursor_pointer()
-                                .hover(move |s| s.bg(rgb(p.hover)))
+                                .hover(move |style| {
+                                    style.bg(rgb(if destructive {
+                                        crate::settings::mix(p.panel, p.red, 10)
+                                    } else {
+                                        p.hover
+                                    }))
+                                })
                                 .on_click(cx.listener(move |ui, _, _, cx| {
                                     ui.project_action(id, action, cx)
                                 }))
@@ -739,9 +749,8 @@ impl Workspace {
                         .child(self.icon_choices(id, p, cx))
                 })
         });
-        let list = col()
-            .id(("project-menu", id))
-            .occlude()
+        let list = p
+            .floating_menu(("project-menu", id))
             .w(px(if self.lang() == crate::model::Language::English {
                 208.
             } else if folder {
@@ -751,12 +760,6 @@ impl Workspace {
             }))
             .max_h(px(height - 44.))
             .overflow_y_scroll()
-            .bg(rgb(p.rail))
-            .border_1()
-            .border_color(rgb(p.line))
-            .rounded_lg()
-            .shadow_lg()
-            .p(px(5.))
             .on_mouse_down_out(cx.listener(|ui, _, _, cx| {
                 ui.menu = None;
                 cx.notify();

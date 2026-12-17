@@ -86,14 +86,15 @@ impl GitPanel {
 impl Workspace {
     fn git_row(&self, i: usize, p: Theme, cx: &Context<Self>) -> Option<Div> {
         let entry = self.git.changes.tree.rows.get(i)?;
-        let line = row().w_full().h(px(27.));
+        let line = row().w_full().px(px(4.)).h(px(crate::dock::TREE_ROW));
         let base = row()
             .id(("git-entry", i))
             .size_full()
-            .pr(px(10.))
-            .gap(px(7.))
+            .pr(px(6.))
+            .gap(px(5.))
+            .rounded_sm()
             .cursor_pointer()
-            .hover(move |s| s.bg(rgb(p.hover)));
+            .hover(move |s| s.bg(rgb(crate::settings::mix(p.bg, p.accent, 13))));
         let (group, path, depth, count) = match entry {
             Entry::Group(group, count) => (*group, PathBuf::new(), 0, *count),
             Entry::Folder {
@@ -117,14 +118,14 @@ impl Workspace {
                 return Some(
                     line.pr(px(6.))
                         .child(
-                            base.pl(px(29. + (*depth).min(8) as f32 * 14.))
+                            base.pl(px(17. + crate::dock::tree_indent(*depth)))
                                 .pr(px(5.))
                                 .flex_1()
                                 .min_w_0()
                                 .tooltip(p.tip(change.path.display().to_string()))
-                                .child(crate::artwork::file(&label, 14.))
+                                .child(crate::artwork::file(&label, 16.))
                                 .child(
-                                    text(label, 13., if tag == "D" { p.red } else { p.text })
+                                    text(label, 12., if tag == "D" { p.red } else { p.text })
                                         .flex_1()
                                         .min_w_0()
                                         .truncate(),
@@ -152,14 +153,17 @@ impl Workspace {
         let closed = self.git.changes.tree.folded.contains(&key);
         Some(
             line.child(
-                base.pl(px(10. + depth.saturating_sub(1).min(8) as f32 * 14.))
-                    .when(heading, |r| r.bg(rgb(p.rail)))
+                base.pl(px(crate::dock::tree_indent(depth.saturating_sub(1))))
+                    .when(heading, |r| r.bg(rgb(p.panel)))
+                    .when(!heading, |el| {
+                        el.tooltip(p.tip(key.1.display().to_string()))
+                    })
                     .child(icon(if closed { CHEVRON } else { DOWN }, 12., p.muted))
                     .when(!heading, |r| {
-                        r.child(crate::artwork::folder(&label, !closed, 15.))
+                        r.child(crate::artwork::folder(&label, !closed, 16.))
                     })
                     .child(
-                        text(label, if heading { 12. } else { 13. }, p.sub)
+                        text(label, if heading { 11. } else { 12. }, p.sub)
                             .flex_1()
                             .min_w_0()
                             .truncate()
@@ -183,7 +187,7 @@ impl Workspace {
         )
     }
 
-    pub(crate) fn git_panel(&self, p: Theme, cx: &Context<Self>) -> Div {
+    pub(crate) fn git_panel(&self, width: f32, p: Theme, cx: &Context<Self>) -> Div {
         if let Some(commit) = &self.git.commit {
             return self.commit_review(commit, p, cx);
         }
@@ -191,7 +195,11 @@ impl Workspace {
             return self.index_review(edit, p, cx);
         }
         if self.git.updating {
-            return text(self.t("正在本地提交…", "Committing locally…"), 13., p.blue).p(px(12.));
+            return p.panel_message(
+                REFRESH,
+                self.t("正在本地提交…", "Committing locally…"),
+                p.blue,
+            );
         }
         if let Some(detail) = &self.git.detail {
             return self.git_detail(detail, p, cx);
@@ -204,112 +212,93 @@ impl Workspace {
         };
         let list = &self.git.changes;
         let folded = !list.tree.folded.is_empty();
-        let panel = col()
-            .flex_1()
-            .min_h_0()
-            .overflow_hidden()
-            .bg(rgb(p.bg))
+        let actions = row()
+            .flex_none()
+            .gap(px(2.))
             .child(
-                row()
-                    .flex_none()
-                    .h(px(38.))
-                    .gap(px(5.))
-                    .px(px(9.))
-                    .bg(rgb(p.panel))
-                    .border_b_1()
-                    .border_color(rgb(p.line))
-                    .child(icon(BRANCH, 16., amber))
-                    .child(
-                        text(self.t("Git 变更", "Git changes"), 13., p.text)
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD),
-                    )
-                    .child(
-                        p.icon_button("git-style", if list.flat { FOLDER } else { GRID })
-                            .size(px(26.))
-                            .tooltip(p.tip(if list.flat {
-                                self.t("目录树", "Tree")
-                            } else {
-                                self.t("平铺列表", "Flat list")
-                            }))
-                            .on_click(cx.listener(|ui, _, _, cx| {
-                                ui.git.changes.flat = !ui.git.changes.flat;
-                                ui.git.changes.tree.folded.clear();
-                                ui.git.regroup(true);
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        p.button(
-                            "git-collapse",
-                            if folded {
-                                self.t("展开", "Expand")
-                            } else {
-                                self.t("收起", "Fold")
-                            },
-                        )
-                        .h(px(25.))
-                        .px(px(6.))
-                        .text_size(px(12.))
-                        .on_click(cx.listener(move |ui, _, _, cx| {
-                            ui.git.changes.tree.folded.clear();
-                            if !folded {
-                                for g in [Group::Staged, Group::Working, Group::Untracked] {
-                                    ui.git.changes.tree.folded.insert((Some(g), PathBuf::new()));
-                                }
-                            }
-                            ui.git.regroup(true);
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        p.icon_button("git-refresh", REFRESH)
-                            .size(px(26.))
-                            .tooltip(p.tip(self.t("刷新", "Refresh")))
-                            .on_click(cx.listener(|ui, _, _, cx| ui.load_git(cx))),
-                    ),
+                p.icon_button("git-style", if list.flat { FOLDER } else { GRID })
+                    .size(px(26.))
+                    .tooltip(p.tip(if list.flat {
+                        self.t("目录树", "Tree")
+                    } else {
+                        self.t("平铺列表", "Flat list")
+                    }))
+                    .on_click(cx.listener(|ui, _, _, cx| {
+                        ui.git.changes.flat = !ui.git.changes.flat;
+                        ui.git.changes.tree.folded.clear();
+                        ui.git.regroup(true);
+                        cx.notify();
+                    })),
             )
             .child(
-                row()
-                    .flex_none()
-                    .h(px(36.))
-                    .px(px(5.))
-                    .gap(px(4.))
-                    .children(
-                        [self.t("变更", "Changes"), self.t("历史", "History")]
-                            .into_iter()
-                            .enumerate()
-                            .map(|(i, label)| {
-                                let active = self.git.log_open() == (i == 1);
-                                row()
-                                    .id(("git-mode", i))
-                                    .h(px(28.))
-                                    .flex_1()
-                                    .justify_center()
-                                    .rounded_md()
-                                    .cursor_pointer()
-                                    .when(active, |r| r.bg(rgba((amber << 8) | 0x22)))
-                                    .hover(move |s| s.bg(rgb(p.hover)))
-                                    .child(text(label, 13., if active { amber } else { p.sub }))
-                                    .on_click(cx.listener(move |ui, _, _, cx| {
-                                        if i == 1 {
-                                            ui.load_log(None, cx);
-                                        } else {
-                                            ui.git.blur();
-                                            cx.notify();
-                                        }
-                                    }))
-                            }),
-                    ),
+                p.button(
+                    "git-collapse",
+                    if folded {
+                        self.t("展开", "Expand")
+                    } else {
+                        self.t("收起", "Fold")
+                    },
+                )
+                .h(px(25.))
+                .px(px(6.))
+                .text_size(px(12.))
+                .on_click(cx.listener(move |ui, _, _, cx| {
+                    ui.git.changes.tree.folded.clear();
+                    if !folded {
+                        for g in [Group::Staged, Group::Working, Group::Untracked] {
+                            ui.git.changes.tree.folded.insert((Some(g), PathBuf::new()));
+                        }
+                    }
+                    ui.git.regroup(true);
+                    cx.notify();
+                })),
+            )
+            .child(
+                p.icon_button("git-refresh", REFRESH)
+                    .size(px(26.))
+                    .tooltip(p.tip(self.t("刷新", "Refresh")))
+                    .on_click(cx.listener(|ui, _, _, cx| ui.load_git(cx))),
             );
+        let panel = col().flex_1().min_h_0().overflow_hidden().child(
+            p.panel_header()
+                .px(px(5.))
+                .gap(px(2.))
+                .children(
+                    [self.t("变更", "Changes"), self.t("历史", "History")]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, label)| {
+                            let active = self.git.log_open() == (i == 1);
+                            row()
+                                .id(("git-mode", i))
+                                .h(px(26.))
+                                .flex_1()
+                                .min_w_0()
+                                .justify_center()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .when(active, |r| r.bg(rgba((amber << 8) | 0x22)))
+                                .when(!active, |el| el.hover(move |s| s.bg(rgb(p.hover))))
+                                .child(
+                                    text(label, 12., if active { amber } else { p.sub }).truncate(),
+                                )
+                                .on_click(cx.listener(move |ui, _, _, cx| {
+                                    if i == 1 {
+                                        ui.load_log(None, cx);
+                                    } else {
+                                        ui.git.blur();
+                                        cx.notify();
+                                    }
+                                }))
+                        }),
+                )
+                .child(actions),
+        );
         let Some(data) = status else {
-            let msg = match &self.git.snapshot {
-                Some(Err(f)) => self.git_issue(*f),
-                _ => self.t("读取变更…", "Loading changes…"),
-            };
-            return panel.child(text(msg, 13., p.sub).p(px(14.)));
+            return panel.child(match &self.git.snapshot {
+                Some(Err(fault)) => p.panel_message(BRANCH, self.git_issue(*fault), amber),
+                _ => p.panel_message(REFRESH, self.t("读取变更…", "Loading changes…"), p.muted),
+            });
         };
         let branch = if data.initial {
             self.t("尚无提交", "No commits")
@@ -320,7 +309,7 @@ impl Workspace {
             .child(
                 row()
                     .mx(px(8.))
-                    .my(px(5.))
+                    .mt(px(5.))
                     .flex_none()
                     .h(px(27.))
                     .gap(px(7.))
@@ -338,11 +327,18 @@ impl Workspace {
                         .min_w_0()
                         .truncate(),
                     )
-                    .child(text(branch, 12., p.sub).max_w(px(110.)).truncate()),
+                    .child(icon(BRANCH, 12., amber))
+                    .child(
+                        text(branch, 11., p.sub)
+                            .max_w(px(110.))
+                            .truncate()
+                            .id("git-branch-name")
+                            .tooltip(p.tree_tip(branch)),
+                    ),
             )
             .child(
                 row()
-                    .h(px(38.))
+                    .h(px(34.))
                     .px(px(5.))
                     .gap(px(2.))
                     .flex_none()
@@ -368,14 +364,15 @@ impl Workspace {
                                 .cursor_pointer()
                                 .justify_center()
                                 .gap(px(3.))
-                                .when(active, |r| {
-                                    r.border_1().border_color(rgb(p.muted)).bg(rgb(p.hover))
+                                .when(active, |r| r.bg(rgba((hue << 8) | 0x1a)))
+                                .when(!active, |el| el.hover(move |r| r.bg(rgb(p.panel))))
+                                .when(width >= 344., |el| {
+                                    el.child(icon([GRID, PEN, ADD, TRASH][i], 12., hue))
                                 })
-                                .hover(move |r| r.bg(rgb(p.panel)))
-                                .child(icon([GRID, PEN, ADD, TRASH][i], 12., hue))
-                                .child(text(label, 12., hue))
+                                .child(text(label, 11., hue).min_w_0().truncate())
                                 .child(
-                                    text(list.totals[i].to_string(), 12., p.text)
+                                    text(list.totals[i].to_string(), 11., p.text)
+                                        .flex_none()
                                         .font_weight(FontWeight::SEMIBOLD),
                                 )
                                 .on_click(cx.listener(move |ui, _, _, cx| {
@@ -387,44 +384,25 @@ impl Workspace {
                         }),
                     ),
             )
-            .child(
-                row()
-                    .h(px(29.))
-                    .flex_none()
-                    .px(px(11.))
-                    .gap(px(7.))
-                    .child(text(
-                        format!("{} {}", list.totals[list.filter], self.t("个文件", "files")),
-                        12.,
-                        p.muted,
-                    ))
-                    .when(data.clipped, |r| {
-                        r.child(text(
-                            self.t("仅显示部分变更", "Partial results"),
-                            12.,
-                            amber,
-                        ))
-                    }),
-            );
+            .when(data.clipped, |el| {
+                el.child(
+                    text(self.t("仅显示部分变更", "Partial results"), 12., amber)
+                        .px(px(10.))
+                        .flex_none(),
+                )
+            });
         let footer = self.commit_footer(data, p, cx);
         if list.tree.rows.is_empty() {
             return panel
-                .child(
-                    row()
-                        .flex_1()
-                        .p(px(16.))
-                        .gap(px(9.))
-                        .child(icon(CHECK, 15., p.green))
-                        .child(text(
-                            if list.filter == 0 {
-                                self.t("没有待处理的变更", "No pending changes")
-                            } else {
-                                self.t("此分类暂无文件", "No matching files")
-                            },
-                            13.,
-                            p.muted,
-                        )),
-                )
+                .child(p.panel_message(
+                    if list.filter == 0 { CHECK } else { SEARCH },
+                    if list.filter == 0 {
+                        self.t("没有待处理的变更", "No pending changes")
+                    } else {
+                        self.t("此分类暂无文件", "No matching files")
+                    },
+                    if list.filter == 0 { p.green } else { p.muted },
+                ))
                 .child(footer);
         }
         panel
