@@ -988,7 +988,7 @@ impl Workspace {
         } else {
             self.t("未配置", "Not set")
         };
-        let (light, hook_tip) = self.sidebar_hook_light(p);
+        let hook_tip = self.sidebar_hook_tip();
         let action = |id: &'static str, tip: &'static str| {
             row()
                 .id(id)
@@ -1028,8 +1028,8 @@ impl Workspace {
             )
             .child(
                 action("sidebar-hooks",hook_tip)
-                    .hover(move |el|el.bg(gpui::rgba(light<<8|0x24)))
-                    .child(hook_light::indicator(light,self.prefs.appearance.low_memory))
+                    .hover(move |el|el.bg(gpui::rgba(p.green<<8|0x24)))
+                    .child(hook_light::indicator(p.green,self.prefs.appearance.low_memory))
                     .on_click(cx.listener(|ui,_,_,cx|{
                         ui.section=Section::Hooks;
                         ui.navigate(Page::Settings,cx)

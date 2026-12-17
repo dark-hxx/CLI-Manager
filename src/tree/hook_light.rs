@@ -1,4 +1,4 @@
-//! 侧栏灯只反映本机 Hook 配置，不代表 CLI 已授权或正在运行。
+//! 呼吸灯沿用侧栏主题绿；悬停提示反映本机配置，不代表 CLI 已授权。
 use super::*;
 use gpui::{Animation, AnimationExt, rgba};
 use std::time::Duration;
@@ -25,16 +25,15 @@ fn status(results: impl Iterator<Item = bool>) -> Status {
 }
 
 impl Workspace {
-    pub(super) fn sidebar_hook_light(&self, p: Theme) -> (u32, &'static str) {
+    pub(super) fn sidebar_hook_tip(&self) -> &'static str {
         let n = &self.prefs.appearance.notifications;
         // 与原版一样，Antigravity 单独管理，不参与五种 CLI 的安装状态汇总。
         if !n.bridges.iter().chain(&n.extra[..3]).any(|v| *v) {
-            let tip = if n.extra[3] {
+            return if n.extra[3] {
                 self.t("管理 Antigravity Hook", "Manage Antigravity hooks")
             } else {
                 self.t("Hook 桥接已关闭", "Hook bridges disabled")
             };
-            return (p.muted, tip);
         }
         let primary = n
             .bridges
@@ -50,28 +49,17 @@ impl Workspace {
                 .or_else(|| self.prefs.appearance.bridge_dirs[i].as_ref().map(|_| false))
         });
         match status(primary.chain(extra)) {
-            Status::Missing => (
-                p.muted,
-                self.t(
-                    "Hook 未配置或需检查 · 打开设置",
-                    "Hooks missing or unavailable · Open settings",
-                ),
+            Status::Missing => self.t(
+                "Hook 未配置或需检查 · 打开设置",
+                "Hooks missing or unavailable · Open settings",
             ),
-            Status::Partial => (
-                if p.light_surface() {
-                    0xb86c0c
-                } else {
-                    0xf2b84c
-                },
-                self.t(
-                    "Hook 部分已配置 · 打开设置",
-                    "Hooks partially configured · Open settings",
-                ),
+            Status::Partial => self.t(
+                "Hook 部分已配置 · 打开设置",
+                "Hooks partially configured · Open settings",
             ),
-            Status::Installed => (
-                p.green,
-                self.t("Hook 已配置 · 打开设置", "Hooks configured · Open settings"),
-            ),
+            Status::Installed => {
+                self.t("Hook 已配置 · 打开设置", "Hooks configured · Open settings")
+            }
         }
     }
 }

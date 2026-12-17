@@ -165,7 +165,7 @@ Windows 开发版，扩展屏 96 DPI，中文深色 1300×900、英文浅色 842
 
 # GitHub 安装 Skills、联网同步模型价格 · TEMP · 2026-12-15
 
-[使用与回退](README.md#开发中--ai-与扩展temp) · [原版对照](.trellis/research/gpui-migration.md)。只做这两项，版本 1.3.5、开发工作区 v8 不变。未打包或覆盖发行版。main 无提交，origin/main 本地引用失效。
+[使用与回退](README.md#ai-与扩展) · [原版对照](.trellis/research/gpui-migration.md)。只做这两项，版本 1.3.5、开发工作区 v8 不变。未打包或覆盖发行版。main 无提交，origin/main 本地引用失效。
 
 - Windows 扩展屏，独立 FARDOCK_HOME、CODEX_HOME、CLAUDE_CONFIG_DIR、合成项目及历史。开发版副本隐藏启动后按进程定位，用 PostMessage 和 PrintWindow 核对中文深色与英文浅色、1240×820 与约 830×590 窗口。前台保护触发时停止操作，恢复后台后继续。测试副本与临时数据已清理。
 - 实际读取 GitHub 公开仓库 `anthropics/skills` 的 `skills/brand-guidelines`，提交 `c82f95bc9d46…`。核对错误输入、tree 链接、短名加子目录、取消重扫、F4 选择 Codex、正文与文件列表。第一次安装在单测与实窗均写入失败，最小复现为 Windows 目标父目录仅共享读导致重命名报错 32；改为发布时单独对父目录开放共享写、仍不共享删除，重新验证成功。入库、隔离 Codex、单独确认投放的项目 .agents 三处 SKILL.md 和 LICENSE.txt 分别核对 SHA-256 一致。重启后从 blob 链接重复安装，清单仍只有一个引用，隔离 Claude 中同名不同内容的文件未被覆盖。
@@ -175,7 +175,7 @@ Windows 开发版，扩展屏 96 DPI，中文深色 1300×900、英文浅色 842
 
 # AI 与扩展 TEMP 验收 · 2026-12-15
 
-[操作与兼容性](README.md#开发中--ai-与扩展temp) · [原版参照](.trellis/research/gpui-migration.md)。本轮只更新开发版 `target/debug/fardock.exe`，Cargo 1.3.5、工作区 v8 不变，未制作发行包。仓库 main 尚无提交，origin/main 本地引用失效，无可比较的上游。索引抽查未命中新符号，使用 rg、源码、原版提交和运行结果复核。
+[操作与兼容性](README.md#ai-与扩展) · [原版参照](.trellis/research/gpui-migration.md)。本轮只更新开发版 `target/debug/fardock.exe`，Cargo 1.3.5、工作区 v8 不变，未制作发行包。仓库 main 尚无提交，origin/main 本地引用失效，无可比较的上游。索引抽查未命中新符号，使用 rg、源码、原版提交和运行结果复核。
 
 - Windows 11 x64，三套合成工作区共五次启动。每次隐藏启动，再按 PID、HWND 确认位于扩展屏 DISPLAY2（96 DPI），定向 PostMessage、PrintWindow；前台保护触发时暂停，核对恢复后继续。中文深色 1594×922、829×593，英文浅色 829×593。使用独立 FARDOCK_HOME、临时目录、CLI 路径、项目及本地替身，未向真实账号或上游发送请求。测试实例和合成目录已清理。
 - 供应商：同一「…」二次点击可收起、底部行菜单向上显示、键盘选项、复制生成新记录；工作区默认确认前及 Esc 不写。Claude 角色一键填充、Sonnet 1M、单独修改子代理、预览后保存，重启按子代理模型搜索命中。CLI Home 输入工具目录被拒，改选父目录后只检查不保存；保存不改历史，重开后单独采用来源，原合成 config.toml 未改。
@@ -187,7 +187,7 @@ Windows 开发版，扩展屏 96 DPI，中文深色 1300×900、英文浅色 842
 
 # 子代理 TEMP 验收 · 2026-12-15
 
-[使用及回退](README.md#开发中--子代理temp) · [原版代码和提交对照](.trellis/research/gpui-migration.md)。只更新开发版 `target/debug/fardock.exe`，Cargo 1.3.5、工作区 v8，未打包。后文旧版本的包、哈希和验证记录是历史快照，不表示当前保留有这些安装包。
+[使用及回退](README.md#子代理) · [原版代码和提交对照](.trellis/research/gpui-migration.md)。只更新开发版 `target/debug/fardock.exe`，Cargo 1.3.5、工作区 v8，未打包。后文旧版本的包、哈希和验证记录是历史快照，不表示当前保留有这些安装包。
 
 - Windows 11 x64，扩展屏 DISPLAY2 96 DPI。四次启动分别使用隔离的 FARDOCK_HOME、CLI 目录、TEMP、Demo 项目和本地替身 `codex.cmd` / `claude.cmd`。窗口在非主屏后才定向 PostMessage 和 PrintWindow，操作时检查进程、窗口、范围和前台状态。一次检查未通过时停止操作，重新确认后继续。未向用户窗口输入、移动物理鼠标、操作真实剪贴板或更改真实 CLI 配置。
 - 设置 → Hook：隔离的 Codex 配置检查后 Esc 不变；确认合并保留已有字段和 Stop 组，备份与原文件字节相同。三条命令均与替身使用的 PowerShell 调用一致。预览后改动文件，移除被拒绝且不追加备份；再检查并移除只去本程序的三组，原配置 JSON 等价。Claude 从无文件新建、移除后保留空对象和备份。英文浅色窄窗复核两个绝对路径，取消没有创建文件。未代为启用或信任。
