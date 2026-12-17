@@ -23,7 +23,7 @@ git rev-list --left-right --count 'HEAD...@{upstream}'
 
 ## 验证和交付
 
-- **推送方式（2026-12-17 用户确认）**：用户要求推送 FarDock 时，默认直接普通推送到 `dark-hxx/CLI-Manager` 的 `clim-gpui` 分支，不代开 PR、不合并到主干。若无法快进或权限受限，先说明原因，不强推。
+- **推送方式（2026-12-17 用户纠正）**：FarDock 自有仓库是 `origin`（`GAMPA228/FarDock`），`dark-hxx/CLI-Manager` 是上游，不是用户自己的仓库。用户要求推送到自己的仓库时，直接普通推送到 `origin/clim-gpui`，不代开 PR、不合并到主干，不同时推上游。个人仓库从首次推送起排除历史验收媒体；续推以该远端的干净历史为基线。目标不清、无法快进或权限受限时先说明，不强推。
 
 - **README（2026-12-17 用户纠正）**：GPUI 分支首页只留必要的分支说明和使用入口，不写开发日志、逐版进度或验收流水，不重复主干说明。版本变更写入 `CHANGELOG.md`，测试证据写入 `verification.md`。
 
