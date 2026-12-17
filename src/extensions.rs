@@ -17,13 +17,32 @@ pub(crate) fn lock_cli_directory(path: &Path) -> Result<Vec<std::fs::File>, Conf
     deploy::lock_root(path, false)
 }
 
+pub(crate) fn lock_cli_publish_directory(path: &Path) -> Result<Vec<std::fs::File>, ConfigIssue> {
+    let mut held = lock_cli_directory(path)?;
+    // 先获得不共享删除的发布句柄，再释放末级只读锁。父链始终固定。
+    *held.last_mut().ok_or(ConfigIssue::Unsafe)? = deploy::publish_parent(path)?;
+    Ok(held)
+}
+
 // 复用投放清单的目录锁与独占写回；调用方只允许固定的本机 CLI 配置文件名。
 pub(crate) fn inspect_cli_config(path: &Path) -> Result<Option<Vec<u8>>, ConfigIssue> {
     let _parents = deploy::lock_root(&native::lock_anchor(path)?, false)?;
+    // 托管 profile 包含合并后的两份供应商文档和 CLI 保存的状态，不是待编辑的 Hook 文件。
+    let limit = if path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.starts_with("fardock-p-") && s.ends_with(".config.toml"))
+    {
+        CODEX_PROFILE_LIMIT
+    } else {
+        local::MAX_BYTES
+    };
     deploy::exists(path)?
-        .then(|| deploy::read_file(path, local::MAX_BYTES))
+        .then(|| deploy::read_file(path, limit))
         .transpose()
 }
+
+pub(crate) const CODEX_PROFILE_LIMIT: usize = 4 * 1024 * 1024;
 
 pub(crate) fn apply_cli_config(
     path: &Path,

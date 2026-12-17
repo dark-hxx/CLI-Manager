@@ -1,4 +1,4 @@
-//! 每次启动固定一次供应商选择。只向实际目标子进程提供运行配置，不覆盖 CLI Home 现有配置。
+//! 启动时固定供应商和密钥。Codex 更新专属 profile，不覆盖 CLI Home 全局配置。
 use super::{Language, Provider, Settings, Tool, codex};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
@@ -16,7 +16,7 @@ pub(crate) struct LaunchProvider {
 pub(crate) struct Prepared {
     pub target: Option<String>,
     pub snapshot: Option<NamedTempFile>,
-    codex_profile: Option<(String, String)>,
+    codex_profile: Option<(u64, String, String)>,
 }
 
 impl Prepared {
@@ -27,13 +27,13 @@ impl Prepared {
         project: &std::path::Path,
         lang: Language,
     ) -> Result<()> {
-        let Some((id, body)) = self.codex_profile.take() else {
+        let Some((provider, id, body)) = self.codex_profile.take() else {
             return Ok(());
         };
         codex::check_native(&id, home, project, lang)?;
         let error = lang.t(
-            "无法创建临时 Codex 配置，请检查 CLI Home 目录和写入权限",
-            "Cannot create a temporary Codex profile; check CLI Home and permissions",
+            "无法更新 Codex 供应商配置，请检查 CLI Home 目录和读写权限",
+            "Cannot update Codex provider profile; check CLI Home and permissions",
         );
         let dir = crate::model::cli_home::config_dir(Tool::Codex, home).context(error)?;
         // 首次安装时默认 ~/.codex 可能不存在。用户手选的目录消失则不得自行重建。
@@ -45,26 +45,7 @@ impl Prepared {
         {
             return Err(e).context(error);
         }
-        let _guards =
-            crate::extensions::lock_cli_directory(&dir).map_err(|_| anyhow::anyhow!(error))?;
-        // 并发启动不能覆盖同一供应商的旧快照。Session 持有文件直到 PTY 退出。
-        let suffix = ".config.toml";
-        let mut snapshot = tempfile::Builder::new()
-            .prefix("fardock-")
-            .rand_bytes(16)
-            .suffix(suffix)
-            .tempfile_in(&dir)
-            .context(error)?;
-        snapshot.write_all(body.as_bytes()).context(error)?;
-        snapshot.flush().context(error)?;
-        let name = snapshot
-            .path()
-            .file_name()
-            .and_then(|s| s.to_str())
-            .and_then(|s| s.strip_suffix(suffix))
-            .context(error)?;
-        self.target = Some(name.into());
-        self.snapshot = Some(snapshot);
+        self.target = Some(super::profile::publish(&dir, provider, &id, &body, lang)?);
         Ok(())
     }
 }
@@ -194,8 +175,11 @@ impl LaunchProvider {
                         "Conflicting provider key variable"
                     )
                 );
-                plan.codex_profile =
-                    Some((id.to_owned(), config.preview().map_err(anyhow::Error::msg)?));
+                plan.codex_profile = Some((
+                    self.item.id,
+                    id.to_owned(),
+                    config.preview().map_err(anyhow::Error::msg)?,
+                ));
                 env.insert(env_key.into(), key.to_string());
             }
             Tool::Claude => {

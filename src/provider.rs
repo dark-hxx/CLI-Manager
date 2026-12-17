@@ -11,6 +11,7 @@ mod keys;
 pub(crate) use keys::{KeyAction, ProviderKey, upgrade_keys};
 mod launch;
 pub(crate) mod platform;
+mod profile;
 #[cfg(test)]
 mod tests;
 

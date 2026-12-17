@@ -590,8 +590,8 @@ impl Workspace {
                 "Invalid configuration. Check JSON or TOML syntax, field types and duplicate keys.",
             ),
             Issue::Limit => self.t(
-                "配置文件超过 256 KiB，无法安全处理。",
-                "Configuration exceeds the 256 KiB limit.",
+                "配置文件超出限制：托管 Codex profile 为 4 MiB，其他配置为 256 KiB。",
+                "File too large: managed Codex profiles allow 4 MiB, other configuration files 256 KiB.",
             ),
             Issue::Io => self.t(
                 "无法访问配置，请核对目录及当前会话的配置文件是否仍然存在，然后刷新状态。",
@@ -763,11 +763,21 @@ mod tests {
         assert_eq!(fs::read_to_string(dir.join("config.toml"))?, base);
         assert!(!session.done());
         drop(session);
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while profile.exists() && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(40));
-        }
-        assert!(!profile.exists());
+        let mut env = std::collections::HashMap::new();
+        let mut next = LaunchProvider::capture(&prefs.providers[0], &prefs).prepare(
+            Tool::Codex,
+            &[],
+            &mut env,
+        )?;
+        next.materialize(Some(temp.path()), &cwd, Language::English)?;
+        assert_eq!(
+            profile,
+            dir.join(format!("{}.config.toml", next.target.unwrap()))
+        );
+        // Codex 自己可能记录屏幕阅读器检测结果，重建时只保留审核决定。
+        let updated = toml(&fs::read(&profile)?).unwrap();
+        assert_eq!(updated["features"], toml(&before).unwrap()["features"]);
+        assert_eq!(inspect(false).0.status, S::Absent);
         Ok(())
     }
 
