@@ -11,8 +11,8 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-pub(super) const NEW_FILE: &str = "M13 2H5v20h14V8z M13 2v6h6 M8 14h8 M12 10v8";
-pub(super) const NEW_FOLDER: &str = "M3 5h6l2 3h10v12H3z M8 14h8 M12 10v8";
+pub(super) const NEW_FILE: &str = "FilePlus";
+pub(super) const NEW_FOLDER: &str = "FolderPlus";
 
 pub(super) struct FileEdit {
     pub(super) action: Action,
@@ -630,7 +630,7 @@ impl Workspace {
                                         .hover(move |s| {
                                             s.bg(rgb(p.hover)).opacity(if dim { 0.75 } else { 1. })
                                         })
-                                        .child(icons::entry_icon(entry, p.light_surface(), p))
+                                        .child(icons::entry_icon(entry))
                                         .child(
                                             col()
                                                 .flex_1()

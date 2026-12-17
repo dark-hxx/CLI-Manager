@@ -27,7 +27,7 @@ use order::ProviderDrag;
 use std::{collections::HashMap, ops::Range};
 
 const TOOLS: [Tool; 2] = [Tool::Claude, Tool::Codex];
-const GRIP: &str = "M8 5h.1 M16 5h.1 M8 12h.1 M16 12h.1 M8 19h.1 M16 19h.1";
+const GRIP: &str = "GripVertical";
 
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub(crate) enum Details {

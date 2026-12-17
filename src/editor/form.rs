@@ -40,45 +40,26 @@ fn choice(value: Value, label: impl Into<String>) -> Choice {
 }
 
 pub(crate) fn tool_icon(tool: Tool, p: Theme) -> Div {
-    let base = row()
-        .size(px(16.))
-        .flex_none()
-        .justify_center()
-        .rounded(px(3.));
-    let (shape, color) = match tool {
-        Tool::Cmd => return base.bg(rgb(0x424244)).child(icon(TERMINAL, 13., 0xd4d4da)),
-        Tool::PowerShell | Tool::Pwsh => {
-            return base
-                .bg(rgb(if tool == Tool::Pwsh {
-                    0x6545a2
-                } else {
-                    0x316ed5
-                }))
-                .child(icon(TERMINAL, 14., 0xffffff));
-        }
-        Tool::Ssh => (TRANSFER, p.blue),
-        Tool::CustomShell(_) => (TERMINAL, p.blue),
-        Tool::GitBash => (
-            "M12 2l10 10-10 10L2 12zM7 7l9 9M11 11v6M10 10h2v2h-2zM10 16h2v2h-2z",
-            0xf05b38,
-        ),
-        Tool::Wsl => (
-            "M8 9V6a4 4 0 0 1 8 0v3c5 7 5 10 0 11H8c-5-1-5-4 0-11M10 7h.2M14 7h.2M10 10l2 1 2-1M6 21h3M15 21h3",
-            0xe8ac43,
-        ),
-        Tool::Claude => (STAR, 0xdb775a),
-        Tool::Codex => return base.child(codex_mark(16., p.sub)),
-        Tool::Pi => return base.child(text("π", 16., p.sub)),
-        Tool::Agy => ("M3 19l6-13q3-5 6 0l6 13-9-8z", p.blue),
-        Tool::Kimi => ("M5 3v18M19 3L6 14M11 10l8 11", p.blue),
-        Tool::Grok => ("M19 5a9 9 0 1 1-5-2M2 22L22 2", p.sub),
-        Tool::OpenCode => (CODE, p.accent),
-        Tool::Gemini => (
-            "M12 2Q13 11 22 12Q13 13 12 22Q11 13 2 12Q11 11 12 2Z",
-            p.blue,
-        ),
+    let base = row().size(px(16.)).flex_none().justify_center();
+    let name = match tool {
+        Tool::Cmd => "shell/cmd",
+        Tool::PowerShell => "shell/powershell",
+        Tool::Pwsh => "shell/powershell-7",
+        Tool::GitBash => "shell/git-bash",
+        Tool::Wsl => "shell/wsl",
+        Tool::CustomShell(_) => return base.child(icon(TERMINAL, 16., p.sub)),
+        Tool::Ssh => return base.child(p.symbol(symbols::SSH, 16.)),
+        Tool::Claude => "brand/Claude/Color",
+        Tool::Codex => "brand/OpenAI/Mono",
+        Tool::Pi => return base.child(icon("Pi", 12., p.text)),
+        Tool::Agy => "brand/Antigravity/Color",
+        Tool::Kimi => "brand/Kimi/Mono",
+        Tool::Grok => "brand/Grok/Mono",
+        Tool::OpenCode => "brand/OpenCode/Mono",
+        Tool::Gemini => "brand/GeminiCLI/Color",
     };
-    base.child(icon(shape, 16., color))
+    let size = if name.starts_with("brand/") { 12. } else { 16. };
+    base.child(crate::artwork::brand(name, size, p.text))
 }
 
 impl Editor {
@@ -281,8 +262,19 @@ impl Workspace {
             match it.value {
                 Value::Cli(Some(t)) | Value::Shell(Some(t)) => label = label.child(tool_icon(t, p)),
                 Value::Shell(None) => label = label.child(tool_icon(self.prefs.shell, p)),
-                Value::Parent(_) => label = label.child(icon(FOLDER, 15., p.blue)),
-                Value::Cli(None) => label = label.child(icon(TERMINAL, 15., p.muted)),
+                Value::Parent(id) => {
+                    let folder = id.and_then(|id| self.prefs.folder(id));
+                    label = label.child(crate::tree::node_icon(
+                        true,
+                        folder.and_then(|item| item.color),
+                        folder.and_then(|item| item.icon.as_deref()),
+                        None,
+                        p,
+                    ));
+                }
+                Value::Cli(None) => {
+                    label = label.child(crate::tree::node_icon(false, None, None, None, p));
+                }
                 Value::Path(_) => {}
                 Value::Args(_) => label = label.child(icon(HISTORY, 14., p.muted)),
                 Value::Connection(_) => label = label.child(icon(TERMINAL, 14., p.blue)),

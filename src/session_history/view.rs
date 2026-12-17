@@ -309,13 +309,13 @@ impl Workspace {
                     .flex_1(),
             )
             .child(
-                p.icon_button("history-up", "M12 20V4 M5 11l7-7 7 7")
+                p.icon_button("history-up", "ArrowUp")
                     .size(px(24.))
                     .tooltip(p.tip(self.t("上一个  Shift+Enter", "Previous  Shift+Enter")))
                     .on_click(cx.listener(|ui, _, _, cx| ui.transcript_jump(false, cx))),
             )
             .child(
-                p.icon_button("history-down", "M12 4v16 M5 13l7 7 7-7")
+                p.icon_button("history-down", "ArrowDown")
                     .size(px(24.))
                     .tooltip(p.tip(self.t("下一个  Enter", "Next  Enter")))
                     .on_click(cx.listener(|ui, _, _, cx| ui.transcript_jump(true, cx))),
@@ -488,9 +488,9 @@ impl Workspace {
                         .bg(rgb(p.hover))
                         .child(icon(
                             if tr.descending() {
-                                "M4 7h15 M4 12h10 M4 17h5"
+                                "ArrowDownWideNarrow"
                             } else {
-                                "M4 7h5 M4 12h10 M4 17h15"
+                                "ArrowUpWideNarrow"
                             },
                             13.,
                             p.sub,

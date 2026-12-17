@@ -168,7 +168,7 @@ impl Workspace {
                         el.invisible().group_hover("terminal-tab", |s| s.visible())
                     })
                     .hover(move |s| s.bg(rgb(mix(bg, fg, 20))))
-                    .child(icon(CROSS, 13., mix(bg, fg, 65)))
+                    .child(p.status(symbols::X, 13., mix(bg, fg, 65)))
                     .tooltip(p.tip(self.t("关闭会话", "Close session")))
                     .on_hover(cx.listener(move |ui, inside, _, cx| {
                         if *inside {

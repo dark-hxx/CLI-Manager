@@ -85,13 +85,13 @@ impl Workspace {
             (
                 Action::Up,
                 self.t("上移", "Move up"),
-                "M12 20V4 M5 11l7-7 7 7",
+                "ArrowUp",
                 !first && !filtered,
             ),
             (
                 Action::Down,
                 self.t("下移", "Move down"),
-                "M12 4v16 M5 13l7 7 7-7",
+                "ArrowDown",
                 !last && !filtered,
             ),
             (

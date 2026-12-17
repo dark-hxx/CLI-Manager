@@ -11,7 +11,7 @@ use tempfile::NamedTempFile;
 pub(super) const WIDGETS:&[Field]=&[
     ("model","模型","Model","Opus",6),
     ("context-percentage","上下文占比","Context used","35%",8),
-    ("current-working-dir","当前目录","Working directory","D:/work/FarDock",11),
+    ("current-working-dir","当前目录","Working directory","D:/work/CLI-Manager",11),
     ("git-changes","代码增删","Lines changed","+14 -3",3),
     ("tokens-input","输入 Token","Input tokens","1,250 in",10),
     ("tokens-output","输出 Token","Output tokens","810 out",13),
@@ -26,7 +26,7 @@ pub(super) const WIDGETS:&[Field]=&[
     ("output-style","输出风格","Output style","default",11),
     ("vim-mode","Vim 模式","Vim mode","INSERT",4),
     ("agent","代理名称","Agent","reviewer",13),
-    ("workspace-project","项目名称","Project name","FarDock",11),
+    ("workspace-project","项目名称","Project name","CLI-Manager",11),
     ("context-remaining","剩余上下文","Remaining context","65% left",10),
 ];
 

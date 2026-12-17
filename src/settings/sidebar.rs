@@ -134,7 +134,7 @@ pub(super) struct Drag {
     theme: Theme,
 }
 
-const GRIP: &str = "M8 5h.1 M16 5h.1 M8 12h.1 M16 12h.1 M8 19h.1 M16 19h.1";
+const GRIP: &str = "GripVertical";
 impl Render for Drag {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let p = self.theme;
@@ -150,7 +150,7 @@ impl Render for Drag {
                     .shadow_md()
                     .p(px(9.))
                     .gap(px(7.))
-                    .child(bold_icon(GRIP, 16., p.text))
+                    .child(icon(GRIP, 16., p.text))
                     .child(text(self.title, 13., p.text)),
             )
     }
@@ -313,7 +313,7 @@ impl Workspace {
                                                 .rounded_full()
                                                 .size(px(16.))
                                                 .bg(rgb(p.primary))
-                                                .child(bold_icon(CHECK, 11., p.on_primary)),
+                                                .child(icon(CHECK, 11., p.on_primary)),
                                         )
                                     }),
                             )
@@ -552,11 +552,7 @@ impl Workspace {
                             }
                             .and_then(|j| list.get(j))
                             .map(|x| x.0);
-                            let path = if up {
-                                "M12 20V4 M5 11l7-7 7 7"
-                            } else {
-                                "M12 4v16 M5 13l7 7 7-7"
-                            };
+                            let path = if up { "ArrowUp" } else { "ArrowDown" };
                             p.icon_button((if up { "card-up" } else { "card-down" }, uid), path)
                                 .when(target.is_none(), |e| e.opacity(0.25).cursor_default())
                                 .when_some(target, |e, to| {
@@ -603,7 +599,7 @@ impl Workspace {
                                     .rounded_md()
                                     .cursor(gpui::CursorStyle::OpenHand)
                                     .hover(move |s| s.bg(rgb(p.hover)))
-                                    .child(bold_icon(GRIP, 16., p.text))
+                                    .child(icon(GRIP, 16., p.text))
                                     .when(!cx.has_active_drag(), |e| {
                                         e.tooltip(p.tip(self.t("拖动排序", "Drag to reorder")))
                                     })
@@ -707,11 +703,7 @@ impl Workspace {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .flex_1(),
                             )
-                            .child(icon(
-                                if open { "M5 15l7-7 7 7" } else { DOWN },
-                                16.,
-                                p.muted,
-                            ))
+                            .child(icon(if open { "ChevronUp" } else { DOWN }, 16., p.muted))
                             .when_some(group, |e, g| {
                                 let list = g.entries(a);
                                 let shown = list.iter().filter(|x| x.1).count();

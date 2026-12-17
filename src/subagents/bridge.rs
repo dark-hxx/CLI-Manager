@@ -493,11 +493,7 @@ impl Workspace {
                             .child(text(subtitle, 12., p.muted).truncate()),
                     )
                     .child(p.badge(status))
-                    .child(icon(
-                        if open { "M6 15l6-6 6 6" } else { DOWN },
-                        15.,
-                        p.muted,
-                    ))
+                    .child(icon(if open { "ChevronUp" } else { DOWN }, 15., p.muted))
                     .on_click(cx.listener(move |ui, _, _, cx| {
                         if ui.provider_writable(cx) {
                             ui.prefs.appearance.notifications.bridge_open[i] = !open;

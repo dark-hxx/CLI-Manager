@@ -9,18 +9,11 @@ use crate::{
 use gpui::{Div, Window, prelude::*, px, rgb, rgba};
 use std::time::{Duration, Instant};
 
-pub(super) const BOLT: &str = "M14 2 3 14h8l-1 8 11-12h-8z";
-pub(super) const CPU: &str =
-    "M5 5h14v14H5z M9 9h6v6H9z M9 2v3 M15 2v3 M9 19v3 M15 19v3 M2 9h3 M2 15h3 M19 9h3 M19 15h3";
-pub(super) const RAM: &str =
-    "M2 6h20v10H2z M5 16v3 M9 16v3 M15 16v3 M19 16v3 M6 10v2 M10 10v2 M14 10v2 M18 10v2";
-pub(super) const APP: &str = "M3 4h18v16H3z M3 9h18 M8 4v5";
-pub(super) const RATES: [&str; 4] = [
-    "M12 20V4 M5 11l7-7 7 7",
-    "M12 4v16 M5 13l7 7 7-7",
-    "M12 3v12 M6 9l6 6 6-6 M3 16v4h18v-4",
-    "M12 15V3 M6 9l6-6 6 6 M3 16v4h18v-4",
-];
+pub(super) const BOLT: &str = "Zap";
+pub(super) const CPU: &str = "Cpu";
+pub(super) const RAM: &str = "MemoryStick";
+pub(super) const APP: &str = "PanelsTopLeft";
+pub(super) const RATES: [&str; 4] = ["ArrowUp", "ArrowDown", "Download", "Upload"];
 
 #[derive(Clone)]
 struct MemoryTip {
@@ -358,8 +351,8 @@ impl Workspace {
         let hint = match id {
             23 => self.t("已使用专用显存", "Dedicated video memory in use"),
             8 => self.t(
-                "FarDock 主进程物理工作集 · 不含终端子进程。",
-                "FarDock working set · excludes terminal processes.",
+                "CLI-Manager 主进程物理工作集 · 不含终端子进程。",
+                "CLI-Manager working set · excludes terminal processes.",
             ),
             11 | 12 => self.t("本机网络接口合计", "Local network interfaces combined"),
             13 | 14 => self.t("所有物理磁盘合计", "All physical disks combined"),
@@ -418,7 +411,7 @@ impl Workspace {
                         main:self.t("主进程","Main process"),
                         terminals:format!("{} · {}",self.t("运行中终端","Live terminals"),self.tabs.iter().filter(|t|t.live()).count()),
                         excluded:self.t("不计入、不清理","Excluded"),
-                        hint:self.t("点击优化：仅修剪 FarDock 主进程的物理工作集，不影响终端中运行的程序。内存可能随使用回升。","Click to trim only FarDock’s working set. Terminal processes are excluded. Memory may grow again."),
+                        hint:self.t("点击优化：仅修剪 CLI-Manager 主进程的物理工作集，不影响终端中运行的程序。内存可能随使用回升。","Click to trim only CLI-Manager’s working set. Terminal processes are excluded. Memory may grow again."),
                     };
                     e.tooltip(move|_,cx|cx.new(|_|tip.clone()).into())
                 })
@@ -431,7 +424,12 @@ impl Workspace {
         let mut item = row().flex_none().gap(px(5.)).h_full();
         let mut jump = None;
         if (15..=21).contains(&id) {
-            item = item.child(icon(self.info_meta(id).0, 15., sub));
+            let glyph = self.info_meta(id).0;
+            item = item.child(if glyph.starts_with("brand/") {
+                crate::artwork::brand(glyph, 15., fg)
+            } else {
+                icon(glyph, 15., sub).into_any_element()
+            });
         }
         let (value, tip) = match id {
             15..=18 => self.daily_metric(id),

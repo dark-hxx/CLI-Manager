@@ -19,12 +19,8 @@ use crate::{
     workspace::{Page, Workspace},
 };
 pub use appearance::{Appearance, Preferences};
-use gpui::{Div, FontWeight, Keystroke, div, prelude::*, px, rgb, rgba};
+use gpui::{Div, FontWeight, Keystroke, div, prelude::*, px, rgb};
 pub(crate) use integration::Event;
-
-const PACKAGE: &str = "M12 2 3 7v10l9 5 9-5V7z M3 7l9 5 9-5 M12 12v10";
-const PIECE: &str = "M3 4h6a3 3 0 1 1 6 0h5v6a3 3 0 1 1 0 6v5h-6a3 3 0 1 0-6 0H3v-6a3 3 0 1 0 0-6z";
-const INFO: &str = "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M12 8h.1 M11 11h1v5h1";
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum Section {
@@ -98,7 +94,7 @@ impl Workspace {
                 .pl(px(10.))
                 .flex_none()
         };
-        let item = |section, glyph, tint: u32| {
+        let item = |section, glyph| {
             let active = self.section == section;
             row()
                 .id(("settings-nav", section as usize))
@@ -126,30 +122,7 @@ impl Workspace {
                 .when(!active, |el| {
                     el.hover(move |s| s.bg(rgb(p.hover)).text_color(rgb(p.text)))
                 })
-                .when(self.prefs.appearance.general.classic, |el| {
-                    el.child(icon(glyph, 16., p.sub))
-                })
-                .when(!self.prefs.appearance.general.classic, |el| {
-                    el.child(
-                        row()
-                            .size(px(17.))
-                            .flex_none()
-                            .justify_center()
-                            .rounded(px(5.))
-                            .bg(rgba((tint << 8) | if active { 0x38 } else { 0x1e }))
-                            .border_1()
-                            .border_color(rgba((tint << 8) | 0x3c))
-                            .child(icon(
-                                if section == Section::Terminal {
-                                    "M3 5h18v14H3z M7 9l3 3-3 3 M13 15h4"
-                                } else {
-                                    glyph
-                                },
-                                14.,
-                                tint,
-                            )),
-                    )
-                })
+                .child(p.symbol(glyph, 18.))
                 .child(
                     text(
                         match section {
@@ -171,10 +144,6 @@ impl Workspace {
                     ui.leave_settings_for(Some(section), cx);
                 }))
         };
-        let light = self.prefs.light;
-        let purple = if light { 0x7851b4 } else { 0xc4a5eb };
-        let gold = if light { 0x955916 } else { 0xefbb7b };
-        let slate = if light { 0x536379 } else { 0xa4b0c3 };
         col()
             .w(px(212.))
             .h_full()
@@ -200,39 +169,30 @@ impl Workspace {
                     .overflow_y_scroll()
                     .gap(px(2.))
                     .child(group(self.t("基础偏好", "Preferences")).mt(px(2.)))
-                    .child(item(Section::General, GEAR, slate))
-                    .child(item(Section::Terminal, TERMINAL, slate))
-                    .child(item(
-                        Section::Shortcuts,
-                        COMMAND,
-                        if light { 0x5b51b0 } else { 0xafa7ed },
-                    ))
-                    .child(item(Section::Templates, FILE, gold))
+                    .child(item(Section::General, symbols::GENERAL))
+                    .child(item(Section::Terminal, symbols::TERMINAL))
+                    .child(item(Section::Shortcuts, symbols::KEYS))
+                    .child(item(Section::Templates, symbols::TEMPLATE))
                     .child(group(self.t("AI 与扩展", "AI & extensions")))
-                    .child(item(Section::Providers, PACKAGE, purple))
-                    .child(item(Section::Extensions, PIECE, gold))
                     .child(item(
-                        Section::Pricing,
-                        "M12 3v18 M17 7h-7a3 3 0 0 0 0 6h4a3 3 0 0 1 0 6H6",
-                        p.green,
+                        Section::Providers,
+                        symbols::PROVIDERS.classic("Sparkles"),
                     ))
+                    .child(item(Section::Extensions, symbols::PUZZLE))
+                    .child(item(Section::Pricing, symbols::COINS))
                     .child(group(self.t("连接与数据", "Connections & data")))
-                    .child(item(Section::Ssh, TERMINAL, p.blue))
-                    .child(item(Section::Proxy, TRANSFER, purple))
-                    .child(item(Section::Backup, REFRESH, p.green))
-                    .child(item(Section::Sessions, HISTORY, gold))
+                    .child(item(Section::Ssh, symbols::SSH))
+                    .child(item(Section::Proxy, symbols::GLOBE))
+                    .child(item(Section::Backup, symbols::SYNC))
+                    .child(item(Section::Sessions, symbols::HISTORY.classic("History")))
                     .child(group(self.t("工作区与集成", "Workspace")))
-                    .child(item(Section::Hooks, "M8 3a2 2 0 1 0 .01 4A2 2 0 1 0 8 3 M8 7v8a5 5 0 0 0 10 0v-3 M4 15l4-5 4 5 M18 7a2.5 2.5 0 1 0 .01 5A2.5 2.5 0 1 0 18 7", if light {0xb74b67} else {0xeaa2b5}))
-                    .child(item(
-                        Section::Statusline,
-                        "M3 4h18v16H3z M3 12h18 M6 16h6 M16 16h2",
-                        if light {0x3978a0} else {0x9ac7e3},
-                    ))
-                    .child(item(Section::Workspace, "M3 4h18v16H3z M10 4v16 M6.5 8h.1 M6.5 12h.1 M6.5 16h.1 M14 8h4 M14 12h4", slate))
-                    .child(item(Section::InfoBar, "M2 4h20v16H2z M2 15h20 M6 7l3 2.5L6 12 M6 17.5h1 M11 17.5h1 M16 17.5h2", if light {0x277365} else {0x9acfc3}))
+                    .child(item(Section::Hooks, symbols::HOOKS))
+                    .child(item(Section::Statusline, symbols::STATUS))
+                    .child(item(Section::Workspace, symbols::LEFT))
+                    .child(item(Section::InfoBar, symbols::TERM_INFO))
                     .child(group(self.t("系统", "System")))
-                    .child(item(Section::Developer, CODE, gold))
-                    .child(item(Section::About, INFO, p.blue)),
+                    .child(item(Section::Developer, symbols::DEVELOPER))
+                    .child(item(Section::About, symbols::ABOUT)),
             )
     }
 
@@ -459,9 +419,9 @@ impl Workspace {
                 body.gap(px(14.))
                     .pt(px(16.))
                     .child(
-                        row().gap(px(12.)).child(logo(38., p.accent)).child(
+                        row().gap(px(12.)).child(logo(38.)).child(
                             text(
-                                concat!("FarDock   ", env!("CARGO_PKG_VERSION")),
+                                concat!("CLI-Manager   ", env!("CARGO_PKG_VERSION")),
                                 20.,
                                 p.text,
                             )

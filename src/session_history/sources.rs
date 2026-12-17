@@ -26,25 +26,23 @@ fn extra(slot: usize) -> Option<Kind> {
 
 impl Kind {
     pub(super) fn icon(self, p: Theme) -> Div {
-        let (mark, color) = match self {
-            Self::Gemini => ("✦", 0x538dfa),
-            Self::Copilot => ("Co", 0xa78bfa),
-            Self::Antigravity => ("A", 0x09ae96),
-            Self::Grok => ("G", p.text),
-            Self::Kimi => ("K", 0x4384fb),
-            Self::Pi => ("π", 0xe48436),
-            Self::OpenCode => ("O", p.text),
-            Self::Kiro => ("Ki", 0xa475f8),
-            Self::Cursor => ("◆", p.text),
-            Self::Cline => ("C", 0x328de3),
+        let name = match self {
+            Self::Gemini => "brand/GeminiCLI/Color",
+            Self::Copilot => "brand/Copilot/Color",
+            Self::Antigravity => "brand/Antigravity/Color",
+            Self::Grok => "brand/Grok/Mono",
+            Self::Kimi => "brand/Kimi/Mono",
+            Self::Pi => "Pi",
+            Self::OpenCode => "brand/OpenCode/Mono",
+            Self::Kiro => "brand/Kiro/Color",
+            Self::Cursor => "brand/Cursor/Mono",
+            Self::Cline => "brand/Cline/Mono",
         };
         row()
             .size(px(18.))
             .flex_none()
             .justify_center()
-            .rounded_md()
-            .bg(rgba(color << 8 | 0x21))
-            .child(text(mark, 12., color).font_weight(FontWeight::BOLD))
+            .child(crate::artwork::brand(name, 14., p.text))
     }
 }
 

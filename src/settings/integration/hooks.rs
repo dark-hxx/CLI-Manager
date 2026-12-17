@@ -2,9 +2,7 @@ use super::*;
 use gpui::{FontWeight, Task};
 use serde::{Deserialize, Serialize};
 
-const BELL: &str = "M5 10a7 7 0 1 1 14 0v4l2 3H3l2-3z M9 20a4 4 0 0 0 6 0";
-const UP: &str = "M6 15l6-6 6 6";
-const VOLUME: &str = "M3 9h4l5-4v14l-5-4H3z M16 8a6 6 0 0 1 0 8 M19 5a10 10 0 0 1 0 14";
+const UP: &str = "ChevronUp";
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(default)]
@@ -293,7 +291,7 @@ impl Workspace {
                 .pr(px(8.))
                 .py(px(9.))
                 .gap(px(10.))
-                .child(icon(BELL, 16., p.accent))
+                .child(p.symbol(symbols::BELL, 16.))
                 .child(text(&toast.message, 13., p.text).max_w(px(360.)).truncate())
                 .child(
                     p.icon_button("close-hook-toast", CROSS)
@@ -635,7 +633,7 @@ impl Workspace {
                     .rounded_lg()
                     .child(
                         p.button("preview-sound", self.t("试听", "Preview"))
-                            .child(icon(VOLUME, 14., p.sub))
+                            .child(p.symbol(symbols::VOLUME, 14.))
                             .on_click(cx.listener(|ui, _, _, cx| {
                                 if !play_sound(ui.prefs.appearance.hook_sound.as_deref()) {
                                     ui.show(

@@ -7,8 +7,8 @@ use crate::{
 };
 use gpui::{Div, FontWeight, Keystroke, div, prelude::*, px, rgb};
 
-const UP: &str = "M6 15l6-6 6 6";
-const KEY: &str = "M14 13a6 6 0 1 0-3-3L3 18v3h4v-3h3v-2z M16 7h1";
+const UP: &str = "ChevronUp";
+const KEY: &str = "KeyRound";
 
 #[derive(Default)]
 pub(super) struct Dialog {
@@ -331,7 +331,7 @@ impl Workspace {
         let count = m.keys.len();
         let heading = row()
             .gap(px(10.))
-            .child(icon(KEY, 18., p.accent))
+            .child(p.home(KEY, 18., p.accent))
             .child(
                 text(self.t("API 密钥", "API keys"), 16., p.text).font_weight(FontWeight::SEMIBOLD),
             )

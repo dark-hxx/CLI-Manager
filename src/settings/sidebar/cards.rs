@@ -26,6 +26,7 @@ impl Workspace {
         let [bg, fg, accent] = self.skin_colors(self.prefs.appearance.sidebar.skin);
         let light = ratio(bg, 0) > ratio(bg, 0xffffff);
         let mut p = Theme::new(light);
+        p.classic = self.prefs.appearance.general.classic;
         let fg = if ratio(bg, fg) >= 4.5 {
             fg
         } else if light {
@@ -335,22 +336,12 @@ impl Workspace {
             Some(55..) => p.accent,
             _ => p.sub,
         };
-        let face = match cpu {
-            Some(85..) => "M7 10l3 2-3 2 M17 10l-3 2 3 2",
-            Some(20..) => "M8 11v2M16 11v2",
-            _ => "M6 12q2 2 4 0M14 12q2 2 4 0",
-        };
         col()
             .id("cpu-cat")
             .items_center()
             .flex_none()
             .tooltip(p.tip(self.t("本机 CPU 使用率", "Local CPU usage")))
-            .child(icon(
-                "M3 10V3L9 7Q12 6 15 7L21 3V10Q24 21 12 21Q0 21 3 10Z M11 15h2",
-                24.,
-                color,
-            ))
-            .child(icon(face, 24., color).mt(px(-24.)))
+            .child(icon("CliCat", 26., color).h(px(19.)))
             .child(text(
                 cpu.map_or_else(|| "—".into(), |n| format!("{n}%")),
                 10.,

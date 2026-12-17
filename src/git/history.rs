@@ -370,7 +370,11 @@ impl Workspace {
                         .cursor_pointer()
                         .hover(move |s| s.bg(rgb(p.hover)))
                         .child(icon(if folded { CHEVRON } else { DOWN }, 11., p.muted))
-                        .child(icon(if group == 3 { FOLDER } else { BRANCH }, 13., p.sub))
+                        .child(icon(
+                            if group == 3 { "Worktree" } else { BRANCH },
+                            13.,
+                            p.sub,
+                        ))
                         .child(
                             text(label, 12., p.text)
                                 .font_weight(FontWeight::SEMIBOLD)
@@ -421,11 +425,10 @@ impl Workspace {
                     .file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or(path);
-                base.child(
+                base.pl(px(23.)).child(icon("Worktree", 12., p.sub)).child(
                     text(name, 12., p.sub)
                         .id(("worktree", index))
                         .tooltip(p.tip(path.clone()))
-                        .pl(px(15.))
                         .truncate(),
                 )
             }

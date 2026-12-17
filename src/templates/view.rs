@@ -1,7 +1,6 @@
 use super::*;
 
-const TEMPLATE_ICON: &str =
-    "M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2 M6 9l3 3-3 3 M12 15h5";
+const TEMPLATE_ICON: &str = "SquareTerminal";
 
 impl Workspace {
     fn template_input(

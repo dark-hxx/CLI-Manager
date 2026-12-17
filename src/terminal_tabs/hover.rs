@@ -172,7 +172,7 @@ impl Workspace {
                     .truncate(),
             )
             .child(field(
-                "M8 3l2 6 6 2-6 2-2 6-2-6-5-2 5-2Z M18 2v6 M15 5h6",
+                "Sparkles",
                 "CLI",
                 if cli {
                     self.prefs.tool_label(tab.tool).into()
@@ -197,7 +197,7 @@ impl Workspace {
                 None,
             ))
             .child(field(
-                "M3 19V5h7l2 3h9v3 M3 19l3-8h16l-3 8Z",
+                "FolderOpen",
                 self.t("路径", "Path"),
                 path.clone(),
                 false,
@@ -222,7 +222,7 @@ impl Workspace {
                 ))
             })
             .child(field(
-                "M10 3L6 21 M18 3l-4 18 M4 9h17 M3 15h17",
+                "Hash",
                 "Session ID",
                 session_id
                     .as_deref()

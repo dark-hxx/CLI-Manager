@@ -107,29 +107,10 @@ impl Workspace {
                     return None;
                 };
                 let tag = change.mark;
-                let color = match category(tag) {
-                    2 => p.green,
-                    3 => p.red,
-                    _ => p.blue,
-                };
                 let label = if self.git.changes.flat || *depth == 24 {
                     change.path.display().to_string()
                 } else {
                     change.path.file_name()?.to_string_lossy().into_owned()
-                };
-                let (glyph, tint) = match change.path.extension().and_then(|ext| ext.to_str()) {
-                    Some("rs") => (CODE, 0xd48557),
-                    Some("json" | "toml" | "yml" | "yaml") => (
-                        SLIDERS,
-                        if p.light_surface() {
-                            0x915900
-                        } else {
-                            0xeab655
-                        },
-                    ),
-                    Some("md" | "txt") => (FILE, p.blue),
-                    Some("ts" | "js" | "tsx" | "py" | "java") => (CODE, p.blue),
-                    _ => (FILE, p.muted),
                 };
                 let target = change.clone();
                 let token = self.git.cancel.clone();
@@ -141,30 +122,14 @@ impl Workspace {
                                 .flex_1()
                                 .min_w_0()
                                 .tooltip(p.tip(change.path.display().to_string()))
-                                .child(icon(glyph, 14., tint))
+                                .child(crate::artwork::file(&label, 14.))
                                 .child(
                                     text(label, 13., if tag == "D" { p.red } else { p.text })
                                         .flex_1()
                                         .min_w_0()
                                         .truncate(),
                                 )
-                                .child(
-                                    text(
-                                        if tag == "?" {
-                                            "U"
-                                        } else if tag == "U" {
-                                            "!"
-                                        } else {
-                                            tag
-                                        },
-                                        11.,
-                                        color,
-                                    )
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .rounded_md()
-                                    .px(px(5.))
-                                    .bg(rgba((color << 8) | 0x18)),
-                                )
+                                .child(crate::files::git_badge(tag, self, p))
                                 .on_click(cx.listener(move |ui, _, _, cx| {
                                     if std::sync::Arc::ptr_eq(&token, &ui.git.cancel) {
                                         ui.view_change(target.clone(), cx);
@@ -190,7 +155,9 @@ impl Workspace {
                 base.pl(px(10. + depth.saturating_sub(1).min(8) as f32 * 14.))
                     .when(heading, |r| r.bg(rgb(p.rail)))
                     .child(icon(if closed { CHEVRON } else { DOWN }, 12., p.muted))
-                    .when(!heading, |r| r.child(icon(FOLDER, 15., p.blue)))
+                    .when(!heading, |r| {
+                        r.child(crate::artwork::folder(&label, !closed, 15.))
+                    })
                     .child(
                         text(label, if heading { 12. } else { 13. }, p.sub)
                             .flex_1()

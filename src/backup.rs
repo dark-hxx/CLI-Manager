@@ -302,7 +302,7 @@ impl Workspace {
         } else if preview.confirming {
             panel = panel.child(text(self.t(
                 "确认替换当前工作区？恢复前将自动另存原配置；备份失败时不会替换。",
-                "Replace this workspace? FarDock saves the original first and stops if that fails."
+                "Replace this workspace? CLI-Manager saves the original first and stops if that fails."
             ),13.,p.red).font_weight(FontWeight::MEDIUM));
         }
         let actions = row().gap(px(8.)).justify_end().child(

@@ -37,7 +37,7 @@ use std::{
     time::Duration,
 };
 
-const FAVORITE: &str = "M12 2l3 6.4 7 .9-5 5 1.2 7-6.2-3.4-6.2 3.4 1.2-7-5-5 7-.9Z";
+const FAVORITE: &str = "Star";
 
 #[derive(Debug, Default, Clone, serde::Deserialize, serde::Serialize, PartialEq)]
 #[serde(default)]

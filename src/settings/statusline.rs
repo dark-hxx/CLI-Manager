@@ -26,7 +26,7 @@ const LEGACY: usize = 9;
 #[rustfmt::skip]
 const FIELDS: [Field;29] = [
     ("model-with-reasoning","模型与推理等级","Model and reasoning","gpt-5.4 medium",10),
-    ("current-dir","当前目录","Current directory",r"D:\work\FarDock",11),
+    ("current-dir","当前目录","Current directory",r"D:\work\CLI-Manager",11),
     ("git-branch","Git 分支","Git branch","main",3),
     ("context-remaining","剩余上下文","Context remaining","68%",13),
     ("context-used","已用上下文","Context used","32%",13),
@@ -36,7 +36,7 @@ const FIELDS: [Field;29] = [
     ("weekly-limit","周额度","Weekly limit","64%",14),
     ("model","模型","Model","gpt-5.4",10),
     ("reasoning","推理等级","Reasoning level","medium",10),
-    ("project-name","项目名称","Project name","FarDock",11),
+    ("project-name","项目名称","Project name","CLI-Manager",11),
     ("hostname","主机名","Hostname","dev-machine",11),
     ("pull-request-number","PR 编号","Pull request","#123",3),
     ("branch-changes","分支变更","Branch changes","+12 -3",3),
@@ -51,7 +51,7 @@ const FIELDS: [Field;29] = [
     ("thread-id","会话 ID","Thread ID","019f55fc-927f-70c2-b63b-49ec0d9272d3",8),
     ("fast-mode","快速模式","Fast mode","off",5),
     ("raw-output","原始输出模式","Raw output","off",5),
-    ("thread-title","会话标题","Thread title","FarDock",5),
+    ("thread-title","会话标题","Thread title","CLI-Manager",5),
     ("workspace-headline","工作区通知","Workspace headline","Review requested",5),
     ("task-progress","任务进度","Task progress","3/5",2),
 ];
@@ -120,7 +120,7 @@ struct Drag {
     theme: Theme,
     label: &'static str,
 }
-const GRIP: &str = "M8 5h.1 M16 5h.1 M8 12h.1 M16 12h.1 M8 19h.1 M16 19h.1";
+const GRIP: &str = "GripVertical";
 
 impl Render for Drag {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -137,7 +137,7 @@ impl Render for Drag {
                     .p(px(9.))
                     .gap(px(7.))
                     .shadow_md()
-                    .child(bold_icon(GRIP, 16., p.sub))
+                    .child(icon(GRIP, 16., p.sub))
                     .child(text(self.label, 13., p.text)),
             )
     }
@@ -453,7 +453,7 @@ impl Workspace {
                     .gap(px(8.))
                     .border_b_1()
                     .border_color(edge)
-                    .child(icon("M2 12h5l3-9 4 18 3-9h5", 16., colors.ansi[2]))
+                    .child(icon("Activity", 16., colors.ansi[2]))
                     .child(
                         text(
                             self.t("实时预览 · 示例", "Live preview · sample"),
@@ -550,7 +550,7 @@ impl Workspace {
                             };
                             p.icon_button(
                                 (if up { "status-up" } else { "status-down" }, id),
-                                if up { "M6 15l6-6 6 6" } else { DOWN },
+                                if up { "ChevronUp" } else { DOWN },
                             )
                             .when(next.is_none(), |el| el.opacity(0.25).cursor_default())
                             .when_some(next, |el, target| {
@@ -603,7 +603,7 @@ impl Workspace {
                                     .justify_center()
                                     .flex_none()
                                     .rounded_md()
-                                    .child(bold_icon(GRIP, 16., p.muted))
+                                    .child(icon(GRIP, 16., p.muted))
                                     .cursor(gpui::CursorStyle::OpenHand)
                                     .hover(move |s| s.bg(rgb(p.hover)))
                                     .on_drag(drag, |it, _, _, cx| cx.new(|_| it.clone())),

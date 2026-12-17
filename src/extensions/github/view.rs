@@ -283,7 +283,7 @@ impl Workspace {
         let target = d.target.as_ref().map(|(t, _)| *t);
         let label = |tool: Option<Tool>| {
             tool.map(Tool::label)
-                .unwrap_or(self.t("仅 FarDock 本地库", "FarDock library only"))
+                .unwrap_or(self.t("仅 CLI-Manager 本地库", "CLI-Manager library only"))
         };
         let opened = d.dropdown.is_some();
         let picker = col()
@@ -516,7 +516,7 @@ impl Workspace {
                 if let Some(dir) = &d.local {
                     format!("{} · {}", self.t("本地来源", "Local source"), dir.display())
                 } else {
-                    format!("FarDock · {}", plan.library.display())
+                    format!("CLI-Manager · {}", plan.library.display())
                 },
                 12.,
                 p.sub,

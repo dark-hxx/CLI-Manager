@@ -7,6 +7,7 @@ mod editor;
 mod syntax;
 pub(crate) use syntax::code_text;
 mod icons;
+pub(crate) use icons::git_badge;
 pub(crate) mod ignore;
 mod operations;
 mod paths;
@@ -559,7 +560,7 @@ impl Workspace {
                 let arrow = if entry.expanded { DOWN } else { CHEVRON };
                 d.child(icon(arrow, 14., p.muted))
             }))
-            .child(icons::entry_icon(entry, p.light_surface(), p))
+            .child(icons::entry_icon(entry))
             .when(unsaved, |el| el.child(crate::style::dot(p.accent)))
             .child(text(&entry.name, 13., p.text).flex_1().min_w_0().truncate())
             .when(pending, |d| d.child(text("…", 13., p.accent)))

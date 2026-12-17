@@ -123,6 +123,8 @@ pub struct Folder {
     pub parent: Option<u64>,
     #[serde(default)]
     pub collapsed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
     #[serde(default)]
     pub color: Option<u32>,
 }
@@ -134,6 +136,8 @@ pub struct Project {
     pub path: PathBuf,
     #[serde(default)]
     pub parent: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
     #[serde(default)]
     pub color: Option<u32>,
     #[serde(default)]
@@ -337,13 +341,10 @@ pub fn config_file() -> Result<PathBuf> {
 
 #[test]
 fn portable_storage_follows_the_program_not_the_working_directory() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let exe = root.path().join("应用").join("fardock.exe");
-    assert_eq!(storage_root(&exe, None)?, root.path().join("应用/data"));
-    assert_eq!(
-        storage_root(&exe, Some(root.path().to_owned()))?,
-        root.path()
-    );
+    let root = std::env::current_dir()?.join("应用 测试");
+    let exe = root.join("cli-manager.exe");
+    assert_eq!(storage_root(&exe, None)?, root.join("data"));
+    assert_eq!(storage_root(&exe, Some(root.clone()))?, root);
     assert!(storage_root(&exe, Some("relative".into())).is_err());
     Ok(())
 }
@@ -679,6 +680,7 @@ impl Settings {
                 name: folder_name(&path),
                 path,
                 parent: None,
+                icon: None,
                 color: None,
                 pinned: false,
                 tool: None,

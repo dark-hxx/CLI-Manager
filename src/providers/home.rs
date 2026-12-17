@@ -313,7 +313,7 @@ impl Workspace {
     pub(super) fn provider_home(&self, p: Theme, cx: &Context<Self>) -> Div {
         let tool = self.provider_tool;
         let description=self.t(
-            "选择可信的父目录。只影响 FarDock 新启动的此类 CLI，不写全局配置，历史来源单独采用。",
+            "选择可信的父目录。只影响 CLI-Manager 新启动的此类 CLI，不写全局配置，历史来源单独采用。",
             "Choose a trusted parent folder. Only new launches use it. No global writes. History is opt-in.",
         );
         let mut panel = super::details::card(p)

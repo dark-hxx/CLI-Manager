@@ -1,7 +1,7 @@
 use super::{HEIGHT, WINDOW_BUTTON_WIDTH};
 use crate::{
     model::WorkspaceLayout,
-    style::{CHECK, REFRESH, Theme, col, icon, row, text},
+    style::{Theme, col, row, symbols, text},
     workspace::Workspace,
 };
 use gpui::{Anchor, FontWeight, Role, anchored, deferred, div, point, prelude::*, px, rgb};
@@ -112,10 +112,6 @@ impl Workspace {
         viewport: f32,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        const LEFT: &str = "M3 4h18v16H3z M10 4v16";
-        const RIGHT: &str = "M3 4h18v16H3z M14 4v16";
-        const TOP: &str = "M3 4h18v16H3z M3 10h18";
-        const BOTTOM: &str = "M3 4h18v16H3z M3 14h18";
         let layout = self.prefs.workspace_layout;
         let sidebar = self.workspace_widths(viewport).sidebar > 0.;
         let has_tabs = self.tabs.iter().any(|t| !t.parked);
@@ -165,9 +161,9 @@ impl Workspace {
             let (glyph, label, selected) = match action {
                 Action::ToggleSidebar => (
                     if sidebar {
-                        "M3 4h18v16H3z M10 4v16 M17 9l-3 3 3 3"
+                        symbols::LEFT_CLOSE
                     } else {
-                        "M3 4h18v16H3z M10 4v16 M14 9l3 3-3 3"
+                        symbols::LEFT_OPEN
                     },
                     if sidebar {
                         self.t("隐藏项目侧边栏", "Hide project sidebar")
@@ -177,12 +173,12 @@ impl Workspace {
                     sidebar,
                 ),
                 Action::SidebarLeft => (
-                    LEFT,
+                    symbols::LEFT,
                     self.t("项目侧边栏停靠左侧", "Dock the project sidebar on the left"),
                     !layout.sidebar_right,
                 ),
                 Action::SidebarRight => (
-                    RIGHT,
+                    symbols::RIGHT,
                     self.t(
                         "项目侧边栏停靠右侧",
                         "Dock the project sidebar on the right",
@@ -191,9 +187,9 @@ impl Workspace {
                 ),
                 Action::TogglePanel => (
                     if layout.panel_hidden {
-                        "M3 4h18v16H3z M14 4v16 M10 9l-3 3 3 3"
+                        symbols::RIGHT_OPEN
                     } else {
-                        "M3 4h18v16H3z M14 4v16 M7 9l3 3-3 3"
+                        symbols::RIGHT_CLOSE
                     },
                     if layout.panel_hidden {
                         self.t("显示终端辅助面板", "Show terminal auxiliary panel")
@@ -203,20 +199,20 @@ impl Workspace {
                     !layout.panel_hidden,
                 ),
                 Action::PanelLeft => (
-                    LEFT,
+                    symbols::LEFT,
                     self.t("停靠到左侧", "Dock on the left"),
                     layout.panel_left,
                 ),
                 Action::PanelRight => (
-                    RIGHT,
+                    symbols::RIGHT,
                     self.t("停靠到右侧", "Dock on the right"),
                     !layout.panel_left,
                 ),
                 Action::ToggleTabs => (
                     if layout.tabs_hidden {
-                        "M3 4h18v16H3z M3 10h18 M9 13l3 3 3-3"
+                        symbols::TOP_OPEN
                     } else {
-                        "M3 4h18v16H3z M3 10h18 M9 16l3-3 3 3"
+                        symbols::TOP_CLOSE
                     },
                     if layout.tabs_hidden {
                         self.t("显示终端标签栏", "Show terminal tab bar")
@@ -226,17 +222,17 @@ impl Workspace {
                     !layout.tabs_hidden,
                 ),
                 Action::TabsTop => (
-                    TOP,
+                    symbols::TOP,
                     self.t("标签栏置于顶部", "Place tabs at the top"),
                     !layout.tabs_bottom,
                 ),
                 Action::TabsBottom => (
-                    BOTTOM,
+                    symbols::BOTTOM,
                     self.t("标签栏置于底部", "Place tabs at the bottom"),
                     layout.tabs_bottom,
                 ),
                 Action::Reset => (
-                    REFRESH,
+                    symbols::RESET,
                     self.t("恢复默认布局", "Reset workspace layout"),
                     false,
                 ),
@@ -262,9 +258,9 @@ impl Workspace {
                                 ui.apply_layout(action, window.viewport_size().width.into(), cx)
                             }))
                     })
-                    .child(icon(glyph, 15., ink))
+                    .child(p.symbol(glyph, 15.))
                     .child(text(label, 12., ink).flex_1().min_w_0().truncate())
-                    .when(selected, |el| el.child(icon(CHECK, 14., ink))),
+                    .when(selected, |el| el.child(p.status(symbols::CHECK, 14., ink))),
             );
         }
         deferred(

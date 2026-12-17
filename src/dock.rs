@@ -90,82 +90,6 @@ impl Resize {
     }
 }
 
-// Keep the hit target larger than the artwork. Only functional icons opt into the color set.
-fn rail_tile(glyph: &'static str, top: u32, bottom: u32) -> Div {
-    row()
-        .size(px(14.))
-        .justify_center()
-        .rounded(px(3.5))
-        .bg(sheen(top, bottom))
-        .child(bold_icon(glyph, 11., 0xffffff))
-}
-
-fn rail_panel(panel: Panel, light: bool) -> Div {
-    match panel {
-        Panel::Files => col()
-            .w(px(14.))
-            .h(px(12.))
-            .child(
-                div()
-                    .h(px(3.))
-                    .w(px(7.))
-                    .rounded_t(px(2.))
-                    .bg(rgb(0x82b7ff)),
-            )
-            .child(
-                div()
-                    .mt(px(-1.))
-                    .h(px(10.))
-                    .rounded(px(1.8))
-                    .bg(sheen(0xacd4ff, 0x3386fa))
-                    .border_t_2()
-                    .border_color(rgb(0x69a4fd)),
-            ),
-        Panel::Stats => {
-            let bars = [
-                (7., 0x47ae6a, 0x116034),
-                (13., 0x74e390, 0x209449),
-                (10., 0x55c775, 0x0c753a),
-            ];
-            row()
-                .items_end()
-                .gap(px(1.5))
-                .h(px(14.))
-                .children(bars.map(|(height, top, bottom)| {
-                    div()
-                        .w(px(3.4))
-                        .h(px(height))
-                        .rounded(px(1.4))
-                        .bg(sheen(top, bottom))
-                }))
-        }
-        Panel::Providers => {
-            let (outgoing, incoming) = if light {
-                (0x5842bf, 0x846eef)
-            } else {
-                (0x6457e8, 0x413d93)
-            };
-            col()
-                .relative()
-                .size(px(17.))
-                .child(bold_icon("M4 7h16l-4-4 M20 7l-4 4", 16., outgoing))
-                .child(div().absolute().top_0().left_0().child(bold_icon(
-                    "M20 17H4l4-4 M4 17l4 4",
-                    16.,
-                    incoming,
-                )))
-        }
-        Panel::Git => {
-            let branch = "M5 3a2 2 0 1 0 0 4a2 2 0 1 0 0-4 M5 7v10 M5 17a2 2 0 1 0 0 4a2 2 0 1 0 0-4 M19 5a2 2 0 1 0 0 4a2 2 0 1 0 0-4 M18 9c0 6-10 2-13 6";
-            row().child(filled_icon(
-                branch,
-                17.,
-                if light { 0xc06900 } else { 0xffa000 },
-            ))
-        }
-    }
-}
-
 impl Workspace {
     pub(crate) fn is_stats_open(&self) -> bool {
         !self.prefs.workspace_layout.panel_hidden
@@ -365,37 +289,29 @@ impl Workspace {
         p: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let (glyph, color, label, hint) = match panel {
+        let (glyph, label, hint) = match panel {
             Panel::Stats => (
-                "M5 20v-6h2v6zM11 20V4h2v16zM17 20V9h2v11z",
-                p.green,
+                symbols::STATS,
                 self.t("统计", "Stats"),
-                self.t("实时统计", "Live stats").to_string(),
+                self.t("实时统计", "Live stats").to_owned(),
             ),
             Panel::Files => (
-                FOLDER,
-                p.blue,
+                symbols::FILES,
                 self.t("文件", "Files"),
                 self.shortcut_tip("e", self.t("浏览文件", "Explorer")),
             ),
             Panel::Git => (
-                BRANCH,
-                if self.prefs.light { 0x996400 } else { 0xf1b353 },
+                symbols::GIT,
                 "Git",
                 self.shortcut_tip("g", self.t("Git 变更", "Git changes")),
             ),
             Panel::Providers => (
-                TRANSFER,
-                if self.prefs.light { 0x6040bc } else { 0xb09afd },
+                symbols::PROVIDERS,
                 self.t("供应商", "Providers"),
                 self.shortcut_tip("p", self.t("切换供应商", "Providers")),
             ),
         };
-        let color = if !rail && crate::settings::contrast_ratio(p.bg, color) < 3. {
-            p.accent
-        } else {
-            color
-        };
+        let color = glyph.color(p);
         let active = self.page == Page::Desk
             && !self.prefs.workspace_layout.panel_hidden
             && (panel != Panel::Stats || self.preferences.side_view == SideView::Stats)
@@ -424,12 +340,7 @@ impl Workspace {
                 .border_color(gpui::rgba((color << 8) | 0x48))
             })
             .hover(move |s| s.bg(rgb(p.hover)))
-            .when(rail && !self.prefs.appearance.general.classic, |el| {
-                el.child(rail_panel(panel, self.prefs.light))
-            })
-            .when(!rail || self.prefs.appearance.general.classic, |el| {
-                el.child(icon(glyph, if rail { 17. } else { 15. }, color))
-            })
+            .child(p.symbol(glyph, if rail { 18. } else { 15. }))
             .when(show_label, |el| el.child(label))
             .tooltip(p.tip(hint))
             .on_click(cx.listener(move |ui, _, _, cx| {
@@ -558,11 +469,11 @@ impl Workspace {
             .child(body)
     }
 
-    pub fn tool_rail(&self, p: Theme, hidden: bool, cx: &Context<Self>) -> Div {
+    pub fn tool_rail(&self, p: Theme, hidden: bool, fullscreen: bool, cx: &Context<Self>) -> Div {
         let sidebar = &self.prefs.appearance.sidebar;
         let shortcuts = sidebar.shortcuts;
         let classic = self.prefs.appearance.general.classic;
-        let action = |id: &'static str, glyph: &'static str, tile: Div| {
+        let action = |id: &'static str, glyph| {
             row()
                 .id(id)
                 .size(px(32.))
@@ -571,11 +482,10 @@ impl Workspace {
                 .justify_center()
                 .cursor_pointer()
                 .hover(move |s| s.bg(rgb(p.hover)))
-                .when(classic, |el| el.child(icon(glyph, 16., p.sub)))
-                .when(!classic, |el| el.child(tile))
+                .child(p.symbol(glyph, 18.))
         };
-        let extra = |view: SideView, id, glyph, label: &'static str, color| {
-            action(id, glyph, rail_tile(glyph, color, color))
+        let extra = |view: SideView, id, glyph, label: &'static str| {
+            action(id, glyph)
                 .tooltip(p.tip(label))
                 .when(
                     self.is_stats_open() && self.preferences.side_view == view,
@@ -583,18 +493,10 @@ impl Workspace {
                 )
                 .on_click(cx.listener(move |ui, _, _, cx| ui.show_side_view(view, cx)))
         };
-        let fullscreen = "M3 10V4h6M15 4h6v6M21 14v6h-6M9 20H3v-6";
-        let clock = "M12 3a9 9 0 1 1 0 18 9 9 0 1 1 0-18 M12 7v5l4 2";
         let show_tasks = sidebar.extra[2] || self.tabs.iter().any(|tab| tab.parked);
         let tasks = || {
             let count = self.background_tasks().count();
-            let tile = col()
-                .size(px(18.))
-                .relative()
-                .child(filled_icon("M1 13l11 6 11-6v4l-11 6-11-6z", 18., 0x8e4766).absolute())
-                .child(filled_icon("M1 8l11 6 11-6v4l-11 6-11-6z", 18., 0xc36b88).absolute())
-                .child(filled_icon("M1 7L12 1L23 7L12 13Z", 18., 0xf29abb).absolute());
-            action("rail-tasks", LAYERS, tile)
+            action("rail-tasks", symbols::LAYERS)
                 .relative()
                 .tooltip(p.tip(self.t("后台任务", "Background tasks")))
                 .when(count > 0, |e| {
@@ -636,46 +538,44 @@ impl Workspace {
                 .py(px(8.))
                 .gap(px(6.))
                 .child(
-                    action(
-                        "rail-shell",
-                        ADD,
-                        rail_tile("M12 5v14M5 12h14", 0x68e4a5, 0x21be75),
-                    )
-                    .tooltip(p.tip(self.shortcut_tip(
-                        "t",
-                        self.t(
-                            "新建终端 · 右键选择类型",
-                            "New terminal · Right-click for types",
-                        ),
-                    )))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(|ui, e: &MouseDownEvent, _, cx| ui.launch_menu(e.position, cx)),
-                    )
-                    .on_click(cx.listener(|ui, _, _, cx| ui.new_shell(cx))),
+                    action("rail-shell", symbols::NEW)
+                        .tooltip(p.tip(self.shortcut_tip(
+                            "t",
+                            self.t(
+                                "新建终端 · 右键选择类型",
+                                "New terminal · Right-click for types",
+                            ),
+                        )))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(|ui, e: &MouseDownEvent, _, cx| {
+                                ui.launch_menu(e.position, cx)
+                            }),
+                        )
+                        .on_click(cx.listener(|ui, _, _, cx| ui.new_shell(cx))),
                 )
                 .when(shortcuts[0], |e| {
                     e.child(
-                        action(
-                            "rail-templates",
-                            COMMAND,
-                            rail_tile(COMMAND, 0xeaa7d8, 0xba62b6),
-                        )
-                        .tooltip(p.tip(
-                            self.shortcut_tip("templates", self.t("命令模板", "Command templates")),
-                        ))
-                        .on_click(cx.listener(|ui, _, _, cx| {
-                            ui.navigate(Page::Settings, cx);
-                            ui.section = crate::settings::Section::Templates;
-                        })),
+                        action("rail-templates", symbols::TEMPLATE.classic(COMMAND))
+                            .tooltip(p.tip(self.shortcut_tip(
+                                "templates",
+                                self.t("命令模板", "Command templates"),
+                            )))
+                            .on_click(cx.listener(|ui, _, _, cx| {
+                                ui.navigate(Page::Settings, cx);
+                                ui.section = crate::settings::Section::Templates;
+                            })),
                     )
                 })
                 .when(shortcuts[1], |e| {
                     e.child(
                         action(
                             "rail-fullscreen",
-                            fullscreen,
-                            rail_tile(fullscreen, 0x90baff, 0x477def),
+                            if fullscreen {
+                                symbols::EXIT
+                            } else {
+                                symbols::FULL
+                            },
                         )
                         .tooltip(p.tip(
                             self.shortcut_tip(
@@ -688,31 +588,24 @@ impl Workspace {
                 })
                 .when(shortcuts[2], |e| {
                     e.child(
-                        action(
-                            "rail-sessions",
-                            clock,
-                            row()
-                                .size(px(14.))
-                                .rounded_full()
-                                .justify_center()
-                                .bg(sheen(0xfbe28b, 0xe8b335))
-                                .child(bold_icon("M12 5v7l5 3", 13., 0xffffff)),
-                        )
-                        .tooltip(p.tip(
-                            self.shortcut_tip("sessions", self.t("历史会话", "Session history")),
-                        ))
-                        .on_click(
-                            cx.listener(|ui, _, _, cx| ui.open_sessions(ui.project_id(), cx)),
-                        ),
+                        action("rail-sessions", symbols::HISTORY)
+                            .tooltip(p.tip(
+                                self.shortcut_tip(
+                                    "sessions",
+                                    self.t("历史会话", "Session history"),
+                                ),
+                            ))
+                            .on_click(
+                                cx.listener(|ui, _, _, cx| ui.open_sessions(ui.project_id(), cx)),
+                            ),
                     )
                 })
                 .when(sidebar.extra[0], |e| {
                     e.child(extra(
                         SideView::Timeline,
                         "rail-timeline",
-                        "M3 6h18M3 12h12M3 18h7M17 13l5 4-5 4z",
+                        symbols::REPLAY,
                         self.t("时间轴", "Timeline"),
-                        0x9b85dd,
                     ))
                 })
                 .when(hidden, |el| {
@@ -739,9 +632,8 @@ impl Workspace {
                     e.child(extra(
                         SideView::Resources,
                         "rail-resources",
-                        "M2 12h5l3-8 4 16 3-8h5",
+                        symbols::CPU,
                         self.t("系统资源监控", "System resources"),
-                        0x46bca6,
                     ))
                 })
                 .child(div().flex_1())

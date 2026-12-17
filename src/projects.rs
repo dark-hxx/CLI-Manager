@@ -392,6 +392,63 @@ impl Workspace {
         )
     }
 
+    fn icon_choices(&self, id: u64, theme: Theme, cx: &Context<Self>) -> gpui::Div {
+        let current = self
+            .prefs
+            .folder(id)
+            .and_then(|item| item.icon.as_deref())
+            .or_else(|| self.prefs.project(id).and_then(|item| item.icon.as_deref()));
+        let choices = crate::artwork::NODE_ICONS
+            .iter()
+            .map(|entry| Some(entry.0))
+            .chain([None]);
+        row()
+            .flex_wrap()
+            .justify_center()
+            .gap(px(3.))
+            .p(px(4.))
+            .bg(rgb(theme.bg))
+            .rounded_md()
+            .children(choices.enumerate().map(|(index, key)| {
+                let label = match key {
+                    Some("brand-feishu") => self.t("飞书", "Feishu"),
+                    Some("brand-bilibili") => self.t("哔哩哔哩", "Bilibili"),
+                    Some("brand-xiaohongshu") => self.t("小红书", "Xiaohongshu"),
+                    Some(name) => name,
+                    None => self.t("默认图标", "Default icon"),
+                };
+                row()
+                    .id(("node-icon", index))
+                    .h(px(26.))
+                    .px(px(4.))
+                    .rounded_md()
+                    .cursor_pointer()
+                    .border_1()
+                    .border_color(rgb(if current == key {
+                        theme.accent
+                    } else {
+                        theme.bg
+                    }))
+                    .hover(move |style| style.bg(rgb(theme.hover)))
+                    .tooltip(theme.tip(label))
+                    .child(if key.is_some() {
+                        crate::tree::node_icon(false, None, key, None, theme)
+                    } else {
+                        text(label, 11., theme.sub)
+                    })
+                    .on_click(cx.listener(move |ui, _, _, cx| {
+                        if let Some(folder) = ui.prefs.folder_mut(id) {
+                            folder.icon = key.map(str::to_owned);
+                        } else if let Some(project) = ui.prefs.project_mut(id) {
+                            project.icon = key.map(str::to_owned);
+                        }
+                        ui.menu = None;
+                        ui.save();
+                        cx.notify();
+                    }))
+            }))
+    }
+
     fn color_choices(
         &self,
         id: u64,
@@ -667,7 +724,7 @@ impl Workspace {
                                     ui.project_action(id, action, cx)
                                 }))
                         })
-                        .child(icon(glyph, 14., hue))
+                        .child(p.home(glyph, 14., hue))
                         .child(
                             text(caption, 13., if destructive { p.red } else { p.sub })
                                 .flex_1()
@@ -679,6 +736,7 @@ impl Workspace {
                 )
                 .when(action == Action::Appearance && menu.colors, |e| {
                     e.child(self.color_choices(id, mark, p, cx))
+                        .child(self.icon_choices(id, p, cx))
                 })
         });
         let list = col()

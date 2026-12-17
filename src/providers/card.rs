@@ -1,7 +1,7 @@
 use super::*;
 use crate::{model::Language, pricing::icons::vendor_mark, provider::Readiness};
 
-const BOX: &str = "M12 2 3 7v10l9 5 9-5V7z M3 7l9 5 9-5 M12 12v10 M7.5 4.5l9 5";
+const BOX: &str = "Package";
 
 fn summary(item: &Provider, common: &str, lang: Language) -> String {
     let Some(managed) = &item.managed else {
@@ -68,7 +68,7 @@ impl Workspace {
             .bg(rgb(p.rail))
             .border_1()
             .border_color(rgb(p.line))
-            .child(glyph.unwrap_or_else(|| icon(BOX, 16., p.muted)))
+            .child(glyph.unwrap_or_else(|| icon(BOX, 16., p.muted).into_any_element()))
     }
 
     pub(super) fn provider_card(
@@ -88,7 +88,7 @@ impl Workspace {
             .h_full()
             .justify_center()
             .flex_none()
-            .child(bold_icon(GRIP, 15., p.muted))
+            .child(icon(GRIP, 15., p.muted))
             .when(handle.is_none(), |el| el.opacity(0.4))
             .when_some(handle, |el, index| {
                 let drag = ProviderDrag {

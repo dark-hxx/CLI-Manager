@@ -130,7 +130,7 @@ impl Workspace {
     pub(super) fn agy_editor(&self, p: Theme, cx: &Context<Self>) -> Div {
         let layout = &self.prefs.appearance.agy;
         let code = layout.encode();
-        let sample = json!({"model":{"display_name":"Gemini"},"cwd":"~/FarDock","agent_state":"Working","context_window":{"used_percentage":32,"total_input_tokens":1250,"total_output_tokens":810}});
+        let sample = json!({"model":{"display_name":"Gemini"},"cwd":"~/CLI-Manager","agent_state":"Working","context_window":{"used_percentage":32,"total_input_tokens":1250,"total_output_tokens":810}});
         let query = self.preferences.status_search.query.trim().to_lowercase();
         let names = [
             self.t("原生", "Native"),
@@ -237,11 +237,7 @@ impl Workspace {
                                     };
                                     p.icon_button(
                                         (if up { "agy-up" } else { "agy-down" }, id),
-                                        if up {
-                                            "M12 20V4M5 11l7-7 7 7"
-                                        } else {
-                                            "M12 4v16M5 13l7 7 7-7"
-                                        },
+                                        if up { "ArrowUp" } else { "ArrowDown" },
                                     )
                                     .when(to.is_none(), |e| e.opacity(0.3))
                                     .when_some(to, |e, to| {

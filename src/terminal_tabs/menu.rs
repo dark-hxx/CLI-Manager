@@ -275,7 +275,7 @@ impl Workspace {
                                         ui.run_tab_action(action, cx)
                                     }))
                             })
-                            .child(icon(
+                            .child(p.home(
                                 entry.glyph,
                                 14.,
                                 if action == Action::Close {
@@ -286,7 +286,7 @@ impl Workspace {
                             ))
                             .child(text(entry.label, 13., ink).flex_1().truncate())
                             .when(matches!(action, Action::Split(_)), |el| {
-                                el.child(icon(CHEVRON, 12., p.muted))
+                                el.child(p.symbol(symbols::RIGHT_ARROW, 12.))
                             }),
                     )
             }));

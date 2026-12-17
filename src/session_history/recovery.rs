@@ -361,7 +361,7 @@ impl Workspace {
             return;
         };
         self.picking = true;
-        let rx = cx.prompt_for_new_path(Path::new(""), Some("FarDock-manifest.json"));
+        let rx = cx.prompt_for_new_path(Path::new(""), Some("CLI-Manager-manifest.json"));
         cx.spawn(async move |this, cx| {
             let chosen = rx.await;
             let _ = this.update(cx, |ui, cx| {
@@ -498,8 +498,8 @@ impl Workspace {
                     })
                     .when(state.busy(), |b| b.opacity(0.45)),
             );
-        let description=self.t("历史会话安全备份保存在 FarDock 数据目录的 backups 子目录。默认保留 7 天或 1 GiB，只清理已恢复且原件内容一致的副本。未恢复、执行中及异常备份受保护。",
-            "Session backups are stored in the FarDock data folder under backups. After 7 days or above 1 GiB, only restored, identical copies are removed. Pending, incomplete and unrecovered backups are protected.");
+        let description=self.t("历史会话安全备份保存在 CLI-Manager 数据目录的 backups 子目录。默认保留 7 天或 1 GiB，只清理已恢复且原件内容一致的副本。未恢复、执行中及异常备份受保护。",
+            "Session backups are stored in the CLI-Manager data folder under backups. After 7 days or above 1 GiB, only restored, identical copies are removed. Pending, incomplete and unrecovered backups are protected.");
         let mut panel = col()
             .gap(px(7.))
             .flex_none()

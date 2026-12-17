@@ -54,7 +54,7 @@ pub(super) fn create(dir: PathBuf, prefs: &Settings) -> Result<PathBuf, Issue> {
     }
     let now = jiff::Zoned::now();
     let file = dir.join(format!(
-        "FarDock-{}.fardock",
+        "CLI-Manager-{}.fardock",
         now.strftime("%Y%m%d-%H%M%S-%6f")
     ));
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;

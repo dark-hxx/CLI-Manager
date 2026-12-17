@@ -367,7 +367,7 @@ impl Workspace {
             .bg(rgb(p.bg))
             .justify_between()
             .child(text(caption, 13., p.text).min_w_0().flex_1().truncate())
-            .child(icon("M8 9l4-4 4 4M8 15l4 4 4-4", 13., p.muted))
+            .child(icon("ChevronsUpDown", 13., p.muted))
             .when(open, |el| el.border_color(rgb(p.accent)))
             .on_mouse_down(
                 MouseButton::Left,
@@ -575,7 +575,7 @@ impl Workspace {
                 .cursor_pointer()
                 .justify_center()
                 .hover(move |s| s.bg(rgb(p.hover)))
-                .child(icon(if plus { "M6 15l6-6 6 6" } else { DOWN }, 11., p.sub))
+                .child(icon(if plus { "ChevronUp" } else { DOWN }, 11., p.sub))
                 .on_click(cx.listener(move |ui, _, _, cx| {
                     ui.set_font_size(mono, if plus { value + 1 } else { value - 1 }, cx)
                 }))

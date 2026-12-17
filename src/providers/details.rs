@@ -103,8 +103,8 @@ impl Workspace {
             };
             return content.child(field(label, &item.target, p)).child(text(
                 self.t(
-                    "这是已有配置的引用。配置由 CLI 读取，FarDock 不加载其中的内容。",
-                    "This is a reference. The CLI reads it; FarDock does not inspect its contents.",
+                    "这是已有配置的引用。配置由 CLI 读取，CLI-Manager 不加载其中的内容。",
+                    "This is a reference. The CLI reads it; CLI-Manager does not inspect its contents.",
                 ),
                 13.,
                 p.muted,

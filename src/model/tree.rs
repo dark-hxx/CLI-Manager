@@ -112,6 +112,7 @@ impl Settings {
             name: name.into(),
             parent,
             collapsed: false,
+            icon: None,
             color: None,
         });
         self.order.push(id);
@@ -334,6 +335,7 @@ impl Settings {
                         name: name.into(),
                         parent: project.parent,
                         collapsed: old.collapsed.contains(&path),
+                        icon: None,
                         color: None,
                     });
                     by_name.insert(key, id);
@@ -414,6 +416,35 @@ mod tests {
         assert_eq!(reopened.create_folder("new".into(), None)?, 47);
         reopened.save(&file)?;
         assert_eq!(fs::read(&backup)?, raw);
+        Ok(())
+    }
+
+    #[test]
+    fn node_icons_roundtrip_without_changing_the_launch_tool() -> Result<()> {
+        let mut state = Settings::default();
+        let folder = state.create_folder("团队".into(), None)?;
+        let project = state.select(std::env::current_dir()?);
+        let previous = serde_json::to_vec(&state)?;
+        let mut state = Settings::from_bytes(&previous)?;
+        assert!(state.project(project).unwrap().icon.is_none());
+        assert!(state.folder(folder).unwrap().icon.is_none());
+        state.folder_mut(folder).unwrap().icon = Some("brand-feishu".into());
+        let item = state.project_mut(project).unwrap();
+        item.tool = Some(Tool::Codex);
+        item.icon = Some("crush".into());
+        let mut restored = Settings::from_bytes(&serde_json::to_vec(&state)?)?;
+        let group = restored.folder(folder).unwrap();
+        assert_eq!(group.icon.as_deref(), Some("brand-feishu"));
+        let item = restored.project(project).unwrap();
+        assert_eq!(item.icon.as_deref(), Some("crush"));
+        assert_eq!(item.default_app(), Some(Tool::Codex));
+        restored.project_mut(project).unwrap().icon = None;
+        let reset = Settings::from_bytes(&serde_json::to_vec(&restored)?)?;
+        assert!(reset.project(project).unwrap().icon.is_none());
+        assert_eq!(
+            reset.project(project).unwrap().default_app(),
+            Some(Tool::Codex)
+        );
         Ok(())
     }
 

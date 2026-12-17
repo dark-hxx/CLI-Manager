@@ -4,7 +4,7 @@ use crate::style::*;
 use gpui::{Div, DragMoveEvent, Render, Window, anchored, point, prelude::*, px, rgb};
 use std::{collections::BTreeSet, path::PathBuf};
 
-const GRIP: &str = "M8 5h.1 M16 5h.1 M8 12h.1 M16 12h.1 M8 19h.1 M16 19h.1";
+const GRIP: &str = "GripVertical";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Item {
@@ -130,7 +130,7 @@ impl Render for Drag {
                     .border_1()
                     .border_color(rgb(p.accent))
                     .bg(rgb(p.panel))
-                    .child(bold_icon(GRIP, 16., p.muted))
+                    .child(icon(GRIP, 16., p.muted))
                     .child(
                         text(self.item.title(), 13., p.text)
                             .max_w(px(205.))
@@ -204,11 +204,7 @@ impl Workspace {
             .h(px(30.))
             .justify_center()
             .rounded_md()
-            .child(bold_icon(
-                GRIP,
-                17.,
-                if active { p.accent } else { p.muted },
-            ))
+            .child(icon(GRIP, 17., if active { p.accent } else { p.muted }))
             .when(count < 2, |el| el.opacity(0.3))
             .when(count > 1, |el| {
                 el.cursor(gpui::CursorStyle::OpenHand)

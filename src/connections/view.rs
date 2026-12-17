@@ -2,7 +2,7 @@ use super::{Connections, HOST_LIMIT, Host, Language, Proxy, Tool};
 use crate::{
     find::Line,
     settings::Section,
-    style::{ADD, CHECK, FOLDER, PEN, TERMINAL, TRASH, Theme, col, icon, row, text},
+    style::{ADD, CHECK, FOLDER, PEN, TRASH, Theme, col, icon, row, symbols, text},
     workspace::{Page, Workspace},
 };
 use gpui::{ClipboardItem, Div, FontWeight, Keystroke, prelude::*, px, rgb};
@@ -575,7 +575,7 @@ impl Workspace {
                     .bg(rgb(p.panel))
                     .border_1()
                     .border_color(rgb(p.line))
-                    .child(icon(TERMINAL, 16., p.sub))
+                    .child(p.symbol(symbols::SERVER, 16.))
                     .child(
                         col()
                             .flex_1()

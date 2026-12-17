@@ -29,7 +29,7 @@ impl Workspace {
                 row()
                     .gap(px(8.))
                     .flex_none()
-                    .child(line(r"D:\projects\FarDock", ansi[4]))
+                    .child(line(r"D:\projects\CLI-Manager", ansi[4]))
                     .child(line("(main)", ansi[5])),
             )
             .child(line("❯ cargo test --locked", palette.foreground))
@@ -119,7 +119,7 @@ impl Workspace {
                             .flex_none()
                             .bg(gpui::rgba(0x88888818))
                             .child(icon(TERMINAL, 15., palette.foreground))
-                            .child(text("FarDock", 12., palette.foreground).flex_1())
+                            .child(text("CLI-Manager", 12., palette.foreground).flex_1())
                             .child(
                                 text(
                                     self.prefs.tool_label(self.prefs.shell).to_owned(),

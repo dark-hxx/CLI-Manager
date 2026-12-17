@@ -203,7 +203,7 @@ impl Workspace {
             .shadow_md()
             .hover(move |s| s.bg(rgb(crate::settings::mix(bg, fg, 10))))
             .cursor_pointer()
-            .child(icon("M12 4v16 M5 13l7 7 7-7", 14., fg))
+            .child(icon("ArrowDown", 14., fg))
             .tooltip(p.tip(self.t("跳转到底部", "Scroll to bottom")))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(cx.listener(move |ui, _, _, cx| ui.seek_terminal(id, 1., cx)));

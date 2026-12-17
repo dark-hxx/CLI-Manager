@@ -200,8 +200,8 @@ impl Plan {
                 ui.t("移除子代理 Hook？", "Remove subagent hooks?"),
                 ui.t("移除", "Remove"),
                 ui.t(
-                    "已找到完整配置。仅移除这份 FarDock 的三个事件组。",
-                    "All three groups found. Only this FarDock executable’s groups will be removed.",
+                    "已找到完整配置。仅移除这份 CLI-Manager 的三个事件组。",
+                    "All three groups found. Only this CLI-Manager executable’s groups will be removed.",
                 ),
             )
         } else {
@@ -209,8 +209,8 @@ impl Plan {
                 ui.t("安装子代理 Hook？", "Install subagent hooks?"),
                 ui.t("安装", "Install"),
                 ui.t(
-                    "合并三个事件。此用户的 CLI 会调用当前 FarDock；不替你启用或信任 Hook。",
-                    "Merge three events. Your CLI will invoke this FarDock executable. Enable and review trust separately.",
+                    "合并三个事件。此用户的 CLI 会调用当前 CLI-Manager；不替你启用或信任 Hook。",
+                    "Merge three events. Your CLI will invoke this CLI-Manager executable. Enable and review trust separately.",
                 ),
             )
         };
@@ -256,8 +256,8 @@ impl Workspace {
                 "Select a native local history folder; links are unsupported.",
             ),
             Issue::Changed => self.t(
-                "发现不同的 FarDock 配置或文件已变化，请复核",
-                "Different FarDock hooks or the file changed. Review manually.",
+                "发现不同的 CLI-Manager 配置或文件已变化，请复核",
+                "Different CLI-Manager hooks or the file changed. Review manually.",
             ),
             Issue::Incomplete => self.t(
                 "写回校验失败，请检查配置文件与同目录备份",
@@ -378,7 +378,7 @@ impl Workspace {
                     Ok(true) => ui.show(
                         ui.t(
                             "已移除所选 Hook，请重开 CLI",
-                            "FarDock hooks removed. Restart the CLI.",
+                            "CLI-Manager hooks removed. Restart the CLI.",
                         ),
                         cx,
                     ),
@@ -403,13 +403,22 @@ mod tests {
 
     #[test]
     fn scoped_merge_and_removal_preserve_existing_values_and_other_clients() -> anyhow::Result<()> {
-        let executable = std::env::current_dir()?.join("A B/远程工具/fardock.exe");
+        let executable = std::env::current_dir()?.join("A B/远程工具/cli-manager.exe");
         let other = executable.with_file_name("foreign.exe");
         let input=br#"{"env":{"id":12345678901234567890123456},"hooks":{"SubagentStart":[{"matcher":"Custom","hooks":[{"type":"command","command":"existing"}]}],"Stop":[]}}"#;
         let (remove, installed) = edit(input, &executable).unwrap();
         assert!(!remove);
         assert!(std::str::from_utf8(&installed)?.contains("12345678901234567890123456"));
         let config: Value = serde_json::from_slice(&installed)?;
+        assert!(
+            config["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+                .as_str()
+                .unwrap()
+                .contains("cli-manager.exe")
+        );
+        let legacy = executable.with_file_name("fardock.exe");
+        let (_, previous) = edit(input, &legacy).unwrap();
+        assert_eq!(edit(&previous, &executable).unwrap_err(), Issue::Changed);
         assert_eq!(
             config["hooks"]["SubagentStart"].as_array().unwrap().len(),
             2

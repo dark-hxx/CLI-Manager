@@ -643,6 +643,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "cli-manager"
+version = "1.5.4"
+dependencies = [
+ "alacritty_terminal",
+ "anyhow",
+ "async-channel",
+ "dirs",
+ "gpui",
+ "gpui_platform",
+ "ignore",
+ "image",
+ "jiff",
+ "percent-encoding",
+ "polling",
+ "raw-window-handle",
+ "regex-syntax",
+ "serde",
+ "serde_json",
+ "sha1",
+ "tempfile",
+ "toml 1.2.3+spec-1.1.0",
+ "toml_edit 0.25.17+spec-1.1.0",
+ "url",
+ "uuid",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+ "windows-sys 0.61.2",
+ "winresource",
+ "zeroize",
+]
+
+[[package]]
 name = "cmov"
 version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1130,38 +1162,6 @@ dependencies = [
  "rayon-core",
  "smallvec",
  "zune-inflate",
-]
-
-[[package]]
-name = "fardock"
-version = "1.3.6"
-dependencies = [
- "alacritty_terminal",
- "anyhow",
- "async-channel",
- "dirs",
- "gpui",
- "gpui_platform",
- "ignore",
- "image",
- "jiff",
- "percent-encoding",
- "polling",
- "raw-window-handle",
- "regex-syntax",
- "serde",
- "serde_json",
- "sha1",
- "tempfile",
- "toml 1.2.3+spec-1.1.0",
- "toml_edit 0.25.17+spec-1.1.0",
- "url",
- "uuid",
- "windows 0.62.2",
- "windows-core 0.62.2",
- "windows-sys 0.61.2",
- "winresource",
- "zeroize",
 ]
 
 [[package]]

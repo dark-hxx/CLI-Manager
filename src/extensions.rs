@@ -398,7 +398,7 @@ impl Workspace {
         }
         self.picking = true;
         let epoch = self.extensions.epoch;
-        let rx = cx.prompt_for_new_path(Path::new(""), Some("FarDock-MCP.json"));
+        let rx = cx.prompt_for_new_path(Path::new(""), Some("CLI-Manager-MCP.json"));
         cx.spawn(async move |this, cx| {
             let selected = rx.await;
             let _ = this.update(cx, |ui, cx| {
@@ -639,11 +639,7 @@ impl Workspace {
                     .h(px(32.))
                     .px(px(11.))
                     .text_size(px(13.))
-                    .child(icon(
-                        "M12 3v12 M6 10l6 6 6-6 M4 16v5h16v-5",
-                        15.,
-                        p.on_primary,
-                    ))
+                    .child(icon("Download", 15., p.on_primary))
                     .child(self.t("从 GitHub 安装", "Install from GitHub"))
                     .on_click(cx.listener(|ui, _, _, cx| ui.open_github_skills(cx))),
             );

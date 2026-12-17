@@ -310,7 +310,7 @@ impl Session {
             [
                 ("TERM", "xterm-256color"),
                 ("COLORTERM", "truecolor"),
-                ("TERM_PROGRAM", "FarDock"),
+                ("TERM_PROGRAM", "CLI-Manager"),
                 ("NoDefaultCurrentDirectoryInExePath", "1"),
             ]
             .map(|(k, v)| (k.to_string(), v.to_string())),

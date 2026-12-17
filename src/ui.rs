@@ -90,35 +90,11 @@ impl Workspace {
         } else {
             format!("Press {key} to create a terminal, or double-click a project in the sidebar.")
         };
-        let glyph = row()
-            .size(px(32.))
-            .justify_center()
-            .rounded(px(8.))
-            .border_2()
-            .border_color(rgb(0x535459))
-            .bg(sheen(0x45464b, 0x1c1c20))
-            .child(bold_icon("M5 5l9 7-9 7", 20., 0x40df62))
-            .child(
-                div()
-                    .w(px(10.))
-                    .h(px(3.))
-                    .ml(px(-7.))
-                    .mt(px(10.))
-                    .rounded_full()
-                    .bg(rgb(0xf3f5f7)),
-            );
-        let plate = row()
-            .size(px(78.))
-            .rounded(px(22.))
-            .justify_center()
-            .shadow_lg()
-            .border_1()
-            .border_color(gpui::rgba(0xffffff12))
-            .bg(sheen(0x1b1e22, 0x131519))
-            .when(self.prefs.appearance.general.classic, |el| {
-                el.child(icon(TERMINAL, 32., 0xd1d5db))
-            })
-            .when(!self.prefs.appearance.general.classic, |el| el.child(glyph));
+        let terminal = Theme {
+            bg: palette.background,
+            sub: palette.foreground,
+            ..p
+        };
         col()
             .flex_1()
             .min_h_0()
@@ -129,7 +105,7 @@ impl Workspace {
             .gap(px(9.))
             .bg(rgb(palette.background))
             .rounded_tl(px(9.))
-            .child(plate)
+            .child(terminal.symbol(symbols::TERMINAL, 36.))
             .child(
                 text(
                     self.t("无活跃终端", "No active terminal"),
@@ -317,7 +293,7 @@ impl Workspace {
                         .rounded_md()
                         .px(px(12.))
                         .hover(move |s| s.bg(rgb(p.hover)))
-                        .child(icon(TERMINAL, 19., p.accent))
+                        .child(p.symbol(symbols::TERMINAL, 19.))
                         .child(
                             col()
                                 .flex_1()
@@ -378,7 +354,7 @@ impl Workspace {
                         .items_center()
                         .justify_center()
                         .gap(px(17.))
-                        .child(icon(HISTORY, 36., p.muted))
+                        .child(p.symbol(symbols::HISTORY, 36.))
                         .child(text(
                             self.t("还没有启动记录", "No launches yet"),
                             16.,
@@ -450,10 +426,10 @@ impl Workspace {
                 self.t("放弃编辑并退出","Discard and quit"),
             ),
             Confirm::Quit => (
-                self.t("退出 FarDock？", "Quit FarDock?"),
+                self.t("退出 CLI-Manager？", "Quit CLI-Manager?"),
                 self.t(
-                    "退出将终止所有活动进程。选择「转入后台」只会最小化 FarDock，任务将继续运行。",
-                    "Quit stops all processes. Background minimizes FarDock and keeps tasks running.",
+                    "退出将终止所有活动进程。选择「转入后台」只会最小化 CLI-Manager，任务将继续运行。",
+                    "Quit stops all processes. Background minimizes CLI-Manager and keeps tasks running.",
                 ).to_owned(),
                 self.t("退出", "Quit"),
             ),
@@ -723,7 +699,9 @@ impl Render for Workspace {
                 el.child(self.divider(false, dock, p, cx))
                     .child(self.dock(tab, dock, cx))
             })
-            .when(show_tools, |el| el.child(self.tool_rail(p, side == 0., cx)));
+            .when(show_tools, |el| {
+                el.child(self.tool_rail(p, side == 0., window.is_fullscreen(), cx))
+            });
         let right = col()
             .min_w_0()
             .flex_1()

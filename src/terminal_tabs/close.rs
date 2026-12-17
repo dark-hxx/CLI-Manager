@@ -124,7 +124,7 @@ impl Workspace {
                     .bg(rgb(red))
                     .cursor_pointer()
                     .hover(|s| s.opacity(0.88))
-                    .child(bold_icon(CHECK, 12., 0xffffff))
+                    .child(icon(CHECK, 12., 0xffffff))
                     .child(text(self.t("关闭", "Close"), 11., 0xffffff).whitespace_nowrap())
                     .on_click(cx.listener(|ui, _, _, cx| ui.answer_tab_close(true, cx))),
             );

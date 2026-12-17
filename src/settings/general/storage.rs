@@ -76,7 +76,10 @@ impl Usage {
         {
             return Some(&mut self.automatic);
         }
-        let timestamp = name.strip_prefix("FarDock-")?.strip_suffix(".fardock")?;
+        let timestamp = name
+            .strip_prefix("CLI-Manager-")
+            .or_else(|| name.strip_prefix("FarDock-"))?
+            .strip_suffix(".fardock")?;
         (timestamp.len() == 22
             && timestamp.bytes().enumerate().all(|(i, b)| match i {
                 8 | 15 => b == b'-',
@@ -211,8 +214,8 @@ impl Workspace {
                     .child(text(byte_size(category.bytes), 12., p.text).font_weight(FontWeight::MEDIUM))
             })))
             .child(text(self.t(
-                "仅统计当前目录中按原名保存的 FarDock 配置与备份，不含子目录。",
-                "Only FarDock settings and backups with original filenames in this folder are counted.",
+                "仅统计当前目录中按原名保存的 CLI-Manager 配置与备份，不含子目录。",
+                "Only CLI-Manager settings and backups with original filenames in this folder are counted.",
             ), 12., p.muted))
             .when(usage.partial, |el| el.child(text(self.t(
                 "部分结果：目录超过 1,024 项，或部分文件无法读取。",
@@ -343,6 +346,17 @@ impl Workspace {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn manual_backup_names_accept_both_product_names() {
+        let mut usage = Usage::default();
+        for prefix in ["CLI-Manager", "FarDock"] {
+            let name = format!("{prefix}-20261217-013000-099009.fardock");
+            usage.category(&name).unwrap().files += 1;
+            assert!(usage.category(&format!("{prefix}-other.fardock")).is_none());
+        }
+        assert_eq!(usage.manual.files, 2);
+    }
 
     #[test]
     fn usage_only_counts_owned_names_in_the_top_directory() -> anyhow::Result<()> {

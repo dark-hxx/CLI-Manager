@@ -125,14 +125,14 @@ impl Workspace {
             add(
                 Ai,
                 self.t("复制 AI 路径", "Copy AI path").into(),
-                "M9 3l2 6 6 2-6 2-2 6-2-6-5-2 5-2Z M18 2v6 M15 5h6",
+                "Sparkles",
                 false,
                 true,
             );
             add(
                 Relative,
                 self.t("复制相对路径", "Copy relative path").into(),
-                "M9 15l6-6 M11 6l2-2a5 5 0 017 7l-3 3 M13 18l-2 2a5 5 0 01-7-7l3-3",
+                "Link2",
                 false,
                 true,
             );
@@ -201,12 +201,7 @@ impl Workspace {
             );
             for (cmd, zh, en, glyph) in [
                 (Copy, "复制选中项", "Copy selected", COPY),
-                (
-                    Cut,
-                    "剪切选中项",
-                    "Cut selected",
-                    "M8 8l12 12 M8 16L20 4 M9 6a3 3 0 11-6 0 3 3 0 016 0 M9 18a3 3 0 11-6 0 3 3 0 016 0",
-                ),
+                (Cut, "剪切选中项", "Cut selected", "Scissors"),
                 (Trash, "删除选中项", "Delete selected", TRASH),
             ] {
                 add(
@@ -224,7 +219,7 @@ impl Workspace {
         add(
             Reveal,
             self.t("打开所在文件夹", "Open containing folder").into(),
-            "M3 19V5h7l2 3h9v3 M3 19l3-8h16l-3 8Z",
+            "FolderOpen",
             root,
             true,
         );

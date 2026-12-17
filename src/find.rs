@@ -192,7 +192,7 @@ impl Workspace {
             .px(px(12.))
             .gap(px(8.))
             .bg(rgb(p.rail))
-            .child(icon(SEARCH, 16., p.accent))
+            .child(p.home(SEARCH, 16., p.accent))
             .child(field)
             .when(find.matched == Some(false), |el| {
                 el.child(
@@ -200,11 +200,15 @@ impl Workspace {
                 )
             })
             .child(
-                p.button("older", self.t("↑ 较早", "↑ Older"))
+                p.button("older", "")
+                    .child(icon("ArrowUp", 14., p.sub))
+                    .child(self.t("较早", "Older"))
                     .on_click(cx.listener(|ui, _, _, cx| ui.submit_find(false, cx))),
             )
             .child(
-                p.button("newer", self.t("↓ 较新", "↓ Newer"))
+                p.button("newer", "")
+                    .child(icon("ArrowDown", 14., p.sub))
+                    .child(self.t("较新", "Newer"))
                     .on_click(cx.listener(|ui, _, _, cx| ui.submit_find(true, cx))),
             )
             .child(

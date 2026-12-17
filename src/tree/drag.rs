@@ -6,6 +6,9 @@ use gpui::{Div, DragMoveEvent, Pixels, Point, Render, Window, prelude::*, px, rg
 pub(super) struct DragNode {
     pub id: u64,
     pub folder: bool,
+    pub icon: Option<String>,
+    pub color: Option<u32>,
+    pub tool: Option<crate::model::Tool>,
     pub name: String,
     pub theme: Theme,
 }
@@ -23,7 +26,13 @@ impl Render for DragNode {
             .border_color(rgb(p.accent))
             .bg(rgb(p.panel))
             .opacity(0.94)
-            .child(node_icon(self.folder, None, p))
+            .child(node_icon(
+                self.folder,
+                self.color,
+                self.icon.as_deref(),
+                self.tool,
+                p,
+            ))
             .child(text(&self.name, 13., p.text).max_w(px(177.)).truncate());
         // 避开光标所在的行，让目标名称和插入线始终可见。
         gpui::anchored()

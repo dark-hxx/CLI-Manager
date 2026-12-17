@@ -70,7 +70,7 @@ impl Sources {
                     "API Key · {}",
                     table["env_key"].as_str().unwrap_or_default()
                 ),
-                "FarDock",
+                "CLI-Manager",
             ),
         ];
         Ok(())

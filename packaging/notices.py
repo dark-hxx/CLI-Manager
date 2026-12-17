@@ -48,15 +48,18 @@ def main(destination, executable, version):
         "cargo", "metadata", "--locked", "--offline", "--format-version", "1",
         "--filter-platform", "x86_64-pc-windows-msvc",
     ]))
-    if not any(p["id"] in metadata["workspace_members"] and p["name"] == "fardock"
+    if executable.name != "cli-manager.exe":
+        raise ValueError("Expected cli-manager.exe from Cargo")
+    if not any(p["id"] in metadata["workspace_members"] and p["name"] == "cli-manager"
                and p["version"] == version for p in metadata["packages"]):
-        raise ValueError("Executable does not match FarDock package version")
+        raise ValueError("Executable does not match CLI-Manager package version")
     packages = [p for p in metadata["packages"] if p["id"] not in metadata["workspace_members"]]
     serde_dir = package_dir(next(p for p in packages if p["name"] == "serde"))
     standard = {kind: (serde_dir / f"LICENSE-{kind}").read_text(encoding="utf-8").strip()
                 for kind in ("APACHE", "MIT")}
     lines = [
-        "FarDock — Third-party notices",
+        "CLI-Manager — Third-party notices",
+        (Path(__file__).resolve().parents[1] / "assets" / "THIRD-PARTY.txt").read_text(encoding="utf-8"),
         "Windows x64 Rust dependencies, including build tools. Source archives are linked below.",
         "",
     ]

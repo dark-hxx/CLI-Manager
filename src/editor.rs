@@ -361,6 +361,7 @@ impl Workspace {
                 name: String::new(),
                 path: path.clone(),
                 parent: editor.parent,
+                icon: None,
                 color: None,
                 pinned: false,
                 tool: None,

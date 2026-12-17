@@ -218,7 +218,7 @@ impl CommitPlan {
             "update-ref",
             "--no-deref",
             "-m",
-            "FarDock local commit",
+            "CLI-Manager local commit",
             &branch,
             &hash,
             &old,

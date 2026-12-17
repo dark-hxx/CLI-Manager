@@ -114,7 +114,7 @@ mod native {
         // request、connection、session 按声明逆序释放，证书校验使用系统默认策略。
         unsafe {
             let session = Handle::new(WinHttpOpen(
-                w!("FarDock"),
+                w!("CLI-Manager"),
                 if public {
                     WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
                 } else {

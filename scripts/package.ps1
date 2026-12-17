@@ -1,4 +1,4 @@
-# Build only FarDock, then ship exactly the binary Cargo reported, even for a cache hit.
+# Build only CLI-Manager, then ship exactly the binary Cargo reported, even for a cache hit.
 param(
     [ValidateSet('dev', 'release')]
     [string]$Profile = 'release'
@@ -16,30 +16,33 @@ if (-not $nsis) { throw 'Install NSIS 3 and put makensis.exe on PATH.' }
 Push-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
 try {
     $timer = [Diagnostics.Stopwatch]::StartNew()
-    $exe = cargo build --locked --bin fardock --profile $Profile --message-format=json-render-diagnostics |
+    $binary = 'cli-manager'
+    $exe = cargo build --locked --bin $binary --profile $Profile --message-format=json-render-diagnostics |
         ForEach-Object {
             $artifact = $_ | ConvertFrom-Json
-            if ($artifact.reason -eq 'compiler-artifact' -and $artifact.target.name -eq 'fardock' -and $artifact.executable) {
+            if ($artifact.reason -eq 'compiler-artifact' -and $artifact.target.name -ceq $binary -and $artifact.executable) {
                 $artifact.executable
             }
         }
-    if ($LASTEXITCODE -ne 0 -or -not $exe) { throw 'Cargo did not produce the FarDock executable.' }
+    if ($LASTEXITCODE -ne 0 -or -not $exe) { throw 'Cargo did not produce the CLI-Manager executable.' }
     Write-Host ("Cargo: {0:n2}s" -f $timer.Elapsed.TotalSeconds)
     $timer.Restart()
     $version = (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion
-    if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Missing or invalid FarDock version resource.' }
+    if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Missing or invalid CLI-Manager version resource.' }
 
     $out = (New-Item -ItemType Directory -Force -Path 'target/dist').FullName
-    $name = "FarDock_${version}_x64"
+    $name = "CLI-Manager_${version}_x64"
+    $portableName = "CLI-Manager-V${version}-Windows-x64"
     $defines = @()
     $compression = 'Optimal'
     if ($Profile -eq 'dev') {
         $name += '-dev'
+        $portableName += '-dev'
         $defines += '/DDEV'
         $compression = 'Fastest'
     }
     $installer = Join-Path $out "$name-setup.exe"
-    $portable = Join-Path $out "$name-portable.zip"
+    $portable = Join-Path $out "$portableName-portable.zip"
     $notices = Join-Path (Split-Path -Parent $exe) 'THIRD-PARTY-NOTICES.txt'
     python -X utf8 packaging/notices.py $notices $exe $version
     if ($LASTEXITCODE -ne 0) { throw 'Could not verify payload or collect third-party licenses.' }

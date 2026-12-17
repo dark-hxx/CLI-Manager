@@ -12,7 +12,7 @@ use gpui::{
     Div, DragMoveEvent, FontWeight, Render, Window, anchored, point, prelude::*, px, rgb, rgba,
 };
 
-const GRIP: &str = "M8 5h.1 M16 5h.1 M8 12h.1 M16 12h.1 M8 19h.1 M16 19h.1";
+const GRIP: &str = "GripVertical";
 
 fn extra(id: usize) -> bool {
     matches!(id, 0..=5 | 9 | 10)
@@ -73,7 +73,7 @@ impl Render for InfoDrag {
                     .bg(rgb(p.panel))
                     .border_1()
                     .border_color(rgb(p.accent))
-                    .child(bold_icon(GRIP, 14., p.sub))
+                    .child(icon(GRIP, 14., p.sub))
                     .child(text(self.label, 13., p.text)),
             )
     }
@@ -124,7 +124,7 @@ impl Workspace {
                 ),
             ),
             16 => (
-                "M4 6a8 3 0 1 0 16 0a8 3 0 1 0-16 0 M4 6v12c0 4 16 4 16 0V6 M4 12c0 4 16 4 16 0",
+                "Database",
                 "$3.42",
                 self.t(
                     "按模型价格估算的今日花费（USD）。",
@@ -132,7 +132,7 @@ impl Workspace {
                 ),
             ),
             17 => (
-                STAR,
+                "brand/Claude/Color",
                 "Claude 8.1M",
                 self.t(
                     "今天 Claude Code 的 Token 总量。",
@@ -140,12 +140,12 @@ impl Workspace {
                 ),
             ),
             18 => (
-                "M5 7h14v12H5z M12 7V3 M9 12v2 M15 12v2 M2 11v4 M22 11v4",
+                "brand/OpenAI/Mono",
                 "Codex 4.3M",
                 self.t("今天 Codex 的 Token 总量。", "Today's Codex tokens."),
             ),
             19 => (
-                "M2 12h5l3-9 4 18 3-9h5",
+                "Activity",
                 "2",
                 self.t(
                     "通过任务 Hook 报告正在执行的 AI 会话。",
@@ -153,7 +153,7 @@ impl Workspace {
                 ),
             ),
             20 => (
-                "M4 17h16l-2-4V9a6 6 0 0 0-12 0v4z M10 20h4 M2 8l2-4 M20 4l2 4",
+                "BellRing",
                 "1",
                 self.t(
                     "等待权限确认的会话，点击信息栏跳转。需任务 Hook。",
@@ -185,12 +185,12 @@ impl Workspace {
                 APP,
                 "412 MB",
                 self.t(
-                    "FarDock 主进程物理工作集，点击优化内存，不清理终端。",
-                    "Click to trim the FarDock working set, excluding terminals.",
+                    "CLI-Manager 主进程物理工作集，点击优化内存，不清理终端。",
+                    "Click to trim the CLI-Manager working set, excluding terminals.",
                 ),
             ),
             22 => (
-                "M3 18a10 10 0 1 1 18 0 M12 14l5-6",
+                "Gauge",
                 "17%",
                 self.t(
                     "GPU 引擎占用率（仅 Windows）。",
@@ -198,7 +198,7 @@ impl Workspace {
                 ),
             ),
             23 => (
-                "M2 7l10-5 10 5-10 5z M2 12l10 5 10-5 M2 17l10 5 10-5",
+                "Layers",
                 "2.1 GB",
                 self.t(
                     "专用显存已用量（仅 Windows）。",
@@ -235,8 +235,8 @@ impl Workspace {
                 TERMINAL,
                 "",
                 self.t(
-                    "FarDock 工作台附加信息。",
-                    "Additional FarDock workspace information.",
+                    "CLI-Manager 工作台附加信息。",
+                    "Additional CLI-Manager workspace information.",
                 ),
             ),
         }
@@ -277,7 +277,7 @@ impl Workspace {
                     .flex_none()
                     .tooltip(p.tip(self.t("拖动排序", "Drag to reorder")))
                     .hover(move |s| s.bg(rgb(p.hover)))
-                    .child(bold_icon(GRIP, 16., p.muted))
+                    .child(icon(GRIP, 16., p.muted))
                     .on_drag(drag, |d, _, _, cx| cx.new(|_| d.clone()));
                 let arrow = |down: bool| {
                     let target = if down {
@@ -309,7 +309,7 @@ impl Workspace {
                 let (group, tint) = if resource(id) {
                     (self.t("系统", "System"), p.sub)
                 } else if extras {
-                    ("FarDock", p.sub)
+                    ("CLI-Manager", p.sub)
                 } else {
                     ("AI", violet)
                 };
@@ -334,7 +334,11 @@ impl Workspace {
                     })
                     .on_drop(cx.listener(move |ui, d: &InfoDrag, _, cx| ui.info_move(d.id, id, cx)))
                     .child(grip)
-                    .child(icon(glyph, 15., p.primary))
+                    .child(if glyph.starts_with("brand/") {
+                        crate::artwork::brand(glyph, 15., p.text)
+                    } else {
+                        p.home(glyph, 15., p.primary).into_any_element()
+                    })
                     .child(
                         col()
                             .min_w_0()

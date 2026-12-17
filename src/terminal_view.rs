@@ -6,8 +6,8 @@ use answers::Panel;
 pub(crate) use background::Backdrop;
 use gpui::{Context, Div, DragMoveEvent, Render, Window, div, prelude::*, px, relative, rgb};
 
-const EYE: &str = "M2 12Q12 -4 22 12Q12 28 2 12Z M15 12a3 3 0 1 1-6 0a3 3 0 1 1 6 0";
-const HIDE: &str = "M2 12Q12 -4 22 12Q12 28 2 12Z M3 3l18 18";
+const EYE: &str = "Eye";
+const HIDE: &str = "EyeOff";
 
 #[derive(Default)]
 pub(crate) struct Preview {

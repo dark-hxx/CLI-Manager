@@ -2,6 +2,8 @@
 
 ## 当前结论
 
+**2026-12-17 · TEMP / 应用标识（用户纠正）**：GPUI 分支的名称、Logo、内置图标和可执行文件名均要对齐 `master`，不能只改窗口文案。`ef10c4a7` 的 `src-tauri/tauri.conf.json` 产品名为 `CLI-Manager`，`src-tauri/Cargo.toml` 和 `scripts/package-portable.ps1` 对应 `cli-manager.exe`。默认图标是 `f845583b` 引入的 V7 纯符号；标题栏 PNG 和 EXE 图标分别取自 `WindowTitleBar.tsx` 与 Tauri 打包配置。GPUI 的[内嵌资源](../../assets/README.md)不依赖 Tauri。历史记录仍用 FarDock 区分版本。保留工作区、安装身份和原生 Hook 配置文件名；已写入的旧程序绝对路径不自动改写，见[切换版本](../../README.md)。
+
 **2026-12-16 · TEMP / 历史会话（HistoryWorkspace）**：用户补图确认，项目右键「会话历史」进入工作台，不是设置页或启动记录。对照 CLI-Manager 的 `useSidebarController`、`TerminalTabsView`、`HistoryWorkspace`、`HistoryListPane`、`SessionDetailPane`、`HistorySourceSettingsPage`，以及 7171b51c、844dd83e、8898d6e0、169190a6、3a32e9fb。项目 ID 负责定位目标及续聊绑定；读取按工作目录与 CLI 过滤，同目录不同配置可以看到同一份记录。原版「打开文件」未传 `open_file`，Windows 实际在资源管理器中选中文件。
 
 FarDock [工作台](../../src/session_history.rs)用独立 `Page::Sessions`，保留原终端；`Section::Sessions` 管本机来源、命名和还原，`Page::History` 仍是启动记录。原版 HistoryWorkspace.tsx 单删与批删均确认，Codex 仅沿明确子代理父链向下删除。参照 historyStore.ts 与 catalog.rs 区分重新进入、后台刷新和强制刷新；FarDock 用 10 秒内存复用与加密元数据缓存，不依赖原版 SQLite 目录。索引不是续聊或删除授权。Claude / Codex 与另外十种只读来源的边界见[清单](../../docs/功能清单.md)和[实测](../../verification.md)。

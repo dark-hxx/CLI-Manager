@@ -70,6 +70,7 @@ impl General {
     }
     pub fn theme(&self, light: bool) -> Theme {
         let mut p = self.base_theme(light);
+        p.classic = self.classic;
         if let Some(c) = self.color.filter(|&c| ratio(c, p.bg) >= MIN_APPLY_CONTRAST) {
             p.text = c;
         }

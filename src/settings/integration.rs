@@ -395,7 +395,7 @@ impl Workspace {
     }
     fn diagnostics(&self) -> String {
         format!(
-            "FarDock {} · {} / {} · GPUI / ConPTY\n{} · {} · {} · {}\n{} · {} · {}",
+            "CLI-Manager {} · {} / {} · GPUI / ConPTY\n{} · {} · {} · {}\n{} · {} · {}",
             env!("CARGO_PKG_VERSION"),
             std::env::consts::OS,
             std::env::consts::ARCH,

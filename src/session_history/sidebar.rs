@@ -511,8 +511,8 @@ impl Workspace {
                         })),
                 )
             });
-        let clock = "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0 M12 6v6l4 2";
-        let bubble = "M4 4h16v13H8l-4 4Z";
+        let clock = "Clock";
+        let bubble = "MessageSquare";
         card = card.child(heading).child(
             row()
                 .gap(px(5.))

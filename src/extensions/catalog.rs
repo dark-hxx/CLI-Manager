@@ -177,8 +177,8 @@ impl Workspace {
             Removal::Skill(dir) => dir.display().to_string(),
         };
         let description = self.t(
-            "只移除 FarDock 里的引用或定义。来源文件和已投放的项目文件不变。",
-            "Only the FarDock entry will be removed. Source and deployed files stay intact.",
+            "只移除 CLI-Manager 里的引用或定义。来源文件和已投放的项目文件不变。",
+            "Only the CLI-Manager entry will be removed. Source and deployed files stay intact.",
         );
         col()
             .flex_none()

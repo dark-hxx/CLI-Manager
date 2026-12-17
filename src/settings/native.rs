@@ -211,7 +211,7 @@ impl Workspace {
             _ => self.t("确认更新", "Update"),
         };
         let warning=self.t(
-            "将修改上述 CLI 配置，已有文件会在原目录备份，备份可能包含敏感数据。只在信任当前 FarDock 路径时确认；不会自动授信。",
+            "将修改上述 CLI 配置，已有文件会在原目录备份，备份可能包含敏感数据。只在信任当前 CLI-Manager 路径时确认；不会自动授信。",
             "Modifies this CLI file. Backups beside it may contain sensitive data. Only proceed if you trust this executable. No automatic trust.",
         );
         col().flex_none().gap(px(8.)).p(px(12.)).rounded_md().bg(rgb(p.bg))
@@ -351,7 +351,7 @@ impl Workspace {
                                     .child(text(hint, 12., p.muted)),
                             )
                             .child(p.badge(label))
-                            .child(icon(if open { "M6 15l6-6 6 6" } else { DOWN }, 14., p.sub))
+                            .child(icon(if open { "ChevronUp" } else { DOWN }, 14., p.sub))
                             .on_click(cx.listener(move |ui, _, _, cx| {
                                 if ui.provider_writable(cx) {
                                     ui.prefs.appearance.notifications.extra_open[i] ^= true;
@@ -571,7 +571,9 @@ impl Workspace {
                             }),
                     )
                     .child(
-                        p.button("status-save", self.t("＋ 保存方案", "+ Save profile"))
+                        p.button("status-save", "")
+                            .child(p.home(ADD, 14., p.sub))
+                            .child(self.t("保存方案", "Save profile"))
                             .on_click(cx.listener(|ui, _, _, cx| {
                                 if !ui.provider_writable(cx) {
                                     return;

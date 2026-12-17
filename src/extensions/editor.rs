@@ -6,7 +6,7 @@ use crate::{
     find::Line,
     model::Language,
     settings::Section,
-    style::{TRASH, Theme, col, row, text},
+    style::{ADD, TRASH, Theme, col, row, text},
     workspace::{Page, Workspace},
 };
 use gpui::{ClipboardItem, Div, FontWeight, Keystroke, prelude::*, px, rgb};
@@ -403,8 +403,8 @@ impl Workspace {
                 self.extensions.query = Default::default();
                 self.save_provider_change(
                     self.t(
-                        "已保存到 FarDock 本地清单",
-                        "Saved to the local FarDock manifest",
+                        "已保存到 CLI-Manager 本地清单",
+                        "Saved to the local CLI-Manager manifest",
                     )
                     .into(),
                     cx,
@@ -646,8 +646,8 @@ impl Workspace {
             .p(px(16.))
             .child(text(title, 15., p.text).font_weight(FontWeight::SEMIBOLD))
             .child(text(self.t(
-                "目标：FarDock 本地清单。不安装或执行命令，不修改 CLI 配置。",
-                "Target: FarDock local manifest. Nothing is installed or run. CLI settings stay unchanged.",
+                "目标：CLI-Manager 本地清单。不安装或执行命令，不修改 CLI 配置。",
+                "Target: CLI-Manager local manifest. Nothing is installed or run. CLI settings stay unchanged.",
             ), 12., p.sub));
         if let Some(json) = &editor.preview {
             panel = panel.child(mcp_json(json, p));
@@ -738,20 +738,19 @@ impl Workspace {
                         )
                         .when_some(rows, |el, args| {
                             el.child(
-                                p.button(
-                                    "mcp-argument-add",
-                                    self.t("+ 添加参数", "+ Add argument"),
-                                )
-                                .when(args.len() >= 64, |el| el.opacity(0.5).cursor_default())
-                                .when(args.len() < 64, |el| {
-                                    el.on_click(cx.listener(|ui, _, _, cx| {
-                                        if let Some(editor) = &mut ui.extensions.editor {
-                                            ui.preedit.clear();
-                                            editor.change_argument(None);
-                                            cx.notify();
-                                        }
-                                    }))
-                                }),
+                                p.button("mcp-argument-add", "")
+                                    .child(p.home(ADD, 14., p.sub))
+                                    .child(self.t("添加参数", "Add argument"))
+                                    .when(args.len() >= 64, |el| el.opacity(0.5).cursor_default())
+                                    .when(args.len() < 64, |el| {
+                                        el.on_click(cx.listener(|ui, _, _, cx| {
+                                            if let Some(editor) = &mut ui.extensions.editor {
+                                                ui.preedit.clear();
+                                                editor.change_argument(None);
+                                                cx.notify();
+                                            }
+                                        }))
+                                    }),
                             )
                         }),
                 );

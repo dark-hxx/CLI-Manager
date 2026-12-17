@@ -1,5 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod artwork;
 mod backup;
 mod connections;
 mod dock;
@@ -47,7 +48,8 @@ fn main() {
         subagents::bridge::handle();
         return;
     }
-    gpui_platform::application().run(move |cx: &mut App| {
+    let application = gpui_platform::application().with_assets(artwork::Artwork);
+    application.run(move |cx: &mut App| {
         let minimum = size(px(820.), px(540.));
         let mut initial_size = size(px(1180.), px(760.));
         if let Some(display) = cx.primary_display() {
@@ -61,7 +63,7 @@ fn main() {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(minimum),
             titlebar: Some(TitlebarOptions {
-                title: Some("FarDock".into()),
+                title: Some("CLI-Manager".into()),
                 appears_transparent: cfg!(windows),
                 ..Default::default()
             }),
@@ -72,7 +74,7 @@ fn main() {
         });
         cx.spawn(async move |cx| {
             if let Err(error) = opened.await {
-                eprintln!("FarDock: {error:#}");
+                eprintln!("CLI-Manager: {error:#}");
                 cx.update(|cx| cx.quit());
             }
         })

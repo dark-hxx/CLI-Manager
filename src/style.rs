@@ -1,3 +1,5 @@
+pub mod symbols;
+
 use gpui::{
     AnyView, App, Div, ElementId, FontWeight, Stateful, Svg, Window, div, prelude::*, px, rgb, svg,
 };
@@ -22,6 +24,7 @@ impl Render for Hint {
 
 #[derive(Copy, Clone)]
 pub struct Theme {
+    pub classic: bool,
     pub bg: u32,
     pub rail: u32,
     pub nav: u32,
@@ -55,6 +58,7 @@ impl Theme {
     pub fn new(light: bool) -> Self {
         if light {
             Self {
+                classic: false,
                 bg: 0xf8fafc,
                 rail: 0xeff3f7,
                 nav: 0xeff3f7,
@@ -74,6 +78,7 @@ impl Theme {
             }
         } else {
             Self {
+                classic: false,
                 bg: 0x1b1919,
                 rail: 0x231f1f,
                 nav: 0x1d1b1b,
@@ -136,7 +141,7 @@ impl Theme {
             .cursor_pointer()
             .flex_none()
             .hover(move |s| s.bg(rgb(self.hover)))
-            .child(icon(path, 16., self.sub))
+            .child(self.home(path, 16., self.sub))
     }
     pub fn badge(self, label: impl Into<String>) -> Div {
         div()
@@ -167,53 +172,47 @@ pub fn dot(color: u32) -> Div {
     div().size(px(7.)).rounded_full().flex_none().bg(rgb(color))
 }
 
-pub const GRID: &str = "M3 4h18v16H3z M3 9h18 M9 9v11";
-pub const HISTORY: &str = "M4 11a8 8 0 1 1 2 7 M4 5v6h6 M12 8v5l3 2";
-pub const REFRESH: &str = "M20 10a8 8 0 1 0 0 5 M20 4v6h-6";
-pub const LAYERS: &str = "M2 7l10-5 10 5-10 5z M2 12l10 5 10-5 M2 17l10 5 10-5";
-pub const FILE: &str = "M5 3h9l5 5v13H5z M14 3v6h5 M9 13h6 M9 17h4";
-pub const BACK: &str = "M10 5l-7 7 7 7 M3 12h17";
-pub const GEAR: &str = "M9 3h6l.5 2.5L18 7l2-.5 2 4-2 2v2l1.5 2-3 4-2.5-1-2 1-.5 2h-4l-.7-2.4-2-.9-2 1L2 16l2-2v-3l-1.5-2 2.5-4 2.3 1L9 5z M15.3 12a3.3 3.3 0 1 1-6.6 0 3.3 3.3 0 1 1 6.6 0";
-pub const FOLDER: &str =
-    "M2.5 6a2 2 0 0 1 2-2H10l2.5 3H20a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4.5a2 2 0 0 1-2-2z M3 10h18";
+pub const GRID: &str = "LayoutPanelLeft";
+pub const HISTORY: &str = "History";
+pub const REFRESH: &str = "RefreshCw";
+pub const LAYERS: &str = "Layers";
+pub const FILE: &str = "FileText";
+pub const BACK: &str = "ArrowLeft";
+pub const GEAR: &str = "Settings";
+pub const FOLDER: &str = "Folder";
 pub const NODE_COLORS: [u32; 8] = [
     0xe76860, 0xe39143, 0xd7ad38, 0x3cb37f, 0x28aaa9, 0x4794ed, 0x846fee, 0xc666bc,
 ];
-pub const PLAY: &str = "M7 4l12 8-12 8z";
-pub const STOP: &str = "M20 12a8 8 0 1 1-16 0 8 8 0 1 1 16 0M10 10h4v4h-4z";
-pub const PALETTE: &str =
-    "M21 11a9 9 0 1 0-9 10c2 0 2-2 1-3-2-3 0-4 3-4s5-1 5-3M6 12h1M8 8h1M12 6h1M16 9h1";
-pub const SLIDERS: &str =
-    "M3 6h4m4 0h10M3 12h10m4 0h4M3 18h5m4 0h9M7 4h4v4H7zM13 10h4v4h-4zM8 16h4v4H8z";
-pub const ADD: &str = "M5 12h14 M12 5v14";
-pub const TRANSFER: &str = "M3 7h17l-4-4 M21 17H4l4 4 M16 11l4-4 M8 13l-4 4";
-pub const CHEVRON: &str = "M9 6l6 6-6 6";
-pub const DOWN: &str = "M6 9l6 6 6-6";
-pub const PIN: &str = "M9 3h6l1 8 3 4H5l3-4 1-8 M12 15v6";
-pub const PEN: &str = "M4 16L16 4l4 4L8 20H4z M14 6l4 4";
-pub const MORE: &str = "M4 12h1 M11 12h1 M18 12h1";
-pub const SPLIT_DOWN: &str = "M3 5h18v14H3z M3 12h18";
-pub const EXTERNAL: &str = "M12 5H4v15h15v-8 M20 4l-11 11 M13 4h7v7";
-pub const TERMINAL: &str = "M4 6l6 6-6 6 M12 18h8";
-pub const ARROW: &str = "M4 12h16 M14 6l6 6-6 6";
-pub const SPLIT: &str = "M3 6q0-2 2-2h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2z M12 4v16";
-pub const CROSS: &str = "M6 6l12 12 M18 6L6 18";
-pub const BRANCH: &str = "M6 3v12 M9 18a3 3 0 1 1-6 0 3 3 0 1 1 6 0 M21 6a3 3 0 1 1-6 0 3 3 0 1 1 6 0 M18 9c0 7-9 3-11 6";
-pub const TRASH: &str = "M3 6h18 M9 6V3h6v3 M5 6l1.5 15h11L19 6 M10 10v7 M14 10v7";
-pub const COPY: &str = "M8 9h12v12H8z M4 15H3V3h12v2";
-pub const PASTE: &str = "M8 5H5v16h14V5h-3 M9 3h6v4H9z M9 12h6 M9 16h4";
-pub const SEARCH: &str = "M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0 M15 15l6 6";
-pub const CODE: &str = "M8 6l-6 6 6 6 M16 6l6 6-6 6 M14 3l-4 18";
-pub const STAR: &str = "M12 2v20 M2 12h20 M5 5l14 14 M5 19L19 5 M16 3L8 21 M3 8l18 8";
-pub const PANEL: &str = "M3 4h18v16H3z M9 4v16 M5.5 8h1 M5.5 11h1";
-pub const CHECK: &str = "M4 12l5 5L20 6";
-pub const MINUS: &str = "M5 12h14";
-pub const COMMAND: &str =
-    "M9 9H6a3 3 0 1 1 3-3v12a3 3 0 1 1-3-3h12a3 3 0 1 1-3 3V6a3 3 0 1 1 3 3H9";
-pub const GLOBE: &str =
-    "M2 12a10 10 0 1 1 20 0a10 10 0 1 1-20 0 M2 12h20 M12 2c-6 5-6 15 0 20 M12 2c6 5 6 15 0 20";
-pub const SUN: &str = "M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0 M12 2v2 M12 20v2 M2 12h2 M20 12h2 M5 5l1.5 1.5 M17.5 17.5L19 19 M5 19l1.5-1.5 M17.5 6.5L19 5";
-pub const MOON: &str = "M20.5 14a9 9 0 0 1-11-11A9 9 0 1 0 20.5 14z";
+pub const PLAY: &str = "Play";
+pub const STOP: &str = "CircleStop";
+pub const PALETTE: &str = "Palette";
+pub const SLIDERS: &str = "SlidersHorizontal";
+pub const ADD: &str = "Plus";
+pub const TRANSFER: &str = "ArrowLeftRight";
+pub const CHEVRON: &str = "ChevronRight";
+pub const DOWN: &str = "ChevronDown";
+pub const PIN: &str = "Pin";
+pub const PEN: &str = "Pencil";
+pub const MORE: &str = "Ellipsis";
+pub const SPLIT_DOWN: &str = "SquareSplitVertical";
+pub const EXTERNAL: &str = "ExternalLink";
+pub const TERMINAL: &str = "Terminal";
+pub const ARROW: &str = "ArrowRight";
+pub const SPLIT: &str = "SquareSplitHorizontal";
+pub const CROSS: &str = "X";
+pub const BRANCH: &str = "GitBranch";
+pub const TRASH: &str = "Trash2";
+pub const COPY: &str = "Copy";
+pub const PASTE: &str = "ClipboardPaste";
+pub const SEARCH: &str = "Search";
+pub const CODE: &str = "CodeXml";
+pub const PANEL: &str = "PanelLeft";
+pub const CHECK: &str = "Check";
+pub const MINUS: &str = "Minus";
+pub const COMMAND: &str = "Command";
+pub const GLOBE: &str = "Globe";
+pub const SUN: &str = "Sun";
+pub const MOON: &str = "Moon";
 
 pub fn darken(color: u32) -> u32 {
     (color & 0xfefefe) >> 1
@@ -226,46 +225,23 @@ pub fn sheen(top: u32, bottom: u32) -> gpui::Background {
     )
 }
 
-pub fn icon(path: &str, sz: f32, color: u32) -> Svg {
-    draw_icon(path, sz, color, "none", 1.8)
-}
-
-pub fn bold_icon(path: &str, sz: f32, color: u32) -> Svg {
-    draw_icon(path, sz, color, "none", 2.8)
-}
-
-pub fn filled_icon(path: &str, sz: f32, color: u32) -> Svg {
-    draw_icon(path, sz, color, "white", 1.8)
-}
-
-fn draw_icon(path: &str, sz: f32, color: u32, fill: &str, stroke: f32) -> Svg {
-    let data = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="{path}" stroke="white" stroke-width="{stroke}" stroke-linecap="round" stroke-linejoin="round" fill="{fill}"/></svg>"#
-    );
+pub fn icon(path: &str, size: f32, color: u32) -> Svg {
     svg()
-        .data(data.as_bytes())
-        .size(px(sz))
+        .path(path.to_owned())
+        .size(px(size))
         .flex_none()
         .text_color(rgb(color))
 }
-pub fn codex_mark(size: f32, color: u32) -> Svg {
-    svg()
-        .data(br##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24" viewBox="0 0 24 24">
-            <g fill="none" stroke="white" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round">
-                <path id="arc" d="M8.85 13.82V7.25L13.4 4.62A5.25 5.25 0 0 1 21.12 10.91"/>
-                <use xlink:href="#arc" transform="rotate(60 12 12)"/>
-                <use xlink:href="#arc" transform="rotate(120 12 12)"/>
-                <use xlink:href="#arc" transform="rotate(180 12 12)"/>
-                <use xlink:href="#arc" transform="rotate(240 12 12)"/>
-                <use xlink:href="#arc" transform="rotate(300 12 12)"/>
-            </g>
-        </svg>"##)
-        .size(px(size)).flex_none().text_color(rgb(color))
-}
 
-pub fn logo(sz: f32, color: u32) -> Svg {
-    svg().data(br#"<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48"><path fill="white" d="M5 32h39l-7 8H13zM23 4v24H6zM27 12v16h13z"/></svg>"#)
-        .size(px(sz)).text_color(rgb(color))
+pub fn logo(size: f32) -> gpui::Img {
+    crate::artwork::image(
+        if size <= 16. {
+            "app-32.png"
+        } else {
+            "app-128.png"
+        },
+        size,
+    )
 }
 
 // 在滚动区域外绘制，避免指示条随内容一起滚动或参与子项索引。

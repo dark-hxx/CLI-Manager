@@ -166,9 +166,9 @@ impl Workspace {
             .min_w_0()
             .child(icon(
                 if draft.is_some() {
-                    "M6 15l6-6 6 6"
+                    "ChevronUp"
                 } else {
-                    "M6 9l6 6 6-6"
+                    "ChevronDown"
                 },
                 16.,
                 p.muted,

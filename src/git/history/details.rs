@@ -24,7 +24,6 @@ impl Workspace {
         let log = self.git.history.as_ref()?;
         let entry = log.tree.rows.get(i)?;
         let base = row().h(px(27.)).w_full();
-        let amber = if self.prefs.light { 0x8c6500 } else { 0xecc957 };
         let indent = |depth: usize| px(9. + depth.min(7) as f32 * 12.);
         match entry {
             Entry::Group(..) => None,
@@ -47,7 +46,7 @@ impl Workspace {
                             .hover(move |s| s.bg(rgb(p.hover)))
                             .tooltip(p.tip(path.display().to_string()))
                             .child(icon(if closed { CHEVRON } else { DOWN }, 11., p.sub))
-                            .child(icon(FOLDER, 15., amber))
+                            .child(crate::artwork::folder(&label, !closed, 15.))
                             .child(text(label, 13., p.text).flex_1().min_w_0().truncate())
                             .child(text(count.to_string(), 11., p.muted))
                             .on_click(cx.listener(move |ui, _, _, cx| {
@@ -89,7 +88,7 @@ impl Workspace {
                             .hover(move |s| s.bg(rgb(p.hover)))
                             .tooltip(p.tip(path))
                             .child(text(file.mark, 12., hue).font_weight(FontWeight::BOLD))
-                            .child(icon(FILE, 12., p.muted))
+                            .child(crate::artwork::file(&label, 14.))
                             .child(text(label, 12.5, p.text).flex_1().min_w_0().truncate())
                             .when_some(stats, |el, (added, removed)| {
                                 el.child(text(format!("+{added}"), 12., p.green).flex_none())
@@ -140,7 +139,7 @@ impl Workspace {
                     row()
                         .gap(px(7.))
                         .child(icon(
-                            "M3 12h6M15 12h6M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0",
+                            "GitCommitHorizontal",
                             15.,
                             if self.prefs.light { 0x96720a } else { 0xeac957 },
                         ))

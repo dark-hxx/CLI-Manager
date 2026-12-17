@@ -27,9 +27,9 @@ pub(super) fn cli_icon(id: String, tool: Tool, enabled: bool, p: Theme) -> gpui:
         p.green
     };
     let symbol = if tool == Tool::Claude {
-        icon(STAR, 19., color)
+        icon("brand/Claude/Color", 19., color)
     } else {
-        codex_mark(19., color)
+        icon("brand/OpenAI/Mono", 19., color)
     };
     row()
         .id(id)
@@ -430,7 +430,7 @@ impl Workspace {
                 return panel
                     .child(text(
                         self.t(
-                            "FarDock 全部本地定义，不等于 CLI 已选择的服务。",
+                            "CLI-Manager 全部本地定义，不等于 CLI 已选择的服务。",
                             "All local definitions, independent of CLI selection.",
                         ),
                         13.,
