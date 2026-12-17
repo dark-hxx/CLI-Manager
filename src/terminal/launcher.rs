@@ -41,15 +41,22 @@ pub(super) fn shell_env(tool: Tool, vars: &mut HashMap<String, String>) -> Vec<&
         // Git for Windows 的登录脚本默认会跳回 HOME。
         vars.insert("CHERE_INVOKING".into(), "1".into());
     } else if tool == Tool::Wsl && !vars.is_empty() {
-        // 只通过 WSLENV 转交项目明确配置的键，不把环境值或 Windows 路径拼进 Shell 指令。
+        // ConPTY 的 Windows 环境块不允许大小写重复。由 WSLENV 将同一代理值传给 Linux 的两种名称。
         let previous = env::var("WSLENV").unwrap_or_default();
-        let mut names: Vec<_> = vars.keys().map(String::as_str).collect();
+        let mut names: Vec<_> = vars.keys().cloned().collect();
+        for proxy in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"] {
+            if vars.keys().any(|name| name.eq_ignore_ascii_case(proxy)) {
+                names.push(proxy.into());
+                names.push(proxy.to_ascii_lowercase());
+            }
+        }
         names.sort_unstable();
+        names.dedup();
         let inherited = previous.split(':').filter(|entry| {
             let key = entry.split('/').next().unwrap_or_default();
             !key.is_empty() && !vars.keys().any(|name| name.eq_ignore_ascii_case(key))
         });
-        names.extend(inherited);
+        names.extend(inherited.map(str::to_owned));
         vars.insert("WSLENV".into(), names.join(":"));
     }
     let mut aliases = Vec::new();
@@ -556,8 +563,11 @@ mod tests {
             shell_with_path(&project, tool, None, &[], &path)?;
         }
         let mut vars = HashMap::from([("DEMO".into(), "test value".into())]);
+        vars.insert("HTTP_PROXY".into(), "http://proxy.invalid:8080".into());
         shell_env(Tool::Wsl, &mut vars);
-        assert!(vars["WSLENV"].split(':').any(|e| e == "DEMO"));
+        for name in ["DEMO", "http_proxy", "HTTP_PROXY"] {
+            assert_eq!(vars["WSLENV"].split(':').filter(|e| *e == name).count(), 1);
+        }
         assert!(!vars["WSLENV"].contains("test value"));
         if cfg!(windows) {
             vars.insert("HTTP_PROXY".into(), "proxy".into());

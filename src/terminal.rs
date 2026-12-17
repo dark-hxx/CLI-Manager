@@ -22,7 +22,10 @@ use std::{
     },
 };
 
+mod edit;
 mod launcher;
+mod mouse;
+pub(crate) use mouse::Mouse;
 mod options;
 mod remote_proxy;
 pub(crate) mod startup;
@@ -157,6 +160,9 @@ impl EventListener for Bridge {
 }
 
 pub struct Session {
+    edit: std::cell::RefCell<edit::Input>,
+    pointer: mouse::Pointer,
+    pub(crate) codex_profile: Option<std::path::PathBuf>,
     pub(crate) id: uuid::Uuid,
     pub(crate) started: std::time::Instant,
     pub(crate) cwd: std::path::PathBuf,
@@ -291,7 +297,20 @@ impl Session {
         if let Some(channel) = runtime.agent_key
             && Tool::CLIS.contains(&tool)
         {
-            env.insert(crate::subagents::bridge::KEY.into(), channel);
+            let key = crate::subagents::bridge::KEY;
+            let wsl = env
+                .entry("WSLENV".into())
+                .or_insert_with(|| std::env::var("WSLENV").unwrap_or_default());
+            if !wsl.split(':').any(|v| v.split('/').next() == Some(key)) {
+                if !wsl.is_empty() {
+                    wsl.push(':');
+                }
+                wsl.push_str(key);
+            }
+            env.insert(key.into(), channel);
+        } else if Tool::CLIS.contains(&tool) {
+            // A disabled or failed managed bridge must not fall back to the external relay.
+            env.insert(crate::subagents::bridge::KEY.into(), "disabled".into());
         }
         // 和原版一致，配置启动命令的 CMD 允许 AutoRun 初始化 Conda 等环境。
         // 空白终端继续用 /D；命令正文不拼到进程参数。
@@ -311,7 +330,18 @@ impl Session {
         } else {
             launcher::shell(path, tool, plan.target.as_deref(), &args)?
         };
-        Self::start_with_snapshot(path, program, env, plan.snapshot, runtime.history)
+        let profile = plan
+            .target
+            .as_ref()
+            .filter(|_| tool == Tool::Codex)
+            .and_then(|name| {
+                crate::model::cli_home::config_dir(tool, runtime.home.as_deref())
+                    .map(|dir| dir.join(format!("{name}.config.toml")))
+            });
+        let (mut session, notices) =
+            Self::start_with_snapshot(path, program, env, plan.snapshot, runtime.history)?;
+        session.codex_profile = profile;
+        Ok((session, notices))
     }
 
     #[cfg(test)]
@@ -341,6 +371,9 @@ impl Session {
         history: usize,
         remote_proxy: Option<remote_proxy::Bootstrap>,
     ) -> Result<(Self, async_channel::Receiver<()>)> {
+        // 快照已写完。启动前关闭写句柄，否则 Windows 下 Hook 的只读检查会遇到共享冲突。
+        // 仅把清理路径交给 PTY 退出线程，启动失败时也会自动清理。
+        let snapshot = snapshot.map(tempfile::NamedTempFile::into_temp_path);
         env.extend(
             [
                 ("TERM", "xterm-256color"),
@@ -396,7 +429,10 @@ impl Session {
         });
         Ok((
             Self {
+                edit: Default::default(),
+                pointer: Default::default(),
                 id: uuid::Uuid::new_v4(),
+                codex_profile: None,
                 started: std::time::Instant::now(),
                 cwd: path.to_owned(),
                 term,
@@ -418,12 +454,19 @@ impl Session {
         *self.term.lock().mode()
     }
 
-    pub fn input(&self, bytes: Vec<u8>) -> bool {
+    pub(crate) fn release_key(&self, bytes: Vec<u8>) {
+        if !bytes.is_empty() && !self.done() {
+            let _ = self.tx.send(Msg::Input(bytes.into()));
+        }
+    }
+
+    pub fn input(&self, mut bytes: Vec<u8>) -> bool {
         if self.done() || bytes.is_empty() {
             return false;
         }
         {
             let mut term = self.term.lock();
+            self.edit.borrow_mut().prepare(&term, &mut bytes);
             term.selection = None;
             if term.grid().display_offset() != 0 {
                 term.scroll_display(Scroll::Bottom);
@@ -459,7 +502,11 @@ impl Session {
             .as_ref()
             .is_some_and(|s| !s.is_empty())
     }
+    pub(crate) fn end_input_selection(&self) {
+        self.edit.borrow_mut().end_selection();
+    }
     pub fn find(&self, query: &str, newer: bool, repeat: bool) -> bool {
+        self.end_input_selection();
         find_in_grid(&mut self.term.lock(), query, newer, repeat)
     }
 
@@ -470,13 +517,13 @@ impl Session {
             Column(col),
         );
         if let Some(kind) = start {
+            self.end_input_selection();
             term.selection = Some(Selection::new(kind, point, side));
         } else if let Some(sel) = &mut term.selection {
             sel.update(point, side);
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn text(&self) -> String {
         let term = self.term.lock();
         term.bounds_to_string(
@@ -537,6 +584,35 @@ impl Drop for Session {
 mod tests {
     use super::*;
     use alacritty_terminal::{event::VoidListener, vte::ansi::Processor};
+
+    #[cfg(windows)]
+    #[test]
+    fn running_pty_keeps_snapshot_readable_until_exit() -> Result<()> {
+        use std::io::Write;
+        use std::time::{Duration, Instant};
+        let dir = tempfile::tempdir()?;
+        let mut file = tempfile::Builder::new()
+            .suffix(".config.toml")
+            .tempfile_in(dir.path())?;
+        let path = file.path().to_owned();
+        let data = b"[features]\nhooks=true";
+        file.write_all(data)?;
+        file.flush()?;
+        let inspect = || crate::extensions::inspect_cli_config(&path);
+        assert_eq!(inspect(), Err(crate::extensions::ConfigIssue::Busy));
+        let shell = tty::Shell::new(system_program("cmd.exe"), vec!["/D".into(), "/Q".into()]);
+        let (session, _) =
+            Session::start_with_snapshot(dir.path(), shell, HashMap::new(), Some(file), 1000)?;
+        assert_eq!(inspect().unwrap().as_deref(), Some(data.as_slice()));
+        assert!(session.input(b"exit\r".to_vec()));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !session.done() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        assert!(session.done() && !path.exists());
+        Ok(())
+    }
+
     #[test]
     fn search_scrollback_wraps_and_treats_metacharacters_literally() {
         let size = Size {
@@ -779,7 +855,9 @@ mod tests {
             home: None,
             lang: Language::English,
             custom_shell: None,
-            connections: Default::default(),
+            connections: serde_json::from_str(
+                r#"{"global":{"Custom":{"url":"http://127.0.0.1:7788","bypass":""}}}"#,
+            )?,
             history: 100,
             status: None,
         };
@@ -792,7 +870,7 @@ mod tests {
             runtime,
         )?;
         let command = startup::input(
-            "echo hello && ^\r\n echo %FD_TEST_LAUNCH%>>result.txt",
+            "echo hello && ^\r\n echo %FD_TEST_LAUNCH% %HTTP_PROXY% >>result.txt",
             Tool::Cmd,
         )
         .unwrap();
@@ -806,7 +884,10 @@ mod tests {
             assert!(!session.done() && std::time::Instant::now() < deadline);
             std::thread::sleep(std::time::Duration::from_millis(40));
         }
-        assert_eq!(std::fs::read_to_string(path)?.trim(), "ready");
+        assert_eq!(
+            std::fs::read_to_string(path)?.trim(),
+            "ready http://127.0.0.1:7788"
+        );
         assert!(!session.done());
         Ok(())
     }

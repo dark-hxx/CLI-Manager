@@ -1,83 +1,81 @@
-//! 侧栏灯只反映本机 Hook 配置，不代表 CLI 已授权或正在运行。
+//! 呼吸灯沿用侧栏主题绿；悬停提示反映本机配置，不代表 CLI 已授权。
 use super::*;
+use crate::settings::HookStatus as Status;
 use gpui::{Animation, AnimationExt, rgba};
 use std::time::Duration;
 
-#[derive(Debug, PartialEq)]
-enum Status {
-    Missing,
-    Partial,
-    Installed,
-}
-
-fn status(results: impl Iterator<Item = bool>) -> Status {
-    let mut found = false;
-    let mut missing = false;
-    for installed in results {
-        found |= installed;
-        missing |= !installed;
+fn status(results: impl Iterator<Item = Status>) -> Status {
+    let mut installed = false;
+    let mut incomplete = false;
+    let mut pending = false;
+    for s in results {
+        match s {
+            Status::Checking => return Status::Checking,
+            Status::Missing => continue,
+            Status::Pending => pending = true,
+            Status::Partial => {
+                installed = true;
+                incomplete = true;
+            }
+            Status::Installed => installed = true,
+            _ => incomplete = true,
+        }
     }
-    match (found, missing) {
-        (false, _) => Status::Missing,
-        (true, true) => Status::Partial,
-        (true, false) => Status::Installed,
+    if pending {
+        Status::Pending
+    } else if installed && incomplete {
+        Status::Partial
+    } else if installed {
+        Status::Installed
+    } else {
+        Status::Missing
     }
 }
 
 impl Workspace {
-    pub(super) fn sidebar_hook_light(&self, p: Theme) -> (u32, &'static str) {
+    pub(super) fn sidebar_hook_tip(&self) -> &'static str {
         let n = &self.prefs.appearance.notifications;
         // 与原版一样，Antigravity 单独管理，不参与五种 CLI 的安装状态汇总。
         if !n.bridges.iter().chain(&n.extra[..3]).any(|v| *v) {
-            let tip = if n.extra[3] {
+            return if n.extra[3] {
                 self.t("管理 Antigravity Hook", "Manage Antigravity hooks")
             } else {
                 self.t("Hook 桥接已关闭", "Hook bridges disabled")
             };
-            return (p.muted, tip);
         }
-        let primary = n
-            .bridges
-            .iter()
-            .zip(&self.agents.bridge_checks)
-            .filter(|(enabled, _)| **enabled)
-            .flat_map(|(_, checks)| checks.iter().flatten())
-            .map(|check| *check == Ok(true));
-        let extra = (0..3).filter(|&i| n.extra[i]).filter_map(|i| {
-            self.preferences
-                .native
-                .hook_installed(i)
-                .or_else(|| self.prefs.appearance.bridge_dirs[i].as_ref().map(|_| false))
-        });
+        let primary = (0..2)
+            .filter(|&i| n.bridges[i])
+            .map(|i| self.primary_hook_status(i));
+        let extra = (0..3)
+            .filter(|&i| n.extra[i])
+            .map(|i| self.preferences.native.extra_status(i));
         match status(primary.chain(extra)) {
-            Status::Missing => (
-                p.muted,
-                self.t(
-                    "Hook 未配置或需检查 · 打开设置",
-                    "Hooks missing or unavailable · Open settings",
-                ),
+            Status::Checking => self.t("正在检查 Hook 配置", "Checking hooks…"),
+            Status::Pending => self.t(
+                "Codex Hook 待审核 · 打开设置",
+                "Codex hooks need review · Open settings",
             ),
-            Status::Partial => (
-                if p.light_surface() {
-                    0xb86c0c
-                } else {
-                    0xf2b84c
-                },
-                self.t(
-                    "Hook 部分已配置 · 打开设置",
-                    "Hooks partially configured · Open settings",
-                ),
+            Status::Missing
+            | Status::Absent
+            | Status::Conflict
+            | Status::Error
+            | Status::Unsupported => self.t(
+                "Hook 未配置或需检查 · 打开设置",
+                "Hooks missing or unavailable · Open settings",
             ),
-            Status::Installed => (
-                p.green,
-                self.t("Hook 已配置 · 打开设置", "Hooks configured · Open settings"),
+            Status::Partial => self.t(
+                "Hook 部分已配置 · 打开设置",
+                "Hooks partially configured · Open settings",
             ),
+            Status::Installed => {
+                self.t("Hook 已配置 · 打开设置", "Hooks configured · Open settings")
+            }
         }
     }
 }
 
 // 原版 tab-runtime-breathe 每半周期分别使用 cubic-bezier(.2, 0, 0, 1)。
-fn expansion(phase: f32) -> f32 {
+pub(crate) fn expansion(phase: f32) -> f32 {
     let elapsed = (phase * 2.) % 1.;
     let (mut lo, mut hi) = (0., 1.);
     for _ in 0..12 {
@@ -143,8 +141,12 @@ fn brightness_and_halo_reverse_at_the_half_cycle() {
 
 #[test]
 fn light_uses_configured_groups_not_notification_preferences() {
-    assert_eq!(status([].into_iter()), Status::Missing);
-    assert_eq!(status([false, false].into_iter()), Status::Missing);
-    assert_eq!(status([true, false].into_iter()), Status::Partial);
-    assert_eq!(status([true, true].into_iter()), Status::Installed);
+    use Status::*;
+    assert_eq!(status([].into_iter()), Missing);
+    assert_eq!(status([Absent, Missing].into_iter()), Missing);
+    assert_eq!(status([Installed, Absent].into_iter()), Partial);
+    assert_eq!(status([Partial].into_iter()), Partial);
+    assert_eq!(status([Installed, Missing].into_iter()), Installed);
+    assert_eq!(status([Pending, Installed].into_iter()), Pending);
+    assert_eq!(status([Checking, Installed].into_iter()), Checking);
 }

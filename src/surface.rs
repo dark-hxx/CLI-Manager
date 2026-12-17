@@ -2,7 +2,7 @@ pub(crate) mod scrollbar;
 
 use crate::{
     settings::terminal::TerminalPalette,
-    terminal::{self, Session, Size},
+    terminal::{self, Mouse, Session, Size},
     workspace::Workspace,
 };
 use alacritty_terminal::{
@@ -13,9 +13,9 @@ use alacritty_terminal::{
     vte::ansi::{Color, CursorShape, Rgb},
 };
 use gpui::{
-    App, Bounds, ContentMask, ElementInputHandler, MouseButton, MouseDownEvent, MouseMoveEvent,
-    Pixels, Point, ScrollEvent, TextAlign, TextRun, UnderlineStyle, Window, canvas, div, fill,
-    font, point, prelude::*, px, rgb, size,
+    App, Bounds, ContentMask, ElementInputHandler, Modifiers, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, TextAlign, TextRun, UnderlineStyle,
+    Window, canvas, div, fill, font, point, prelude::*, px, rgb, size,
 };
 
 #[derive(Clone)]
@@ -345,6 +345,27 @@ impl Frame {
 }
 
 impl Workspace {
+    fn terminal_mouse(&self, id: u64, action: Mouse, pos: Point<Pixels>, mods: Modifiers) -> bool {
+        // Shift 留给宿主选区。已经交给 CLI 的按下必须有对应松开，哪怕指针已移出窗格。
+        let release = action == Mouse::Release;
+        if !release
+            && (mods.shift || !self.visible(id) || self.menu.is_some() || self.find.is_some())
+        {
+            return false;
+        }
+        let Some(tab) = self.tab(id) else {
+            return false;
+        };
+        let (Some(g), Some(session)) = (&tab.geometry, tab.session()) else {
+            return false;
+        };
+        if !release && !g.bounds.contains(&pos) {
+            return false;
+        }
+        let (col, row, _) = g.hit(pos);
+        session.report_mouse(action, (col, row), mods.alt, mods.control)
+    }
+
     fn drag_select(&self, id: u64, pos: Point<Pixels>, kind: Option<SelectionType>) {
         if let Some(tab) = self.tab(id)
             && let Some(g) = &tab.geometry
@@ -359,6 +380,14 @@ impl Workspace {
         let view = cx.entity();
         let input = view.clone();
         let focus = self.focus.clone();
+        let release =
+            move |ui: &mut Workspace, e: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>| {
+                if ui.selecting == Some(id) {
+                    ui.selecting = None;
+                } else {
+                    ui.terminal_mouse(id, Mouse::Release, e.position, e.modifiers);
+                }
+            };
         let active = self.active() == Some(id)
             && self.find.is_none()
             && self.menu.is_none()
@@ -379,6 +408,10 @@ impl Workspace {
                 cx.listener(move |ui, event: &MouseDownEvent, window, cx| {
                     window.focus(&ui.focus, cx);
                     ui.focus_tab(id, cx);
+                    if ui.terminal_mouse(id, Mouse::Press, event.position, event.modifiers) {
+                        ui.selecting = None;
+                        return;
+                    }
                     ui.selecting = Some(id);
                     let kind = match event.click_count {
                         2 => SelectionType::Semantic,
@@ -393,27 +426,30 @@ impl Workspace {
                 if ui.selecting == Some(id) && e.pressed_button == Some(MouseButton::Left) {
                     ui.drag_select(id, e.position, None);
                     cx.notify();
+                } else if ui.selecting.is_none() {
+                    let action = match e.pressed_button {
+                        None => Mouse::Move,
+                        Some(MouseButton::Left) => Mouse::Drag,
+                        _ => return,
+                    };
+                    ui.terminal_mouse(id, action, e.position, e.modifiers);
                 }
             }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|ui, _, _, _| ui.selecting = None),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|ui, _, _, _| ui.selecting = None),
-            )
+            .on_mouse_up(MouseButton::Left, cx.listener(release))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(release))
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |ui, _, _, cx| {
-                    ui.focus_tab(id, cx);
+                cx.listener(move |ui, e: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    window.focus(&ui.focus, cx);
+                    ui.select_tab(id, cx);
+                    if ui.active() != Some(id) {
+                        return;
+                    }
                     if ui.session(id).is_some_and(Session::has_selection) {
-                        ui.copy(cx);
-                        if let Some(session) = ui.session(id) {
-                            session.term.lock().selection = None;
-                        }
+                        ui.copy_and_clear(cx);
                     } else {
-                        ui.paste(cx);
+                        ui.open_terminal_menu(id, e.position, cx);
                     }
                 }),
             )
@@ -426,7 +462,10 @@ impl Workspace {
                     ui.zoom(dy.signum() as i8, cx);
                 } else {
                     let lines = (dy.abs() / 24.).round().clamp(1., 48.);
-                    ui.scroll(id, (lines * dy.signum()) as i32, cx);
+                    let delta = (lines * dy.signum()) as i32;
+                    if !ui.terminal_mouse(id, Mouse::Wheel(delta), e.position, e.modifiers) {
+                        ui.scroll(id, delta, cx);
+                    }
                 }
                 cx.stop_propagation();
             }))

@@ -1,3 +1,5 @@
+#[cfg(windows)]
+pub(crate) mod explorer;
 mod reopen;
 mod restore;
 mod tasks;
@@ -42,6 +44,7 @@ pub enum Confirm {
     StopFolder(u64, Vec<u64>),
     Clear,
     Paste(u64, String),
+    NativeHooks(Box<crate::settings::native::Review>),
     AgentHooks(Box<crate::subagents::setup::Plan>),
     ProviderDefault(Tool, Option<u64>),
 }
@@ -49,7 +52,7 @@ pub enum Confirm {
 pub enum Process {
     Starting,
     Failed(String),
-    Open(Session),
+    Open(Box<Session>),
 }
 
 pub struct Tab {
@@ -177,6 +180,12 @@ impl Writer {
     }
 }
 
+pub(crate) enum Open {
+    Normal(Option<PathBuf>),
+    #[cfg(windows)]
+    Explorer(PathBuf, std::fs::File),
+}
+
 pub struct Workspace {
     pub(crate) saving_tabs: bool,
     reopening: Option<reopen::Snapshot>,
@@ -190,6 +199,8 @@ pub struct Workspace {
     pub message: Option<String>,
     pub storage_error: Option<String>,
     pub preedit: String,
+    pub(crate) commands: Option<crate::input::Commands>,
+    pub(crate) held_enter: Option<crate::input::HeldEnter>,
     pub find: Option<crate::find::Find>,
     pub cursor: Option<Bounds<Pixels>>,
     pub selecting: Option<u64>,
@@ -212,6 +223,7 @@ pub struct Workspace {
     pub backups: crate::backup::Backups,
     pub connection_editor: crate::connections::ConnectionEditor,
     pub proxy_panel: Box<crate::connections::ProxyPanel>,
+    pub(crate) hook_editor: crate::settings::HookEditor,
     pub preferences: crate::settings::Preferences,
     pub restoring: bool,
     pub extensions: crate::extensions::Extensions,
@@ -229,9 +241,15 @@ pub struct Workspace {
 }
 
 impl Workspace {
-    pub fn new(initial: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(initial: Open, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        cx.observe_window_activation(window, |ui, window, _| {
+            if !window.is_window_active() {
+                ui.release_enter();
+            }
+        })
+        .detach();
         let view = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
             view.update(cx, |ui, cx| {
@@ -252,8 +270,13 @@ impl Workspace {
             })
             .unwrap_or(true)
         });
+        let (initial_path, explorer_dir, reserved) = match initial {
+            Open::Normal(path) => (path, None::<PathBuf>, None),
+            #[cfg(windows)]
+            Open::Explorer(dir, lock) => (None, Some(dir), Some(lock)),
+        };
         let loaded = model::config_file().and_then(|path| {
-            let lock = model::claim_writer(&path);
+            let lock = reserved.map_or_else(|| model::claim_writer(&path), Ok);
             let prefs = Settings::load(&path)?;
             Ok((path, prefs, lock))
         });
@@ -265,7 +288,7 @@ impl Workspace {
         let mut ui = Self {
             saving_tabs: false,
             reopening: None,
-            initial_path: initial,
+            initial_path,
             prefs,
             focus,
             writer,
@@ -286,6 +309,7 @@ impl Workspace {
             backups: Default::default(),
             connection_editor: Default::default(),
             proxy_panel: Default::default(),
+            hook_editor: Default::default(),
             preferences: Default::default(),
             restoring: false,
             extensions: Default::default(),
@@ -302,6 +326,8 @@ impl Workspace {
             message: None,
             cursor: None,
             preedit: String::new(),
+            commands: None,
+            held_enter: None,
             find: None,
             selecting: None,
             tab_scroll: ScrollHandle::new(),
@@ -314,6 +340,13 @@ impl Workspace {
         };
         ui.configure_appearance(window, cx);
         ui.begin_reopen(cx);
+        #[cfg(windows)]
+        if ui.workspace_writable() {
+            explorer::listen(explorer_dir, window, cx);
+        }
+        #[cfg(not(windows))]
+        let _ = explorer_dir;
+        ui.sync_external_hooks(cx);
         ui.preferences.hook_window = Some(window.window_handle());
         ui.refresh_hook_status(cx);
         ui.start_stats(window, cx);
@@ -430,6 +463,7 @@ impl Workspace {
     }
     pub fn active(&self) -> Option<u64> {
         if self.page != Page::Desk
+            || self.commands.is_some()
             || self.agents.reading
             || self.confirm.is_some()
             || self.editor.is_some()
@@ -459,6 +493,7 @@ impl Workspace {
     }
     pub fn reset_input(&mut self) {
         self.tab_hover = Default::default();
+        self.commands = None;
         self.preedit.clear();
         self.find = None;
         self.menu = None;
@@ -483,6 +518,7 @@ impl Workspace {
         self.preferences.searching_status = false;
         self.preferences.searching_key = false;
         self.preferences.dropdown = None;
+        self.hook_editor.close();
         self.preferences.controls.blur();
         self.preferences.terminal_edit = Default::default();
         self.git.blur();
@@ -934,17 +970,8 @@ impl Workspace {
         let agent_root = self.prefs.session_sources.get(tool).map(ToOwned::to_owned);
         let home = self.prefs.session_sources.home(tool).map(ToOwned::to_owned);
         let launch_home = home.clone();
-        let enable_hook = if let Some(i) = crate::settings::native::EXTRA
-            .iter()
-            .position(|t| *t == tool)
-        {
-            self.prefs.appearance.notifications.extra[i]
-        } else {
-            self.prefs.appearance.notifications.bridges[usize::from(tool == Tool::Codex)]
-                && agent_root.as_deref().is_some_and(|path| {
-                    crate::session_history::native_source(tool, path, home.as_deref())
-                })
-        };
+        let enable_hook = self.prefs.appearance.notifications.enabled(tool);
+        let transcript_root = agent_root.clone();
         let resume_ok = resume.as_ref().is_none_or(|r| r.matches(item, &self.prefs));
         let args = if resume.is_none() && item.tool == Some(tool) && Tool::CLIS.contains(&tool) {
             item.args.clone()
@@ -990,7 +1017,14 @@ impl Workspace {
             }
             let bridge = enable_hook
                 .then(crate::subagents::bridge::Bridge::new)
-                .and_then(Result::ok);
+                .and_then(Result::ok)
+                .map(|mut bridge| {
+                    bridge.native_transcript = matches!(tool, Tool::Claude | Tool::Codex)
+                        && transcript_root.as_deref().is_some_and(|path| {
+                            crate::session_history::native_source(tool, path, home.as_deref())
+                        });
+                    bridge
+                });
             let runtime = crate::terminal::Runtime {
                 cmd_init,
                 home,
@@ -1075,20 +1109,20 @@ impl Workspace {
                                 ui.tab_scroll.scroll_to_item(position);
                             }
                             tab.provider = provider_name;
-                            tab.process = Process::Open(session);
+                            tab.process = Process::Open(Box::new(session));
                             if tool != Tool::Ssh {
                                 ui.prefs.record(tab.project, tool);
                                 ui.save();
                             }
-                            if agent_root.as_deref() == ui.prefs.session_sources.get(tool)
-                                && launch_home.as_deref() == ui.prefs.session_sources.home(tool)
-                            {
-                                if let Some(channel) = bridge {
-                                    ui.listen_for_agents(id, tool, channel, cx);
-                                }
-                                if let Some(source) = agent_source {
-                                    ui.watch_agents(id, source, false, cx);
-                                }
+                            let same_source = agent_root.as_deref()
+                                == ui.prefs.session_sources.get(tool)
+                                && launch_home.as_deref() == ui.prefs.session_sources.home(tool);
+                            if let Some(mut channel) = bridge {
+                                channel.native_transcript &= same_source;
+                                ui.listen_for_agents(id, tool, channel, cx);
+                            }
+                            if same_source && let Some(source) = agent_source {
+                                ui.watch_agents(id, source, false, cx);
                             }
                             ui.hook_event(tool, crate::settings::Event::Started, cx);
                             Some(rx)
@@ -1277,6 +1311,7 @@ impl Workspace {
                 }
             }
             Some(Confirm::ProviderDefault(tool, id)) => self.apply_provider_default(tool, id, cx),
+            Some(Confirm::NativeHooks(plan)) => self.apply_native_review(*plan, cx),
             Some(Confirm::AgentHooks(plan)) => self.apply_agent_hooks(*plan, cx),
             Some(Confirm::Clear) => {
                 self.prefs
@@ -1314,6 +1349,11 @@ impl Workspace {
         }
     }
     pub fn paste_text(&mut self, text: String, cx: &mut Context<Self>) {
+        if self.commands.is_some() {
+            self.command_insert(&text);
+            cx.notify();
+            return;
+        }
         if let Some(editor) = &mut self.editor {
             editor.insert(&text);
             cx.notify();
@@ -1335,6 +1375,7 @@ impl Workspace {
         if self.general_insert(&text, cx)
             || self.terminal_theme_insert(&text, cx)
             || self.status_input(&text, cx)
+            || self.target_insert(&text)
             || self.preference_insert(&text)
             || self.pricing_insert(&text)
             || self.connection_insert(&text)

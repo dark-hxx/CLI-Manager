@@ -5,6 +5,7 @@ mod view;
 use crate::model::{Language, Tool};
 use anyhow::{Result, ensure};
 pub(crate) use panel::{Mode, ProxyDraft, ProxyPanel};
+pub(crate) use proxy::upgrade_proxy;
 use proxy::{Endpoint, Proxy};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -208,7 +209,7 @@ impl Connections {
             })
             && self.global.valid()
             && self.cli.iter().all(|(id, rule)| {
-                Tool::CLIS.iter().any(|t| t.command() == id)
+                Tool::CLIS.iter().any(|t| t.proxy_id() == id)
                     && !matches!(rule, Proxy::Disabled(_))
                     && rule.valid()
             })
@@ -217,7 +218,7 @@ impl Connections {
     fn rule(&self, tool: Option<Tool>) -> &Proxy {
         match tool {
             None => &self.global,
-            Some(tool) => self.cli.get(tool.command()).unwrap_or(&Proxy::Inherit),
+            Some(tool) => self.cli.get(tool.proxy_id()).unwrap_or(&Proxy::Inherit),
         }
     }
 

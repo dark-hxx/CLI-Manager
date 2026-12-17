@@ -57,14 +57,29 @@ fn attachment_paths_are_quoted_per_terminal_and_never_leak_to_ssh() {
         r"'C:\图 片\a''b.png' 'D:\b.png'"
     );
     assert_eq!(render(Tool::Claude, true), render(Tool::PowerShell, false));
-    for tool in [Tool::OpenCode, Tool::Pi, Tool::Kimi, Tool::Gemini] {
+    for tool in [
+        Tool::OpenCode,
+        Tool::Pi,
+        Tool::Kimi,
+        Tool::Gemini,
+        Tool::Qwen,
+    ] {
         assert_eq!(
             render(tool, true).unwrap(),
             r"@'C:\图 片\a''b.png' @'D:\b.png'"
         );
         assert_eq!(render(tool, false), render(Tool::PowerShell, false));
     }
-    assert_eq!(render(Tool::Agy, true), Err(Issue::UnsupportedTool));
+    for tool in [
+        Tool::Agy,
+        Tool::Grok,
+        Tool::DeepSeek,
+        Tool::Copilot,
+        Tool::Cline,
+        Tool::ZCode,
+    ] {
+        assert_eq!(render(tool, true), Err(Issue::UnsupportedTool));
+    }
     assert_eq!(render(Tool::Ssh, false), Err(Issue::Remote));
     assert_eq!(render(Tool::Ssh, true), Err(Issue::Remote));
     assert_eq!(

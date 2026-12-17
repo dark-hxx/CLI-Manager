@@ -599,7 +599,7 @@ fn persisted_codex_uses_captured_snapshot_and_rejects_key_reuse_on_another_endpo
         let toml = fs::read_to_string(&path).unwrap();
         assert!(!toml.contains(expected));
         drop(prepared);
-        assert!(!path.exists());
+        assert_eq!(fs::read_to_string(&path).unwrap(), toml);
         let parsed: toml::Table = toml::from_str(&toml).unwrap();
         assert_eq!(parsed["model_provider"].as_str(), Some("custom"));
         let endpoint = &parsed["model_providers"]["custom"];
@@ -1278,6 +1278,87 @@ fn claude_config_keeps_custom_settings_without_overriding_launch_environment() {
 
 #[cfg(windows)]
 #[test]
+#[ignore = "requires local Codex; isolated CLI Home, synthetic Stop hook, no model submission"]
+fn codex_rechecks_changed_hooks_but_not_saved_decisions() -> anyhow::Result<()> {
+    use crate::terminal::{Runtime, Session};
+    use std::time::{Duration, Instant};
+    let temp = tempfile::tempdir()?;
+    let home = temp.path().join(".codex");
+    let cwd = temp.path().join("project");
+    fs::create_dir(&home)?;
+    fs::create_dir(&cwd)?;
+    let base = format!(
+        "check_for_update_on_startup=false\n[features]\nhooks=true\n[projects.'{}']\ntrust_level='trusted'\n",
+        cwd.display()
+    );
+    fs::write(home.join("config.toml"), &base)?;
+    let hooks = home.join("hooks.json");
+    let fixture = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"cmd.exe /D /C exit 0","timeout":5}]}]}}"#;
+    fs::write(&hooks, fixture)?;
+    let mut prefs = Settings::default();
+    let mut item = record(Tool::Codex);
+    let managed = item.managed.as_mut().unwrap();
+    managed.base_url = "http://127.0.0.1:9/v1".into();
+    managed.model = "gpt-5.4".into();
+    prefs
+        .put_managed(item, String::new(), KeyChange::Replace("synthetic"))
+        .unwrap();
+    let launch = |review: bool| -> anyhow::Result<_> {
+        let runtime = Runtime {
+            cmd_init: false,
+            home: Some(temp.path().to_owned()),
+            lang: Language::English,
+            custom_shell: None,
+            agent_key: None,
+            connections: Default::default(),
+            history: 1000,
+            status: None,
+        };
+        let provider = LaunchProvider::capture(&prefs.providers[0], &prefs);
+        let (session, _) = Session::spawn_project(
+            &cwd,
+            Tool::Codex,
+            Some(provider),
+            "--no-daemon",
+            "",
+            runtime,
+        )?;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let prompt = "Hooks need review";
+        let ready = "gpt-5.4 default";
+        while !session.done() && Instant::now() < deadline {
+            let screen = session.text();
+            if screen.contains(prompt) || screen.contains(ready) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(80));
+        }
+        std::thread::sleep(Duration::from_millis(600));
+        let screen = session.text();
+        assert!(
+            screen.contains(if review { prompt } else { ready }),
+            "{screen}"
+        );
+        assert_eq!(screen.contains(prompt), review);
+        Ok(session.codex_profile.clone().unwrap())
+    };
+    let profile = launch(true)?;
+    // 模拟此隔离 Home 中 Codex 先前对上述无副作用命令保存的决定；不操作审核界面。
+    let mut saved = fs::read_to_string(&profile)?;
+    saved.push_str(&format!(
+        "\n[hooks.state.'{}:stop:0:0']\ntrusted_hash='sha256:151ae23c31531f4bb230c92bfe8889832109f958b68bddaf8106bdc38c2e65ab'\n",
+        hooks.display()
+    ));
+    fs::write(&profile, saved)?;
+    assert_eq!(launch(false)?, profile);
+    fs::write(&hooks, fixture.replace("exit 0", "exit 1"))?;
+    assert_eq!(launch(true)?, profile);
+    assert_eq!(fs::read_to_string(home.join("config.toml"))?, base);
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
 #[ignore = "requires a local Codex with profile-file support"]
 fn codex_reads_long_profile_through_conpty() -> anyhow::Result<()> {
     use crate::terminal::{Runtime, Session};
@@ -1329,10 +1410,8 @@ fn codex_reads_long_profile_through_conpty() -> anyhow::Result<()> {
         "{output}"
     );
     assert_eq!(fs::read_to_string(home.join("config.toml"))?, base);
-    assert!(
-        !fs::read_dir(home)?
-            .flatten()
-            .any(|f| f.file_name().to_string_lossy().starts_with("fardock-"))
-    );
+    let profile = session.codex_profile.as_ref().unwrap();
+    assert!(profile.starts_with(&home));
+    assert!(!fs::read_to_string(profile)?.contains("test-only"));
     Ok(())
 }

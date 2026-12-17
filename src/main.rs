@@ -32,7 +32,7 @@ mod ui;
 mod workspace;
 
 use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
-use workspace::Workspace;
+use workspace::{Open, Workspace};
 
 fn main() {
     let initial = std::env::args_os().nth(1).map(std::path::PathBuf::from);
@@ -48,6 +48,17 @@ fn main() {
         subagents::bridge::handle();
         return;
     }
+    #[cfg(windows)]
+    let initial = if initial.as_deref() == Some(std::path::Path::new("--open-terminal")) {
+        let Some(request) = workspace::explorer::request(std::env::args_os().skip(2)) else {
+            return;
+        };
+        request
+    } else {
+        Open::Normal(initial)
+    };
+    #[cfg(not(windows))]
+    let initial = Open::Normal(initial);
     let application = gpui_platform::application().with_assets(artwork::Artwork);
     application.run(move |cx: &mut App| {
         let minimum = size(px(820.), px(540.));

@@ -417,9 +417,9 @@ impl Workspace {
         draft.expanded = open;
         if let Some(tool) = tool {
             if matches!(rule, Proxy::Inherit) {
-                data.cli.remove(tool.command());
+                data.cli.remove(tool.proxy_id());
             } else {
-                data.cli.insert(tool.command().into(), rule);
+                data.cli.insert(tool.proxy_id().into(), rule);
             }
         } else {
             data.global = rule;

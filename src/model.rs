@@ -12,7 +12,7 @@ pub(crate) mod cli_home;
 mod shells;
 mod tree;
 
-const VERSION: u8 = 9;
+pub(crate) const VERSION: u8 = 11;
 
 #[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Language {
@@ -44,11 +44,11 @@ pub enum Tool {
     Pi,
     Agy,
     Grok,
-    Kimi,
-    OpenCode,
-    Gemini,
     DeepSeek,
+    OpenCode,
+    Kimi,
     Qwen,
+    Gemini,
     Copilot,
     Cline,
     Omp,
@@ -100,16 +100,32 @@ impl Tool {
             Self::Pi => "pi",
             Self::Agy => "agy",
             Self::Grok => "grok",
-            Self::Kimi => "kimi",
-            Self::OpenCode => "opencode",
-            Self::Gemini => "gemini",
             Self::DeepSeek => "dsh-tui",
+            Self::OpenCode => "opencode",
+            Self::Kimi => "kimi",
             Self::Qwen => "qwen",
+            Self::Gemini => "gemini",
             Self::Copilot => "copilot",
             Self::Cline => "cline",
             Self::Omp => "omp",
             Self::ZCode => "zcode",
             Self::Ssh => "ssh",
+        }
+    }
+
+    // Agent 配置使用稳定 ID，不跟随 DeepSeek 的启动器名称或别名。
+    pub(crate) fn proxy_id(self) -> &'static str {
+        match self {
+            Self::DeepSeek => "deepseek-harness",
+            _ => self.command(),
+        }
+    }
+
+    pub(crate) fn agent_label(self) -> &'static str {
+        match self {
+            Self::Codex => "Codex CLI",
+            Self::Kimi => "Kimi",
+            _ => self.label(),
         }
     }
 
@@ -126,11 +142,11 @@ impl Tool {
             Self::Pi => "Pi Coding Agent",
             Self::Agy => "Antigravity CLI",
             Self::Grok => "Grok Build",
-            Self::Kimi => "Kimi Code",
-            Self::OpenCode => "OpenCode",
-            Self::Gemini => "Gemini CLI",
             Self::DeepSeek => "DeepSeek Harness TUI",
+            Self::OpenCode => "OpenCode",
+            Self::Kimi => "Kimi Code",
             Self::Qwen => "Qwen Code",
+            Self::Gemini => "Gemini CLI",
             Self::Copilot => "GitHub Copilot CLI",
             Self::Cline => "Cline CLI",
             Self::Omp => "Oh My Pi",
@@ -432,10 +448,13 @@ impl Settings {
         let mut raw: serde_json::Value = serde_json::from_slice(bytes)?;
         let format = version(&raw)?;
         crate::provider::upgrade_keys(&mut raw, format)?;
+        if format <= 10 {
+            crate::connections::upgrade_proxy(&mut raw)?;
+        }
         let mut state: Self = match format {
             1 => from_legacy(raw)?,
             2 => Self::from_grouped(raw)?,
-            3..=9 => serde_json::from_value(raw)?,
+            3.. if format <= u64::from(VERSION) => serde_json::from_value(raw)?,
             v => anyhow::bail!("workspace.json v{v}"),
         };
         state.version = VERSION;
@@ -861,6 +880,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn project_and_proxy_agents_have_stable_ids_and_commands() -> Result<()> {
+        assert_eq!(
+            Tool::CLIS.map(Tool::command),
+            [
+                "claude", "codex", "pi", "agy", "grok", "dsh-tui", "opencode", "kimi", "qwen",
+                "gemini", "copilot", "cline", "omp", "zcode",
+            ]
+        );
+        let mut ids = BTreeSet::new();
+        let mut prefs = Settings::default();
+        let dir = tempfile::tempdir()?;
+        let id = prefs.select(dir.path().to_owned());
+        for tool in Tool::CLIS {
+            assert!(ids.insert(tool.proxy_id()));
+            assert!(!tool.is_shell());
+            prefs.project_mut(id).unwrap().tool = Some(tool);
+            let loaded = Settings::from_bytes(&serde_json::to_vec(&prefs)?)?;
+            assert_eq!(loaded.project(id).unwrap().default_app(), Some(tool));
+        }
+        assert!(ids.contains("deepseek-harness"));
+        assert!(!ids.contains("dsh-tui"));
+        Ok(())
+    }
+
+    #[test]
     fn split_and_switch_do_not_redirect_to_closed_tab() {
         let mut layout = Layout::default();
         layout.activate(1);
@@ -1148,7 +1192,7 @@ mod tests {
     fn damaged_and_future_settings_are_not_defaults() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let file = temp.path().join("state.json");
-        for bytes in ["{", r#"{"version":10}"#] {
+        for bytes in ["{", r#"{"version":12}"#] {
             fs::write(&file, bytes)?;
             assert!(Settings::load(&file).is_err());
             assert_eq!(fs::read_to_string(&file)?, bytes);

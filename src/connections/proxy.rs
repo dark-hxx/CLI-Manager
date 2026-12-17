@@ -17,7 +17,7 @@ pub(super) const SCHEMES: [&str; 4] = ["http", "https", "socks5", "socks5h"];
 pub struct Endpoint {
     pub(super) url: String,
     pub(super) bypass: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, alias = "auth", skip_serializing_if = "Vec::is_empty")]
     pub(super) sealed: Vec<u8>,
 }
 
@@ -40,6 +40,57 @@ impl Proxy {
             _ => true,
         }
     }
+}
+
+pub(crate) fn upgrade_proxy(raw: &mut serde_json::Value) -> Result<()> {
+    let Some(data) = raw
+        .get_mut("connections")
+        .and_then(serde_json::Value::as_object_mut)
+    else {
+        return Ok(());
+    };
+    if let Some(rules) = data
+        .get_mut("cli")
+        .and_then(serde_json::Value::as_object_mut)
+        && let Some(rule) = rules.remove(Tool::DeepSeek.command())
+    {
+        ensure!(
+            rules
+                .insert(Tool::DeepSeek.proxy_id().into(), rule)
+                .is_none(),
+            "Duplicate DeepSeek proxy rule"
+        );
+    }
+    let disabled = data
+        .remove("global_disabled")
+        .map(serde_json::from_value::<bool>)
+        .transpose()?
+        .unwrap_or_default();
+    let pending = data
+        .remove("pending_bypass")
+        .map(serde_json::from_value::<String>)
+        .transpose()?
+        .unwrap_or_default();
+    if disabled || !pending.is_empty() {
+        let rule = data
+            .remove("global")
+            .map(serde_json::from_value::<Proxy>)
+            .transpose()?
+            .unwrap_or_default();
+        let endpoint = match rule {
+            Proxy::Custom(endpoint) if disabled && pending.is_empty() => endpoint,
+            Proxy::Inherit => Endpoint {
+                bypass: pending,
+                ..Default::default()
+            },
+            _ => anyhow::bail!("Invalid disabled global proxy"),
+        };
+        data.insert(
+            "global".into(),
+            serde_json::to_value(Proxy::Disabled(endpoint))?,
+        );
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,7 +147,10 @@ pub(super) fn merge(raw: &str) -> String {
 }
 
 fn valid_bypass(raw: &str) -> bool {
-    raw.len() <= 4096 && !raw.chars().any(char::is_control)
+    raw.len() <= 4096
+        && !raw
+            .chars()
+            .any(|ch| ch.is_control() && !matches!(ch, '\r' | '\n' | '\t'))
 }
 
 fn invalid(ch: char) -> bool {
@@ -171,7 +225,7 @@ impl Parts {
         let parsed =
             Url::parse(&format!("{}://{host}:{port}", self.scheme)).map_err(|_| Issue::Invalid)?;
         let url = parsed.as_str().trim_end_matches('/');
-        if url.len() > 1024 || parsed.host_str().is_none() || url.contains('%') {
+        if url.len() > 4096 || parsed.host_str().is_none() || url.contains('%') {
             return Err(Issue::Invalid);
         }
         Ok(url.into())
@@ -227,7 +281,7 @@ impl Endpoint {
             return false;
         };
         let authority = authority.strip_suffix('/').unwrap_or(authority);
-        raw.len() <= 1024
+        raw.len() <= 4096
             && !authority.ends_with(':')
             && !authority.contains(['/', '\\', '@', '?', '#', '%'])
             && !raw.chars().any(invalid)
@@ -242,6 +296,23 @@ impl Endpoint {
             return Ok(self.url.clone());
         }
         let secret = platform::unprotect(&self.sealed)?;
+        if let Some(raw) = secret.strip_prefix("FarDock proxy v1\n") {
+            let (scheme, authority) = raw
+                .split_once("://")
+                .ok_or_else(|| anyhow::anyhow!("Invalid proxy credentials"))?;
+            let (credentials, host) = authority
+                .trim_end_matches('/')
+                .split_once('@')
+                .ok_or_else(|| anyhow::anyhow!("Missing proxy credentials"))?;
+            ensure!(
+                !credentials.is_empty()
+                    && !credentials.contains(['/', '\\', '?', '#'])
+                    && !raw.chars().any(invalid)
+                    && format!("{}://{host}", scheme.to_ascii_lowercase()) == self.url,
+                "Proxy credentials do not match endpoint"
+            );
+            return Ok(raw.into());
+        }
         let raw = secret
             .strip_prefix("proxy\n")
             .ok_or_else(|| anyhow::anyhow!("Invalid proxy credentials"))?;
@@ -295,18 +366,34 @@ impl Connections {
 }
 
 pub(super) fn startup_agent(command: &str) -> Option<Tool> {
-    let command = command.trim();
-    let program = if let Some(quoted) = command.strip_prefix('"') {
-        quoted.split('"').next()?
-    } else {
-        command.split_whitespace().next()?
-    };
-    let name = program.rsplit(['/', '\\']).next()?.to_ascii_lowercase();
-    let name = [".cmd", ".exe", ".bat", ".ps1"]
-        .into_iter()
-        .find_map(|ext| name.strip_suffix(ext))
-        .unwrap_or(&name);
-    Tool::CLIS.into_iter().find(|tool| tool.command() == name)
+    let mut quote = None;
+    command
+        .split(|ch| {
+            if quote == Some(ch) {
+                quote = None;
+            } else if quote.is_none() && matches!(ch, '\'' | '"') {
+                quote = Some(ch);
+            }
+            quote.is_none() && matches!(ch, '\r' | '\n' | ';' | '&' | '|')
+        })
+        .find_map(|part| {
+            let part = part.trim();
+            let program = match part.chars().next()? {
+                quote @ ('\'' | '"') => part[1..].split_once(quote)?.0,
+                _ => part.split_ascii_whitespace().next()?,
+            };
+            let file = program.rsplit(['/', '\\']).next()?.to_ascii_lowercase();
+            let name = [".cmd", ".exe", ".bat", ".ps1"]
+                .into_iter()
+                .find_map(|ext| file.strip_suffix(ext))
+                .unwrap_or(&file);
+            if matches!(name, "dst" | "dsh" | "deepseek-harness-tui") {
+                return Some(Tool::DeepSeek);
+            }
+            Tool::CLIS
+                .into_iter()
+                .find(|tool| tool.command() == name || tool.proxy_id() == name)
+        })
 }
 
 pub(super) fn test_connection(host: &str, port: u16) -> Result<u128, Issue> {
@@ -334,6 +421,48 @@ pub(super) fn test_connection(host: &str, port: u16) -> Result<u128, Issue> {
 mod tests {
     use super::*;
     use std::{collections::HashMap, net::TcpListener};
+
+    #[test]
+    fn merged_proxy_formats_preserve_disabled_rules_and_agent_ids() -> Result<()> {
+        for (version, agent) in [(9, "dsh-tui"), (10, "deepseek-harness")] {
+            let mut raw = serde_json::to_value(Settings::default())?;
+            raw["version"] = version.into();
+            raw["connections"] = serde_json::json!({"cli": { (agent): "Direct" }});
+            if version == 10 {
+                raw["connections"]["global_disabled"] = true.into();
+                raw["connections"]["global"] = serde_json::json!({"Custom": {"url":"http://example.invalid:8080", "bypass":"test", "auth":[1,2]}});
+            }
+            let settings = Settings::from_bytes(&serde_json::to_vec(&raw)?)?;
+            let saved = Settings::from_bytes(&serde_json::to_vec(&settings)?)?;
+            assert!(matches!(
+                saved.connections.rule(Some(Tool::DeepSeek)),
+                Proxy::Direct
+            ));
+            if version == 10 {
+                assert!(
+                    matches!(saved.connections.global, Proxy::Disabled(endpoint) if endpoint.sealed == [1, 2] && endpoint.bypass == "test")
+                );
+            }
+        }
+        assert_eq!(startup_agent("cd dir && dsh --help"), Some(Tool::DeepSeek));
+        assert_eq!(startup_agent("echo 'cmd; codex'"), None);
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn legacy_auth_stays_bound_to_its_endpoint() -> Result<()> {
+        let raw = "http://sample:demo%20value@example.invalid:8080";
+        let mut endpoint = Endpoint {
+            url: "http://example.invalid:8080".into(),
+            sealed: platform::protect(&format!("FarDock proxy v1\n{raw}"))?,
+            ..Default::default()
+        };
+        assert_eq!(endpoint.full_url()?, raw);
+        endpoint.url = "http://other.invalid:8080".into();
+        assert!(endpoint.full_url().is_err());
+        Ok(())
+    }
 
     #[test]
     fn structured_proxy_parts_and_loopback_protection() {
@@ -407,9 +536,10 @@ mod tests {
             global: Proxy::Custom(global.clone()),
             ..Default::default()
         };
-        settings
-            .cli
-            .insert("dsh-tui".into(), Proxy::Custom(agent.clone()));
+        settings.cli.insert(
+            Tool::DeepSeek.proxy_id().into(),
+            Proxy::Custom(agent.clone()),
+        );
         let selected =
             settings.for_launch(&ProjectProxy::Follow, Tool::Wsl, Some("dsh-tui --help"));
         let mut env = HashMap::new();

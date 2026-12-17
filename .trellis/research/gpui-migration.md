@@ -14,7 +14,9 @@ FileExplorerSidebar、PathCopyMenu 与 7acd79f4、c1163a2d、1b39e584：区分�
 
 **2026-12-16 · 终端工作区（TEMP）**：对照 CLI-Manager 的 PaneTabBar、SortableTerminalTabs、WorkspaceLayoutMenu、useTerminalTabsController、useTerminalInput、terminalClipboardRead、clipboard_image 及 0e29c79f、f81d31be。布局入口在标题栏，右上角眼睛是回答预览，不是天气开关。GPUI Windows 的 CF_DIB 已转为 BMP，单取 `ClipboardItem::text()` 会丢截图。Codex 0.178.0 在 ConPTY 下对初始化时间、引号和连续输入敏感，不能用普通 Shell 的路径拼接代替多附件。实测范围和保留差异见[验收](../../verification.md)，行为约束见[终端约定](../spec/backend/terminal-contracts.md)。
 
-**2026-12-16 · 原生供应商配置**：CLI-Manager 的 `service/runtime.rs::materialize_codex_profile` 复用 `service/global/materialize.rs::materialize_codex_config`；9115a5e5 与 ffa4989f 区分来源设置和目标 Home 的本地状态。旧 FarDock 将原生文档缩成模型选项，再按 Windows 命令行规则拒绝整份文档，合法的 MCP 工具表甚至无法保存。当前按[启动约定](../spec/backend/terminal-contracts.md)区分源文档、合并结果和进程临时文件；不使用真实全局配置作为写入目标。见[验证](../../verification.md)。
+**2026-12-16 · 原生供应商配置**：CLI-Manager 的 `service/runtime.rs::materialize_codex_profile` 复用 `service/global/materialize.rs::materialize_codex_config`；9115a5e5 与 ffa4989f 区分来源设置和目标 Home 的本地状态。旧 FarDock 将原生文档缩成模型选项，再按 Windows 命令行规则拒绝整份文档，合法的 MCP 工具表甚至无法保存。当前按[启动约定](../spec/backend/terminal-contracts.md)区分源文档、合并结果和运行配置；不使用真实全局配置作为写入目标。见[验证](../../verification.md)。
+
+**2026-12-17 · Codex 审核记录**：CLI-Manager 的 `e6c1632e`、`ca649e5b` 通过 `scope.rs` 的稳定名称和 `codex_profile.rs` 的同名文件更新保留审核决定。FarDock 1.3.9 的随机 profile 即使已解除写锁，也会在新进程丢失决定。修复边界见[启动约定](../spec/backend/terminal-contracts.md)。
 
 **2026-12-15 · TEMP / 状态栏与 Hook 复核**：对照原版 StatuslineSettingsPage、AgyStatuslineEditor、statusline/agy、HookSettingsPage、hooks/settings 和 hook-schema。状态栏有三种目标；[用户级应用](../../src/settings/native/config.rs)与启动覆盖分离，目标是本机或所选 WSL。六种 Hook 的接收开关不是安装状态；新增四种只跟随 FarDock 直启的任务，不能据此推断可读取子代理转录或外部事件。[实测及差异](../../verification.md)。
 
@@ -85,6 +87,8 @@ FileExplorerSidebar、PathCopyMenu 与 7acd79f4、c1163a2d、1b39e584：区分�
 ### 1.5.4 开发版 · 主题与基础控件
 
 `master@ef10c4a7` 的 `themes.css` 按特异性覆盖背景和交互色；`terminalThemes.ts` 单独解析自动终端配色。GPUI 沿用原有应用索引，24 个映射覆盖 19 套明确的终端色表；其余独立预设仍保留原有推导。原版 `useTerminalToolbarRenderer` 给工具栏设置 `terminalActionSidebarStyle`，`useTerminalTabsController` 按侧栏皮肤生成该样式。只有选择「跟随终端」时才应要求工具栏与终端同底色。见[阶段记录](../../docs/GPUI界面迁移与验收.md)。
+
+**2026-12-17 · 终端快捷键**：对照原版 `useXTermController`、`useTerminalInput`、`terminalKeyRouting`、`CommandPalette`。Ctrl+C 的复制与中断是按当前终端选区做的分支，不是把“复制”重新绑定到 Ctrl+C。应用接管鼠标时需 Shift 拖出宿主选区；保留 Codex 的 Shift+左右。[路由](../../src/input/routing.rs)吞掉重复 Ctrl+C，[输入编辑](../../src/terminal/edit.rs)不把任意历史选区当作可编辑输入。当前支持 22 个可改动作。命令面板模板只填入，工作台快速执行面板另有显式运行按钮。
 
 ### 1.3.5 基础偏好、右侧工具栏与终端空态（历史）
 

@@ -297,7 +297,7 @@ impl Workspace {
                 "同名外部项、托管项或文件已变化。请检查原生配置，未强制覆盖。",
                 "External name conflict or changed configuration. Inspect the native file.",
             ),
-            ConfigIssue::Io => self.t(
+            ConfigIssue::Io | ConfigIssue::Busy | ConfigIssue::Permission => self.t(
                 "无法访问文件，请检查目录、占用和权限。",
                 "Check the directory, file locks and permissions.",
             ),

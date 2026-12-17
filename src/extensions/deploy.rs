@@ -18,14 +18,26 @@ pub(crate) enum Issue {
     Format,
     Limit,
     Changed,
+    Busy,
+    Permission,
     Io,
     Incomplete,
 }
 
 impl From<io::Error> for Issue {
     fn from(value: io::Error) -> Self {
+        #[cfg(windows)]
+        use windows_sys::Win32::Foundation::{ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION};
+        #[cfg(windows)]
+        if matches!(
+            value.raw_os_error().map(|n| n as u32),
+            Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)
+        ) {
+            return Self::Busy;
+        }
         match value.kind() {
             io::ErrorKind::AlreadyExists => Self::Changed,
+            io::ErrorKind::PermissionDenied => Self::Permission,
             _ => Self::Io,
         }
     }

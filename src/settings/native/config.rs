@@ -1,22 +1,38 @@
 //! Explicit previews only. No commands or destination file names come from a profile.
 use super::*;
+use super::{HookModule as M, HookStatus as S, registration::Selection};
 use crate::{
     extensions::{apply_cli_config, inspect_cli_config},
     subagents::setup::Fields,
 };
 use serde_json::{Value, json, value::to_raw_value};
-use std::time::SystemTime;
-use toml_edit::{ArrayOfTables, DocumentMut, Item, Table};
-use zeroize::Zeroizing;
+use std::{path::Path, time::SystemTime};
 
-pub(super) struct Review {
-    pub tool: Tool,
-    pub path: PathBuf,
-    pub distro: Option<String>,
-    pub action: Action,
+#[derive(Clone)]
+pub(super) struct Overview {
+    pub status: S,
+    pub items: Vec<(M, S)>,
+    pub isolated: bool,
+}
+struct Isolation {
+    path: PathBuf,
     before: Option<Zeroizing<Vec<u8>>>,
     after: Zeroizing<Vec<u8>>,
-    pub layout: Option<Profile>,
+    changed: bool,
+}
+use toml_edit::{DocumentMut, Item, Table};
+use zeroize::Zeroizing;
+
+pub(crate) struct Review {
+    pub(super) tool: Tool,
+    pub(super) path: PathBuf,
+    pub(super) distro: Option<String>,
+    pub(super) action: Action,
+    pub(super) module: Option<M>,
+    isolation: Option<Isolation>,
+    before: Option<Zeroizing<Vec<u8>>>,
+    after: Zeroizing<Vec<u8>>,
+    pub(super) layout: Option<Profile>,
 }
 #[derive(PartialEq, Debug, Copy, Clone)]
 pub(super) enum Action {
@@ -130,112 +146,6 @@ fn codex(raw: &[u8], fields: &[(usize, bool)], remove: bool) -> Change {
     tui.insert("status_line", toml_edit::value(array));
     Some((action, doc.to_string().into_bytes()))
 }
-fn kimi(raw: &[u8], exe: &str) -> Change {
-    let mut doc = std::str::from_utf8(raw).ok()?.parse::<DocumentMut>().ok()?;
-    if !doc.contains_key("hooks") {
-        doc["hooks"] = Item::ArrayOfTables(ArrayOfTables::new());
-    }
-    let hooks = doc["hooks"].as_array_of_tables_mut()?;
-    let events = [
-        "SessionStart",
-        "TurnStarted",
-        "PermissionRequest",
-        "PermissionResult",
-        "Stop",
-        "Interrupt",
-        "StopFailure",
-    ];
-    let mut found = vec![];
-    for (i, row) in hooks.iter().enumerate() {
-        let cmd = row.get("command")?.as_str()?;
-        if !cmd.contains("--subagent-hook kimi ") {
-            continue;
-        }
-        let event = row.get("event")?.as_str()?;
-        if !events.contains(&event)
-            || found.iter().any(|(_, e)| *e == event)
-            || row.len() != 3
-            || row.get("timeout")?.as_integer() != Some(5)
-            || cmd != hook(exe, "kimi", event)
-        {
-            return None;
-        }
-        found.push((i, event));
-    }
-    let remove = !found.is_empty();
-    let indices: Vec<_> = found.into_iter().map(|(i, _)| i).collect();
-    if remove {
-        for i in indices.into_iter().rev() {
-            hooks.remove(i);
-        }
-        if hooks.is_empty() {
-            doc.remove("hooks");
-        }
-    } else {
-        for event in events {
-            let mut row = Table::new();
-            row["event"] = toml_edit::value(event);
-            row["command"] = toml_edit::value(hook(exe, "kimi", event));
-            row["timeout"] = toml_edit::value(5);
-            hooks.push(row);
-        }
-    }
-    Some((
-        if remove {
-            Action::Remove
-        } else {
-            Action::Install
-        },
-        doc.to_string().into_bytes(),
-    ))
-}
-fn hook(exe: &str, source: &str, event: &str) -> String {
-    format!("\"{exe}\" --subagent-hook {source} {event}")
-}
-fn hooks(tool: Tool, raw: &[u8], exe: &str) -> Change {
-    match tool {
-        Tool::Kimi => kimi(raw, exe),
-        Tool::Agy => {
-            let mut handlers = json!({});
-            for name in ["SessionStart", "PreInvocation", "Stop"] {
-                handlers[name] =
-                    json!([{"type":"command","command":hook(exe,"agy",name),"timeout":5}]);
-            }
-            block(raw, "fardock-antigravity", handlers, false, false)
-        }
-        Tool::Grok | Tool::Pi => {
-            let (content, empty) = if tool == Tool::Grok {
-                let mut handlers = json!({});
-                for name in [
-                    "SessionStart",
-                    "UserPromptSubmit",
-                    "PermissionRequest",
-                    "PostToolUse",
-                    "Stop",
-                ] {
-                    handlers[name] = json!([{"hooks":[{"type":"command","command":hook(exe,"grok",name),"timeout":5}]}]);
-                }
-                (
-                    serde_json::to_string_pretty(&json!({"hooks":handlers})).ok()?,
-                    "{}",
-                )
-            } else {
-                (
-                    include_str!("pi.ts").replace("__BINARY__", &serde_json::to_string(exe).ok()?),
-                    "export default function () {}\n",
-                )
-            };
-            if raw == content.as_bytes() {
-                Some((Action::Remove, empty.as_bytes().to_vec()))
-            } else if raw.is_empty() || raw == empty.as_bytes() {
-                Some((Action::Install, content.into_bytes()))
-            } else {
-                None
-            }
-        }
-        _ => None,
-    }
-}
 fn status(layout: &Profile, raw: &[u8], exe: &str, remove: bool) -> Change {
     match layout {
         Profile::Agy(v) => {
@@ -264,69 +174,249 @@ fn status(layout: &Profile, raw: &[u8], exe: &str, remove: bool) -> Change {
         Profile::Codex(fields) => codex(raw, fields, remove),
     }
 }
+fn local_snapshot(path: &Path, create_parent: bool) -> Result<Option<Vec<u8>>, S> {
+    let parent = path.parent().ok_or(S::Missing)?;
+    if create_parent {
+        let root = parent.parent().ok_or(S::Missing)?;
+        let _held = crate::extensions::lock_cli_directory(root).map_err(|_| S::Missing)?;
+        if !parent.try_exists().map_err(|_| S::Error)? {
+            return Ok(None);
+        }
+    } else if crate::extensions::lock_cli_directory(parent).is_err() {
+        return Err(S::Missing);
+    }
+    inspect_cli_config(path).map_err(|_| S::Error)
+}
+
+fn managed_parent(tool: Tool, path: &Path) -> bool {
+    let relative = match tool {
+        Tool::Pi => "extensions/fardock.ts",
+        Tool::Grok => "hooks/fardock.json",
+        Tool::Agy => "config/hooks.json",
+        _ => return false,
+    };
+    path.ends_with(relative)
+}
+
+fn write(path: &Path, original: Option<&[u8]>, after: &[u8]) -> bool {
+    let Ok(stamp) = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH) else {
+        return false;
+    };
+    let backup = path.with_added_extension(format!("fardock-{}.bak", stamp.as_nanos()));
+    apply_cli_config(path, original, after, &backup).is_ok()
+}
+
+fn safe_exe(exe: &str) -> bool {
+    crate::terminal::safe_argument(exe) && !exe.contains(['$', char::from(96)])
+}
+fn bytes(raw: &Option<Zeroizing<Vec<u8>>>) -> Option<&[u8]> {
+    raw.as_ref().map(|v| v.as_slice())
+}
+const GROK_CONFIG: &str = ".grok/config.toml";
 impl Review {
-    pub fn prepare(
+    pub(super) fn prepare(
         tool: Tool,
         path: PathBuf,
-        layout: Option<Profile>,
+        layout: Profile,
         remove: bool,
         distro: Option<String>,
     ) -> Option<Self> {
         let exe = std::env::current_exe().ok()?;
-        let (bytes, exe) = if let Some(name) = distro.as_deref() {
-            wsl::read(name, tool, &exe)?
+        let (original, exe) = if let Some(name) = distro.as_deref() {
+            wsl::read(name, wsl::target(tool)?, &exe)?
         } else {
             (
                 inspect_cli_config(&path).ok()?,
                 exe.to_str()?.replace('\\', "/"),
             )
         };
-        if !crate::terminal::safe_argument(&exe)
-            || exe.contains(['$', char::from(96)])
-            || bytes.as_ref().is_some_and(Vec::is_empty)
-                && !matches!(tool, Tool::Kimi | Tool::Codex)
-        {
+        if !safe_exe(&exe) || original.as_ref().is_some_and(Vec::is_empty) && tool != Tool::Codex {
             return None;
         }
-        let before = bytes.map(Zeroizing::new);
-        let raw = before.as_ref().map_or(&[][..], |b| b.as_slice());
-        let (action, mut after) = if let Some(v) = &layout {
-            status(v, raw, &exe, remove)?
-        } else {
-            hooks(tool, raw, &exe)?
-        };
-        if action == Action::Remove && after.is_empty() && matches!(tool, Tool::Kimi | Tool::Codex)
-        {
+        let before = original.map(Zeroizing::new);
+        let (action, mut after) =
+            status(&layout, bytes(&before).unwrap_or_default(), &exe, remove)?;
+        if action == Action::Remove && after.is_empty() && tool == Tool::Codex {
             after.push(b'\n');
         }
         Some(Self {
             tool,
             path,
-            layout,
+            distro,
             action,
             before,
             after: Zeroizing::new(after),
-            distro,
+            layout: Some(layout),
+            module: None,
+            isolation: None,
         })
     }
-    pub fn apply(self) -> bool {
+
+    pub(super) fn hook(
+        tool: Tool,
+        path: PathBuf,
+        distro: Option<String>,
+        selection: Selection,
+    ) -> Result<(Overview, Self), S> {
+        let binary = std::env::current_exe().map_err(|_| S::Error)?;
+        let (original, exe) = if let Some(name) = distro.as_deref() {
+            wsl::read(name, wsl::hook_target(tool).ok_or(S::Unsupported)?, &binary)
+                .ok_or(S::Error)?
+        } else {
+            (
+                local_snapshot(&path, managed_parent(tool, &path))?,
+                binary.to_str().ok_or(S::Error)?.replace('\\', "/"),
+            )
+        };
+        if !safe_exe(&exe) {
+            return Err(S::Unsupported);
+        }
+        if original.as_ref().is_some_and(Vec::is_empty) && tool != Tool::Kimi {
+            return Err(S::Conflict);
+        }
+        let before = original.map(Zeroizing::new);
+        let edit = registration::plan(tool, bytes(&before).unwrap_or_default(), &exe, selection)
+            .ok_or(S::Conflict)?;
+        let summary = edit.summary();
+        let mut overview = Overview {
+            status: summary,
+            items: edit.items,
+            isolated: false,
+        };
+        let mut isolation = None;
+        if tool == Tool::Grok {
+            let file = path
+                .parent()
+                .and_then(Path::parent)
+                .ok_or(S::Missing)?
+                .join("config.toml");
+            let original = if let Some(name) = distro.as_deref() {
+                wsl::read(name, GROK_CONFIG, &binary).ok_or(S::Error)?.0
+            } else {
+                local_snapshot(&file, false)?
+            }
+            .map(Zeroizing::new);
+            let (isolated, after) =
+                registration::grok_isolation(bytes(&original).unwrap_or_default())
+                    .ok_or(S::Conflict)?;
+            overview.isolated = isolated;
+            if !isolated && summary == S::Installed {
+                overview.status = S::Partial;
+            }
+            if !selection.remove {
+                isolation = Some(Isolation {
+                    path: file,
+                    before: original,
+                    after: Zeroizing::new(after),
+                    changed: !isolated,
+                });
+            }
+        }
+        let selected = if let Some(module) = selection.module {
+            overview
+                .items
+                .iter()
+                .find(|v| v.0 == module)
+                .ok_or(S::Unsupported)?
+                .1
+        } else {
+            overview.status
+        };
+        let action = if selection.remove {
+            if selected == S::Absent {
+                Action::Same
+            } else {
+                Action::Remove
+            }
+        } else if selected == S::Installed && !isolation.as_ref().is_some_and(|v| v.changed) {
+            Action::Same
+        } else if selected == S::Absent {
+            Action::Install
+        } else {
+            Action::Update
+        };
+        Ok((
+            overview,
+            Self {
+                tool,
+                path,
+                distro,
+                action,
+                layout: None,
+                before,
+                after: Zeroizing::new(edit.after),
+                module: selection.module,
+                isolation,
+            },
+        ))
+    }
+
+    pub(super) fn apply(self) -> bool {
         if self.action == Action::Same {
             return false;
         }
-        let original = self.before.as_ref().map(|b| b.as_slice());
-        if let Some(name) = self.distro.as_deref() {
-            return wsl::apply(name, self.tool, original, &self.after);
+        let original = bytes(&self.before);
+        let hook = self.layout.is_none();
+        let mut _held = None;
+        if hook && self.distro.is_none() && managed_parent(self.tool, &self.path) {
+            let Some(parent) = self.path.parent() else {
+                return false;
+            };
+            let Some(root) = parent.parent() else {
+                return false;
+            };
+            let Ok(lock) = crate::extensions::lock_cli_directory(root) else {
+                return false;
+            };
+            _held = Some(lock);
+            if original.is_none()
+                && matches!(parent.try_exists(), Ok(false))
+                && std::fs::create_dir(parent).is_err()
+            {
+                return false;
+            }
         }
-        let Some(stamp) = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .ok()
-        else {
-            return false;
-        };
-        let backup = self
-            .path
-            .with_added_extension(format!("fardock-{}.bak", stamp.as_nanos()));
-        apply_cli_config(&self.path, original, &self.after, &backup).is_ok()
+        if let Some(iso) = self.isolation {
+            // Check both snapshots before applying. Write isolation first: if the JSON write
+            // races, Grok must never run other vendors' hooks due to a partial installation.
+            let Ok(exe) = std::env::current_exe() else {
+                return false;
+            };
+            let read = |target: &str, path: &Path| match self.distro.as_deref() {
+                Some(name) => wsl::read(name, target, &exe).map(|v| v.0),
+                None => inspect_cli_config(path).ok(),
+            };
+            if read(".grok/hooks/fardock.json", &self.path)
+                .as_ref()
+                .map(|v| v.as_deref())
+                != Some(original)
+                || read(GROK_CONFIG, &iso.path).as_ref().map(|v| v.as_deref())
+                    != Some(bytes(&iso.before))
+            {
+                return false;
+            }
+            if iso.changed {
+                let ok = match self.distro.as_deref() {
+                    Some(name) => wsl::apply(name, GROK_CONFIG, bytes(&iso.before), &iso.after),
+                    None => write(&iso.path, bytes(&iso.before), &iso.after),
+                };
+                if !ok {
+                    return false;
+                }
+            }
+            if original == Some(self.after.as_slice()) {
+                return true;
+            }
+        }
+        if let Some(name) = self.distro.as_deref() {
+            let target = if hook {
+                wsl::hook_target(self.tool)
+            } else {
+                wsl::target(self.tool)
+            };
+            return target.is_some_and(|path| wsl::apply(name, path, original, &self.after));
+        }
+        write(&self.path, original, &self.after)
     }
 }
 #[cfg(test)]
@@ -338,17 +428,29 @@ mod tests {
         let file = dir.path().join("hooks.json");
         let original = br#"{"other":{"value":12345678901234567890}}"#;
         std::fs::write(&file, original)?;
-        let inspect = || Review::prepare(Tool::Agy, file.clone(), None, false, None).unwrap();
-        drop(inspect());
+        let inspect = |remove| {
+            Review::hook(
+                Tool::Agy,
+                file.clone(),
+                None,
+                Selection {
+                    module: None,
+                    remove,
+                },
+            )
+            .unwrap()
+            .1
+        };
+        drop(inspect(false));
         assert_eq!(std::fs::read_dir(dir.path())?.count(), 1);
-        let plan = inspect();
+        let plan = inspect(false);
         std::fs::write(&file, b"{}")?;
         assert!(!plan.apply());
         assert_eq!(std::fs::read(&file)?, b"{}");
         std::fs::write(&file, original)?;
-        assert!(inspect().apply());
-        assert_eq!(inspect().action, Action::Remove);
-        assert!(inspect().apply());
+        assert!(inspect(false).apply());
+        assert_eq!(inspect(true).action, Action::Remove);
+        assert!(inspect(true).apply());
         let restored = std::fs::read_to_string(&file)?;
         assert!(restored.contains("12345678901234567890"));
         assert!(!restored.contains("fardock-antigravity"));
@@ -359,7 +461,17 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let file = dir.path().join("config.toml");
         for action in [Action::Install, Action::Remove, Action::Install] {
-            let plan = Review::prepare(Tool::Kimi, file.clone(), None, false, None).unwrap();
+            let plan = Review::hook(
+                Tool::Kimi,
+                file.clone(),
+                None,
+                Selection {
+                    module: None,
+                    remove: action == Action::Remove,
+                },
+            )
+            .unwrap()
+            .1;
             assert_eq!(plan.action, action);
             assert!(plan.apply());
         }
@@ -368,16 +480,147 @@ mod tests {
     #[test]
     fn hook_roundtrips_and_conflicts() {
         for tool in EXTRA {
-            let (_, bytes) = hooks(tool, b"", "C:/Far Dock/test.exe").unwrap();
-            assert!(hooks(tool, &bytes, "C:/elsewhere.exe").is_none());
-            let (action, restored) = hooks(tool, &bytes, "C:/Far Dock/test.exe").unwrap();
-            assert_eq!(action, Action::Remove);
-            assert_eq!(
-                hooks(tool, &restored, "C:/Far Dock/test.exe").unwrap().0,
-                Action::Install
+            let edit = |raw: &[u8], remove| {
+                registration::plan(
+                    tool,
+                    raw,
+                    "C:/Far Dock/test.exe",
+                    Selection {
+                        module: None,
+                        remove,
+                    },
+                )
+                .unwrap()
+            };
+            let installed = edit(b"", false);
+            assert_eq!(installed.summary(), S::Absent);
+            assert!(
+                registration::plan(
+                    tool,
+                    &installed.after,
+                    "C:/elsewhere.exe",
+                    Selection {
+                        module: None,
+                        remove: true
+                    }
+                )
+                .is_none()
             );
+            let removed = edit(&installed.after, true);
+            assert_eq!(removed.summary(), S::Installed);
+            assert_eq!(edit(&removed.after, false).summary(), S::Absent);
+            for module in registration::modules(tool) {
+                let partial = registration::plan(
+                    tool,
+                    &installed.after,
+                    "C:/Far Dock/test.exe",
+                    Selection {
+                        module: Some(*module),
+                        remove: true,
+                    },
+                )
+                .unwrap();
+                let repair = edit(&partial.after, false);
+                assert_eq!(repair.summary(), S::Partial);
+                assert_eq!(edit(&repair.after, false).summary(), S::Installed);
+            }
         }
     }
+    #[test]
+    fn kimi_repair_completes_only_selected_pair() {
+        let initial = br#"# existing user callback
+[[hooks]]
+event = "Stop"
+command = "user --source other"
+
+[[hooks]]
+event = "PermissionRequest"
+command = '"fd.exe" --subagent-hook kimi PermissionRequest'
+timeout = 5
+"#;
+        let selection = Selection {
+            module: Some(M::Attention),
+            remove: false,
+        };
+        let repair = registration::plan(Tool::Kimi, initial, "fd.exe", selection).unwrap();
+        assert!(repair.items.contains(&(M::Attention, S::Partial)));
+        let text = std::str::from_utf8(&repair.after).unwrap();
+        assert!(text.contains("user --source other"));
+        assert!(text.contains("PermissionResult"));
+        assert!(!text.contains("TurnStarted"));
+        let remove = registration::plan(
+            Tool::Kimi,
+            &repair.after,
+            "fd.exe",
+            Selection {
+                remove: true,
+                ..selection
+            },
+        )
+        .unwrap();
+        assert!(remove.items.contains(&(M::Attention, S::Installed)));
+        let plain = std::str::from_utf8(&remove.after).unwrap();
+        assert!(plain.contains("user --source other"));
+        assert!(!plain.contains("Permission"));
+    }
+    #[test]
+    fn agy_conflicting_owner_and_ambiguous_json_are_never_changed() {
+        for raw in [
+            r#"{"fardock-antigravity":{"Stop":[{"command":"other"}]}}"#,
+            r#"{"fardock-antigravity":{},"fardock-antigravity":{}}"#,
+            r#"{"fardock-antigravity":{"Other":[]}}"#,
+        ] {
+            for remove in [true, false] {
+                assert!(
+                    registration::plan(
+                        Tool::Agy,
+                        raw.as_bytes(),
+                        "fd.exe",
+                        Selection {
+                            module: None,
+                            remove
+                        }
+                    )
+                    .is_none()
+                );
+            }
+        }
+    }
+    #[test]
+    fn grok_isolation_snapshot_and_preservation() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let hooks = dir.path().join("hooks/fardock.json");
+        let config = dir.path().join("config.toml");
+        let inspect = |remove| {
+            Review::hook(
+                Tool::Grok,
+                hooks.clone(),
+                None,
+                Selection {
+                    module: None,
+                    remove,
+                },
+            )
+            .unwrap()
+        };
+        let (_, stale) = inspect(false);
+        assert!(!hooks.parent().unwrap().exists());
+        std::fs::write(&config, "[compat.claude]\nhooks=true\nother = 42\n")?;
+        assert!(!stale.apply());
+        assert!(!hooks.exists());
+        assert!(inspect(false).1.apply());
+        let protected = std::fs::read_to_string(&config)?;
+        assert!(protected.contains("other = 42"));
+        assert_eq!(protected.matches("false").count(), 2);
+        let (info, remove) = inspect(true);
+        assert_eq!(info.status, S::Installed);
+        assert!(info.isolated);
+        assert!(remove.apply());
+        assert_eq!(protected, std::fs::read_to_string(&config)?);
+        assert_eq!(inspect(false).0.status, S::Absent);
+        Ok(())
+    }
+
     #[test]
     fn preserves_unrelated_values_and_rejects_foreign_commands() {
         let a = Appearance::default();

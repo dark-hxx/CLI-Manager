@@ -185,8 +185,8 @@ impl Workspace {
                 APP,
                 "412 MB",
                 self.t(
-                    "CLI-Manager 主进程物理工作集，点击优化内存，不清理终端。",
-                    "Click to trim the CLI-Manager working set, excluding terminals.",
+                    "悬停查看 CLI-Manager 主进程的内存、GPU 和显存。点击仅修剪物理工作集，不清理终端。",
+                    "Hover for CLI-Manager memory, GPU and video memory. Click to trim only its working set, excluding terminals.",
                 ),
             ),
             22 => (

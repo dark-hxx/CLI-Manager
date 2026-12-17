@@ -7,13 +7,13 @@ mod panes;
 pub(crate) use menu::TabMenu;
 
 use crate::{
-    settings::mix,
+    settings::{Event, mix},
     style::*,
     workspace::{Process, Tab, Workspace},
 };
 use gpui::{
-    ClickEvent, Div, DragMoveEvent, MouseButton, MouseDownEvent, Render, ScrollEvent, Window,
-    anchored, div, point, prelude::*, px, rgb,
+    Animation, AnimationExt, ClickEvent, Div, DragMoveEvent, MouseButton, MouseDownEvent, Render,
+    ScrollEvent, Window, anchored, div, point, prelude::*, px, rgb,
 };
 
 pub(crate) const BAR_HEIGHT: f32 = 42.;
@@ -143,15 +143,47 @@ impl Workspace {
         let (fill, border, hover) = tab_colors(p, active);
         let bg = p.bg;
         let fg = p.text;
+        let hook = tab.live().then(|| self.tab_hook_event(id)).flatten();
         let mark = if !tab.live() {
             match &tab.process {
                 Process::Open(session) if session.code() == Some(0) => p.muted,
                 _ => p.red,
             }
-        } else if tab.unread {
-            p.green
         } else {
-            p.accent
+            match hook {
+                Some(Event::Running) => 0x8b5cf6,
+                Some(Event::Waiting) => 0xff9e64,
+                Some(Event::Finished) => 0x8fbf7f,
+                Some(Event::Failure) => 0xf7768e,
+                Some(Event::Interrupted | Event::SessionStart) => 0x565f89,
+                _ if tab.unread => p.green,
+                _ => p.accent,
+            }
+        };
+        let indicator = row()
+            .size(px(13.))
+            .rounded_full()
+            .justify_center()
+            .flex_none()
+            .bg(rgb(mix(fill, mark, 18)))
+            .child(dot(mark).size(px(7.)));
+        let indicator = if matches!(hook, Some(Event::Waiting | Event::Running)) {
+            indicator
+                .with_animation(
+                    ("cli-phase", id),
+                    Animation::new(std::time::Duration::from_millis(1600))
+                        .repeat()
+                        .with_max_fps(if self.prefs.appearance.low_memory {
+                            8.
+                        } else {
+                            20.
+                        })
+                        .with_easing(crate::tree::hook_expansion),
+                    |el, t| el.opacity(1. - 0.45 * t),
+                )
+                .into_any_element()
+        } else {
+            indicator.into_any_element()
         };
         let ink = if active { fg } else { mix(bg, fg, 78) };
         let drag = TabDrag {
@@ -181,15 +213,7 @@ impl Workspace {
             .when(!active, |el| {
                 el.hover(move |style| style.bg(rgb(hover)).border_color(rgb(mix(bg, fg, 40))))
             })
-            .child(
-                row()
-                    .size(px(13.))
-                    .rounded_full()
-                    .justify_center()
-                    .flex_none()
-                    .bg(rgb(mix(fill, mark, 18)))
-                    .child(dot(mark).size(px(7.))),
-            )
+            .child(indicator)
             .child(crate::editor::tool_icon(
                 tab.tool,
                 Theme {

@@ -20,7 +20,7 @@ use crate::{
 };
 pub use appearance::{Appearance, Preferences};
 use gpui::{Div, FontWeight, Keystroke, div, prelude::*, px, rgb};
-pub(crate) use integration::Event;
+pub(crate) use integration::{Event, HookEditor, HookModule, HookStatus};
 
 const NAVIGATION_WIDTH: f32 = 232.;
 
