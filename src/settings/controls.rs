@@ -23,6 +23,7 @@ enum Field {
     Face(bool),
     Size(bool),
     Hook(HookNumber),
+    HookPath(crate::model::Tool),
     Color,
     Swatches(&'static str),
 }
@@ -134,7 +135,7 @@ impl Workspace {
                     draft = Line::from_text(format!("#{c:06x}"));
                 }
             }
-            Field::Swatches(_) => {}
+            Field::HookPath(_) | Field::Swatches(_) => {}
         }
         let controls = &mut self.preferences.controls;
         controls.active = Some(field);
@@ -210,6 +211,18 @@ impl Workspace {
                     self.save();
                 }
             }
+            Some(Field::HookPath(tool)) => {
+                let path = c.draft.query.trim().to_owned();
+                self.close_control(cx);
+                if self.provider_writable(cx) {
+                    if matches!(tool, crate::model::Tool::Claude | crate::model::Tool::Codex) {
+                        self.set_primary_hook_path(tool, path, cx);
+                    } else {
+                        self.set_extra_hook_path(tool, path, cx);
+                    }
+                }
+                return;
+            }
             Some(Field::Color) => {
                 if let Ok(color) = parse_color(&c.draft.query) {
                     self.set_text_color(color, cx);
@@ -246,7 +259,7 @@ impl Workspace {
     fn control_active(&self) -> bool {
         self.page == Page::Settings
             && match self.preferences.controls.active {
-                Some(Field::Hook(_)) => self.section == Section::Hooks,
+                Some(Field::Hook(_) | Field::HookPath(_)) => self.section == Section::Hooks,
                 Some(_) => matches!(self.section, Section::General | Section::Terminal),
                 None => false,
             }
@@ -268,6 +281,7 @@ impl Workspace {
             Some(Field::Hook(_)) if input.bytes().all(|x| x.is_ascii_digit()) => {
                 c.draft.insert(input, 4)
             }
+            Some(Field::HookPath(_)) => c.draft.insert(input, 4096),
             Some(Field::Color) => c.draft.insert(input, 16),
             _ => {}
         }
@@ -595,6 +609,82 @@ impl Workspace {
                     .child(col().child(step(true)).child(step(false))),
             )
     }
+    pub(crate) fn hook_path_input(
+        &self,
+        tool: crate::model::Tool,
+        current: &str,
+        p: Theme,
+        cx: &Context<Self>,
+    ) -> Div {
+        let field = Field::HookPath(tool);
+        let hint = self.t(
+            "输入配置目录，回车保存",
+            "Enter a configuration directory and press Enter",
+        );
+        let control = row().flex_1().min_w_0();
+        if self.preferences.controls.active == Some(field) {
+            control.child(
+                row()
+                    .id((
+                        "hook-path-active",
+                        crate::model::Tool::CLIS
+                            .iter()
+                            .position(|t| *t == tool)
+                            .unwrap_or_default(),
+                    ))
+                    .flex_1()
+                    .min_w_0()
+                    .child(self.line_field(&self.preferences.controls.draft, hint, p, cx))
+                    .on_mouse_down_out(cx.listener(move |ui, _, _, cx| {
+                        if ui.preferences.controls.active == Some(field) {
+                            ui.commit_control(cx);
+                        }
+                    })),
+            )
+        } else {
+            let path = current.to_owned();
+            control.child(
+                row()
+                    .id((
+                        "hook-path",
+                        crate::model::Tool::CLIS
+                            .iter()
+                            .position(|t| *t == tool)
+                            .unwrap_or_default(),
+                    ))
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(31.))
+                    .bg(rgb(p.bg))
+                    .px(px(10.))
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(p.line))
+                    .cursor_text()
+                    .tooltip(p.tip(if path.is_empty() {
+                        hint.to_owned()
+                    } else {
+                        path.clone()
+                    }))
+                    .child(
+                        text(
+                            if path.is_empty() { hint } else { current },
+                            12.,
+                            if path.is_empty() { p.muted } else { p.text },
+                        )
+                        .truncate(),
+                    )
+                    .on_click(cx.listener(move |ui, _, _, cx| {
+                        ui.hook_editor.close();
+                        ui.focus_control(field, cx);
+                        let c = &mut ui.preferences.controls;
+                        c.draft = Line::from_text(path.clone());
+                        c.draft.all = true;
+                    })),
+            )
+        }
+    }
+
     pub(super) fn hook_number(
         &self,
         key: HookNumber,
@@ -606,7 +696,36 @@ impl Workspace {
         let value = key.value(&self.prefs.appearance.notifications);
         let state = &self.preferences.controls;
         let active = state.active == Some(field);
-        let control = row().flex_none().w(px(96.)).justify_center();
+        let stepper = col().flex_none().children([true, false].map(|up| {
+            let glyph = if up { "M6 15l6-6 6 6" } else { DOWN };
+            row()
+                .id(("hook-step", key as usize * 2 + usize::from(up)))
+                .w(px(19.))
+                .h(px(15.))
+                .justify_center()
+                .rounded_sm()
+                .cursor_pointer()
+                .hover(move |s| s.bg(rgb(p.hover)))
+                .child(icon(glyph, 12., p.sub))
+                .on_click(cx.listener(move |ui, _, _, cx| {
+                    if !ui.provider_writable(cx) {
+                        return;
+                    }
+                    let n = &mut ui.prefs.appearance.notifications;
+                    let v = key.value(n);
+                    key.set(
+                        n,
+                        if up {
+                            v.saturating_add(1)
+                        } else {
+                            v.saturating_sub(1)
+                        },
+                    );
+                    ui.save();
+                    cx.notify();
+                }))
+        }));
+        let control = row().flex_none().gap(px(2.)).w(px(95.)).justify_center();
         if !enabled {
             return control.h(px(32.)).rounded_md().bg(rgb(p.bg)).child(text(
                 value.to_string(),
@@ -623,13 +742,15 @@ impl Workspace {
                     }
                 }))
         } else {
-            control.child(
-                p.button(("edit-hook-value", key as usize), "")
-                    .w_full()
-                    .bg(rgb(p.bg))
-                    .child(value.to_string())
-                    .on_click(cx.listener(move |ui, _, _, cx| ui.focus_control(field, cx))),
-            )
+            control
+                .child(
+                    p.button(("edit-hook-value", key as usize), "")
+                        .flex_1()
+                        .bg(rgb(p.bg))
+                        .child(value.to_string())
+                        .on_click(cx.listener(move |ui, _, _, cx| ui.focus_control(field, cx))),
+                )
+                .child(stepper)
         }
     }
     pub(super) fn color_swatch(

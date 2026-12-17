@@ -16,6 +16,7 @@ pub struct Preferences {
     pub(crate) terminal_edit: super::terminal::EditState,
     pub(crate) controls: super::controls::Controls,
     pub recording: Option<usize>,
+    pub(crate) external_listener: Option<gpui::Task<()>>,
     pub(crate) hook_toast: Option<super::integration::HookToast>,
     pub(crate) hook_window: Option<gpui::AnyWindowHandle>,
     pub(crate) project_filter: crate::tree::ProjectFilter,

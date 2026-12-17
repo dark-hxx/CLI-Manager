@@ -7,20 +7,37 @@ import tempfile
 import time
 
 relative, action = sys.argv[1:]
-if relative not in (".claude/settings.json", ".codex/config.toml", ".gemini/antigravity-cli/settings.json"):
+if relative not in (".claude/settings.json", ".codex/config.toml", ".codex/hooks.json", ".gemini/antigravity-cli/settings.json",
+                    ".kimi-code/config.toml", ".pi/agent/extensions/fardock.ts", ".grok/hooks/fardock.json",
+                    ".grok/config.toml", ".gemini/config/hooks.json"):
     sys.exit(1)
 folder, name = os.path.split(relative)
 home = os.path.expanduser("~")
 if not os.path.isabs(home):
     sys.exit(1)
+if action == "home":
+    sys.stdout.buffer.write(home.encode("utf-8"))
+    sys.exit(0)
 os.chdir(home)
+missing = False
 for part in folder.split("/"):
-    fd = os.open(part, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fd = os.open(part, os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        if part not in ("extensions", "hooks", "config"):
+            raise
+        if action != "apply":
+            missing = True
+            break
+        os.mkdir(part, 0o700)
+        fd = os.open(part, os.O_DIRECTORY | os.O_NOFOLLOW)
     os.fchdir(fd)
     os.close(fd)
 
 
 def snapshot():
+    if missing:
+        return b""
     try:
         fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:

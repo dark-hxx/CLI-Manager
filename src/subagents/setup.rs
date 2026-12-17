@@ -1,12 +1,13 @@
-//! 原生目录下仅管理当前可执行文件的子代理和任务事件组。检查不写盘，写回前再次核对输入。
-use super::{Workspace, bridge};
+//! Hook 目录独立于转录来源。只在确认后写回，CLI 的授信必须由用户在 CLI 内决定。
+use super::{Workspace, hooks};
+use crate::settings::native::wsl;
 use crate::{
     extensions::{
         ConfigIssue as Issue, apply_cli_config, inspect_cli_config, local_drive_metadata,
+        local_path,
     },
-    model::Tool,
-    session_history::native_source,
-    settings::Section,
+    model::{Tool, cli_home},
+    settings::{HookModule as M, HookStatus as S, Section},
     workspace::{Confirm, Page},
 };
 use gpui::Context;
@@ -14,7 +15,7 @@ use serde::{
     Deserialize, Deserializer,
     de::{MapAccess, Visitor},
 };
-use serde_json::{Value, value::RawValue};
+use serde_json::value::RawValue;
 use std::{
     collections::BTreeMap,
     fmt,
@@ -23,17 +24,26 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-pub(crate) struct Plan {
-    tasks: bool,
-    tool: Tool,
-    root: PathBuf,
-    home: Option<PathBuf>,
+type Bytes = Zeroizing<Vec<u8>>;
+struct FileChange {
     file: PathBuf,
-    executable: PathBuf,
-    backup: PathBuf,
+    before: Option<Bytes>,
+    after: Bytes,
+}
+pub(crate) struct Plan {
+    tool: Tool,
+    dir: PathBuf,
     remove: bool,
-    before: Option<Zeroizing<Vec<u8>>>,
-    after: Zeroizing<Vec<u8>>,
+    module: Option<M>,
+    changes: Vec<FileChange>,
+}
+pub(super) struct Report {
+    pub status: S,
+    pub items: [(M, S); 6],
+    pub managed: bool,
+    pub trusted: bool,
+    pub scope: Option<PathBuf>,
+    pub override_feature: bool,
 }
 
 // 只解开需要改动的两层对象，保留其余 JSON 值（包括精度、嵌套顺序）。重复键拒绝覆写。
@@ -62,198 +72,499 @@ impl<'de> Deserialize<'de> for Fields<'de> {
     }
 }
 
-#[cfg(test)]
-fn edit(bytes: &[u8], executable: &Path) -> Result<(bool, Zeroizing<Vec<u8>>), Issue> {
-    edit_groups(bytes, executable, false)
+// UNC 输入只用于标识发行版和核对 Home，绝不经 SMB 访问。
+fn wsl_dir(dir: &Path) -> Option<(&str, String)> {
+    let input = dir.to_str()?.strip_prefix(r"\\")?;
+    let (host, tail) = input.split_once('\\')?;
+    if !host.eq_ignore_ascii_case("wsl$") && !host.eq_ignore_ascii_case("wsl.localhost") {
+        return None;
+    }
+    let (distro, path) = tail.split_once('\\')?;
+    Some((
+        distro,
+        format!("/{}", path.trim_end_matches('\\').replace('\\', "/")),
+    ))
 }
-fn edit_groups(
-    bytes: &[u8],
-    executable: &Path,
-    tasks: bool,
-) -> Result<(bool, Zeroizing<Vec<u8>>), Issue> {
-    let fragment = bridge::hook_config(executable, tasks).ok_or(Issue::Unsafe)?;
-    let template: Value = serde_json::from_str(&fragment).map_err(|_| Issue::Format)?;
-    let wanted = template["hooks"].as_object().ok_or(Issue::Format)?;
-    let plain = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
-    let mut document: Fields = serde_json::from_slice(plain).map_err(|_| Issue::Format)?;
-    let mut hooks: Fields = match document.0.get("hooks") {
-        Some(raw) => serde_json::from_str(raw.get()).map_err(|_| Issue::Format)?,
-        None => Fields::default(),
-    };
-    let mut events = Vec::new();
-    for (key, entry) in wanted {
-        let groups: Vec<&RawValue> = match hooks.0.get(key) {
-            Some(raw) => serde_json::from_str(raw.get()).map_err(|_| Issue::Format)?,
-            None => Vec::new(),
-        };
-        let mut found = false;
-        let mut kept = Vec::new();
-        for group in groups {
-            let value: Value = serde_json::from_str(group.get()).map_err(|_| Issue::Format)?;
-            if !value["hooks"].is_array() {
-                return Err(Issue::Format);
-            }
-            if value == entry[0] {
-                found = true;
+pub(super) fn allowed_dir(dir: &Path) -> bool {
+    local_path(dir) || wsl_dir(dir).is_some()
+}
+struct Target {
+    wsl: Option<(String, String)>,
+    exe: PathBuf,
+}
+impl Target {
+    fn new(tool: Tool, dir: &Path) -> Result<Self, Issue> {
+        let exe = std::env::current_exe()?;
+        if let Some((distro, path)) = wsl_dir(dir) {
+            let home = wsl::home(distro).ok_or(Issue::Io)?;
+            let folder = if tool == Tool::Codex {
+                ".codex"
             } else {
-                // 其他版本、不同路径或用户自定义的混合组不能按字符串模糊删除或再叠加。
-                if value.to_string().contains("--subagent-hook") {
-                    return Err(Issue::Changed);
-                }
-                kept.push(group);
+                ".claude"
+            };
+            if path != format!("{home}/{folder}") {
+                return Err(Issue::Unsafe);
             }
+            return Ok(Self {
+                wsl: Some((distro.to_owned(), path)),
+                exe,
+            });
         }
-        events.push((key, &entry[0], kept, found));
-    }
-    let remove = events.iter().all(|(_, _, _, found)| *found);
-    let mut edits = Vec::new();
-    for (key, entry, mut groups, _) in events {
-        let own = serde_json::value::to_raw_value(entry).map_err(|_| Issue::Format)?;
-        if !remove {
-            groups.push(&own);
-        }
-        if groups.is_empty() {
-            hooks.0.remove(key);
-        } else {
-            edits.push((
-                key.clone(),
-                serde_json::value::to_raw_value(&groups).map_err(|_| Issue::Format)?,
-            ));
-        }
-    }
-    for (name, raw) in &edits {
-        hooks.0.insert(name.clone(), raw);
-    }
-    let raw = serde_json::value::to_raw_value(&hooks.0).map_err(|_| Issue::Format)?;
-    if hooks.0.is_empty() {
-        document.0.remove("hooks");
-    } else {
-        document.0.insert("hooks".into(), &raw);
-    }
-    let mut out =
-        Zeroizing::new(serde_json::to_vec_pretty(&document.0).map_err(|_| Issue::Format)?);
-    out.push(b'\n');
-    if out.len() > 256 * 1024 {
-        return Err(Issue::Limit);
-    }
-    Ok((remove, out))
-}
-
-impl Plan {
-    fn check(tool: Tool, tasks: bool, root: PathBuf, home: Option<PathBuf>) -> Result<Self, Issue> {
-        if !native_source(tool, &root, home.as_deref())
-            || !local_drive_metadata(&root).is_some_and(|m| m.is_dir())
-        {
+        if !local_path(dir) || !local_drive_metadata(dir).is_some_and(|m| m.is_dir()) {
             return Err(Issue::Unsafe);
         }
-        let name = match tool {
-            Tool::Codex => "hooks.json",
-            Tool::Claude => "settings.json",
-            _ => return Err(Issue::Unsafe),
-        };
-        let dir = root.parent().ok_or(Issue::Unsafe)?;
-        let file = dir.join(name);
-        let before = inspect_cli_config(&file)?.map(Zeroizing::new);
-        let executable = std::env::current_exe()?;
-        let (remove, after) = edit_groups(
+        Ok(Self { wsl: None, exe })
+    }
+    fn relative(file: &Path) -> Result<&'static str, Issue> {
+        match file.file_name().and_then(|s| s.to_str()) {
+            Some("hooks.json") => Ok(".codex/hooks.json"),
+            Some("settings.json") => Ok(".claude/settings.json"),
+            Some("config.toml") => Ok(".codex/config.toml"),
+            _ => Err(Issue::Unsafe),
+        }
+    }
+    fn read(&self, file: &Path) -> Result<(Option<Bytes>, PathBuf), Issue> {
+        if let Some((name, _)) = &self.wsl {
+            let (before, exe) =
+                wsl::read(name, Self::relative(file)?, &self.exe).ok_or(Issue::Io)?;
+            return Ok((before.map(Zeroizing::new), exe.into()));
+        }
+        Ok((
+            inspect_cli_config(file)?.map(Zeroizing::new),
+            self.exe.clone(),
+        ))
+    }
+}
+fn toml(bytes: &[u8]) -> Result<toml::Table, Issue> {
+    let text = std::str::from_utf8(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))
+        .map_err(|_| Issue::Format)?;
+    toml::from_str(text).map_err(|_| Issue::Format)
+}
+fn overlay(base: &mut toml::Table, updates: toml::Table) {
+    for (name, entry) in updates {
+        if let (Some(toml::Value::Table(map)), toml::Value::Table(table)) =
+            (base.get_mut(&name), &entry)
+        {
+            overlay(map, table.clone());
+        } else {
+            base.insert(name, entry);
+        }
+    }
+}
+fn set_feature(bytes: &[u8], enabled: bool) -> Result<Bytes, Issue> {
+    use toml_edit::{DocumentMut, Item, Table, value};
+    let plain = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    let mut doc = std::str::from_utf8(plain)
+        .map_err(|_| Issue::Format)?
+        .parse::<DocumentMut>()
+        .map_err(|_| Issue::Format)?;
+    let features = doc
+        .entry("features")
+        .or_insert(Item::Table(Table::new()))
+        .as_table_like_mut()
+        .ok_or(Issue::Format)?;
+    if features.get("hooks").is_some_and(|v| !v.is_bool()) {
+        return Err(Issue::Format);
+    }
+    features.insert("hooks", value(enabled));
+    let mut next = Zeroizing::new(bytes[..bytes.len() - plain.len()].to_vec());
+    next.extend_from_slice(doc.to_string().as_bytes());
+    toml(&next)?;
+    Ok(next)
+}
+pub(super) fn file_name(tool: Tool) -> &'static str {
+    if tool == Tool::Claude {
+        "settings.json"
+    } else {
+        "hooks.json"
+    }
+}
+fn feature(config: &toml::Table) -> Result<Option<bool>, Issue> {
+    let Some(table) = config.get("features") else {
+        return Ok(None);
+    };
+    table
+        .as_table()
+        .ok_or(Issue::Format)?
+        .get("hooks")
+        .map(|v| v.as_bool().ok_or(Issue::Format))
+        .transpose()
+}
+impl Plan {
+    fn prepare(
+        tool: Tool,
+        dir: PathBuf,
+        profile: Option<PathBuf>,
+        module: Option<M>,
+        remove: bool,
+    ) -> Result<(Report, Self), Issue> {
+        if !matches!(tool, Tool::Claude | Tool::Codex) {
+            return Err(Issue::Unsafe);
+        }
+        let target = Target::new(tool, &dir)?;
+        let file = dir.join(file_name(tool));
+        let (before, exe) = target.read(&file)?;
+        let config_path = dir.join("config.toml");
+        let mut config = toml::Table::new();
+        let mut config_bytes = None;
+        let mut scope = None;
+        let mut override_feature = false;
+        let mut global_on = false;
+        if tool == Tool::Codex {
+            config_bytes = target.read(&config_path)?.0;
+            if let Some(bytes) = &config_bytes {
+                config = toml(bytes)?;
+            }
+            global_on = feature(&config)? == Some(true);
+            scope = Some(config_path.clone());
+            if let Some(path) = profile.filter(|path| path.parent() == Some(dir.as_path())) {
+                let Some(name) = path
+                    .file_name()
+                    .and_then(|p| p.to_str())
+                    .and_then(|s| s.strip_suffix(".config.toml"))
+                else {
+                    return Err(Issue::Unsafe);
+                };
+                if name.is_empty()
+                    || name.len() > 128
+                    || !name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+                {
+                    return Err(Issue::Unsafe);
+                }
+                let profile = toml(&target.read(&path)?.0.ok_or(Issue::Io)?)?;
+                override_feature = feature(&profile)?.is_some();
+                overlay(&mut config, profile);
+                scope = Some(path);
+            }
+        }
+        let identity = target
+            .wsl
+            .as_ref()
+            .map(|(_, path)| PathBuf::from(format!("{path}/{}", file_name(tool))));
+        let result = hooks::analyze(
+            tool,
+            &exe,
+            identity.as_ref().unwrap_or(&file),
             before.as_ref().map_or(b"{}", |v| v.as_slice()),
-            &executable,
-            tasks,
+            &config,
+            module,
+            remove,
         )?;
+        let mut changes = Vec::new();
+        let install_needed = result.items.iter().any(|&(key, state)| {
+            key != M::Feature && module.is_none_or(|m| m == key) && state != S::Installed
+        });
+        let removable = module.map_or(result.managed, |selected| {
+            selected != M::Feature
+                && result
+                    .items
+                    .iter()
+                    .any(|&(key, status)| key == selected && status != S::Absent)
+        });
+        if (remove && removable) || (!remove && install_needed) {
+            changes.push(FileChange {
+                file,
+                before,
+                after: result.after,
+            });
+        }
+        if tool == Tool::Codex
+            && !override_feature
+            && (module == Some(M::Feature) || (module.is_none() && !remove))
+            && global_on == remove
+        {
+            let after = set_feature(config_bytes.as_ref().map_or(&[], |v| v.as_slice()), !remove)?;
+            changes.push(FileChange {
+                file: config_path,
+                before: config_bytes,
+                after,
+            });
+        }
+        let status = if result.items.iter().all(|(_, s)| *s == S::Installed) {
+            if tool == Tool::Codex && !result.trusted {
+                S::Pending
+            } else {
+                S::Installed
+            }
+        } else if result.managed {
+            S::Partial
+        } else {
+            S::Absent
+        };
+        let report = Report {
+            status,
+            items: result.items,
+            managed: result.managed,
+            trusted: result.trusted,
+            scope,
+            override_feature,
+        };
+        Ok((
+            report,
+            Self {
+                tool,
+                dir,
+                module,
+                remove,
+                changes,
+            },
+        ))
+    }
+    fn apply(self) -> Result<bool, Issue> {
+        let target = Target::new(self.tool, &self.dir)?;
+        for change in &self.changes {
+            if target.read(&change.file)?.0 != change.before {
+                return Err(Issue::Changed);
+            }
+            if change.after.len() > 256 * 1024 {
+                return Err(Issue::Limit);
+            }
+        }
         let stamp = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_err(|_| Issue::Io)?
             .as_nanos();
-        let backup = dir.join(format!("{name}.fardock-{stamp}.bak"));
-        Ok(Self {
-            tasks,
-            tool,
-            root,
-            home,
-            file,
-            executable,
-            backup,
-            remove,
-            before,
-            after,
-        })
-    }
-
-    fn apply(self) -> Result<bool, Issue> {
-        if !native_source(self.tool, &self.root, self.home.as_deref())
-            || !local_drive_metadata(&self.root).is_some_and(|m| m.is_dir())
-        {
-            return Err(Issue::Unsafe);
+        for (index, c) in self.changes.iter().enumerate() {
+            if let Some((distro, _)) = &target.wsl {
+                if !wsl::apply(
+                    distro,
+                    Target::relative(&c.file)?,
+                    c.before.as_ref().map(|b| b.as_slice()),
+                    &c.after,
+                ) {
+                    return Err(Issue::Incomplete);
+                }
+                continue;
+            }
+            let name = c
+                .file
+                .file_name()
+                .ok_or(Issue::Unsafe)?
+                .to_str()
+                .ok_or(Issue::Unsafe)?;
+            let backup = self.dir.join(format!("{name}.fardock-{stamp}.bak"));
+            apply_cli_config(
+                &c.file,
+                c.before.as_ref().map(|v| v.as_slice()),
+                &c.after,
+                &backup,
+            )
+            .map_err(|e| if index == 0 { e } else { Issue::Incomplete })?;
         }
-        apply_cli_config(
-            &self.file,
-            self.before.as_ref().map(|v| v.as_slice()),
-            &self.after,
-            &self.backup,
-        )?;
         Ok(self.remove)
     }
-
     pub(crate) fn description(&self, ui: &Workspace) -> (&'static str, String, &'static str) {
-        let (title, action, hint) = if self.remove {
-            (
-                ui.t("移除子代理 Hook？", "Remove subagent hooks?"),
-                ui.t("移除", "Remove"),
-                ui.t(
-                    "已找到完整配置。仅移除这份 FarDock 的三个事件组。",
-                    "All three groups found. Only this FarDock executable’s groups will be removed.",
-                ),
-            )
+        let title = if self.remove {
+            ui.t("移除 Hook？", "Remove hooks?")
         } else {
-            (
-                ui.t("安装子代理 Hook？", "Install subagent hooks?"),
-                ui.t("安装", "Install"),
-                ui.t(
-                    "合并三个事件。此用户的 CLI 会调用当前 FarDock；不替你启用或信任 Hook。",
-                    "Merge three events. Your CLI will invoke this FarDock executable. Enable and review trust separately.",
-                ),
-            )
+            ui.t("安装或补全 Hook？", "Install or repair hooks?")
         };
-        let (title, hint) = if !self.tasks {
-            (title, hint)
-        } else if self.remove {
-            (
-                ui.t("移除任务 Hook？", "Remove task hooks?"),
-                ui.t(
-                    "只移除本程序的四组任务事件，保留子代理设置。",
-                    "Remove only this app's four task groups, keeping subagent settings.",
-                ),
-            )
+        let action = if self.remove {
+            ui.t("移除", "Remove")
         } else {
-            (ui.t("安装任务 Hook？","Install task hooks?"),ui.t("将调用当前程序报告 UserPromptSubmit、PermissionRequest、PostToolUse、Stop。不自动授信，请先确认 CLI 版本支持。","Runs this executable for UserPromptSubmit, PermissionRequest, PostToolUse and Stop. Check CLI support. Trust is not granted."))
+            ui.t("安装", "Install")
         };
-        let save = if self.before.is_some() {
+        let module = match self.module {
+            None => ui.t("全部事件", "All events"),
+            Some(M::Start) => "SessionStart",
+            Some(M::Running) => "UserPromptSubmit",
+            Some(M::Attention) => ui.t("审批与提问", "Approval and questions"),
+            Some(M::Stop) => "Stop",
+            Some(M::Failure) => "StopFailure",
+            Some(M::Subagent) => ui.t("子 Agent 与工具事件", "Subagent and tool events"),
+            Some(M::Feature) => "features.hooks",
+        };
+        let files = self
+            .changes
+            .iter()
+            .map(|c| c.file.display().to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let note = if self.module == Some(M::Feature) {
             ui.t(
-                "原文件先备份到同目录，备份可能含敏感配置。",
-                "A backup in the same folder may contain sensitive settings.",
+                "影响该目录下所有 Codex Hook，包括其他程序。不会更改信任。",
+                "Affects all Codex hooks in this folder, including other apps. Trust won't change.",
+            )
+        } else if self.remove {
+            ui.t(
+                "仅移除当前程序的命令，保留其他 Hook 与全局功能开关。",
+                "Only remove this app’s commands. Keep other hooks and global feature switches.",
+            )
+        } else if self.changes.iter().any(|c| c.file.ends_with("config.toml")) {
+            ui.t(
+                "启用所有 Codex Hook，包括其他程序。不会自动授信。",
+                "Enables all Codex hooks, including other apps. Trust is not granted.",
             )
         } else {
-            ui.t("将新建配置文件。", "Creates a new configuration file.")
+            ui.t(
+                "CLI 将调用当前 FarDock。不自动授信。",
+                "Your CLI will invoke this FarDock executable. Trust is not granted.",
+            )
         };
+        let backup = ui.t(
+            "原文件先备份至同目录，可能含敏感信息。",
+            "Same-folder backups may contain sensitive settings.",
+        );
         (
             title,
             format!(
-                "{} · {}\n{}\n{hint}\n{save}",
-                self.tool.label(),
-                self.file.display(),
-                self.executable.display()
+                "{} · {module}\n{files}\n{note}\n{backup}",
+                self.tool.label()
             ),
             action,
         )
     }
 }
+impl Report {
+    fn failed(tool: Tool, issue: Issue) -> Self {
+        let status = match issue {
+            Issue::Unsafe => S::Missing,
+            Issue::Changed => S::Conflict,
+            _ => S::Error,
+        };
+        Self {
+            status,
+            items: hooks::modules(tool).map(|m| (m, status)),
+            managed: false,
+            trusted: false,
+            scope: None,
+            override_feature: false,
+        }
+    }
+}
 
 impl Workspace {
+    pub(crate) fn primary_hook_status(&self, i: usize) -> S {
+        if self.agents.checking || self.agents.setup_busy {
+            return S::Checking;
+        }
+        self.agents.primary[i]
+            .as_ref()
+            .map_or(S::Missing, |r| r.status)
+    }
+    pub(super) fn primary_dir(&self, tool: Tool) -> Option<PathBuf> {
+        let sources = &self.prefs.session_sources;
+        self.prefs.appearance.notifications.primary_dirs[usize::from(tool == Tool::Codex)]
+            .clone()
+            .or_else(|| {
+                cli_home::config_dir(tool, sources.hook_home(tool).or_else(|| sources.home(tool)))
+            })
+    }
+    fn hook_profile(&self) -> Option<PathBuf> {
+        self.tab(self.current()?.focus?)?
+            .session()
+            .filter(|s| !s.done())?
+            .codex_profile
+            .clone()
+    }
+    pub(crate) fn refresh_hook_status(&mut self, cx: &mut Context<Self>) {
+        self.refresh_extra_hooks(cx);
+        self.refresh_primary_hooks(cx);
+    }
+    pub(crate) fn refresh_primary_hooks(&mut self, cx: &mut Context<Self>) {
+        let dirs = [Tool::Claude, Tool::Codex].map(|tool| (tool, self.primary_dir(tool)));
+        let profile = self.hook_profile();
+        self.agents.bridge_revision += 1;
+        let revision = self.agents.bridge_revision;
+        self.agents.checking = true;
+        cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    dirs.map(|(tool, dir)| {
+                        dir.map(|path| {
+                            Plan::prepare(tool, path, profile.clone(), None, false)
+                                .map(|(report, _)| report)
+                                .unwrap_or_else(|issue| Report::failed(tool, issue))
+                        })
+                    })
+                })
+                .await;
+            let _ = view.update(cx, |ui, cx| {
+                if ui.agents.bridge_revision != revision {
+                    return;
+                }
+                ui.agents.checking = false;
+                ui.agents.primary = result;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    pub(crate) fn review_primary_module(&mut self, tool: Tool, module: M, cx: &mut Context<Self>) {
+        let i = usize::from(tool == Tool::Codex);
+        let Some(report) = &self.agents.primary[i] else {
+            return;
+        };
+        if module == M::Feature && report.override_feature {
+            self.show(
+                self.t(
+                    "当前 profile 覆盖了开关，请在该 profile 中修改",
+                    "Change this override in the active profile.",
+                ),
+                cx,
+            );
+            return;
+        }
+        if let Some((_, status)) = report.items.iter().find(|(m, _)| *m == module) {
+            self.review_primary(tool, Some(module), *status == S::Installed, cx);
+        }
+    }
+    pub(super) fn review_primary(
+        &mut self,
+        tool: Tool,
+        module: Option<M>,
+        remove: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.agents.setup_busy || self.agents.checking || !self.provider_writable(cx) {
+            return;
+        }
+        let Some(dir) = self.primary_dir(tool) else {
+            return;
+        };
+        let profile = self.hook_profile();
+        let request = self.request;
+        self.agents.setup_busy = true;
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let selected = dir.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move { Plan::prepare(tool, dir, profile, module, remove) })
+                .await;
+            let _ = view.update(cx, |ui, cx| {
+                ui.agents.setup_busy = false;
+                cx.notify();
+                if ui.page != Page::Settings
+                    || ui.section != Section::Hooks
+                    || ui.confirm.is_some()
+                    || ui.request != request
+                    || ui.primary_dir(tool) != Some(selected)
+                {
+                    return;
+                }
+                match result {
+                    Ok((_, plan)) if !plan.changes.is_empty() => {
+                        ui.ask(Confirm::AgentHooks(Box::new(plan)), cx)
+                    }
+                    Ok(_) => {
+                        ui.refresh_primary_hooks(cx);
+                        ui.show(ui.t("未发现需要变更的配置", "No changes required"), cx);
+                    }
+                    Err(issue) => ui.setup_error(issue, cx),
+                }
+            });
+        })
+        .detach();
+    }
     fn setup_error(&mut self, issue: Issue, cx: &mut Context<Self>) {
         let message = match issue {
             Issue::Unsafe => self.t(
-                "仅支持本机原生历史目录及普通文件，请检查路径",
-                "Select a native local history folder; links are unsupported.",
+                "请核对配置目录，不能使用链接或网络共享",
+                "Select a local CLI folder; links are unsupported.",
             ),
             Issue::Changed => self.t(
                 "发现不同的 FarDock 配置或文件已变化，请复核",
@@ -264,103 +575,17 @@ impl Workspace {
                 "Verification failed. Inspect the file and its backup.",
             ),
             _ => self.t(
-                "配置不可用：请检查 JSON、权限与大小（最多 256 KiB）",
-                "Check JSON format, permissions and size (256 KiB max).",
+                "配置不可用：请检查 JSON / TOML、权限与大小（最多 256 KiB）",
+                "Check JSON / TOML, permissions and size (256 KiB max).",
             ),
         };
         self.show(message, cx);
     }
 
-    pub(crate) fn refresh_hook_status(&mut self, cx: &mut Context<Self>) {
-        self.refresh_extra_hooks(cx);
-        self.refresh_primary_hooks(cx);
-    }
-
-    pub(crate) fn refresh_primary_hooks(&mut self, cx: &mut Context<Self>) {
-        let sources = self.prefs.session_sources.clone();
-        self.agents.bridge_revision += 1;
-        let revision = self.agents.bridge_revision;
-        self.agents.checking = true;
-        self.agents.bridge_checks = Default::default();
-        cx.spawn(async move |view, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    [Tool::Claude, Tool::Codex].map(|tool| {
-                        [false, true].map(|tasks| {
-                            let root = sources.get(tool)?;
-                            let home = sources.hook_home(tool);
-                            if !native_source(tool, root, home) {
-                                return None;
-                            }
-                            Some(
-                                Plan::check(tool, tasks, root.to_owned(), home.map(Path::to_owned))
-                                    .map(|plan| plan.remove)
-                                    .map_err(|_| ()),
-                            )
-                        })
-                    })
-                })
-                .await;
-            let _ = view.update(cx, |ui, cx| {
-                if ui.agents.bridge_revision != revision {
-                    return;
-                }
-                ui.agents.checking = false;
-                ui.agents.bridge_checks = result;
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    pub(super) fn review_agent_hooks(&mut self, tool: Tool, tasks: bool, cx: &mut Context<Self>) {
-        if self.agents.setup_busy || !self.provider_writable(cx) {
-            return;
-        }
-        let Some(root) = self.prefs.session_sources.get(tool).map(Path::to_path_buf) else {
-            self.open_history_sources(cx);
-            return;
-        };
-        self.agents.setup_busy = true;
-        let home = self
-            .prefs
-            .session_sources
-            .hook_home(tool)
-            .map(Path::to_path_buf);
-        let request = self.request;
-        cx.notify();
-        cx.spawn(async move |view, cx| {
-            let selected = root.clone();
-            let result = cx
-                .background_executor()
-                .spawn(async move { Plan::check(tool, tasks, root, home) })
-                .await;
-            let _ = view.update(cx, |ui, cx| {
-                ui.agents.setup_busy = false;
-                cx.notify();
-                if ui.page != Page::Settings
-                    || ui.section != Section::Hooks
-                    || ui.confirm.is_some()
-                    || ui.request != request
-                    || ui.prefs.session_sources.get(tool) != Some(&selected)
-                {
-                    return;
-                }
-                match result {
-                    Ok(plan) => ui.ask(Confirm::AgentHooks(Box::new(plan)), cx),
-                    Err(issue) => ui.setup_error(issue, cx),
-                }
-            });
-        })
-        .detach();
-    }
-
     pub(crate) fn apply_agent_hooks(&mut self, plan: Plan, cx: &mut Context<Self>) {
         if self.agents.setup_busy
             || !self.provider_writable(cx)
-            || self.prefs.session_sources.get(plan.tool) != Some(&plan.root)
-            || self.prefs.session_sources.hook_home(plan.tool) != plan.home.as_deref()
+            || self.primary_dir(plan.tool).as_ref() != Some(&plan.dir)
         {
             return;
         }
@@ -400,99 +625,89 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
 
     #[test]
-    fn scoped_merge_and_removal_preserve_existing_values_and_other_clients() -> anyhow::Result<()> {
-        let executable = std::env::current_dir()?.join("A B/远程工具/fardock.exe");
-        let other = executable.with_file_name("foreign.exe");
-        let input=br#"{"env":{"id":12345678901234567890123456},"hooks":{"SubagentStart":[{"matcher":"Custom","hooks":[{"type":"command","command":"existing"}]}],"Stop":[]}}"#;
-        let (remove, installed) = edit(input, &executable).unwrap();
-        assert!(!remove);
-        assert!(std::str::from_utf8(&installed)?.contains("12345678901234567890123456"));
-        let config: Value = serde_json::from_slice(&installed)?;
-        assert_eq!(
-            config["hooks"]["SubagentStart"].as_array().unwrap().len(),
-            2
+    fn codex_profile_diagnostics_and_scoped_updates_do_not_grant_trust() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path();
+        let path = dir.join("config.toml");
+        let profile = dir.join("sample.config.toml");
+        std::fs::write(&path, b"# keep\n[features]\nhooks = false\nother = true\n")?;
+        let inspect = |module, remove, profile| {
+            Plan::prepare(Tool::Codex, dir.to_owned(), profile, module, remove).unwrap()
+        };
+        let (before, plan) = inspect(None, false, None);
+        assert_eq!(before.status, S::Absent);
+        assert_eq!(plan.changes.len(), 2);
+        assert!(!plan.apply().unwrap());
+        let config = std::fs::read_to_string(&path)?;
+        assert!(
+            config.contains("# keep")
+                && config.contains("other = true")
+                && !config.contains("trusted_hash")
         );
-        assert_eq!(config["hooks"]["SessionStart"][0]["hooks"][0]["timeout"], 5);
-        assert_eq!(edit(&installed, &other).unwrap_err(), Issue::Changed);
-        let (remove, restored) = edit(&installed, &executable).unwrap();
-        assert!(remove);
-        assert_eq!(
-            serde_json::from_slice::<Value>(&restored)?,
-            serde_json::from_slice::<Value>(input)?
-        );
-        let (_, partial) = edit(b"{}", &executable).unwrap();
-        let mut partial: Value = serde_json::from_slice(&partial)?;
-        partial["hooks"]
-            .as_object_mut()
-            .unwrap()
-            .remove("SessionStart");
-        let (remove, repaired) = edit(&serde_json::to_vec(&partial)?, &executable).unwrap();
-        assert!(!remove);
-        let repaired: Value = serde_json::from_slice(&repaired)?;
-        assert_eq!(
-            repaired["hooks"]["SubagentStart"].as_array().unwrap().len(),
-            1
-        );
-        assert_eq!(
-            repaired["hooks"]["SessionStart"].as_array().unwrap().len(),
-            1
-        );
+        assert_eq!(inspect(None, false, None).0.status, S::Pending);
+        std::fs::write(&profile, "[features]\nhooks=false")?;
+        let (report, _) = inspect(None, false, Some(profile.clone()));
+        assert!(report.override_feature);
+        assert_eq!(report.status, S::Partial);
+        assert_eq!(report.scope, Some(profile));
+        let hooks = dir.join("hooks.json");
+        let before: Value = serde_json::from_slice(&std::fs::read(&hooks)?)?;
+        assert_eq!(before["hooks"]["PreToolUse"].as_array().unwrap().len(), 2);
+        assert!(inspect(Some(M::Attention), true, None).1.apply().unwrap());
+        let after: Value = serde_json::from_slice(&std::fs::read(&hooks)?)?;
+        assert_eq!(after["hooks"]["PreToolUse"].as_array().unwrap().len(), 1);
+        assert_eq!(inspect(None, false, None).0.status, S::Partial);
+        assert!(inspect(None, true, None).1.apply().unwrap());
+        assert_eq!(std::fs::read_to_string(path)?, config);
+        assert_eq!(inspect(None, false, None).0.status, S::Absent);
         Ok(())
     }
-
     #[test]
-    fn invalid_structure_or_duplicate_config_keys_are_not_rewritten() {
-        let exe = std::env::current_exe().unwrap();
+    fn claude_upgrade_precision_backup_stale_and_conflict() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path();
+        let path = dir.join("settings.json");
+        let inspect = |remove| Plan::prepare(Tool::Claude, dir.to_owned(), None, None, remove);
+        let before=br#"{"env":{"id":12345678901234567890123456},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"other"}]}]}}"#;
+        std::fs::write(&path, before)?;
+        let (_, stale) = inspect(false).unwrap();
+        std::fs::write(&path, "{}")?;
+        assert_eq!(stale.apply().unwrap_err(), Issue::Changed);
+        std::fs::write(&path, before)?;
+        assert!(!inspect(false).unwrap().1.apply().unwrap());
+        assert_eq!(inspect(false).unwrap().0.status, S::Installed);
+        assert!(std::fs::read_to_string(&path)?.contains("12345678901234567890123456"));
+        assert!(
+            std::fs::read_dir(dir)?
+                .flatten()
+                .any(|f| std::fs::read(f.path()).is_ok_and(|v| v == before))
+        );
+        let installed = std::fs::read_to_string(&path)?;
+        assert!(installed.contains("StopFailure") && installed.contains("AskUserQuestion"));
+        assert!(inspect(true).unwrap().1.apply().unwrap());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&std::fs::read(&path)?)?,
+            serde_json::from_slice::<Value>(before)?
+        );
+        std::fs::write(
+            &path,
+            installed.replace("--subagent-hook claude", "--subagent-hook unknown"),
+        )?;
+        assert!(matches!(inspect(false), Err(Issue::Changed)));
         for bad in [
             r#"{"hooks":{},"hooks":{}}"#,
             r#"{"hooks":{"Stop":[],"Stop":[]}}"#,
-            r#"{"hooks":{"SessionStart":{}}}"#,
             r#"{"hooks":{"SubagentStop":[{}]}}"#,
             "null",
             "[]",
             "{}{}",
         ] {
-            assert_eq!(edit(bad.as_bytes(), &exe).unwrap_err(), Issue::Format);
+            std::fs::write(&path, bad)?;
+            assert!(matches!(inspect(false), Err(Issue::Format)));
         }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn stale_review_is_rejected_and_backup_is_byte_identical() -> anyhow::Result<()> {
-        use std::fs;
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("settings.json");
-        let backup = dir.path().join("settings.json.bak");
-        let original = b"{ \"name\": \"example\" }\n";
-        let (_, after) = edit(original, &std::env::current_exe()?).unwrap();
-        assert!(inspect_cli_config(&path).unwrap().is_none());
-        apply_cli_config(&path, None, original, &backup).unwrap();
-        assert!(apply_cli_config(&path, None, &after, &backup).is_err());
-        assert!(apply_cli_config(&path, Some(b"{}"), &after, &backup).is_err());
-        assert!(!backup.exists());
-        assert_eq!(fs::read(&path)?, original);
-        apply_cli_config(&path, Some(original), &after, &backup).unwrap();
-        assert_eq!(fs::read(&backup)?, original);
-        assert_eq!(fs::read(&path)?, *after);
-        assert!(apply_cli_config(&path, Some(&after), original, &backup).is_err());
-        assert_eq!(fs::read(&path)?, *after);
         Ok(())
     }
-}
-
-#[test]
-fn task_groups_do_not_take_over_subagent_hooks() -> anyhow::Result<()> {
-    let exe = std::env::current_exe()?;
-    let (_, base) = edit(b"{}", &exe).unwrap();
-    let (remove, all) = edit_groups(&base, &exe, true).unwrap();
-    assert!(!remove);
-    let (remove, back) = edit_groups(&all, &exe, true).unwrap();
-    assert!(remove);
-    assert_eq!(
-        serde_json::from_slice::<Value>(&back)?,
-        serde_json::from_slice::<Value>(&base)?
-    );
-    Ok(())
 }

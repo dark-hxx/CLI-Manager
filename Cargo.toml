@@ -21,6 +21,9 @@ image = { version = "0.25", default-features = false, features = ["bmp", "gif", 
 jiff = "0.2"
 percent-encoding = "2"
 sha1 = "0.11"
+sha2 = "0.10"
+hmac = "0.12"
+base64 = "0.22"
 regex-syntax = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }

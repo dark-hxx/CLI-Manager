@@ -1,13 +1,18 @@
 //! Local CLI configuration is separate from the transient launch overrides.
+mod cards;
 mod config;
-mod wsl;
+mod registration;
+pub(crate) mod wsl;
 use super::{
     Appearance,
     statusline::{CODEX_FIELDS, ClaudeStatus, agy},
 };
+use crate::settings::{HookModule, HookStatus};
 use crate::{model::Tool, style::*, workspace::Workspace};
-use config::{Action, Review};
+use config::Action;
+pub(crate) use config::Review;
 use gpui::{Div, FontWeight, PathPromptOptions, prelude::*, px, rgb};
+use registration::Selection;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -45,12 +50,19 @@ pub(crate) struct Controls {
     names: Vec<String>,
     busy: bool,
     review: Option<Review>,
-    state: [Option<Action>; 4],
+    state: [Option<Result<config::Overview, HookStatus>>; 4],
+    paths_open: [bool; 4],
+    notes_open: [bool; 4],
+    distro_menu: Option<usize>,
     hook_revision: u64,
 }
 impl Controls {
-    pub(crate) fn hook_installed(&self, index: usize) -> Option<bool> {
-        self.state[index].map(|action| action == Action::Remove)
+    pub(crate) fn extra_status(&self, index: usize) -> HookStatus {
+        match &self.state[index] {
+            None => HookStatus::Checking,
+            Some(Ok(state)) => state.status,
+            Some(Err(s)) => *s,
+        }
     }
     pub(super) fn clear_review(&mut self) {
         self.review = None;
@@ -80,16 +92,20 @@ impl Workspace {
     fn native_path(&self, tool: Tool, hook: bool) -> Option<PathBuf> {
         if hook {
             let i = EXTRA.iter().position(|v| *v == tool)?;
+            if self.prefs.appearance.notifications.hook_wsl[i].is_some() {
+                return Some(PathBuf::from("~").join(wsl::hook_target(tool)?));
+            }
             let base = self.prefs.appearance.bridge_dirs[i].clone().or_else(|| {
                 if let Some(var) = match tool {
+                    Tool::Kimi => Some("KIMI_CODE_HOME"),
                     Tool::Pi => Some("PI_CODING_AGENT_DIR"),
                     Tool::Grok => Some("GROK_HOME"),
                     _ => None,
-                } && let Some(path) = std::env::var_os(var)
+                } && let Some(path) = std::env::var_os(var).filter(|v| !v.is_empty())
                 {
                     return Some(PathBuf::from(path));
                 }
-                Some(dirs::home_dir()?.join([".kimi", ".pi/agent", ".grok", ".gemini"][i]))
+                Some(dirs::home_dir()?.join([".kimi-code", ".pi/agent", ".grok", ".gemini"][i]))
             })?;
             return Some(base.join(
                 [
@@ -130,6 +146,7 @@ impl Workspace {
         let paths = EXTRA.map(|t| self.native_path(t, true));
         self.preferences.native.state = Default::default();
         let original = paths.clone();
+        let distros = self.prefs.appearance.notifications.hook_wsl.clone();
         cx.spawn(async move |this, cx| {
             let state = cx
                 .background_spawn(async move {
@@ -137,15 +154,29 @@ impl Workspace {
                         if !inspect_all && !enabled[i] {
                             return None;
                         }
-                        Review::prepare(EXTRA[i], paths[i].clone()?, None, false, None)
-                            .map(|v| v.action)
+                        Some(
+                            paths[i]
+                                .clone()
+                                .ok_or(HookStatus::Missing)
+                                .and_then(|path| {
+                                    Review::hook(
+                                        EXTRA[i],
+                                        path,
+                                        distros[i].clone(),
+                                        Selection {
+                                            module: None,
+                                            remove: false,
+                                        },
+                                    )
+                                    .map(|v| v.0)
+                                }),
+                        )
                     })
                 })
                 .await;
             let _ = this.update(cx, |ui, cx| {
                 if ui.preferences.native.hook_revision == revision
                     && EXTRA.map(|t| ui.native_path(t, true)) == original
-                    && !ui.preferences.native.busy
                 {
                     ui.preferences.native.state = state;
                     cx.notify();
@@ -154,7 +185,14 @@ impl Workspace {
         })
         .detach();
     }
-    fn preview_native(&mut self, tool: Tool, hook: bool, remove: bool, cx: &mut Context<Self>) {
+    fn preview_native(
+        &mut self,
+        tool: Tool,
+        module: Option<HookModule>,
+        hook: bool,
+        remove: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.preferences.native.busy || !self.provider_writable(cx) {
             return;
         }
@@ -162,7 +200,10 @@ impl Workspace {
             return;
         };
         let distro = if hook {
-            None
+            let Some(i) = EXTRA.iter().position(|t| *t == tool) else {
+                return;
+            };
+            self.prefs.appearance.notifications.hook_wsl[i].clone()
         } else {
             self.preferences.native.distro.clone()
         };
@@ -170,16 +211,40 @@ impl Workspace {
         self.preferences.native.busy = true;
         self.preferences.native.review = None;
         cx.notify();
+        let request = self.request;
+        let section = if hook {
+            super::Section::Hooks
+        } else {
+            super::Section::Statusline
+        };
         cx.spawn(async move|this,cx|{
-            let review=cx.background_spawn(async move{Review::prepare(tool,path,layout,remove,distro)}).await;
+            let review=cx.background_spawn(async move{
+                match layout {
+                    Some(profile)=>Review::prepare(tool,path,profile,remove,distro),
+                    None=>Review::hook(tool,path,distro,Selection{module,remove}).ok().map(|v|v.1)
+                }
+            }).await;
             let _=this.update(cx,|ui,cx|{
                 ui.preferences.native.busy=false;
+                cx.notify();
+                if ui.request!=request || ui.confirm.is_some()
+                    || ui.page!=crate::workspace::Page::Settings
+                    || ui.section!=section {
+                    return;
+                }
                 match review{
-                    None=>ui.show(ui.t("检查失败：请核对目录、权限和配置格式。不会覆盖外部或已修改配置。","Check directory, permissions and format. Foreign or modified settings are protected."),cx),
+                    None=>{
+                        let hint=ui.t(
+                            "检查失败：核对目录、权限和配置格式。不会覆盖外部或已修改配置。",
+                            "Check permissions, path and format. Foreign or modified entries are protected.",
+                        );
+                        ui.show(hint,cx);
+                    }
+                    Some(plan) if !ui.ready(&plan)=>{},
                     Some(plan) if plan.action==Action::Same=>ui.show(ui.t("无需更改，当前配置已匹配","No changes required"),cx),
+                    Some(plan) if hook=>ui.ask(crate::workspace::Confirm::NativeHooks(Box::new(plan)),cx),
                     Some(plan)=>ui.preferences.native.review=Some(plan)
                 }
-                cx.notify();
             });
         }).detach();
     }
@@ -193,48 +258,78 @@ impl Workspace {
                 && serde_json::to_vec(layout).ok()
                     == serde_json::to_vec(&self.current_profile()).ok();
         }
-        true
+        EXTRA
+            .iter()
+            .position(|t| *t == r.tool)
+            .is_some_and(|i| self.prefs.appearance.notifications.hook_wsl[i] == r.distro)
     }
-    fn review_row(&self, tool: Tool, hook: bool, p: Theme, cx: &Context<Self>) -> Div {
+    pub(crate) fn apply_native_review(&mut self, plan: Review, cx: &mut Context<Self>) {
+        if self.preferences.native.busy || !self.provider_writable(cx) || !self.ready(&plan) {
+            return;
+        }
+        let hook = plan.layout.is_none();
+        self.preferences.native.busy = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let ok = cx.background_spawn(async move { plan.apply() }).await;
+            let _ = this.update(cx, |ui, cx| {
+                ui.preferences.native.busy = false;
+                if hook {
+                    ui.refresh_extra_hooks(cx);
+                }
+                let message = if ok {
+                    ui.t(
+                        "已写入并复核，请重新启动对应 CLI",
+                        "Verified. Restart the CLI.",
+                    )
+                } else {
+                    ui.t(
+                        "配置已变化或写入失败，请检查备份及已写入的设置",
+                        "File changed or write failed. Check backups and any changes.",
+                    )
+                };
+                ui.show(message, cx);
+            });
+        })
+        .detach();
+    }
+    fn review_row(&self, tool: Tool, p: Theme, cx: &Context<Self>) -> Div {
         let Some(plan) = self
             .preferences
             .native
             .review
             .as_ref()
-            .filter(|r| r.tool == tool && hook == r.layout.is_none() && self.ready(r))
+            .filter(|r| r.tool == tool && self.ready(r))
         else {
             return col();
         };
-        let label = match plan.action {
-            Action::Install => self.t("确认安装", "Install"),
-            Action::Remove => self.t("确认移除", "Remove"),
-            _ => self.t("确认更新", "Update"),
-        };
-        let warning=self.t(
-            "将修改上述 CLI 配置，已有文件会在原目录备份，备份可能包含敏感数据。只在信任当前 FarDock 路径时确认；不会自动授信。",
-            "Modifies this CLI file. Backups beside it may contain sensitive data. Only proceed if you trust this executable. No automatic trust.",
-        );
-        col().flex_none().gap(px(8.)).p(px(12.)).rounded_md().bg(rgb(p.bg))
-            .child(text(format!("{} · {} · {}",tool.label(),plan.distro.as_deref().unwrap_or(self.t("本机","Local")),plan.path.display()),13.,p.text))
-            .child(text(warning,12.,p.sub))
-            .child(text(std::env::current_exe().unwrap_or_default().display().to_string(),12.,p.muted))
-            .child(row().justify_end().gap(px(8.))
-                .child(p.button("native-cancel",self.t("取消","Cancel")).on_click(cx.listener(|ui,_,_,cx|{ui.preferences.native.review=None;cx.notify();})))
-                .child(p.button("native-apply",label).on_click(cx.listener(|ui,_,_,cx|{
-                    if !ui.provider_writable(cx){return;}
-                    let Some(plan)=ui.preferences.native.review.take().filter(|r|ui.ready(r)) else{return;};
-                    let hook=plan.layout.is_none();
-                    ui.preferences.native.busy=true;
-                    cx.notify();
-                    cx.spawn(async move|this,cx|{
-                        let ok=cx.background_spawn(async move{plan.apply()}).await;
-                        let _=this.update(cx,|ui,cx|{
-                            ui.preferences.native.busy=false;
-                            if hook{ui.refresh_extra_hooks(cx);}
-                            ui.show(if ok{ui.t("已写入并复核，请重新启动对应 CLI","Verified. Restart the CLI.")}else{ui.t("配置已变化或写入失败，请重新检查并核对备份","File changed or write failed. Check the file and backup.")},cx);
-                        });
-                    }).detach();
-                }))))
+        let (_, details, label) = plan.description(self);
+        col()
+            .flex_none()
+            .gap(px(8.))
+            .p(px(12.))
+            .rounded_md()
+            .bg(rgb(p.bg))
+            .child(text(details, 12., p.sub))
+            .child(
+                row()
+                    .justify_end()
+                    .gap(px(8.))
+                    .child(
+                        p.button("native-cancel", self.t("取消", "Cancel"))
+                            .on_click(cx.listener(|ui, _, _, cx| {
+                                ui.preferences.native.review = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(p.button("native-apply", label).on_click(cx.listener(
+                        |ui, _, _, cx| {
+                            if let Some(plan) = ui.preferences.native.review.take() {
+                                ui.apply_native_review(plan, cx);
+                            }
+                        },
+                    ))),
+            )
     }
     fn pick_bridge_dir(&mut self, i: usize, cx: &mut Context<Self>) {
         if self.picking || !self.provider_writable(cx) {
@@ -256,156 +351,15 @@ impl Workspace {
                 ui.picking = false;
                 if let Ok(Ok(Some(paths))) = result
                     && let Some(dir) = paths.into_iter().next()
+                    && let Some(path) = dir.to_str()
                     && ui.provider_writable(cx)
                 {
-                    if !crate::extensions::local_path(&dir) {
-                        ui.show(ui.t("请选择本机目录", "Choose a local directory"), cx);
-                        return;
-                    }
-                    ui.prefs.appearance.bridge_dirs[i] = Some(dir);
-                    ui.preferences.native.review = None;
-                    ui.refresh_extra_hooks(cx);
-                    ui.save();
+                    ui.set_extra_hook_path(EXTRA[i], path.to_owned(), cx);
                 }
                 cx.notify();
             });
         })
         .detach();
-    }
-    pub(crate) fn extra_hook_card(
-        &self,
-        i: usize,
-        tool: Tool,
-        p: Theme,
-        cx: &Context<Self>,
-    ) -> Div {
-        let n = self.prefs.appearance.notifications;
-        let open = n.extra_open[i];
-        let on = n.extra[i];
-        let state = self.preferences.native.state[i];
-        let (label, action) = match state {
-            Some(Action::Remove) => (
-                self.t("已配置", "Configured"),
-                self.t("移除 Hook", "Remove hook"),
-            ),
-            Some(_) => (
-                self.t("未安装", "Not installed"),
-                self.t("安装 Hook", "Install hook"),
-            ),
-            None => (
-                self.t("需检查目录或冲突", "Check path or conflict"),
-                self.t("检查配置", "Inspect"),
-            ),
-        };
-        let hint = [
-            self.t(
-                "任务开始、审批、恢复、完成与中断。",
-                "Turn start, approval, resume, completion and interruption.",
-            ),
-            self.t(
-                "通过本机扩展接收 Pi 会话与 Agent 生命周期。",
-                "Receive Pi sessions and agent lifecycle via an extension.",
-            ),
-            self.t(
-                "接收本机任务事件，不修改跨工具兼容开关。",
-                "Observe tasks without changing cross-tool compatibility.",
-            ),
-            self.t(
-                "被动接收会话、调用与停止，不接管工具审批。",
-                "Observe sessions, invocations and stops without granting permissions.",
-            ),
-        ][i];
-        let note=self.t(
-            "开关仅控制新建本机终端。选择已有配置根目录，确保目标父目录存在。请核对 CLI 使用的目录。",
-            "Switches affect new local sessions. Check the existing configuration root and parent folder.",
-        );
-        panel(p)
-            .child(
-                row()
-                    .gap(px(10.))
-                    .child(
-                        row()
-                            .id(("bridge-toggle-extra", i))
-                            .cursor_pointer()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(10.))
-                            .child(crate::editor::tool_icon(tool, p))
-                            .child(
-                                col()
-                                    .gap(px(4.))
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(
-                                        text(
-                                            format!(
-                                                "{} {}",
-                                                tool.label(),
-                                                self.t("Hook 桥接", "Hook bridge")
-                                            ),
-                                            13.,
-                                            p.text,
-                                        )
-                                        .font_weight(FontWeight::SEMIBOLD),
-                                    )
-                                    .child(text(hint, 12., p.muted)),
-                            )
-                            .child(p.badge(label))
-                            .child(icon(if open { "M6 15l6-6 6 6" } else { DOWN }, 14., p.sub))
-                            .on_click(cx.listener(move |ui, _, _, cx| {
-                                if ui.provider_writable(cx) {
-                                    ui.prefs.appearance.notifications.extra_open[i] ^= true;
-                                    ui.save();
-                                    cx.notify();
-                                }
-                            })),
-                    )
-                    .child(self.preference_switch(
-                        ("bridge-enabled-extra", i),
-                        on,
-                        p,
-                        move |ui, _| ui.prefs.appearance.notifications.extra[i] ^= true,
-                        cx,
-                    )),
-            )
-            .when(open, |e| {
-                e.child(text(
-                    self.native_path(tool, true)
-                        .unwrap_or_default()
-                        .display()
-                        .to_string(),
-                    12.,
-                    p.sub,
-                ))
-                .child(text(note, 12., p.muted))
-                .child(
-                    row()
-                        .gap(px(8.))
-                        .flex_wrap()
-                        .child(
-                            p.button(("extra-dir", i), self.t("选择目录", "Directory"))
-                                .on_click(
-                                    cx.listener(move |ui, _, _, cx| ui.pick_bridge_dir(i, cx)),
-                                ),
-                        )
-                        .child(
-                            p.button(("extra-auto", i), self.t("恢复默认", "Default"))
-                                .on_click(cx.listener(move |ui, _, _, cx| {
-                                    if ui.provider_writable(cx) {
-                                        ui.prefs.appearance.bridge_dirs[i] = None;
-                                        ui.preferences.native.review = None;
-                                        ui.refresh_extra_hooks(cx);
-                                        ui.save();
-                                        cx.notify();
-                                    }
-                                })),
-                        )
-                        .child(p.button(("extra-install", i), action).on_click(cx.listener(
-                            move |ui, _, _, cx| ui.preview_native(tool, true, false, cx),
-                        ))),
-                )
-                .child(self.review_row(tool, true, p, cx))
-            })
     }
     fn get_distros(&mut self, cx: &mut Context<Self>) {
         if self.preferences.native.busy {
@@ -475,13 +429,13 @@ impl Workspace {
                             },
                         )
                         .on_click(cx.listener(move |ui, _, _, cx| {
-                            ui.preview_native(tool, false, false, cx)
+                            ui.preview_native(tool, None, false, false, cx)
                         })),
                     )
                     .child(
                         p.button("status-remove", self.t("移除托管配置", "Remove managed"))
                             .on_click(cx.listener(move |ui, _, _, cx| {
-                                ui.preview_native(tool, false, true, cx)
+                                ui.preview_native(tool, None, false, true, cx)
                             })),
                     ),
             )
@@ -523,7 +477,7 @@ impl Workspace {
                     p.muted,
                 ))
             })
-            .child(self.review_row(tool, false, p, cx))
+            .child(self.review_row(tool, p, cx))
             .child(
                 row()
                     .gap(px(6.))
@@ -587,5 +541,37 @@ impl Workspace {
                             })),
                     ),
             )
+    }
+}
+
+impl Review {
+    pub(crate) fn description(&self, ui: &Workspace) -> (&'static str, String, &'static str) {
+        let (title, label) = if self.action == Action::Remove {
+            (
+                ui.t("移除托管配置？", "Remove managed configuration?"),
+                ui.t("确认移除", "Remove"),
+            )
+        } else {
+            (
+                ui.t("安装或补全配置？", "Install or repair configuration?"),
+                ui.t("确认更新", "Update"),
+            )
+        };
+        let location = self.distro.as_deref().unwrap_or(ui.t("本机", "Local"));
+        let mut details = format!("{} · {location}", self.tool.label());
+        if let Some(m) = self.module {
+            details.push_str(" · ");
+            details.push_str(ui.extra_module_name(m));
+        }
+        details.push_str(&format!("\n{}\n", self.path.display()));
+        if self.tool == Tool::Grok && self.action != Action::Remove {
+            details.push_str(ui.t("同时在 config.toml 关闭 Claude 和 Cursor 兼容 Hook。卸载保留隔离设置。\n","Also disables Claude and Cursor compatibility hooks in config.toml. Removal keeps isolation.\n"));
+        }
+        details.push_str(ui.t("原文件将在同目录备份，可能包含敏感数据。不会自动授信。请核对程序路径：","Backups beside the file may contain sensitive data. No automatic trust. Verify the program path:"));
+        details.push_str(&format!(
+            "\n{}",
+            std::env::current_exe().unwrap_or_default().display()
+        ));
+        (title, details, label)
     }
 }

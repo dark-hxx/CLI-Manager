@@ -1,6 +1,6 @@
 mod hooks;
 pub(super) use hooks::HookNumber;
-pub(crate) use hooks::{HookToast, Notifications};
+pub(crate) use hooks::{HookEditor, HookModule, HookStatus, HookToast, Notifications};
 #[cfg(windows)]
 mod rates;
 use super::{Section, appearance::INFO_COUNT};
@@ -17,6 +17,10 @@ pub(crate) enum Event {
     Started,
     Failed,
     Exited(Option<i32>),
+    SessionStart,
+    Running,
+    Failure,
+    Interrupted,
     Waiting,
     Finished,
 }
@@ -24,6 +28,7 @@ pub(super) struct Notice {
     when: String,
     tool: Tool,
     event: Event,
+    external: bool,
 }
 
 #[derive(Default, Clone, Copy, PartialEq)]
@@ -284,29 +289,55 @@ impl Workspace {
         .detach();
     }
     pub(crate) fn hook_event(&mut self, tool: Tool, event: Event, cx: &mut Context<Self>) {
+        self.receive_notice(tool, event, false, cx);
+    }
+    pub(crate) fn receive_notice(
+        &mut self,
+        tool: Tool,
+        event: Event,
+        external: bool,
+        cx: &mut Context<Self>,
+    ) {
         let prefs = &self.prefs.appearance;
-        let enabled = match event {
-            Event::Started => prefs.hooks[0],
-            Event::Failed => prefs.hooks[1],
-            Event::Exited(_) => prefs.hooks[2],
-            Event::Waiting => prefs.notifications.waiting,
-            Event::Finished => prefs.notifications.finished,
-        };
-        if !enabled {
+        let n = &prefs.notifications;
+        if external && (!n.external || !n.enabled(tool)) {
             return;
         }
+        let native = match event {
+            Event::Started if !prefs.hooks[0] => return,
+            Event::Failed if !prefs.hooks[1] => return,
+            Event::Exited(_) if !prefs.hooks[2] => return,
+            Event::Started | Event::Failed | Event::Exited(_) => None,
+            Event::SessionStart => Some("SessionStart"),
+            Event::Running => Some("UserPromptSubmit"),
+            Event::Waiting if matches!(tool, Tool::Claude | Tool::Grok) => Some("Notification"),
+            Event::Waiting => Some("PermissionRequest"),
+            Event::Finished => Some("Stop"),
+            Event::Failure => Some("StopFailure"),
+            Event::Interrupted => None,
+        };
+        if let Some(name) = native {
+            n.targets.dispatch(name, tool.command());
+        }
+        let alert = n.alerts(tool, event);
+        let popup = !matches!(event, Event::SessionStart | Event::Running);
         let entry = Notice {
             when: jiff::Zoned::now().strftime("%H:%M:%S").to_string(),
             tool,
             event,
+            external,
         };
         let msg = self.event_label(&entry);
         self.preferences.events.insert(0, entry);
         self.preferences.events.truncate(30);
-        self.notify_hook(msg, cx);
+        self.notify_hook(msg, alert, popup, cx);
     }
     pub(super) fn event_label(&self, entry: &Notice) -> String {
         let label = match entry.event {
+            Event::SessionStart => self.t("会话启动", "Session started").to_owned(),
+            Event::Running => self.t("运行中", "Running").to_owned(),
+            Event::Interrupted => self.t("任务中断", "Task interrupted").to_owned(),
+            Event::Failure => self.t("执行失败", "Task failed").to_owned(),
             Event::Waiting => self.t("等待确认", "Awaiting confirmation").to_owned(),
             Event::Finished => self.t("任务完成", "Task completed").to_owned(),
             Event::Started => self.t("终端已启动", "Terminal started").to_owned(),
@@ -318,8 +349,13 @@ impl Workspace {
             ),
         };
         format!(
-            "{}    {}    {label}",
+            "{}    {}{}    {label}",
             entry.when,
+            if entry.external {
+                self.t("外部 · ", "External · ")
+            } else {
+                ""
+            },
             self.prefs.tool_label(entry.tool)
         )
     }
@@ -453,12 +489,12 @@ impl Workspace {
                         |a| &mut a.low_memory,
                         p,
                         cx,
-                    )),
+                    )).child(self.local_process_events(p,cx)),
                 )
             }
             Section::Hooks => (
                 self.t(
-                    "管理通知弹框、任务提醒与六种 CLI 的 Hook 桥接。",
+                    "安装并管理 Claude Code、Codex、Kimi Code、Pi、Grok Build 和 Antigravity CLI 到 FarDock 标签通知的桥接。",
                     "Manage notifications and CLI hook bridges.",
                 ),
                 body.pb(px(44.)).child(self.hook_settings(p, cx)),

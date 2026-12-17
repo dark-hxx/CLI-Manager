@@ -1,0 +1,358 @@
+//! 对照原生命令和 matcher 检查；只合并/移除精确归属当前程序的组。
+use super::setup::Fields;
+use crate::{
+    extensions::ConfigIssue as Issue,
+    model::Tool,
+    settings::{HookModule as M, HookStatus as S},
+};
+use serde_json::{
+    Value, json,
+    value::{RawValue, to_raw_value},
+};
+use sha2::{Digest, Sha256};
+use std::{collections::BTreeMap, path::Path};
+use zeroize::Zeroizing;
+
+pub(super) fn modules(tool: Tool) -> [M; 6] {
+    use M::*;
+    if tool == Tool::Codex {
+        [Start, Running, Attention, Stop, Subagent, Feature]
+    } else {
+        [Start, Running, Attention, Stop, Failure, Subagent]
+    }
+}
+
+pub(super) struct Analysis {
+    pub items: [(M, S); 6],
+    pub managed: bool,
+    pub trusted: bool,
+    pub after: Zeroizing<Vec<u8>>,
+}
+
+struct Rule {
+    module: M,
+    event: &'static str,
+    group: Value,
+    count: usize,
+}
+fn group(exe: &Path, source: &str) -> Result<Value, Issue> {
+    let path = exe.to_str().ok_or(Issue::Unsafe)?;
+    if path.starts_with('/') && !path.chars().any(char::is_control) {
+        let command = format!("'{}' --subagent-hook{source}", path.replace('\'', "'\\''"));
+        return Ok(json!({"hooks":[{"type":"command","command":command,"timeout":5}]}));
+    }
+    if !exe.is_absolute() || !crate::terminal::safe_argument(path) || path.contains(['$', '\u{60}'])
+    {
+        return Err(Issue::Unsafe);
+    }
+    let exe = path.replace('\'', "''");
+    let command = format!(
+        "powershell.exe -NoLogo -NoProfile -NonInteractive -Command \"& '{exe}' --subagent-hook{source}\""
+    );
+    Ok(json!({"hooks":[{"type":"command","command":command,"timeout":5}]}))
+}
+
+fn rules(tool: Tool, exe: &Path) -> Result<Vec<Rule>, Issue> {
+    use M::*;
+    let claude = tool == Tool::Claude;
+    let template = group(exe, if claude { " claude" } else { " codex" })?;
+    let mut out = vec![];
+    let mut add = |module, event, matcher: &str| {
+        let mut group = template.clone();
+        if !matcher.is_empty() {
+            group["matcher"] = json!(matcher);
+        }
+        out.push(Rule {
+            module,
+            event,
+            group,
+            count: 0,
+        });
+    };
+    add(Start, "SessionStart", "");
+    add(Running, "UserPromptSubmit", "");
+    add(Stop, "Stop", "");
+    if claude {
+        add(Attention, "Notification", "permission_prompt|idle_prompt");
+        add(Attention, "PreToolUse", "AskUserQuestion");
+        add(Failure, "StopFailure", "");
+    } else {
+        add(Attention, "PermissionRequest", "");
+        add(Attention, "PreToolUse", "^request_user_input(_async)?$");
+    }
+    add(Subagent, "SubagentStart", "");
+    add(Subagent, "SubagentStop", "");
+    add(Subagent, "PreToolUse", "");
+    add(Subagent, "PostToolUse", "");
+    Ok(out)
+}
+
+// 只对精确匹配过的命令计算信任值。键序和默认值遵循 Codex 的规范化格式。
+fn trust_hash(event: &str, group: &Value) -> String {
+    let hook = &group["hooks"][0];
+    let fields = BTreeMap::from([
+        ("type", json!("command")),
+        ("command", hook["command"].clone()),
+        ("timeout", hook["timeout"].clone()),
+        ("async", json!(false)),
+    ]);
+    let mut data = BTreeMap::from([("event_name", json!(event)), ("hooks", json!([fields]))]);
+    if let Some(matcher) = group.get("matcher") {
+        data.insert("matcher", matcher.clone());
+    }
+    format!(
+        "sha256:{:x}",
+        Sha256::digest(serde_json::to_vec(&data).expect("JSON fields"))
+    )
+}
+
+fn trusted(config: &toml::Table, path: &Path, event: &str, idx: usize, entry: &Value) -> bool {
+    let mut name = String::new();
+    for c in event.chars() {
+        if c.is_ascii_uppercase() && !name.is_empty() {
+            name.push('_')
+        }
+        name.push(c.to_ascii_lowercase());
+    }
+    let key = format!("{}:{name}:{idx}:0", path.display());
+    let Some(state) = config
+        .get("hooks")
+        .and_then(|v| v.get("state"))
+        .and_then(|v| v.get(&key))
+    else {
+        return false;
+    };
+    state
+        .get("enabled")
+        .is_none_or(|e| e.as_bool() == Some(true))
+        && state.get("trusted_hash").and_then(|h| h.as_str())
+            == Some(trust_hash(&name, entry).as_str())
+}
+
+pub(super) fn analyze(
+    tool: Tool,
+    exe: &Path,
+    path: &Path,
+    bytes: &[u8],
+    config: &toml::Table,
+    only: Option<M>,
+    remove: bool,
+) -> Result<Analysis, Issue> {
+    let mut rules = rules(tool, exe)?;
+    let old = group(exe, "")?;
+    let mut doc =
+        serde_json::from_slice::<Fields>(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))
+            .map_err(|_| Issue::Format)?
+            .0;
+    let mut hooks = doc
+        .get("hooks")
+        .map(|v| serde_json::from_str::<Fields>(v.get()))
+        .transpose()
+        .map_err(|_| Issue::Format)?
+        .unwrap_or_default()
+        .0;
+    let mut edits = Vec::new();
+    let mut managed = false;
+    let mut all_trusted = true;
+    let mut outdated = Vec::new();
+    let selected = |module| only.is_none_or(|m| m == module);
+    for event in [
+        "SessionStart",
+        "UserPromptSubmit",
+        "Notification",
+        "PermissionRequest",
+        "PreToolUse",
+        "Stop",
+        "StopFailure",
+        "SubagentStart",
+        "SubagentStop",
+        "PostToolUse",
+    ] {
+        let existing = hooks
+            .get(event)
+            .map(|v| serde_json::from_str::<Vec<&RawValue>>(v.get()))
+            .transpose()
+            .map_err(|_| Issue::Format)?
+            .unwrap_or_default();
+        let mut keep = Vec::new();
+        let mut changed = false;
+        for (idx, raw) in existing.into_iter().enumerate() {
+            let entry: Value = serde_json::from_str(raw.get()).map_err(|_| Issue::Format)?;
+            let commands = entry["hooks"].as_array().ok_or(Issue::Format)?;
+            if !entry.to_string().contains("--subagent-hook") {
+                keep.push(raw);
+                continue;
+            }
+            // 不允许利用重复键把用户自有组误判为托管组。
+            let parsed: Fields = serde_json::from_str(raw.get()).map_err(|_| Issue::Format)?;
+            serde_json::from_str::<Vec<Fields>>(parsed.0["hooks"].get())
+                .map_err(|_| Issue::Format)?;
+            if commands.len() != 1 {
+                return Err(Issue::Changed);
+            }
+            if let Some(rule) = rules
+                .iter_mut()
+                .find(|r| r.event == event && r.group == entry)
+            {
+                managed = true;
+                rule.count += 1;
+                all_trusted &= trusted(config, path, event, idx, &entry);
+                if selected(rule.module) && (remove || rule.count > 1) {
+                    changed = true;
+                } else {
+                    keep.push(raw)
+                }
+            } else if entry == old {
+                let module = match event {
+                    "SessionStart" => M::Start,
+                    "UserPromptSubmit" => M::Running,
+                    "PermissionRequest" => M::Attention,
+                    "PostToolUse" | "SubagentStart" | "SubagentStop" => M::Subagent,
+                    "Stop" => M::Stop,
+                    _ => return Err(Issue::Changed),
+                };
+                managed = true;
+                outdated.push(module);
+                all_trusted = false;
+                if selected(module) {
+                    changed = true;
+                } else {
+                    keep.push(raw)
+                }
+            } else {
+                return Err(Issue::Changed);
+            }
+        }
+        let mut append = Vec::new();
+        if !remove {
+            for rule in rules
+                .iter()
+                .filter(|r| r.event == event && r.count == 0 && selected(r.module))
+            {
+                append.push(to_raw_value(&rule.group).map_err(|_| Issue::Format)?);
+            }
+        }
+        if changed || !append.is_empty() {
+            keep.extend(append.iter().map(|v| v.as_ref()));
+            if keep.is_empty() {
+                hooks.remove(event);
+            } else {
+                edits.push((event, to_raw_value(&keep).map_err(|_| Issue::Format)?));
+            }
+        }
+    }
+    let feature = config
+        .get("features")
+        .and_then(|v| v.get("hooks"))
+        .and_then(toml::Value::as_bool)
+        == Some(true);
+    let items = modules(tool).map(|module| {
+        let mut relevant = rules.iter().filter(|r| r.module == module);
+        let status = if module == M::Feature {
+            if feature { S::Installed } else { S::Absent }
+        } else if outdated.contains(&module) {
+            S::Partial
+        } else if relevant.clone().all(|r| r.count == 1) {
+            S::Installed
+        } else if relevant.any(|r| r.count > 0) {
+            S::Partial
+        } else {
+            S::Absent
+        };
+        (module, status)
+    });
+    for (key, value) in &edits {
+        hooks.insert((*key).to_owned(), value);
+    }
+    let value = to_raw_value(&hooks).map_err(|_| Issue::Format)?;
+    if hooks.is_empty() {
+        doc.remove("hooks");
+    } else {
+        doc.insert("hooks".into(), &value);
+    }
+    let mut after = Zeroizing::new(Vec::new());
+    if bytes.starts_with(b"\xef\xbb\xbf") {
+        after.extend_from_slice(&bytes[..3]);
+    }
+    serde_json::to_writer_pretty(&mut *after, &doc).map_err(|_| Issue::Format)?;
+    after.push(b'\n');
+    Ok(Analysis {
+        items,
+        managed,
+        trusted: managed && all_trusted,
+        after,
+    })
+}
+
+#[test]
+fn codex_trust_uses_canonical_sha256() {
+    let group = json!({"matcher":"","hooks":[{"type":"command","command":"/tmp/cli-manager __hook --source codex --event SessionStart","timeout":15}]});
+    assert_eq!(
+        trust_hash("session_start", &group),
+        "sha256:9e6b7860465f1ee644164253a9e2aee2b124b234b836f5a68330eeb99929dfb4"
+    );
+}
+
+#[test]
+fn codex_trust_rejects_moved_entries_revocations_and_changed_commands() {
+    let path = Path::new("/tmp/.codex/hooks.json");
+    let group = group(Path::new("/mnt/f/My Tools/FarDock.exe"), " codex").unwrap();
+    let hash = trust_hash("session_start", &group);
+    let config = |hash: &str, enabled: bool| {
+        toml::from_str::<toml::Table>(&format!(
+        "[hooks.state.'/tmp/.codex/hooks.json:session_start:2:0']\ntrusted_hash='{hash}'\nenabled={enabled}\n"
+    )).unwrap()
+    };
+    assert!(trusted(
+        &config(&hash, true),
+        path,
+        "SessionStart",
+        2,
+        &group
+    ));
+    assert!(!trusted(
+        &config(&hash, true),
+        path,
+        "SessionStart",
+        1,
+        &group
+    ));
+    assert!(!trusted(
+        &config(&hash, false),
+        path,
+        "SessionStart",
+        2,
+        &group
+    ));
+    assert!(!trusted(
+        &config("sha256:stale", true),
+        path,
+        "SessionStart",
+        2,
+        &group
+    ));
+}
+
+#[test]
+fn legacy_upgrade_only_changes_the_selected_module() {
+    let exe = std::env::current_exe().unwrap();
+    let old = group(&exe, "").unwrap();
+    let before = json!({"hooks":{"UserPromptSubmit":[old],"Stop":[old]}});
+    let analysis = analyze(
+        Tool::Claude,
+        &exe,
+        Path::new("settings.json"),
+        &serde_json::to_vec(&before).unwrap(),
+        &toml::Table::new(),
+        Some(M::Running),
+        false,
+    )
+    .unwrap();
+    let after: Value = serde_json::from_slice(&analysis.after).unwrap();
+    assert_eq!(after["hooks"]["Stop"][0], old);
+    assert_eq!(
+        after["hooks"]["UserPromptSubmit"][0],
+        group(&exe, " claude").unwrap()
+    );
+    assert!(after["hooks"].get("Notification").is_none());
+}

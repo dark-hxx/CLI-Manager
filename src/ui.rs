@@ -494,6 +494,7 @@ impl Workspace {
             ),
             Confirm::ProviderDefault(tool,id)=>self.provider_default_confirmation(*tool,*id),
             Confirm::AgentHooks(plan) => plan.description(self),
+            Confirm::NativeHooks(plan) => plan.description(self),
             Confirm::Clear => (
                 if self.history_filter.is_some() {
                     self.t("清空此项目的启动记录？", "Clear history for this project?")

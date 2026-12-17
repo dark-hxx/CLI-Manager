@@ -1,4 +1,9 @@
 use super::*;
+mod cards;
+mod targets;
+pub(crate) use cards::{HookModule, HookStatus};
+pub(crate) use targets::{HookEditor, Targets};
+
 use gpui::{FontWeight, Task};
 use serde::{Deserialize, Serialize};
 
@@ -6,9 +11,20 @@ const BELL: &str = "M5 10a7 7 0 1 1 14 0v4l2 3H3l2-3z M9 20a4 4 0 0 0 6 0";
 const UP: &str = "M6 15l6-6 6 6";
 const VOLUME: &str = "M3 9h4l5-4v14l-5-4H3z M16 8a6 6 0 0 1 0 8 M19 5a10 10 0 0 1 0 14";
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Notifications {
+    pub(crate) targets: Targets,
+    pub(crate) primary_dirs: [Option<std::path::PathBuf>; 2],
+    pub(crate) hook_wsl: [Option<String>; 4],
+    pub(crate) external: bool,
+    // Old workspaces did not opt into Windows notifications.
+    #[serde(default)]
+    system: bool,
+    session_start: bool,
+    running: bool,
+    attention: Option<bool>,
+    failure: bool,
     pub(crate) waiting: bool,
     pub(crate) finished: bool,
     pub(crate) extra: [bool; 4],
@@ -29,9 +45,18 @@ pub(crate) struct Notifications {
 impl Default for Notifications {
     fn default() -> Self {
         Self {
-            waiting: false,
-            finished: false,
-            extra: [false; 4],
+            targets: Default::default(),
+            primary_dirs: Default::default(),
+            hook_wsl: Default::default(),
+            external: false,
+            system: true,
+            session_start: false,
+            running: false,
+            attention: None,
+            failure: true,
+            waiting: true,
+            finished: true,
+            extra: [true, true, true, false],
             extra_open: [false; 4],
             bridges: [true; 2],
             bridge_open: [false; 2],
@@ -41,7 +66,7 @@ impl Default for Notifications {
             seconds: 60,
             suppress_focused: true,
             sound: false,
-            flash: false,
+            flash: true,
             until_focus: false,
             flashes: 5,
         }
@@ -77,9 +102,18 @@ impl HookNumber {
 
 impl Notifications {
     pub(crate) fn valid(&self) -> bool {
-        [HookNumber::Seconds, HookNumber::Flashes]
-            .into_iter()
-            .all(|key| key.value(self) == key.clamp(key.value(self)))
+        self.targets.valid()
+            && self.primary_dirs.iter().flatten().all(|p| {
+                p.is_absolute() && !p.as_os_str().to_string_lossy().contains(char::is_control)
+            })
+            && self
+                .hook_wsl
+                .iter()
+                .flatten()
+                .all(|d| !d.is_empty() && d.len() <= 256 && !d.contains(char::is_control))
+            && [HookNumber::Seconds, HookNumber::Flashes]
+                .into_iter()
+                .all(|key| key.value(self) == key.clamp(key.value(self)))
     }
     pub(crate) fn close_delay(&self) -> Option<Duration> {
         self.auto_close
@@ -127,7 +161,66 @@ fn play_sound(path: Option<&std::path::Path>) -> bool {
 }
 
 #[cfg(windows)]
-fn flash(window: &gpui::Window, prefs: Notifications) {
+fn system_notification(window: &gpui::Window, message: &str, silent: bool, cx: &mut gpui::App) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use windows_sys::Win32::UI::{
+        Shell::{
+            NIF_ICON, NIF_INFO, NIIF_INFO, NIIF_NOSOUND, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+            Shell_NotifyIconW,
+        },
+        WindowsAndMessaging::{IDI_APPLICATION, LoadIconW},
+    };
+    static NEXT: AtomicU32 = AtomicU32::new(1);
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::Win32(win) = handle.as_raw() else {
+        return;
+    };
+    let hwnd = win.hwnd.get();
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let mut data = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd as _,
+        uID: id,
+        uFlags: NIF_INFO | NIF_ICON,
+        // SAFETY: stock icon is shared and owned by Windows.
+        hIcon: unsafe { LoadIconW(std::ptr::null_mut(), IDI_APPLICATION) },
+        dwInfoFlags: NIIF_INFO | if silent { NIIF_NOSOUND } else { 0 },
+        ..Default::default()
+    };
+    for (to, from) in data.szInfoTitle.iter_mut().zip("FarDock".encode_utf16()) {
+        *to = from;
+    }
+    for (to, from) in data.szInfo.iter_mut().take(255).zip(message.encode_utf16()) {
+        *to = from;
+    }
+    // SAFETY: these synchronous calls copy the notification data. No application
+    // callback, shell command, or permanent registration is required.
+    if unsafe { Shell_NotifyIconW(NIM_ADD, &data) } == 0 {
+        return;
+    }
+    cx.spawn(async move |cx| {
+        cx.background_executor()
+            .timer(Duration::from_secs(15))
+            .await;
+        let data = NOTIFYICONDATAW {
+            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: hwnd as _,
+            uID: id,
+            ..Default::default()
+        };
+        // SAFETY: delete only the transient notification with this window and ID.
+        unsafe {
+            Shell_NotifyIconW(NIM_DELETE, &data);
+        }
+    })
+    .detach();
+}
+
+#[cfg(windows)]
+fn flash(window: &gpui::Window, prefs: &Notifications) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO, FlashWindowEx,
@@ -232,23 +325,40 @@ impl Workspace {
         })
         .detach();
     }
-    pub(crate) fn notify_hook(&mut self, msg: String, cx: &mut Context<Self>) {
-        let prefs = self.prefs.appearance.notifications;
+    pub(crate) fn notify_hook(
+        &mut self,
+        msg: String,
+        alert: bool,
+        popup: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let prefs = &self.prefs.appearance.notifications;
         #[cfg(windows)]
-        if (prefs.sound || prefs.flash)
+        if alert
+            && (prefs.system || prefs.sound || prefs.flash)
             && let Some(handle) = self.preferences.hook_window
         {
-            let _ = handle.update(cx, |_, window, _| {
+            let _ = handle.update(cx, |_, window, cx| {
                 let (beep, attention) = prefs.effects(window.is_window_active());
-                if beep && !play_sound(self.prefs.appearance.hook_sound.as_deref()) {
-                    play_sound(None);
+                let system = prefs.system && !(prefs.suppress_focused && window.is_window_active());
+                let wav = self.prefs.appearance.hook_sound.clone();
+                if system {
+                    system_notification(window, &msg, wav.is_some(), cx);
+                }
+                if (system && wav.is_some()) || (beep && !prefs.system) {
+                    cx.background_spawn(async move {
+                        if !play_sound(wav.as_deref()) {
+                            play_sound(None);
+                        }
+                    })
+                    .detach();
                 }
                 if attention {
                     flash(window, prefs);
                 }
             });
         }
-        if prefs.toast {
+        if popup && prefs.toast {
             self.show_hook_toast(msg, cx);
         }
         cx.notify();
@@ -307,27 +417,20 @@ impl Workspace {
     }
 
     pub(super) fn hook_settings(&self, p: Theme, cx: &Context<Self>) -> Div {
-        let prefs = self.prefs.appearance.notifications;
+        let prefs = &self.prefs.appearance.notifications;
         let groups = [
             (
                 self.t("Hook 通知弹框", "Hook Toast Notifications"),
                 self.t(
-                    "控制右上角的通知弹框、自动关闭时间与子任务分屏。",
-                    "Manage top-right toast cards, auto-close timing and subtask split view.",
+                    "控制各 CLI 的右上角弹框；终端标签小圆点不受弹框开关影响。",
+                    "Manage top-right notifications without affecting terminal tab indicators.",
                 ),
             ),
             (
                 self.t("Hook 通知", "Hook Notifications"),
                 self.t(
-                    "选择 CLI 任务与本地终端事件，管理任务栏提醒和提示音。",
-                    "Choose CLI and terminal events, taskbar attention and sound.",
-                ),
-            ),
-            (
-                self.t("事件记录", "Event History"),
-                self.t(
-                    "仅保留最近 30 条事件，退出即清空。",
-                    "Keeps the latest 30 events until you quit.",
+                    "管理外部终端 Hook 接收策略、系统通知、任务栏提醒和第三方通知渠道。",
+                    "Manage external hooks, system notifications, taskbar attention and third-party delivery.",
                 ),
             ),
         ];
@@ -347,9 +450,6 @@ impl Workspace {
                                 style.text_color(rgb(p.accent))
                             }),
                     )
-                    .when(idx == 2, |el| {
-                        el.child(p.badge(self.preferences.events.len().to_string()))
-                    })
                     .child(icon(if open { UP } else { DOWN }, 16., p.muted));
                 let header = col()
                     .id(("hook-section", idx))
@@ -364,11 +464,15 @@ impl Workspace {
                         if !ui.provider_writable(cx) {
                             return;
                         }
+                        if open {
+                            ui.preferences.controls.blur();
+                            ui.hook_editor.close();
+                        }
                         ui.prefs.appearance.notifications.expanded[idx] = !open;
                         ui.save();
                         cx.notify();
                     }));
-                let group = col()
+                col()
                     .flex_none()
                     .bg(rgb(p.panel))
                     .rounded(px(10.))
@@ -376,11 +480,10 @@ impl Workspace {
                     .border_color(rgb(p.line))
                     .child(header)
                     .when(open, |el| {
-                        let content = match idx {
-                            0 => self.popup_settings(p, cx),
-                            1 => self.hook_alert_settings(p, cx),
-
-                            _ => self.hook_history(p, cx),
+                        let content = if idx == 0 {
+                            self.popup_settings(p, cx)
+                        } else {
+                            self.hook_alert_settings(p, cx)
                         };
                         el.child(
                             col()
@@ -391,25 +494,17 @@ impl Workspace {
                                 .border_color(rgb(p.line))
                                 .child(content),
                         )
-                    });
-                if idx == 2 {
-                    col()
-                        .flex_none()
-                        .gap(px(22.))
-                        .child(self.agent_hook_options(p, cx))
-                        .child(group)
-                } else {
-                    group
-                }
+                    })
             }))
+            .child(self.agent_hook_options(p, cx))
     }
 
     fn popup_settings(&self, p: Theme, cx: &Context<Self>) -> Div {
-        let n = self.prefs.appearance.notifications;
+        let n = &self.prefs.appearance.notifications;
         let popup = setting(
             self.t("通知弹框", "Toast notifications"),
             self.t(
-                "关闭后仍会记录已启用的事件。",
+                "关闭后不再弹出 Hook 通知卡片，终端标签小圆点仍会更新。",
                 "Enabled events are still logged when toasts are off.",
             ),
             p,
@@ -419,7 +514,7 @@ impl Workspace {
             n.toast,
             p,
             move |ui, _| {
-                ui.prefs.appearance.notifications.toast = !n.toast;
+                ui.prefs.appearance.notifications.toast ^= true;
                 ui.preferences.hook_toast = None;
             },
             cx,
@@ -437,7 +532,7 @@ impl Workspace {
             n.auto_close,
             p,
             move |ui, cx| {
-                ui.prefs.appearance.notifications.auto_close = !n.auto_close;
+                ui.prefs.appearance.notifications.auto_close ^= true;
                 if let Some(card) = ui.preferences.hook_toast.take() {
                     ui.show_hook_toast(card.message, cx);
                 }
@@ -478,58 +573,13 @@ impl Workspace {
             .child(auto.border_t_1().border_color(rgb(p.line)))
             .child(split.border_t_1().border_color(rgb(p.line)))
             .child(delay)
-            .when(n.toast, |el| {
-                let test = p
-                    .button("test-hook", self.t("测试通知", "Test notification"))
-                    .on_click(cx.listener(|ui, _, _, cx| {
-                        ui.show_hook_toast(
-                            ui.t("测试 · 本地通知正常", "Test · local toast ready")
-                                .into(),
-                            cx,
-                        );
-                    }));
-                el.child(row().mt(px(10.)).justify_end().child(test))
-            })
     }
 
-    fn hook_alert_settings(&self, p: Theme, cx: &Context<Self>) -> Div {
-        let n = self.prefs.appearance.notifications;
-        let mut body = col()
-            .pt(px(4.))
-            .child(
-                setting(
-                    self.t("等待确认", "Awaiting confirmation"),
-                    self.t(
-                        "CLI 请求确认时提醒。",
-                        "Notify when a CLI requests confirmation.",
-                    ),
-                    p,
-                )
-                .child(self.preference_switch(
-                    "hook-waiting",
-                    n.waiting,
-                    p,
-                    move |ui, _| ui.prefs.appearance.notifications.waiting = !n.waiting,
-                    cx,
-                )),
-            )
-            .child(
-                setting(
-                    self.t("任务完成", "Task completed"),
-                    self.t(
-                        "与终端进程退出分开记录。",
-                        "Recorded separately from process exit.",
-                    ),
-                    p,
-                )
-                .child(self.preference_switch(
-                    "hook-finished",
-                    n.finished,
-                    p,
-                    move |ui, _| ui.prefs.appearance.notifications.finished = !n.finished,
-                    cx,
-                )),
-            );
+    pub(super) fn local_process_events(&self, p: Theme, cx: &Context<Self>) -> Div {
+        let mut body = col().mt(px(18.)).child(
+            text(self.t("本地进程事件", "Local process events"), 14., p.text)
+                .font_weight(FontWeight::SEMIBOLD),
+        );
         for (idx, label) in [
             self.t("终端启动", "Terminal started"),
             self.t("启动失败", "Launch failed"),
@@ -554,9 +604,29 @@ impl Workspace {
                     )),
             );
         }
+        body.child(self.hook_history(p, cx))
+    }
+
+    fn hook_alert_settings(&self, p: Theme, cx: &Context<Self>) -> Div {
+        let n = &self.prefs.appearance.notifications;
+        let mut body=col().pt(px(4.))
+            .child(setting(self.t("接收外部终端 Hook","Accept external hooks"),
+                self.t("默认关闭。开启后也接收在其他终端或 IDE 中运行的 Claude、Codex、Kimi、Grok 事件。Pi、Antigravity 仅限绑定终端。","Off by default. Receive Claude, Codex, Kimi and Grok events from other terminals and IDEs. Pi and Antigravity require managed sessions."),p)
+                .child(self.preference_switch("hook-external",n.external,p,|ui,cx|{
+                    ui.prefs.appearance.notifications.external ^= true;
+                    ui.sync_external_hooks(cx);
+                },cx)));
         #[cfg(windows)]
         {
-            body = body
+            body=body.child(
+                row().py(px(14.)).border_t_1().border_color(rgb(p.line)).gap(px(12.))
+                .child(icon(BELL,16.,if n.system{p.accent}else{p.muted}))
+                .child(description(self.t("系统通知","System notifications"),
+                self.t("每个 Hook 卡片下方可独立设置系统通知与任务栏提醒事件（灰色铃铛为关闭，蓝色铃铛为开启）。","Use the bell on each event card for system and taskbar alerts. Blue means enabled."),p))
+                .child(self.preference_switch("hook-system",n.system,p,|ui,_|{
+                    let n=&mut ui.prefs.appearance.notifications;
+                    n.system^=true;n.sound=false;
+                },cx)))
                 .child(
                     setting(
                         self.t("任务栏提醒", "Taskbar attention"),
@@ -572,17 +642,17 @@ impl Workspace {
                         "hook-flash",
                         n.flash,
                         p,
-                        move |ui, _| ui.prefs.appearance.notifications.flash = !n.flash,
+                        move |ui, _| ui.prefs.appearance.notifications.flash ^= true,
                         cx,
                     )),
                 )
                 .when(n.flash, |el| {
                     el.child(
-                        setting(self.t("闪烁模式", "Flash mode"), "", p).child(
+                        setting(self.t("提醒方式", "Flash mode"), "", p).child(
                             row().rounded_lg().bg(rgb(p.bg)).p(px(3.)).children(
                                 [
-                                    self.t("固定次数", "Finite"),
-                                    self.t("直到聚焦", "Until focused"),
+                                    self.t("闪烁指定次数", "Finite"),
+                                    self.t("持续到窗口聚焦", "Until focused"),
                                 ]
                                 .into_iter()
                                 .enumerate()
@@ -591,8 +661,8 @@ impl Workspace {
                                     p.button(("flash-mode", i), label)
                                         .h(px(27.))
                                         .border_0()
-                                        .bg(rgb(if selected { p.panel } else { p.bg }))
-                                        .text_color(rgb(if selected { p.text } else { p.muted }))
+                                        .bg(rgb(if selected { p.active } else { p.bg }))
+                                        .text_color(rgb(if selected { p.accent } else { p.muted }))
                                         .on_click(cx.listener(move |ui, _, _, cx| {
                                             if !selected && ui.provider_writable(cx) {
                                                 ui.prefs.appearance.notifications.until_focus =
@@ -621,80 +691,12 @@ impl Workspace {
                         )),
                     )
                 })
+                .child(self.wav_settings(p,cx))
                 .child(
                     setting(
-                        self.t("系统提示音", "System sound"),
+                        self.t("窗口聚焦时不发送系统通知", "Suppress system notifications while focused"),
                         self.t(
-                            "可选择本机 WAV，文件不可用时回退到系统提示音。",
-                            "Use a local WAV or fall back to the Windows notification sound.",
-                        ),
-                        p,
-                    )
-                    .px(px(12.))
-                    .bg(rgb(p.bg))
-                    .rounded_lg()
-                    .child(
-                        p.button("preview-sound", self.t("试听", "Preview"))
-                            .child(icon(VOLUME, 14., p.sub))
-                            .on_click(cx.listener(|ui, _, _, cx| {
-                                if !play_sound(ui.prefs.appearance.hook_sound.as_deref()) {
-                                    ui.show(
-                                        ui.t("无法播放系统提示音", "Cannot play the system sound"),
-                                        cx,
-                                    );
-                                }
-                            })),
-                    )
-                    .child(self.preference_switch(
-                        "hook-sound",
-                        n.sound,
-                        p,
-                        move |ui, _| ui.prefs.appearance.notifications.sound = !n.sound,
-                        cx,
-                    )),
-                )
-                .child(
-                    row()
-                        .gap(px(8.))
-                        .child(
-                            text(
-                                self.prefs
-                                    .appearance
-                                    .hook_sound
-                                    .as_ref()
-                                    .map(|v| v.display().to_string())
-                                    .unwrap_or_else(|| {
-                                        self.t("Windows 默认提示音", "Windows default sound").into()
-                                    }),
-                                12.,
-                                p.sub,
-                            )
-                            .flex_1()
-                            .min_w_0()
-                            .truncate(),
-                        )
-                        .child(
-                            p.button("sound-file", self.t("选择 WAV", "Choose WAV"))
-                                .on_click(cx.listener(|ui, _, _, cx| ui.choose_wav(cx))),
-                        )
-                        .when(self.prefs.appearance.hook_sound.is_some(), |el| {
-                            el.child(
-                                p.button("sound-reset", self.t("恢复默认", "Reset"))
-                                    .on_click(cx.listener(|ui, _, _, cx| {
-                                        if ui.provider_writable(cx) {
-                                            ui.prefs.appearance.hook_sound = None;
-                                            ui.save();
-                                            cx.notify();
-                                        }
-                                    })),
-                            )
-                        }),
-                )
-                .child(
-                    setting(
-                        self.t("窗口聚焦时不播放提示音", "Mute sound while focused"),
-                        self.t(
-                            "不影响应用内通知弹框和事件记录。",
+                            "开启后，FarDock 在前台时仅显示应用内通知，不发送系统通知或播放提示音。",
                             "Toasts and event history are unaffected.",
                         ),
                         p,
@@ -704,22 +706,102 @@ impl Workspace {
                         n.suppress_focused,
                         p,
                         move |ui, _| {
-                            ui.prefs.appearance.notifications.suppress_focused = !n.suppress_focused
+                            ui.prefs.appearance.notifications.suppress_focused ^= true
                         },
                         cx,
                     )),
                 );
         }
-        body
+        body.child(self.third_party_settings(p, cx))
+    }
+
+    #[cfg(windows)]
+    fn wav_settings(&self, p: Theme, cx: &Context<Self>) -> Div {
+        let wav = self.prefs.appearance.hook_sound.as_ref();
+        let filename = wav
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            .unwrap_or_else(|| self.t("未设置", "Not set"));
+        col()
+            .bg(rgb(p.bg))
+            .rounded_lg()
+            .gap(px(10.))
+            .p(px(12.))
+            .child(
+                row()
+                    .gap(px(10.))
+                    .child(icon(VOLUME, 15., p.accent))
+                    .child(description(
+                        self.t("自定义通知声音", "Custom notification sound"),
+                        self.t(
+                            "仅支持本机 WAV 文件，最多 8 MiB。",
+                            "Local WAV files up to 8 MiB.",
+                        ),
+                        p,
+                    ))
+                    .child(
+                        p.button("sound-file", self.t("选择声音", "Choose sound"))
+                            .child(icon(FOLDER, 14., p.sub))
+                            .on_click(cx.listener(|ui, _, _, cx| ui.choose_wav(cx))),
+                    )
+                    .when(wav.is_some(), |r| {
+                        r.child(
+                            p.icon_button("sound-reset", TRASH)
+                                .tooltip(p.tip(self.t("恢复默认声音", "Reset sound")))
+                                .on_click(cx.listener(|ui, _, _, cx| {
+                                    if ui.provider_writable(cx) {
+                                        ui.prefs.appearance.hook_sound = None;
+                                        ui.save();
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                    }),
+            )
+            .child(
+                row()
+                    .gap(px(10.))
+                    .child(text(filename, 12., p.sub).flex_1().min_w_0().truncate())
+                    .child(
+                        p.button("preview-sound", self.t("试听", "Preview"))
+                            .child(icon(PLAY, 14., p.sub))
+                            .when(wav.is_none(), |b| b.opacity(0.45))
+                            .when(wav.is_some(), |b| {
+                                b.on_click(cx.listener(|ui, _, _, cx| {
+                                    if !play_sound(ui.prefs.appearance.hook_sound.as_deref()) {
+                                        ui.show(
+                                            ui.t(
+                                                "无法播放，请重新选择 WAV 文件",
+                                                "Playback failed. Select another WAV file.",
+                                            ),
+                                            cx,
+                                        );
+                                    }
+                                }))
+                            }),
+                    ),
+            )
+            .child(text(
+                if wav.is_none() {
+                    self.t(
+                        "未设置自定义声音，将使用系统默认声音。",
+                        "Windows will use its default notification sound.",
+                    )
+                } else {
+                    self.t(
+                        "系统通知将使用所选声音，文件不可用时回退到默认声音。",
+                        "System notifications use this file or the default if unavailable.",
+                    )
+                },
+                12.,
+                p.muted,
+            ))
     }
 
     fn hook_history(&self, p: Theme, cx: &Context<Self>) -> Div {
         if self.preferences.events.is_empty() {
             return col().pt(px(12.)).child(text(
-                self.t(
-                    "暂无事件。请在「Hook 通知」中启用所需事件。",
-                    "No events. Enable the desired events in Hook Notifications.",
-                ),
+                self.t("暂无事件。", "No events yet."),
                 13.,
                 p.muted,
             ));
@@ -748,7 +830,11 @@ mod tests {
     use super::*;
     #[test]
     fn notification_defaults_bounds_and_focus() -> anyhow::Result<()> {
-        let mut n: Notifications = serde_json::from_str("{}")?;
+        let fresh = Notifications::default();
+        assert!(fresh.system && fresh.flash && fresh.waiting && fresh.finished && !fresh.external);
+        let mut n: Notifications =
+            serde_json::from_str(r#"{"waiting":false,"finished":false,"flash":false}"#)?;
+        assert!(!n.system && !n.external);
         assert!(!n.waiting && !n.finished);
         assert_eq!(n.close_delay(), Some(Duration::from_secs(60)));
         assert_eq!(n.effects(false), (false, false));

@@ -3,6 +3,7 @@ pub(crate) mod bridge;
 mod conversation;
 mod discovery;
 mod estimate;
+mod hooks;
 mod parse;
 pub(crate) mod setup;
 mod view;
@@ -31,7 +32,9 @@ const PENDING: Duration = Duration::from_secs(60);
 pub(crate) struct Agents {
     panes: HashMap<u64, Pane>,
     pub(crate) setup_busy: bool,
-    pub(crate) bridge_checks: [[Option<Result<bool, ()>>; 2]; 2],
+    primary: [Option<setup::Report>; 2],
+    primary_paths: [bool; 2],
+    primary_notes: [bool; 2],
     bridge_revision: u64,
     checking: bool,
     channels: HashMap<u64, (Tool, bridge::Bridge)>,
@@ -308,7 +311,11 @@ impl Agents {
     }
 
     pub(crate) fn forget_source(&mut self, tool: Tool) {
-        self.channels.retain(|_, (kind, _)| *kind != tool);
+        for (kind, bridge) in self.channels.values_mut() {
+            if *kind == tool {
+                bridge.native_transcript = false;
+            }
+        }
         self.panes.retain(|_, pane| pane.source.tool != tool);
         if self
             .owner

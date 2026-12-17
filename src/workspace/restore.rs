@@ -103,6 +103,7 @@ impl Workspace {
         let controls = std::mem::take(&mut self.preferences.controls);
         self.preferences = Default::default();
         self.preferences.controls = controls;
+        self.sync_external_hooks(cx);
         self.refresh_hook_status(cx);
         self.catalog = Default::default();
         self.extensions = Default::default();

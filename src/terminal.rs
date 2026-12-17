@@ -145,6 +145,7 @@ impl EventListener for Bridge {
 }
 
 pub struct Session {
+    pub(crate) codex_profile: Option<std::path::PathBuf>,
     pub(crate) id: uuid::Uuid,
     pub(crate) cwd: std::path::PathBuf,
     pub term: Arc<FairMutex<Term<Bridge>>>,
@@ -273,7 +274,20 @@ impl Session {
         if let Some(channel) = runtime.agent_key
             && Tool::CLIS.contains(&tool)
         {
-            env.insert(crate::subagents::bridge::KEY.into(), channel);
+            let key = crate::subagents::bridge::KEY;
+            let wsl = env
+                .entry("WSLENV".into())
+                .or_insert_with(|| std::env::var("WSLENV").unwrap_or_default());
+            if !wsl.split(':').any(|v| v.split('/').next() == Some(key)) {
+                if !wsl.is_empty() {
+                    wsl.push(':');
+                }
+                wsl.push_str(key);
+            }
+            env.insert(key.into(), channel);
+        } else if Tool::CLIS.contains(&tool) {
+            // A disabled or failed managed bridge must not fall back to the external relay.
+            env.insert(crate::subagents::bridge::KEY.into(), "disabled".into());
         }
         // 和原版一致，配置启动命令的 CMD 允许 AutoRun 初始化 Conda 等环境。
         // 空白终端继续用 /D；命令正文不拼到进程参数。
@@ -287,7 +301,18 @@ impl Session {
             launcher::shell(path, tool, plan.target.as_deref(), &args)?
         };
         launcher::shell_env(tool, &mut env);
-        Self::start_with_snapshot(path, program, env, plan.snapshot, runtime.history)
+        let profile = plan
+            .target
+            .as_ref()
+            .filter(|_| tool == Tool::Codex)
+            .and_then(|name| {
+                crate::model::cli_home::config_dir(tool, runtime.home.as_deref())
+                    .map(|dir| dir.join(format!("{name}.config.toml")))
+            });
+        let (mut session, notices) =
+            Self::start_with_snapshot(path, program, env, plan.snapshot, runtime.history)?;
+        session.codex_profile = profile;
+        Ok((session, notices))
     }
 
     #[cfg(test)]
@@ -361,6 +386,7 @@ impl Session {
         Ok((
             Self {
                 id: uuid::Uuid::new_v4(),
+                codex_profile: None,
                 cwd: path.to_owned(),
                 term,
                 tx,

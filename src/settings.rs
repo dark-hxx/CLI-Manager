@@ -20,7 +20,7 @@ use crate::{
 };
 pub use appearance::{Appearance, Preferences};
 use gpui::{Div, FontWeight, Keystroke, div, prelude::*, px, rgb, rgba};
-pub(crate) use integration::Event;
+pub(crate) use integration::{Event, HookEditor, HookModule, HookStatus};
 
 const PACKAGE: &str = "M12 2 3 7v10l9 5 9-5V7z M3 7l9 5 9-5 M12 12v10";
 const PIECE: &str = "M3 4h6a3 3 0 1 1 6 0h5v6a3 3 0 1 1 0 6v5h-6a3 3 0 1 0-6 0H3v-6a3 3 0 1 0 0-6z";

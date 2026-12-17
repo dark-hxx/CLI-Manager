@@ -12,6 +12,7 @@ use gpui::{
     ClickEvent, ClipboardItem, Div, FontWeight, Keystroke, MouseButton, MouseDownEvent, div,
     prelude::*, px, rgb,
 };
+pub(crate) use hook_light::expansion as hook_expansion;
 use std::collections::{HashMap, HashSet};
 
 pub struct TreeEdit {

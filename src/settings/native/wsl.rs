@@ -1,4 +1,4 @@
-//! Explicit per-distribution status-line targets. Pass bytes on stdin, never in argv.
+//! Explicit per-distribution CLI targets. Pass bytes on stdin, never in argv.
 use crate::model::Tool;
 use std::{
     io::{Read, Write},
@@ -21,7 +21,7 @@ fn valid(s: &str) -> bool {
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b" ._-".contains(&b))
 }
-pub(super) fn list() -> Vec<String> {
+pub(crate) fn list() -> Vec<String> {
     let Ok(out) = wsl().args(["--list", "--quiet"]).output() else {
         return vec![];
     };
@@ -56,7 +56,20 @@ pub(super) fn target(tool: Tool) -> Option<&'static str> {
         _ => None,
     }
 }
-fn run(name: &str, tool: Tool, exe: &str, data: Option<(&[u8], &[u8])>) -> Option<Vec<u8>> {
+pub(super) fn hook_target(tool: Tool) -> Option<&'static str> {
+    match tool {
+        Tool::Kimi => Some(".kimi-code/config.toml"),
+        Tool::Pi => Some(".pi/agent/extensions/fardock.ts"),
+        Tool::Grok => Some(".grok/hooks/fardock.json"),
+        Tool::Agy => Some(".gemini/config/hooks.json"),
+        _ => None,
+    }
+}
+pub(crate) fn home(name: &str) -> Option<String> {
+    let path = String::from_utf8(run(name, ".claude/settings.json", "home", None)?).ok()?;
+    (path.starts_with('/') && !path.contains(char::is_control)).then_some(path)
+}
+fn run(name: &str, target: &str, exe: &str, data: Option<(&[u8], &[u8])>) -> Option<Vec<u8>> {
     if !valid(name) {
         return None;
     }
@@ -69,7 +82,7 @@ fn run(name: &str, tool: Tool, exe: &str, data: Option<(&[u8], &[u8])>) -> Optio
             "-I",
             "-c",
             include_str!("target.py"),
-            target(tool)?,
+            target,
             exe,
         ])
         .stdin(Stdio::piped())
@@ -101,8 +114,8 @@ fn run(name: &str, tool: Tool, exe: &str, data: Option<(&[u8], &[u8])>) -> Optio
     }
     child.wait().ok()?.success().then_some(bytes)
 }
-pub(super) fn read(name: &str, tool: Tool, exe: &Path) -> Option<(Option<Vec<u8>>, String)> {
-    let data = run(name, tool, exe.to_str()?, None)?;
+pub(crate) fn read(name: &str, target: &str, exe: &Path) -> Option<(Option<Vec<u8>>, String)> {
+    let data = run(name, target, exe.to_str()?, None)?;
     let (path, body) = data.split_at(data.iter().position(|b| *b == b'\n')?);
     let path = std::str::from_utf8(path).ok()?.to_owned();
     if !path.starts_with('/') {
@@ -117,6 +130,6 @@ pub(super) fn read(name: &str, tool: Tool, exe: &Path) -> Option<(Option<Vec<u8>
         path,
     ))
 }
-pub(super) fn apply(name: &str, tool: Tool, old: Option<&[u8]>, new: &[u8]) -> bool {
-    run(name, tool, "apply", Some((old.unwrap_or_default(), new))).as_deref() == Some(b"ok")
+pub(crate) fn apply(name: &str, target: &str, old: Option<&[u8]>, new: &[u8]) -> bool {
+    run(name, target, "apply", Some((old.unwrap_or_default(), new))).as_deref() == Some(b"ok")
 }
