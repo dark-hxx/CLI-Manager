@@ -199,6 +199,8 @@ pub struct Workspace {
     pub message: Option<String>,
     pub storage_error: Option<String>,
     pub preedit: String,
+    pub(crate) commands: Option<crate::input::Commands>,
+    pub(crate) held_enter: Option<crate::input::HeldEnter>,
     pub find: Option<crate::find::Find>,
     pub cursor: Option<Bounds<Pixels>>,
     pub selecting: Option<u64>,
@@ -239,6 +241,12 @@ impl Workspace {
     pub fn new(initial: Open, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        cx.observe_window_activation(window, |ui, window, _| {
+            if !window.is_window_active() {
+                ui.release_enter();
+            }
+        })
+        .detach();
         let view = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
             view.update(cx, |ui, cx| {
@@ -314,6 +322,8 @@ impl Workspace {
             message: None,
             cursor: None,
             preedit: String::new(),
+            commands: None,
+            held_enter: None,
             find: None,
             selecting: None,
             tab_scroll: ScrollHandle::new(),
@@ -447,6 +457,7 @@ impl Workspace {
     }
     pub fn active(&self) -> Option<u64> {
         if self.page != Page::Desk
+            || self.commands.is_some()
             || self.agents.reading
             || self.confirm.is_some()
             || self.editor.is_some()
@@ -475,6 +486,7 @@ impl Workspace {
     }
     pub fn reset_input(&mut self) {
         self.tab_hover = Default::default();
+        self.commands = None;
         self.preedit.clear();
         self.find = None;
         self.menu = None;
@@ -1320,6 +1332,11 @@ impl Workspace {
         }
     }
     pub fn paste_text(&mut self, text: String, cx: &mut Context<Self>) {
+        if self.commands.is_some() {
+            self.command_insert(&text);
+            cx.notify();
+            return;
+        }
         if let Some(editor) = &mut self.editor {
             editor.insert(&text);
             cx.notify();

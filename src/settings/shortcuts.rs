@@ -14,8 +14,12 @@ use std::collections::BTreeMap;
 
 // Stable command IDs match the original bindings, not their positions in the filtered list.
 const COMMANDS: &[(&str, &str, &str)] = &[
-    ("c", "复制选区", "Copy selection"),
-    ("v", "粘贴到终端", "Paste in terminal"),
+    ("c", "复制终端选区", "Copy terminal selection"),
+    (
+        "v",
+        "粘贴到终端（默认多行加单引号）",
+        "Paste in terminal (quote multiple lines by default)",
+    ),
     (
         "copy-ai",
         "复制 AI 路径（文件树或预览）",
@@ -24,6 +28,7 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("t", "新建终端", "New terminal"),
     ("prev", "上一个标签", "Previous tab"),
     ("next", "下一个标签", "Next tab"),
+    ("palette", "命令面板", "Command palette"),
     ("templates", "命令模板", "Command templates"),
     ("sessions", "历史会话", "Session history"),
     ("fullscreen", "终端全屏", "Toggle fullscreen"),
@@ -46,6 +51,33 @@ const COMMANDS: &[(&str, &str, &str)] = &[
 ];
 
 const FIXED: &[(&str, &str, &str)] = &[
+    (
+        "Ctrl + C",
+        "终端：有选区时复制并取消选中，否则中断",
+        "Terminal: copy and clear selection, otherwise interrupt",
+    ),
+    (
+        "Ctrl + A",
+        "终端：选中当前输入",
+        "Terminal: select current input",
+    ),
+    (
+        "Shift + ← / →",
+        "扩展输入选区（Codex 交给 CLI）",
+        "Extend input selection (passed to Codex)",
+    ),
+    (
+        "← / →",
+        "收起键盘输入选区",
+        "Collapse keyboard input selection",
+    ),
+    (
+        "Backspace / Delete",
+        "删除选中的输入内容",
+        "Delete selected input",
+    ),
+    ("Ctrl + V", "粘贴", "Paste"),
+    ("Alt + V", "终端：粘贴图片", "Terminal: paste image"),
     ("Ctrl + O", "打开项目目录", "Open project"),
     (
         "Ctrl + Shift + 1 / 2",
@@ -59,7 +91,6 @@ const FIXED: &[(&str, &str, &str)] = &[
         "Mouse back / forward: previous / next tab",
     ),
     ("Alt + ← / → / ↑ / ↓", "切换焦点分屏", "Focus pane"),
-    ("Ctrl + V", "粘贴", "Paste"),
     (
         "Ctrl + + / − / 0",
         "放大 / 缩小 / 还原字号",
@@ -126,6 +157,8 @@ pub(super) struct ShortcutOptions {
     // 1.3.5 校验 bindings 的键名，不能直接往旧表加动作。
     #[serde(skip_serializing_if = "Option::is_none")]
     copy_ai: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    palette: Option<String>,
 }
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -142,17 +175,39 @@ fn letter(key: &str) -> bool {
 
 fn default_binding(id: &str) -> &str {
     match id {
+        "w" => "ctrl-w",
+        "b" => "ctrl-b",
+        "f" => "ctrl-f",
+        "sessions" => "ctrl-k",
+        "palette" => "ctrl-p",
         "copy-ai" => "alt-p",
         "prev" => "alt-left",
         "next" => "alt-right",
-        "top" => "shift-home",
-        "bottom" => "shift-end",
-        "up" => "shift-pageup",
-        "down" => "shift-pagedown",
+        "top" => "ctrl-home",
+        "bottom" => "ctrl-end",
+        "up" => "pageup",
+        "down" => "pagedown",
         "fullscreen" => "f11",
-        "templates" | "sessions" => "",
+        "templates" => "",
         _ => id,
     }
+}
+
+// 新默认组合若已被旧配置占用，保留自定义动作，让默认项沿用旧组合或保持未设置。
+fn previous_default(id: &str) -> Option<&str> {
+    match id {
+        "w" | "b" | "f" => Some(id),
+        "top" => Some("shift-home"),
+        "bottom" => Some("shift-end"),
+        "up" => Some("shift-pageup"),
+        "down" => Some("shift-pagedown"),
+        "sessions" | "palette" | "copy-ai" => Some(""),
+        _ => None,
+    }
+}
+
+fn terminal_reserved(combo: &str) -> bool {
+    matches!(combo, "ctrl-c" | "ctrl-a" | "alt-v")
 }
 
 // 文件树和预览先于全局按键处理，不能覆盖此处已有的新建、搜索、重命名、编辑和导航。
@@ -242,10 +297,15 @@ fn recorded(key: &Keystroke) -> Option<String> {
 
 impl Shortcuts {
     pub(crate) fn valid(&self) -> bool {
-        self.0
-            .iter()
-            .all(|(id, key)| letter(id) && letter(key) && COMMANDS.iter().any(|cmd| cmd.0 == id))
-            && ShortcutOptions::default().valid(self)
+        // v7 表只记录 Ctrl+Shift+字母，仍按原来的默认字母校验，避免受新版默认值影响。
+        self.0.iter().all(|(id, key)| {
+            letter(id)
+                && letter(key)
+                && COMMANDS.iter().any(|cmd| cmd.0 == id)
+                && !COMMANDS.iter().any(|&(other, _, _)| {
+                    other != id && self.0.get(other).map_or(other, String::as_str) == key
+                })
+        })
     }
 
     fn binding<'a>(&'a self, id: &'a str) -> &'a str {
@@ -258,25 +318,37 @@ impl Shortcuts {
 
 impl ShortcutOptions {
     pub(super) fn empty(&self) -> bool {
-        self.newline == Newline::Shift && self.bindings.is_empty() && self.copy_ai.is_none()
+        self.newline == Newline::Shift
+            && self.bindings.is_empty()
+            && self.copy_ai.is_none()
+            && self.palette.is_none()
     }
 
     fn binding<'a>(&'a self, old: &'a Shortcuts, id: &'a str) -> &'a str {
-        if id == "copy-ai" {
-            return self.copy_ai.as_deref().unwrap_or_else(|| {
-                // 旧用户可能已将 Alt+P 赋给别的操作，保留原绑定。
-                let default = default_binding(id);
-                if self.bindings.values().any(|value| value == default) {
-                    ""
-                } else {
-                    default
-                }
-            });
+        let explicit = match id {
+            "copy-ai" => self.copy_ai.as_deref(),
+            "palette" => self.palette.as_deref(),
+            _ => self
+                .bindings
+                .get(id)
+                .or_else(|| old.0.get(id))
+                .map(String::as_str),
+        };
+        if let Some(value) = explicit {
+            return value;
         }
-        self.bindings
-            .get(id)
-            .map(String::as_str)
-            .unwrap_or_else(|| old.binding(id))
+        let default = default_binding(id);
+        if let Some(previous) = previous_default(id)
+            && self
+                .bindings
+                .values()
+                .chain(&self.copy_ai)
+                .chain(&self.palette)
+                .any(|v| v == default)
+        {
+            return previous;
+        }
+        default
     }
 
     fn conflict(&self, old: &Shortcuts, id: &str) -> Option<usize> {
@@ -290,34 +362,62 @@ impl ShortcutOptions {
         self.copy_ai
             .as_deref()
             .is_none_or(|combo| supported(combo) && !reserved_file_key(combo))
+            && self.palette.as_deref().is_none_or(supported)
             && self.bindings.iter().all(|(id, value)| {
-                id != "copy-ai" && COMMANDS.iter().any(|cmd| cmd.0 == id) && supported(value)
+                !matches!(id.as_str(), "copy-ai" | "palette")
+                    && COMMANDS.iter().any(|cmd| cmd.0 == id)
+                    && supported(value)
             })
             && COMMANDS
                 .iter()
                 .all(|&(id, _, _)| self.conflict(old, id).is_none())
     }
 
+    fn set(&mut self, id: &str, value: Option<String>) {
+        match id {
+            "copy-ai" => self.copy_ai = value,
+            "palette" => self.palette = value,
+            _ => {
+                if let Some(value) = value {
+                    self.bindings.insert(id.into(), value);
+                } else {
+                    self.bindings.remove(id);
+                }
+            }
+        }
+    }
+
     fn assign(&mut self, old: &Shortcuts, updates: &[(&str, &str)]) -> Result<(), usize> {
         let mut next = self.clone();
-        // 仅首次读取旧配置时让出 Alt+P，交互改绑仍需正常检查冲突。
-        next.copy_ai = Some(self.binding(old, "copy-ai").to_owned());
-        for &(id, combo) in updates {
-            if id == "copy-ai" {
-                next.copy_ai = Some(combo.to_owned());
-            } else if old.binding(id) == combo {
-                next.bindings.remove(id);
-            } else {
-                next.bindings.insert(id.into(), combo.into());
+        // 迁移时才让位。录制时以界面当前显示的组合校验，不静默挤掉其他动作。
+        for &(id, _, _) in COMMANDS {
+            if previous_default(id).is_some() {
+                next.set(id, Some(self.binding(old, id).to_owned()));
             }
+        }
+        for &(id, combo) in updates {
+            next.set(id, Some(combo.to_owned()));
         }
         for &(id, _) in updates {
             if let Some(other) = next.conflict(old, id) {
                 return Err(other);
             }
         }
-        if next.copy_ai.as_deref() == Some(default_binding("copy-ai")) {
-            next.copy_ai = None;
+        for &(id, _, _) in COMMANDS {
+            if next.binding(old, id) == old.binding(id) {
+                // 旧版仍使用原默认值；若该组合已分配给其他动作，保存显式覆盖以便回退。
+                if let Some(previous) = previous_default(id)
+                    && !previous.is_empty()
+                    && next
+                        .bindings
+                        .values()
+                        .chain(&next.copy_ai)
+                        .any(|v| v == previous)
+                {
+                    continue;
+                }
+                next.set(id, None);
+            }
         }
         *self = next;
         Ok(())
@@ -349,6 +449,9 @@ impl Appearance {
             return None;
         }
         let combo = recorded(key)?;
+        if terminal && terminal_reserved(&combo) {
+            return None;
+        }
         COMMANDS
             .iter()
             .find(|&&(id, _, _)| (!terminal || id != "copy-ai") && self.binding(id) == combo)
@@ -480,7 +583,15 @@ impl Workspace {
                 self.preferences.recording = None;
             } else if let Some(combo) = recorded(key) {
                 let id = COMMANDS[index].0;
-                if id == "copy-ai" && reserved_file_key(&combo) {
+                if terminal_reserved(&combo) {
+                    self.show(
+                        self.t(
+                            "终端已保留此快捷键，请选择其他组合",
+                            "Reserved by the terminal. Choose another shortcut.",
+                        ),
+                        cx,
+                    );
+                } else if id == "copy-ai" && reserved_file_key(&combo) {
                     self.show(
                         self.t(
                             "文件面板已占用此快捷键",
@@ -667,15 +778,39 @@ impl Workspace {
         let binding = self.prefs.appearance.binding(id);
         let customized = binding != default_binding(id);
         let recording = self.preferences.recording == Some(index);
-        let mut item = row().flex_none().py(px(11.)).gap(px(8.)).child(
+        let mut label = col().flex_1().min_w_0().gap(px(3.)).child(
             text(self.t(zh, en), 13.5, p.text)
                 .font_weight(FontWeight::MEDIUM)
-                .flex_1()
-                .min_w_0()
                 .truncate()
                 .id(("command-label", index))
                 .tooltip(p.tip(self.t(zh, en))),
         );
+        if terminal_reserved(binding) {
+            label = label.child(text(
+                self.t(
+                    "终端聚焦时此组合由终端保留",
+                    "Reserved when the terminal has focus",
+                ),
+                12.,
+                p.red,
+            ));
+        } else if previous_default(id) == Some(binding)
+            && let Some(&(_, zh, en)) = COMMANDS.iter().find(|&&(other, _, _)| {
+                other != id && self.prefs.appearance.binding(other) == default_binding(id)
+            })
+        {
+            label = label.child(text(
+                format!(
+                    "{} · {}: {}",
+                    display(default_binding(id)),
+                    self.t("已分配给", "Assigned to"),
+                    self.t(zh, en)
+                ),
+                12.,
+                p.muted,
+            ));
+        }
+        let mut item = row().flex_none().py(px(11.)).gap(px(8.)).child(label);
         if recording {
             item = item
                 .child(
@@ -852,6 +987,7 @@ impl Workspace {
                 ui.prefs.appearance.shortcuts = Shortcuts::default();
                 ui.prefs.appearance.key_options.bindings.clear();
                 ui.prefs.appearance.key_options.copy_ai = None;
+                ui.prefs.appearance.key_options.palette = None;
                 ui.save_provider_change(
                     ui.t("已恢复默认快捷键", "Default shortcuts restored")
                         .into(),
@@ -900,7 +1036,7 @@ impl Workspace {
         }
         let mut fixed = 0;
         let mut group = card(p);
-        for &(chord, zh, en) in FIXED {
+        for (index, &(chord, zh, en)) in FIXED.iter().enumerate() {
             if !matches_query(&line.query, zh, en, chord) {
                 continue;
             }
@@ -917,7 +1053,9 @@ impl Workspace {
                         text(self.t(zh, en), 13., p.sub)
                             .flex_1()
                             .min_w_0()
-                            .truncate(),
+                            .truncate()
+                            .id(("fixed-label", index))
+                            .tooltip(p.tip(self.t(zh, en))),
                     )
                     .child(p.badge(chord)),
             );
@@ -973,6 +1111,116 @@ fn section(label: &str, p: Theme) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_defaults_match_displayed_terminal_and_workspace_actions() {
+        let settings = Appearance::default();
+        assert!(settings.valid());
+        for (combo, id) in [
+            ("ctrl-w", "w"),
+            ("ctrl-b", "b"),
+            ("ctrl-f", "f"),
+            ("ctrl-k", "sessions"),
+            ("ctrl-p", "palette"),
+            ("ctrl-shift-p", "p"),
+            ("ctrl-home", "top"),
+            ("ctrl-end", "bottom"),
+            ("pageup", "up"),
+            ("pagedown", "down"),
+            ("ctrl-shift-c", "c"),
+            ("ctrl-shift-v", "v"),
+            ("ctrl-shift-t", "t"),
+            ("alt-left", "prev"),
+            ("alt-right", "next"),
+            ("f11", "fullscreen"),
+        ] {
+            let key = Keystroke::parse(combo).unwrap();
+            assert_eq!(settings.shortcut_action(&key, true), Some(id), "{combo}");
+            assert_eq!(
+                display(settings.binding(id)),
+                display(&recorded(&key).unwrap())
+            );
+        }
+    }
+
+    #[test]
+    fn upgraded_defaults_never_displace_explicit_shortcuts_or_cleared_actions() {
+        let mut settings: Appearance = serde_json::from_str(
+            r#"{
+            "key_options":{"bindings":{
+                "t":"ctrl-w","g":"ctrl-p","h":"ctrl-k","p":"pageup","f":""
+            },"copy_ai":"ctrl-b"}
+        }"#,
+        )
+        .unwrap();
+        assert!(settings.valid());
+        for (id, expected) in [
+            ("w", "w"),
+            ("b", "b"),
+            ("f", ""),
+            ("sessions", ""),
+            ("palette", ""),
+            ("up", "shift-pageup"),
+            ("t", "ctrl-w"),
+            ("g", "ctrl-p"),
+            ("copy-ai", "ctrl-b"),
+        ] {
+            assert_eq!(settings.binding(id), expected, "{id}");
+        }
+        let options = &mut settings.key_options;
+        assert!(
+            options
+                .assign(&settings.shortcuts, &[("palette", "ctrl-p")])
+                .is_err()
+        );
+        options
+            .assign(&settings.shortcuts, &[("t", ""), ("palette", "ctrl-q")])
+            .unwrap();
+        let stored = serde_json::to_value(&settings).unwrap();
+        assert!(stored["key_options"]["bindings"].get("palette").is_none());
+        let loaded: Appearance = serde_json::from_value(stored).unwrap();
+        assert!(loaded.valid());
+        assert_eq!(loaded.binding("palette"), "ctrl-q");
+        assert_eq!(loaded.binding("w"), "w");
+        assert_eq!(loaded.binding("f"), "");
+        assert_eq!(loaded.binding("t"), "");
+    }
+
+    #[test]
+    fn interactive_bindings_cannot_displace_defaults_and_survive_downgrade() {
+        let mut settings = Appearance::default();
+        let options = &mut settings.key_options;
+        for key in [
+            "ctrl-p",
+            "ctrl-w",
+            "ctrl-b",
+            "ctrl-k",
+            "pageup",
+            "ctrl-home",
+        ] {
+            assert!(options.assign(&settings.shortcuts, &[("g", key)]).is_err());
+        }
+        assert!(options.empty());
+        options.assign(&settings.shortcuts, &[("g", "w")]).unwrap();
+        assert_eq!(options.bindings["w"], "ctrl-w");
+        options.assign(&settings.shortcuts, &[("g", "g")]).unwrap();
+        assert!(options.empty());
+    }
+
+    #[test]
+    fn old_terminal_chord_overrides_are_retained_only_outside_the_terminal() {
+        for combo in ["ctrl-c", "ctrl-a", "alt-v"] {
+            let mut settings = Appearance::default();
+            settings
+                .key_options
+                .bindings
+                .insert("g".into(), combo.into());
+            assert!(settings.valid());
+            let key = Keystroke::parse(combo).unwrap();
+            assert_eq!(settings.shortcut_action(&key, true), None);
+            assert_eq!(settings.shortcut_action(&key, false), Some("g"));
+        }
+    }
 
     #[test]
     fn ai_path_binding_preserves_older_custom_keys_and_round_trips() {

@@ -2,6 +2,8 @@
 
 ## 当前结论
 
+**2026-12-17 · TEMP 终端快捷键**：对照原版 `useXTermController`、`useTerminalInput`、`terminalKeyRouting`、`CommandPalette`。Ctrl+C 的复制与中断是按当前终端选区做的分支，不是把“复制”重新绑定到 Ctrl+C。应用接管鼠标时需 Shift 拖出宿主选区；保留 Codex 的 Shift+左右。FarDock [路由](../../src/input/routing.rs)吞掉重复 Ctrl+C，[输入编辑](../../src/terminal/edit.rs)不把任意历史选区当作可编辑输入。区别于原版自动提交，命令面板遵守本项目模板仅填入的约定。
+
 **2026-12-16 · TEMP / 历史会话（HistoryWorkspace）**：用户补图确认，项目右键「会话历史」进入工作台，不是设置页或启动记录。对照 CLI-Manager 的 `useSidebarController`、`TerminalTabsView`、`HistoryWorkspace`、`HistoryListPane`、`SessionDetailPane`、`HistorySourceSettingsPage`，以及 7171b51c、844dd83e、8898d6e0、169190a6、3a32e9fb。项目 ID 负责定位目标及续聊绑定；读取按工作目录与 CLI 过滤，同目录不同配置可以看到同一份记录。原版「打开文件」未传 `open_file`，Windows 实际在资源管理器中选中文件。
 
 FarDock [工作台](../../src/session_history.rs)用独立 `Page::Sessions`，保留原终端；`Section::Sessions` 管本机来源、命名和还原，`Page::History` 仍是启动记录。原版 HistoryWorkspace.tsx 单删与批删均确认，Codex 仅沿明确子代理父链向下删除。参照 historyStore.ts 与 catalog.rs 区分重新进入、后台刷新和强制刷新；FarDock 用 10 秒内存复用与加密元数据缓存，不依赖原版 SQLite 目录。索引不是续聊或删除授权。Claude / Codex 与另外十种只读来源的边界见[清单](../../docs/功能清单.md)和[实测](../../verification.md)。
@@ -90,7 +92,7 @@ FileExplorerSidebar、PathCopyMenu 与 7acd79f4、c1163a2d、1b39e584：区分�
 |---|---|---|
 | 通用：GeneralSettingsPage、settingsStore、App.tsx、contrast.ts，0b36bb30、4b4108b6、7171b51c | [通用](../../src/settings/general.rs)浅深各 12 套、自动语言、系统跟随、精致图标、[字体与色板](../../src/settings/controls.rs)。对比低于 1.6 保留值但不应用，低于 4.5 提醒。统计入口、低内存与现有配置共用状态 | 只支持简中和英文。Windows 集成还涉及 open_terminal.rs 的请求投递和队列；未注册右键菜单、未做存储迁移。低内存限新终端回滚，并非原版全部内存优化 |
 | 终端：ThemeSettingsPage、TerminalThemePresetGrid、TerminalAppearancePreview、terminalThemes、terminalShellProfiles，9d6b31e7、7abdc485 | [折叠状态与扫描](../../src/settings/terminal.rs)、[65 套预设与覆盖](../../src/settings/terminal/palette.rs)、[运行网格](../../src/surface.rs)。预览不执行命令；换皮肤保留原有 CMD 的未发送文本。检测可执行文件不启动 WSL | 颜色是独立实现，不承诺每个 ANSI 值相同。未做自定义/禁用 Shell、图片背景、TUI 角色色、独立 Markdown 配色、分屏标记、后台保活、跨项目混看和进程恢复 |
-| 快捷键：ShortcutSettingsPage、useKeyboardShortcuts、terminalKeyRouting、terminalScrollShortcuts，3ba3d707、b7eb8008、1fbfaf08 | [动作与冲突](../../src/settings/shortcuts.rs)和[键盘分发](../../src/input.rs)共用映射。改绑后核对空态和实际新建；保留终端 Shift 方向键、分屏和备用屏优先级 | 可改 20 个动作，非全量命令；不含复制 AI 内容、鼠标侧键。只对直接启动的 AI 工具分派换行，不等于完整 Kitty 支持 |
+| 快捷键：ShortcutSettingsPage、useKeyboardShortcuts、terminalKeyRouting、terminalScrollShortcuts，3ba3d707、b7eb8008、1fbfaf08 | [动作与冲突](../../src/settings/shortcuts.rs)和[键盘分发](../../src/input.rs)共用映射。改绑后核对空态和实际新建；保留终端 Shift 方向键、分屏和备用屏优先级 | TEMP 支持 22 个可改动作（含 AI 路径、命令面板）和固定鼠标侧键。只对直接启动的 AI 工具分派换行，不等于完整 Kitty 支持 |
 | 命令模板：TemplateSettingsPage、templateStore、CommandTemplatePanel，2490fc71、21c50b0a | [双栏与下拉](../../src/templates/view.rs)、[作用域及填入](../../src/templates.rs)。全局和项目重启保留，会话模板在 CMD 退出后清除；填入时复核原目标，未发送回车 | 保持 v7 非空单行约束，不允许空命令；不自动执行，不向 SSH、AI CLI 或备用屏填入 |
 | 右侧栏、空态：SettingsIcons、terminalActionIcons、TerminalTabsView、terminal-empty-tabs.css，d9abb028、18d6b723 | [工作台工具栏](../../src/dock.rs)、[设置导航](../../src/settings.rs)、[空态](../../src/ui.rs)可切精致/经典。新配置按文件、统计、供应商、Git 排列，旧配置不重排。打开终端和热键共用新建逻辑 | 仅绘制已接入的动作，不用图片替代控件，不增加后台任务等空入口。用户已暂缓浏览器、桌宠和 Web/Tap |
 

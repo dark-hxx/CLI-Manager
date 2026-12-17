@@ -1,3 +1,11 @@
+# 终端快捷键 · TEMP · 2026-12-17 · Windows x64
+
+- 第二次实窗检查发现虚拟列表项选中背景只覆盖文字宽度，修复后复测整行选中与右对齐快捷键。通过 GPUI 向终端网格派发右键，确认无选区打开菜单，复制禁用、粘贴可用，Esc 返回原标签。测试入口已移除，未打包或改写安装目录。
+
+- 对照 CLI-Manager 的 `useKeyboardShortcuts`、`useXTermController`、`useTerminalInput`、`terminalKeyRouting`、`CommandPalette`、`XTermView`。原先默认 Ctrl+C 在编码前没有检查选区，随后 `Session::input` 清选区并写入 PTY；修复位置在聚焦会话的输入分发，不修改普通控制键编码表。
+- 左侧扩展屏、隔离工作区、真实 GPUI + CMD/ConPTY：Ctrl+A 只选中测试命令，Ctrl+C 取到完全一致的文字并清选区，模拟按住后的重复，按 Enter 仍执行刚才的命令并生成标记。另一条无选区命令在 Ctrl+C 后再按 Enter 未生成标记。为避免覆盖用户剪贴板，仅把测试程序的最终剪贴板写入替换为内容断言。验证 Ctrl+F 与 Esc、Ctrl+P 后方向键及 Enter 新建、Ctrl+Shift+T 和 Ctrl+W，关闭子标签后回到原会话。
+- 网格与隔离 ConPTY 测试覆盖宽字符、软折行、输入替换、历史选区保护、无回显、Codex Shift+方向键让行、快捷键冲突和旧配置回读。未逐一实测真实 AI CLI、SSH、中文输入法候选态或所有键盘协议组合。首次全量并行测试中既有的 PTY 快照退出清理用例超时，单独复跑通过，限制为 4 个测试线程后全量通过（427 通过，4 忽略）。
+
 # Codex 审核记录 · 1.3.10 · 2026-12-17 · Windows x64
 
 - release 增量编译 54.22 秒，打包 16.00 秒。主程序与安装器版本均为 1.3.10，NSIS CRC、ZIP 完整性和解包后的主程序与许可声明逐字节比对通过。1.3.9 两个发行文件的 SHA-256 未变。以 1.3.10 版本参数和替代载荷运行[隔离安装回归](scripts/test-installer.py)，安装、右键菜单、快捷方式、更新、静默卸载及数据保留通过；未运行正式安装器。

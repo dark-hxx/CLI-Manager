@@ -1,5 +1,13 @@
 use super::*;
-use gpui::{Pixels, Point, ScrollHandle, Size, deferred};
+use alacritty_terminal::{
+    Term,
+    event::EventListener,
+    grid::Dimensions,
+    index::{Column, Point as CellPoint, Side},
+    selection::{Selection, SelectionType},
+    vte::ansi::{ClearMode, Handler},
+};
+use gpui::{ClipboardItem, Pixels, Point, ScrollHandle, Size, deferred};
 use std::time::Instant;
 
 pub(crate) enum TabMenu {
@@ -13,9 +21,16 @@ pub(crate) enum TabMenu {
 
 pub(crate) struct TabActions {
     id: u64,
+    origin: Origin,
     split: Option<bool>,
     cursor: Option<usize>,
     scroll: ScrollHandle,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Origin {
+    Tab,
+    Terminal,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -35,11 +50,28 @@ enum Action {
     Find,
     Copy,
     Paste,
+    SelectAll,
+    CopyAll,
+    Clear,
     Agents,
     Empty,
     Existing(u64),
     Project(u64),
     Back,
+}
+
+fn select_output<T: EventListener>(term: &mut Term<T>) {
+    let start = CellPoint::new(term.topmost_line(), Column(0));
+    let end = CellPoint::new(term.bottommost_line(), term.last_column());
+    let mut selection = Selection::new(SelectionType::Simple, start, Side::Left);
+    selection.update(end, Side::Right);
+    term.selection = Some(selection);
+}
+
+fn clear_viewport<T: EventListener>(term: &mut Term<T>) {
+    // 等价于本地 ESC[2J ESC[H，不把清屏序列写进用户的命令行，也不删除回滚历史。
+    term.clear_screen(ClearMode::All);
+    term.goto(0, 0);
 }
 
 struct Entry {
@@ -84,6 +116,25 @@ fn targets(ids: &[u64], target: u64, action: Action) -> Vec<u64> {
 
 impl Workspace {
     pub(crate) fn open_tab_menu(&mut self, id: u64, at: Point<Pixels>, cx: &mut Context<Self>) {
+        self.open_tab_actions(id, at, Origin::Tab, cx);
+    }
+
+    pub(crate) fn open_terminal_menu(
+        &mut self,
+        id: u64,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_tab_actions(id, at, Origin::Terminal, cx);
+    }
+
+    fn open_tab_actions(
+        &mut self,
+        id: u64,
+        at: Point<Pixels>,
+        origin: Origin,
+        cx: &mut Context<Self>,
+    ) {
         if self.tab(id).is_none() {
             return;
         }
@@ -91,11 +142,22 @@ impl Workspace {
         if let Some(menu) = &mut self.menu {
             menu.tab = Some(TabMenu::Actions(TabActions {
                 id,
+                origin,
                 split: None,
                 cursor: None,
                 scroll: ScrollHandle::new(),
             }));
         }
+    }
+
+    fn menu_tab_ids(&self, menu: &TabActions) -> Vec<u64> {
+        // 内容区批量关闭不能误关相邻分屏；标签栏则始终按整条可见标签顺序操作。
+        self.tabs
+            .iter()
+            .filter(|t| !t.parked)
+            .map(|t| t.id)
+            .filter(|&id| menu.origin == Origin::Tab || id == menu.id || !self.visible(id))
+            .collect()
     }
 
     fn tab_entries(&self, menu: &TabActions) -> Vec<Entry> {
@@ -151,11 +213,50 @@ impl Workspace {
             }
             return items;
         }
-        let visible: Vec<_> = self.tabs.iter().filter(|t| !t.parked).collect();
-        let index = visible
-            .iter()
-            .position(|t| t.id == menu.id)
-            .unwrap_or_default();
+        let visible = self.menu_tab_ids(menu);
+        let Some(index) = visible.iter().position(|&id| id == menu.id) else {
+            return vec![];
+        };
+        if menu.origin == Origin::Terminal {
+            let Some(session) = tab.session() else {
+                return vec![];
+            };
+            let mut entries = vec![
+                Entry::new(Copy, t("复制", "Copy"), "").enabled(session.has_selection()),
+                Entry::new(Paste, t("粘贴", "Paste"), "").enabled(tab.live()),
+                Entry::new(SelectAll, t("全选", "Select All"), ""),
+                Entry::new(CopyAll, t("复制全部输出", "Copy All Output"), ""),
+                Entry::new(Clear, t("清屏", "Clear Screen"), "").enabled(tab.live()),
+                Entry::new(New, t("新建终端", "New Terminal"), "")
+                    .group()
+                    .enabled(available),
+                Entry::new(Close, t("关闭终端", "Close Terminal"), ""),
+            ];
+            if visible.len() > 1 {
+                entries.push(Entry::new(
+                    Others,
+                    t("关闭其它终端", "Close Other Terminals"),
+                    "",
+                ));
+            }
+            if index > 0 {
+                entries.push(Entry::new(
+                    Left,
+                    t("关闭左侧终端", "Close Terminals to the Left"),
+                    "",
+                ));
+            }
+            if index + 1 < visible.len() {
+                entries.push(Entry::new(
+                    Right,
+                    t("关闭右侧终端", "Close Terminals to the Right"),
+                    "",
+                ));
+            }
+            entries.push(Entry::new(Split(false), t("向右分屏", "Split Right"), "").group());
+            entries.push(Entry::new(Split(true), t("向下分屏", "Split Down"), ""));
+            return entries;
+        }
         let mut entries = vec![
             Entry::new(Close, t("关闭当前标签", "Close tab"), CROSS),
             Entry::new(Rename, t("重命名", "Rename"), PEN),
@@ -230,14 +331,26 @@ impl Workspace {
         };
         let height = f32::from(viewport.height);
         let entries = self.tab_entries(menu);
+        let content = menu.origin == Origin::Terminal && menu.split.is_none();
+        let width = if menu.split.is_some() {
+            276.
+        } else if content {
+            if self.lang() == crate::model::Language::Chinese {
+                160.
+            } else {
+                198.
+            }
+        } else {
+            229.
+        };
         let list = col()
             .id("tab-context")
-            .w(px(if menu.split.is_some() { 276. } else { 229. }))
+            .w(px(width))
             .occlude()
             .max_h(px((height - 46.).max(150.)))
             .track_scroll(&menu.scroll)
             .overflow_y_scroll()
-            .p(px(5.))
+            .p(px(if content { 4. } else { 5. }))
             .rounded_lg()
             .shadow_lg()
             .bg(rgb(p.rail))
@@ -249,7 +362,7 @@ impl Workspace {
             }))
             .children(entries.into_iter().enumerate().map(|(i, entry)| {
                 let action = entry.action;
-                let ink = if action == Action::Close {
+                let ink = if !content && action == Action::Close {
                     p.red
                 } else {
                     p.text
@@ -262,7 +375,7 @@ impl Workspace {
                     .child(
                         row()
                             .id(("tab-action", i))
-                            .h(px(29.))
+                            .h(px(if content { 28. } else { 29. }))
                             .rounded_md()
                             .px(px(9.))
                             .gap(px(9.))
@@ -275,17 +388,34 @@ impl Workspace {
                                         ui.run_tab_action(action, cx)
                                     }))
                             })
-                            .child(icon(
-                                entry.glyph,
-                                14.,
-                                if action == Action::Close {
-                                    p.red
-                                } else {
-                                    p.sub
+                            .when(!content, |el| {
+                                el.child(icon(
+                                    entry.glyph,
+                                    14.,
+                                    if action == Action::Close {
+                                        p.red
+                                    } else {
+                                        p.sub
+                                    },
+                                ))
+                            })
+                            .child(
+                                text(entry.label, if content { 12. } else { 13. }, ink)
+                                    .flex_1()
+                                    .truncate(),
+                            )
+                            .when(
+                                content && matches!(action, Action::Copy | Action::Paste),
+                                |el| {
+                                    let hint = if action == Action::Copy {
+                                        "Ctrl+C"
+                                    } else {
+                                        "Ctrl+V"
+                                    };
+                                    el.child(text(hint, 11., p.sub))
                                 },
-                            ))
-                            .child(text(entry.label, 13., ink).flex_1().truncate())
-                            .when(matches!(action, Action::Split(_)), |el| {
+                            )
+                            .when(!content && matches!(action, Action::Split(_)), |el| {
                                 el.child(icon(CHEVRON, 12., p.muted))
                             }),
                     )
@@ -358,7 +488,12 @@ impl Workspace {
         let id = details.id;
         let vertical = details.split.unwrap_or(false);
         cx.notify();
-        let Some(tab) = self.tab(id) else { return };
+        let Some(tab) = self.tab(id).filter(|t| !t.parked) else {
+            return;
+        };
+        if details.origin == Origin::Terminal && self.active() != Some(id) {
+            return;
+        }
         let tool = tab.tool;
         let title = self.tab_title(tab);
         let alias = tab.title.clone();
@@ -379,18 +514,35 @@ impl Workspace {
             Park => self.park_tab(id, cx),
             Rename => self.rename_tab(id, title, cx),
             Others | Left | Right => {
-                let ids = targets(
-                    &self
-                        .tabs
-                        .iter()
-                        .filter(|t| !t.parked)
-                        .map(|t| t.id)
-                        .collect::<Vec<_>>(),
-                    id,
-                    action,
-                );
+                let ids = targets(&self.menu_tab_ids(details), id, action);
                 self.request_tab_close(id, ids, cx);
             }
+            SelectAll => {
+                if let Some(session) = tab.session() {
+                    session.end_input_selection();
+                    select_output(&mut session.term.lock());
+                }
+            }
+            CopyAll => {
+                let Some(session) = tab.session() else { return };
+                let mut output = session.text();
+                output.truncate(output.trim_end().len());
+                if output.is_empty() {
+                    self.show(self.t("暂无终端输出", "No terminal output"), cx);
+                } else {
+                    cx.write_to_clipboard(ClipboardItem::new_string(output));
+                    self.show(self.t("已复制全部输出", "All output copied"), cx);
+                }
+            }
+            Clear => {
+                if let Some(session) = tab.session().filter(|s| !s.done()) {
+                    clear_viewport(&mut session.term.lock());
+                    if !session.input(vec![0x0c]) {
+                        self.show(self.t("无法通知终端重绘", "Terminal redraw failed"), cx);
+                    }
+                }
+            }
+            Copy if details.origin == Origin::Terminal => self.copy_and_clear(cx),
             ToggleBackground => self.toggle_background(id, cx),
             Existing(peer) => self.pair_tabs(id, peer, vertical, cx),
             Empty | Project(_) => {
@@ -446,4 +598,30 @@ fn batch_close_uses_visual_order_and_rejects_a_stale_target() {
     assert_eq!(targets(&tabs, 4, Action::Right), [1, 7]);
     assert_eq!(targets(&tabs, 4, Action::Others), [9, 1, 7]);
     assert!(targets(&tabs, 6, Action::Others).is_empty());
+}
+
+#[test]
+fn select_output_includes_scrollback_and_clear_only_resets_the_viewport() {
+    use alacritty_terminal::{
+        event::VoidListener, index::Line, term::Config, vte::ansi::Processor,
+    };
+    let size = crate::terminal::Size {
+        cols: 8,
+        rows: 2,
+        ..crate::terminal::Size::INITIAL
+    };
+    let mut term = Term::new(Config::default(), &size, VoidListener);
+    let mut parser: Processor = Processor::new();
+    parser.advance(&mut term, "前文\r\nabcdefghij\r\n最后".as_bytes());
+    assert!(term.history_size() > 0);
+    select_output(&mut term);
+    assert_eq!(
+        term.selection_to_string().as_deref(),
+        Some("前文\nabcdefghij\n最后")
+    );
+    clear_viewport(&mut term);
+    assert_eq!(term.grid().cursor.point, CellPoint::new(Line(0), Column(0)));
+    assert!(term.selection.is_none());
+    assert_eq!(term.grid()[Line(0)][Column(0)].c, ' ');
+    assert_eq!(term.grid()[term.topmost_line()][Column(0)].c, '前');
 }

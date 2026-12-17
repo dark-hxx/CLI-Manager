@@ -756,12 +756,7 @@ impl Workspace {
                     p.icon_button("theme", if self.prefs.light { MOON } else { SUN })
                         .size(px(32.))
                         .tooltip(p.tip(self.t("切换主题", "Change theme")))
-                        .on_click(cx.listener(|ui, _, _, cx| {
-                            ui.prefs.appearance.general.follow = false;
-                            ui.prefs.light = !ui.prefs.light;
-                            ui.save();
-                            cx.notify();
-                        })),
+                        .on_click(cx.listener(|ui, _, _, cx| ui.toggle_theme(cx))),
                 )
                 .when(hidden, |el| {
                     el.child(

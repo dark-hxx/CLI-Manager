@@ -151,7 +151,7 @@ enum Picker {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Key {
+pub(crate) enum Key {
     Saved(u64),
     Session { tab: u64, id: u64 },
 }
@@ -784,6 +784,41 @@ impl Workspace {
         self.tab(target).filter(|tab| self.compatible_shell(tab))
     }
 
+    pub(crate) fn command_templates(&self, target: u64) -> impl Iterator<Item = (Key, &Template)> {
+        let available = self.template_session() == Some(target)
+            && self.tab(target).is_some_and(|tab| {
+                tab.tool.is_shell()
+                    && tab.ssh.is_none()
+                    && tab
+                        .session()
+                        .is_some_and(|s| !s.mode().contains(TermMode::ALT_SCREEN))
+            });
+        self.templates
+            .entries(&self.prefs, Some(target))
+            .filter(move |(_, item)| {
+                available && item.visible_to(self.project_id()) && !item.command.is_empty()
+            })
+    }
+
+    pub(crate) fn insert_command_template(
+        &mut self,
+        target: u64,
+        key: Key,
+        cx: &mut Context<Self>,
+    ) {
+        let command = self
+            .command_templates(target)
+            .find(|(id, _)| *id == key)
+            .map(|(_, item)| item.expand(self.project(), self.lang()));
+        match command {
+            Some(Ok(command)) if self.active() == Some(target) => {
+                self.insert_shell_command(target, &command, cx)
+            }
+            Some(Err(message)) => self.show(message, cx),
+            _ => self.show(self.t("目标终端已变更", "Terminal changed"), cx),
+        }
+    }
+
     fn use_template(&mut self, id: Key, target: Option<u64>, cx: &mut Context<Self>) {
         if !self.in_templates()
             || self.templates.dirty(&self.prefs)
@@ -812,36 +847,39 @@ impl Workspace {
             }
         };
         if let Some(expected) = target {
-            let accepted = self
-                .template_shell()
-                .filter(|tab| tab.id == expected)
-                .and_then(Tab::session)
-                .is_some_and(|session| {
-                    let mode = session.mode();
-                    !mode.contains(TermMode::ALT_SCREEN)
-                        && session.input(keys::paste(&command, mode))
-                });
-            if accepted {
-                self.focus_tab(expected, cx);
-                self.show(
-                    self.t(
-                        "已填入命令，未发送回车。",
-                        "Inserted without sending Enter.",
-                    ),
-                    cx,
-                );
-            } else {
-                self.show(
-                    self.t(
-                        "Shell 已切换或结束，未填入。",
-                        "Shell changed or exited. Nothing inserted.",
-                    ),
-                    cx,
-                );
+            if self.template_shell().is_none_or(|tab| tab.id != expected) {
+                self.show(self.t("目标终端已变更", "Terminal changed"), cx);
+                return;
             }
+            self.insert_shell_command(expected, &command, cx);
         } else {
             cx.write_to_clipboard(ClipboardItem::new_string(command));
             self.show(self.t("已复制命令", "Command copied"), cx);
+        }
+    }
+
+    fn insert_shell_command(&mut self, expected: u64, command: &str, cx: &mut Context<Self>) {
+        let accepted = self.session(expected).is_some_and(|session| {
+            let mode = session.mode();
+            !mode.contains(TermMode::ALT_SCREEN) && session.input(keys::paste(command, mode))
+        });
+        if accepted {
+            self.focus_tab(expected, cx);
+            self.show(
+                self.t(
+                    "已填入命令，未发送回车。",
+                    "Inserted without sending Enter.",
+                ),
+                cx,
+            );
+        } else {
+            self.show(
+                self.t(
+                    "Shell 已切换或结束，未填入。",
+                    "Shell changed or exited. Nothing inserted.",
+                ),
+                cx,
+            );
         }
     }
 }

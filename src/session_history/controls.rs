@@ -356,6 +356,18 @@ impl Workspace {
         true
     }
 
+    pub(crate) fn focus_global_history(&mut self, cx: &mut Context<Self>) {
+        if self.sessions.review.is_some() || self.agents.history_open() {
+            return;
+        }
+        self.show_session_usage(false, cx);
+        self.sessions.narrow_detail = false;
+        self.sessions.picker = None;
+        self.sessions.field = Some(Field::Global);
+        self.sessions.field_mut(Field::Global).all = true;
+        cx.notify();
+    }
+
     pub fn sessions_key(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
         if self.page != Page::Sessions {
             return false;

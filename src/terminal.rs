@@ -22,6 +22,7 @@ use std::{
     },
 };
 
+mod edit;
 mod launcher;
 mod mouse;
 pub(crate) use mouse::Mouse;
@@ -147,6 +148,7 @@ impl EventListener for Bridge {
 }
 
 pub struct Session {
+    edit: std::cell::RefCell<edit::Input>,
     pointer: mouse::Pointer,
     pub(crate) codex_profile: Option<std::path::PathBuf>,
     pub(crate) id: uuid::Uuid,
@@ -391,6 +393,7 @@ impl Session {
         });
         Ok((
             Self {
+                edit: Default::default(),
                 pointer: Default::default(),
                 id: uuid::Uuid::new_v4(),
                 codex_profile: None,
@@ -414,12 +417,19 @@ impl Session {
         *self.term.lock().mode()
     }
 
-    pub fn input(&self, bytes: Vec<u8>) -> bool {
+    pub(crate) fn release_key(&self, bytes: Vec<u8>) {
+        if !bytes.is_empty() && !self.done() {
+            let _ = self.tx.send(Msg::Input(bytes.into()));
+        }
+    }
+
+    pub fn input(&self, mut bytes: Vec<u8>) -> bool {
         if self.done() || bytes.is_empty() {
             return false;
         }
         {
             let mut term = self.term.lock();
+            self.edit.borrow_mut().prepare(&term, &mut bytes);
             term.selection = None;
             if term.grid().display_offset() != 0 {
                 term.scroll_display(Scroll::Bottom);
@@ -455,7 +465,11 @@ impl Session {
             .as_ref()
             .is_some_and(|s| !s.is_empty())
     }
+    pub(crate) fn end_input_selection(&self) {
+        self.edit.borrow_mut().end_selection();
+    }
     pub fn find(&self, query: &str, newer: bool, repeat: bool) -> bool {
+        self.end_input_selection();
         find_in_grid(&mut self.term.lock(), query, newer, repeat)
     }
 
@@ -466,13 +480,13 @@ impl Session {
             Column(col),
         );
         if let Some(kind) = start {
+            self.end_input_selection();
             term.selection = Some(Selection::new(kind, point, side));
         } else if let Some(sel) = &mut term.selection {
             sel.update(point, side);
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn text(&self) -> String {
         let term = self.term.lock();
         term.bounds_to_string(

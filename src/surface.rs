@@ -407,15 +407,17 @@ impl Workspace {
             .on_mouse_up_out(MouseButton::Left, cx.listener(release))
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |ui, _, _, cx| {
-                    ui.focus_tab(id, cx);
+                cx.listener(move |ui, e: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    window.focus(&ui.focus, cx);
+                    ui.select_tab(id, cx);
+                    if ui.active() != Some(id) {
+                        return;
+                    }
                     if ui.session(id).is_some_and(Session::has_selection) {
-                        ui.copy(cx);
-                        if let Some(session) = ui.session(id) {
-                            session.term.lock().selection = None;
-                        }
+                        ui.copy_and_clear(cx);
                     } else {
-                        ui.paste(cx);
+                        ui.open_terminal_menu(id, e.position, cx);
                     }
                 }),
             )

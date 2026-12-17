@@ -1,12 +1,15 @@
+mod commands;
 mod paste;
+mod routing;
+pub(crate) use commands::Commands;
 use paste::PasteKind;
 pub(crate) use paste::PendingPaste;
 pub(crate) use paste::images::load_image;
+pub(crate) use routing::HeldEnter;
 
 use std::{ops::Range, path::Path};
 
 use crate::{
-    keys,
     model::{Language, Panel, Tool},
     workspace::{Page, Workspace},
 };
@@ -117,15 +120,13 @@ impl Workspace {
 
     fn configured_key(
         &mut self,
+        action: &str,
         event: &KeyDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         let key = &event.keystroke;
         let active = self.active();
-        let Some(action) = self.prefs.appearance.shortcut_action(key, active.is_some()) else {
-            return false;
-        };
         if action == "copy-ai" {
             return false;
         }
@@ -151,8 +152,9 @@ impl Workspace {
                 self.toggle_sidebar(window.viewport_size().width.into(), cx)
             }
             "h" => self.navigate(Page::History, cx),
-            "sessions" if self.page == Page::Sessions => self.navigate(Page::Desk, cx),
-            "sessions" => self.open_sessions(self.project_id(), cx),
+            "sessions" if self.page == Page::Sessions => self.focus_global_history(cx),
+            "sessions" => self.open_sessions(None, cx),
+            "palette" => self.open_commands(cx),
             "templates" => {
                 self.navigate(Page::Settings, cx);
                 self.section = crate::settings::Section::Templates;
@@ -208,6 +210,9 @@ impl Workspace {
         let key = &event.keystroke;
         let name = key.key.as_str();
         let m = key.modifiers;
+        if name == "enter" && !event.is_held {
+            self.release_enter();
+        }
         if self.confirm.is_some() {
             if name == "escape" && matches!(self.confirm, Some(crate::workspace::Confirm::Reopen)) {
                 cx.stop_propagation();
@@ -237,6 +242,30 @@ impl Workspace {
                 self.menu_key(name, window.viewport_size().width.into(), cx);
             }
             cx.stop_propagation();
+            return;
+        }
+        if self.commands.is_some() {
+            if m.control
+                || m.alt
+                || self.prefs.appearance.shortcut_action(key, false) == Some("palette")
+                || matches!(
+                    name,
+                    "escape"
+                        | "enter"
+                        | "up"
+                        | "down"
+                        | "left"
+                        | "right"
+                        | "home"
+                        | "end"
+                        | "delete"
+                        | "backspace"
+                        | "tab"
+                )
+            {
+                self.command_key(event, cx);
+                cx.stop_propagation();
+            }
             return;
         }
         if self.find.is_some() || self.editor.is_some() || self.tree_edit.is_some() {
@@ -283,6 +312,18 @@ impl Workspace {
             cx.notify();
             return;
         }
+        let action = self
+            .prefs
+            .appearance
+            .shortcut_action(key, self.active().is_some());
+        // 设置内先让快捷键录制器消费；工作台全局搜索优先于历史页自身的搜索框。
+        if self.page != Page::Settings
+            && let Some(global @ ("palette" | "sessions")) = action
+            && self.configured_key(global, event, window, cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
         if self.status_key(key, cx)
             || self.target_key(key, cx)
             || self.preference_key(key, cx)
@@ -301,7 +342,9 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
-        if self.configured_key(event, window, cx) {
+        if let Some(action) = action
+            && self.configured_key(action, event, window, cx)
+        {
             cx.stop_propagation();
             return;
         }
@@ -411,20 +454,7 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
-        if let Some(session) = self.session(id) {
-            let mode = session.mode();
-            if name == "enter"
-                && let Some(tab) = self.tab(id)
-                && let Some(bytes) = self.prefs.appearance.composer_newline(key, tab.tool, mode)
-            {
-                if !bytes.is_empty() {
-                    session.input(bytes.to_vec());
-                }
-            } else if let Some(bytes) = keys::encode(key, mode) {
-                session.input(bytes);
-            } else {
-                return;
-            }
+        if self.terminal_key(id, event, cx) {
             cx.stop_propagation();
             cx.notify();
         }
@@ -479,7 +509,9 @@ impl EntityInputHandler for Workspace {
         if self.restoring || self.menu.is_some() || self.confirm.is_some() {
             return;
         }
-        if let Some(draft) = &mut self.tree_edit {
+        if self.commands.is_some() {
+            self.command_insert(text);
+        } else if let Some(draft) = &mut self.tree_edit {
             draft.line.insert(text, 80);
         } else if let Some(editor) = &mut self.editor {
             editor.insert(text);

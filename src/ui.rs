@@ -631,6 +631,7 @@ impl Render for Workspace {
                 }),
             )
             .on_key_down(cx.listener(Self::key_down))
+            .on_key_up(cx.listener(Self::key_up))
             .capture_any_mouse_up(cx.listener(Self::mouse_tab_shortcut))
             .child(self.title_bar(window, p, cx));
         if self.restoring {
@@ -779,6 +780,9 @@ impl Render for Workspace {
             )
             .children(self.hook_toast(p, cx))
             .children(self.tab_hover_card(cx))
+            .when_some(self.commands.as_ref(), |el, commands| {
+                el.child(self.command_view(commands, p, cx))
+            })
             .when_some(overlay, |el, overlay| el.child(overlay))
             .when_some(self.menu.as_ref(), |el, menu| {
                 if menu.tasks {
