@@ -102,11 +102,17 @@ impl Settings {
         }
         let key = path_key(path);
         let label = name.to_lowercase();
+        // Agent 名单会扩展；旧版已绑定同名自定义 Shell 的工作区仍按稳定 ID 打开。
+        let adding = index == self.custom_shells.len();
         if Tool::SHELLS
             .into_iter()
-            .chain(Tool::CLIS)
+            .chain(Tool::CLIS.into_iter().filter(|_| adding))
             .chain([Tool::Ssh])
-            .any(|t| t.label().to_lowercase() == label || t.command() == label)
+            .any(|t| {
+                t.label().to_lowercase() == label
+                    || t.agent_label().to_lowercase() == label
+                    || t.command() == label
+            })
             || self.custom_shells[..index]
                 .iter()
                 .any(|s| s.name.to_lowercase() == label || path_key(&s.path) == key)
@@ -182,6 +188,24 @@ mod tests {
         assert!(loaded.history.is_empty());
         assert!(!loaded.has_shell(tool));
         loaded.validate()?;
+        Ok(())
+    }
+
+    #[test]
+    fn existing_shell_with_new_agent_name_survives_catalog_upgrade() -> Result<()> {
+        let mut prefs = Settings::default();
+        let path = Path::new(r"C:\Bin\legacy.exe");
+        assert!(prefs.check_shell("qwen", path).is_err());
+        let id = prefs.allocate();
+        prefs.custom_shells.push(CustomShell {
+            id,
+            name: "qwen".into(),
+            path: path.into(),
+        });
+        prefs.shell = Tool::CustomShell(id);
+        let loaded = Settings::from_bytes(&serde_json::to_vec(&prefs)?)?;
+        assert_eq!(loaded.shell, Tool::CustomShell(id));
+        assert_eq!(loaded.tool_label(loaded.shell), "qwen");
         Ok(())
     }
 

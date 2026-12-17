@@ -41,15 +41,22 @@ pub(super) fn shell_env(tool: Tool, vars: &mut HashMap<String, String>) {
         // Git for Windows 的登录脚本默认会跳回 HOME。
         vars.insert("CHERE_INVOKING".into(), "1".into());
     } else if tool == Tool::Wsl && !vars.is_empty() {
-        // 只通过 WSLENV 转交项目明确配置的键，不把环境值或 Windows 路径拼进 Shell 指令。
+        // ConPTY 的 Windows 环境块不允许大小写重复。由 WSLENV 将同一代理值传给 Linux 的两种名称。
         let previous = env::var("WSLENV").unwrap_or_default();
-        let mut names: Vec<_> = vars.keys().map(String::as_str).collect();
+        let mut names: Vec<_> = vars.keys().cloned().collect();
+        for proxy in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"] {
+            if vars.keys().any(|name| name.eq_ignore_ascii_case(proxy)) {
+                names.push(proxy.into());
+                names.push(proxy.to_ascii_lowercase());
+            }
+        }
         names.sort_unstable();
+        names.dedup();
         let inherited = previous.split(':').filter(|entry| {
             let key = entry.split('/').next().unwrap_or_default();
             !key.is_empty() && !vars.keys().any(|name| name.eq_ignore_ascii_case(key))
         });
-        names.extend(inherited);
+        names.extend(inherited.map(str::to_owned));
         vars.insert("WSLENV".into(), names.join(":"));
     }
 }
@@ -281,7 +288,7 @@ fn cli_shell(bin: &Path, tool: Tool, target: Option<&str>, extra: &[String]) -> 
 mod tests {
     #[cfg(windows)]
     #[test]
-    fn saved_settings_reach_only_cli_processes() -> Result<()> {
+    fn saved_proxy_reaches_local_shells_and_cli_but_status_only_reaches_cli() -> Result<()> {
         use super::super::{Runtime, Session};
         use crate::model::Settings;
         use std::time::{Duration, Instant};
@@ -314,7 +321,10 @@ mod tests {
         let mut env = HashMap::new();
         let mut args = Vec::new();
         runtime.configure(Tool::Cmd, &mut args, &mut env)?;
-        assert!(env.is_empty() && args.is_empty());
+        assert_eq!(env["HTTP_PROXY"], "http://127.0.0.1:7788");
+        assert_eq!(env["NO_PROXY"], "localhost,127.0.0.1,::1");
+        assert!(args.is_empty());
+        env.clear();
         let config_dir = tmp.path().join(".codex");
         std::fs::create_dir(&config_dir)?;
         let runtime = Runtime {
@@ -330,7 +340,7 @@ mod tests {
                 "@echo off\r\n",
                 "if /I not \"%CODEX_HOME%\"==\"%~dp0.codex\" exit /b 10\r\n",
                 "if not \"%HTTP_PROXY%\"==\"http://127.0.0.1:7788\" exit /b 11\r\n",
-                "if not \"%NO_PROXY%\"==\"localhost\" exit /b 12\r\n",
+                "if not \"%NO_PROXY%\"==\"localhost,127.0.0.1,::1\" exit /b 12\r\n",
                 "if not \"%~1\"==\"-c\" exit /b 13\r\n",
                 "if not \"%~2\"==\"tui.status_line=['model-with-reasoning','current-dir','git-branch','context-remaining']\" exit /b 14\r\n",
                 "exit /b 0\r\n"
@@ -531,9 +541,13 @@ mod tests {
             shell_with_path(&project, tool, None, &[], &path)?;
         }
         let mut vars = HashMap::from([("DEMO".into(), "test value".into())]);
+        vars.insert("HTTP_PROXY".into(), "http://proxy.invalid:8080".into());
         shell_env(Tool::Wsl, &mut vars);
-        assert!(vars["WSLENV"].split(':').any(|e| e == "DEMO"));
+        for name in ["DEMO", "http_proxy", "HTTP_PROXY"] {
+            assert_eq!(vars["WSLENV"].split(':').filter(|e| *e == name).count(), 1);
+        }
         assert!(!vars["WSLENV"].contains("test value"));
+        assert!(!vars["WSLENV"].contains("proxy.invalid"));
         shell_env(Tool::GitBash, &mut vars);
         assert_eq!(vars["CHERE_INVOKING"], "1");
         Ok(())

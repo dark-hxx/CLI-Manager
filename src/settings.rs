@@ -55,6 +55,7 @@ impl Workspace {
 
     pub(crate) fn refresh_settings_section(&mut self, cx: &mut Context<Self>) {
         match self.section {
+            Section::Proxy => self.open_proxy_settings(),
             Section::Sessions => {
                 self.reset_naming_panel();
                 self.refresh_history_backups(cx);
@@ -245,7 +246,11 @@ impl Workspace {
     ) -> Div {
         col()
             .flex_none()
-            .px(px(36.))
+            .px(px(if self.section == Section::Proxy {
+                16.
+            } else {
+                36.
+            }))
             .pt(px(18.))
             .pb(px(14.))
             .gap(px(12.))
@@ -486,7 +491,8 @@ impl Workspace {
                     )),
             ),
             Section::Pricing => return self.pricing_page(p, area.into(), cx),
-            Section::Ssh | Section::Proxy => return self.connection_page(p, cx),
+            Section::Ssh => return self.connection_page(p, cx),
+            Section::Proxy => return self.proxy_page(p, area.into(), cx),
             Section::Sessions => return self.sessions_page(p, height, cx),
             Section::Backup => return self.backup_page(p, cx),
             Section::Hooks | Section::InfoBar | Section::Statusline | Section::Developer => {

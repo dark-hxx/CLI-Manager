@@ -1,38 +1,11 @@
-use super::{Connections, HOST_LIMIT, Host, Language, Proxy, Tool};
+use super::{Connections, HOST_LIMIT, Host, Language};
 use crate::{
     find::Line,
     settings::Section,
-    style::{ADD, CHECK, FOLDER, PEN, TERMINAL, TRASH, Theme, col, icon, row, text},
+    style::{ADD, FOLDER, PEN, TERMINAL, TRASH, Theme, col, icon, row, text},
     workspace::{Page, Workspace},
 };
 use gpui::{ClipboardItem, Div, FontWeight, Keystroke, prelude::*, px, rgb};
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Mode {
-    Inherit,
-    Direct,
-    Custom,
-}
-
-impl Mode {
-    fn label(self, lang: Language) -> &'static str {
-        match self {
-            Self::Inherit => lang.t("继承", "Inherit"),
-            Self::Direct => lang.t("直连", "Direct"),
-            Self::Custom => lang.t("自定义", "Custom"),
-        }
-    }
-}
-
-impl Proxy {
-    fn mode(&self) -> Mode {
-        match self {
-            Self::Inherit => Mode::Inherit,
-            Self::Direct => Mode::Direct,
-            Self::Custom { .. } => Mode::Custom,
-        }
-    }
-}
 
 #[derive(Default)]
 enum Screen {
@@ -41,7 +14,6 @@ enum Screen {
     EditHost(Option<Host>),
     Delete(Host),
     Import(Vec<Host>),
-    Proxy(Option<Tool>, Mode),
 }
 
 #[derive(Default)]
@@ -71,19 +43,6 @@ impl ConnectionEditor {
             focus: Some(0),
             error: None,
         }
-    }
-
-    fn edit_proxy(tool: Option<Tool>, rule: &Proxy) -> Self {
-        let mut editor = Self {
-            screen: Screen::Proxy(tool, rule.mode()),
-            ..Default::default()
-        };
-        if let Proxy::Custom { url, bypass } = rule {
-            editor.fields[0] = Line::from_text(url.clone());
-            editor.fields[1] = Line::from_text(bypass.clone());
-            editor.focus = Some(0);
-        }
-        editor
     }
 
     fn focus(&mut self, index: usize) {
@@ -145,61 +104,26 @@ impl ConnectionEditor {
                 }
                 Ok(lang.t("已保存 SSH 主机", "SSH host saved"))
             }
-            Screen::Proxy(tool, mode) => {
-                let rule = match mode {
-                    Mode::Inherit => Proxy::Inherit,
-                    Mode::Direct => Proxy::Direct,
-                    Mode::Custom => Proxy::Custom {
-                        url: value(0).into(),
-                        bypass: value(1)
-                            .split(',')
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .collect::<Vec<_>>()
-                            .join(","),
-                    },
-                };
-                if !rule.valid() {
-                    return Err(lang.t(
-                        "请检查代理地址和排除列表；不接受凭据、路径、查询或片段",
-                        "Check the endpoint and bypass list. No credentials, path, query or fragment."
-                    ));
-                }
-                if let Some(tool) = tool {
-                    if *mode == Mode::Inherit {
-                        data.cli.remove(tool.command());
-                    } else {
-                        data.cli.insert(tool.command().into(), rule);
-                    }
-                } else {
-                    data.global = rule;
-                }
-                Ok(lang.t(
-                    "代理已保存，仅影响新建 CLI 会话",
-                    "Proxy saved for new CLI sessions.",
-                ))
-            }
         }
     }
 }
 
 impl Workspace {
     fn on_connections_page(&self) -> bool {
-        self.page == Page::Settings && matches!(self.section, Section::Ssh | Section::Proxy)
+        self.page == Page::Settings && self.section == Section::Ssh
     }
 
     pub(crate) fn connection_insert(&mut self, input: &str) -> bool {
+        if self.page == Page::Settings && self.section == Section::Proxy {
+            return self.proxy_insert(input);
+        }
         if !self.on_connections_page() {
             return false;
         }
         let Some(index) = self.connection_editor.focus else {
             return false;
         };
-        let max = if self.section == Section::Proxy {
-            1024
-        } else {
-            [64, 64, 253, 64, 5][index]
-        };
+        let max = [64, 64, 253, 64, 5][index];
         let line = &mut self.connection_editor.fields[index];
         let used = if line.all {
             0
@@ -280,6 +204,9 @@ impl Workspace {
     }
 
     pub(crate) fn connection_key(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
+        if self.page == Page::Settings && self.section == Section::Proxy {
+            return self.proxy_key(key, cx);
+        }
         if !self.on_connections_page() {
             return false;
         }
@@ -287,7 +214,7 @@ impl Workspace {
         let name = key.key.as_str();
         let editor = &mut self.connection_editor;
         let list = matches!(editor.screen, Screen::List);
-        let editing = matches!(editor.screen, Screen::EditHost(_) | Screen::Proxy(..));
+        let editing = matches!(editor.screen, Screen::EditHost(_));
         match name {
             "escape" if !list => *editor = Default::default(),
             "n" if ctrl && list && self.section == Section::Ssh => {
@@ -299,7 +226,7 @@ impl Workspace {
                 let Some(index) = editor.focus else {
                     return true;
                 };
-                let count = if self.section == Section::Ssh { 5 } else { 2 };
+                let count = 5;
                 editor.focus((index + if key.modifiers.shift { count - 1 } else { 1 }) % count);
             }
             _ => {
@@ -454,38 +381,6 @@ impl Workspace {
                     panel = panel.child(self.connection_field(index, title, hint, p, cx));
                 }
             }
-            Screen::Proxy(tool, mode) => {
-                let title = tool.map_or(self.t("全局代理", "Global proxy"), Tool::label);
-                panel = panel
-                    .child(text(title, 15., p.text).font_weight(FontWeight::SEMIBOLD))
-                    .child(row().gap(px(6.)).children(
-                        [Mode::Inherit, Mode::Direct, Mode::Custom].map(|choice| {
-                            let selected = choice == *mode;
-                            p.button(("proxy-mode", choice as usize), choice.label(self.lang()))
-                                .when(selected, |el| {
-                                    el.bg(rgb(p.active))
-                                        .border_color(rgb(p.accent))
-                                        .child(icon(CHECK, 14., p.accent))
-                                })
-                                .on_click(cx.listener(move |ui, _, _, cx| {
-                                    ui.preedit.clear();
-                                    let editor = &mut ui.connection_editor;
-                                    if let Screen::Proxy(_, current) = &mut editor.screen {
-                                        *current = choice;
-                                        editor.focus = (choice == Mode::Custom).then_some(0);
-                                        editor.error = None;
-                                        cx.notify();
-                                    }
-                                }))
-                        }),
-                    ));
-                if *mode == Mode::Custom {
-                    panel = panel.child(self.connection_field(0,self.t("代理地址","Endpoint"),"http://127.0.0.1:8080",p,cx))
-                        .child(self.connection_field(1,self.t("绕过代理","Bypass"),"localhost,127.0.0.1,.example.invalid",p,cx))
-                        .child(text(self.t("允许 HTTP、HTTPS、SOCKS5；不保存凭据。绕过列表以逗号分隔。",
-                            "HTTP, HTTPS or SOCKS5, without credentials. Separate bypass entries with commas."),12.,p.sub));
-                }
-            }
         }
         panel
             .when_some(editor.error, |el, error| el.child(text(error, 13., p.red)))
@@ -611,74 +506,15 @@ impl Workspace {
         body
     }
 
-    fn proxy_list(&self, p: Theme, cx: &Context<Self>) -> Div {
-        let data = &self.prefs.connections;
-        col().gap(px(8.)).children(
-            std::iter::once(None)
-                .chain(Tool::CLIS.map(Some))
-                .map(|tool| {
-                    let current = data.rule(tool);
-                    let effective = tool.map_or(current, |t| data.effective(t));
-                    let endpoint = match effective {
-                        Proxy::Custom { url, .. } => url.as_str(),
-                        Proxy::Direct => self.t("不使用系统代理", "No system proxy"),
-                        Proxy::Inherit => self.t("系统环境变量", "System environment"),
-                    };
-                    let label = tool.map_or(self.t("全局配置", "Global"), Tool::label);
-                    row()
-                        .gap(px(8.))
-                        .h(px(59.))
-                        .px(px(14.))
-                        .flex_none()
-                        .rounded_lg()
-                        .border_1()
-                        .border_color(rgb(p.line))
-                        .bg(rgb(p.panel))
-                        .child(
-                            col()
-                                .flex_1()
-                                .min_w_0()
-                                .child(text(label, 14., p.text).font_weight(FontWeight::MEDIUM))
-                                .child(text(endpoint, 12., p.sub).truncate()),
-                        )
-                        .child(p.badge(current.mode().label(self.lang())))
-                        .child(
-                            p.button(
-                                format!("edit-proxy-{}", tool.map_or("global", |t| t.command())),
-                                self.t("编辑", "Edit"),
-                            )
-                            .on_click(cx.listener(
-                                move |ui, _, _, cx| {
-                                    ui.connection_editor = ConnectionEditor::edit_proxy(
-                                        tool,
-                                        ui.prefs.connections.rule(tool),
-                                    );
-                                    cx.notify();
-                                },
-                            )),
-                        )
-                }),
-        )
-    }
-
     pub(crate) fn connection_page(&self, p: Theme, cx: &Context<Self>) -> Div {
-        let ssh = self.section == Section::Ssh;
-        let (title, note) = if ssh {
-            (self.t("SSH 主机","SSH hosts"),self.t(
-                "使用系统 OpenSSH 在当前项目打开终端。认证在终端中完成，不保存密码。",
-                "Connect in the current project using system OpenSSH. Authenticate in the terminal; passwords are not stored."))
-        } else {
-            (self.t("代理配置","Proxy"),self.t(
-                "仅用于新 CLI 会话，Shell 不受影响。优先级：项目环境 → 项目代理 → CLI → 全局 → 系统环境。",
-                "New CLI sessions only, not shells. Each variable follows project environment, project proxy, CLI, global, then system priority."))
-        };
+        let title = self.t("SSH 主机", "SSH hosts");
+        let note = self.t("使用系统 OpenSSH 在当前项目打开终端。认证在终端中完成，不保存密码。",
+                "Connect in the current project using system OpenSSH. Authenticate in the terminal; passwords are not stored.");
         let listing = matches!(self.connection_editor.screen, Screen::List);
-        let content = if !listing {
-            self.connection_form(p, cx)
-        } else if ssh {
+        let content = if listing {
             self.host_list(p, cx)
         } else {
-            self.proxy_list(p, cx)
+            self.connection_form(p, cx)
         };
         col()
             .flex_1()

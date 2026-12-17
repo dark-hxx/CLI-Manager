@@ -12,6 +12,10 @@ pub struct Line {
 }
 
 impl Line {
+    pub(crate) fn cursor_chars(&self) -> usize {
+        self.query[..self.caret].chars().count()
+    }
+
     pub fn from_text(query: String) -> Self {
         Self {
             caret: query.len(),

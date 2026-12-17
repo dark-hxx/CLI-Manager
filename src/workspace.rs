@@ -220,6 +220,7 @@ pub struct Workspace {
     pub prices: crate::pricing::PriceEditor,
     pub backups: crate::backup::Backups,
     pub connection_editor: crate::connections::ConnectionEditor,
+    pub(crate) proxy_editor: Option<crate::connections::ProxyPage>,
     pub(crate) hook_editor: crate::settings::HookEditor,
     pub preferences: crate::settings::Preferences,
     pub restoring: bool,
@@ -305,6 +306,7 @@ impl Workspace {
             prices: Default::default(),
             backups: Default::default(),
             connection_editor: Default::default(),
+            proxy_editor: None,
             hook_editor: Default::default(),
             preferences: Default::default(),
             restoring: false,
@@ -506,6 +508,7 @@ impl Workspace {
         self.backups.blur();
         self.extensions.blur();
         self.connection_editor = Default::default();
+        self.proxy_editor = None;
         self.preferences.recording = None;
         self.preferences.searching_status = false;
         self.preferences.searching_key = false;
@@ -984,7 +987,10 @@ impl Workspace {
         let cmd_init = tool == Tool::Cmd && startup.is_some();
         let ssh = self.tab(id).and_then(|tab| tab.ssh.clone());
         let history = self.prefs.appearance.scrollback();
-        let connections = self.prefs.connections.for_project(item.proxy);
+        let connections = self.prefs.connections.for_launch(
+            item.proxy,
+            startup.as_ref().map(|_| item.startup_cmd.as_str()),
+        );
         let status = if tool == Tool::Claude {
             self.prefs.appearance.claude_status_line()
         } else {

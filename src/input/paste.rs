@@ -136,8 +136,13 @@ impl Destination {
     fn new(tool: Tool, image_only: bool) -> Result<Self, Issue> {
         let prefix = match (image_only, tool) {
             (_, Tool::Ssh) => return Err(Issue::Remote),
-            (true, Tool::Gemini | Tool::OpenCode | Tool::Kimi | Tool::Pi) => "@",
-            (true, Tool::Agy | Tool::Grok) => return Err(Issue::UnsupportedTool),
+            (true, Tool::Gemini | Tool::OpenCode | Tool::Kimi | Tool::Pi | Tool::Qwen) => "@",
+            (
+                true,
+                Tool::Agy | Tool::Grok | Tool::DeepSeek | Tool::Copilot | Tool::Cline | Tool::ZCode,
+            ) => {
+                return Err(Issue::UnsupportedTool);
+            }
             _ => "",
         };
         // FarDock 直启的本机 AI CLI 不是通过项目 Shell 启动，不能按项目 WSL 偏好改写其路径。

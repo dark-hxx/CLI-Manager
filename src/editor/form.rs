@@ -69,14 +69,33 @@ pub(crate) fn tool_icon(tool: Tool, p: Theme) -> Div {
         Tool::Claude => (STAR, 0xdb775a),
         Tool::Codex => return base.child(codex_mark(16., p.sub)),
         Tool::Pi => return base.child(text("π", 16., p.sub)),
-        Tool::Agy => ("M3 19l6-13q3-5 6 0l6 13-9-8z", p.blue),
-        Tool::Kimi => ("M5 3v18M19 3L6 14M11 10l8 11", p.blue),
-        Tool::Grok => ("M19 5a9 9 0 1 1-5-2M2 22L22 2", p.sub),
-        Tool::OpenCode => (CODE, p.accent),
-        Tool::Gemini => (
-            "M12 2Q13 11 22 12Q13 13 12 22Q11 13 2 12Q11 11 12 2Z",
+        Tool::Agy => (
+            "M2 21Q6 18 8 9Q12-4 16 9Q18 18 22 21Q18 21 14 14Q12 10 10 14Q6 21 2 21Z",
             p.blue,
         ),
+        Tool::Grok => ("M19 5a9 9 0 1 1-5-2M2 22L22 2", p.text),
+        Tool::OpenCode => ("M5 4H19V20H5ZM8 7H16V16H8Z", p.text),
+        Tool::Gemini => ("M4 3h16v18H4ZM8 8l4 4-4 4M13 16h3", p.blue),
+        Tool::Copilot => (
+            "M4 11V7Q4 3 12 3T20 7V11M4 10H2V16H4Q12 23 20 16H22V10H20M4 16V10Q11 13 12 6Q13 13 20 10V16M9 14v2M15 14v2",
+            0x9377f2,
+        ),
+        Tool::Cline => (
+            "M12 2V6M6 6H18Q21 6 21 10V16Q21 20 17 20H7Q3 20 3 16V10Q3 6 6 6ZM8 11V15M16 11V15M1 11V15M23 11V15",
+            p.text,
+        ),
+        Tool::DeepSeek | Tool::Kimi | Tool::Qwen | Tool::ZCode => {
+            let family = if tool == Tool::ZCode {
+                "zhipu"
+            } else {
+                tool.proxy_id()
+            };
+            return base.child(
+                crate::pricing::icons::vendor_mark(family, p)
+                    .unwrap_or_else(|| icon(TERMINAL, 16., p.sub))
+                    .size(px(16.)),
+            );
+        }
     };
     base.child(icon(shape, 16., color))
 }
@@ -296,20 +315,7 @@ impl Workspace {
                     } else {
                         None
                     },
-                    |el, t| {
-                        el.child(
-                            text(
-                                if t == Tool::Codex {
-                                    "Codex CLI"
-                                } else {
-                                    t.label()
-                                },
-                                12.,
-                                p.muted,
-                            )
-                            .truncate(),
-                        )
-                    },
+                    |el, t| el.child(text(t.agent_label(), 12., p.muted).truncate()),
                 )
         };
         let selected = options.iter().find(|v| e.selected(&v.value));

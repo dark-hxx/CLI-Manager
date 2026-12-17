@@ -12,7 +12,7 @@ pub(crate) mod cli_home;
 mod shells;
 mod tree;
 
-const VERSION: u8 = 9;
+pub(crate) const VERSION: u8 = 10;
 
 #[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Language {
@@ -44,9 +44,14 @@ pub enum Tool {
     Pi,
     Agy,
     Grok,
-    Kimi,
+    DeepSeek,
     OpenCode,
+    Kimi,
+    Qwen,
     Gemini,
+    Copilot,
+    Cline,
+    ZCode,
     // SSH lives only in an open tab, never as a persisted CLI or shell.
     #[serde(skip)]
     Ssh,
@@ -60,15 +65,20 @@ impl Tool {
         Self::Pwsh,
         Self::Wsl,
     ];
-    pub const CLIS: [Self; 8] = [
+    pub const CLIS: [Self; 13] = [
         Self::Claude,
         Self::Codex,
         Self::Pi,
         Self::Agy,
         Self::Grok,
-        Self::Kimi,
+        Self::DeepSeek,
         Self::OpenCode,
+        Self::Kimi,
+        Self::Qwen,
         Self::Gemini,
+        Self::Copilot,
+        Self::Cline,
+        Self::ZCode,
     ];
 
     pub fn is_shell(self) -> bool {
@@ -88,10 +98,31 @@ impl Tool {
             Self::Pi => "pi",
             Self::Agy => "agy",
             Self::Grok => "grok",
-            Self::Kimi => "kimi",
+            Self::DeepSeek => "dsh-tui",
             Self::OpenCode => "opencode",
+            Self::Kimi => "kimi",
+            Self::Qwen => "qwen",
             Self::Gemini => "gemini",
+            Self::Copilot => "copilot",
+            Self::Cline => "cline",
+            Self::ZCode => "zcode",
             Self::Ssh => "ssh",
+        }
+    }
+
+    // Agent 配置使用稳定 ID，不跟随 DeepSeek 的启动器名称或别名。
+    pub(crate) fn proxy_id(self) -> &'static str {
+        match self {
+            Self::DeepSeek => "deepseek-harness",
+            _ => self.command(),
+        }
+    }
+
+    pub(crate) fn agent_label(self) -> &'static str {
+        match self {
+            Self::Codex => "Codex CLI",
+            Self::Kimi => "Kimi",
+            _ => self.label(),
         }
     }
 
@@ -108,9 +139,14 @@ impl Tool {
             Self::Pi => "Pi Coding Agent",
             Self::Agy => "Antigravity CLI",
             Self::Grok => "Grok Build",
-            Self::Kimi => "Kimi Code",
+            Self::DeepSeek => "DeepSeek Harness TUI",
             Self::OpenCode => "OpenCode",
+            Self::Kimi => "Kimi Code",
+            Self::Qwen => "Qwen Code",
             Self::Gemini => "Gemini CLI",
+            Self::Copilot => "GitHub Copilot CLI",
+            Self::Cline => "Cline CLI",
+            Self::ZCode => "ZCode",
             Self::Ssh => "SSH",
         }
     }
@@ -405,7 +441,7 @@ impl Settings {
         let mut state: Self = match format {
             1 => from_legacy(raw)?,
             2 => Self::from_grouped(raw)?,
-            3..=9 => serde_json::from_value(raw)?,
+            3.. if format <= u64::from(VERSION) => serde_json::from_value(raw)?,
             v => anyhow::bail!("workspace.json v{v}"),
         };
         state.version = VERSION;
@@ -829,6 +865,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn project_and_proxy_agents_have_stable_ids_and_commands() -> Result<()> {
+        assert_eq!(
+            Tool::CLIS.map(Tool::command),
+            [
+                "claude", "codex", "pi", "agy", "grok", "dsh-tui", "opencode", "kimi", "qwen",
+                "gemini", "copilot", "cline", "zcode",
+            ]
+        );
+        let mut ids = BTreeSet::new();
+        let mut prefs = Settings::default();
+        let dir = tempfile::tempdir()?;
+        let id = prefs.select(dir.path().to_owned());
+        for tool in Tool::CLIS {
+            assert!(ids.insert(tool.proxy_id()));
+            assert!(!tool.is_shell());
+            prefs.project_mut(id).unwrap().tool = Some(tool);
+            let loaded = Settings::from_bytes(&serde_json::to_vec(&prefs)?)?;
+            assert_eq!(loaded.project(id).unwrap().default_app(), Some(tool));
+        }
+        assert!(ids.contains("deepseek-harness"));
+        assert!(!ids.contains("dsh-tui"));
+        Ok(())
+    }
+
+    #[test]
     fn split_and_switch_do_not_redirect_to_closed_tab() {
         let mut layout = Layout::default();
         layout.activate(1);
@@ -1116,7 +1177,7 @@ mod tests {
     fn damaged_and_future_settings_are_not_defaults() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let file = temp.path().join("state.json");
-        for bytes in ["{", r#"{"version":10}"#] {
+        for bytes in ["{", r#"{"version":11}"#] {
             fs::write(&file, bytes)?;
             assert!(Settings::load(&file).is_err());
             assert_eq!(fs::read_to_string(&file)?, bytes);

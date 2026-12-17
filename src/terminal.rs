@@ -203,7 +203,7 @@ impl Runtime {
         if let Some(home) = &self.home {
             crate::model::cli_home::apply_home(tool, home, env, self.lang)?;
         }
-        self.connections.apply(tool, env)?;
+        self.connections.apply(tool, env, self.lang)?;
         if tool == Tool::Codex
             && let Some(status) = &self.status
         {
@@ -750,7 +750,9 @@ mod tests {
             home: None,
             lang: Language::English,
             custom_shell: None,
-            connections: Default::default(),
+            connections: serde_json::from_str(
+                r#"{"global":{"Custom":{"url":"http://127.0.0.1:7788","bypass":""}}}"#,
+            )?,
             history: 100,
             status: None,
         };
@@ -763,7 +765,7 @@ mod tests {
             runtime,
         )?;
         let command = startup::input(
-            "echo hello && ^\r\n echo %FD_TEST_LAUNCH%>>result.txt",
+            "echo hello && ^\r\n echo %FD_TEST_LAUNCH% %HTTP_PROXY% >>result.txt",
             Tool::Cmd,
         )
         .unwrap();
@@ -777,7 +779,10 @@ mod tests {
             assert!(!session.done() && std::time::Instant::now() < deadline);
             std::thread::sleep(std::time::Duration::from_millis(40));
         }
-        assert_eq!(std::fs::read_to_string(path)?.trim(), "ready");
+        assert_eq!(
+            std::fs::read_to_string(path)?.trim(),
+            "ready http://127.0.0.1:7788"
+        );
         assert!(!session.done());
         Ok(())
     }
