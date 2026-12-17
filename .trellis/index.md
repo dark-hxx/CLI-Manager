@@ -8,4 +8,4 @@
 - .trellis/spec/backend/index.md — 变更 Rust 服务、持久化、进程和平台适配时读
 - .trellis/spec/backend/terminal-contracts.md — 变更终端输入、输出、分屏或会话恢复时读
 - .trellis/research/gpui-migration.md — 评估 CLI-Manager 迁移边界、首版选型与后续兼容性时读
-- docs/功能清单.md — 核对 v1.3.8 的功能入口、主要模块和不支持的范围时读
+- docs/功能清单.md — 核对 v1.3.9 的功能入口、主要模块和不支持的范围时读
