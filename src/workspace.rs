@@ -1,3 +1,5 @@
+#[cfg(windows)]
+pub(crate) mod explorer;
 mod reopen;
 mod restore;
 mod tasks;
@@ -177,6 +179,12 @@ impl Writer {
     }
 }
 
+pub(crate) enum Open {
+    Normal(Option<PathBuf>),
+    #[cfg(windows)]
+    Explorer(PathBuf, std::fs::File),
+}
+
 pub struct Workspace {
     pub(crate) saving_tabs: bool,
     reopening: Option<reopen::Snapshot>,
@@ -226,7 +234,7 @@ pub struct Workspace {
 }
 
 impl Workspace {
-    pub fn new(initial: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(initial: Open, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let view = cx.weak_entity();
@@ -249,8 +257,13 @@ impl Workspace {
             })
             .unwrap_or(true)
         });
+        let (initial_path, explorer_dir, reserved) = match initial {
+            Open::Normal(path) => (path, None::<PathBuf>, None),
+            #[cfg(windows)]
+            Open::Explorer(dir, lock) => (None, Some(dir), Some(lock)),
+        };
         let loaded = model::config_file().and_then(|path| {
-            let lock = model::claim_writer(&path);
+            let lock = reserved.map_or_else(|| model::claim_writer(&path), Ok);
             let prefs = Settings::load(&path)?;
             Ok((path, prefs, lock))
         });
@@ -262,7 +275,7 @@ impl Workspace {
         let mut ui = Self {
             saving_tabs: false,
             reopening: None,
-            initial_path: initial,
+            initial_path,
             prefs,
             focus,
             writer,
@@ -308,6 +321,12 @@ impl Workspace {
         };
         ui.configure_appearance(window, cx);
         ui.begin_reopen(cx);
+        #[cfg(windows)]
+        if ui.workspace_writable() {
+            explorer::listen(explorer_dir, window, cx);
+        }
+        #[cfg(not(windows))]
+        let _ = explorer_dir;
         ui.preferences.hook_window = Some(window.window_handle());
         ui.refresh_hook_status(cx);
         ui.start_stats(window, cx);

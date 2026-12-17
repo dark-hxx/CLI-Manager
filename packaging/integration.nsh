@@ -1,0 +1,172 @@
+LangString VerbLabel ${LANG_ENGLISH} "Open in ${APP}"
+LangString VerbLabel ${LANG_SIMPCHINESE} "在 ${APP} 中打开"
+LangString CloseApp ${LANG_ENGLISH} "${APP} is running. Request a normal exit? Confirm any open terminals or unsaved files in the app. Nothing will be forced closed."
+LangString CloseApp ${LANG_SIMPCHINESE} "${APP} 正在运行。是否请求正常退出？如有活动终端或未保存的文件，请在应用内确认。不会强制结束进程。"
+LangString IntegrationError ${LANG_ENGLISH} "A shortcut or Explorer entry could not be created. Unrelated entries have been left unchanged."
+LangString IntegrationError ${LANG_SIMPCHINESE} "部分快捷方式或资源管理器菜单无法创建。未覆盖其他程序的同名项。"
+
+; Check the stored target without resolving or following a moved shortcut.
+Var LinkPath
+Var LinkTarget
+!macro IntegrationHelpers PREFIX
+Function ${PREFIX}ReadTarget
+  StrCpy $LinkTarget ""
+  System::Call 'kernel32::GetFileAttributesW(w "$LinkPath")i.r0'
+  IntOp $0 $0 & 0x410
+  IntCmp $0 0 +1 done done
+  !insertmacro ComHlpr_CreateInProcInstance ${CLSID_ShellLink} ${IID_IShellLink} r0 ""
+  StrCmp $0 0 done
+  ${IUnknown::QueryInterface} $0 '("${IID_IPersistFile}",.r1)'
+  StrCmp $1 0 release
+  ${IPersistFile::Load} $1 '("$LinkPath",0).r2'
+  ${If} $2 == 0
+    ${IShellLink::GetPath} $0 '(.r3,${NSIS_MAX_STRLEN},0,4).r2'
+    StrCmp $2 0 0 +2
+    StrCpy $LinkTarget $3
+  ${EndIf}
+  ${IUnknown::Release} $1 ""
+  release:
+  ${IUnknown::Release} $0 ""
+  done:
+FunctionEnd
+
+; Ask only visible top-level windows belonging to this exact executable.
+; The app decides whether to exit, cancel or save a session. Never kill it.
+Function ${PREFIX}RequestClose
+  StrCpy $0 0
+  loop:
+  ; GPUI also owns IME and input-indicator windows. WM_CLOSE must reach
+  ; the actual GPUI frame so the application's quit confirmation runs.
+  System::Call 'user32::FindWindowExW(p 0,p r0,w "Zed::Window",p 0)p.r0'
+  StrCmp $0 0 done
+  System::Call 'user32::IsWindowVisible(p r0)i.r1'
+  StrCmp $1 0 loop
+  System::Call 'user32::GetWindowThreadProcessId(p r0,*i .r1)i.r2'
+  StrCmp $2 0 loop
+  System::Call 'kernel32::OpenProcess(i 0x1000,i 0,i r1)p.r2'
+  StrCmp $2 0 loop
+  System::Call 'kernel32::QueryFullProcessImageNameW(p r2,i 0,w .r3,*i ${NSIS_MAX_STRLEN})i.r4'
+  System::Call 'kernel32::CloseHandle(p r2)'
+  StrCmp $4 0 loop
+  StrCmp $3 "$INSTDIR\fardock.exe" 0 loop
+  System::Call 'user32::GetWindowThreadProcessId(p r0,*i .r2)i.r3'
+  StrCmp $1 $2 0 loop
+  System::Call 'user32::PostMessageW(p r0,i ${WM_CLOSE},p 0,p 0)'
+  done:
+FunctionEnd
+
+Function ${PREFIX}EnsureClosed
+  IfFileExists "$INSTDIR\fardock.exe" 0 ready
+  StrCpy $5 -1
+  retry:
+  System::Call 'kernel32::CreateFileW(w "$INSTDIR\fardock.exe",i 0x40000000,i 7,p 0,i 3,i 0x200000,p 0)p.r0'
+  StrCmp $0 -1 busy
+  System::Call 'kernel32::CloseHandle(p r0)'
+  ready:
+  ClearErrors
+  Return
+  busy:
+  IfSilent stop
+  StrCmp $Passive 1 stop
+  StrCmp $5 -1 ask
+  IntCmp $5 0 manual manual
+  Sleep 150
+  IntOp $5 $5 - 1
+  Goto retry
+  ask:
+  MessageBox MB_ICONQUESTION|MB_OKCANCEL "$(CloseApp)" IDCANCEL stop
+  Call ${PREFIX}RequestClose
+  StrCpy $5 35
+  Goto retry
+  manual:
+  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(Busy)" IDRETRY retry
+  stop:
+  SetErrorLevel 2
+  Abort
+FunctionEnd
+!macroend
+!insertmacro IntegrationHelpers ""
+!insertmacro IntegrationHelpers "un."
+
+Function CreateLink
+  StrCmp $NoLinks 1 done
+  StrCmp $Update 1 done
+  System::Call 'kernel32::GetFileAttributesW(w "$LinkPath")i.r0 ?e'
+  Pop $1
+  ${If} $0 == -1
+    ; Only ERROR_FILE_NOT_FOUND permits creation, not a broken link or denied access.
+    StrCmp $1 2 create failed
+  ${EndIf}
+  Call ReadTarget
+  StrCmp $LinkTarget "$INSTDIR\fardock.exe" done failed
+  create:
+  ClearErrors
+  CreateShortcut "$LinkPath" "$INSTDIR\fardock.exe"
+  IfErrors failed done
+  failed:
+  MessageBox MB_ICONEXCLAMATION|MB_OK "$(IntegrationError)" /SD IDOK
+  done:
+FunctionEnd
+
+Function DesktopLink
+  StrCpy $LinkPath "${DESK}"
+  Call CreateLink
+FunctionEnd
+
+!macro ExplorerEntry KEY ARG
+  StrCpy $1 '"$INSTDIR\fardock.exe" --open-terminal "${ARG}\."'
+  ReadRegStr $0 HKCU "${KEY}\command" ""
+  ${If} $0 != $1
+    StrCmp $0 "" 0 failed
+    ; Do not repurpose an existing verb owned by another program.
+    EnumRegKey $2 HKCU "${KEY}" 0
+    StrCmp $2 "" 0 failed
+    ClearErrors
+    EnumRegValue $2 HKCU "${KEY}" 0
+    IfErrors +2
+    Goto failed
+  ${EndIf}
+  ClearErrors
+  WriteRegStr HKCU "${KEY}" "" "$(VerbLabel)"
+  WriteRegStr HKCU "${KEY}" "Icon" '"$INSTDIR\fardock.exe"'
+  WriteRegStr HKCU "${KEY}\command" "" "$1"
+  IfErrors failed
+!macroend
+
+Function RegisterIntegration
+  StrCpy $LinkPath "${LINK}"
+  Call CreateLink
+  !insertmacro ExplorerEntry "${VERB}\shell\${APP}" "%1"
+  !insertmacro ExplorerEntry "${VERB}\Background\shell\${APP}" "%V"
+  System::Call 'shell32::SHChangeNotify(i 0x08000000,i 0,p 0,p 0)'
+  Return
+  failed:
+  MessageBox MB_ICONEXCLAMATION|MB_OK "$(IntegrationError)" /SD IDOK
+FunctionEnd
+
+!macro RemoveEntry KEY ARG
+  ReadRegStr $0 HKCU "${KEY}\command" ""
+  ${If} $0 == '"$INSTDIR\fardock.exe" --open-terminal "${ARG}\."'
+    DeleteRegValue HKCU "${KEY}\command" ""
+    DeleteRegKey /ifempty HKCU "${KEY}\command"
+    DeleteRegValue HKCU "${KEY}" ""
+    DeleteRegValue HKCU "${KEY}" "Icon"
+    DeleteRegKey /ifempty HKCU "${KEY}"
+  ${EndIf}
+!macroend
+
+Function un.RemoveIntegration
+  StrCmp $Update 1 done
+  StrCpy $LinkPath "${LINK}"
+  Call un.ReadTarget
+  StrCmp $LinkTarget "$INSTDIR\fardock.exe" 0 +2
+  Delete "$LinkPath"
+  StrCpy $LinkPath "${DESK}"
+  Call un.ReadTarget
+  StrCmp $LinkTarget "$INSTDIR\fardock.exe" 0 +2
+  Delete "$LinkPath"
+  !insertmacro RemoveEntry "${VERB}\shell\${APP}" "%1"
+  !insertmacro RemoveEntry "${VERB}\Background\shell\${APP}" "%V"
+  System::Call 'shell32::SHChangeNotify(i 0x08000000,i 0,p 0,p 0)'
+  done:
+FunctionEnd

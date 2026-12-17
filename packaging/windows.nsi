@@ -9,6 +9,9 @@ ManifestDPIAware true
 !include "MUI2.nsh"
 !include "x64.nsh"
 !include "FileFunc.nsh"
+!include "WordFunc.nsh"
+!include "nsDialogs.nsh"
+!include "Win\COM.nsh"
 
 !ifdef DEV
   !define APP "FarDock Dev"
@@ -19,6 +22,18 @@ ManifestDPIAware true
 !define MARKER ".fardock-install-data"
 Var ExistingDir
 !define LINK "$SMPROGRAMS\${APP}.lnk"
+!define DESK "$DESKTOP\${APP}.lnk"
+!define VERB "Software\Classes\Directory"
+Var Passive
+Var Update
+Var NoLinks
+Var RunAfter
+Var InstalledVersion
+Var Comparison
+Var Alternative
+Var Reinstall
+Var DeleteChoice
+Var DeleteData
 !define MUI_ICON "..\assets\fardock.ico"
 !define MUI_UNICON "..\assets\fardock.ico"
 Name "${APP} ${VERSION}"
@@ -31,11 +46,23 @@ VIAddVersionKey "LegalCopyright" "FarDock contributors"
 VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "ProductVersion" "${VERSION}"
 
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipPassive
 !insertmacro MUI_PAGE_WELCOME
+Page custom Maintenance MaintenanceLeave
+!define MUI_PAGE_CUSTOMFUNCTION_PRE DirectoryPage
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
+!define MUI_FINISHPAGE_NOAUTOCLOSE
+!define MUI_FINISHPAGE_RUN
+!define MUI_FINISHPAGE_RUN_FUNCTION RunApp
+!define MUI_FINISHPAGE_RUN_TEXT "$(RunLabel)"
+!define MUI_FINISHPAGE_SHOWREADME
+!define MUI_FINISHPAGE_SHOWREADME_TEXT "$(DesktopLabel)"
+!define MUI_FINISHPAGE_SHOWREADME_FUNCTION DesktopLink
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipPassive
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW FinishShow
 !insertmacro MUI_PAGE_FINISH
-!insertmacro MUI_UNPAGE_CONFIRM
+UninstPage custom un.Confirm un.ConfirmLeave
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 !insertmacro MUI_LANGUAGE "SimpChinese"
@@ -49,39 +76,11 @@ LangString OtherFile ${LANG_SIMPCHINESE} "所选目录中还有其他文件或�
 LangString Busy ${LANG_ENGLISH} "Cannot replace FarDock. Close the running application and try again."
 LangString Busy ${LANG_SIMPCHINESE} "无法更新 FarDock 文件，请退出应用后重试。"
 
-LangString RemoveData ${LANG_ENGLISH} "Also delete ALL files in $INSTDIR\data, including settings, index and recovery backups? This cannot be undone. Choose No to keep them."
-LangString RemoveData ${LANG_SIMPCHINESE} "同时删除 $INSTDIR\data 中的全部文件（包括设置、索引和恢复备份）吗？删除后无法撤销。选择「否」保留数据。"
 LangString Kept ${LANG_ENGLISH} "Some data was retained. Check $INSTDIR\data for links or locked files."
 LangString Kept ${LANG_SIMPCHINESE} "部分数据已保留，请检查 $INSTDIR\data 中的链接或占用文件。"
 
-Function SelectDrive
-  StrCpy $0 $WINDIR 3
-  StrCmp $9 $0 skip
-  StrCpy $INSTDIR "$9${APP}"
-  Push "StopGetDrives"
-  Return
-  skip:
-  Push ""
-FunctionEnd
-
-Function .onInit
-  ${IfNot} ${RunningX64}
-    MessageBox MB_ICONSTOP|MB_OK "$(Unsupported)" /SD IDOK
-    Abort
-  ${EndIf}
-  SetRegView 64
-  ReadRegStr $ExistingDir HKCU "${REGKEY}" "InstallLocation"
-  StrCmp $ExistingDir "" fresh
-  StrCpy $INSTDIR $ExistingDir
-  Goto done
-  fresh:
-  StrCmp $INSTDIR "" 0 done
-  ${GetDrives} "HDD" SelectDrive
-  StrCmp $INSTDIR "" 0 done
-  StrCpy $0 $WINDIR 3
-  StrCpy $INSTDIR "$0${APP}"
-  done:
-FunctionEnd
+!include "wizard.nsh"
+!include "integration.nsh"
 
 ; Reject volume roots, aliases, network drives and reparse points in any ancestor.
 ; Only the installer may encounter components that do not yet exist.
@@ -226,11 +225,10 @@ Section
   ; Recheck after directory selection, including silent and /D installs.
   Call CheckInstallationPath
   IfErrors conflict
-  StrCmp $ExistingDir "" fresh
-  StrCmp $ExistingDir $INSTDIR checked conflict
-  fresh:
-  IfFileExists "${LINK}" conflict
-  checked:
+  ReadRegStr $0 HKCU "${REGKEY}" "InstallLocation"
+  StrCmp $ExistingDir $0 0 conflict
+  StrCmp $ExistingDir "" +2
+  StrCmp $ExistingDir $INSTDIR 0 conflict
   ClearErrors
   CreateDirectory "$INSTDIR"
   IfErrors conflict
@@ -244,7 +242,6 @@ Section
   !insertmacro CheckPayload "$INSTDIR\fardock.exe"
   !insertmacro CheckPayload "$INSTDIR\uninstall.exe"
   !insertmacro CheckPayload "$INSTDIR\THIRD-PARTY-NOTICES.txt"
-  !insertmacro CheckPayload "${LINK}"
   data:
   ClearErrors
   CreateDirectory "$INSTDIR\data"
@@ -270,19 +267,24 @@ Section
   ready:
   SetOutPath "$INSTDIR"
   SetOverwrite on
-  IfFileExists "$INSTDIR\fardock.exe" 0 install
+  Call EnsureClosed
+  Call CheckInstallationPath
+  IfErrors conflict
+  Call CheckDataOwner
+  IfErrors conflict
+  StrCmp $Reinstall 1 0 write
+  Call RemovePrevious
+  IfErrors conflict
+  Call CheckInstallationPath
+  IfErrors conflict
+  Call CheckDataOwner
+  IfErrors conflict
+  write:
   ClearErrors
-  FileOpen $1 "$INSTDIR\fardock.exe" a
-  ${If} ${Errors}
-    MessageBox MB_ICONSTOP|MB_OK "$(Busy)" /SD IDOK
-    Abort
-  ${EndIf}
-  FileClose $1
-  install:
   File /oname=fardock.exe "${EXE}"
   File /oname=THIRD-PARTY-NOTICES.txt "${NOTICES}"
   WriteUninstaller "$INSTDIR\uninstall.exe"
-  CreateShortcut "${LINK}" "$INSTDIR\fardock.exe"
+  IfErrors conflict
   WriteRegStr HKCU "${REGKEY}" "DisplayName" "${APP}"
   WriteRegStr HKCU "${REGKEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${REGKEY}" "InstallLocation" "$INSTDIR"
@@ -290,6 +292,16 @@ Section
   WriteRegStr HKCU "${REGKEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
   WriteRegDWORD HKCU "${REGKEY}" "NoModify" 1
   WriteRegDWORD HKCU "${REGKEY}" "NoRepair" 1
+  IfErrors conflict
+  Call RegisterIntegration
+  ${If} $Passive == 1
+  ${OrIf} ${Silent}
+    Call DesktopLink
+    ${If} $RunAfter == 1
+      Call RunApp
+    ${EndIf}
+    SetAutoClose true
+  ${EndIf}
 SectionEnd
 
 ; Do not descend into junctions or symbolic links. Keep the ownership marker
@@ -360,6 +372,9 @@ Section "Uninstall"
   StrCmp $ExistingDir "$INSTDIR" 0 conflict
   Call un.CheckInstallationPath
   IfErrors conflict
+  Call un.EnsureClosed
+  Call un.CheckInstallationPath
+  IfErrors conflict
   SetOutPath "$TEMP"
   ClearErrors
   Delete "$INSTDIR\fardock.exe"
@@ -369,7 +384,8 @@ Section "Uninstall"
   ${EndIf}
   Call un.CheckDataOwner
   IfErrors keep
-  MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "$(RemoveData)" /SD IDNO IDNO keep
+  StrCmp $Update 1 keep
+  StrCmp $DeleteData 1 0 keep
   Call un.CheckInstallationPath
   IfErrors conflict
   Call un.CheckDataOwner
@@ -382,10 +398,11 @@ Section "Uninstall"
   IfErrors conflict
   Delete "$INSTDIR\THIRD-PARTY-NOTICES.txt"
   Delete "$INSTDIR\uninstall.exe"
-  Delete "${LINK}"
+  Call un.RemoveIntegration
   DeleteRegKey HKCU "${REGKEY}"
   ; Unknown files outside data always remain.
   RMDir "$INSTDIR"
+  SetAutoClose true
   Goto done
   conflict:
   MessageBox MB_ICONSTOP|MB_OK "$(Conflict)" /SD IDOK

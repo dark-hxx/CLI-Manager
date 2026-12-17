@@ -1,0 +1,134 @@
+"""Windows NSIS regression test; never installs to the user's actual locations."""
+from pathlib import Path
+import os
+import shutil
+import subprocess
+import tempfile
+import uuid
+import winreg
+
+ROOT = Path(__file__).resolve().parents[1]
+NSIS = shutil.which("makensis.exe") or next(
+    p / "makensis.exe"
+    for p in (
+        Path(os.environ["ProgramFiles(x86)"]) / "NSIS",
+        Path(os.environ["LOCALAPPDATA"]) / "tauri/NSIS",
+    )
+    if (p / "makensis.exe").exists()
+)
+
+
+class Sandbox:
+    def __init__(self, root):
+        self.root = root.resolve()
+        self.base = "Software\\FarDockQA_" + uuid.uuid4().hex
+        self.key = self.base + r"\Uninstall"
+        self.start = root / "Start.lnk"
+        self.desktop = root / "Desktop.lnk"
+        self.target = root / "测试 目录"
+        self.setup = root / "FarDock_1.3.7_x64-setup.exe"
+
+    def build(self, binary):
+        source = ROOT / "packaging"
+        script = (source / "windows.nsi").read_text(encoding="utf-8")
+        for field, value in [
+            ("REGKEY", self.key),
+            ("VERB", self.base + r"\Explorer"),
+            ("LINK", self.start),
+            ("DESK", self.desktop),
+        ]:
+            line = next(s for s in script.splitlines() if s.startswith("!define " + field + " "))
+            script = script.replace(line, f'!define {field} "{value}"')
+        script = script.replace(r"..\assets\fardock.ico", str(ROOT / "assets/fardock.ico"))
+        script = script.replace("SetCompressor /SOLID lzma", "SetCompressor /SOLID zlib")
+        for name in ("integration.nsh", "wizard.nsh"):
+            script = script.replace(f'!include "{name}"', (source / name).read_text(encoding="utf-8"))
+        if any(s in script for s in ("CurrentVersion\\Uninstall", "$SMPROGRAMS", "$DESKTOP", "Software\\Classes")):
+            raise RuntimeError("Installer still references live system locations")
+        # A missing or incorrectly quoted /D must never touch a real install.
+        guard = "Function " + "$" + "{PREFIX}CheckInstallationPath\n"
+        if guard not in script:
+            raise RuntimeError("Cannot enforce isolated install location")
+        script = script.replace(guard, guard + f'  StrCmp $INSTDIR "{self.target}" 0 invalid\n')
+        test = self.root / "test.nsi"
+        test.write_text(script, encoding="utf-8")
+        subprocess.run([
+            NSIS, "/V2", "/INPUTCHARSET", "UTF8", "/DVERSION=1.3.7",
+            "/DOUTPUT=" + str(self.setup), "/DEXE=" + str(binary),
+            "/DNOTICES=" + str(ROOT / "Cargo.toml"), test,
+        ], check=True, timeout=60)
+
+    def read(self, name, suffix=""):
+        try:
+            path = self.base + suffix if suffix else self.key
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path, 0,
+                                winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+                return winreg.QueryValueEx(key, name)[0]
+        except FileNotFoundError:
+            return None
+
+    def install(self, flags="", success=True):
+        # NSIS consumes the entire final unquoted argument including spaces.
+        result = subprocess.run(f'"{self.setup}" /S {flags} /D={self.target}', timeout=45)
+        assert (result.returncode == 0) == success, result.returncode
+        if success:
+            assert self.read("InstallLocation") == str(self.target)
+            assert (self.target / "data/.fardock-install-data").read_bytes() == b"FarDock"
+            for path, arg in [(r"\shell", "%1"), (r"\Background\shell", "%V")]:
+                value = self.read("", r"\Explorer" + path + r"\FarDock\command")
+                assert value == f'"{self.target}\\fardock.exe" --open-terminal "{arg}\\."', value
+
+    def uninstall(self):
+        exe = self.target / "uninstall.exe"
+        assert self.read("InstallLocation") == str(self.target)
+        subprocess.run(f'"{exe}" /S _?={self.target}', check=True, timeout=45)
+        exe.unlink(missing_ok=True)
+        assert not self.read("InstallLocation") and not (self.target / "fardock.exe").exists()
+        for path in (r"\shell", r"\Background\shell"):
+            assert not self.read("", r"\Explorer" + path + r"\FarDock\command")
+
+    def cleanup(self):
+        # Delete empty QA parents only, never application keys.
+        for suffix in (r"\Explorer\Background\shell", r"\Explorer\Background", r"\Explorer\shell", r"\Explorer", ""):
+            try:
+                winreg.DeleteKeyEx(winreg.HKEY_CURRENT_USER, self.base + suffix, winreg.KEY_WOW64_64KEY)
+            except FileNotFoundError:
+                pass
+
+
+def smoke(qa):
+    qa.build(Path(os.environ["SystemRoot"]) / "System32/where.exe")
+    qa.target.mkdir()
+    inside = qa.target / qa.setup.name
+    shutil.copy2(qa.setup, inside)
+    qa.setup = inside
+    unrelated = qa.target / "other.txt"
+    unrelated.write_bytes(b"user")
+    qa.install(success=False)
+    assert unrelated.read_bytes() == b"user" and not qa.read("InstallLocation")
+    unrelated.unlink()
+    qa.install()
+    assert qa.start.exists() and qa.desktop.exists()
+    data = qa.target / "data/settings"
+    data.write_bytes(b"preserve")
+    qa.desktop.unlink()
+    qa.install("/UPDATE")
+    assert not qa.desktop.exists() and qa.start.exists()
+    qa.uninstall()
+    assert not qa.start.exists() and data.read_bytes() == b"preserve"
+    qa.install("/NS")
+    assert not qa.start.exists() and not qa.desktop.exists()
+    qa.uninstall()
+    qa.desktop.write_bytes(b"not our shortcut")
+    qa.install()
+    qa.uninstall()
+    assert not qa.start.exists() and qa.desktop.read_bytes() == b"not our shortcut"
+    assert data.read_bytes() == b"preserve" and inside.exists()
+    print("OK: isolated install, Explorer entries, update, shortcuts, uninstall and data retention")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(dir=ROOT / "target") as tmp:
+        qa = Sandbox(Path(tmp))
+        smoke(qa)
+        qa.cleanup()
