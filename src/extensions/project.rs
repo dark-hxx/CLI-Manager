@@ -602,7 +602,7 @@ impl Workspace {
                 ),
                 Issue::Changed => self.t("目标或来源已变化，请重新预览。", "Source or target changed. Preview again."),
                 Issue::Limit => self.t("超出限制：Skill 4 MiB / 128 项 / 6 层，MCP 256 KiB。", "Limits: Skill 4 MiB / 128 entries / 6 levels, MCP 256 KiB."),
-                Issue::Io => self.t("无法安全访问目录或文件，请检查路径、权限和占用情况。", "Cannot safely access files. Check paths, permissions and locks."),
+                Issue::Io | Issue::Busy | Issue::Permission => self.t("无法安全访问目录或文件，请检查路径、权限和占用情况。", "Cannot safely access files. Check paths, permissions and locks."),
                 Issue::Incomplete => self.t("投放或复查未完成，可能留下部分文件。请检查项目目录后重新预览。", "Deployment or verification failed. Inspect possible partial files before retrying."),
             };
             panel = panel.child(text(msg, 13., p.red));

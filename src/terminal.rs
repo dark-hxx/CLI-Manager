@@ -331,6 +331,9 @@ impl Session {
         snapshot: Option<tempfile::NamedTempFile>,
         history: usize,
     ) -> Result<(Self, async_channel::Receiver<()>)> {
+        // 快照已写完。启动前关闭写句柄，否则 Windows 下 Hook 的只读检查会遇到共享冲突。
+        // 仅把清理路径交给 PTY 退出线程，启动失败时也会自动清理。
+        let snapshot = snapshot.map(tempfile::NamedTempFile::into_temp_path);
         env.extend(
             [
                 ("TERM", "xterm-256color"),
@@ -526,6 +529,35 @@ impl Drop for Session {
 mod tests {
     use super::*;
     use alacritty_terminal::{event::VoidListener, vte::ansi::Processor};
+
+    #[cfg(windows)]
+    #[test]
+    fn running_pty_keeps_snapshot_readable_until_exit() -> Result<()> {
+        use std::io::Write;
+        use std::time::{Duration, Instant};
+        let dir = tempfile::tempdir()?;
+        let mut file = tempfile::Builder::new()
+            .suffix(".config.toml")
+            .tempfile_in(dir.path())?;
+        let path = file.path().to_owned();
+        let data = b"[features]\nhooks=true";
+        file.write_all(data)?;
+        file.flush()?;
+        let inspect = || crate::extensions::inspect_cli_config(&path);
+        assert_eq!(inspect(), Err(crate::extensions::ConfigIssue::Busy));
+        let shell = tty::Shell::new(system_program("cmd.exe"), vec!["/D".into(), "/Q".into()]);
+        let (session, _) =
+            Session::start_with_snapshot(dir.path(), shell, HashMap::new(), Some(file), 1000)?;
+        assert_eq!(inspect().unwrap().as_deref(), Some(data.as_slice()));
+        assert!(session.input(b"exit\r".to_vec()));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !session.done() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        assert!(session.done() && !path.exists());
+        Ok(())
+    }
+
     #[test]
     fn search_scrollback_wraps_and_treats_metacharacters_literally() {
         let size = Size {

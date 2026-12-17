@@ -39,6 +39,7 @@ pub(crate) struct Plan {
 }
 pub(super) struct Report {
     pub status: S,
+    pub issue: Option<Issue>,
     pub items: [(M, S); 6],
     pub managed: bool,
     pub trusted: bool,
@@ -295,6 +296,7 @@ impl Plan {
         };
         let report = Report {
             status,
+            issue: None,
             items: result.items,
             managed: result.managed,
             trusted: result.trusted,
@@ -426,6 +428,7 @@ impl Report {
         };
         Self {
             status,
+            issue: Some(issue),
             items: hooks::modules(tool).map(|m| (m, status)),
             managed: false,
             trusted: false,
@@ -560,8 +563,8 @@ impl Workspace {
         })
         .detach();
     }
-    fn setup_error(&mut self, issue: Issue, cx: &mut Context<Self>) {
-        let message = match issue {
+    pub(super) fn hook_issue_label(&self, issue: Issue) -> &'static str {
+        match issue {
             Issue::Unsafe => self.t(
                 "请核对配置目录，不能使用链接或网络共享",
                 "Select a local CLI folder; links are unsupported.",
@@ -574,12 +577,31 @@ impl Workspace {
                 "写回校验失败，请检查配置文件与同目录备份",
                 "Verification failed. Inspect the file and its backup.",
             ),
-            _ => self.t(
-                "配置不可用：请检查 JSON / TOML、权限与大小（最多 256 KiB）",
-                "Check JSON / TOML, permissions and size (256 KiB max).",
+            Issue::Busy => self.t(
+                "配置文件正被占用，请待其他程序写入完成后刷新状态。",
+                "Configuration file in use. Refresh after the other writer finishes.",
             ),
-        };
-        self.show(message, cx);
+            Issue::Permission => self.t(
+                "访问被拒绝，请检查当前账户对配置目录和文件的权限。",
+                "Access denied. Check your permissions for the configuration folder and files.",
+            ),
+            Issue::Format => self.t(
+                "配置格式不正确，请检查 JSON 或 TOML 的语法、字段类型和重复键。",
+                "Invalid configuration. Check JSON or TOML syntax, field types and duplicate keys.",
+            ),
+            Issue::Limit => self.t(
+                "配置文件超过 256 KiB，无法安全处理。",
+                "Configuration exceeds the 256 KiB limit.",
+            ),
+            Issue::Io => self.t(
+                "无法访问配置，请核对目录及当前会话的配置文件是否仍然存在，然后刷新状态。",
+                "Cannot access configuration. Check the folder and active profile, then refresh.",
+            ),
+        }
+    }
+
+    fn setup_error(&mut self, issue: Issue, cx: &mut Context<Self>) {
+        self.show(self.hook_issue_label(issue), cx);
     }
 
     pub(crate) fn apply_agent_hooks(&mut self, plan: Plan, cx: &mut Context<Self>) {
@@ -626,6 +648,128 @@ impl Workspace {
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    #[cfg(windows)]
+    #[test]
+    fn hook_check_preserves_error_kind_and_recovers_after_unlock() -> anyhow::Result<()> {
+        use std::{fs, io};
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("hooks.json");
+        let check = || {
+            Plan::prepare(Tool::Codex, dir.path().to_owned(), None, None, false)
+                .map(|(report, _)| report)
+                .unwrap_or_else(|issue| Report::failed(Tool::Codex, issue))
+        };
+        let writer = fs::File::create(&path)?;
+        assert_eq!(check().issue, Some(Issue::Busy));
+        drop(writer);
+        assert_eq!(check().issue, Some(Issue::Format));
+        fs::write(&path, "{}")?;
+        assert_eq!(check().status, S::Absent);
+        assert_eq!(fs::read_to_string(path)?, "{}");
+        let denied = io::Error::from(io::ErrorKind::PermissionDenied);
+        assert_eq!(Issue::from(denied), Issue::Permission);
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires local Codex; isolated CLI Home, no model submission"]
+    fn live_codex_profile_allows_hook_install_and_removal() -> anyhow::Result<()> {
+        use crate::{
+            model::{Language, Provider, Settings},
+            provider::{KeyAction, LaunchProvider, Managed},
+            terminal::{Runtime, Session},
+        };
+        use std::{
+            fs, thread,
+            time::{Duration, Instant},
+        };
+
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().join(".codex");
+        let cwd = temp.path().join("project");
+        fs::create_dir(&dir)?;
+        fs::create_dir(&cwd)?;
+        let base = format!(
+            "check_for_update_on_startup=false\n[features]\nhooks=true\n[projects.'{}']\ntrust_level='trusted'\n",
+            cwd.display()
+        );
+        fs::write(dir.join("config.toml"), &base)?;
+        let mut prefs = Settings::default();
+        prefs.providers.push(Provider {
+            id: 1,
+            tool: Tool::Codex,
+            name: "Isolated".into(),
+            target: String::new(),
+            managed: Some(Managed {
+                model: "gpt-5.4".into(),
+                base_url: "http://127.0.0.1:9/v1".into(),
+                document: "[features]\nhooks=true\napi_key_model_discovery=false".into(),
+                ..Managed::new(Tool::Codex)
+            }),
+        });
+        prefs
+            .change_key(
+                1,
+                KeyAction::Save {
+                    id: None,
+                    label: "QA",
+                    secret: "synthetic",
+                },
+            )
+            .unwrap();
+        let provider = LaunchProvider::capture(&prefs.providers[0], &prefs);
+        let runtime = Runtime {
+            cmd_init: false,
+            home: Some(temp.path().to_owned()),
+            lang: Language::English,
+            custom_shell: None,
+            agent_key: None,
+            connections: Default::default(),
+            history: 1000,
+            status: None,
+        };
+        let (session, _) =
+            Session::spawn_project(&cwd, Tool::Codex, Some(provider), "", "", runtime)?;
+        let profile = session.codex_profile.clone().unwrap();
+        let inspect = |remove| {
+            Plan::prepare(
+                Tool::Codex,
+                dir.clone(),
+                Some(profile.clone()),
+                None,
+                remove,
+            )
+            .unwrap()
+        };
+        assert_eq!(inspect(false).0.status, S::Absent);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !session.done() && !session.text().contains("gpt-5.4") && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(80));
+        }
+        assert!(!session.done() && session.text().contains("gpt-5.4"));
+        let before = fs::read(&profile)?;
+        let (report, plan) = inspect(false);
+        assert_eq!(report.scope.as_ref(), Some(&profile));
+        assert!(report.override_feature);
+        assert_eq!(report.status, S::Absent);
+        assert!(!plan.apply().unwrap());
+        let (report, plan) = inspect(true);
+        assert_eq!(report.status, S::Pending);
+        assert!(plan.apply().unwrap());
+        assert_eq!(inspect(false).0.status, S::Absent);
+        assert_eq!(fs::read(&profile)?, before);
+        assert_eq!(fs::read_to_string(dir.join("config.toml"))?, base);
+        assert!(!session.done());
+        drop(session);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while profile.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(40));
+        }
+        assert!(!profile.exists());
+        Ok(())
+    }
 
     #[test]
     fn codex_profile_diagnostics_and_scoped_updates_do_not_grant_trust() -> anyhow::Result<()> {

@@ -689,9 +689,9 @@ impl Workspace {
                 "找不到配置目录。请选择已有本机目录或 WSL 用户目录。",
                 "Configuration folder missing. Choose an existing local or WSL home folder.",
             ),
-            S::Error => self.t(
-                "读取失败。请检查配置语法、权限、大小及 profile 路径。",
-                "Check config syntax, permissions, size and profile path.",
+            S::Error => report.and_then(|r| r.issue).map_or_else(
+                || self.t("读取失败", "Read failed"),
+                |issue| self.hook_issue_label(issue),
             ),
             _ => "",
         };
