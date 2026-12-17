@@ -746,18 +746,6 @@ impl Workspace {
                 })
                 .child(div().flex_1())
                 .when(sidebar.cpu_cat, |e| e.child(self.cpu_cat(p)))
-                .child(
-                    p.icon_button("language", GLOBE)
-                        .size(px(32.))
-                        .tooltip(p.tip(self.t("切换至 English", "Switch to 简体中文")))
-                        .on_click(cx.listener(|ui, _, _, cx| ui.toggle_language(cx))),
-                )
-                .child(
-                    p.icon_button("theme", if self.prefs.light { MOON } else { SUN })
-                        .size(px(32.))
-                        .tooltip(p.tip(self.t("切换主题", "Change theme")))
-                        .on_click(cx.listener(|ui, _, _, cx| ui.toggle_theme(cx))),
-                )
                 .when(hidden, |el| {
                     el.child(
                         p.icon_button("rail-settings", GEAR)

@@ -32,10 +32,18 @@ pub(super) struct Notice {
 }
 
 #[derive(Default, Clone, Copy, PartialEq)]
+pub(super) struct AppGpu {
+    pub(super) busiest_percent: Option<f64>,
+    pub(super) dedicated_bytes: Option<u64>,
+    pub(super) shared_bytes: Option<u64>,
+}
+
+#[derive(Default, Clone, Copy, PartialEq)]
 pub(super) struct Stats {
     pub(super) cpu: Option<u64>,
     pub(super) memory: Option<u32>,
     pub(super) app_mib: Option<usize>,
+    pub(super) app_gpu: AppGpu,
     pub(super) gpu: Option<u64>,
     pub(super) vram: Option<u64>,
     pub(super) committed: Option<(u64, u64)>,
@@ -202,7 +210,7 @@ impl Workspace {
                                         .prefs
                                         .appearance
                                         .info_items()
-                                        .any(|id| matches!(id, 22 | 23))),
+                                        .any(|id| matches!(id, 8 | 22 | 23))),
                             ui.resources_open() && ui.prefs.appearance.sidebar.needs_top(),
                         )
                     })
@@ -231,7 +239,7 @@ impl Workspace {
                                     None
                                 };
                                 if let Some(q) = gpu.as_mut() {
-                                    (sample.stats.gpu, sample.stats.vram) = q.sample_graphics();
+                                    q.sample_graphics(&mut sample.stats);
                                 }
                                 let top = if show_top {
                                     rates::top_memory()

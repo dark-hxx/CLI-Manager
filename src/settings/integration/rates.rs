@@ -1,4 +1,6 @@
 //! Native per-second counters. Keep one query alive between samples; never run a shell.
+use super::Stats;
+use std::ops::Range;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::System::Performance::*;
 
@@ -36,8 +38,8 @@ impl Query {
         Self::open([
             r"\GPU Engine(*)\Utilization Percentage",
             r"\GPU Adapter Memory(*)\Dedicated Usage",
-            "",
-            "",
+            r"\GPU Process Memory(*)\Dedicated Usage",
+            r"\GPU Process Memory(*)\Shared Usage",
         ])
     }
 
@@ -62,15 +64,31 @@ impl Query {
         });
         Some(Self { handle, counters })
     }
-    pub(super) fn sample_graphics(&mut self) -> (Option<u64>, Option<u64>) {
+    pub(super) fn sample_graphics(&mut self, stats: &mut Stats) {
         // SAFETY: owned query, never sampled concurrently.
         if unsafe { PdhCollectQueryData(self.handle) } != 0 {
-            return (None, None);
+            return;
         }
-        (
-            sum(self.counters[0], true).map(|v| v.min(100)),
-            sum(self.counters[1], false),
-        )
+        let prefix = pid_prefix(std::process::id());
+        // Keep the existing system metric separate. A process can use multiple
+        // engines concurrently; its utilization is the busiest engine, not their sum.
+        if let Some((system, app)) = with_items(self.counters[0], PDH_FMT_DOUBLE, |items, names| {
+            engine_usage(items.iter().filter_map(|item| {
+                let value = &item.FmtValue;
+                if !matches!(value.CStatus, PDH_CSTATUS_VALID_DATA | PDH_CSTATUS_NEW_DATA) {
+                    return None;
+                }
+                // SAFETY: PDH_FMT_DOUBLE was requested and the sample is valid.
+                let percent = unsafe { value.Anonymous.doubleValue };
+                Some((matches_pid(item, &names, &prefix), percent))
+            }))
+        }) {
+            stats.gpu = system;
+            stats.app_gpu.busiest_percent = app;
+        }
+        stats.vram = sum(self.counters[1], None);
+        stats.app_gpu.dedicated_bytes = sum(self.counters[2], Some(&prefix));
+        stats.app_gpu.shared_bytes = sum(self.counters[3], Some(&prefix));
     }
 
     pub(super) fn sample(&mut self) -> [Option<u64>; 4] {
@@ -84,7 +102,7 @@ impl Query {
                 return None;
             }
             if i < 2 {
-                return sum(h, false);
+                return sum(h, None);
             }
             let mut value = PDH_FMT_COUNTERVALUE::default();
             // SAFETY: an individual physical-disk counter, with a sized output buffer.
@@ -103,22 +121,72 @@ fn bytes(value: &PDH_FMT_COUNTERVALUE) -> Option<u64> {
     u64::try_from(unsafe { value.Anonymous.largeValue }).ok()
 }
 
-fn sum(counter: PDH_HCOUNTER, percent: bool) -> Option<u64> {
+fn pid_prefix(pid: u32) -> Vec<u16> {
+    format!("pid_{pid}_").encode_utf16().collect()
+}
+
+fn matches_pid(item: &PDH_FMT_COUNTERVALUE_ITEM_W, names: &Range<usize>, prefix: &[u16]) -> bool {
+    let start = item.szName as usize;
+    if !names.contains(&start)
+        || !start.is_multiple_of(2)
+        || names.end - start < size_of_val(prefix)
+    {
+        return false;
+    }
+    // SAFETY: only compare a fixed-length prefix in the name area of this live
+    // PDH allocation. The trailing underscore excludes longer PIDs and child processes.
+    unsafe { std::slice::from_raw_parts(item.szName, prefix.len()) == prefix }
+}
+
+fn engine_usage(samples: impl Iterator<Item = (bool, f64)>) -> (Option<u64>, Option<f64>) {
+    let mut total = None;
+    let mut busiest = None;
+    for (ours, n) in samples {
+        if n.is_finite() && n >= 0. {
+            *total.get_or_insert(0.0_f64) += n;
+            if ours {
+                busiest = Some(n.max(busiest.unwrap_or(0.)).min(100.));
+            }
+        }
+    }
+    (total.map(|v| v.round().min(100.) as u64), busiest)
+}
+
+fn sum(counter: PDH_HCOUNTER, prefix: Option<&[u16]>) -> Option<u64> {
+    with_items(counter, PDH_FMT_LARGE, |items, names| {
+        sum_bytes(items, names, prefix)
+    })?
+}
+
+fn sum_bytes(
+    items: &[PDH_FMT_COUNTERVALUE_ITEM_W],
+    names: Range<usize>,
+    prefix: Option<&[u16]>,
+) -> Option<u64> {
+    let mut values = items
+        .iter()
+        .filter(|item| prefix.is_none_or(|p| matches_pid(item, &names, p)))
+        .map(|item| bytes(&item.FmtValue));
+    // Missing instances are unavailable, not a measured zero. Sum all adapters.
+    let first = values.next()??;
+    values.try_fold(first, |sum, value| sum.checked_add(value?))
+}
+
+fn with_items<T>(
+    counter: PDH_HCOUNTER,
+    format: u32,
+    read: impl FnOnce(&[PDH_FMT_COUNTERVALUE_ITEM_W], Range<usize>) -> T,
+) -> Option<T> {
     if counter.is_null() {
         return None;
     }
-    let format = if percent {
-        PDH_FMT_DOUBLE
-    } else {
-        PDH_FMT_LARGE
-    };
     let mut size = 0;
     let mut count = 0;
     // SAFETY: first query only requests the required size; names follow the array
-    // in the same caller-owned, aligned allocation. Never follow the name pointers.
+    // in the same caller-owned, aligned allocation.
     let rc =
         unsafe { PdhGetFormattedCounterArrayW(counter, format, &mut size, &mut count, null_mut()) };
-    if rc != PDH_MORE_DATA || size == 0 || size > 1024 * 1024 {
+    if rc != PDH_MORE_DATA || size == 0 || size > 4 * 1024 * 1024 {
         return None;
     }
     let len = (size as usize).div_ceil(size_of::<PDH_FMT_COUNTERVALUE_ITEM_W>());
@@ -132,25 +200,9 @@ fn sum(counter: PDH_HCOUNTER, percent: bool) -> Option<u64> {
         return None;
     }
     let samples = items.get(..count as usize)?;
-    if percent {
-        let mut total = None;
-        for item in samples {
-            if matches!(
-                item.FmtValue.CStatus,
-                PDH_CSTATUS_VALID_DATA | PDH_CSTATUS_NEW_DATA
-            ) {
-                // SAFETY: successful double-format sample, never dereference instance names.
-                let n = unsafe { item.FmtValue.Anonymous.doubleValue };
-                if n.is_finite() && n >= 0. {
-                    *total.get_or_insert(0.0_f64) += n;
-                }
-            }
-        }
-        return total.map(|v| v.round() as u64);
-    }
-    samples
-        .iter()
-        .try_fold(0u64, |sum, item| sum.checked_add(bytes(&item.FmtValue)?))
+    let base = items.as_ptr() as usize;
+    let end = base + (size as usize).min(size_of_val(items.as_slice()));
+    Some(read(samples, base + size_of_val(samples)..end))
 }
 
 pub(super) fn top_memory() -> Vec<(String, u64)> {
@@ -220,6 +272,41 @@ pub(super) fn top_memory() -> Vec<(String, u64)> {
     rows.sort_unstable_by_key(|v| std::cmp::Reverse(v.1));
     rows.truncate(5);
     rows
+}
+
+#[test]
+fn gpu_utilization_uses_busiest_matching_engine_not_the_machine_total() {
+    let busy = [(false, 80.), (true, 24.25), (true, 9.), (true, f64::NAN)];
+    assert_eq!(engine_usage(busy.into_iter()), (Some(100), Some(24.25)));
+    assert_eq!(engine_usage([(false, 55.)].into_iter()), (Some(55), None));
+    assert_eq!(engine_usage([(true, 0.)].into_iter()), (Some(0), Some(0.)));
+    assert_eq!(engine_usage([(true, -1.)].into_iter()), (None, None));
+}
+
+#[test]
+fn gpu_memory_matches_exact_pid_across_adapters_and_rejects_short_names() {
+    let mut names: Vec<u16> = "pid_12_luid_a\0pid_12_luid_b\0pid_123_luid_a\0"
+        .encode_utf16()
+        .collect();
+    let bounds = names.as_ptr_range();
+    let range = bounds.start as usize..bounds.end as usize;
+    let mut rows = [PDH_FMT_COUNTERVALUE_ITEM_W::default(); 3];
+    for (row, (offset, value)) in rows.iter_mut().zip([(0, 10), (14, 20), (28, 1000)]) {
+        row.szName = names[offset..].as_mut_ptr();
+        row.FmtValue.CStatus = PDH_CSTATUS_VALID_DATA;
+        row.FmtValue.Anonymous.largeValue = value;
+    }
+    let prefix = pid_prefix(12);
+    assert_eq!(sum_bytes(&rows, range.clone(), Some(&prefix)), Some(30));
+    assert_eq!(sum_bytes(&rows, range.clone(), Some(&pid_prefix(1))), None);
+    assert_eq!(sum_bytes(&rows, range.clone(), None), Some(1030));
+    assert!(!matches_pid(
+        &rows[0],
+        &(range.start..range.start + 4),
+        &prefix
+    ));
+    rows[1].FmtValue.CStatus = PDH_CSTATUS_INVALID_DATA;
+    assert_eq!(sum_bytes(&rows, range, Some(&prefix)), None);
 }
 
 #[test]

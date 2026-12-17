@@ -1,6 +1,6 @@
 //! The workbench has one status strip, independent of the selected project and dock.
 use super::palettes::mix;
-use crate::model::Tool;
+use crate::model::{Language, Tool};
 use crate::{
     session_history::{DailyReport, Sources, today_tokens},
     style::*,
@@ -22,21 +22,90 @@ pub(super) const RATES: [&str; 4] = [
     "M12 15V3 M6 9l6-6 6 6 M3 16v4h18v-4",
 ];
 
-#[derive(Clone)]
+#[derive(Default, Clone, Copy, PartialEq)]
+struct AppUsage {
+    ram_mib: Option<usize>,
+    gpu: super::integration::AppGpu,
+    terminals: usize,
+}
+
+impl AppUsage {
+    fn snapshot(ui: &Workspace) -> Self {
+        Self {
+            ram_mib: ui.preferences.stats.app_mib,
+            gpu: ui.preferences.stats.app_gpu,
+            terminals: ui.tabs.iter().filter(|t| t.live()).count(),
+        }
+    }
+}
+
 struct MemoryTip {
     p: Theme,
-    label: &'static str,
-    amount: String,
-    main: &'static str,
-    terminals: String,
-    excluded: &'static str,
-    hint: &'static str,
+    lang: Language,
+    usage: AppUsage,
+    _watch: Option<gpui::Subscription>,
 }
+
+impl MemoryTip {
+    fn new(
+        workspace: &gpui::WeakEntity<Workspace>,
+        p: Theme,
+        lang: Language,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut usage = AppUsage::default();
+        // The tooltip is a separate entity. Subscribe only while it is open;
+        // reuse the workspace sampler rather than running another timer.
+        let watch = workspace.upgrade().map(|view| {
+            usage = AppUsage::snapshot(view.read(cx));
+            cx.observe(&view, |tip, view, cx| {
+                let next = AppUsage::snapshot(view.read(cx));
+                if next != tip.usage {
+                    tip.usage = next;
+                    cx.notify();
+                }
+            })
+        });
+        Self {
+            p,
+            lang,
+            usage,
+            _watch: watch,
+        }
+    }
+}
+
+fn gpu_memory(bytes: Option<u64>) -> String {
+    bytes.map_or_else(
+        || "—".into(),
+        |n| format!("{:.2} MB", n as f64 / 1_048_576.),
+    )
+}
+
 impl gpui::Render for MemoryTip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let p = self.p;
+        let lang = self.lang;
+        let gpu = self.usage.gpu;
+        let amount = self
+            .usage
+            .ram_mib
+            .map_or_else(|| "—".into(), |n| format!("{n} MB"));
+        let busy = gpu
+            .busiest_percent
+            .map_or_else(|| "—".into(), |n| format!("{n:.2}%"));
+        let metric = |label: &'static str, value: String| {
+            row()
+                .gap(px(10.))
+                .child(text(label, 12., p.sub).flex_1())
+                .child(text(value, 12., p.text).whitespace_nowrap())
+        };
+        let hint = lang.t(
+            "GPU 按主进程最忙的引擎统计。点击仅修剪 FarDock 的物理工作集，不清理显存或终端进程。内存可能回升。",
+            "GPU shows the busiest engine for this process. Click to trim FarDock’s working set only. GPU memory and terminals are unaffected. RAM use may rise again.",
+        );
         col()
-            .w(px(284.))
+            .w(px(296.))
             .p(px(12.))
             .gap(px(6.))
             .rounded_lg()
@@ -50,21 +119,37 @@ impl gpui::Render for MemoryTip {
                     .mb(px(5.))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(icon(APP, 15., p.text))
-                    .child(text(self.label, 14., p.text).flex_1())
-                    .child(text(&self.amount, 14., p.text)),
+                    .child(text(lang.t("应用资源", "App resources"), 14., p.text).flex_1())
+                    .child(text(&amount, 14., p.text)),
             )
+            .child(metric(lang.t("主进程内存", "Main process RAM"), amount))
+            .child(metric(lang.t("GPU 使用率", "GPU utilization"), busy))
+            .child(metric(
+                lang.t("专用显存", "Dedicated GPU memory"),
+                gpu_memory(gpu.dedicated_bytes),
+            ))
+            .child(metric(
+                lang.t("共享 GPU 内存", "Shared GPU memory"),
+                gpu_memory(gpu.shared_bytes),
+            ))
             .child(
                 row()
-                    .child(text(self.main, 12., p.sub).flex_1())
-                    .child(text(&self.amount, 12., p.text)),
+                    .child(
+                        text(
+                            format!(
+                                "{} · {}",
+                                lang.t("运行中终端", "Live terminals"),
+                                self.usage.terminals
+                            ),
+                            12.,
+                            p.sub,
+                        )
+                        .flex_1(),
+                    )
+                    .child(text(lang.t("不计入、不清理", "Excluded"), 12., p.muted)),
             )
             .child(
-                row()
-                    .child(text(&self.terminals, 12., p.sub).flex_1())
-                    .child(text(self.excluded, 12., p.muted)),
-            )
-            .child(
-                text(self.hint, 12., p.sub)
+                text(hint, 12., p.sub)
                     .line_height(px(18.))
                     .pt(px(8.))
                     .border_t_1()
@@ -404,25 +489,18 @@ impl Workspace {
         row().h_full().child(
             item.id(("terminal-resource", id))
                 .when(id == 8 && cfg!(windows), |e| {
+                    let workspace = cx.weak_entity();
+                    let lang = self.lang();
                     e.cursor_pointer()
                         .rounded_md()
                         .px(px(5.))
                         .hover(move |s| s.bg(rgba((fg << 8) | 0x18)))
                         .on_click(cx.listener(|ui, _, _, cx| ui.trim_memory(cx)))
+                        .tooltip(move |_, cx| {
+                            cx.new(|cx| MemoryTip::new(&workspace, p, lang, cx)).into()
+                        })
                 })
-                .when(id==8 && cfg!(windows),|e|{
-                    let tip=MemoryTip{
-                        p,
-                        label,
-                        amount:display.to_string(),
-                        main:self.t("主进程","Main process"),
-                        terminals:format!("{} · {}",self.t("运行中终端","Live terminals"),self.tabs.iter().filter(|t|t.live()).count()),
-                        excluded:self.t("不计入、不清理","Excluded"),
-                        hint:self.t("点击优化：仅修剪 FarDock 主进程的物理工作集，不影响终端中运行的程序。内存可能随使用回升。","Click to trim only FarDock’s working set. Terminal processes are excluded. Memory may grow again."),
-                    };
-                    e.tooltip(move|_,cx|cx.new(|_|tip.clone()).into())
-                })
-                .when(id!=8 || !cfg!(windows),|e|e.tooltip(p.tip(title)))
+                .when(id != 8 || !cfg!(windows), |e| e.tooltip(p.tip(title)))
                 .child(text(display, 12., fg).whitespace_nowrap()),
         )
     }
@@ -561,6 +639,13 @@ impl Workspace {
             .child(left)
             .child(right)
     }
+}
+
+#[test]
+fn gpu_memory_distinguishes_unavailable_idle_and_allocated() {
+    assert_eq!(gpu_memory(None), "—");
+    assert_eq!(gpu_memory(Some(0)), "0.00 MB");
+    assert_eq!(gpu_memory(Some(1_572_864)), "1.50 MB");
 }
 
 #[test]

@@ -10,7 +10,7 @@ pub(crate) use routing::HeldEnter;
 use std::{ops::Range, path::Path};
 
 use crate::{
-    model::{Language, Panel, Tool},
+    model::{Panel, Tool},
     workspace::{Page, Workspace},
 };
 use alacritty_terminal::grid::Scroll;
@@ -100,16 +100,6 @@ impl Workspace {
         true
     }
 
-    pub fn toggle_language(&mut self, cx: &mut Context<Self>) {
-        self.prefs.appearance.general.auto_language = false;
-        self.prefs.lang = match self.lang() {
-            Language::Chinese => Language::English,
-            Language::English => Language::Chinese,
-        };
-        self.message = None;
-        self.save();
-        cx.notify();
-    }
     pub fn new_shell(&mut self, cx: &mut Context<Self>) {
         if self.prefs.last.is_none() {
             self.new_project(None, cx);
