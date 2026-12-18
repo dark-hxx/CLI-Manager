@@ -13,6 +13,7 @@ pub(super) struct Overview {
     pub status: S,
     pub items: Vec<(M, S)>,
     pub isolated: bool,
+    pub renamed: bool,
 }
 struct Isolation {
     path: PathBuf,
@@ -28,6 +29,7 @@ pub(crate) struct Review {
     pub(super) path: PathBuf,
     pub(super) distro: Option<String>,
     pub(super) action: Action,
+    pub(super) renamed: bool,
     pub(super) module: Option<M>,
     isolation: Option<Isolation>,
     before: Option<Zeroizing<Vec<u8>>>,
@@ -256,6 +258,7 @@ impl Review {
             path,
             distro,
             action,
+            renamed: false,
             before,
             after: Zeroizing::new(after),
             layout: Some(layout),
@@ -294,6 +297,7 @@ impl Review {
             status: summary,
             items: edit.items,
             isolated: false,
+            renamed: edit.renamed,
         };
         let mut isolation = None;
         if tool == Tool::Grok {
@@ -354,6 +358,7 @@ impl Review {
                 path,
                 distro,
                 action,
+                renamed: edit.renamed,
                 layout: None,
                 before,
                 after: Zeroizing::new(edit.after),
@@ -589,6 +594,45 @@ mod tests {
                 let repair = edit(&partial.after, false);
                 assert_eq!(repair.summary(), S::Partial);
                 assert_eq!(edit(&repair.after, false).summary(), S::Installed);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn renamed_hook_matches_only_previous_sibling_and_exact_templates() {
+        for tool in EXTRA {
+            let plan = |raw: &[u8], exe, module, remove| {
+                registration::plan(tool, raw, exe, Selection { module, remove })
+            };
+            let exe = "C:/My CLI/cli-manager.exe";
+            let old = plan(b"", "C:/My CLI/fardock.exe", None, false).unwrap();
+            let fresh = plan(b"", exe, None, false).unwrap();
+            let one = plan(&old.after, exe, Some(M::Start), false).unwrap();
+            assert!(one.renamed && one.summary() == S::Partial);
+            let rest = plan(&one.after, exe, None, false).unwrap();
+            assert!(rest.items.contains(&(M::Start, S::Installed)));
+            if tool != Tool::Pi {
+                assert!(rest.items.contains(&(M::Stop, S::Partial)));
+            }
+            let fixed = plan(&rest.after, exe, None, false).unwrap();
+            assert!(!fixed.renamed);
+            assert_eq!(fixed.summary(), S::Installed);
+            let expected = plan(&fresh.after, exe, None, false).unwrap();
+            assert_eq!(fixed.after, expected.after);
+            let removed = plan(&old.after, exe, None, true).unwrap();
+            assert_eq!(
+                plan(&removed.after, exe, None, false).unwrap().summary(),
+                S::Absent
+            );
+            let modified = std::str::from_utf8(&old.after).unwrap().replacen(
+                "fardock.exe",
+                "different.exe",
+                1,
+            );
+            for remove in [false, true] {
+                assert!(plan(&old.after, "C:/Other/cli-manager.exe", None, remove).is_none());
+                assert!(plan(modified.as_bytes(), exe, None, remove).is_none());
             }
         }
     }

@@ -1,5 +1,5 @@
 //! Inspect exact native registrations. Never infer ownership from an event name alone.
-use super::{HookModule as M, HookStatus as S, Tool};
+use super::{HookModule as M, HookStatus as S, Tool, previous_hook_program};
 use crate::subagents::setup::Fields;
 use serde_json::{Value, json, value::to_raw_value};
 use toml_edit::{ArrayOfTables, DocumentMut, Item, Table};
@@ -43,6 +43,7 @@ impl Selection {
 pub(super) struct Edit {
     pub items: Vec<(M, S)>,
     pub after: Vec<u8>,
+    pub renamed: bool,
 }
 impl Edit {
     pub fn summary(&self) -> S {
@@ -104,8 +105,10 @@ fn kimi(raw: &[u8], exe: &str, selection: Selection) -> Option<Edit> {
         doc["hooks"] = Item::ArrayOfTables(ArrayOfTables::new());
     }
     let list = doc["hooks"].as_array_of_tables_mut()?;
+    let previous = previous_hook_program(exe);
+    let mut outdated = vec![];
     let mut owned = vec![];
-    for (index, row) in list.iter().enumerate() {
+    for (index, row) in list.iter_mut().enumerate() {
         let cmd = row.get("command")?.as_str()?;
         let event = row.get("event")?.as_str()?;
         if !cmd.contains("--subagent-hook kimi ") {
@@ -115,15 +118,27 @@ fn kimi(raw: &[u8], exe: &str, selection: Selection) -> Option<Edit> {
         if owned.iter().any(|&(_, name, _)| name == native)
             || row.len() != 3
             || row.get("timeout")?.as_integer() != Some(5)
-            || cmd != command(exe, "kimi", native)
         {
             return None;
+        }
+        let wanted = command(exe, "kimi", native);
+        if cmd != wanted {
+            if cmd != command(previous.as_deref()?, "kimi", native) {
+                return None;
+            }
+            outdated.push(module);
+            if selection.includes(module) && !selection.remove {
+                row["command"] = toml_edit::value(wanted);
+            }
         }
         owned.push((index, native, module));
     }
     let items = STANDARD
         .iter()
         .map(|&m| {
+            if outdated.contains(&m) {
+                return (m, S::Partial);
+            }
             let count = owned.iter().filter(|v| v.2 == m).count();
             (m, state(count, KIMI.iter().filter(|v| v.1 == m).count()))
         })
@@ -153,7 +168,11 @@ fn kimi(raw: &[u8], exe: &str, selection: Selection) -> Option<Edit> {
     if after.is_empty() {
         after.push(b'\n');
     }
-    Some(Edit { items, after })
+    Some(Edit {
+        items,
+        after,
+        renamed: outdated.into_iter().any(|m| selection.includes(m)),
+    })
 }
 
 fn antigravity(raw: &[u8], exe: &str, selection: Selection) -> Option<Edit> {
@@ -174,23 +193,39 @@ fn antigravity(raw: &[u8], exe: &str, selection: Selection) -> Option<Edit> {
     };
     let mut handlers = json!({});
     let mut items = Vec::new();
+    let previous = previous_hook_program(exe);
+    let mut renamed = false;
     for (m, event) in [
         (M::Start, "SessionStart"),
         (M::Running, "PreInvocation"),
         (M::Stop, "Stop"),
     ] {
-        let wanted = json!([{"type":"command","command":command(exe,"agy",event),"timeout":5}]);
-        let present = if let Some(line) = group.remove(event) {
-            let [handler] = serde_json::from_str::<[Fields; 1]>(line.get()).ok()?;
-            if handler.0.len() != 3 || serde_json::from_str::<Value>(line.get()).ok()? != wanted {
+        let handler = |program| json!([{"type":"command","command":command(program,"agy",event),"timeout":5}]);
+        let mut wanted = handler(exe);
+        let status = if let Some(line) = group.remove(event) {
+            let [fields] = serde_json::from_str::<[Fields; 1]>(line.get()).ok()?;
+            if fields.0.len() != 3 {
                 return None;
             }
-            true
+            let existing = serde_json::from_str::<Value>(line.get()).ok()?;
+            if existing == wanted {
+                S::Installed
+            } else {
+                if existing != handler(previous.as_deref()?) {
+                    return None;
+                }
+                if selection.includes(m) {
+                    renamed = true;
+                } else {
+                    wanted = existing;
+                }
+                S::Partial
+            }
         } else {
-            false
+            S::Absent
         };
-        items.push((m, state(usize::from(present), 1)));
-        if selection.keep(m, present) {
+        items.push((m, status));
+        if selection.keep(m, status != S::Absent) {
             handlers[event] = wanted;
         }
     }
@@ -208,7 +243,11 @@ fn antigravity(raw: &[u8], exe: &str, selection: Selection) -> Option<Edit> {
         after.extend_from_slice(b"\xef\xbb\xbf");
     }
     serde_json::to_writer_pretty(&mut after, &root).ok()?;
-    Some(Edit { items, after })
+    Some(Edit {
+        items,
+        after,
+        renamed,
+    })
 }
 
 const GROK: &[(M, &str, &str, &str)] = &[
@@ -247,17 +286,23 @@ fn grok(raw: &[u8], exe: &str, selection: Selection) -> Option<Edit> {
             return None;
         }
         let raw_hooks = root.get("hooks")?.get();
-        serde_json::from_str::<Fields>(raw_hooks).ok()?;
+        for groups in serde_json::from_str::<Fields>(raw_hooks).ok()?.0.values() {
+            for group in serde_json::from_str::<Vec<Fields>>(groups.get()).ok()? {
+                serde_json::from_str::<[Fields; 1]>(group.0.get("hooks")?.get()).ok()?;
+            }
+        }
         serde_json::from_str::<Value>(raw_hooks).ok()?
     };
-    // Only entries generated by this executable may be rewritten in our dedicated file.
+    let previous = previous_hook_program(exe);
+    let mut renamed = false;
     let mut items = vec![];
     let mut output = json!({});
     for &module in STANDARD {
         let mut found = 0;
         let mut expected = 0;
+        let mut outdated = false;
         for &(_, key, event, matcher) in GROK.iter().filter(|v| v.0 == module) {
-            let wanted = grok_handler(exe, event, matcher);
+            let mut wanted = grok_handler(exe, event, matcher);
             let mut present = false;
             if let Some(existing) = hooks.get_mut(key) {
                 let entries = existing.as_array_mut()?;
@@ -265,6 +310,16 @@ fn grok(raw: &[u8], exe: &str, selection: Selection) -> Option<Edit> {
                     entries.remove(idx);
                     found += 1;
                     present = true;
+                } else if let Some(prior) = &previous {
+                    let old = grok_handler(prior, event, matcher);
+                    if let Some(idx) = entries.iter().position(|v| v == &old) {
+                        entries.remove(idx);
+                        outdated = true;
+                        present = true;
+                        if !selection.includes(module) {
+                            wanted = old;
+                        }
+                    }
                 }
             }
             expected += 1;
@@ -284,15 +339,24 @@ fn grok(raw: &[u8], exe: &str, selection: Selection) -> Option<Edit> {
                 if let Some(entries) = hooks.get_mut(legacy) {
                     let list = entries.as_array_mut()?;
                     let old = grok_handler(exe, legacy, "");
-                    if let Some(i) = list.iter().position(|v| v == &old) {
-                        list.remove(i);
+                    let prior = previous.as_ref().map(|p| grok_handler(p, legacy, ""));
+                    if let Some(i) = list
+                        .iter()
+                        .position(|v| v == &old || Some(v) == prior.as_ref())
+                    {
+                        let entry = list.remove(i);
+                        outdated |= entry != old;
                         status = S::Partial;
                         if !selection.includes(module) {
-                            output[legacy] = json!([old]);
+                            output[legacy] = json!([entry]);
                         }
                     }
                 }
             }
+        }
+        if outdated {
+            status = S::Partial;
+            renamed |= selection.includes(module);
         }
         items.push((module, status));
     }
@@ -307,7 +371,11 @@ fn grok(raw: &[u8], exe: &str, selection: Selection) -> Option<Edit> {
     } else {
         serde_json::to_vec_pretty(&json!({"hooks":output})).ok()?
     };
-    Some(Edit { items, after })
+    Some(Edit {
+        items,
+        after,
+        renamed,
+    })
 }
 
 pub(super) fn grok_isolation(raw: &[u8]) -> Option<(bool, Vec<u8>)> {
@@ -336,30 +404,44 @@ pub(super) fn grok_isolation(raw: &[u8]) -> Option<(bool, Vec<u8>)> {
 fn pi(raw: &[u8], exe: &str, selection: Selection) -> Option<Edit> {
     const EMPTY: &str = "export default function () {}\n";
     let literal = serde_json::to_string(exe).ok()?;
-    let source = |mask: u8| {
+    let source = |mask: u8, binary: &str| {
         if mask == 0 {
             EMPTY.to_string()
         } else {
             include_str!("pi.ts")
                 .replace("__MASK__", &mask.to_string())
-                .replace("__BINARY__", &literal)
+                .replace("__BINARY__", binary)
         }
     };
-    let legacy = include_str!("pi_legacy.ts").replace("__BINARY__", &literal);
-    let old = raw == legacy.as_bytes();
-    let mut mask = if old {
-        7
-    } else if raw.is_empty() {
-        0
+    let inspect = |binary: &str| {
+        if raw
+            == include_str!("pi_legacy.ts")
+                .replace("__BINARY__", binary)
+                .as_bytes()
+        {
+            Some((7, true))
+        } else {
+            (0..8)
+                .find(|&m| source(m, binary).as_bytes() == raw)
+                .map(|m| (m, false))
+        }
+    };
+    // Pi stores all events in one generated extension with one executable.
+    let mut prior = None;
+    let (mut mask, old) = if raw.is_empty() {
+        (0, false)
+    } else if let Some(current) = inspect(&literal) {
+        current
     } else {
-        (0..8).find(|&m| source(m).as_bytes() == raw)?
+        prior = Some(serde_json::to_string(&previous_hook_program(exe)?).ok()?);
+        inspect(prior.as_deref()?)?
     };
     let mut items = vec![];
     for (index, &module) in PI.iter().enumerate() {
         let flag = 1 << index;
         items.push((
             module,
-            if old && module == M::Stop {
+            if (old && module == M::Stop) || (prior.is_some() && mask & flag != 0) {
                 S::Partial
             } else {
                 state(usize::from(mask & flag != 0), 1)
@@ -375,6 +457,15 @@ fn pi(raw: &[u8], exe: &str, selection: Selection) -> Option<Edit> {
     }
     Some(Edit {
         items,
-        after: source(mask).into_bytes(),
+        renamed: prior.is_some(),
+        after: source(
+            mask,
+            if selection.remove {
+                prior.as_deref().unwrap_or(&literal)
+            } else {
+                &literal
+            },
+        )
+        .into_bytes(),
     })
 }

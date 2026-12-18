@@ -2,6 +2,7 @@
 
 ## 1.5.4 · 2026-12-18 · 跨平台开发分支（未发布）
 
+- Windows 修复程序改名后旧版 Hook 被判为配置冲突的问题。六种 CLI 可在原安装目录确认迁移标准回调，保留其他应用的命令，不继承旧命令的审核结果。
 - 引入按系统选择的平台模块。Windows 保留安装目录数据；macOS 使用独立的 Application Support 目录、系统首选语言和原生默认字体。
 - Git 跳过项目内程序和指向项目内部的链接，macOS 补查 Homebrew 与系统路径。新增 Windows / Apple Silicon 原生构建与定向测试工作流。Mac 实测状态见[验证](verification.md#跨平台适配)。
 - macOS 接入 Unix PTY、系统 OpenSSH 与独立参数启动，新增 Zsh、Bash、Fish、Sh 选项。代理按项目覆盖大小写环境变量；凭据使用钥匙串中的本机密钥保护，不转换 Windows DPAPI 数据。

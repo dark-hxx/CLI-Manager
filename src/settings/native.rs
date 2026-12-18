@@ -18,6 +18,18 @@ use std::path::PathBuf;
 
 pub(crate) const EXTRA: [Tool; 4] = [Tool::Kimi, Tool::Pi, Tool::Grok, Tool::Agy];
 
+// Derive the only supported rename from the running program, never from a command
+// in a user file. Preserve the exact separator used by Windows or wslpath.
+pub(crate) fn previous_hook_program(exe: &str) -> Option<String> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let dir = exe.strip_suffix("cli-manager.exe")?;
+    (dir.ends_with(['/', '\\'])
+        && (exe.starts_with('/') || std::path::Path::new(exe).is_absolute()))
+    .then(|| format!("{dir}fardock.exe"))
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) enum Profile {
     Claude(ClaudeStatus),
@@ -580,6 +592,15 @@ impl Review {
             details.push_str(ui.extra_module_name(m));
         }
         details.push_str(&format!("\n{}\n", self.path.display()));
+        if self.renamed {
+            details.push_str(if self.action == Action::Remove {
+                ui.t("包括同目录旧版 fardock.exe 的回调。\n", "Includes callbacks to the previous fardock.exe in this folder.\n")
+            } else if self.tool == Tool::Pi {
+                ui.t("Pi 扩展中的所有事件将一同改用 cli-manager.exe。\n", "All events in the Pi extension will use cli-manager.exe.\n")
+            } else {
+                ui.t("将选中的同目录旧版 fardock.exe 回调迁至 cli-manager.exe。\n", "Switch selected callbacks from fardock.exe in this folder to cli-manager.exe.\n")
+            });
+        }
         if self.tool == Tool::Grok && self.action != Action::Remove {
             details.push_str(ui.t("同时在 config.toml 关闭 Claude 和 Cursor 兼容 Hook。卸载保留隔离设置。\n","Also disables Claude and Cursor compatibility hooks in config.toml. Removal keeps isolation.\n"));
         }

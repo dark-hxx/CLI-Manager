@@ -262,7 +262,9 @@ impl Workspace {
                 self.t("写入 hooks/fardock.json，并将 config.toml 的 compat.claude.hooks 与 compat.cursor.hooks 设为 false，卸载保留这两项。","Installs hooks/fardock.json. Sets compat.claude.hooks and compat.cursor.hooks to false in config.toml. Removal preserves isolation."),
                 self.t("仅管理用户级 hooks.json 中的 fardock-antigravity 回调。保留其他应用配置；遇到同名冲突不覆盖。","Only manages the fardock-antigravity group in user-level hooks.json. Other applications and conflicting entries are protected.")
             ][i];
-        let install = if agy {
+        let install = if info.is_some_and(|v| v.renamed) {
+            self.t("修复旧版 Hook", "Repair legacy hooks")
+        } else if agy {
             self.t("安装或补全回调", "Install or repair callbacks")
         } else {
             self.t("安装 Hook", "Install hooks")

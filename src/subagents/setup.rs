@@ -36,6 +36,7 @@ pub(crate) struct Plan {
     remove: bool,
     module: Option<M>,
     changes: Vec<FileChange>,
+    renamed: bool,
 }
 pub(super) struct Report {
     pub status: S,
@@ -45,6 +46,7 @@ pub(super) struct Report {
     pub trusted: bool,
     pub scope: Option<PathBuf>,
     pub override_feature: bool,
+    pub renamed: bool,
 }
 
 // 只解开需要改动的两层对象，保留其余 JSON 值（包括精度、嵌套顺序）。重复键拒绝覆写。
@@ -311,6 +313,7 @@ impl Plan {
             trusted: result.trusted,
             scope,
             override_feature,
+            renamed: result.renamed,
         };
         Ok((
             report,
@@ -320,6 +323,7 @@ impl Plan {
                 module,
                 remove,
                 changes,
+                renamed: result.renamed,
             },
         ))
     }
@@ -367,8 +371,18 @@ impl Plan {
         Ok(self.remove)
     }
     pub(crate) fn description(&self, ui: &Workspace) -> (&'static str, String, &'static str) {
-        let title = if self.remove {
+        let title = if self.remove && self.renamed {
+            ui.t(
+                "移除 Hook（含同目录旧版 fardock.exe）？",
+                "Remove hooks including the previous fardock.exe?",
+            )
+        } else if self.remove {
             ui.t("移除 Hook？", "Remove hooks?")
+        } else if self.renamed {
+            ui.t(
+                "将旧版 Hook 迁至 cli-manager.exe？",
+                "Migrate old hooks to cli-manager.exe?",
+            )
         } else {
             ui.t("安装或补全 Hook？", "Install or repair hooks?")
         };
@@ -443,6 +457,7 @@ impl Report {
             trusted: false,
             scope: None,
             override_feature: false,
+            renamed: false,
         }
     }
 }

@@ -26,6 +26,7 @@ pub(super) struct Analysis {
     pub items: [(M, S); 6],
     pub managed: bool,
     pub trusted: bool,
+    pub renamed: bool,
     pub after: Zeroizing<Vec<u8>>,
 }
 
@@ -33,6 +34,7 @@ struct Rule {
     module: M,
     event: &'static str,
     group: Value,
+    previous: Option<Value>,
     count: usize,
 }
 fn group(exe: &Path, source: &str) -> Result<Value, Issue> {
@@ -52,20 +54,25 @@ fn group(exe: &Path, source: &str) -> Result<Value, Issue> {
     Ok(json!({"hooks":[{"type":"command","command":command,"timeout":5}]}))
 }
 
-fn rules(tool: Tool, exe: &Path) -> Result<Vec<Rule>, Issue> {
+fn rules(tool: Tool, exe: &Path, previous: Option<&Path>) -> Result<Vec<Rule>, Issue> {
     use M::*;
     let claude = tool == Tool::Claude;
-    let template = group(exe, if claude { " claude" } else { " codex" })?;
+    let source = if claude { " claude" } else { " codex" };
+    let template = group(exe, source)?;
+    let prior = previous.map(|path| group(path, source)).transpose()?;
     let mut out = vec![];
     let mut add = |module, event, matcher: &str| {
-        let mut group = template.clone();
-        if !matcher.is_empty() {
-            group["matcher"] = json!(matcher);
-        }
+        let with_matcher = |mut value: Value| {
+            if !matcher.is_empty() {
+                value["matcher"] = json!(matcher);
+            }
+            value
+        };
         out.push(Rule {
             module,
             event,
-            group,
+            group: with_matcher(template.clone()),
+            previous: prior.clone().map(with_matcher),
             count: 0,
         });
     };
@@ -138,8 +145,14 @@ pub(super) fn analyze(
     only: Option<M>,
     remove: bool,
 ) -> Result<Analysis, Issue> {
-    let mut rules = rules(tool, exe)?;
+    let prior = exe
+        .to_str()
+        .and_then(crate::settings::native::previous_hook_program);
+    let prior = prior.as_deref().map(Path::new);
+    let mut rules = rules(tool, exe, prior)?;
     let old = group(exe, "")?;
+    let prior_old = prior.map(|path| group(path, "")).transpose()?;
+    let mut renamed = false;
     let mut doc =
         serde_json::from_slice::<Fields>(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))
             .map_err(|_| Issue::Format)?
@@ -180,7 +193,7 @@ pub(super) fn analyze(
             let entry: Value = serde_json::from_str(raw.get()).map_err(|_| Issue::Format)?;
             let commands = entry["hooks"].as_array().ok_or(Issue::Format)?;
             if !entry.to_string().contains("--subagent-hook") {
-                keep.push(raw);
+                keep.push(raw.to_owned());
                 continue;
             }
             // 不允许利用重复键把用户自有组误判为托管组。
@@ -190,19 +203,27 @@ pub(super) fn analyze(
             if commands.len() != 1 {
                 return Err(Issue::Changed);
             }
-            if let Some(rule) = rules
-                .iter_mut()
-                .find(|r| r.event == event && r.group == entry)
-            {
+            if let Some(rule) = rules.iter_mut().find(|r| {
+                r.event == event && (r.group == entry || r.previous.as_ref() == Some(&entry))
+            }) {
                 managed = true;
                 rule.count += 1;
-                all_trusted &= trusted(config, path, event, idx, &entry);
+                let legacy = rule.group != entry;
+                if legacy {
+                    renamed |= selected(rule.module);
+                    outdated.push(rule.module);
+                }
+                all_trusted &= !legacy && trusted(config, path, event, idx, &entry);
                 if selected(rule.module) && (remove || rule.count > 1) {
                     changed = true;
+                } else if selected(rule.module) && legacy {
+                    // 不把第三方命令挪到别的索引：Codex 按事件和序号保存审核记录。
+                    keep.push(to_raw_value(&rule.group).map_err(|_| Issue::Format)?);
+                    changed = true;
                 } else {
-                    keep.push(raw)
+                    keep.push(raw.to_owned())
                 }
-            } else if entry == old {
+            } else if entry == old || prior_old.as_ref() == Some(&entry) {
                 let module = match event {
                     "SessionStart" => M::Start,
                     "UserPromptSubmit" => M::Running,
@@ -215,25 +236,25 @@ pub(super) fn analyze(
                 outdated.push(module);
                 all_trusted = false;
                 if selected(module) {
+                    renamed |= entry != old;
                     changed = true;
                 } else {
-                    keep.push(raw)
+                    keep.push(raw.to_owned())
                 }
             } else {
                 return Err(Issue::Changed);
             }
         }
-        let mut append = Vec::new();
         if !remove {
             for rule in rules
                 .iter()
                 .filter(|r| r.event == event && r.count == 0 && selected(r.module))
             {
-                append.push(to_raw_value(&rule.group).map_err(|_| Issue::Format)?);
+                keep.push(to_raw_value(&rule.group).map_err(|_| Issue::Format)?);
+                changed = true;
             }
         }
-        if changed || !append.is_empty() {
-            keep.extend(append.iter().map(|v| v.as_ref()));
+        if changed {
             if keep.is_empty() {
                 hooks.remove(event);
             } else {
@@ -279,6 +300,7 @@ pub(super) fn analyze(
     Ok(Analysis {
         items,
         managed,
+        renamed,
         trusted: managed && all_trusted,
         after,
     })
@@ -355,4 +377,64 @@ fn legacy_upgrade_only_changes_the_selected_module() {
         group(&exe, " claude").unwrap()
     );
     assert!(after["hooks"].get("Notification").is_none());
+}
+
+#[cfg(windows)]
+#[test]
+fn renamed_hook_repair_preserves_other_commands_and_review_indices() {
+    let cfg = toml::from_str("[features]\nhooks = true").unwrap();
+    for tool in [Tool::Codex, Tool::Claude] {
+        for folder in [r"C:\My Tools\CLI", "/mnt/c/My Tools/CLI"] {
+            let sep = if folder.starts_with('/') { "/" } else { "\\" };
+            let old = format!("{folder}{sep}fardock.exe");
+            let current = format!("{folder}{sep}cli-manager.exe");
+            let inspect = |exe: &str, raw: &[u8], module, remove| {
+                analyze(
+                    tool,
+                    Path::new(exe),
+                    Path::new("hooks.json"),
+                    raw,
+                    &cfg,
+                    module,
+                    remove,
+                )
+            };
+            let installed = inspect(&old, b"{}", None, false).unwrap();
+            let mut doc: Value = serde_json::from_slice(&installed.after).unwrap();
+            let other = json!({"hooks":[{"command":"other __hook --event Stop","type":"command"}]});
+            doc["hooks"]["Stop"]
+                .as_array_mut()
+                .unwrap()
+                .push(other.clone());
+            let raw = serde_json::to_vec(&doc).unwrap();
+            let partial = inspect(&current, &raw, Some(M::Stop), false).unwrap();
+            assert!(partial.renamed && !partial.trusted);
+            let one: Value = serde_json::from_slice(&partial.after).unwrap();
+            assert_eq!(one["hooks"]["Stop"][1], other);
+            assert_eq!(one["hooks"]["SessionStart"], doc["hooks"]["SessionStart"]);
+            let repair = inspect(&current, &partial.after, None, false).unwrap();
+            assert!(repair.items.contains(&(M::Stop, S::Installed)));
+            assert!(repair.items.contains(&(M::Start, S::Partial)));
+            let done = inspect(&current, &repair.after, None, false).unwrap();
+            assert!(!done.renamed && !done.trusted);
+            assert!(done.items.iter().all(|(_, status)| *status == S::Installed));
+            assert_eq!(done.after, repair.after);
+            let removed = inspect(&current, &raw, None, true).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&removed.after).unwrap(),
+                json!({"hooks":{"Stop":[other]}})
+            );
+            assert!(matches!(
+                inspect(r"C:\Other\cli-manager.exe", &raw, None, false),
+                Err(Issue::Changed)
+            ));
+            doc["hooks"]["Stop"][0]["hooks"][0]["timeout"] = json!(8);
+            for remove in [false, true] {
+                assert!(matches!(
+                    inspect(&current, &serde_json::to_vec(&doc).unwrap(), None, remove),
+                    Err(Issue::Changed)
+                ));
+            }
+        }
+    }
 }

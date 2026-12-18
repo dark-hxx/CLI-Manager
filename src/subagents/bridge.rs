@@ -664,6 +664,17 @@ impl Workspace {
         let fallback = super::hooks::modules(tool).map(|module| (module, status));
         let items = report.map_or(&fallback, |r| &r.items);
         let mut body = col().gap(px(12.)).flex_none();
+        let renamed = report.is_some_and(|r| r.renamed);
+        if renamed {
+            body = body.child(text(
+                self.t(
+                    "检测到同目录旧版 fardock.exe 的 Hook。确认修复后将改用 cli-manager.exe。",
+                    "Hooks still point to fardock.exe in this folder. Confirm repair to use cli-manager.exe.",
+                ),
+                12.,
+                p.accent,
+            ));
+        }
         if codex {
             let scope = report
                 .and_then(|r| r.scope.as_ref())
@@ -680,7 +691,7 @@ impl Workspace {
                     .tooltip(p.tip(label)),
             );
             if let Some(report) = report {
-                if report.managed {
+                if report.managed && !renamed {
                     let trust = if report.trusted {
                         self.t("已信任", "Trusted")
                     } else {
@@ -844,7 +855,11 @@ impl Workspace {
                         p.primary(("primary-hook-install", i))
                             .h(px(32.))
                             .text_size(px(13.))
-                            .child(self.t("安装 / 补全", "Install / repair"))
+                            .child(if renamed {
+                                self.t("修复旧版 Hook", "Repair legacy hooks")
+                            } else {
+                                self.t("安装 / 补全", "Install / repair")
+                            })
                             .when(!install, |b| b.opacity(0.45).cursor_default())
                             .when(install, |b| {
                                 b.on_click(cx.listener(move |ui, _, _, cx| {
