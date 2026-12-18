@@ -21,6 +21,7 @@ concurrency:
 
 jobs:
   desktop:
+    if: github.repository == 'GAMPA228/FarDock'
     strategy:
       fail-fast: false
       matrix:
@@ -31,9 +32,12 @@ jobs:
       CARGO_TERM_COLOR: always
       CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
       - name: Check Apple Silicon and Metal toolchain
         if: runner.os == 'macOS'
         run: |
@@ -48,7 +52,7 @@ jobs:
         run: cargo build --locked --bin cli-manager
       - name: Desktop platform, terminal, network, files and history
         run: >-
-          cargo test --workspace --locked --
+          python scripts/ci-tests.py
           platform:: git:: settings::general::tests::
           files:: online:: pricing::sync:: extensions::github::tests::
           session_history:: mac_local_path_allows_system_alias_but_not_user_links
@@ -77,7 +81,7 @@ jobs:
           security create-keychain -p "$password" "$CLI_MANAGER_TEST_KEYCHAIN"
           trap 'security delete-keychain "$CLI_MANAGER_TEST_KEYCHAIN"' EXIT
           security unlock-keychain -p "$password" "$CLI_MANAGER_TEST_KEYCHAIN"
-          cargo test --locked -- --ignored --test-threads=1 --skip fixture_child \
+          python scripts/ci-tests.py --ignored --test-threads=1 --skip fixture_child \
             proxy_auth_roundtrip_and_backup_redaction_for_all_scopes \
             provider::tests:: stored_model_discovery_uses_only_the_active_key_for_the_original_endpoint \
             title_post_uses_bound_provider_and_only_selected_input \
