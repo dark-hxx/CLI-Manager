@@ -46,6 +46,22 @@ fn codex_source(dir: &Path) -> io::Result<Source> {
     Ok(source)
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn mac_subagent_verifies_system_alias_and_rejects_linked_transcripts() -> io::Result<()> {
+    let tmp = tempfile::tempdir_in("/tmp")?;
+    let mut source = codex_source(tmp.path())?;
+    source.cwd = crate::platform::paths::physical(&source.cwd).unwrap();
+    verified_parent(&source)?;
+    let alias = tmp.path().join("alias");
+    fs::hard_link(&source.file, &alias)?;
+    assert!(verified_parent(&source).is_err());
+    fs::remove_file(&source.file)?;
+    std::os::unix::fs::symlink(alias, &source.file)?;
+    assert!(verified_parent(&source).is_err());
+    Ok(())
+}
+
 #[test]
 fn locate_requires_unique_filename_id_and_project() -> io::Result<()> {
     let root = tempfile::tempdir()?;

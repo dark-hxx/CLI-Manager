@@ -60,7 +60,7 @@ fn cancel_invalidates_the_download_but_keeps_the_source_editable() {
     assert!(dialog.back());
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn review_publish_reimport_and_project_copy_are_separate_steps() -> anyhow::Result<()> {
     use deploy::{Agent, Request, Source, Status};
@@ -193,7 +193,7 @@ fn review_publish_reimport_and_project_copy_are_separate_steps() -> anyhow::Resu
     Ok(())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn local_skill_confirmation_rechecks_the_whole_bundle_and_keeps_the_origin_unknown()
 -> anyhow::Result<()> {

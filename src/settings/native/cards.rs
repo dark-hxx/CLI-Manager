@@ -61,7 +61,9 @@ impl Workspace {
             return;
         }
         let input = value.trim().trim_matches('"');
-        if let Some(path) = input.strip_prefix(r"\\") {
+        if cfg!(windows)
+            && let Some(path) = input.strip_prefix(r"\\")
+        {
             let mut parts = path.splitn(3, '\\');
             if let (Some(host), Some(name), Some(tail)) = (parts.next(), parts.next(), parts.next())
                 && (host.eq_ignore_ascii_case("wsl.localhost") || host.eq_ignore_ascii_case("wsl$"))
@@ -105,10 +107,14 @@ impl Workspace {
             .is_some_and(|d| !crate::extensions::local_path(d))
         {
             self.show(
-                self.t(
-                    "请选择本机绝对路径或 WSL 用户默认目录",
-                    "Use an absolute local path or a WSL user default directory",
-                ),
+                if cfg!(windows) {
+                    self.t(
+                        "请选择本机绝对路径或 WSL 用户默认目录",
+                        "Use an absolute local path or a WSL user default directory",
+                    )
+                } else {
+                    self.t("请选择本机绝对路径", "Use an absolute local path")
+                },
                 cx,
             );
             return;
@@ -220,6 +226,23 @@ impl Workspace {
         if !prefs.extra_open[i] {
             return panel;
         }
+        if !cfg!(windows) && prefs.hook_wsl[i].is_some() {
+            return panel
+                .child(text(
+                    self.t(
+                        "此配置使用 WSL。切换到本机后才可管理 Hook。",
+                        "This configuration uses WSL. Switch to local to manage hooks.",
+                    ),
+                    12.,
+                    p.sub,
+                ))
+                .child(
+                    p.button(("extra-local", i), self.t("切换到本机", "Switch to local"))
+                        .on_click(
+                            cx.listener(move |ui, _, _, cx| ui.set_extra_distro(i, None, cx)),
+                        ),
+                );
+        }
         let file = self.native_path(tool, true).unwrap_or_default();
         let root = base(&file, tool).unwrap_or_else(|| std::path::Path::new(""));
         let info = state.state[i].as_ref().and_then(|v| v.as_ref().ok());
@@ -288,27 +311,30 @@ impl Workspace {
             )
         });
         let panel = panel
-            .when(!agy && prefs.hook_wsl[i].is_none(), |d| {
-                d.child(text(self.t("配置目录", "Configuration folder"), 12., p.sub))
-                    .child(
-                        row()
-                            .gap(px(7.))
-                            .child(self.hook_path_input(tool, &root.to_string_lossy(), p, cx))
-                            .child(
-                                p.button(("extra-dir", i), self.t("选择目录", "Browse"))
-                                    .on_click(
-                                        cx.listener(move |ui, _, _, cx| ui.pick_bridge_dir(i, cx)),
-                                    ),
-                            )
-                            .child(
-                                p.button(("extra-auto", i), self.t("恢复默认", "Reset"))
-                                    .on_click(cx.listener(move |ui, _, _, cx| {
-                                        ui.set_extra_hook_path(tool, String::new(), cx)
-                                    })),
-                            ),
-                    )
-            })
-            .when(agy || prefs.hook_wsl[i].is_some(), |d| {
+            .when(
+                (!agy || !cfg!(windows)) && prefs.hook_wsl[i].is_none(),
+                |d| {
+                    d.child(text(self.t("配置目录", "Configuration folder"), 12., p.sub))
+                        .child(
+                            row()
+                                .gap(px(7.))
+                                .child(self.hook_path_input(tool, &root.to_string_lossy(), p, cx))
+                                .child(
+                                    p.button(("extra-dir", i), self.t("选择目录", "Browse"))
+                                        .on_click(cx.listener(move |ui, _, _, cx| {
+                                            ui.pick_bridge_dir(i, cx)
+                                        })),
+                                )
+                                .child(
+                                    p.button(("extra-auto", i), self.t("恢复默认", "Reset"))
+                                        .on_click(cx.listener(move |ui, _, _, cx| {
+                                            ui.set_extra_hook_path(tool, String::new(), cx)
+                                        })),
+                                ),
+                        )
+                },
+            )
+            .when((agy && cfg!(windows)) || prefs.hook_wsl[i].is_some(), |d| {
                 d.child(self.bridge_environment(i, p, cx))
             });
         let panel = panel.child(
@@ -373,6 +399,9 @@ impl Workspace {
                             "配置格式异常或存在外部同名项，未覆盖。",
                             "Invalid config or conflicting registration. Nothing overwritten.",
                         ),
+                        _ if !cfg!(windows) => {
+                            self.t("请核对配置路径和访问权限。", "Check permissions and path.")
+                        }
                         _ => self.t(
                             "请核对配置路径和访问权限。WSL 需要 Python 3 和互操作支持。",
                             "Check permissions and path. WSL requires Python 3 and interop.",

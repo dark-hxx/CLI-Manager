@@ -149,7 +149,7 @@ fn codex(raw: &[u8], fields: &[(usize, bool)], remove: bool) -> Change {
 fn status(layout: &Profile, raw: &[u8], exe: &str, remove: bool) -> Change {
     match layout {
         Profile::Agy(v) => {
-            let cmd = format!("\"{exe}\" --agy-statusline {}", v.encode());
+            let cmd = format!("{} --agy-statusline {}", quoted_program(exe), v.encode());
             block(
                 raw,
                 "statusLine",
@@ -162,7 +162,11 @@ fn status(layout: &Profile, raw: &[u8], exe: &str, remove: bool) -> Change {
             let mut a = Appearance::default();
             a.claude_status.clone_from(v);
             a.claude_status.enabled = true;
-            let cmd = format!("\"{exe}\" --claude-statusline {}", a.claude_status_line()?);
+            let cmd = format!(
+                "{} --claude-statusline {}",
+                quoted_program(exe),
+                a.claude_status_line()?
+            );
             block(
                 raw,
                 "statusLine",
@@ -207,7 +211,18 @@ fn write(path: &Path, original: Option<&[u8]>, after: &[u8]) -> bool {
 }
 
 fn safe_exe(exe: &str) -> bool {
+    if cfg!(target_os = "macos") {
+        return Path::new(exe).is_absolute() && !exe.chars().any(char::is_control);
+    }
     crate::terminal::safe_argument(exe) && !exe.contains(['$', char::from(96)])
+}
+fn local_program(path: &Path) -> Option<String> {
+    let raw = path.to_str()?;
+    Some(if cfg!(windows) {
+        raw.replace('\\', "/")
+    } else {
+        raw.to_owned()
+    })
 }
 fn bytes(raw: &Option<Zeroizing<Vec<u8>>>) -> Option<&[u8]> {
     raw.as_ref().map(|v| v.as_slice())
@@ -225,10 +240,7 @@ impl Review {
         let (original, exe) = if let Some(name) = distro.as_deref() {
             wsl::read(name, wsl::target(tool)?, &exe)?
         } else {
-            (
-                inspect_cli_config(&path).ok()?,
-                exe.to_str()?.replace('\\', "/"),
-            )
+            (inspect_cli_config(&path).ok()?, local_program(&exe)?)
         };
         if !safe_exe(&exe) || original.as_ref().is_some_and(Vec::is_empty) && tool != Tool::Codex {
             return None;
@@ -265,7 +277,7 @@ impl Review {
         } else {
             (
                 local_snapshot(&path, managed_parent(tool, &path))?,
-                binary.to_str().ok_or(S::Error)?.replace('\\', "/"),
+                local_program(&binary).ok_or(S::Error)?,
             )
         };
         if !safe_exe(&exe) {
@@ -368,13 +380,22 @@ impl Review {
             let Ok(lock) = crate::extensions::lock_cli_directory(root) else {
                 return false;
             };
-            _held = Some(lock);
-            if original.is_none()
-                && matches!(parent.try_exists(), Ok(false))
-                && std::fs::create_dir(parent).is_err()
-            {
-                return false;
+            if original.is_none() && matches!(parent.try_exists(), Ok(false)) {
+                #[cfg(target_os = "macos")]
+                {
+                    let (Some(dir), Some(name)) = (lock.last(), parent.file_name()) else {
+                        return false;
+                    };
+                    if crate::platform::extensions::create_directory_at(dir, name).is_err() {
+                        return false;
+                    }
+                }
+                #[cfg(not(target_os = "macos"))]
+                if std::fs::create_dir(parent).is_err() {
+                    return false;
+                }
             }
+            _held = Some(lock);
         }
         if let Some(iso) = self.isolation {
             // Check both snapshots before applying. Write isolation first: if the JSON write
@@ -422,6 +443,51 @@ impl Review {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_native_hooks_use_literal_arguments_and_protect_foreign_entries() -> anyhow::Result<()> {
+        let root = tempfile::tempdir_in("/tmp")?;
+        let binary = "/Applications/Manager's $HOME \u{60}dir\u{60}/cli-manager";
+        assert!(safe_exe(binary));
+        assert!(!safe_exe("relative"));
+        assert!(!safe_exe("/bad\npath"));
+        assert_eq!(shlex::split(&quoted_program(binary)).unwrap(), [binary]);
+        for (tool, relative) in EXTRA.into_iter().zip([
+            "config.toml",
+            "extensions/fardock.ts",
+            "hooks/fardock.json",
+            "config/hooks.json",
+        ]) {
+            let base = root.path().join(tool.command());
+            std::fs::create_dir(&base)?;
+            let path = base.join(relative);
+            let inspect = |remove| {
+                Review::hook(
+                    tool,
+                    path.clone(),
+                    None,
+                    Selection {
+                        module: None,
+                        remove,
+                    },
+                )
+                .unwrap()
+            };
+            let (first, plan) = inspect(false);
+            assert_eq!(first.status, S::Absent);
+            assert!(!path.exists());
+            assert!(plan.apply());
+            assert_eq!(inspect(false).0.status, S::Installed);
+            let (_, plan) = inspect(true);
+            assert!(plan.apply());
+            assert_eq!(inspect(false).0.status, S::Absent);
+            let (_, plan) = inspect(false);
+            std::fs::write(&path, "changed")?;
+            assert!(!plan.apply());
+            assert_eq!(std::fs::read(&path)?, b"changed");
+        }
+        Ok(())
+    }
     #[test]
     fn preview_cancel_changed_file_and_apply_are_isolated() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;

@@ -4,10 +4,11 @@ use super::{
 };
 use crate::extensions::records::{Installation, Origin, metadata};
 use deploy::Issue;
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+#[cfg(not(target_os = "macos"))]
+use std::fs;
+use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
+use {crate::platform::extensions as mac, std::fs::File};
 
 /// 预览阶段只计算目录，不创建文件。额外的 CLI 投放和入库是两次独立的发布。
 pub(super) struct Plan {
@@ -16,6 +17,10 @@ pub(super) struct Plan {
     pub library: PathBuf,
     pub target: Option<(Tool, PathBuf)>,
     pub bundles: Vec<Bundle>,
+    #[cfg(target_os = "macos")]
+    root_guard: Vec<File>,
+    #[cfg(target_os = "macos")]
+    target_guard: Vec<File>,
 }
 
 pub(super) struct Report {
@@ -61,6 +66,8 @@ impl Plan {
         library: &Library,
         lang: Language,
     ) -> Result<Self, String> {
+        #[cfg(target_os = "macos")]
+        let mut target_guard = Vec::new();
         if let Some((cli, home)) = &target {
             if !matches!(cli, Tool::Codex | Tool::Claude)
                 || bundles
@@ -71,12 +78,16 @@ impl Plan {
                     .t("CLI 目标路径无效", "Invalid CLI destination")
                     .to_owned());
             }
-            deploy::lock_root(home, false).map_err(|_| {
+            let _guard = deploy::lock_root(home, false).map_err(|_| {
                 lang.t(
                     "CLI Home 不可用，请检查目标目录，或选择仅入本地库",
                     "CLI Home unavailable. Check the destination or choose library only.",
                 )
             })?;
+            #[cfg(target_os = "macos")]
+            {
+                target_guard = _guard;
+            }
         }
         let library_dir = root
             .join("skills")
@@ -96,6 +107,10 @@ impl Plan {
         })?;
         Ok(Self {
             root: root.to_owned(),
+            #[cfg(target_os = "macos")]
+            root_guard: deploy::lock_root(root, false).map_err(|e| failure(e, lang).to_owned())?,
+            #[cfg(target_os = "macos")]
+            target_guard,
             github: Some((preview.repo.clone(), preview.commit.clone())),
             library: library_dir,
             target,
@@ -105,7 +120,7 @@ impl Plan {
 
     pub fn local(dir: &Path, cli: Tool, home: PathBuf) -> Result<Self, Issue> {
         let _held = deploy::lock_root(dir, false)?;
-        deploy::lock_root(&home, false)?;
+        let _target = deploy::lock_root(&home, false)?;
         let name = dir
             .file_name()
             .and_then(|s| s.to_str())
@@ -139,6 +154,10 @@ impl Plan {
         }
         Ok(Self {
             root: dir.to_owned(),
+            #[cfg(target_os = "macos")]
+            root_guard: _held,
+            #[cfg(target_os = "macos")]
+            target_guard: _target,
             github: None,
             library: dir.parent().ok_or(Issue::Unsafe)?.to_owned(),
             target: Some((cli, home)),
@@ -161,7 +180,13 @@ impl Plan {
             let path = self.library.join(&bundle.name);
             let mut message = String::new();
             let origin = if let Some((repo, commit)) = &self.github {
-                match publish_one(&self.root, &path, bundle) {
+                match publish_one(
+                    &self.root,
+                    &path,
+                    bundle,
+                    #[cfg(target_os = "macos")]
+                    &self.root_guard,
+                ) {
                     Ok(changed) => message.push_str(if changed {
                         lang.t("已入库", "Added")
                     } else {
@@ -192,6 +217,10 @@ impl Plan {
             } else {
                 // A local reference can change after review. Publish only the reviewed bytes.
                 let unchanged = deploy::lock_root(&self.root, false).is_ok_and(|_held| {
+                    #[cfg(target_os = "macos")]
+                    if deploy::verify_parents(&self.root_guard, &_held).is_err() {
+                        return false;
+                    }
                     deploy::tree(&self.root).is_ok_and(|current| current == bundle.files)
                 });
                 if !unchanged {
@@ -210,7 +239,13 @@ impl Plan {
             let mut ok = true;
             let install = self.target.as_ref().map(|(cli, home)| {
                 let dest = home.join("skills").join(&bundle.name);
-                let outcome = publish_one(home, &dest, bundle);
+                let outcome = publish_one(
+                    home,
+                    &dest,
+                    bundle,
+                    #[cfg(target_os = "macos")]
+                    &self.target_guard,
+                );
                 ok = outcome.is_ok();
                 if !message.is_empty() {
                     message.push_str(" · ");
@@ -256,7 +291,12 @@ pub(super) fn failure(issue: Issue, lang: Language) -> &'static str {
 
 // 仅将已校验的内容写入同卷临时目录；Windows 目录重命名不能覆盖既有目录。
 // 固定祖先句柄直至发布结束；同一提交重试按文件内容判断，不信任旧标记。
-fn publish_one(root: &Path, dest: &Path, bundle: &Bundle) -> Result<bool, Issue> {
+fn publish_one(
+    root: &Path,
+    dest: &Path,
+    bundle: &Bundle,
+    #[cfg(target_os = "macos")] preview: &[File],
+) -> Result<bool, Issue> {
     if !deploy::allowed(&bundle.name)
         || bundle.name.starts_with('.')
         || dest.file_name().and_then(|s| s.to_str()) != Some(&bundle.name)
@@ -265,6 +305,8 @@ fn publish_one(root: &Path, dest: &Path, bundle: &Bundle) -> Result<bool, Issue>
     }
     let parent = dest.parent().ok_or(Issue::Unsafe)?;
     let mut held = deploy::lock_root(root, false)?;
+    #[cfg(target_os = "macos")]
+    deploy::verify_parents(preview, &held)?;
     let mut path = root.to_owned();
     for part in parent
         .strip_prefix(root)
@@ -275,6 +317,19 @@ fn publish_one(root: &Path, dest: &Path, bundle: &Bundle) -> Result<bool, Issue>
             return Err(Issue::Unsafe);
         };
         path.push(name);
+        #[cfg(target_os = "macos")]
+        {
+            let parent = held.last().ok_or(Issue::Unsafe)?;
+            let dir = match mac::directory_at(parent, name) {
+                Ok(file) => file,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    mac::create_directory_at(parent, name)?
+                }
+                Err(e) => return Err(e.into()),
+            };
+            held.push(dir);
+        }
+        #[cfg(not(target_os = "macos"))]
         if deploy::exists(&path)? {
             held.extend(deploy::lock_root(&path, false)?);
         } else {
@@ -288,22 +343,30 @@ fn publish_one(root: &Path, dest: &Path, bundle: &Bundle) -> Result<bool, Issue>
             Err(Issue::Changed)
         };
     }
-    let stage = tempfile::Builder::new()
-        .prefix(".fardock-skill-")
-        .tempdir_in(root)?;
+    for item in bundle.files.keys() {
+        let safe = item.components().all(|part| {
+            let std::path::Component::Normal(name) = part else {
+                return false;
+            };
+            name.to_str()
+                .is_some_and(|s| deploy::allowed(s) && !s.starts_with('.'))
+        });
+        if !safe {
+            return Err(Issue::Unsafe);
+        }
+    }
+    #[cfg(target_os = "macos")]
     {
+        deploy::verify_parents(&held, &deploy::lock_root(parent, false)?)?;
+        deploy::publish_tree_at(held.last().ok_or(Issue::Unsafe)?, dest, &bundle.files)?;
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let stage = tempfile::Builder::new()
+            .prefix(".fardock-skill-")
+            .tempdir_in(root)?;
         let mut locks = deploy::lock_root(stage.path(), false)?;
         for (item, data) in &bundle.files {
-            let safe = item.components().all(|part| {
-                let std::path::Component::Normal(name) = part else {
-                    return false;
-                };
-                name.to_str()
-                    .is_some_and(|s| deploy::allowed(s) && !s.starts_with('.'))
-            });
-            if !safe {
-                return Err(Issue::Unsafe);
-            }
             let output = stage.path().join(item);
             match data {
                 Some(bytes) => deploy::write_new(&output, bytes)?,
@@ -313,11 +376,12 @@ fn publish_one(root: &Path, dest: &Path, bundle: &Bundle) -> Result<bool, Issue>
         if deploy::tree(stage.path())? != bundle.files {
             return Err(Issue::Incomplete);
         }
+        drop(locks);
+        let _parent_guard = deploy::publish_parent(parent)?;
+        held.pop();
+        fs::rename(stage.path(), dest)?;
+        let _ = stage.keep();
     }
-    let _parent_guard = deploy::publish_parent(parent)?;
-    held.pop();
-    fs::rename(stage.path(), dest)?;
-    let _ = stage.keep();
     if deploy::tree(dest)? != bundle.files {
         return Err(Issue::Incomplete);
     }

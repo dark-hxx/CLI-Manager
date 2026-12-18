@@ -6,7 +6,7 @@ use std::{
 
 const MESSAGE: &str = r#"{"type":"response_item","payload":{"type":"message","role":"user","content":"Do not include this text in manifests"}}"#;
 
-fn synthetic(root: &Path, names: &[&str]) -> (Sources, Vec<Entry>) {
+pub(super) fn synthetic(root: &Path, names: &[&str]) -> (Sources, Vec<Entry>) {
     let mut sources = Sources::default();
     sources.set(Tool::Codex, Some(root.to_owned()));
     for name in names {
@@ -120,6 +120,8 @@ fn archive_rejects_stale_hardlinked_or_busy_entries_and_preserves_blocked_parent
         Err(Issue::Changed)
     );
     let busy = fs::File::open(entries[0].path()).unwrap();
+    #[cfg(target_os = "macos")]
+    busy.try_lock().unwrap();
     let link = tmp.path().join("copy");
     fs::hard_link(entries[2].path(), &link).unwrap();
     assert_eq!(

@@ -227,6 +227,11 @@ impl Review {
     }
 
     pub(super) fn apply(self) -> Result<State, Issue> {
+        #[cfg(target_os = "macos")]
+        deploy::verify_parents(
+            &self._parents,
+            &deploy::lock_root(&lock_anchor(&self.path)?, false)?,
+        )?;
         if let Some(bytes) = self.after {
             apply_cli_config(
                 &self.path,

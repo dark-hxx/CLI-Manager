@@ -1,6 +1,8 @@
 //! 用户选择的项目级投放。预览只读，确认后新建或备份并补齐缺少的 MCP 项。
 use super::local::{MAX_BYTES, Manifest, local_path};
 use super::merge::Plan;
+#[cfg(target_os = "macos")]
+use crate::platform::extensions as mac;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
@@ -26,6 +28,10 @@ pub(crate) enum Issue {
 
 impl From<io::Error> for Issue {
     fn from(value: io::Error) -> Self {
+        #[cfg(target_os = "macos")]
+        if value.raw_os_error() == Some(libc::ELOOP) || value.kind() == io::ErrorKind::InvalidData {
+            return Self::Unsafe;
+        }
         #[cfg(windows)]
         use windows_sys::Win32::Foundation::{ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION};
         #[cfg(windows)]
@@ -36,6 +42,7 @@ impl From<io::Error> for Issue {
             return Self::Busy;
         }
         match value.kind() {
+            io::ErrorKind::WouldBlock => Self::Busy,
             io::ErrorKind::AlreadyExists => Self::Changed,
             io::ErrorKind::PermissionDenied => Self::Permission,
             _ => Self::Io,
@@ -123,6 +130,10 @@ pub(super) fn allowed(name: &str) -> bool {
 }
 
 fn normalized(path: &Path) -> PathBuf {
+    #[cfg(target_os = "macos")]
+    let physical = crate::platform::paths::physical(path);
+    #[cfg(target_os = "macos")]
+    let path = physical.as_deref().unwrap_or(path);
     PathBuf::from(path.to_string_lossy().to_lowercase())
 }
 
@@ -135,7 +146,15 @@ fn safe_root(path: &Path, project: bool) -> bool {
     }
     path.components().all(|component| match component {
         Component::Normal(name) => name.to_str().is_some_and(|s| {
-            allowed(s)
+            #[cfg(target_os = "macos")]
+            let valid = crate::files::allowed_name(name)
+                && !s.contains(['\u{feff}', '\u{200c}', '\u{200d}', '\u{200e}', '\u{200f}'])
+                && !s
+                    .chars()
+                    .any(|c| matches!(c, '\u{202a}'..='\u{202e}' | '\u{206a}'..='\u{206f}'));
+            #[cfg(not(target_os = "macos"))]
+            let valid = allowed(s);
+            valid
                 && !s.eq_ignore_ascii_case(".git")
                 && !(project
                     && matches!(
@@ -165,6 +184,7 @@ fn local_drive(path: &Path) -> bool {
 enum Access {
     Read,
     Exclusive,
+    #[cfg(not(target_os = "macos"))]
     PublishParent,
 }
 
@@ -177,6 +197,7 @@ pub(super) fn exclusive(path: &Path) -> Result<File, Issue> {
 }
 
 // Windows 在重命名子目录时需要写入目标父目录。只在发布瞬间共享写，不共享删除。
+#[cfg(not(target_os = "macos"))]
 pub(super) fn publish_parent(path: &Path) -> Result<File, Issue> {
     open_checked(path, true, Access::PublishParent)
 }
@@ -219,16 +240,63 @@ fn open_checked(path: &Path, directory: bool, access: Access) -> Result<File, Is
     Ok(file)
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn local_drive(_: &Path) -> bool {
     false
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn open_checked(_: &Path, _: bool, _: Access) -> Result<File, Issue> {
     Err(Issue::Unsafe)
 }
 
+#[cfg(target_os = "macos")]
+fn open_checked(path: &Path, directory: bool, access: Access) -> Result<File, Issue> {
+    Ok(mac::open(
+        path,
+        directory,
+        matches!(access, Access::Exclusive),
+    )?)
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn lock_root(path: &Path, project: bool) -> Result<Vec<File>, Issue> {
+    use std::os::unix::fs::MetadataExt;
+    if !safe_root(path, project) {
+        return Err(Issue::Unsafe);
+    }
+    let mut held = Vec::new();
+    for part in path.components() {
+        if let Component::Normal(name) = part {
+            let file = match held.last() {
+                Some(parent) => mac::directory_at(parent, name)?,
+                None => guarded(&Path::new("/").join(name), true)?,
+            };
+            held.push(file);
+        }
+    }
+    let target = held.last().ok_or(Issue::Unsafe)?.metadata()?;
+    let home = dirs::home_dir().ok_or(Issue::Unsafe)?.metadata()?;
+    if (target.dev(), target.ino()) == (home.dev(), home.ino()) {
+        return Err(Issue::Unsafe);
+    }
+    Ok(held)
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn verify_parents(before: &[File], after: &[File]) -> Result<(), Issue> {
+    if before.is_empty() || before.len() != after.len() {
+        return Err(Issue::Changed);
+    }
+    for (left, right) in before.iter().zip(after) {
+        if !mac::same(left, right)? {
+            return Err(Issue::Changed);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
 pub(super) fn lock_root(path: &Path, project: bool) -> Result<Vec<File>, Issue> {
     if !safe_root(path, project) || !local_drive(path) {
         return Err(Issue::Unsafe);
@@ -384,6 +452,7 @@ impl Request {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 pub(super) fn write_new(path: &Path, bytes: &[u8]) -> Result<(), Issue> {
     let mut options = File::options();
     #[cfg(windows)]
@@ -397,6 +466,7 @@ pub(super) fn write_new(path: &Path, bytes: &[u8]) -> Result<(), Issue> {
     Ok(())
 }
 
+#[cfg(not(target_os = "macos"))]
 pub(super) fn new_dir(path: &Path) -> Result<File, Issue> {
     fs::create_dir(path)?;
     let held = guarded(path, true)?;
@@ -407,6 +477,24 @@ pub(super) fn new_dir(path: &Path) -> Result<File, Issue> {
 }
 
 impl Review {
+    #[cfg(target_os = "macos")]
+    fn create(&mut self) -> Result<(), Issue> {
+        let parent = self.parents.last().ok_or(Issue::Unsafe)?;
+        let name = self.path.file_name().ok_or(Issue::Unsafe)?;
+        match &self.request.source {
+            Source::Mcp(json) => write_new_at(parent, name, json.as_bytes()),
+            Source::Skill(_, agent) => {
+                let existing = self.parents.len() - self.request.root.components().skip(1).count();
+                let mut parent = parent.try_clone()?;
+                for part in [agent.folder(), "skills"].into_iter().skip(existing) {
+                    parent = mac::create_directory_at(&parent, part.as_ref())?;
+                }
+                publish_tree_at(&parent, &self.path, &self.files)
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
     fn create(&mut self) -> Result<(), Issue> {
         match &self.request.source {
             Source::Mcp(json) => write_new(&self.path, json.as_bytes()),
@@ -450,6 +538,8 @@ impl Review {
             return Err(Issue::Changed);
         }
         let now = self.request.clone().inspect()?;
+        #[cfg(target_os = "macos")]
+        verify_parents(&self.parents, &now.parents)?;
         if now.status != Status::Missing
             || self.path != now.path
             || self.files != now.files
@@ -461,7 +551,11 @@ impl Review {
         if let Some(plan) = &self.mcp
             && plan.backup.is_some()
         {
-            plan.append(&self.path)?;
+            plan.append(
+                &self.path,
+                #[cfg(target_os = "macos")]
+                self.parents.last().ok_or(Issue::Unsafe)?,
+            )?;
         } else {
             self.create().map_err(|_| Issue::Incomplete)?;
         }
@@ -483,7 +577,35 @@ impl Review {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(target_os = "macos")]
+pub(super) fn publish_tree_at(
+    parent: &File,
+    destination: &Path,
+    reviewed: &Tree,
+) -> Result<(), Issue> {
+    let folder = destination.parent().ok_or(Issue::Unsafe)?;
+    let name = destination.file_name().ok_or(Issue::Unsafe)?;
+    mac::publish_tree(parent, name, reviewed, |temp| {
+        tree(&folder.join(temp)).is_ok_and(|staged| staged == *reviewed)
+            && guarded(folder, true)
+                .is_ok_and(|current| mac::same(parent, &current).unwrap_or(false))
+    })?;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn write_new_at(
+    parent: &File,
+    name: &std::ffi::OsStr,
+    bytes: &[u8],
+) -> Result<(), Issue> {
+    let mut file = mac::create_file_at(parent, name)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    Ok(())
+}
+
+#[cfg(all(test, any(windows, target_os = "macos")))]
 mod tests {
     use super::*;
 
@@ -526,6 +648,7 @@ mod tests {
         drop(canceled);
         assert!(!path.exists());
         let review = request.clone().inspect().unwrap();
+        #[cfg(windows)]
         assert!(fs::rename(&root, root.with_file_name("replacement")).is_err());
         let result = review.install().unwrap();
         assert_eq!(result.status, Status::Matches);
@@ -578,13 +701,36 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_moved_project_or_new_symlink_invalidates_the_review() -> anyhow::Result<()> {
+        use std::os::unix::fs::symlink;
+        let (temp, root, source) = fixture()?;
+        let preview = mcp(&root).inspect().unwrap();
+        let moved = temp.path().join("old");
+        fs::rename(&root, &moved)?;
+        fs::create_dir(&root)?;
+        assert!(matches!(preview.install(), Err(Issue::Changed)));
+        assert!(!root.join(".mcp.json").exists() && !moved.join(".mcp.json").exists());
+        let preview = skill(&root, &source, Agent::Claude).inspect().unwrap();
+        symlink(&moved, root.join(".claude"))?;
+        assert!(preview.install().is_err());
+        assert!(!moved.join("skills").exists());
+        Ok(())
+    }
+
     #[test]
     fn refuses_unsafe_roots_hard_links_and_large_skills() -> anyhow::Result<()> {
         let (_temp, root, source) = fixture()?;
-        for name in [
-            "..", ".git", "NUL.txt", "com1", "aux", "x:y", "name.", "a~1",
-        ] {
+        for name in ["..", ".git", ".codex", ".ssh", ".agents"] {
             assert!(!safe_root(&root.join(name), true), "{name}");
+        }
+        for name in ["NUL.txt", "com1", "aux", "x:y", "name.", "a~1"] {
+            assert_eq!(
+                safe_root(&root.join(name), true),
+                cfg!(target_os = "macos"),
+                "{name}"
+            );
         }
         assert!(!safe_root(
             Path::new(r"\\example.invalid\share\project"),

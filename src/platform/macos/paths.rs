@@ -1,5 +1,20 @@
 use std::path::{Path, PathBuf};
 
+// UI comparisons must not access arbitrary paths supplied by transcript data.
+// This is not an authorization check. File access still validates every component.
+pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
+    fn alias(path: &Path) -> &Path {
+        if path.starts_with("/private/var") || path.starts_with("/private/tmp") {
+            path.strip_prefix("/private").unwrap_or(path)
+        } else if path.starts_with("/var") || path.starts_with("/tmp") {
+            path.strip_prefix("/").unwrap_or(path)
+        } else {
+            path
+        }
+    }
+    a == b || (a.is_absolute() && b.is_absolute() && alias(a) == alias(b))
+}
+
 // Finder and tempfile may give us /var or /tmp rather than /private/... .
 pub(crate) fn physical(path: &Path) -> Option<PathBuf> {
     ["/var", "/tmp"].into_iter().find_map(|alias| {

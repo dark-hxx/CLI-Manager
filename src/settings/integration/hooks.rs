@@ -274,6 +274,11 @@ fn setting(title: &str, subtitle: &str, p: Theme) -> Div {
         .child(description(title, subtitle, p))
 }
 
+#[cfg(target_os = "macos")]
+fn valid_wav(path: &std::path::Path) -> bool {
+    crate::platform::notifications::read_wav(path).is_some()
+}
+
 #[cfg(windows)]
 fn valid_wav(path: &std::path::Path) -> bool {
     use std::io::Read;
@@ -290,7 +295,7 @@ fn valid_wav(path: &std::path::Path) -> bool {
 }
 
 impl Workspace {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     fn choose_wav(&mut self, cx: &mut Context<Self>) {
         if self.picking || !self.provider_writable(cx) {
             return;
@@ -303,14 +308,23 @@ impl Workspace {
             prompt: Some(self.t("选择 WAV 文件", "Choose WAV file").into()),
         });
         cx.spawn(async move |this, cx| {
-            let result = picker.await;
+            let selection = match picker.await {
+                Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                _ => None,
+            };
+            let checked = if let Some(path) = selection {
+                cx.background_executor()
+                    .spawn(async move { Some((valid_wav(&path), path)) })
+                    .await
+            } else {
+                None
+            };
             let _ = this.update(cx, |ui, cx| {
                 ui.picking = false;
-                if let Ok(Ok(Some(paths))) = result
-                    && let Some(path) = paths.into_iter().next()
+                if let Some((valid, path)) = checked
                     && ui.provider_writable(cx)
                 {
-                    if !valid_wav(&path) {
+                    if !valid {
                         ui.show(
                             ui.t(
                                 "请选择本机 WAV 文件（最多 8 MiB）",
@@ -336,7 +350,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let prefs = &self.prefs.appearance.notifications;
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if alert
             && (prefs.system || prefs.sound || prefs.flash)
             && let Some(handle) = self.preferences.hook_window
@@ -345,19 +359,40 @@ impl Workspace {
                 let (beep, attention) = prefs.effects(window.is_window_active());
                 let system = prefs.system && !(prefs.suppress_focused && window.is_window_active());
                 let wav = self.prefs.appearance.hook_sound.clone();
-                if system {
-                    system_notification(window, &msg, wav.is_some(), cx);
+                #[cfg(windows)]
+                {
+                    if system {
+                        system_notification(window, &msg, wav.is_some(), cx);
+                    }
+                    if (system && wav.is_some()) || (beep && !prefs.system) {
+                        cx.background_spawn(async move {
+                            if !play_sound(wav.as_deref()) {
+                                play_sound(None);
+                            }
+                        })
+                        .detach();
+                    }
+                    if attention {
+                        flash(window, prefs);
+                    }
                 }
-                if (system && wav.is_some()) || (beep && !prefs.system) {
-                    cx.background_spawn(async move {
-                        if !play_sound(wav.as_deref()) {
-                            play_sound(None);
-                        }
-                    })
-                    .detach();
-                }
-                if attention {
-                    flash(window, prefs);
+                #[cfg(target_os = "macos")]
+                {
+                    use crate::platform::notifications;
+                    if system {
+                        notifications::show(&msg, cx);
+                    }
+                    if system || beep {
+                        cx.spawn(async move |cx| {
+                            if !notifications::play(wav, cx).await {
+                                notifications::play(None, cx).await;
+                            }
+                        })
+                        .detach();
+                    }
+                    if attention {
+                        notifications::attention(window, prefs.until_focus);
+                    }
                 }
             });
         }
@@ -432,8 +467,8 @@ impl Workspace {
             (
                 self.t("Hook 通知", "Hook Notifications"),
                 self.t(
-                    "管理外部终端 Hook 接收策略、系统通知、任务栏提醒和第三方通知渠道。",
-                    "Manage external hooks, system notifications, taskbar attention and third-party delivery.",
+                    "管理外部终端 Hook 接收策略、系统通知、后台提醒和第三方通知渠道。",
+                    "Manage external hooks, system notifications, background alerts and third-party delivery.",
                 ),
             ),
         ];
@@ -619,26 +654,39 @@ impl Workspace {
                     ui.prefs.appearance.notifications.external ^= true;
                     ui.sync_external_hooks(cx);
                 },cx)));
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
+            #[cfg(target_os = "macos")]
+            let (help, attention, hint, finite) = (
+                if crate::platform::notifications::bundled() {
+                    self.t("通过卡片铃铛选择提醒事件。首次发送时请允许 macOS 通知。","Choose events with the bells on each card. Allow notifications when macOS asks.")
+                } else {
+                    self.t("仅 .app 支持系统通知。开发版仍可使用应用内弹框、声音与程序坞提醒。","System banners require an app bundle. In-app alerts, sounds and Dock attention remain available.")
+                },
+                self.t("程序坞提醒", "Dock attention"),
+                self.t(
+                    "仅在应用处于后台时跳动程序坞图标。",
+                    "Bounce the Dock icon only while the app is in the background.",
+                ),
+                self.t("短暂提醒", "Brief"),
+            );
+            #[cfg(windows)]
+            let (help, attention, hint, finite) = (
+                self.t("每个 Hook 卡片下方可独立设置系统通知与任务栏提醒事件（灰色铃铛为关闭，蓝色铃铛为开启）。","Use the bell on each event card for system and taskbar alerts. Blue means enabled."),
+                self.t("任务栏提醒", "Taskbar attention"),
+                self.t("仅在窗口处于后台时闪烁任务栏图标。", "Flash the taskbar icon only while the window is in the background."),
+                self.t("闪烁指定次数", "Finite"),
+            );
             body=body.child(
                 row().py(px(14.)).border_t_1().border_color(rgb(p.line)).gap(px(12.))
                 .child(icon(BELL,16.,if n.system{p.accent}else{p.muted}))
-                .child(description(self.t("系统通知","System notifications"),
-                self.t("每个 Hook 卡片下方可独立设置系统通知与任务栏提醒事件（灰色铃铛为关闭，蓝色铃铛为开启）。","Use the bell on each event card for system and taskbar alerts. Blue means enabled."),p))
+                .child(description(self.t("系统通知","System notifications"), help, p))
                 .child(self.preference_switch("hook-system",n.system,p,|ui,_|{
                     let n=&mut ui.prefs.appearance.notifications;
                     n.system^=true;n.sound=false;
                 },cx)))
                 .child(
-                    setting(
-                        self.t("任务栏提醒", "Taskbar attention"),
-                        self.t(
-                            "仅在窗口处于后台时闪烁任务栏图标。",
-                            "Flash the taskbar icon only while the window is in the background.",
-                        ),
-                        p,
-                    )
+                    setting(attention, hint, p)
                     .border_t_1()
                     .border_color(rgb(p.line))
                     .child(self.preference_switch(
@@ -654,7 +702,7 @@ impl Workspace {
                         setting(self.t("提醒方式", "Flash mode"), "", p).child(
                             row().rounded_lg().bg(rgb(p.bg)).p(px(3.)).children(
                                 [
-                                    self.t("闪烁指定次数", "Finite"),
+                                    finite,
                                     self.t("持续到窗口聚焦", "Until focused"),
                                 ]
                                 .into_iter()
@@ -679,7 +727,7 @@ impl Workspace {
                         ),
                     )
                 })
-                .when(n.flash && !n.until_focus, |el| {
+                .when(cfg!(windows) && n.flash && !n.until_focus, |el| {
                     el.child(
                         setting(
                             self.t("闪烁次数", "Flash count"),
@@ -718,7 +766,7 @@ impl Workspace {
         body.child(self.third_party_settings(p, cx))
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     fn wav_settings(&self, p: Theme, cx: &Context<Self>) -> Div {
         let wav = self.prefs.appearance.hook_sound.as_ref();
         let filename = wav
@@ -771,6 +819,18 @@ impl Workspace {
                             .when(wav.is_none(), |b| b.opacity(0.45))
                             .when(wav.is_some(), |b| {
                                 b.on_click(cx.listener(|ui, _, _, cx| {
+                                    #[cfg(target_os = "macos")]
+                                    {
+                                        let wav = ui.prefs.appearance.hook_sound.clone();
+                                        cx.spawn(async move |this, cx| {
+                                            if !crate::platform::notifications::play(wav, cx).await {
+                                                let _ = this.update(cx, |ui, cx| {
+                                                    ui.show(ui.t("无法播放，请重新选择 WAV 文件","Playback failed. Select another WAV file."), cx);
+                                                });
+                                            }
+                                        }).detach();
+                                    }
+                                    #[cfg(windows)]
                                     if !play_sound(ui.prefs.appearance.hook_sound.as_deref()) {
                                         ui.show(
                                             ui.t(
@@ -788,7 +848,7 @@ impl Workspace {
                 if wav.is_none() {
                     self.t(
                         "未设置自定义声音，将使用系统默认声音。",
-                        "Windows will use its default notification sound.",
+                        "The default notification sound will be used.",
                     )
                 } else {
                     self.t(

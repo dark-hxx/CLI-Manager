@@ -1,6 +1,6 @@
 //! 历史会话备份与恢复。检查可放弃，已确认的写入在离开页面后继续。
 mod store;
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 mod tests;
 
 use super::{Sources, reader::Entry};
@@ -114,6 +114,11 @@ impl Issue {
                 "File unavailable. Close the CLI and check permissions.",
             ),
             Self::Invalid => ui.t("备份清单无效", "Invalid backup manifest."),
+            #[cfg(target_os = "macos")]
+            Self::DifferentVolume => ui.t(
+                "历史文件与备份目录不在同一卷，已保留原件",
+                "History and backups are on different volumes. Originals kept.",
+            ),
             Self::Conflict => ui.t(
                 "原位置已有文件，不能覆盖",
                 "A file already exists at this location. Overwrite refused.",
@@ -191,7 +196,9 @@ impl Workspace {
         if entries.is_empty() || self.page != Page::Sessions || self.sessions.recovery.busy() {
             return;
         }
-        if entries.iter().any(|e| self.active_history_record(e)) {
+        if entries.iter().any(|e| {
+            self.active_history_record(e) || (cfg!(target_os = "macos") && self.active_cli(e.tool))
+        }) {
             self.show(
                 self.t(
                     "请先关闭对应 CLI 终端",
@@ -505,7 +512,13 @@ impl Workspace {
             .flex_none()
             .min_w_0()
             .child(heading)
-            .child(text(description, 12., p.sub).line_height(px(18.)));
+            .child(text(description, 12., p.sub).line_height(px(18.)))
+            .when(cfg!(target_os = "macos"), |panel| {
+                panel.child(text(self.t(
+                    "macOS 仅归档与备份目录同卷的会话。删除前请关闭对应类型的 CLI。",
+                    "macOS archives sessions on the backup volume only. Close that CLI before deleting.",
+                ), 12., p.sub).line_height(px(18.)))
+            });
         let mut card = col()
             .min_w_0()
             .gap(px(11.))
@@ -526,7 +539,14 @@ impl Workspace {
                     row()
                         .gap(px(7.))
                         .flex_wrap()
-                        .child(p.badge("windows").text_color(rgb(p.blue)))
+                        .child(
+                            p.badge(if cfg!(target_os = "macos") {
+                                "macOS"
+                            } else {
+                                "windows"
+                            })
+                            .text_color(rgb(p.blue)),
+                        )
                         .child(p.badge(format!(
                             "{:.2} MiB / {:.1} GiB",
                             state.list.bytes as f64 / 1048576.,

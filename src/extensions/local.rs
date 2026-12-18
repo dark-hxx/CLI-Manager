@@ -1,8 +1,10 @@
 use crate::files::is_link;
 use serde::{Deserialize, Serialize};
+#[cfg(not(target_os = "macos"))]
+use std::fs::File;
 use std::{
     collections::BTreeMap,
-    fs::{self, File},
+    fs,
     io::{Read, Write},
     path::{Component, Path, PathBuf},
 };
@@ -131,6 +133,10 @@ impl Library {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub(super) use crate::platform::paths::same_path;
+
+#[cfg(not(target_os = "macos"))]
 pub(super) fn same_path(a: &Path, b: &Path) -> bool {
     a == b || cfg!(windows) && a.as_os_str().eq_ignore_ascii_case(b.as_os_str())
 }
@@ -201,9 +207,11 @@ impl Manifest {
             return Err(Issue::Invalid);
         }
         let mut bytes = Vec::new();
-        File::open(path)?
-            .take(MAX_BYTES as u64 + 1)
-            .read_to_end(&mut bytes)?;
+        #[cfg(target_os = "macos")]
+        let file = crate::platform::extensions::open(path, false, false)?;
+        #[cfg(not(target_os = "macos"))]
+        let file = File::open(path)?;
+        file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes)?;
         if bytes.len() > MAX_BYTES {
             return Err(Issue::Limit);
         }
@@ -275,7 +283,11 @@ impl Manifest {
             return Err(Issue::Invalid);
         }
         let data = self.preview()?;
-        let mut file = File::create_new(path).map_err(|e| {
+        #[cfg(target_os = "macos")]
+        let opened = crate::platform::extensions::create_file(path);
+        #[cfg(not(target_os = "macos"))]
+        let opened = File::create_new(path);
+        let mut file = opened.map_err(|e| {
             if e.kind() == std::io::ErrorKind::AlreadyExists {
                 Issue::Exists
             } else {
@@ -462,7 +474,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn detail_accepts_bounded_utf8_and_rejects_invalid_or_linked_files() -> anyhow::Result<()> {
         let root = tempfile::tempdir()?;

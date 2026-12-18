@@ -12,16 +12,26 @@ use zeroize::Zeroizing;
 const FAILED: &str = "HTTP request failed";
 
 // curl --config accepts backslash escapes and one directive per line.
-// Quote the serialized JSON verbatim; never accept a second directive.
+// Escape multiline text as well as JSON; never accept a second directive.
 fn option(config: &mut String, name: &str, value: &str) -> Result<()> {
-    ensure!(!value.bytes().any(|b| b.is_ascii_control()), FAILED);
+    ensure!(
+        !value
+            .bytes()
+            .any(|b| b.is_ascii_control()
+                && !(name == "data-raw" && matches!(b, b'\r' | b'\n' | b'\t'))),
+        FAILED
+    );
     config.push_str(name);
     config.push_str(" = \"");
     for ch in value.chars() {
-        if matches!(ch, '\\' | '"') {
-            config.push('\\');
+        match ch {
+            '\\' => config.push_str("\\\\"),
+            '"' => config.push_str("\\\""),
+            '\r' => config.push_str("\\r"),
+            '\n' => config.push_str("\\n"),
+            '\t' => config.push_str("\\t"),
+            ch => config.push(ch),
         }
-        config.push(ch);
     }
     config.push_str("\"\n");
     Ok(())
@@ -32,7 +42,7 @@ pub(crate) fn request(
     headers: Zeroizing<String>,
     limit: usize,
     public: bool,
-    json: Option<&[u8]>,
+    payload: Option<&[u8]>,
     current: &dyn Fn() -> bool,
 ) -> Result<Zeroizing<Vec<u8>>> {
     ensure!(current(), "Cancelled");
@@ -44,8 +54,11 @@ pub(crate) fn request(
         matches!(url.scheme(), "https" | "http") && (!public || url.scheme() == "https"),
         FAILED
     );
-    ensure!(json.is_none_or(|b| !public && b.len() <= 64 * 1024), FAILED);
-    let bytes = headers.len() + json.map_or(0, <[u8]>::len);
+    ensure!(
+        payload.is_none_or(|b| !public && b.len() <= 64 * 1024),
+        FAILED
+    );
+    let bytes = headers.len() + payload.map_or(0, <[u8]>::len);
     let mut config = Zeroizing::new(String::with_capacity(url.as_str().len() + 2 * bytes + 1024));
     option(&mut config, "url", url.as_str())?;
     for h in headers.split_terminator("\r\n") {
@@ -57,7 +70,7 @@ pub(crate) fn request(
         option(&mut config, "header", h)?;
     }
     drop(headers);
-    if let Some(bytes) = json {
+    if let Some(bytes) = payload {
         option(
             &mut config,
             "data-raw",
@@ -78,7 +91,7 @@ pub(crate) fn request(
         "--connect-timeout",
         if public { "8" } else { "5" },
         "--max-time",
-        if json.is_some() {
+        if payload.is_some() {
             "30"
         } else if public {
             "25"

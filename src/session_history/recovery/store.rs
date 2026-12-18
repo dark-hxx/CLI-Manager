@@ -1,8 +1,10 @@
-//! 先在应用数据目录写清单和可验证副本，再按独占句柄删除。旧同卷归档仍支持原位恢复。
+//! 写清单后，Windows 使用已校验副本和独占删除；Mac 原件同卷移入受保护目录。
 use super::super::{
     Sources,
     reader::{self, Entry},
 };
+#[cfg(target_os = "macos")]
+use crate::platform::recovery::{self as mac, Handle, create_directory, remove_empty};
 use crate::{
     extensions::local_path,
     files::{allowed_name, is_link, text_buffer::identity},
@@ -10,6 +12,8 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
+#[cfg(not(target_os = "macos"))]
+use std::fs::{File as Handle, create_dir as create_directory, remove_dir as remove_empty};
 use std::{
     fs::{self, File},
     io::{self, Read, Seek, Write},
@@ -33,6 +37,8 @@ pub(super) enum Issue {
     Conflict,
     Occupied,
     Invalid,
+    #[cfg(target_os = "macos")]
+    DifferentVolume,
 }
 
 impl From<io::Error> for Issue {
@@ -84,7 +90,13 @@ pub(super) struct Listing {
 fn pin(root: &Path, relative: &Path) -> Result<Vec<File>, Issue> {
     crate::files::pin_parents(root, relative).map_err(|_| Issue::Unsafe)
 }
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn pin(root: &Path, relative: &Path) -> Result<Vec<File>, Issue> {
+    Ok(vec![
+        mac::directory(&root.join(relative)).map_err(|_| Issue::Unsafe)?,
+    ])
+}
+#[cfg(not(any(windows, target_os = "macos")))]
 fn pin(_: &Path, _: &Path) -> Result<Vec<File>, Issue> {
     Err(Issue::Unsafe)
 }
@@ -127,7 +139,16 @@ fn checked_relative(path: &Path) -> Result<&Path, Issue> {
     Ok(parent)
 }
 
-fn exclusive(path: &Path, for_rename: bool) -> Result<File, Issue> {
+#[cfg(target_os = "macos")]
+fn exclusive(path: &Path, _: bool) -> Result<Handle, Issue> {
+    Handle::open(path, false).map_err(|e| match e.kind() {
+        io::ErrorKind::InvalidData => Issue::Unsafe,
+        _ => Issue::Occupied,
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn exclusive(path: &Path, for_rename: bool) -> Result<Handle, Issue> {
     let mut opts = File::options();
     opts.read(true);
     #[cfg(windows)]
@@ -187,7 +208,7 @@ fn move_handle(file: &File, target: &Path) -> Result<(), Issue> {
     Ok(())
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn move_handle(_: &File, _: &Path) -> Result<(), Issue> {
     Err(Issue::Unsafe)
 }
@@ -199,13 +220,18 @@ fn check(file: &File, id: (u64, u64), modified: SystemTime, size: u64) -> Result
     }
     let mut hash = Sha1::new();
     let mut buf = [0u8; 65536];
-    let mut reader = file;
+    let mut reader = file.take(size.saturating_add(1));
+    let mut bytes = 0;
     loop {
         let n = reader.read(&mut buf)?;
         if n == 0 {
             break;
         }
         hash.update(&buf[..n]);
+        bytes += n as u64;
+    }
+    if bytes != size || file.metadata()?.modified()? != modified {
+        return Err(Issue::Changed);
     }
     Ok(hash.finalize().into())
 }
@@ -220,7 +246,7 @@ pub(super) fn base() -> Result<PathBuf, Issue> {
     let data = crate::model::data_dir().map_err(|_| Issue::Io)?;
     let _data = lock_root(&data)?;
     let path = data.join("backups");
-    if let Err(e) = fs::create_dir(&path)
+    if let Err(e) = create_directory(&path)
         && e.kind() != io::ErrorKind::AlreadyExists
     {
         return Err(Issue::Io);
@@ -250,12 +276,32 @@ fn dispose(file: &File, delete: bool) -> Result<(), Issue> {
     }
     Ok(())
 }
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn dispose(file: &Handle, delete: bool) -> Result<(), Issue> {
+    if !delete {
+        return Err(Issue::Unsafe);
+    }
+    file.remove().map_err(Into::into)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn dispose(_: &File, _: bool) -> Result<(), Issue> {
     Err(Issue::Unsafe)
 }
 
-fn create(path: &Path) -> Result<File, Issue> {
+#[cfg(target_os = "macos")]
+fn create(path: &Path) -> Result<Handle, Issue> {
+    Handle::open(path, true).map_err(|err| {
+        if err.kind() == io::ErrorKind::AlreadyExists {
+            Issue::Conflict
+        } else {
+            Issue::Io
+        }
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn create(path: &Path) -> Result<Handle, Issue> {
     let mut options = File::options();
     options.create_new(true).read(true).write(true);
     #[cfg(windows)]
@@ -273,7 +319,7 @@ fn create(path: &Path) -> Result<File, Issue> {
     })
 }
 
-fn write_new(path: &Path, bytes: &[u8]) -> Result<File, Issue> {
+fn write_new(path: &Path, bytes: &[u8]) -> Result<Handle, Issue> {
     let mut file = create(path)?;
     if let Err(e) = file.write_all(bytes).and_then(|_| file.sync_all()) {
         let _ = dispose(&file, true);
@@ -293,11 +339,12 @@ fn verify(file: &mut File, record: &Record) -> Result<(), Issue> {
     Ok(())
 }
 
-fn copy_checked(file: &mut File, record: &Record, target: &Path) -> Result<File, Issue> {
+fn copy_checked(file: &mut File, record: &Record, target: &Path) -> Result<Handle, Issue> {
     file.rewind()?;
     let mut dest = create(target)?;
     let copied = (|| {
-        io::copy(file, &mut dest)?;
+        let writer: &mut File = &mut dest;
+        io::copy(&mut file.take(record.size.saturating_add(1)), writer)?;
         dest.set_times(fs::FileTimes::new().set_modified(record.modified))?;
         dest.sync_all()?;
         verify(&mut dest, record)
@@ -310,10 +357,13 @@ fn copy_checked(file: &mut File, record: &Record, target: &Path) -> Result<File,
 }
 
 struct Prepared {
-    original: File,
+    original: Handle,
     _dirs: Vec<File>,
-    _copy: File,
-    _manifest: File,
+    #[cfg(not(target_os = "macos"))]
+    _copy: Handle,
+    _manifest: Handle,
+    #[cfg(target_os = "macos")]
+    backup: Backup,
 }
 
 fn prepare(base: &Path, sources: &Sources, entry: &Entry) -> Result<Prepared, Issue> {
@@ -353,21 +403,35 @@ fn prepare(base: &Path, sources: &Sources, entry: &Entry) -> Result<Prepared, Is
     }
     let name = key(&bytes);
     let dir = base.join(&name);
-    fs::create_dir(&dir)?;
+    create_directory(&dir)?;
     dirs.extend(pin(base, Path::new(&name))?);
+    #[cfg(not(target_os = "macos"))]
     let copy = copy_checked(&mut file, &record, &dir.join(DATA))?;
-    let manifest = write_new(&dir.join(MANIFEST), &bytes).inspect_err(|_| {
+    #[cfg(target_os = "macos")]
+    if identity(dirs.last().ok_or(Issue::Unsafe)?)?.0.0 != id.0 {
+        let _ = remove_empty(&dir);
+        return Err(Issue::DifferentVolume);
+    }
+    let manifest = write_new(&dir.join(MANIFEST), &bytes).inspect_err(|_err| {
+        #[cfg(not(target_os = "macos"))]
         let _ = dispose(&copy, true);
     })?;
     Ok(Prepared {
         original: file,
         _dirs: dirs,
+        #[cfg(not(target_os = "macos"))]
         _copy: copy,
         _manifest: manifest,
+        #[cfg(target_os = "macos")]
+        backup: Backup {
+            root: root.clone(),
+            dir,
+            record,
+        },
     })
 }
 
-// 同一父链全部写盘、读回复核后才允许删除任何一个文件。保留全部独占句柄到提交结束。
+// 同一父链全部预检并保存清单后再提交，持有文件及父目录句柄到提交结束。
 pub(super) fn archive(base: &Path, sources: &Sources, entries: &[Entry]) -> Result<(), Issue> {
     let _base = lock_root(base)?;
     let mut pending: Vec<Prepared> = Vec::new();
@@ -376,13 +440,19 @@ pub(super) fn archive(base: &Path, sources: &Sources, entries: &[Entry]) -> Resu
             Ok(item) => pending.push(item),
             Err(e) => {
                 for prior in pending {
+                    #[cfg(not(target_os = "macos"))]
                     let _ = dispose(&prior._copy, true);
                     let _ = dispose(&prior._manifest, true);
+                    #[cfg(target_os = "macos")]
+                    let _ = remove_empty(&prior.backup.dir);
                 }
                 return Err(e);
             }
         }
     }
+    #[cfg(target_os = "macos")]
+    commit_moves(&mut pending)?;
+    #[cfg(not(target_os = "macos"))]
     for (i, item) in pending.iter().enumerate() {
         if let Err(e) = dispose(&item.original, true) {
             for prior in &pending[..i] {
@@ -394,10 +464,58 @@ pub(super) fn archive(base: &Path, sources: &Sources, entries: &[Entry]) -> Resu
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+fn commit_moves(pending: &mut [Prepared]) -> Result<(), Issue> {
+    // Darwin's flock is advisory. Never unlink a source based on a pathname:
+    // move its inode into the private backup directory, without replacing files.
+    let mut moved = 0;
+    let result = (|| {
+        for item in pending.iter_mut() {
+            let backup = &item.backup;
+            item._manifest.verify()?;
+            item._manifest.rewind()?;
+            if parse_manifest(&item._manifest, &backup.dir)? != backup.record {
+                return Err(Issue::Changed);
+            }
+            verify(&mut item.original, &backup.record)?;
+            let destination = item._dirs.last().ok_or(Issue::Unsafe)?;
+            item.original.move_to(&backup.dir.join(DATA), destination)?;
+            moved += 1;
+            verify(&mut item.original, &backup.record)?;
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        for item in pending[..moved].iter_mut().rev() {
+            let target = item.backup.root.join(&item.backup.record.relative);
+            if let Some((_, parents)) = item._dirs.split_last()
+                && let Some(parent) = parents.last()
+            {
+                // A new file at the source wins. Keep the backup and manifest
+                // recoverable if the group cannot be fully moved back.
+                let _ = item.original.move_to(&target, parent);
+            }
+        }
+        for item in pending.iter() {
+            if fs::symlink_metadata(item.backup.dir.join(DATA))
+                .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+            {
+                let _ = item._manifest.remove();
+                let _ = remove_empty(&item.backup.dir);
+            }
+        }
+    }
+    result
+}
+
 fn read_manifest(dir: &Path) -> Result<Record, Issue> {
     let file = exclusive(&dir.join(MANIFEST), false)?;
+    parse_manifest(&file, dir)
+}
+
+fn parse_manifest(reader: &File, dir: &Path) -> Result<Record, Issue> {
     let mut bytes = Vec::new();
-    file.take(LIMIT + 1).read_to_end(&mut bytes)?;
+    reader.take(LIMIT + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > LIMIT || dir.file_name().and_then(|s| s.to_str()) != Some(&key(&bytes))
     {
         return Err(Issue::Invalid);
@@ -504,10 +622,11 @@ pub(super) fn list(base: Option<&Path>, sources: &Sources) -> Listing {
     listing
 }
 
-fn marker(item: &Backup) -> Result<File, Issue> {
+fn marker(item: &Backup) -> Result<Handle, Issue> {
     let file = exclusive(&item.dir.join(RESTORED), true)?;
     let mut nonce = String::new();
-    (&file).take(80).read_to_string(&mut nonce)?;
+    let reader: &File = &file;
+    reader.take(80).read_to_string(&mut nonce)?;
     if nonce != item.record.nonce {
         return Err(Issue::Invalid);
     }
@@ -572,9 +691,15 @@ fn reclaim(base: &Path, sources: &Sources, item: &Backup) -> Result<(), Issue> {
     verify(&mut copy, &item.record)?;
     let mut manifest = exclusive(&item.manifest(), true)?;
     let mut bytes = Vec::new();
-    (&mut manifest).take(LIMIT + 1).read_to_end(&mut bytes)?;
+    let reader: &mut File = &mut manifest;
+    reader.take(LIMIT + 1).read_to_end(&mut bytes)?;
     if item.dir.file_name().and_then(|f| f.to_str()) != Some(&key(&bytes)) {
         return Err(Issue::Changed);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        original.verify()?;
+        verify(&mut original, &item.record)?;
     }
     dispose(&copy, true)?;
     dispose(&restored, true)?;
@@ -597,7 +722,7 @@ pub(super) fn cleanup(base: &Path, sources: &Sources, now: SystemTime) -> Result
             continue;
         }
         if reclaim(base, sources, &item).is_ok() {
-            let _ = fs::remove_dir(item.dir);
+            let _ = remove_empty(&item.dir);
             listing.bytes = listing.bytes.saturating_sub(item.record.size);
             removed += 1;
         }
@@ -631,6 +756,9 @@ pub(super) fn restore(
             return Err(Issue::Changed);
         }
         if action == Action::Restore {
+            #[cfg(target_os = "macos")]
+            file.move_to(&target, _source.last().ok_or(Issue::Unsafe)?)?;
+            #[cfg(not(target_os = "macos"))]
             move_handle(&file, &target)?;
         }
         return Ok(());
@@ -639,12 +767,50 @@ pub(super) fn restore(
     if action == Action::Restore {
         let temp = target.with_file_name(format!(".fardock-restore-{}.tmp", uuid::Uuid::new_v4()));
         let staged = copy_checked(&mut file, record, &temp)?;
+        #[cfg(target_os = "macos")]
+        {
+            let mut staged = staged;
+            let result = staged.move_to(&target, _source.last().ok_or(Issue::Unsafe)?);
+            if let Err(err) = result {
+                let _ = staged.remove();
+                return Err(if err.kind() == io::ErrorKind::AlreadyExists {
+                    Issue::Conflict
+                } else {
+                    Issue::Io
+                });
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
         move_handle(&staged, &target).inspect_err(|_| {
             let _ = dispose(&staged, true);
         })?;
         // 标记失败时保守地继续保护备份，不误报已恢复的原件丢失。
         let _ = write_new(&item.dir.join(RESTORED), record.nonce.as_bytes());
     }
+    Ok(())
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn advisory_locks_do_not_allow_a_swapped_child_to_delete_its_group() -> Result<(), Issue> {
+    let tmp = tempfile::tempdir_in("/tmp")?;
+    let repository = tempfile::tempdir_in("/tmp")?;
+    let base = repository.path();
+    let (sources, entries) = super::tests::synthetic(tmp.path(), &["a.jsonl", "b.jsonl"]);
+    let mut group = entries
+        .iter()
+        .map(|e| prepare(base, &sources, e))
+        .collect::<Result<Vec<_>, _>>()?;
+    let before = fs::read(entries[0].path())?;
+    let moved = tmp.path().join("moved.jsonl");
+    fs::rename(entries[1].path(), &moved)?;
+    fs::write(entries[1].path(), b"new")?;
+    assert!(commit_moves(&mut group).is_err());
+    drop(group);
+    assert_eq!(fs::read(entries[0].path())?, before);
+    assert_eq!(fs::read(entries[1].path())?, b"new");
+    assert_eq!(fs::read(&moved)?, before);
+    assert!(list(Some(base), &sources).backups.is_empty());
     Ok(())
 }
 

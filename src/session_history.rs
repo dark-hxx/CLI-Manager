@@ -22,8 +22,8 @@ mod tests;
 mod transcript;
 mod view;
 
-// 归档必须能独占并锁定目录链；其他平台不能直接用普通删除代替。
-pub(crate) const ARCHIVE_AVAILABLE: bool = cfg!(windows);
+// 仅启用具备受保护归档和无覆盖还原实现的平台。
+pub(crate) const ARCHIVE_AVAILABLE: bool = cfg!(any(windows, target_os = "macos"));
 
 use crate::{
     find::Line,

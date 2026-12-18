@@ -75,6 +75,9 @@ impl<'de> Deserialize<'de> for Fields<'de> {
 
 // UNC 输入只用于标识发行版和核对 Home，绝不经 SMB 访问。
 fn wsl_dir(dir: &Path) -> Option<(&str, String)> {
+    if !cfg!(windows) {
+        return None;
+    }
     let input = dir.to_str()?.strip_prefix(r"\\")?;
     let (host, tail) = input.split_once('\\')?;
     if !host.eq_ignore_ascii_case("wsl$") && !host.eq_ignore_ascii_case("wsl.localhost") {
@@ -218,7 +221,13 @@ impl Plan {
             }
             global_on = feature(&config)? == Some(true);
             scope = Some(config_path.clone());
-            if let Some(path) = profile.filter(|path| path.parent() == Some(dir.as_path())) {
+            if let Some(path) = profile.filter(|path| {
+                path.parent().is_some_and(|parent| {
+                    parent == dir
+                        || (cfg!(target_os = "macos")
+                            && crate::session_history::same_directory(parent, &dir))
+                })
+            }) {
                 let Some(name) = path
                     .file_name()
                     .and_then(|p| p.to_str())

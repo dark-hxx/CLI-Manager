@@ -812,7 +812,7 @@ impl Workspace {
 }
 
 #[test]
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn renamed_or_removed_items_stay_pending_until_the_next_explicit_save() -> anyhow::Result<()> {
     let tmp = tempfile::tempdir()?;
     let tool = Tool::Codex;

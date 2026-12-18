@@ -384,8 +384,8 @@ impl Workspace {
             let Some(config) = target.open() else {
                 self.show(
                     self.t(
-                        "无法解密此目标，请使用原 Windows 账户。",
-                        "Cannot decrypt this target. Use the original Windows account.",
+                        "无法解密此目标，请使用原设备和账户并确认密钥可用。",
+                        "Cannot decrypt this target. Check the original device, account and key.",
                     ),
                     cx,
                 );
@@ -410,8 +410,8 @@ impl Workspace {
     fn invalid_target(&mut self, cx: &mut Context<Self>) {
         self.show(
             self.t(
-                "请检查名称、必填凭据、地址和参数格式，确认本机 DPAPI 可用。",
-                "Check name, credentials, endpoint, parameters and local DPAPI.",
+                "请检查名称、必填凭据、地址和参数格式，确认本机密钥保护可用。",
+                "Check name, credentials, endpoint, parameters and local key protection.",
             ),
             cx,
         );
@@ -934,8 +934,8 @@ impl Workspace {
             "Automatic delivery is paused. Targets and credentials are retained.",
         );
         let warning = self.t(
-            "目标配置使用当前 Windows 账户加密保存。HTTP 会明文传输凭证和摘要，请优先使用 HTTPS。",
-            "Settings are encrypted for this Windows account. HTTP exposes credentials and summaries; prefer HTTPS.",
+            "目标配置使用当前设备的账户密钥加密保存。HTTP 会明文传输凭证和摘要，请优先使用 HTTPS。",
+            "Settings are encrypted for this account and device. HTTP exposes credentials and summaries; prefer HTTPS.",
         );
         let empty = self.t(
             "暂无第三方通知目标。",

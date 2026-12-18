@@ -32,6 +32,16 @@ pub(crate) fn open_read(path: &Path) -> io::Result<File> {
     .into())
 }
 
+/// For history, Hook channels and alert sounds, also reject hard links:
+/// an entry in the selected directory must not alias another document.
+pub(crate) fn open_regular(path: &Path) -> io::Result<File> {
+    let parent = path.parent().ok_or(ErrorKind::InvalidInput)?;
+    let name = path.file_name().ok_or(ErrorKind::InvalidInput)?;
+    super::cli_config::Directory::open(parent)?
+        .open_file(name)?
+        .ok_or_else(|| ErrorKind::NotFound.into())
+}
+
 pub(crate) fn create_file(path: &Path) -> io::Result<File> {
     Ok(fs::open(
         path,

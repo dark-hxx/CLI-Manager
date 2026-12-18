@@ -333,6 +333,8 @@ impl Workspace {
         let _ = explorer_dir;
         ui.sync_external_hooks(cx);
         ui.preferences.hook_window = Some(window.window_handle());
+        #[cfg(target_os = "macos")]
+        crate::platform::notifications::attach(window.window_handle(), cx);
         ui.refresh_hook_status(cx);
         ui.start_stats(window, cx);
         ui.start_daily_usage(window, cx);

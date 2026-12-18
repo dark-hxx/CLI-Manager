@@ -158,6 +158,14 @@ impl Workspace {
                     self.t("。", ".")
                 )
             };
+            #[cfg(target_os = "macos")]
+            let body = format!(
+                "{body} {}",
+                self.t(
+                    "原件将移入同卷备份目录，可在历史会话设置中还原。",
+                    "Originals move to same-volume backups. Restore them in Session History settings."
+                )
+            );
             self.ask(
                 crate::workspace::Confirm::ArchiveSessions {
                     targets,

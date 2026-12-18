@@ -74,9 +74,11 @@ pub(super) fn valid_child(id: &str) -> bool {
 
 // Windows 版 CLI 可能将规范化的工作目录写作 \\?\C:\...。仅供比较，不据此访问磁盘。
 fn project_path(path: &Path) -> Option<&Path> {
+    #[cfg(windows)]
     let raw = path.to_str()?;
-    let plain = Path::new(raw.strip_prefix(r"\\?\").unwrap_or(raw));
-    local_path(plain).then_some(plain)
+    #[cfg(windows)]
+    let path = Path::new(raw.strip_prefix(r"\\?\").unwrap_or(raw));
+    local_path(path).then_some(path)
 }
 
 fn same_cwd(raw: &str, expected: &Path) -> bool {
@@ -93,14 +95,19 @@ fn open(root: &Path, path: &Path) -> io::Result<File> {
     if !path.starts_with(root) || !local_drive_metadata(path).is_some_and(|m| m.is_file()) {
         return Err(ErrorKind::PermissionDenied.into());
     }
-    let mut options = File::options();
-    options.read(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
-    }
-    let file = options.open(path)?;
+    #[cfg(target_os = "macos")]
+    let file = crate::platform::files::open_regular(path)?;
+    #[cfg(not(target_os = "macos"))]
+    let file = {
+        let mut options = File::options();
+        options.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+        }
+        options.open(path)?
+    };
     let meta = file.metadata()?;
     require(meta.is_file() && !is_link(&meta))?;
     Ok(file)

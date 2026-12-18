@@ -247,18 +247,35 @@ pub(crate) struct Bridge {
     pub(super) started: SystemTime,
 }
 
+fn channel(prefix: &str) -> std::io::Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(prefix).rand_bytes(24);
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in(crate::platform::bridge::root()?)
+    }
+    #[cfg(not(target_os = "macos"))]
+    builder.tempdir()
+}
+
+#[cfg(target_os = "macos")]
+use crate::platform::files::open_regular;
+#[cfg(not(target_os = "macos"))]
+fn open_regular(path: &Path) -> std::io::Result<fs::File> {
+    fs::File::open(path)
+}
+
 impl Bridge {
     pub(crate) fn new() -> std::io::Result<Self> {
-        tempfile::Builder::new()
-            .prefix(PREFIX)
-            .rand_bytes(24)
-            .tempdir()
-            .map(|dir| Self {
-                dir,
-                task: Task::default(),
-                native_transcript: false,
-                started: SystemTime::now(),
-            })
+        channel(PREFIX).map(|dir| Self {
+            dir,
+            task: Task::default(),
+            native_transcript: false,
+            started: SystemTime::now(),
+        })
     }
 
     pub(crate) fn key(&self) -> Option<String> {
@@ -266,6 +283,10 @@ impl Bridge {
     }
 
     fn drain(path: &Path) -> Vec<Signal> {
+        #[cfg(target_os = "macos")]
+        if !crate::platform::bridge::private_dir(path) {
+            return Vec::new();
+        }
         let Ok(files) = fs::read_dir(path) else {
             return Vec::new();
         };
@@ -278,7 +299,7 @@ impl Bridge {
             {
                 continue;
             }
-            if let Ok(file) = fs::File::open(&path)
+            if let Ok(file) = open_regular(&path)
                 && let Ok(event) = serde_json::from_reader::<_, Signal>(file.take(512))
                 && event.valid()
             {
@@ -300,10 +321,18 @@ fn scoped_inbox(key: &str, prefix: &str) -> Option<PathBuf> {
     if suffix.len() != 24 || !suffix.bytes().all(|b| b.is_ascii_alphanumeric()) {
         return None;
     }
-    let path = std::env::temp_dir().join(key);
-    crate::extensions::local_drive_metadata(&path)
-        .filter(|m| m.is_dir())
-        .map(|_| path)
+    #[cfg(target_os = "macos")]
+    {
+        let path = crate::platform::bridge::root().ok()?.join(key);
+        crate::platform::bridge::private_dir(&path).then_some(path)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let path = std::env::temp_dir().join(key);
+        crate::extensions::local_drive_metadata(&path)
+            .filter(|m| m.is_dir())
+            .map(|_| path)
+    }
 }
 
 fn send(path: &Path, event: Signal) -> std::io::Result<()> {
@@ -499,10 +528,14 @@ impl Workspace {
             && !super::setup::allowed_dir(dir)
         {
             self.show(
-                self.t(
-                    "请输入本机绝对目录或 WSL 用户目录下的 CLI 路径",
-                    "Enter an absolute local folder or a WSL CLI folder under your home.",
-                ),
+                if cfg!(windows) {
+                    self.t(
+                        "请输入本机绝对目录或 WSL 用户目录下的 CLI 路径",
+                        "Enter an absolute local folder or a WSL CLI folder under your home.",
+                    )
+                } else {
+                    self.t("请输入本机绝对目录", "Enter an absolute local folder.")
+                },
                 cx,
             );
             return;
@@ -685,6 +718,10 @@ impl Workspace {
                 "发现其他路径或已修改的 CLI-Manager 命令，请手动检查后刷新。",
                 "Different or modified CLI-Manager commands. Inspect manually, then refresh.",
             ),
+            S::Missing if !cfg!(windows) => self.t(
+                "找不到配置目录。请选择已有本机目录。",
+                "Configuration folder missing. Choose an existing local folder.",
+            ),
             S::Missing => self.t(
                 "找不到配置目录。请选择已有本机目录或 WSL 用户目录。",
                 "Configuration folder missing. Choose an existing local or WSL home folder.",
@@ -704,7 +741,11 @@ impl Workspace {
                 col()
                     .gap(px(5.))
                     .child(text(
-                        if codex {
+                        if !cfg!(windows) && codex {
+                            self.t("Codex 配置目录", "Codex config folder")
+                        } else if !cfg!(windows) {
+                            self.t("Claude 配置目录", "Claude config folder")
+                        } else if codex {
                             self.t(
                                 "Codex 配置目录（可手动粘贴，支持 WSL UNC）",
                                 "Codex config folder · accepts WSL UNC",

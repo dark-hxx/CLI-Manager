@@ -356,7 +356,7 @@ pub(super) fn valid(c: &Config, p: Provider) -> bool {
 }
 
 pub(super) fn send(t: &Target, source: &str, event: usize, current: &dyn Fn() -> bool) -> bool {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         let Some(r) = t
             .open()
@@ -373,7 +373,7 @@ pub(super) fn send(t: &Target, source: &str, event: usize, current: &dyn Fn() ->
         )
         .is_ok_and(|response| accepted(t.provider, &response))
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (t, source, event, current);
         false
@@ -469,7 +469,62 @@ mod tests {
     }
 
     #[test]
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg_attr(target_os = "macos", ignore = "requires an isolated test Keychain")]
+    fn multiline_hook_body_roundtrips_as_data_not_curl_options() -> anyhow::Result<()> {
+        use std::{
+            io::{BufRead, BufReader, Read, Write},
+            net::TcpListener,
+            time::Duration,
+        };
+        let server = TcpListener::bind(("127.0.0.1", 0))?;
+        let mut cfg = Config::default();
+        let text = "@literal\r\nurl = \"https://example.invalid/\"\n\t中文\\{{source}}";
+        cfg.set("url", &format!("http://{}/test", server.local_addr()?));
+        cfg.set("bodyType", "text");
+        cfg.set("textBody", text);
+        let mut target = Target {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: "test".into(),
+            provider: Custom,
+            enabled: true,
+            events: [true; 6],
+            sealed: String::new(),
+        };
+        target.seal(&cfg).unwrap();
+        assert!(!send(&target, "Claude", 3, &|| false));
+        let response = std::thread::spawn(move || -> anyhow::Result<_> {
+            let (mut stream, _) = server.accept()?;
+            stream.set_read_timeout(Some(Duration::from_secs(4)))?;
+            let mut reader = BufReader::new(&stream);
+            let mut headers = String::new();
+            while !headers.ends_with("\r\n\r\n") {
+                anyhow::ensure!(reader.read_line(&mut headers)? > 0 && headers.len() < 8192);
+            }
+            let len: usize = headers
+                .to_lowercase()
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length: "))
+                .unwrap()
+                .parse()?;
+            anyhow::ensure!(len < 4096);
+            let mut body = vec![0; len];
+            reader.read_exact(&mut body)?;
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?;
+            Ok(body)
+        });
+        assert!(send(&target, "Claude", 3, &|| true));
+        assert_eq!(
+            response.join().unwrap()?,
+            text.replace("{{source}}", "Claude").as_bytes()
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg_attr(target_os = "macos", ignore = "requires an isolated test Keychain")]
     fn saved_target_sends_summary_to_isolated_loopback() -> std::io::Result<()> {
         use std::{
             io::{Read, Write},

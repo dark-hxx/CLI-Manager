@@ -305,17 +305,17 @@ impl Workspace {
         let live = n.system || n.flash;
         let bell_tip = if !live {
             self.t(
-                "请先启用系统通知或任务栏提醒",
-                "Enable system or taskbar notifications first",
+                "请先启用系统通知或后台提醒",
+                "Enable system notifications or background alerts first",
             )
         } else if bell == Some(true) {
             self.t(
-                "关闭同类事件的系统通知及任务栏提醒",
+                "关闭同类事件的系统通知及后台提醒",
                 "Mute this event across tools",
             )
         } else {
             self.t(
-                "开启同类事件的系统通知及任务栏提醒",
+                "开启同类事件的系统通知及后台提醒",
                 "Notify for this event across tools",
             )
         };

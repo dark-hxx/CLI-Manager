@@ -256,7 +256,8 @@ mod tests {
     }
 
     #[test]
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg_attr(target_os = "macos", ignore = "requires an isolated test Keychain")]
     fn encrypted_roundtrip_binds_target_and_provider() {
         let mut t = fixture();
         let mut cfg = Config::default();

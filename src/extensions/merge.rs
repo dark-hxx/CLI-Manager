@@ -121,10 +121,21 @@ impl Plan {
         checked.before.as_ref() == Some(&self.after)
     }
 
-    pub fn append(&self, path: &Path) -> Result<(), Issue> {
+    pub fn append(
+        &self,
+        path: &Path,
+        #[cfg(target_os = "macos")] parent: &File,
+    ) -> Result<(), Issue> {
         let original = self.before.as_ref().ok_or(Issue::Changed)?;
         let backup = self.backup.as_ref().ok_or(Issue::Changed)?;
-        replace_with_backup(path, original, &self.after, backup)
+        replace_with_backup(
+            path,
+            original,
+            &self.after,
+            backup,
+            #[cfg(target_os = "macos")]
+            parent,
+        )
     }
 }
 
@@ -133,6 +144,7 @@ pub(super) fn replace_with_backup(
     original: &[u8],
     after: &[u8],
     backup: &Path,
+    #[cfg(target_os = "macos")] parent: &File,
 ) -> Result<(), Issue> {
     if original.len().max(after.len()) > MAX_BYTES {
         return Err(Issue::Limit);
@@ -142,21 +154,56 @@ pub(super) fn replace_with_backup(
         return Err(Issue::Changed);
     }
     // 独占目标句柄，从最终比对到回读都不按路径重新打开；备份只新建，绝不覆盖。
-    let mut options = File::options();
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        options.share_mode(0);
-    }
-    let mut copy = options
-        .create_new(true)
-        .read(true)
-        .write(true)
-        .open(backup)?;
+    #[cfg(not(target_os = "macos"))]
+    let mut copy = {
+        let mut options = File::options();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.share_mode(0);
+        }
+        options
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .open(backup)?
+    };
+    #[cfg(target_os = "macos")]
+    let mut copy = {
+        if path.parent() != backup.parent() || path == backup {
+            return Err(Issue::Unsafe);
+        }
+        crate::platform::extensions::create_file_at(
+            parent,
+            backup.file_name().ok_or(Issue::Unsafe)?,
+        )?
+    };
     write_verify(&mut copy, original)?;
+    // flock is advisory. Reject external edits and parent/file replacement
+    // during backup; write and verify through the already checked descriptor.
+    #[cfg(target_os = "macos")]
+    {
+        use crate::platform::extensions as mac;
+        if !mac::same(
+            parent,
+            &mac::open(path.parent().ok_or(Issue::Unsafe)?, true, false)?,
+        )? || !mac::same(&target, &mac::open(path, false, false)?)?
+            || !mac::same(&copy, &mac::open(backup, false, false)?)?
+            || !same_bytes(&mut target, original)?
+        {
+            return Err(Issue::Changed);
+        }
+    }
     if write_verify(&mut target, after).is_err() {
         // I/O 中断时尝试通过同一句柄恢复；保留备份供人工核查。
         let _ = write_verify(&mut target, original);
+        return Err(Issue::Incomplete);
+    }
+    #[cfg(target_os = "macos")]
+    if !crate::platform::extensions::same(
+        &target,
+        &crate::platform::extensions::open(path, false, false)?,
+    )? {
         return Err(Issue::Incomplete);
     }
     Ok(())
@@ -259,7 +306,7 @@ mod tests {
         assert!(plan.backup.is_none());
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     fn request(root: &Path) -> super::super::deploy::Request {
         super::super::deploy::Request {
             project: 42,
@@ -269,7 +316,7 @@ mod tests {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn confirmed_merge_preserves_existing_bytes_backs_up_and_rechecks() -> anyhow::Result<()> {
         use std::fs;
@@ -307,7 +354,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn stale_bytes_backup_collision_or_link_never_touch_the_original() -> anyhow::Result<()> {
         use std::fs;

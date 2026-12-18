@@ -16,9 +16,19 @@ pub(super) fn destination(root: &Path, source: &str) -> Option<PathBuf> {
         return None;
     }
     let marker = root.join(RELAY);
-    crate::extensions::local_drive_metadata(&marker).filter(|m| m.is_file() && m.len() <= 64)?;
-    let key = fs::read_to_string(marker).ok()?;
+    let key = read_marker(&marker)?;
     scoped_inbox(&key, EXTERNAL)
+}
+
+fn read_marker(path: &Path) -> Option<String> {
+    crate::extensions::local_drive_metadata(path).filter(|m| m.is_file() && m.len() <= 64)?;
+    let mut key = String::new();
+    open_regular(path)
+        .ok()?
+        .take(65)
+        .read_to_string(&mut key)
+        .ok()?;
+    Some(key)
 }
 
 struct Listener {
@@ -27,10 +37,7 @@ struct Listener {
 }
 impl Listener {
     fn bind(root: &Path) -> std::io::Result<Self> {
-        let dir = tempfile::Builder::new()
-            .prefix(EXTERNAL)
-            .rand_bytes(24)
-            .tempdir()?;
+        let dir = channel(EXTERNAL)?;
         let marker = root.join(RELAY);
         let mut staged = tempfile::NamedTempFile::new_in(root)?;
         staged.write_all(
@@ -45,7 +52,7 @@ impl Listener {
 }
 impl Drop for Listener {
     fn drop(&mut self) {
-        if fs::read_to_string(&self.marker).ok().as_deref()
+        if read_marker(&self.marker).as_deref()
             == self.dir.path().file_name().and_then(|n| n.to_str())
         {
             let _ = fs::remove_file(&self.marker);
@@ -155,5 +162,88 @@ fn external_relay_expires_and_is_not_a_managed_channel() -> std::io::Result<()> 
     assert_eq!(destination(path, "kimi").as_deref(), Some(later.dir.path()));
     drop(later);
     assert!(destination(path, "kimi").is_none());
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires CLI_MANAGER_TEST_BINARY from the native build"]
+fn mac_hook_binary_roundtrip() -> anyhow::Result<()> {
+    use std::{
+        os::unix::fs::{PermissionsExt, symlink},
+        process::{Command, Stdio},
+    };
+    let binary = PathBuf::from(std::env::var_os("CLI_MANAGER_TEST_BINARY").unwrap());
+    assert!(binary.is_absolute() && binary.is_file());
+    let fixture = tempfile::tempdir()?;
+    let root = fixture.path();
+    let executable = root.join("测试 app's $USER \u{60}quoted\u{60}");
+    symlink(binary, &executable)?;
+    let settings = super::super::hooks::analyze(
+        Tool::Claude,
+        &executable,
+        &root.join("settings.json"),
+        b"{}",
+        &toml::Table::new(),
+        None,
+        false,
+    )
+    .unwrap();
+    let doc: serde_json::Value = serde_json::from_slice(&settings.after)?;
+    let run = |event: &str, key: Option<&str>| -> anyhow::Result<()> {
+        let command = doc["hooks"][event][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap();
+        let mut cmd = Command::new("/bin/sh");
+        cmd.env_clear()
+            .current_dir(root)
+            .env("FARDOCK_HOME", root)
+            .env("HOME", root)
+            .env("TMPDIR", root);
+        if let Some(key) = key {
+            cmd.env(KEY, key);
+        }
+        let mut child = cmd.args(["-c", command]).stdin(Stdio::piped()).spawn()?;
+        let mut input = serde_json::json!({
+            "session_id":"018f0012-aaaa-4000-8181-0123456789ab",
+            "hook_event_name":event,
+            "prompt":"private",
+            "transcript_path":"/ignore/this"
+        });
+        if event == "SubagentStart" {
+            input["agent_id"] = "child-123".into();
+        }
+        // For a disabled or expired channel the callback can exit without reading.
+        let _ = child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.to_string().as_bytes());
+        assert!(child.wait()?.success());
+        Ok(())
+    };
+    let listener = Listener::bind(root)?;
+    let bridge = Bridge::new()?;
+    let key = bridge.key().unwrap();
+    let dir = bridge.dir.path();
+    assert_eq!(dir.metadata()?.permissions().mode() & 0o777, 0o700);
+    run("SessionStart", Some(&key))?;
+    run("SubagentStart", Some(&key))?;
+    for file in fs::read_dir(dir)? {
+        let data = fs::read_to_string(file?.path())?;
+        assert!(!data.contains("private") && !data.contains("/ignore"));
+    }
+    let events = Bridge::drain(dir);
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].source, Some(Tool::Claude));
+    assert_eq!(events[1].agent.as_deref(), Some("child-123"));
+    drop(bridge);
+    run("Stop", Some(&key))?;
+    run("Stop", Some("disabled"))?;
+    assert!(Bridge::drain(listener.dir.path()).is_empty());
+    run("Stop", None)?;
+    let events = Bridge::drain(listener.dir.path());
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].kind, Kind::Stop);
     Ok(())
 }

@@ -1,5 +1,7 @@
 //! 只在正常退出时保存仍然打开的标签。不是启动历史，也不重放终端输入。
 use super::*;
+#[cfg(target_os = "macos")]
+use crate::platform::recovery::{Handle, directory};
 use crate::provider::platform::{protect, unprotect};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -25,6 +27,9 @@ pub(super) struct Snapshot {
     tabs: Vec<SavedTab>,
     layouts: HashMap<u64, Layout>,
     selected: Option<u64>,
+    #[cfg(target_os = "macos")]
+    #[serde(skip)]
+    loaded: Option<Handle>,
 }
 
 // 只比较启动上下文，不保存参数、环境或密钥的另一份副本。
@@ -123,6 +128,8 @@ impl Snapshot {
                 .collect(),
             tabs,
             selected: ui.project_id(),
+            #[cfg(target_os = "macos")]
+            loaded: None,
         }
     }
 
@@ -135,8 +142,20 @@ impl Snapshot {
             meta.is_file() && !crate::files::is_link(&meta) && meta.len() <= 2 * 1024 * 1024,
             "Invalid snapshot"
         );
-        let content = unprotect(&fs::read(path)?)?;
-        let snapshot: Self = serde_json::from_str(&content)?;
+        #[cfg(target_os = "macos")]
+        let snapshot: Self = {
+            use std::io::Read;
+            let mut file = Handle::open(path, false)?;
+            let mut data = Vec::new();
+            let reader: &mut fs::File = &mut file;
+            reader.take(2 * 1024 * 1024 + 1).read_to_end(&mut data)?;
+            ensure!(data.len() <= 2 * 1024 * 1024, "Invalid snapshot");
+            let mut decoded: Self = serde_json::from_str(&unprotect(&data)?)?;
+            decoded.loaded = Some(file);
+            decoded
+        };
+        #[cfg(not(target_os = "macos"))]
+        let snapshot: Self = serde_json::from_str(&unprotect(&fs::read(path)?)?)?;
         let mut ids = HashSet::new();
         ensure!(
             snapshot.version == 1
@@ -150,13 +169,42 @@ impl Snapshot {
     fn save(&self, path: &Path) -> Result<()> {
         let bytes = protect(&serde_json::to_string(self)?)?;
         ensure!(bytes.len() <= 2 * 1024 * 1024, "Snapshot too large");
-        let mut tmp = tempfile::NamedTempFile::new_in(
-            path.parent()
-                .ok_or_else(|| anyhow::anyhow!("No snapshot directory"))?,
-        )?;
-        tmp.write_all(&bytes)?;
-        tmp.as_file().sync_all()?;
-        tmp.persist(path)?;
+        let dir = path
+            .parent()
+            .ok_or_else(|| anyhow::anyhow!("No snapshot directory"))?;
+        #[cfg(target_os = "macos")]
+        {
+            let parent = directory(dir)?;
+            let tmp = dir.join(format!(".tabs-{}.tmp", uuid::Uuid::new_v4()));
+            let mut file = Handle::open(&tmp, true)?;
+            file.write_all(&bytes)
+                .and_then(|_| file.sync_all())
+                .and_then(|_| file.move_to(path, &parent))
+                .inspect_err(|_| {
+                    let _ = file.remove();
+                })?;
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+            tmp.write_all(&bytes)?;
+            tmp.as_file().sync_all()?;
+            tmp.persist(path)?;
+        }
+        Ok(())
+    }
+
+    fn consume(&self, path: &Path) -> Result<()> {
+        #[cfg(target_os = "macos")]
+        {
+            let _ = path;
+            self.loaded
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("Missing snapshot handle"))?
+                .remove()?;
+        }
+        #[cfg(not(target_os = "macos"))]
+        fs::remove_file(path)?;
         Ok(())
     }
 
@@ -230,10 +278,16 @@ impl Snapshot {
 }
 
 fn path() -> Result<PathBuf> {
-    Ok(model::data_dir()?.join("open-tabs.dpapi"))
+    Ok(model::data_dir()?.join(if cfg!(target_os = "macos") {
+        "open-tabs.sealed"
+    } else {
+        "open-tabs.dpapi"
+    }))
 }
 
 impl Workspace {
+    pub(crate) const CAN_REOPEN_TABS: bool = cfg!(any(windows, target_os = "macos"));
+
     fn finish_startup(&mut self, cx: &mut Context<Self>) {
         if let Some(path) = self.initial_path.take() {
             self.open_path(path, cx);
@@ -242,7 +296,7 @@ impl Workspace {
         }
     }
     pub(super) fn begin_reopen(&mut self, cx: &mut Context<Self>) {
-        if self.writer.is_some() {
+        if Self::CAN_REOPEN_TABS && self.writer.is_some() {
             match path().and_then(|p| Snapshot::load(&p)) {
                 Ok(Some(snapshot)) => {
                     let settings = &self.prefs.appearance.general;
@@ -278,7 +332,7 @@ impl Workspace {
             return;
         };
         // 先消费再启动，防止异常退出后重复执行同一组命令。
-        if path().and_then(|p| Ok(fs::remove_file(p)?)).is_err() {
+        if path().and_then(|p| snapshot.consume(&p)).is_err() {
             self.storage_error = Some(
                 self.t(
                     "无法清除上次快照，未启动终端",
@@ -293,7 +347,7 @@ impl Workspace {
         cx.notify();
     }
     pub(super) fn quit_with_snapshot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !cfg!(windows)
+        if !Self::CAN_REOPEN_TABS
             || self.writer.is_none()
             || !self.prefs.appearance.general.restore_tabs
             || !self.tabs.iter().any(Tab::live)
@@ -336,10 +390,10 @@ mod tests {
             id: 4,
             run_startup: false,
             project,
-            tool: Some(Tool::Cmd),
+            tool: Some(prefs.shell),
             ssh: None,
             title: Some("private terminal title".into()),
-            signature: signature(prefs, prefs.project(project).unwrap(), Tool::Cmd, None),
+            signature: signature(prefs, prefs.project(project).unwrap(), prefs.shell, None),
             source: None,
         }
     }
@@ -347,7 +401,8 @@ mod tests {
     #[test]
     fn relaunch_requires_unchanged_project_and_known_target() {
         let mut prefs = Settings::default();
-        let project = prefs.select(PathBuf::from(r"F:\workspace"));
+        let tmp = tempfile::tempdir().unwrap();
+        let project = prefs.select(tmp.path().to_owned());
         let mut saved = tab(&prefs, project);
         assert!(saved.matches(&prefs));
         prefs.project_mut(project).unwrap().env = "TEST=changed".into();
@@ -377,7 +432,8 @@ mod tests {
         assert!(!saved.matches(&prefs));
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg_attr(target_os = "macos", ignore = "requires an isolated test Keychain")]
     #[test]
     fn snapshot_is_protected_bounded_and_rejects_duplicate_tabs() -> Result<()> {
         let tmp = tempfile::tempdir()?;
@@ -389,6 +445,8 @@ mod tests {
             version: 1,
             selected: Some(project),
             tabs: vec![tab(&prefs, project)],
+            #[cfg(target_os = "macos")]
+            loaded: None,
             layouts: HashMap::from([(
                 project,
                 Layout {
@@ -403,6 +461,20 @@ mod tests {
         let restored = Snapshot::load(&file)?.unwrap();
         assert!(restored.tabs[0].matches(&prefs));
         assert_eq!(restored.layouts[&project].focus, Some(4));
+        restored.consume(&file)?;
+        assert!(Snapshot::load(&file)?.is_none());
+        assert!(restored.consume(&file).is_err());
+        #[cfg(target_os = "macos")]
+        {
+            snapshot.save(&file)?;
+            let stale = Snapshot::load(&file)?.unwrap();
+            fs::rename(&file, tmp.path().join("moved.sealed"))?;
+            fs::write(&file, b"replacement")?;
+            assert!(stale.consume(&file).is_err());
+            assert!(snapshot.save(&file).is_err());
+            assert_eq!(fs::read(&file)?, b"replacement");
+            fs::remove_file(&file)?;
+        }
         snapshot.tabs.push(tab(&prefs, project));
         snapshot.save(&file)?;
         assert!(Snapshot::load(&file).is_err());

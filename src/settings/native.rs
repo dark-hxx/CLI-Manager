@@ -68,6 +68,16 @@ impl Controls {
         self.review = None;
     }
 }
+// Only the program is interpolated. Arguments are fixed event names or encoded
+// layouts. Keep Windows and WSL command strings stable for owner checks.
+fn quoted_program(exe: &str) -> String {
+    if cfg!(target_os = "macos") && exe.starts_with('/') {
+        format!("'{}'", exe.replace('\'', "'\\''"))
+    } else {
+        format!("\"{exe}\"")
+    }
+}
+
 fn panel(p: Theme) -> Div {
     col()
         .flex_none()
@@ -93,6 +103,9 @@ impl Workspace {
         if hook {
             let i = EXTRA.iter().position(|v| *v == tool)?;
             if self.prefs.appearance.notifications.hook_wsl[i].is_some() {
+                if !cfg!(windows) {
+                    return None;
+                }
                 return Some(PathBuf::from("~").join(wsl::hook_target(tool)?));
             }
             let base = self.prefs.appearance.bridge_dirs[i].clone().or_else(|| {
@@ -398,26 +411,29 @@ impl Workspace {
                 row()
                     .gap(px(9.))
                     .flex_wrap()
-                    .child(
-                        p.button("status-local", "")
-                            .child(selected.clone().unwrap_or(local.into()))
-                            .min_w(px(158.))
-                            .child(icon(DOWN, 14., p.sub))
-                            .on_click(cx.listener(|ui, _, _, cx| {
-                                if ui.preferences.native.distro.is_some() {
-                                    ui.preferences.native.distro = None;
-                                    ui.preferences.native.review = None;
-                                    cx.notify();
-                                } else {
-                                    ui.get_distros(cx);
-                                }
-                            })),
-                    )
-                    .child(
-                        p.button("status-wsl", self.t("选择 WSL 发行版", "Choose WSL distro"))
-                            .bg(rgb(p.active))
-                            .on_click(cx.listener(|ui, _, _, cx| ui.get_distros(cx))),
-                    )
+                    .when(!cfg!(windows), |d| d.child(text(local, 13., p.sub)))
+                    .when(cfg!(windows), |d| {
+                        d.child(
+                            p.button("status-local", "")
+                                .child(selected.clone().unwrap_or(local.into()))
+                                .min_w(px(158.))
+                                .child(icon(DOWN, 14., p.sub))
+                                .on_click(cx.listener(|ui, _, _, cx| {
+                                    if ui.preferences.native.distro.is_some() {
+                                        ui.preferences.native.distro = None;
+                                        ui.preferences.native.review = None;
+                                        cx.notify();
+                                    } else {
+                                        ui.get_distros(cx);
+                                    }
+                                })),
+                        )
+                        .child(
+                            p.button("status-wsl", self.t("选择 WSL 发行版", "Choose WSL distro"))
+                                .bg(rgb(p.active))
+                                .on_click(cx.listener(|ui, _, _, cx| ui.get_distros(cx))),
+                        )
+                    })
                     .child(row().flex_1())
                     .child(
                         p.button(

@@ -57,7 +57,10 @@ impl Edit {
     }
 }
 fn command(exe: &str, source: &str, event: &str) -> String {
-    format!("\"{exe}\" --subagent-hook {source} {event}")
+    format!(
+        "{} --subagent-hook {source} {event}",
+        super::quoted_program(exe)
+    )
 }
 fn state(found: usize, expected: usize) -> S {
     if found == 0 {
@@ -338,8 +341,8 @@ fn pi(raw: &[u8], exe: &str, selection: Selection) -> Option<Edit> {
             EMPTY.to_string()
         } else {
             include_str!("pi.ts")
-                .replace("__BINARY__", &literal)
                 .replace("__MASK__", &mask.to_string())
+                .replace("__BINARY__", &literal)
         }
     };
     let legacy = include_str!("pi_legacy.ts").replace("__BINARY__", &literal);

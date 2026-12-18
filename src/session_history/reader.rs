@@ -387,14 +387,7 @@ impl Candidate {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn open_regular(path: &Path) -> io::Result<File> {
-    use crate::platform::cli_config::Directory;
-    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-    let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
-    Directory::open(parent)?
-        .open_file(name)?
-        .ok_or_else(|| io::ErrorKind::NotFound.into())
-}
+pub(super) use crate::platform::files::open_regular;
 
 #[cfg(not(target_os = "macos"))]
 pub(super) fn open_regular(path: &Path) -> io::Result<File> {
@@ -466,20 +459,7 @@ impl Entry {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn same_directory(cwd: &Path, project: &Path) -> bool {
-    // 过滤和渲染时只比较系统别名，不对历史正文里的任意 cwd 做文件系统查询。
-    // 文件真正打开时 Directory::open 仍按组件校验，不跟随用户链接。
-    fn alias(path: &Path) -> &Path {
-        if path.starts_with("/private/var") || path.starts_with("/private/tmp") {
-            path.strip_prefix("/private").unwrap_or(path)
-        } else if path.starts_with("/var") || path.starts_with("/tmp") {
-            path.strip_prefix("/").unwrap_or(path)
-        } else {
-            path
-        }
-    }
-    cwd == project || (cwd.is_absolute() && project.is_absolute() && alias(cwd) == alias(project))
-}
+pub(crate) use crate::platform::paths::same_path as same_directory;
 
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn same_directory(cwd: &Path, project: &Path) -> bool {

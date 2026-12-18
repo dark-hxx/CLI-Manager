@@ -565,7 +565,7 @@ impl Workspace {
                         col().child(usage),
                     ))
                     .child(group(self.t("性能", "Performance"), p, col().child(perf)))
-                    .when(cfg!(windows), |el| {
+                    .when(Self::CAN_REOPEN_TABS, |el| {
                         el.child(group(self.t("终端会话", "Terminal sessions"), p, sessions))
                     })
                     .child(group(

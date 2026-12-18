@@ -145,7 +145,7 @@ fn toml_preserves_comments_foreign_entries_and_quoted_keys() {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn standalone_preview_uses_real_target_but_never_exposes_its_contents() -> anyhow::Result<()> {
     use std::fs;
@@ -187,7 +187,7 @@ fn standalone_preview_uses_real_target_but_never_exposes_its_contents() -> anyho
     Ok(())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn native_save_is_scoped_explicit_and_reversible_with_exact_backups() -> anyhow::Result<()> {
     use std::fs;
@@ -250,7 +250,7 @@ fn native_save_is_scoped_explicit_and_reversible_with_exact_backups() -> anyhow:
     Ok(())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn foreign_edits_after_preview_and_after_apply_never_get_replaced() -> anyhow::Result<()> {
     use std::fs;
@@ -286,5 +286,33 @@ fn foreign_edits_after_preview_and_after_apply_never_get_replaced() -> anyhow::R
         check(Tool::Codex, &path, &State::default()),
         Err(Issue::Unsafe)
     ));
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn native_backup_is_private_and_busy_or_swapped_target_is_preserved() -> anyhow::Result<()> {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let tmp = tempfile::tempdir_in("/tmp")?;
+    let dir = tmp.path().join("本机: Codex");
+    fs::create_dir(&dir)?;
+    let path = dir.join("config.toml");
+    fs::write(&path, "# keep me")?;
+    let review = || preview(Tool::Codex, path.clone(), State::default(), demo("node")).unwrap();
+    let locked = review();
+    let _file = crate::platform::extensions::open(&path, false, true)?;
+    assert!(matches!(locked.apply(), Err(Issue::Busy)));
+    drop(_file);
+    let pending = review();
+    fs::rename(&dir, tmp.path().join("moved"))?;
+    fs::create_dir(&dir)?;
+    fs::write(&path, "# keep me")?;
+    assert!(matches!(pending.apply(), Err(Issue::Changed)));
+    assert_eq!(fs::read_dir(&dir)?.count(), 1);
+    let ready = review();
+    let backup = ready.backup().unwrap().to_owned();
+    ready.apply().unwrap();
+    assert_eq!(fs::read_to_string(&backup)?, "# keep me");
+    assert_eq!(backup.metadata()?.permissions().mode() & 0o077, 0);
     Ok(())
 }

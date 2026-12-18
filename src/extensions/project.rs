@@ -597,7 +597,7 @@ impl Workspace {
                     "Unsupported .mcp.json, duplicate keys or possible credentials. No write. Only non-sensitive command and args are supported.",
                 ),
                 Issue::Unsafe => self.t(
-                    "请检查路径、链接、隐藏文件与 SKILL.md。仅支持 Windows 本地项目，不能投放到主目录或 .codex 等配置目录内。",
+                    "请检查路径、链接、隐藏文件与 SKILL.md。仅支持本地项目，不能投放到主目录或 .codex 等配置目录内。",
                     "Unsafe path, links, hidden files or invalid SKILL.md. Use a local project outside protected folders such as .codex, not the home directory.",
                 ),
                 Issue::Changed => self.t("目标或来源已变化，请重新预览。", "Source or target changed. Preview again."),

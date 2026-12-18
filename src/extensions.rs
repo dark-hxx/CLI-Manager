@@ -53,14 +53,41 @@ pub(crate) fn apply_cli_config(
     after: &[u8],
     backup: &Path,
 ) -> Result<(), ConfigIssue> {
-    let _parents = deploy::lock_root(&native::lock_anchor(path)?, false)?;
+    let anchor = native::lock_anchor(path)?;
+    let _parents = deploy::lock_root(&anchor, false)?;
+    #[cfg(target_os = "macos")]
+    let parent = {
+        let dir = path.parent().ok_or(ConfigIssue::Unsafe)?;
+        let offset = if dir == anchor {
+            0
+        } else if anchor.parent() == Some(dir) {
+            1
+        } else {
+            return Err(ConfigIssue::Unsafe);
+        };
+        _parents
+            .iter()
+            .rev()
+            .nth(offset)
+            .ok_or(ConfigIssue::Unsafe)?
+    };
     if after.len() > local::MAX_BYTES {
         return Err(ConfigIssue::Limit);
     }
     if let Some(original) = before {
-        merge::replace_with_backup(path, original, after, backup)
+        merge::replace_with_backup(
+            path,
+            original,
+            after,
+            backup,
+            #[cfg(target_os = "macos")]
+            parent,
+        )
     } else {
+        #[cfg(not(target_os = "macos"))]
         deploy::write_new(path, after)?;
+        #[cfg(target_os = "macos")]
+        deploy::write_new_at(parent, path.file_name().ok_or(ConfigIssue::Unsafe)?, after)?;
         if deploy::read_file(path, local::MAX_BYTES)? != after {
             return Err(ConfigIssue::Incomplete);
         }
