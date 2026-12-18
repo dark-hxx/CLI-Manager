@@ -23,6 +23,8 @@ git rev-list --left-right --count 'HEAD...@{upstream}'
 
 ## 验证和交付
 
+- **GitHub Actions（2026-12-18 用户确认）**：后续构建、测试、重跑和手动触发只在个人仓库 `GAMPA228/FarDock`（`origin`）执行，不在上游 `dark-hxx/CLI-Manager`（`cli-manager`）运行。推送前核对目标仓库、分支和自动触发条件；不能为验证而推上游，也不能把一次双仓推送授权视为后续运行授权。Mac 适配在个人仓库的 `feature/gpui-macos` 干净历史上续推，不能直接推送基于上游历史的本地 HEAD。
+
 - **推送方式（2026-12-17 用户纠正）**：FarDock 自有仓库是 `origin`（`GAMPA228/FarDock`），`dark-hxx/CLI-Manager` 是上游，不是用户自己的仓库。用户要求推送到自己的仓库时，直接普通推送到 `origin/clim-gpui`，不代开 PR、不合并到主干，不同时推上游。个人仓库从首次推送起排除历史验收媒体；续推以该远端的干净历史为基线。目标不清、无法快进或权限受限时先说明，不强推。
 
 - **README（2026-12-17 用户纠正）**：GPUI 分支首页只留必要的分支说明和使用入口，不写开发日志、逐版进度或验收流水，不重复主干说明。版本变更写入 `CHANGELOG.md`，测试证据写入 `verification.md`。
