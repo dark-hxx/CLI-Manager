@@ -173,6 +173,9 @@ impl Workspace {
                 "23%",
                 self.t("CPU 总占用率。", "Total processor utilization."),
             ),
+            7 if !cfg!(windows) => (RAM, "61%", self.t("物理内存占用率。","Physical RAM used.")),
+            8 if !cfg!(windows) => (APP, "412 MB", self.t("仅统计主进程驻留内存，不含终端子进程。","Main process resident memory only, excluding terminals.")),
+            22 | 23 if !cfg!(windows) => (if id == 22 { "Gauge" } else { "Layers" }, "—", self.t("当前系统暂不提供此指标。","Unavailable on this system.")),
             7 => (
                 RAM,
                 "61%",

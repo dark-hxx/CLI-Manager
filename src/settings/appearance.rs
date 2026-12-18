@@ -1,8 +1,9 @@
 use super::{
-    integration::{Notice, Stats},
+    integration::Notice,
     shortcuts::{ShortcutOptions, Shortcuts},
     statusline::CODEX_FIELDS,
 };
+use crate::platform::resources::{Machine, Stats, TopProcess};
 use crate::{
     model::{Panel, Tool},
     platform::{MONO_FONTS as MONO, UI_FONTS},
@@ -44,11 +45,12 @@ pub struct Preferences {
     pub dropdown: Option<&'static str>,
     pub(super) stats: Stats,
     pub(super) samples: std::collections::VecDeque<Stats>,
-    pub(super) machine: Option<super::integration::Machine>,
+    pub(super) machine: Option<Machine>,
     pub(super) sampled_at: String,
     pub(super) stats_refresh: Option<async_channel::Sender<()>>,
     pub(super) trimming: bool,
-    pub(super) top_memory: Vec<(String, u64)>,
+    pub(super) trimmed_at: Option<std::time::Instant>,
+    pub(super) top_processes: Vec<TopProcess>,
     pub(crate) side_view: super::SideView,
     pub(super) daily: Option<super::status_bar::Daily>,
     pub(super) events: Vec<Notice>,

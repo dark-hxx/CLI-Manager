@@ -1,6 +1,7 @@
 //! Native capabilities used by the shared workspace and Git services.
 #[cfg(target_os = "macos")]
 mod macos;
+pub(crate) mod resources;
 #[cfg(windows)]
 mod windows;
 

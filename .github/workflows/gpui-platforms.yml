@@ -54,6 +54,7 @@ jobs:
         run: >-
           python scripts/ci-tests.py
           platform:: git:: settings::general::tests::
+          settings::integration::monitor_tests:: settings::sidebar:: settings::status_bar::
           files:: online:: pricing::sync:: extensions::
           session_history:: workspace::reopen:: workspace::restore::
           subagents:: settings::native:: settings::integration::hooks::

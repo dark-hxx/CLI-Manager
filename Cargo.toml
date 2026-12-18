@@ -27,6 +27,7 @@ base64 = "0.22"
 regex-syntax = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
+sysinfo = { version = "0.39.5", default-features = false, features = ["system", "network", "disk"] }
 tempfile = "3"
 toml = "1"
 toml_edit = "0.25"

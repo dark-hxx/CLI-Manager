@@ -327,20 +327,30 @@ impl Workspace {
             }
             (Group::Resources, 6) => body
                 .child(text(
-                    self.t("工作集 · Top 5", "Working set · Top 5"),
+                    self.t(
+                        "CPU 排行 · 前 5 名（单核 100%）",
+                        "Top 5 by CPU (100% per core)",
+                    ),
                     12.,
                     p.muted,
                 ))
-                .when(self.preferences.top_memory.is_empty(), |e| {
+                .when(self.preferences.top_processes.is_empty(), |e| {
                     e.child(text("—", 12., p.muted))
                 })
                 .children(
-                    self.preferences
-                        .top_memory
-                        .iter()
-                        .map(|(name, n)| line(name, format!("{n} MB"))),
+                    self.preferences.top_processes.iter().map(|item| {
+                        line(&item.name, format!("{:.1}% · {} MiB", item.cpu, item.mib))
+                    }),
                 ),
             (Group::Resources, 0..=4) => self.resource_metrics(body, id, p),
+            (Group::Resources, 5) if !cfg!(windows) => body.child(text(
+                self.t(
+                    "当前系统未提供 GPU 使用率和独立显存数据。",
+                    "GPU usage and dedicated memory are unavailable on this system.",
+                ),
+                12.,
+                p.muted,
+            )),
             (Group::Resources, 5) => body
                 .child(line(
                     self.t("引擎占用率", "Engine usage"),

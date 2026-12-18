@@ -1,26 +1,59 @@
-//! Native per-second counters. Keep one query alive between samples; never run a shell.
-use super::Stats;
+//! PDH GPU counters and working-set operations are Windows-only.
+use crate::platform::resources::Stats;
 use std::ops::Range;
 use std::ptr::{null, null_mut};
-use windows_sys::Win32::System::Performance::*;
+use windows_sys::Win32::System::{
+    Performance::*,
+    ProcessStatus::{GetProcessMemoryInfo, K32EmptyWorkingSet, PROCESS_MEMORY_COUNTERS},
+    SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX},
+    Threading::GetCurrentProcess,
+};
 
-const PATHS: [&str; 4] = [
-    r"\Network Interface(*)\Bytes Sent/sec",
-    r"\Network Interface(*)\Bytes Received/sec",
-    r"\PhysicalDisk(_Total)\Disk Read Bytes/sec",
-    r"\PhysicalDisk(_Total)\Disk Write Bytes/sec",
-];
+pub(crate) fn committed() -> Option<(u64, u64)> {
+    let mut m = MEMORYSTATUSEX {
+        dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: initialized length and writable system memory status buffer.
+    if unsafe { GlobalMemoryStatusEx(&mut m) } == 0 || m.ullTotalPageFile == 0 {
+        return None;
+    }
+    Some((
+        m.ullTotalPageFile.saturating_sub(m.ullAvailPageFile) / 1_048_576,
+        m.ullTotalPageFile / 1_048_576,
+    ))
+}
 
-pub(super) struct Query {
+pub(crate) fn app_mib() -> Option<usize> {
+    let mut counters = PROCESS_MEMORY_COUNTERS::default();
+    // SAFETY: query only our pseudo handle with a sized local output buffer.
+    let ok = unsafe {
+        GetProcessMemoryInfo(
+            GetCurrentProcess(),
+            &mut counters,
+            size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+        )
+    };
+    (ok != 0).then_some(counters.WorkingSetSize / 1_048_576)
+}
+
+pub(crate) fn trim() -> (bool, Option<usize>, Option<usize>) {
+    let before = app_mib();
+    // SAFETY: this pseudo handle always refers to the current process, never a PTY child.
+    let ok = unsafe { K32EmptyWorkingSet(GetCurrentProcess()) != 0 };
+    (ok, before, app_mib())
+}
+
+pub(crate) struct Graphics {
     handle: PDH_HQUERY,
     counters: [PDH_HCOUNTER; 4],
 }
 
 // SAFETY: PDH handles are not thread-affine. Only the owning, sequential sampler
 // accesses this query and its counters. No pointers into a result buffer escape.
-unsafe impl Send for Query {}
+unsafe impl Send for Graphics {}
 
-impl Drop for Query {
+impl Drop for Graphics {
     fn drop(&mut self) {
         // SAFETY: a successful OpenQuery transfers ownership of all counters to us.
         unsafe {
@@ -29,30 +62,20 @@ impl Drop for Query {
     }
 }
 
-impl Query {
-    pub(super) fn new() -> Option<Self> {
-        Self::open(PATHS)
-    }
-
-    pub(super) fn graphics() -> Option<Self> {
-        Self::open([
+impl Graphics {
+    pub(crate) fn new() -> Option<Self> {
+        let paths = [
             r"\GPU Engine(*)\Utilization Percentage",
             r"\GPU Adapter Memory(*)\Dedicated Usage",
             r"\GPU Process Memory(*)\Dedicated Usage",
             r"\GPU Process Memory(*)\Shared Usage",
-        ])
-    }
-
-    fn open(paths: [&str; 4]) -> Option<Self> {
+        ];
         let mut handle = null_mut();
         // SAFETY: null data source selects local real-time counters.
         if unsafe { PdhOpenQueryW(null(), 0, &mut handle) } != 0 {
             return None;
         }
         let counters = paths.map(|path| {
-            if path.is_empty() {
-                return null_mut();
-            }
             let mut counter = null_mut();
             let name: Vec<_> = path.encode_utf16().chain([0]).collect();
             // SAFETY: name is terminated and valid through the call.
@@ -64,7 +87,7 @@ impl Query {
         });
         Some(Self { handle, counters })
     }
-    pub(super) fn sample_graphics(&mut self, stats: &mut Stats) {
+    pub(crate) fn sample_graphics(&mut self, stats: &mut Stats) {
         // SAFETY: owned query, never sampled concurrently.
         if unsafe { PdhCollectQueryData(self.handle) } != 0 {
             return;
@@ -89,27 +112,6 @@ impl Query {
         stats.vram = sum(self.counters[1], None);
         stats.app_gpu.dedicated_bytes = sum(self.counters[2], Some(&prefix));
         stats.app_gpu.shared_bytes = sum(self.counters[3], Some(&prefix));
-    }
-
-    pub(super) fn sample(&mut self) -> [Option<u64>; 4] {
-        // SAFETY: the query remains owned by this sampler.
-        if unsafe { PdhCollectQueryData(self.handle) } != 0 {
-            return [None; 4];
-        }
-        std::array::from_fn(|i| {
-            let h = self.counters[i];
-            if h.is_null() {
-                return None;
-            }
-            if i < 2 {
-                return sum(h, None);
-            }
-            let mut value = PDH_FMT_COUNTERVALUE::default();
-            // SAFETY: an individual physical-disk counter, with a sized output buffer.
-            let rc =
-                unsafe { PdhGetFormattedCounterValue(h, PDH_FMT_LARGE, null_mut(), &mut value) };
-            if rc == 0 { bytes(&value) } else { None }
-        })
     }
 }
 
@@ -205,75 +207,6 @@ fn with_items<T>(
     Some(read(samples, base + size_of_val(samples)..end))
 }
 
-pub(super) fn top_memory() -> Vec<(String, u64)> {
-    let Some(query) = Query::open([r"\Process(*)\Working Set", "", "", ""]) else {
-        return vec![];
-    };
-    let counter = query.counters[0];
-    // SAFETY: local, owned query. No process handles or command lines are accessed.
-    if counter.is_null() || unsafe { PdhCollectQueryData(query.handle) } != 0 {
-        return vec![];
-    }
-    let mut size = 0;
-    let mut count = 0;
-    // SAFETY: size-only request, followed by a bounded aligned allocation.
-    if unsafe {
-        PdhGetFormattedCounterArrayW(counter, PDH_FMT_LARGE, &mut size, &mut count, null_mut())
-    } != PDH_MORE_DATA
-        || size == 0
-        || size > 4 * 1024 * 1024
-    {
-        return vec![];
-    }
-    let len = (size as usize).div_ceil(size_of::<PDH_FMT_COUNTERVALUE_ITEM_W>());
-    let mut buf = vec![PDH_FMT_COUNTERVALUE_ITEM_W::default(); len];
-    // SAFETY: buffer size covers the requested byte count. Reject a changing result.
-    if unsafe {
-        PdhGetFormattedCounterArrayW(
-            counter,
-            PDH_FMT_LARGE,
-            &mut size,
-            &mut count,
-            buf.as_mut_ptr(),
-        )
-    } != 0
-        || count as usize > len
-    {
-        return vec![];
-    }
-    let end = buf.as_ptr() as usize + size_of_val(buf.as_slice());
-    let mut rows = Vec::new();
-    for item in &buf[..count as usize] {
-        let Some(value) = bytes(&item.FmtValue) else {
-            continue;
-        };
-        let start = item.szName as usize;
-        if start < buf.as_ptr() as usize + count as usize * size_of_val(item)
-            || start >= end
-            || !start.is_multiple_of(2)
-        {
-            continue;
-        }
-        // SAFETY: PDH stores terminated UTF-16 names following the item array.
-        // Bound every read to this allocation, and never read past the terminator.
-        let mut units = Vec::new();
-        for i in 0..((end - start) / 2).min(260) {
-            let unit = unsafe { *item.szName.add(i) };
-            if unit == 0 {
-                break;
-            }
-            units.push(unit);
-        }
-        let name = String::from_utf16_lossy(&units);
-        if !name.is_empty() && name != "_Total" && name != "Idle" {
-            rows.push((name, value / 1_048_576));
-        }
-    }
-    rows.sort_unstable_by_key(|v| std::cmp::Reverse(v.1));
-    rows.truncate(5);
-    rows
-}
-
 #[test]
 fn gpu_utilization_uses_busiest_matching_engine_not_the_machine_total() {
     let busy = [(false, 80.), (true, 24.25), (true, 9.), (true, f64::NAN)];
@@ -307,16 +240,4 @@ fn gpu_memory_matches_exact_pid_across_adapters_and_rejects_short_names() {
     ));
     rows[1].FmtValue.CStatus = PDH_CSTATUS_INVALID_DATA;
     assert_eq!(sum_bytes(&rows, range, Some(&prefix)), None);
-}
-
-#[test]
-fn counters_warm_up_without_publishing_an_invented_rate() {
-    let Some(mut query) = Query::new() else {
-        return;
-    };
-    let first = query.sample();
-    std::thread::sleep(std::time::Duration::from_millis(280));
-    let second = query.sample();
-    eprintln!("PDH bytes/s: {first:?} -> {second:?}");
-    assert!(first.iter().all(Option::is_none));
 }

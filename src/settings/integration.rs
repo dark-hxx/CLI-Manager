@@ -1,17 +1,14 @@
 mod hooks;
-pub(super) use hooks::HookNumber;
-pub(crate) use hooks::{HookEditor, HookModule, HookStatus, HookToast, Notifications};
-#[cfg(windows)]
-mod machine;
-#[cfg(windows)]
-mod rates;
 use super::{Section, appearance::INFO_COUNT};
+use crate::platform::resources::{Demand, Sampler};
 use crate::{
     model::Tool,
     style::*,
     workspace::{Page, Workspace},
 };
 use gpui::{ClipboardItem, Div, Stateful, prelude::*, px, rgb};
+pub(super) use hooks::HookNumber;
+pub(crate) use hooks::{HookEditor, HookModule, HookStatus, HookToast, Notifications};
 use std::time::Duration;
 
 #[derive(Clone, Copy)]
@@ -33,107 +30,48 @@ pub(super) struct Notice {
     external: bool,
 }
 
-#[derive(Default, Clone, Copy, PartialEq)]
-pub(super) struct AppGpu {
-    pub(super) busiest_percent: Option<f64>,
-    pub(super) dedicated_bytes: Option<u64>,
-    pub(super) shared_bytes: Option<u64>,
-}
-
-#[derive(Default, Clone, Copy, PartialEq)]
-pub(super) struct Stats {
-    pub(super) physical: Option<(u64, u64)>,
-    pub(super) cpu: Option<u64>,
-    pub(super) memory: Option<u32>,
-    pub(super) app_mib: Option<usize>,
-    pub(super) app_gpu: AppGpu,
-    pub(super) gpu: Option<u64>,
-    pub(super) vram: Option<u64>,
-    pub(super) committed: Option<(u64, u64)>,
-    pub(super) rates: [Option<u64>; 4],
-}
-
-pub(super) struct Machine {
-    pub(super) host: String,
-    pub(super) os: String,
-    pub(super) ip: Option<String>,
-    pub(super) processors: Option<(usize, u32)>,
-    pub(super) uptime: u64,
-    pub(super) disk: Option<(String, u64, u64)>,
-}
-
-#[derive(Default)]
-struct Sample {
-    counters: Option<(u64, u64)>,
-    stats: Stats,
-}
-impl Sample {
-    fn collect(previous: Option<(u64, u64)>) -> Self {
-        #[cfg(windows)]
-        {
-            use windows_sys::Win32::{
-                Foundation::FILETIME,
-                System::{
-                    ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
-                    SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX},
-                    Threading::{GetCurrentProcess, GetSystemTimes},
-                },
-            };
-            let ticks =
-                |t: FILETIME| u64::from(t.dwHighDateTime) << 32 | u64::from(t.dwLowDateTime);
-            let mut idle = FILETIME::default();
-            let mut kernel = FILETIME::default();
-            let mut user = FILETIME::default();
-            let mut memory = MEMORYSTATUSEX {
-                dwLength: size_of::<MEMORYSTATUSEX>() as u32,
-                ..Default::default()
-            };
-            let mut proc = PROCESS_MEMORY_COUNTERS::default();
-            let mut out = Self::default();
-            // Local output buffers, sized as required by Win32. GetCurrentProcess is a pseudo handle.
-            unsafe {
-                if GetSystemTimes(&mut idle, &mut kernel, &mut user) != 0 {
-                    let (idle, total) = (ticks(idle), ticks(kernel) + ticks(user));
-                    out.counters = Some((idle, total));
-                    if let Some((before, start)) = previous
-                        && start < total
-                        && before <= idle
-                    {
-                        let elapsed = total - start;
-                        out.stats.cpu = Some(elapsed.saturating_sub(idle - before) * 100 / elapsed);
-                    }
-                }
-                if GlobalMemoryStatusEx(&mut memory) != 0 {
-                    out.stats.memory = Some(memory.dwMemoryLoad);
-                    out.stats.physical = Some((
-                        memory.ullTotalPhys.saturating_sub(memory.ullAvailPhys),
-                        memory.ullTotalPhys,
-                    ));
-                    let limit = memory.ullTotalPageFile;
-                    if limit > 0 {
-                        out.stats.committed = Some((
-                            limit.saturating_sub(memory.ullAvailPageFile) / 1_048_576,
-                            limit / 1_048_576,
-                        ));
-                    }
-                }
-                if GetProcessMemoryInfo(
-                    GetCurrentProcess(),
-                    &mut proc,
-                    size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
-                ) != 0
-                {
-                    out.stats.app_mib = Some(proc.WorkingSetSize / 1_048_576);
-                }
+fn requested(
+    info: impl Iterator<Item = usize>,
+    cards: impl Iterator<Item = usize>,
+    cpu_cat: bool,
+    diagnostics: bool,
+) -> Demand {
+    let mut want = Demand {
+        cpu: cpu_cat || diagnostics,
+        memory: diagnostics,
+        app: diagnostics,
+        ..Demand::default()
+    };
+    for id in info {
+        match id {
+            6 => want.cpu = true,
+            7 => want.memory = true,
+            8 => {
+                want.app = true;
+                want.gpu = cfg!(windows);
             }
-            out
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = previous;
-            Self::default()
+            11 | 12 => want.network = true,
+            13 | 14 => want.disk = true,
+            22 | 23 => want.gpu = cfg!(windows),
+            _ => {}
         }
     }
+    for id in cards {
+        match id {
+            0 => want.system = true,
+            1 => want.cpu = true,
+            2 => {
+                want.memory = true;
+                want.app = true;
+            }
+            3 => want.network = true,
+            4 => want.disk = true,
+            5 => want.gpu = cfg!(windows),
+            6 => want.top = true,
+            _ => {}
+        }
+    }
+    want
 }
 
 impl Workspace {
@@ -150,22 +88,20 @@ impl Workspace {
             let (ok, before, after) = cx
                 .background_executor()
                 .spawn(async move {
-                    let before = Sample::collect(None).stats.app_mib;
                     #[cfg(windows)]
-                    // SAFETY: the pseudo handle always refers to this process. Never trim a PTY child.
-                    let ok = unsafe {
-                        windows_sys::Win32::System::ProcessStatus::K32EmptyWorkingSet(
-                            windows_sys::Win32::System::Threading::GetCurrentProcess(),
-                        ) != 0
-                    };
+                    {
+                        crate::platform::resources::trim()
+                    }
                     #[cfg(not(windows))]
-                    let ok = false;
-                    (ok, before, Sample::collect(None).stats.app_mib)
+                    {
+                        (false, None::<usize>, None::<usize>)
+                    }
                 })
                 .await;
             let _ = this.update(cx, |ui, cx| {
                 ui.preferences.trimming = false;
                 ui.preferences.stats.app_mib = after;
+                ui.preferences.trimmed_at = Some(std::time::Instant::now());
                 let message = match (ok, before, after) {
                     (true, Some(a), Some(b)) => format!(
                         "{} · {a} MB → {b} MB",
@@ -181,21 +117,19 @@ impl Workspace {
         })
         .detach();
     }
-    fn needs_stats(&self) -> bool {
-        match self.page {
-            Page::Desk => {
-                self.prefs.appearance.sidebar.cpu_cat
-                    || self.is_stats_open()
-                    || (self.prefs.appearance.info_enabled
-                        && self
-                            .prefs
-                            .appearance
-                            .info_items()
-                            .any(super::status_bar::resource))
-            }
-            Page::Settings => matches!(self.section, Section::Developer),
-            Page::History | Page::Sessions => false,
+    fn stats_demand(&self, visible: bool) -> Demand {
+        if !visible {
+            return Demand::default();
         }
+        let prefs = &self.prefs.appearance;
+        let bar = self.bar_height() > 0.;
+        let panel = self.resources_open();
+        requested(
+            prefs.info_items().filter(|_| bar),
+            prefs.sidebar.resource_items().filter(|_| panel),
+            self.show_workspace_tools() && prefs.sidebar.cpu_cat,
+            self.page == Page::Settings && matches!(self.section, Section::Developer),
+        )
     }
     pub(crate) fn refresh_stats(&self) {
         if let Some(sender) = &self.preferences.stats_refresh {
@@ -221,112 +155,72 @@ impl Workspace {
         let (sender, refresh) = async_channel::bounded(1);
         self.preferences.stats_refresh = Some(sender);
         cx.spawn_in(window, async move |view, cx| {
-            let mut previous = None;
-            #[cfg(windows)]
-            let mut query = None;
-            #[cfg(windows)]
-            let mut graphics = None;
+            let mut sampler = None;
             loop {
-                let Ok((needed, show_rates, show_gpu, show_top, resources)) =
-                    view.update_in(cx, |ui, window, _| {
-                        let rates = ui
-                            .prefs
-                            .appearance
-                            .info_items()
-                            .any(|id| matches!(id, 11..=14));
-                        (
-                            window.is_visible() && ui.needs_stats(),
-                            (ui.page == Page::Desk
-                                && ui.resources_open()
-                                && ui.prefs.appearance.sidebar.needs_rates())
-                                || rates && ui.bar_height() > 0.,
-                            (ui.page == Page::Desk
-                                && ui.resources_open()
-                                && ui.prefs.appearance.sidebar.needs_gpu())
-                                || (ui.bar_height() > 0.
-                                    && ui
-                                        .prefs
-                                        .appearance
-                                        .info_items()
-                                        .any(|id| matches!(id, 8 | 22 | 23))),
-                            ui.resources_open() && ui.prefs.appearance.sidebar.needs_top(),
-                            ui.resources_open(),
-                        )
-                    })
-                else {
+                let Ok((want, panel, bar)) = view.update_in(cx, |ui, window, _| {
+                    (
+                        ui.stats_demand(window.is_visible()),
+                        ui.resources_open(),
+                        ui.bar_height() > 0.,
+                    )
+                }) else {
                     break;
                 };
-                let warmup = needed && previous.is_none();
-                if needed {
-                    #[cfg(windows)]
-                    let sample = {
-                        let (sample, next, gpu, top, machine) = cx
-                            .background_executor()
-                            .spawn(async move {
-                                let mut sample = Sample::collect(previous);
-                                let mut next = if show_rates {
-                                    query.or_else(rates::Query::new)
-                                } else {
-                                    None
-                                };
-                                if let Some(q) = next.as_mut() {
-                                    sample.stats.rates = q.sample();
-                                }
-                                let mut gpu = if show_gpu {
-                                    graphics.or_else(rates::Query::graphics)
-                                } else {
-                                    None
-                                };
-                                if let Some(q) = gpu.as_mut() {
-                                    q.sample_graphics(&mut sample.stats);
-                                }
-                                let top = if show_top {
-                                    rates::top_memory()
-                                } else {
-                                    Vec::new()
-                                };
-                                (sample, next, gpu, top, resources.then(Machine::collect))
-                            })
-                            .await;
-                        query = next;
-                        graphics = gpu;
-                        (sample, top, machine)
-                    };
-                    #[cfg(not(windows))]
-                    let sample = cx
+                let mut delay = if panel && !bar {
+                    Duration::from_millis(2500)
+                } else {
+                    Duration::from_secs(2)
+                };
+                if want == Demand::default() {
+                    sampler = None;
+                } else {
+                    let fresh = sampler.is_none();
+                    let (worker, mut sample) = cx
                         .background_executor()
-                        .spawn(async move { Sample::collect(previous) })
+                        .spawn(async move {
+                            let mut worker = sampler.unwrap_or_else(Sampler::default);
+                            let sample = worker.sample(want, std::time::Instant::now());
+                            (worker, sample)
+                        })
                         .await;
-                    #[cfg(not(windows))]
-                    let sample = (sample, Vec::new(), None);
-                    let (sample, top, machine) = sample;
-                    previous = sample.counters;
+                    if worker.warming() {
+                        delay = Duration::from_secs(1);
+                    }
+                    sampler = Some(worker);
                     if view
                         .update_in(cx, |ui, window, cx| {
-                            if window.is_visible()
-                                && ui.needs_stats()
-                                && (ui.preferences.stats != sample.stats
-                                    || ui.is_stats_open()
-                                    || ui.preferences.top_memory != top)
+                            if want != ui.stats_demand(window.is_visible())
+                                || panel != ui.resources_open()
                             {
-                                if ui.resources_open() && resources {
-                                    let samples = &mut ui.preferences.samples;
-                                    if warmup {
-                                        samples.clear();
-                                    }
-                                    if samples.len() >= 60 {
-                                        samples.pop_front();
-                                    }
-                                    samples.push_back(sample.stats);
-                                    ui.preferences.machine = machine;
-                                } else {
-                                    ui.preferences.samples.clear();
-                                    ui.preferences.machine = None;
+                                ui.refresh_stats();
+                                return;
+                            }
+                            let prefs = &mut ui.preferences;
+                            // Never replace a just-trimmed value with an older five-second sample.
+                            if want.app && sample.app_at < prefs.trimmed_at {
+                                sample.stats.app_mib = prefs.stats.app_mib;
+                            }
+                            if panel {
+                                if fresh {
+                                    prefs.samples.clear();
                                 }
-                                ui.preferences.sampled_at =
+                                if prefs.samples.len() >= 60 {
+                                    prefs.samples.pop_front();
+                                }
+                                prefs.samples.push_back(sample.stats);
+                                prefs.machine = Some(sample.machine);
+                            } else {
+                                prefs.samples.clear();
+                                prefs.machine = None;
+                            }
+                            if panel
+                                || prefs.stats != sample.stats
+                                || prefs.top_processes != sample.top
+                            {
+                                prefs.sampled_at =
                                     jiff::Zoned::now().strftime("%H:%M:%S").to_string();
-                                ui.preferences.stats = sample.stats;
-                                ui.preferences.top_memory = top;
+                                prefs.stats = sample.stats;
+                                prefs.top_processes = sample.top;
                                 cx.notify();
                             }
                         })
@@ -334,19 +228,7 @@ impl Workspace {
                     {
                         break;
                     }
-                } else {
-                    previous = None;
-                    #[cfg(windows)]
-                    {
-                        query = None;
-                        graphics = None;
-                    }
                 }
-                let delay = if warmup {
-                    Duration::from_millis(450)
-                } else {
-                    Duration::from_secs(2)
-                };
                 Self::wait_for_sample(cx.background_executor().timer(delay), &refresh).await;
             }
         })
@@ -497,10 +379,11 @@ impl Workspace {
     }
     fn diagnostics(&self) -> String {
         format!(
-            "CLI-Manager {} · {} / {} · GPUI / ConPTY\n{} · {} · {} · {}\n{} · {} · {}",
+            "CLI-Manager {} · {} / {} · GPUI / {}\n{} · {} · {} · {}\n{} · {} · {}",
             env!("CARGO_PKG_VERSION"),
             std::env::consts::OS,
             std::env::consts::ARCH,
+            if cfg!(windows) { "ConPTY" } else { "PTY" },
             self.info(6),
             self.info(7),
             self.info(8),
@@ -585,13 +468,55 @@ impl Workspace {
     }
 }
 
-#[cfg(windows)]
-#[test]
-fn samples_memory_and_cpu_from_windows() {
-    let first = Sample::collect(None);
-    assert!(first.stats.app_mib.is_some_and(|m| m > 0));
-    assert!(first.stats.memory.is_some_and(|m| m <= 100));
-    std::thread::sleep(Duration::from_millis(120));
-    let second = Sample::collect(first.counters);
-    assert!(second.stats.cpu.is_some_and(|v| v <= 100));
+#[cfg(test)]
+mod monitor_tests {
+    use super::*;
+    fn demand(info: &[usize], cards: &[usize]) -> Demand {
+        requested(info.iter().copied(), cards.iter().copied(), false, false)
+    }
+
+    #[test]
+    fn only_visible_consumers_request_a_metric() {
+        assert_eq!(demand(&[0, 1, 15, 21], &[]), Demand::default());
+        assert_eq!(
+            demand(&[12], &[4, 6]),
+            Demand {
+                network: true,
+                disk: true,
+                top: true,
+                ..Demand::default()
+            }
+        );
+        assert_eq!(
+            demand(&[8], &[]),
+            Demand {
+                app: true,
+                gpu: cfg!(windows),
+                ..Demand::default()
+            }
+        );
+        assert_eq!(
+            demand(&[], &[2]),
+            Demand {
+                app: true,
+                memory: true,
+                ..Demand::default()
+            }
+        );
+        assert_eq!(
+            demand(&[22, 23], &[5]),
+            Demand {
+                gpu: cfg!(windows),
+                ..Demand::default()
+            }
+        );
+        assert_eq!(
+            requested(std::iter::empty(), std::iter::empty(), true, false),
+            demand(&[6], &[])
+        );
+        assert_eq!(
+            requested(std::iter::empty(), std::iter::empty(), false, true),
+            demand(&[], &[1, 2])
+        );
+    }
 }

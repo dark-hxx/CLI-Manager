@@ -78,16 +78,10 @@ impl Sidebar {
         };
         self.skin < 6 && valid(&self.stats, 8) && valid(&self.resources, 7)
     }
-    pub(super) fn needs_top(&self) -> bool {
-        self.resources.contains(&(6, true))
-    }
-    pub(super) fn needs_rates(&self) -> bool {
+    pub(super) fn resource_items(&self) -> impl Iterator<Item = usize> + '_ {
         self.resources
             .iter()
-            .any(|&(id, on)| matches!(id, 3 | 4) && on)
-    }
-    pub(super) fn needs_gpu(&self) -> bool {
-        self.resources.contains(&(5, true))
+            .filter_map(|&(id, on)| on.then_some(id))
     }
     pub(super) fn shows_today(&self) -> bool {
         self.stats.contains(&(2, true))
@@ -751,14 +745,14 @@ fn sidebar_card_visibility_follows_the_dragged_key() {
     a.sidebar.resources[3].1 = false;
     Group::Resources.reorder(&mut a, 3, 0);
     assert_eq!(a.sidebar.resources[0], (3, false));
-    assert!(a.sidebar.needs_rates());
+    assert!(a.sidebar.resource_items().any(|id| matches!(id, 3 | 4)));
     a.sidebar.resources[4].1 = false;
-    assert!(!a.sidebar.needs_rates());
-    assert!(a.sidebar.needs_gpu());
+    assert!(!a.sidebar.resource_items().any(|id| matches!(id, 3 | 4)));
+    assert!(a.sidebar.resource_items().any(|id| id == 5));
     Group::Resources.reorder(&mut a, 5, 1);
     assert_eq!(a.sidebar.resources[2], (5, true));
     a.sidebar.resources[2].1 = false;
-    assert!(!a.sidebar.needs_gpu());
+    assert!(!a.sidebar.resource_items().any(|id| id == 5));
     assert!(a.sidebar.shows_today());
     assert!(a.sidebar.valid());
     a.sidebar.stats[1].0 = 0;
@@ -770,7 +764,7 @@ fn old_card_layout_keeps_hidden_keys_and_order() {
     let s:Sidebar=serde_json::from_str(r#"{"stats":[[2,false],[1,true],[0,false]],"resources":[[0,false],[1,false],[2,false],[3,false],[4,false],[5,false]]}"#).unwrap();
     assert!(s.valid());
     assert_eq!(&s.stats[5..], &[(2, false), (1, true), (0, false)]);
-    assert!(!s.needs_top());
+    assert!(s.resource_items().next().is_none());
     assert_eq!(
         Sidebar::default()
             .stats

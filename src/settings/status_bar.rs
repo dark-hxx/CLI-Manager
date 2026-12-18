@@ -18,7 +18,7 @@ pub(super) const RATES: [&str; 4] = ["ArrowUp", "ArrowDown", "Download", "Upload
 #[derive(Default, Clone, Copy, PartialEq)]
 struct AppUsage {
     ram_mib: Option<usize>,
-    gpu: super::integration::AppGpu,
+    gpu: crate::platform::resources::AppGpu,
     terminals: usize,
 }
 
@@ -434,13 +434,20 @@ impl Workspace {
         };
         let label = self.labels()[id];
         let hint = match id {
+            22 | 23 if !cfg!(windows) => {
+                self.t("当前系统不提供该指标", "Unavailable on this system")
+            }
+            8 if !cfg!(windows) => self.t(
+                "CLI-Manager 主进程驻留内存，不含终端子进程。",
+                "CLI-Manager resident memory, excluding terminal processes.",
+            ),
             23 => self.t("已使用专用显存", "Dedicated video memory in use"),
             8 => self.t(
                 "CLI-Manager 主进程物理工作集 · 不含终端子进程。",
                 "CLI-Manager working set · excludes terminal processes.",
             ),
             11 | 12 => self.t("本机网络接口合计", "Local network interfaces combined"),
-            13 | 14 => self.t("所有物理磁盘合计", "All physical disks combined"),
+            13 | 14 => self.t("本机磁盘合计", "Local disks combined"),
             _ => self.t("系统使用率", "System usage"),
         };
         let display = value.as_deref().unwrap_or("—");

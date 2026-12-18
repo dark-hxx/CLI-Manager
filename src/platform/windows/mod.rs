@@ -1,6 +1,7 @@
 pub(crate) mod credentials;
 pub(crate) mod online;
 pub(crate) mod paths;
+pub(crate) mod resources;
 pub(crate) mod shell;
 
 use crate::model::Language;
