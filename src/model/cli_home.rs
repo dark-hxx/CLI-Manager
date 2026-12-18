@@ -28,7 +28,8 @@ pub(crate) fn config_dir(tool: Tool, home: Option<&Path>) -> Option<PathBuf> {
         Some(path) => Some(path.join(folder)),
         None => std::env::var_os(key)
             .map(PathBuf::from)
-            .or_else(|| dirs::home_dir().map(|home| home.join(folder))),
+            .or_else(|| dirs::home_dir().map(|home| home.join(folder)))
+            .filter(|dir| dir.is_absolute()),
     }
 }
 
@@ -37,6 +38,10 @@ pub(crate) fn history_dir(tool: Tool, home: Option<&Path>) -> Option<PathBuf> {
 }
 
 pub(crate) fn readable(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    let physical = crate::platform::paths::physical(path);
+    #[cfg(target_os = "macos")]
+    let path = physical.as_deref().unwrap_or(path);
     local_drive_metadata(path).is_some_and(|m| m.is_dir()) && std::fs::read_dir(path).is_ok()
 }
 

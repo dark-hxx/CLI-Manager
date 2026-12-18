@@ -50,6 +50,9 @@ jobs:
         run: >-
           cargo test --workspace --locked --
           platform:: git:: settings::general::tests::
+          provider::profile:: model::cli_home:: terminal::options::
+          shell_bindings_use_local_platform_and_reject_foreign_interpreters
+          codex_native_overlays_cannot_mix_unmanaged_headers_and_auth_into_managed_requests
           unix_pty_resizes_and_preserves_project_proxy_and_exit_status
           terminal::remote_proxy:: ssh_arguments_are_separate_and_validated_at_launch
           explicit_variables_override_cli_then_global_in_new_terminals
@@ -63,7 +66,7 @@ jobs:
           storage_override_must_be_absolute_and_wins_over_default
           workspace_lock_survives_atomic_saves_and_releases_on_exit
           --test-threads=4
-      - name: Check proxy persistence using a disposable Keychain
+      - name: Check provider launches and proxy persistence with a disposable Keychain
         if: runner.os == 'macOS'
         shell: bash
         run: |
@@ -72,7 +75,9 @@ jobs:
           security create-keychain -p "$password" "$CLI_MANAGER_TEST_KEYCHAIN"
           trap 'security delete-keychain "$CLI_MANAGER_TEST_KEYCHAIN"' EXIT
           security unlock-keychain -p "$password" "$CLI_MANAGER_TEST_KEYCHAIN"
-          cargo test --locked proxy_auth_roundtrip_and_backup_redaction_for_all_scopes -- --ignored
+          cargo test --locked -- --ignored --test-threads=1 --skip fixture_child \
+            proxy_auth_roundtrip_and_backup_redaction_for_all_scopes \
+            provider::tests:: stored_model_discovery_uses_only_the_active_key_for_the_original_endpoint
       - name: Assemble and verify macOS preview
         if: runner.os == 'macOS' && inputs.mac_preview
         run: bash scripts/package-macos.sh

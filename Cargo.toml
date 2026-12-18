@@ -36,6 +36,8 @@ zeroize = "1"
 [target.'cfg(target_os = "macos")'.dependencies]
 aes-gcm = { version = "0.10", features = ["zeroize"] }
 security-framework = "3.5"
+rustix = { version = "1", features = ["fs"] }
+shlex = "2"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSLocale", "NSArray", "NSString"] }
 
 [target.'cfg(windows)'.dependencies]

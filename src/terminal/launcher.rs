@@ -1,4 +1,4 @@
-use super::{Tool, options::safe_argument};
+use super::Tool;
 use anyhow::{Result, bail, ensure};
 use std::path::Path;
 #[cfg(all(test, windows))]
@@ -25,7 +25,6 @@ pub(crate) fn validate_target(tool: Tool, target: &str) -> Result<()> {
         ),
         Tool::Claude => ensure!(
             crate::platform::shell::valid_settings_path(target)
-                && safe_argument(target)
                 && Path::new(target)
                     .extension()
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("json")),

@@ -17,6 +17,7 @@ pub(crate) fn lock_cli_directory(path: &Path) -> Result<Vec<std::fs::File>, Conf
     deploy::lock_root(path, false)
 }
 
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn lock_cli_publish_directory(path: &Path) -> Result<Vec<std::fs::File>, ConfigIssue> {
     let mut held = lock_cli_directory(path)?;
     // 先获得不共享删除的发布句柄，再释放末级只读锁。父链始终固定。
@@ -43,6 +44,8 @@ pub(crate) fn inspect_cli_config(path: &Path) -> Result<Option<Vec<u8>>, ConfigI
 }
 
 pub(crate) const CODEX_PROFILE_LIMIT: usize = 4 * 1024 * 1024;
+#[cfg(target_os = "macos")]
+pub(crate) const NATIVE_CONFIG_LIMIT: usize = local::MAX_BYTES;
 
 pub(crate) fn apply_cli_config(
     path: &Path,

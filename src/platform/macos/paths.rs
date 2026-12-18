@@ -1,3 +1,14 @@
+use std::path::{Path, PathBuf};
+
+// Finder and tempfile may give us /var or /tmp rather than /private/... .
+pub(crate) fn physical(path: &Path) -> Option<PathBuf> {
+    ["/var", "/tmp"].into_iter().find_map(|alias| {
+        let suffix = path.strip_prefix(alias).ok()?;
+        let base = Path::new("/private").join(&alias[1..]);
+        (Path::new(alias).canonicalize().ok()? == base).then(|| base.join(suffix))
+    })
+}
+
 // Finder launches do not necessarily inherit the interactive shell's PATH.
 pub(crate) const GIT_FALLBACK: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"];
 

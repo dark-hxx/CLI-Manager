@@ -227,7 +227,7 @@ impl Project {
     pub fn shell_or(&self, default: Tool) -> Tool {
         // v3 中 tool 同时表示默认 CLI 或 Shell，不能让旧项目悄悄切换解释器。
         self.shell
-            .or_else(|| self.tool.filter(|tool| Tool::SHELLS.contains(tool)))
+            .or_else(|| self.tool.filter(|tool| tool.is_shell()))
             .unwrap_or(default)
     }
 

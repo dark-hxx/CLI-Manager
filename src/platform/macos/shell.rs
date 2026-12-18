@@ -8,12 +8,11 @@ use anyhow::{Context, Result, ensure};
 use std::{
     collections::HashMap,
     env,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
 
 pub(crate) fn valid_settings_path(path: &str) -> bool {
-    Path::new(path).is_absolute() && !path.starts_with("//")
+    valid_shell_path(Path::new(path))
 }
 
 pub(crate) fn valid_shell_path(program: &Path) -> bool {
@@ -43,8 +42,7 @@ fn executable(program: &Path, project: Option<&Path>) -> bool {
     {
         return false;
     }
-    real.metadata()
-        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    real.is_file() && rustix::fs::access(&real, rustix::fs::Access::EXEC_OK).is_ok()
 }
 
 pub(crate) fn check_shell_file(
@@ -63,8 +61,18 @@ pub(crate) fn check_shell_file(
     Ok(())
 }
 
-pub(crate) fn custom_shell(project: &Path, program: &Path, lang: Language) -> Result<tty::Shell> {
+pub(crate) fn custom_shell(
+    project: &Path,
+    program: &Path,
+    lang: Language,
+    vars: &mut HashMap<String, String>,
+) -> Result<tty::Shell> {
     check_shell_file(Some(project), program, lang)?;
+    configure_path(search_path(Some(&project.canonicalize()?)), vars)?;
+    vars.insert(
+        "SHELL".into(),
+        program.to_str().context("Invalid shell path")?.into(),
+    );
     Ok(tty::Shell::new(
         program.to_str().context("Invalid shell path")?.into(),
         vec![],
@@ -73,13 +81,18 @@ pub(crate) fn custom_shell(project: &Path, program: &Path, lang: Language) -> Re
 
 // Finder may provide only system directories. Keep the original absolute PATH order
 // and pass the same search path to shebang interpreters (e.g. npm's /usr/bin/env node).
-fn search_path(root: &Path) -> Vec<PathBuf> {
+fn search_path(root: Option<&Path>) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     let mut add = |path: PathBuf| {
         if path.is_absolute()
+            && path
+                .to_str()
+                .is_some_and(|s| !s.contains(':') && !s.chars().any(char::is_control))
             && !dirs.contains(&path)
             && path.is_dir()
-            && path.canonicalize().is_ok_and(|p| !p.starts_with(root))
+            && path
+                .canonicalize()
+                .is_ok_and(|p| root.is_none_or(|r| !p.starts_with(r)))
         {
             dirs.push(path);
         }
@@ -88,29 +101,29 @@ fn search_path(root: &Path) -> Vec<PathBuf> {
         add(path);
     }
     if let Some(home) = dirs::home_dir() {
-        for part in [".local/bin", ".npm-global/bin", ".cargo/bin", ".volta/bin"] {
+        for var in ["NVM_BIN", "PNPM_HOME"] {
+            if let Some(dir) = env::var_os(var) {
+                add(dir.into());
+            }
+        }
+        for part in [
+            ".local/bin",
+            ".npm-global/bin",
+            ".cargo/bin",
+            ".volta/bin",
+            ".bun/bin",
+            "Library/pnpm",
+            ".local/share/mise/shims",
+            ".asdf/shims",
+            ".fnm/aliases/default/bin",
+        ] {
             add(home.join(part));
         }
         let nvm = env::var_os("NVM_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".nvm"));
-        let default = nvm.join("alias/default");
-        if nvm.is_absolute()
-            && nvm.canonicalize().is_ok_and(|d| !d.starts_with(root))
-            && default
-                .symlink_metadata()
-                .is_ok_and(|m| m.is_file() && m.len() <= 128)
-            && default.canonicalize().is_ok_and(|p| !p.starts_with(root))
-            && let Ok(alias) = std::fs::read_to_string(default)
-        {
-            let version = alias.trim().trim_start_matches('v');
-            if !version.is_empty()
-                && version
-                    .split('.')
-                    .all(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
-            {
-                add(nvm.join(format!("versions/node/v{version}/bin")));
-            }
+        if let Some(bin) = nvm_bin(&nvm, root) {
+            add(bin);
         }
     }
     for dir in [
@@ -126,23 +139,85 @@ fn search_path(root: &Path) -> Vec<PathBuf> {
     dirs
 }
 
-fn resolve(tool: Tool, root: &Path, dirs: &[PathBuf]) -> Result<PathBuf> {
+// Read NVM's own aliases, not .nvmrc or shell profiles from the project.
+// A major/minor selects the latest matching installed patch, never another major.
+fn nvm_bin(nvm: &Path, root: Option<&Path>) -> Option<PathBuf> {
+    let outside = |path: &Path| {
+        path.is_absolute()
+            && path
+                .canonicalize()
+                .is_ok_and(|p| root.is_none_or(|r| !p.starts_with(r)))
+    };
+    let alias = |name: &str| {
+        let path = nvm.join("alias").join(name);
+        if !outside(&path) {
+            return None;
+        }
+        let dir = super::cli_config::Directory::open(path.parent()?).ok()?;
+        let bytes = dir.read(path.file_name()?, 128).ok()??;
+        Some(String::from_utf8(bytes).ok()?.trim().to_owned())
+    };
+    let mut default = alias("default")?;
+    if let Some(lts) = default.strip_prefix("lts/") {
+        if lts != "*" && (lts.is_empty() || !lts.bytes().all(|c| c.is_ascii_alphanumeric())) {
+            return None;
+        }
+        default = alias(&default)?;
+    }
+    let numbers = |s: &str| {
+        let s = s.strip_prefix('v').unwrap_or(s);
+        s.split('.')
+            .map(|part| part.parse::<u32>().ok())
+            .collect::<Option<Vec<_>>>()
+    };
+    let prefix = match default.as_str() {
+        "node" | "stable" => Vec::new(),
+        s => numbers(s)?,
+    };
+    let versions = nvm.join("versions/node");
+    if prefix.len() > 3 || !outside(&versions) {
+        return None;
+    }
+    std::fs::read_dir(versions)
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let version = numbers(entry.file_name().to_str()?)?;
+            let bin = entry.path().join("bin");
+            (version.len() == 3
+                && version.starts_with(&prefix)
+                && executable(&bin.join("node"), root))
+            .then_some((version, bin))
+        })
+        .max()
+        .map(|(_, bin)| bin)
+}
+
+fn resolve(tool: Tool, root: Option<&Path>, dirs: &[PathBuf]) -> Result<PathBuf> {
     ensure!(
         Tool::SHELLS.contains(&tool) || Tool::CLIS.contains(&tool),
         "Unsupported macOS program"
     );
     dirs.iter()
         .map(|dir| dir.join(tool.command()))
-        .find(|p| executable(p, Some(root)))
+        .find(|p| executable(p, root))
         .with_context(|| format!("{} not found in PATH", tool.command()))
 }
 
-pub(crate) fn available_shells(project: &Path) -> [bool; Tool::SHELLS.len()] {
-    let Ok(root) = project.canonicalize() else {
-        return [false; Tool::SHELLS.len()];
-    };
-    let dirs = search_path(&root);
-    Tool::SHELLS.map(|tool| resolve(tool, &root, &dirs).is_ok())
+pub(crate) fn available_shells(project: Option<&Path>) -> Option<[bool; Tool::SHELLS.len()]> {
+    let root = project.map(Path::canonicalize).transpose().ok()?;
+    let dirs = search_path(root.as_deref());
+    Some(Tool::SHELLS.map(|tool| resolve(tool, root.as_deref(), &dirs).is_ok()))
+}
+
+pub(crate) fn argument_words(raw: &str, lang: Language) -> Result<Vec<String>, String> {
+    shlex::split(raw).ok_or_else(|| {
+        lang.t(
+            "启动参数的引号或转义未闭合",
+            "Unclosed quote or escape in arguments",
+        )
+        .to_owned()
+    })
 }
 
 fn arguments(tool: Tool, target: Option<&str>, extra: &[String]) -> Result<Vec<String>> {
@@ -154,7 +229,9 @@ fn arguments(tool: Tool, target: Option<&str>, extra: &[String]) -> Result<Vec<S
         return Ok(match tool {
             Tool::Pwsh => vec!["-NoLogo".into()],
             Tool::Sh => vec!["-i".into()],
-            Tool::Zsh | Tool::Bash | Tool::Fish => vec!["-l".into(), "-i".into()],
+            Tool::Zsh => vec!["-l".into()],
+            Tool::Bash => vec!["--login".into(), "-i".into()],
+            Tool::Fish => vec!["-l".into(), "-i".into()],
             _ => anyhow::bail!("Unsupported shell"),
         });
     }
@@ -181,21 +258,40 @@ fn arguments(tool: Tool, target: Option<&str>, extra: &[String]) -> Result<Vec<S
     Ok(args)
 }
 
-pub(crate) fn project_shell(
+pub(crate) fn resolve_program(
     project: &Path,
+    tool: Tool,
+    vars: &mut HashMap<String, String>,
+) -> Result<PathBuf> {
+    let root = project.canonicalize()?;
+    let dirs = search_path(Some(&root));
+    let program = resolve(tool, Some(&root), &dirs)?;
+    configure_path(dirs, vars)?;
+    Ok(program)
+}
+
+fn configure_path(dirs: Vec<PathBuf>, vars: &mut HashMap<String, String>) -> Result<()> {
+    let path = env::join_paths(dirs)?
+        .into_string()
+        .map_err(|_| anyhow::anyhow!("Invalid PATH"))?;
+    vars.insert("PATH".into(), path);
+    if ["LANG", "LC_CTYPE", "LC_ALL"]
+        .iter()
+        .all(|k| !vars.contains_key(*k) && env::var_os(k).is_none_or(|v| v.is_empty()))
+    {
+        vars.insert("LANG".into(), "en_US.UTF-8".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn project_shell(
+    program: &Path,
     tool: Tool,
     target: Option<&str>,
     args: &[String],
     vars: &mut HashMap<String, String>,
     _: bool,
 ) -> Result<tty::Shell> {
-    let root = project.canonicalize()?;
-    let dirs = search_path(&root);
-    let program = resolve(tool, &root, &dirs)?;
-    let path = env::join_paths(dirs)?
-        .into_string()
-        .map_err(|_| anyhow::anyhow!("Invalid PATH"))?;
-    vars.insert("PATH".into(), path);
     let name = program.to_str().context("Invalid program path")?.to_owned();
     if tool.is_shell() {
         vars.insert("SHELL".into(), name.clone());
@@ -220,12 +316,71 @@ mod tests {
     use super::*;
 
     #[test]
+    fn finder_scan_and_nvm_respect_project_and_version_boundaries() -> Result<()> {
+        assert!(available_shells(None).unwrap()[0]); // /bin/zsh without a selected project
+        let dir = tempfile::tempdir()?;
+        let nvm = dir.path();
+        for version in ["v20.9.0", "v20.11.0", "v22.3.0"] {
+            let bin = nvm.join("versions/node").join(version).join("bin");
+            std::fs::create_dir_all(&bin)?;
+            std::os::unix::fs::symlink("/bin/sh", bin.join("node"))?;
+        }
+        std::fs::create_dir_all(nvm.join("alias/lts"))?;
+        let default = nvm.join("alias/default");
+        std::fs::write(nvm.join("alias/lts/*"), "v20.9.0\n")?;
+        for (value, version) in [
+            ("20", "v20.11.0"),
+            ("lts/*", "v20.9.0"),
+            ("node", "v22.3.0"),
+        ] {
+            std::fs::write(&default, value)?;
+            assert_eq!(
+                nvm_bin(nvm, None),
+                Some(nvm.join("versions/node").join(version).join("bin"))
+            );
+            assert!(nvm_bin(nvm, Some(&nvm.canonicalize()?)).is_none());
+        }
+        for value in ["lts/../../other", "21", "20;echo"] {
+            std::fs::write(&default, value)?;
+            assert!(nvm_bin(nvm, None).is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn custom_interpreter_round_trips_and_is_rechecked() -> Result<()> {
+        use crate::model::Settings;
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path();
+        let project = dir.join("项目");
+        std::fs::create_dir(&project)?;
+        let path = dir.join("local shell");
+        std::os::unix::fs::symlink("/bin/sh", &path)?;
+        let mut settings = Settings::default();
+        let id = settings.select(project.clone());
+        let tool = settings
+            .add_custom_shell("Local".into(), path.clone())
+            .unwrap();
+        settings.project_mut(id).unwrap().shell = Some(tool);
+        let reloaded = Settings::from_bytes(&serde_json::to_vec(&settings)?)?;
+        let exe = &reloaded.custom_shell(tool).unwrap().path;
+        let mut vars = HashMap::new();
+        custom_shell(&project, exe, Language::English, &mut vars)?;
+        assert_eq!(vars["SHELL"], path.to_str().unwrap());
+        assert!(env::split_paths(&vars["PATH"]).any(|p| p == Path::new("/bin")));
+        std::fs::remove_file(&path)?;
+        assert!(custom_shell(&project, exe, Language::English, &mut vars).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn unix_argv_has_no_windows_wrappers() -> Result<()> {
         for key in ["ZDOTDIR", "DYLD_INSERT_LIBRARIES", "SSH_AUTH_SOCK"] {
             let env = format!(r#"{{"{key}":"bad"}}"#);
             assert!(crate::terminal::validate_launch("", &env, Language::English).is_err());
         }
-        assert_eq!(arguments(Tool::Zsh, None, &[])?, ["-l", "-i"]);
+        assert_eq!(arguments(Tool::Zsh, None, &[])?, ["-l"]);
+        assert_eq!(arguments(Tool::Bash, None, &[])?, ["--login", "-i"]);
         assert_eq!(
             arguments(Tool::Codex, Some("work"), &["a b".into()])?,
             ["--profile", "work", "a b"]
@@ -247,10 +402,10 @@ mod tests {
         let root = project.canonicalize()?;
         let file = project.join("codex");
         std::os::unix::fs::symlink("/bin/sh", &file)?;
-        assert!(resolve(Tool::Codex, &root, &[project]).is_err());
+        assert!(resolve(Tool::Codex, Some(&root), &[project]).is_err());
         std::os::unix::fs::symlink("/bin/sh", bin.join("codex"))?;
         assert_eq!(
-            resolve(Tool::Codex, &root, std::slice::from_ref(&bin))?,
+            resolve(Tool::Codex, Some(&root), std::slice::from_ref(&bin))?,
             bin.join("codex")
         );
         Ok(())

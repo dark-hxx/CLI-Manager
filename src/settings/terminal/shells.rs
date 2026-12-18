@@ -11,8 +11,7 @@ impl Workspace {
         let token = Arc::downgrade(&request);
         self.preferences.terminal_edit.scanning = Some(request);
         let task = cx.background_spawn(async move {
-            let path = project.clone().or_else(|| std::env::current_dir().ok())?;
-            let builtins = crate::terminal::available_shells(&path);
+            let builtins = crate::terminal::available_shells(project.as_deref())?;
             let mut result: Vec<_> = Tool::SHELLS.into_iter().zip(builtins).collect();
             for item in custom {
                 let found =

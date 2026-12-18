@@ -22,16 +22,19 @@ pub(crate) fn system_program(name: &str) -> String {
 }
 
 // 和启动时使用同一套 System32 / PATH 规则。只探测程序，不启动进程或 WSL 发行版。
-pub(crate) fn available_shells(project: &Path) -> [bool; Tool::SHELLS.len()] {
-    Tool::SHELLS.map(|tool| {
+pub(crate) fn available_shells(project: Option<&Path>) -> Option<[bool; Tool::SHELLS.len()]> {
+    let project = project
+        .map(Path::to_owned)
+        .or_else(|| env::current_dir().ok())?;
+    Some(Tool::SHELLS.map(|tool| {
         let system = match tool {
             Tool::PowerShell => "WindowsPowerShell\\v1.0\\powershell.exe",
             Tool::Cmd => "cmd.exe",
             Tool::Wsl => "wsl.exe",
-            _ => return shell(project, tool, None, &[]).is_ok(),
+            _ => return shell(&project, tool, None, &[]).is_ok(),
         };
         Path::new(system_program(system).trim_matches('"')).is_file()
-    })
+    }))
 }
 
 pub(crate) fn ssh(args: Vec<String>) -> Result<tty::Shell> {
@@ -269,7 +272,12 @@ pub(crate) fn check_shell_file(
     Ok(())
 }
 
-pub(crate) fn custom_shell(project: &Path, program: &Path, lang: Language) -> Result<tty::Shell> {
+pub(crate) fn custom_shell(
+    project: &Path,
+    program: &Path,
+    lang: Language,
+    _: &mut HashMap<String, String>,
+) -> Result<tty::Shell> {
     check_shell_file(Some(project), program, lang)?;
     let args = if program
         .file_name()
@@ -339,9 +347,51 @@ pub(crate) fn cli_shell(
     Ok(tty::Shell::new(system_program("cmd.exe"), options))
 }
 
+pub(crate) fn argument_words(raw: &str, lang: Language) -> Result<Vec<String>, String> {
+    let mut args = Vec::new();
+    let mut word = String::new();
+    let mut quoted = None;
+    let mut started = false;
+    // 反斜线是 Windows 路径字符，不是转义符。空引号表示一个空参数。
+    for ch in raw.chars() {
+        if quoted == Some(ch) {
+            quoted = None;
+        } else if quoted.is_none() && matches!(ch, '\'' | '"') {
+            quoted = Some(ch);
+            started = true;
+        } else if quoted.is_none() && ch.is_whitespace() {
+            if started {
+                args.push(std::mem::take(&mut word));
+                started = false;
+            }
+        } else {
+            started = true;
+            word.push(ch);
+        }
+    }
+    if quoted.is_some() {
+        return Err(lang
+            .t("启动参数的引号未闭合", "Unclosed quote in arguments")
+            .into());
+    }
+    if started {
+        args.push(word);
+    }
+    if args.iter().any(|arg| !safe_argument(arg)) {
+        return Err(lang
+            .t(
+                "启动参数不能包含命令控制符",
+                "Arguments cannot contain shell metacharacters",
+            )
+            .into());
+    }
+    Ok(args)
+}
+
 pub(crate) fn valid_settings_path(target: &str) -> bool {
     let bytes = target.as_bytes();
-    bytes.len() >= 3
+    safe_argument(target)
+        && bytes.len() >= 3
         && bytes[0].is_ascii_alphabetic()
         && bytes[1] == b':'
         && matches!(bytes[2], b'\\' | b'/')

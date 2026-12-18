@@ -256,9 +256,13 @@ impl Session {
             let Some(program) = runtime.custom_shell.as_deref() else {
                 anyhow::bail!(runtime.lang.t("未找到 Shell 配置", "Missing shell profile"))
             };
-            let shell = shell::custom_shell(path, program, runtime.lang)?;
+            let shell = shell::custom_shell(path, program, runtime.lang, &mut env)?;
             return Self::start_with_snapshot(path, shell, env, None, runtime.history);
         }
+        // Finder does not load the interactive PATH. Resolve before unlocking
+        // credentials or publishing a profile for a CLI that isn't installed.
+        #[cfg(target_os = "macos")]
+        let resolved = shell::resolve_program(path, tool, &mut env)?;
         let mut plan = provider
             .map(|p| p.prepare(tool, &args, &mut env))
             .transpose()?
@@ -299,7 +303,10 @@ impl Session {
         // 和原版一致，配置启动命令的 CMD 允许 AutoRun 初始化 Conda 等环境。
         // 空白终端继续用 /D；命令正文不拼到进程参数。
         let program = shell::project_shell(
+            #[cfg(not(target_os = "macos"))]
             path,
+            #[cfg(target_os = "macos")]
+            &resolved,
             tool,
             plan.target.as_deref(),
             &args,

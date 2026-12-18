@@ -3,7 +3,9 @@
 use crate::{extensions, model::Language};
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
-use std::{io::Write, path::Path, sync::Mutex};
+#[cfg(not(target_os = "macos"))]
+use std::io::Write;
+use std::{path::Path, sync::Mutex};
 use toml::{Table, Value};
 
 // 同一进程可能同时恢复多个标签。锁只覆盖文件更新，不持有到 CLI 退出。
@@ -99,9 +101,21 @@ pub(super) fn publish(
     let name = format!("fardock-p-{fingerprint:.40}");
     let path = dir.join(format!("{name}.config.toml"));
     let _writer = WRITER.lock().map_err(|_| anyhow::anyhow!(access))?;
+    #[cfg(not(target_os = "macos"))]
     let _guards =
         extensions::lock_cli_publish_directory(dir).map_err(|_| anyhow::anyhow!(access))?;
+    #[cfg(not(target_os = "macos"))]
     let read = || extensions::inspect_cli_config(&path).map_err(|_| anyhow::anyhow!(access));
+    #[cfg(target_os = "macos")]
+    let parent = crate::platform::cli_config::Directory::open(dir).context(access)?;
+    #[cfg(target_os = "macos")]
+    let file = path.file_name().context(access)?;
+    #[cfg(target_os = "macos")]
+    let read = || {
+        parent
+            .read(file, extensions::CODEX_PROFILE_LIMIT)
+            .context(access)
+    };
     let before = read()?;
     let old = match &before {
         None => Table::new(),
@@ -117,15 +131,28 @@ pub(super) fn publish(
     }
     let bytes = toml::to_string_pretty(&next).ok().context(invalid)?;
     ensure!(bytes.len() <= extensions::CODEX_PROFILE_LIMIT, access);
-    let mut staged = tempfile::NamedTempFile::new_in(dir).context(access)?;
-    staged.write_all(bytes.as_bytes()).context(access)?;
-    staged.as_file().sync_all().context(access)?;
-    let staged = staged.into_temp_path();
-    ensure!(read()? == before, changed);
-    if before.is_some() {
-        staged.persist(&path).context(access)?;
-    } else {
-        staged.persist_noclobber(&path).context(access)?;
+    #[cfg(target_os = "macos")]
+    parent
+        .publish(dir, file, before.as_deref(), bytes.as_bytes())
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                anyhow::anyhow!(changed)
+            } else {
+                anyhow::anyhow!(access)
+            }
+        })?;
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut staged = tempfile::NamedTempFile::new_in(dir).context(access)?;
+        staged.write_all(bytes.as_bytes()).context(access)?;
+        staged.as_file().sync_all().context(access)?;
+        let staged = staged.into_temp_path();
+        ensure!(read()? == before, changed);
+        if before.is_some() {
+            staged.persist(&path).context(access)?;
+        } else {
+            staged.persist_noclobber(&path).context(access)?;
+        }
     }
     Ok(name)
 }

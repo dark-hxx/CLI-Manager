@@ -226,13 +226,17 @@ pub(super) fn check_native(
     let dir = crate::model::cli_home::config_dir(Tool::Codex, home).context(unreadable)?;
     for root in [dir, project.join(".codex")] {
         let path = root.join("config.toml");
+        #[cfg(not(target_os = "macos"))]
         if !path.try_exists().context(unreadable)? {
             continue;
         }
-        let bytes = crate::extensions::inspect_cli_config(&path)
-            .ok()
-            .flatten()
-            .context(unreadable)?;
+        let Some(bytes) = super::read_native(&path).ok().context(unreadable)? else {
+            #[cfg(target_os = "macos")]
+            continue;
+            #[cfg(not(target_os = "macos"))]
+            anyhow::bail!(unreadable);
+        };
+        let bytes = zeroize::Zeroizing::new(bytes);
         let config: toml::Table = toml::from_slice(&bytes).ok().context(unreadable)?;
         let Some(table) = config
             .get("model_providers")

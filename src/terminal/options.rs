@@ -37,10 +37,6 @@ fn sensitive(name: &str) -> bool {
 }
 
 pub(super) fn parse_args(raw: &str, lang: Language) -> Result<Vec<String>, String> {
-    let mut args = Vec::new();
-    let mut word = String::new();
-    let mut quoted = None;
-    let mut started = false;
     if raw.len() > 4096 || raw.chars().any(char::is_control) {
         return Err(lang
             .t(
@@ -49,40 +45,8 @@ pub(super) fn parse_args(raw: &str, lang: Language) -> Result<Vec<String>, Strin
             )
             .into());
     }
-    // 反斜线是 Windows 路径字符，不是转义符。空引号表示一个空参数。
-    for ch in raw.chars() {
-        if quoted == Some(ch) {
-            quoted = None;
-        } else if quoted.is_none() && matches!(ch, '\'' | '"') {
-            quoted = Some(ch);
-            started = true;
-        } else if quoted.is_none() && ch.is_whitespace() {
-            if started {
-                args.push(std::mem::take(&mut word));
-                started = false;
-            }
-        } else {
-            started = true;
-            word.push(ch);
-        }
-    }
-    if quoted.is_some() {
-        return Err(lang
-            .t("启动参数的引号未闭合", "Unclosed quote in arguments")
-            .into());
-    }
-    if started {
-        args.push(word);
-    }
+    let args = crate::platform::shell::argument_words(raw, lang)?;
     for arg in &args {
-        if !safe_argument(arg) {
-            return Err(lang
-                .t(
-                    "启动参数不能包含命令控制符",
-                    "Arguments cannot contain shell metacharacters",
-                )
-                .into());
-        }
         if (arg.starts_with('-') || arg.contains('='))
             && sensitive(arg.split('=').next().unwrap_or_default())
         {
@@ -193,7 +157,26 @@ pub(crate) fn parse_env(raw: &str, lang: Language) -> Result<HashMap<String, Str
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "macos")]
     #[test]
+    fn unix_arguments_are_literal_words_without_expansion() {
+        let raw = r#"--dir /tmp/a\ b --value '中 & $HOME | 50%' "" "a\"b""#;
+        assert_eq!(
+            parse_args(raw, Language::English).unwrap(),
+            [
+                "--dir",
+                "/tmp/a b",
+                "--value",
+                "中 & $HOME | 50%",
+                "",
+                "a\"b"
+            ]
+        );
+        assert!(parse_args("--api-key=secret", Language::English).is_err());
+    }
+
+    #[test]
+    #[cfg(not(target_os = "macos"))]
     fn project_options_parse_quoted_arguments_and_preserve_windows_paths() {
         let args = parse_args(
             r#"  --limit=4 --name '两个 字' "C:\work space\" "" tail  "#,
@@ -222,7 +205,9 @@ mod tests {
         for args in [
             "--token hidden",
             "--api-key=hidden",
+            #[cfg(not(target_os = "macos"))]
             "x & hidden",
+            #[cfg(not(target_os = "macos"))]
             "hidden%TEMP%",
             "hidden\nx",
             "'hidden",

@@ -345,7 +345,9 @@ impl Workspace {
                         } else {
                             "settings.json"
                         });
-                    let raw = crate::extensions::inspect_cli_config(&path).map_err(|_| ())?;
+                    let raw = crate::provider::read_native(&path)
+                        .map_err(|_| ())?
+                        .map(zeroize::Zeroizing::new);
                     let parse = |s: &str| -> Result<Value, ()> {
                         if tool == Tool::Codex {
                             toml::from_str(s).map_err(|_| ())

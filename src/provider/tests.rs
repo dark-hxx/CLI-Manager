@@ -1,5 +1,7 @@
 use super::*;
 use std::{collections::HashMap, fs};
+#[cfg(target_os = "macos")]
+mod macos;
 
 fn record(tool: Tool) -> Provider {
     Provider {
@@ -271,7 +273,8 @@ fn only_valid_role_environment_can_reach_a_claude_snapshot() {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
+#[cfg_attr(target_os = "macos", ignore = "requires an isolated test Keychain")]
 #[test]
 fn claude_roles_round_trip_and_reach_both_settings_and_child_environment() {
     let dir = tempfile::tempdir().unwrap();
@@ -477,7 +480,8 @@ fn rejects_conflicting_fields_credentials_and_unsafe_headers_without_mutating_ca
 }
 
 #[test]
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
+#[cfg_attr(target_os = "macos", ignore = "requires an isolated test Keychain")]
 fn remote_http_requires_consent_and_keys_stay_bound_after_reload() -> anyhow::Result<()> {
     let temp = tempfile::tempdir()?;
     let file = temp.path().join("workspace.json");
@@ -525,7 +529,8 @@ fn remote_http_requires_consent_and_keys_stay_bound_after_reload() -> anyhow::Re
 }
 
 #[test]
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
+#[cfg_attr(target_os = "macos", ignore = "requires an isolated test Keychain")]
 fn persisted_codex_uses_captured_snapshot_and_rejects_key_reuse_on_another_endpoint() {
     let folder = tempfile::tempdir().unwrap();
     let file = folder.path().join("workspace.json");
@@ -643,7 +648,8 @@ fn persisted_codex_uses_captured_snapshot_and_rejects_key_reuse_on_another_endpo
 }
 
 #[test]
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
+#[cfg_attr(target_os = "macos", ignore = "requires an isolated test Keychain")]
 fn claude_settings_never_contain_key_and_expire_with_process() {
     let mut prefs = Settings::default();
     let mut item = record(Tool::Claude);
@@ -692,7 +698,8 @@ fn claude_settings_never_contain_key_and_expire_with_process() {
     assert!(!prefs.providers[0].preview(&prefs).unwrap().contains("OPUS"));
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
+#[cfg_attr(target_os = "macos", ignore = "requires an isolated test Keychain")]
 #[test]
 fn v6_key_migrates_without_resealing_and_switches_only_future_launches() -> anyhow::Result<()> {
     use serde_json::json;
@@ -783,7 +790,8 @@ fn v6_key_migrates_without_resealing_and_switches_only_future_launches() -> anyh
     Ok(())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
+#[cfg_attr(target_os = "macos", ignore = "requires an isolated test Keychain")]
 #[test]
 fn bound_key_changes_are_atomic_and_form_edits_preserve_alternatives() {
     let mut prefs = Settings::default();
@@ -1007,7 +1015,8 @@ env_key = "STUDIO_API_KEY"
 }
 
 #[test]
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
+#[cfg_attr(target_os = "macos", ignore = "requires an isolated test Keychain")]
 fn editing_one_key_or_auth_does_not_activate_it_or_rewrite_other_documents() {
     let mut prefs = Settings::default();
     let tool = Tool::Codex;
@@ -1075,7 +1084,8 @@ fn editing_one_key_or_auth_does_not_activate_it_or_rewrite_other_documents() {
 }
 
 #[test]
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
+#[cfg_attr(target_os = "macos", ignore = "requires an isolated test Keychain")]
 fn claude_full_document_round_trip_token_and_request_url() {
     let mut item = record(Tool::Claude);
     let mut prefs = Settings::default();

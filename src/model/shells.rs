@@ -158,6 +158,28 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn shell_bindings_use_local_platform_and_reject_foreign_interpreters() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut prefs = Settings::default();
+        let id = prefs.select(dir.path().join("sample"));
+        let (default, other, foreign) = if cfg!(target_os = "macos") {
+            (Tool::Zsh, Tool::Bash, Tool::Cmd)
+        } else {
+            (Tool::PowerShell, Tool::Cmd, Tool::Zsh)
+        };
+        assert_eq!(prefs.shell, default);
+        assert!(prefs.set_shell_enabled(other, false));
+        assert!(!prefs.shell_enabled(other));
+        assert!(prefs.set_shell_enabled(other, true));
+        prefs.project_mut(id).unwrap().tool = Some(other);
+        let saved = Settings::from_bytes(&serde_json::to_vec(&prefs)?)?;
+        assert_eq!(saved.project(id).unwrap().shell_or(saved.shell), other);
+        prefs.project_mut(id).unwrap().tool = Some(foreign);
+        assert!(Settings::from_bytes(&serde_json::to_vec(&prefs)?).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn v7_upgrade_preserves_original_and_custom_bindings() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let file = dir.path().join("workspace.json");

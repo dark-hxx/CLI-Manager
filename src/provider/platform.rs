@@ -3,7 +3,6 @@
 use crate::model::Tool;
 use anyhow::{Result, anyhow, ensure};
 use url::{Host, Url};
-#[cfg(not(target_os = "macos"))]
 use zeroize::Zeroizing;
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -78,7 +77,7 @@ pub(crate) fn needs_http_consent(base_url: &str) -> bool {
     })
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 fn parse_models(body: &[u8], key: &str) -> Result<Vec<String>> {
     use serde_json::Value;
     use std::collections::HashSet;
@@ -117,7 +116,7 @@ fn parse_models(body: &[u8], key: &str) -> Result<Vec<String>> {
     Ok(models)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) fn fetch_models(
     tool: Tool,
     base_url: &str,
@@ -133,43 +132,36 @@ pub(crate) fn fetch_models(
         "Invalid API key"
     );
     let url = models_url(base_url)?;
-    let body = native::request(tool, &url, key, token)?;
+    let mut headers = Zeroizing::new(String::with_capacity(key.len() + 160));
+    headers.push_str("Accept: application/json\r\n");
+    if tool == Tool::Claude {
+        headers.push_str("anthropic-version: 2023-06-01\r\n");
+    }
+    if !key.is_empty() {
+        headers.push_str(if tool == Tool::Claude && !token {
+            "x-api-key: "
+        } else {
+            "Authorization: Bearer "
+        });
+        headers.push_str(key);
+        headers.push_str("\r\n");
+    }
+    #[cfg(windows)]
+    let body = {
+        let mut wide = Zeroizing::new(Vec::with_capacity(headers.len() + 1));
+        wide.extend(headers.encode_utf16());
+        wide.push(0);
+        drop(headers);
+        crate::online::request(&url, wide, 1024 * 1024, false, None, &|| true)?
+    };
+    #[cfg(target_os = "macos")]
+    let body = crate::platform::models::request(&url, headers)?;
     parse_models(&body, key)
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) fn fetch_models(_: Tool, _: &str, _: &str, _: bool) -> Result<Vec<String>> {
     anyhow::bail!("Windows WinHTTP required")
-}
-
-#[cfg(windows)]
-mod native {
-    use super::*;
-    pub(super) fn request(
-        tool: Tool,
-        url: &Url,
-        key: &str,
-        token: bool,
-    ) -> Result<Zeroizing<Vec<u8>>> {
-        let mut headers = Zeroizing::new(Vec::<u16>::with_capacity(key.len() + 160));
-        headers.extend("Accept: application/json\r\n".encode_utf16());
-        if tool == Tool::Claude {
-            headers.extend("anthropic-version: 2023-06-01\r\n".encode_utf16());
-        }
-        if !key.is_empty() {
-            let prefix = if tool == Tool::Claude && !token {
-                "x-api-key: "
-            } else {
-                "Authorization: Bearer "
-            };
-            headers.extend(prefix.encode_utf16());
-            headers.extend(key.encode_utf16());
-            headers.extend("\r\n".encode_utf16());
-        }
-        headers.push(0);
-
-        crate::online::request(url, headers, 1024 * 1024, false, None, &|| true)
-    }
 }
 
 #[cfg(test)]
@@ -255,7 +247,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     fn serve_once(
         status: &'static str,
         body: Vec<u8>,
@@ -308,7 +300,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     fn loopback_get_uses_only_the_selected_auth_scheme() -> Result<()> {
         let (url, handle) = serve_once("200 OK", br#"{"data":[{"id":"test"}]}"#.to_vec());
         assert_eq!(
@@ -355,7 +347,8 @@ mod tests {
     }
 
     #[test]
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg_attr(target_os = "macos", ignore = "requires an isolated test Keychain")]
     fn stored_model_discovery_uses_only_the_active_key_for_the_original_endpoint() {
         use crate::model::{Provider, Settings};
         use crate::provider::{KeyAction, KeyChange, Managed};
@@ -414,7 +407,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     fn loopback_rejects_redirects_and_oversized_responses_without_disclosing_details() {
         let (url, handle) = serve_once(
             "302 Found\r\nLocation: /redirect",

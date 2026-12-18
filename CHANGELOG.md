@@ -6,6 +6,7 @@
 - Git 跳过项目内程序和指向项目内部的链接，macOS 补查 Homebrew 与系统路径。新增 Windows / Apple Silicon 原生构建与定向测试工作流。Mac 实测状态见[验证](verification.md#跨平台适配)。
 - macOS 接入 Unix PTY、系统 OpenSSH 与独立参数启动，新增 Zsh、Bash、Fish、Sh 选项。代理按项目覆盖大小写环境变量；凭据使用钥匙串中的本机密钥保护，不转换 Windows DPAPI 数据。
 - macOS 区分 Command 快捷键与终端 Ctrl 输入，处理 Finder 路径、TIFF 图像和 Option 拖选。透明标题栏保留原生窗口按钮及工作区布局菜单。增加 Apple Silicon 本地预览包脚本，尚未真机验收或公证。
+- macOS 适配 Finder 无项目扫描、NVM 默认别名、Unix 参数引号和自定义 Shell。供应商可读取原生配置、获取模型列表，按启动快照生成 Codex 专属 profile 或 Claude 临时设置。此项不包括通用网络下载，待真机验证。
 
 ## 1.5.4 · 2026-12-17 · GPUI 开发版（未发布）
 
