@@ -364,12 +364,10 @@ pub(super) fn send(t: &Target, source: &str, event: usize, current: &dyn Fn() ->
         else {
             return false;
         };
-        let headers = Zeroizing::new(r.headers.encode_utf16().chain([0]).collect());
-        crate::online::request(
+        crate::online::private(
             &r.url,
-            headers,
+            r.headers,
             65536,
-            false,
             r.body.as_ref().map(|b| b.as_slice()),
             current,
         )

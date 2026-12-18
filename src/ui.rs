@@ -436,6 +436,11 @@ impl Workspace {
                 body.clone(),
                 self.t("删除","Delete"),
             ),
+            Confirm::Trash(selection) if cfg!(target_os = "macos") => (
+                self.t("移到废纸篓？","Move to Trash?"),
+                selection.description(self),
+                self.t("移到废纸篓","Move to Trash"),
+            ),
             Confirm::Trash(selection) => (
                 self.t("移到回收站？","Move to Recycle Bin?"),
                 selection.description(self),

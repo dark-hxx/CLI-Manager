@@ -610,8 +610,9 @@ impl Workspace {
             .on_click(cx.listener(move |ui, e: &gpui::ClickEvent, w, cx| {
                 w.focus(&ui.focus, cx);
                 let m = e.modifiers();
-                if m.control || m.shift {
-                    ui.mark_file(&path, m.control, m.shift, cx);
+                let toggle = m.control || (cfg!(target_os = "macos") && m.platform);
+                if toggle || m.shift {
+                    ui.mark_file(&path, toggle, m.shift, cx);
                 } else {
                     ui.choose_entry(&path, cx);
                 }
@@ -765,7 +766,11 @@ impl Workspace {
                 |el| {
                     el.child(
                         p.icon_button("edit-file-text", PEN)
-                            .tooltip(p.tip(self.t("编辑文件  Ctrl+E", "Edit file  Ctrl+E")))
+                            .tooltip(p.tip(if cfg!(target_os = "macos") {
+                                self.t("编辑文件  Cmd+E", "Edit file  Cmd+E")
+                            } else {
+                                self.t("编辑文件  Ctrl+E", "Edit file  Ctrl+E")
+                            }))
                             .on_click(cx.listener(|ui, _, window, cx| {
                                 window.focus(&ui.focus, cx);
                                 ui.edit_file_text(cx);
@@ -778,7 +783,11 @@ impl Workspace {
                 |d| {
                     d.child(
                         p.icon_button("file-reveal", FOLDER)
-                            .tooltip(p.tip(self.t("在资源管理器中显示", "Show in Explorer")))
+                            .tooltip(p.tip(if cfg!(target_os = "macos") {
+                                self.t("在访达中显示", "Show in Finder")
+                            } else {
+                                self.t("在资源管理器中显示", "Show in Explorer")
+                            }))
                             .on_click(cx.listener(move |_, _, _, cx| cx.reveal_path(&target))),
                     )
                 },
@@ -926,7 +935,9 @@ mod tests {
             "../other",
             ".git",
             ".GIT/config",
+            #[cfg(not(target_os = "macos"))]
             "x:stream",
+            #[cfg(not(target_os = "macos"))]
             "file.txt:stream",
         ] {
             assert_eq!(resolve(dir, Path::new(bad)), Err(Issue::Outside));

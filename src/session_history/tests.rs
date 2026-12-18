@@ -438,3 +438,45 @@ fn linked_sources_and_nested_links_are_skipped() -> anyhow::Result<()> {
     assert!(!reader::directory(&root.join("linked")));
     Ok(())
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn mac_history_only_matches_system_aliases_and_rechecks_replaced_paths() -> anyhow::Result<()> {
+    use std::{os::unix::fs::symlink, path::Path};
+    for (left, right, expected) in [
+        ("/var/log/example", "/private/var/log/example", true),
+        ("/tmp/A", "/private/tmp/a", false),
+        ("/tmp/A", "tmp/A", false),
+        ("/tmp/A", "/var/A", false),
+        ("/tmp2/A", "/private/tmp2/A", false),
+        ("/Users/example", "/private/Users/example", false),
+    ] {
+        assert_eq!(
+            reader::same_directory(Path::new(left), Path::new(right)),
+            expected
+        );
+    }
+    let tmp = tempfile::tempdir_in("/tmp")?;
+    let root = tmp.path().join(".claude/projects");
+    let folder = root.join("中:文 项目");
+    fs::create_dir_all(&folder)?;
+    let file = folder.join("record.jsonl");
+    let cwd = tmp.path().canonicalize()?.join("工作区");
+    let row = json!({"type":"user", "cwd":cwd,"message":{"role":"user","content":"sample"}});
+    fs::write(&file, row.to_string())?;
+    let mut sources = Sources::default();
+    sources.set_home(Tool::Claude, Some(tmp.path().canonicalize()?));
+    sources.set(Tool::Claude, Some(root));
+    let index = reader::scan(&sources, Some(&tmp.path().join("工作区")), || true);
+    let entry = &index.entries[0];
+    assert!(entry.native_source);
+    let moved = tmp.path().join("moved");
+    fs::rename(&folder, &moved)?;
+    symlink(&moved, &folder)?;
+    assert!(entry.file.open().is_err());
+    fs::remove_file(&folder)?;
+    fs::rename(&moved, &folder)?;
+    fs::hard_link(&file, tmp.path().join("other"))?;
+    assert!(entry.file.open().is_err());
+    Ok(())
+}

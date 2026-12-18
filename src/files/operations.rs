@@ -1,12 +1,23 @@
 //! Project-relative operations. Mutations are single-entry only and never replace an existing name.
 use super::{Entry, Issue, Listing, MAX_ROWS, is_link, list_folder, resolve};
+#[cfg(target_os = "macos")]
+pub(super) use crate::platform::files::{create_dir, create_file, rename_exclusive};
+#[cfg(any(test, not(target_os = "macos")))]
+use std::fs;
+#[cfg(not(target_os = "macos"))]
+pub(super) use std::fs::create_dir;
 use std::{
     collections::VecDeque,
     ffi::OsStr,
-    fs, io,
+    io,
     path::{Component, Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
+
+#[cfg(not(target_os = "macos"))]
+pub(super) fn create_file(path: &Path) -> io::Result<fs::File> {
+    fs::File::create_new(path)
+}
 
 #[derive(Clone)]
 pub(super) enum Action {
@@ -20,14 +31,29 @@ pub(crate) fn allowed_name(name: &OsStr) -> bool {
     let Some(name) = name.to_str() else {
         return false;
     };
+    valid_component(name, cfg!(target_os = "macos"))
+}
+
+fn valid_component(name: &str, mac: bool) -> bool {
+    // Backslashes also delimit components in copied AI paths.
     if name.is_empty()
-        || name.ends_with(['.', ' '])
+        || matches!(name, "." | "..")
         || name.encode_utf16().count() > 255
-        || name
-            .chars()
-            .any(|c| c.is_control() || "<>:\"/\\|?*".contains(c))
+        || name.chars().any(|c| c.is_control() || "/\\".contains(c))
         || name.eq_ignore_ascii_case(".git")
     {
+        return false;
+    }
+    if mac {
+        // HFS+ may ignore these characters when comparing names. Never
+        // admit an alias of .git even on a case-insensitive volume.
+        return !name
+            .chars()
+            .filter(|c| !matches!(*c, '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{206a}'..='\u{206f}' | '\u{feff}'))
+            .map(|c| c.to_ascii_lowercase())
+            .eq(".git".chars());
+    }
+    if name.ends_with(['.', ' ']) || name.contains(['<', '>', ':', '"', '|', '?', '*']) {
         return false;
     }
     let stem = name
@@ -62,6 +88,9 @@ pub(super) fn checked_root(root: &Path) -> Result<PathBuf, Issue> {
     if !root.is_absolute() || is_link(&root.symlink_metadata()?) {
         return Err(Issue::Outside);
     }
+    // Canonicalizing first would silently accept a swapped ancestor of the project.
+    #[cfg(target_os = "macos")]
+    let _root = crate::platform::files::open_read(root).map_err(|_| Issue::Outside)?;
     let canonical = root.canonicalize()?;
     for component in root.components().chain(canonical.components()) {
         if matches!(component, Component::ParentDir)
@@ -170,7 +199,7 @@ pub(super) fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 pub(super) fn rename_exclusive(_from: &Path, _to: &Path) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
@@ -199,9 +228,9 @@ pub(super) fn change(root: &Path, action: &Action, name: &str) -> Result<PathBuf
     }
     match action {
         Action::File(_) => {
-            fs::File::create_new(target).map_err(write_error)?;
+            create_file(&target).map_err(write_error)?;
         }
-        Action::Folder(_) => fs::create_dir(target).map_err(write_error)?,
+        Action::Folder(_) => create_dir(&target).map_err(write_error)?,
         Action::Rename(relative) => {
             let source = resolve(&root, relative)?;
             let meta = source.symlink_metadata()?;
@@ -295,7 +324,25 @@ pub(super) fn matches(entry: &Entry, query: &str) -> bool {
 mod tests {
     use super::*;
 
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn project_ancestor_link_cannot_redirect_an_edit() -> io::Result<()> {
+        let home = tempfile::tempdir_in("/tmp")?;
+        let real = home.path().join("real");
+        fs::create_dir_all(real.join("project"))?;
+        let alias = home.path().join("alias");
+        std::os::unix::fs::symlink(&real, &alias)?;
+        let action = Action::File(PathBuf::new());
+        assert_eq!(
+            change(&alias.join("project"), &action, "other"),
+            Err(Issue::Outside)
+        );
+        assert!(!real.join("project/other").exists());
+        change(&real.join("project"), &action, "ok").unwrap();
+        Ok(())
+    }
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     #[test]
     fn create_rename_and_reveal_use_the_same_parent_and_preserve_contents() {
         let temp = tempfile::tempdir().unwrap();
@@ -346,10 +393,19 @@ mod tests {
             "a/b",
             r"a\b",
             r"C:\other",
+            "a\tb",
+            ".GIT",
+        ] {
+            assert_eq!(
+                change(root, &Action::File(PathBuf::new()), name),
+                Err(Issue::InvalidName),
+                "{name}"
+            );
+        }
+        for name in [
             "document:stream",
             "test?",
             "a*b",
-            "a\tb",
             "trailing ",
             "x.",
             "aux",
@@ -358,15 +414,14 @@ mod tests {
             "LPT¹",
             "conin$",
             "PRN .txt",
-            ".GIT",
             "GIT~1",
         ] {
-            assert_eq!(
-                change(root, &Action::File(PathBuf::new()), name),
-                Err(Issue::InvalidName),
-                "{name}"
-            );
+            assert!(!valid_component(name, false), "{name}");
+            assert!(valid_component(name, true), "{name}");
         }
+        assert!(!valid_component(".G\u{200c}IT", true));
+        assert!(!valid_component(".git\u{feff}", true));
+        assert!(valid_component("aux:构建报告?.md", true));
         assert!(!allowed_name(OsStr::new(&"x".repeat(256))));
         assert!(allowed_name(OsStr::new(".gitignore")));
         assert!(allowed_name(OsStr::new("COMPILE.rs")));

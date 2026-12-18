@@ -433,7 +433,7 @@ fn ambiguous_or_unsafe_ids_are_never_launch_arguments() {
     assert!(identity.value().is_none());
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 fn codex_fixture(home: &std::path::Path, endpoint: &str, document: &str) -> Settings {
     use crate::{
         model::Provider,
@@ -471,7 +471,8 @@ fn codex_fixture(home: &std::path::Path, endpoint: &str, document: &str) -> Sett
     prefs
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
+#[cfg_attr(target_os = "macos", ignore = "requires an isolated test Keychain")]
 #[test]
 fn verified_codex_resume_reuses_only_the_thread_id_and_provider_table_key() -> anyhow::Result<()> {
     use crate::provider::LaunchProvider;
@@ -576,6 +577,50 @@ fn verified_codex_resume_reuses_only_the_thread_id_and_provider_table_key() -> a
         std::fs::write(&file, b"changed")?;
         assert!(build(None).is_err());
         assert!(restart(&source).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn history_native_preview_and_resume_verify_home_and_project() -> anyhow::Result<()> {
+    use super::reader;
+    use serde_json::json;
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path().join("中文 Home");
+    let cwd = home.join("工作 目录");
+    std::fs::create_dir_all(&cwd)?;
+    let sid = "12345678-9abc-1234-8abc-112233445566";
+    for (tool, arg) in [(Tool::Claude, "--resume"), (Tool::Codex, "resume")] {
+        let mut prefs = Settings::default();
+        let id = prefs.select(cwd.clone());
+        prefs.project_mut(id).unwrap().tool = Some(tool);
+        let root = crate::model::cli_home::history_dir(tool, Some(&home)).unwrap();
+        let dir = root.join("logs");
+        std::fs::create_dir_all(&dir)?;
+        let file = dir.join(format!("{sid}.jsonl"));
+        let text = if tool == Tool::Claude {
+            json!({"type":"user","cwd":cwd,"sessionId":sid,"message":{"role":"user","content":"preview-only"}}).to_string()
+        } else {
+            let meta = json!({"type":"session_meta","payload":{"id":sid,"cwd":cwd}});
+            let msg = json!({"type":"response_item","payload":{"type":"message","role":"user","content":"preview-only"}});
+            format!("{meta}\n{msg}\n")
+        };
+        std::fs::write(&file, &text)?;
+        prefs.session_sources.set_home(tool, Some(home.clone()));
+        prefs.session_sources.set(tool, Some(root));
+        let index = reader::scan(&prefs.session_sources, Some(&cwd), || true);
+        let preview = reader::Index::preview(&index.entries, Some(tool), Some(&cwd)).unwrap();
+        let entry = preview.entries[0].clone();
+        assert_eq!(entry.title, "preview-only");
+        assert!(entry.matches_project(prefs.project(id).unwrap(), &prefs));
+        let request = Resume { tool, entry };
+        let build = |env, home| request.arguments(tool, env, Some(home), Language::English, None);
+        assert_eq!(build("", &home)?, format!("{arg} {sid}"));
+        assert!(build("HOME=/different", &home).is_err());
+        assert!(build("", &cwd).is_err());
+        assert_eq!(std::fs::read_to_string(&file)?, text);
+        std::fs::write(&file, b"changed")?;
+        assert!(build("", &home).is_err());
     }
     Ok(())
 }

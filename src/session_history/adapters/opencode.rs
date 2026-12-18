@@ -1,4 +1,4 @@
-//! Windows 10+ 系统 SQLite，始终只读打开、绑定会话 ID；不运行 CLI、不复制数据库。
+//! 用系统 SQLite 以只读方式打开，绑定会话 ID；不运行 CLI、不复制数据库。
 use super::*;
 use serde_json::Value;
 use std::{
@@ -8,7 +8,8 @@ use std::{
 
 type Handle = *mut c_void;
 
-#[link(name = "winsqlite3")]
+#[cfg_attr(windows, link(name = "winsqlite3"))]
+#[cfg_attr(target_os = "macos", link(name = "sqlite3"))]
 unsafe extern "C" {
     fn sqlite3_open_v2(
         name: *const c_char,
@@ -71,11 +72,22 @@ impl Db {
                 _ => return Err(io::ErrorKind::PermissionDenied.into()),
             }
         }
-        let name = CString::new(file.path.to_str().ok_or(io::ErrorKind::InvalidInput)?)?;
+        let path = file.path.as_path();
+        #[cfg(target_os = "macos")]
+        let physical = crate::platform::paths::physical(path);
+        #[cfg(target_os = "macos")]
+        let path = physical.as_deref().unwrap_or(path);
+        let name = CString::new(path.to_str().ok_or(io::ErrorKind::InvalidInput)?)?;
+        // SQLITE_OPEN_NOFOLLOW（SQLite 3.31+）拒绝目录或文件被替换成符号链接。
+        let flags = if cfg!(target_os = "macos") {
+            1 | 0x0100_0000
+        } else {
+            1
+        };
         let mut db = Self(ptr::null_mut());
         // SAFETY: name 结尾为 NUL；只读标志 SQLITE_OPEN_READONLY，失败也释放可能分配的句柄。
         unsafe {
-            if sqlite3_open_v2(name.as_ptr(), &mut db.0, 1, ptr::null()) != 0 {
+            if sqlite3_open_v2(name.as_ptr(), &mut db.0, flags, ptr::null()) != 0 {
                 return Err(io::ErrorKind::InvalidData.into());
             }
             sqlite3_limit(db.0, 0, transcript::LINE_LIMIT as c_int);
@@ -249,7 +261,8 @@ pub(super) fn read(item: &Entry, current: &impl Fn() -> bool) -> io::Result<Conv
 #[test]
 fn sqlite_reads_two_sessions_without_cross_contamination() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("opencode.db");
+    let path = dir.path().join("中文 历史/opencode.db");
+    fs::create_dir(path.parent().unwrap()).unwrap();
     let cpath = CString::new(path.to_str().unwrap()).unwrap();
     {
         let mut db = Db(ptr::null_mut());
@@ -273,7 +286,30 @@ fn sqlite_reads_two_sessions_without_cross_contamination() {
     let (rows, stats) = super::scan(Kind::OpenCode, &path, vec![], &|| true);
     assert_eq!(stats.shown, 2);
     assert_ne!(rows[0].id, rows[1].id);
-    assert_eq!(read(&rows[0], &|| true).unwrap().messages[0].text, "beta");
-    assert_eq!(read(&rows[1], &|| true).unwrap().messages[0].text, "alpha");
+    assert_eq!(
+        super::read(&rows[0], &|| true).unwrap().messages[0].text,
+        "beta"
+    );
+    assert_eq!(
+        super::read(&rows[1], &|| true).unwrap().messages[0].text,
+        "alpha"
+    );
+    assert!(
+        super::search(&rows[0], "alpha", &|| true)
+            .unwrap()
+            .is_none()
+    );
+    assert!(super::read(&rows[1], &|| false).is_err());
+    assert!(!rows[0].can_resume());
     assert_eq!(before, fs::read(&path).unwrap());
+    #[cfg(target_os = "macos")]
+    {
+        std::os::unix::fs::symlink(&path, path.with_file_name("opencode.db-wal")).unwrap();
+        assert!(super::read(&rows[0], &|| true).is_err());
+        assert!(
+            super::scan(Kind::OpenCode, &path, vec![], &|| true)
+                .1
+                .unavailable
+        );
+    }
 }

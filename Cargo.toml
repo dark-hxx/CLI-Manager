@@ -38,7 +38,8 @@ aes-gcm = { version = "0.10", features = ["zeroize"] }
 security-framework = "3.5"
 rustix = { version = "1", features = ["fs"] }
 shlex = "2"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSLocale", "NSArray", "NSString"] }
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSLocale", "NSArray", "NSString", "NSFileManager", "NSURL", "NSError"] }
 
 [target.'cfg(windows)'.dependencies]
 polling = "3"

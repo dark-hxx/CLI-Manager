@@ -36,17 +36,32 @@ pub(crate) fn identity(file: &fs::File) -> io::Result<((u64, u64), bool)> {
     Ok(((m.dev(), m.ino()), m.nlink() > 1))
 }
 
+#[cfg(not(target_os = "macos"))]
+pub(super) fn open_read(path: &Path, _exclusive: bool) -> io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+        };
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        if _exclusive {
+            options.share_mode(FILE_SHARE_READ);
+        }
+    }
+    options.open(path)
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn open_read(path: &Path, _exclusive: bool) -> io::Result<fs::File> {
+    crate::platform::files::open_read(path)
+}
+
 impl Snapshot {
     pub(super) fn read(path: &Path) -> Result<Self, Issue> {
-        let mut options = fs::OpenOptions::new();
-        options.read(true);
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
-            options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
-        }
-        let file = options.open(path)?;
+        let file = open_read(path, false)?;
         let meta = file.metadata()?;
         if !meta.is_file() || is_link(&meta) {
             return Err(Issue::Unsupported);

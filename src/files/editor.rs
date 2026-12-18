@@ -604,7 +604,11 @@ impl Workspace {
                         .text_size(px(12.))
                         .child(icon(CHECK, 13., p.on_primary))
                         .child(self.t("保存", "Save"))
-                        .tooltip(p.tip("Ctrl+S"))
+                        .tooltip(p.tip(if cfg!(target_os = "macos") {
+                            "Cmd+S"
+                        } else {
+                            "Ctrl+S"
+                        }))
                         .on_click(cx.listener(|ui, _, _, cx| ui.save_file_text(cx))),
                 );
         }
@@ -637,10 +641,14 @@ impl Workspace {
             )
             .child(
                 text(
-                    self.t(
-                        "Ctrl+S 保存 · 返回保留草稿",
-                        "Ctrl+S Save · Back keeps draft",
-                    ),
+                    if cfg!(target_os = "macos") {
+                        self.t("Cmd+S 保存 · 返回保留草稿", "Cmd+S Save · Back keeps draft")
+                    } else {
+                        self.t(
+                            "Ctrl+S 保存 · 返回保留草稿",
+                            "Ctrl+S Save · Back keeps draft",
+                        )
+                    },
                     11.,
                     p.muted,
                 )

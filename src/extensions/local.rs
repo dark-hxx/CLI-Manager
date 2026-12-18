@@ -300,7 +300,8 @@ pub(crate) fn local_path(path: &Path) -> bool {
             Component::Prefix(prefix) => matches!(prefix.kind(), std::path::Prefix::Disk(_)),
             Component::RootDir => true,
             Component::Normal(name) => name.to_str().is_some_and(|s| {
-                !s.contains(':') && !s.ends_with(['.', ' ']) && !s.chars().any(char::is_control)
+                (cfg!(target_os = "macos") || (!s.contains(':') && !s.ends_with(['.', ' '])))
+                    && !s.chars().any(char::is_control)
             }),
             _ => false,
         })
@@ -311,6 +312,10 @@ pub(super) fn plain_path(path: &Path) -> Result<fs::Metadata, Issue> {
     if !local_path(path) {
         return Err(Issue::Invalid);
     }
+    #[cfg(target_os = "macos")]
+    let physical = crate::platform::paths::physical(path);
+    #[cfg(target_os = "macos")]
+    let path = physical.as_deref().unwrap_or(path);
     let mut current = PathBuf::new();
     for component in path.components() {
         current.push(component);
@@ -487,6 +492,22 @@ mod tests {
         ] {
             assert!(!local_path(Path::new(path)));
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_local_path_allows_system_alias_but_not_user_links() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir_in("/tmp")?;
+        let folder = tmp.path().join("项目: folder.");
+        fs::create_dir(&folder)?;
+        let file = folder.join("history.jsonl");
+        fs::write(&file, b"{}")?;
+        assert!(plain_path(&file).is_ok_and(|m| m.is_file()));
+        let link = tmp.path().join("alias");
+        std::os::unix::fs::symlink(&folder, &link)?;
+        assert!(plain_path(&link.join("history.jsonl")).is_err());
+        assert!(!local_path(&folder.join("../other")));
+        Ok(())
     }
 
     #[cfg(unix)]

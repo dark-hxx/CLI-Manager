@@ -1,6 +1,4 @@
 use super::*;
-use repository::Bundle;
-use std::path::Path;
 
 #[test]
 fn github_sources_keep_the_full_ref_and_bound_the_subdirectory() {
@@ -66,7 +64,8 @@ fn cancel_invalidates_the_download_but_keeps_the_source_editable() {
 #[test]
 fn review_publish_reimport_and_project_copy_are_separate_steps() -> anyhow::Result<()> {
     use deploy::{Agent, Request, Source, Status};
-    use std::fs;
+    use repository::Bundle;
+    use std::{fs, path::Path};
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("work space");
     let cli = dir.path().join(".codex");

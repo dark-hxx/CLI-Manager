@@ -34,7 +34,7 @@ impl Directory {
         Ok(Self(file))
     }
 
-    pub(crate) fn read(&self, name: &OsStr, limit: usize) -> io::Result<Option<Vec<u8>>> {
+    pub(crate) fn open_file(&self, name: &OsStr) -> io::Result<Option<File>> {
         if Path::new(name).file_name() != Some(name) {
             return Err(ErrorKind::InvalidInput.into());
         }
@@ -44,7 +44,17 @@ impl Directory {
             Err(e) => return Err(e.into()),
         };
         let meta = file.metadata()?;
-        if !meta.is_file() || meta.nlink() != 1 || meta.len() > limit as u64 {
+        if !meta.is_file() || meta.nlink() != 1 {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        Ok(Some(file))
+    }
+
+    pub(crate) fn read(&self, name: &OsStr, limit: usize) -> io::Result<Option<Vec<u8>>> {
+        let Some(file) = self.open_file(name)? else {
+            return Ok(None);
+        };
+        if file.metadata()?.len() > limit as u64 {
             return Err(ErrorKind::InvalidData.into());
         }
         let mut data = Vec::new();

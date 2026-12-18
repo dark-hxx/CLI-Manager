@@ -370,7 +370,9 @@ impl Workspace {
             }
         } else {
             match name {
-                "n" if m.alt => {
+                // Option+N can begin composition on Mac. Cmd+N is available
+                // while the file tree owns focus and no input is active.
+                "n" if m.alt || (cfg!(target_os = "macos") && m.control) => {
                     let path = self.files.parent_dir();
                     self.begin_file_action(
                         if m.shift {
@@ -469,30 +471,38 @@ impl Workspace {
         if self.files.writing {
             return actions.child(text(self.t("处理中…", "Working…"), 12., p.muted));
         }
-        for (id, glyph, tip, action) in [
+        let modifier = if cfg!(target_os = "macos") {
+            "Cmd"
+        } else {
+            "Alt"
+        };
+        for (id, glyph, label, key, action) in [
             (
                 "file-create",
                 NEW_FILE,
-                self.t("新建文件  Alt+N", "New file  Alt+N"),
+                self.t("新建文件", "New file"),
+                "N",
                 Action::File(parent.clone()),
             ),
             (
                 "folder-create",
                 NEW_FOLDER,
-                self.t("新建文件夹  Alt+Shift+N", "New folder  Alt+Shift+N"),
+                self.t("新建文件夹", "New folder"),
+                "Shift+N",
                 Action::Folder(parent),
             ),
             (
                 "file-search",
                 SEARCH,
-                self.t("搜索项目路径  Alt+F", "Search project paths  Alt+F"),
+                self.t("搜索项目路径", "Search project paths"),
+                "F",
                 Action::Search,
             ),
         ] {
             actions = actions.child(
                 p.icon_button(id, glyph)
                     .size(px(26.))
-                    .tooltip(p.tip(tip))
+                    .tooltip(p.tip(format!("{label}  {modifier}+{key}")))
                     .on_click(cx.listener(move |ui, _, window, cx| {
                         window.focus(&ui.focus, cx);
                         ui.begin_file_action(action.clone(), cx);

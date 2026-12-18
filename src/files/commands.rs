@@ -207,7 +207,7 @@ impl Workspace {
                 self.apply_transfer(clip.source, Some((dest, clip.cut)), cx);
             }
             Command::Trash => {
-                if !cfg!(windows) || self.files.pending.is_some() {
+                if !transfer::CAN_TRASH || self.files.pending.is_some() {
                     return;
                 }
                 if target.paths.iter().any(|p| self.file_in_use(p)) {
@@ -352,6 +352,9 @@ impl Workspace {
                     ui.load_files(cx);
                 }
                 let msg = match result {
+                    Ok(()) if paste.is_none() && cfg!(target_os = "macos") => {
+                        ui.t("已移到废纸篓", "Moved to Trash")
+                    }
                     Ok(()) if paste.is_none() => ui.t("已移到回收站", "Moved to Recycle Bin"),
                     Ok(()) => ui.t("已粘贴", "Pasted"),
                     Err(Issue::TooMany) => ui.t(

@@ -434,7 +434,9 @@ impl Workspace {
         if slot < ORDER.len() {
             self.refresh_primary_hooks(cx);
         }
-        self.refresh_history_backups(cx);
+        if super::ARCHIVE_AVAILABLE {
+            self.refresh_history_backups(cx);
+        }
     }
 
     fn toggle_source(&mut self, slot: usize, cx: &mut Context<Self>) {
@@ -473,7 +475,9 @@ impl Workspace {
         if slot < ORDER.len() {
             self.refresh_primary_hooks(cx);
         }
-        self.refresh_history_backups(cx);
+        if super::ARCHIVE_AVAILABLE {
+            self.refresh_history_backups(cx);
+        }
     }
 
     fn source_field(&self, slot: usize, p: Theme, cx: &Context<Self>) -> Div {
@@ -773,7 +777,16 @@ impl Workspace {
             .py(px(20.))
             .gap(px(14.))
             .child(self.naming_panel(p, cx))
-            .child(self.history_backup_panel(p, cx))
+            .when(super::ARCHIVE_AVAILABLE, |body| {
+                body.child(self.history_backup_panel(p, cx))
+            })
+            .when(!super::ARCHIVE_AVAILABLE, |body| {
+                let note = self.t(
+                    "此平台暂不支持删除或还原历史文件。清除来源只会停止索引，不会删除文件。",
+                    "Deleting and restoring history files is not supported on this platform yet. Clearing a source stops indexing without deleting files.",
+                );
+                body.child(text(note, 12., p.sub).line_height(px(18.)))
+            })
             .child(
                 col()
                     .gap(px(6.))

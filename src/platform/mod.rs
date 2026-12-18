@@ -6,10 +6,10 @@ mod windows;
 
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{
-    MONO_FONTS, UI_FONTS, cli_config, credentials, models, paths, shell, system_language,
+    MONO_FONTS, UI_FONTS, cli_config, credentials, files, online, paths, shell, system_language,
 };
 #[cfg(windows)]
-pub(crate) use windows::{credentials, paths, shell, system_language};
+pub(crate) use windows::{credentials, online, paths, shell, system_language};
 
 #[cfg(not(target_os = "macos"))]
 pub(crate) const UI_FONTS: [&str; 3] = ["Segoe UI", "Microsoft YaHei UI", "Arial"];

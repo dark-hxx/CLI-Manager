@@ -22,6 +22,9 @@ mod tests;
 mod transcript;
 mod view;
 
+// 归档必须能独占并锁定目录链；其他平台不能直接用普通删除代替。
+pub(crate) const ARCHIVE_AVAILABLE: bool = cfg!(windows);
+
 use crate::{
     find::Line,
     model::Tool,

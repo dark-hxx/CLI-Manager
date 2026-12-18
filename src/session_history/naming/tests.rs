@@ -66,9 +66,11 @@ fn generated_title_filters_non_text_and_limits_output() {
     assert!(!valid_prompt(&"测".repeat(1400)));
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
+#[cfg_attr(target_os = "macos", ignore = "requires an isolated test Keychain")]
 #[test]
 fn title_post_uses_bound_provider_and_only_selected_input() -> anyhow::Result<()> {
+    const INPUT: &str = "question\n\"中文\" \\path\\\nurl = https://example.invalid/";
     use crate::provider::{Managed, ProviderKey};
     use std::{
         io::{BufRead, BufReader, Read, Write},
@@ -137,7 +139,7 @@ fn title_post_uses_bound_provider_and_only_selected_input() -> anyhow::Result<()
             let result=if tool==Tool::Codex {
                 assert!(headers.starts_with("post /v1/responses "));
                 assert!(headers.contains("authorization: bearer dummy-token"));
-                assert_eq!(value["input"],"question");
+                assert_eq!(value["input"],INPUT);
                 assert_eq!(value["instructions"],"prompt");
                 assert_eq!(value["store"],false);
                 json!({"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"完成"}]}]})
@@ -145,7 +147,7 @@ fn title_post_uses_bound_provider_and_only_selected_input() -> anyhow::Result<()
                 assert!(headers.starts_with("post /v1/messages "));
                 assert!(headers.contains("x-api-key: dummy-token"));
                 assert_eq!(value["system"],"prompt");
-                assert_eq!(value["messages"],json!([{"role":"user","content":"question"}]));
+                assert_eq!(value["messages"],json!([{"role":"user","content":INPUT}]));
                 json!({"content":[{"type":"text","text":"完成"}]})
             }.to_string();
             write!(
@@ -155,7 +157,7 @@ fn title_post_uses_bound_provider_and_only_selected_input() -> anyhow::Result<()
             )?;
             Ok(())
         });
-        let answer = request::send(&p, &config, "question", &|| true);
+        let answer = request::send(&p, &config, INPUT, &|| true);
         server.join().unwrap()?;
         assert_eq!(answer.as_deref(), Some("完成"));
     }

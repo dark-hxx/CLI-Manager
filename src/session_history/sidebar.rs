@@ -402,16 +402,18 @@ impl Workspace {
                 .on_click(cx.listener(|ui, _, _, cx| ui.show_session_usage(true, cx))),
         )
         .child(div().flex_1())
-        .child(
-            p.button("history-batch", self.t("批量选择", "Select"))
-                .h(px(28.))
-                .px(px(8.))
-                .on_click(cx.listener(|ui, _, _, cx| {
-                    ui.sessions.batch = true;
-                    ui.sessions.field = None;
-                    cx.notify();
-                })),
-        )
+        .when(super::ARCHIVE_AVAILABLE, |bar| {
+            bar.child(
+                p.button("history-batch", self.t("批量选择", "Select"))
+                    .h(px(28.))
+                    .px(px(8.))
+                    .on_click(cx.listener(|ui, _, _, cx| {
+                        ui.sessions.batch = true;
+                        ui.sessions.field = None;
+                        cx.notify();
+                    })),
+            )
+        })
     }
 
     fn history_card(&self, e: &Entry, child: bool, p: Theme, cx: &Context<Self>) -> Div {
@@ -503,19 +505,22 @@ impl Workspace {
                     self.t("个子会话", "children")
                 )))
             })
-            .when(!s.batch && e.adapter.is_none(), |r| {
-                r.child(
-                    p.icon_button(("archive", id), CROSS)
-                        .size(px(18.))
-                        .opacity(0.45)
-                        .group_hover("session-card", |s| s.opacity(1.))
-                        .tooltip(p.tip(self.t("删除会话", "Delete session")))
-                        .on_click(cx.listener(move |ui, _, _, cx| {
-                            cx.stop_propagation();
-                            ui.request_archive(HashSet::from([id]), cx);
-                        })),
-                )
-            });
+            .when(
+                super::ARCHIVE_AVAILABLE && !s.batch && e.adapter.is_none(),
+                |r| {
+                    r.child(
+                        p.icon_button(("archive", id), CROSS)
+                            .size(px(18.))
+                            .opacity(0.45)
+                            .group_hover("session-card", |s| s.opacity(1.))
+                            .tooltip(p.tip(self.t("删除会话", "Delete session")))
+                            .on_click(cx.listener(move |ui, _, _, cx| {
+                                cx.stop_propagation();
+                                ui.request_archive(HashSet::from([id]), cx);
+                            })),
+                    )
+                },
+            );
         let clock = "Clock";
         let bubble = "MessageSquare";
         card = card.child(heading).child(

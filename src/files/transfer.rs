@@ -1,7 +1,7 @@
 //! 批量操作使用项目相对路径。先检查整组选项，复制时先写入同卷临时目录。
 use super::{
     Issue, MAX_ROWS, allowed_name, is_link,
-    operations::{checked_root, rename_exclusive, write_error},
+    operations::{checked_root, create_dir, create_file, rename_exclusive, write_error},
     resolve, text_buffer,
 };
 use std::{
@@ -9,6 +9,8 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
 };
+
+pub(super) const CAN_TRASH: bool = cfg!(any(windows, target_os = "macos"));
 
 fn key(path: &Path) -> PathBuf {
     if cfg!(windows) {
@@ -25,7 +27,10 @@ fn selection(root: &Path, sources: &[PathBuf]) -> Result<(Vec<PathBuf>, Vec<fs::
     if sources.len() > MAX_ROWS {
         return Err(Issue::TooMany);
     }
+    #[cfg(windows)]
     let mut pins = Vec::new();
+    #[cfg(not(windows))]
+    let pins = Vec::new();
     let mut paths = Vec::new();
     let mut seen = HashSet::new();
     for relative in sources {
@@ -108,7 +113,7 @@ fn inspect(
         #[cfg(windows)]
         let _source = super::operations::pin_parents(source, Path::new(""))?;
         if let Some(path) = copy {
-            fs::create_dir(path).map_err(write_error)?;
+            create_dir(path).map_err(write_error)?;
         }
         #[cfg(windows)]
         let _dest = copy
@@ -124,26 +129,24 @@ fn inspect(
             inspect(&child.path(), out.as_deref(), depth + 1, budget)?;
         }
     } else {
-        let mut opts = fs::File::options();
-        opts.read(true);
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            use windows_sys::Win32::Storage::FileSystem::{
-                FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
-            };
-            opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-                .share_mode(FILE_SHARE_READ);
-        }
-        let mut input = opts.open(source)?;
+        let mut input = text_buffer::open_read(source, true)?;
         let opened = input.metadata()?;
         if is_link(&opened) || !opened.is_file() || text_buffer::identity(&input)?.1 {
             return Err(Issue::Outside);
         }
         if let Some(path) = copy {
-            let mut output = fs::File::create_new(path).map_err(write_error)?;
+            let mut output = create_file(path).map_err(write_error)?;
             if io::copy(&mut input, &mut output).map_err(write_error)? != opened.len() {
                 return Err(Issue::Changed);
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                // Keep executable scripts executable without copying setuid/setgid.
+                let mode = opened.permissions().mode() & 0o777;
+                output
+                    .set_permissions(fs::Permissions::from_mode(mode))
+                    .map_err(write_error)?;
             }
         }
     }
@@ -231,7 +234,14 @@ pub(super) fn trash(root: &Path, sources: &[PathBuf]) -> Result<(), Issue> {
             .map_err(|_| Issue::WriteFailed)?
             .map_err(|_| Issue::WriteFailed)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        for path in paths {
+            crate::platform::files::trash(&path).map_err(|_| Issue::WriteFailed)?;
+        }
+        Ok(())
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     Err(Issue::WriteFailed)
 }
 
@@ -429,6 +439,34 @@ mod recycle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn apfs_names_copy_edit_and_move_keep_script_mode_and_do_not_clobber() -> io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir()?;
+        let root = home.path();
+        let path = Path::new("aux:构建脚本?.sh");
+        let dest = Path::new("目标 目录");
+        fs::write(root.join(path), "#!/bin/sh\n")?;
+        fs::set_permissions(root.join(path), fs::Permissions::from_mode(0o750))?;
+        fs::create_dir(root.join(dest))?;
+        transfer(root, &[path.into()], dest, false).unwrap();
+        let copy = dest.join(path);
+        let snapshot = super::super::read_text(root, &copy).unwrap().source;
+        snapshot.save(root, &copy, "#!/bin/sh\nexit 0\n").unwrap();
+        assert_eq!(
+            fs::metadata(root.join(&copy))?.permissions().mode() & 0o777,
+            0o750
+        );
+        assert_eq!(
+            transfer(root, &[path.into()], dest, true),
+            Err(Issue::Conflict)
+        );
+        assert_eq!(fs::read(root.join(path))?, b"#!/bin/sh\n");
+        assert_eq!(fs::read(root.join(copy))?, b"#!/bin/sh\nexit 0\n");
+        Ok(())
+    }
 
     #[test]
     fn folders_and_unicode_files_copy_then_move_without_overwrite() -> io::Result<()> {

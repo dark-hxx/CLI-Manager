@@ -7,6 +7,29 @@ fn write(dir: &Path, name: &str, body: &str) {
 }
 
 #[test]
+fn history_locations_follow_application_support_and_cli_layouts() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path().join("用户 Home");
+    let app = home.join("Library/Application Support");
+    let detect = |kind: Kind| kind.detect_in(&home, Some(&app));
+    let db = home.join(".local/share/opencode/opencode.db");
+    let cline = app.join("Code/User/globalStorage/saoudrizwan.claude-dev");
+    let kiro = home.join(".kiro/workspace-sessions");
+    let cursor = home.join(".cursor/projects");
+    assert!(detect(Kind::OpenCode).is_none());
+    fs::create_dir_all(db.parent().unwrap())?;
+    fs::write(&db, [])?;
+    for path in [&cline, &kiro, &cursor] {
+        fs::create_dir_all(path)?;
+    }
+    assert_eq!(detect(Kind::OpenCode), Some(db));
+    assert_eq!(detect(Kind::Cline), Some(cline));
+    assert_eq!(detect(Kind::Kiro), Some(kiro));
+    assert_eq!(detect(Kind::Cursor), Some(cursor));
+    Ok(())
+}
+
+#[test]
 fn read_only_sources_index_and_search_conversation_text() {
     for (kind, relative, content) in [
         (

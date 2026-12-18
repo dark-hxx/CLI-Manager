@@ -137,7 +137,9 @@ impl Workspace {
         match self.section {
             Section::Sessions => {
                 self.reset_naming_panel();
-                self.refresh_history_backups(cx);
+                if crate::session_history::ARCHIVE_AVAILABLE {
+                    self.refresh_history_backups(cx);
+                }
             }
             Section::General => self.refresh_data_storage(cx),
             Section::Proxy => {

@@ -33,7 +33,7 @@ fn load(path: &Path, sources: &Sources) -> Option<Index> {
         return None;
     }
     let mut encrypted = Vec::new();
-    fs::File::open(path)
+    super::reader::open_regular(path)
         .ok()?
         .take(LIMIT as u64 + 1)
         .read_to_end(&mut encrypted)
@@ -138,13 +138,14 @@ pub(super) fn refresh(
         && let Some(path) = path
         && old.is_none_or(|v| v != fingerprints(&index))
     {
-        // 不可写、DPAPI 不可用或超过预算都不影响本次查询。
+        // 不可写、系统凭据保护不可用或超过预算都不影响本次查询。
         let _ = save(path, sources, &index, &current);
     }
     index
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "macos")))]
+#[cfg_attr(target_os = "macos", ignore = "requires an isolated test Keychain")]
 #[test]
 fn restart_revalidates_cache_and_never_trusts_corruption() -> anyhow::Result<()> {
     let temp = tempfile::tempdir()?;

@@ -93,6 +93,7 @@ impl Workspace {
             (true, "x") => Command::Cut,
             (true, "v") => Command::Paste,
             (false, "delete") => Command::Trash,
+            (true, "backspace") if cfg!(target_os = "macos") => Command::Trash,
             _ => return false,
         };
         let folder = match self.files.selected.as_ref() {
@@ -209,7 +210,7 @@ impl Workspace {
                     format!("{} ({count})", self.t(zh, en)),
                     glyph,
                     false,
-                    cmd != Trash || (cfg!(windows) && ready),
+                    cmd != Trash || (transfer::CAN_TRASH && ready),
                 );
             }
             if !menu.folder {

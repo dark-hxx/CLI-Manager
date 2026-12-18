@@ -46,10 +46,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Link the native GPUI executable
         run: cargo build --locked --bin cli-manager
-      - name: Platform, terminal, shortcuts, proxy, SSH, Git and workspace locking
+      - name: Desktop platform, terminal, network, files and history
         run: >-
           cargo test --workspace --locked --
           platform:: git:: settings::general::tests::
+          files:: online:: pricing::sync:: extensions::github::tests::
+          session_history:: mac_local_path_allows_system_alias_but_not_user_links
           provider::profile:: model::cli_home:: terminal::options::
           shell_bindings_use_local_platform_and_reject_foreign_interpreters
           codex_native_overlays_cannot_mix_unmanaged_headers_and_auth_into_managed_requests
@@ -77,7 +79,10 @@ jobs:
           security unlock-keychain -p "$password" "$CLI_MANAGER_TEST_KEYCHAIN"
           cargo test --locked -- --ignored --test-threads=1 --skip fixture_child \
             proxy_auth_roundtrip_and_backup_redaction_for_all_scopes \
-            provider::tests:: stored_model_discovery_uses_only_the_active_key_for_the_original_endpoint
+            provider::tests:: stored_model_discovery_uses_only_the_active_key_for_the_original_endpoint \
+            title_post_uses_bound_provider_and_only_selected_input \
+            restart_revalidates_cache_and_never_trusts_corruption \
+            verified_codex_resume_reuses_only_the_thread_id_and_provider_table_key
       - name: Assemble and verify macOS preview
         if: runner.os == 'macOS' && inputs.mac_preview
         run: bash scripts/package-macos.sh

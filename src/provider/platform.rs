@@ -146,16 +146,7 @@ pub(crate) fn fetch_models(
         headers.push_str(key);
         headers.push_str("\r\n");
     }
-    #[cfg(windows)]
-    let body = {
-        let mut wide = Zeroizing::new(Vec::with_capacity(headers.len() + 1));
-        wide.extend(headers.encode_utf16());
-        wide.push(0);
-        drop(headers);
-        crate::online::request(&url, wide, 1024 * 1024, false, None, &|| true)?
-    };
-    #[cfg(target_os = "macos")]
-    let body = crate::platform::models::request(&url, headers)?;
+    let body = crate::online::private(&url, headers, 1024 * 1024, None, &|| true)?;
     parse_models(&body, key)
 }
 

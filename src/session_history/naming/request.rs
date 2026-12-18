@@ -1,9 +1,9 @@
 //! 使用托管供应商的原生协议；不拼入终端专属配置、环境变量或命令。
 use super::{Config, Provider};
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 use serde_json::Value;
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 pub(super) fn response(value: &Value, key: &str) -> Option<String> {
     if !value["error"].is_null()
         || matches!(value["status"].as_str(), Some("failed" | "cancelled"))
@@ -60,12 +60,12 @@ pub(super) fn response(value: &Value, key: &str) -> Option<String> {
     (!clean.is_empty() && !clean.contains(key)).then_some(clean)
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(super) fn send(_: &Provider, _: &Config, _: &str, _: &dyn Fn() -> bool) -> Option<String> {
     None
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(super) fn send(
     p: &Provider,
     config: &Config,
@@ -107,8 +107,8 @@ pub(super) fn send(
     };
     let url = url::Url::parse(&format!("{base}{suffix}")).ok()?;
     let body = Zeroizing::new(serde_json::to_vec(&body).ok()?);
-    let mut headers = Zeroizing::new(Vec::new());
-    headers.extend("Accept: application/json\r\nContent-Type: application/json\r\n".encode_utf16());
+    let mut headers = Zeroizing::new(String::new());
+    headers.push_str("Accept: application/json\r\nContent-Type: application/json\r\n");
     // available() 已经验证这些非敏感请求头。保留供应商所需的版本与路由标识。
     if !managed.headers.trim().is_empty() {
         let extra: std::collections::BTreeMap<String, String> =
@@ -118,15 +118,15 @@ pub(super) fn send(
                 name.to_ascii_lowercase().as_str(),
                 "content-type" | "accept" | "anthropic-version"
             ) {
-                headers.extend(format!("{name}: {value}\r\n").encode_utf16());
+                headers.push_str(&format!("{name}: {value}\r\n"));
             }
         }
     }
     if !managed.user_agent.is_empty() {
-        headers.extend(format!("User-Agent: {}\r\n", managed.user_agent).encode_utf16());
+        headers.push_str(&format!("User-Agent: {}\r\n", managed.user_agent));
     }
     if p.tool == Tool::Claude {
-        headers.extend("anthropic-version: 2023-06-01\r\n".encode_utf16());
+        headers.push_str("anthropic-version: 2023-06-01\r\n");
     }
     let auth = if p.tool == Tool::Claude && !managed.claude_token {
         "x-api-key: "
@@ -134,11 +134,10 @@ pub(super) fn send(
         "Authorization: Bearer "
     };
     let key = managed.unlock(p.tool).ok()?;
-    headers.extend(
-        auth.encode_utf16()
-            .chain(key.encode_utf16())
-            .chain([13, 10, 0]),
-    );
-    let bytes = online::request(&url, headers, 512 * 1024, false, Some(&body), current).ok()?;
+    headers.reserve(auth.len() + key.len() + 2);
+    headers.push_str(auth);
+    headers.push_str(&key);
+    headers.push_str("\r\n");
+    let bytes = online::private(&url, headers, 512 * 1024, Some(&body), current).ok()?;
     response(&serde_json::from_slice(&bytes).ok()?, &key)
 }

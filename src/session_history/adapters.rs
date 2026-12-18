@@ -1,6 +1,6 @@
 //! 第三方 CLI 历史只读适配。路径仅来自用户指定的根及其固定布局，不跟随会话正文里的路径。
 mod formats;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod opencode;
 #[cfg(test)]
 mod tests;
@@ -98,9 +98,12 @@ impl Kind {
     }
     pub(super) fn detect(self) -> Option<PathBuf> {
         let home = dirs::home_dir()?;
+        self.detect_in(&home, dirs::data_dir().as_deref())
+    }
+    fn detect_in(self, home: &Path, app: Option<&Path>) -> Option<PathBuf> {
         let mut roots = Vec::new();
-        if let Some(app) = dirs::data_dir() {
-            if self == Self::Kiro {
+        if let Some(app) = app {
+            if self == Self::Kiro && !cfg!(target_os = "macos") {
                 roots.push(app.join("Kiro/User/globalStorage/kiro.kiroagent/workspace-sessions"));
             }
             if self == Self::Cline {
@@ -131,6 +134,12 @@ impl Kind {
             Self::Cursor => ".cursor/projects",
             Self::Cline => ".cline",
         }));
+        #[cfg(target_os = "macos")]
+        if self == Self::Kiro
+            && let Some(app) = app
+        {
+            roots.push(app.join("Kiro/User/globalStorage/kiro.kiroagent/workspace-sessions"));
+        }
         roots.into_iter().find(|p| self.valid(p))
     }
     fn layout(self, relative: &Path) -> bool {
@@ -337,7 +346,7 @@ pub(super) fn scan(
         return (results, stats);
     }
     if kind.database() {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         match candidate(root).and_then(|file| opencode::catalog(file, current)) {
             Ok(mut rows) => {
                 stats.limited = rows.len() > LIMIT;
@@ -346,7 +355,7 @@ pub(super) fn scan(
             }
             Err(_) => stats.unavailable = true,
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             stats.unavailable = true;
         }
@@ -463,9 +472,9 @@ pub(super) fn read(entry: &Entry, current: &impl Fn() -> bool) -> io::Result<Con
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     if kind.database() {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         return opencode::read(entry, current);
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         return Err(io::ErrorKind::Unsupported.into());
     }
     formats::decode(kind, &entry.file, current)

@@ -1,6 +1,7 @@
 pub(crate) mod cli_config;
 pub(crate) mod credentials;
-pub(crate) mod models;
+pub(crate) mod files;
+pub(crate) mod online;
 pub(crate) mod paths;
 pub(crate) mod shell;
 

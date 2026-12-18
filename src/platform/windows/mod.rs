@@ -1,4 +1,5 @@
 pub(crate) mod credentials;
+pub(crate) mod online;
 pub(crate) mod paths;
 pub(crate) mod shell;
 

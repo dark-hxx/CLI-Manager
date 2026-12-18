@@ -102,6 +102,9 @@ impl Workspace {
     }
 
     pub(super) fn request_archive(&mut self, ids: HashSet<u64>, cx: &mut Context<Self>) {
+        if !super::ARCHIVE_AVAILABLE {
+            return;
+        }
         if self.sessions.progress.is_some() {
             self.show(
                 self.t(
@@ -167,6 +170,9 @@ impl Workspace {
     }
 
     pub(crate) fn confirm_session_archive(&mut self, ids: &[u64], cx: &mut Context<Self>) {
+        if !super::ARCHIVE_AVAILABLE {
+            return;
+        }
         if self.page != Page::Sessions || self.history_writing() || !self.provider_writable(cx) {
             return;
         }
@@ -677,12 +683,24 @@ impl Workspace {
                         FAVORITE,
                     ),
                     (2, self.t("复制会话 ID", "Copy session ID"), COPY),
-                    (3, self.t("打开所在文件夹", "Show in Explorer"), FOLDER),
+                    (
+                        3,
+                        self.t(
+                            "打开所在文件夹",
+                            if cfg!(target_os = "macos") {
+                                "Show in Finder"
+                            } else {
+                                "Show in Explorer"
+                            },
+                        ),
+                        FOLDER,
+                    ),
                     (5, self.t("生成智能标题", "Generate title"), REFRESH),
                     (6, self.t("清除智能标题", "Clear generated title"), CROSS),
                     (4, self.t("删除会话", "Delete session"), TRASH),
                 ] {
-                    if i == 2 && e.native_id.is_none()
+                    if i == 4 && !super::ARCHIVE_AVAILABLE
+                        || i == 2 && e.native_id.is_none()
                         || i >= 4 && e.adapter.is_some()
                         || i == 6
                             && !self

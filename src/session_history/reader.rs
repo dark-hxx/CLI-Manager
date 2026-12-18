@@ -359,21 +359,11 @@ impl Candidate {
     }
 
     pub(super) fn open(&self) -> io::Result<File> {
-        if !local(&self.path) || !self.path.parent().is_some_and(directory) {
+        let path = &self.path;
+        if !local(path) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        let meta = fs::symlink_metadata(&self.path)?;
-        if is_link(&meta) || !meta.is_file() {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-        let mut options = File::options();
-        options.read(true);
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
-        }
-        let file = options.open(&self.path)?;
+        let file = open_regular(path)?;
         self.verify(&file)?;
         Ok(file)
     }
@@ -394,6 +384,35 @@ impl Candidate {
         }
         Ok(())
     }
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn open_regular(path: &Path) -> io::Result<File> {
+    use crate::platform::cli_config::Directory;
+    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    Directory::open(parent)?
+        .open_file(name)?
+        .ok_or_else(|| io::ErrorKind::NotFound.into())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) fn open_regular(path: &Path) -> io::Result<File> {
+    if !path.parent().is_some_and(directory) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let meta = fs::symlink_metadata(path)?;
+    if is_link(&meta) || !meta.is_file() {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+    }
+    options.open(path)
 }
 
 impl Entry {
@@ -446,6 +465,23 @@ impl Entry {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn same_directory(cwd: &Path, project: &Path) -> bool {
+    // 过滤和渲染时只比较系统别名，不对历史正文里的任意 cwd 做文件系统查询。
+    // 文件真正打开时 Directory::open 仍按组件校验，不跟随用户链接。
+    fn alias(path: &Path) -> &Path {
+        if path.starts_with("/private/var") || path.starts_with("/private/tmp") {
+            path.strip_prefix("/private").unwrap_or(path)
+        } else if path.starts_with("/var") || path.starts_with("/tmp") {
+            path.strip_prefix("/").unwrap_or(path)
+        } else {
+            path
+        }
+    }
+    cwd == project || (cwd.is_absolute() && project.is_absolute() && alias(cwd) == alias(project))
+}
+
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn same_directory(cwd: &Path, project: &Path) -> bool {
     if !cfg!(windows) || cwd == project {
         return cwd == project;
