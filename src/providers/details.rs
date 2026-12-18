@@ -340,7 +340,7 @@ impl Workspace {
                                     .map(|i| {
                                         row()
                                             .h(px(21.))
-                                            .font_family("Consolas")
+                                            .font_family(crate::platform::CODE_FONT)
                                             .child(
                                                 text((i + 1).to_string(), 11., 0x08709b)
                                                     .text_right()

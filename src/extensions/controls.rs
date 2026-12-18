@@ -800,7 +800,7 @@ impl Workspace {
                     .child(text(format!("{label}   ·   {key}"), 13., p.green))
                     .child(
                         text(json, 13., p.text)
-                            .font_family("Consolas")
+                            .font_family(crate::platform::CODE_FONT)
                             .bg(rgb(p.rail))
                             .rounded_md()
                             .p(px(8.)),

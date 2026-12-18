@@ -666,6 +666,7 @@ dependencies = [
  "ignore",
  "image",
  "jiff",
+ "objc2-foundation 0.3.2",
  "percent-encoding",
  "polling",
  "raw-window-handle",

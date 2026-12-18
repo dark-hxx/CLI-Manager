@@ -5,6 +5,7 @@ use super::{
 };
 use crate::{
     model::{Panel, Tool},
+    platform::{MONO_FONTS as MONO, UI_FONTS},
     style::*,
     workspace::Workspace,
 };
@@ -93,8 +94,6 @@ fn read_info<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<(usize, bool)
     }
     Ok(items)
 }
-const UI_FONTS: [&str; 3] = ["Segoe UI", "Microsoft YaHei UI", "Arial"];
-const MONO: [&str; 3] = ["Consolas", "Cascadia Mono", "Courier New"];
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]

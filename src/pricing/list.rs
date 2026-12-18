@@ -254,7 +254,7 @@ impl Workspace {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .font_family("Consolas")
+                    .font_family(crate::platform::CODE_FONT)
                     .font_weight(FontWeight::MEDIUM)
                     .text_right()
                     .tooltip(p.tip(format!("{}: ${value}{hint}", self.price_labels()[i]))),

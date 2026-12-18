@@ -85,17 +85,6 @@ impl General {
     }
 }
 
-fn system_language() -> Language {
-    #[cfg(windows)]
-    {
-        // SAFETY: no arguments; Windows returns the current user's UI LANGID.
-        let id = unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() };
-        if id & 0x3ff == 4 {
-            return Language::Chinese;
-        }
-    }
-    Language::English
-}
 fn is_light(window: &Window) -> bool {
     matches!(
         window.appearance(),
@@ -170,7 +159,7 @@ impl Workspace {
     pub(crate) fn resolve_appearance(&mut self) {
         let a = &self.prefs.appearance.general;
         if a.auto_language {
-            self.prefs.lang = system_language();
+            self.prefs.lang = crate::platform::system_language();
         }
         if a.follow {
             self.prefs.light = self.preferences.controls.system_light;
@@ -616,6 +605,9 @@ mod tests {
         let a = &settings.appearance;
         assert!(!a.general.auto_language);
         assert!(a.general.restore_tabs && !a.general.auto_restore_tabs);
+        #[cfg(target_os = "macos")]
+        assert_eq!(a.ui_font(), "PingFang SC");
+        #[cfg(not(target_os = "macos"))]
         assert_eq!(a.ui_font(), "Microsoft YaHei UI");
         assert_eq!(a.theme(false).primary, 0x21745d);
         Ok(())

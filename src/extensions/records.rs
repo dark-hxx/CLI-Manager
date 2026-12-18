@@ -396,7 +396,7 @@ impl Workspace {
             )
             .when_some(origin, |el, s| {
                 let commit = format!("{} · {}", self.t("入库提交", "Imported commit"), s.commit);
-                el.child(text(commit, 12., p.sub).font_family("Consolas"))
+                el.child(text(commit, 12., p.sub).font_family(crate::platform::CODE_FONT))
             })
             .when(!description.is_empty(), |el| {
                 el.child(text(description, 12., p.sub))

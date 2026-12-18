@@ -358,26 +358,18 @@ impl Default for Settings {
     }
 }
 
-pub(crate) fn default_data_dir() -> Result<PathBuf> {
-    storage_root(&std::env::current_exe()?, None)
-}
+pub(crate) use crate::platform::paths::default_data_dir;
 
-fn storage_root(exe: &Path, custom: Option<PathBuf>) -> Result<PathBuf> {
+fn storage_root(custom: Option<PathBuf>) -> Result<PathBuf> {
     if let Some(dir) = custom {
         ensure!(dir.is_absolute(), "FARDOCK_HOME: expected an absolute path");
         return Ok(dir);
     }
-    Ok(exe
-        .parent()
-        .ok_or_else(|| anyhow::anyhow!("Missing installation directory"))?
-        .join("data"))
+    default_data_dir()
 }
 
 pub(crate) fn data_dir() -> Result<PathBuf> {
-    storage_root(
-        &std::env::current_exe()?,
-        std::env::var_os("FARDOCK_HOME").map(PathBuf::from),
-    )
+    storage_root(std::env::var_os("FARDOCK_HOME").map(PathBuf::from))
 }
 
 pub fn config_file() -> Result<PathBuf> {
@@ -385,12 +377,12 @@ pub fn config_file() -> Result<PathBuf> {
 }
 
 #[test]
-fn portable_storage_follows_the_program_not_the_working_directory() -> Result<()> {
+fn storage_override_must_be_absolute_and_wins_over_default() -> Result<()> {
     let root = std::env::current_dir()?.join("应用 测试");
-    let exe = root.join("cli-manager.exe");
-    assert_eq!(storage_root(&exe, None)?, root.join("data"));
-    assert_eq!(storage_root(&exe, Some(root.clone()))?, root);
-    assert!(storage_root(&exe, Some("relative".into())).is_err());
+    assert_eq!(storage_root(None)?, default_data_dir()?);
+    assert_eq!(storage_root(Some(root.clone()))?, root);
+    assert!(storage_root(Some("relative".into())).is_err());
+    assert!(storage_root(Some(PathBuf::new())).is_err());
     Ok(())
 }
 

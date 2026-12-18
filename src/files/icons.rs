@@ -40,7 +40,7 @@ pub(crate) fn git_badge(mark: &'static str, ui: &Workspace, p: Theme) -> impl In
         .justify_center()
         .rounded(px(4.))
         .bg(rgba((color << 8) | 0x20))
-        .font_family("Consolas")
+        .font_family(crate::platform::CODE_FONT)
         .font_weight(FontWeight::SEMIBOLD)
         .text_size(px(11.2))
         .text_color(rgb(color))

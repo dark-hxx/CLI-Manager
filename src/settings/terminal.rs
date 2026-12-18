@@ -373,7 +373,7 @@ impl Workspace {
                     .px(px(8.))
                     .gap(px(6.))
                     .bg(rgb(item.background))
-                    .font_family("Consolas")
+                    .font_family(crate::platform::CODE_FONT)
                     .child(text("❯", 13., palette.ansi[2]))
                     .child(text("cli", 13., item.foreground))
                     .child(text("main", 13., palette.ansi[6])),

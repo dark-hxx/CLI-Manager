@@ -420,7 +420,7 @@ impl Workspace {
         ];
         let mut line = row()
             .h(px(b.line_height()))
-            .font_family("Consolas")
+            .font_family(crate::platform::CODE_FONT)
             .text_size(px(13.))
             .when(active, |el| el.bg(rgb(p.rail)))
             .child(

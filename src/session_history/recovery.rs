@@ -699,7 +699,7 @@ impl Workspace {
                         12.,
                         p.text,
                     )
-                    .font_family("Consolas"),
+                    .font_family(crate::platform::CODE_FONT),
                 )
                 .child(
                     row()

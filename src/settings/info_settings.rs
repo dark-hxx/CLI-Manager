@@ -371,7 +371,7 @@ impl Workspace {
                     .when(width >= 625., |r| {
                         r.child(
                             text(sample, 12., p.muted)
-                                .font_family("Consolas")
+                                .font_family(crate::platform::CODE_FONT)
                                 .flex_none(),
                         )
                     })

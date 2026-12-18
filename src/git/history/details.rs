@@ -159,7 +159,7 @@ impl Workspace {
                         .mb(px(3.))
                         .child(
                             text(hash.clone(), 11., p.muted)
-                                .font_family("Consolas")
+                                .font_family(crate::platform::CODE_FONT)
                                 .flex_1()
                                 .min_w_0()
                                 .truncate(),

@@ -33,6 +33,9 @@ toml_edit = "0.25"
 url = "2"
 zeroize = "1"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSLocale", "NSArray", "NSString"] }
+
 [target.'cfg(windows)'.dependencies]
 polling = "3"
 windows = { version = "0.62.2", features = ["Win32_System_Com", "Win32_UI_Shell"] }

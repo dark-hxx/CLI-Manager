@@ -496,7 +496,7 @@ impl Workspace {
                 .child(
                     self.line_field(line, hint, p, cx)
                         .bg(rgb(p.bg))
-                        .font_family("Consolas"),
+                        .font_family(crate::platform::CODE_FONT),
                 )
                 .on_mouse_down_out(cx.listener(move |ui, _, _, cx| {
                     if ui.sessions.sources.focus == Some(slot) {
@@ -526,7 +526,7 @@ impl Workspace {
                         if value.is_empty() {
                             text(hint, 12., p.muted)
                         } else {
-                            text(value, 12., p.text).font_family("Consolas")
+                            text(value, 12., p.text).font_family(crate::platform::CODE_FONT)
                         }
                         .truncate(),
                     )
@@ -680,7 +680,7 @@ impl Workspace {
                             .flex_1()
                             .min_w_0()
                             .child(text(label, 14., p.text).font_weight(FontWeight::SEMIBOLD))
-                            .child(text(id, 12., p.muted).font_family("Consolas")),
+                            .child(text(id, 12., p.muted).font_family(crate::platform::CODE_FONT)),
                     )
                     .child(switch),
             )

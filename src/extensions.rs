@@ -183,7 +183,7 @@ fn mcp_json(json: &str, p: Theme) -> gpui::Stateful<Div> {
         .rounded_md()
         .child(
             text(json, 13., p.text)
-                .font_family("Consolas")
+                .font_family(crate::platform::CODE_FONT)
                 .whitespace_nowrap(),
         )
 }

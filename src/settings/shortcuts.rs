@@ -869,7 +869,7 @@ impl Workspace {
             .line_height(px(17.))
             .text_center()
             .rounded_md()
-            .font_family("Consolas")
+            .font_family(crate::platform::CODE_FONT)
             .font_weight(FontWeight::MEDIUM)
             .bg(rgb(p.bg))
             .border_1()

@@ -643,7 +643,7 @@ impl Workspace {
                                 Some(
                                     row()
                                         .h(px(22.))
-                                        .font_family("Consolas")
+                                        .font_family(crate::platform::CODE_FONT)
                                         .child(
                                             text((i + 1).to_string(), 11., p.muted)
                                                 .text_right()

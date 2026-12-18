@@ -432,10 +432,14 @@ impl Workspace {
     }
     pub(super) fn font_dropdown(&self, mono: bool, p: Theme, cx: &Context<Self>) -> Div {
         let field = Field::Face(mono);
+        let label = match self.face(mono) {
+            ".SystemUIFont" => self.t("系统字体", "System font"),
+            name => name,
+        };
         let selector = self.selector(
             if mono { "term-face" } else { "app-face" },
             field,
-            self.face(mono),
+            label,
             p,
             cx,
         );

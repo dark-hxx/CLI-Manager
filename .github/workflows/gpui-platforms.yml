@@ -1,0 +1,50 @@
+name: GPUI desktop
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [clim-gpui, feature/gpui-macos]
+  pull_request:
+    branches: [clim-gpui, feature/gpui-macos]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gpui-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check Apple Silicon and Metal toolchain
+        if: runner.os == 'macOS'
+        run: |
+          test "$(uname -m)" = arm64
+          rustc -vV | grep 'host: aarch64-apple-darwin'
+          if ! xcrun --sdk macosx metal -v; then
+            xcodebuild -downloadComponent MetalToolchain
+            xcrun --sdk macosx metal -v
+          fi
+      - uses: Swatinem/rust-cache@v2
+      - name: Link the native GPUI executable
+        run: cargo build --locked --bin cli-manager
+      - name: Platform paths, appearance, Git and workspace locking
+        run: >-
+          cargo test --workspace --locked --
+          platform:: git:: settings::general::tests::
+          storage_override_must_be_absolute_and_wins_over_default
+          workspace_lock_survives_atomic_saves_and_releases_on_exit
+          --test-threads=4

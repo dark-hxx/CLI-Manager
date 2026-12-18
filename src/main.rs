@@ -13,6 +13,7 @@ mod input;
 mod keys;
 mod model;
 mod online;
+mod platform;
 mod pricing;
 mod projects;
 mod provider;

@@ -477,7 +477,7 @@ impl Workspace {
                     15.,
                     p.accent,
                 )
-                .font_family("Consolas")
+                .font_family(crate::platform::CODE_FONT)
                 .font_weight(FontWeight::SEMIBOLD),
             );
         col()
@@ -585,7 +585,7 @@ impl Workspace {
                                             )
                                             .id(format!("preview-amount-{id}-{i}"))
                                             .tooltip(p.tip(value))
-                                            .font_family("Consolas")
+                                            .font_family(crate::platform::CODE_FONT)
                                             .flex_1()
                                             .min_w_0()
                                             .truncate()

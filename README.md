@@ -20,7 +20,9 @@
 
 ## 本地数据与卸载
 
-工作区默认保存在程序旁的 `data/workspace.json`，可用 `FARDOCK_HOME` 指定独立数据目录。工作区 v11 兼容读取 v1–v10。首次写回旧版本前会保存原文件（如 `workspace.v10.json`），同名不同内容时拒绝覆盖。回退时先退出应用并另存当前配置，再把旧版原文件复制为 `workspace.json`。导出备份不含代理认证。
+Windows 工作区默认保存在程序旁的 `data/workspace.json`。macOS 适配中的默认数据目录为 `~/Library/Application Support/CLI-Manager-GPUI`，尚未发布 Mac 版。两端可用 `FARDOCK_HOME` 指定独立数据目录，必须是绝对路径。
+
+工作区 v11 兼容读取 v1–v10。首次写回旧版本前会保存原文件（如 `workspace.v10.json`），同名不同内容时拒绝覆盖。回退时先退出应用并另存当前配置，再把旧版原文件复制为 `workspace.json`。导出备份不含代理认证。
 
 安装目录与快捷方式使用独立的 GPUI 路径；已注册的旧安装沿用原目录。卸载默认保留数据，勾选删除会同时清除目录内的备份。升级或卸载前请把备份保存到安装目录之外。
 

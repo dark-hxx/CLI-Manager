@@ -116,23 +116,8 @@ pub(super) struct Patch {
 }
 
 fn git(dir: &Path) -> Result<Command> {
-    // Never resolve git.exe against the selected repository or a relative PATH entry.
     let root = dir.canonicalize().map_err(|_| Fault::InvalidPath)?;
-    let binary = env::split_paths(&env::var_os("PATH").unwrap_or_default())
-        .filter(|d| d.is_absolute())
-        .map(|d| d.join(if cfg!(windows) { "git.exe" } else { "git" }))
-        .find(|p| {
-            p.is_file()
-                && p.parent()
-                    .is_some_and(|parent| parent.canonicalize().is_ok_and(|d| d != root))
-        })
-        .ok_or(Fault::MissingGit)?;
-    let mut cmd = Command::new(binary);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
+    let mut cmd = crate::platform::git_command(&root).ok_or(Fault::MissingGit)?;
     // A shell that launched FarDock may have inherited another repository's index/config.
     for (key, _) in env::vars_os() {
         if key
@@ -143,7 +128,7 @@ fn git(dir: &Path) -> Result<Command> {
             cmd.env_remove(key);
         }
     }
-    let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    let null = crate::platform::NULL_DEVICE;
     cmd.env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", null)
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -670,18 +655,8 @@ pub(super) fn diff(dir: &Path, item: &Change, stop: &AtomicBool) -> Result<Patch
     for part in item.path.components() {
         absolute.push(part);
         match fs::symlink_metadata(&absolute) {
-            Ok(meta) => {
-                #[cfg(windows)]
-                {
-                    use std::os::windows::fs::MetadataExt;
-                    if meta.file_attributes() & 0x400 != 0 {
-                        return Err(Fault::InvalidPath);
-                    }
-                }
-                if meta.is_symlink() {
-                    return Err(Fault::InvalidPath);
-                }
-            }
+            Ok(meta) if crate::files::is_link(&meta) => return Err(Fault::InvalidPath),
+            Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
             Err(_) => return Err(Fault::InvalidPath),
         }

@@ -366,7 +366,7 @@ impl Workspace {
                                     .h(px(22.))
                                     .px(px(10.))
                                     .bg(rgb(bg))
-                                    .font_family("Consolas")
+                                    .font_family(crate::platform::CODE_FONT)
                                     .child(text(line, 12., fg).whitespace_nowrap().flex_none()),
                             )
                         })
