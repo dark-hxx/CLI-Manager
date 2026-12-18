@@ -74,9 +74,10 @@ fn main() {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(minimum),
+            app_owns_titlebar_drag: cfg!(target_os = "macos"),
             titlebar: Some(TitlebarOptions {
                 title: Some("CLI-Manager".into()),
-                appears_transparent: cfg!(windows),
+                appears_transparent: cfg!(any(windows, target_os = "macos")),
                 ..Default::default()
             }),
             ..Default::default()

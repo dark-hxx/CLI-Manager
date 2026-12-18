@@ -24,8 +24,12 @@ Windows 工作区默认保存在程序旁的 `data/workspace.json`。macOS 适�
 
 工作区 v11 兼容读取 v1–v10。首次写回旧版本前会保存原文件（如 `workspace.v10.json`），同名不同内容时拒绝覆盖。回退时先退出应用并另存当前配置，再把旧版原文件复制为 `workspace.json`。导出备份不含代理认证。
 
+Windows 的 DPAPI 密文与 macOS 的钥匙串密钥不能互换。请为两个系统分别指定工作区，不要直接共用数据目录。
+
 安装目录与快捷方式使用独立的 GPUI 路径；已注册的旧安装沿用原目录。卸载默认保留数据，勾选删除会同时清除目录内的备份。升级或卸载前请把备份保存到安装目录之外。
 
 ## 本地运行
 
 安装 Rust、MSVC 和 Windows SDK 后，在仓库根目录执行 `cargo run --locked`。调试程序为 `target\debug\cli-manager.exe`。安装 Python 3 和 NSIS 3 后，可用 `.\scripts\package.ps1 -Profile dev` 构建带版本号的测试包。开发约定见 [AGENTS.md](AGENTS.md)；项目记忆工具可用 `.\scripts\trellis.ps1 doctor` 检查。
+
+Apple Silicon 本地试验需要 Rust、Xcode（含 Metal 工具链）和 Python 3。用 `FARDOCK_HOME="$(mktemp -d)" cargo run --locked` 隔离试运行；用 `bash scripts/package-macos.sh` 构建 `target/mac-preview/` 下的临时签名 DMG。仅供开发验证，未公证，不是正式安装包。

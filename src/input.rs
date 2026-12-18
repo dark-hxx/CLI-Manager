@@ -41,6 +41,38 @@ pub(crate) fn ai_path(relative: &Path, folder: bool) -> Option<String> {
     Some(format!("@{path}{suffix}"))
 }
 
+// Application bindings use the historical Ctrl token on disk. A real Mac Ctrl
+// chord is not a Command shortcut and must reach the foreground terminal.
+fn application_key(event: &KeyDownEvent, mac: bool) -> Option<KeyDownEvent> {
+    let m = event.keystroke.modifiers;
+    if !mac || !m.platform || m.control {
+        return None;
+    }
+    let mut mapped = event.clone();
+    mapped.keystroke.modifiers.platform = false;
+    mapped.keystroke.modifiers.control = true;
+    Some(mapped)
+}
+
+#[test]
+fn mac_command_preserves_physical_control_and_repeat() {
+    let mut event = KeyDownEvent {
+        keystroke: gpui::Keystroke::parse("cmd-c").unwrap(),
+        is_held: true,
+        prefer_character_input: false,
+    };
+    let app = application_key(&event, true).unwrap();
+    assert!(app.is_held && app.keystroke.modifiers.control);
+    assert!(!app.keystroke.modifiers.platform);
+    assert!(application_key(&event, false).is_none());
+    event.keystroke = gpui::Keystroke::parse("ctrl-c").unwrap();
+    assert!(application_key(&event, true).is_none());
+    assert_eq!(
+        crate::keys::encode(&event.keystroke, Default::default()),
+        Some(vec![3])
+    );
+}
+
 impl Workspace {
     pub(crate) fn mouse_tab_shortcut(
         &mut self,
@@ -192,6 +224,9 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
+        let mapped = application_key(event, cfg!(target_os = "macos"));
+        let command = mapped.is_some();
+        let event = mapped.as_ref().unwrap_or(event);
         let key = &event.keystroke;
         let name = key.key.as_str();
         let m = key.modifiers;
@@ -214,6 +249,23 @@ impl Workspace {
             || m.platform
             || (m.alt && matches!(name, "f4" | "space" | "tab"))
         {
+            return;
+        }
+        if command
+            && name == "q"
+            && self.preferences.recording.is_none()
+            && !m.shift
+            && !m.alt
+            && self
+                .prefs
+                .appearance
+                .shortcut_action(key, self.active().is_some())
+                .is_none()
+        {
+            if !event.is_held && self.allow_window_close(cx) {
+                window.remove_window();
+            }
+            cx.stop_propagation();
             return;
         }
         if name == "escape" && cx.stop_active_drag(window) {
@@ -301,6 +353,24 @@ impl Workspace {
             self.preferences.dropdown = None;
             cx.stop_propagation();
             cx.notify();
+            return;
+        }
+        if cfg!(target_os = "macos")
+            && !command
+            && m.control
+            && name != "tab"
+            && let Some(id) = self.active()
+        {
+            // CLI-Manager also accepts the physical Ctrl variants for search and paste.
+            let handled = match (m.alt, m.shift, name) {
+                (false, false, "f") => self.configured_key("f", event, window, cx),
+                (false, _, "v") => self.configured_key("v", event, window, cx),
+                _ => self.terminal_key(id, event, cx),
+            };
+            if handled {
+                cx.stop_propagation();
+                cx.notify();
+            }
             return;
         }
         let action = self
@@ -452,6 +522,23 @@ impl Workspace {
                 cx,
             );
             cx.stop_propagation();
+            return;
+        }
+        if command {
+            // Never encode an unhandled Command chord as a PTY control byte.
+            if !m.alt && !m.shift && matches!(name, "c" | "a") {
+                if !event.is_held {
+                    if name == "c" {
+                        self.copy(cx);
+                    } else if let Some(tab) = self.tab(id)
+                        && let Some(session) = tab.session()
+                    {
+                        session.edit_key(key, tab.tool);
+                    }
+                }
+                cx.stop_propagation();
+                cx.notify();
+            }
             return;
         }
         if self.terminal_key(id, event, cx) {

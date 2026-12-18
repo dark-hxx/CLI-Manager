@@ -58,10 +58,7 @@ impl Workspace {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some(
-                self.t("选择 Shell 程序 (.exe)", "Choose shell (.exe)")
-                    .into(),
-            ),
+            prompt: Some(self.t("选择 Shell 程序", "Choose shell executable").into()),
         });
         cx.spawn(async move |this, cx| {
             let result = rx.await;
@@ -344,7 +341,7 @@ impl Workspace {
         let path = self.entry(
             Field::ShellPath,
             edit.shell_path.query.clone(),
-            self.t("程序路径 (.exe)", "Executable path (.exe)"),
+            self.t("程序路径", "Executable path"),
             p,
             cx,
         );
@@ -372,8 +369,8 @@ impl Workspace {
             )
             .child(text(
                 self.t(
-                    "仅选择可信的本机 .exe 程序，路径无需引号，不附加启动参数。",
-                    "Choose a trusted local .exe without quotes or command-line arguments.",
+                    "仅选择可信的本机可执行程序，路径无需引号，不附加启动参数。",
+                    "Choose a trusted local executable without quotes or command-line arguments.",
                 ),
                 12.,
                 p.muted,

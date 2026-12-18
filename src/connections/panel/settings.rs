@@ -208,6 +208,14 @@ impl Workspace {
     }
 
     fn proxy_global(&self, p: Theme, cx: &Context<Self>) -> Div {
+        let priority = if cfg!(windows) {
+            self.t("优先级：项目级 > Agent > 全局；项目手写 env_vars 中的代理变量仍优先于代理配置。SSH 项目默认不继承本机全局/Agent 代理。当项目和 Agent 均未单独覆盖时生效。若启用 WSL2 NAT 模式，请使用宿主机局域网 IP 代替 127.0.0.1。","Priority: project > Agent > global. Explicit project environment variables take priority. SSH projects do not inherit local Agent or global proxies. For WSL2 NAT use the host LAN IP instead of 127.0.0.1.")
+        } else {
+            self.t(
+                "优先级：项目环境变量 > 项目代理 > Agent > 全局。内置终端同时设置大小写代理变量；SSH 默认不继承本机代理。",
+                "Priority: project environment > project proxy > Agent > global. Built-in terminals set both upper- and lowercase variables. SSH does not inherit local rules by default.",
+            )
+        };
         let draft = &self.proxy_panel.global;
         let expanded = draft.expanded;
         let active = draft.mode == Mode::Custom;
@@ -289,7 +297,7 @@ impl Workspace {
                 .child(self.proxy_fields(Scope::Global,draft,false,false,p,cx))))
             .child(row().items_start().gap(px(8.)).px(px(18.)).py(px(10.)).border_t_1().border_color(rgb(p.line)).bg(rgb(mix(p.panel,p.rail,48)))
                 .child(icon(BRANCH,14.,p.muted).mt(px(2.)))
-                .child(text(self.t("优先级：项目级 > Agent > 全局；项目手写 env_vars 中的代理变量仍优先于代理配置。SSH 项目默认不继承本机全局/Agent 代理。当项目和 Agent 均未单独覆盖时生效。若启用 WSL2 NAT 模式，请使用宿主机局域网 IP 代替 127.0.0.1。","Priority: project > Agent > global. Explicit project environment variables take priority. SSH projects do not inherit local Agent or global proxies. For WSL2 NAT use the host LAN IP instead of 127.0.0.1."),12.,p.sub).flex_1().min_w_0()))
+                .child(text(priority,12.,p.sub).flex_1().min_w_0()))
     }
 
     fn proxy_agents_heading(&self, p: Theme, cx: &Context<Self>) -> Div {

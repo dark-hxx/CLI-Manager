@@ -1,4 +1,4 @@
-"""Collect license and notice files from the locked Windows dependency graph."""
+"""Collect license and notice files from the locked target dependency graph."""
 
 import json
 import struct
@@ -27,6 +27,10 @@ def notices(package, standard):
     if "Apache-2.0" in license_id.replace("/", " OR ").split(" OR "):
         return [standard["APACHE"]]
     if license_id == "MIT":
+        if package["repository"] == "https://github.com/madsmtm/objc2":
+            # Repository-level LICENSE.txt at 5237cbf0 and LICENSE.md at d7d2fa23.
+            return ["Copyright (c) Steven Sheldon\nContributors: Mads Marquart and the objc2 contributors\n\n"
+                    + standard["MIT"]]
         if (package["name"], package["version"]) == ("taffy", "0.16.1"):
             # DioxusLabs/taffy d0ab9cf7344d702d2d24774d31e5237bde989c14, LICENSE.
             return [
@@ -38,18 +42,24 @@ def notices(package, standard):
     raise ValueError(f"Check license manually: {package['id']}")
 
 
-def main(destination, executable, version):
+def main(destination, executable, version, target="x86_64-pc-windows-msvc"):
     with executable.open("rb") as stream:
-        stream.seek(0x3C)
-        stream.seek(struct.unpack("<I", stream.read(4))[0])
-        if stream.read(6) != b"PE\0\0\x64\x86":
-            raise ValueError("Packaging requires a Windows x64 executable")
+        if target == "aarch64-apple-darwin":
+            label = "macOS arm64"
+            if executable.name != "cli-manager" or stream.read(8) != bytes.fromhex("cffaedfe0c000001"):
+                raise ValueError("Packaging requires an arm64 Mach-O cli-manager")
+        elif target == "x86_64-pc-windows-msvc":
+            label = "Windows x64"
+            stream.seek(0x3C)
+            stream.seek(struct.unpack("<I", stream.read(4))[0])
+            if executable.name != "cli-manager.exe" or stream.read(6) != b"PE\0\0\x64\x86":
+                raise ValueError("Packaging requires a Windows x64 cli-manager.exe")
+        else:
+            raise ValueError(f"Unsupported target: {target}")
     metadata = json.loads(subprocess.check_output([
         "cargo", "metadata", "--locked", "--offline", "--format-version", "1",
-        "--filter-platform", "x86_64-pc-windows-msvc",
+        "--filter-platform", target,
     ]))
-    if executable.name != "cli-manager.exe":
-        raise ValueError("Expected cli-manager.exe from Cargo")
     if not any(p["id"] in metadata["workspace_members"] and p["name"] == "cli-manager"
                and p["version"] == version for p in metadata["packages"]):
         raise ValueError("Executable does not match CLI-Manager package version")
@@ -60,7 +70,7 @@ def main(destination, executable, version):
     lines = [
         "CLI-Manager — Third-party notices",
         (Path(__file__).resolve().parents[1] / "assets" / "THIRD-PARTY.txt").read_text(encoding="utf-8"),
-        "Windows x64 Rust dependencies, including build tools. Source archives are linked below.",
+        f"{label} Rust dependencies, including build tools. Source archives are linked below.",
         "",
     ]
     texts = {}
@@ -79,4 +89,4 @@ def main(destination, executable, version):
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3])
+    main(Path(sys.argv[1]), Path(sys.argv[2]), *sys.argv[3:])

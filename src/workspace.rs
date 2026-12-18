@@ -252,23 +252,8 @@ impl Workspace {
         .detach();
         let view = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
-            view.update(cx, |ui, cx| {
-                if ui.restoring
-                    || ui.history_writing()
-                    || ui.agents.setup_busy
-                    || ui.extensions.publishing()
-                    || !ui.can_leave_provider_editor(cx)
-                {
-                    false
-                } else if ui.tabs.iter().any(Tab::live) || ui.files.has_unsaved(None) {
-                    ui.ask(Confirm::Quit, cx);
-                    false
-                } else {
-                    ui.agents.shutdown();
-                    true
-                }
-            })
-            .unwrap_or(true)
+            view.update(cx, |ui, cx| ui.allow_window_close(cx))
+                .unwrap_or(true)
         });
         let (initial_path, explorer_dir, reserved) = match initial {
             Open::Normal(path) => (path, None::<PathBuf>, None),
@@ -461,6 +446,23 @@ impl Workspace {
     pub fn tab(&self, id: u64) -> Option<&Tab> {
         self.tabs.iter().find(|t| t.id == id)
     }
+    pub(crate) fn allow_window_close(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.restoring
+            || self.history_writing()
+            || self.agents.setup_busy
+            || self.extensions.publishing()
+            || !self.can_leave_provider_editor(cx)
+        {
+            false
+        } else if self.tabs.iter().any(Tab::live) || self.files.has_unsaved(None) {
+            self.ask(Confirm::Quit, cx);
+            false
+        } else {
+            self.agents.shutdown();
+            true
+        }
+    }
+
     pub fn active(&self) -> Option<u64> {
         if self.page != Page::Desk
             || self.commands.is_some()

@@ -34,6 +34,8 @@ url = "2"
 zeroize = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+aes-gcm = { version = "0.10", features = ["zeroize"] }
+security-framework = "3.5"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSLocale", "NSArray", "NSString"] }
 
 [target.'cfg(windows)'.dependencies]

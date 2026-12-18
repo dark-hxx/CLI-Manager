@@ -9,6 +9,9 @@ pub struct CustomShell {
 }
 
 fn path_key(path: &Path) -> String {
+    if cfg!(target_os = "macos") {
+        return path.to_string_lossy().into_owned();
+    }
     path.to_string_lossy().replace('/', "\\").to_lowercase()
 }
 
@@ -96,8 +99,8 @@ impl Settings {
         }
         if !crate::terminal::valid_shell_path(path) {
             return Err(lang.t(
-                "请选择本机 .exe 文件，不带参数或引号",
-                "Choose a local .exe without arguments or quotes",
+                "请选择本机可执行文件，不带参数或引号",
+                "Choose a local executable without arguments or quotes",
             ));
         }
         let key = path_key(path);

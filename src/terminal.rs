@@ -31,8 +31,12 @@ mod remote_proxy;
 pub(crate) mod startup;
 #[cfg(windows)]
 mod windows_pty;
-pub(crate) use launcher::{check_shell_file, valid_shell_path, validate_target};
+use crate::platform::shell;
+pub(crate) use launcher::validate_target;
 pub(crate) use options::{parse_env, reserved as reserved_env, safe_argument, validate_launch};
+#[cfg(not(target_os = "macos"))]
+pub(crate) use shell::system_program;
+pub(crate) use shell::{available_shells, check_shell_file, valid_shell_path};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Size {
@@ -172,29 +176,6 @@ pub struct Session {
     pub size: Size,
 }
 
-// 程序名仅来自固定选项。项目路径只传工作目录字段，不把用户路径拼入命令行。
-pub(crate) fn system_program(name: &str) -> String {
-    let system = std::env::var_os("SystemRoot")
-        .map(std::path::PathBuf::from)
-        .filter(|root| root.is_absolute())
-        .unwrap_or_else(|| "C:\\Windows".into())
-        .join("System32");
-    format!("\"{}\"", system.join(name).display())
-}
-
-// 和启动时使用同一套 System32 / PATH 规则。只探测程序，不启动进程或 WSL 发行版。
-pub(crate) fn available_shells(project: &Path) -> [bool; Tool::SHELLS.len()] {
-    Tool::SHELLS.map(|tool| {
-        let system = match tool {
-            Tool::PowerShell => "WindowsPowerShell\\v1.0\\powershell.exe",
-            Tool::Cmd => "cmd.exe",
-            Tool::Wsl => "wsl.exe",
-            _ => return launcher::shell(project, tool, None, &[]).is_ok(),
-        };
-        Path::new(system_program(system).trim_matches('"')).is_file()
-    })
-}
-
 pub struct Runtime {
     pub cmd_init: bool,
     pub agent_key: Option<String>,
@@ -248,7 +229,7 @@ impl Session {
         );
         let mut args = host.args()?;
         let bootstrap = remote_proxy::prepare(proxy, env, lang, &mut args)?;
-        let program = tty::Shell::new(system_program("OpenSSH\\ssh.exe"), args);
+        let program = shell::ssh(args)?;
         Self::start_pty(path, program, HashMap::new(), None, history, bootstrap)
     }
 
@@ -275,7 +256,7 @@ impl Session {
             let Some(program) = runtime.custom_shell.as_deref() else {
                 anyhow::bail!(runtime.lang.t("未找到 Shell 配置", "Missing shell profile"))
             };
-            let shell = launcher::custom_shell(path, program, runtime.lang)?;
+            let shell = shell::custom_shell(path, program, runtime.lang)?;
             return Self::start_with_snapshot(path, shell, env, None, runtime.history);
         }
         let mut plan = provider
@@ -298,14 +279,17 @@ impl Session {
             && Tool::CLIS.contains(&tool)
         {
             let key = crate::subagents::bridge::KEY;
-            let wsl = env
-                .entry("WSLENV".into())
-                .or_insert_with(|| std::env::var("WSLENV").unwrap_or_default());
-            if !wsl.split(':').any(|v| v.split('/').next() == Some(key)) {
-                if !wsl.is_empty() {
-                    wsl.push(':');
+            #[cfg(windows)]
+            {
+                let wsl = env
+                    .entry("WSLENV".into())
+                    .or_insert_with(|| std::env::var("WSLENV").unwrap_or_default());
+                if !wsl.split(':').any(|v| v.split('/').next() == Some(key)) {
+                    if !wsl.is_empty() {
+                        wsl.push(':');
+                    }
+                    wsl.push_str(key);
                 }
-                wsl.push_str(key);
             }
             env.insert(key.into(), channel);
         } else if Tool::CLIS.contains(&tool) {
@@ -314,22 +298,14 @@ impl Session {
         }
         // 和原版一致，配置启动命令的 CMD 允许 AutoRun 初始化 Conda 等环境。
         // 空白终端继续用 /D；命令正文不拼到进程参数。
-        let aliases = launcher::shell_env(tool, &mut env);
-        let program = if tool == Tool::GitBash && !aliases.is_empty() {
-            ensure!(
-                args.is_empty() && plan.target.is_none(),
-                "Unexpected shell arguments"
-            );
-            launcher::git_bash_with_proxy(path, &aliases)?
-        } else if tool == Tool::Cmd && runtime.cmd_init {
-            ensure!(
-                args.is_empty() && plan.target.is_none(),
-                "Unexpected CMD arguments"
-            );
-            tty::Shell::new(system_program("cmd.exe"), vec!["/Q".into()])
-        } else {
-            launcher::shell(path, tool, plan.target.as_deref(), &args)?
-        };
+        let program = shell::project_shell(
+            path,
+            tool,
+            plan.target.as_deref(),
+            &args,
+            &mut env,
+            runtime.cmd_init,
+        )?;
         let profile = plan
             .target
             .as_ref()
@@ -344,7 +320,7 @@ impl Session {
         Ok((session, notices))
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     fn start(
         path: &Path,
         program: tty::Shell,
@@ -379,6 +355,7 @@ impl Session {
                 ("TERM", "xterm-256color"),
                 ("COLORTERM", "truecolor"),
                 ("TERM_PROGRAM", "CLI-Manager"),
+                #[cfg(windows)]
                 ("NoDefaultCurrentDirectoryInExePath", "1"),
             ]
             .map(|(k, v)| (k.to_string(), v.to_string())),
@@ -584,6 +561,56 @@ impl Drop for Session {
 mod tests {
     use super::*;
     use alacritty_terminal::{event::VoidListener, vte::ansi::Processor};
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn unix_pty_resizes_and_preserves_project_proxy_and_exit_status() -> Result<()> {
+        use std::time::{Duration, Instant};
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path().join("local 中文");
+        std::fs::create_dir(&dir)?;
+        let runtime = Runtime {
+            cmd_init: false,
+            agent_key: None,
+            home: None,
+            lang: Language::English,
+            custom_shell: None,
+            connections: Default::default(),
+            history: 6000,
+            status: None,
+        };
+        let (mut session, _pulse) = Session::spawn_project(
+            &dir,
+            Tool::Sh,
+            None,
+            "",
+            r#"{"http_proxy":"http://127.0.0.1:9123"}"#,
+            runtime,
+        )?;
+        session.resize(Size {
+            cols: 110,
+            rows: 30,
+            ..Size::INITIAL
+        });
+        assert!(session.input(
+            b"printf 'cwd:%s\\n' \"$PWD\"; stty size; printf '%s|%s\\n' \"$HTTP_PROXY\" \"$http_proxy\"\r".to_vec()
+        ));
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while !session.text().contains("9123|http") && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let output = session.text();
+        assert!(output.contains("local 中文"));
+        assert!(output.contains("30 110"));
+        assert!(output.contains("http://127.0.0.1:9123|http://127.0.0.1:9123"));
+        assert!(session.input(b"exit 7\r".to_vec()));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !session.done() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert_eq!(session.code(), Some(7));
+        Ok(())
+    }
 
     #[cfg(windows)]
     #[test]

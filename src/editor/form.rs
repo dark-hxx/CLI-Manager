@@ -57,7 +57,9 @@ pub(crate) fn sized_tool_icon(tool: Tool, brand_size: f32, p: Theme) -> Div {
         Tool::Pwsh => "shell/powershell-7",
         Tool::GitBash => "shell/git-bash",
         Tool::Wsl => "shell/wsl",
-        Tool::CustomShell(_) => return base.child(icon(TERMINAL, 16., p.sub)),
+        Tool::Zsh | Tool::Bash | Tool::Fish | Tool::Sh | Tool::CustomShell(_) => {
+            return base.child(icon(TERMINAL, 16., p.sub));
+        }
         Tool::Ssh => return base.child(p.symbol(symbols::SSH, 16.)),
         Tool::Claude => "brand/Claude/Color",
         Tool::Codex => "brand/OpenAI/Mono",

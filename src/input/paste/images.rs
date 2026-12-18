@@ -72,6 +72,16 @@ pub(super) fn image_extension(path: &Path) -> bool {
 }
 
 fn read_image_file(path: &Path) -> Result<DynamicImage, Issue> {
+    // These two OS-owned aliases are common in macOS pasteboard URLs. Do not
+    // canonicalize the rest of the path: user-controlled links stay forbidden.
+    #[cfg(target_os = "macos")]
+    let physical = ["/var", "/tmp"].into_iter().find_map(|alias| {
+        let suffix = path.strip_prefix(alias).ok()?;
+        let base = Path::new("/private").join(&alias[1..]);
+        (Path::new(alias).canonicalize().ok()? == base).then(|| base.join(suffix))
+    });
+    #[cfg(target_os = "macos")]
+    let path = physical.as_deref().unwrap_or(path);
     if !image_extension(path) {
         return Err(Issue::Unsupported);
     }

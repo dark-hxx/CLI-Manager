@@ -268,7 +268,13 @@ impl Workspace {
             anchored()
                 .anchor(Anchor::TopRight)
                 .position(point(
-                    px(viewport - WINDOW_BUTTON_WIDTH * 3. - 3.),
+                    px(viewport
+                        - if cfg!(windows) {
+                            WINDOW_BUTTON_WIDTH * 3.
+                        } else {
+                            0.
+                        }
+                        - 3.),
                     px(HEIGHT + 4.),
                 ))
                 .snap_to_window_with_margin(px(8.))

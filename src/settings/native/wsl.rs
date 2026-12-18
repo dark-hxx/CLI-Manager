@@ -6,14 +6,16 @@ use std::{
     process::{Command, Stdio},
 };
 
-fn wsl() -> Command {
-    let mut cmd = Command::new(crate::terminal::system_program("wsl.exe").trim_matches('"'));
+fn wsl() -> Option<Command> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
+        let mut cmd = Command::new(crate::terminal::system_program("wsl.exe").trim_matches('"'));
         cmd.creation_flags(0x08000000);
+        Some(cmd)
     }
-    cmd
+    #[cfg(not(windows))]
+    None
 }
 fn valid(s: &str) -> bool {
     s.len() <= 128
@@ -22,7 +24,10 @@ fn valid(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b" ._-".contains(&b))
 }
 pub(crate) fn list() -> Vec<String> {
-    let Ok(out) = wsl().args(["--list", "--quiet"]).output() else {
+    let Some(mut command) = wsl() else {
+        return vec![];
+    };
+    let Ok(out) = command.args(["--list", "--quiet"]).output() else {
         return vec![];
     };
     if !out.status.success() {
@@ -73,7 +78,7 @@ fn run(name: &str, target: &str, exe: &str, data: Option<(&[u8], &[u8])>) -> Opt
     if !valid(name) {
         return None;
     }
-    let mut child = wsl()
+    let mut child = wsl()?
         .args([
             "--distribution",
             name,

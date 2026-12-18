@@ -55,7 +55,7 @@ pub(super) fn prepare(
     }
     command.push_str("stty echo && exec ${SHELL:-/bin/sh} -l");
     args.insert(0, "-tt".into());
-    args.push(format!("\"{command}\""));
+    args.push(crate::platform::shell::remote_command(command));
     Ok(Some(Bootstrap { ready, input }))
 }
 

@@ -4,6 +4,8 @@
 
 - 引入按系统选择的平台模块。Windows 保留安装目录数据；macOS 使用独立的 Application Support 目录、系统首选语言和原生默认字体。
 - Git 跳过项目内程序和指向项目内部的链接，macOS 补查 Homebrew 与系统路径。新增 Windows / Apple Silicon 原生构建与定向测试工作流。Mac 实测状态见[验证](verification.md#跨平台适配)。
+- macOS 接入 Unix PTY、系统 OpenSSH 与独立参数启动，新增 Zsh、Bash、Fish、Sh 选项。代理按项目覆盖大小写环境变量；凭据使用钥匙串中的本机密钥保护，不转换 Windows DPAPI 数据。
+- macOS 区分 Command 快捷键与终端 Ctrl 输入，处理 Finder 路径、TIFF 图像和 Option 拖选。透明标题栏保留原生窗口按钮及工作区布局菜单。增加 Apple Silicon 本地预览包脚本，尚未真机验收或公证。
 
 ## 1.5.4 · 2026-12-17 · GPUI 开发版（未发布）
 

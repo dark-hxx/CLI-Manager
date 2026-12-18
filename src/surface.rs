@@ -349,7 +349,11 @@ impl Workspace {
         // Shift 留给宿主选区。已经交给 CLI 的按下必须有对应松开，哪怕指针已移出窗格。
         let release = action == Mouse::Release;
         if !release
-            && (mods.shift || !self.visible(id) || self.menu.is_some() || self.find.is_some())
+            && (mods.shift
+                || (cfg!(target_os = "macos") && mods.alt)
+                || !self.visible(id)
+                || self.menu.is_some()
+                || self.find.is_some())
         {
             return false;
         }

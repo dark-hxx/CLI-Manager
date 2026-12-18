@@ -148,6 +148,8 @@ impl Destination {
         // FarDock 直启的本机 AI CLI 不是通过项目 Shell 启动，不能按项目 WSL 偏好改写其路径。
         let shell = if tool.is_shell() || (image_only && tool == Tool::Codex) {
             tool
+        } else if cfg!(target_os = "macos") {
+            Tool::Sh
         } else {
             Tool::PowerShell
         };
@@ -172,7 +174,8 @@ impl Destination {
 
 fn quote(path: &Path, shell: Tool) -> Result<String, Issue> {
     let raw = path.to_str().ok_or(Issue::Path)?;
-    if raw.is_empty() || raw.chars().any(char::is_control) || raw.contains('"') {
+    let unix = matches!(shell, Tool::Zsh | Tool::Bash | Tool::Sh | Tool::Fish);
+    if raw.is_empty() || raw.chars().any(char::is_control) || (!unix && raw.contains('"')) {
         return Err(Issue::Path);
     }
     let posix = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
@@ -193,7 +196,11 @@ fn quote(path: &Path, shell: Tool) -> Result<String, Issue> {
         }
         Tool::Cmd if raw.contains(['%', '!']) => Err(Issue::Path),
         Tool::Cmd => Ok(format!("\"{raw}\"")),
-        Tool::GitBash => Ok(posix(raw)),
+        Tool::GitBash | Tool::Zsh | Tool::Bash | Tool::Sh => Ok(posix(raw)),
+        Tool::Fish => Ok(format!(
+            "'{}'",
+            raw.replace('\\', "\\\\").replace('\'', "\\'")
+        )),
         _ => Ok(format!("'{}'", raw.replace('\'', "''"))),
     }
 }

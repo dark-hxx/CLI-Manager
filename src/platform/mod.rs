@@ -5,9 +5,9 @@ mod macos;
 mod windows;
 
 #[cfg(target_os = "macos")]
-pub(crate) use macos::{MONO_FONTS, UI_FONTS, paths, system_language};
+pub(crate) use macos::{MONO_FONTS, UI_FONTS, credentials, paths, shell, system_language};
 #[cfg(windows)]
-pub(crate) use windows::{paths, system_language};
+pub(crate) use windows::{credentials, paths, shell, system_language};
 
 #[cfg(not(target_os = "macos"))]
 pub(crate) const UI_FONTS: [&str; 3] = ["Segoe UI", "Microsoft YaHei UI", "Arial"];
@@ -130,3 +130,7 @@ mod tests {
         assert!(find_git(&project.canonicalize().unwrap(), &path, &[]).is_none());
     }
 }
+
+#[cfg(not(any(windows, target_os = "macos")))]
+#[path = "windows/shell.rs"]
+pub(crate) mod shell;

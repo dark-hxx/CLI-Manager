@@ -32,8 +32,13 @@ impl Language {
 
 #[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Tool {
-    #[default]
+    #[cfg_attr(not(target_os = "macos"), default)]
     PowerShell,
+    #[cfg_attr(target_os = "macos", default)]
+    Zsh,
+    Bash,
+    Fish,
+    Sh,
     Cmd,
     GitBash,
     Pwsh,
@@ -59,6 +64,9 @@ pub enum Tool {
 }
 
 impl Tool {
+    #[cfg(target_os = "macos")]
+    pub const SHELLS: [Self; 5] = [Self::Zsh, Self::Bash, Self::Fish, Self::Sh, Self::Pwsh];
+    #[cfg(not(target_os = "macos"))]
     pub const SHELLS: [Self; 5] = [
         Self::Cmd,
         Self::GitBash,
@@ -84,12 +92,16 @@ impl Tool {
     ];
 
     pub fn is_shell(self) -> bool {
-        Self::SHELLS.contains(&self) || matches!(self, Self::CustomShell(_))
+        !Self::CLIS.contains(&self) && self != Self::Ssh
     }
 
     pub fn command(self) -> &'static str {
         match self {
             Self::Cmd => "cmd",
+            Self::Zsh => "zsh",
+            Self::Bash => "bash",
+            Self::Fish => "fish",
+            Self::Sh => "sh",
             Self::GitBash => "bash",
             Self::PowerShell => "powershell",
             Self::Pwsh => "pwsh",
@@ -132,6 +144,10 @@ impl Tool {
     pub fn label(self) -> &'static str {
         match self {
             Self::PowerShell => "PowerShell",
+            Self::Zsh => "Zsh",
+            Self::Bash => "Bash",
+            Self::Fish => "Fish",
+            Self::Sh => "Sh",
             Self::Cmd => "CMD",
             Self::GitBash => "Git Bash",
             Self::Pwsh => "PowerShell 7",

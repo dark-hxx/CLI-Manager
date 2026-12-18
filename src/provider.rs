@@ -50,7 +50,7 @@ pub(crate) struct Managed {
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub claude_roles: std::collections::BTreeMap<String, String>,
     pub use_common: bool,
-    // 只允许保存用户级 DPAPI 密文，不能把表单的明文放进工作区快照。
+    // 只保存平台保护后的密文，不能把表单的明文放进工作区快照。
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub keys: Vec<ProviderKey>,
 }

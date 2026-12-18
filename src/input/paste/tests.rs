@@ -56,7 +56,12 @@ fn attachment_paths_are_quoted_per_terminal_and_never_leak_to_ssh() {
         render(Tool::PowerShell, false).unwrap(),
         r"'C:\图 片\a''b.png' 'D:\b.png'"
     );
-    assert_eq!(render(Tool::Claude, true), render(Tool::PowerShell, false));
+    let local = if cfg!(target_os = "macos") {
+        Tool::Sh
+    } else {
+        Tool::PowerShell
+    };
+    assert_eq!(render(Tool::Claude, true), render(local, false));
     for tool in [
         Tool::OpenCode,
         Tool::Pi,
@@ -66,9 +71,13 @@ fn attachment_paths_are_quoted_per_terminal_and_never_leak_to_ssh() {
     ] {
         assert_eq!(
             render(tool, true).unwrap(),
-            r"@'C:\图 片\a''b.png' @'D:\b.png'"
+            if cfg!(target_os = "macos") {
+                r"@'C:\图 片\a'\''b.png' @'D:\b.png'"
+            } else {
+                r"@'C:\图 片\a''b.png' @'D:\b.png'"
+            }
         );
-        assert_eq!(render(tool, false), render(Tool::PowerShell, false));
+        assert_eq!(render(tool, false), render(local, false));
     }
     for tool in [
         Tool::Agy,
@@ -87,6 +96,38 @@ fn attachment_paths_are_quoted_per_terminal_and_never_leak_to_ssh() {
         Err(Issue::Path)
     );
     assert_eq!(quote(Path::new("x\nrun"), Tool::Cmd), Err(Issue::Path));
+}
+
+#[test]
+fn unix_attachment_quotes_preserve_literal_path() {
+    let path = Path::new(r#"/tmp/图 片/a'b\"$x.png"#);
+    for shell in [Tool::Zsh, Tool::Bash, Tool::Sh] {
+        assert_eq!(
+            quote(path, shell).unwrap(),
+            r#"'/tmp/图 片/a'\''b\"$x.png'"#
+        );
+        assert_eq!(quote(Path::new("a\nb"), shell), Err(Issue::Path));
+    }
+    assert_eq!(
+        quote(path, Tool::Fish).unwrap(),
+        r#"'/tmp/图 片/a\'b\\"$x.png'"#
+    );
+}
+
+#[test]
+fn pasteboard_tiff_is_decoded_as_a_png_attachment() {
+    let mut bytes = Cursor::new(Vec::new());
+    DynamicImage::new_rgb8(5, 3)
+        .write_to(&mut bytes, ImageFormat::Tiff)
+        .unwrap();
+    let item = ClipboardItem::new_image(&Image::from_bytes(
+        gpui::ImageFormat::Tiff,
+        bytes.into_inner(),
+    ));
+    let dest = Destination::new(Tool::Zsh, true).unwrap();
+    let batch = images::convert(contents(item, PasteKind::Normal).unwrap(), dest).unwrap();
+    assert_eq!(image::image_dimensions(&batch.paths[0]).unwrap(), (5, 3));
+    assert_eq!(batch.inputs[0], quote(&batch.paths[0], Tool::Zsh).unwrap());
 }
 
 #[test]

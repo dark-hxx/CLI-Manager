@@ -98,6 +98,15 @@ pub(super) fn parse_args(raw: &str, lang: Language) -> Result<Vec<String>, Strin
 }
 
 pub(crate) fn reserved(key: &str) -> bool {
+    if cfg!(target_os = "macos")
+        && (key.starts_with("DYLD_")
+            || matches!(
+                key,
+                "ZDOTDIR" | "LD_PRELOAD" | "LD_LIBRARY_PATH" | "XDG_CONFIG_HOME" | "SSH_AUTH_SOCK"
+            ))
+    {
+        return true;
+    }
     matches!(
         key,
         "PATH"

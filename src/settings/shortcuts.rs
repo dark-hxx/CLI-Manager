@@ -51,6 +51,21 @@ const COMMANDS: &[(&str, &str, &str)] = &[
 ];
 
 const FIXED: &[(&str, &str, &str)] = &[
+    #[cfg(target_os = "macos")]
+    (
+        "Cmd + C",
+        "终端：复制并清除选区",
+        "Terminal: copy and clear selection",
+    ),
+    #[cfg(target_os = "macos")]
+    ("Ctrl + C", "终端：中断", "Terminal: interrupt"),
+    #[cfg(target_os = "macos")]
+    (
+        "Ctrl + F / V",
+        "终端：查找 / 粘贴",
+        "Terminal: find / paste",
+    ),
+    #[cfg(not(target_os = "macos"))]
     (
         "Ctrl + C",
         "终端：有选区时复制并取消选中，否则中断",
@@ -218,15 +233,19 @@ fn reserved_file_key(combo: &str) -> bool {
     ) || matches!(combo.rsplit('-').next(), Some("f2" | "home" | "end"))
 }
 
+const MAC: bool = cfg!(target_os = "macos");
+const PRIMARY: &str = if MAC { "Cmd" } else { "Ctrl" };
+const OPTION: &str = if MAC { "Option" } else { "Alt" };
+
 fn display(combo: &str) -> String {
     if letter(combo) {
-        return format!("Ctrl+Shift+{}", combo.to_ascii_uppercase());
+        return format!("{PRIMARY}+Shift+{}", combo.to_ascii_uppercase());
     }
     combo
         .split('-')
         .map(|part| match part {
-            "ctrl" => "Ctrl".to_owned(),
-            "alt" => "Alt".to_owned(),
+            "ctrl" => PRIMARY.to_owned(),
+            "alt" => OPTION.to_owned(),
             "shift" => "Shift".to_owned(),
             "pageup" => "PageUp".to_owned(),
             "pagedown" => "PageDown".to_owned(),
@@ -605,8 +624,16 @@ impl Workspace {
             } else {
                 self.show(
                     self.t(
-                        "请用 Ctrl / Alt + 字母、功能键或导航键。Esc 取消。",
-                        "Use Ctrl / Alt + a letter, function or navigation keys. Esc cancels.",
+                        if MAC {
+                            "请用 Cmd / Option + 字母、功能键或导航键。Esc 取消。"
+                        } else {
+                            "请用 Ctrl / Alt + 字母、功能键或导航键。Esc 取消。"
+                        },
+                        if MAC {
+                            "Use Cmd / Option + a letter, function or navigation keys. Esc cancels."
+                        } else {
+                            "Use Ctrl / Alt + a letter, function or navigation keys. Esc cancels."
+                        },
                     ),
                     cx,
                 );
@@ -660,7 +687,10 @@ impl Workspace {
         for (i, (modifier, label)) in [
             (Newline::Shift, "Shift + Enter"),
             (Newline::Ctrl, "Ctrl + Enter"),
-            (Newline::Alt, "Alt + Enter"),
+            (
+                Newline::Alt,
+                if MAC { "Option + Enter" } else { "Alt + Enter" },
+            ),
         ]
         .into_iter()
         .enumerate()
@@ -700,8 +730,24 @@ impl Workspace {
         let mut tabs = row().gap(px(5.)).flex_none();
         let mut custom = true;
         for (i, (label, prev, next)) in [
-            ("Alt + ← / →", "alt-left", "alt-right"),
-            ("Ctrl + ← / →", "ctrl-left", "ctrl-right"),
+            (
+                if MAC {
+                    "Option + ← / →"
+                } else {
+                    "Alt + ← / →"
+                },
+                "alt-left",
+                "alt-right",
+            ),
+            (
+                if MAC {
+                    "Cmd + ← / →"
+                } else {
+                    "Ctrl + ← / →"
+                },
+                "ctrl-left",
+                "ctrl-right",
+            ),
             ("Shift + ← / →", "shift-left", "shift-right"),
         ]
         .into_iter()
@@ -749,8 +795,8 @@ impl Workspace {
             "Insert a newline in AI CLIs, including enhanced keyboard mode. Plain Enter is unchanged."
         );
         let tabs_hint=self.t(
-            "也可用鼠标后退 / 前进侧键切换标签。Shift + 左右保留给终端，分屏时 Alt + 方向键优先切换窗格。",
-            "Mouse back/forward also switches tabs. Shift+arrows stay with the terminal. Alt+arrows prioritize split panes."
+            if MAC { "鼠标侧键也可切换标签。Shift + 左右保留给终端，Option + 方向键优先切换窗格。" } else { "也可用鼠标后退 / 前进侧键切换标签。Shift + 左右保留给终端，分屏时 Alt + 方向键优先切换窗格。" },
+            if MAC { "Mouse back/forward also switches tabs. Shift+arrows stay with the terminal. Option+arrows prioritize split panes." } else { "Mouse back/forward also switches tabs. Shift+arrows stay with the terminal. Alt+arrows prioritize split panes." }
         );
         card(p)
             .child(block(
@@ -908,8 +954,16 @@ impl Workspace {
         let state = &self.preferences;
         let line = &state.shortcut_search;
         let hint = self.t(
-            "搜索命令或快捷键  Ctrl+F",
-            "Search commands or keys  Ctrl+F",
+            if MAC {
+                "搜索命令或快捷键  Cmd+F"
+            } else {
+                "搜索命令或快捷键  Ctrl+F"
+            },
+            if MAC {
+                "Search commands or keys  Cmd+F"
+            } else {
+                "Search commands or keys  Ctrl+F"
+            },
         );
         let search = row()
             .id("shortcut-search")
@@ -1038,7 +1092,12 @@ impl Workspace {
         let mut fixed = 0;
         let mut group = card(p);
         for (index, &(chord, zh, en)) in FIXED.iter().enumerate() {
-            if !matches_query(&line.query, zh, en, chord) {
+            let chord = if MAC && !matches!(chord, "Ctrl + C" | "Ctrl + F / V" | "Ctrl + Tab") {
+                chord.replace("Ctrl", PRIMARY).replace("Alt", OPTION)
+            } else {
+                chord.to_owned()
+            };
+            if !matches_query(&line.query, zh, en, &chord) {
                 continue;
             }
             if fixed != 0 {
@@ -1299,7 +1358,7 @@ mod tests {
         assert_eq!(loaded.shortcut_action(&press("ctrl-q"), true), Some("t"));
         assert_eq!(loaded.shortcut_action(&press("pageup"), true), Some("up"));
         assert_eq!(loaded.shortcut_action(&press("ctrl-shift-g"), true), None);
-        assert_eq!(display(loaded.binding("t")), "Ctrl+Q");
+        assert_eq!(display(loaded.binding("t")), format!("{PRIMARY}+Q"));
         assert_eq!(display(loaded.binding("g")), "");
     }
 

@@ -1,4 +1,6 @@
+pub(crate) mod credentials;
 pub(crate) mod paths;
+pub(crate) mod shell;
 
 use crate::model::Language;
 use std::{os::windows::process::CommandExt, path::PathBuf, process::Command};

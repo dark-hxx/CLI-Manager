@@ -249,25 +249,37 @@ impl Connections {
         let proxy = self.effective(tool);
         ensure!(proxy.valid(), "Invalid CLI proxy settings");
         // 传入的是项目显式环境；Windows 忽略键名大小写。重复键不得随机决定优先级。
-        let mut explicit = [false; 4];
-        for name in env.keys() {
+        let mut explicit = [const { None }; PROXY_KEYS.len()];
+        for (name, value) in env.iter() {
             if let Some(index) = PROXY_KEYS.iter().position(|k| name.eq_ignore_ascii_case(k)) {
-                ensure!(!explicit[index], "Duplicate project proxy variable");
-                explicit[index] = true;
+                ensure!(
+                    explicit[index].is_none(),
+                    "Duplicate project proxy variable"
+                );
+                explicit[index] = Some(value.clone());
             }
         }
-        let (url, bypass) = match proxy {
-            Proxy::Inherit | Proxy::Disabled(_) => return Ok(()),
-            Proxy::Direct => (String::new(), String::new()),
-            Proxy::Custom(endpoint) => (endpoint.full_url()?, proxy::merge(&endpoint.bypass)),
+        let rule = match proxy {
+            Proxy::Inherit | Proxy::Disabled(_) => None,
+            Proxy::Direct => Some((String::new(), String::new())),
+            Proxy::Custom(endpoint) => Some((endpoint.full_url()?, proxy::merge(&endpoint.bypass))),
         };
         for (index, key) in PROXY_KEYS.into_iter().enumerate() {
-            if !explicit[index] {
-                let value = if index == 3 { &bypass } else { &url };
-                env.insert(key.into(), value.clone());
-                if case_sensitive {
-                    env.insert(key.to_ascii_lowercase(), value.clone());
+            let value = if let Some(manual) = &explicit[index] {
+                // Unix programs disagree about casing. Override inherited values
+                // of both spellings, even when there is no global proxy rule.
+                if !case_sensitive || cfg!(windows) {
+                    continue;
                 }
+                manual
+            } else if let Some((url, bypass)) = &rule {
+                if index == 3 { bypass } else { url }
+            } else {
+                continue;
+            };
+            env.insert(key.into(), value.clone());
+            if case_sensitive {
+                env.insert(key.to_ascii_lowercase(), value.clone());
             }
         }
         Ok(())
@@ -379,7 +391,10 @@ mod tests {
         assert_eq!(env["ALL_PROXY"], "http://127.0.0.1:9000");
         assert_eq!(env["NO_PROXY"], "localhost,127.0.0.1,::1");
         assert_eq!(env["https_proxy"], "http://localhost:1080");
-        assert!(!env.contains_key("HTTPS_PROXY"));
+        assert_eq!(
+            env.get("HTTPS_PROXY"),
+            (!cfg!(windows)).then_some(&env["https_proxy"])
+        );
         env.insert("HTTPS_PROXY".into(), "duplicate".into());
         assert!(settings.apply(Tool::Claude, &mut env).is_err());
     }

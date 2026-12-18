@@ -19,7 +19,7 @@ pub(crate) fn input(raw: &str, tool: Tool) -> Option<Vec<u8>> {
     let escape = match tool {
         Tool::Cmd => Some('^'),
         Tool::PowerShell | Tool::Pwsh => Some('`'),
-        Tool::Wsl | Tool::GitBash => Some('\\'),
+        Tool::Wsl | Tool::GitBash | Tool::Zsh | Tool::Bash | Tool::Fish | Tool::Sh => Some('\\'),
         Tool::CustomShell(_) => None,
         _ => return None,
     };

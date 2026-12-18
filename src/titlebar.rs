@@ -6,12 +6,12 @@ use crate::{
 };
 use gpui::{Div, FontWeight, Role, Window, WindowControlArea as Area, div, prelude::*, px, rgb};
 
-const HEIGHT: f32 = 26.;
+const HEIGHT: f32 = if cfg!(target_os = "macos") { 32. } else { 26. };
 const WINDOW_BUTTON_WIDTH: f32 = 40.;
 
 impl Workspace {
     pub fn title_bar(&self, window: &Window, p: Theme, cx: &Context<Self>) -> Div {
-        if !cfg!(windows) || window.is_fullscreen() {
+        if !cfg!(target_os = "macos") && (!cfg!(windows) || window.is_fullscreen()) {
             return div();
         }
 
@@ -90,6 +90,31 @@ impl Workspace {
                     }))
             })
             .child(p.symbol(symbols::MORE, 15.));
+        if cfg!(target_os = "macos") {
+            // The native traffic lights overlay the left edge of a transparent title bar.
+            return row()
+                .flex_none()
+                .w_full()
+                .h(px(HEIGHT))
+                .bg(rgb(if self.prefs.light { p.panel } else { p.rail }))
+                .child(
+                    row()
+                        .flex_1()
+                        .h_full()
+                        .on_mouse_down(gpui::MouseButton::Left, |event, window, cx| {
+                            if event.click_count == 2 {
+                                window.titlebar_double_click();
+                            } else if !window.is_fullscreen() {
+                                window.start_window_move();
+                            }
+                            cx.stop_propagation();
+                        })
+                        .justify_center()
+                        .pl(px(30.))
+                        .child(text("CLI-Manager", 13., ink).font_weight(FontWeight::SEMIBOLD)),
+                )
+                .child(layout);
+        }
         row()
             .flex_none()
             .w_full()

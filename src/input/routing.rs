@@ -99,7 +99,16 @@ impl Workspace {
         let key = &event.keystroke;
         let m = key.modifiers;
         if key.key.eq_ignore_ascii_case("c") && m.control && !m.shift && !m.alt && !m.platform {
-            self.handle_copy(id, true, event.is_held, cx);
+            if cfg!(target_os = "macos") {
+                // Cmd+C owns copying. Ctrl+C is ETX even in Kitty keyboard mode.
+                if !event.is_held
+                    && let Some(session) = self.session(id)
+                {
+                    session.input(vec![3]);
+                }
+            } else {
+                self.handle_copy(id, true, event.is_held, cx);
+            }
             return true;
         }
         let Some(tab) = self.tab(id) else {
@@ -108,7 +117,7 @@ impl Workspace {
         let Some(session) = tab.session() else {
             return false;
         };
-        if session.edit_key(key, tab.tool) {
+        if !(cfg!(target_os = "macos") && m.control) && session.edit_key(key, tab.tool) {
             return true;
         }
         let mode = session.mode();

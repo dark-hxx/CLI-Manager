@@ -552,7 +552,10 @@ mod tests {
             .apply(Tool::DeepSeek, &mut env)?;
         assert_eq!(env["https_proxy"], "manual");
         assert_eq!(env["HTTP_PROXY"], "");
-        assert!(!env.contains_key("HTTPS_PROXY"));
+        assert_eq!(
+            env.get("HTTPS_PROXY"),
+            (!cfg!(windows)).then_some(&env["https_proxy"])
+        );
         settings.global = Proxy::Disabled(global);
         let mut env = HashMap::new();
         settings.apply(Tool::Cmd, &mut env)?;
@@ -562,7 +565,8 @@ mod tests {
     }
 
     #[test]
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg_attr(target_os = "macos", ignore = "requires an isolated test Keychain")]
     fn proxy_auth_roundtrip_and_backup_redaction_for_all_scopes() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let file = dir.path().join("workspace.json");
