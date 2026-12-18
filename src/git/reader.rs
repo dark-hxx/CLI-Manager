@@ -871,7 +871,11 @@ mod tests {
         setup(root, &["update-ref", "refs/remotes/origin/topic", "HEAD"]);
         setup(root, &["tag", "-a", "v1,test", "-m", "annotated"]);
         let linked = tempfile::tempdir().unwrap();
-        let other = linked.path().join("linked tree");
+        // Exercise a non-canonical spelling even on runners without macOS's
+        // /var -> /private/var temporary-directory alias.
+        let nested = linked.path().join("nested");
+        fs::create_dir(&nested).unwrap();
+        let other = nested.join("..").join("linked tree");
         setup(
             root,
             &["worktree", "add", "-q", "--detach", other.to_str().unwrap()],
@@ -892,7 +896,11 @@ mod tests {
                 "refs/tags/v1,test",
             ]
         );
-        assert!(data.worktrees.iter().any(|p| Path::new(p) == other));
+        let expected = other.canonicalize().unwrap();
+        assert!(data.worktrees.iter().any(|p| {
+            let path = Path::new(p);
+            path.is_absolute() && path.canonicalize().is_ok_and(|actual| actual == expected)
+        }));
         assert!(!data.clipped);
         assert_eq!(data.commits.len(), 2);
         assert_eq!(data.commits[0].subject, "next | 本地提交");

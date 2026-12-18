@@ -1,4 +1,5 @@
 """Run the locked Rust tests and expose failing names/locations on GitHub Checks."""
+import os
 import re
 import subprocess
 import sys
@@ -39,7 +40,14 @@ def forward(output):
 
 def main():
     command = ["cargo", "test", "--workspace", "--locked", "--", "--color=never", *sys.argv[1:]]
-    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
+    env = os.environ.copy()
+    if os.name == "nt":
+        # Hosted runners can supply an 8.3 alias (RUNNER~1). Production CLI
+        # writes deliberately reject aliases; use the real fixture directory.
+        for key in ("TMP", "TEMP"):
+            if env.get(key):
+                env[key] = os.path.realpath(env[key], strict=True)
+    with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
         messages = list(annotations(forward(process.stdout)))
     if process.returncode:
         for message in messages:
