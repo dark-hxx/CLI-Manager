@@ -7,13 +7,23 @@ pub(super) struct TreeMetrics {
     pub end: f32,
     pub height: f32,
     step: f32,
+    branch: f32,
     base: f32,
     available: f32,
+}
+
+pub(super) struct RowLayout {
+    pub margin: f32,
+    pub padding: f32,
+    pub label_gap: f32,
+    pub badge_width: f32,
 }
 
 impl TreeMetrics {
     pub const ACTIONS: f32 = 45.;
     pub const ROW_SPACING: f32 = 2.;
+    pub const ARROW: f32 = 14.;
+    pub const BADGE_ICON: f32 = 17.;
 
     pub fn new(width: f32, dense: bool) -> Self {
         let inset = if dense { 4. } else { 6. };
@@ -30,20 +40,53 @@ impl TreeMetrics {
             gap,
             end,
             height: if dense { 32. } else { 36. },
-            step: if dense { 22. } else { 26. },
+            step: if dense { 14. } else { 16. },
+            branch: if dense { 8. } else { 10. },
             base: if dense { 6. } else { 8. },
             available: inner - end - Self::ACTIONS - 19. - 2. * gap,
         }
     }
 
-    pub fn indent(&self, level: usize, folder: bool, badge: bool) -> f32 {
-        let arrow = if folder { 12. + self.gap } else { 0. };
-        let reserve = if badge { 70. } else { 44. + arrow };
-        (self.base + level as f32 * self.step).min((self.available - reserve).max(4.))
-    }
-
-    pub fn badge_width(&self, indent: f32) -> f32 {
-        (self.available - indent - 36.).clamp(38., 64.)
+    pub fn layout(&self, level: usize, folder: bool, badge: bool, count: usize) -> RowLayout {
+        // 原树每层子列表另有外边距，非根目录的外壳再向内 2px，后代继承这个偏移。
+        let shells = if folder {
+            level
+        } else {
+            level.saturating_sub(1)
+        };
+        let margin = level as f32 * self.branch + shells as f32 * 2.;
+        let padding = self.base + level as f32 * self.step;
+        let label_gap = if badge && count > 0 && self.available < 100. {
+            2.
+        } else {
+            self.gap.min(6.)
+        };
+        let count_space = if folder || count == 0 {
+            0.
+        } else {
+            label_gap + if count < 10 { 21. } else { 26. }
+        };
+        let reserve = if folder {
+            44. + Self::ARROW + self.gap
+        } else if badge {
+            let min_badge = if count == 0 { 38. } else { Self::BADGE_ICON };
+            28. + label_gap + min_badge + count_space
+        } else {
+            44. + count_space
+        };
+        let indent = (margin + padding).min((self.available - reserve).max(4.));
+        let margin = margin.min((indent - self.base).max(0.));
+        let badge_room = self.available - indent - 28. - label_gap - count_space;
+        RowLayout {
+            margin,
+            padding: indent - margin,
+            label_gap,
+            badge_width: if badge_room < 38. {
+                Self::BADGE_ICON
+            } else {
+                badge_room.min(64.)
+            },
+        }
     }
 }
 
@@ -53,13 +96,52 @@ fn narrow_rows_keep_the_badge_and_actions_out_of_the_label() {
         for width in [168., 209., 210., 248., 500.] {
             let metrics = TreeMetrics::new(width, dense);
             for level in [0, 1, 2, 100] {
-                let indent = metrics.indent(level, false, true);
-                let label = metrics.available - indent - metrics.badge_width(indent) - 4.;
-                assert!(label >= 28.);
-                let folder = metrics.indent(level, true, false);
-                assert!(metrics.available - folder - 12. - metrics.gap >= 44.);
+                for count in [0, 1, 32] {
+                    let row = metrics.layout(level, false, true, count);
+                    let chip = match count {
+                        0 => 0.,
+                        1 => 21. + row.label_gap,
+                        _ => 26. + row.label_gap,
+                    };
+                    let label = metrics.available
+                        - row.margin
+                        - row.padding
+                        - row.badge_width
+                        - row.label_gap
+                        - chip;
+                    assert!(label >= 28., "{width} / {level} / {count}");
+                    assert!(row.badge_width >= TreeMetrics::BADGE_ICON);
+                    if count == 0 {
+                        assert!(row.badge_width >= 38.);
+                    }
+                }
+                let folder = metrics.layout(level, true, false, 0);
+                assert!(
+                    metrics.available
+                        - folder.margin
+                        - folder.padding
+                        - TreeMetrics::ARROW
+                        - metrics.gap
+                        >= 44.
+                );
             }
         }
+    }
+}
+
+#[test]
+fn nested_rows_inherit_their_parent_shell_and_list_margin() {
+    for (dense, base, step, branch) in [(false, 8., 16., 10.), (true, 6., 14., 8.)] {
+        let metrics = TreeMetrics::new(340., dense);
+        let root = metrics.layout(0, true, false, 0);
+        assert_eq!((root.margin, root.padding), (0., base));
+        let child = metrics.layout(1, false, false, 1);
+        assert_eq!((child.margin, child.padding), (branch, base + step));
+        let folder = metrics.layout(1, true, false, 0);
+        assert_eq!(folder.margin, child.margin + 2.);
+        let nested = metrics.layout(2, false, true, 2);
+        assert_eq!(nested.margin, folder.margin + branch);
+        assert_eq!(nested.padding, base + 2. * step);
     }
 }
 
@@ -71,7 +153,45 @@ pub(super) fn count_label(count: usize) -> String {
     }
 }
 
+pub(super) fn count_chip(count: usize, status: Option<u32>, p: Theme) -> Div {
+    row()
+        .flex_none()
+        .h(px(15.))
+        .px(px(3.))
+        .gap(px(2.))
+        .border_1()
+        .border_color(rgb(p.active))
+        .rounded_full()
+        .when_some(status, |el, color| el.child(dot(color).size(px(5.))))
+        .child(text(
+            count_label(count),
+            10.,
+            if status.is_some() { p.green } else { p.muted },
+        ))
+}
+
 impl Workspace {
+    pub(super) fn tree_hover_enabled(&self, cx: &gpui::App) -> bool {
+        self.menu.is_none()
+            && self.confirm.is_none()
+            && self.editor.is_none()
+            && self.commands.is_none()
+            && self.tree_edit.is_none()
+            && self.dragging.is_none()
+            && !cx.has_active_drag()
+    }
+
+    pub(super) fn tree_count(&self, node: &TreeRow) -> usize {
+        if node.folder {
+            node.count
+        } else {
+            self.tabs
+                .iter()
+                .filter(|tab| tab.project == node.node && tab.live())
+                .count()
+        }
+    }
+
     pub(super) fn set_tree_filter(&mut self, filter: ProjectFilter, cx: &mut Context<Self>) {
         if self.preferences.project_filter != filter {
             self.preferences.project_filter = filter;
@@ -212,11 +332,25 @@ impl Workspace {
                     .child(theme.tree_icon(ADD, 16., theme.on_primary))
                     .on_click(cx.listener(|ui, _, _, cx| ui.new_project(None, cx))),
             );
-        let roots = self
-            .project_rows()
-            .into_iter()
-            .filter(|node| node.level == 0);
-        let list = col()
+        col()
+            .flex_1()
+            .min_h_0()
+            .w(px(COMPACT_SIDEBAR - 1.))
+            .child(header)
+            .child(flyout::CompactList {
+                workspace: cx.entity(),
+                theme,
+            })
+    }
+
+    pub(super) fn compact_nodes(
+        &self,
+        roots: &[TreeRow],
+        theme: Theme,
+        hover: Option<&gpui::Entity<flyout::FolderHover>>,
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        col()
             .id("compact-projects")
             .flex_1()
             .min_h_0()
@@ -224,17 +358,10 @@ impl Workspace {
             .items_center()
             .gap(px(4.))
             .py(px(6.))
-            .children(roots.map(|node| {
+            .children(roots.iter().map(|node| {
                 let id = node.node;
                 let folder = node.folder;
-                let count = if folder {
-                    node.count
-                } else {
-                    self.tabs
-                        .iter()
-                        .filter(|tab| tab.project == id && tab.live())
-                        .count()
-                };
+                let count = self.tree_count(node);
                 let selected = !folder && self.project_id() == Some(id) && self.page == Page::Desk;
                 row()
                     .id(("compact-node", id))
@@ -246,12 +373,15 @@ impl Workspace {
                     .rounded(px(10.))
                     .when(selected, |item| item.bg(rgb(theme.active)))
                     .hover(move |style| style.bg(rgb(theme.hover)))
-                    .when(
-                        self.menu.is_none() && self.editor.is_none() && self.confirm.is_none(),
-                        |item| item.tooltip(theme.tree_tip(node.name)),
-                    )
+                    .when_some(hover, |item, state| {
+                        if folder {
+                            item.on_hover(flyout::FolderHover::listener(state, id, false))
+                        } else {
+                            item.tooltip(theme.tree_tip(node.name))
+                        }
+                    })
                     .child(node_icon(folder, node.color, node.icon, node.tool, theme))
-                    .when(node.pinned, |item| {
+                    .when(node.pin == Pin::Shortcut, |item| {
                         item.child(
                             div()
                                 .absolute()
@@ -293,12 +423,6 @@ impl Workspace {
                             ui.choose(id, cx);
                         }
                     }))
-            }));
-        col()
-            .flex_1()
-            .min_h_0()
-            .w(px(COMPACT_SIDEBAR - 1.))
-            .child(header)
-            .child(list)
+            }))
     }
 }
