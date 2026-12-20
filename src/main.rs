@@ -11,6 +11,7 @@ mod find;
 mod git;
 mod input;
 mod keys;
+mod layout;
 mod model;
 mod online;
 mod platform;
