@@ -236,6 +236,7 @@ pub struct Workspace {
     pub dragging: Option<crate::dock::Resize>,
     pub(crate) desktop: crate::layout::Desktop,
     pub(crate) strips: HashMap<u64, ScrollHandle>,
+    pub(crate) rename_group: Option<u64>,
     next: u64,
     pub(crate) request: u64,
     notice: u64,
@@ -284,6 +285,7 @@ impl Workspace {
             tabs: vec![],
             desktop: Default::default(),
             strips: HashMap::new(),
+            rename_group: None,
             files: Default::default(),
             git: Default::default(),
             editor: None,
@@ -507,6 +509,7 @@ impl Workspace {
         self.find = None;
         self.menu = None;
         self.tree_edit = None;
+        self.rename_group = None;
         self.tree_drop = None;
         self.catalog.blur();
         self.files.blur();

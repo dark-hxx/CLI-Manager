@@ -358,6 +358,20 @@ impl Workspace {
         };
         let name = draft.line.query.trim().to_owned();
         if let Some(id) = draft.tab {
+            if let Some(group) = self.rename_group.take() {
+                if let Some(w) = self
+                    .desktop
+                    .groups
+                    .iter_mut()
+                    .find(|w| w.id == group && w.focus == Some(id))
+                {
+                    w.name = name.chars().take(128).collect();
+                }
+                self.preedit.clear();
+                self.cursor = None;
+                cx.notify();
+                return;
+            }
             if !name.is_empty()
                 && let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id)
             {

@@ -76,7 +76,22 @@ impl Workspace {
         };
         let after = x >= rect.center().x + handle.offset().x;
         if top {
-            return;
+            let Some(group) = self.desktop.group(id).map(|g| g.id) else {
+                return;
+            };
+            if let Some(source) = src.group {
+                if source == group {
+                    return;
+                }
+                self.desktop.reorder(source, group, after);
+            } else if self.prefs.appearance.splits.workspans {
+                let before = if after {
+                    self.desktop.groups.get(index + 1).map(|w| w.id)
+                } else {
+                    Some(group)
+                };
+                self.desktop.detach(src.id, before);
+            }
         } else if let Some(dest) = self.desktop.leaf(id) {
             if id == src.id
                 || self

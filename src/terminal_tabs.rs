@@ -119,7 +119,11 @@ impl Workspace {
         let group = workspan
             .filter(|w| top && (w.composite() || !w.name.is_empty()))
             .map(|w| w.id);
-        let renaming = !top || !workspan.is_some_and(|g| g.composite());
+        let renaming = if self.rename_group.is_some() {
+            top && self.rename_group == group
+        } else {
+            !top || !workspan.is_some_and(|g| g.composite())
+        };
         if let Some(edit) = self
             .tree_edit
             .as_ref()
@@ -151,6 +155,7 @@ impl Workspace {
         } else {
             self.desktop.leaf(id).is_some_and(|l| l.active == id)
         };
+        let group_title = title.clone();
         let (fill, border, hover) = tab_colors(p, active);
         let bg = p.bg;
         let fg = p.text;
@@ -291,10 +296,14 @@ impl Workspace {
                 ui.tab_hover = Default::default();
                 ui.select_tab(id, cx);
                 if e.click_count() == 2
-                    && group.is_none()
                     && let Some(tab) = ui.tab(id)
                 {
-                    ui.rename_tab(id, ui.tab_title(tab), cx);
+                    if let Some(group) = group {
+                        ui.rename_tab(id, group_title.clone(), cx);
+                        ui.rename_group = Some(group);
+                    } else {
+                        ui.rename_tab(id, ui.tab_title(tab), cx);
+                    }
                 }
             }))
             .when(!self.prefs.appearance.splits.locked, |el| {
@@ -359,6 +368,15 @@ impl Workspace {
                     ui.launch_menu(e.position, cx);
                 }),
             )
+            .on_drop(cx.listener(|ui, source: &TabDrag, _, cx| {
+                if !ui.layout_locked(cx)
+                    && source.group.is_none()
+                    && ui.prefs.appearance.splits.workspans
+                {
+                    ui.desktop.detach(source.id, None);
+                    ui.select_tab(source.id, cx);
+                }
+            }))
             .children(
                 self.desktop
                     .groups

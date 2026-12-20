@@ -51,6 +51,8 @@ enum Action {
     Split(bool),
     Unsplit,
     Swap,
+    Separate,
+    Detach,
     MoveTo(u64),
     Find,
     Copy,
@@ -344,7 +346,7 @@ impl Workspace {
                 },
                 CROSS,
             ),
-            Entry::new(Rename, t("重命名", "Rename"), PEN).enabled(!composite),
+            Entry::new(Rename, t("重命名", "Rename"), PEN),
             Entry::new(
                 Park,
                 t("转入后台", "Move to background"),
@@ -406,6 +408,19 @@ impl Workspace {
                             );
                         }
                     }
+                }
+            }
+            if w.composite() && self.prefs.appearance.splits.workspans {
+                if composite {
+                    entries.push(
+                        Entry::new(Separate, t("全部还原为独立标签", "Separate all tabs"), GRID)
+                            .enabled(unlocked),
+                    );
+                } else {
+                    entries.push(
+                        Entry::new(Detach, t("还原为独立标签", "Detach tab"), GRID)
+                            .enabled(unlocked),
+                    );
                 }
             }
         }
@@ -614,7 +629,15 @@ impl Workspace {
         }
         if matches!(
             action,
-            Split(_) | Unsplit | Swap | MoveTo(_) | Existing(_) | Empty | Project(_)
+            Split(_)
+                | Unsplit
+                | Swap
+                | Separate
+                | Detach
+                | MoveTo(_)
+                | Existing(_)
+                | Empty
+                | Project(_)
         ) && self.prefs.appearance.splits.locked
         {
             self.layout_locked(cx);
@@ -652,7 +675,27 @@ impl Workspace {
             }
             Close => self.close_strip_item(id, top, cx),
             Park => self.park_tab(id, cx),
-            Rename => self.rename_tab(id, title, cx),
+            Rename => {
+                if let Some(w) = self
+                    .desktop
+                    .group(id)
+                    .filter(|w| top && (w.composite() || !w.name.is_empty()))
+                {
+                    let group = w.id;
+                    self.rename_tab(id, w.title(), cx);
+                    self.rename_group = Some(group);
+                } else {
+                    self.rename_tab(id, title, cx);
+                }
+            }
+            Separate => {
+                self.desktop.separate(id);
+                self.select_tab(id, cx);
+            }
+            Detach => {
+                self.desktop.detach(id, None);
+                self.select_tab(id, cx);
+            }
             MoveTo(pane) => {
                 if self
                     .desktop
