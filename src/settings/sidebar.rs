@@ -2,6 +2,8 @@
 mod cards;
 mod charts;
 mod metrics;
+#[cfg(windows)]
+mod screenshot;
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(crate) enum SideView {
@@ -12,7 +14,7 @@ pub(crate) enum SideView {
 }
 
 use super::appearance::Appearance;
-use crate::{style::*, workspace::Workspace};
+use crate::{dock::RailAction, model::Panel, style::*, workspace::Workspace};
 use gpui::{Div, FontWeight, Render, Window, prelude::*, px, rgb};
 use serde::{Deserialize, Serialize};
 
@@ -42,7 +44,7 @@ impl Default for Sidebar {
             merged: true,
             single: true,
             shortcuts: [true; 3],
-            extra: [false, false, true],
+            extra: [true; 3],
             cpu_cat: false,
             stats: [0, 1, 3, 4, 5, 6, 7, 2]
                 .into_iter()
@@ -88,6 +90,33 @@ impl Sidebar {
     }
     pub(crate) fn shows_usage(&self) -> bool {
         self.stats.iter().any(|&(id, on)| on && id != 2)
+    }
+}
+
+// 按持久化的面板编号查找，显示位置不参与读写偏好。
+const RAIL_PANELS: [Panel; 4] = [Panel::Stats, Panel::Git, Panel::Files, Panel::Providers];
+
+impl Appearance {
+    pub(crate) fn rail_actions(&self) -> [(RailAction, bool); 6] {
+        let mut panels: [_; 4] = std::array::from_fn(|index| {
+            let (key, on) = self.rail[index];
+            (RailAction::Panel(RAIL_PANELS[key]), on)
+        });
+        // 只把原默认顺序中的 Git 移到文件旁边。隐藏项也参与判断，避免误改自定义顺序。
+        if panels.map(|(action, _)| action)
+            == [Panel::Files, Panel::Stats, Panel::Providers, Panel::Git].map(RailAction::Panel)
+        {
+            panels[1..].rotate_right(1);
+        }
+        let [first, second, third, fourth] = panels;
+        [
+            first,
+            second,
+            (RailAction::Resources, self.sidebar.extra[1]),
+            (RailAction::Tasks, self.sidebar.extra[2]),
+            third,
+            fourth,
+        ]
     }
 }
 
@@ -445,17 +474,12 @@ impl Workspace {
 
     fn toolbar_grid(&self, width: f32, p: Theme, cx: &Context<Self>) -> Div {
         let a = &self.prefs.appearance;
+        let actions = a.rail_actions();
         let labels = [
             self.t("命令模板", "Templates"),
             self.t("全屏", "Fullscreen"),
             self.t("历史会话", "Session history"),
             self.t("时间轴", "Timeline"),
-            self.t("文件", "Files"),
-            self.t("实时统计", "Live stats"),
-            self.t("供应商", "Providers"),
-            self.t("Git 工作区", "Git workspace"),
-            self.t("系统资源监控", "System resources"),
-            self.t("后台任务", "Background tasks"),
         ];
         let cols = (((width - 26.) / 248.) as usize).clamp(1, 10);
         col()
@@ -467,15 +491,24 @@ impl Workspace {
                     if i >= 10 {
                         return cell;
                     }
-                    let rail = if (4..8).contains(&i) {
-                        Some([2, 0, 3, 1][i - 4])
+                    let (label, on, action) = if i < labels.len() {
+                        let on = if i == 3 {
+                            a.sidebar.extra[0]
+                        } else {
+                            a.sidebar.shortcuts[i]
+                        };
+                        (labels[i], on, None)
                     } else {
-                        None
-                    };
-                    let on = match rail {
-                        Some(id) => a.rail.contains(&(id, true)),
-                        None if i < 3 => a.sidebar.shortcuts[i],
-                        None => a.sidebar.extra[if i == 3 { 0 } else { i - 7 }],
+                        let (action, on) = actions[i - labels.len()];
+                        let label = match action {
+                            RailAction::Panel(Panel::Files) => self.t("文件", "Files"),
+                            RailAction::Panel(Panel::Git) => self.t("Git 工作区", "Git workspace"),
+                            RailAction::Panel(Panel::Stats) => self.t("实时统计", "Live stats"),
+                            RailAction::Panel(Panel::Providers) => self.t("供应商", "Providers"),
+                            RailAction::Resources => self.t("系统资源监控", "System resources"),
+                            RailAction::Tasks => self.t("后台任务", "Background tasks"),
+                        };
+                        (label, on, Some(action))
                     };
                     cell.h(px(44.))
                         .px(px(12.))
@@ -483,14 +516,14 @@ impl Workspace {
                         .rounded_lg()
                         .border_1()
                         .border_color(rgb(p.line))
-                        .child(text(labels[i], 13., p.text).flex_1().min_w_0().truncate())
+                        .child(text(label, 13., p.text).flex_1().min_w_0().truncate())
                         .child(self.preference_switch(
                             ("side-action", i),
                             on,
                             p,
                             move |ui, cx| {
                                 let a = &mut ui.prefs.appearance;
-                                if let Some(id) = rail {
+                                if let Some(RailAction::Panel(panel)) = action {
                                     if on && a.rail.iter().filter(|v| v.1).count() == 1 {
                                         ui.show(
                                             ui.t(
@@ -501,13 +534,20 @@ impl Workspace {
                                         );
                                         return;
                                     }
-                                    if let Some(v) = a.rail.iter_mut().find(|v| v.0 == id) {
+                                    if let Some(v) =
+                                        a.rail.iter_mut().find(|v| RAIL_PANELS[v.0] == panel)
+                                    {
                                         v.1 = !on;
                                     }
                                 } else if i < 3 {
                                     a.sidebar.shortcuts[i] = !on;
                                 } else {
-                                    a.sidebar.extra[if i == 3 { 0 } else { i - 7 }] = !on;
+                                    let key = match action {
+                                        Some(RailAction::Resources) => 1,
+                                        Some(RailAction::Tasks) => 2,
+                                        _ => 0,
+                                    };
+                                    a.sidebar.extra[key] = !on;
                                 }
                             },
                             cx,
@@ -737,6 +777,45 @@ impl Workspace {
                     })
             }))
     }
+}
+
+#[test]
+fn toolbar_order_preserves_saved_visibility_and_custom_panel_order() {
+    use RailAction::{Panel as Tab, Resources, Tasks};
+    let mut a = Appearance::default();
+    let saved = a.rail.clone();
+    assert_eq!(a.sidebar.shortcuts, [true; 3]);
+    assert!(a.sidebar.extra[0]);
+    assert_eq!(
+        a.rail_actions(),
+        [
+            (Tab(Panel::Files), true),
+            (Tab(Panel::Git), true),
+            (Resources, true),
+            (Tasks, true),
+            (Tab(Panel::Stats), true),
+            (Tab(Panel::Providers), true),
+        ]
+    );
+    assert_eq!(a.rail, saved);
+    a.rail[0].1 = false;
+    a.sidebar.extra = [false, false, true];
+    assert_eq!(a.rail_actions()[0], (Tab(Panel::Files), false));
+    assert_eq!(a.rail_actions()[1], (Tab(Panel::Git), true));
+    a.rail = vec![(3, true), (0, false), (1, true), (2, false)];
+    let loaded: Appearance = serde_json::from_str(&serde_json::to_string(&a).unwrap()).unwrap();
+    assert_eq!(loaded.sidebar.extra, [false, false, true]);
+    assert_eq!(
+        loaded.rail_actions(),
+        [
+            (Tab(Panel::Providers), true),
+            (Tab(Panel::Stats), false),
+            (Resources, false),
+            (Tasks, true),
+            (Tab(Panel::Git), true),
+            (Tab(Panel::Files), false),
+        ]
+    );
 }
 
 #[test]

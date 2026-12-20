@@ -26,6 +26,13 @@ const RAIL_BUTTON: f32 = RAIL - 8.;
 const DOCK_MIN: f32 = 272.;
 pub(crate) const TREE_ROW: f32 = 26.;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RailAction {
+    Panel(Panel),
+    Resources,
+    Tasks,
+}
+
 impl Page {
     pub(crate) fn well_inset(self, fullscreen: bool) -> f32 {
         if self == Self::Desk && !fullscreen {
@@ -594,7 +601,7 @@ impl Workspace {
                 )
                 .on_click(cx.listener(move |ui, _, _, cx| ui.show_side_view(view, cx)))
         };
-        let show_tasks = sidebar.extra[2] || self.tabs.iter().any(|tab| tab.parked);
+        let parked = !sidebar.extra[2] && self.tabs.iter().any(|tab| tab.parked);
         let tasks = || {
             let count = self.background_tasks().count();
             action("rail-tasks", symbols::LAYERS)
@@ -712,26 +719,25 @@ impl Workspace {
                             .on_click(cx.listener(|ui, _, _, cx| ui.navigate(Page::History, cx))),
                     )
                 })
-                .when(
-                    show_tasks && !self.prefs.appearance.panels().any(|v| v == Panel::Files),
-                    |e| e.child(tasks()),
+                .children(
+                    self.prefs
+                        .appearance
+                        .rail_actions()
+                        .into_iter()
+                        .filter(|&(action, on)| on || (action == RailAction::Tasks && parked))
+                        .map(|(action, _)| match action {
+                            RailAction::Panel(panel) => {
+                                self.panel_button(panel, true, false, p, cx)
+                            }
+                            RailAction::Resources => extra(
+                                SideView::Resources,
+                                "rail-resources",
+                                symbols::CPU,
+                                self.t("系统资源监控", "System resources"),
+                            ),
+                            RailAction::Tasks => tasks(),
+                        }),
                 )
-                .children(self.prefs.appearance.panels().map(|panel| {
-                    col()
-                        .flex_none()
-                        .child(self.panel_button(panel, true, false, p, cx))
-                        .when(panel == Panel::Files && show_tasks, |e| {
-                            e.gap(px(8.)).child(tasks())
-                        })
-                }))
-                .when(sidebar.extra[1], |e| {
-                    e.child(extra(
-                        SideView::Resources,
-                        "rail-resources",
-                        symbols::CPU,
-                        self.t("系统资源监控", "System resources"),
-                    ))
-                })
                 .child(div().flex_1())
                 .when(sidebar.cpu_cat, |e| e.child(self.cpu_cat(p)))
                 .when(hidden, |el| {

@@ -1,4 +1,5 @@
 use super::{charts::*, *};
+use crate::model::Tool;
 use crate::settings::{
     mix,
     status_bar::{compact_tokens, rate},
@@ -30,27 +31,31 @@ fn storage(used: u64, total: u64, color: u32, theme: Theme, labels: [&str; 3]) -
 }
 
 impl Workspace {
-    pub(super) fn metrics_header(&self, theme: Theme, cx: &Context<Self>) -> Div {
+    pub(super) fn with_metrics_header(&self, body: Div, theme: Theme, cx: &Context<Self>) -> Div {
         let stats = self.preferences.side_view == SideView::Stats;
-        let badge = if stats {
-            self.info_value(0)
-        } else {
-            self.t("本机资源", "Local").into()
-        };
-        let live = !stats
-            || self
-                .active()
-                .and_then(|id| self.tab(id))
-                .is_some_and(|tab| tab.live());
-        row()
+        let tab = self.active().and_then(|id| self.tab(id));
+        // 手动关联的历史只提供用量，不能把它的来源当成正在运行的 CLI。
+        let cli = tab
+            .filter(|_| stats)
+            .map(|tab| self.agents.live_source(tab.id).map_or(tab.tool, |s| s.tool))
+            .filter(|tool| Tool::CLIS.contains(tool));
+        let live = !stats || tab.is_some_and(|tab| tab.live());
+        let indicator = if live { theme.green } else { theme.muted };
+        let header = row()
             .flex_none()
             .h(px(37.))
             .px(px(9.))
-            .gap(px(6.))
+            .gap(px(if stats { 3. } else { 6. }))
             .border_b_1()
             .border_color(rgb(theme.line))
             .bg(sheen(theme.panel, theme.bg))
-            .child(dot(if live { theme.green } else { theme.muted }))
+            .child(
+                row()
+                    .size(px(24.))
+                    .flex_none()
+                    .justify_center()
+                    .child(dot(indicator).size(px(8.))),
+            )
             .child(
                 text(
                     if stats {
@@ -58,39 +63,76 @@ impl Workspace {
                     } else {
                         self.t("系统资源", "System")
                     },
-                    13.,
+                    12.,
                     theme.text,
                 )
                 .font_weight(FontWeight::BOLD)
-                .flex_none(),
+                .min_w_0()
+                .truncate(),
             )
+            .when_some(cli, |header, tool| {
+                let tint = match tool {
+                    Tool::Claude if theme.light_surface() => 0x915b00,
+                    Tool::Claude => 0xe7c54e,
+                    _ => theme.accent,
+                };
+                let label = match tool {
+                    Tool::Agy => "antigravity",
+                    Tool::DeepSeek => "deepseek",
+                    _ => tool.command(),
+                };
+                header.child(
+                    row()
+                        .id("stats-cli")
+                        .h(px(20.))
+                        .px(px(4.))
+                        .min_w(px(26.))
+                        .max_w(px(84.))
+                        .gap(px(2.))
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(rgb(mix(theme.bg, tint, 34)))
+                        .bg(rgb(mix(theme.bg, tint, 8)))
+                        .tooltip(theme.tip(tool.label()))
+                        .child(crate::editor::tool_icon(tool, theme))
+                        .child(
+                            text(label, 10., tint)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .min_w_0()
+                                .truncate(),
+                        ),
+                )
+            })
             .child(
-                text(badge, 11., theme.accent)
-                    .px(px(6.))
-                    .py(px(2.))
-                    .rounded_md()
-                    .bg(rgb(theme.active))
+                text(&self.preferences.sampled_at, 10., theme.muted)
                     .min_w_0()
+                    .flex_1()
+                    .text_right()
                     .truncate(),
             )
-            .child(gpui::div().flex_1())
-            .child(text(&self.preferences.sampled_at, 10., theme.muted).flex_none())
             .when(stats, |header| {
                 header.child(
                     theme
                         .icon_button("stats-usage", "Coins")
-                        .size(px(23.))
+                        .size(px(20.))
                         .tooltip(theme.tip(self.t("查看会话用量与费用", "Session usage and costs")))
                         .on_click(cx.listener(|ui, _, _, cx| {
                             ui.open_sessions(ui.project_id(), cx);
                             ui.show_session_usage(true, cx);
                         })),
                 )
-            })
-            .child(
+            });
+        #[cfg(windows)]
+        let (body, header) = if stats {
+            self.with_stats_screenshot(body, header, indicator, theme, cx)
+        } else {
+            (body, header)
+        };
+        body.child(
+            header.child(
                 theme
                     .icon_button("stats-refresh", REFRESH)
-                    .size(px(23.))
+                    .size(px(20.))
                     .tooltip(theme.tip(self.t("刷新采样", "Refresh samples")))
                     .on_click(cx.listener(move |ui, _, _, cx| {
                         if stats {
@@ -99,7 +141,8 @@ impl Workspace {
                         ui.refresh_stats();
                         cx.notify();
                     })),
-            )
+            ),
+        )
     }
 
     pub(super) fn session_metrics(&self, body: Div, theme: Theme, cx: &Context<Self>) -> Div {
