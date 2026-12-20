@@ -18,6 +18,16 @@ pub(crate) const UI_FONTS: [&str; 3] = ["Segoe UI", "Microsoft YaHei UI", "Arial
 #[cfg(not(target_os = "macos"))]
 pub(crate) const MONO_FONTS: [&str; 3] = ["Consolas", "Cascadia Mono", "Courier New"];
 
+#[cfg(windows)]
+pub(crate) fn initial_terminal_font() -> Option<String> {
+    // 只在首次创建配置时应用系统已安装的字体，旧索引保持可跨平台读取。
+    let fonts = std::path::PathBuf::from(std::env::var_os("SystemRoot")?).join("Fonts");
+    fonts
+        .join("CascadiaCode.ttf")
+        .is_file()
+        .then(|| "Cascadia Code".to_owned())
+}
+
 pub(crate) const CODE_FONT: &str = MONO_FONTS[0];
 
 // Keep the existing portable behaviour for other, unverified targets.

@@ -631,7 +631,7 @@ mod tests {
         prefs.save(&file)?;
         let saved = Settings::load(&file)?;
         let a = saved.appearance;
-        assert_eq!(saved.font_size, 15);
+        assert_eq!(saved.font_size, crate::model::DEFAULT_FONT_SIZE);
         assert_eq!(a.ui_font(), "Example Face");
         assert!(a.general.follow && a.general.classic);
         assert_eq!(a.general.size, 17);

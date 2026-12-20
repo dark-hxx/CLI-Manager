@@ -13,6 +13,7 @@ mod shells;
 mod tree;
 
 pub(crate) const VERSION: u8 = 11;
+pub(crate) const DEFAULT_FONT_SIZE: u8 = 14;
 
 #[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Language {
@@ -338,7 +339,7 @@ impl Default for Settings {
             version: VERSION,
             lang: Language::default(),
             light: false,
-            font_size: 15,
+            font_size: DEFAULT_FONT_SIZE,
             appearance: Default::default(),
             connections: Default::default(),
             session_sources: Default::default(),
@@ -437,6 +438,10 @@ impl Settings {
             Err(e) if e.kind() == ErrorKind::NotFound => {
                 let mut initial = Self::default();
                 initial.appearance.general.auto_language = true;
+                #[cfg(windows)]
+                {
+                    initial.appearance.general.mono_face = crate::platform::initial_terminal_font();
+                }
                 initial.initialize_prices();
                 return Ok(initial);
             }

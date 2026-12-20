@@ -9,7 +9,7 @@ use alacritty_terminal::{
     sync::FairMutex,
     term::{Config, Osc52, TermMode, search::RegexSearch},
     tty,
-    vte::ansi::Rgb,
+    vte::ansi::{CursorShape, CursorStyle, Rgb},
 };
 use anyhow::{Result, ensure};
 use std::{
@@ -393,6 +393,10 @@ impl Session {
         });
         let listener = Bridge(signals.clone());
         let config = Config {
+            default_cursor_style: CursorStyle {
+                shape: CursorShape::Beam,
+                ..Default::default()
+            },
             scrolling_history: history,
             kitty_keyboard: true,
             osc52: Osc52::Disabled,

@@ -4,7 +4,9 @@ use crate::{
     style::{Theme, logo, row, symbols, text},
     workspace::Workspace,
 };
-use gpui::{Div, FontWeight, Role, Window, WindowControlArea as Area, div, prelude::*, px, rgb};
+use gpui::{
+    Div, FontWeight, Role, Window, WindowControlArea as Area, div, prelude::*, px, rgb, rgba,
+};
 
 const HEIGHT: f32 = if cfg!(target_os = "macos") { 32. } else { 26. };
 const WINDOW_BUTTON_WIDTH: f32 = 40.;
@@ -15,10 +17,12 @@ impl Workspace {
             return div();
         }
 
-        let ink = if window.is_window_active() {
+        let ink = if !window.is_window_active() {
+            p.muted
+        } else if cfg!(target_os = "macos") {
             p.text
         } else {
-            p.muted
+            p.sub
         };
         let (zoom_icon, zoom_label) = if window.is_maximized() {
             (symbols::RESTORE, self.t("还原", "Restore"))
@@ -42,7 +46,7 @@ impl Workspace {
                 .text_color(rgb(ink))
                 .hover(move |style| {
                     if area == Area::Close {
-                        style.bg(rgb(0xc42b1c)).text_color(rgb(0xffffff))
+                        style.bg(rgb(p.red)).text_color(rgb(0xffffff))
                     } else {
                         style.bg(rgb(p.hover)).text_color(rgb(p.text))
                     }
@@ -66,8 +70,11 @@ impl Workspace {
             && self.editor.is_none()
             && self.tree_edit.is_none()
             && self.preedit.is_empty();
+        let highlight = rgba(p.primary << 8 | 0x24);
+        let outline = rgba(p.primary << 8 | 0x61);
         let layout = row()
             .id("customize-layout")
+            .group("customize-layout")
             .role(Role::Button)
             .aria_label(label)
             .aria_expanded(open)
@@ -77,19 +84,33 @@ impl Workspace {
             .h(px(22.))
             .justify_center()
             .rounded(px(5.))
-            .when(open, |button| button.bg(rgb(p.active)))
-            .when(!enabled, |el| el.opacity(0.45))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .bg(rgba(p.raised << 8 | 0x6b))
+            .when(open && enabled, |button| {
+                button.bg(highlight).border_color(outline)
+            })
+            .when(!enabled, |el| el.opacity(0.42))
             .when(enabled, |el| {
                 el.cursor_pointer()
                     .when(self.menu.is_none(), |el| el.tooltip(p.tip(label)))
-                    .hover(move |s| s.bg(rgb(p.hover)))
+                    .hover(move |s| s.bg(highlight).border_color(outline))
                     .active(move |style| style.bg(rgb(p.pressed)))
                     .on_click(cx.listener(move |ui, _, _, cx| {
                         ui.menu = (!open).then(crate::projects::Menu::layout);
                         cx.notify();
                     }))
             })
-            .child(p.symbol(symbols::MORE, 15.));
+            .child(
+                p.status(
+                    symbols::MORE,
+                    15.,
+                    if open && enabled { p.primary } else { p.sub },
+                )
+                .when(enabled, |icon| {
+                    icon.group_hover("customize-layout", move |s| s.text_color(rgb(p.primary)))
+                }),
+            );
         if cfg!(target_os = "macos") {
             // The native traffic lights overlay the left edge of a transparent title bar.
             return row()
@@ -116,23 +137,37 @@ impl Workspace {
                 .child(layout);
         }
         row()
+            .relative()
             .flex_none()
             .w_full()
             .h(px(HEIGHT))
             .bg(rgb(if self.prefs.light { p.panel } else { p.rail }))
             .when(self.prefs.light, |el| {
-                el.border_b_1()
-                    .border_color(rgb(crate::settings::mix(p.panel, p.line, 24)))
+                // 内描边不参与布局，拖动区和系统按钮保留完整的 26 px 命中高度。
+                el.child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .left_0()
+                        .w_full()
+                        .h(px(1.))
+                        .bg(rgba(p.line << 8 | 0x3d)),
+                )
             })
             .child(
                 row()
                     .flex_1()
+                    .min_w_0()
                     .h_full()
                     .window_control_area(Area::Drag)
                     .px(px(10.))
                     .gap(px(8.))
-                    .child(logo(16.))
-                    .child(text("CLI-Manager", 13., p.text).font_weight(FontWeight::SEMIBOLD)),
+                    .child(logo(16.).rounded(px(3.)))
+                    .child(
+                        text("CLI-Manager", 13., p.text)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .truncate(),
+                    ),
             )
             .child(layout)
             .child(control(

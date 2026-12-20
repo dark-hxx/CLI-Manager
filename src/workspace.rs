@@ -1332,7 +1332,7 @@ impl Workspace {
 
     pub fn zoom(&mut self, delta: i8, cx: &mut Context<Self>) {
         self.prefs.font_size = if delta == 0 {
-            15
+            crate::model::DEFAULT_FONT_SIZE
         } else {
             (self.prefs.font_size as i8 + delta).clamp(8, 32) as u8
         };
