@@ -261,6 +261,7 @@ impl Workspace {
             || (!settings.workspans && !self.prefs.workspace_layout.tabs_hidden);
         let terminal = col().flex_1().min_h_0().min_w_0().child(self.pane(tab, cx));
         let content = self.with_agent_pane(id, terminal, width, p, cx);
+        let content = self.drop_area(l.id, content, p, cx);
         let marker = if !settings.markers || !split {
             None
         } else if self.desktop.focus() == Some(id) {

@@ -268,6 +268,7 @@ impl Workspace {
         }
         if name == "escape" && cx.stop_active_drag(window) {
             self.tree_drop = None;
+            self.drop_hint = None;
             cx.stop_propagation();
             cx.notify();
             return;

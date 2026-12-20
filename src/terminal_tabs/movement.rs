@@ -1,5 +1,29 @@
 use super::*;
-use gpui::Pixels;
+use gpui::{Bounds, Pixels, Point};
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct DropTarget {
+    source: u64,
+    pane: u64,
+    edge: Option<Edge>,
+    bounds: Bounds<Pixels>,
+}
+
+fn edge_at(bounds: Bounds<Pixels>, position: Point<Pixels>) -> Option<Edge> {
+    let pos = position - bounds.origin;
+    let x = f32::from(pos.x) / f32::from(bounds.size.width).max(1.) - 0.5;
+    let y = f32::from(pos.y) / f32::from(bounds.size.height).max(1.) - 0.5;
+    if x.abs().max(y.abs()) < 0.08 {
+        return None;
+    }
+    Some(if x.abs() >= y.abs() {
+        if x < 0. { Edge::Left } else { Edge::Right }
+    } else if y < 0. {
+        Edge::Top
+    } else {
+        Edge::Bottom
+    })
+}
 
 impl Workspace {
     pub(crate) fn layout_locked(&mut self, cx: &mut Context<Self>) -> bool {
@@ -65,6 +89,7 @@ impl Workspace {
         x: Pixels,
         cx: &mut Context<Self>,
     ) {
+        self.drop_hint = None;
         if self.layout_locked(cx) {
             return;
         }
@@ -115,5 +140,124 @@ impl Workspace {
             return;
         }
         self.select_tab(src.id, cx);
+    }
+
+    fn valid_drop(&self, src: &TabDrag, pane: u64, edge: Option<Edge>) -> bool {
+        if self.prefs.appearance.splits.locked || self.zoomed_pane.is_some() {
+            return false;
+        }
+        let Some(target) = self.current() else {
+            return false;
+        };
+        if !target.leaves().iter().any(|l| l.id == pane) {
+            return false;
+        }
+        if let Some(group) = src.group {
+            if target.id == group {
+                return false;
+            }
+            return self
+                .desktop
+                .group(src.id)
+                .is_some_and(|w| w.id == group && (edge.is_some() || !w.composite()));
+        }
+        if edge.is_none() {
+            self.desktop.leaf(src.id).is_some_and(|l| l.id != pane)
+        } else {
+            self.desktop.can_split(src.id, pane)
+        }
+    }
+    pub(super) fn drop_area(&self, pane: u64, body: Div, p: Theme, cx: &Context<Self>) -> Div {
+        let hint = self
+            .drop_hint
+            .filter(|h| h.pane == pane && cx.has_active_drag());
+        let target = body
+            .relative()
+            .id(("pane-drop", pane))
+            .on_drag_move(cx.listener(move |ui, e: &DragMoveEvent<TabDrag>, _, cx| {
+                let src = e.drag(cx);
+                let edge = edge_at(e.bounds, e.event.position);
+                let next = if e.bounds.contains(&e.event.position) && ui.valid_drop(src, pane, edge)
+                {
+                    Some(DropTarget {
+                        source: src.id,
+                        pane,
+                        edge,
+                        bounds: e.bounds,
+                    })
+                } else if ui.drop_hint.is_some_and(|h| h.pane == pane) {
+                    None
+                } else {
+                    return;
+                };
+                if ui.drop_hint != next {
+                    ui.drop_hint = next;
+                    cx.notify();
+                }
+            }))
+            .on_drop(cx.listener(move |ui, src: &TabDrag, window, cx| {
+                let Some(h) = ui
+                    .drop_hint
+                    .take()
+                    .filter(|h| h.pane == pane && h.source == src.id)
+                else {
+                    return;
+                };
+                let pt = window.mouse_position();
+                cx.notify();
+                if !h.bounds.contains(&pt)
+                    || edge_at(h.bounds, pt) != h.edge
+                    || !ui.valid_drop(src, pane, h.edge)
+                {
+                    return;
+                }
+                let moved = if let (Some(group), Some(edge)) = (src.group, h.edge) {
+                    ui.desktop.merge_group(group, pane, edge)
+                } else {
+                    ui.desktop.place(src.id, pane, h.edge, None)
+                };
+                if moved {
+                    ui.select_tab(src.id, cx);
+                }
+            }))
+            .when_some(hint, |el, h| {
+                let shade = div()
+                    .absolute()
+                    .bg(gpui::rgba(0x94a3b83d))
+                    .border_1()
+                    .border_color(rgb(p.accent));
+                el.child(match h.edge {
+                    Some(Edge::Left) => shade.left_0().top_0().h_full().w(gpui::relative(0.5)),
+                    Some(Edge::Right) => shade.right_0().top_0().h_full().w(gpui::relative(0.5)),
+                    Some(Edge::Top) => shade.left_0().top_0().w_full().h(gpui::relative(0.5)),
+                    Some(Edge::Bottom) => shade.left_0().bottom_0().w_full().h(gpui::relative(0.5)),
+                    None => shade
+                        .inset_0()
+                        .flex()
+                        .justify_center()
+                        .items_center()
+                        .child(
+                            text(self.t("合并标签", "Move tab here"), 14., p.text)
+                                .bg(rgb(p.panel))
+                                .p(px(8.))
+                                .rounded_md(),
+                        ),
+                })
+            });
+        col().min_h_0().min_w_0().flex_1().child(target)
+    }
+}
+
+#[test]
+fn drop_edges_use_the_target_pane_bounds() {
+    let b = Bounds::new(point(px(120.), px(180.)), gpui::size(px(500.), px(300.)));
+    for (x, y, edge) in [
+        (370., 330., None),
+        (140., 330., Some(Edge::Left)),
+        (600., 330., Some(Edge::Right)),
+        (370., 190., Some(Edge::Top)),
+        (370., 460., Some(Edge::Bottom)),
+    ] {
+        assert_eq!(edge_at(b, point(px(x), px(y))), edge);
     }
 }

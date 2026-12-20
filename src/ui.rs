@@ -675,6 +675,9 @@ impl Render for Workspace {
                             .is_some_and(|l| l.id == *id)
                 })
         });
+        if !cx.has_active_drag() {
+            self.drop_hint = None;
+        }
         self.sync_tab_strips();
         window.set_rem_size(px(16. * f32::from(self.prefs.appearance.general.size) / 13.));
         let p = self.prefs.appearance.theme(self.prefs.light);
