@@ -127,14 +127,12 @@ impl Workspace {
 
     pub(crate) fn with_agent_pane(
         &self,
+        id: u64,
         terminal: Div,
         width: f32,
         p: Theme,
         cx: &Context<Self>,
     ) -> Div {
-        let Some(id) = self.agent_owner() else {
-            return terminal;
-        };
         let Some(pane) = self.agents.panes.get(&id).filter(|w| w.open) else {
             return terminal;
         };
@@ -143,6 +141,7 @@ impl Workspace {
             .flex_1()
             .min_w_0()
             .min_h_0()
+            .overflow_hidden()
             .items_stretch()
             .when(narrow || pane.vertical, |el| el.flex_col())
             .bg(rgb(p.line))

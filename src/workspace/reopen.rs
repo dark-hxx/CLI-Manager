@@ -1,12 +1,21 @@
 //! 只在正常退出时保存仍然打开的标签。不是启动历史，也不重放终端输入。
 use super::*;
+use crate::layout::Desktop;
 #[cfg(target_os = "macos")]
 use crate::platform::recovery::{Handle, directory};
 use crate::provider::platform::{protect, unprotect};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
-use std::{fs, io::Write};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    io::{Read, Write},
+};
+
+const VERSION: u8 = 2;
+const MAX_TABS: usize = 32;
+const MAX_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
 struct SavedTab {
@@ -21,12 +30,20 @@ struct SavedTab {
     source: Option<crate::subagents::Source>,
 }
 
+// v1 的项目布局和选中项目只在读取旧快照时使用。
+#[derive(Deserialize)]
+struct LegacySnapshot {
+    version: u8,
+    tabs: Vec<SavedTab>,
+    layouts: HashMap<u64, crate::model::Layout>,
+    selected: Option<u64>,
+}
+
 #[derive(Serialize, Deserialize)]
 pub(super) struct Snapshot {
     version: u8,
     tabs: Vec<SavedTab>,
-    layouts: HashMap<u64, Layout>,
-    selected: Option<u64>,
+    desktop: Desktop,
     #[cfg(target_os = "macos")]
     #[serde(skip)]
     loaded: Option<Handle>,
@@ -92,7 +109,7 @@ impl SavedTab {
 
 impl Snapshot {
     fn capture(ui: &Workspace) -> Self {
-        let tabs: Vec<_> = ui
+        let tabs = ui
             .tabs
             .iter()
             .filter(|t| t.live())
@@ -118,19 +135,60 @@ impl Snapshot {
                 })
             })
             .collect();
+        Self::for_tabs(tabs, &ui.desktop)
+    }
+
+    fn for_tabs(tabs: Vec<SavedTab>, desktop: &Desktop) -> Self {
         Self {
-            version: 1,
-            layouts: ui
-                .layouts
-                .iter()
-                .filter(|(owner, _)| tabs.iter().any(|t| t.project == **owner))
-                .map(|(&owner, &layout)| (owner, layout))
-                .collect(),
+            version: VERSION,
             tabs,
-            selected: ui.project_id(),
+            desktop: desktop.clone(),
             #[cfg(target_os = "macos")]
             loaded: None,
         }
+    }
+
+    fn validate_tabs(tabs: &[SavedTab]) -> Result<()> {
+        let mut ids = HashSet::new();
+        ensure!(
+            tabs.len() <= MAX_TABS
+                && tabs
+                    .iter()
+                    .all(|t| t.id != 0 && t.project != 0 && ids.insert(t.id)),
+            "Invalid snapshot tabs"
+        );
+        Ok(())
+    }
+
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            self.version == VERSION
+                && !self.tabs.is_empty()
+                && self.desktop.groups.len() <= MAX_TABS,
+            "Invalid snapshot"
+        );
+        Self::validate_tabs(&self.tabs)
+    }
+
+    fn decode(json: &str) -> Result<Self> {
+        ensure!(
+            json.len() <= MAX_BYTES && json.trim_start().starts_with('{'),
+            "Invalid snapshot"
+        );
+        if let Ok(snapshot) = serde_json::from_str::<Self>(json) {
+            snapshot.validate()?;
+            return Ok(snapshot);
+        }
+        let old: LegacySnapshot = serde_json::from_str(json)?;
+        ensure!(
+            old.version == 1 && old.layouts.len() <= MAX_TABS,
+            "Invalid legacy snapshot"
+        );
+        // v1 可能过滤掉全部续聊，仍需让启动流程消费这份空快照。
+        Self::validate_tabs(&old.tabs)?;
+        let pairs: Vec<_> = old.tabs.iter().map(|t| (t.id, t.project)).collect();
+        let desktop = Desktop::from_legacy(&old.layouts, old.selected, &pairs);
+        Ok(Self::for_tabs(old.tabs, &desktop))
     }
 
     fn load(path: &Path) -> Result<Option<Self>> {
@@ -139,36 +197,32 @@ impl Snapshot {
             other => other?,
         };
         ensure!(
-            meta.is_file() && !crate::files::is_link(&meta) && meta.len() <= 2 * 1024 * 1024,
+            meta.is_file() && !crate::files::is_link(&meta) && meta.len() <= MAX_BYTES as u64,
             "Invalid snapshot"
         );
         #[cfg(target_os = "macos")]
-        let snapshot: Self = {
-            use std::io::Read;
-            let mut file = Handle::open(path, false)?;
-            let mut data = Vec::new();
-            let reader: &mut fs::File = &mut file;
-            reader.take(2 * 1024 * 1024 + 1).read_to_end(&mut data)?;
-            ensure!(data.len() <= 2 * 1024 * 1024, "Invalid snapshot");
-            let mut decoded: Self = serde_json::from_str(&unprotect(&data)?)?;
-            decoded.loaded = Some(file);
-            decoded
-        };
+        let mut file = Handle::open(path, false)?;
         #[cfg(not(target_os = "macos"))]
-        let snapshot: Self = serde_json::from_str(&unprotect(&fs::read(path)?)?)?;
-        let mut ids = HashSet::new();
-        ensure!(
-            snapshot.version == 1
-                && snapshot.tabs.len() <= 32
-                && snapshot.tabs.iter().all(|t| ids.insert(t.id)),
-            "Invalid snapshot"
-        );
+        let mut file = fs::File::open(path)?;
+        let reader: &mut fs::File = &mut file;
+        let mut data = Vec::new();
+        reader.take(MAX_BYTES as u64 + 1).read_to_end(&mut data)?;
+        ensure!(data.len() <= MAX_BYTES, "Invalid snapshot");
+        let snapshot = Self::decode(&unprotect(&data)?)?;
+        #[cfg(target_os = "macos")]
+        let snapshot = Self {
+            loaded: Some(file),
+            ..snapshot
+        };
         Ok(Some(snapshot))
     }
 
     fn save(&self, path: &Path) -> Result<()> {
-        let bytes = protect(&serde_json::to_string(self)?)?;
-        ensure!(bytes.len() <= 2 * 1024 * 1024, "Snapshot too large");
+        self.validate()?;
+        let json = serde_json::to_string(self)?;
+        ensure!(json.len() <= MAX_BYTES, "Snapshot too large");
+        let bytes = protect(&json)?;
+        ensure!(bytes.len() <= MAX_BYTES, "Snapshot too large");
         let dir = path
             .parent()
             .ok_or_else(|| anyhow::anyhow!("No snapshot directory"))?;
@@ -212,6 +266,9 @@ impl Snapshot {
         let total = self.tabs.len();
         let mut ids = HashMap::new();
         for saved in self.tabs {
+            if ui.tabs.len() >= MAX_TABS {
+                break;
+            }
             if !saved.matches(&ui.prefs) {
                 continue;
             }
@@ -230,34 +287,23 @@ impl Snapshot {
                 resumed,
                 saved.run_startup,
             );
-            ui.tabs.last_mut().unwrap().title = saved.title;
-            ui.layouts.entry(saved.project).or_default().activate(id);
+            let Some(tab) = ui.tabs.iter_mut().find(|t| t.id == id) else {
+                continue;
+            };
+            tab.title = saved.title;
             ids.insert(saved.id, id);
-            ui.spawn_in_tab(saved.project, tool, id, None, cx);
+            ui.spawn_in_tab(id, None, cx);
         }
-        for (project, mut layout) in self.layouts {
-            let remap = |slot: Option<u64>| slot.and_then(|id| ids.get(&id).copied());
-            layout.left = remap(layout.left);
-            layout.right = remap(layout.right);
-            if layout.left.is_none() {
-                layout.left = layout.right.take()
-            }
-            let owns = |id: &u64| ui.tab(*id).is_some_and(|t| t.project == project);
-            layout.focus = remap(layout.focus)
-                .filter(|id| layout.visible(*id) && owns(id))
-                .or_else(|| layout.left.filter(owns))
-                .or_else(|| layout.right.filter(owns));
-            if layout.focus.is_some() {
-                ui.layouts.insert(project, layout);
-            }
-        }
-        if let Some(project) = self
-            .selected
-            .filter(|id| ui.layouts.contains_key(id))
-            .or_else(|| ui.tabs.first().map(|t| t.project))
-        {
-            ui.prefs.last = Some(project);
-            if let Some(id) = ui.active() {
+        if !ids.is_empty() {
+            let tabs: Vec<_> = ui.tabs.iter().filter(|t| !t.parked).map(|t| t.id).collect();
+            ui.desktop = self.desktop.remap(&ids);
+            ui.desktop
+                .ensure_tabs(&tabs, ui.prefs.appearance.splits.workspans);
+            // 跨项目分屏或部分标签跳过时，项目跟随最终聚焦的会话。
+            if let Some(id) = ui.desktop.focus()
+                && let Some(project) = ui.tab(id).map(|t| t.project)
+            {
+                ui.prefs.last = Some(project);
                 ui.focus_tab(id, cx);
             }
         }
@@ -347,16 +393,16 @@ impl Workspace {
         cx.notify();
     }
     pub(super) fn quit_with_snapshot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !Self::CAN_REOPEN_TABS
-            || self.writer.is_none()
-            || !self.prefs.appearance.general.restore_tabs
-            || !self.tabs.iter().any(Tab::live)
-        {
+        let snapshot = (Self::CAN_REOPEN_TABS
+            && self.writer.is_some()
+            && self.prefs.appearance.general.restore_tabs)
+            .then(|| Snapshot::capture(self))
+            .filter(|s| !s.tabs.is_empty());
+        let Some(snapshot) = snapshot else {
             self.agents.shutdown();
             window.remove_window();
             return;
-        }
-        let snapshot = Snapshot::capture(self);
+        };
         self.restoring = true;
         self.saving_tabs = true;
         let job = cx.background_spawn(async move { snapshot.save(&path()?) });
@@ -432,6 +478,35 @@ mod tests {
         assert!(!saved.matches(&prefs));
     }
 
+    #[test]
+    fn v1_selected_cross_project_split_is_migrated_to_v2() -> Result<()> {
+        // 两个项目可各自保存同一个双槽分屏，焦点取自选中项目。
+        let old = r#"{
+            "version":1, "selected":22,
+            "tabs":[
+                {"id":8,"project":11,"tool":"Cmd","signature":[1]},
+                {"id":4,"project":22,"tool":"Cmd","signature":[2],"run_startup":true}
+            ],
+            "layouts":{
+                "11":{"vertical":true,"left":8,"right":4,"focus":8,"split_percent":35},
+                "22":{"vertical":true,"left":8,"right":4,"focus":4,"split_percent":35}
+            }
+        }"#;
+        let saved = Snapshot::decode(old)?;
+        assert!(!saved.tabs[0].run_startup);
+        assert!(saved.tabs[1].run_startup);
+        assert_eq!(saved.desktop.tabs(), [8, 4]);
+        assert_eq!(saved.desktop.focus(), Some(4));
+        assert!(saved.desktop.current().unwrap().split());
+        let v2 = serde_json::to_value(&saved)?;
+        assert_eq!(v2["version"], 2);
+        assert!(v2.get("layouts").is_none() && v2.get("selected").is_none());
+        let restored = Snapshot::decode(&v2.to_string())?;
+        assert_eq!(restored.desktop.focus(), Some(4));
+        assert_eq!(restored.desktop.tabs(), [8, 4]);
+        Ok(())
+    }
+
     #[cfg(any(windows, target_os = "macos"))]
     #[cfg_attr(target_os = "macos", ignore = "requires an isolated test Keychain")]
     #[test]
@@ -441,26 +516,23 @@ mod tests {
         assert!(Snapshot::load(&file)?.is_none());
         let mut prefs = Settings::default();
         let project = prefs.select(tmp.path().to_owned());
-        let mut snapshot = Snapshot {
-            version: 1,
-            selected: Some(project),
-            tabs: vec![tab(&prefs, project)],
-            #[cfg(target_os = "macos")]
-            loaded: None,
-            layouts: HashMap::from([(
-                project,
-                Layout {
-                    left: Some(4),
-                    focus: Some(4),
-                    ..Default::default()
-                },
-            )]),
-        };
+        let old = serde_json::json!({
+            "version": 1, "selected": project, "tabs": [tab(&prefs, project)],
+            "layouts": {(project.to_string()): {"vertical":false, "left":4, "focus":4}}
+        });
+        fs::write(&file, protect(&old.to_string())?)?;
+        let legacy = Snapshot::load(&file)?.unwrap();
+        assert!(legacy.tabs[0].matches(&prefs));
+        assert_eq!(legacy.desktop.focus(), Some(4));
+        legacy.consume(&file)?;
+        assert!(Snapshot::load(&file)?.is_none());
+
+        let mut snapshot = Snapshot::for_tabs(vec![tab(&prefs, project)], &legacy.desktop);
         snapshot.save(&file)?;
         assert!(!String::from_utf8_lossy(&fs::read(&file)?).contains("private terminal title"));
         let restored = Snapshot::load(&file)?.unwrap();
         assert!(restored.tabs[0].matches(&prefs));
-        assert_eq!(restored.layouts[&project].focus, Some(4));
+        assert_eq!(restored.desktop.focus(), Some(4));
         restored.consume(&file)?;
         assert!(Snapshot::load(&file)?.is_none());
         assert!(restored.consume(&file).is_err());
@@ -476,11 +548,13 @@ mod tests {
             fs::remove_file(&file)?;
         }
         snapshot.tabs.push(tab(&prefs, project));
-        snapshot.save(&file)?;
+        assert!(snapshot.save(&file).is_err());
+        assert!(!file.exists());
+        fs::write(&file, protect(&serde_json::to_string(&snapshot)?)?)?;
         assert!(Snapshot::load(&file).is_err());
         fs::write(&file, b"corrupt")?;
         assert!(Snapshot::load(&file).is_err());
-        fs::File::create(&file)?.set_len(2 * 1024 * 1024 + 1)?;
+        fs::File::create(&file)?.set_len(MAX_BYTES as u64 + 1)?;
         assert!(Snapshot::load(&file).is_err());
         Ok(())
     }

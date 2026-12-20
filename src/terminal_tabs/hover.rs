@@ -6,6 +6,7 @@ use std::time::Duration;
 #[derive(Default)]
 pub(crate) struct Hover {
     target: Option<u64>,
+    top: bool,
     shown: bool,
     over_card: bool,
     timer: Option<Task<()>>,
@@ -21,12 +22,22 @@ fn preview_id(id: &str) -> String {
 }
 
 impl Workspace {
-    pub(super) fn hover_tab(&mut self, id: u64, inside: bool, card: bool, cx: &mut Context<Self>) {
+    pub(super) fn hover_tab(
+        &mut self,
+        id: u64,
+        inside: bool,
+        card: bool,
+        top: bool,
+        cx: &mut Context<Self>,
+    ) {
         if inside {
             if self.menu.is_some() || self.confirm.is_some() || cx.has_active_drag() {
                 return;
             }
-            if self.tab_hover.target == Some(id) && self.tab_hover.shown {
+            if self.tab_hover.target == Some(id)
+                && self.tab_hover.top == top
+                && self.tab_hover.shown
+            {
                 self.tab_hover.over_card = card;
                 self.tab_hover.timer = None;
                 return;
@@ -36,10 +47,14 @@ impl Workspace {
             }
             self.tab_hover = Hover {
                 target: Some(id),
+                top,
                 ..Default::default()
             };
             cx.notify();
-        } else if self.tab_hover.target != Some(id) || self.tab_hover.over_card != card {
+        } else if self.tab_hover.target != Some(id)
+            || self.tab_hover.top != top
+            || self.tab_hover.over_card != card
+        {
             return;
         }
         self.tab_hover.timer = Some(cx.spawn(async move |this, cx| {
@@ -59,10 +74,10 @@ impl Workspace {
     }
 
     pub(crate) fn tab_hover_card(&self, cx: &Context<Self>) -> Option<gpui::AnyElement> {
-        let layout = self.prefs.workspace_layout;
+        let top = self.tab_hover.top;
         if !self.tab_hover.shown
             || self.page != Page::Desk
-            || layout.tabs_hidden
+            || (top && self.prefs.workspace_layout.tabs_hidden)
             || !self.prefs.appearance.terminal.tab_hover
             || self.tree_edit.is_some()
             || self.editor.is_some()
@@ -74,19 +89,15 @@ impl Workspace {
             return None;
         }
         let id = self.tab_hover.target?;
-        let (index, tab) = self
-            .tabs
-            .iter()
-            .filter(|t| !t.parked)
-            .enumerate()
-            .find(|(_, t)| t.id == id)?;
-        let rect = self.tab_scroll.bounds_for_item(index)?;
-        let x = rect.left() + self.tab_scroll.offset().x;
-        let strip = self.tab_scroll.bounds();
+        let tab = self.tab(id)?;
+        let (handle, index, bottom) = self.strip_position(id, top)?;
+        let rect = handle.bounds_for_item(index)?;
+        let x = rect.left() + handle.offset().x;
+        let strip = handle.bounds();
         if x >= strip.right() || x + rect.size.width <= strip.left() {
             return None;
         }
-        let (corner, y) = if layout.tabs_bottom {
+        let (corner, y) = if bottom {
             (Anchor::BottomLeft, rect.top() - px(6.))
         } else {
             (Anchor::TopLeft, rect.bottom() + px(6.))
@@ -164,7 +175,9 @@ impl Workspace {
             .border_color(rgb(mix(bg, fg, 17)))
             .rounded(px(10.))
             .shadow_lg()
-            .on_hover(cx.listener(move |ui, inside, _, cx| ui.hover_tab(id, *inside, true, cx)))
+            .on_hover(
+                cx.listener(move |ui, inside, _, cx| ui.hover_tab(id, *inside, true, top, cx)),
+            )
             .child(
                 text(self.tab_title(tab), 13., fg)
                     .font_weight(FontWeight::SEMIBOLD)

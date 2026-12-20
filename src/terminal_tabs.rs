@@ -3,7 +3,9 @@ mod close;
 mod hover;
 pub(crate) use hover::Hover;
 mod menu;
+mod movement;
 mod panes;
+use crate::layout::{Edge, PaneLeaf, PaneNode, Workspan};
 pub(crate) use menu::TabMenu;
 
 use crate::{
@@ -70,6 +72,7 @@ fn tab_colors(theme: Theme, active: bool) -> (u32, u32, u32) {
 #[derive(Clone)]
 struct TabDrag {
     id: u64,
+    group: Option<u64>,
     name: String,
     theme: Theme,
 }
@@ -94,13 +97,6 @@ impl Render for TabDrag {
     }
 }
 
-fn move_tab<T>(tabs: &mut Vec<T>, source: usize, target: usize) {
-    if source != target && source < tabs.len() && target < tabs.len() {
-        let item = tabs.remove(source);
-        tabs.insert(target, item);
-    }
-}
-
 impl Workspace {
     pub(crate) fn tab_title(&self, tab: &Tab) -> String {
         tab.title
@@ -110,18 +106,25 @@ impl Workspace {
     }
 
     pub(crate) fn select_tab(&mut self, id: u64, cx: &mut Context<Self>) {
-        let Some(project) = self.tab(id).map(|t| t.project) else {
-            return;
-        };
-        if self.project_id() != Some(project) {
-            self.choose(project, cx);
-        }
+        // 布局操作可能已经更新了焦点，不能把旧窗格的输入法预编辑和选区拖动带过去。
+        self.preedit.clear();
+        self.selecting = None;
+        self.cursor = None;
         self.focus_tab(id, cx);
     }
 
-    fn tab_chip(&self, tab: &Tab, p: Theme, cx: &Context<Self>) -> gpui::AnyElement {
+    fn tab_chip(&self, tab: &Tab, top: bool, p: Theme, cx: &Context<Self>) -> gpui::AnyElement {
         let id = tab.id;
-        if let Some(edit) = self.tree_edit.as_ref().filter(|edit| edit.tab == Some(id)) {
+        let workspan = self.desktop.group(id);
+        let group = workspan
+            .filter(|w| top && (w.composite() || !w.name.is_empty()))
+            .map(|w| w.id);
+        let renaming = !top || !workspan.is_some_and(|g| g.composite());
+        if let Some(edit) = self
+            .tree_edit
+            .as_ref()
+            .filter(|edit| renaming && edit.tab == Some(id))
+        {
             return row()
                 .id(("tab-name", id))
                 .flex_none()
@@ -138,8 +141,16 @@ impl Workspace {
                 }))
                 .into_any_element();
         }
-        let title = self.tab_title(tab);
-        let active = self.current().and_then(|l| l.focus) == Some(id);
+        let title = if top && group.is_some() {
+            workspan.unwrap().title()
+        } else {
+            self.tab_title(tab)
+        };
+        let active = if top {
+            self.desktop.focus() == Some(id)
+        } else {
+            self.desktop.leaf(id).is_some_and(|l| l.active == id)
+        };
         let (fill, border, hover) = tab_colors(p, active);
         let bg = p.bg;
         let fg = p.text;
@@ -152,9 +163,9 @@ impl Workspace {
         } else {
             match hook {
                 Some(Event::Running) => 0x8b5cf6,
-                Some(Event::Waiting) => 0xff9e64,
-                Some(Event::Finished) => 0x8fbf7f,
-                Some(Event::Failure) => 0xf7768e,
+                Some(Event::Waiting) => self.prefs.appearance.splits.attention_color,
+                Some(Event::Finished) => self.prefs.appearance.splits.done_color,
+                Some(Event::Failure) => self.prefs.appearance.splits.failed_color,
                 Some(Event::Interrupted | Event::SessionStart) => 0x565f89,
                 _ if tab.unread => p.green,
                 _ => p.accent,
@@ -188,15 +199,16 @@ impl Workspace {
         let ink = if active { fg } else { mix(bg, fg, 78) };
         let drag = TabDrag {
             id,
+            group: top.then(|| workspan.map(|w| w.id)).flatten(),
             name: title.clone(),
             theme: p,
         };
         row()
-            .id(("tab", id))
+            .id((if top { "workspan-tab" } else { "pane-tab" }, id))
             .group("terminal-tab")
             .when(self.prefs.appearance.terminal.tab_hover, |el| {
                 el.on_hover(
-                    cx.listener(move |ui, inside, _, cx| ui.hover_tab(id, *inside, false, cx)),
+                    cx.listener(move |ui, inside, _, cx| ui.hover_tab(id, *inside, false, top, cx)),
                 )
             })
             .flex_none()
@@ -243,7 +255,11 @@ impl Workspace {
                     .hover(move |s| s.bg(rgb(mix(bg, fg, 20))))
                     .child(p.status(symbols::X, 13., mix(bg, fg, 65)))
                     .when(self.menu.is_none(), |el| {
-                        el.tooltip(p.tip(self.t("关闭会话", "Close session")))
+                        el.tooltip(p.tip(if top && workspan.is_some_and(Workspan::composite) {
+                            self.t("关闭工作区内全部终端", "Close entire workspan")
+                        } else {
+                            self.t("关闭会话", "Close session")
+                        }))
                     })
                     .on_hover(cx.listener(move |ui, inside, _, cx| {
                         if *inside {
@@ -254,45 +270,42 @@ impl Workspace {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |ui, _, _, cx| {
                         cx.stop_propagation();
-                        ui.request_close(id, cx)
+                        ui.close_strip_item(id, top, cx)
                     })),
             )
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |ui, e: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
-                    ui.open_tab_menu(id, e.position, cx);
+                    ui.open_strip_menu(id, top, e.position, cx);
                 }),
             )
             .on_mouse_down(
                 MouseButton::Middle,
                 cx.listener(move |ui, _, _, cx| {
                     cx.stop_propagation();
-                    ui.request_close(id, cx);
+                    ui.close_strip_item(id, top, cx);
                 }),
             )
             .on_click(cx.listener(move |ui, e: &ClickEvent, _, cx| {
                 ui.tab_hover = Default::default();
                 ui.select_tab(id, cx);
                 if e.click_count() == 2
+                    && group.is_none()
                     && let Some(tab) = ui.tab(id)
                 {
                     ui.rename_tab(id, ui.tab_title(tab), cx);
                 }
             }))
-            .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
-            .drag_over::<TabDrag>(move |s, _, _, _| s.border_color(rgb(p.blue)).bg(rgb(p.active)))
-            .on_drop(cx.listener(move |ui, source: &TabDrag, _, cx| {
-                if let (Some(a), Some(b)) = (
-                    ui.tabs.iter().position(|t| t.id == source.id),
-                    ui.tabs.iter().position(|t| t.id == id),
-                ) {
-                    move_tab(&mut ui.tabs, a, b);
-                    let visible = ui.tabs[..b].iter().filter(|tab| !tab.parked).count();
-                    ui.tab_scroll.scroll_to_item(visible);
-                    cx.notify();
-                }
-            }))
+            .when(!self.prefs.appearance.splits.locked, |el| {
+                el.on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
+                    .drag_over::<TabDrag>(move |s, _, _, _| {
+                        s.border_color(rgb(p.blue)).bg(rgb(p.active))
+                    })
+                    .on_drop(cx.listener(move |ui, source: &TabDrag, window, cx| {
+                        ui.drop_on_tab(source, id, top, window.mouse_position().x, cx);
+                    }))
+            })
             .into_any_element()
     }
 
@@ -307,12 +320,7 @@ impl Workspace {
         let overflow = self.tab_overflow;
         let workspace = cx.weak_entity();
         let scroll = self.tab_scroll.clone();
-        let last_index = self
-            .tabs
-            .iter()
-            .filter(|tab| !tab.parked)
-            .count()
-            .saturating_sub(1);
+        let last_index = self.desktop.groups.len().saturating_sub(1);
         let bar = row()
             .id("tabs")
             .h_full()
@@ -352,10 +360,11 @@ impl Workspace {
                 }),
             )
             .children(
-                self.tabs
+                self.desktop
+                    .groups
                     .iter()
-                    .filter(|t| !t.parked)
-                    .map(|t| self.tab_chip(t, p, cx)),
+                    .filter_map(|w| self.tab(w.focus?))
+                    .map(|t| self.tab_chip(t, true, p, cx)),
             );
         let page = |back: bool, enabled: bool| {
             let (id, glyph, tip) = if back {
@@ -422,12 +431,8 @@ impl Workspace {
             } else {
                 sheen(mix(bg, fg, 12), mix(bg, 0, 12))
             })
-            .when(self.prefs.workspace_layout.tabs_bottom, |el| {
-                el.border_t_1()
-            })
-            .when(!self.prefs.workspace_layout.tabs_bottom, |el| {
-                el.border_b_1()
-            })
+            .when(self.tabs_bottom(), |el| el.border_t_1())
+            .when(!self.tabs_bottom(), |el| el.border_b_1())
             .border_color(rgb(if light { p.line } else { mix(bg, 0, 28) }))
             .when(hidden, |el| el.child(self.reveal_sidebar(p, cx)))
             .when_some(overflow, |el, state| el.child(page(true, state.back)))
@@ -450,15 +455,21 @@ impl Workspace {
             })
     }
 
-    fn reveal_focused_tab(&self) {
-        if let Some(id) = self.current().and_then(|layout| layout.focus)
-            && let Some(index) = self
-                .tabs
-                .iter()
-                .filter(|tab| !tab.parked)
-                .position(|tab| tab.id == id)
+    pub(crate) fn reveal_focused_tab(&self) {
+        if let Some(idx) = self
+            .desktop
+            .groups
+            .iter()
+            .position(|w| Some(w.id) == self.desktop.selected)
         {
-            self.tab_scroll.scroll_to_item(index);
+            self.tab_scroll.scroll_to_item(idx);
+        }
+        if let Some(tab) = self.desktop.focus()
+            && let Some(leaf) = self.desktop.leaf(tab)
+            && let Some(scroll) = self.strips.get(&leaf.id)
+            && let Some(i) = leaf.tabs.iter().position(|&v| v == tab)
+        {
+            scroll.scroll_to_item(i);
         }
     }
 }
@@ -485,14 +496,4 @@ fn active_tab_follows_terminal_tone_not_application_tone() {
         assert_eq!(selected == palette.bg, light);
         assert!(crate::settings::contrast_ratio(selected, palette.text) > 4.5);
     }
-}
-
-#[test]
-fn drag_reorders_tabs_without_changing_their_ids() {
-    let mut ids = vec![11, 22, 33, 44];
-    move_tab(&mut ids, 0, 2);
-    assert_eq!(ids, [22, 33, 11, 44]);
-    move_tab(&mut ids, 2, 0);
-    move_tab(&mut ids, 4, 3);
-    assert_eq!(ids, [11, 22, 33, 44]);
 }

@@ -178,9 +178,8 @@ impl Workspace {
             )
     }
 
-    pub(crate) fn pane(&self, tab: &Tab, split: bool, cx: &Context<Self>) -> Stateful<Div> {
+    pub(crate) fn pane(&self, tab: &Tab, cx: &Context<Self>) -> Stateful<Div> {
         let id = tab.id;
-        let active = self.current().and_then(|layout| layout.focus) == Some(id);
         let p = self.terminal_theme();
         let live = tab.live();
         let show_grid = matches!(tab.process, Process::Open(_));
@@ -211,7 +210,6 @@ impl Workspace {
             .flex_1()
             .overflow_hidden()
             .bg(rgb(p.bg))
-            .when(split, |el| el.child(self.pane_header(tab, active, p, cx)))
             .when(show_grid, |el| {
                 el.child(
                     div()
@@ -265,14 +263,17 @@ impl Workspace {
             .tree_edit
             .as_ref()
             .is_some_and(|edit| edit.tab.is_some());
-        let show_tabs = self.tabs.iter().any(|t| !t.parked)
+        let show_tabs = !self.desktop.groups.is_empty()
+            && (self.prefs.appearance.splits.workspans
+                || self.find.is_some()
+                || self.current().is_none())
             && (!placement.tabs_hidden || self.find.is_some() || renaming);
         let desk = col()
             .flex_1()
             .min_h_0()
-            .when(placement.tabs_bottom, |el| el.flex_col_reverse())
+            .when(self.tabs_bottom(), |el| el.flex_col_reverse())
             .when(show_tabs, |el| el.child(self.tabs_bar(hidden, width, cx)));
-        let Some(layout) = self.current().filter(|l| l.left.is_some()) else {
+        let Some(layout) = self.current() else {
             let welcome = self.welcome(p, hidden, cx);
             let terminal = self.terminal_theme();
             return desk.child(welcome.when(hidden && !show_tabs, |el| {
@@ -287,8 +288,13 @@ impl Workspace {
                 )
             }));
         };
-        let content = self.terminal_panes(layout, self.terminal_theme(), cx);
-        desk.child(self.with_agent_pane(content, width, p, cx))
+        desk.child(self.terminal_panes(
+            layout,
+            width,
+            hidden && !show_tabs,
+            self.terminal_theme(),
+            cx,
+        ))
     }
 
     fn recent(&self, p: Theme, cx: &Context<Self>) -> Div {
@@ -661,10 +667,15 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.zoomed_pane = self.zoomed_pane.filter(|id| {
             self.page == Page::Desk
-                && self
-                    .current()
-                    .is_some_and(|layout| layout.right.is_some() && layout.focus == Some(*id))
+                && self.current().is_some_and(|layout| {
+                    layout.split()
+                        && layout
+                            .focus
+                            .and_then(|t| layout.root.leaf(t))
+                            .is_some_and(|l| l.id == *id)
+                })
         });
+        self.sync_tab_strips();
         window.set_rem_size(px(16. * f32::from(self.prefs.appearance.general.size) / 13.));
         let p = self.prefs.appearance.theme(self.prefs.light);
         let root = col()

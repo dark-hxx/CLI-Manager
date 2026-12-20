@@ -274,6 +274,9 @@ impl Workspace {
                 self.launch_project(cx);
             }
             Action::Down | Action::Right => {
+                if self.layout_locked(cx) {
+                    return;
+                }
                 let anchor = self.current().and_then(|g| g.focus);
                 let before = self.tabs.len();
                 self.choose(id, cx);

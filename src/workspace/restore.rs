@@ -98,7 +98,8 @@ impl Workspace {
         self.prefs = replacement;
         self.resolve_appearance();
         self.selected.clear();
-        self.layouts.clear();
+        self.desktop = Default::default();
+        self.strips.clear();
         // 已清除编辑和输入状态；主机字体列表和系统配色不能跟着工作区重置。
         let controls = std::mem::take(&mut self.preferences.controls);
         self.preferences = Default::default();

@@ -24,25 +24,10 @@ impl Workspace {
         };
         tab.parked = true;
         self.reset_input();
-        for (&owner, layout) in &mut self.layouts {
-            if !layout.visible(id) {
-                continue;
-            }
-            let fallback = self
-                .tabs
-                .iter()
-                .rev()
-                .find(|t| t.project == owner && !t.parked)
-                .map(|t| t.id);
-            layout.remove(id, fallback);
-            if layout.focus.is_some_and(|other| {
-                self.tabs
-                    .iter()
-                    .any(|t| t.id == other && t.project != owner)
-            }) {
-                layout.focus = fallback;
-                layout.collapse();
-            }
+        let active = self.desktop.focus() == Some(id);
+        self.desktop.remove(id);
+        if active && let Some(next) = self.desktop.focus() {
+            self.select_tab(next, cx);
         }
         cx.notify();
     }

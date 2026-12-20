@@ -23,6 +23,15 @@ impl Workspace {
     }
 
     pub(super) fn request_tab_close(&mut self, anchor: u64, ids: Vec<u64>, cx: &mut Context<Self>) {
+        self.request_strip_close(anchor, ids, false, cx);
+    }
+    pub(super) fn request_strip_close(
+        &mut self,
+        anchor: u64,
+        ids: Vec<u64>,
+        top: bool,
+        cx: &mut Context<Self>,
+    ) {
         if ids.is_empty() || self.tab(anchor).is_none() {
             return;
         }
@@ -35,6 +44,7 @@ impl Workspace {
         if let Some(menu) = &mut self.menu {
             menu.tab = Some(TabMenu::Close {
                 anchor,
+                top,
                 ids,
                 opened: Instant::now(),
             });
@@ -57,27 +67,23 @@ impl Workspace {
 
     pub(super) fn close_bubble(
         &self,
-        id: u64,
+        target: (u64, bool, usize),
         opened: Instant,
         viewport: Size<Pixels>,
         p: Theme,
         cx: &Context<Self>,
     ) -> gpui::AnyElement {
-        let layout = self.prefs.workspace_layout;
+        let (id, top, count) = target;
         let (corner, at) = self
-            .tabs
-            .iter()
-            .filter(|tab| !tab.parked)
-            .position(|tab| tab.id == id)
-            .filter(|_| !layout.tabs_hidden)
-            .and_then(|i| self.tab_scroll.bounds_for_item(i))
-            .map(|tab| {
-                close_anchor(
-                    self.tab_scroll.bounds(),
+            .strip_position(id, top)
+            .and_then(|(handle, index, bottom)| {
+                let tab = handle.bounds_for_item(index)?;
+                Some(close_anchor(
+                    handle.bounds(),
                     tab,
-                    self.tab_scroll.offset().x,
-                    layout.tabs_bottom,
-                )
+                    handle.offset().x,
+                    bottom,
+                ))
             })
             .unwrap_or((Anchor::TopRight, point(viewport.width - px(72.), px(56.))));
         let cancel = self.t("取消关闭终端", "Cancel closing terminal");
@@ -125,7 +131,18 @@ impl Workspace {
                     .cursor_pointer()
                     .hover(|s| s.opacity(0.88))
                     .child(icon(CHECK, 12., 0xffffff))
-                    .child(text(self.t("关闭", "Close"), 11., 0xffffff).whitespace_nowrap())
+                    .child(
+                        text(
+                            if count > 1 {
+                                format!("{} ({count})", self.t("关闭", "Close"))
+                            } else {
+                                self.t("关闭", "Close").to_owned()
+                            },
+                            11.,
+                            0xffffff,
+                        )
+                        .whitespace_nowrap(),
+                    )
                     .on_click(cx.listener(|ui, _, _, cx| ui.answer_tab_close(true, cx))),
             );
         deferred(

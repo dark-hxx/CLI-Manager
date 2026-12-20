@@ -3,6 +3,7 @@ mod fields;
 mod palette;
 mod preview;
 mod shells;
+mod splits;
 
 use super::{Appearance, Section};
 use crate::{
@@ -16,6 +17,7 @@ use gpui::{Div, FontWeight, div, prelude::*, px, rgb};
 pub(crate) use palette::TerminalPalette;
 use palette::{Group, PRESETS, Preset};
 use serde::{Deserialize, Serialize};
+pub(crate) use splits::SplitSettings;
 use std::sync::Arc;
 
 pub(super) fn preview_presets() -> impl Iterator<Item = (&'static str, TerminalPalette)> {
