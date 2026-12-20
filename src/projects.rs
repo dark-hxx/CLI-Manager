@@ -274,8 +274,17 @@ impl Workspace {
                 self.launch_project(cx);
             }
             Action::Down | Action::Right => {
+                let anchor = self.current().and_then(|g| g.focus);
+                let before = self.tabs.len();
                 self.choose(id, cx);
-                self.split_toward(matches!(action, Action::Down), cx);
+                self.launch_project(cx);
+                if let Some(anchor) = anchor {
+                    if let Some(tab) = self.tabs.get(before) {
+                        self.pair_tabs(anchor, tab.id, matches!(action, Action::Down), cx);
+                    } else {
+                        self.select_tab(anchor, cx);
+                    }
+                }
             }
             _ => {}
         }
