@@ -836,7 +836,7 @@ impl Workspace {
         } else {
             self.focus_tab(id, cx);
         }
-        self.spawn_in_tab(id, resume, cx);
+        self.spawn_in_tab(id, resume, false, cx);
     }
 
     fn insert_tab(
@@ -907,13 +907,14 @@ impl Workspace {
             self.choose(project, cx);
         }
         self.focus_tab(id, cx);
-        self.spawn_in_tab(id, None, cx);
+        self.spawn_in_tab(id, None, false, cx);
     }
 
     fn spawn_in_tab(
         &mut self,
         id: u64,
         resume: Option<crate::session_history::Resume>,
+        restoring: bool,
         cx: &mut Context<Self>,
     ) {
         let Some((project, tool)) = self.tab(id).map(|t| (t.project, t.tool)) else {
@@ -1063,7 +1064,25 @@ impl Workspace {
                                 lang.t("无法启动，请检查目录和程序", "Check folder and executable")
                             };
                             let message = format!("{hint}: {err}");
-                            tab.process = Process::Failed(message);
+                            if restoring {
+                                // 只有快照启动失败才摘除标签。手动启动保留失败界面供重试。
+                                let focused = ui.desktop.focus() == Some(id);
+                                ui.desktop.remove(id);
+                                ui.tabs.remove(index);
+                                if focused && let Some(next) = ui.desktop.focus() {
+                                    if ui.page == Page::Desk
+                                        && ui.confirm.is_none()
+                                        && ui.editor.is_none()
+                                    {
+                                        ui.select_tab(next, cx);
+                                    } else {
+                                        ui.prefs.last = ui.tab(next).map(|t| t.project);
+                                    }
+                                }
+                                ui.show(message, cx);
+                            } else {
+                                tab.process = Process::Failed(message);
+                            }
                             ui.hook_event(tool, crate::settings::Event::Failed, cx);
                             None
                         }

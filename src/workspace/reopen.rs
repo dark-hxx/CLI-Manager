@@ -18,6 +18,7 @@ const MAX_TABS: usize = 32;
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SavedTab {
     id: u64,
     project: u64,
@@ -32,6 +33,7 @@ struct SavedTab {
 
 // v1 的项目布局和选中项目只在读取旧快照时使用。
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct LegacySnapshot {
     version: u8,
     tabs: Vec<SavedTab>,
@@ -40,6 +42,7 @@ struct LegacySnapshot {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Snapshot {
     version: u8,
     tabs: Vec<SavedTab>,
@@ -112,7 +115,7 @@ impl Snapshot {
         let tabs = ui
             .tabs
             .iter()
-            .filter(|t| t.live())
+            .filter(|t| t.live() && !t.signature.is_empty())
             .filter_map(|tab| {
                 let source = ui
                     .agents
@@ -139,10 +142,12 @@ impl Snapshot {
     }
 
     fn for_tabs(tabs: Vec<SavedTab>, desktop: &Desktop) -> Self {
+        // 布局也只保留本次可重开的会话，不能留下已退出或未保存的标签引用。
+        let ids = tabs.iter().map(|tab| (tab.id, tab.id)).collect();
         Self {
             version: VERSION,
             tabs,
-            desktop: desktop.clone(),
+            desktop: desktop.remap(&ids),
             #[cfg(target_os = "macos")]
             loaded: None,
         }
@@ -292,7 +297,7 @@ impl Snapshot {
             };
             tab.title = saved.title;
             ids.insert(saved.id, id);
-            ui.spawn_in_tab(id, None, cx);
+            ui.spawn_in_tab(id, None, true, cx);
         }
         if !ids.is_empty() {
             let tabs: Vec<_> = ui.tabs.iter().filter(|t| !t.parked).map(|t| t.id).collect();
@@ -504,6 +509,74 @@ mod tests {
         let restored = Snapshot::decode(&v2.to_string())?;
         assert_eq!(restored.desktop.focus(), Some(4));
         assert_eq!(restored.desktop.tabs(), [8, 4]);
+        Ok(())
+    }
+
+    #[test]
+    fn v2_filters_unsaved_tabs_and_remaps_only_reopened_ids() -> Result<()> {
+        let mut prefs = Settings::default();
+        let tmp = tempfile::tempdir()?;
+        let project = prefs.select(tmp.path().to_owned());
+        let mut other = tab(&prefs, project);
+        other.id = 9;
+        let mut desktop = Desktop::default();
+        desktop.ensure_tabs(&[4, 6, 9], true);
+        desktop.groups[0].name = "工作区".into();
+        assert!(desktop.activate(4));
+        let saved = Snapshot::for_tabs(vec![tab(&prefs, project), other], &desktop);
+        let restored = Snapshot::decode(&serde_json::to_string(&saved)?)?;
+        assert_eq!(restored.desktop.tabs(), [4, 9]);
+        assert_eq!(restored.desktop.groups[0].name, "工作区");
+        assert_eq!(restored.desktop.focus(), Some(4));
+        assert_eq!(desktop.tabs(), [4, 6, 9]);
+
+        // 旧 4 已跳过，新 4 属于原 9。未分配的 5 不能抢走焦点。
+        let mut desktop = restored.desktop.remap(&HashMap::from([(9, 4)]));
+        desktop.ensure_tabs(&[4, 5], false);
+        assert_eq!(desktop.groups.len(), 1);
+        assert!(desktop.groups[0].name.is_empty());
+        assert_eq!(desktop.tabs(), [4, 5]);
+        assert_eq!(desktop.focus(), Some(4));
+        Ok(())
+    }
+
+    #[test]
+    fn versions_require_their_own_layout_and_bounded_unique_tabs() -> Result<()> {
+        use serde_json::json;
+        let tabs: Vec<_> = (1..=MAX_TABS)
+            .map(|id| json!({"id": id, "project": 1, "tool": "Cmd", "signature": [1]}))
+            .collect();
+        let v1 = json!({"version":1, "tabs":tabs, "layouts":{}});
+        let v2 = json!({"version":2, "tabs":tabs, "desktop":Desktop::default()});
+        for valid in [&v1, &v2] {
+            assert_eq!(Snapshot::decode(&valid.to_string())?.tabs.len(), MAX_TABS);
+            let mut invalid = valid.clone();
+            for version in [0, 1, 2, 3] {
+                invalid["version"] = json!(version);
+                if invalid["version"] != valid["version"] {
+                    assert!(Snapshot::decode(&invalid.to_string()).is_err());
+                }
+            }
+            let mut invalid = valid.clone();
+            invalid["tabs"][0]["id"] = json!(0);
+            assert!(Snapshot::decode(&invalid.to_string()).is_err());
+            invalid["tabs"][0]["id"] = json!(2);
+            assert!(Snapshot::decode(&invalid.to_string()).is_err());
+            invalid["tabs"] = json!(tabs);
+            invalid["tabs"].as_array_mut().unwrap().push(json!({
+                "id": MAX_TABS + 1, "project": 1, "tool": "Cmd", "signature": [1]
+            }));
+            assert!(Snapshot::decode(&invalid.to_string()).is_err());
+        }
+        let mut mixed = v2;
+        mixed["layouts"] = json!({});
+        assert!(Snapshot::decode(&mixed.to_string()).is_err());
+        assert!(Snapshot::decode(r#"{"version":2,"tabs":[],"desktop":{"groups":[]}}"#).is_err());
+        assert!(
+            Snapshot::decode(r#"{"version":1,"tabs":[],"layouts":{}}"#)?
+                .tabs
+                .is_empty()
+        );
         Ok(())
     }
 
