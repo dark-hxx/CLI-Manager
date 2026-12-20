@@ -162,7 +162,7 @@ impl Workspace {
                 push(
                     Merge(id),
                     GRID,
-                    self.t("合并分屏", "Unsplit"),
+                    self.prefs.appearance.splits.unsplit_label(self.lang()),
                     self.shortcut_label("d"),
                 );
             }

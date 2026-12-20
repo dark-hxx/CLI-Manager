@@ -382,11 +382,7 @@ impl Workspace {
                 entries.push(
                     Entry::new(Swap, t("交换窗格", "Swap panes"), TRANSFER).enabled(unlocked),
                 );
-                let label = if self.prefs.appearance.splits.close_on_unsplit {
-                    t("关闭当前窗格", "Close current pane")
-                } else {
-                    t("合并分屏", "Merge pane")
-                };
+                let label = self.prefs.appearance.splits.unsplit_label(self.lang());
                 entries.push(Entry::new(Unsplit, label, GRID).enabled(unlocked));
                 if !composite {
                     for (i, leaf) in w.leaves().into_iter().enumerate() {

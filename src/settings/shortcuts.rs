@@ -36,11 +36,7 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("bottom", "滚动到底部", "Scroll to bottom"),
     ("up", "终端向上翻页", "Terminal page up"),
     ("down", "终端向下翻页", "Terminal page down"),
-    (
-        "d",
-        "分屏或合并（保留会话）",
-        "Split / unsplit (keep sessions)",
-    ),
+    ("d", "分屏或取消分屏", "Split / unsplit"),
     ("w", "关闭当前会话", "Close focused session"),
     ("f", "查找终端内容", "Find in terminal"),
     ("b", "显示或隐藏侧栏", "Toggle sidebar"),
@@ -831,6 +827,16 @@ impl Workspace {
                 .id(("command-label", index))
                 .tooltip(p.tip(self.t(zh, en))),
         );
+        if id == "d" && self.prefs.appearance.splits.close_on_unsplit {
+            label = label.child(text(
+                self.t(
+                    "取消分屏将关闭当前窗格内的所有终端",
+                    "Unsplitting closes all terminals in the focused pane",
+                ),
+                12.,
+                p.red,
+            ));
+        }
         if terminal_reserved(binding) {
             label = label.child(text(
                 self.t(

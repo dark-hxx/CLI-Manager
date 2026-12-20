@@ -39,6 +39,22 @@ impl Workspace {
         }
         false
     }
+    pub(crate) fn set_workspan_mode(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.layout_locked(cx) {
+            return;
+        }
+        self.prefs.appearance.splits.workspans = enabled;
+        let tabs: Vec<_> = self
+            .tabs
+            .iter()
+            .filter(|t| !t.parked)
+            .map(|t| t.id)
+            .collect();
+        self.desktop.ensure_tabs(&tabs, enabled);
+        self.zoomed_pane = None;
+        self.save();
+        cx.notify();
+    }
     pub(crate) fn pair_tabs(
         &mut self,
         first: u64,

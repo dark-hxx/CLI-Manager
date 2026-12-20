@@ -37,7 +37,9 @@ pub(crate) struct TerminalStyle {
     #[serde(skip_serializing_if = "crate::terminal_view::Backdrop::empty")]
     pub(crate) backdrop: crate::terminal_view::Backdrop,
     pub(crate) scrollback: usize,
+    // 旧版按三个固定位置读写折叠状态，分屏区单独保存以兼容旧工作区。
     pub(super) expanded: [bool; 3],
+    splits_expanded: bool,
 }
 
 impl Default for TerminalStyle {
@@ -53,6 +55,7 @@ impl Default for TerminalStyle {
             backdrop: Default::default(),
             scrollback: 6000,
             expanded: [true, false, true],
+            splits_expanded: false,
         }
     }
 }
@@ -145,6 +148,14 @@ pub(crate) struct EditState {
     scrollback_drag: Option<(f32, usize)>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TermSection {
+    Behavior = 0,
+    Shells = 1,
+    Themes = 2,
+    Splits = 3,
+}
+
 impl Workspace {
     pub(crate) fn edit_style(
         &mut self,
@@ -160,17 +171,21 @@ impl Workspace {
 
     fn term_section(
         &self,
-        index: usize,
+        section: TermSection,
         title: &'static str,
         body: impl FnOnce() -> Div,
         p: Theme,
         cx: &Context<Self>,
     ) -> Div {
-        let open = self.prefs.appearance.terminal.expanded[index];
+        let style = &self.prefs.appearance.terminal;
+        let open = match section {
+            TermSection::Splits => style.splits_expanded,
+            _ => style.expanded[section as usize],
+        };
         p.settings_card()
             .child(
                 row()
-                    .id(("terminal-section", index))
+                    .id(("terminal-section", section as usize))
                     .cursor_pointer()
                     .gap(px(12.))
                     .min_h(px(43.))
@@ -184,10 +199,10 @@ impl Workspace {
                     )
                     .child(icon(if open { DOWN } else { CHEVRON }, 15., p.muted))
                     .on_click(cx.listener(move |ui, _, _, cx| {
-                        if index == 0 {
+                        if section == TermSection::Behavior {
                             ui.catalog.shell_choice = None;
                         }
-                        if index == 1 {
+                        if section == TermSection::Shells {
                             let edit = &mut ui.preferences.terminal_edit;
                             edit.removing = None;
                             edit.checking = None;
@@ -195,7 +210,10 @@ impl Workspace {
                                 ui.scan_shells(cx);
                             }
                         }
-                        ui.edit_style(cx, |s| s.expanded[index] = !open);
+                        ui.edit_style(cx, |s| match section {
+                            TermSection::Splits => s.splits_expanded = !open,
+                            _ => s.expanded[section as usize] = !open,
+                        });
                     })),
             )
             .when(open, |el| {
@@ -545,8 +563,8 @@ impl Workspace {
         let heading = self.settings_heading(
             self.t("终端设置", "Terminal settings"),
             self.t(
-                "配置终端行为、Shell 类型与配色，预览字体和 ANSI 色彩。",
-                "Choose shell, font and scrollback settings. Preview terminal and ANSI colors.",
+                "配置终端行为、分屏、Shell 类型与配色，预览字体和 ANSI 色彩。",
+                "Configure terminal behavior, splits, shells and themes. Preview fonts and ANSI colors.",
             ),
             p,
             cx,
@@ -568,21 +586,28 @@ impl Workspace {
                 self.settings_gutter()
             })
             .child(self.term_section(
-                0,
+                TermSection::Behavior,
                 self.t("终端行为", "Terminal behavior"),
                 || self.behavior(p, cx),
                 p,
                 cx,
             ))
             .child(self.term_section(
-                1,
+                TermSection::Splits,
+                self.t("分屏与状态标记", "Split panes and status markers"),
+                || self.split_settings(p, cx),
+                p,
+                cx,
+            ))
+            .child(self.term_section(
+                TermSection::Shells,
                 self.t("Shell / 终端类型", "Shell / Terminal types"),
                 || self.shell_choices(p, cx),
                 p,
                 cx,
             ))
             .child(self.term_section(
-                2,
+                TermSection::Themes,
                 self.t("终端主题库", "Terminal theme library"),
                 || self.theme_library(available, wide, p, cx),
                 p,
