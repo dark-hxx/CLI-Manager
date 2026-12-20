@@ -9,9 +9,13 @@ use std::{
 const PARENT: &str = "12345678-abcd-4000-8181-0123456789ab";
 
 fn fixture(root: &Path) -> std::io::Result<Pane> {
-    let header = json!({"type":"session_meta","payload":{"id":PARENT, "cwd":root}});
+    parent(root, PARENT)
+}
+
+fn parent(root: &Path, parent: &str) -> std::io::Result<Pane> {
+    let header = json!({"type":"session_meta","payload":{"id":parent, "cwd":root}});
     fs::write(
-        root.join(format!("rollout-{PARENT}.jsonl")),
+        root.join(format!("rollout-{parent}.jsonl")),
         format!("{header}\n"),
     )?;
     let mut pane = Pane::new(
@@ -19,7 +23,7 @@ fn fixture(root: &Path) -> std::io::Result<Pane> {
             tool: Tool::Codex,
             root: root.into(),
             cwd: root.into(),
-            parent: PARENT.into(),
+            parent: parent.into(),
             file: PathBuf::new(),
         },
         false,
@@ -29,11 +33,15 @@ fn fixture(root: &Path) -> std::io::Result<Pane> {
 }
 
 fn child(root: &Path, id: &str) -> std::io::Result<fs::File> {
+    child_of(root, PARENT, id)
+}
+
+fn child_of(root: &Path, parent: &str, id: &str) -> std::io::Result<fs::File> {
     let mut file = fs::File::create(root.join(format!("rollout-{id}.jsonl")))?;
     writeln!(
         file,
         "{}",
-        json!({"type":"session_meta","payload":{"id":id, "cwd":root, "parent_thread_id":PARENT}})
+        json!({"type":"session_meta","payload":{"id":id, "cwd":root, "parent_thread_id":parent}})
     )?;
     Ok(file)
 }
@@ -46,7 +54,7 @@ fn message(body: &str) -> String {
 
 fn scan(pane: &mut Pane) -> bool {
     let job = pane.scan(pane.check, true).unwrap();
-    pane.accept(job.revision, job.run(|| true), &mut Conversation::default())
+    pane.accept(job.revision, job.run(|| true))
 }
 
 #[test]
@@ -75,7 +83,7 @@ fn only_complete_messages_open_and_stopping_does_not_extend_the_deadline() -> st
     assert!(end >= before && end <= Instant::now());
     pane.schedule_close(end);
     assert_eq!(pane.closing, Some(end));
-    pane.select("review".to_owned());
+    assert!(pane.select("review"));
     pane.schedule_close(end);
     assert!(pane.closing.is_none());
     Ok(())
@@ -87,6 +95,7 @@ fn pending_expires_and_late_results_cannot_reopen_hidden_tabs() -> std::io::Resu
     let mut pane = fixture(dir.path())?;
     pane.signal("missing", false);
     scan(&mut pane);
+    assert!(!pane.wants_scan(pane.until, true, true));
     assert!(pane.scan(pane.until, true).is_none());
     assert!(pane.requested.is_none());
     let mut file = child(dir.path(), "quick")?;
@@ -97,9 +106,13 @@ fn pending_expires_and_late_results_cannot_reopen_hidden_tabs() -> std::io::Resu
     assert!(pane.open && pane.closing.is_some());
     let job = pane.scan(pane.check, true).unwrap();
     pane.hide();
-    assert!(!pane.accept(job.revision, job.run(|| true), &mut Conversation::default()));
+    assert!(!pane.accept(job.revision, job.run(|| true)));
     assert!(!pane.open && pane.snapshot.is_none());
     assert!(pane.scan(pane.check, true).is_none());
+    assert!(!pane.wants_scan(Instant::now(), true, true));
+    pane.signal("another", false);
+    assert!(pane.wants_scan(Instant::now(), true, true));
+    assert!(!pane.wants_scan(Instant::now(), false, true));
     Ok(())
 }
 
@@ -147,8 +160,137 @@ fn discovery_does_not_reorder_tabs_or_hijack_selected_agent() -> std::io::Result
     pane.signal("one", true);
     scan(&mut pane);
     assert!(pane.closing.is_none());
-    pane.select("two".to_owned());
+    let pending = pane.scan(pane.check, true).unwrap();
+    assert!(!pane.select("removed"));
+    assert!(pane.select("two"));
+    assert!(!pane.accept(pending.revision, pending.run(|| true)));
+    assert!(pane.snapshot.is_none());
     scan(&mut pane);
     assert_eq!(pane.snapshot.as_ref().unwrap().1.messages[0].text, "second");
+    Ok(())
+}
+
+#[test]
+fn two_parents_in_one_directory_open_and_close_independently() -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let other = "12345678-abcd-4000-8181-0123456789ac";
+    let mut left = fixture(root)?;
+    let mut right = parent(root, other)?;
+    let mut a = child(root, "left")?;
+    let mut b = child_of(root, other, "right")?;
+    writeln!(a, "{}", message("first"))?;
+    write!(b, "{}", message("second"))?;
+    let first = left.scan(left.check, true).unwrap();
+    scan(&mut right);
+    assert!(!right.open && right.items.is_empty());
+    writeln!(b)?;
+    scan(&mut right);
+    assert!(left.accept(first.revision, first.run(|| true)));
+    assert!(left.open && right.open);
+    assert_eq!(left.items.len(), 1);
+    assert_eq!(right.items.len(), 1);
+    assert_eq!(left.selected.as_deref(), Some("left"));
+    assert_eq!(right.selected.as_deref(), Some("right"));
+    left.signal("left", true);
+    right.signal("right", true);
+    scan(&mut left);
+    scan(&mut right);
+
+    let mut agents = Agents::default();
+    agents.panes.insert(7, left);
+    agents.panes.insert(9, right);
+    assert!(!agents.reading);
+    agents.read(9);
+    let delay = Duration::from_secs(2);
+    let left = agents.panes.get_mut(&7).unwrap();
+    let since = left.closing.unwrap();
+    assert!(!left.close_if_due(since, Some(delay)));
+    assert!(!left.close_if_due(since + delay, None));
+    assert!(left.close_if_due(since + delay, Some(delay)));
+    assert!(!left.open && left.snapshot.is_none());
+    agents.close(7);
+    let right = &agents.panes[&9];
+    assert!(right.open && right.closing.is_none());
+    assert_eq!(
+        right.snapshot.as_ref().unwrap().1.messages[0].text,
+        "second"
+    );
+    assert_eq!(agents.reader, Some(9));
+    assert!(agents.reading);
+    agents.close(9);
+    assert!(agents.reader.is_none() && !agents.reading);
+    Ok(())
+}
+
+#[test]
+fn history_does_not_replace_a_live_reader_or_poll_after_loading() -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut live = fixture(dir.path())?;
+    writeln!(child(dir.path(), "same")?, "{}", message("live"))?;
+    scan(&mut live);
+    let mut history = Pane::new(live.source.clone(), true);
+    let job = history.scan(history.check, false).unwrap();
+    assert!(history.accept(job.revision, job.run(|| true)));
+    assert!(history.scan(history.check, false).is_none());
+    assert_eq!(history.selected.as_deref(), Some("same"));
+    let mut agents = Agents::default();
+    agents.panes.insert(11, live);
+    agents.read(11);
+    agents.panes.insert(HISTORY, history);
+    agents.clear_history();
+    assert!(agents.reading && agents.reader == Some(11));
+    assert!(agents.panes[&11].snapshot.is_some());
+    Ok(())
+}
+
+#[test]
+fn eligible_parents_wake_and_resume_with_fresh_discovery() -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut agents = Agents::default();
+    let mut pane = fixture(dir.path())?;
+    writeln!(child(dir.path(), "one")?, "{}", message("one"))?;
+    scan(&mut pane);
+    let mut hidden = Pane::new(pane.source.clone(), false);
+    let waiting = hidden.pause();
+    let visible = pane.pause();
+    agents.panes.insert(1, pane);
+    agents.panes.insert(2, hidden);
+    agents.wake_scanners(|_| false);
+    assert!(visible.is_empty() && waiting.is_empty());
+    agents.wake_scanners(|id| id == 1);
+    assert_eq!(visible.try_recv(), Ok(()));
+    assert!(waiting.is_empty());
+    writeln!(child(dir.path(), "two")?, "{}", message("two"))?;
+    let pane = agents.panes.get_mut(&1).unwrap();
+    let job = pane.scan(Instant::now(), true).unwrap();
+    assert!(job.cached.is_none());
+    assert!(pane.accept(job.revision, job.run(|| true)));
+    assert_eq!(pane.items.len(), 2);
+    assert_eq!(pane.selected.as_deref(), Some("one"));
+    agents.close(2);
+    assert!(waiting.is_closed());
+    Ok(())
+}
+
+#[test]
+fn hidden_parent_discovers_signaled_children_without_polling_the_body_forever()
+-> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut pane = fixture(dir.path())?;
+    assert!(!pane.wants_scan(Instant::now(), true, false));
+    pane.signal("task", false);
+    assert!(!pane.wants_scan(Instant::now(), false, false));
+    assert!(pane.wants_scan(Instant::now(), true, false));
+    assert!(!pane.wants_scan(pane.until, true, false));
+    writeln!(
+        child(dir.path(), "task")?,
+        "{}",
+        message("message while hidden")
+    )?;
+    assert!(scan(&mut pane));
+    assert!(pane.open);
+    assert!(!pane.wants_scan(Instant::now(), true, false));
+    assert!(pane.wants_scan(Instant::now(), true, true));
     Ok(())
 }
