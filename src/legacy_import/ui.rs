@@ -140,29 +140,60 @@ impl Workspace {
                     ui.backups.legacy.finish(generation, Ok(Update::Cancelled));
                     return;
                 };
-                let snapshot = ui.prefs.clone();
-                let task = cx.background_spawn(async move {
-                    let plan = load_plan(&path)?;
-                    let summary = plan.preview(&snapshot)?;
-                    Ok(Update::Preview(Box::new(Preview {
-                        directory: path,
-                        plan,
-                        summary,
-                        confirming: false,
-                    })))
-                });
-                cx.spawn(async move |this, cx| {
-                    let result = task.await;
-                    let _ = this.update(cx, |ui, cx| {
-                        ui.backups.legacy.finish(generation, result);
-                        cx.notify();
-                    });
-                })
-                .detach();
+                ui.start_cli_manager_preview(path, false, generation, cx);
             });
         })
         .detach();
         cx.notify();
+    }
+
+    pub(crate) fn import_default_cli_manager(&mut self, cx: &mut Context<Self>) {
+        if self.picking || self.restoring || self.backups.busy() || self.history_writing() {
+            return;
+        }
+        self.reset_input();
+        self.section = Section::Backup;
+        let generation = self.backups.legacy.begin();
+        let Some(path) = crate::legacy_import::default_directory() else {
+            self.backups
+                .legacy
+                .finish(generation, Err(Issue::HomeUnavailable));
+            cx.notify();
+            return;
+        };
+        self.start_cli_manager_preview(path, true, generation, cx);
+        cx.notify();
+    }
+
+    fn start_cli_manager_preview(
+        &mut self,
+        path: PathBuf,
+        default_location: bool,
+        generation: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let snapshot = self.prefs.clone();
+        let task = cx.background_spawn(async move {
+            let plan = load_plan(&path).map_err(|issue| match issue {
+                Issue::Location if default_location => Issue::DefaultLocation,
+                other => other,
+            })?;
+            let summary = plan.preview(&snapshot)?;
+            Ok(Update::Preview(Box::new(Preview {
+                directory: path,
+                plan,
+                summary,
+                confirming: false,
+            })))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |ui, cx| {
+                ui.backups.legacy.finish(generation, result);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn accept_cli_manager_import(&mut self, cx: &mut Context<Self>) {
@@ -229,24 +260,49 @@ impl Workspace {
         cx.notify();
     }
 
-    fn cli_manager_issue(&self, issue: Issue) -> &'static str {
+    fn cli_manager_issue(&self, issue: Issue) -> String {
         match issue {
             Issue::Location => self.t(
                 "请选择本机旧版数据目录，目录中应包含 cli-manager.db。不支持链接和网络路径。",
                 "Choose the local legacy data folder containing cli-manager.db. Links and network paths are not supported.",
-            ),
+            )
+            .to_owned(),
+            Issue::DefaultLocation => match crate::legacy_import::default_directory() {
+                Some(path) => {
+                    let template = self.t(
+                        "默认数据目录 {} 中未找到可用的 cli-manager.db。请确认旧版 CLI-Manager 已在此电脑上运行过，或选择其他目录。",
+                        "No usable cli-manager.db was found in the default data folder {}. Make sure legacy CLI-Manager has run on this PC, or choose another folder.",
+                    );
+                    template.replacen("{}", &path.display().to_string(), 1)
+                }
+                None => self
+                    .t(
+                        "无法确定当前用户的主目录，请选择旧版数据目录。",
+                        "Cannot determine the current user's home folder. Choose the legacy data folder.",
+                    )
+                    .to_owned(),
+            },
+            Issue::HomeUnavailable => self
+                .t(
+                    "无法确定当前用户的主目录，请选择旧版数据目录。",
+                    "Cannot determine the current user's home folder. Choose the legacy data folder.",
+                )
+                .to_owned(),
             Issue::Database => self.t(
                 "无法读取旧版数据库，文件可能损坏、正被写入或版本不兼容。",
                 "Cannot read the legacy database. It may be damaged, in use or unsupported.",
-            ),
+            )
+            .to_owned(),
             Issue::TooLarge => self.t(
                 "旧版数据库超过 2 GiB 上限，未读取任何工作区数据。",
                 "The legacy database exceeds the 2 GiB limit. No workspace data was read.",
-            ),
+            )
+            .to_owned(),
             Issue::Write => self.t(
                 "导入失败，当前工作区未更改。原配置可能已另存，请检查存储权限和空间。",
                 "Import failed and the workspace is unchanged. A prior copy may exist; check storage permissions and free space.",
-            ),
+            )
+            .to_owned(),
         }
     }
 
@@ -471,6 +527,7 @@ impl Workspace {
         let loading = legacy.loading();
         let writing = legacy.writing();
         let unavailable = self.backups.busy() || self.picking || self.restoring;
+        let default_dir = crate::legacy_import::default_directory();
         let mut panel = card(p)
             .child(
                 row()
@@ -492,20 +549,39 @@ impl Workspace {
             .child(
                 text(
                     self.t(
-                        "选择旧版数据目录（内含 cli-manager.db）。可导入项目、目录、命令模板，以及可安全映射的参数、环境变量和本地启动命令。不会导入历史对话、供应商密钥、代理、计费日志或 Worktree 设置。",
-                        "Choose the legacy data folder containing cli-manager.db. Imports projects, folders, command templates and safely mapped arguments, environment variables and local startup commands. Conversation history, provider keys, proxies, billing logs and Worktree settings are excluded.",
+                        "默认读取旧版 CLI-Manager 安装版的数据目录（用户主目录下的 .cli-manager，内含 cli-manager.db）；便携版或改过目录时请选择其他目录。可导入项目、目录、命令模板，以及可安全映射的参数、环境变量和本地启动命令。不会导入历史对话、供应商密钥、代理、计费日志或 Worktree 设置。",
+                        "Reads the legacy CLI-Manager installed default data folder (.cli-manager under your home folder, containing cli-manager.db); choose another folder for portable or relocated data. Imports projects, folders, command templates and safely mapped arguments, environment variables and local startup commands. Conversation history, provider keys, proxies, billing logs and Worktree settings are excluded.",
                     ),
                     12.,
                     p.sub,
                 )
                 .line_height(px(18.)),
             );
+        if let Some(default_dir) = &default_dir {
+            let path = default_dir.display().to_string();
+            panel = panel.child(
+                row()
+                    .gap(px(8.))
+                    .child(text(self.t("默认目录", "Default folder"), 12., p.muted).flex_none())
+                    .child(
+                        row()
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(30.))
+                            .px(px(10.))
+                            .bg(rgb(p.bg))
+                            .rounded_md()
+                            .border_1()
+                            .border_color(rgb(p.line))
+                            .id("legacy-import-default")
+                            .tooltip(p.tip(path.clone()))
+                            .child(text(path, 12., p.sub).truncate().flex_1().min_w_0()),
+                    ),
+            );
+        }
         if loading {
             panel = panel.child(text(
-                self.t(
-                    "正在选择或读取旧版数据…",
-                    "Choosing or reading legacy data…",
-                ),
+                self.t("正在读取旧版数据…", "Reading legacy data…"),
                 13.,
                 p.sub,
             ));
@@ -522,7 +598,8 @@ impl Workspace {
                 p.sub,
             ));
         } else if let Some(issue) = legacy.issue {
-            panel = panel.child(text(self.cli_manager_issue(issue), 13., p.red));
+            panel =
+                panel.child(text(self.cli_manager_issue(issue), 13., p.red).line_height(px(18.)));
         } else if let Some(summary) = &legacy.result {
             let label = format!(
                 "{} {} · {} {} · {} {}",
@@ -551,20 +628,32 @@ impl Workspace {
                 ));
             }
         }
-        panel.child(
-            row().justify_end().child(
-                p.button(
-                    "import-cli-manager",
-                    self.t("选择旧数据目录…", "Choose legacy data…"),
-                )
-                .when(!unavailable, |element| {
-                    element.on_click(cx.listener(|ui, _, _, cx| ui.pick_cli_manager_import(cx)))
-                })
-                .when(unavailable, |element| {
-                    element.opacity(0.45).cursor_default()
-                }),
-            ),
-        )
+        let mut actions = row().gap(px(8.)).justify_end().child(
+            p.button(
+                "import-cli-manager",
+                self.t("选择其他目录…", "Choose another folder…"),
+            )
+            .when(!unavailable, |element| {
+                element.on_click(cx.listener(|ui, _, _, cx| ui.pick_cli_manager_import(cx)))
+            })
+            .when(unavailable, |element| {
+                element.opacity(0.45).cursor_default()
+            }),
+        );
+        if default_dir.is_some() {
+            actions = actions.child(
+                p.primary("import-cli-manager-default")
+                    .child(self.t("使用默认目录…", "Use default folder…"))
+                    .when(!unavailable, |element| {
+                        element
+                            .on_click(cx.listener(|ui, _, _, cx| ui.import_default_cli_manager(cx)))
+                    })
+                    .when(unavailable, |element| {
+                        element.opacity(0.45).cursor_default()
+                    }),
+            );
+        }
+        panel.child(actions)
     }
 }
 

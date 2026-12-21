@@ -18,6 +18,7 @@ use std::{
 };
 
 const DB_FILE: &str = "cli-manager.db";
+const DEFAULT_DIR_NAME: &str = ".cli-manager";
 const MAX_DB_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_ROWS: usize = 20_000;
 const MAX_SQLITE_LENGTH: i32 = 2 * 1024 * 1024;
@@ -27,9 +28,25 @@ const MAX_OLD_ENV_BYTES: usize = 64 * 1024;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Issue {
     Location,
+    DefaultLocation,
+    HomeUnavailable,
     Database,
     TooLarge,
     Write,
+}
+
+/// 旧版安装版的默认数据根，与上游 `default_data_dir` 的主目录规则一致。
+pub(crate) fn default_directory() -> Option<PathBuf> {
+    let home = std::env::var_os("USERPROFILE")
+        .filter(|value| !value.is_empty())
+        .or_else(|| std::env::var_os("HOME").filter(|value| !value.is_empty()))
+        .map(PathBuf::from)
+        .or_else(dirs::home_dir)?;
+    Some(default_directory_for_home(&home))
+}
+
+fn default_directory_for_home(home: &Path) -> PathBuf {
+    home.join(DEFAULT_DIR_NAME)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -883,6 +900,19 @@ mod tests {
              env_vars TEXT, shell TEXT, environment_type TEXT, ssh_host_id TEXT, remote_path TEXT);
          CREATE TABLE command_templates(id TEXT, project_id TEXT, name TEXT, command TEXT,
              description TEXT, sort_order INTEGER);"
+    }
+
+    #[test]
+    fn default_directory_matches_legacy_installed_location() {
+        let home = Path::new(r"C:\Users\test");
+        assert_eq!(
+            default_directory_for_home(home),
+            Path::new(r"C:\Users\test\.cli-manager")
+        );
+        assert_eq!(
+            default_directory_for_home(Path::new("/home/test")),
+            Path::new("/home/test/.cli-manager")
+        );
     }
 
     #[test]
