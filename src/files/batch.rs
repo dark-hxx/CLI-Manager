@@ -540,19 +540,26 @@ mod tests {
         );
         assert_eq!(report.retry.items.len(), 1);
         assert!(root.join("资料/旧").exists());
-        // Isolated stand-in for recycle: preserve the original outside the target.
+        // Like real mutations, the recycle stand-in needs physical parents.
+        // macOS tempfile paths can start with /var, rejected by NOFOLLOW_ANY.
+        let project = checked_root(&root).unwrap();
+        let saved = checked_root(home.path()).unwrap().join("saved");
         execute(
-            &checked_root(&root).unwrap(),
+            &project,
             &Mode::External,
             &mut report.retry.items[0],
             &mut 100,
             &mut 100,
-            |p| rename_exclusive(&root.join(p), &home.path().join("saved")).map_err(write_error),
+            |p| {
+                rename_exclusive(&project.join(p), &saved).expect("move original to test trash");
+                Ok(())
+            },
         )
         .unwrap();
         assert_eq!(fs::read_to_string(root.join("资料/新")).unwrap(), "after");
         assert!(!root.join("资料/旧").exists());
-        assert!(home.path().join("saved/旧").exists() && incoming.join("新").exists());
+        assert_eq!(fs::read_to_string(saved.join("旧")).unwrap(), "before");
+        assert_eq!(fs::read_to_string(incoming.join("新")).unwrap(), "after");
     }
 
     #[test]

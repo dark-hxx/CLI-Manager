@@ -330,7 +330,9 @@ mod tests {
             Err(Issue::Conflict)
         );
         let duplicate = change(root, &Action::File(parent.clone()), "second.txt").unwrap();
-        assert!(rename_exclusive(&root.join(&file), &root.join(&duplicate)).is_err());
+        let physical = checked_root(root).unwrap();
+        let err = rename_exclusive(&physical.join(&file), &physical.join(&duplicate)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(
             change(root, &Action::Rename(file.clone()), "second.txt"),
             Err(Issue::Conflict)
