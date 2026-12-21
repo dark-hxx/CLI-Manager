@@ -93,6 +93,7 @@ mod tests {
                 "if not \"%NO_PROXY%\"==\"localhost,127.0.0.1,::1\" exit /b 12\r\n",
                 "if not \"%~1\"==\"-c\" exit /b 13\r\n",
                 "if not \"%~2\"==\"tui.status_line=['model-with-reasoning','current-dir','git-branch','context-remaining']\" exit /b 14\r\n",
+                "if not \"%~3\"==\"--no-alt-screen\" exit /b 15\r\n",
                 "exit /b 0\r\n"
             ),
         )?;

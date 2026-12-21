@@ -198,6 +198,16 @@ impl Runtime {
             crate::model::cli_home::apply_home(tool, home, env, self.lang)?;
         }
         self.connections.apply(tool, env)?;
+        // Codex 的全屏界面自行消费滚轮，宿主没有可寻址的回滚行。
+        // 只调整本次直启的 argv，不改 CLI Home、项目参数或用户输入。
+        if tool == Tool::Codex
+            && !args
+                .iter()
+                .take_while(|s| *s != "--")
+                .any(|arg| arg == "--no-alt-screen" || arg.contains("tui.alternate_screen"))
+        {
+            args.insert(0, "--no-alt-screen".into());
+        }
         if tool == Tool::Codex
             && let Some(status) = &self.status
         {
@@ -572,6 +582,38 @@ impl Drop for Session {
 mod tests {
     use super::*;
     use alacritty_terminal::{event::VoidListener, vte::ansi::Processor};
+
+    #[test]
+    fn codex_launch_preserves_scrollback_without_rewriting_explicit_options() -> Result<()> {
+        let runtime = Runtime {
+            cmd_init: false,
+            agent_key: None,
+            home: None,
+            lang: Language::English,
+            custom_shell: None,
+            connections: Default::default(),
+            history: 6000,
+            status: None,
+        };
+        let configure = |tool, args: &[&str]| -> Result<Vec<String>> {
+            let mut args = args.iter().map(|s| s.to_string()).collect();
+            runtime.configure(tool, &mut args, &mut HashMap::new())?;
+            Ok(args)
+        };
+        assert_eq!(configure(Tool::Codex, &[])?, ["--no-alt-screen"]);
+        assert_eq!(
+            configure(Tool::Codex, &["resume", "--last"])?,
+            ["--no-alt-screen", "resume", "--last"]
+        );
+        for args in [
+            ["resume", "--no-alt-screen", "--last"],
+            ["-c", "tui.alternate_screen=always", "resume"],
+        ] {
+            assert_eq!(configure(Tool::Codex, &args)?, args);
+        }
+        assert!(configure(Tool::Claude, &[])?.is_empty());
+        Ok(())
+    }
 
     #[cfg(target_os = "macos")]
     #[test]
