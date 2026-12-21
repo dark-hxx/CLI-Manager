@@ -1,9 +1,15 @@
+mod batch;
+mod clipboard;
+mod mutations;
+pub(crate) use batch::Replacements;
 mod commands;
 mod controls;
 mod menu;
 pub(crate) use commands::Selection;
 pub(crate) use menu::FileMenu;
 mod code_view;
+mod drag;
+pub(crate) use drag::FileDrag;
 mod editing;
 mod editor;
 mod encoding;
@@ -68,6 +74,10 @@ pub(crate) enum Issue {
     TooMany,
     InvalidName,
     Conflict,
+    Duplicate,
+    SamePath,
+    Clipboard,
+    ReplaceFailed,
     WriteFailed,
     Changed,
     Unsaved,
@@ -94,9 +104,22 @@ impl Issue {
                 "名称无效、已保留或包含路径",
                 "Invalid, reserved or non-local name",
             ),
+            Self::Duplicate => ui.t(
+                "本批有多个同名目标，已跳过",
+                "Multiple items would use the same name",
+            ),
+            Self::SamePath => ui.t("不能将文件复制到自身", "Cannot copy an item onto itself"),
+            Self::Clipboard => ui.t(
+                "剪贴板已变化或正忙，请重新粘贴",
+                "Clipboard changed or busy. Paste again.",
+            ),
             Self::Conflict => ui.t(
                 "同名项目已存在，不会覆盖",
                 "Already exists. Nothing was overwritten.",
+            ),
+            Self::ReplaceFailed => ui.t(
+                "替换失败，旧内容已移至回收站，可从中恢复",
+                "Replacement failed. Restore the previous item from Trash.",
             ),
             Self::WriteFailed => ui.t(
                 "无法更改，请检查权限及文件占用",
@@ -276,6 +299,7 @@ pub(crate) struct Files {
     focused: bool,
     editor: Option<FileEdit>,
     writing: bool,
+    batch_owner: std::sync::Arc<()>,
     project: Option<u64>,
     serial: u64,
     sender: Option<async_channel::Sender<Request>>,
@@ -543,7 +567,14 @@ impl Workspace {
         }
     }
 
-    fn tree_row(&self, entry: &Entry, p: Theme, cx: &Context<Self>) -> Div {
+    fn tree_row(
+        &self,
+        entry: &Entry,
+        can_drag: bool,
+        group: Option<&FileDrag>,
+        p: Theme,
+        cx: &Context<Self>,
+    ) -> Div {
         let path = entry.relative.clone();
         let rename = self.inline_rename(&path, p, cx);
         let renaming = rename.is_some();
@@ -552,12 +583,13 @@ impl Workspace {
         let selected =
             self.files.selected.as_ref() == Some(&path) || self.files.marked.contains(&path);
         let context = path.clone();
+        let pressed = path.clone();
         let folder = entry.folder;
         let dim = self.dim_entry(entry);
         let unsaved = self.files.unsaved_below(&path);
         let pending = self.files.pending.as_ref() == Some(&path);
         let item = row()
-            .id(format!("tree:{}", path.display()))
+            .id(format!("tree:{:?}:{}", self.files.project, path.display()))
             .group("entry")
             .w_full()
             .h(px(crate::dock::TREE_ROW))
@@ -574,7 +606,23 @@ impl Workspace {
                     .border_color(rgb(p.accent))
             })
             .when(dim, |d| d.opacity(if selected { 0.75 } else { 0.45 }))
-            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |ui, e: &gpui::MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    // Preserve selected groups until release: a drag moves the
+                    // group; a plain click alone eventually opens just this row.
+                    let m = e.modifiers;
+                    if can_drag && !selected && !m.control && !m.platform && !m.alt && !m.shift {
+                        window.focus(&ui.focus, cx);
+                        ui.reset_input();
+                        ui.files.selected = Some(pressed.clone());
+                        ui.files.marked.clear();
+                        ui.files.focused = true;
+                        cx.notify();
+                    }
+                }),
+            )
             .on_mouse_down(
                 gpui::MouseButton::Right,
                 cx.listener(move |ui, e: &gpui::MouseDownEvent, w, cx| {
@@ -606,9 +654,10 @@ impl Workspace {
                     .min_w_0()
                     .truncate()
                     .id("entry-label")
-                    .when(self.menu.is_none() && !self.files.naming(), |label| {
-                        label.tooltip(p.tree_tip(path.display().to_string()))
-                    }),
+                    .when(
+                        self.menu.is_none() && !self.files.naming() && !cx.has_active_drag(),
+                        |label| label.tooltip(p.tree_tip(path.display().to_string())),
+                    ),
                 )
             })
             .children(rename)
@@ -629,11 +678,13 @@ impl Workspace {
                     ui.choose_entry(&path, cx);
                 }
             }));
-        row()
+        let item = item.when(can_drag, |el| self.file_drag_source(el, entry, group, p));
+        let line = row()
             .w_full()
             .h(px(crate::dock::TREE_ROW))
             .px(px(4.))
-            .child(item)
+            .child(item);
+        self.file_drop_zone(line, Some(entry), p, cx)
     }
 
     pub(crate) fn files_panel(&self, p: Theme, cx: &Context<Self>) -> Div {
@@ -657,6 +708,12 @@ impl Workspace {
             .len()
             .max(usize::from(self.files.selected.is_some()));
         let folder = root.to_owned();
+        let busy = self.files.writing || self.files.loading_document;
+        let subtitle = if busy {
+            self.t("正在处理文件…", "Working…")
+        } else {
+            &title
+        };
         let header = p
             .panel_header()
             .h(px(44.))
@@ -686,8 +743,8 @@ impl Workspace {
                         row()
                             .gap(px(5.))
                             .min_w_0()
-                            .child(text(&title, 10., p.muted).min_w_0().truncate())
-                            .when(selected > 0, |r| {
+                            .child(text(subtitle, 10., p.muted).min_w_0().truncate())
+                            .when(!busy && selected > 0, |r| {
                                 r.child(
                                     text(
                                         if matches!(self.lang(), crate::model::Language::Chinese) {
@@ -727,23 +784,6 @@ impl Workspace {
                     .on_click(cx.listener(|ui, _, _, cx| ui.close_file_tree(cx))),
             );
         let mut panel = panel.child(header);
-        if self.files.writing || self.files.loading_document {
-            panel = panel.child(text(self.t("正在处理文件…", "Working…"), 11., p.sub).px(px(8.)));
-        } else if let Some(clip) = self
-            .files
-            .clipboard
-            .as_ref()
-            .filter(|c| c.source.current(self))
-        {
-            let label = if clip.cut {
-                self.t("移动", "Move")
-            } else {
-                self.t("复制", "Copy")
-            };
-            panel = panel.child(
-                text(format!("{label} · {}", clip.source.paths.len()), 11., p.sub).px(px(8.)),
-            );
-        }
         if let Some(edit) = &self.files.editor {
             if matches!(edit.action, Action::Search) {
                 return panel
@@ -783,6 +823,7 @@ impl Workspace {
                     ui.open_file_menu(None, true, e.position, cx);
                 }),
             );
+        let tree = self.file_drop_zone(tree, None, p, cx);
         if self.files.tree.is_empty() {
             let msg = if self.files.pending.is_some() {
                 self.t("正在读取…", "Loading…")
@@ -801,9 +842,21 @@ impl Workspace {
                 uniform_list(
                     "file-tree",
                     self.files.tree.len(),
-                    cx.processor(move |ui, range: Range<usize>, _, cx| {
+                    cx.processor(move |ui, range: Range<usize>, window, cx| {
+                        let m = window.modifiers();
+                        let can_drag = ui.files_draggable()
+                            && !cx.has_active_drag()
+                            && !m.control
+                            && !m.platform
+                            && !m.alt;
+                        let group = can_drag.then(|| ui.file_drag_selection()).flatten();
                         range
-                            .filter_map(|i| ui.files.tree.get(i).map(|e| ui.tree_row(e, p, cx)))
+                            .filter_map(|i| {
+                                ui.files
+                                    .tree
+                                    .get(i)
+                                    .map(|e| ui.tree_row(e, can_drag, group.as_ref(), p, cx))
+                            })
                             .collect()
                     }),
                 )

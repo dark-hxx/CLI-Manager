@@ -48,12 +48,15 @@ rustix = { version = "1", features = ["fs"] }
 libc = "0.2"
 shlex = "2"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSGraphics", "NSSound"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSGraphics", "NSSound", "NSPasteboard", "NSPasteboardItem"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSLocale", "NSArray", "NSString", "NSFileManager", "NSURL", "NSError", "NSData", "NSBundle"] }
 
 [target.'cfg(windows)'.dependencies]
 polling = "3"
-windows = { version = "0.62.2", features = ["Win32_System_Com", "Win32_UI_Shell"] }
+windows = { version = "0.62.2", features = [
+    "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_Shell_Common",
+    "Win32_System_Ole", "Win32_Graphics_Gdi", "Win32_System_Com_StructuredStorage",
+] }
 windows-core = "0.62.2"
 raw-window-handle = "0.6"
 windows-sys = { version = "0.61.2", features = [
@@ -72,6 +75,7 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_Media_Audio",
     "Win32_System_Diagnostics_Debug",
     "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_System_DataExchange",
 ] }

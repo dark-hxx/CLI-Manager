@@ -142,12 +142,8 @@ impl Workspace {
         let root = menu.path.as_os_str().is_empty();
         let count = menu.target.paths.len();
         let ready = self.files.pending.is_none();
-        let paste = ready
-            && self
-                .files
-                .clipboard
-                .as_ref()
-                .is_some_and(|c| c.source.current(self));
+        // External files and screenshots need no prior internal selection.
+        let paste = ready;
         if menu.folder {
             add(
                 File,

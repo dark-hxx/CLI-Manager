@@ -35,6 +35,7 @@ pub enum Confirm {
         body: String,
     },
     Trash(crate::files::Selection),
+    ReplaceFiles(Box<crate::files::Replacements>),
     CloseDocuments(crate::files::CloseDocuments),
     Quit,
     Reopen,
@@ -1272,7 +1273,7 @@ impl Workspace {
         if matches!(action, Some(Confirm::CloseDocuments(_))) {
             self.files.typing = self.file_pane_visible();
         }
-        if matches!(action, Some(Confirm::Trash(_))) {
+        if matches!(action, Some(Confirm::Trash(_) | Confirm::ReplaceFiles(_))) {
             self.files.restore_tree_focus();
         }
         cx.notify();
@@ -1288,6 +1289,7 @@ impl Workspace {
                 self.confirm_session_archive(&targets, cx)
             }
             Some(Confirm::CloseDocuments(request)) => self.finish_close_documents(request, cx),
+            Some(Confirm::ReplaceFiles(batch)) => self.start_batch(*batch, cx),
             Some(Confirm::Trash(selection)) => self.trash_files(selection, cx),
             Some(Confirm::Quit) => {
                 self.quit_with_snapshot(window, cx);

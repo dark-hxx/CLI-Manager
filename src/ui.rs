@@ -444,6 +444,11 @@ impl Workspace {
                 request.description(self),
                 self.t("放弃并关闭","Discard and close"),
             ),
+            Confirm::ReplaceFiles(batch) => (
+                self.t("替换同名文件或目录？","Replace existing items?"),
+                batch.description(self),
+                self.t("移到回收站并替换","Trash and replace"),
+            ),
             Confirm::Trash(selection) if cfg!(target_os = "macos") => (
                 self.t("移到废纸篓？","Move to Trash?"),
                 selection.description(self),

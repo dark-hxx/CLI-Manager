@@ -2,6 +2,7 @@ pub(crate) mod bridge;
 pub(crate) mod cli_config;
 pub(crate) mod credentials;
 pub(crate) mod extensions;
+pub(crate) mod file_clipboard;
 pub(crate) mod files;
 pub(crate) mod notifications;
 pub(crate) mod online;

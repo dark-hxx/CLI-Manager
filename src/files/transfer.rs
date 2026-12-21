@@ -1,7 +1,7 @@
-//! 批量操作使用项目相对路径。先检查整组选项，复制时先写入同卷临时目录。
+//! 项目路径检查、受限目录遍历和平台回收站。
 use super::{
     Issue, MAX_ROWS, allowed_name, is_link,
-    operations::{checked_root, create_dir, create_file, rename_exclusive, write_error},
+    operations::{checked_root, create_dir, create_file, write_error},
     resolve, text_buffer,
 };
 use std::{
@@ -12,15 +12,18 @@ use std::{
 
 pub(super) const CAN_TRASH: bool = cfg!(any(windows, target_os = "macos"));
 
-fn key(path: &Path) -> PathBuf {
-    if cfg!(windows) {
+pub(super) fn key(path: &Path) -> PathBuf {
+    if cfg!(any(windows, target_os = "macos")) {
         PathBuf::from(path.to_string_lossy().to_lowercase())
     } else {
         path.to_owned()
     }
 }
 
-fn selection(root: &Path, sources: &[PathBuf]) -> Result<(Vec<PathBuf>, Vec<fs::File>), Issue> {
+pub(super) fn selection(
+    root: &Path,
+    sources: &[PathBuf],
+) -> Result<(Vec<PathBuf>, Vec<fs::File>), Issue> {
     if sources.is_empty() {
         return Err(Issue::Outside);
     }
@@ -55,7 +58,7 @@ fn selection(root: &Path, sources: &[PathBuf]) -> Result<(Vec<PathBuf>, Vec<fs::
     Ok((paths, pins))
 }
 
-fn absent(path: &Path) -> Result<bool, Issue> {
+pub(super) fn absent(path: &Path) -> Result<bool, Issue> {
     match path.symlink_metadata() {
         Ok(_) => Ok(false),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
@@ -63,39 +66,8 @@ fn absent(path: &Path) -> Result<bool, Issue> {
     }
 }
 
-fn copy_name(source: &Path, planned: &HashSet<PathBuf>) -> Result<PathBuf, Issue> {
-    let name = source
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or(Issue::InvalidName)?;
-    let (stem, ext) = if source.is_file()
-        && let Some(ext) = source.extension()
-    {
-        let len = name.len() - ext.len() - 1;
-        name.split_at(len)
-    } else {
-        (name, "")
-    };
-    for i in 1..=MAX_ROWS {
-        let suffix = if i == 1 {
-            String::new()
-        } else {
-            format!(" ({i})")
-        };
-        let name = format!("{stem} - 副本{suffix}{ext}");
-        if !allowed_name(name.as_ref()) {
-            return Err(Issue::InvalidName);
-        }
-        let path = source.with_file_name(name);
-        if !planned.contains(&key(&path)) && absent(&path)? {
-            return Ok(path);
-        }
-    }
-    Err(Issue::Conflict)
-}
-
 // 不沿用文件树的过滤结果：遇到隐藏的 .git、链接或特殊文件必须拒绝整项，不能漏复制。
-fn inspect(
+pub(super) fn inspect(
     source: &Path,
     copy: Option<&Path>,
     depth: usize,
@@ -153,77 +125,11 @@ fn inspect(
     Ok(())
 }
 
-pub(super) fn transfer(
-    root: &Path,
-    sources: &[PathBuf],
-    destination: &Path,
-    cut: bool,
-) -> Result<(), Issue> {
-    let root = checked_root(root)?;
-    let (sources, _pins) = selection(&root, sources)?;
-    #[cfg(windows)]
-    let _dest = super::operations::pin_parents(&root, destination)?;
-    let dest = resolve(&root, destination)?;
-    if !dest.is_dir() {
-        return Err(Issue::Outside);
-    }
-    let mut planned = HashSet::new();
-    let mut items = Vec::new();
-    let dest_key = key(&dest);
-    for source in sources {
-        let source_key = key(&source);
-        if dest_key.starts_with(&source_key) {
-            return Err(Issue::Outside);
-        }
-        let target = if source_key.parent() == Some(&dest_key) {
-            if cut {
-                continue;
-            }
-            copy_name(&source, &planned)?
-        } else {
-            dest.join(source.file_name().ok_or(Issue::Outside)?)
-        };
-        if !planned.insert(key(&target)) || !absent(&target)? {
-            return Err(Issue::Conflict);
-        }
-        items.push((source, target));
-    }
-    let stage = (!cut)
-        .then(|| {
-            tempfile::Builder::new()
-                .prefix(".fardock-copy-")
-                .tempdir_in(&dest)
-        })
-        .transpose()
-        .map_err(write_error)?;
-    #[cfg(windows)]
-    let _stage = stage
-        .as_ref()
-        .map(|d| super::operations::pin_parents(d.path(), Path::new("")))
-        .transpose()?;
-    let mut budget = MAX_ROWS;
-    for (i, (source, _)) in items.iter_mut().enumerate() {
-        let staged = stage.as_ref().map(|d| d.path().join(i.to_string()));
-        inspect(source, staged.as_deref(), 0, &mut budget)?;
-        if let Some(file) = staged {
-            *source = file;
-        }
-    }
-    for (source, target) in items {
-        if is_link(&source.symlink_metadata()?) {
-            return Err(Issue::Outside);
-        }
-        rename_exclusive(&source, &target).map_err(write_error)?;
-    }
-    Ok(())
-}
-
-pub(super) fn trash(root: &Path, sources: &[PathBuf]) -> Result<(), Issue> {
+pub(super) fn trash(root: &Path, sources: &[PathBuf], budget: &mut usize) -> Result<(), Issue> {
     let root = checked_root(root)?;
     let (paths, _pins) = selection(&root, sources)?;
-    let mut budget = MAX_ROWS;
     for path in &paths {
-        inspect(path, None, 0, &mut budget)?;
+        inspect(path, None, 0, budget)?;
     }
     #[cfg(windows)]
     {
@@ -438,7 +344,31 @@ mod recycle {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{
+        Selection,
+        batch::{Mode, Replacements},
+    };
     use super::*;
+    use std::sync::Arc;
+
+    fn transfer(root: &Path, paths: &[PathBuf], dest: &Path, cut: bool) -> Result<(), Issue> {
+        let source = Selection {
+            root: root.into(),
+            project: 1,
+            paths: paths.to_vec(),
+        };
+        let owner = Arc::new(());
+        let mode = if cut { Mode::Move } else { Mode::Copy };
+        let report =
+            Replacements::paths(source, dest.into(), mode, None).run(&[], Arc::downgrade(&owner));
+        if let Some((_, issue)) = report.failed.first() {
+            Err(*issue)
+        } else if !report.retry.items.is_empty() {
+            Err(Issue::Conflict)
+        } else {
+            Ok(())
+        }
+    }
 
     #[cfg(target_os = "macos")]
     #[test]
@@ -498,19 +428,19 @@ mod tests {
     }
 
     #[test]
-    fn copies_within_parent_increment_the_suffix_and_in_place_moves_do_nothing() -> io::Result<()> {
+    fn in_place_copies_are_refused_and_moves_do_nothing() -> io::Result<()> {
         let home = tempfile::tempdir()?;
         let root = home.path();
         fs::create_dir(root.join("app.v2"))?;
         fs::write(root.join("index.html"), b"data")?;
         let items = ["app.v2".into(), "index.html".into()];
-        for cut in [false, false, true] {
-            transfer(root, &items, Path::new(""), cut).unwrap();
-        }
-        assert!(root.join("app.v2 - 副本").is_dir());
-        assert!(root.join("app.v2 - 副本 (2)").is_dir());
-        assert_eq!(fs::read(root.join("index - 副本 (2).html"))?, b"data");
-        assert_eq!(fs::read_dir(root)?.count(), 6);
+        assert_eq!(
+            transfer(root, &items, Path::new(""), false),
+            Err(Issue::SamePath)
+        );
+        transfer(root, &items, Path::new(""), true).unwrap();
+        assert_eq!(fs::read(root.join("index.html"))?, b"data");
+        assert_eq!(fs::read_dir(root)?.count(), 2);
         Ok(())
     }
 
@@ -530,20 +460,26 @@ mod tests {
         }
         fs::remove_file(root.join("alias"))?;
         for items in [
-            vec!["good".into(), "dir".into()],
             vec!["good".into(), "good".into()],
             vec!["dir".into(), "dir/sub".into()],
             vec!["".into()],
             vec!["../outside".into()],
             vec![root.join("dir")],
         ] {
-            for cut in [false, true] {
-                assert_eq!(
-                    transfer(root, &items, Path::new("dest"), cut),
-                    Err(Issue::Outside)
-                );
-            }
-            assert_eq!(trash(root, &items), Err(Issue::Outside));
+            assert!(matches!(selection(root, &items), Err(Issue::Outside)));
+            let mut budget = MAX_ROWS;
+            assert_eq!(trash(root, &items, &mut budget), Err(Issue::Outside));
+        }
+        let mut budget = MAX_ROWS;
+        assert_eq!(
+            trash(root, &["good".into(), "dir".into()], &mut budget),
+            Err(Issue::Outside)
+        );
+        for cut in [false, true] {
+            assert_eq!(
+                transfer(root, &["dir".into()], Path::new("dest"), cut),
+                Err(Issue::Outside)
+            );
         }
         assert_eq!(
             transfer(root, &["dir".into()], Path::new("dir/sub"), false),

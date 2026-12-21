@@ -274,10 +274,10 @@ impl Workspace {
                 let tree = operations::reveal(&job.root, &path);
                 (path, tree)
             });
-            (job, folder, result)
+            (job, folder, result, action, name)
         });
         cx.spawn(async move |this, cx| {
-            let (job, folder, result) = task.await;
+            let (job, folder, result, action, name) = task.await;
             let _ = this.update(cx, |ui, cx| {
                 if !job.matches(ui.files.serial, ui.project_id(), ui.project_dir()) {
                     return;
@@ -290,6 +290,9 @@ impl Workspace {
                     return;
                 }
                 match result {
+                    Err(Issue::Conflict) if ui.files.editor.is_some() => {
+                        ui.change_conflict(action, name, cx)
+                    }
                     Err(issue) => {
                         if let Some(edit) = &mut ui.files.editor {
                             edit.error = Some(issue);

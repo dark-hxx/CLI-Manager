@@ -1,4 +1,5 @@
 //! 终端粘贴必须先区分附件与文字。ClipboardItem::text 还会把多个文件路径直接拼接，不能拿它探测类型。
+mod file_drop;
 pub(super) mod images;
 #[cfg(test)]
 mod tests;
@@ -18,6 +19,10 @@ use tempfile::TempPath;
 // Windows ConPTY 将连续的粘贴帧解成字符流。Codex 的 PasteBurst 用 60 ms
 // 空闲判定一次输入结束，图像检测要求每次恰好一个路径，不能用空格拼接。
 const CODEX_IMAGE_INTERVAL: Duration = Duration::from_millis(180);
+
+pub(crate) fn clipboard_image(bytes: &[u8]) -> Option<image::DynamicImage> {
+    images::decode_image(bytes).ok()
+}
 
 #[derive(Default)]
 pub(crate) struct PendingPaste {

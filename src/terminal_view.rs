@@ -78,6 +78,7 @@ impl Workspace {
             .overflow_hidden()
             .child(
                 div()
+                    .id(("terminal-file-target", id))
                     .relative()
                     .flex_1()
                     .min_w_0()
@@ -88,6 +89,15 @@ impl Workspace {
                         |el| el.child(self.terminal_backdrop(tab, p)),
                     )
                     .child(self.terminal_grid(id, cx))
+                    .drag_over::<crate::files::FileDrag>(move |s, _, _, _| {
+                        s.bg(rgb(p.active)).opacity(0.86)
+                    })
+                    .on_drop(
+                        cx.listener(move |ui, drag: &crate::files::FileDrag, window, cx| {
+                            cx.stop_propagation();
+                            ui.drop_terminal_files(id, drag, window, cx);
+                        }),
+                    )
                     .when(Tool::CLIS.contains(&tab.tool) || source.is_some(), |el| {
                         el.child(
                             p.icon_button(

@@ -82,9 +82,11 @@ impl Files {
         self.drafts.retain(|key, d| {
             d.saving()
                 || d.dirty()
-                || !paths
-                    .iter()
-                    .any(|path| key.root.join(&key.path).starts_with(root.join(path)))
+                || !key
+                    .root
+                    .join(&key.path)
+                    .strip_prefix(root)
+                    .is_ok_and(|relative| paths.iter().any(|path| relative.starts_with(path)))
         });
         if self
             .active_draft

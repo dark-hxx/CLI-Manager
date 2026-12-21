@@ -4,6 +4,7 @@ mod routing;
 pub(crate) use commands::Commands;
 use paste::PasteKind;
 pub(crate) use paste::PendingPaste;
+pub(crate) use paste::clipboard_image;
 pub(crate) use paste::images::load_image;
 pub(crate) use routing::HeldEnter;
 

@@ -37,10 +37,12 @@ impl Selection {
     }
 }
 
-#[derive(Clone)]
 pub(super) struct FileClipboard {
+    pub(super) _watch: gpui::Task<()>,
     pub(super) source: Selection,
     pub(super) cut: bool,
+    pub(super) revision: u64,
+    pub(super) published: bool,
 }
 
 impl Files {
@@ -164,47 +166,14 @@ impl Workspace {
                 self.save();
             }
             Command::Diff => self.open_file_diff(&path, cx),
-            Command::Copy | Command::Cut => {
-                let cut = cmd == Command::Cut;
-                let count = target.paths.len();
-                self.files.clipboard = Some(FileClipboard {
-                    source: target,
-                    cut,
-                });
-                self.show(
-                    format!(
-                        "{} ({count})",
-                        if cut {
-                            self.t("已剪切，在本项目中粘贴", "Cut · Paste in this project")
-                        } else {
-                            self.t("已复制，在本项目中粘贴", "Copied · Paste in this project")
-                        }
-                    ),
-                    cx,
-                );
-            }
+            Command::Copy | Command::Cut => self.copy_entries(target, cmd == Command::Cut, cx),
             Command::Paste => {
-                let Some(clip) = self
-                    .files
-                    .clipboard
-                    .clone()
-                    .filter(|c| c.source.current(self))
-                else {
-                    self.show(
-                        self.t(
-                            "请先复制或剪切本项目的文件",
-                            "Copy or cut files in this project first",
-                        ),
-                        cx,
-                    );
-                    return;
-                };
                 let dest = if folder {
                     path
                 } else {
                     path.parent().unwrap_or(Path::new("")).to_owned()
                 };
-                self.apply_transfer(clip.source, Some((dest, clip.cut)), cx);
+                self.paste_entries(dest, cx);
             }
             Command::Trash => {
                 if !transfer::CAN_TRASH || self.files.pending.is_some() {
@@ -276,113 +245,6 @@ impl Workspace {
             }
             Err(issue) => self.show(issue.message(self), cx),
         }
-    }
-
-    pub(crate) fn trash_files(&mut self, source: Selection, cx: &mut Context<Self>) {
-        self.apply_transfer(source, None, cx);
-    }
-
-    fn apply_transfer(
-        &mut self,
-        source: Selection,
-        paste: Option<(PathBuf, bool)>,
-        cx: &mut Context<Self>,
-    ) {
-        if !source.current(self)
-            || source.paths.is_empty()
-            || self.files.writing
-            || self.files.pending.is_some()
-        {
-            return;
-        }
-        if paste.as_ref().is_none_or(|(_, cut)| *cut)
-            && source.paths.iter().any(|p| self.file_in_use(p))
-        {
-            self.show(Issue::Unsaved.message(self), cx);
-            return;
-        }
-        let Some(job) = self.file_job(PathBuf::new()) else {
-            return;
-        };
-        self.files.writing = true;
-        let task = cx.background_spawn(async move {
-            let result = match &paste {
-                Some((dest, cut)) => transfer::transfer(&source.root, &source.paths, dest, *cut),
-                None => transfer::trash(&source.root, &source.paths),
-            };
-            let focus = paste.as_ref().map_or_else(
-                || source.paths[0].clone(),
-                |(dest, _)| dest.join(source.paths[0].file_name().unwrap_or_default()),
-            );
-            let listing = operations::reveal(&job.root, &focus);
-            (job, paste, focus, listing, result, source.paths)
-        });
-        cx.spawn(async move |this, cx| {
-            let (job, paste, focus, listing, result, sources) = task.await;
-            let _ = this.update(cx, |ui, cx| {
-                if !job.matches(ui.files.serial, ui.project_id(), ui.project_dir()) {
-                    return;
-                }
-                ui.files.writing = false;
-                if result.is_ok() && paste.as_ref().is_none_or(|(_, cut)| *cut) {
-                    ui.files.remove_clean_paths(&job.root, &sources);
-                }
-                if paste.is_none() || (result.is_ok() && matches!(paste, Some((_, true)))) {
-                    ui.files.clipboard = None;
-                }
-                if !ui.in_files() {
-                    return;
-                }
-                ui.load_git(cx);
-                if let Ok(listing) = listing {
-                    ui.files.tree = listing.entries;
-                    ui.files.marked.clear();
-                    ui.files.selected = None;
-                    if let Some(index) = ui
-                        .files
-                        .tree
-                        .iter()
-                        .position(|e| e.relative == focus)
-                        .or_else(|| {
-                            ui.files
-                                .tree
-                                .iter()
-                                .position(|e| Some(e.relative.as_path()) == focus.parent())
-                        })
-                    {
-                        ui.files.selected = Some(ui.files.tree[index].relative.clone());
-                        ui.files
-                            .tree_scroll
-                            .scroll_to_item(index, gpui::ScrollStrategy::Nearest);
-                    }
-                } else {
-                    ui.load_files(cx);
-                }
-                let msg = match result {
-                    Ok(()) if paste.is_none() && cfg!(target_os = "macos") => {
-                        ui.t("已移到废纸篓", "Moved to Trash")
-                    }
-                    Ok(()) if paste.is_none() => ui.t("已移到回收站", "Moved to Recycle Bin"),
-                    Ok(()) => ui.t("已粘贴", "Pasted"),
-                    Err(Issue::TooMany) => ui.t(
-                        "操作超出 1 万项或 128 层限制",
-                        "Limit: 10,000 items or 128 levels",
-                    ),
-                    Err(Issue::Outside) => ui.t(
-                        "不允许链接、受保护路径或嵌套复制",
-                        "Links, protected paths and nested copies are not allowed",
-                    ),
-                    Err(Issue::WriteFailed) => ui.t(
-                        "操作未完全成功，请检查文件树、权限和占用",
-                        "Operation incomplete. Check files, permissions and locks.",
-                    ),
-                    Err(issue) => issue.message(ui),
-                };
-                ui.show(msg, cx);
-            });
-        })
-        .detach();
-        cx.notify();
     }
 }
 
