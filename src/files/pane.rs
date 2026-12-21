@@ -164,6 +164,9 @@ impl Workspace {
                         ui.files.drafts.insert(
                             key.clone(),
                             Draft {
+                                search: Default::default(),
+                                layout: Default::default(),
+                                preferred_column: None,
                                 opened: serial,
                                 buffer,
                                 error: None,
@@ -316,6 +319,7 @@ impl Workspace {
                 .bg(rgb(p.bg))
                 .child(self.document_header(key, draft, p, cx))
                 .child(tabs)
+                .children(self.search_strip(draft, p, cx))
                 .child(self.text_editor_panel(draft, p, cx)),
         )
     }
@@ -489,6 +493,9 @@ mod tests {
             files.drafts.insert(
                 key.clone(),
                 Draft {
+                    search: Default::default(),
+                    layout: Default::default(),
+                    preferred_column: None,
                     opened: n as u64,
                     visited: n as u64,
                     buffer: Buffer::document("input"),

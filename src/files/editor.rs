@@ -1,9 +1,6 @@
 use super::text_buffer::{Buffer, columns};
 use super::*;
-use gpui::{
-    ElementInputHandler, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, ScrollStrategy,
-    canvas, point,
-};
+use gpui::{ElementInputHandler, Keystroke, ScrollStrategy, canvas, point};
 
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd)]
 pub(super) struct Key {
@@ -13,6 +10,9 @@ pub(super) struct Key {
 }
 
 pub(super) struct Draft {
+    pub(super) layout: layout::Layout,
+    pub(super) preferred_column: Option<usize>,
+    pub(super) search: search::Search,
     pub(super) opened: u64,
     pub(super) visited: u64,
     pub(super) buffer: Buffer,
@@ -21,14 +21,6 @@ pub(super) struct Draft {
     pub(super) scroll: UniformListScrollHandle,
 }
 
-impl Draft {
-    fn reveal(&self) {
-        self.buffer.reveal_in(&self.scroll);
-    }
-    fn position(&self, row: usize, x: f32) -> usize {
-        self.buffer.position_in(&self.scroll, row, x)
-    }
-}
 impl Buffer {
     fn gutter(&self) -> f32 {
         if self.notes {
@@ -111,7 +103,7 @@ impl Files {
     pub(super) fn current_draft(&self) -> Option<&Draft> {
         self.drafts.get(self.active_draft.as_ref()?)
     }
-    fn draft_mut(&mut self) -> Option<&mut Draft> {
+    pub(super) fn draft_mut(&mut self) -> Option<&mut Draft> {
         self.drafts.get_mut(self.active_draft.as_ref()?)
     }
 }
@@ -138,6 +130,11 @@ impl Workspace {
         if let Some(d) = self.files.draft_mut()
             && !d.saving
         {
+            if d.search.insert(&mut d.buffer, value) {
+                d.reveal();
+                return;
+            }
+            d.preferred_column = None;
             d.error = d.buffer.edit(value).err();
             d.reveal();
         }
@@ -205,6 +202,20 @@ impl Workspace {
     }
 
     pub(super) fn file_text_key(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
+        if key.modifiers.control && matches!(key.key.as_str(), "=" | "+" | "-" | "0") {
+            self.zoom_document(
+                match key.key.as_str() {
+                    "0" => 0,
+                    "-" => -1,
+                    _ => 1,
+                },
+                cx,
+            );
+            return true;
+        }
+        if let Some(consumed) = self.document_search_key(key, cx) {
+            return consumed;
+        }
         let name = key.key.as_str();
         let m = key.modifiers;
         if name == "f" && m.alt && !m.control && !m.shift && self.in_files() {
@@ -217,6 +228,13 @@ impl Workspace {
         if d.saving {
             return true;
         }
+        if matches!(name, "up" | "down" | "pageup" | "pagedown") {
+            d.vertical(name, m.shift);
+            d.reveal();
+            cx.notify();
+            return true;
+        }
+        d.preferred_column = None;
         let b = &mut d.buffer;
         match name {
             "w" if m.control && !m.shift => {
@@ -241,22 +259,17 @@ impl Workspace {
                 b.history(name == "y" || m.shift);
                 d.error = None;
             }
-            "enter" => d.error = b.edit("\n").err(),
+            "enter" => d.error = b.newline_with_indent().err(),
             "tab" if m.control => self.cycle(m.shift, cx),
-            "tab" => d.error = b.edit("\t").err(),
+            "tab" => d.error = b.indent_rows(m.shift).err(),
             "backspace" | "delete" => {
                 if b.selection().is_empty() {
-                    b.navigate(
-                        if name == "backspace" { "left" } else { "right" },
-                        true,
-                        false,
-                    );
+                    b.horizontal(name == "backspace", true, m.control);
                 }
                 d.error = b.edit("").err();
             }
-            "left" | "right" | "up" | "down" | "pageup" | "pagedown" | "home" | "end" => {
-                b.navigate(name, m.shift, m.control)
-            }
+            "left" | "right" => b.horizontal(name == "left", m.shift, m.control),
+            "home" | "end" => b.navigate(name, m.shift, m.control),
             _ => return m.control || m.alt,
         }
         if let Some(d) = self.files.current_draft() {
@@ -352,53 +365,6 @@ impl Workspace {
         line
     }
 
-    fn text_line(&self, d: &Draft, index: usize, p: Theme, cx: &Context<Self>) -> Div {
-        let active = self.files.typing && index == d.buffer.row() && !d.saving;
-        let line = self.buffer_line(&d.buffer, index, active, p, cx);
-        let width = f32::from(d.scroll.0.borrow().base_handle.bounds().size.width).max(80.);
-        let item = line
-            .id(("edit-file-line", index))
-            .min_w(px(width))
-            .pr(px(25.))
-            .cursor_text()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |ui, e: &MouseDownEvent, window, cx| {
-                    window.focus(&ui.focus, cx);
-                    if !ui.files.typing {
-                        ui.reset_input();
-                        ui.files.typing = true;
-                    }
-                    ui.preedit.clear();
-                    if let Some(d) = ui.files.draft_mut()
-                        && index < d.buffer.lines.len()
-                        && !d.saving
-                    {
-                        let at = d.position(index, e.position.x.into());
-                        d.buffer.jump(at, e.modifiers.shift);
-                        if e.click_count >= 2 {
-                            d.buffer.anchor = d.buffer.lines[index].start;
-                            d.buffer.caret = d.buffer.lines[index].end;
-                        }
-                    }
-                    cx.notify();
-                }),
-            )
-            .on_mouse_move(cx.listener(move |ui, e: &MouseMoveEvent, _, cx| {
-                if ui.files.typing
-                    && e.pressed_button == Some(MouseButton::Left)
-                    && let Some(d) = ui.files.draft_mut()
-                    && index < d.buffer.lines.len()
-                    && !d.saving
-                {
-                    let at = d.position(index, e.position.x.into());
-                    d.buffer.jump(at, true);
-                    cx.notify();
-                }
-            }));
-        row().h(px(21.)).child(item)
-    }
-
     pub(super) fn text_editor_panel(&self, d: &Draft, p: Theme, cx: &Context<Self>) -> Div {
         let b = &d.buffer;
         let line = b.row();
@@ -421,24 +387,31 @@ impl Workspace {
                 el.child(text(e.message(self), 12., p.red).p(px(8.)).flex_none())
             })
             .child(
-                uniform_list(
-                    "edit-file-text-list",
-                    b.lines.len(),
-                    cx.processor(move |ui, range: Range<usize>, _, cx| {
-                        let Some(current) = ui.files.current_draft() else {
-                            return Vec::new();
-                        };
-                        range
-                            .filter(|&i| i < current.buffer.lines.len())
-                            .map(|i| ui.text_line(current, i, p, cx))
-                            .collect()
-                    }),
-                )
-                .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
-                .with_width_from_item(Some(b.widest))
-                .track_scroll(&d.scroll)
-                .flex_1()
-                .min_h_0(),
+                row()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .child(
+                        uniform_list(
+                            "edit-file-text-list",
+                            d.layout.rows.len(),
+                            cx.processor(move |ui, range: Range<usize>, window, cx| {
+                                let Some(current) = ui.files.current_draft() else {
+                                    return Vec::new();
+                                };
+                                range
+                                    .filter(|&i| i < current.layout.rows.len())
+                                    .map(|i| ui.text_line(current, i, p, window, cx))
+                                    .collect()
+                            }),
+                        )
+                        .track_scroll(&d.scroll)
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .min_h_0(),
+                    )
+                    .child(self.overview(d, p, cx)),
             )
             .child(
                 row()
@@ -447,6 +420,39 @@ impl Workspace {
                     .justify_end()
                     .px(px(10.))
                     .bg(rgb(p.rail))
+                    .gap(px(5.))
+                    .child(
+                        p.icon_button("document-search", crate::style::SEARCH)
+                            .size(px(20.))
+                            .tooltip(p.tip(self.t("查找与替换", "Find and replace")))
+                            .on_click(
+                                cx.listener(|ui, _, _, cx| ui.open_document_search(false, cx)),
+                            ),
+                    )
+                    .children(
+                        [
+                            (-1, "−".to_owned()),
+                            (0, format!("{} px", d.layout.size)),
+                            (1, "+".to_owned()),
+                        ]
+                        .map(|(step, label)| {
+                            row()
+                                .id(("document-zoom", (step + 1) as usize))
+                                .px(px(5.))
+                                .cursor_pointer()
+                                .rounded_sm()
+                                .hover(move |s| s.bg(rgb(p.hover)))
+                                .child(text(label, 11., p.sub))
+                                .tooltip(p.tip(match step {
+                                    -1 => self.t("缩小", "Zoom out"),
+                                    0 => self.t("恢复字号", "Reset font size"),
+                                    _ => self.t("放大", "Zoom in"),
+                                }))
+                                .on_click(
+                                    cx.listener(move |ui, _, _, cx| ui.zoom_document(step, cx)),
+                                )
+                        }),
+                    )
                     .child(text(status, 11., p.muted)),
             )
     }
@@ -467,6 +473,9 @@ mod tests {
         };
         let source = read_text(&key.root, &key.path).unwrap();
         let mut draft = Draft {
+            search: Default::default(),
+            layout: Default::default(),
+            preferred_column: None,
             opened: 1,
             visited: 1,
             buffer: Buffer::new(source),

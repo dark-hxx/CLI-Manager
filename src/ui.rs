@@ -748,6 +748,7 @@ impl Render for Workspace {
         let show_tools = self.show_workspace_tools();
         let inset = self.page.well_inset(window.is_fullscreen());
         let widths = self.workspace_widths(window);
+        self.prepare_document(widths.terminal, cx);
         let side = widths.sidebar;
         let dock = widths.dock;
         let panel = self.prefs.panel.filter(|_| dock > 0.);

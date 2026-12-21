@@ -3,8 +3,14 @@ mod controls;
 mod menu;
 pub(crate) use commands::Selection;
 pub(crate) use menu::FileMenu;
+mod code_view;
+mod editing;
 mod editor;
+mod layout;
+mod lexer;
+mod overview;
 mod pane;
+mod search;
 mod tab_menu;
 pub(crate) use tab_menu::{CloseDocuments, DocumentMenu};
 mod syntax;
@@ -31,8 +37,8 @@ use std::{
 };
 
 use gpui::{
-    AppContext, ClipboardItem, Context, Div, FontWeight, ListHorizontalSizingBehavior,
-    UniformListScrollHandle, prelude::*, px, rgb, uniform_list,
+    AppContext, ClipboardItem, Context, Div, FontWeight, UniformListScrollHandle, prelude::*, px,
+    rgb, uniform_list,
 };
 
 use crate::{
@@ -246,6 +252,7 @@ type ListingResult = Result<(PathBuf, Listing, Option<ignore::Rules>), Issue>;
 #[derive(Default)]
 pub(crate) struct Files {
     pub(crate) sidebar: bool,
+    zoom: Option<u8>,
     drafts: std::collections::BTreeMap<editor::Key, editor::Draft>,
     active_draft: Option<editor::Key>,
     focused: bool,
@@ -283,6 +290,7 @@ impl Files {
     fn reset(&mut self, project: Option<u64>) {
         *self = Self {
             sidebar: self.sidebar,
+            zoom: self.zoom,
             typing: self.typing
                 && self
                     .active_draft

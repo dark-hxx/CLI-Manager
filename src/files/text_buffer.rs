@@ -184,6 +184,7 @@ pub(crate) struct Buffer {
     pub anchor: usize,
     pub newline: &'static str,
     pub widest: usize,
+    pub(super) revision: u64,
     undo: Vec<Change>,
     redo: Vec<Change>,
 }
@@ -236,6 +237,7 @@ impl Buffer {
             undo: vec![],
             redo: vec![],
             widest: 0,
+            revision: 0,
         };
         this.index();
         this
@@ -249,6 +251,7 @@ impl Buffer {
     }
 
     fn index(&mut self) {
+        self.revision += 1;
         self.lines.clear();
         let mut start = if self.original.raw.starts_with('\u{feff}') {
             3
@@ -364,7 +367,18 @@ impl Buffer {
             .replace("\r\n", "\n")
             .replace('\r', "\n")
             .replace('\n', self.newline);
-        let range = self.selection();
+        self.replace_exact(self.selection(), inserted)
+    }
+
+    // Batch edits must not normalize untouched mixed line endings.
+    pub(super) fn replace_exact(
+        &mut self,
+        range: Range<usize>,
+        inserted: String,
+    ) -> Result<(), Issue> {
+        if self.text.len() - range.len() + inserted.len() > MAX_BYTES {
+            return Err(Issue::Large);
+        }
         let removed = self.text[range.clone()].to_owned();
         if removed == inserted {
             self.jump(range.end, false);
