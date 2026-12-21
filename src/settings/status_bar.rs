@@ -1,5 +1,5 @@
 //! The workbench has one status strip, independent of the selected project and dock.
-use super::palettes::mix;
+use super::palettes::{mix, ratio};
 use crate::model::{Language, Tool};
 use crate::{
     session_history::{DailyReport, Sources, today_tokens},
@@ -198,6 +198,43 @@ pub(super) fn resource(id: usize) -> bool {
 
 const HEIGHT: f32 = 28.;
 
+#[derive(Clone, Copy)]
+struct BarColors {
+    foreground: u32,
+    value: u32,
+    icon: u32,
+    accent: u32,
+    warning: u32,
+    danger: u32,
+}
+
+impl BarColors {
+    fn new(background: u32, foreground: u32) -> Self {
+        // 原版按终端背景的相对亮度 > 0.55 选择提示色，等价于对黑色的对比度 > 12。
+        let (accent, warning, danger) = if ratio(background, 0) > 12. {
+            (0x0891b2, 0xb45309, 0xdc2626)
+        } else {
+            (0x5ac8e0, 0xe5c453, 0xf25e5e)
+        };
+        Self {
+            foreground,
+            value: mix(background, foreground, 80),
+            icon: mix(background, foreground, 46),
+            accent,
+            warning,
+            danger,
+        }
+    }
+
+    fn pressure(self, percent: u64) -> Option<u32> {
+        match percent {
+            95.. => Some(self.danger),
+            85.. => Some(self.warning),
+            _ => None,
+        }
+    }
+}
+
 impl Workspace {
     pub(crate) fn bar_height(&self) -> f32 {
         if self.page == Page::Desk
@@ -366,12 +403,11 @@ impl Workspace {
                 format!("{label} · {amount}{marker}\n{note}: {missing}"),
             );
         }
-        let (prefix, total) = if matches!(id, 17 | 18) {
+        let total = if matches!(id, 17 | 18) {
             let tool = if id == 17 { Tool::Claude } else { Tool::Codex };
-            let prefix = if id == 17 { "Claude " } else { "Codex " };
             if daily.is_none_or(|d| d.sources.get(tool).is_none()) {
                 return (
-                    format!("{prefix}—"),
+                    "—".into(),
                     self.t(
                         "未选择此工具的本地历史来源",
                         "No local history source for this CLI",
@@ -379,9 +415,9 @@ impl Workspace {
                     .into(),
                 );
             }
-            (prefix, report.by_tool[usize::from(id == 17)])
+            report.by_tool[usize::from(id == 17)]
         } else {
-            ("", report.totals().into_iter().sum())
+            report.totals().into_iter().sum()
         };
         let partial = report.partial;
         let note = self.t(
@@ -395,7 +431,7 @@ impl Workspace {
             ""
         };
         (
-            format!("{prefix}{}{marker}", compact_tokens(total)),
+            format!("{}{marker}", compact_tokens(total)),
             format!("{label} · {total}{warning}\n{note}"),
         )
     }
@@ -404,8 +440,7 @@ impl Workspace {
         &self,
         id: usize,
         compact: bool,
-        fg: u32,
-        sub: u32,
+        colors: BarColors,
         p: Theme,
         cx: &Context<Self>,
     ) -> Div {
@@ -460,67 +495,66 @@ impl Workspace {
             title.push_str(&format!("\n{name}: {used} / {limit} MiB"));
             pressure = pressure.max(used.saturating_mul(100) / limit.max(1));
         }
-        let mut item = row()
-            .gap(px(6.))
-            .flex_none()
-            .h(px(20.))
-            .child(icon(path, 14., sub));
+        let tone = colors.pressure(pressure);
+        let mut item = row().gap(px(6.)).flex_none().h(px(20.)).child(icon(
+            path,
+            13.,
+            tone.unwrap_or(colors.icon),
+        ));
         if !compact && let Some(percent) = percent {
-            let color = match pressure {
-                90.. => p.red,
-                75.. => p.accent,
-                _ => fg,
-            };
+            let fill = tone.map_or_else(|| rgba(colors.foreground << 8 | 0x9e), rgb);
             item = item.child(
                 row()
-                    .w(px(40.))
-                    .h(px(5.))
+                    .w(px(36.))
+                    .h(px(4.))
+                    .flex_none()
                     .rounded_full()
-                    .bg(rgba((fg << 8) | 0x32))
+                    .bg(rgba(colors.foreground << 8 | 0x24))
                     .child(
                         row()
                             .h_full()
                             .rounded_full()
-                            .bg(rgba((color << 8) | 0xca))
+                            .bg(fill)
                             .w(gpui::relative(percent.min(100) as f32 / 100.)),
                     ),
             );
         }
-        row().h_full().child(
+        row().h_full().flex_none().child(
             item.id(("terminal-resource", id))
                 .when(id == 8 && cfg!(windows), |e| {
                     let workspace = cx.weak_entity();
                     let lang = self.lang();
                     e.cursor_pointer()
-                        .rounded_md()
-                        .px(px(5.))
-                        .hover(move |s| s.bg(rgba((fg << 8) | 0x18)))
+                        .rounded(px(4.))
+                        .mx(px(-4.))
+                        .px(px(4.))
+                        .hover(move |s| s.bg(rgba(colors.foreground << 8 | 0x14)))
                         .on_click(cx.listener(|ui, _, _, cx| ui.trim_memory(cx)))
                         .tooltip(move |_, cx| {
                             cx.new(|cx| MemoryTip::new(&workspace, p, lang, cx)).into()
                         })
                 })
                 .when(id != 8 || !cfg!(windows), |e| e.tooltip(p.tip(title)))
-                .child(text(display, 12., fg).whitespace_nowrap()),
+                .child(text(display, 11.5, tone.unwrap_or(colors.value)).whitespace_nowrap()),
         )
     }
 
-    fn left_item(&self, id: usize, fg: u32, sub: u32, p: Theme, cx: &Context<Self>) -> Div {
+    fn left_item(&self, id: usize, colors: BarColors, p: Theme, cx: &Context<Self>) -> Option<Div> {
         let mut item = row().flex_none().gap(px(6.)).h(px(20.));
         let mut jump = None;
-        if (15..=21).contains(&id) {
-            let glyph = self.info_meta(id).0;
-            item = item.child(if glyph.starts_with("brand/") {
-                crate::artwork::brand(glyph, 15., fg)
-            } else {
-                icon(glyph, 15., sub).into_any_element()
-            });
-        }
+        let mut tone = None;
         let (value, tip) = match id {
             15..=18 => self.daily_metric(id),
             19 | 20 => {
                 let (running, waiting) = self.task_summary();
                 let n = if id == 19 { running } else { waiting.len() };
+                if n > 0 {
+                    tone = Some(if id == 19 {
+                        colors.accent
+                    } else {
+                        colors.warning
+                    });
+                }
                 if id == 20 {
                     jump = waiting.first().copied();
                 }
@@ -530,31 +564,58 @@ impl Workspace {
                 )
             }
             21 => {
-                let tab = self
+                let t = self
                     .current()
                     .and_then(|l| l.focus)
                     .and_then(|i| self.tab(i))
-                    .filter(|t| Tool::CLIS.contains(&t.tool));
-                let Some(t) = tab else { return row().w_0() };
+                    .filter(|t| Tool::CLIS.contains(&t.tool))?;
                 let count = self.linked_agent_count(t.id);
+                item = item.child(crate::editor::sized_tool_icon(
+                    t.tool,
+                    15.,
+                    Theme {
+                        text: colors.value,
+                        ..p
+                    },
+                ));
                 (
-                    format!("{} · {count}", t.tool.label()),
+                    if count > 0 {
+                        format!("{} · {count}", t.tool.label())
+                    } else {
+                        t.tool.label().to_owned()
+                    },
                     self.info_meta(id).2.to_owned(),
                 )
             }
             _ => {
                 if id == 5 {
-                    item = item.child(icon(BRANCH, 13., sub));
+                    item = item.child(icon(BRANCH, 13., colors.icon));
                 }
                 let raw = self.info(id);
                 let tip = format!("{} · {raw}", self.labels()[id]);
                 (raw, tip)
             }
         };
-        row().h_full().child(
+        if (15..=20).contains(&id) {
+            let glyph = if id == 16 {
+                "Coins"
+            } else {
+                self.info_meta(id).0
+            };
+            item = item.child(if glyph.starts_with("brand/") {
+                crate::artwork::brand(glyph, 15., colors.value)
+            } else {
+                icon(glyph, 13., tone.unwrap_or(colors.icon)).into_any_element()
+            });
+        }
+        let entry = row().h_full().flex_none().child(
             item.id(("terminal-value", id))
                 .when_some(jump, |s, (project, tab)| {
                     s.cursor_pointer()
+                        .rounded(px(4.))
+                        .mx(px(-4.))
+                        .px(px(4.))
+                        .hover(move |s| s.bg(rgba(colors.foreground << 8 | 0x14)))
                         .on_click(cx.listener(move |ui, _, _, cx| {
                             if ui.confirm.is_none()
                                 && ui.editor.is_none()
@@ -566,15 +627,19 @@ impl Workspace {
                         }))
                 })
                 .tooltip(p.tip(tip))
-                .child(text(value, 11.5, fg).max_w(px(145.)).truncate()),
-        )
+                .child(
+                    text(value, 11.5, tone.unwrap_or(colors.value))
+                        .max_w(px(145.))
+                        .truncate(),
+                ),
+        );
+        Some(entry)
     }
 
     pub(crate) fn info_bar(&self, width: f32, p: Theme, cx: &Context<Self>) -> Div {
         let palette = self.prefs.appearance.terminal_palette(self.prefs.light);
         let background = palette.background;
-        let fg = mix(background, palette.foreground, 68);
-        let sub = mix(background, palette.foreground, 46);
+        let colors = BarColors::new(background, palette.foreground);
         let order = &self.prefs.appearance;
         let compact = width < 755.;
         let mut left = row()
@@ -587,7 +652,7 @@ impl Workspace {
                 order
                     .info_items()
                     .filter(|&id| !resource(id))
-                    .map(|id| self.left_item(id, fg, sub, p, cx)),
+                    .filter_map(|id| self.left_item(id, colors, p, cx)),
             );
         if self.page == Page::Desk
             && let Some(usage) = self.linked_usage()
@@ -604,7 +669,7 @@ impl Workspace {
             let note=self.t("关联主会话累计估算，含续聊前记录，不含子会话。非今日费用或账单。","Linked parent estimate including previous turns. Excludes subagents. Not today's cost or a bill.");
             let label = self.t("主会话估算", "Parent estimate");
             left = left.child(
-                text(format!("{label} {value}"), 12., fg)
+                text(format!("{label} {value}"), 11.5, colors.value)
                     .id("linked-parent-cost")
                     .flex_none()
                     .tooltip(p.tip(format!(
@@ -630,7 +695,7 @@ impl Workspace {
                     .info_items()
                     .filter(|&id| resource(id))
                     .take(max_metrics)
-                    .map(|id| self.system_item(id, compact, fg, sub, p, cx)),
+                    .map(|id| self.system_item(id, compact, colors, p, cx)),
             );
         row()
             .w_full()
@@ -644,6 +709,23 @@ impl Workspace {
             .child(left)
             .child(right)
     }
+}
+
+#[test]
+fn resource_alerts_follow_terminal_background_and_usage_thresholds() {
+    let dark = BarColors::new(0, 0xffffff);
+    let light = BarColors::new(0xffffff, 0);
+    assert_eq!((dark.value, dark.icon), (0xcccccc, 0x757575));
+    assert_eq!((light.value, light.icon), (0x333333, 0x8a8a8a));
+    for colors in [dark, light] {
+        assert_eq!(colors.pressure(84), None);
+        assert_eq!(colors.pressure(85), Some(colors.warning));
+        assert_eq!(colors.pressure(94), Some(colors.warning));
+        assert_eq!(colors.pressure(95), Some(colors.danger));
+        assert_ne!(colors.warning, colors.danger);
+    }
+    assert_ne!(dark.warning, light.warning);
+    assert_ne!(dark.danger, light.danger);
 }
 
 #[test]

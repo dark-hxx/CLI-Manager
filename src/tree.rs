@@ -1,5 +1,7 @@
 mod drag;
+mod flyout;
 mod hook_light;
+mod pinned;
 mod sidebar;
 use crate::{
     find::Line,
@@ -15,7 +17,7 @@ use gpui::{
     prelude::*, px, rgb,
 };
 pub(crate) use hook_light::expansion as hook_expansion;
-use sidebar::{TreeMetrics, count_label};
+use sidebar::{RowLayout, TreeMetrics, count_chip};
 use std::collections::{HashMap, HashSet};
 
 pub struct TreeEdit {
@@ -33,11 +35,19 @@ pub(crate) enum ProjectFilter {
     Pinned,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Pin {
+    None,
+    Original,
+    Shortcut,
+}
+
+#[derive(Clone, Copy)]
 pub struct TreeRow<'a> {
     node: u64,
     parent: Option<u64>,
     folder: bool,
-    pinned: bool,
+    pin: Pin,
     collapsed: bool,
     color: Option<u32>,
     icon: Option<&'a str>,
@@ -56,17 +66,39 @@ impl TreeRow<'_> {
     }
 }
 
-// Build the visible order and recursive counts together. Even a folded folder
-// includes all descendants. Pinned projects appear once but still belong to a folder.
-fn rows<'a>(prefs: &'a Settings, selected: &HashSet<u64>) -> Vec<TreeRow<'a>> {
-    filtered_rows(prefs, selected, None)
+struct TreeRows<'a> {
+    pins: Vec<TreeRow<'a>>,
+    main: Vec<TreeRow<'a>>,
+}
+
+impl<'a> TreeRows<'a> {
+    fn pinned_only(self) -> Self {
+        Self {
+            pins: vec![],
+            main: self.pins,
+        }
+    }
+
+    // 图标栏只提供一个入口，避免同一根项目出现两次。
+    fn compact(self) -> impl Iterator<Item = TreeRow<'a>> {
+        self.pins.into_iter().chain(
+            self.main
+                .into_iter()
+                .filter(|item| item.level == 0 && item.pin != Pin::Original),
+        )
+    }
+}
+
+fn rows<'a>(prefs: &'a Settings, selected: &HashSet<u64>) -> TreeRows<'a> {
+    filtered_rows(prefs, selected, None, None)
 }
 
 fn filtered_rows<'a>(
     prefs: &'a Settings,
     selected: &HashSet<u64>,
     open: Option<&HashSet<u64>>,
-) -> Vec<TreeRow<'a>> {
+    flyout: Option<u64>,
+) -> TreeRows<'a> {
     let mut nodes = HashMap::new();
     for f in &prefs.folders {
         nodes.insert(
@@ -75,7 +107,7 @@ fn filtered_rows<'a>(
                 node: f.id,
                 parent: f.parent,
                 folder: true,
-                pinned: false,
+                pin: Pin::None,
                 collapsed: f.collapsed,
                 color: f.color,
                 icon: f.icon.as_deref(),
@@ -104,7 +136,7 @@ fn filtered_rows<'a>(
                 node: p.id,
                 parent: p.parent,
                 folder: false,
-                pinned: p.pinned,
+                pin: if p.pinned { Pin::Original } else { Pin::None },
                 collapsed: false,
                 color: p.color,
                 icon: p.icon.as_deref(),
@@ -128,7 +160,7 @@ fn filtered_rows<'a>(
         }
     }
     let mut stack: Vec<_> = children
-        .remove(&None)
+        .remove(&flyout)
         .unwrap_or_default()
         .into_iter()
         .rev()
@@ -139,15 +171,16 @@ fn filtered_rows<'a>(
         let Some(node) = nodes.get_mut(&id) else {
             continue;
         };
-        node.level = if node.pinned { 0 } else { level };
+        node.level = level;
         seen.push((id, visible));
         if let Some(items) = children.remove(&Some(id)) {
-            stack.extend(
-                items
-                    .into_iter()
-                    .rev()
-                    .map(|child| (child, level + 1, visible && !node.collapsed)),
-            );
+            stack.extend(items.into_iter().rev().map(|child| {
+                (
+                    child,
+                    level + 1,
+                    visible && (flyout.is_some() || !node.collapsed),
+                )
+            }));
         }
     }
     // Postorder accumulation, without recursion on user-supplied nesting.
@@ -159,23 +192,26 @@ fn filtered_rows<'a>(
             owner.checked += checked;
         }
     }
-    let mut ordered = vec![];
-    for id in &prefs.order {
-        if nodes.get(id).is_some_and(|n| n.pinned)
-            && let Some(pin) = nodes.remove(id)
-        {
-            ordered.push(pin);
+    // 置顶是独立快捷入口。普通树保留真实层级，计数和拖放索引只按原节点计算。
+    let mut pins = vec![];
+    if flyout.is_none() {
+        for id in &prefs.order {
+            if let Some(pin) = nodes.get(id).filter(|n| n.pin == Pin::Original) {
+                pins.push(TreeRow {
+                    level: 0,
+                    pin: Pin::Shortcut,
+                    ..*pin
+                });
+            }
         }
     }
-    ordered.extend(
-        seen.into_iter()
-            .filter(|(_, visible)| *visible)
-            .filter_map(|(id, _)| nodes.remove(&id)),
-    );
-    if open.is_some() {
-        ordered.retain(|item| item.count > 0);
-    }
-    ordered
+    let main = seen
+        .into_iter()
+        .filter(|(_, visible)| *visible)
+        .filter_map(|(id, _)| nodes.remove(&id))
+        .filter(|item| open.is_none() || item.count > 0)
+        .collect();
+    TreeRows { pins, main }
 }
 
 fn badge_label(name: &str) -> String {
@@ -249,18 +285,20 @@ impl Workspace {
         }
     }
 
-    pub fn project_rows(&self) -> Vec<TreeRow<'_>> {
+    fn sidebar_rows(&self) -> TreeRows<'_> {
         match self.project_filter() {
             ProjectFilter::Open => {
                 let open = self.tabs.iter().map(|t| t.project).collect();
-                filtered_rows(&self.prefs, &self.selected, Some(&open))
+                filtered_rows(&self.prefs, &self.selected, Some(&open), None)
             }
-            ProjectFilter::Pinned => rows(&self.prefs, &self.selected)
-                .into_iter()
-                .filter(|r| r.pinned)
-                .collect(),
+            ProjectFilter::Pinned => rows(&self.prefs, &self.selected).pinned_only(),
             ProjectFilter::All => rows(&self.prefs, &self.selected),
         }
+    }
+
+    // 与 project_scroll 的直接子项一一对应，供选择、快捷键、编辑和拖放共同使用。
+    pub fn project_rows(&self) -> Vec<TreeRow<'_>> {
+        self.sidebar_rows().main
     }
 
     pub fn new_folder(&mut self, parent: Option<u64>, cx: &mut Context<Self>) {
@@ -289,6 +327,9 @@ impl Workspace {
             return;
         };
         self.reset_input();
+        if self.project_filter() != ProjectFilter::Pinned {
+            self.prefs.expand_ancestors(parent);
+        }
         self.tree_edit = Some(TreeEdit {
             line: Line::from_text(name),
             tab: None,
@@ -302,14 +343,7 @@ impl Workspace {
     }
     pub(crate) fn rename_tab(&mut self, id: u64, name: String, cx: &mut Context<Self>) {
         self.reset_input();
-        if let Some(index) = self
-            .tabs
-            .iter()
-            .filter(|t| !t.parked)
-            .position(|t| t.id == id)
-        {
-            self.tab_scroll.scroll_to_item(index);
-        }
+        self.reveal_focused_tab();
         self.tree_edit = Some(TreeEdit {
             line: Line::from_text(name),
             tab: Some(id),
@@ -324,6 +358,20 @@ impl Workspace {
         };
         let name = draft.line.query.trim().to_owned();
         if let Some(id) = draft.tab {
+            if let Some(group) = self.rename_group.take() {
+                if let Some(w) = self
+                    .desktop
+                    .groups
+                    .iter_mut()
+                    .find(|w| w.id == group && w.focus == Some(id))
+                {
+                    w.name = name.chars().take(128).collect();
+                }
+                self.preedit.clear();
+                self.cursor = None;
+                cx.notify();
+                return;
+            }
             if !name.is_empty()
                 && let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id)
             {
@@ -387,7 +435,7 @@ impl Workspace {
     fn inline_name(
         &self,
         draft: &TreeEdit,
-        indent: f32,
+        layout: RowLayout,
         p: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -398,7 +446,8 @@ impl Workspace {
             .flex_none()
             .h(px(38.))
             .gap(px(6.))
-            .pl(px(indent))
+            .ml(px(layout.margin))
+            .pl(px(layout.padding))
             .pr(px(6.))
             .child(node_icon(
                 project.is_none(),
@@ -427,6 +476,7 @@ impl Workspace {
         &self,
         item: &TreeRow,
         metrics: &TreeMetrics,
+        mark: Option<Zone>,
         p: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -437,17 +487,10 @@ impl Workspace {
         let selected = !folder && self.project_id() == Some(id) && self.page == Page::Desk;
         let target = self.menu.as_ref().is_some_and(|menu| menu.target == id);
         // GPUI 的提示框位于菜单之上，打开菜单时也要撤销已经排队的悬停提示。
-        let hover_actions = self.menu.is_none()
-            && self.confirm.is_none()
-            && self.editor.is_none()
-            && !cx.has_active_drag();
+        let hover_actions = self.tree_hover_enabled(cx);
         let unread = !folder && self.tabs.iter().any(|t| t.project == id && t.unread);
-        let live = self
-            .tabs
-            .iter()
-            .filter(|t| t.project == id && t.live())
-            .count();
-        // 同层图标对齐；窄栏收紧缩进和标签，而不是把供应商挤掉。
+        let count = self.tree_count(item);
+        let show_count = count > 0 && self.prefs.appearance.counts;
         let dense = self.prefs.appearance.dense;
         let light = self.prefs.light;
         let base = if light { p.panel } else { p.rail };
@@ -457,8 +500,12 @@ impl Workspace {
         } else {
             mix(base, p.nav, if light { 62 } else { 26 })
         };
-        let indent = metrics.indent(item.level, folder, item.profile.is_some());
-        let badge_width = metrics.badge_width(indent);
+        let layout = metrics.layout(
+            item.level,
+            folder,
+            item.profile.is_some(),
+            if show_count { count } else { 0 },
+        );
         let font_size = if dense { 12. } else { 13. } - f32::from(folder);
         let drag = DragNode {
             id,
@@ -469,46 +516,41 @@ impl Workspace {
             name: item.name.to_string(),
             theme: p,
         };
-        let mark = self
-            .tree_drop
-            .filter(|hint| cx.has_active_drag() && hint.target == Some(id))
-            .map(|h| h.zone);
-        let count = if folder { item.count } else { live };
+        let shortcut = item.pin == Pin::Shortcut;
+        let workspace = cx.weak_entity();
         row()
-            .id(("tree-node", id))
+            .id((if shortcut { "pinned-node" } else { "tree-node" }, id))
             .relative()
             .group("node")
             .flex_none()
-            .w_full()
             .h(px(metrics.height))
             .mb(px(TreeMetrics::ROW_SPACING))
-            .pl(px(indent))
+            .ml(px(layout.margin))
+            .pl(px(layout.padding))
             .pr(px(metrics.end))
             .gap(px(metrics.gap))
             .rounded(px(8.))
             .cursor_pointer()
             .when(folder && !light, |el| el.bg(rgb(mix(base, p.nav, 18))))
             .when(highlight, |el| el.bg(rgb(mix(base, p.accent, 12))))
-            .when(selected, |e| {
-                e.child(
-                    div()
-                        .absolute()
-                        .left(px(2.))
-                        .top(px((metrics.height - 18.) / 2.))
-                        .h(px(18.))
-                        .w(px(2.))
-                        .rounded_full()
-                        .bg(rgb(color.unwrap_or(p.accent))),
-                )
-            })
             .hover(move |style| style.bg(rgb(hover)))
             .active(move |style| style.bg(rgb(p.pressed)))
             .when_some(mark, |e, zone| match zone {
                 Zone::Inside => e.bg(rgb(p.active)).border_1().border_color(rgb(p.accent)),
-                other => e.child(insertion_line(p, other == Zone::After, indent)),
+                other => e.child(insertion_line(p, other == Zone::After, layout.padding)),
             })
             .when(folder, |e| {
-                e.child(p.tree_icon(if item.collapsed { CHEVRON } else { DOWN }, 12., p.muted))
+                e.child(
+                    row()
+                        .w(px(TreeMetrics::ARROW))
+                        .flex_none()
+                        .justify_center()
+                        .child(p.tree_icon(
+                            if item.collapsed { CHEVRON } else { DOWN },
+                            12.,
+                            p.muted,
+                        )),
+                )
             })
             .child(
                 node_icon(folder, color, item.icon, item.tool, p)
@@ -519,7 +561,7 @@ impl Workspace {
                 row()
                     .flex_1()
                     .min_w_0()
-                    .gap(px(4.))
+                    .gap(px(layout.label_gap))
                     .child(
                         text(item.name, font_size, if selected { p.text } else { p.sub })
                             .id(("tree-label", id))
@@ -539,13 +581,14 @@ impl Workspace {
                             }),
                     )
                     .when_some(item.profile, |e, name| {
+                        let icon_only = layout.badge_width == TreeMetrics::BADGE_ICON;
                         e.child(
                             row()
                                 .id(("provider-badge", id))
                                 .flex_none()
                                 .h(px(15.))
-                                .max_w(px(badge_width))
-                                .px(px(4.))
+                                .max_w(px(layout.badge_width))
+                                .px(px(if icon_only { 3. } else { 4. }))
                                 .gap(px(2.))
                                 .rounded_full()
                                 .border_1()
@@ -560,7 +603,11 @@ impl Workspace {
                                     9.,
                                     p.sub,
                                 ))
-                                .child(text(badge_label(name), 10., p.sub).min_w_0().truncate())
+                                .when(!icon_only, |el| {
+                                    el.child(
+                                        text(badge_label(name), 10., p.sub).min_w_0().truncate(),
+                                    )
+                                })
                                 .when(hover_actions, |chip| {
                                     chip.tooltip(p.tree_tip(format!(
                                         "{}: {name}",
@@ -568,6 +615,13 @@ impl Workspace {
                                     )))
                                 }),
                         )
+                    })
+                    .when(!folder && show_count, |e| {
+                        e.child(count_chip(
+                            count,
+                            Some(if unread { p.accent } else { p.green }),
+                            p,
+                        ))
                     }),
             )
             .child(
@@ -579,41 +633,15 @@ impl Workspace {
                     .when(hover_actions, |el| {
                         el.group_hover("node", |style| style.invisible())
                     })
-                    .when(item.pinned && item.checked == 0, |el| {
+                    .when(item.pin != Pin::None && item.checked == 0, |el| {
                         el.child(p.tree_icon(PIN, 11., 0xff9f0a))
                     })
-                    .when(
-                        unread && (live == 0 || !self.prefs.appearance.counts),
-                        |el| el.child(dot(p.accent)),
-                    )
+                    .when(unread && !show_count, |el| el.child(dot(p.accent)))
                     .when(item.checked > 0, |e| {
                         e.child(icon(if checked { CHECK } else { MINUS }, 13., p.accent))
                     })
-                    .when(count > 0 && self.prefs.appearance.counts, |e| {
-                        e.child(
-                            row()
-                                .flex_none()
-                                .h(px(15.))
-                                .px(px(3.))
-                                .gap(px(2.))
-                                .border_1()
-                                .border_color(rgb(p.active))
-                                .rounded_full()
-                                .when(!folder, |el| {
-                                    el.child(
-                                        dot(if unread { p.accent } else { p.green }).size(px(5.)),
-                                    )
-                                })
-                                .child(text(
-                                    count_label(count),
-                                    10.,
-                                    if !folder && live > 0 {
-                                        p.green
-                                    } else {
-                                        p.muted
-                                    },
-                                )),
-                        )
+                    .when(folder && show_count, |e| {
+                        e.child(count_chip(count, None, p))
                     }),
             )
             .when(hover_actions, |e| {
@@ -632,7 +660,7 @@ impl Workspace {
                                     .rounded_md()
                                     .justify_center()
                                     .hover(move |s| s.bg(rgb(p.panel)))
-                                    .tooltip(p.tree_tip(if item.pinned {
+                                    .tooltip(p.tree_tip(if item.pin != Pin::None {
                                         self.t("取消置顶", "Unpin")
                                     } else {
                                         self.t("置顶项目", "Pin project")
@@ -688,7 +716,14 @@ impl Workspace {
                     cx.stop_propagation();
                 }),
             )
-            .on_drag(drag, |node, _, _, cx| cx.new(|_| node.clone()))
+            .on_drag(drag, move |node, _, _, cx| {
+                let preview = cx.new(|_| node.clone());
+                let _ = workspace.update(cx, |ui, cx| {
+                    ui.tree_drop = Some(DropHint::new(&preview));
+                    cx.notify();
+                });
+                preview
+            })
             .on_click(cx.listener(move |ui, e: &ClickEvent, _, cx| {
                 if e.modifiers().control {
                     ui.select_for_batch(id, cx);
@@ -740,33 +775,56 @@ impl Workspace {
         let current = self.project_filter();
         let editing = self.tree_edit.as_ref().filter(|e| e.tab.is_none());
         let metrics = TreeMetrics::new(width, dense);
+        let tree_drag = DropHint::current(self.tree_drop.as_ref(), cx.has_active_drag());
+        let dragging = tree_drag.is_some();
+        let destination = tree_drag.and_then(|drag| drag.destination);
         let mut entries = vec![];
         if let Some(edit) = editing
             && edit.rename.is_none()
             && edit.parent.is_none()
         {
-            let indent = metrics.indent(0, true, false);
+            let indent = metrics.layout(0, true, false, 0);
             entries.push(self.inline_name(edit, indent, p, cx).into_any_element());
         }
-        for item in self.project_rows() {
+        let TreeRows { pins, main: rows } = self.sidebar_rows();
+        let pinned = (!pins.is_empty()).then(|| pinned::PinnedProjects {
+            entries: pins
+                .iter()
+                .map(|item| {
+                    self.tree_entry(item, &metrics, None, p, cx)
+                        .into_any_element()
+                })
+                .collect(),
+            title: self.t("已置顶", "Pinned"),
+            counts: self.prefs.appearance.counts,
+            dense,
+            inset: metrics.inset,
+            theme: p,
+        });
+        for item in rows {
             if let Some(edit) = editing
                 && edit.rename == Some(item.node)
             {
-                let indent = metrics.indent(item.level, item.folder, item.profile.is_some());
+                let indent = metrics.layout(item.level, item.folder, item.profile.is_some(), 0);
                 entries.push(self.inline_name(edit, indent, p, cx).into_any_element());
                 continue;
             }
-            entries.push(self.tree_entry(&item, &metrics, p, cx).into_any_element());
+            let mark = destination
+                .filter(|d| item.pin != Pin::Shortcut && d.target == Some(item.node))
+                .map(|d| d.zone);
+            entries.push(
+                self.tree_entry(&item, &metrics, mark, p, cx)
+                    .into_any_element(),
+            );
             if let Some(edit) = editing
                 && edit.rename.is_none()
                 && edit.parent == Some(item.node)
             {
-                let indent = metrics.indent(item.level + 1, true, false);
+                let indent = metrics.layout(item.level + 1, true, false, 0);
                 entries.push(self.inline_name(edit, indent, p, cx).into_any_element());
             }
         }
         let empty = entries.is_empty();
-        let dragging = cx.has_active_drag();
         let button_size = if dense { 28. } else { 32. };
         let heading = row()
             .id("tree-heading")
@@ -860,7 +918,7 @@ impl Workspace {
                         .rounded_md()
                         .border_1()
                         .border_color(rgb(p.line))
-                        .when(self.tree_drop.is_some_and(|d| d.target.is_none()), |d| {
+                        .when(destination.is_some_and(|d| d.target.is_none()), |d| {
                             d.bg(rgb(p.active))
                         })
                         .child(text(self.t("移至根目录", "Drop at root"), 12., p.muted)),
@@ -913,7 +971,7 @@ impl Workspace {
                                 .when(selected, |e| e.bg(rgb(p.active)))
                                 .when(!selected, |e| e.hover(move |s| s.bg(rgb(p.hover))))
                                 .active(move |style| style.bg(rgb(p.pressed)))
-                                .when(width < 245. && !dragging, |e| {
+                                .when(width < 245. && self.tree_hover_enabled(cx), |e| {
                                     e.tooltip(p.tree_tip(caption.clone()))
                                 })
                                 .child(
@@ -955,6 +1013,16 @@ impl Workspace {
                     .relative()
                     .flex_1()
                     .min_h_0()
+                    .when_some(pinned, |el, pins| {
+                        el.child(pins).child(
+                            div()
+                                .flex_none()
+                                .h(px(1.))
+                                .my(px(4.))
+                                .mx(px(metrics.inset))
+                                .bg(rgb(mix(base, p.line, 42))),
+                        )
+                    })
                     .child(tree)
                     .child(scroll_hint(&self.project_scroll, p)),
             )
@@ -1056,10 +1124,10 @@ fn open_filter_prunes_empty_folders_but_keeps_collapsed_parents() {
     prefs.move_node(first, Some(a), None).unwrap();
     prefs.move_node(other, Some(a), None).unwrap();
     prefs.folder_mut(a).unwrap().collapsed = true;
-    let visible = filtered_rows(&prefs, &HashSet::new(), Some(&HashSet::from([first])));
+    let visible = filtered_rows(&prefs, &HashSet::new(), Some(&HashSet::from([first])), None).main;
     assert_eq!(visible.len(), 1);
     assert_eq!((visible[0].node, visible[0].count), (a, 1));
-    assert_eq!(rows(&prefs, &HashSet::new()).len(), 2);
+    assert_eq!(rows(&prefs, &HashSet::new()).main.len(), 2);
 }
 
 #[test]
@@ -1090,15 +1158,18 @@ fn badge_matches_only_the_project_default_cli() {
     for tool in [Some(Tool::Codex), Some(Tool::Cmd), None, Some(Tool::Claude)] {
         prefs.project_mut(id).unwrap().tool = tool;
         assert_eq!(
-            rows(&prefs, &HashSet::new())[0].profile,
+            rows(&prefs, &HashSet::new()).main[0].profile,
             (tool == Some(Tool::Claude)).then_some("Claude-A")
         );
     }
     assert!(prefs.set_default_provider(Tool::Claude, Some(provider_id)));
     assert!(prefs.bind(id, Tool::Claude, None));
-    assert_eq!(rows(&prefs, &HashSet::new())[0].profile, Some("Claude-A"));
+    assert_eq!(
+        rows(&prefs, &HashSet::new()).main[0].profile,
+        Some("Claude-A")
+    );
     prefs.project_mut(id).unwrap().tool = Some(Tool::Codex);
-    assert_eq!(rows(&prefs, &HashSet::new())[0].profile, None);
+    assert_eq!(rows(&prefs, &HashSet::new()).main[0].profile, None);
 }
 
 #[test]
@@ -1114,7 +1185,10 @@ fn collapsed_counts_nested_and_pinned_projects_once() {
     settings.move_node(b, Some(dir), None).unwrap();
     settings.project_mut(a).unwrap().pinned = true;
     settings.folder_mut(dir).unwrap().collapsed = true;
-    let view = rows(&settings, &HashSet::from([a, b]));
+    let list = rows(&settings, &HashSet::from([a, b]));
+    assert_eq!(list.main.len(), 2);
+    assert_eq!(list.pins.len(), 1);
+    let view: Vec<_> = list.pins.into_iter().chain(list.main).collect();
     assert_eq!(
         view.iter().map(|r| r.node).collect::<Vec<_>>(),
         [a, root, dir]
@@ -1123,6 +1197,7 @@ fn collapsed_counts_nested_and_pinned_projects_once() {
     settings.expand_ancestors(Some(dir));
     assert_eq!(
         rows(&settings, &HashSet::new())
+            .main
             .iter()
             .filter_map(TreeRow::id)
             .collect::<Vec<_>>(),

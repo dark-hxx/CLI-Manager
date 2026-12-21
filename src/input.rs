@@ -167,9 +167,7 @@ impl Workspace {
                 // 原有 Alt + 方向键分屏焦点优先，不在一次按键中同时切换标签。
                 if key.modifiers.alt
                     && matches!(key.key.as_str(), "left" | "right")
-                    && self
-                        .current()
-                        .is_some_and(|l| !l.vertical && l.right.is_some())
+                    && self.current().is_some_and(|l| l.split())
                 {
                     return false;
                 }
@@ -275,6 +273,7 @@ impl Workspace {
         }
         if name == "escape" && cx.stop_active_drag(window) {
             self.tree_drop = None;
+            self.drop_hint = None;
             cx.stop_propagation();
             cx.notify();
             return;
@@ -515,25 +514,24 @@ impl Workspace {
         };
         if m.alt
             && !m.control
-            && let Some(layout) = self.current()
-            && (if layout.vertical {
-                matches!(name, "up" | "down")
-            } else {
-                matches!(name, "left" | "right")
-            })
-            && let Some(right) = layout.right
-            && let Some(left) = layout.left
+            && !m.shift
+            && let Some(group) = self.current().filter(|w| w.split())
         {
-            self.focus_tab(
-                if matches!(name, "left" | "up") {
-                    left
-                } else {
-                    right
-                },
-                cx,
-            );
-            cx.stop_propagation();
-            return;
+            use crate::layout::Edge;
+            let edge = match name {
+                "left" => Some(Edge::Left),
+                "right" => Some(Edge::Right),
+                "up" => Some(Edge::Top),
+                "down" => Some(Edge::Bottom),
+                _ => None,
+            };
+            if let Some(edge) = edge {
+                if let Some(target) = group.neighbor(edge) {
+                    self.select_tab(target, cx);
+                }
+                cx.stop_propagation();
+                return;
+            }
         }
         if command {
             // Never encode an unhandled Command chord as a PTY control byte.

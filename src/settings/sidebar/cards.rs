@@ -411,7 +411,7 @@ impl Workspace {
             .flex_1()
             .min_h_0()
             .when(view != SideView::Timeline, |body| {
-                body.child(self.metrics_header(p, cx))
+                self.with_metrics_header(body, p, cx)
             })
             .child(
                 col()

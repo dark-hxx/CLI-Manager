@@ -158,11 +158,11 @@ impl Workspace {
                 self.t("向下分屏", "Split down"),
                 self.t("新建空终端", "New shell").into(),
             );
-            if self.current().is_some_and(|layout| layout.right.is_some()) {
+            if self.current().is_some_and(|layout| layout.split()) {
                 push(
                     Merge(id),
                     GRID,
-                    self.t("合并分屏", "Unsplit"),
+                    self.prefs.appearance.splits.unsplit_label(self.lang()),
                     self.shortcut_label("d"),
                 );
             }
@@ -222,13 +222,16 @@ impl Workspace {
             Action::New => self.new_shell(cx),
             Action::History => self.open_sessions(None, cx),
             Action::Split(id, vertical) if self.active() == Some(id) => {
+                if self.layout_locked(cx) {
+                    return;
+                }
                 let before = self.tabs.len();
                 self.new_shell(cx);
                 if let Some(new) = self.tabs.get(before) {
                     self.pair_tabs(id, new.id, vertical, cx);
                 }
             }
-            Action::Merge(id) if self.active() == Some(id) => self.unpair_tab(id),
+            Action::Merge(id) if self.active() == Some(id) => self.merge_pane(id, cx),
             Action::Theme => self.toggle_theme(cx),
             Action::Project(id) if self.prefs.project(id).is_some() => {
                 self.choose(id, cx);

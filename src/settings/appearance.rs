@@ -101,6 +101,7 @@ fn read_info<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<(usize, bool)
 #[serde(default)]
 pub struct Appearance {
     pub(crate) terminal: super::terminal::TerminalStyle,
+    pub(crate) splits: super::terminal::SplitSettings,
     #[serde(default, skip_serializing_if = "ShortcutOptions::empty")]
     pub(super) key_options: ShortcutOptions,
     pub(crate) general: super::general::General,
@@ -146,6 +147,7 @@ impl Default for Appearance {
     fn default() -> Self {
         Self {
             terminal: Default::default(),
+            splits: Default::default(),
             key_options: Default::default(),
             general: Default::default(),
             accent: 0,
@@ -206,6 +208,7 @@ impl Appearance {
             && self.notifications.valid()
             && self.sidebar.valid()
             && self.terminal.valid()
+            && self.splits.valid()
             && self.general.valid()
             && self.shortcuts.valid()
             && self.key_options.valid(&self.shortcuts)

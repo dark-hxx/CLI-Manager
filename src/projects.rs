@@ -138,9 +138,28 @@ impl Workspace {
             );
             return false;
         }
+        let split = self.prefs.appearance.splits;
+        if split.batch && self.layout_locked(cx) {
+            return false;
+        }
+        let anchor = self.current().and_then(|g| g.focus);
+        let mut batch = None;
         for id in ids {
             self.prefs.last = Some(id);
+            let before = self.tabs.len();
             self.launch_project(cx);
+            if split.batch
+                && let Some(new) = self.tabs.get(before).map(|t| t.id)
+            {
+                if let Some(pane) = batch {
+                    self.desktop.place(new, pane, None, None);
+                } else {
+                    if let Some(target) = anchor {
+                        self.pair_tabs(target, new, split.batch_vertical, cx);
+                    }
+                    batch = self.desktop.leaf(new).map(|l| l.id);
+                }
+            }
         }
         if let Some(id) = self.project_id() {
             self.choose(id, cx);
@@ -273,8 +292,20 @@ impl Workspace {
                 self.launch_project(cx);
             }
             Action::Down | Action::Right => {
+                if self.layout_locked(cx) {
+                    return;
+                }
+                let anchor = self.current().and_then(|g| g.focus);
+                let before = self.tabs.len();
                 self.choose(id, cx);
-                self.split_toward(matches!(action, Action::Down), cx);
+                self.launch_project(cx);
+                if let Some(anchor) = anchor {
+                    if let Some(tab) = self.tabs.get(before) {
+                        self.pair_tabs(anchor, tab.id, matches!(action, Action::Down), cx);
+                    } else {
+                        self.select_tab(anchor, cx);
+                    }
+                }
             }
             _ => {}
         }

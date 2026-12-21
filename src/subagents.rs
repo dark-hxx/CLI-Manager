@@ -38,15 +38,16 @@ pub(crate) struct Agents {
     bridge_revision: u64,
     checking: bool,
     channels: HashMap<u64, (Tool, bridge::Bridge)>,
-    owner: Option<u64>,
+    // 键盘输入只有一个去向。各窗格的阅读位置和扫描生命周期不随焦点切换。
+    reader: Option<u64>,
     pub(crate) reading: bool,
-    conversation: Conversation,
     estimate: Option<estimate::Estimate>,
     refresh: Option<async_channel::Sender<()>>,
 }
 
 struct Pane {
     lifetime: Arc<()>,
+    resume: Option<async_channel::Sender<()>>,
     revision: u64,
     rescan: Instant,
     source: Source,
@@ -54,6 +55,8 @@ struct Pane {
     items: Vec<Child>,
     selected: Option<String>,
     snapshot: Option<(Child, Transcript)>,
+    conversation: Conversation,
+    saved: HashMap<String, Conversation>,
     manual: bool,
     open: bool,
     loading: bool,
@@ -75,6 +78,7 @@ impl Pane {
         let now = Instant::now();
         Self {
             lifetime: Arc::new(()),
+            resume: None,
             revision: 0,
             rescan: now,
             source,
@@ -82,6 +86,8 @@ impl Pane {
             items: Vec::new(),
             selected: None,
             snapshot: None,
+            conversation: Conversation::default(),
+            saved: HashMap::new(),
             manual,
             open: manual,
             loading: true,
@@ -108,14 +114,37 @@ impl Pane {
         item.ended || self.stopped.contains(&item.id)
     }
 
-    fn select(&mut self, id: String) {
+    fn pin(&mut self) {
         self.manual = true;
         self.closing = None;
-        if self.selected.as_ref() != Some(&id) {
-            self.snapshot = None;
-            self.selected = Some(id);
+    }
+
+    fn switch(&mut self, selected: Option<String>) {
+        // 只为当前任务保留正文和虚拟列表，切回时用消息键恢复阅读位置。
+        if let Some(old) = self.selected.take() {
+            let mut previous = std::mem::take(&mut self.conversation);
+            previous.park();
+            self.saved.insert(old, previous);
+        }
+        self.conversation = selected
+            .as_ref()
+            .and_then(|key| self.saved.remove(key))
+            .unwrap_or_default();
+        self.selected = selected;
+        self.snapshot = None;
+    }
+
+    fn select(&mut self, id: &str) -> bool {
+        let Some(index) = self.items.iter().position(|child| child.id == id) else {
+            return false;
+        };
+        self.pin();
+        if self.selected.as_deref() != Some(id) {
+            self.switch(Some(id.to_owned()));
             self.refresh();
         }
+        self.scroll.scroll_to_item(index);
+        true
     }
 
     fn refresh(&mut self) {
@@ -129,6 +158,7 @@ impl Pane {
     fn schedule_close(&mut self, now: Instant) {
         if self.open
             && !self.manual
+            && !self.conversation.reading_earlier()
             && !self.items.is_empty()
             && self.items.iter().all(|item| self.ended(item))
         {
@@ -136,6 +166,22 @@ impl Pane {
         } else {
             self.closing = None;
         }
+    }
+
+    fn close_if_due(&mut self, now: Instant, delay: Option<Duration>) -> bool {
+        if self.conversation.reading_earlier() {
+            self.closing = None;
+        }
+        if let Some(delay) = delay
+            && self
+                .closing
+                .is_some_and(|since| now.duration_since(since) >= delay)
+            && self.requested.is_none()
+        {
+            self.hide();
+            return true;
+        }
+        false
     }
 
     fn signal(&mut self, id: &str, stop: bool) {
@@ -162,6 +208,9 @@ impl Pane {
         self.open = false;
         self.loading = false;
         self.snapshot = None;
+        self.conversation = Conversation::default();
+        self.saved.clear();
+        self.scroll = ScrollHandle::new();
         self.check = Instant::now();
         self.until = self.check;
         self.closing = None;
@@ -171,7 +220,24 @@ impl Pane {
         self.after = SystemTime::now();
     }
 
+    fn pause(&mut self) -> async_channel::Receiver<()> {
+        let (resume, wait) = async_channel::bounded(1);
+        self.resume = Some(resume);
+        wait
+    }
+
+    fn wants_scan(&self, now: Instant, auto_split: bool, visible: bool) -> bool {
+        // 切走工作区后，只为有启动信号、尚无正文的任务保留有限的发现窗口。
+        // 已经展示的转录在不可见时不持续轮询。
+        (visible && self.open)
+            || (auto_split && now < self.until && (visible || self.requested.is_some()))
+    }
+
     fn scan(&mut self, now: Instant, live: bool) -> Option<Scan> {
+        if self.resume.take().is_some() {
+            self.check = now;
+            self.rescan = now;
+        }
         if now >= self.until {
             self.requested = None;
         }
@@ -214,12 +280,7 @@ impl Pane {
         })
     }
 
-    fn accept(
-        &mut self,
-        revision: u64,
-        result: std::io::Result<Update>,
-        conversation: &mut Conversation,
-    ) -> bool {
+    fn accept(&mut self, revision: u64, result: std::io::Result<Update>) -> bool {
         if self.revision != revision {
             return false;
         }
@@ -240,16 +301,22 @@ impl Pane {
                 .position(|old| old.id == child.id)
                 .unwrap_or(usize::MAX)
         });
-        let previous = self.selected.take();
+        let switched = self.selected != update.selected;
         let changed = self.items != update.listing.items
             || was_loading
+            || switched
+            || update.snapshot.is_some()
             || self.error
             || self.limited != update.listing.limited;
         self.source = update.source;
         self.error = false;
         self.limited = update.listing.limited;
         self.items = update.listing.items;
-        self.selected = update.selected;
+        if switched {
+            self.switch(update.selected);
+        }
+        self.saved
+            .retain(|id, _| self.items.iter().any(|item| &item.id == id));
         if self
             .items
             .iter()
@@ -257,19 +324,15 @@ impl Pane {
         {
             self.requested = None;
         }
-        if previous != self.selected {
-            self.snapshot = None;
-            *conversation = Conversation::default();
-        }
         if let Some((child, transcript)) = update.snapshot {
             if !transcript.messages.is_empty() {
                 self.open = true;
             }
             self.snapshot = Some((child, transcript));
-            conversation.appended();
+            self.conversation.appended();
         }
         self.schedule_close(Instant::now());
-        changed || previous != self.selected
+        changed
     }
 }
 
@@ -290,6 +353,8 @@ impl Agents {
     pub(crate) fn shutdown(&mut self) {
         self.channels.clear();
         self.panes.clear();
+        self.reader = None;
+        self.reading = false;
         self.estimate = None;
     }
 
@@ -300,10 +365,31 @@ impl Agents {
 
     fn remove(&mut self, id: u64) {
         self.panes.remove(&id);
-        if self.owner == Some(id) {
+        self.release_reader(id);
+    }
+
+    fn read(&mut self, id: u64) {
+        if let Some(pane) = self.panes.get_mut(&id).filter(|pane| pane.open) {
+            pane.pin();
+            self.reader = Some(id);
+            self.reading = true;
+        }
+    }
+
+    fn release_reader(&mut self, id: u64) {
+        if self.reader == Some(id) {
+            self.reader = None;
             self.reading = false;
-            self.owner = None;
-            self.conversation = Conversation::default();
+        }
+    }
+
+    fn wake_scanners(&self, enabled: impl Fn(u64) -> bool) {
+        for (&id, pane) in &self.panes {
+            if let Some(resume) = &pane.resume
+                && enabled(id)
+            {
+                let _ = resume.try_send(());
+            }
         }
     }
 
@@ -318,13 +404,10 @@ impl Agents {
             }
         }
         self.panes.retain(|_, pane| pane.source.tool != tool);
-        if self
-            .owner
-            .is_some_and(|owner| !self.panes.contains_key(&owner))
+        if let Some(id) = self.reader
+            && !self.panes.contains_key(&id)
         {
-            self.owner = None;
-            self.reading = false;
-            self.conversation = Conversation::default();
+            self.release_reader(id);
         }
     }
 
@@ -433,20 +516,32 @@ impl Workspace {
         }
     }
 
-    fn active_transcript(&self) -> Option<&Transcript> {
-        let pane = self.agents.panes.get(&self.agent_owner()?)?;
-        pane.snapshot.as_ref().map(|(_, t)| t)
+    fn agent_visible(&self, id: u64) -> bool {
+        if id == HISTORY {
+            self.page == Page::Sessions && self.agents.history_open()
+        } else {
+            self.visible(id)
+        }
+    }
+
+    fn agent_scan_enabled(&self, id: u64) -> bool {
+        self.agents.panes.get(&id).is_some_and(|pane| {
+            pane.wants_scan(
+                Instant::now(),
+                self.prefs.appearance.subagent_split,
+                self.agent_visible(id),
+            ) && (pane.loading || self.tab(id).is_some_and(|tab| tab.live()))
+        })
     }
 
     pub(crate) fn sync_agent_owner(&mut self) {
-        let id = self
-            .agent_owner()
-            .filter(|id| self.agents.panes.get(id).is_some_and(|pane| pane.open));
-        if id != self.agents.owner {
-            self.agents.reading = false;
-            self.agents.owner = id;
-            self.agents.conversation = Conversation::default();
+        if let Some(id) = self.agents.reader
+            && (!self.agents.reading || self.agent_owner() != Some(id) || !self.agent_visible(id))
+        {
+            self.agents.release_reader(id);
         }
+        // 可见父窗格和有待确认启动信号的会话按需唤醒，移除窗格会关闭发送端。
+        self.agents.wake_scanners(|id| self.agent_scan_enabled(id));
     }
 
     pub(crate) fn view_agent_history(&mut self, source: Source, cx: &mut Context<Self>) {
@@ -497,9 +592,25 @@ impl Workspace {
         cx.notify();
         cx.spawn(async move |view, cx| {
             while lifetime.strong_count() > 0 {
-                let step = view.update(cx, |ui, cx| ui.next_agent_scan(id, cx));
-                let Ok(step) = step else { break };
-                if let Some(job) = step {
+                let Ok((job, wait)) = view.update(cx, |ui, cx| {
+                    if id != HISTORY && ui.tab(id).is_none() {
+                        ui.agents.remove(id);
+                        return (None, None);
+                    }
+                    if !ui.agent_scan_enabled(id) {
+                        return (None, ui.agents.panes.get_mut(&id).map(Pane::pause));
+                    }
+                    (ui.next_agent_scan(id, cx), None)
+                }) else {
+                    break;
+                };
+                if let Some(wait) = wait {
+                    if wait.recv().await.is_err() {
+                        break;
+                    }
+                    continue;
+                }
+                if let Some(job) = job {
                     let key = lifetime.clone();
                     let revision = job.revision;
                     let result = cx
@@ -511,7 +622,7 @@ impl Workspace {
                     }
                     if view
                         .update(cx, |ui, cx| {
-                            if ui.agent_owner() == Some(id) {
+                            if ui.agent_scan_enabled(id) {
                                 ui.accept_agent_scan(id, revision, result, cx);
                             }
                         })
@@ -529,27 +640,11 @@ impl Workspace {
     }
 
     fn next_agent_scan(&mut self, id: u64, cx: &mut Context<Self>) -> Option<Scan> {
-        if id != HISTORY && self.tab(id).is_none() {
-            self.agents.remove(id);
-            return None;
-        }
-        if self.agent_owner() != Some(id) {
-            return None;
-        }
         let live = self.tab(id).is_some_and(|t| t.live());
         let pane = self.agents.panes.get_mut(&id)?;
         let now = Instant::now();
-        if let Some(delay) = self.prefs.appearance.notifications.close_delay()
-            && pane
-                .closing
-                .is_some_and(|since| now.duration_since(since) >= delay)
-            && pane.requested.is_none()
-        {
-            pane.hide();
+        if pane.close_if_due(now, self.prefs.appearance.notifications.close_delay()) {
             cx.notify();
-        }
-        if !pane.open && !self.prefs.appearance.subagent_split {
-            return None;
         }
         pane.scan(now, live)
     }
@@ -564,7 +659,7 @@ impl Workspace {
         let Some(pane) = self.agents.panes.get_mut(&id) else {
             return;
         };
-        if pane.accept(revision, result, &mut self.agents.conversation) {
+        if pane.accept(revision, result) {
             cx.notify();
         }
     }

@@ -2,7 +2,8 @@
 use super::{Issue, Tool, Workspace, keys, quote};
 use crate::{
     files::{FileDrag, allowed_name},
-    model::{Layout, Project},
+    layout::Workspan,
+    model::Project,
 };
 use gpui::{Context, Window};
 use std::path::{Component, Path};
@@ -86,7 +87,7 @@ fn drag_text(
 
 // Re-check the hit pane after focusing: a cross-project split can restore a
 // different layout. Never fall back to whichever terminal is active then.
-fn accepts_drop(layout: &Layout, hit: u64, active: Option<u64>) -> bool {
+fn accepts_drop(layout: &Workspan, hit: u64, active: Option<u64>) -> bool {
     layout.visible(hit) && layout.focus == Some(hit) && active == Some(hit)
 }
 
@@ -189,18 +190,24 @@ mod tests {
 
     #[test]
     fn only_the_hit_pane_receives_a_drop_after_focus_and_cross_project_switch() {
-        let mut layout = Layout {
-            left: Some(11),
-            right: Some(22),
-            focus: Some(11),
-            ..Layout::default()
-        };
-        assert!(!accepts_drop(&layout, 22, Some(11)));
-        layout.activate(22);
-        assert!(accepts_drop(&layout, 22, Some(22)));
-        assert!(!accepts_drop(&layout, 22, None));
-        layout.remove(22, None);
-        assert!(!accepts_drop(&layout, 22, Some(22)));
+        use crate::layout::{Desktop, Edge};
+        let mut desktop = Desktop::default();
+        desktop.add(11, true);
+        desktop.add(22, true);
+        let pane = desktop.leaf(11).unwrap().id;
+        assert!(desktop.place(22, pane, Some(Edge::Right), None));
+        desktop.activate(11);
+        assert!(!accepts_drop(desktop.current().unwrap(), 22, Some(11)));
+        desktop.activate(22);
+        assert!(accepts_drop(desktop.current().unwrap(), 22, Some(22)));
+        assert!(!accepts_drop(desktop.current().unwrap(), 22, None));
+        desktop.add(33, true);
+        let right = desktop.leaf(22).unwrap().id;
+        assert!(desktop.place(33, right, Some(Edge::Bottom), None));
+        assert!(accepts_drop(desktop.current().unwrap(), 33, Some(33)));
+        assert!(!accepts_drop(desktop.current().unwrap(), 22, Some(22)));
+        desktop.remove(22);
+        assert!(!accepts_drop(desktop.current().unwrap(), 22, Some(22)));
         let source = project(1, "a");
         let target = project(2, "b");
         let drag = selection(&source);

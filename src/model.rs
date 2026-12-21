@@ -13,6 +13,7 @@ mod shells;
 mod tree;
 
 pub(crate) const VERSION: u8 = 11;
+pub(crate) const DEFAULT_FONT_SIZE: u8 = 14;
 
 #[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Language {
@@ -384,7 +385,7 @@ impl Default for Settings {
             version: VERSION,
             lang: Language::default(),
             light: false,
-            font_size: 15,
+            font_size: DEFAULT_FONT_SIZE,
             appearance: Default::default(),
             connections: Default::default(),
             session_sources: Default::default(),
@@ -484,6 +485,10 @@ impl Settings {
             Err(e) if e.kind() == ErrorKind::NotFound => {
                 let mut initial = Self::default();
                 initial.appearance.general.auto_language = true;
+                #[cfg(windows)]
+                {
+                    initial.appearance.general.mono_face = crate::platform::initial_terminal_font();
+                }
                 initial.initialize_prices();
                 return Ok(initial);
             }
@@ -893,48 +898,6 @@ pub struct Layout {
     pub focus: Option<u64>,
 }
 
-impl Layout {
-    pub fn visible(&self, id: u64) -> bool {
-        self.left == Some(id) || self.right == Some(id)
-    }
-
-    pub fn activate(&mut self, id: u64) {
-        if !self.visible(id) {
-            if self.right.is_some() && self.focus == self.right {
-                self.right = Some(id);
-            } else {
-                self.left = Some(id);
-            }
-        }
-        self.focus = Some(id);
-    }
-
-    pub fn collapse(&mut self) {
-        self.left = self.focus;
-        self.right = None;
-    }
-
-    pub fn replace(&mut self, previous: u64, next: u64) {
-        for slot in [&mut self.left, &mut self.right, &mut self.focus] {
-            if *slot == Some(previous) {
-                *slot = Some(next);
-            }
-        }
-    }
-
-    // 关闭分屏一侧后保留另一侧，不关闭任何其余进程。
-    pub fn remove(&mut self, id: u64, fallback: Option<u64>) {
-        if !self.visible(id) {
-            return;
-        }
-        if self.left == Some(id) {
-            self.left = self.right.or(fallback);
-        }
-        self.right = None;
-        self.focus = self.left;
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -962,48 +925,6 @@ mod tests {
         assert!(ids.contains("deepseek-harness"));
         assert!(!ids.contains("dsh-tui"));
         Ok(())
-    }
-
-    #[test]
-    fn split_and_switch_do_not_redirect_to_closed_tab() {
-        let mut layout = Layout::default();
-        layout.activate(1);
-        layout.right = Some(2);
-        layout.activate(2);
-        layout.activate(3);
-        assert_eq!(
-            (layout.left, layout.right, layout.focus),
-            (Some(1), Some(3), Some(3))
-        );
-        layout.remove(2, None);
-        assert!(layout.visible(3));
-        layout.remove(1, None);
-        assert_eq!(layout.focus, Some(3));
-        layout.remove(3, None);
-        assert_eq!(layout.focus, None);
-    }
-
-    #[test]
-    fn relaunch_replaces_only_one_pane() {
-        let mut layout = Layout {
-            vertical: false,
-            split_percent: None,
-            left: Some(3),
-            right: Some(4),
-            focus: Some(4),
-        };
-        layout.replace(3, 5);
-        layout.activate(5);
-        assert_eq!(
-            (layout.left, layout.right, layout.focus),
-            (Some(5), Some(4), Some(5))
-        );
-        layout.replace(4, 6);
-        layout.activate(6);
-        assert_eq!(
-            (layout.left, layout.right, layout.focus),
-            (Some(5), Some(6), Some(6))
-        );
     }
 
     #[test]

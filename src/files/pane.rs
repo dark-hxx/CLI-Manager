@@ -242,12 +242,11 @@ impl Workspace {
         if let Some(index) = self.file_keys().iter().position(|k| k == &key) {
             self.files.tab_scroll.scroll_to_item(index);
         }
-        self.tab_scroll
-            .scroll_to_item(self.tabs.iter().filter(|tab| !tab.parked).count());
         if self.files.active_draft.as_ref() != Some(&key) {
             self.files.preview = None;
         }
         self.files.active_draft = Some(key);
+        self.reveal_focused_tab();
         self.files.typing = true;
         self.files.reclaim_documents();
         cx.notify();

@@ -18,9 +18,33 @@ target/
 !/.codex/config.toml
 !/.codex/hooks.json
 !/.codex/hooks/
+/.codex/hooks/inject-*.py
 /.claude/settings.local.json
 /.claude/worktrees/
 /.codebase-memory/
 /.gitnexus/
 __pycache__/
 *.pyc
+
+# Legacy Trellis wiring replaced by mini-trellis (local only).
+/.agents/skills/trellis-*/
+/.claude/agents/
+/.claude/commands/trellis/
+/.claude/hooks/inject-*.py
+/.claude/hooks/statusline.py
+/.claude/skills/gitnexus/
+/.claude/skills/trellis-*/
+/.pi/
+
+# Local editor and tool state.
+/.idea/
+/.serena/
+node_modules/
+
+# Build artifacts left by the legacy Tauri workspace (not part of the GPUI branch).
+/apps/web/dist/
+/crates/web-protocol/Cargo.lock
+/src-tauri/gen/
+/src-tauri/history-core/Cargo.lock
+/src-tauri/hook-schema/Cargo.lock
+/src-tauri/target-check-history/

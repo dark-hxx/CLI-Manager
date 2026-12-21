@@ -14,6 +14,7 @@ pub(crate) enum TabMenu {
     Actions(TabActions),
     Close {
         anchor: u64,
+        top: bool,
         ids: Vec<u64>,
         opened: Instant,
     },
@@ -30,6 +31,7 @@ pub(crate) struct TabActions {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Origin {
+    Workspan,
     Tab,
     Terminal,
 }
@@ -49,6 +51,9 @@ enum Action {
     Split(bool),
     Unsplit,
     Swap,
+    Separate,
+    Detach,
+    MoveTo(u64),
     Find,
     Copy,
     Paste,
@@ -117,8 +122,14 @@ fn targets(ids: &[u64], target: u64, action: Action) -> Vec<u64> {
 }
 
 impl Workspace {
-    pub(crate) fn open_tab_menu(&mut self, id: u64, at: Point<Pixels>, cx: &mut Context<Self>) {
-        self.open_tab_actions(id, at, Origin::Tab, cx);
+    pub(super) fn open_strip_menu(
+        &mut self,
+        id: u64,
+        top: bool,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_tab_actions(id, at, if top { Origin::Workspan } else { Origin::Tab }, cx);
     }
 
     pub(crate) fn open_terminal_menu(
@@ -154,13 +165,23 @@ impl Workspace {
     }
 
     pub(super) fn open_tab_list(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
-        let focused = self.current().and_then(|layout| layout.focus);
-        let visible = self.tabs.iter().filter(|tab| !tab.parked);
-        let Some(id) = focused.or_else(|| visible.clone().next().map(|tab| tab.id)) else {
+        let Some(id) = self
+            .current()
+            .and_then(|w| w.focus)
+            .or_else(|| self.desktop.groups.first()?.focus)
+        else {
             return;
         };
-        let cursor = visible.clone().position(|tab| Some(tab.id) == focused);
-        self.open_tab_menu(id, at, cx);
+        self.open_list(id, Origin::Workspan, at, cx);
+    }
+
+    pub(super) fn open_pane_list(&mut self, id: u64, at: Point<Pixels>, cx: &mut Context<Self>) {
+        self.open_list(id, Origin::Tab, at, cx);
+    }
+
+    fn open_list(&mut self, id: u64, origin: Origin, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let cursor = self.strip_ids(id, origin).iter().position(|&tab| tab == id);
+        self.open_tab_actions(id, at, origin, cx);
         if let Some(TabMenu::Actions(menu)) = self.menu.as_mut().and_then(|menu| menu.tab.as_mut())
         {
             menu.list = true;
@@ -171,44 +192,51 @@ impl Workspace {
         }
     }
 
-    fn menu_tab_ids(&self, menu: &TabActions) -> Vec<u64> {
-        self.tabs
-            .iter()
-            .filter(|tab| !tab.parked)
-            .map(|tab| tab.id)
-            .filter(|&id| menu.origin == Origin::Tab || id == menu.id || !self.visible(id))
-            .collect()
+    fn strip_ids(&self, id: u64, origin: Origin) -> Vec<u64> {
+        if origin == Origin::Workspan {
+            self.desktop.groups.iter().filter_map(|g| g.focus).collect()
+        } else {
+            self.desktop
+                .leaf(id)
+                .map(|l| l.tabs.clone())
+                .unwrap_or_default()
+        }
     }
 
     fn tab_entries(&self, menu: &TabActions) -> Vec<Entry> {
         use Action::*;
         if menu.list {
             return self
-                .tabs
-                .iter()
-                .filter(|tab| !tab.parked)
-                .map(|tab| {
-                    Entry::new(
-                        Select(tab.id),
-                        format!(
-                            "#{}  {}  ·  {}",
-                            tab.id,
-                            self.tab_title(tab),
-                            self.prefs.tool_label(tab.tool)
-                        ),
-                        if self.current().and_then(|layout| layout.focus) == Some(tab.id) {
-                            CHECK
-                        } else {
-                            TERMINAL
-                        },
-                    )
+                .strip_ids(menu.id, menu.origin)
+                .into_iter()
+                .filter_map(|id| {
+                    let tab = self.tab(id)?;
+                    let title = self
+                        .desktop
+                        .group(id)
+                        .filter(|w| {
+                            menu.origin == Origin::Workspan && (w.composite() || !w.name.is_empty())
+                        })
+                        .map(Workspan::title)
+                        .unwrap_or_else(|| {
+                            format!(
+                                "#{}  {}  ·  {}",
+                                id,
+                                self.tab_title(tab),
+                                self.prefs.tool_label(tab.tool)
+                            )
+                        });
+                    Some(Entry::new(
+                        Select(id),
+                        title,
+                        if menu.id == id { CHECK } else { TERMINAL },
+                    ))
                 })
                 .collect();
         }
-        let Some(index) = self.tabs.iter().position(|t| t.id == menu.id) else {
+        let Some(tab) = self.tab(menu.id) else {
             return vec![];
         };
-        let tab = &self.tabs[index];
         let t = |zh, en| self.t(zh, en);
         let available = self.tabs.len() < 32;
         if let Some(vertical) = menu.split {
@@ -256,7 +284,10 @@ impl Workspace {
             }
             return items;
         }
-        let visible = self.menu_tab_ids(menu);
+        let visible = self.strip_ids(menu.id, menu.origin);
+        let unlocked = !self.prefs.appearance.splits.locked;
+        let group = self.desktop.group(tab.id);
+        let composite = menu.origin == Origin::Workspan && group.is_some_and(Workspan::composite);
         let Some(index) = visible.iter().position(|&id| id == menu.id) else {
             return vec![];
         };
@@ -296,19 +327,32 @@ impl Workspace {
                     "",
                 ));
             }
-            entries.push(Entry::new(Split(false), t("向右分屏", "Split Right"), "").group());
-            entries.push(Entry::new(Split(true), t("向下分屏", "Split Down"), ""));
+            entries.push(
+                Entry::new(Split(false), t("向右分屏", "Split Right"), "")
+                    .group()
+                    .enabled(unlocked),
+            );
+            entries
+                .push(Entry::new(Split(true), t("向下分屏", "Split Down"), "").enabled(unlocked));
             return entries;
         }
         let mut entries = vec![
-            Entry::new(Close, t("关闭当前标签", "Close tab"), CROSS),
+            Entry::new(
+                Close,
+                if composite {
+                    t("关闭工作区内全部终端", "Close entire workspan")
+                } else {
+                    t("关闭当前标签", "Close tab")
+                },
+                CROSS,
+            ),
             Entry::new(Rename, t("重命名", "Rename"), PEN),
             Entry::new(
                 Park,
                 t("转入后台", "Move to background"),
                 crate::style::LAYERS,
             )
-            .enabled(tab.live()),
+            .enabled(tab.live() && !composite),
             Entry::new(Others, t("关闭其他标签", "Close other tabs"), GRID)
                 .enabled(visible.len() > 1),
             Entry::new(Left, t("关闭左侧标签", "Close tabs to the left"), BACK).enabled(index > 0),
@@ -328,16 +372,53 @@ impl Workspace {
             entries.push(Entry::new(ToggleBackground, label, PALETTE));
         }
         entries.extend([
-            Entry::new(Split(false), t("向右分屏", "Split right"), SPLIT).group(),
-            Entry::new(Split(true), t("向下分屏", "Split down"), SPLIT_DOWN),
+            Entry::new(Split(false), t("向右分屏", "Split right"), SPLIT)
+                .group()
+                .enabled(unlocked),
+            Entry::new(Split(true), t("向下分屏", "Split down"), SPLIT_DOWN).enabled(unlocked),
         ]);
-        if self
-            .layouts
-            .get(&tab.project)
-            .is_some_and(|l| l.right.is_some() && l.visible(tab.id))
-        {
-            entries.push(Entry::new(Swap, t("交换窗格", "Swap panes"), TRANSFER));
-            entries.push(Entry::new(Unsplit, t("合并分屏", "Unsplit"), GRID));
+        if let Some(w) = group {
+            if w.split() {
+                entries.push(
+                    Entry::new(Swap, t("交换窗格", "Swap panes"), TRANSFER).enabled(unlocked),
+                );
+                let label = self.prefs.appearance.splits.unsplit_label(self.lang());
+                entries.push(Entry::new(Unsplit, label, GRID).enabled(unlocked));
+                if !composite {
+                    for (i, leaf) in w.leaves().into_iter().enumerate() {
+                        if !leaf.tabs.contains(&menu.id)
+                            && let Some(active) = self.tab(leaf.active)
+                        {
+                            entries.push(
+                                Entry::new(
+                                    MoveTo(leaf.id),
+                                    format!(
+                                        "{} {} · {}",
+                                        t("移动到窗格", "Move to pane"),
+                                        i + 1,
+                                        self.tab_title(active)
+                                    ),
+                                    TRANSFER,
+                                )
+                                .enabled(unlocked),
+                            );
+                        }
+                    }
+                }
+            }
+            if w.composite() && self.prefs.appearance.splits.workspans {
+                if composite {
+                    entries.push(
+                        Entry::new(Separate, t("全部还原为独立标签", "Separate all tabs"), GRID)
+                            .enabled(unlocked),
+                    );
+                } else {
+                    entries.push(
+                        Entry::new(Detach, t("还原为独立标签", "Detach tab"), GRID)
+                            .enabled(unlocked),
+                    );
+                }
+            }
         }
         entries.push(
             Entry::new(Find, t("查找", "Find"), SEARCH)
@@ -367,8 +448,13 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> gpui::AnyElement {
         let menu = match menu {
-            TabMenu::Close { anchor, opened, .. } => {
-                return self.close_bubble(*anchor, *opened, viewport, p, cx);
+            TabMenu::Close {
+                anchor,
+                opened,
+                top,
+                ids,
+            } => {
+                return self.close_bubble((*anchor, *top, ids.len()), *opened, viewport, p, cx);
             }
             TabMenu::Actions(menu) => menu,
         };
@@ -453,7 +539,7 @@ impl Workspace {
                             }),
                     )
             }));
-        let anchor = if menu.list {
+        let anchor = if menu.list && menu.origin == Origin::Workspan {
             let bounds = self.tab_scroll.bounds();
             let right = bounds.right() + px(2. * (BUTTON_WIDTH + BUTTON_GAP));
             if self.prefs.workspace_layout.tabs_bottom {
@@ -537,6 +623,31 @@ impl Workspace {
         if details.origin == Origin::Terminal && self.active() != Some(id) {
             return;
         }
+        if matches!(
+            action,
+            Split(_)
+                | Unsplit
+                | Swap
+                | Separate
+                | Detach
+                | MoveTo(_)
+                | Existing(_)
+                | Empty
+                | Project(_)
+        ) && self.prefs.appearance.splits.locked
+        {
+            self.layout_locked(cx);
+            return;
+        }
+        if !self
+            .tab_entries(details)
+            .iter()
+            .any(|entry| entry.action == action && entry.enabled)
+        {
+            return;
+        }
+        let top = details.origin == Origin::Workspan;
+        let pane = self.desktop.leaf(id).map(|l| l.id);
         let tool = tab.tool;
         let title = self.tab_title(tab);
         let alias = tab.title.clone();
@@ -558,12 +669,49 @@ impl Workspace {
                 details.scroll = ScrollHandle::new();
                 self.menu = Some(menu);
             }
-            Close => self.request_close(id, cx),
+            Close => self.close_strip_item(id, top, cx),
             Park => self.park_tab(id, cx),
-            Rename => self.rename_tab(id, title, cx),
+            Rename => {
+                if let Some(w) = self
+                    .desktop
+                    .group(id)
+                    .filter(|w| top && (w.composite() || !w.name.is_empty()))
+                {
+                    let group = w.id;
+                    self.rename_tab(id, w.title(), cx);
+                    self.rename_group = Some(group);
+                } else {
+                    self.rename_tab(id, title, cx);
+                }
+            }
+            Separate => {
+                self.desktop.separate(id);
+                self.select_tab(id, cx);
+            }
+            Detach => {
+                self.desktop.detach(id, None);
+                self.select_tab(id, cx);
+            }
+            MoveTo(pane) => {
+                if self
+                    .desktop
+                    .group(id)
+                    .is_some_and(|w| w.leaves().iter().any(|l| l.id == pane))
+                    && self.desktop.place(id, pane, None, None)
+                {
+                    self.select_tab(id, cx);
+                }
+            }
             Others | Left | Right => {
-                let ids = targets(&self.menu_tab_ids(details), id, action);
-                self.request_tab_close(id, ids, cx);
+                let mut ids = targets(&self.strip_ids(id, details.origin), id, action);
+                if top {
+                    ids = ids
+                        .into_iter()
+                        .filter_map(|t| self.desktop.group(t))
+                        .flat_map(Workspan::tabs)
+                        .collect();
+                }
+                self.request_strip_close(id, ids, top, cx);
             }
             SelectAll => {
                 if let Some(session) = tab.session() {
@@ -612,10 +760,11 @@ impl Workspace {
             _ => {
                 self.select_tab(id, cx);
                 match action {
-                    New => self.new_shell(cx),
-                    Duplicate => {
+                    New | Duplicate => {
                         let before = self.tabs.len();
-                        if let Some(host) = host {
+                        if action == New {
+                            self.new_shell(cx);
+                        } else if let Some(host) = host {
                             self.connect_host(host, cx)
                         } else if run_startup && tool == self.default_tool() {
                             self.launch_project(cx)
@@ -623,11 +772,18 @@ impl Workspace {
                             self.launch(tool, false, cx)
                         }
                         if let Some(new) = self.tabs.get_mut(before) {
-                            new.title = alias;
+                            if action == Duplicate {
+                                new.title = alias;
+                            }
+                            if !top && let Some(pane) = pane {
+                                let created = new.id;
+                                self.desktop.place(created, pane, None, None);
+                                self.select_tab(created, cx);
+                            }
                         }
                     }
-                    Unsplit => self.unpair_tab(id),
-                    Swap => self.swap_panes(id),
+                    Unsplit => self.merge_pane(id, cx),
+                    Swap => self.desktop.swap(id),
                     Find => self.open_find(cx),
                     Copy => self.copy(cx),
                     Paste => self.paste(cx),

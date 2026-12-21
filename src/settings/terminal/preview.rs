@@ -12,7 +12,7 @@ impl Workspace {
             div()
                 .text_size(px(size))
                 .text_color(rgb(c))
-                .line_height(px((size * 1.42).ceil()))
+                .line_height(px(crate::surface::terminal_line_height(size)))
                 .flex_none()
                 .child(s.to_owned())
         };
@@ -57,7 +57,7 @@ impl Workspace {
                     .gap(px(7.))
                     .flex_none()
                     .child(line("❯", ansi[2]))
-                    .child(div().w(px(2.)).h(px(size)).bg(rgb(palette.cursor))),
+                    .child(div().w(px(1.)).h(px(size)).bg(rgb(palette.cursor))),
             );
         let swatches = div()
             .grid()

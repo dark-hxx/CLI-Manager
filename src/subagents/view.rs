@@ -1,22 +1,16 @@
-use super::{Conversation, HISTORY, Pane, Workspace};
+use super::{HISTORY, Pane, Workspace};
 use crate::{model::Tool, style::*};
-use gpui::{Context, Div, FontWeight, MouseButton, div, prelude::*, px, rgb};
+use gpui::{Context, Div, FontWeight, MouseButton, Stateful, div, prelude::*, px, rgb};
 
 impl Workspace {
-    fn select_child(&mut self, owner: u64, index: usize, cx: &mut Context<Self>) {
-        let Some(pane) = self.agents.panes.get_mut(&owner) else {
-            return;
-        };
-        let Some(child) = pane.items.get(index) else {
-            return;
-        };
-        if pane.selected.as_ref() != Some(&child.id) {
-            self.agents.conversation = Conversation::default();
+    fn select_child(&mut self, owner: u64, child: &str, cx: &mut Context<Self>) {
+        if self.agent_visible(owner)
+            && let Some(pane) = self.agents.panes.get_mut(&owner)
+            && pane.open
+            && pane.select(child)
+        {
+            cx.notify();
         }
-        pane.select(child.id.clone());
-        pane.scroll
-            .set_offset(gpui::point(px(-(index as f32) * 139.), px(0.)));
-        cx.notify();
     }
 
     fn agent_step(&mut self, id: u64, back: bool, cx: &mut Context<Self>) {
@@ -32,7 +26,9 @@ impl Workspace {
             .iter()
             .position(|child| Some(&child.id) == pane.selected.as_ref())
             .unwrap_or_default();
-        self.select_child(id, (current + if back { count - 1 } else { 1 }) % count, cx);
+        let next = (current + if back { count - 1 } else { 1 }) % count;
+        let child = pane.items[next].id.clone();
+        self.select_child(id, &child, cx);
     }
 
     pub(crate) fn agent_history_key(&mut self, name: &str, cx: &mut Context<Self>) -> bool {
@@ -52,10 +48,13 @@ impl Workspace {
     }
 
     pub(crate) fn agent_read_key(&mut self, name: &str, cx: &mut Context<Self>) {
-        if let Some(id) = self.agent_owner() {
+        if let Some(id) = self.agents.reader
+            && self.agent_owner() == Some(id)
+            && self.agent_visible(id)
+        {
             match name {
                 "escape" => {
-                    self.agents.reading = false;
+                    self.agents.release_reader(id);
                     self.preedit.clear();
                 }
                 "left" | "right" => self.agent_step(id, name == "left", cx),
@@ -76,8 +75,7 @@ impl Workspace {
             if pane.open {
                 // 保留最后一次有证据的内容，不把父进程退出误标成每个子任务完成。
                 pane.refresh();
-                pane.closing = None;
-                pane.manual = true;
+                pane.pin();
             } else {
                 self.agents.remove(id);
             }
@@ -100,16 +98,15 @@ impl Workspace {
     }
 
     pub(crate) fn toggle_agents(&mut self, id: u64, cx: &mut Context<Self>) {
-        if self.agent_owner() != Some(id) || self.agent_action_label(id).is_none() {
+        if !self.visible(id) || self.agent_action_label(id).is_none() {
             return;
         }
         if let Some(pane) = self.agents.panes.get_mut(&id) {
             if pane.open {
                 self.hide_agents(id, cx);
             } else {
-                pane.manual = true;
+                pane.pin();
                 pane.open = true;
-                pane.closing = None;
                 pane.refresh();
                 cx.notify();
             }
@@ -124,20 +121,18 @@ impl Workspace {
         } else if let Some(pane) = self.agents.panes.get_mut(&id) {
             pane.hide();
         }
-        self.agents.reading = false;
+        self.agents.release_reader(id);
         cx.notify();
     }
 
     pub(crate) fn with_agent_pane(
         &self,
+        id: u64,
         terminal: Div,
         width: f32,
         p: Theme,
         cx: &Context<Self>,
     ) -> Div {
-        let Some(id) = self.agent_owner() else {
-            return terminal;
-        };
         let Some(pane) = self.agents.panes.get(&id).filter(|w| w.open) else {
             return terminal;
         };
@@ -146,6 +141,7 @@ impl Workspace {
             .flex_1()
             .min_w_0()
             .min_h_0()
+            .overflow_hidden()
             .items_stretch()
             .when(narrow || pane.vertical, |el| el.flex_col())
             .bg(rgb(p.line))
@@ -155,23 +151,26 @@ impl Workspace {
     }
 
     pub(crate) fn agent_history(&self, p: Theme, cx: &Context<Self>) -> Div {
-        self.agents
-            .panes
-            .get(&HISTORY)
-            .map_or_else(div, |pane| self.agent_panel(HISTORY, pane, true, p, cx))
+        col()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .when_some(self.agents.panes.get(&HISTORY), |area, pane| {
+                area.child(self.agent_panel(HISTORY, pane, true, p, cx))
+            })
     }
 
     fn child_tabs(&self, id: u64, pane: &Pane, p: Theme, cx: &Context<Self>) -> Div {
         let selected = pane.selected.as_ref();
         let mut tabs = row()
-            .id("child-tabs")
+            .id(("child-tabs", id))
             .track_scroll(&pane.scroll)
             .overflow_x_scroll()
             .min_w_0()
             .flex_1()
             .h_full();
         let mut seen = std::collections::HashMap::<String, usize>::new();
-        for (i, child) in pane.items.iter().enumerate() {
+        for child in &pane.items {
             let active = selected == Some(&child.id);
             let mut label = if child.name != child.id {
                 child.name.clone()
@@ -196,9 +195,10 @@ impl Workspace {
                 p.green
             };
             let tip = format!("{}\n{}  →  {}", label, child.parent, child.id);
+            let child_id = child.id.clone();
             tabs = tabs.child(
                 row()
-                    .id(("agent-tab", i))
+                    .id(format!("agent-tab-{child_id}"))
                     .flex_none()
                     .w(px(139.))
                     .h_full()
@@ -217,7 +217,7 @@ impl Workspace {
                             .truncate(),
                     )
                     .tooltip(p.tip(tip))
-                    .on_click(cx.listener(move |ui, _, _, cx| ui.select_child(id, i, cx))),
+                    .on_click(cx.listener(move |ui, _, _, cx| ui.select_child(id, &child_id, cx))),
             );
         }
         let arrow = |back: bool| {
@@ -243,7 +243,14 @@ impl Workspace {
             })
     }
 
-    fn agent_panel(&self, id: u64, pane: &Pane, narrow: bool, p: Theme, cx: &Context<Self>) -> Div {
+    fn agent_panel(
+        &self,
+        id: u64,
+        pane: &Pane,
+        narrow: bool,
+        p: Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let history = id == HISTORY;
         let live = self.tab(id).is_some_and(|t| t.live());
         let status = if pane.error {
@@ -333,7 +340,9 @@ impl Workspace {
                     }))
                     .on_click(cx.listener(move |ui, _, _, cx| ui.hide_agents(id, cx))),
             );
+        // GPUI 将祖先 ID 纳入每个控件的完整路径，历史页与各个父终端互不共享元素状态。
         let mut area = col()
+            .id(("agent-panel", id))
             .flex_1()
             .min_h_0()
             .min_w_0()
@@ -343,11 +352,14 @@ impl Workspace {
             .when(!pane.items.is_empty(), |el| {
                 el.child(self.child_tabs(id, pane, p, cx))
             });
-        if let Some(transcript) = self
-            .active_transcript()
-            .filter(|t| !t.messages.is_empty() && !pane.error)
+        if let Some((child, transcript)) = &pane.snapshot
+            && !transcript.messages.is_empty()
+            && !pane.error
         {
-            area = area.child(self.conversation(transcript, p, cx));
+            area = area.child(
+                self.conversation(id, &pane.conversation, transcript, p, cx)
+                    .id(format!("agent-conversation-{}", child.id)),
+            );
         } else {
             let caption = if pane.error {
                 self.t(
@@ -386,18 +398,24 @@ impl Workspace {
         area.on_mouse_down(
             MouseButton::Left,
             cx.listener(move |ui, _, _, cx| {
-                ui.agents.reading = true;
-                ui.preedit.clear();
-                if let Some(pane) = ui.agents.panes.get_mut(&id) {
-                    pane.manual = true;
-                    pane.closing = None;
+                if !ui.visible(id) || !ui.agents.panes.get(&id).is_some_and(|pane| pane.open) {
+                    return;
                 }
-                cx.notify();
+                // 只有用户明确点入只读区才切换输入目标。后台展开、追尾和收起都不动 PTY 焦点。
+                if ui.agent_owner() != Some(id) || !ui.agents.reading {
+                    ui.focus_tab(id, cx);
+                }
+                if ui.agent_owner() == Some(id) {
+                    ui.agents.read(id);
+                    ui.preedit.clear();
+                    cx.stop_propagation();
+                    cx.notify();
+                }
             }),
         )
-        .on_mouse_down_out(cx.listener(|ui, _, _, cx| {
-            if ui.agents.reading {
-                ui.agents.reading = false;
+        .on_mouse_down_out(cx.listener(move |ui, _, _, cx| {
+            if ui.agents.reader == Some(id) {
+                ui.agents.release_reader(id);
                 cx.notify();
             }
         }))

@@ -110,6 +110,21 @@ pub(super) struct Conversation {
 }
 
 impl Conversation {
+    pub(super) fn reading_earlier(&self) -> bool {
+        self.scroll
+            .get()
+            .is_some_and(|list| !list.is_following_tail())
+    }
+
+    pub(super) fn park(&mut self) {
+        self.appended();
+        self.scroll.take();
+    }
+
+    fn contains(&self, entry: Entry) -> bool {
+        self.rows.get().is_some_and(|rows| rows.contains(&entry))
+    }
+
     pub(super) fn appended(&mut self) {
         let Some(rows) = self.rows.take() else { return };
         self.anchor = self.scroll.get().and_then(|scroll| {
@@ -158,6 +173,8 @@ impl Conversation {
             let rows = entries(messages, self.records, &self.open);
             // 未测量的尾行也需要占位，否则翻阅中追加会误判为已在底部。
             scroll.reset_with_uniform_height(rows.len(), px(84.));
+            // 切回任务时会重建列表。先启用追尾，再恢复锚点，让滚回底部后仍能继续跟随。
+            scroll.set_follow_mode(FollowMode::Tail);
             if let Some((anchor, offset)) = self.anchor {
                 let same = rows.iter().position(|row| {
                     row.key == anchor.key && (row.details > 0) == (anchor.details > 0)
@@ -167,8 +184,6 @@ impl Conversation {
                     item_ix: same.or_else(related).unwrap_or(0),
                     offset_in_item: same.map_or(px(0.), |_| offset),
                 });
-            } else {
-                scroll.set_follow_mode(FollowMode::Tail);
             }
             rows.into()
         });
@@ -199,11 +214,12 @@ fn preview_end(content: &str) -> Option<usize> {
 impl Workspace {
     pub(super) fn conversation(
         &self,
+        owner: u64,
+        state: &Conversation,
         transcript: &Transcript,
         mut p: Theme,
         cx: &Context<Self>,
     ) -> Div {
-        let state = &self.agents.conversation;
         let palette = self.prefs.appearance.terminal_palette(self.prefs.light);
         p.bg = palette.background;
         p.text = readable(p.bg, palette.foreground);
@@ -238,7 +254,10 @@ impl Workspace {
                     .border_color(rgb(if selected { 0x5ba78c } else { p.bg }))
                     .hover(move |style| style.bg(rgb(p.panel)))
                     .on_click(cx.listener(move |ui, _, _, cx| {
-                        let state = &mut ui.agents.conversation;
+                        let Some(pane) = ui.agents.panes.get_mut(&owner) else {
+                            return;
+                        };
+                        let state = &mut pane.conversation;
                         if state.records != records {
                             state.appended();
                             state.records = records;
@@ -251,8 +270,10 @@ impl Workspace {
             modes = modes.child(div().flex_1()).child(
                 p.icon_button("agent-jump-end", DOWN)
                     .tooltip(p.tip(self.t("跳至最新消息", "Jump to latest")))
-                    .on_click(cx.listener(|ui, _, _, cx| {
-                        if let Some(list) = ui.agents.conversation.scroll.get() {
+                    .on_click(cx.listener(move |ui, _, _, cx| {
+                        if let Some(pane) = ui.agents.panes.get(&owner)
+                            && let Some(list) = pane.conversation.scroll.get()
+                        {
                             list.set_follow_mode(FollowMode::Tail);
                             cx.notify();
                         }
@@ -309,7 +330,7 @@ impl Workspace {
                     let Some(entry) = rows.get(index).copied() else {
                         return div().into_any_element();
                     };
-                    ui.agent_entry(entry, p, cx).into_any_element()
+                    ui.agent_entry(owner, entry, p, cx).into_any_element()
                 }),
             )
             .flex_1()
@@ -320,8 +341,20 @@ impl Workspace {
         )
     }
 
-    fn agent_entry(&self, entry: Entry, p: Theme, cx: &Context<Self>) -> Div {
-        let Some(transcript) = self.active_transcript() else {
+    fn toggle_entry(&mut self, owner: u64, entry: Entry, cx: &mut Context<Self>) {
+        if let Some(pane) = self.agents.panes.get_mut(&owner)
+            && pane.conversation.contains(entry)
+        {
+            pane.conversation.toggle(entry);
+            cx.notify();
+        }
+    }
+
+    fn agent_entry(&self, owner: u64, entry: Entry, p: Theme, cx: &Context<Self>) -> Div {
+        let Some(pane) = self.agents.panes.get(&owner) else {
+            return div();
+        };
+        let Some((_, transcript)) = &pane.snapshot else {
             return div();
         };
         let messages = &transcript.messages;
@@ -329,7 +362,8 @@ impl Workspace {
             let Some(message) = messages.get(entry.index) else {
                 return div();
             };
-            return self.agent_bubble(message, entry, p, cx);
+            let expanded = pane.conversation.expanded.contains(&entry.key);
+            return self.agent_bubble(owner, message, entry, expanded, p, cx);
         }
         let Some(group) = messages.get(entry.index..entry.index + entry.details) else {
             return div();
@@ -341,7 +375,7 @@ impl Workspace {
                 names.push(name);
             }
         }
-        let open = self.agents.conversation.open.contains(&entry.key);
+        let open = pane.conversation.open.contains(&entry.key);
         let label = format!(
             "{} · {}",
             self.t("执行详情", "Execution details"),
@@ -359,14 +393,19 @@ impl Workspace {
                 .child(icon(if open { DOWN } else { CHEVRON }, 13., p.sub).flex_none())
                 .child(text(label, 11.5, p.sub).flex_none())
                 .child(text(names.join(" / "), 11., p.muted).min_w_0().truncate())
-                .on_click(cx.listener(move |ui, _, _, cx| {
-                    ui.agents.conversation.toggle(entry);
-                    cx.notify();
-                })),
+                .on_click(cx.listener(move |ui, _, _, cx| ui.toggle_entry(owner, entry, cx))),
         )
     }
 
-    fn agent_bubble(&self, message: &Message, entry: Entry, p: Theme, cx: &Context<Self>) -> Div {
+    fn agent_bubble(
+        &self,
+        owner: u64,
+        message: &Message,
+        entry: Entry,
+        expanded: bool,
+        p: Theme,
+        cx: &Context<Self>,
+    ) -> Div {
         let right = matches!(message.kind, Kind::Main | Kind::User);
         let encrypted = message.kind == Kind::Encrypted;
         let chat = dialogue(message.kind);
@@ -407,12 +446,11 @@ impl Workspace {
                     .group_hover("agent-bubble", |style| style.visible())
                     .tooltip(p.tip(self.t("复制消息", "Copy message")))
                     .on_click(cx.listener(move |ui, _, _, cx| {
-                        let view = &ui.agents.conversation;
                         // 日志可能已前裁；不要复制同一位置的新内容。
-                        if view.rows.get().is_some_and(|rows| rows.contains(&entry))
-                            && let Some(message) = ui
-                                .active_transcript()
-                                .and_then(|t| t.messages.get(entry.index))
+                        if let Some(pane) = ui.agents.panes.get(&owner)
+                            && pane.conversation.contains(entry)
+                            && let Some((_, transcript)) = &pane.snapshot
+                            && let Some(message) = transcript.messages.get(entry.index)
                             && message.kind != Kind::Encrypted
                         {
                             cx.write_to_clipboard(ClipboardItem::new_string(message.text.clone()));
@@ -447,7 +485,6 @@ impl Workspace {
                 p.muted,
             ));
         } else {
-            let expanded = self.agents.conversation.expanded.contains(&entry.key);
             let end = preview_end(&message.text);
             let mut body = message.text.as_str();
             let preview;
@@ -478,10 +515,9 @@ impl Workspace {
                         .self_start()
                         .cursor_pointer()
                         .hover(move |style| style.text_color(rgb(p.green)))
-                        .on_click(cx.listener(move |ui, _, _, cx| {
-                            ui.agents.conversation.toggle(entry);
-                            cx.notify();
-                        })),
+                        .on_click(
+                            cx.listener(move |ui, _, _, cx| ui.toggle_entry(owner, entry, cx)),
+                        ),
                 );
             }
         }
@@ -743,6 +779,60 @@ mod tests {
         let (list, _) = view.layout(&messages);
         assert!(list.is_following_tail());
         assert_eq!(list.item_count(), 4);
+    }
+
+    #[test]
+    fn switching_tasks_keeps_each_anchor_and_does_not_move_another_reader() {
+        use crate::subagents::{Pane, Source, Tool};
+        use std::time::{Duration, Instant};
+
+        let source = Source {
+            tool: Tool::Codex,
+            root: Default::default(),
+            cwd: Default::default(),
+            parent: "parent".into(),
+            file: Default::default(),
+        };
+        let mut pane = Pane::new(source, false);
+        let mut other = Conversation::default();
+        let mut messages = vec![
+            message(Kind::Main, "first"),
+            message(Kind::Child, "second"),
+            message(Kind::Child, "third"),
+        ];
+        let (tail, _) = other.layout(&messages);
+        pane.switch(Some("a".into()));
+        pane.conversation.records = true;
+        let (reader, rows) = pane.conversation.layout(&messages);
+        pane.conversation.expanded.insert(rows[1].key);
+        reader.scroll_to(ListOffset {
+            item_ix: 1,
+            offset_in_item: px(13.),
+        });
+        let now = Instant::now();
+        pane.open = true;
+        pane.closing = Some(now);
+        assert!(!pane.close_if_due(now + Duration::from_secs(5), Some(Duration::from_secs(1))));
+        assert!(pane.open && pane.closing.is_none());
+
+        pane.switch(Some("b".into()));
+        assert!(!pane.conversation.records && pane.conversation.expanded.is_empty());
+        assert!(pane.conversation.layout(&messages).0.is_following_tail());
+        assert!(pane.saved["a"].scroll.get().is_none());
+        messages.remove(0);
+        messages.push(message(Kind::Child, "fourth"));
+        other.appended();
+        other.layout(&messages);
+        assert!(tail.is_following_tail());
+
+        pane.switch(Some("a".into()));
+        let (restored, rows) = pane.conversation.layout(&messages);
+        assert!(pane.conversation.records && pane.conversation.expanded.contains(&rows[0].key));
+        assert!(!restored.is_following_tail());
+        assert_eq!(restored.logical_scroll_top().item_ix, 0);
+        assert_eq!(restored.logical_scroll_top().offset_in_item, px(13.));
+        pane.hide();
+        assert!(pane.saved.is_empty() && !pane.conversation.reading_earlier());
     }
 
     #[test]
