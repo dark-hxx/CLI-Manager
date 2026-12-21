@@ -1,6 +1,6 @@
 # CLI-Manager · GPUI
 
-`clim-gpui` 是 [CLI-Manager](https://github.com/dark-hxx/CLI-Manager) 的 Rust + GPUI 桌面分支，面向 Windows x64。不依赖 Tauri，也不自动导入正式版数据。[功能清单](docs/功能清单.md) · [界面迁移计划](docs/GPUI界面迁移与验收.md) · [更新记录](CHANGELOG.md) · [验证与限制](verification.md) · [资源来源](assets/README.md)
+`clim-gpui` 是 [CLI-Manager](https://github.com/dark-hxx/CLI-Manager) 的 Rust + GPUI 桌面分支，面向 Windows x64。不依赖 Tauri，也不自动迁移数据；可在设置中手动导入旧版工作区配置。[功能清单](docs/功能清单.md) · [界面迁移计划](docs/GPUI界面迁移与验收.md) · [更新记录](CHANGELOG.md) · [验证与限制](verification.md) · [资源来源](assets/README.md)
 
 ## 项目、供应商与侧栏
 
@@ -31,6 +31,8 @@ Windows 在原目录升级后，如 Hook 仍指向同目录的 `fardock.exe`，�
 Windows 工作区默认保存在程序旁的 `data/workspace.json`。macOS 适配中的默认数据目录为 `~/Library/Application Support/CLI-Manager-GPUI`，尚未发布 Mac 版。两端可用 `FARDOCK_HOME` 指定独立数据目录，必须是绝对路径。
 
 工作区 v11 兼容读取 v1–v10。首次写回旧版本前会保存原文件（如 `workspace.v10.json`），同名不同内容时拒绝覆盖。回退时先退出应用并另存当前配置，再把旧版原文件复制为 `workspace.json`。导出备份不含代理认证。
+
+在「设置 → 同步与备份」可选择旧版 CLI-Manager 的数据目录（内含 `cli-manager.db`）。导入会只读读取该数据库，合并项目、目录层级、命令模板，以及可安全映射的参数、环境变量和本地启动命令；不会导入历史对话、供应商密钥、代理、计费日志、Worktree 设置、SSH 项目或外部 CLI 配置。写入前会在同目录另存 `workspace.before-import-*.json`，已有项目、目录和模板不会被覆盖，重复导入不会重复创建。
 
 Windows 的 DPAPI 密文与 macOS 的钥匙串密钥不能互换。请为两个系统分别指定工作区，不要直接共用数据目录。
 

@@ -19,6 +19,7 @@ pub(crate) struct Backups {
     issue: Option<Issue>,
     busy: bool,
     generation: u64,
+    pub(crate) legacy: crate::legacy_import::State,
 }
 
 struct Preview {
@@ -43,6 +44,11 @@ impl Backups {
         self.preview = None;
         self.issue = None;
         self.busy = false;
+        self.legacy.blur();
+    }
+
+    pub(crate) fn busy(&self) -> bool {
+        self.busy || self.legacy.busy()
     }
 
     fn begin(&mut self) -> u64 {
@@ -70,7 +76,7 @@ impl Backups {
 
 impl Workspace {
     pub(crate) fn preview_legacy_workspace(&mut self, file: PathBuf, cx: &mut Context<Self>) {
-        if self.picking || self.backups.busy || self.history_writing() {
+        if self.picking || self.restoring || self.backups.busy() || self.history_writing() {
             return;
         }
         self.reset_input();
@@ -99,13 +105,23 @@ impl Workspace {
         if self.page != Page::Settings || self.section != Section::Backup {
             return false;
         }
-        if key.key == "escape" && self.backups.preview.is_some() {
+        if self.restoring {
+            return false;
+        }
+        if key.key == "escape"
+            && (self.backups.preview.is_some() || self.backups.legacy.preview_open())
+        {
             self.backups.blur();
             cx.notify();
             return true;
         }
         let mods = key.modifiers;
-        if !mods.control || mods.alt || mods.shift || self.backups.preview.is_some() {
+        if !mods.control
+            || mods.alt
+            || mods.shift
+            || self.backups.preview.is_some()
+            || self.backups.legacy.busy()
+        {
             return false;
         }
         match key.key.as_str() {
@@ -136,7 +152,7 @@ impl Workspace {
     }
 
     fn pick_backup(&mut self, import: bool, cx: &mut Context<Self>) {
-        if self.picking || self.backups.busy {
+        if self.picking || self.restoring || self.backups.busy() {
             return;
         }
         self.picking = true;
@@ -194,7 +210,7 @@ impl Workspace {
     }
 
     fn create_backup(&mut self, cx: &mut Context<Self>) {
-        if self.backups.busy || self.picking {
+        if self.backups.busy() || self.picking || self.restoring {
             return;
         }
         let Some(directory) = self.backups.directory.clone() else {
@@ -212,8 +228,9 @@ impl Workspace {
     }
 
     fn accept_backup(&mut self, cx: &mut Context<Self>) {
-        if self.backups.busy
+        if self.backups.busy()
             || self.picking
+            || self.restoring
             || !self.tabs.is_empty()
             || self.page != Page::Settings
             || self.section != Section::Backup
@@ -341,7 +358,8 @@ impl Workspace {
 
     pub(crate) fn backup_page(&self, p: Theme, cx: &Context<Self>) -> Div {
         let state = &self.backups;
-        let busy = state.busy || self.picking;
+        let busy = state.busy || state.legacy.busy() || self.picking || self.restoring;
+        let local_busy = state.busy || (self.restoring && !state.legacy.busy());
         let ready = state.directory.is_some() && !busy;
         let location = state
             .directory
@@ -382,8 +400,9 @@ impl Workspace {
             .px(self.settings_gutter())
             .py(px(20.))
             .gap(px(14.))
-            .child(local);
-        if busy {
+            .child(local)
+            .child(self.cli_manager_import_card(p, cx));
+        if local_busy {
             body = body.child(text(
                 self.t("正在处理本地备份…", "Working with local backups…"),
                 13.,
@@ -410,8 +429,8 @@ impl Workspace {
             .child(self.settings_heading(
                 self.t("同步", "Sync"),
                 self.t(
-                    "手动创建加密的 .fardock 备份，或导入并预览后恢复。",
-                    "Create an encrypted .fardock backup or preview one before restoring.",
+                    "手动创建加密的 .fardock 备份，预览后恢复，或从旧版 CLI-Manager 导入工作区数据。",
+                    "Create an encrypted .fardock backup, preview before restoring, or import workspace data from legacy CLI-Manager.",
                 ),
                 p,
                 cx,

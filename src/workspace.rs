@@ -93,12 +93,24 @@ impl Tab {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WriteKind {
+    Save,
+    Restore,
+    Import,
+}
+
+enum PendingWrite {
+    Restore(Settings),
+    Import(Settings, crate::legacy_import::Summary),
+}
+
 // 一个写线程按序保存最新快照，不让频繁的字号调整或延迟写入覆盖新配置。
 struct Writer {
-    queue: async_channel::Sender<(u64, Settings, bool)>,
+    queue: async_channel::Sender<(u64, Settings, WriteKind)>,
     revision: u64,
     completed: u64,
-    restoring: Option<Settings>,
+    pending: Option<PendingWrite>,
     provider_notice: Option<(u64, String)>,
     thread: Option<std::thread::JoinHandle<()>>,
     _lock: std::fs::File,
@@ -113,14 +125,14 @@ impl Drop for Writer {
 }
 impl Writer {
     fn new(file: PathBuf, lock: std::fs::File, cx: &mut Context<Workspace>) -> Self {
-        let (queue, reader) = async_channel::bounded::<(u64, Settings, bool)>(1);
+        let (queue, reader) = async_channel::bounded::<(u64, Settings, WriteKind)>(1);
         let (errors, results) = async_channel::bounded(1);
         let thread = std::thread::spawn(move || {
-            while let Ok((revision, snapshot, restore)) = reader.recv_blocking() {
-                let res = if restore {
-                    snapshot.restore_over(&file)
-                } else {
-                    snapshot.save(&file)
+            while let Ok((revision, snapshot, kind)) = reader.recv_blocking() {
+                let res = match kind {
+                    WriteKind::Save => snapshot.save(&file),
+                    WriteKind::Restore => snapshot.restore_over(&file),
+                    WriteKind::Import => snapshot.import_over(&file),
                 }
                 .err()
                 .map(|e| e.to_string());
@@ -133,8 +145,20 @@ impl Writer {
                     .update(cx, |ui, cx| {
                         if let Some(writer) = &mut ui.writer {
                             writer.completed = revision;
-                            if let Some(replacement) = writer.restoring.take() {
-                                ui.finish_restore(replacement, result.is_none(), cx);
+                            if let Some(pending) = writer.pending.take() {
+                                match pending {
+                                    PendingWrite::Restore(replacement) => {
+                                        ui.finish_restore(replacement, result.is_none(), cx);
+                                    }
+                                    PendingWrite::Import(replacement, summary) => {
+                                        ui.finish_cli_manager_import(
+                                            replacement,
+                                            summary,
+                                            result.is_none(),
+                                            cx,
+                                        );
+                                    }
+                                }
                                 return;
                             }
                         }
@@ -174,7 +198,7 @@ impl Writer {
             queue,
             revision: 0,
             completed: 0,
-            restoring: None,
+            pending: None,
             provider_notice: None,
             thread: Some(thread),
             _lock: lock,
@@ -367,7 +391,7 @@ impl Workspace {
             writer.revision += 1;
             if writer
                 .queue
-                .force_send((writer.revision, self.prefs.clone(), false))
+                .force_send((writer.revision, self.prefs.clone(), WriteKind::Save))
                 .is_err()
             {
                 self.storage_error = Some(self.t("写入线程已停止", "Storage stopped").into());

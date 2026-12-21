@@ -1,9 +1,17 @@
-use super::{Context, Page, Path, Settings, Workspace};
+use super::{Context, Page, Path, PendingWrite, Settings, Workspace, WriteKind};
 use anyhow::Result;
 use std::{fs, io::Write};
 
 impl Settings {
     pub(super) fn restore_over(&self, file: &Path) -> Result<()> {
+        self.replace_with_backup(file, "workspace.before-restore-")
+    }
+
+    pub(super) fn import_over(&self, file: &Path) -> Result<()> {
+        self.replace_with_backup(file, "workspace.before-import-")
+    }
+
+    fn replace_with_backup(&self, file: &Path, prefix: &str) -> Result<()> {
         self.validate()?;
         if file.try_exists()? {
             let dir = file
@@ -12,7 +20,7 @@ impl Settings {
             let original = fs::read(file)?;
             Settings::from_bytes(&original)?;
             let mut backup = tempfile::Builder::new()
-                .prefix("workspace.before-restore-")
+                .prefix(prefix)
                 .suffix(".json")
                 .tempfile_in(dir)?;
             backup.write_all(&original)?;
@@ -65,16 +73,63 @@ impl Workspace {
         // Never coalesce a restore with a regular save. Only switch the UI on acknowledgement.
         if writer
             .queue
-            .try_send((revision, replacement.clone(), true))
+            .try_send((revision, replacement.clone(), WriteKind::Restore))
             .is_err()
         {
             self.show(self.t("存储繁忙，请重试", "Storage busy. Retry."), cx);
             return;
         }
-        writer.restoring = Some(replacement);
+        writer.pending = Some(PendingWrite::Restore(replacement));
         writer.revision = revision;
         self.restoring = true;
         cx.notify();
+    }
+
+    pub(crate) fn commit_cli_manager_import(
+        &mut self,
+        replacement: Settings,
+        summary: crate::legacy_import::Summary,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.provider_writable(cx) {
+            return false;
+        }
+        if self.restoring
+            || self.history_writing()
+            || self.picking
+            || self.extensions.busy
+            || self.storage_error.is_some()
+            || self
+                .writer
+                .as_ref()
+                .is_none_or(|w| w.completed != w.revision)
+        {
+            self.show(
+                self.t(
+                    "请等待后台操作完成并检查存储状态后再导入",
+                    "Let pending jobs finish and check storage before importing",
+                ),
+                cx,
+            );
+            return false;
+        }
+        let Some(writer) = &mut self.writer else {
+            return false;
+        };
+        let revision = writer.revision + 1;
+        if writer
+            .queue
+            .try_send((revision, replacement.clone(), WriteKind::Import))
+            .is_err()
+        {
+            self.show(self.t("存储繁忙，请重试", "Storage busy. Retry."), cx);
+            return false;
+        }
+        writer.pending = Some(PendingWrite::Import(replacement, summary));
+        writer.revision = revision;
+        self.restoring = true;
+        cx.notify();
+        true
     }
 
     pub(super) fn finish_restore(
@@ -145,6 +200,36 @@ fn restore_preserves_original_and_never_overwrites_bad_data() -> Result<()> {
     assert_eq!(fs::read(prior.path())?, old);
     fs::write(&file, "{")?;
     assert!(replacement.restore_over(&file).is_err());
+    assert_eq!(fs::read(file)?, b"{");
+    Ok(())
+}
+
+#[test]
+fn import_preserves_original_and_never_overwrites_bad_data() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("workspace.json");
+    let mut original = Settings::default();
+    original.font_size = 19;
+    original.save(&file)?;
+    let expected_original = fs::read(&file)?;
+
+    let mut replacement = Settings::default();
+    replacement.font_size = 21;
+    replacement.import_over(&file)?;
+    assert_eq!(Settings::load(&file)?.font_size, 21);
+    let prior = fs::read_dir(dir.path())?
+        .flatten()
+        .find(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("workspace.before-import-")
+        })
+        .unwrap();
+    assert_eq!(fs::read(prior.path())?, expected_original);
+
+    fs::write(&file, "{")?;
+    assert!(replacement.import_over(&file).is_err());
     assert_eq!(fs::read(file)?, b"{");
     Ok(())
 }
