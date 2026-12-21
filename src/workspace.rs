@@ -249,9 +249,12 @@ impl Workspace {
     pub fn new(initial: Open, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        cx.observe_window_activation(window, |ui, window, _| {
+        cx.observe_window_activation(window, |ui, window, cx| {
             if !window.is_window_active() {
                 ui.release_enter();
+                if ui.selecting.take().is_some() {
+                    cx.notify();
+                }
             }
         })
         .detach();

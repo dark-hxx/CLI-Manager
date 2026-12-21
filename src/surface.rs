@@ -494,10 +494,18 @@ impl Workspace {
         let view = cx.entity();
         let input = view.clone();
         let focus = self.focus.clone();
+        // 单击只建立选区起点，松开后高亮仍可保留；两者都不是正在选字。
+        let pointer =
+            if self.selecting == Some(id) && self.session(id).is_some_and(Session::has_selection) {
+                gpui::CursorStyle::IBeam
+            } else {
+                gpui::CursorStyle::Arrow
+            };
         let release =
-            move |ui: &mut Workspace, e: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>| {
+            move |ui: &mut Workspace, e: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>| {
                 if ui.selecting == Some(id) {
                     ui.selecting = None;
+                    cx.notify();
                 } else {
                     ui.terminal_mouse(id, Mouse::Release, e.position, e.modifiers);
                 }
@@ -516,7 +524,7 @@ impl Workspace {
             .size_full()
             .pr(px(scrollbar::WIDTH))
             .overflow_hidden()
-            .cursor_text()
+            .cursor(pointer)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |ui, event: &MouseDownEvent, window, cx| {
@@ -539,6 +547,10 @@ impl Workspace {
             .on_mouse_move(cx.listener(move |ui, e: &MouseMoveEvent, _, cx| {
                 if cx.has_active_drag() {
                     return;
+                }
+                // 窗口外松开时，系统不一定会派发 MouseUp。
+                if e.pressed_button.is_none() && ui.selecting.take().is_some() {
+                    cx.notify();
                 }
                 if ui.selecting == Some(id) && e.pressed_button == Some(MouseButton::Left) {
                     ui.drag_select(id, e.position, None);
