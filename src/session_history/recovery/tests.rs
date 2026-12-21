@@ -138,13 +138,40 @@ fn archive_rejects_stale_hardlinked_or_busy_entries_and_preserves_blocked_parent
         (0, Some(Issue::Occupied))
     );
     assert!(entries.iter().all(|e| e.path().exists()));
+    #[cfg(target_os = "macos")]
+    busy.unlock().unwrap();
     drop(busy);
     assert_eq!(
         archive_batch(base, &sources, entries.clone()),
         (2, Some(Issue::Unsafe))
     );
     assert!(entries[2].path().exists() && entries[3].path().exists());
-    assert_eq!(store::list(Some(base), &sources).backups.len(), 2);
+    let listing = store::list(Some(base), &sources);
+    assert_eq!((listing.backups.len(), listing.partial), (2, false));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn manifest_lock_ends_with_its_owner_even_if_a_descriptor_is_duplicated() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let repository = tempfile::tempdir()?;
+    let base = repository.path();
+    let (sources, entries) = synthetic(tmp.path(), &["one.jsonl", "two.jsonl"]);
+    assert_eq!(archive_batch(base, &sources, entries), (2, None));
+    let initial = store::list(Some(base), &sources);
+    assert_eq!(initial.backups.len(), 2);
+    let manifest = initial.backups[0].manifest();
+    let owner = crate::platform::recovery::Handle::open(&manifest, false)?;
+    // Model a descriptor inherited between fork and exec without timing a child.
+    let duplicate = owner.try_clone()?;
+    let busy = store::list(Some(base), &sources);
+    assert_eq!((busy.backups.len(), busy.partial), (1, true));
+    assert_ne!(busy.backups[0].manifest(), manifest);
+    drop(owner);
+    let refreshed = store::list(Some(base), &sources);
+    assert_eq!((refreshed.backups.len(), refreshed.partial), (2, false));
+    drop(duplicate);
+    Ok(())
 }
 
 #[test]

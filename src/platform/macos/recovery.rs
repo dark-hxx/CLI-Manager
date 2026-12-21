@@ -52,6 +52,15 @@ pub(crate) struct Handle {
     path: PathBuf,
 }
 
+impl Drop for Handle {
+    fn drop(&mut self) {
+        // flock follows the open file description. A concurrent fork can hold
+        // a duplicate until exec, even with CLOEXEC. End our lock before the
+        // next manifest scan rather than waiting for the last descriptor.
+        let _ = fs::flock(&self.file, FlockOperation::Unlock);
+    }
+}
+
 impl Deref for Handle {
     type Target = File;
 
