@@ -79,7 +79,7 @@ impl Language {
             "sql" => Self::Sql,
             "xml" | "svg" | "html" | "htm" | "vue" | "svelte" | "xsl" => Self::Markup,
             "css" | "less" | "scss" => Self::Style,
-            "md" | "mdx" | "markdown" => Self::Markdown,
+            "md" | "mdx" | "markdown" | "mdown" | "mkd" => Self::Markdown,
             "lua" => Self::Lua,
             _ => Self::Plain,
         }

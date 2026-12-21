@@ -32,10 +32,40 @@ impl Track {
 }
 
 impl Workspace {
+    pub(super) fn register_document_zoom(
+        zoom: gpui::Entity<Self>,
+        bounds: Bounds<gpui::Pixels>,
+        window: &mut gpui::Window,
+    ) {
+        window.on_mouse_event(move |e: &ScrollEvent, phase, w, cx| {
+            if phase != DispatchPhase::Capture
+                || !(e.modifiers.control || cfg!(target_os = "macos") && e.modifiers.platform)
+                || !bounds.contains(&e.position)
+                || zoom.read(cx).menu.is_some()
+                || zoom.read(cx).confirm.is_some()
+            {
+                return;
+            }
+            let dy = f32::from(e.delta.pixel_delta(px(20.)).y);
+            if dy != 0. {
+                zoom.update(cx, |ui, cx| {
+                    ui.zoom_document(if dy > 0. { 1 } else { -1 }, cx)
+                });
+            }
+            w.prevent_default();
+            cx.stop_propagation();
+        });
+    }
+
     pub(super) fn overview(&self, d: &Draft, p: Theme, cx: &Context<Self>) -> Div {
         let view = cx.entity();
         let scroll = d.scroll.0.borrow().base_handle.clone();
-        let opened = d.opened;
+        let opened = self
+            .files
+            .active_draft
+            .as_ref()
+            .and_then(|k| self.files.drafts.get(k))
+            .map_or(0, |d| d.opened);
         let track = canvas(
             move |bounds, window, cx| {
                 let hit = window.insert_hitbox(bounds, HitboxBehavior::BlockMouseExceptScroll);
@@ -108,27 +138,7 @@ impl Workspace {
                         ));
                     }
                 }
-                let zoom = view.clone();
-                let area = scroll.clone();
-                window.on_mouse_event(move |e: &ScrollEvent, phase, w, cx| {
-                    if phase != DispatchPhase::Capture
-                        || !(e.modifiers.control
-                            || cfg!(target_os = "macos") && e.modifiers.platform)
-                        || !area.bounds().contains(&e.position)
-                        || zoom.read(cx).menu.is_some()
-                        || zoom.read(cx).confirm.is_some()
-                    {
-                        return;
-                    }
-                    let dy = f32::from(e.delta.pixel_delta(px(20.)).y);
-                    if dy != 0. {
-                        zoom.update(cx, |ui, cx| {
-                            ui.zoom_document(if dy > 0. { 1 } else { -1 }, cx)
-                        });
-                    }
-                    w.prevent_default();
-                    cx.stop_propagation();
-                });
+                Self::register_document_zoom(view.clone(), scroll.bounds(), window);
                 if track.max <= 0. {
                     return;
                 }

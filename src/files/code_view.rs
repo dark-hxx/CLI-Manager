@@ -186,6 +186,7 @@ impl Workspace {
         .h(height);
         let start = d.scroll.0.borrow().base_handle.bounds().left() + gutter;
         let drag = line.clone();
+        let link = line.clone();
         let line_no = visual.line;
         let item = row()
             .id(("document-row", index))
@@ -210,6 +211,18 @@ impl Workspace {
                 .flex_none(),
             )
             .child(canvas)
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |ui, e: &MouseDownEvent, _, cx| {
+                    if e.modifiers.control
+                        && e.position.x >= start
+                        && e.position.x <= start + link.shaped.width
+                    {
+                        ui.source_link(link.position(e.position.x - start), cx);
+                        cx.stop_propagation();
+                    }
+                }),
+            )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |ui, e: &MouseDownEvent, window, cx| {

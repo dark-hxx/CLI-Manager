@@ -18,8 +18,12 @@ uuid = { version = "1", features = ["v4"] }
 gpui = { version = "=0.3.0", default-features = false, features = ["windows-manifest"] }
 gpui_platform = { version = "=0.3.0", default-features = false }
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "tiff", "webp"] }
+resvg = { version = "0.49", default-features = false }
 jiff = "0.2"
 percent-encoding = "2"
+pulldown-cmark = { version = "0.13", default-features = false }
+encoding_rs = "0.8.35"
+chardetng = "1.0.0"
 sha1 = "0.11"
 sha2 = "0.10"
 hmac = "0.12"

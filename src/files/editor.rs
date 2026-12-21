@@ -13,8 +13,6 @@ pub(super) struct Draft {
     pub(super) layout: layout::Layout,
     pub(super) preferred_column: Option<usize>,
     pub(super) search: search::Search,
-    pub(super) opened: u64,
-    pub(super) visited: u64,
     pub(super) buffer: Buffer,
     pub(super) error: Option<Issue>,
     pub(super) saving: bool,
@@ -83,9 +81,9 @@ impl Buffer {
 
 impl Files {
     pub(crate) fn has_unsaved(&self, project: Option<u64>) -> bool {
-        self.drafts.iter().any(|(key, d)| {
-            project.is_none_or(|id| key.project == id) && (d.saving || d.buffer.dirty())
-        })
+        self.drafts
+            .iter()
+            .any(|(key, d)| project.is_none_or(|id| key.project == id) && (d.saving() || d.dirty()))
     }
     pub(crate) fn discard_project(&mut self, id: u64) {
         self.drafts.retain(|key, _| key.project != id);
@@ -97,14 +95,16 @@ impl Files {
         self.drafts.iter().any(|(key, d)| {
             Some(key.project) == self.project
                 && key.path.starts_with(path)
-                && (d.saving || d.buffer.dirty())
+                && (d.saving() || d.dirty())
         })
     }
     pub(super) fn current_draft(&self) -> Option<&Draft> {
-        self.drafts.get(self.active_draft.as_ref()?)
+        self.drafts.get(self.active_draft.as_ref()?)?.draft()
     }
     pub(super) fn draft_mut(&mut self) -> Option<&mut Draft> {
-        self.drafts.get_mut(self.active_draft.as_ref()?)
+        self.drafts
+            .get_mut(self.active_draft.as_ref()?)?
+            .draft_mut()
     }
 }
 
@@ -115,7 +115,7 @@ impl Workspace {
         };
         let target = root.join(path);
         self.files.drafts.iter().any(|(key, d)| {
-            (d.saving || d.buffer.dirty()) && key.root.join(&key.path).starts_with(&target)
+            (d.saving() || d.dirty()) && key.root.join(&key.path).starts_with(&target)
         })
     }
     pub(super) fn text_file_key(&self, path: &Path) -> Option<Key> {
@@ -127,6 +127,9 @@ impl Workspace {
     }
 
     pub(super) fn insert_file_text(&mut self, value: &str) {
+        if self.files.preview.is_some() {
+            return;
+        }
         if let Some(d) = self.files.draft_mut()
             && !d.saving
         {
@@ -167,7 +170,12 @@ impl Workspace {
                 let visible = ui.file_pane_visible()
                     && ui.files.active_draft.as_ref() == Some(&key)
                     && ui.text_file_key(&key.path).as_ref() == Some(&key);
-                let Some(d) = ui.files.drafts.get_mut(&key) else {
+                let Some(d) = ui
+                    .files
+                    .drafts
+                    .get_mut(&key)
+                    .and_then(pane::Document::draft_mut)
+                else {
                     return;
                 };
                 if !d.saving {
@@ -202,6 +210,9 @@ impl Workspace {
     }
 
     pub(super) fn file_text_key(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
+        if self.files.preview.is_some() || self.files.current_draft().is_none() {
+            return self.preview_key(key, cx);
+        }
         if key.modifiers.control && matches!(key.key.as_str(), "=" | "+" | "-" | "0") {
             self.zoom_document(
                 match key.key.as_str() {
@@ -375,8 +386,9 @@ impl Workspace {
             _ => "LF",
         };
         let status = format!(
-            "{}UTF-8 · {eol}   {}:{}",
+            "{}{} · {eol}   {}:{}",
             if b.dirty() { "● " } else { "" },
+            b.original.codec.name(),
             line + 1,
             col_no
         );
@@ -472,21 +484,12 @@ mod tests {
             path: "a".into(),
         };
         let source = read_text(&key.root, &key.path).unwrap();
-        let mut draft = Draft {
-            search: Default::default(),
-            layout: Default::default(),
-            preferred_column: None,
-            opened: 1,
-            visited: 1,
-            buffer: Buffer::new(source),
-            error: None,
-            saving: false,
-            scroll: Default::default(),
-        };
+        let mut document = pane::Document::text(1, Buffer::new(source));
+        let draft = document.draft_mut().unwrap();
         draft.buffer.edit("unsaved").unwrap();
         let mut files = Files::default();
         files.reset(Some(5));
-        files.drafts.insert(key.clone(), draft);
+        files.drafts.insert(key.clone(), document);
         files.active_draft = Some(key.clone());
         files.blur();
         assert!(files.has_unsaved(None));
@@ -496,7 +499,10 @@ mod tests {
         assert!(!files.has_unsaved(Some(6)));
         assert!(!files.unsaved_below(&key.path));
         files.discard_project(6);
-        assert_eq!(files.drafts[&key].buffer.text, "unsavedoriginal");
+        assert_eq!(
+            files.drafts[&key].draft().unwrap().buffer.text,
+            "unsavedoriginal"
+        );
         files.discard_project(5);
         assert!(!files.has_unsaved(None));
         assert_eq!(

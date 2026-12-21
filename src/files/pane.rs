@@ -7,11 +7,72 @@ use super::{
 use crate::style::{CODE, CROSS};
 use gpui::{MouseButton, MouseDownEvent};
 
+pub(super) struct Document {
+    pub(super) opened: u64,
+    visited: u64,
+    body: Body,
+}
+
+enum Body {
+    Text(Box<Draft>),
+    Image(picture::Picture),
+    Unsupported(Issue),
+}
+
+// Only the payload crosses the worker boundary; GPUI scroll state stays on the UI thread.
+enum Payload {
+    Text(Buffer),
+    Image(picture::Picture),
+}
+
+impl Document {
+    fn new(opened: u64, body: Body) -> Self {
+        Self {
+            opened,
+            visited: opened,
+            body,
+        }
+    }
+    pub(super) fn text(opened: u64, buffer: Buffer) -> Self {
+        Self::new(
+            opened,
+            Body::Text(Box::new(Draft {
+                search: Default::default(),
+                layout: Default::default(),
+                preferred_column: None,
+                buffer,
+                error: None,
+                saving: false,
+                scroll: Default::default(),
+            })),
+        )
+    }
+    pub(super) fn draft(&self) -> Option<&Draft> {
+        match &self.body {
+            Body::Text(d) => Some(d),
+            _ => None,
+        }
+    }
+    pub(super) fn draft_mut(&mut self) -> Option<&mut Draft> {
+        match &mut self.body {
+            Body::Text(d) => Some(d),
+            _ => None,
+        }
+    }
+    pub(super) fn dirty(&self) -> bool {
+        self.draft().is_some_and(|d| d.buffer.dirty())
+    }
+    pub(super) fn saving(&self) -> bool {
+        self.draft().is_some_and(|d| d.saving)
+    }
+}
+
 impl Files {
     pub(crate) fn leave_pane(&mut self) {
         self.open_serial += 1;
         self.loading_document = false;
         self.active_draft = None;
+        self.preview = None;
         self.typing = false;
     }
 
@@ -19,8 +80,8 @@ impl Files {
     // even if input arrived while the operation was running.
     pub(super) fn remove_clean_paths(&mut self, root: &Path, paths: &[PathBuf]) {
         self.drafts.retain(|key, d| {
-            d.saving
-                || d.buffer.dirty()
+            d.saving()
+                || d.dirty()
                 || !paths
                     .iter()
                     .any(|path| key.root.join(&key.path).starts_with(root.join(path)))
@@ -59,6 +120,7 @@ impl Files {
             if let Some(d) = self.drafts.remove(&old) {
                 if self.active_draft.as_ref() == Some(&old) {
                     self.active_draft = Some(next.clone());
+                    self.preview = None;
                 }
                 self.drafts.insert(next, d);
             }
@@ -116,17 +178,30 @@ impl Workspace {
         }
         self.tab_scroll
             .scroll_to_item(self.tabs.iter().filter(|tab| !tab.parked).count());
+        if self.files.active_draft.as_ref() != Some(&key) {
+            self.files.preview = None;
+        }
         self.files.active_draft = Some(key);
         self.files.typing = true;
         cx.notify();
     }
 
     pub(crate) fn open_document(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.open_target(path, None, cx)
+    }
+
+    pub(super) fn open_target(
+        &mut self,
+        path: PathBuf,
+        target: Option<markdown::Destination>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(key) = self.text_file_key(&path) else {
             return;
         };
         if self.files.drafts.contains_key(&key) {
             self.activate_file(key, cx);
+            self.apply_destination(target, cx);
             return;
         }
         if self.files.drafts.len() >= 12 {
@@ -143,7 +218,13 @@ impl Workspace {
         self.files.loading_document = true;
         let serial = self.files.open_serial;
         let task = cx.background_spawn(async move {
-            let result = read_text(&key.root, &key.path).map(Buffer::new);
+            let result = if picture::is_image(&key.path) {
+                picture::load(&key.root, &key.path).map(Payload::Image)
+            } else {
+                read_text(&key.root, &key.path)
+                    .map(Buffer::new)
+                    .map(Payload::Text)
+            };
             (key, result)
         });
         cx.spawn(async move |this, cx| {
@@ -159,26 +240,24 @@ impl Workspace {
                 {
                     return;
                 }
-                match result {
-                    Ok(buffer) => {
-                        ui.files.drafts.insert(
-                            key.clone(),
-                            Draft {
-                                search: Default::default(),
-                                layout: Default::default(),
-                                preferred_column: None,
-                                opened: serial,
-                                buffer,
-                                error: None,
-                                visited: serial,
-                                saving: false,
-                                scroll: Default::default(),
-                            },
-                        );
-                        ui.activate_file(key, cx);
+                let document = match result {
+                    Ok(Payload::Text(buffer)) => Document::text(serial, buffer),
+                    Ok(Payload::Image(image)) => Document::new(serial, Body::Image(image)),
+                    Err(
+                        issue @ (Issue::Unsupported
+                        | Issue::Large
+                        | Issue::LongLine
+                        | Issue::ImageLarge),
+                    ) => Document::new(serial, Body::Unsupported(issue)),
+                    Err(issue) => {
+                        ui.show(issue.message(ui), cx);
+                        cx.notify();
+                        return;
                     }
-                    Err(issue) => ui.show(issue.message(ui), cx),
-                }
+                };
+                ui.files.drafts.insert(key.clone(), document);
+                ui.activate_file(key, cx);
+                ui.apply_destination(target, cx);
             });
         })
         .detach();
@@ -227,8 +306,8 @@ impl Workspace {
         if !self.file_pane_visible() {
             return None;
         }
-        let draft = self.files.current_draft()?;
         let key = self.files.active_draft.as_ref()?;
+        let draft = self.files.drafts.get(key)?;
         let tabs = row()
             .id("document-tabs")
             .w_full()
@@ -247,7 +326,7 @@ impl Workspace {
                     .unwrap_or_default()
                     .to_string_lossy()
                     .into_owned();
-                let dirty = self.files.drafts[&k].buffer.dirty();
+                let dirty = self.files.drafts[&k].dirty();
                 let close = k.clone();
                 let middle = k.clone();
                 let menu = k.clone();
@@ -319,22 +398,41 @@ impl Workspace {
                 .bg(rgb(p.bg))
                 .child(self.document_header(key, draft, p, cx))
                 .child(tabs)
-                .children(self.search_strip(draft, p, cx))
-                .child(self.text_editor_panel(draft, p, cx)),
+                .child(match &draft.body {
+                    Body::Image(picture) => picture.panel(p),
+                    Body::Unsupported(issue) => col()
+                        .flex_1()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(10.))
+                        .child(icon(CODE, 32., p.muted))
+                        .child(text(issue.message(self), 13., p.sub)),
+                    Body::Text(d) => {
+                        if let Some(preview) = &self.files.preview {
+                            self.markdown_panel(preview, d, p, cx)
+                        } else {
+                            col()
+                                .flex_1()
+                                .min_h_0()
+                                .children(self.search_strip(d, p, cx))
+                                .child(self.text_editor_panel(d, p, cx))
+                        }
+                    }
+                }),
         )
     }
 
-    fn document_header(&self, key: &Key, draft: &Draft, p: Theme, cx: &Context<Self>) -> Div {
+    fn document_header(&self, key: &Key, draft: &Document, p: Theme, cx: &Context<Self>) -> Div {
         let mut title = key
             .path
             .file_name()
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        if draft.buffer.dirty() {
+        if draft.dirty() {
             title.push_str(" *");
         }
-        let enabled = draft.buffer.dirty() && !draft.saving;
+        let enabled = draft.dirty() && !draft.saving();
         row()
             .h(px(40.))
             .px(px(10.))
@@ -355,6 +453,10 @@ impl Workspace {
                     )
                     .child(text(key.path.display().to_string(), 10., p.muted).truncate()),
             )
+            .when(
+                draft.draft().is_some() && markdown::supported(&key.path),
+                |el| el.child(self.markdown_modes(p, cx)),
+            )
             .children([false, true].map(|context| {
                 let (id, label) = if context {
                     ("copy-file-context", self.t("AI 上下文", "AI context"))
@@ -373,7 +475,7 @@ impl Workspace {
             .child(
                 p.button(
                     "save-draft",
-                    if draft.saving {
+                    if draft.saving() {
                         self.t("保存中", "Saving")
                     } else {
                         self.t("保存", "Save")
@@ -403,17 +505,19 @@ impl Workspace {
             )
     }
     pub(crate) fn copy_document_reference(&mut self, context: bool, cx: &mut Context<Self>) {
-        let (Some(key), Some(draft), Some(project)) = (
-            &self.files.active_draft,
-            self.files.current_draft(),
-            self.project(),
-        ) else {
+        let (Some(key), Some(project)) = (&self.files.active_draft, self.project()) else {
             return;
         };
         let Some(path) = crate::input::ai_path(&key.path, false) else {
+            self.show(self.t("无法复制此路径", "Cannot copy this path"), cx);
             return;
         };
-        let value = reference(&project.name, &path, &draft.buffer, context);
+        let source = self
+            .files
+            .current_draft()
+            .filter(|_| self.files.preview.is_none())
+            .map(|d| &d.buffer);
+        let value = reference(&project.name, &path, source, context);
         self.copy_file_text(
             Ok(value),
             if context {
@@ -426,7 +530,7 @@ impl Workspace {
     }
 }
 
-fn reference(project: &str, relative: &str, b: &Buffer, context: bool) -> String {
+fn reference(project: &str, relative: &str, source: Option<&Buffer>, context: bool) -> String {
     let path = format!(
         "@{project}/{}",
         relative.strip_prefix('@').unwrap_or(relative)
@@ -435,6 +539,9 @@ fn reference(project: &str, relative: &str, b: &Buffer, context: bool) -> String
         format!("path: {path}")
     } else {
         path
+    };
+    let Some(b) = source else {
+        return value;
     };
     let range = b.selection();
     if !range.is_empty() {
@@ -462,21 +569,29 @@ mod tests {
     #[test]
     fn editor_references_follow_selection_without_leaking_context_body() {
         let mut b = Buffer::document("中文\nbody");
-        assert_eq!(reference("项目", "@src/a", &b, false), "@项目/src/a");
+        assert_eq!(reference("项目", "@src/a", Some(&b), false), "@项目/src/a");
         b.jump("中文".len(), true);
         assert_eq!(
-            reference("项目", "@src/a", &b, false),
+            reference("项目", "@src/a", Some(&b), false),
             "@项目/src/a L1 中文"
         );
         assert_eq!(
-            reference("项目", "@src/a", &b, true),
+            reference("项目", "@src/a", Some(&b), true),
             "path: @项目/src/a\nlines: L1"
         );
+        assert_eq!(reference("项目", "@src/a", None, true), "path: @项目/src/a");
         b.select_all();
         assert_eq!(
-            reference("项目", "@src/a", &b, true),
+            reference("项目", "@src/a", Some(&b), true),
             "path: @项目/src/a\nlines: L1-L2"
         );
+    }
+
+    #[test]
+    fn unsupported_tabs_never_expose_text_or_enter_the_save_queue() {
+        let mut tab = Document::new(1, Body::Unsupported(Issue::Unsupported));
+        assert!(tab.draft_mut().is_none());
+        assert!(!tab.saving() && !tab.dirty());
     }
 
     #[test]
@@ -492,17 +607,7 @@ mod tests {
             };
             files.drafts.insert(
                 key.clone(),
-                Draft {
-                    search: Default::default(),
-                    layout: Default::default(),
-                    preferred_column: None,
-                    opened: n as u64,
-                    visited: n as u64,
-                    buffer: Buffer::document("input"),
-                    error: None,
-                    saving: false,
-                    scroll: Default::default(),
-                },
+                Document::text(n as u64, Buffer::document("input")),
             );
             if n == 0 {
                 files.active_draft = Some(key);
@@ -519,6 +624,8 @@ mod tests {
         files
             .drafts
             .get_mut(&keys[0])
+            .unwrap()
+            .draft_mut()
             .unwrap()
             .buffer
             .edit("draft")

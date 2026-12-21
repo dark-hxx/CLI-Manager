@@ -4,6 +4,12 @@ use std::{io::Write, time::SystemTime};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Snapshot {
     pub raw: String,
+    pub(super) codec: &'static encoding_rs::Encoding,
+    stamp: FileStamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileStamp {
     modified: SystemTime,
     identity: (u64, u64),
     linked: bool,
@@ -59,8 +65,8 @@ pub(super) fn open_read(path: &Path, _exclusive: bool) -> io::Result<fs::File> {
     crate::platform::files::open_read(path)
 }
 
-impl Snapshot {
-    pub(super) fn read(path: &Path) -> Result<Self, Issue> {
+impl FileStamp {
+    fn read(path: &Path) -> Result<(Self, Vec<u8>), Issue> {
         let file = open_read(path, false)?;
         let meta = file.metadata()?;
         if !meta.is_file() || is_link(&meta) {
@@ -75,12 +81,28 @@ impl Snapshot {
         if bytes.len() > MAX_BYTES {
             return Err(Issue::Large);
         }
-        Ok(Self {
-            raw: String::from_utf8(bytes).map_err(|_| Issue::Unsupported)?,
+        let stamp = Self {
             modified: meta.modified()?,
             identity,
             linked,
-        })
+        };
+        Ok((stamp, bytes))
+    }
+
+    fn check(&self, path: &Path, original: &[u8]) -> Result<(), Issue> {
+        let (stamp, bytes) = Self::read(path)?;
+        if stamp != *self || bytes != original {
+            return Err(Issue::Changed);
+        }
+        Ok(())
+    }
+}
+
+impl Snapshot {
+    pub(super) fn read(path: &Path) -> Result<Self, Issue> {
+        let (stamp, bytes) = FileStamp::read(path)?;
+        let (raw, codec) = encoding::decode(bytes)?;
+        Ok(Self { raw, codec, stamp })
     }
 
     pub(super) fn save(&self, root: &Path, relative: &Path, text: &str) -> Result<Self, Issue> {
@@ -90,7 +112,7 @@ impl Snapshot {
         let _guard = operations::pin_parents(&root, parent)?;
         let path = resolve(&root, relative)?;
         let folder = resolve(&root, parent)?;
-        if path.parent() != Some(folder.as_path()) || self.linked {
+        if path.parent() != Some(folder.as_path()) || self.stamp.linked {
             return Err(Issue::Outside);
         }
         #[cfg(windows)]
@@ -111,19 +133,26 @@ impl Snapshot {
         if permissions.readonly() {
             return Err(Issue::WriteFailed);
         }
-        if Self::read(&path)? != *self {
-            return Err(Issue::Changed);
-        }
+        let original = encoding::encode(self.codec, &self.raw)?;
+        self.stamp.check(&path, &original)?;
         validate(text)?;
+        if self.raw.starts_with('\u{feff}') != text.starts_with('\u{feff}') {
+            return Err(Issue::Encoding);
+        }
+        let encoded = encoding::encode(self.codec, text)?;
+        if encoded.len() > MAX_BYTES {
+            return Err(Issue::Large);
+        }
         let mut tmp = tempfile::NamedTempFile::new_in(&folder).map_err(|_| Issue::WriteFailed)?;
-        tmp.write_all(text.as_bytes())
+        tmp.write_all(&encoded)
             .and_then(|_| tmp.as_file().set_permissions(permissions))
             .and_then(|_| tmp.as_file().sync_all())
             .map_err(|_| Issue::WriteFailed)?;
         // Repeat after staging: the user may have edited or replaced the source while we were writing.
-        if resolve(&root, relative)? != path || Self::read(&path)? != *self {
+        if resolve(&root, relative)? != path {
             return Err(Issue::Changed);
         }
+        self.stamp.check(&path, &original)?;
         // Windows may reject MoveFileExW while the destination is still open, even
         // with FILE_SHARE_DELETE. Keep the parent pinned, release only the file.
         #[cfg(windows)]
@@ -132,11 +161,17 @@ impl Snapshot {
         // as the baseline for the next save.
         let (expected, _) = identity(tmp.as_file())?;
         tmp.persist(&path).map_err(|_| Issue::WriteFailed)?;
-        let saved = Self::read(&path)?;
-        if saved.identity != expected || saved.raw != text {
+        // Do not re-detect: editing a legacy document down to ASCII must not
+        // silently change the encoding of the next save in this tab.
+        let (stamp, bytes) = FileStamp::read(&path)?;
+        if stamp.identity != expected || bytes != encoded.as_ref() {
             return Err(Issue::Changed);
         }
-        Ok(saved)
+        Ok(Self {
+            raw: text.to_owned(),
+            codec: self.codec,
+            stamp,
+        })
     }
 }
 
@@ -207,9 +242,12 @@ impl Buffer {
     pub(crate) fn document(raw: &str) -> Self {
         let mut b = Self::new(Snapshot {
             raw: raw.replace("\r\n", "\n").replace('\r', "\n"),
-            modified: SystemTime::UNIX_EPOCH,
-            identity: (0, 0),
-            linked: true,
+            codec: encoding_rs::UTF_8,
+            stamp: FileStamp {
+                modified: SystemTime::UNIX_EPOCH,
+                identity: (0, 0),
+                linked: true,
+            },
         });
         b.newline = "\n";
         b.memory = true;
@@ -387,7 +425,8 @@ impl Buffer {
         let mut next = self.text.clone();
         next.replace_range(range.clone(), &inserted);
         if self.memory {
-            if next.len() > MAX_BYTES
+            // Provider configuration documents have a separate 512 KiB limit.
+            if next.len() > 512 * 1024
                 || next
                     .chars()
                     .any(|c| c.is_control() && !matches!(c, '\t' | '\n'))
@@ -453,9 +492,12 @@ mod tests {
     fn sample(text: &str) -> Buffer {
         Buffer::new(Snapshot {
             raw: text.into(),
-            modified: SystemTime::UNIX_EPOCH,
-            identity: (0, 1),
-            linked: false,
+            codec: encoding_rs::UTF_8,
+            stamp: FileStamp {
+                modified: SystemTime::UNIX_EPOCH,
+                identity: (0, 1),
+                linked: false,
+            },
         })
     }
 
@@ -503,6 +545,108 @@ mod tests {
             b.original.save(root, relative, "overwrite"),
             Err(Issue::Changed)
         );
+    }
+
+    #[test]
+    fn utf16_both_orders_preserve_bom_surrogates_and_mixed_endings() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let name = Path::new("utf16.txt");
+        for (codec, order) in [
+            (
+                encoding_rs::UTF_16LE,
+                u16::to_le_bytes as fn(u16) -> [u8; 2],
+            ),
+            (encoding_rs::UTF_16BE, u16::to_be_bytes),
+        ] {
+            let bytes = |s: &str| s.encode_utf16().flat_map(order).collect::<Vec<_>>();
+            fs::write(root.join(name), bytes("\u{feff}一\r\n🙂\n")).unwrap();
+            let mut b = Buffer::new(read_text(root, name).unwrap());
+            assert_eq!(b.original.codec, codec);
+            assert_eq!(b.caret, 3);
+            b.edit("二").unwrap();
+            b.original = b.original.save(root, name, &b.text).unwrap();
+            assert_eq!(
+                fs::read(root.join(name)).unwrap(),
+                bytes("\u{feff}二一\r\n🙂\n")
+            );
+            assert_eq!(b.original, read_text(root, name).unwrap());
+        }
+    }
+
+    #[test]
+    fn file_and_provider_size_limits_are_independent() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = Path::new("large.md");
+        let text = format!("{}\n", "a".repeat(1023)).repeat(1024);
+        fs::write(dir.path().join(path), &text).unwrap();
+        let snapshot = read_text(dir.path(), path).unwrap();
+        assert_eq!(snapshot.raw, text);
+        assert!(Buffer::document("").edit(&text).is_err());
+        let mut buffer = Buffer::new(snapshot);
+        assert_eq!(buffer.edit("x"), Err(Issue::Large));
+        assert!(!buffer.dirty());
+    }
+
+    #[test]
+    fn gbk_survives_ascii_save_and_unmappable_characters_do_not_overwrite() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let name = Path::new("legacy.txt");
+        let original = "你好，世界。这是一个中文编码测试。";
+        fs::write(root.join(name), encoding_rs::GBK.encode(original).0).unwrap();
+        let mut b = Buffer::new(read_text(root, name).unwrap());
+        assert_eq!(b.original.codec, encoding_rs::GBK);
+        assert_eq!(b.text, original);
+        b.select_all();
+        b.edit("ascii").unwrap();
+        b.original = b.original.save(root, name, &b.text).unwrap();
+        b.edit("🙂").unwrap();
+        assert_eq!(b.original.save(root, name, &b.text), Err(Issue::Encoding));
+        assert!(b.dirty());
+        assert_eq!(fs::read(root.join(name)).unwrap(), b"ascii");
+        b.history(false);
+        b.edit("中文").unwrap();
+        b.original.save(root, name, &b.text).unwrap();
+        assert_eq!(
+            fs::read(root.join(name)).unwrap(),
+            encoding_rs::GBK.encode("ascii中文").0.as_ref()
+        );
+        assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn changed_byte_order_is_a_conflict_even_when_text_and_timestamp_match() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let name = Path::new("冲突.txt");
+        let path = root.join(name);
+        fs::write(&path, [0xff, 0xfe, b'a', 0]).unwrap();
+        let original = read_text(root, name).unwrap();
+        let external = [0xfe, 0xff, 0, b'a'];
+        fs::write(&path, external).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(original.stamp.modified)
+            .unwrap();
+        let other = read_text(root, name).unwrap();
+        assert_eq!(original.stamp, other.stamp);
+        assert_eq!(original.raw, other.raw);
+        assert_eq!(original.save(root, name, "\u{feff}b"), Err(Issue::Changed));
+        assert_eq!(fs::read(&path).unwrap(), external);
+    }
+
+    #[test]
+    fn malformed_bom_data_never_falls_back_to_legacy_encodings() {
+        for bytes in [
+            vec![0xff, 0xfe, 0],
+            vec![0xfe, 0xff, 0xd8, 0],
+            vec![0xef, 0xbb, 0xbf, 0xff],
+        ] {
+            assert_eq!(encoding::decode(bytes), Err(Issue::Unsupported));
+        }
     }
 
     #[test]

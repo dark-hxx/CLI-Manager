@@ -13,7 +13,7 @@ impl CloseDocuments {
         let dirty = self
             .0
             .iter()
-            .filter(|k| ui.files.drafts.get(k).is_some_and(|d| d.buffer.dirty()))
+            .filter(|k| ui.files.drafts.get(k).is_some_and(|d| d.dirty()))
             .map(|k| k.path.display().to_string())
             .collect::<Vec<_>>();
         format!(
@@ -171,12 +171,12 @@ impl Workspace {
         if keys.is_empty()
             || keys
                 .iter()
-                .any(|k| self.files.drafts.get(k).is_none_or(|d| d.saving))
+                .any(|k| self.files.drafts.get(k).is_none_or(|d| d.saving()))
         {
             cx.notify();
             return;
         }
-        if keys.iter().any(|k| self.files.drafts[k].buffer.dirty()) {
+        if keys.iter().any(|k| self.files.drafts[k].dirty()) {
             self.ask(
                 crate::workspace::Confirm::CloseDocuments(CloseDocuments(keys)),
                 cx,
@@ -193,7 +193,7 @@ impl Workspace {
     ) {
         if request.0.iter().any(|k| {
             self.text_file_key(&k.path).as_ref() != Some(k)
-                || self.files.drafts.get(k).is_none_or(|d| d.saving)
+                || self.files.drafts.get(k).is_none_or(|d| d.saving())
         }) {
             return;
         }

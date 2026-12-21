@@ -163,7 +163,7 @@ impl Draft {
 
 impl Workspace {
     pub(crate) fn prepare_document(&mut self, width: f32, cx: &Context<Self>) {
-        if !self.file_pane_visible() {
+        if !self.file_pane_visible() || self.files.preview.is_some() {
             return;
         }
         let Some(key) = self.files.active_draft.as_ref() else {

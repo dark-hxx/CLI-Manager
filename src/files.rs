@@ -6,10 +6,14 @@ pub(crate) use menu::FileMenu;
 mod code_view;
 mod editing;
 mod editor;
+mod encoding;
 mod layout;
 mod lexer;
+mod markdown;
+mod markdown_blocks;
 mod overview;
 mod pane;
+mod picture;
 mod search;
 mod tab_menu;
 pub(crate) use tab_menu::{CloseDocuments, DocumentMenu};
@@ -48,7 +52,7 @@ use crate::{
 
 const MAX_CHILDREN: usize = 2_000;
 const MAX_ROWS: usize = 10_000;
-const MAX_BYTES: usize = 512 * 1024;
+const MAX_BYTES: usize = 1024 * 1024;
 const MAX_LINES: usize = 20_000;
 const MAX_LINE_BYTES: usize = 4096;
 
@@ -57,6 +61,8 @@ pub(crate) enum Issue {
     Unavailable,
     Outside,
     Unsupported,
+    Encoding,
+    ImageLarge,
     Large,
     LongLine,
     TooMany,
@@ -104,10 +110,21 @@ impl Issue {
                 "不访问链接或项目外路径",
                 "Links and paths outside the project are excluded",
             ),
-            Self::Unsupported => ui.t("目前仅支持 UTF-8 文本文件", "Only UTF-8 text is supported"),
+            Self::Unsupported => ui.t(
+                "无法识别编码或预览此文件",
+                "Unsupported encoding or file format",
+            ),
+            Self::Encoding => ui.t(
+                "原编码无法无损保存这些字符，未覆盖文件",
+                "The original encoding cannot represent this text. File unchanged.",
+            ),
+            Self::ImageLarge => ui.t(
+                "图片上限为 5 MiB、1200 万像素",
+                "Image limit: 5 MiB or 12 megapixels",
+            ),
             Self::Large => ui.t(
-                "编辑上限为 512 KiB、2 万行",
-                "Editor limit: 512 KiB or 20,000 lines",
+                "编辑上限为 1 MiB、2 万行",
+                "Editor limit: 1 MiB or 20,000 lines",
             ),
             Self::LongLine => ui.t(
                 "单行超过 4 KiB，无法编辑",
@@ -253,7 +270,8 @@ type ListingResult = Result<(PathBuf, Listing, Option<ignore::Rules>), Issue>;
 pub(crate) struct Files {
     pub(crate) sidebar: bool,
     zoom: Option<u8>,
-    drafts: std::collections::BTreeMap<editor::Key, editor::Draft>,
+    drafts: std::collections::BTreeMap<editor::Key, pane::Document>,
+    preview: Option<markdown::Preview>,
     active_draft: Option<editor::Key>,
     focused: bool,
     editor: Option<FileEdit>,
@@ -291,6 +309,11 @@ impl Files {
         *self = Self {
             sidebar: self.sidebar,
             zoom: self.zoom,
+            preview: self.preview.take().filter(|_| {
+                self.active_draft
+                    .as_ref()
+                    .is_some_and(|k| Some(k.project) == project)
+            }),
             typing: self.typing
                 && self
                     .active_draft
@@ -704,7 +727,7 @@ impl Workspace {
                     .on_click(cx.listener(|ui, _, _, cx| ui.close_file_tree(cx))),
             );
         let mut panel = panel.child(header);
-        if self.files.writing {
+        if self.files.writing || self.files.loading_document {
             panel = panel.child(text(self.t("正在处理文件…", "Working…"), 11., p.sub).px(px(8.)));
         } else if let Some(clip) = self
             .files
