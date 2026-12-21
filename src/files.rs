@@ -156,6 +156,7 @@ fn resolve(root: &Path, relative: &Path) -> Result<PathBuf, Issue> {
 struct Entry {
     relative: PathBuf,
     name: String,
+    depth: usize,
     folder: bool,
     expanded: bool,
 }
@@ -188,12 +189,36 @@ fn list_folder(root: &Path, relative: &Path) -> Result<Listing, Issue> {
         entries.push(Entry {
             relative: relative.join(&name),
             name: name.to_string_lossy().into_owned(),
+            depth: relative.components().count(),
             folder: meta.is_dir(),
             expanded: false,
         });
     }
     entries.sort_by_cached_key(|e| (!e.folder, e.name.to_lowercase()));
     Ok(Listing { entries, limited })
+}
+
+// Read a single-child chain as one expansion. Never fold the project root,
+// a partial listing or a generated/vendor directory into its parent.
+fn read_branch(root: &Path, parent: &Path) -> Result<(PathBuf, Listing), Issue> {
+    let mut leaf = parent.to_owned();
+    let mut listing = list_folder(root, &leaf)?;
+    if !parent.as_os_str().is_empty() {
+        for _ in 0..64 {
+            let [child] = listing.entries.as_slice() else {
+                break;
+            };
+            if listing.limited || !child.folder || ignore::collapsed(&child.name) {
+                break;
+            }
+            let Ok(next) = list_folder(root, &child.relative) else {
+                break;
+            };
+            leaf.clone_from(&child.relative);
+            listing = next;
+        }
+    }
+    Ok((leaf, listing))
 }
 
 struct Document {
@@ -258,12 +283,13 @@ impl Request {
 }
 
 enum Content {
-    Entries(Listing, Option<ignore::Rules>),
+    Entries(PathBuf, Listing, Option<ignore::Rules>),
     Text(Document),
 }
 
 #[derive(Default)]
 pub(crate) struct Files {
+    pub(crate) sidebar: bool,
     drafts: std::collections::BTreeMap<editor::Key, editor::Draft>,
     active_draft: Option<editor::Key>,
     focused: bool,
@@ -308,6 +334,7 @@ impl Files {
     fn reset(&mut self, project: Option<u64>) {
         self.leave_draft();
         *self = Self {
+            sidebar: self.sidebar,
             clipboard: self
                 .clipboard
                 .take()
@@ -331,14 +358,37 @@ impl Files {
         }
     }
 
-    fn add_entries(&mut self, parent: &Path, entries: Vec<Entry>) -> Result<(), Issue> {
+    fn add_entries(
+        &mut self,
+        parent: &Path,
+        leaf: &Path,
+        mut entries: Vec<Entry>,
+    ) -> Result<(), Issue> {
         if self.tree.len() + entries.len() > MAX_ROWS {
             return Err(Issue::TooMany);
         }
         if parent.as_os_str().is_empty() {
             self.tree = entries;
         } else if let Some(index) = self.tree.iter().position(|e| e.relative == parent) {
-            self.tree[index].expanded = !entries.is_empty();
+            let entry = &mut self.tree[index];
+            if leaf != parent {
+                let suffix = leaf.strip_prefix(parent).map_err(|_| Issue::Outside)?;
+                for part in suffix {
+                    entry.name.push('/');
+                    entry.name.push_str(&part.to_string_lossy());
+                }
+                entry.relative = leaf.to_owned();
+                if self.selected.as_deref() == Some(parent) {
+                    self.selected = Some(leaf.to_owned());
+                }
+                if self.marked.remove(parent) {
+                    self.marked.insert(leaf.to_owned());
+                }
+            }
+            for child in &mut entries {
+                child.depth = entry.depth + 1;
+            }
+            entry.expanded = !entries.is_empty();
             self.tree.splice(index + 1..index + 1, entries);
         }
         Ok(())
@@ -346,6 +396,35 @@ impl Files {
 }
 
 impl Workspace {
+    pub(crate) fn sidebar_files_visible(&self) -> bool {
+        let layout = self.prefs.workspace_layout;
+        self.files.sidebar
+            && self.page == crate::workspace::Page::Desk
+            && self.project_id().is_some()
+            && !layout.sidebar_hidden
+            && layout.sidebar_collapsed != Some(true)
+    }
+
+    pub(crate) fn open_sidebar_files(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.prefs.workspace_layout.sidebar_hidden = false;
+        self.prefs.workspace_layout.sidebar_collapsed = Some(false);
+        if self.prefs.panel == Some(crate::model::Panel::Files) {
+            self.prefs.panel = None;
+        }
+        self.files.sidebar = true;
+        self.choose(id, cx);
+    }
+
+    fn close_file_tree(&mut self, cx: &mut Context<Self>) {
+        if self.files.sidebar {
+            self.files.sidebar = false;
+            self.reset_input();
+            cx.notify();
+        } else {
+            self.toggle_panel(crate::model::Panel::Files, cx);
+        }
+    }
+
     pub(crate) fn load_files(&mut self, cx: &mut Context<Self>) {
         self.files.reset(self.project_id());
         self.read_files(PathBuf::new(), false, cx);
@@ -402,13 +481,13 @@ impl Workspace {
                             let content = if job.preview {
                                 read_text(&job.root, &job.relative).map(Content::Text)
                             } else {
-                                list_folder(&job.root, &job.relative).map(|listing| {
+                                read_branch(&job.root, &job.relative).map(|(leaf, listing)| {
                                     let rules = job
                                         .relative
                                         .as_os_str()
                                         .is_empty()
                                         .then(|| ignore::Rules::load(&job.root));
-                                    Content::Entries(listing, rules)
+                                    Content::Entries(leaf, listing, rules)
                                 })
                             };
                             (job, content)
@@ -457,12 +536,15 @@ impl Workspace {
         self.files.pending = None;
         match result {
             Ok(Content::Text(doc)) => self.files.document = Some(doc),
-            Ok(Content::Entries(listing, rules)) => {
+            Ok(Content::Entries(leaf, listing, rules)) => {
                 if let Some(rules) = rules {
                     self.files.rules = rules;
                 }
                 let empty = listing.entries.is_empty();
-                if let Err(issue) = self.files.add_entries(&job.relative, listing.entries) {
+                if let Err(issue) = self
+                    .files
+                    .add_entries(&job.relative, &leaf, listing.entries)
+                {
                     self.show(issue.message(self), cx);
                 } else if listing.limited {
                     self.show(
@@ -524,9 +606,9 @@ impl Workspace {
 
     fn tree_row(&self, entry: &Entry, p: Theme, cx: &Context<Self>) -> Div {
         let path = entry.relative.clone();
-        let copy = path.clone();
-        let rename = path.clone();
-        let depth = path.components().count().saturating_sub(1);
+        let rename = self.inline_rename(&path, p, cx);
+        let renaming = rename.is_some();
+        let depth = entry.depth;
         let mark = self.git.mark(&path);
         let selected =
             self.files.selected.as_ref() == Some(&path) || self.files.marked.contains(&path);
@@ -574,41 +656,32 @@ impl Workspace {
             }))
             .child(icons::entry_icon(entry))
             .when(unsaved, |el| el.child(crate::style::dot(p.accent)))
-            .child(
-                text(&entry.name, 12., p.text)
+            .when(!renaming, |el| {
+                el.child(
+                    text(
+                        &entry.name,
+                        12.,
+                        mark.map_or(p.text, |m| icons::git_color(m, p)),
+                    )
                     .flex_1()
                     .min_w_0()
                     .truncate()
                     .id("entry-label")
-                    .tooltip(p.tree_tip(path.display().to_string())),
-            )
+                    .when(self.menu.is_none() && !self.files.naming(), |label| {
+                        label.tooltip(p.tree_tip(path.display().to_string()))
+                    }),
+                )
+            })
+            .children(rename)
             .when(pending, |d| d.child(text("…", 13., p.accent)))
-            .child(
-                p.icon_button("rename-entry", PEN)
-                    .size(px(22.))
-                    .invisible()
-                    .group_hover("entry", |d| d.visible())
-                    .tooltip(p.tip(self.t("重命名  F2", "Rename  F2")))
-                    .on_click(cx.listener(move |ui, _, window, cx| {
-                        cx.stop_propagation();
-                        window.focus(&ui.focus, cx);
-                        ui.begin_file_action(Action::Rename(rename.clone()), cx);
-                    })),
-            )
-            .child(
-                p.icon_button("copy-relative", COPY)
-                    .size(px(22.))
-                    .invisible()
-                    .group_hover("entry", |d| d.visible())
-                    .tooltip(p.tip(self.t("复制相对路径", "Copy relative path")))
-                    .on_click(cx.listener(move |ui, _, _, cx| {
-                        cx.stop_propagation();
-                        ui.copy_relative(&copy, cx);
-                    })),
-            )
-            .when_some(mark, |d, m| d.child(icons::git_badge(m, self, p)))
+            .when_some(mark.filter(|_| !renaming), |d, m| {
+                d.child(icons::git_badge(m, self, p))
+            })
             .on_click(cx.listener(move |ui, e: &gpui::ClickEvent, w, cx| {
                 w.focus(&ui.focus, cx);
+                if renaming {
+                    return;
+                }
                 let m = e.modifiers();
                 let toggle = m.control || (cfg!(target_os = "macos") && m.platform);
                 if toggle || m.shift {
@@ -711,6 +784,12 @@ impl Workspace {
             .as_ref()
             .map(|file| root.join(file))
             .unwrap_or_else(|| root.to_owned());
+        let selected = self
+            .files
+            .marked
+            .len()
+            .max(usize::from(self.files.selected.is_some()));
+        let folder = root.to_owned();
         let header = p
             .panel_header()
             .when(preview.is_none(), |el| el.h(px(44.)))
@@ -750,10 +829,41 @@ impl Workspace {
                         .truncate(),
                     )
                     .when(preview.is_none(), |el| {
-                        el.child(text(&title, 10., p.muted).truncate())
+                        el.cursor_pointer()
+                            .on_click(cx.listener(move |_, event: &gpui::ClickEvent, _, cx| {
+                                if event.click_count() == 2 {
+                                    cx.open_with_system(&folder);
+                                }
+                            }))
+                            .child(
+                                row()
+                                    .gap(px(5.))
+                                    .min_w_0()
+                                    .child(text(&title, 10., p.muted).min_w_0().truncate())
+                                    .when(selected > 0, |r| {
+                                        r.child(
+                                            text(
+                                                if matches!(
+                                                    self.lang(),
+                                                    crate::model::Language::Chinese
+                                                ) {
+                                                    format!("已选中 {selected} 项")
+                                                } else {
+                                                    format!("{selected} selected")
+                                                },
+                                                10.,
+                                                p.sub,
+                                            )
+                                            .flex_none(),
+                                        )
+                                    }),
+                            )
                     })
                     .tooltip(p.tip(target.display().to_string())),
             )
+            .when(preview.is_none(), |d| {
+                d.child(self.file_search_button(p, cx))
+            })
             .when_some(preview, |d, path| {
                 d.child(
                     p.icon_button("file-copy", COPY)
@@ -778,25 +888,23 @@ impl Workspace {
                     )
                 },
             )
-            .when(
-                self.files.preview.is_none() || self.files.document.is_some(),
-                |d| {
-                    d.child(
-                        p.icon_button("file-reveal", FOLDER)
-                            .tooltip(p.tip(if cfg!(target_os = "macos") {
-                                self.t("在访达中显示", "Show in Finder")
-                            } else {
-                                self.t("在资源管理器中显示", "Show in Explorer")
-                            }))
-                            .on_click(cx.listener(move |_, _, _, cx| cx.reveal_path(&target))),
-                    )
-                },
-            )
+            .when(self.files.document.is_some(), |d| {
+                d.child(
+                    p.icon_button("file-reveal", FOLDER)
+                        .tooltip(p.tip(if cfg!(target_os = "macos") {
+                            self.t("在访达中显示", "Show in Finder")
+                        } else {
+                            self.t("在资源管理器中显示", "Show in Explorer")
+                        }))
+                        .on_click(cx.listener(move |_, _, _, cx| cx.reveal_path(&target))),
+                )
+            })
             .when(
                 !self.files.writing && self.files.active_draft.is_none(),
                 |d| {
                     d.child(
                         p.icon_button("file-reload", REFRESH)
+                            .size(px(24.))
                             .tooltip(p.tip(self.t("刷新", "Refresh")))
                             .on_click(cx.listener(|ui, _, _, cx| {
                                 ui.load_git(cx);
@@ -808,27 +916,55 @@ impl Workspace {
                             })),
                     )
                 },
+            )
+            .child(
+                p.icon_button("file-panel-close", crate::style::CROSS)
+                    .size(px(24.))
+                    .tooltip(p.tip(if self.files.sidebar {
+                        self.t("返回项目树", "Back to projects")
+                    } else {
+                        self.t("关闭文件面板", "Close files panel")
+                    }))
+                    .on_click(cx.listener(|ui, _, _, cx| ui.close_file_tree(cx))),
             );
         let panel = panel.child(header);
         if let Some(draft) = self.files.current_draft() {
             return panel.child(self.text_editor_panel(draft, p, cx));
         }
-        let panel = if self.files.preview.is_none() {
-            panel
-                .child(self.file_toolbar(p, cx))
-                .children(self.draft_link(p, cx))
-        } else {
-            panel
-        };
-        let panel = if let Some(editor) = &self.files.editor {
-            let panel = panel.child(self.file_editor(editor, p, cx));
-            if matches!(editor.action, Action::Search) {
-                return panel.child(self.file_results(editor, p, cx));
+        let mut panel = panel;
+        if self.files.preview.is_none() {
+            if self.files.writing {
+                panel =
+                    panel.child(text(self.t("正在处理文件…", "Working…"), 11., p.sub).px(px(8.)));
+            } else if let Some(clip) = self
+                .files
+                .clipboard
+                .as_ref()
+                .filter(|c| c.source.current(self))
+            {
+                let label = if clip.cut {
+                    self.t("移动", "Move")
+                } else {
+                    self.t("复制", "Copy")
+                };
+                panel = panel.child(
+                    text(format!("{label} · {}", clip.source.paths.len()), 11., p.sub).px(px(8.)),
+                );
             }
-            panel
-        } else {
-            panel
-        };
+            panel = panel.children(self.draft_link(p, cx));
+            if let Some(edit) = &self.files.editor {
+                if matches!(edit.action, Action::Search) {
+                    return panel
+                        .child(self.file_search(edit, p, cx))
+                        .child(self.file_results(edit, p, cx));
+                }
+                if matches!(edit.action, Action::Rename(_))
+                    && let Some(issue) = edit.error
+                {
+                    panel = panel.child(text(issue.message(self), 12., p.red).px(px(8.)));
+                }
+            }
+        }
         if let Some(e) = self.files.error {
             return panel.child(p.panel_message(FILE, e.message(self), p.red));
         }
@@ -842,7 +978,7 @@ impl Workspace {
                 tree.on_mouse_down(
                     gpui::MouseButton::Left,
                     cx.listener(|ui, _, window, cx| {
-                        if !ui.files.writing {
+                        if !ui.files.writing && !ui.files.naming() {
                             window.focus(&ui.focus, cx);
                             ui.reset_input();
                             ui.files.selected = None;
@@ -898,6 +1034,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn compact_branch_uses_the_leaf_for_actions_and_retains_real_depth_on_reopen() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let root = Path::new("");
+        let src = Path::new("src");
+        let leaf = src.join("nested").join("deep");
+        fs::create_dir_all(dir.join(&leaf).join("target")).unwrap();
+        fs::create_dir_all(dir.join(&leaf).join("target/private")).unwrap();
+        let mut tree = Files::default();
+        let (parent, list) = read_branch(dir, root).unwrap();
+        assert_eq!(parent, root);
+        tree.add_entries(root, &parent, list.entries).unwrap();
+        tree.selected = Some(src.to_owned());
+        let (expanded, list) = read_branch(dir, src).unwrap();
+        assert_eq!(expanded, leaf);
+        tree.add_entries(src, &expanded, list.entries).unwrap();
+        assert_eq!(tree.tree[0].name, "src/nested/deep");
+        assert_eq!(tree.selected_paths(), vec![leaf.clone()]);
+        assert_eq!(tree.tree[1].relative, leaf.join("target"));
+        assert_eq!(tree.tree[1].depth, 1);
+        tree.collapse(0);
+        let (expanded, list) = read_branch(dir, &leaf).unwrap();
+        tree.add_entries(&leaf, &expanded, list.entries).unwrap();
+        assert_eq!(tree.tree[0].name, "src/nested/deep");
+        assert_eq!(tree.tree[1].depth, 1);
+    }
+
+    #[test]
     fn folders_are_lazy_sorted_and_collapse_only_their_descendants() {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
@@ -909,7 +1073,7 @@ mod tests {
         let root = Path::new("");
         let src = Path::new("src");
         let mut tree = Files::default();
-        tree.add_entries(root, list_folder(dir, root).unwrap().entries)
+        tree.add_entries(root, root, list_folder(dir, root).unwrap().entries)
             .unwrap();
         let names = tree
             .tree
@@ -917,7 +1081,7 @@ mod tests {
             .map(|e| e.name.as_str())
             .collect::<Vec<_>>();
         assert_eq!(names, ["src", "README.md", "src.txt"]);
-        tree.add_entries(src, list_folder(dir, src).unwrap().entries)
+        tree.add_entries(src, src, list_folder(dir, src).unwrap().entries)
             .unwrap();
         assert!(tree.tree[0].expanded);
         assert_eq!(tree.tree[1].relative, src.join("main.rs"));

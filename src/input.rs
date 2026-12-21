@@ -103,9 +103,7 @@ impl Workspace {
     }
 
     fn copy_ai_path_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
-        if self.page != Page::Desk
-            || self.prefs.panel != Some(Panel::Files)
-            || self.prefs.workspace_layout.panel_hidden
+        if !self.in_files()
             || !self.files.editing()
             || self
                 .prefs
@@ -307,6 +305,12 @@ impl Workspace {
                 )
             {
                 self.command_key(event, cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
+        if self.files.naming() && self.in_files() {
+            if self.files_key(key, cx) {
                 cx.stop_propagation();
             }
             return;

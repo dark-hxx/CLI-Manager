@@ -177,7 +177,7 @@ impl Workspace {
                         self.t("忽略", "Ignore")
                     }
                     .into(),
-                    CHEVRON,
+                    "EyeOff",
                     false,
                     ready,
                 );
@@ -187,7 +187,7 @@ impl Workspace {
             if !menu.folder && self.git.can_diff(&menu.path) {
                 add(
                     Diff,
-                    self.t("打开差异", "Open diff").into(),
+                    self.t("查看 Diff", "View diff").into(),
                     CODE,
                     false,
                     true,
@@ -207,7 +207,11 @@ impl Workspace {
             ] {
                 add(
                     cmd,
-                    format!("{} ({count})", self.t(zh, en)),
+                    if matches!(self.lang(), crate::model::Language::Chinese) {
+                        format!("{zh}（{count}）")
+                    } else {
+                        format!("{en} ({count})")
+                    },
                     glyph,
                     false,
                     cmd != Trash || (transfer::CAN_TRASH && ready),

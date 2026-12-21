@@ -259,6 +259,50 @@ pub enum Panel {
     Providers,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct PanelWidths {
+    pub files: u16,
+    pub git: u16,
+    pub stats: u16,
+    pub resources: u16,
+    pub timeline: u16,
+    pub providers: u16,
+}
+
+impl Default for PanelWidths {
+    fn default() -> Self {
+        Self {
+            files: 220,
+            git: 196,
+            stats: 203,
+            resources: 300,
+            timeline: 300,
+            providers: 320,
+        }
+    }
+}
+
+impl PanelWidths {
+    pub(crate) fn get(mut self, panel: Panel, view: crate::settings::SideView) -> u16 {
+        *self.slot(panel, view)
+    }
+
+    pub(crate) fn slot(&mut self, panel: Panel, view: crate::settings::SideView) -> &mut u16 {
+        use crate::settings::SideView;
+        match panel {
+            Panel::Files => &mut self.files,
+            Panel::Git => &mut self.git,
+            Panel::Providers => &mut self.providers,
+            Panel::Stats => match view {
+                SideView::Stats => &mut self.stats,
+                SideView::Resources => &mut self.resources,
+                SideView::Timeline => &mut self.timeline,
+            },
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Launch {
     pub project: u64,
@@ -327,7 +371,9 @@ pub struct Settings {
     #[serde(skip_serializing_if = "crate::files::ignore::Ignored::is_empty")]
     pub(crate) file_ignored: crate::files::ignore::Ignored,
     pub left_width: u16,
+    // Keep the existing serialized key for the merged frame only.
     pub right_width: u16,
+    pub(crate) panel_widths: PanelWidths,
     sequence: u64,
     pub history: Vec<Launch>,
 }
@@ -367,7 +413,8 @@ impl Default for Settings {
             workspace_layout: Default::default(),
             file_ignored: Default::default(),
             left_width: 248,
-            right_width: 330,
+            right_width: 300,
+            panel_widths: Default::default(),
             last: None,
             history: vec![],
         }
@@ -468,7 +515,12 @@ impl Settings {
         state.version = VERSION;
         state.font_size = state.font_size.clamp(8, 32);
         state.left_width = state.left_width.clamp(SIDEBAR_MIN, SIDEBAR_MAX);
-        state.right_width = state.right_width.clamp(272, 820);
+        // Old workspaces shared one width up to 820, often widened to read code.
+        // Do not carry an oversized preview into the new navigation pane.
+        if state.right_width > 500 {
+            state.right_width = 300;
+        }
+        state.right_width = state.right_width.max(300);
         state.history_width = state.history_width.clamp(240, 540);
         state.sequence = state.validate()?;
         state.initialize_prices();

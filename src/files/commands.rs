@@ -40,7 +40,7 @@ impl Selection {
 #[derive(Clone)]
 pub(super) struct FileClipboard {
     pub(super) source: Selection,
-    cut: bool,
+    pub(super) cut: bool,
 }
 
 impl Files {
@@ -385,6 +385,7 @@ fn range_and_toggle_select_visible_paths_and_batch_excludes_descendants() {
     for name in ["src", "src/main.rs", "file", "last"] {
         files.tree.push(Entry {
             relative: name.into(),
+            depth: 0,
             name: name.into(),
             folder: name == "src",
             expanded: name == "src",

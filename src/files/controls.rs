@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     find::Line,
     model::Panel,
-    style::{CHECK, CROSS, SEARCH},
+    style::{CROSS, SEARCH},
     workspace::Page,
 };
 use gpui::{Keystroke, ScrollStrategy, div};
@@ -11,14 +11,13 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-pub(super) const NEW_FILE: &str = "FilePlus";
 pub(super) const NEW_FOLDER: &str = "FolderPlus";
 
 pub(super) struct FileEdit {
     pub(super) action: Action,
     root: PathBuf,
     line: Line,
-    error: Option<Issue>,
+    pub(super) error: Option<Issue>,
     cancel: Arc<AtomicBool>,
     index: Option<Listing>,
     matches: Vec<usize>,
@@ -69,6 +68,12 @@ impl Files {
         self.editor = None;
     }
 
+    pub(crate) fn naming(&self) -> bool {
+        self.editor
+            .as_ref()
+            .is_some_and(|e| !matches!(e.action, Action::Search))
+    }
+
     fn parent_dir(&self) -> PathBuf {
         let Some(path) = &self.selected else {
             return PathBuf::new();
@@ -82,10 +87,11 @@ impl Files {
 }
 
 impl Workspace {
-    pub(super) fn in_files(&self) -> bool {
+    pub(crate) fn in_files(&self) -> bool {
         self.page == Page::Desk
-            && !self.prefs.workspace_layout.panel_hidden
-            && self.prefs.panel == Some(Panel::Files)
+            && (self.sidebar_files_visible()
+                || (!self.prefs.workspace_layout.panel_hidden
+                    && self.prefs.panel == Some(Panel::Files)))
             && self.project_id().is_some()
             && self.project_id() == self.files.project
     }
@@ -123,6 +129,12 @@ impl Workspace {
         self.files.marked.clear();
         let line = match &action {
             Action::Rename(path) => {
+                let Some(index) = self.files.tree.iter().position(|e| e.relative == *path) else {
+                    return;
+                };
+                self.files
+                    .tree_scroll
+                    .scroll_to_item(index, ScrollStrategy::Nearest);
                 self.files.selected = Some(path.clone());
                 Line::from_text(
                     path.file_name()
@@ -220,7 +232,16 @@ impl Workspace {
             return;
         }
         let action = edit.action.clone();
-        let name = edit.line.query.clone();
+        let name = edit.line.query.trim().to_owned();
+        if name.is_empty() && matches!(action, Action::File(_) | Action::Folder(_)) {
+            return;
+        }
+        if let Action::Rename(path) = &action
+            && (name.is_empty() || path.file_name().is_some_and(|old| old == name.as_str()))
+        {
+            self.cancel_file_input(cx);
+            return;
+        }
         let selection = if matches!(action, Action::Search) {
             let Some(entry) = edit.result(edit.highlighted) else {
                 return;
@@ -339,8 +360,11 @@ impl Workspace {
                 return true;
             }
             self.preedit.clear();
-            self.files.blur();
-            cx.notify();
+            if self.files.editor.is_none() {
+                self.files.marked.clear();
+                self.files.selected = None;
+            }
+            self.cancel_file_input(cx);
             return true;
         }
         if let Some(edit) = &mut self.files.editor {
@@ -421,148 +445,167 @@ impl Workspace {
         true
     }
 
-    pub(super) fn file_toolbar(&self, p: Theme, cx: &Context<Self>) -> Div {
-        let parent = self.files.parent_dir();
-        let label = if parent.as_os_str().is_empty() {
-            self.t("项目根目录", "Root").to_owned()
-        } else {
-            parent.display().to_string()
-        };
-        let mut actions = row()
-            .h(px(33.))
-            .px(px(8.))
-            .gap(px(3.))
-            .border_b_1()
-            .border_color(rgb(p.line))
-            .flex_none()
-            .child(
-                row()
-                    .id("file-root")
-                    .flex_1()
-                    .min_w_0()
-                    .cursor_pointer()
-                    .gap(px(5.))
-                    .child(icon(
-                        FOLDER,
-                        13.,
-                        if self.files.focused {
-                            p.accent
-                        } else {
-                            p.muted
-                        },
-                    ))
-                    .child(text(&label, 12., p.sub).truncate())
-                    .tooltip(p.tip(format!(
-                        "{} · {label}",
-                        self.t("点击选中项目根目录", "Select project root")
-                    )))
-                    .on_click(cx.listener(|ui, _, window, cx| {
-                        if ui.files.writing {
-                            return;
-                        }
-                        window.focus(&ui.focus, cx);
-                        ui.reset_input();
-                        ui.files.selected = None;
-                        ui.files.marked.clear();
-                        ui.files.focused = true;
-                        cx.notify();
-                    })),
-            );
-        if self.files.writing {
-            return actions.child(text(self.t("处理中…", "Working…"), 12., p.muted));
-        }
-        let modifier = if cfg!(target_os = "macos") {
-            "Cmd"
-        } else {
-            "Alt"
-        };
-        for (id, glyph, label, key, action) in [
-            (
-                "file-create",
-                NEW_FILE,
-                self.t("新建文件", "New file"),
-                "N",
-                Action::File(parent.clone()),
-            ),
-            (
-                "folder-create",
-                NEW_FOLDER,
-                self.t("新建文件夹", "New folder"),
-                "Shift+N",
-                Action::Folder(parent),
-            ),
-            (
-                "file-search",
-                SEARCH,
-                self.t("搜索项目路径", "Search project paths"),
-                "F",
-                Action::Search,
-            ),
-        ] {
-            actions = actions.child(
-                p.icon_button(id, glyph)
-                    .size(px(26.))
-                    .tooltip(p.tip(format!("{label}  {modifier}+{key}")))
-                    .on_click(cx.listener(move |ui, _, window, cx| {
-                        window.focus(&ui.focus, cx);
-                        ui.begin_file_action(action.clone(), cx);
-                    })),
-            );
-        }
-        actions
+    fn cancel_file_input(&mut self, cx: &mut Context<Self>) {
+        self.preedit.clear();
+        self.files.editor = None;
+        self.files.focused = true;
+        cx.notify();
     }
 
-    pub(super) fn file_editor(&self, edit: &FileEdit, p: Theme, cx: &Context<Self>) -> Div {
-        let (hint, target) = match &edit.action {
-            Action::Search => (self.t("搜索文件或目录", "Find file or folder"), None),
-            Action::File(parent) => (self.t("新建文件", "New file"), Some(parent)),
-            Action::Folder(parent) => (self.t("新建文件夹", "New folder"), Some(parent)),
-            Action::Rename(path) => (self.t("重命名", "Rename"), Some(path)),
-        };
-        let mut panel = col().flex_none().py(px(8.)).px(px(9.)).gap(px(6.));
-        if let Some(target) = target {
-            let label = if target.as_os_str().is_empty() {
-                self.t("项目根目录", "Root").to_owned()
+    pub(super) fn file_search_button(&self, p: Theme, cx: &Context<Self>) -> gpui::Stateful<Div> {
+        let open = self
+            .files
+            .editor
+            .as_ref()
+            .is_some_and(|e| matches!(e.action, Action::Search));
+        p.icon_button("file-search", if open { "EyeOff" } else { SEARCH })
+            .size(px(24.))
+            .tooltip(p.tip(if open {
+                self.t("隐藏搜索", "Hide search")
             } else {
-                target.display().to_string()
-            };
-            panel = panel.child(text(format!("{hint} · {label}"), 12., p.sub).truncate());
-        }
-        let mut input = row()
-            .gap(px(3.))
-            .child(self.line_field(&edit.line, hint, p, cx));
-        if !self.files.writing {
-            input = input
-                .child(
-                    p.icon_button("file-apply", CHECK)
-                        .tooltip(p.tip(self.t("确认  Enter", "Confirm  Enter")))
-                        .on_click(cx.listener(|ui, _, _, cx| ui.finish_file_edit(cx))),
-                )
-                .child(
-                    p.icon_button("file-cancel", CROSS)
-                        .tooltip(p.tip(self.t("取消  Esc", "Cancel  Esc")))
-                        .on_click(cx.listener(|ui, _, _, cx| {
-                            ui.preedit.clear();
-                            ui.files.blur();
-                            cx.notify();
-                        })),
-                );
-        }
-        panel
-            .child(input)
+                self.t("搜索文件", "Search files")
+            }))
+            .on_click(cx.listener(move |ui, _, window, cx| {
+                window.focus(&ui.focus, cx);
+                if open {
+                    ui.cancel_file_input(cx);
+                } else {
+                    ui.begin_file_action(Action::Search, cx);
+                }
+            }))
+    }
+
+    pub(super) fn file_search(&self, edit: &FileEdit, p: Theme, cx: &Context<Self>) -> Div {
+        col()
+            .px(px(8.))
+            .py(px(6.))
+            .flex_none()
+            .child(row().child(self.line_field(
+                &edit.line,
+                self.t("搜索文件", "Search files"),
+                p,
+                cx,
+            )))
             .when_some(edit.error, |el, e| {
                 el.child(text(e.message(self), 12., p.red))
             })
-            .when(target.is_some(), |el| {
-                el.child(text(
-                    self.t(
-                        "只输入名称，不含路径。Enter 确认，Esc 取消。",
-                        "Name only. Enter to confirm, Esc to cancel.",
-                    ),
-                    12.,
-                    p.muted,
-                ))
-            })
+    }
+
+    pub(super) fn inline_rename(&self, path: &Path, p: Theme, cx: &Context<Self>) -> Option<Div> {
+        let edit = self.files.editor.as_ref()?;
+        if !matches!(&edit.action, Action::Rename(target) if target == path) {
+            return None;
+        }
+        Some(
+            row().flex_1().min_w_0().child(
+                self.line_field(&edit.line, "", p, cx)
+                    .h(px(24.))
+                    .px(px(5.))
+                    .rounded_sm()
+                    .border_1()
+                    .when(edit.error.is_some(), |el| el.border_color(rgb(p.red)))
+                    .id("file-inline-rename")
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .on_mouse_down_out(cx.listener(|ui, _, _, cx| {
+                        if ui
+                            .files
+                            .editor
+                            .as_ref()
+                            .is_some_and(|e| matches!(e.action, Action::Rename(_)))
+                        {
+                            ui.finish_file_edit(cx);
+                        }
+                    })),
+            ),
+        )
+    }
+
+    pub(crate) fn file_creation_dialog(&self, p: Theme, cx: &Context<Self>) -> Option<Div> {
+        if !self.in_files() {
+            return None;
+        }
+        let edit = self.files.editor.as_ref()?;
+        let (title, parent) = match &edit.action {
+            Action::File(dir) => (self.t("新建文件", "New file"), dir),
+            Action::Folder(dir) => (self.t("新建文件夹", "New folder"), dir),
+            _ => return None,
+        };
+        let label = if parent.as_os_str().is_empty() {
+            self.t("项目根目录", "Project root").to_owned()
+        } else {
+            parent.display().to_string()
+        };
+        Some(
+            col()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .items_center()
+                .justify_center()
+                .bg(gpui::rgba(0x00000088))
+                .child(
+                    col()
+                        .w(px(400.))
+                        .rounded_xl()
+                        .shadow_lg()
+                        .p(px(16.))
+                        .gap(px(12.))
+                        .border_1()
+                        .border_color(rgb(p.line))
+                        .bg(rgb(p.panel))
+                        .child(
+                            row()
+                                .child(
+                                    text(title, 14., p.text)
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .flex_1(),
+                                )
+                                .child(p.icon_button("file-input-close", CROSS).on_click(
+                                    cx.listener(|ui, _, _, cx| {
+                                        if !ui.files.writing {
+                                            ui.cancel_file_input(cx);
+                                        }
+                                    }),
+                                )),
+                        )
+                        .child(text(label, 12., p.sub).truncate())
+                        .child(row().child(self.line_field(&edit.line, title, p, cx)))
+                        .when_some(edit.error, |el, e| {
+                            el.child(text(e.message(self), 12., p.red))
+                        })
+                        .child(
+                            row()
+                                .justify_end()
+                                .gap(px(8.))
+                                .child(p.button("file-cancel", self.t("取消", "Cancel")).when(
+                                    !self.files.writing,
+                                    |b| {
+                                        b.on_click(
+                                            cx.listener(|ui, _, _, cx| ui.cancel_file_input(cx)),
+                                        )
+                                    },
+                                ))
+                                .child(
+                                    p.primary("file-apply")
+                                        .child(self.t("确认", "Confirm"))
+                                        .when(
+                                            self.files.writing || edit.line.query.trim().is_empty(),
+                                            |b| b.opacity(0.45).cursor_default(),
+                                        )
+                                        .when(
+                                            !self.files.writing
+                                                && !edit.line.query.trim().is_empty(),
+                                            |b| {
+                                                b.on_click(cx.listener(|ui, _, _, cx| {
+                                                    ui.finish_file_edit(cx)
+                                                }))
+                                            },
+                                        ),
+                                ),
+                        ),
+                ),
+        )
     }
 
     pub(super) fn file_results(&self, edit: &FileEdit, p: Theme, cx: &Context<Self>) -> Div {

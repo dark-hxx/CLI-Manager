@@ -1,10 +1,6 @@
 use super::text_buffer::{Buffer, columns};
 use super::*;
-use crate::{
-    model::Panel,
-    style::{CHECK, CROSS},
-    workspace::Page,
-};
+use crate::style::{CHECK, CROSS};
 use gpui::{
     ElementInputHandler, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, ScrollStrategy,
     canvas, point,
@@ -305,9 +301,7 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let (key, result) = task.await;
             let _ = this.update(cx, |ui, cx| {
-                let visible = ui.page == Page::Desk
-                    && !ui.prefs.workspace_layout.panel_hidden
-                    && ui.prefs.panel == Some(Panel::Files)
+                let visible = ui.in_files()
                     && ui.files.active_draft.as_ref() == Some(&key)
                     && ui.text_file_key(&key.path).as_ref() == Some(&key);
                 let Some(d) = ui.files.drafts.get_mut(&key) else {

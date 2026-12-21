@@ -730,6 +730,9 @@ impl Workspace {
             .bg(rgb(bottom))
             .border_t_1()
             .border_color(rgb(mix(bottom, p.line, 16)));
+        if !compact && self.sidebar_files_visible() {
+            return frame.child(self.files_panel(p, cx)).child(footer);
+        }
         if compact {
             return frame.child(self.compact_projects(p, top, cx)).child(footer);
         }

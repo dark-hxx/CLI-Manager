@@ -1,6 +1,6 @@
 use crate::settings::SideView;
 use crate::{
-    model::{Panel, SIDEBAR_MAX, SIDEBAR_MIN, Tool, WorkspaceLayout},
+    model::{Panel, PanelWidths, SIDEBAR_MAX, SIDEBAR_MIN, Settings, Tool, WorkspaceLayout},
     style::*,
     workspace::{Page, Workspace},
 };
@@ -24,6 +24,7 @@ pub(crate) const COMPACT_SIDEBAR: f32 = 64.;
 const RAIL: f32 = 38.;
 const RAIL_BUTTON: f32 = RAIL - 8.;
 const DOCK_MIN: f32 = 272.;
+const PANEL_MAX: u16 = 500;
 pub(crate) const TREE_ROW: f32 = 26.;
 
 impl Page {
@@ -92,7 +93,7 @@ fn widths(view: f32, layout: WorkspaceLayout, project_width: u16, panel: Option<
     let panel = panel.filter(|_| !layout.panel_hidden);
     let room = (view - RAIL - 420.).max(0.);
     let mut free = room;
-    let sidebar_budget = room - if panel.is_some() { DOCK_MIN + GRIP } else { 0. };
+    let sidebar_budget = room - panel.map_or(0., |w| DOCK_MIN.min(f32::from(w)) + GRIP);
     let sidebar = if layout.sidebar_hidden || sidebar_budget < COMPACT_SIDEBAR {
         0.
     } else if layout.sidebar_collapsed.unwrap_or(view < 900.)
@@ -140,6 +141,37 @@ impl Resize {
             self.width - delta
         }
     }
+
+    fn panel_at(&mut self, x: f32, extra: f32, min: u16) -> u16 {
+        let raw = self.width_at(x) - extra;
+        let width = raw.clamp(f32::from(min), f32::from(PANEL_MAX));
+        if width != raw {
+            self.width = width + extra;
+            self.start = x;
+        }
+        width.round() as u16
+    }
+}
+
+impl Settings {
+    fn panel_size(&self, panel: Panel, view: SideView) -> (u16, u16) {
+        if self.appearance.sidebar.merged {
+            return (self.right_width.clamp(300, PANEL_MAX), 300);
+        }
+        let min = PanelWidths::default().get(panel, view);
+        (
+            self.panel_widths.get(panel, view).clamp(min, PANEL_MAX),
+            min,
+        )
+    }
+
+    fn set_panel_size(&mut self, panel: Panel, view: SideView, width: u16) {
+        if self.appearance.sidebar.merged {
+            self.right_width = width;
+        } else {
+            *self.panel_widths.slot(panel, view) = width;
+        }
+    }
 }
 
 impl Workspace {
@@ -171,8 +203,14 @@ impl Workspace {
             && !s.merged
     }
 
-    pub(crate) fn dock_width(&self) -> u16 {
-        self.prefs.right_width + if self.dual_dock() { DOCK_MIN as u16 } else { 0 }
+    fn extra_width(&self) -> u16 {
+        if self.dual_dock() {
+            self.prefs
+                .panel_size(Panel::Stats, self.preferences.side_view)
+                .0
+        } else {
+            0
+        }
     }
 
     pub(crate) fn show_workspace_tools(&self) -> bool {
@@ -184,7 +222,9 @@ impl Workspace {
         let inset = self.page.well_inset(window.is_fullscreen());
         let panel = self.prefs.panel.filter(|_| self.page == Page::Desk);
         let mut layout = self.prefs.workspace_layout;
-        layout.sidebar_collapsed.get_or_insert(viewport < 900.);
+        layout
+            .sidebar_collapsed
+            .get_or_insert(viewport < 900. && !self.sidebar_files_visible());
         let available = viewport - 2. * inset
             + if self.show_workspace_tools() {
                 0.
@@ -195,14 +235,17 @@ impl Workspace {
             available,
             layout,
             self.prefs.left_width,
-            panel.map(|_| self.dock_width()),
+            panel.map(|p| {
+                self.prefs.panel_size(p, self.preferences.side_view).0 + self.extra_width()
+            }),
         );
         // 缩窄窗口也不能把正在接收输入的目录编辑框挤出视口。
         if measured.sidebar <= COMPACT_SIDEBAR
-            && self
-                .tree_edit
-                .as_ref()
-                .is_some_and(|edit| edit.tab.is_none())
+            && (self.sidebar_files_visible()
+                || self
+                    .tree_edit
+                    .as_ref()
+                    .is_some_and(|edit| edit.tab.is_none()))
         {
             return widths(
                 available,
@@ -299,6 +342,7 @@ impl Workspace {
         self.prefs.workspace_layout.panel_hidden = false;
         self.navigate(Page::Desk, cx);
         self.preferences.stats_beside_git = false;
+        self.files.sidebar = false;
         self.prefs.panel = Some(Panel::Files);
         self.save();
         self.open_preview(relative, cx);
@@ -352,7 +396,7 @@ impl Workspace {
             )
     }
     pub fn resize_dock(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
-        let Some(drag) = self.dragging else {
+        let Some(mut drag) = self.dragging else {
             return;
         };
         if e.pressed_button != Some(MouseButton::Left) {
@@ -365,9 +409,12 @@ impl Workspace {
             if width >= 140. {
                 self.prefs.left_width = (width as u16).clamp(SIDEBAR_MIN, SIDEBAR_MAX);
             }
-        } else {
-            let extra = if self.dual_dock() { DOCK_MIN } else { 0. };
-            self.prefs.right_width = (width - extra).clamp(DOCK_MIN, 820.) as u16;
+        } else if let Some(panel) = self.prefs.panel {
+            let view = self.preferences.side_view;
+            let (_, min) = self.prefs.panel_size(panel, view);
+            let width = drag.panel_at(e.position.x.into(), self.extra_width().into(), min);
+            self.prefs.set_panel_size(panel, view, width);
+            self.dragging = Some(drag);
         }
         cx.notify();
     }
@@ -460,7 +507,8 @@ impl Workspace {
         if !self.dual_dock() {
             return self.dock_content(panel, width, p, cx);
         }
-        if width >= 2. * DOCK_MIN {
+        let extra = f32::from(self.extra_width());
+        if width >= extra + f32::from(PanelWidths::default().git) {
             row()
                 .w(px(width))
                 .h_full()
@@ -468,9 +516,9 @@ impl Workspace {
                 .when(self.prefs.workspace_layout.panel_left, |el| {
                     el.flex_row_reverse()
                 })
-                .child(self.dock_content(Panel::Git, width - DOCK_MIN, p, cx))
+                .child(self.dock_content(Panel::Git, width - extra, p, cx))
                 .child(
-                    self.dock_content(Panel::Stats, DOCK_MIN, p, cx)
+                    self.dock_content(Panel::Stats, extra, p, cx)
                         .when(self.prefs.workspace_layout.panel_left, |el| el.border_r_1())
                         .when(!self.prefs.workspace_layout.panel_left, |el| {
                             el.border_l_1()
@@ -526,45 +574,58 @@ impl Workspace {
             .flex_none()
             .overflow_hidden()
             .bg(rgb(p.bg))
-            .child(
-                p.panel_header()
-                    .gap(px(3.))
-                    .bg(sheen(crate::settings::mix(p.bg, p.text, 5), p.bg))
-                    .when(self.prefs.appearance.sidebar.merged, |e| {
-                        e.children(
-                            self.prefs
-                                .appearance
-                                .panels()
-                                .chain(
-                                    (!self.prefs.appearance.panels().any(|v| v == panel))
-                                        .then_some(panel),
+            .when(
+                panel != Panel::Files
+                    || self.project_id().is_none()
+                    || self.prefs.appearance.sidebar.merged,
+                |el| {
+                    el.child(
+                        p.panel_header()
+                            .gap(px(3.))
+                            .bg(sheen(crate::settings::mix(p.bg, p.text, 5), p.bg))
+                            .when(self.prefs.appearance.sidebar.merged, |e| {
+                                e.children(
+                                    self.prefs
+                                        .appearance
+                                        .panels()
+                                        .chain(
+                                            (!self.prefs.appearance.panels().any(|v| v == panel))
+                                                .then_some(panel),
+                                        )
+                                        .map(|panel| {
+                                            self.panel_button(panel, false, width >= 332., p, cx)
+                                        }),
                                 )
-                                .map(|panel| self.panel_button(panel, false, width >= 332., p, cx)),
-                        )
-                    })
-                    .when(!self.prefs.appearance.sidebar.merged, |e| {
-                        e.child(
-                            text(
-                                match panel {
-                                    Panel::Git => self.t("Git 变更", "Git changes"),
-                                    Panel::Stats => self.side_name(),
-                                    Panel::Files => self.t("文件", "Files"),
-                                    Panel::Providers => self.t("供应商", "Providers"),
-                                },
-                                13.,
-                                p.text,
-                            )
-                            .ml(px(4.))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .min_w_0()
-                            .flex_1()
-                            .truncate(),
-                        )
-                    })
-                    .child(
-                        p.icon_button(("close-dock", panel as usize), CROSS)
-                            .on_click(cx.listener(move |ui, _, _, cx| ui.toggle_panel(panel, cx))),
-                    ),
+                            })
+                            .when(!self.prefs.appearance.sidebar.merged, |e| {
+                                e.child(
+                                    text(
+                                        match panel {
+                                            Panel::Git => self.t("Git 变更", "Git changes"),
+                                            Panel::Stats => self.side_name(),
+                                            Panel::Files => self.t("文件", "Files"),
+                                            Panel::Providers => self.t("供应商", "Providers"),
+                                        },
+                                        13.,
+                                        p.text,
+                                    )
+                                    .ml(px(4.))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .min_w_0()
+                                    .flex_1()
+                                    .truncate(),
+                                )
+                            })
+                            .when(panel != Panel::Files || self.project_id().is_none(), |el| {
+                                el.child(
+                                    p.icon_button(("close-dock", panel as usize), CROSS)
+                                        .on_click(cx.listener(move |ui, _, _, cx| {
+                                            ui.toggle_panel(panel, cx)
+                                        })),
+                                )
+                            }),
+                    )
+                },
             )
             .child(body)
     }
@@ -790,11 +851,55 @@ fn collapsing_does_not_replace_width_or_override_hiding() {
 }
 
 #[test]
+fn file_width_migrates_without_inheriting_an_oversized_preview() -> anyhow::Result<()> {
+    let mut prefs = Settings::from_bytes(br#"{"version":11,"right_width":696}"#)?;
+    let view = SideView::Stats;
+    assert_eq!(prefs.panel_size(Panel::Files, view), (300, 300));
+    prefs.set_panel_size(Panel::Files, view, 365);
+    prefs.appearance.sidebar.merged = false;
+    assert_eq!(prefs.panel_size(Panel::Files, view), (220, 220));
+    prefs.set_panel_size(Panel::Files, view, 245);
+    prefs.set_panel_size(Panel::Git, view, 470);
+    let mut loaded = Settings::from_bytes(&serde_json::to_vec(&prefs)?)?;
+    assert_eq!(loaded.panel_size(Panel::Files, view), (245, 220));
+    assert_eq!(loaded.panel_size(Panel::Git, view), (470, 196));
+    assert_eq!(loaded.panel_size(Panel::Stats, view), (203, 203));
+    assert_eq!(
+        loaded.panel_size(Panel::Stats, SideView::Resources),
+        (300, 300)
+    );
+    assert_eq!(loaded.panel_size(Panel::Providers, view), (320, 320));
+    loaded.appearance.sidebar.merged = true;
+    assert_eq!(loaded.panel_size(Panel::Files, view), (365, 300));
+    Ok(())
+}
+
+#[test]
+fn reverse_drag_responds_immediately_after_overshooting_either_edge() {
+    for panel_left in [true, false] {
+        let sign = if panel_left { 1. } else { -1. };
+        let mut drag = Resize::new(
+            false,
+            0.,
+            300.,
+            WorkspaceLayout {
+                panel_left,
+                ..Default::default()
+            },
+        );
+        assert_eq!(drag.panel_at(400. * sign, 0., 220), 500);
+        assert_eq!(drag.panel_at(399. * sign, 0., 220), 499);
+        assert_eq!(drag.panel_at(-50. * sign, 0., 220), 220);
+        assert_eq!(drag.panel_at(-49. * sign, 0., 220), 221);
+    }
+}
+
+#[test]
 fn nested_tree_keeps_room_for_labels_and_actions() {
     assert_eq!(tree_indent(0), 8.);
     assert_eq!(tree_indent(1), 22.);
-    let controls = 8. + 12. + 16. + 2. * 22. + 16. + 5. * 5. + 5.;
-    assert!(DOCK_MIN - tree_indent(usize::MAX) - controls >= 36.);
+    let controls = 8. + 12. + 16. + 16. + 3. * 5. + 5.;
+    assert!(220. - tree_indent(usize::MAX) - controls >= 36.);
 }
 
 #[test]

@@ -726,7 +726,8 @@ impl Render for Workspace {
         } else if let Some(editor) = &self.editor {
             Some(self.editor_view(editor, p, cx))
         } else {
-            self.provider_details(p, cx)
+            self.file_creation_dialog(p, cx)
+                .or_else(|| self.provider_details(p, cx))
         };
         let viewport = f32::from(window.viewport_size().width);
         self.prepare_settings(viewport);

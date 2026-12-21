@@ -257,14 +257,11 @@ impl Workspace {
                 self.navigate(Page::History, cx);
                 self.history_filter = Some(id);
             }
-            Action::Git | Action::Files => {
+            Action::Files => self.open_sidebar_files(id, cx),
+            Action::Git => {
                 self.preferences.stats_beside_git = false;
                 self.prefs.workspace_layout.panel_hidden = false;
-                self.prefs.panel = Some(if matches!(action, Action::Git) {
-                    Panel::Git
-                } else {
-                    Panel::Files
-                });
+                self.prefs.panel = Some(Panel::Git);
                 self.choose(id, cx);
             }
 

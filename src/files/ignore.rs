@@ -81,6 +81,18 @@ const FALLBACK: &str = "
 #[derive(Default)]
 pub(super) struct Rules(Option<Gitignore>);
 
+pub(super) fn collapsed(name: &str) -> bool {
+    const EXCLUDED: &str = "
+        node_modules bower_components vendor pods carthage deps dist build out output
+        target bin obj debug release x64 x86 coverage htmlcov reports artifacts
+        storybook-static cache venv env __pycache__ site-packages packages nbproject
+        wheels egg-info tmp temp logs log generated deriveddata";
+    name.starts_with('.')
+        || EXCLUDED
+            .split_ascii_whitespace()
+            .any(|v| v.eq_ignore_ascii_case(name))
+}
+
 impl Rules {
     pub(super) fn load(root: &Path) -> Self {
         let mut builder = GitignoreBuilder::new("");

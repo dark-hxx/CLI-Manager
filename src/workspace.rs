@@ -433,6 +433,15 @@ impl Workspace {
     }
 
     pub(crate) fn reload_panel(&mut self, cx: &mut Context<Self>) {
+        if self.files.sidebar
+            && self.project_id().is_some()
+            && self.prefs.panel != Some(Panel::Files)
+        {
+            self.load_files(cx);
+            self.load_git(cx);
+            return;
+        }
+        self.files.sidebar = false;
         match self.prefs.panel {
             Some(Panel::Files) => {
                 self.load_files(cx);
@@ -473,8 +482,8 @@ impl Workspace {
             || self.editor.is_some()
             || (!self.prefs.workspace_layout.panel_hidden
                 && (self.git.log_open()
-                    || (self.prefs.panel == Some(Panel::Git) && self.git.reviewing())
-                    || (self.prefs.panel == Some(Panel::Files) && self.files.editing())))
+                    || (self.prefs.panel == Some(Panel::Git) && self.git.reviewing())))
+            || (self.in_files() && self.files.editing())
         {
             return None;
         }

@@ -8,7 +8,8 @@ use crate::{
 
 pub(super) fn entry_icon(entry: &Entry) -> gpui::Img {
     if entry.folder {
-        crate::artwork::folder(&entry.name, entry.expanded, 16.)
+        let name = entry.name.rsplit('/').next().unwrap_or(&entry.name);
+        crate::artwork::folder(name, entry.expanded, 16.)
     } else {
         crate::artwork::file(&entry.name, 16.)
     }
@@ -25,14 +26,18 @@ fn git_label(mark: &'static str) -> (&'static str, &'static str, &'static str) {
     }
 }
 
-pub(crate) fn git_badge(mark: &'static str, ui: &Workspace, p: Theme) -> impl IntoElement + use<> {
-    let (label, zh, en) = git_label(mark);
-    let color = match mark {
+pub(super) fn git_color(mark: &str, p: Theme) -> u32 {
+    match mark {
         "?" => p.sub,
         "A" => p.green,
         "D" | "U" => p.red,
         _ => p.blue,
-    };
+    }
+}
+
+pub(crate) fn git_badge(mark: &'static str, ui: &Workspace, p: Theme) -> impl IntoElement + use<> {
+    let (label, zh, en) = git_label(mark);
+    let color = git_color(mark, p);
     row()
         .id("file-git-mark")
         .size(px(16.))
