@@ -35,6 +35,7 @@ pub enum Confirm {
         body: String,
     },
     Trash(crate::files::Selection),
+    CloseDocuments(crate::files::CloseDocuments),
     Quit,
     Reopen,
     DiscardTask(u64),
@@ -483,6 +484,8 @@ impl Workspace {
             || (!self.prefs.workspace_layout.panel_hidden
                 && (self.git.log_open()
                     || (self.prefs.panel == Some(Panel::Git) && self.git.reviewing())))
+            || self.files.loading_document
+            || self.file_pane_visible()
             || (self.in_files() && self.files.editing())
         {
             return None;
@@ -501,6 +504,7 @@ impl Workspace {
         self.page == Page::Desk
             && self.confirm.is_none()
             && self.editor.is_none()
+            && !self.file_pane_visible()
             && self.zoomed_pane.is_none_or(|zoomed| zoomed == id)
             && self.current().is_some_and(|l| l.visible(id))
     }
@@ -547,6 +551,7 @@ impl Workspace {
         }
         self.reset_input();
         self.page = page;
+        self.files.typing = self.file_pane_visible();
         if page == Page::Settings {
             self.refresh_settings_section(cx);
         }
@@ -635,6 +640,9 @@ impl Workspace {
             self.prefs.expand_ancestors(item.parent);
         }
         self.catalog.clear_target();
+        if self.project_id() != Some(project) {
+            self.files.leave_pane();
+        }
         self.prefs.last = Some(project);
         self.navigate(Page::Desk, cx);
         if let Some(index) = self
@@ -692,6 +700,7 @@ impl Workspace {
         {
             self.unpair_tab(left);
         }
+        self.files.leave_pane();
         self.layouts.entry(owner).or_default().activate(id);
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
             tab.parked = false;
@@ -713,7 +722,15 @@ impl Workspace {
         if count == 0 {
             return;
         }
-        let current = visible.iter().position(|tab| Some(tab.id) == self.active());
+        let active = self.active();
+        let current = visible.iter().position(|tab| Some(tab.id) == active);
+        if let Some(i) = current
+            && ((back && i == 0) || (!back && i + 1 == count))
+            && self.has_file_tabs()
+        {
+            self.resume_file_pane(cx);
+            return;
+        }
         let next = match (current, back) {
             (Some(i), true) => (i + count - 1) % count,
             (Some(i), false) => (i + 1) % count,
@@ -1252,6 +1269,9 @@ impl Workspace {
     }
     pub fn answer(&mut self, yes: bool, window: &mut Window, cx: &mut Context<Self>) {
         let action = self.confirm.take();
+        if matches!(action, Some(Confirm::CloseDocuments(_))) {
+            self.files.typing = self.file_pane_visible();
+        }
         if matches!(action, Some(Confirm::Trash(_))) {
             self.files.restore_tree_focus();
         }
@@ -1267,6 +1287,7 @@ impl Workspace {
             Some(Confirm::ArchiveSessions { targets, .. }) => {
                 self.confirm_session_archive(&targets, cx)
             }
+            Some(Confirm::CloseDocuments(request)) => self.finish_close_documents(request, cx),
             Some(Confirm::Trash(selection)) => self.trash_files(selection, cx),
             Some(Confirm::Quit) => {
                 self.quit_with_snapshot(window, cx);

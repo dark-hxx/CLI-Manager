@@ -8,7 +8,6 @@ use gpui::{
     CursorStyle, Div, MouseButton, MouseDownEvent, MouseMoveEvent, Stateful, Window, div,
     prelude::*, px, rgb,
 };
-use std::path::PathBuf;
 
 #[derive(Clone, Copy)]
 pub struct Resize {
@@ -337,17 +336,6 @@ impl Workspace {
             self.open_panel(panel, cx);
         }
     }
-    pub fn preview_file(&mut self, relative: PathBuf, cx: &mut Context<Self>) {
-        // From Git: retain the status snapshot and read only the requested document.
-        self.prefs.workspace_layout.panel_hidden = false;
-        self.navigate(Page::Desk, cx);
-        self.preferences.stats_beside_git = false;
-        self.files.sidebar = false;
-        self.prefs.panel = Some(Panel::Files);
-        self.save();
-        self.open_preview(relative, cx);
-    }
-
     pub fn divider(
         &self,
         sidebar: bool,

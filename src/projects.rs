@@ -13,6 +13,7 @@ pub struct Menu {
     pub(crate) layout: Option<usize>,
     pub(crate) tab: Option<crate::terminal_tabs::TabMenu>,
     pub(crate) files: Option<crate::files::FileMenu>,
+    pub(crate) documents: Option<crate::files::DocumentMenu>,
     pub(crate) position: Point<Pixels>,
     colors: bool,
     launch: Option<Tool>,
@@ -27,6 +28,7 @@ impl Menu {
             layout: Some(0),
             tab: None,
             files: None,
+            documents: None,
             position: Point::default(),
             colors: false,
             launch: None,
@@ -286,6 +288,7 @@ impl Workspace {
             layout: None,
             tab: None,
             files: None,
+            documents: None,
             position,
             colors: false,
             launch: None,
@@ -311,6 +314,10 @@ impl Workspace {
                 self.menu = None;
                 cx.notify();
             }
+            return;
+        }
+        if self.menu.as_ref().is_some_and(|m| m.documents.is_some()) {
+            self.document_menu_key(key, cx);
             return;
         }
         if self.menu.as_ref().is_some_and(|m| m.files.is_some()) {

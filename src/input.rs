@@ -103,7 +103,7 @@ impl Workspace {
     }
 
     fn copy_ai_path_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
-        if !self.in_files()
+        if !(self.in_files() || self.file_pane_visible())
             || !self.files.editing()
             || self
                 .prefs
@@ -112,6 +112,12 @@ impl Workspace {
                 != Some("copy-ai")
         {
             return false;
+        }
+        if self.file_pane_visible() && self.files.typing {
+            if !event.is_held {
+                self.copy_document_reference(false, cx);
+            }
+            return true;
         }
         let Some((path, folder)) = self
             .project_id()

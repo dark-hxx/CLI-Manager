@@ -131,7 +131,7 @@ impl Workspace {
         cmd: Command,
         cx: &mut Context<Self>,
     ) {
-        if !menu.target.current(self) || self.files.writing || self.files.preview.is_some() {
+        if !menu.target.current(self) || self.files.writing {
             return;
         }
         let FileMenu {
@@ -228,7 +228,11 @@ impl Workspace {
                 self.t("已复制路径", "Path copied"),
                 cx,
             ),
-            Command::Relative => self.copy_relative(&path, cx),
+            Command::Relative => self.copy_file_text(
+                paths::relative(&path),
+                self.t("已复制相对路径", "Relative path copied"),
+                cx,
+            ),
             Command::Ai => self.copy_file_text(
                 crate::input::ai_path(&path, folder).ok_or(Issue::Outside),
                 self.t("AI 路径已复制", "AI path copied"),
@@ -311,15 +315,18 @@ impl Workspace {
                 |(dest, _)| dest.join(source.paths[0].file_name().unwrap_or_default()),
             );
             let listing = operations::reveal(&job.root, &focus);
-            (job, paste, focus, listing, result)
+            (job, paste, focus, listing, result, source.paths)
         });
         cx.spawn(async move |this, cx| {
-            let (job, paste, focus, listing, result) = task.await;
+            let (job, paste, focus, listing, result, sources) = task.await;
             let _ = this.update(cx, |ui, cx| {
                 if !job.matches(ui.files.serial, ui.project_id(), ui.project_dir()) {
                     return;
                 }
                 ui.files.writing = false;
+                if result.is_ok() && paste.as_ref().is_none_or(|(_, cut)| *cut) {
+                    ui.files.remove_clean_paths(&job.root, &sources);
+                }
                 if paste.is_none() || (result.is_ok() && matches!(paste, Some((_, true)))) {
                     ui.files.clipboard = None;
                 }

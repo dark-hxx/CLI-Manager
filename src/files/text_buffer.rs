@@ -83,7 +83,7 @@ impl Snapshot {
         })
     }
 
-    pub(super) fn save(&self, root: &Path, relative: &Path, text: &str) -> Result<(), Issue> {
+    pub(super) fn save(&self, root: &Path, relative: &Path, text: &str) -> Result<Self, Issue> {
         let root = operations::checked_root(root)?;
         let parent = relative.parent().ok_or(Issue::Outside)?;
         #[cfg(windows)]
@@ -128,12 +128,19 @@ impl Snapshot {
         // with FILE_SHARE_DELETE. Keep the parent pinned, release only the file.
         #[cfg(windows)]
         drop(writer_guard);
+        // An atomic replacement changes file identity. Never adopt unrelated external edits
+        // as the baseline for the next save.
+        let (expected, _) = identity(tmp.as_file())?;
         tmp.persist(&path).map_err(|_| Issue::WriteFailed)?;
-        Ok(())
+        let saved = Self::read(&path)?;
+        if saved.identity != expected || saved.raw != text {
+            return Err(Issue::Changed);
+        }
+        Ok(saved)
     }
 }
 
-fn validate(text: &str) -> Result<(), Issue> {
+pub(super) fn validate(text: &str) -> Result<(), Issue> {
     if text.len() > MAX_BYTES {
         return Err(Issue::Large);
     }
@@ -471,20 +478,38 @@ mod tests {
         let relative = Path::new("draft.txt");
         let path = root.join(relative);
         fs::write(&path, "\u{feff}abc\t\r\n下一行\nlast\r").unwrap();
-        let mut b = Buffer::new(read_text(root, relative).unwrap().source);
+        let mut b = Buffer::new(read_text(root, relative).unwrap());
         b.navigate("end", false, false);
         b.edit("xyz\n123").unwrap();
         b.original.save(root, relative, &b.text).unwrap();
         let saved = read_text(root, relative).unwrap();
-        assert_eq!(
-            saved.source.raw,
-            "\u{feff}abc\txyz\r\n123\r\n下一行\nlast\r"
-        );
+        assert_eq!(saved.raw, "\u{feff}abc\txyz\r\n123\r\n下一行\nlast\r");
         assert_eq!(fs::read_dir(root).unwrap().count(), 1);
         assert_eq!(
             b.original.save(root, relative, "overwrite"),
             Err(Issue::Changed)
         );
+    }
+
+    #[test]
+    fn successive_atomic_saves_keep_undo_and_reject_external_replacement() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let path = Path::new("编辑.txt");
+        fs::write(root.join(path), "a").unwrap();
+        let mut b = Buffer::new(read_text(root, path).unwrap());
+        b.navigate("end", false, false);
+        for addition in ["1", "2"] {
+            b.edit(addition).unwrap();
+            b.original = b.original.save(root, path, &b.text).unwrap();
+            assert!(!b.dirty());
+        }
+        assert_eq!(fs::read_to_string(root.join(path)).unwrap(), "a12");
+        b.history(false);
+        assert!(b.dirty());
+        fs::write(root.join(path), "outside").unwrap();
+        assert_eq!(b.original.save(root, path, &b.text), Err(Issue::Changed));
+        assert_eq!(fs::read_to_string(root.join(path)).unwrap(), "outside");
     }
 
     #[test]
@@ -494,7 +519,7 @@ mod tests {
         let path = Path::new("demo.txt");
         let target = root.join(path);
         fs::write(&target, "source").unwrap();
-        let mut b = Buffer::new(read_text(root, path).unwrap().source);
+        let mut b = Buffer::new(read_text(root, path).unwrap());
         b.select_all();
         for invalid in [
             "\0".into(),

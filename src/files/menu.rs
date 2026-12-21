@@ -1,5 +1,5 @@
 use super::*;
-use crate::style::{CODE, FILE, PASTE, TRASH};
+use crate::style::{CODE, COPY, FILE, PASTE, PEN, TRASH};
 use gpui::{Keystroke, Pixels, Point, ScrollHandle, Size, anchored, deferred, div};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -46,7 +46,7 @@ impl Workspace {
         at: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        if !self.in_files() || self.files.writing || self.files.preview.is_some() {
+        if !self.in_files() || self.files.writing {
             return;
         }
         if path.as_ref().is_none_or(|p| !self.files.marked.contains(p)) {

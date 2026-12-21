@@ -460,6 +460,13 @@ impl Workspace {
             duplicate: false, ..
         } = editor.draft
         {
+            if self
+                .prefs
+                .project(id)
+                .is_some_and(|old| old.path != item.path)
+            {
+                self.files.discard_project(id);
+            }
             *self.prefs.project_mut(id).ok_or(missing)? = item;
             self.prefs.expand_ancestors(editor.parent);
             if self.project_id() == Some(id) {

@@ -60,11 +60,14 @@ impl FileEdit {
 
 impl Files {
     pub(crate) fn editing(&self) -> bool {
-        self.focused
+        self.focused || self.typing
     }
 
     pub(crate) fn blur(&mut self) {
         self.focused = false;
+        self.typing = false;
+        self.loading_document = false;
+        self.open_serial += 1;
         self.editor = None;
     }
 
@@ -105,14 +108,10 @@ impl Workspace {
             root,
             project,
             relative,
-            preview: false,
         })
     }
 
     pub(super) fn begin_file_action(&mut self, action: Action, cx: &mut Context<Self>) {
-        if self.files.active_draft.is_some() {
-            return;
-        }
         if let Action::Rename(path) = &action
             && self.file_in_use(path)
         {
@@ -147,8 +146,6 @@ impl Workspace {
         };
         let cancel = Arc::<AtomicBool>::default();
         self.reset_input();
-        self.files.preview = None;
-        self.files.document = None;
         self.files.error = None;
         self.files.focused = true;
         self.files.editor = Some(FileEdit {
@@ -194,14 +191,17 @@ impl Workspace {
     }
 
     pub(crate) fn files_insert(&mut self, text: &str) -> bool {
+        if self.files.loading_document {
+            return true;
+        }
+        if self.file_pane_visible() && self.files.typing {
+            self.insert_file_text(text);
+            return true;
+        }
         if !self.in_files() || !self.files.focused {
             return false;
         }
         if self.files.writing {
-            return true;
-        }
-        if self.files.active_draft.is_some() {
-            self.insert_file_text(text);
             return true;
         }
         let Some(edit) = &mut self.files.editor else {
@@ -248,7 +248,7 @@ impl Workspace {
             };
             let relative = entry.relative.clone();
             if !entry.folder {
-                self.open_preview(relative, cx);
+                self.open_document(relative, cx);
                 return;
             }
             Some(relative)
@@ -257,6 +257,11 @@ impl Workspace {
         };
         let Some(job) = self.file_job(PathBuf::new()) else {
             return;
+        };
+        let created_file = matches!(action, Action::File(_));
+        let renamed = match &action {
+            Action::Rename(old) => Some(old.clone()),
+            _ => None,
         };
         self.files.writing = true;
         let task = cx.background_spawn(async move {
@@ -278,6 +283,9 @@ impl Workspace {
                     return;
                 }
                 ui.files.writing = false;
+                if let (Some(from), Ok((to, _))) = (renamed, &result) {
+                    ui.files.follow_rename(&job.root, &from, to);
+                }
                 if !ui.in_files() || (folder && !ui.files.focused) {
                     return;
                 }
@@ -305,6 +313,8 @@ impl Workspace {
                                 .scroll_to_item(index, ScrollStrategy::Nearest);
                             if folder {
                                 ui.choose_entry(&path, cx);
+                            } else if created_file {
+                                ui.open_document(path, cx);
                             } else {
                                 ui.show(ui.t("已更新项目文件", "Project files updated"), cx);
                             }
@@ -332,6 +342,12 @@ impl Workspace {
     }
 
     pub(crate) fn files_key(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
+        if self.files.loading_document {
+            return true;
+        }
+        if self.file_pane_visible() && self.files.typing {
+            return self.file_text_key(key, cx);
+        }
         if !self.in_files() {
             return false;
         }
@@ -347,18 +363,7 @@ impl Workspace {
         if self.files.writing {
             return true;
         }
-        if self.files.active_draft.is_some() {
-            return self.file_text_key(key, cx);
-        }
-        if self.files.document.is_some() && name == "e" && m.control && !m.shift && !m.alt {
-            self.edit_file_text(cx);
-            return true;
-        }
         if name == "escape" {
-            if self.files.preview.is_some() {
-                self.back_to_files(cx);
-                return true;
-            }
             self.preedit.clear();
             if self.files.editor.is_none() {
                 self.files.marked.clear();
@@ -415,7 +420,6 @@ impl Workspace {
                 {
                     self.begin_file_action(Action::Rename(path), cx)
                 }
-                _ if self.files.preview.is_some() => return !(m.control && m.shift),
                 _ if self.tree_command_key(key, cx) => {}
                 "enter" if let Some(path) = self.files.selected.clone() => {
                     self.choose_entry(&path, cx)

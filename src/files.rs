@@ -4,6 +4,9 @@ mod menu;
 pub(crate) use commands::Selection;
 pub(crate) use menu::FileMenu;
 mod editor;
+mod pane;
+mod tab_menu;
+pub(crate) use tab_menu::{CloseDocuments, DocumentMenu};
 mod syntax;
 pub(crate) use syntax::code_text;
 mod icons;
@@ -33,9 +36,7 @@ use gpui::{
 };
 
 use crate::{
-    style::{
-        BACK, CHEVRON, COPY, DOWN, FILE, FOLDER, PEN, REFRESH, Theme, col, icon, row, symbols, text,
-    },
+    style::{CHEVRON, DOWN, FILE, FOLDER, REFRESH, Theme, col, icon, row, symbols, text},
     workspace::Workspace,
 };
 
@@ -97,14 +98,14 @@ impl Issue {
                 "不访问链接或项目外路径",
                 "Links and paths outside the project are excluded",
             ),
-            Self::Unsupported => ui.t("仅预览 UTF-8 文本文件", "Only UTF-8 text can be previewed"),
+            Self::Unsupported => ui.t("目前仅支持 UTF-8 文本文件", "Only UTF-8 text is supported"),
             Self::Large => ui.t(
-                "预览上限为 512 KiB、2 万行",
-                "Preview limit: 512 KiB or 20,000 lines",
+                "编辑上限为 512 KiB、2 万行",
+                "Editor limit: 512 KiB or 20,000 lines",
             ),
             Self::LongLine => ui.t(
-                "单行超过 4 KiB，无法预览",
-                "Line exceeds the 4 KiB preview limit",
+                "单行超过 4 KiB，无法编辑",
+                "Line exceeds the 4 KiB editor limit",
             ),
             Self::TooMany => ui.t(
                 "已达文件树上限，请先折叠其他目录",
@@ -221,51 +222,10 @@ fn read_branch(root: &Path, parent: &Path) -> Result<(PathBuf, Listing), Issue> 
     Ok((leaf, listing))
 }
 
-struct Document {
-    lines: Vec<String>,
-    widest: Option<usize>,
-    source: text_buffer::Snapshot,
-}
-
-fn read_text(root: &Path, relative: &Path) -> Result<Document, Issue> {
-    let path = resolve(root, relative)?;
-    let source = text_buffer::Snapshot::read(&path)?;
-    let s = &source.raw;
-    if s.chars()
-        .any(|c| c.is_control() && !matches!(c, '\r' | '\n' | '\t'))
-    {
-        return Err(Issue::Unsupported);
-    }
-    let mut lines = Vec::new();
-    let mut widest = None;
-    let mut columns = 0;
-    let normalized = s
-        .trim_start_matches('\u{feff}')
-        .replace("\r\n", "\n")
-        .replace('\r', "\n");
-    for line in normalized.lines() {
-        if lines.len() == MAX_LINES {
-            return Err(Issue::Large);
-        }
-        if line.len() > MAX_LINE_BYTES {
-            return Err(Issue::LongLine);
-        }
-        let line = line.replace('\t', "    ");
-        let width = line
-            .chars()
-            .map(|c| if c.is_ascii() { 1 } else { 2 })
-            .sum::<usize>();
-        if width > columns {
-            widest = Some(lines.len());
-            columns = width;
-        }
-        lines.push(line);
-    }
-    Ok(Document {
-        lines,
-        widest,
-        source,
-    })
+fn read_text(root: &Path, relative: &Path) -> Result<text_buffer::Snapshot, Issue> {
+    let snapshot = text_buffer::Snapshot::read(&resolve(root, relative)?)?;
+    text_buffer::validate(&snapshot.raw)?;
+    Ok(snapshot)
 }
 
 struct Request {
@@ -273,7 +233,6 @@ struct Request {
     project: u64,
     root: PathBuf,
     relative: PathBuf,
-    preview: bool,
 }
 
 impl Request {
@@ -282,10 +241,7 @@ impl Request {
     }
 }
 
-enum Content {
-    Entries(PathBuf, Listing, Option<ignore::Rules>),
-    Text(Document),
-}
+type ListingResult = Result<(PathBuf, Listing, Option<ignore::Rules>), Issue>;
 
 #[derive(Default)]
 pub(crate) struct Files {
@@ -305,24 +261,17 @@ pub(crate) struct Files {
     marked: std::collections::BTreeSet<PathBuf>,
     clipboard: Option<commands::FileClipboard>,
     selected: Option<PathBuf>,
-    preview: Option<PathBuf>,
-    document: Option<Document>,
+    pub(crate) typing: bool,
+    pub(crate) loading_document: bool,
+    open_serial: u64,
+    tab_scroll: gpui::ScrollHandle,
     tree_scroll: UniformListScrollHandle,
-    text_scroll: UniformListScrollHandle,
 }
 
 impl Files {
     pub(crate) fn shortcut_target(&self, project: u64) -> Option<(&Path, bool)> {
-        if self.project != Some(project)
-            || !self.focused
-            || self.editor.is_some()
-            || self.active_draft.is_some()
-            || self.writing
-        {
+        if self.project != Some(project) || !self.focused || self.editor.is_some() || self.writing {
             return None;
-        }
-        if let Some(path) = self.preview.as_deref() {
-            return Some((path, false));
         }
         let Some(path) = self.selected.as_deref() else {
             return Some((Path::new(""), true));
@@ -332,9 +281,19 @@ impl Files {
     }
 
     fn reset(&mut self, project: Option<u64>) {
-        self.leave_draft();
         *self = Self {
             sidebar: self.sidebar,
+            typing: self.typing
+                && self
+                    .active_draft
+                    .as_ref()
+                    .is_some_and(|k| Some(k.project) == project),
+            active_draft: self
+                .active_draft
+                .take()
+                .filter(|key| Some(key.project) == project),
+            tab_scroll: self.tab_scroll.clone(),
+            open_serial: self.open_serial + 1,
             clipboard: self
                 .clipboard
                 .take()
@@ -423,48 +382,15 @@ impl Workspace {
         } else {
             self.toggle_panel(crate::model::Panel::Files, cx);
         }
+        self.files.typing = self.file_pane_visible();
     }
 
     pub(crate) fn load_files(&mut self, cx: &mut Context<Self>) {
         self.files.reset(self.project_id());
-        self.read_files(PathBuf::new(), false, cx);
+        self.read_files(PathBuf::new(), cx);
     }
 
-    pub(crate) fn open_preview(&mut self, relative: PathBuf, cx: &mut Context<Self>) {
-        self.files.leave_draft();
-        self.files.blur();
-        if self.files.project != self.project_id() || self.files.writing {
-            self.files.reset(self.project_id());
-        }
-        self.files.focused = true;
-        self.files.marked.clear();
-        self.files.selected = Some(relative.clone());
-        self.files.preview = Some(relative.clone());
-        self.files.document = None;
-        self.files.text_scroll = UniformListScrollHandle::new();
-        if self.resume_draft(&relative, cx) {
-            return;
-        }
-        self.read_files(relative, true, cx);
-    }
-
-    fn back_to_files(&mut self, cx: &mut Context<Self>) {
-        self.files.leave_draft();
-        self.files.blur();
-        if self.files.tree.is_empty() {
-            self.load_files(cx);
-            return;
-        }
-        self.files.focused = true;
-        self.files.serial += 1;
-        self.files.preview = None;
-        self.files.document = None;
-        self.files.error = None;
-        self.files.pending = None;
-        cx.notify();
-    }
-
-    fn read_files(&mut self, relative: PathBuf, preview: bool, cx: &mut Context<Self>) {
+    fn read_files(&mut self, relative: PathBuf, cx: &mut Context<Self>) {
         let (Some(project), Some(root)) =
             (self.project_id(), self.project_dir().map(Path::to_owned))
         else {
@@ -478,18 +404,15 @@ impl Workspace {
                 while let Ok(job) = receiver.recv().await {
                     let result = cx
                         .background_spawn(async move {
-                            let content = if job.preview {
-                                read_text(&job.root, &job.relative).map(Content::Text)
-                            } else {
+                            let content =
                                 read_branch(&job.root, &job.relative).map(|(leaf, listing)| {
                                     let rules = job
                                         .relative
                                         .as_os_str()
                                         .is_empty()
                                         .then(|| ignore::Rules::load(&job.root));
-                                    Content::Entries(leaf, listing, rules)
-                                })
-                            };
+                                    (leaf, listing, rules)
+                                });
                             (job, content)
                         })
                         .await;
@@ -513,7 +436,6 @@ impl Workspace {
                 project,
                 root,
                 relative,
-                preview,
             })
             .is_err()
         {
@@ -524,19 +446,13 @@ impl Workspace {
         cx.notify();
     }
 
-    fn accept_files(
-        &mut self,
-        job: Request,
-        result: Result<Content, Issue>,
-        cx: &mut Context<Self>,
-    ) {
+    fn accept_files(&mut self, job: Request, result: ListingResult, cx: &mut Context<Self>) {
         if !job.matches(self.files.serial, self.project_id(), self.project_dir()) {
             return;
         }
         self.files.pending = None;
         match result {
-            Ok(Content::Text(doc)) => self.files.document = Some(doc),
-            Ok(Content::Entries(leaf, listing, rules)) => {
+            Ok((leaf, listing, rules)) => {
                 if let Some(rules) = rules {
                     self.files.rules = rules;
                 }
@@ -564,7 +480,7 @@ impl Workspace {
                     );
                 }
             }
-            Err(e) if !job.preview && !job.relative.as_os_str().is_empty() => {
+            Err(e) if !job.relative.as_os_str().is_empty() => {
                 self.show(e.message(self), cx);
             }
             Err(e) => self.files.error = Some(e),
@@ -585,23 +501,15 @@ impl Workspace {
         self.files.focused = true;
         let entry = &self.files.tree[index];
         if !entry.folder {
-            self.open_preview(relative.to_owned(), cx);
+            self.open_document(relative.to_owned(), cx);
         } else if entry.expanded {
             self.files.serial += 1;
             self.files.pending = None;
             self.files.collapse(index);
             cx.notify();
         } else {
-            self.read_files(relative.to_owned(), false, cx);
+            self.read_files(relative.to_owned(), cx);
         }
-    }
-
-    fn copy_relative(&mut self, path: &Path, cx: &mut Context<Self>) {
-        self.copy_file_text(
-            paths::relative(path),
-            self.t("已复制相对路径", "Relative path copied"),
-            cx,
-        );
     }
 
     fn tree_row(&self, entry: &Entry, p: Theme, cx: &Context<Self>) -> Div {
@@ -697,70 +605,6 @@ impl Workspace {
             .child(item)
     }
 
-    fn preview_lines(&self, doc: &Document, p: Theme, cx: &Context<Self>) -> Div {
-        if doc.lines.is_empty() {
-            return text(self.t("空文件", "Empty file"), 13., p.muted).p(px(14.));
-        }
-        col()
-            .flex_1()
-            .min_h_0()
-            .min_w_0()
-            .bg(rgb(p.bg))
-            .child(
-                uniform_list(
-                    "file-preview",
-                    doc.lines.len(),
-                    cx.processor(move |ui, range: Range<usize>, _, _| {
-                        range
-                            .filter_map(|i| {
-                                let line = ui.files.document.as_ref()?.lines.get(i)?;
-                                Some(
-                                    row()
-                                        .h(px(22.))
-                                        .font_family(crate::platform::CODE_FONT)
-                                        .child(
-                                            text((i + 1).to_string(), 11., p.muted)
-                                                .text_right()
-                                                .w(px(46.))
-                                                .pr(px(10.))
-                                                .flex_none(),
-                                        )
-                                        .child(
-                                            text(line, 13., p.text)
-                                                .whitespace_nowrap()
-                                                .flex_none()
-                                                .pr(px(16.)),
-                                        ),
-                                )
-                            })
-                            .collect()
-                    }),
-                )
-                .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
-                .with_width_from_item(doc.widest)
-                .track_scroll(&self.files.text_scroll)
-                .size_full(),
-            )
-            .child(
-                row()
-                    .h(px(29.))
-                    .px(px(12.))
-                    .bg(rgb(p.rail))
-                    .flex_none()
-                    .justify_between()
-                    .child(text(
-                        self.t("只读 · UTF-8", "Read only · UTF-8"),
-                        11.,
-                        p.sub,
-                    ))
-                    .child(text(
-                        format!("{} {}", doc.lines.len(), self.t("行", "lines")),
-                        11.,
-                        p.sub,
-                    )),
-            )
-    }
-
     pub(crate) fn files_panel(&self, p: Theme, cx: &Context<Self>) -> Div {
         let panel = col().flex_1().min_w_0().min_h_0().overflow_hidden();
         let Some(root) = self.project_dir() else {
@@ -770,20 +614,12 @@ impl Workspace {
                 p.muted,
             ));
         };
-        let preview = self.files.preview.clone();
-        let title = preview
-            .as_ref()
-            .map(|path| path.display().to_string())
-            .unwrap_or_else(|| {
-                root.file_name()
-                    .unwrap_or(root.as_os_str())
-                    .to_string_lossy()
-                    .into_owned()
-            });
-        let target = preview
-            .as_ref()
-            .map(|file| root.join(file))
-            .unwrap_or_else(|| root.to_owned());
+        let title = root
+            .file_name()
+            .unwrap_or(root.as_os_str())
+            .to_string_lossy()
+            .into_owned();
+        let target = root.to_owned();
         let selected = self
             .files
             .marked
@@ -792,23 +628,8 @@ impl Workspace {
         let folder = root.to_owned();
         let header = p
             .panel_header()
-            .when(preview.is_none(), |el| el.h(px(44.)))
-            .when(preview.is_some(), |d| {
-                d.child(
-                    p.icon_button("file-back", BACK)
-                        .tooltip(p.tip(self.t("返回文件树", "Back to files")))
-                        .on_click(cx.listener(|ui, _, _, cx| ui.back_to_files(cx))),
-                )
-            })
-            .when(preview.is_none(), |d| {
-                d.child(
-                    row()
-                        .w(px(25.))
-                        .justify_center()
-                        .flex_none()
-                        .child(p.symbol(symbols::FILES, 16.)),
-                )
-            })
+            .h(px(44.))
+            .child(row().flex_none().child(p.symbol(symbols::FILES, 16.)))
             .child(
                 col()
                     .id("file-target")
@@ -816,106 +637,53 @@ impl Workspace {
                     .min_w_0()
                     .child(
                         text(
-                            if preview.is_some() {
-                                &title
-                            } else {
-                                self.project()
-                                    .map_or(title.as_str(), |project| &project.name)
-                            },
+                            self.project()
+                                .map_or(title.as_str(), |project| &project.name),
                             12.,
                             p.text,
                         )
                         .font_weight(FontWeight::SEMIBOLD)
                         .truncate(),
                     )
-                    .when(preview.is_none(), |el| {
-                        el.cursor_pointer()
-                            .on_click(cx.listener(move |_, event: &gpui::ClickEvent, _, cx| {
-                                if event.click_count() == 2 {
-                                    cx.open_with_system(&folder);
-                                }
-                            }))
-                            .child(
-                                row()
-                                    .gap(px(5.))
-                                    .min_w_0()
-                                    .child(text(&title, 10., p.muted).min_w_0().truncate())
-                                    .when(selected > 0, |r| {
-                                        r.child(
-                                            text(
-                                                if matches!(
-                                                    self.lang(),
-                                                    crate::model::Language::Chinese
-                                                ) {
-                                                    format!("已选中 {selected} 项")
-                                                } else {
-                                                    format!("{selected} selected")
-                                                },
-                                                10.,
-                                                p.sub,
-                                            )
-                                            .flex_none(),
-                                        )
-                                    }),
-                            )
-                    })
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |_, event: &gpui::ClickEvent, _, cx| {
+                        if event.click_count() == 2 {
+                            cx.open_with_system(&folder);
+                        }
+                    }))
+                    .child(
+                        row()
+                            .gap(px(5.))
+                            .min_w_0()
+                            .child(text(&title, 10., p.muted).min_w_0().truncate())
+                            .when(selected > 0, |r| {
+                                r.child(
+                                    text(
+                                        if matches!(self.lang(), crate::model::Language::Chinese) {
+                                            format!("已选中 {selected} 项")
+                                        } else {
+                                            format!("{selected} selected")
+                                        },
+                                        10.,
+                                        p.sub,
+                                    )
+                                    .flex_none(),
+                                )
+                            }),
+                    )
                     .tooltip(p.tip(target.display().to_string())),
             )
-            .when(preview.is_none(), |d| {
-                d.child(self.file_search_button(p, cx))
-            })
-            .when_some(preview, |d, path| {
-                d.child(
-                    p.icon_button("file-copy", COPY)
-                        .tooltip(p.tip(self.t("复制相对路径", "Copy relative path")))
-                        .on_click(cx.listener(move |ui, _, _, cx| ui.copy_relative(&path, cx))),
-                )
-            })
-            .when(
-                self.files.document.is_some() && self.files.active_draft.is_none(),
-                |el| {
-                    el.child(
-                        p.icon_button("edit-file-text", PEN)
-                            .tooltip(p.tip(if cfg!(target_os = "macos") {
-                                self.t("编辑文件  Cmd+E", "Edit file  Cmd+E")
-                            } else {
-                                self.t("编辑文件  Ctrl+E", "Edit file  Ctrl+E")
-                            }))
-                            .on_click(cx.listener(|ui, _, window, cx| {
-                                window.focus(&ui.focus, cx);
-                                ui.edit_file_text(cx);
-                            })),
-                    )
-                },
-            )
-            .when(self.files.document.is_some(), |d| {
-                d.child(
-                    p.icon_button("file-reveal", FOLDER)
-                        .tooltip(p.tip(if cfg!(target_os = "macos") {
-                            self.t("在访达中显示", "Show in Finder")
-                        } else {
-                            self.t("在资源管理器中显示", "Show in Explorer")
+            .child(self.file_search_button(p, cx))
+            .child(
+                p.icon_button("file-reload", REFRESH)
+                    .size(px(24.))
+                    .tooltip(p.tip(self.t("刷新", "Refresh")))
+                    .when(!self.files.writing, |button| {
+                        button.on_click(cx.listener(|ui, _, _, cx| {
+                            ui.load_git(cx);
+                            ui.load_files(cx);
                         }))
-                        .on_click(cx.listener(move |_, _, _, cx| cx.reveal_path(&target))),
-                )
-            })
-            .when(
-                !self.files.writing && self.files.active_draft.is_none(),
-                |d| {
-                    d.child(
-                        p.icon_button("file-reload", REFRESH)
-                            .size(px(24.))
-                            .tooltip(p.tip(self.t("刷新", "Refresh")))
-                            .on_click(cx.listener(|ui, _, _, cx| {
-                                ui.load_git(cx);
-                                if let Some(path) = ui.files.preview.clone() {
-                                    ui.open_preview(path, cx);
-                                } else {
-                                    ui.load_files(cx);
-                                }
-                            })),
-                    )
-                },
+                    }),
             )
             .child(
                 p.icon_button("file-panel-close", crate::style::CROSS)
@@ -927,77 +695,64 @@ impl Workspace {
                     }))
                     .on_click(cx.listener(|ui, _, _, cx| ui.close_file_tree(cx))),
             );
-        let panel = panel.child(header);
-        if let Some(draft) = self.files.current_draft() {
-            return panel.child(self.text_editor_panel(draft, p, cx));
+        let mut panel = panel.child(header);
+        if self.files.writing {
+            panel = panel.child(text(self.t("正在处理文件…", "Working…"), 11., p.sub).px(px(8.)));
+        } else if let Some(clip) = self
+            .files
+            .clipboard
+            .as_ref()
+            .filter(|c| c.source.current(self))
+        {
+            let label = if clip.cut {
+                self.t("移动", "Move")
+            } else {
+                self.t("复制", "Copy")
+            };
+            panel = panel.child(
+                text(format!("{label} · {}", clip.source.paths.len()), 11., p.sub).px(px(8.)),
+            );
         }
-        let mut panel = panel;
-        if self.files.preview.is_none() {
-            if self.files.writing {
-                panel =
-                    panel.child(text(self.t("正在处理文件…", "Working…"), 11., p.sub).px(px(8.)));
-            } else if let Some(clip) = self
-                .files
-                .clipboard
-                .as_ref()
-                .filter(|c| c.source.current(self))
-            {
-                let label = if clip.cut {
-                    self.t("移动", "Move")
-                } else {
-                    self.t("复制", "Copy")
-                };
-                panel = panel.child(
-                    text(format!("{label} · {}", clip.source.paths.len()), 11., p.sub).px(px(8.)),
-                );
+        if let Some(edit) = &self.files.editor {
+            if matches!(edit.action, Action::Search) {
+                return panel
+                    .child(self.file_search(edit, p, cx))
+                    .child(self.file_results(edit, p, cx));
             }
-            panel = panel.children(self.draft_link(p, cx));
-            if let Some(edit) = &self.files.editor {
-                if matches!(edit.action, Action::Search) {
-                    return panel
-                        .child(self.file_search(edit, p, cx))
-                        .child(self.file_results(edit, p, cx));
-                }
-                if matches!(edit.action, Action::Rename(_))
-                    && let Some(issue) = edit.error
-                {
-                    panel = panel.child(text(issue.message(self), 12., p.red).px(px(8.)));
-                }
+            if matches!(edit.action, Action::Rename(_))
+                && let Some(issue) = edit.error
+            {
+                panel = panel.child(text(issue.message(self), 12., p.red).px(px(8.)));
             }
         }
         if let Some(e) = self.files.error {
             return panel.child(p.panel_message(FILE, e.message(self), p.red));
         }
-        if let Some(doc) = self.files.document.as_ref() {
-            return panel.child(self.preview_lines(doc, p, cx));
-        }
         let tree = col()
             .flex_1()
             .min_h_0()
-            .when(self.files.preview.is_none(), |tree| {
-                tree.on_mouse_down(
-                    gpui::MouseButton::Left,
-                    cx.listener(|ui, _, window, cx| {
-                        if !ui.files.writing && !ui.files.naming() {
-                            window.focus(&ui.focus, cx);
-                            ui.reset_input();
-                            ui.files.selected = None;
-                            ui.files.marked.clear();
-                            ui.files.focused = true;
-                            cx.notify();
-                        }
-                    }),
-                )
-                .on_mouse_down(
-                    gpui::MouseButton::Right,
-                    cx.listener(|ui, e: &gpui::MouseDownEvent, w, cx| {
-                        cx.stop_propagation();
-                        w.focus(&ui.focus, cx);
-                        ui.open_file_menu(None, true, e.position, cx);
-                    }),
-                )
-            });
-        if self.files.tree.is_empty() || self.files.preview.is_some() {
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|ui, _, window, cx| {
+                    if !ui.files.writing && !ui.files.naming() {
+                        window.focus(&ui.focus, cx);
+                        ui.reset_input();
+                        ui.files.selected = None;
+                        ui.files.marked.clear();
+                        ui.files.focused = true;
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(|ui, e: &gpui::MouseDownEvent, w, cx| {
+                    cx.stop_propagation();
+                    w.focus(&ui.focus, cx);
+                    ui.open_file_menu(None, true, e.position, cx);
+                }),
+            );
+        if self.files.tree.is_empty() {
             let msg = if self.files.pending.is_some() {
                 self.t("正在读取…", "Loading…")
             } else {
@@ -1128,11 +883,10 @@ mod tests {
         let input = "\u{feff}一\r\n\t二\r三";
         fs::write(dir.join(file), input).unwrap();
         let doc = read_text(dir, file).unwrap();
-        assert_eq!(doc.lines, ["一", "    二", "三"]);
-        assert_eq!(doc.widest, Some(1));
+        assert_eq!(doc.raw, input);
         assert_eq!(fs::read_to_string(dir.join(file)).unwrap(), input);
         fs::write(dir.join(file), "").unwrap();
-        assert!(read_text(dir, file).unwrap().lines.is_empty());
+        assert!(read_text(dir, file).unwrap().raw.is_empty());
     }
 
     #[test]
@@ -1159,7 +913,6 @@ mod tests {
             project: 4,
             root: PathBuf::from("project"),
             relative: PathBuf::from("README.md"),
-            preview: true,
         };
         let root = Some(job.root.as_path());
         assert!(job.matches(3, Some(4), root));

@@ -171,7 +171,7 @@ impl Workspace {
             return;
         };
         if change.group == Group::Untracked {
-            self.preview_file(change.path, cx);
+            self.open_document(change.path, cx);
             return;
         }
         self.git.detail = Some(Detail {
@@ -283,7 +283,7 @@ impl Workspace {
                                 if Arc::ptr_eq(&ui.git.cancel, &request)
                                     && let Some(detail) = &ui.git.detail
                                 {
-                                    ui.preview_file(detail.change.path.clone(), cx);
+                                    ui.open_document(detail.change.path.clone(), cx);
                                 }
                             })),
                     )

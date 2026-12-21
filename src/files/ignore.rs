@@ -100,7 +100,7 @@ impl Rules {
         // 使用文件预览的路径检查和读取上限，不让匹配库自行扫描父目录或全局配置。
         match read_text(root, Path::new(".gitignore")) {
             Ok(document) => {
-                for line in document.source.raw.trim_start_matches('\u{feff}').lines() {
+                for line in document.raw.trim_start_matches('\u{feff}').lines() {
                     let _ = builder.add_line(None, line);
                 }
             }

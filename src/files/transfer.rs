@@ -453,7 +453,7 @@ mod tests {
         fs::create_dir(root.join(dest))?;
         transfer(root, &[path.into()], dest, false).unwrap();
         let copy = dest.join(path);
-        let snapshot = super::super::read_text(root, &copy).unwrap().source;
+        let snapshot = super::super::read_text(root, &copy).unwrap();
         snapshot.save(root, &copy, "#!/bin/sh\nexit 0\n").unwrap();
         assert_eq!(
             fs::metadata(root.join(&copy))?.permissions().mode() & 0o777,

@@ -265,13 +265,16 @@ impl Workspace {
             .tree_edit
             .as_ref()
             .is_some_and(|edit| edit.tab.is_some());
-        let show_tabs = self.tabs.iter().any(|t| !t.parked)
+        let show_tabs = (self.has_file_tabs() || self.tabs.iter().any(|t| !t.parked))
             && (!placement.tabs_hidden || self.find.is_some() || renaming);
         let desk = col()
             .flex_1()
             .min_h_0()
             .when(placement.tabs_bottom, |el| el.flex_col_reverse())
             .when(show_tabs, |el| el.child(self.tabs_bar(hidden, width, cx)));
+        if let Some(pane) = self.file_pane(p, cx) {
+            return desk.child(pane);
+        }
         let Some(layout) = self.current().filter(|l| l.left.is_some()) else {
             let welcome = self.welcome(p, hidden, cx);
             let terminal = self.terminal_theme();
@@ -435,6 +438,11 @@ impl Workspace {
                 self.t("删除历史会话","Delete session"),
                 body.clone(),
                 self.t("删除","Delete"),
+            ),
+            Confirm::CloseDocuments(request) => (
+                self.t("放弃未保存的修改？","Discard unsaved changes?"),
+                request.description(self),
+                self.t("放弃并关闭","Discard and close"),
             ),
             Confirm::Trash(selection) if cfg!(target_os = "macos") => (
                 self.t("移到废纸篓？","Move to Trash?"),
@@ -891,6 +899,8 @@ impl Render for Workspace {
                     el.child(self.layout_menu(cursor, p, window, cx))
                 } else if let Some(tab) = &menu.tab {
                     el.child(self.tab_menu(tab, menu.position, p, window.viewport_size(), cx))
+                } else if let Some(documents) = &menu.documents {
+                    el.child(self.document_menu(documents, menu.position, p, cx))
                 } else if let Some(files) = &menu.files {
                     el.child(self.file_menu(files, menu.position, p, window.viewport_size(), cx))
                 } else {

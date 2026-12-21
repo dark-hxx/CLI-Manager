@@ -139,7 +139,7 @@ impl Workspace {
                 .into_any_element();
         }
         let title = self.tab_title(tab);
-        let active = self.current().and_then(|l| l.focus) == Some(id);
+        let active = !self.file_pane_visible() && self.current().and_then(|l| l.focus) == Some(id);
         let (fill, border, hover) = tab_colors(p, active);
         let bg = p.bg;
         let fg = p.text;
@@ -307,12 +307,9 @@ impl Workspace {
         let overflow = self.tab_overflow;
         let workspace = cx.weak_entity();
         let scroll = self.tab_scroll.clone();
-        let last_index = self
-            .tabs
-            .iter()
-            .filter(|tab| !tab.parked)
-            .count()
-            .saturating_sub(1);
+        let last_index = (self.tabs.iter().filter(|tab| !tab.parked).count()
+            + usize::from(self.has_file_tabs()))
+        .saturating_sub(1);
         let bar = row()
             .id("tabs")
             .h_full()
@@ -356,7 +353,8 @@ impl Workspace {
                     .iter()
                     .filter(|t| !t.parked)
                     .map(|t| self.tab_chip(t, p, cx)),
-            );
+            )
+            .children(self.file_session_tab(p, cx));
         let page = |back: bool, enabled: bool| {
             let (id, glyph, tip) = if back {
                 (
