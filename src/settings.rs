@@ -136,6 +136,7 @@ impl Workspace {
     pub(crate) fn refresh_settings_section(&mut self, cx: &mut Context<Self>) {
         match self.section {
             Section::Sessions => {
+                self.prefs.session_sources.adopt_defaults();
                 self.reset_naming_panel();
                 if crate::session_history::ARCHIVE_AVAILABLE {
                     self.refresh_history_backups(cx);

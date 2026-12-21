@@ -177,6 +177,28 @@ fn detect(tool: Tool, home: Option<&Path>) -> Result<PathBuf, Issue> {
     validate(tool, path.to_str().ok_or(Issue::Missing)?, home).map_err(|_| Issue::Missing)
 }
 
+impl Sources {
+    // 打开工作区或历史页时，自动采用尚未由用户决定的本机默认 Codex / Claude 目录。
+    // 仅探测标准位置，不采用手选 CLI Home；用户保存、停用或清除后不再覆盖。
+    pub(crate) fn adopt_defaults(&mut self) -> bool {
+        self.adopt_defaults_with(None)
+    }
+
+    fn adopt_defaults_with(&mut self, home: Option<&Path>) -> bool {
+        let mut changed = false;
+        for tool in ORDER {
+            if !self.can_adopt(tool) {
+                continue;
+            }
+            let Ok(path) = detect(tool, home) else {
+                continue;
+            };
+            changed |= self.adopt(tool, path);
+        }
+        changed
+    }
+}
+
 fn saved(sources: &Sources, slot: usize) -> &str {
     if let Some(kind) = extra(slot) {
         return sources
@@ -765,8 +787,8 @@ impl Workspace {
                     .on_click(cx.listener(|ui, _, _, cx| ui.open_sessions(None, cx))),
             );
         let hint = self.t(
-            "Claude Code 和 Codex 的配置目录与 Hook 同步，不改变启动 Home。其他来源只读。检测只填入候选位置，保存后生效。",
-            "Claude Code and Codex share config folders with Hooks without changing launch Home. Other sources are read-only. Save to enable detected locations.",
+            "Claude Code 和 Codex 的配置目录与 Hook 同步，不改变启动 Home；本机默认历史目录会自动启用，停用或清除后不再自动恢复。其他来源只读，检测或手动选择后保存生效。",
+            "Claude Code and Codex share config folders with Hooks without changing launch Home. Existing default local history folders are enabled automatically; disabled or cleared sources stay off. Other sources are read-only; detect or choose a location and save to enable it.",
         );
         let body = col()
             .id("history-settings")
@@ -817,6 +839,52 @@ mod tests {
     use super::*;
     use crate::model::Settings;
     use std::fs;
+
+    #[test]
+    fn adopts_default_sources_once_without_overriding_explicit_choices() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let home = temp.path().join("home");
+        let codex = home.join(".codex/sessions");
+        let claude = home.join(".claude/projects");
+        let mut sources = Sources::default();
+
+        assert!(!sources.adopt_defaults_with(Some(&home)));
+        assert!(sources.empty());
+
+        fs::create_dir_all(&codex)?;
+        assert!(sources.adopt_defaults_with(Some(&home)));
+        assert_eq!(sources.get(Tool::Codex), Some(codex.as_path()));
+        assert_eq!(sources.get(Tool::Claude), None);
+
+        fs::create_dir_all(&claude)?;
+        assert!(sources.adopt_defaults_with(Some(&home)));
+        assert_eq!(sources.get(Tool::Claude), Some(claude.as_path()));
+        assert!(!sources.adopt_defaults_with(Some(&home)));
+
+        sources.disable(Tool::Codex);
+        assert_eq!(sources.get(Tool::Codex), None);
+        assert_eq!(sources.configured(Tool::Codex), Some(codex.as_path()));
+        let mut restarted: Sources = serde_json::from_slice(&serde_json::to_vec(&sources)?)?;
+        assert!(!restarted.adopt_defaults_with(Some(&home)));
+        assert_eq!(restarted.get(Tool::Codex), None);
+        assert_eq!(restarted.configured(Tool::Codex), Some(codex.as_path()));
+        assert_eq!(restarted.get(Tool::Claude), Some(claude.as_path()));
+
+        restarted.set(Tool::Claude, None);
+        let mut restarted: Sources = serde_json::from_slice(&serde_json::to_vec(&restarted)?)?;
+        assert!(!restarted.adopt_defaults_with(Some(&home)));
+        assert!(restarted.empty());
+        assert_eq!(restarted.configured(Tool::Claude), None);
+
+        let custom = home.join("custom-codex");
+        fs::create_dir_all(&custom)?;
+        let mut manual = Sources::default();
+        manual.set(Tool::Codex, Some(custom.clone()));
+        assert!(manual.adopt_defaults_with(Some(&home)));
+        assert_eq!(manual.get(Tool::Codex), Some(custom.as_path()));
+        assert_eq!(manual.get(Tool::Claude), Some(claude.as_path()));
+        Ok(())
+    }
 
     #[test]
     fn detection_only_fills_a_draft_and_config_roots_map_to_history() -> anyhow::Result<()> {

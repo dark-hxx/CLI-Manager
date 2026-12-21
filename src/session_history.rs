@@ -178,6 +178,7 @@ impl Workspace {
     }
 
     pub fn open_sessions(&mut self, project: Option<u64>, cx: &mut Context<Self>) {
+        self.prefs.session_sources.adopt_defaults();
         self.navigate(Page::Sessions, cx);
         self.sessions.project = project;
         self.sessions.scoped = project.is_some();

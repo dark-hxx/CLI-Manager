@@ -297,11 +297,12 @@ impl Workspace {
             let prefs = Settings::load(&path)?;
             Ok((path, prefs, lock))
         });
-        let (prefs, writer, storage_error) = match loaded {
+        let (mut prefs, writer, storage_error) = match loaded {
             Ok((path, prefs, Ok(lock))) => (prefs, Some(Writer::new(path, lock, cx)), None),
             Ok((_, prefs, Err(e))) => (prefs, None, Some(format!("workspace.lock: {e}"))),
             Err(e) => (Settings::default(), None, Some(e.to_string())),
         };
+        prefs.session_sources.adopt_defaults();
         let mut ui = Self {
             saving_tabs: false,
             reopening: None,
