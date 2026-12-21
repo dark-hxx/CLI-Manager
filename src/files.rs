@@ -20,8 +20,11 @@ mod markdown_blocks;
 mod overview;
 mod pane;
 mod picture;
+mod residency;
 mod search;
+mod sync;
 mod tab_menu;
+mod watch;
 pub(crate) use tab_menu::{CloseDocuments, DocumentMenu};
 mod syntax;
 pub(crate) use syntax::code_text;
@@ -174,6 +177,12 @@ pub(crate) fn is_link(meta: &fs::Metadata) -> bool {
 
 // Git 变更项也可直接请求预览，不能假定相对路径来自已经枚举的目录。
 fn resolve(root: &Path, relative: &Path) -> Result<PathBuf, Issue> {
+    resolve_existing(root, relative)?.ok_or(Issue::Unavailable)
+}
+
+// A missing component is not equivalent to a permission error or a rejected link.
+// Only a confirmed deletion may close a clean tab during a background refresh.
+fn resolve_existing(root: &Path, relative: &Path) -> Result<Option<PathBuf>, Issue> {
     let root = operations::checked_root(root)?;
     let mut target = root.clone();
     for component in relative.components() {
@@ -184,8 +193,11 @@ fn resolve(root: &Path, relative: &Path) -> Result<PathBuf, Issue> {
             return Err(Issue::Outside);
         }
         target.push(name);
-        if is_link(&target.symlink_metadata()?) {
-            return Err(Issue::Outside);
+        match target.symlink_metadata() {
+            Ok(meta) if is_link(&meta) => return Err(Issue::Outside),
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
         }
     }
     let path = target.canonicalize()?;
@@ -197,9 +209,10 @@ fn resolve(root: &Path, relative: &Path) -> Result<PathBuf, Issue> {
     {
         return Err(Issue::Outside);
     }
-    Ok(path)
+    Ok(Some(path))
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
 struct Entry {
     relative: PathBuf,
     name: String,
@@ -292,6 +305,7 @@ type ListingResult = Result<(PathBuf, Listing, Option<ignore::Rules>), Issue>;
 #[derive(Default)]
 pub(crate) struct Files {
     pub(crate) sidebar: bool,
+    monitor: watch::Monitor,
     zoom: Option<u8>,
     drafts: std::collections::BTreeMap<editor::Key, pane::Document>,
     preview: Option<markdown::Preview>,
@@ -332,6 +346,7 @@ impl Files {
     fn reset(&mut self, project: Option<u64>) {
         *self = Self {
             sidebar: self.sidebar,
+            monitor: std::mem::take(&mut self.monitor),
             zoom: self.zoom,
             preview: self.preview.take().filter(|_| {
                 self.active_draft
@@ -359,6 +374,7 @@ impl Files {
             sender: self.sender.take(),
             ..Self::default()
         };
+        self.reclaim_documents();
     }
 
     fn collapse(&mut self, index: usize) {
@@ -579,14 +595,17 @@ impl Workspace {
         let rename = self.inline_rename(&path, p, cx);
         let renaming = rename.is_some();
         let depth = entry.depth;
-        let mark = self.git.mark(&path);
+        let mark = if self.files.unsaved_below(&path) {
+            Some("*")
+        } else {
+            self.git.mark(&path)
+        };
         let selected =
             self.files.selected.as_ref() == Some(&path) || self.files.marked.contains(&path);
         let context = path.clone();
         let pressed = path.clone();
         let folder = entry.folder;
         let dim = self.dim_entry(entry);
-        let unsaved = self.files.unsaved_below(&path);
         let pending = self.files.pending.as_ref() == Some(&path);
         let item = row()
             .id(format!("tree:{:?}:{}", self.files.project, path.display()))
@@ -642,7 +661,6 @@ impl Workspace {
                 d.child(icon(arrow, 12., p.muted))
             }))
             .child(icons::entry_icon(entry))
-            .when(unsaved, |el| el.child(crate::style::dot(p.accent)))
             .when(!renaming, |el| {
                 el.child(
                     text(
@@ -768,8 +786,7 @@ impl Workspace {
                     .tooltip(p.tip(self.t("刷新", "Refresh")))
                     .when(!self.files.writing, |button| {
                         button.on_click(cx.listener(|ui, _, _, cx| {
-                            ui.load_git(cx);
-                            ui.load_files(cx);
+                            ui.refresh_files_now(cx);
                         }))
                     }),
             )

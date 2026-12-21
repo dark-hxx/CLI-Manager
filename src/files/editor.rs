@@ -12,6 +12,7 @@ pub(super) struct Key {
 pub(super) struct Draft {
     pub(super) layout: layout::Layout,
     pub(super) preferred_column: Option<usize>,
+    pub(super) restore_top: Option<usize>,
     pub(super) search: search::Search,
     pub(super) buffer: Buffer,
     pub(super) error: Option<Issue>,
@@ -170,17 +171,12 @@ impl Workspace {
                 let visible = ui.file_pane_visible()
                     && ui.files.active_draft.as_ref() == Some(&key)
                     && ui.text_file_key(&key.path).as_ref() == Some(&key);
-                let Some(d) = ui
-                    .files
-                    .drafts
-                    .get_mut(&key)
-                    .and_then(pane::Document::draft_mut)
-                else {
+                let Some(document) = ui.files.drafts.get_mut(&key) else {
                     return;
                 };
-                if !d.saving {
+                let Some(d) = document.draft_mut().filter(|d| d.saving) else {
                     return;
-                }
+                };
                 d.saving = false;
                 match result {
                     Err(issue) => {
@@ -190,18 +186,18 @@ impl Workspace {
                         }
                     }
                     Ok(saved) => {
+                        let stamp = saved.stamp;
                         d.buffer.original = saved;
-                        if ui.project_id() == Some(key.project)
-                            && !ui.git.reviewing()
-                            && !ui.git.log_open()
-                        {
-                            ui.load_git(cx);
+                        document.stamp = Some(stamp);
+                        if ui.text_file_key(&key.path).as_ref() == Some(&key) {
+                            ui.refresh_file_git(cx);
                         }
                         if visible {
                             ui.show(ui.t("文件已保存", "File saved"), cx);
                         }
                     }
                 }
+                ui.files.reclaim_documents();
                 cx.notify();
             });
         })

@@ -14,6 +14,7 @@ anyhow = "1"
 async-channel = "2"
 dirs = "6"
 ignore = "0.4"
+notify = "6.1.1"
 uuid = { version = "1", features = ["v4"] }
 gpui = { version = "=0.3.0", default-features = false, features = ["windows-manifest"] }
 gpui_platform = { version = "=0.3.0", default-features = false }

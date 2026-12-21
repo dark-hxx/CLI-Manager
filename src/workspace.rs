@@ -338,6 +338,7 @@ impl Workspace {
         #[cfg(target_os = "macos")]
         crate::platform::notifications::attach(window.window_handle(), cx);
         ui.refresh_hook_status(cx);
+        ui.observe_project_files(window, cx);
         ui.start_stats(window, cx);
         ui.start_daily_usage(window, cx);
         ui.start_linked_estimates(window, cx);
@@ -440,14 +441,14 @@ impl Workspace {
             && self.prefs.panel != Some(Panel::Files)
         {
             self.load_files(cx);
-            self.load_git(cx);
+            self.refresh_file_git(cx);
             return;
         }
         self.files.sidebar = false;
         match self.prefs.panel {
             Some(Panel::Files) => {
                 self.load_files(cx);
-                self.load_git(cx);
+                self.refresh_file_git(cx);
             }
             Some(Panel::Git) => self.load_git(cx),
             Some(Panel::Providers | Panel::Stats) | None => self.git = Default::default(),

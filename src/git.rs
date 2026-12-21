@@ -37,6 +37,9 @@ pub(crate) struct GitPanel {
     owner: Option<(u64, PathBuf)>,
     folder_marks: HashMap<PathBuf, &'static str>,
     detail: Option<Detail>,
+    // Status reads must not share cancellation with a diff, index edit or commit.
+    scan: Option<Arc<AtomicBool>>,
+    rescan: bool,
     cancel: Arc<AtomicBool>,
     changes: changes::ChangeList,
     edit: Option<reader::IndexEdit>,
@@ -44,6 +47,19 @@ pub(crate) struct GitPanel {
     updating: bool,
     history: Option<history::Log>,
     diff_scroll: UniformListScrollHandle,
+}
+
+// FileExplorerSidebar's priority, using Git's porcelain symbols (U = conflict).
+fn priority(mark: &str) -> u8 {
+    match mark {
+        "U" => 6,
+        "D" => 5,
+        "M" => 4,
+        "T" => 3,
+        "A" => 2,
+        "?" => 1,
+        _ => 0,
+    }
 }
 
 // 与变更树一样限制聚合深度，避免极深路径生成无界的前缀副本。
@@ -57,12 +73,8 @@ fn folder_marks(snapshot: &Snapshot) -> HashMap<PathBuf, &'static str> {
         for part in parent.components().take(24) {
             prefix.push(part);
             let current = folders.entry(prefix.clone()).or_insert(mark);
-            if *current != mark {
-                *current = if *current == "U" || mark == "U" {
-                    "U"
-                } else {
-                    "M"
-                };
+            if priority(mark) > priority(current) {
+                *current = mark;
             }
         }
     }
@@ -71,16 +83,24 @@ fn folder_marks(snapshot: &Snapshot) -> HashMap<PathBuf, &'static str> {
 
 impl Drop for GitPanel {
     fn drop(&mut self) {
+        if let Some(scan) = &self.scan {
+            scan.store(true, Ordering::Relaxed);
+        }
         self.cancel.store(true, Ordering::Relaxed);
     }
 }
 
 impl GitPanel {
     fn file_change(&self, path: &Path) -> Option<&Change> {
-        self.status()?.items.iter().find_map(|item| match item {
-            reader::Item::File(c) if c.path == path && c.group != Group::Untracked => Some(c),
-            _ => None,
-        })
+        // The file tree reflects the working file when it also has staged changes.
+        self.status()?
+            .items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                reader::Item::File(c) if c.path == path && c.group != Group::Untracked => Some(c),
+                _ => None,
+            })
     }
     pub(crate) fn can_diff(&self, path: &Path) -> bool {
         self.file_change(path).is_some()
@@ -98,6 +118,54 @@ impl GitPanel {
 
     fn status(&self) -> Option<&Snapshot> {
         self.snapshot.as_ref()?.as_ref().ok()
+    }
+
+    fn start_scan(&mut self) -> Option<Arc<AtomicBool>> {
+        if self.scan.is_some() {
+            self.rescan = true;
+            return None;
+        }
+        let token = Arc::default();
+        self.scan = Some(Arc::clone(&token));
+        Some(token)
+    }
+
+    fn finish_scan(&mut self, token: &Arc<AtomicBool>) -> Option<bool> {
+        if !self
+            .scan
+            .as_ref()
+            .is_some_and(|scan| Arc::ptr_eq(scan, token))
+        {
+            return None;
+        }
+        self.scan = None;
+        Some(std::mem::take(&mut self.rescan))
+    }
+
+    fn accept_status(
+        &mut self,
+        result: Result<Snapshot, Fault>,
+        folders: HashMap<PathBuf, &'static str>,
+    ) -> bool {
+        let changed = match (&self.snapshot, &result) {
+            (Some(Ok(old)), Ok(new)) => {
+                old.items != new.items
+                    || old.branch != new.branch
+                    || old.initial != new.initial
+                    || old.clipped != new.clipped
+            }
+            (Some(Err(old)), Err(new)) => old != new,
+            _ => true,
+        };
+        if changed {
+            if let Ok(status) = &result {
+                self.changes.rebuild(status);
+            }
+            self.folder_marks = folders;
+        }
+        // Even with identical badges, the index checks need fresh object IDs and time.
+        self.snapshot = Some(result);
+        changed
     }
 
     fn patch(&self) -> Option<&Patch> {
@@ -130,11 +198,42 @@ impl Workspace {
     pub(crate) fn load_git(&mut self, cx: &mut Context<Self>) {
         self.git = GitPanel::default();
         cx.notify();
-        let (Some(owner), Some(root)) = (self.project_id(), self.project_dir().map(Path::to_owned))
-        else {
-            return;
+        self.refresh_file_git(cx);
+    }
+
+    /// Keep the current panel while refreshing its backing status. Coalesce bursts
+    /// to one trailing read, without cancelling an existing user interaction.
+    pub(crate) fn refresh_file_git(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(project) = self.project() else {
+            return true;
         };
-        let cancel = self.git.cancel.clone();
+        if project.ssh.is_some() {
+            if self.git.owner.is_some() || self.git.snapshot.is_none() {
+                self.git = GitPanel::default();
+                self.git.snapshot = Some(Err(Fault::InvalidPath));
+                cx.notify();
+            }
+            return true;
+        }
+        let (owner, root) = (project.id, project.path.clone());
+        if self
+            .git
+            .owner
+            .as_ref()
+            .is_none_or(|(id, path)| *id != owner || *path != root)
+        {
+            if self.git.owner.is_some() || self.git.snapshot.is_some() {
+                self.git = GitPanel::default();
+            }
+            self.git.owner = Some((owner, root.clone()));
+            cx.notify();
+        }
+        if self.git.updating {
+            return false;
+        }
+        let Some(cancel) = self.git.start_scan() else {
+            return true;
+        };
         let task = cx.background_spawn(async move {
             let result = reader::scan(&root, &cancel);
             let folders = result.as_ref().map(folder_marks).unwrap_or_default();
@@ -143,26 +242,34 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let (root, cancel, result, folders) = task.await;
             let _ = this.update(cx, |ui, cx| {
-                if Arc::ptr_eq(&ui.git.cancel, &cancel)
-                    && ui.project_id() == Some(owner)
-                    && ui.project_dir() == Some(root.as_path())
+                let Some(again) = ui.git.finish_scan(&cancel) else {
+                    return;
+                };
+                if ui.project_id() != Some(owner)
+                    || ui.project_dir() != Some(root.as_path())
+                    || ui.git.updating
                 {
-                    if let Ok(status) = &result
-                        && !matches!(status.branch.as_str(), "" | "(detached)")
-                    {
-                        ui.branch = Some(status.branch.clone());
-                    }
-                    if let Ok(status) = &result {
-                        ui.git.changes.rebuild(status);
-                    }
-                    ui.git.folder_marks = folders;
-                    ui.git.owner = Some((owner, root));
-                    ui.git.snapshot = Some(result);
+                    return;
+                }
+                let branch = match &result {
+                    Ok(status) => status.branch_label(),
+                    Err(Fault::NoRepository) => None,
+                    Err(_) => ui.branch.as_deref(),
+                };
+                let renamed = ui.branch.as_deref() != branch;
+                if renamed {
+                    ui.branch = branch.map(str::to_owned);
+                }
+                if ui.git.accept_status(result, folders) || renamed {
                     cx.notify();
+                }
+                if again {
+                    ui.refresh_file_git(cx);
                 }
             });
         })
         .detach();
+        true
     }
 
     fn view_change(&mut self, change: Change, cx: &mut Context<Self>) {
@@ -386,7 +493,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn folder_badges_keep_uniform_marks_and_raise_conflicts_over_mixed_changes() {
+    fn folder_badges_prioritize_conflicts_then_deletions_edits_and_additions() {
         let mut data = Snapshot::default();
         for (name, mark) in [
             ("src/lib/a.rs", "?"),
@@ -395,15 +502,85 @@ mod tests {
             ("docs/zh/README.md", "U"),
             ("docs/notes.md", "D"),
             ("docs/readme.md", "M"),
+            ("app/bin/out", "D"),
+            ("app/bin/new", "?"),
+            ("app/bin/main", "M"),
+            ("app/src/lib", "M"),
+            ("app/src/extra", "A"),
         ] {
             data.marks.insert(name.into(), mark);
         }
         let folders = folder_marks(&data);
         assert_eq!(folders[Path::new("src/lib")], "?");
-        assert_eq!(folders[Path::new("src")], "M");
+        assert_eq!(folders[Path::new("src")], "A");
         assert_eq!(folders[Path::new("docs")], "U");
         assert_eq!(folders[Path::new("docs/zh")], "U");
-        assert_eq!(folders.len(), 4);
+        assert_eq!(folders[Path::new("app")], "D");
+        assert_eq!(folders[Path::new("app/bin")], "D");
+        assert_eq!(folders[Path::new("app/src")], "M");
+        assert_eq!(folders.len(), 7);
         assert_eq!(data.marks[Path::new("src/main.rs")], "A");
+    }
+
+    #[test]
+    fn watcher_bursts_queue_one_reread_without_cancelling_user_requests() {
+        let mut panel = GitPanel::default();
+        let first = panel.start_scan().unwrap();
+        let interaction = panel.next_request();
+        assert!(!first.load(Ordering::Relaxed));
+        for _ in 0..10 {
+            assert!(panel.start_scan().is_none());
+        }
+        assert_eq!(panel.finish_scan(&first), Some(true));
+        let second = panel.start_scan().unwrap();
+        assert_eq!(panel.finish_scan(&first), None);
+        assert_eq!(panel.finish_scan(&second), Some(false));
+        assert!(!interaction.load(Ordering::Relaxed));
+
+        let late = panel.start_scan().unwrap();
+        panel = GitPanel::default();
+        let fresh = panel.start_scan().unwrap();
+        assert!(late.load(Ordering::Relaxed));
+        assert_eq!(panel.finish_scan(&late), None);
+        assert_eq!(panel.finish_scan(&fresh), Some(false));
+    }
+
+    #[test]
+    fn status_refresh_keeps_the_open_diff_and_skips_rebuilding_unchanged_badges() {
+        let mut panel = GitPanel::default();
+        let path = Path::new("src/change");
+        let change = Change {
+            path: path.to_owned(),
+            group: Group::Working,
+            mark: "M",
+        };
+        let status = || {
+            let mut data = Snapshot::default();
+            data.marks.insert(path.to_owned(), "M");
+            for group in [Group::Staged, Group::Working] {
+                data.items.push(reader::Item::Heading(group, 1));
+                data.items.push(reader::Item::File(Change {
+                    group,
+                    ..change.clone()
+                }));
+            }
+            data
+        };
+        let data = status();
+        let folders = folder_marks(&data);
+        assert!(panel.accept_status(Ok(data), folders));
+        assert_eq!(panel.file_change(path), Some(&change));
+        assert_eq!(panel.mark(Path::new("src")), Some("M"));
+        panel.detail = Some(Detail {
+            change: change.clone(),
+            data: None,
+        });
+        assert!(!panel.accept_status(Ok(status()), HashMap::new()));
+        assert_eq!(panel.mark(Path::new("src")), Some("M"));
+        assert!(panel.accept_status(Ok(Snapshot::default()), HashMap::new()));
+        assert_eq!(panel.mark(Path::new("src")), None);
+        assert_eq!(panel.detail.as_ref().unwrap().change, change);
+        assert!(panel.accept_status(Err(Fault::NoRepository), HashMap::new()));
+        assert!(!panel.accept_status(Err(Fault::NoRepository), HashMap::new()));
     }
 }

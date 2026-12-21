@@ -322,6 +322,9 @@ impl Workspace {
                             draft.confirming = false;
                             draft.issue = Some(error);
                         }
+                        // A status notification may have arrived during the write.
+                        // Refresh the list underneath, keeping the review and message.
+                        ui.refresh_file_git(cx);
                         ui.show(ui.git_issue(error), cx);
                     }
                 }

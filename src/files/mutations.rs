@@ -98,12 +98,13 @@ impl Workspace {
         self.reset_input();
         self.files.focused = true;
         self.files.writing = true;
+        let expanded = self.files.expanded_rows();
         let task = cx.background_spawn(async move {
             let report = batch.run(&locked, owner);
             let listing = report
                 .done
                 .first()
-                .map(|item| operations::reveal(&job.root, &item.to));
+                .map(|item| sync::reveal(&job.root, &item.to, expanded));
             (job, report, listing)
         });
         cx.spawn(async move |this, cx| {
@@ -169,7 +170,7 @@ impl Workspace {
             return;
         }
         if let Some(listing) = listing {
-            self.load_git(cx);
+            self.refresh_file_git(cx);
             if let Ok(listing) = listing {
                 self.files.tree = listing.entries;
                 self.files.marked.clear();
@@ -201,7 +202,7 @@ impl Workspace {
                 .iter()
                 .any(|(_, issue)| *issue == Issue::ReplaceFailed)
         {
-            self.load_git(cx);
+            self.refresh_file_git(cx);
             self.load_files(cx);
         }
         if !done.is_empty() || !skipped.is_empty() || !failed.is_empty() {

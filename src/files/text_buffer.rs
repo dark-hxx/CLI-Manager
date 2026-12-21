@@ -5,11 +5,12 @@ use std::{io::Write, time::SystemTime};
 pub(super) struct Snapshot {
     pub raw: String,
     pub(super) codec: &'static encoding_rs::Encoding,
-    stamp: FileStamp,
+    pub(super) stamp: FileStamp,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct FileStamp {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct FileStamp {
+    len: u64,
     modified: SystemTime,
     identity: (u64, u64),
     linked: bool,
@@ -66,26 +67,31 @@ pub(super) fn open_read(path: &Path, _exclusive: bool) -> io::Result<fs::File> {
 }
 
 impl FileStamp {
-    fn read(path: &Path) -> Result<(Self, Vec<u8>), Issue> {
-        let file = open_read(path, false)?;
+    pub(super) fn inspect(file: &fs::File) -> Result<Self, Issue> {
         let meta = file.metadata()?;
         if !meta.is_file() || is_link(&meta) {
             return Err(Issue::Unsupported);
         }
-        if meta.len() > MAX_BYTES as u64 {
+        let (identity, linked) = identity(file)?;
+        Ok(Self {
+            modified: meta.modified()?,
+            len: meta.len(),
+            identity,
+            linked,
+        })
+    }
+
+    fn read(path: &Path) -> Result<(Self, Vec<u8>), Issue> {
+        let file = open_read(path, false)?;
+        let stamp = Self::inspect(&file)?;
+        if stamp.len > MAX_BYTES as u64 {
             return Err(Issue::Large);
         }
-        let (identity, linked) = identity(&file)?;
         let mut bytes = Vec::new();
         file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes)?;
         if bytes.len() > MAX_BYTES {
             return Err(Issue::Large);
         }
-        let stamp = Self {
-            modified: meta.modified()?,
-            identity,
-            linked,
-        };
         Ok((stamp, bytes))
     }
 
@@ -244,6 +250,7 @@ impl Buffer {
             raw: raw.replace("\r\n", "\n").replace('\r', "\n"),
             codec: encoding_rs::UTF_8,
             stamp: FileStamp {
+                len: 0,
                 modified: SystemTime::UNIX_EPOCH,
                 identity: (0, 0),
                 linked: true,
@@ -286,6 +293,21 @@ impl Buffer {
     }
     pub fn dirty(&self) -> bool {
         self.original.raw != self.text
+    }
+
+    pub(super) fn has_history(&self) -> bool {
+        !self.undo.is_empty() || !self.redo.is_empty()
+    }
+
+    pub(super) fn model_bytes(&self) -> usize {
+        self.text.capacity()
+            + self.lines.capacity() * size_of::<Range<usize>>()
+            + self
+                .undo
+                .iter()
+                .chain(&self.redo)
+                .map(|edit| edit.removed.capacity() + edit.inserted.capacity())
+                .sum::<usize>()
     }
 
     fn index(&mut self) {
@@ -494,6 +516,7 @@ mod tests {
             raw: text.into(),
             codec: encoding_rs::UTF_8,
             stamp: FileStamp {
+                len: 0,
                 modified: SystemTime::UNIX_EPOCH,
                 identity: (0, 1),
                 linked: false,

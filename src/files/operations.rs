@@ -285,31 +285,6 @@ pub(super) fn search_index(root: &Path, cancel: &AtomicBool) -> Result<Listing, 
     })
 }
 
-pub(super) fn reveal(root: &Path, target: &Path) -> Result<Listing, Issue> {
-    let mut listing = list_folder(root, Path::new(""))?;
-    let mut parent = PathBuf::new();
-    let ancestors = target.parent().ok_or(Issue::Outside)?;
-    for part in ancestors.components() {
-        let Component::Normal(name) = part else {
-            return Err(Issue::Outside);
-        };
-        parent.push(name);
-        let index = listing
-            .entries
-            .iter()
-            .position(|entry| entry.relative == parent && entry.folder)
-            .ok_or(Issue::Unavailable)?;
-        let nested = list_folder(root, &parent)?;
-        if listing.entries.len() + nested.entries.len() > MAX_ROWS {
-            return Err(Issue::TooMany);
-        }
-        listing.limited |= nested.limited;
-        listing.entries[index].expanded = true;
-        listing.entries.splice(index + 1..index + 1, nested.entries);
-    }
-    Ok(listing)
-}
-
 pub(super) fn matches(entry: &Entry, query: &str) -> bool {
     query.is_empty()
         || entry
@@ -366,7 +341,7 @@ mod tests {
         assert!(!root.join(file).exists());
         assert_eq!(fs::read(root.join(&renamed)).unwrap(), b"protected data");
         let new_dir = change(root, &Action::Rename(parent), "src").unwrap();
-        let result = reveal(root, &new_dir.join("说明.txt")).unwrap();
+        let result = super::super::sync::reveal(root, &new_dir.join("说明.txt"), vec![]).unwrap();
         assert!(
             result
                 .entries

@@ -203,7 +203,12 @@ impl Workspace {
             let anchor = l.rows.get(top).map(|r| r.bytes.start);
             l.size = size;
             l.rebuild(&d.buffer, columns, lang);
-            if changed {
+            if let Some(byte) = d.restore_top.take() {
+                d.scroll.scroll_to_item_strict(
+                    l.at(byte.min(d.buffer.text.len())),
+                    ScrollStrategy::Top,
+                );
+            } else if changed {
                 d.reveal();
             } else if let Some(byte) = anchor {
                 d.scroll

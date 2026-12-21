@@ -32,6 +32,34 @@ impl Drop for FileEdit {
 }
 
 impl FileEdit {
+    pub(super) fn indexing(&self) -> bool {
+        matches!(self.action, Action::Search) && self.index.is_none() && self.error.is_none()
+    }
+
+    pub(super) fn search_cancel(&self) -> Option<Arc<AtomicBool>> {
+        (matches!(self.action, Action::Search) && self.index.is_some()).then(|| self.cancel.clone())
+    }
+
+    pub(super) fn update_search(&mut self, index: Listing) {
+        if self
+            .index
+            .as_ref()
+            .is_some_and(|old| old.entries == index.entries && old.limited == index.limited)
+        {
+            return;
+        }
+        let path = self.result(self.highlighted).map(|e| e.relative.clone());
+        self.index = Some(index);
+        self.refresh();
+        if let Some(path) = path
+            && let Some(i) = (0..self.matches.len())
+                .find(|&i| self.result(i).is_some_and(|e| e.relative == path))
+        {
+            self.highlighted = i;
+            self.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
+        }
+    }
+
     fn refresh(&mut self) {
         if self.index.is_none()
             && matches!(self.action, Action::Search)
@@ -264,6 +292,7 @@ impl Workspace {
             _ => None,
         };
         self.files.writing = true;
+        let expanded = self.files.expanded_rows();
         let task = cx.background_spawn(async move {
             let folder = selection.is_some();
             let result = match selection {
@@ -271,7 +300,7 @@ impl Workspace {
                 None => operations::change(&job.root, &action, &name),
             }
             .map(|path| {
-                let tree = operations::reveal(&job.root, &path);
+                let tree = sync::reveal(&job.root, &path, expanded);
                 (path, tree)
             });
             (job, folder, result, action, name)
@@ -303,7 +332,7 @@ impl Workspace {
                     Ok((path, tree)) => {
                         ui.files.editor = None;
                         if !folder {
-                            ui.load_git(cx);
+                            ui.refresh_file_git(cx);
                         }
                         if let Ok(listing) = tree
                             && let Some(index) =
@@ -314,7 +343,7 @@ impl Workspace {
                             ui.files
                                 .tree_scroll
                                 .scroll_to_item(index, ScrollStrategy::Nearest);
-                            if folder {
+                            if folder && !ui.files.tree[index].expanded {
                                 ui.choose_entry(&path, cx);
                             } else if created_file {
                                 ui.open_document(path, cx);

@@ -20,6 +20,20 @@ pub(super) struct Preview {
     blocks: Vec<Block>,
 }
 
+impl Preview {
+    pub(super) fn reload(&mut self, source: &str) {
+        let offset = self.scroll.logical_scroll_top();
+        self.blocks = parse(source);
+        self.scroll.reset(self.blocks.len());
+        if !self.blocks.is_empty() {
+            self.scroll.scroll_to(ListOffset {
+                item_ix: offset.item_ix.min(self.blocks.len() - 1),
+                ..offset
+            });
+        }
+    }
+}
+
 pub(super) struct Destination {
     preview: bool,
     fragment: String,
@@ -286,6 +300,7 @@ impl Workspace {
             {
                 d.search.blur();
                 d.preferred_column = None;
+                d.restore_top = None;
                 d.buffer.jump(start + at, false);
                 d.scroll
                     .scroll_to_item_strict(d.layout.at(start + at), ScrollStrategy::Center);

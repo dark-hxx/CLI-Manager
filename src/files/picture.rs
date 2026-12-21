@@ -235,6 +235,13 @@ fn svg(bytes: &[u8]) -> Result<Frame, Issue> {
 }
 
 impl Picture {
+    pub(super) fn resident_bytes(&self) -> usize {
+        (0..self.data.frame_count())
+            .filter_map(|frame| self.data.as_bytes(frame))
+            .map(<[u8]>::len)
+            .sum()
+    }
+
     pub(super) fn panel(&self, p: Theme) -> Div {
         let data = self.data.clone();
         let id = data.id.0;
@@ -298,6 +305,7 @@ mod tests {
             .save(root.path().join(relative))
             .unwrap();
         let image = load(root.path(), relative).unwrap();
+        assert_eq!(image.resident_bytes(), 4);
         assert_eq!(image.data.as_bytes(0).unwrap(), [56, 34, 12, 128]);
         assert_eq!(
             image.bytes as u64,

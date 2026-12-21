@@ -1,6 +1,8 @@
 //! File tabs share the centre of the desk, not the terminal PTY or tree focus.
 use super::{
     editor::{Draft, Key},
+    residency::Position,
+    sync::Stamp,
     text_buffer::Buffer,
     *,
 };
@@ -9,20 +11,36 @@ use gpui::{MouseButton, MouseDownEvent};
 
 pub(super) struct Document {
     pub(super) opened: u64,
-    visited: u64,
-    body: Body,
+    pub(super) visited: u64,
+    pub(super) stamp: Option<Stamp>,
+    pub(super) body: Body,
 }
 
-enum Body {
+pub(super) enum Body {
     Text(Box<Draft>),
     Image(picture::Picture),
+    Dormant {
+        source: Option<Box<text_buffer::Snapshot>>,
+        position: Position,
+    },
     Unsupported(Issue),
 }
 
 // Only the payload crosses the worker boundary; GPUI scroll state stays on the UI thread.
-enum Payload {
-    Text(Buffer),
+pub(super) enum Payload {
+    Text(Box<Buffer>),
     Image(picture::Picture),
+}
+
+impl Payload {
+    pub(super) fn load(key: &Key) -> Result<Self, Issue> {
+        if picture::is_image(&key.path) {
+            picture::load(&key.root, &key.path).map(Self::Image)
+        } else {
+            read_text(&key.root, &key.path)
+                .map(|snapshot| Self::Text(Box::new(Buffer::new(snapshot))))
+        }
+    }
 }
 
 impl Document {
@@ -30,6 +48,7 @@ impl Document {
         Self {
             opened,
             visited: opened,
+            stamp: None,
             body,
         }
     }
@@ -40,12 +59,51 @@ impl Document {
                 search: Default::default(),
                 layout: Default::default(),
                 preferred_column: None,
+                restore_top: None,
                 buffer,
                 error: None,
                 saving: false,
                 scroll: Default::default(),
             })),
         )
+    }
+    pub(super) fn from_payload(
+        opened: u64,
+        payload: Result<Payload, Issue>,
+    ) -> Result<Self, Issue> {
+        match payload {
+            Ok(Payload::Text(buffer)) => Ok(Self::text(opened, *buffer)),
+            Ok(Payload::Image(image)) => Ok(Self::new(opened, Body::Image(image))),
+            Err(
+                issue @ (Issue::Unsupported | Issue::Large | Issue::LongLine | Issue::ImageLarge),
+            ) => Ok(Self::new(opened, Body::Unsupported(issue))),
+            Err(issue) => Err(issue),
+        }
+    }
+
+    pub(super) fn refresh(&mut self, payload: Result<Payload, Issue>) -> Result<(), Issue> {
+        if self.saving() || self.dirty() {
+            return Err(Issue::Unsaved);
+        }
+        let mut next = Self::from_payload(self.opened, payload)?;
+        if let Some(d) = next.draft_mut() {
+            match &mut self.body {
+                Body::Text(old) if old.buffer.text == d.buffer.text => {
+                    // A touch or the echo of our own save must not erase undo history.
+                    std::mem::swap(&mut old.buffer.original, &mut d.buffer.original);
+                    return Ok(());
+                }
+                Body::Text(old) => {
+                    Position::of(old).restore(d);
+                    d.buffer.revision = old.buffer.revision + 1;
+                    d.search = std::mem::take(&mut old.search);
+                }
+                Body::Dormant { position, .. } => position.restore(d),
+                _ => {}
+            }
+        }
+        self.body = next.body;
+        Ok(())
     }
     pub(super) fn draft(&self) -> Option<&Draft> {
         match &self.body {
@@ -71,9 +129,11 @@ impl Files {
     pub(crate) fn leave_pane(&mut self) {
         self.open_serial += 1;
         self.loading_document = false;
-        self.active_draft = None;
         self.preview = None;
         self.typing = false;
+        if self.active_draft.take().is_some() {
+            self.reclaim_documents();
+        }
     }
 
     // A successful local move invalidates the old identity. Keep unsaved buffers
@@ -167,6 +227,10 @@ impl Workspace {
         {
             return;
         }
+        self.open_target(key.path, None, cx);
+    }
+
+    fn focus_document(&mut self, key: Key, cx: &mut Context<Self>) {
         self.reset_input();
         if let Some(d) = self.files.drafts.get_mut(&key) {
             d.visited = self.files.open_serial;
@@ -185,6 +249,7 @@ impl Workspace {
         }
         self.files.active_draft = Some(key);
         self.files.typing = true;
+        self.files.reclaim_documents();
         cx.notify();
     }
 
@@ -201,64 +266,68 @@ impl Workspace {
         let Some(key) = self.text_file_key(&path) else {
             return;
         };
-        if self.files.drafts.contains_key(&key) {
-            self.activate_file(key, cx);
-            self.apply_destination(target, cx);
-            return;
-        }
-        if self.files.drafts.len() >= 12 {
-            self.show(
-                self.t(
-                    "请先关闭其他文件（最多 12 个）",
-                    "Close another file first (limit: 12)",
-                ),
-                cx,
-            );
-            return;
-        }
-        self.reset_input();
+        let existing = self.files.drafts.get(&key).map(|doc| doc.opened);
+        let cached = if existing.is_some() {
+            self.focus_document(key.clone(), cx);
+            let doc = &self.files.drafts[&key];
+            let Body::Dormant { source, .. } = &doc.body else {
+                self.apply_destination(target, cx);
+                return;
+            };
+            source.as_deref().cloned().zip(doc.stamp)
+        } else {
+            self.reset_input();
+            None
+        };
         self.files.loading_document = true;
         let serial = self.files.open_serial;
         let task = cx.background_spawn(async move {
-            let result = if picture::is_image(&key.path) {
-                picture::load(&key.root, &key.path).map(Payload::Image)
-            } else {
-                read_text(&key.root, &key.path)
-                    .map(Buffer::new)
-                    .map(Payload::Text)
+            let probe = (cached.is_some() || picture::is_image(&key.path))
+                .then(|| Stamp::observe(&key).ok())
+                .flatten();
+            let result = match cached {
+                Some((source, old)) if Some(old) == probe => {
+                    Ok(Payload::Text(Box::new(Buffer::new(source))))
+                }
+                _ => Payload::load(&key),
             };
-            (key, result)
+            let stamp = match &result {
+                Ok(Payload::Text(buffer)) => Some(buffer.original.stamp),
+                _ => probe.or_else(|| Stamp::observe(&key).ok()),
+            };
+            (key, stamp, result)
         });
         cx.spawn(async move |this, cx| {
-            let (key, result) = task.await;
+            let (key, stamp, result) = task.await;
             let _ = this.update(cx, |ui, cx| {
                 if ui.files.open_serial != serial {
                     return;
                 }
                 ui.files.loading_document = false;
+                cx.notify();
                 if ui.text_file_key(&key.path).as_ref() != Some(&key)
                     || ui.page != crate::workspace::Page::Desk
                     || ui.confirm.is_some()
                 {
                     return;
                 }
-                let document = match result {
-                    Ok(Payload::Text(buffer)) => Document::text(serial, buffer),
-                    Ok(Payload::Image(image)) => Document::new(serial, Body::Image(image)),
-                    Err(
-                        issue @ (Issue::Unsupported
-                        | Issue::Large
-                        | Issue::LongLine
-                        | Issue::ImageLarge),
-                    ) => Document::new(serial, Body::Unsupported(issue)),
-                    Err(issue) => {
-                        ui.show(issue.message(ui), cx);
-                        cx.notify();
-                        return;
+                let outcome = match (existing, ui.files.drafts.get_mut(&key)) {
+                    (Some(id), Some(doc))
+                        if id == doc.opened && matches!(doc.body, Body::Dormant { .. }) =>
+                    {
+                        doc.refresh(result).map(|()| doc.stamp = stamp)
                     }
+                    (None, None) => Document::from_payload(serial, result).map(|mut doc| {
+                        doc.stamp = stamp;
+                        ui.files.drafts.insert(key.clone(), doc);
+                    }),
+                    _ => return, // Closed, renamed or reopened while the worker was reading.
                 };
-                ui.files.drafts.insert(key.clone(), document);
-                ui.activate_file(key, cx);
+                if let Err(issue) = outcome {
+                    ui.show(issue.message(ui), cx);
+                    return;
+                }
+                ui.focus_document(key, cx);
                 ui.apply_destination(target, cx);
             });
         })
@@ -402,6 +471,20 @@ impl Workspace {
                 .child(tabs)
                 .child(match &draft.body {
                     Body::Image(picture) => picture.panel(p),
+                    Body::Dormant { .. } => {
+                        col().flex_1().items_center().justify_center().child(text(
+                            if self.files.loading_document {
+                                self.t("正在读取…", "Loading…")
+                            } else {
+                                self.t(
+                                    "文件尚未载入，点击标签重试",
+                                    "File not loaded. Click the tab to retry.",
+                                )
+                            },
+                            13.,
+                            p.sub,
+                        ))
+                    }
                     Body::Unsupported(issue) => col()
                         .flex_1()
                         .items_center()
