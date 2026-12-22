@@ -109,7 +109,8 @@ fn block(raw: &[u8], key: &str, wanted: Value, status: bool, remove: bool) -> Ch
 }
 fn codex(raw: &[u8], fields: &[(usize, bool)], remove: bool) -> Change {
     let mut doc = std::str::from_utf8(raw).ok()?.parse::<DocumentMut>().ok()?;
-    let marker = "# FarDock · tui.status_line";
+    let marker = "# CLI-Manager · tui.status_line";
+    let legacy_marker = "# FarDock · tui.status_line";
     let mut array = toml_edit::Array::new();
     for &(id, on) in fields {
         if on {
@@ -123,7 +124,8 @@ fn codex(raw: &[u8], fields: &[(usize, bool)], remove: bool) -> Change {
     let mut action = Action::Install;
     if let Some(old) = tui.get("status_line") {
         let arr = old.as_array()?;
-        if arr.decor().suffix()?.as_str()?.trim() != marker {
+        let suffix = arr.decor().suffix()?.as_str()?.trim();
+        if suffix != marker && suffix != legacy_marker {
             return None;
         }
         if remove {

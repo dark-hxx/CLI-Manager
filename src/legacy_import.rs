@@ -18,8 +18,10 @@ use std::{
 };
 
 const DB_FILE: &str = "cli-manager.db";
+const SETTINGS_FILE: &str = "settings.json";
 const DEFAULT_DIR_NAME: &str = ".cli-manager";
 const MAX_DB_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const MAX_SETTINGS_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_ROWS: usize = 20_000;
 const MAX_SQLITE_LENGTH: i32 = 2 * 1024 * 1024;
 const MAX_NAME_CHARS: usize = 160;
@@ -45,6 +47,23 @@ pub(crate) fn default_directory() -> Option<PathBuf> {
     Some(default_directory_for_home(&home))
 }
 
+/// 只检查默认安装目录和数据库元数据，不打开数据库、不产生写入。
+pub(crate) fn default_database() -> Option<PathBuf> {
+    let directory = default_directory()?;
+    let database = directory.join(DB_FILE);
+    let dir_meta = local_drive_metadata(&directory)?;
+    let db_meta = local_drive_metadata(&database)?;
+    if !dir_meta.is_dir()
+        || is_link(&fs::symlink_metadata(&directory).ok()?)
+        || !db_meta.is_file()
+        || is_link(&fs::symlink_metadata(&database).ok()?)
+        || db_meta.len() > MAX_DB_BYTES
+    {
+        return None;
+    }
+    Some(directory)
+}
+
 fn default_directory_for_home(home: &Path) -> PathBuf {
     home.join(DEFAULT_DIR_NAME)
 }
@@ -57,6 +76,7 @@ pub(crate) struct Summary {
     pub folders_existing: usize,
     pub templates_added: usize,
     pub templates_existing: usize,
+    pub appearance_imported: bool,
     pub skipped_ssh: usize,
     pub skipped_invalid: usize,
     pub skipped_settings: usize,
@@ -81,6 +101,11 @@ struct ImportFolder {
     key: FolderKey,
     name: String,
     parent: Option<FolderKey>,
+    icon: Option<String>,
+    color: Option<u32>,
+    collapsed: bool,
+    sort: i64,
+    row: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -89,11 +114,89 @@ struct ImportProject {
     name: String,
     path: PathBuf,
     folder: Option<FolderKey>,
+    icon: Option<String>,
+    color: Option<u32>,
+    pinned: bool,
     tool: Option<Tool>,
     shell: Option<Tool>,
     args: String,
     startup_cmd: String,
     env: String,
+    sort: i64,
+    row: usize,
+}
+
+#[derive(Clone, Debug, Default)]
+struct ImportAppearance {
+    light: Option<bool>,
+    follow_system: Option<bool>,
+    light_palette: Option<usize>,
+    dark_palette: Option<usize>,
+    dense: Option<bool>,
+    classic: Option<bool>,
+    ui_size: Option<u8>,
+    ui_face: Option<String>,
+    sidebar_filter: Option<bool>,
+    left_width: Option<u16>,
+}
+
+impl ImportAppearance {
+    fn has_any(&self) -> bool {
+        self.light.is_some()
+            || self.follow_system.is_some()
+            || self.light_palette.is_some()
+            || self.dark_palette.is_some()
+            || self.dense.is_some()
+            || self.classic.is_some()
+            || self.ui_size.is_some()
+            || self.ui_face.is_some()
+            || self.sidebar_filter.is_some()
+            || self.left_width.is_some()
+    }
+
+    fn apply(&self, settings: &mut Settings) {
+        if let Some(light) = self.light {
+            settings.light = light;
+        }
+        if let Some(follow) = self.follow_system {
+            settings.appearance.general.follow = follow;
+        }
+        settings
+            .appearance
+            .general
+            .set_palettes(self.light_palette, self.dark_palette);
+        if let Some(dense) = self.dense {
+            settings.appearance.dense = dense;
+        }
+        if let Some(classic) = self.classic {
+            settings.appearance.general.classic = classic;
+        }
+        if let Some(size) = self.ui_size.filter(|s| (11..=18).contains(s)) {
+            settings.appearance.general.size = size;
+        }
+        if self.ui_face.is_some() {
+            settings.appearance.general.set_face(self.ui_face.clone());
+        }
+        if let Some(filter) = self.sidebar_filter {
+            settings.appearance.sidebar.filter = filter;
+        }
+        if let Some(width) = self.left_width {
+            settings.left_width = width.clamp(crate::model::SIDEBAR_MIN, crate::model::SIDEBAR_MAX);
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct LegacyUiState {
+    collapsed_groups: HashSet<String>,
+    pinned_projects: HashSet<String>,
+    appearance: ImportAppearance,
+}
+
+#[derive(Clone, Debug)]
+enum ImportNode {
+    Folder(FolderKey),
+    Project(usize),
 }
 
 #[derive(Clone, Debug)]
@@ -108,7 +211,9 @@ struct ImportTemplate {
 pub(crate) struct Plan {
     folders: Vec<ImportFolder>,
     projects: Vec<ImportProject>,
+    nodes: Vec<ImportNode>,
     templates: Vec<ImportTemplate>,
+    appearance: ImportAppearance,
     skipped: Summary,
 }
 
@@ -125,6 +230,7 @@ impl Plan {
     }
 
     fn merge_into(&self, settings: &mut Settings) -> Summary {
+        let fresh_workspace = settings.projects.is_empty() && settings.folders.is_empty();
         let mut summary = self.skipped.clone();
         let mut folders = HashMap::new();
         for folder in &self.folders {
@@ -146,11 +252,10 @@ impl Plan {
                     id,
                     name: folder.name.clone(),
                     parent,
-                    collapsed: false,
-                    icon: None,
-                    color: None,
+                    collapsed: folder.collapsed,
+                    icon: folder.icon.clone(),
+                    color: folder.color,
                 });
-                settings.order.push(id);
                 summary.folders_added += 1;
                 id
             };
@@ -158,7 +263,8 @@ impl Plan {
         }
 
         let mut projects = HashMap::new();
-        for project in &self.projects {
+        let mut project_ids = vec![None; self.projects.len()];
+        for (index, project) in self.projects.iter().enumerate() {
             if let Some(existing) = settings
                 .projects
                 .iter()
@@ -167,6 +273,7 @@ impl Plan {
                 if let Some(old_id) = project.old_id.as_ref() {
                     projects.insert(old_id.clone(), existing.id);
                 }
+                project_ids[index] = Some(existing.id);
                 summary.projects_existing += 1;
                 continue;
             }
@@ -190,9 +297,9 @@ impl Plan {
                 name: project.name.clone(),
                 path: project.path.clone(),
                 parent,
-                icon: None,
-                color: None,
-                pinned: false,
+                icon: project.icon.clone(),
+                color: project.color,
+                pinned: project.pinned,
                 tool: project.tool,
                 shell,
                 ssh: None,
@@ -206,8 +313,26 @@ impl Plan {
             if let Some(old_id) = project.old_id.as_ref() {
                 projects.insert(old_id.clone(), id);
             }
-            settings.order.push(id);
+            project_ids[index] = Some(id);
             summary.projects_added += 1;
+        }
+
+        if fresh_workspace && self.appearance.has_any() {
+            self.appearance.apply(settings);
+            summary.appearance_imported = true;
+        }
+
+        // 只把新节点按旧库的混排顺序追加。已有节点的位置是用户当前工作区的权威状态，不能因重复导入重排。
+        for node in &self.nodes {
+            let id = match node {
+                ImportNode::Folder(key) => folders.get(key).copied(),
+                ImportNode::Project(index) => project_ids.get(*index).copied().flatten(),
+            };
+            if let Some(id) = id
+                && !settings.order.contains(&id)
+            {
+                settings.order.push(id);
+            }
         }
 
         for template in &self.templates {
@@ -268,7 +393,15 @@ pub(crate) fn load_plan(directory: &Path) -> Result<Plan, Issue> {
     let groups = read_table(
         &db,
         "groups",
-        &["id", "name", "parent_id", "sort_order", "bound_path"],
+        &[
+            "id",
+            "name",
+            "parent_id",
+            "sort_order",
+            "bound_path",
+            "icon",
+            "color",
+        ],
     )
     .map_err(|_| Issue::Database)?;
     let projects = read_table(
@@ -290,6 +423,8 @@ pub(crate) fn load_plan(directory: &Path) -> Result<Plan, Issue> {
             "environment_type",
             "ssh_host_id",
             "remote_path",
+            "icon",
+            "color",
         ],
     )
     .map_err(|_| Issue::Database)?;
@@ -309,7 +444,8 @@ pub(crate) fn load_plan(directory: &Path) -> Result<Plan, Issue> {
         ],
     )
     .map_err(|_| Issue::Database)?;
-    let mut plan = parse_plan(&groups, &projects, &templates);
+    let ui_state = read_legacy_settings(directory);
+    let mut plan = parse_plan(&groups, &projects, &templates, &ui_state);
     plan.skipped.limited |= groups.limited || projects.limited || templates.limited;
     Ok(plan)
 }
@@ -396,14 +532,22 @@ struct RawGroup {
     name: String,
     parent: Option<String>,
     bound_path: String,
+    icon: Option<String>,
+    color: Option<u32>,
     sort: i64,
+    row: usize,
 }
 
-fn parse_plan(groups_table: &Table, projects_table: &Table, templates_table: &Table) -> Plan {
+fn parse_plan(
+    groups_table: &Table,
+    projects_table: &Table,
+    templates_table: &Table,
+    ui_state: &LegacyUiState,
+) -> Plan {
     let mut skipped = Summary::default();
     let mut raw_groups = HashMap::<String, RawGroup>::new();
     if groups_table.has_required(&["id", "name"]) {
-        for row in &groups_table.rows {
+        for (row_index, row) in groups_table.rows.iter().enumerate() {
             let id = row[0].trim();
             let name = row[1].trim();
             if id.is_empty() || raw_groups.contains_key(id) || !valid_folder_name(name) {
@@ -417,7 +561,10 @@ fn parse_plan(groups_table: &Table, projects_table: &Table, templates_table: &Ta
                     name: name.to_owned(),
                     parent: nonempty(&row[2]).map(str::to_owned),
                     bound_path: row[4].trim().to_owned(),
+                    icon: import_node_icon(row.get(5).map(String::as_str).unwrap_or("")),
+                    color: import_node_color(row.get(6).map(String::as_str).unwrap_or("")),
                     sort: row[3].parse().unwrap_or_default(),
+                    row: row_index,
                 },
             );
         }
@@ -453,7 +600,7 @@ fn parse_plan(groups_table: &Table, projects_table: &Table, templates_table: &Ta
         depth
     };
     let mut groups = raw_groups.values().cloned().collect::<Vec<_>>();
-    groups.sort_by(|a, b| (depth(&a.id), a.sort, &a.name).cmp(&(depth(&b.id), b.sort, &b.name)));
+    groups.sort_by_key(|group| (depth(&group.id), group.sort, group.row));
     let mut folders = Vec::with_capacity(groups.len());
     let mut valid_group_ids = HashSet::new();
     let mut root_by_name = HashMap::<String, String>::new();
@@ -467,6 +614,11 @@ fn parse_plan(groups_table: &Table, projects_table: &Table, templates_table: &Ta
             key: FolderKey::Group(group.id.clone()),
             name: group.name.clone(),
             parent,
+            icon: group.icon,
+            color: group.color,
+            collapsed: ui_state.collapsed_groups.contains(&group.id),
+            sort: group.sort,
+            row: group.row,
         });
         valid_group_ids.insert(group.id.clone());
         if folder_parents.get(&group.id).is_some_and(Option::is_none) {
@@ -475,15 +627,11 @@ fn parse_plan(groups_table: &Table, projects_table: &Table, templates_table: &Ta
     }
 
     let mut synthetic = BTreeMap::<String, FolderKey>::new();
-    let mut project_rows = projects_table.rows.iter().collect::<Vec<_>>();
-    project_rows.sort_by_key(|row| {
-        (
-            row[6].parse::<i64>().unwrap_or_default(),
-            row[1].to_lowercase(),
-        )
-    });
+    let mut project_rows = projects_table.rows.iter().enumerate().collect::<Vec<_>>();
+    project_rows
+        .sort_by_key(|(row_index, row)| (row[6].parse::<i64>().unwrap_or_default(), *row_index));
     let mut projects = Vec::new();
-    for row in project_rows {
+    for (row_index, row) in project_rows {
         if is_ssh_project(row) {
             skipped.skipped_ssh += 1;
             continue;
@@ -525,16 +673,25 @@ fn parse_plan(groups_table: &Table, projects_table: &Table, templates_table: &Ta
         let args = filter_args(&row[8], tool.is_some(), &mut skipped);
         let startup_cmd = filter_startup(&row[9], local_shell, &mut skipped);
         let env = filter_env(&row[10], &mut skipped);
+        let old_id = nonempty(&row[0]).map(str::to_owned);
+        let pinned = old_id
+            .as_deref()
+            .is_some_and(|id| ui_state.pinned_projects.contains(id));
         projects.push(ImportProject {
-            old_id: nonempty(&row[0]).map(str::to_owned),
+            old_id,
             name,
             path,
             folder,
+            icon: import_node_icon(row.get(15).map(String::as_str).unwrap_or("")),
+            color: import_node_color(row.get(16).map(String::as_str).unwrap_or("")),
+            pinned,
             tool,
             shell,
             args,
             startup_cmd,
             env,
+            sort: row[6].parse().unwrap_or_default(),
+            row: row_index,
         });
     }
     for (name, key) in synthetic {
@@ -542,8 +699,55 @@ fn parse_plan(groups_table: &Table, projects_table: &Table, templates_table: &Ta
             key,
             name,
             parent: None,
+            icon: None,
+            color: None,
+            collapsed: false,
+            sort: i64::MAX,
+            row: usize::MAX,
         });
     }
+
+    let mut nodes = folders
+        .iter()
+        .map(|folder| ImportNode::Folder(folder.key.clone()))
+        .chain((0..projects.len()).map(ImportNode::Project))
+        .collect::<Vec<_>>();
+    let folder_by_key = folders
+        .iter()
+        .map(|folder| (&folder.key, folder))
+        .collect::<HashMap<_, _>>();
+    let depth = |key: Option<&FolderKey>| {
+        let mut depth = 0;
+        let mut current = key;
+        let mut visited = HashSet::new();
+        while let Some(key) = current {
+            if !visited.insert(key) {
+                break;
+            }
+            depth += 1;
+            current = folder_by_key
+                .get(key)
+                .and_then(|folder| folder.parent.as_ref());
+        }
+        depth
+    };
+    nodes.sort_by_key(|node| match node {
+        ImportNode::Folder(key) => folder_by_key
+            .get(key)
+            .map(|folder| {
+                (
+                    depth(folder.parent.as_ref()),
+                    folder.sort,
+                    folder.row,
+                    0usize,
+                )
+            })
+            .unwrap_or((0, 0, 0, 0)),
+        ImportNode::Project(index) => projects
+            .get(*index)
+            .map(|project| (depth(project.folder.as_ref()), project.sort, project.row, 1))
+            .unwrap_or((0, 0, 0, 1)),
+    });
 
     let mut template_rows = templates_table.rows.iter().collect::<Vec<_>>();
     template_rows.sort_by_key(|row| {
@@ -579,8 +783,205 @@ fn parse_plan(groups_table: &Table, projects_table: &Table, templates_table: &Ta
     Plan {
         folders,
         projects,
+        nodes,
         templates,
+        appearance: ui_state.appearance.clone(),
         skipped,
+    }
+}
+
+/// 只读解析旧版同目录下的 `settings.json`（仅提取白名单内的视觉与项目树折叠/置顶状态）。
+fn read_legacy_settings(directory: &Path) -> LegacyUiState {
+    let path = directory.join(SETTINGS_FILE);
+    let Some(meta) = local_drive_metadata(&path) else {
+        return LegacyUiState::default();
+    };
+    if !meta.is_file()
+        || fs::symlink_metadata(&path).is_ok_and(|raw| is_link(&raw))
+        || meta.len() > MAX_SETTINGS_BYTES
+    {
+        return LegacyUiState::default();
+    }
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return LegacyUiState::default();
+    };
+    parse_legacy_settings(&raw)
+}
+
+fn parse_legacy_settings(raw: &str) -> LegacyUiState {
+    let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return LegacyUiState::default();
+    };
+    let mut state = LegacyUiState::default();
+    if let Some(items) = map.get("collapsedGroupIds").and_then(|v| v.as_array()) {
+        for item in items.iter().take(MAX_ROWS) {
+            if let Some(id) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                state.collapsed_groups.insert(id.to_owned());
+            }
+        }
+    }
+    if let Some(items) = map.get("pinnedProjectIds").and_then(|v| v.as_array()) {
+        for item in items.iter().take(MAX_ROWS) {
+            if let Some(id) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                state.pinned_projects.insert(id.to_owned());
+            }
+        }
+    }
+    if let Some(theme) = map.get("theme").and_then(|v| v.as_str()) {
+        match theme.trim().to_ascii_lowercase().as_str() {
+            "light" => {
+                state.appearance.light = Some(true);
+                state.appearance.follow_system = Some(false);
+            }
+            "dark" => {
+                state.appearance.light = Some(false);
+                state.appearance.follow_system = Some(false);
+            }
+            "system" => {
+                state.appearance.follow_system = Some(true);
+            }
+            _ => {}
+        }
+    }
+    if let Some(slug) = map.get("lightThemePalette").and_then(|v| v.as_str()) {
+        state.appearance.light_palette = map_light_palette(slug);
+    }
+    if let Some(slug) = map.get("darkThemePalette").and_then(|v| v.as_str()) {
+        state.appearance.dark_palette = map_dark_palette(slug);
+    }
+    if let Some(density) = map.get("sidebarDensity").and_then(|v| v.as_str()) {
+        match density.trim().to_ascii_lowercase().as_str() {
+            "compact" => state.appearance.dense = Some(true),
+            "comfortable" => state.appearance.dense = Some(false),
+            _ => {}
+        }
+    }
+    if let Some(icon_style) = map.get("settingsIconStyle").and_then(|v| v.as_str()) {
+        match icon_style.trim().to_ascii_lowercase().as_str() {
+            "classic" => state.appearance.classic = Some(true),
+            "refined" => state.appearance.classic = Some(false),
+            _ => {}
+        }
+    }
+    if let Some(size) = map.get("uiFontSize").and_then(|v| v.as_u64())
+        && (11..=18).contains(&size)
+    {
+        state.appearance.ui_size = Some(size as u8);
+    }
+    if let Some(stack) = map.get("uiFontFamily").and_then(|v| v.as_str()) {
+        state.appearance.ui_face = extract_legacy_ui_font(stack);
+    }
+    if let Some(visible) = map
+        .get("sidebarProjectFilterVisible")
+        .and_then(|v| v.as_bool())
+    {
+        state.appearance.sidebar_filter = Some(visible);
+    }
+    if let Some(width) = map.get("sidebarWidth").and_then(|v| v.as_u64())
+        && (u64::from(crate::model::SIDEBAR_MIN)..=u64::from(crate::model::SIDEBAR_MAX))
+            .contains(&width)
+    {
+        state.appearance.left_width = Some(width as u16);
+    }
+    state
+}
+
+fn map_light_palette(slug: &str) -> Option<usize> {
+    match slug.trim().to_ascii_lowercase().as_str() {
+        "code-daylight" => Some(0),
+        "nord-snow" => Some(1),
+        "rose-dawn" => Some(2),
+        "warm-paper" => Some(3),
+        "cream-green" => Some(4),
+        "ink-red" => Some(5),
+        "emerald-mist" => Some(6),
+        "saas-analytics-dashboard" => Some(7),
+        "apple-pure" => Some(8),
+        "apple-mist" => Some(9),
+        "apple-warm" => Some(10),
+        "apple-mono" => Some(11),
+        _ => None,
+    }
+}
+
+fn map_dark_palette(slug: &str) -> Option<usize> {
+    match slug.trim().to_ascii_lowercase().as_str() {
+        "code-midnight" => Some(0),
+        "nord-frost" => Some(1),
+        "rose-moon" => Some(2),
+        "night-indigo" => Some(3),
+        "forest-night" => Some(4),
+        "graphite-red" => Some(5),
+        "investment-platform" => Some(6),
+        "github-dark" => Some(7),
+        "catppuccin-mocha" => Some(8),
+        "terminal-green" => Some(9),
+        "dracula-purple" => Some(10),
+        "carbon-black" => Some(11),
+        _ => None,
+    }
+}
+
+fn extract_legacy_ui_font(stack: &str) -> Option<String> {
+    let first = stack
+        .split(',')
+        .map(|part| part.trim().trim_matches(|ch| ch == '"' || ch == '\''))
+        .find(|name| !name.is_empty())?;
+    let lower = first.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "sans-serif"
+            | "serif"
+            | "monospace"
+            | "system-ui"
+            | "-apple-system"
+            | "blinkmacsystemfont"
+            | "segoe ui variable"
+            | "segoe ui"
+    ) {
+        return None;
+    }
+    if first.len() <= 256 && !first.starts_with('@') && !first.chars().any(char::is_control) {
+        Some(first.to_owned())
+    } else {
+        None
+    }
+}
+
+fn import_node_color(raw: &str) -> Option<u32> {
+    let value = raw.trim().to_ascii_lowercase();
+    match value.as_str() {
+        "p1" => Some(0xe76860),
+        "p2" => Some(0xe39143),
+        "p3" => Some(0xd7ad38),
+        "p4" => Some(0x3cb37f),
+        "p5" => Some(0x28aaa9),
+        "p6" => Some(0x4794ed),
+        "p7" | "p8" => Some(0x846fee),
+        "p9" => Some(0xc666bc),
+        "p10" => Some(0x7c8798),
+        _ => value
+            .strip_prefix('#')
+            .filter(|hex| hex.len() == 6)
+            .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+            .filter(|&rgb| rgb <= 0xffffff),
+    }
+}
+
+fn import_node_icon(raw: &str) -> Option<String> {
+    let value = raw.trim();
+    if value.is_empty() {
+        return None;
+    }
+    if crate::artwork::node_asset(value).is_some() || crate::tree::is_single_mark(value) {
+        return Some(value.to_owned());
+    }
+    match value.to_ascii_lowercase().as_str() {
+        "claude" => Some("claude-code".into()),
+        "gemini" => Some("gemini-cli".into()),
+        "deepseek" => Some("deepseek-harness".into()),
+        "agy" => Some("antigravity".into()),
+        _ => None,
     }
 }
 
@@ -916,6 +1317,106 @@ mod tests {
     }
 
     #[test]
+    fn preserves_mixed_legacy_order_and_existing_positions() {
+        let mut current = Settings::default();
+        let existing = current.allocate();
+        current.projects.push(Project {
+            id: existing,
+            name: "当前项目".into(),
+            path: PathBuf::from(r"C:\current"),
+            parent: None,
+            icon: None,
+            color: None,
+            pinned: false,
+            tool: None,
+            shell: None,
+            ssh: None,
+            proxy: Default::default(),
+            args: String::new(),
+            startup_cmd: String::new(),
+            env: String::new(),
+            codex: None,
+            claude: None,
+        });
+        current.order.push(existing);
+        let folder = FolderKey::Group("folder".into());
+        let plan = Plan {
+            folders: vec![ImportFolder {
+                key: folder.clone(),
+                name: "旧目录".into(),
+                parent: None,
+                icon: None,
+                color: None,
+                collapsed: false,
+                sort: 0,
+                row: 0,
+            }],
+            projects: vec![
+                ImportProject {
+                    old_id: Some("first".into()),
+                    name: "第一".into(),
+                    path: PathBuf::from(r"C:\first"),
+                    folder: Some(folder.clone()),
+                    icon: None,
+                    color: None,
+                    pinned: false,
+                    tool: None,
+                    shell: None,
+                    args: String::new(),
+                    startup_cmd: String::new(),
+                    env: String::new(),
+                    sort: 1,
+                    row: 0,
+                },
+                ImportProject {
+                    old_id: Some("second".into()),
+                    name: "第二".into(),
+                    path: PathBuf::from(r"C:\second"),
+                    folder: None,
+                    icon: None,
+                    color: None,
+                    pinned: false,
+                    tool: None,
+                    shell: None,
+                    args: String::new(),
+                    startup_cmd: String::new(),
+                    env: String::new(),
+                    sort: 1,
+                    row: 1,
+                },
+            ],
+            nodes: vec![
+                ImportNode::Folder(folder),
+                ImportNode::Project(0),
+                ImportNode::Project(1),
+            ],
+            templates: vec![],
+            appearance: ImportAppearance::default(),
+            skipped: Summary::default(),
+        };
+        let (merged, summary) = plan.apply(&current).unwrap();
+        assert_eq!(summary.projects_added, 2);
+        assert_eq!(merged.order[0], existing);
+        let names: Vec<_> = merged
+            .order
+            .iter()
+            .skip(1)
+            .map(|id| {
+                merged
+                    .folder(*id)
+                    .map(|folder| folder.name.as_str())
+                    .or_else(|| merged.project(*id).map(|project| project.name.as_str()))
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(names, ["旧目录", "第一", "第二"]);
+        let (again, second) = plan.apply(&merged).unwrap();
+        assert_eq!(second.projects_added, 0);
+        assert_eq!(second.folders_added, 0);
+        assert_eq!(again.order, merged.order);
+    }
+
+    #[test]
     fn imports_tree_templates_and_safe_launch_settings_idempotently() {
         let temp = tempfile::tempdir().unwrap();
         let bound = temp.path().join("bound");
@@ -1112,5 +1613,134 @@ mod tests {
         assert_eq!(summary.folders_existing, 1);
         let imported = merged.projects.iter().find(|p| p.name == "项目").unwrap();
         assert!(merged.folder(imported.parent.unwrap()).is_some());
+    }
+
+    #[test]
+    fn imports_node_appearance_collapse_pin_and_ui_settings() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo_a = temp.path().join("repo-a");
+        let repo_b = temp.path().join("repo-b");
+        fs::create_dir_all(&repo_a).unwrap();
+        fs::create_dir_all(&repo_b).unwrap();
+        let sql = format!(
+            "CREATE TABLE groups(id TEXT, name TEXT, parent_id TEXT, sort_order INTEGER, bound_path TEXT, icon TEXT, color TEXT);
+             CREATE TABLE projects(id TEXT, name TEXT, path TEXT, path_mode TEXT, group_id TEXT,
+                 group_name TEXT, sort_order INTEGER, cli_tool TEXT, cli_args TEXT, startup_cmd TEXT,
+                 env_vars TEXT, shell TEXT, environment_type TEXT, ssh_host_id TEXT, remote_path TEXT,
+                 icon TEXT, color TEXT);
+             CREATE TABLE command_templates(id TEXT, project_id TEXT, name TEXT, command TEXT,
+                 description TEXT, sort_order INTEGER);
+             INSERT INTO groups VALUES
+               ('g1','cnas-agent','',0,'','','p1'),
+               ('g2','tavlo','',1,'','🚀','p10');
+             INSERT INTO projects VALUES
+               ('p1','项目A','{}','custom','g1','',0,'claude','','','{{}}','','local','','','claude-code','#3cb37f'),
+               ('p2','项目B','{}','custom','g2','',1,'codex','','','{{}}','','local','','','invalid-icon','bad');",
+            repo_a.to_string_lossy().replace('\'', "''"),
+            repo_b.to_string_lossy().replace('\'', "''"),
+        );
+        let data = create_fixture(temp.path(), &sql);
+        fs::write(
+            data.join(SETTINGS_FILE),
+            r#"{
+                "collapsedGroupIds": ["g1"],
+                "pinnedProjectIds": ["p1"],
+                "theme": "light",
+                "lightThemePalette": "apple-pure",
+                "darkThemePalette": "github-dark",
+                "sidebarDensity": "compact",
+                "settingsIconStyle": "classic",
+                "uiFontSize": 13,
+                "uiFontFamily": "\"Microsoft YaHei UI\", \"Segoe UI\", sans-serif",
+                "sidebarProjectFilterVisible": true,
+                "sidebarWidth": 264
+            }"#,
+        )
+        .unwrap();
+
+        let plan = load_plan(&data).unwrap();
+        let (merged, summary) = plan.apply(&Settings::default()).unwrap();
+        assert!(summary.appearance_imported);
+        let g1 = merged
+            .folders
+            .iter()
+            .find(|f| f.name == "cnas-agent")
+            .unwrap();
+        let g2 = merged.folders.iter().find(|f| f.name == "tavlo").unwrap();
+        assert_eq!(g1.color, Some(0xe76860));
+        assert!(g1.collapsed);
+        assert_eq!(g2.color, Some(0x7c8798));
+        assert_eq!(g2.icon.as_deref(), Some("🚀"));
+        assert!(!g2.collapsed);
+
+        let p1 = merged.projects.iter().find(|p| p.name == "项目A").unwrap();
+        let p2 = merged.projects.iter().find(|p| p.name == "项目B").unwrap();
+        assert!(p1.pinned);
+        assert_eq!(p1.icon.as_deref(), Some("claude-code"));
+        assert_eq!(p1.color, Some(0x3cb37f));
+        assert!(!p2.pinned);
+        assert_eq!(p2.icon, None);
+        assert_eq!(p2.color, None);
+
+        assert!(merged.light);
+        assert!(!merged.appearance.general.follow);
+        assert_eq!(merged.appearance.general.palettes(), (8, 7));
+        assert!(merged.appearance.dense);
+        assert!(merged.appearance.general.classic);
+        assert_eq!(merged.appearance.general.size, 13);
+        assert_eq!(
+            merged.appearance.general.face.as_deref(),
+            Some("Microsoft YaHei UI")
+        );
+        assert!(merged.appearance.sidebar.filter);
+        assert_eq!(merged.left_width, 264);
+
+        // Non-empty workspace keeps its own global appearance while still importing missing items.
+        let mut custom = Settings::default();
+        custom.appearance.general.size = 15;
+        let existing = custom.allocate();
+        custom.order.push(existing);
+        custom.projects.push(Project {
+            id: existing,
+            name: "现有".into(),
+            path: repo_a.clone(),
+            parent: None,
+            icon: None,
+            color: None,
+            pinned: false,
+            tool: None,
+            shell: None,
+            ssh: None,
+            proxy: Default::default(),
+            args: String::new(),
+            startup_cmd: String::new(),
+            env: String::new(),
+            codex: None,
+            claude: None,
+        });
+        let before_size = custom.appearance.general.size;
+        let (merged_non_empty, non_empty_summary) = plan.apply(&custom).unwrap();
+        assert!(!non_empty_summary.appearance_imported);
+        assert_eq!(merged_non_empty.appearance.general.size, before_size);
+    }
+
+    #[test]
+    fn ignores_corrupt_legacy_settings_json() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        let sql = format!(
+            "{}
+             INSERT INTO projects VALUES ('p1','项目','{}','custom','','',0,'','','','{{}}','','local','','');",
+            full_schema(),
+            repo.to_string_lossy().replace('\'', "''")
+        );
+        let data = create_fixture(temp.path(), &sql);
+        fs::write(data.join(SETTINGS_FILE), "{ broken json").unwrap();
+        let plan = load_plan(&data).unwrap();
+        let (merged, summary) = plan.apply(&Settings::default()).unwrap();
+        assert_eq!(summary.projects_added, 1);
+        assert!(!summary.appearance_imported);
+        assert_eq!(merged.projects.len(), 1);
     }
 }

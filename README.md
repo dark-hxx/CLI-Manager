@@ -1,6 +1,6 @@
 # CLI-Manager · GPUI
 
-`clim-gpui` 是 [CLI-Manager](https://github.com/dark-hxx/CLI-Manager) 的 Rust + GPUI 桌面分支，面向 Windows x64。不依赖 Tauri，也不自动迁移数据；可在设置中手动导入旧版工作区配置。[功能清单](docs/功能清单.md) · [界面迁移计划](docs/GPUI界面迁移与验收.md) · [更新记录](CHANGELOG.md) · [验证与限制](verification.md) · [资源来源](assets/README.md)
+`clim-gpui` 是 [CLI-Manager](https://github.com/dark-hxx/CLI-Manager) 的 Rust + GPUI 桌面分支，面向 Windows x64。不依赖 Tauri。首次启动在当前工作区为空、配置可写且没有待处理终端恢复确认时，会只读探测旧版 CLI-Manager 默认 `.cli-manager/cli-manager.db`；检测到后先询问是否打开导入预览，拒绝不写数据，同意仍需在预览页再次确认才会写入。也可在设置中手动导入旧版工作区配置。[功能清单](docs/功能清单.md) · [界面迁移计划](docs/GPUI界面迁移与验收.md) · [更新记录](CHANGELOG.md) · [验证与限制](verification.md) · [资源来源](assets/README.md)
 
 ## 项目、供应商与侧栏
 
@@ -22,7 +22,7 @@
 
 在「设置 → Hook」检查或管理本机配置。移动或卸载程序前，先移除指向旧程序的 Hook。子代理由 CLI 自行派发。
 
-Windows 在原目录升级后，如 Hook 仍指向同目录的 `fardock.exe`，可在「设置 → Hook」选择「修复旧版 Hook」。确认后先备份，再将匹配旧版模板的回调迁至 `cli-manager.exe`。安装器不会改写 CLI 配置。其他目录、手动修改的命令及旧版状态栏命令不自动迁移。
+Windows 在原目录升级后，如 Hook 仍指向同目录的旧版 `fardock.exe`，可在「设置 → Hook」选择「修复旧版 Hook」。确认后先备份，再将匹配旧版模板的回调迁至 `cli-manager.exe`。安装器不会改写 CLI 配置。其他目录、手动修改的命令及旧版状态栏命令不自动迁移。这里的旧文件名仅用于兼容旧版 CLI-Manager。
 
 托管 Codex 会在所选 Codex 配置目录保留 `fardock-p-*.config.toml`，用于记住该供应商的 Hook 审核和项目目录信任。首次使用或命令变更时，请在 Codex 的 `/hooks` 中核对后再决定是否信任，并重开 CLI。卸载不删除这些文件。
 

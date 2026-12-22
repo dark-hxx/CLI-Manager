@@ -684,8 +684,8 @@ impl Workspace {
                     }))
             }));
         let variables = self.t(
-            "变量：{{title}}、{{body}}、{{event}}、{{source}}、{{project}}（固定 FarDock）、{{time}}、{{id}}。",
-            "Variables: {{title}}, {{body}}, {{event}}, {{source}}, {{project}} (FarDock), {{time}}, {{id}}."
+            "变量：{{title}}、{{body}}、{{event}}、{{source}}、{{project}}（固定 CLI-Manager）、{{time}}、{{id}}。",
+            "Variables: {{title}}, {{body}}, {{event}}, {{source}}, {{project}} (CLI-Manager), {{time}}, {{id}}."
         );
         let test_label = if self.hook_editor.testing.is_some() {
             "…"

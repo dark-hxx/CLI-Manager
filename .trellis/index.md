@@ -1,4 +1,4 @@
-# FarDock 知识入口
+# CLI-Manager（GPUI）知识入口
 
 以下路径相对仓库根目录。SessionStart 只提供导航，不代表已经阅读正文。
 

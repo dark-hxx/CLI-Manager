@@ -148,19 +148,25 @@ impl Workspace {
     }
 
     pub(crate) fn import_default_cli_manager(&mut self, cx: &mut Context<Self>) {
-        if self.picking || self.restoring || self.backups.busy() || self.history_writing() {
-            return;
-        }
-        self.reset_input();
-        self.section = Section::Backup;
-        let generation = self.backups.legacy.begin();
         let Some(path) = crate::legacy_import::default_directory() else {
-            self.backups
-                .legacy
-                .finish(generation, Err(Issue::HomeUnavailable));
+            self.backups.legacy.fail(Issue::HomeUnavailable);
             cx.notify();
             return;
         };
+        self.import_default_cli_manager_path(cx, path);
+    }
+
+    pub(crate) fn import_default_cli_manager_path(
+        &mut self,
+        cx: &mut Context<Self>,
+        path: PathBuf,
+    ) {
+        if self.picking || self.restoring || self.backups.busy() || self.history_writing() {
+            return;
+        }
+        self.navigate(Page::Settings, cx);
+        self.section = Section::Backup;
+        let generation = self.backups.legacy.begin();
         self.start_cli_manager_preview(path, true, generation, cx);
         cx.notify();
     }
@@ -243,6 +249,7 @@ impl Workspace {
             return;
         }
         self.prefs = replacement;
+        self.resolve_appearance();
         self.sessions.blur();
         self.templates.blur();
         let added = summary.clone();
@@ -403,6 +410,28 @@ impl Workspace {
                 summary.templates_added,
                 summary.templates_existing,
             ));
+        if summary.appearance_imported {
+            panel = panel.child(
+                row()
+                    .h(px(26.))
+                    .child(
+                        text(
+                            self.t("界面外观与侧栏布局", "Appearance & sidebar layout"),
+                            13.,
+                            p.text,
+                        )
+                        .flex_1(),
+                    )
+                    .child(
+                        text(
+                            self.t("将同步主题、字体与密度", "Will sync theme, font & density"),
+                            12.,
+                            p.green,
+                        )
+                        .text_right(),
+                    ),
+            );
+        }
         if !skipped.is_empty() {
             panel = panel.child(
                 text(
@@ -549,8 +578,8 @@ impl Workspace {
             .child(
                 text(
                     self.t(
-                        "默认读取旧版 CLI-Manager 安装版的数据目录（用户主目录下的 .cli-manager，内含 cli-manager.db）；便携版或改过目录时请选择其他目录。可导入项目、目录、命令模板，以及可安全映射的参数、环境变量和本地启动命令。不会导入历史对话、供应商密钥、代理、计费日志或 Worktree 设置。",
-                        "Reads the legacy CLI-Manager installed default data folder (.cli-manager under your home folder, containing cli-manager.db); choose another folder for portable or relocated data. Imports projects, folders, command templates and safely mapped arguments, environment variables and local startup commands. Conversation history, provider keys, proxies, billing logs and Worktree settings are excluded.",
+                        "默认读取旧版 CLI-Manager 安装版的数据目录（用户主目录下的 .cli-manager，内含 cli-manager.db）；便携版或改过目录时请选择其他目录。可导入项目、目录、图标颜色、折叠/置顶状态、命令模板，以及可安全映射的参数、环境变量和本地启动命令；空工作区首次导入时还会同步主题、字体和侧栏密度。不会导入历史对话、供应商密钥、代理、计费日志或 Worktree 设置。",
+                        "Reads the legacy CLI-Manager installed default data folder (.cli-manager under your home folder, containing cli-manager.db); choose another folder for portable or relocated data. Imports projects, folders, icons/colors, collapse/pin state, command templates and safely mapped arguments, environment variables and local startup commands; first-time import into an empty workspace also syncs theme, font and sidebar density. Conversation history, provider keys, proxies, billing logs and Worktree settings are excluded.",
                     ),
                     12.,
                     p.sub,

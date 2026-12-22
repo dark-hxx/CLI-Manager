@@ -312,9 +312,8 @@ impl Workspace {
         viewport: Size<Pixels>,
         cx: &Context<Self>,
     ) -> gpui::AnyElement {
-        let list = col()
-            .id("file-context")
-            .occlude()
+        let list = p
+            .floating_menu("file-context")
             .w(px(
                 if matches!(self.lang(), crate::model::Language::Chinese) {
                     168.
@@ -325,12 +324,6 @@ impl Workspace {
             .max_h(viewport.height - px(18.))
             .track_scroll(&menu.scroll)
             .overflow_y_scroll()
-            .p(px(4.))
-            .rounded(px(10.))
-            .shadow_lg()
-            .bg(rgb(p.rail))
-            .border_1()
-            .border_color(rgb(p.line))
             .on_mouse_down_out(cx.listener(|ui, _, _, cx| {
                 if ui.menu.as_ref().is_some_and(|m| m.files.is_some()) {
                     ui.menu = None;
@@ -344,36 +337,54 @@ impl Workspace {
                     .map(|(i, item)| {
                         let cmd = item.command;
                         let danger = cmd == Command::Trash;
+                        let ink = if danger { p.red } else { p.sub };
                         col()
                             .flex_none()
                             .when(item.separator, |r| {
-                                r.child(div().mx(px(3.)).my(px(4.)).h(px(1.)).bg(rgb(p.line)))
+                                r.child(
+                                    div().mx(px(6.)).my(px(3.)).h(px(1.)).bg(p.menu_separator()),
+                                )
                             })
                             .child(
                                 row()
                                     .id(("file-command", i))
-                                    .h(px(28.))
-                                    .rounded_md()
+                                    .h(px(26.))
+                                    .rounded(px(6.))
                                     .px(px(8.))
                                     .gap(px(8.))
+                                    .text_color(rgb(ink))
                                     .when(!item.enabled, |r| r.opacity(0.43))
-                                    .when(menu.cursor == Some(i), |r| r.bg(rgb(p.active)))
+                                    .when(menu.cursor == Some(i), |r| {
+                                        r.bg(rgb(p.active)).text_color(rgb(if danger {
+                                            p.red
+                                        } else {
+                                            p.text
+                                        }))
+                                    })
                                     .when(item.enabled, |r| {
                                         r.cursor_pointer()
-                                            .hover(move |r| r.bg(rgb(p.hover)))
+                                            .hover(move |r| {
+                                                r.bg(rgb(p.hover)).text_color(rgb(if danger {
+                                                    p.red
+                                                } else {
+                                                    p.text
+                                                }))
+                                            })
                                             .on_click(cx.listener(move |ui, _, _, cx| {
                                                 ui.file_menu_action(cmd, cx)
                                             }))
                                     })
-                                    .child(icon(
-                                        item.glyph,
-                                        13.,
-                                        if danger { p.red } else { p.sub },
-                                    ))
                                     .child(
-                                        text(item.label, 12., if danger { p.red } else { p.text })
+                                        icon(item.glyph, 14., ink)
+                                            .when(!danger, |g| g.opacity(0.75)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(gpui::rems(12. / 16.))
+                                            .line_height(gpui::rems(16. / 16.))
                                             .flex_1()
-                                            .truncate(),
+                                            .truncate()
+                                            .child(item.label),
                                     )
                                     .when(cmd == Command::Formats, |r| {
                                         r.child(icon(CHEVRON, 12., p.sub))

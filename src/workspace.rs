@@ -39,6 +39,7 @@ pub enum Confirm {
     CloseDocuments(crate::files::CloseDocuments),
     Quit,
     Reopen,
+    LegacyImport(PathBuf),
     DiscardTask(u64),
     Remove(u64),
     RemoveProvider(u64),
@@ -215,6 +216,7 @@ pub(crate) enum Open {
 pub struct Workspace {
     pub(crate) saving_tabs: bool,
     reopening: Option<reopen::Snapshot>,
+    recovery_checked: bool,
     initial_path: Option<PathBuf>,
     pub prefs: Settings,
     pub focus: FocusHandle,
@@ -306,6 +308,7 @@ impl Workspace {
         let mut ui = Self {
             saving_tabs: false,
             reopening: None,
+            recovery_checked: false,
             initial_path,
             prefs,
             focus,
@@ -1264,6 +1267,12 @@ impl Workspace {
         cx.notify();
         if matches!(action, Some(Confirm::Reopen)) {
             self.resolve_reopen(yes, cx);
+            return;
+        }
+        if let Some(Confirm::LegacyImport(path)) = action {
+            if yes {
+                self.import_default_cli_manager_path(cx, path);
+            }
             return;
         }
         if !yes {

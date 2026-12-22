@@ -83,6 +83,23 @@ impl General {
             self.dark = i;
         }
     }
+    pub(crate) fn set_palettes(&mut self, light: Option<usize>, dark: Option<usize>) {
+        if let Some(index) = light.filter(|&i| i < LIGHT.len()) {
+            self.light = index;
+        }
+        if let Some(index) = dark.filter(|&i| i < DARK.len()) {
+            self.dark = index;
+        }
+    }
+    pub(crate) fn set_face(&mut self, face: Option<String>) {
+        if let Some(name) = face.filter(|value| font_name_ok(value)) {
+            self.face = Some(name);
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn palettes(&self) -> (usize, usize) {
+        (self.light, self.dark)
+    }
 }
 
 fn is_light(window: &Window) -> bool {

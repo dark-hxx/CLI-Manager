@@ -240,45 +240,53 @@ impl Workspace {
                     ),
             )
             .when_some(open, |el, (_, selected)| {
-                let menu = col()
-                    .id(("provider-menu", id))
-                    .w(px(192.))
-                    .occlude()
-                    .shadow_lg()
-                    .bg(rgb(p.panel))
-                    .border_1()
-                    .border_color(rgb(p.line))
-                    .rounded_lg()
-                    .p(px(5.))
+                let menu = p
+                    .floating_menu(("provider-menu", id))
+                    .w(px(180.))
                     .on_mouse_down_out(cx.listener(|ui, _, _, cx| {
                         ui.catalog.menu = None;
                         cx.notify();
                     }))
                     .children(self.actions(id).into_iter().enumerate().map(
                         |(index, (action, label, glyph, enabled))| {
-                            let color = if matches!(action, Action::Delete) {
-                                p.red
-                            } else {
-                                p.text
-                            };
+                            let danger = matches!(action, Action::Delete);
+                            let ink = if danger { p.red } else { p.sub };
                             row()
                                 .id(("provider-option", index))
-                                .px(px(10.))
-                                .gap(px(9.))
-                                .h(px(31.))
-                                .rounded_md()
+                                .px(px(8.))
+                                .gap(px(8.))
+                                .h(px(26.))
+                                .rounded(px(6.))
+                                .text_color(rgb(ink))
                                 .when(!enabled, |el| el.opacity(0.42))
-                                .when(index == selected, |el| el.bg(rgb(p.hover)))
+                                .when(index == selected, |el| {
+                                    el.bg(rgb(p.hover)).text_color(rgb(if danger {
+                                        p.red
+                                    } else {
+                                        p.text
+                                    }))
+                                })
                                 .when(enabled, |el| {
                                     el.cursor_pointer()
-                                        .hover(move |s| s.bg(rgb(p.active)))
+                                        .hover(move |s| {
+                                            s.bg(rgb(p.hover)).text_color(rgb(if danger {
+                                                p.red
+                                            } else {
+                                                p.text
+                                            }))
+                                        })
                                         .on_click(cx.listener(move |ui, _, _, cx| {
                                             cx.stop_propagation();
                                             ui.run_row_action(id, index, cx);
                                         }))
                                 })
-                                .child(icon(glyph, 14., color))
-                                .child(text(label, 13., color))
+                                .child(icon(glyph, 14., ink).when(!danger, |g| g.opacity(0.75)))
+                                .child(
+                                    div()
+                                        .text_size(gpui::rems(12. / 16.))
+                                        .line_height(gpui::rems(16. / 16.))
+                                        .child(label),
+                                )
                         },
                     ));
                 el.child(

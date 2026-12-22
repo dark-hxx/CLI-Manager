@@ -401,7 +401,7 @@ mod tests {
     fn manifest_preview_and_export_are_limited_to_local_definitions() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let source = dir.path().join("source.json");
-        let copy = dir.path().join("FarDock-MCP.json");
+        let copy = dir.path().join("CLI-Manager-MCP.json");
         let raw = r#"{"mcpServers":{"task-manager":{"command":"node","args":["local demo.js"]}}}"#;
         fs::write(&source, raw)?;
         let mut library = Library::default();
