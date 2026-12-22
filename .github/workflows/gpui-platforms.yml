@@ -96,6 +96,17 @@ jobs:
             snapshot_is_protected_bounded_and_rejects_duplicate_tabs \
             settings::integration::hooks::targets:: mac_hook_binary_roundtrip \
             verified_codex_resume_reuses_only_the_thread_id_and_provider_table_key
+      - name: Run real Codex hooks against an isolated loopback response
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          CLI_MANAGER_TEST_BINARY: ${{ github.workspace }}/target/debug/cli-manager
+        run: |
+          fixture=$(mktemp -d "$RUNNER_TEMP/codex.XXXXXXXX")
+          npm install --prefix "$fixture" --ignore-scripts --no-audit --no-fund @openai/codex@0.179.0-darwin-arm64
+          export CLI_MANAGER_TEST_CODEX="$fixture/node_modules/@openai/codex/vendor/aarch64-apple-darwin/bin/codex"
+          test -x "$CLI_MANAGER_TEST_CODEX"
+          python scripts/ci-tests.py --ignored --test-threads=1 live_codex_hook_roundtrip
       - name: Assemble and verify macOS preview
         if: runner.os == 'macOS' && inputs.mac_preview
         run: bash scripts/package-macos.sh

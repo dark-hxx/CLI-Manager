@@ -11,6 +11,10 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+pub(super) mod diagnostic;
+use diagnostic::Outcome;
+#[cfg(test)]
+mod codex_tests;
 mod external;
 mod goal;
 pub(crate) use goal::Store as GoalStore;
@@ -98,28 +102,35 @@ impl Signal {
     }
 
     fn primary(source: Option<Tool>, input: &[u8]) -> Option<Self> {
-        Self::primary_callback(source, input, None)
+        Self::primary_callback(source, input, None).ok()
     }
 
-    fn primary_callback(source: Option<Tool>, input: &[u8], legacy: Option<&str>) -> Option<Self> {
+    fn primary_callback(
+        source: Option<Tool>,
+        input: &[u8],
+        legacy: Option<&str>,
+    ) -> Result<Self, Outcome> {
         if input.len() > MAX_BYTES {
-            return None;
+            return Err(Outcome::TooLarge);
         }
         let raw: Payload =
-            serde_json::from_slice(input.strip_prefix(b"\xef\xbb\xbf").unwrap_or(input)).ok()?;
+            serde_json::from_slice(input.strip_prefix(b"\xef\xbb\xbf").unwrap_or(input))
+                .map_err(|_| Outcome::Invalid)?;
         let native = if let Some(callback) = legacy {
             let &(event, _, _) = super::hooks::legacy::CALLBACKS
                 .iter()
-                .find(|&&(_, _, name)| name == callback)?;
-            let expected: Kind = serde_json::from_value(serde_json::Value::from(event)).ok()?;
+                .find(|&&(_, _, name)| name == callback)
+                .ok_or(Outcome::Invalid)?;
+            let expected: Kind = serde_json::from_value(serde_json::Value::from(event))
+                .map_err(|_| Outcome::Invalid)?;
             if source != Some(Tool::Codex)
                 || raw.hook_event_name.is_some_and(|actual| actual != expected)
             {
-                return None;
+                return Err(Outcome::Invalid);
             }
             expected
         } else {
-            raw.hook_event_name?
+            raw.hook_event_name.ok_or(Outcome::Invalid)?
         };
         let kind = match native {
             Kind::PreToolUse | Kind::Notification
@@ -136,12 +147,12 @@ impl Signal {
                     .as_deref()
                     .is_some_and(|p| local_command(source, p)) =>
             {
-                return None;
+                return Err(Outcome::Filtered);
             }
             k => k,
         };
         if legacy == Some("Notification") && kind != Kind::Question {
-            return None;
+            return Err(Outcome::Filtered);
         }
         if matches!(
             kind,
@@ -152,7 +163,7 @@ impl Signal {
                 Some("dontAsk" | "bypassPermissions")
             )
         {
-            return None;
+            return Err(Outcome::Filtered);
         }
         let signal = Self {
             goal: None,
@@ -160,15 +171,15 @@ impl Signal {
             kind,
             sent: SystemTime::now()
                 .duration_since(SystemTime::UNIX_EPOCH)
-                .ok()?
+                .map_err(|_| Outcome::Invalid)?
                 .as_micros()
                 .try_into()
-                .ok()?,
+                .map_err(|_| Outcome::Invalid)?,
             parent: raw.session_id,
             agent: raw.agent_id,
             role: raw.agent_type.filter(|s| safe_role(s)),
         };
-        signal.valid().then_some(signal)
+        signal.valid().then_some(signal).ok_or(Outcome::Invalid)
     }
 }
 
@@ -381,12 +392,12 @@ fn scoped_inbox(key: &str, prefix: &str) -> Option<PathBuf> {
     }
 }
 
-fn send(path: &Path, event: Signal) -> std::io::Result<()> {
+fn send(path: &Path, event: &Signal) -> std::io::Result<()> {
     if fs::read_dir(path)?.take(128).count() >= 128 {
-        return Ok(());
+        return Err(std::io::ErrorKind::WouldBlock.into());
     }
     let mut output = tempfile::NamedTempFile::new_in(path)?;
-    serde_json::to_writer(&mut output, &event)?;
+    serde_json::to_writer(&mut output, event)?;
     output.flush()?;
     let final_path = output.path().with_extension("event");
     output.persist_noclobber(final_path)?;
@@ -424,8 +435,15 @@ pub(crate) fn handle(original: bool) {
         };
         let _ = writeln!(std::io::stdout(), "{response}");
     }
+    let codex = adapter == Some("codex") && event.is_none();
     let path = match std::env::var(KEY) {
-        Ok(key) => inbox(&key),
+        Ok(key) => {
+            let path = inbox(&key);
+            if codex && path.is_none() && key.starts_with(PREFIX) {
+                diagnostic::record(None, Outcome::Expired);
+            }
+            path
+        }
         Err(std::env::VarError::NotPresent) => crate::model::data_dir()
             .ok()
             .and_then(|d| external::destination(&d, adapter?)),
@@ -438,16 +456,30 @@ pub(crate) fn handle(original: bool) {
     if std::io::stdin()
         .take((MAX_BYTES + 1) as u64)
         .read_to_end(&mut data)
-        .is_ok()
-        && let Some(signal) = match (adapter, event) {
-            (Some(source), Some(name)) => adapt(source, name, &data),
-            (Some("claude"), None) => Signal::primary(Some(Tool::Claude), &data),
-            (Some("codex"), None) => Signal::primary_callback(Some(Tool::Codex), &data, legacy),
-            (None, None) => Signal::decode(&data),
-            _ => None,
-        }
+        .is_err()
     {
-        let _ = send(&path, signal);
+        if codex {
+            diagnostic::record(None, Outcome::Input);
+        }
+        return;
+    }
+    if codex {
+        match Signal::primary_callback(Some(Tool::Codex), &data, legacy) {
+            Ok(signal) => {
+                let outcome = diagnostic::deliver(|| send(&path, &signal));
+                diagnostic::record(Some(signal.kind), outcome);
+            }
+            Err(outcome) => diagnostic::record(None, outcome),
+        }
+        return;
+    }
+    if let Some(signal) = match (adapter, event) {
+        (Some(source), Some(name)) => adapt(source, name, &data),
+        (Some("claude"), None) => Signal::primary(Some(Tool::Claude), &data),
+        (None, None) => Signal::decode(&data),
+        _ => None,
+    } {
+        let _ = send(&path, &signal);
     }
 }
 
@@ -727,6 +759,17 @@ impl Workspace {
         let fallback = super::hooks::modules(tool).map(|module| (module, status));
         let items = report.map_or(&fallback, |r| &r.items);
         let mut body = col().gap(px(12.)).flex_none();
+        let duplicates = report.is_some_and(|r| r.duplicates);
+        if duplicates {
+            body = body.child(text(
+                self.t(
+                    "config.toml 中有重复审核记录。请先修复，再管理事件。",
+                    "Duplicate reviews in config.toml. Repair them before managing events.",
+                ),
+                12.,
+                p.accent,
+            ));
+        }
         let renamed = report.is_some_and(|r| r.renamed);
         if renamed {
             body = body.child(text(
@@ -739,6 +782,7 @@ impl Workspace {
             ));
         }
         if codex {
+            body = body.child(diagnostic::status(self, p));
             let scope = report
                 .and_then(|r| r.scope.as_ref())
                 .map(|path| path.display().to_string())
@@ -754,7 +798,7 @@ impl Workspace {
                     .tooltip(p.tip(label)),
             );
             if let Some(report) = report {
-                if report.managed && !renamed {
+                if report.managed && !renamed && !duplicates {
                     let trust = if report.trusted {
                         self.t("已信任", "Trusted")
                     } else {
@@ -810,7 +854,9 @@ impl Workspace {
             body = body.child(text(error, 12., p.red));
         }
         body = body
-            .child(self.hook_grid(tool, items, p, cx))
+            .when(!duplicates, |body| {
+                body.child(self.hook_grid(tool, items, p, cx))
+            })
             .child(
                 col()
                     .gap(px(5.))
@@ -909,7 +955,7 @@ impl Workspace {
                 .child(text(self.t("点击事件卡片可单独安装或移除；仅管理本程序命令。配置目录不会修改 CLI Home 或历史来源，清空恢复自动选择。","Click a card to install/remove just that module. Other apps’ commands are kept. The folder does not change CLI Home or history. Clear it to reset."),12.,p.sub)));
         }
         let install = ready && !matches!(status, S::Installed | S::Pending);
-        let remove = ready && report.is_some_and(|r| r.managed);
+        let remove = ready && !duplicates && report.is_some_and(|r| r.managed);
         card.child(
             body.child(
                 row()
@@ -918,7 +964,9 @@ impl Workspace {
                         p.primary(("primary-hook-install", i))
                             .h(px(32.))
                             .text_size(px(13.))
-                            .child(if renamed {
+                            .child(if duplicates {
+                                self.t("修复重复审核记录", "Repair duplicate reviews")
+                            } else if renamed {
                                 self.t("修复旧版 Hook", "Repair legacy hooks")
                             } else {
                                 self.t("安装 / 补全", "Install / repair")
@@ -1139,7 +1187,7 @@ mod tests {
         let data = br#"{"session_id":"018f0012-aaaa-4000-8181-0123456789ab","hook_event_name":"SubagentStart","agent_id":"test-123","agent_type":"Explore","transcript_path":"D:\\secret","prompt":"private"}"#;
         let signal = Signal::decode(data).unwrap();
         assert!(!serde_json::to_string(&signal)?.contains("private"));
-        send(&path, signal)?;
+        send(&path, &signal)?;
         assert!(Bridge::drain(second.dir.path()).is_empty());
         let events = Bridge::drain(first.dir.path());
         assert_eq!(events.len(), 1);

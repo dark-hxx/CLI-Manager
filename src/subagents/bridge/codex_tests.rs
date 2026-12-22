@@ -1,0 +1,266 @@
+use super::*;
+use crate::subagents::hooks;
+use std::{
+    io::{self, BufRead, BufReader},
+    net::TcpListener,
+    process::{Command, Stdio},
+    time::Instant,
+};
+
+// A real Codex process, but a synthetic user, provider and response. No real
+// CLI Home, credentials, prompt, remote model or peripheral tools are needed.
+#[test]
+#[ignore = "requires CLI_MANAGER_TEST_CODEX and CLI_MANAGER_TEST_BINARY"]
+fn live_codex_hook_roundtrip() -> anyhow::Result<()> {
+    let binary = PathBuf::from(std::env::var_os("CLI_MANAGER_TEST_BINARY").unwrap());
+    let cli = PathBuf::from(std::env::var_os("CLI_MANAGER_TEST_CODEX").unwrap());
+    assert!(binary.is_absolute() && cli.is_absolute());
+    let temp = tempfile::tempdir()?;
+    #[cfg(target_os = "macos")]
+    let root = temp.path().canonicalize()?;
+    #[cfg(not(target_os = "macos"))]
+    let root = temp.path().to_owned();
+    let home = root.join(".codex");
+    let cwd = root.join("project");
+    fs::create_dir(&home)?;
+    fs::create_dir(&cwd)?;
+    let bridge = Bridge::new()?;
+    let file = home.join("hooks.json");
+    let generated = hooks::analyze(
+        Tool::Codex,
+        &binary,
+        &file,
+        b"{}",
+        &toml::Table::new(),
+        None,
+        false,
+    )
+    .unwrap();
+    fs::write(&file, &generated.after)?;
+    let doc: serde_json::Value = serde_json::from_slice(&generated.after)?;
+    let server = TcpListener::bind(("127.0.0.1", 0))?;
+    server.set_nonblocking(true)?;
+    let mut config = format!(
+        r#"
+model = "gpt-5.4"
+model_provider = "fixture"
+check_for_update_on_startup = false
+[features]
+hooks = true
+api_key_model_discovery = false
+[model_providers.fixture]
+name = "Loopback"
+base_url = "http://{}/v1"
+wire_api = "responses"
+request_max_retries = 0
+stream_max_retries = 0
+[projects.{}]
+trust_level = "trusted"
+"#,
+        server.local_addr()?,
+        serde_json::to_string(&cwd)?
+    );
+    // Test-only decisions for commands generated above, never loaded from disk.
+    for event in ["SessionStart", "UserPromptSubmit", "Stop"] {
+        let (name, key) = hooks::state_key(&file, event, 0);
+        let hash = hooks::trust_hash(&name, &doc["hooks"][event][0]);
+        config.push_str(&format!(
+            "[hooks.state.{}]\ntrusted_hash = '{hash}'\n",
+            serde_json::to_string(&key)?
+        ));
+    }
+    fs::write(home.join("config.toml"), config)?;
+    let mut cmd = Command::new(cli);
+    cmd.env_clear();
+    for key in ["PATH", "SystemRoot", "ComSpec", "TEMP", "TMP", "PATHEXT"] {
+        if let Some(v) = std::env::var_os(key) {
+            cmd.env(key, v);
+        }
+    }
+    let mut child = cmd
+        .current_dir(&cwd)
+        .env("HOME", &root)
+        .env("USERPROFILE", &root)
+        .env("FARDOCK_HOME", &root)
+        .env("CODEX_HOME", &home)
+        .env(KEY, bridge.key().unwrap())
+        .env("NO_PROXY", "127.0.0.1")
+        .args([
+            "exec",
+            "--ephemeral",
+            "--skip-git-repo-check",
+            "--sandbox",
+            "read-only",
+            "Reply OK.",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let deadline = Instant::now() + Duration::from_secs(55);
+    let mut served = false;
+    while child.try_wait()?.is_none() {
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            anyhow::bail!("Codex fixture timed out");
+        }
+        if let Ok((mut stream, _)) = server.accept() {
+            stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+            let mut reader = BufReader::new(&stream);
+            let mut line = String::new();
+            let mut size = 0;
+            reader.read_line(&mut line)?;
+            let request = line.starts_with("POST /v1/responses ");
+            loop {
+                line.clear();
+                if reader.read_line(&mut line)? == 0 || line.trim().is_empty() {
+                    break;
+                }
+                if let Some(length) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    size = length.trim().parse::<u64>()?;
+                }
+            }
+            io::copy(&mut reader.take(size), &mut io::sink())?;
+            if request {
+                served = true;
+                let body = concat!(
+                    "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_fixture\"}}\n\n",
+                    "data: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"msg_fixture\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"OK\"}]}}\n\n",
+                    "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_fixture\",\"status\":\"completed\"}}\n\n"
+                );
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )?;
+            } else {
+                write!(
+                    stream,
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )?;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    let status = child.wait()?;
+    let events = Bridge::drain(bridge.dir.path());
+    let kinds: Vec<_> = events.iter().map(|s| s.kind).collect();
+    assert!(
+        served && status.success(),
+        "loopback={served}, exit={}, events={kinds:?}",
+        status
+    );
+    assert_eq!(
+        kinds,
+        [Kind::SessionStart, Kind::UserPromptSubmit, Kind::Stop]
+    );
+    let snapshot: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join(".codex-hook-status.json"))?)?;
+    assert_eq!(snapshot["latest"]["event"], "Stop");
+    assert_eq!(snapshot["latest"]["outcome"], "Queued");
+    assert!(snapshot.get("previous_failure").is_none());
+    assert!(
+        events
+            .iter()
+            .all(|s| s.source == Some(Tool::Codex) && s.parent == events[0].parent)
+    );
+    Ok(())
+}
+
+// Exercise the signed staging product without changing it or putting a test
+// bundle in Applications. Both paths require POSIX quoting and unicode.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires a signed CLI_MANAGER_TEST_BINARY in a CLI-Manager.app bundle"]
+fn signed_bundle_codex_callbacks_after_move() -> anyhow::Result<()> {
+    let staged = PathBuf::from(std::env::var_os("CLI_MANAGER_TEST_BINARY").unwrap());
+    const BIN: &str = "Contents/MacOS/cli-manager";
+    let app = staged.ancestors().nth(3).unwrap();
+    assert!(app.ends_with("CLI-Manager.app") && staged == app.join(BIN));
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let old = root.join("旧 目录/CLI-Manager.app");
+    let new = root.join("用户's Applications/CLI-Manager.app");
+    fs::create_dir(old.parent().unwrap())?;
+    fs::create_dir(new.parent().unwrap())?;
+    assert!(
+        Command::new("/usr/bin/ditto")
+            .arg(app)
+            .arg(&old)
+            .status()?
+            .success()
+    );
+    let bridge = Bridge::new()?;
+    let run = |command: &str| -> anyhow::Result<()> {
+        let mut child = Command::new("/bin/sh")
+            .env_clear()
+            .current_dir(&root)
+            .env("FARDOCK_HOME", &root)
+            .env("HOME", &root)
+            .env("TMPDIR", &root)
+            .env(KEY, bridge.key().unwrap())
+            .args(["-c", command])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        child.stdin.take().unwrap().write_all(
+            br#"{"hook_event_name":"Stop","session_id":"018f0012-aaaa-4000-8181-0123456789ab"}"#,
+        )?;
+        let start = Instant::now();
+        while child.try_wait()?.is_none() {
+            if start.elapsed() > Duration::from_secs(15) {
+                let _ = child.kill();
+                let _ = child.wait();
+                anyhow::bail!("packaged callback timed out");
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        let output = child.wait_with_output()?;
+        assert!(output.status.success() && output.stdout.is_empty() && output.stderr.is_empty());
+        let events = Bridge::drain(bridge.dir.path());
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].source, Some(Tool::Codex));
+        assert_eq!(events[0].kind, Kind::Stop);
+        Ok(())
+    };
+    let legacy = |app: &Path| {
+        format!(
+            "'{}' __hook --source codex --event Stop",
+            app.join(BIN).display().to_string().replace('\'', "'\\''")
+        )
+    };
+    let original = serde_json::json!({"hooks":{"Stop":[{"matcher":"","hooks":[{"type":"command","command":legacy(&old),"timeout":15}]}]}});
+    let inspect = |app: &Path, bytes: &[u8]| {
+        hooks::analyze(
+            Tool::Codex,
+            &app.join(BIN),
+            &root.join("hooks.json"),
+            bytes,
+            &toml::Table::new(),
+            Some(crate::settings::HookModule::Stop),
+            false,
+        )
+    };
+    let issued = inspect(&old, b"{}").unwrap();
+    let invoke = |bytes: &[u8]| -> anyhow::Result<()> {
+        let doc: serde_json::Value = serde_json::from_slice(bytes)?;
+        run(doc["hooks"]["Stop"][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap())
+    };
+    run(&legacy(&old))?;
+    invoke(&issued.after)?;
+    fs::rename(&old, &new)?;
+    assert!(!old.exists());
+    run(&legacy(&new))?;
+    for bytes in [&serde_json::to_vec(&original)?[..], &issued.after[..]] {
+        let migrated = inspect(&new, bytes).unwrap();
+        assert!(migrated.renamed && !migrated.trusted);
+        invoke(&migrated.after)?;
+        let current = inspect(&new, &migrated.after).unwrap();
+        assert!(!current.renamed && !current.trusted);
+    }
+    Ok(())
+}

@@ -26,6 +26,7 @@ pub(super) fn modules(tool: Tool) -> [M; 6] {
 }
 
 pub(super) struct Analysis {
+    pub state_keys: Vec<String>,
     pub items: [(M, S); 6],
     pub managed: bool,
     pub trusted: bool,
@@ -99,7 +100,7 @@ fn rules(tool: Tool, exe: &Path, previous: Option<&Path>) -> Result<Vec<Rule>, I
 }
 
 // 只对精确匹配过的命令计算信任值。键序和默认值遵循 Codex 的规范化格式。
-fn trust_hash(event: &str, group: &Value) -> String {
+pub(super) fn trust_hash(event: &str, group: &Value) -> String {
     let hook = &group["hooks"][0];
     let fields = BTreeMap::from([
         ("type", json!("command")),
@@ -117,7 +118,12 @@ fn trust_hash(event: &str, group: &Value) -> String {
     )
 }
 
+#[cfg(test)]
 fn trusted(config: &toml::Table, path: &Path, event: &str, idx: usize, entry: &Value) -> bool {
+    let (name, key) = state_key(path, event, idx);
+    trusted_key(config, &name, &key, entry)
+}
+pub(super) fn state_key(path: &Path, event: &str, idx: usize) -> (String, String) {
     let mut name = String::new();
     for c in event.chars() {
         if c.is_ascii_uppercase() && !name.is_empty() {
@@ -126,10 +132,13 @@ fn trusted(config: &toml::Table, path: &Path, event: &str, idx: usize, entry: &V
         name.push(c.to_ascii_lowercase());
     }
     let key = format!("{}:{name}:{idx}:0", path.display());
+    (name, key)
+}
+fn trusted_key(config: &toml::Table, name: &str, key: &str, entry: &Value) -> bool {
     let Some(state) = config
         .get("hooks")
         .and_then(|v| v.get("state"))
-        .and_then(|v| v.get(&key))
+        .and_then(|v| v.get(key))
     else {
         return false;
     };
@@ -137,7 +146,7 @@ fn trusted(config: &toml::Table, path: &Path, event: &str, idx: usize, entry: &V
         .get("enabled")
         .is_none_or(|e| e.as_bool() == Some(true))
         && state.get("trusted_hash").and_then(|h| h.as_str())
-            == Some(trust_hash(&name, entry).as_str())
+            == Some(trust_hash(name, entry).as_str())
 }
 
 pub(super) fn analyze(
@@ -170,7 +179,8 @@ pub(super) fn analyze(
         .0;
     let mut edits = Vec::new();
     let mut managed = false;
-    let mut all_trusted = true;
+    let mut state_keys = Vec::new();
+    let mut all_trusted = tool == Tool::Codex;
     let mut outdated = Vec::new();
     let selected = |module| only.is_none_or(|m| m == module);
     for event in [
@@ -229,7 +239,11 @@ pub(super) fn analyze(
                     renamed |= selected(rule.module);
                     outdated.push(rule.module);
                 }
-                all_trusted &= !legacy && trusted(config, path, event, idx, &entry);
+                if tool == Tool::Codex {
+                    let (name, key) = state_key(path, event, idx);
+                    all_trusted &= !legacy && trusted_key(config, &name, &key, &entry);
+                    state_keys.push(key);
+                }
                 if selected(rule.module) && (remove || rule.count > 1) {
                     changed = true;
                 } else if selected(rule.module) && legacy {
@@ -317,6 +331,7 @@ pub(super) fn analyze(
     serde_json::to_writer_pretty(&mut *after, &doc).map_err(|_| Issue::Format)?;
     after.push(b'\n');
     Ok(Analysis {
+        state_keys,
         items,
         managed,
         renamed,

@@ -24,6 +24,8 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+mod duplicates;
+
 type Bytes = Zeroizing<Vec<u8>>;
 struct FileChange {
     file: PathBuf,
@@ -36,6 +38,7 @@ pub(crate) struct Plan {
     remove: bool,
     module: Option<M>,
     changes: Vec<FileChange>,
+    repair_source: Option<Bytes>,
     renamed: bool,
 }
 pub(super) struct Report {
@@ -47,6 +50,7 @@ pub(super) struct Report {
     pub scope: Option<PathBuf>,
     pub override_feature: bool,
     pub renamed: bool,
+    pub duplicates: bool,
 }
 
 // 只解开需要改动的两层对象，保留其余 JSON 值（包括精度、嵌套顺序）。重复键拒绝覆写。
@@ -210,6 +214,12 @@ impl Plan {
         let target = Target::new(tool, &dir)?;
         let file = dir.join(file_name(tool));
         let (before, exe) = target.read(&file)?;
+        let identity = target
+            .wsl
+            .as_ref()
+            .map(|(_, path)| PathBuf::from(format!("{path}/{}", file_name(tool))));
+        let identity = identity.as_ref().unwrap_or(&file);
+        let mut repair = None;
         let config_path = dir.join("config.toml");
         let mut config = toml::Table::new();
         let mut config_bytes = None;
@@ -219,7 +229,17 @@ impl Plan {
         if tool == Tool::Codex {
             config_bytes = target.read(&config_path)?.0;
             if let Some(bytes) = &config_bytes {
-                config = toml(bytes)?;
+                config = match toml(bytes) {
+                    Ok(config) => config,
+                    Err(Issue::Format) if !remove && module.is_none() => {
+                        let source = before.as_ref().ok_or(Issue::Format)?;
+                        let after = duplicates::repair(bytes, source, &exe, identity)?;
+                        let parsed = toml(&after)?;
+                        repair = Some(after);
+                        parsed
+                    }
+                    Err(issue) => return Err(issue),
+                };
             }
             global_on = feature(&config)? == Some(true);
             scope = Some(config_path.clone());
@@ -251,14 +271,10 @@ impl Plan {
                 scope = Some(path);
             }
         }
-        let identity = target
-            .wsl
-            .as_ref()
-            .map(|(_, path)| PathBuf::from(format!("{path}/{}", file_name(tool))));
         let result = hooks::analyze(
             tool,
             &exe,
-            identity.as_ref().unwrap_or(&file),
+            identity,
             before.as_ref().map_or(b"{}", |v| v.as_slice()),
             &config,
             module,
@@ -275,7 +291,17 @@ impl Plan {
                     .iter()
                     .any(|&(key, status)| key == selected && status != S::Absent)
         });
-        if (remove && removable) || (!remove && install_needed) {
+        let duplicates = repair.is_some();
+        let mut repair_source = None;
+        if let Some(after) = repair {
+            // Repair the review file alone. Never install commands or enable hooks alongside it.
+            repair_source = before;
+            changes.push(FileChange {
+                file: config_path.clone(),
+                before: config_bytes.take(),
+                after,
+            });
+        } else if (remove && removable) || (!remove && install_needed) {
             changes.push(FileChange {
                 file,
                 before,
@@ -283,6 +309,7 @@ impl Plan {
             });
         }
         if tool == Tool::Codex
+            && !duplicates
             && !override_feature
             && (module == Some(M::Feature) || (module.is_none() && !remove))
             && global_on == remove
@@ -294,7 +321,9 @@ impl Plan {
                 after,
             });
         }
-        let status = if result.items.iter().all(|(_, s)| *s == S::Installed) {
+        let status = if duplicates {
+            S::Partial
+        } else if result.items.iter().all(|(_, s)| *s == S::Installed) {
             if tool == Tool::Codex && !result.trusted {
                 S::Pending
             } else {
@@ -313,7 +342,8 @@ impl Plan {
             trusted: result.trusted,
             scope,
             override_feature,
-            renamed: result.renamed,
+            renamed: result.renamed && !duplicates,
+            duplicates,
         };
         Ok((
             report,
@@ -323,12 +353,32 @@ impl Plan {
                 module,
                 remove,
                 changes,
+                repair_source,
                 renamed: result.renamed,
             },
         ))
     }
     fn apply(self) -> Result<bool, Issue> {
         let target = Target::new(self.tool, &self.dir)?;
+        if let Some(source) = &self.repair_source {
+            let file = self.dir.join("hooks.json");
+            let (actual, exe) = target.read(&file)?;
+            let change = &self.changes[0];
+            let identity = target
+                .wsl
+                .as_ref()
+                .map(|(_, path)| PathBuf::from(format!("{path}/hooks.json")));
+            if actual.as_ref() != Some(source)
+                || duplicates::repair(
+                    change.before.as_ref().ok_or(Issue::Changed)?,
+                    source,
+                    &exe,
+                    identity.as_ref().unwrap_or(&file),
+                )? != change.after
+            {
+                return Err(Issue::Changed);
+            }
+        }
         for change in &self.changes {
             let (before, program) = target.read(&change.file)?;
             if before != change.before {
@@ -391,6 +441,24 @@ impl Plan {
         Ok(self.remove)
     }
     pub(crate) fn description(&self, ui: &Workspace) -> (&'static str, String, &'static str) {
+        if self.repair_source.is_some() {
+            let note=ui.t(
+                "仅对本程序的重复记录保留最后一条（含禁用决定）。不安装命令、不启用功能、不授信。",
+                "Keep only the last review for each duplicated app hook, including disabled decisions. No installation, enablement or new trust.",
+            );
+            let backup = ui.t(
+                "原文件先备份至同目录，可能含敏感信息。",
+                "Same-folder backups may contain sensitive settings.",
+            );
+            return (
+                ui.t(
+                    "修复重复的 Codex 审核记录？",
+                    "Repair duplicate Codex reviews?",
+                ),
+                format!("{}\n{note}\n{backup}", self.changes[0].file.display()),
+                ui.t("修复", "Repair"),
+            );
+        }
         let title = if self.remove && self.renamed {
             ui.t(
                 "移除 Hook（含已识别的旧版命令）？",
@@ -488,6 +556,7 @@ impl Report {
             scope: None,
             override_feature: false,
             renamed: false,
+            duplicates: false,
         }
     }
 }
@@ -530,13 +599,14 @@ impl Workspace {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    dirs.map(|(tool, dir)| {
+                    let reports = dirs.map(|(tool, dir)| {
                         dir.map(|path| {
                             Plan::prepare(tool, path, profile.clone(), None, false)
                                 .map(|(report, _)| report)
                                 .unwrap_or_else(|issue| Report::failed(tool, issue))
                         })
-                    })
+                    });
+                    (reports, super::bridge::diagnostic::latest())
                 })
                 .await;
             let _ = view.update(cx, |ui, cx| {
@@ -544,7 +614,8 @@ impl Workspace {
                     return;
                 }
                 ui.agents.checking = false;
-                ui.agents.primary = result;
+                ui.agents.primary = result.0;
+                ui.agents.last_codex_hook = result.1;
                 cx.notify();
             });
         })
@@ -555,6 +626,13 @@ impl Workspace {
         let Some(report) = &self.agents.primary[i] else {
             return;
         };
+        if report.duplicates {
+            self.show(
+                self.t("请先修复重复审核记录", "Repair duplicate reviews first."),
+                cx,
+            );
+            return;
+        }
         if module == M::Feature && report.override_feature {
             self.show(
                 self.t(
@@ -597,6 +675,9 @@ impl Workspace {
             return;
         }
         let profile = self.hook_profile();
+        let repairing = self.agents.primary[usize::from(tool == Tool::Codex)]
+            .as_ref()
+            .is_some_and(|r| r.duplicates);
         let request = self.request;
         self.agents.setup_busy = true;
         cx.notify();
@@ -618,6 +699,10 @@ impl Workspace {
                     return;
                 }
                 match result {
+                    Ok((report, _)) if report.duplicates != repairing => {
+                        ui.refresh_primary_hooks(cx);
+                        ui.setup_error(Issue::Changed, cx);
+                    }
                     Ok((_, plan)) if !plan.changes.is_empty() => {
                         ui.ask(Confirm::AgentHooks(Box::new(plan)), cx)
                     }
@@ -679,6 +764,7 @@ impl Workspace {
         {
             return;
         }
+        let repairing = plan.repair_source.is_some();
         self.agents.setup_busy = true;
         cx.notify();
         cx.spawn(async move |view, cx| {
@@ -694,6 +780,13 @@ impl Workspace {
                         ui.t(
                             "已移除所选 Hook，请重开 CLI",
                             "CLI-Manager hooks removed. Restart the CLI.",
+                        ),
+                        cx,
+                    ),
+                    Ok(false) if repairing => ui.show(
+                        ui.t(
+                            "重复记录已修复。请在 Codex /hooks 核对审核决定。",
+                            "Duplicates repaired. Check decisions in Codex /hooks.",
                         ),
                         cx,
                     ),

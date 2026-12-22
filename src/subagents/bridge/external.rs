@@ -274,6 +274,7 @@ fn mac_hook_binary_roundtrip_codex_protocols() -> anyhow::Result<()> {
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .spawn()?;
         let data = serde_json::json!({
             "session_id":"018f0012-aaaa-4000-8181-0123456789ab",
@@ -294,7 +295,7 @@ fn mac_hook_binary_roundtrip_codex_protocols() -> anyhow::Result<()> {
             std::thread::sleep(Duration::from_millis(15));
         }
         let output = child.wait_with_output()?;
-        assert!(output.status.success() && output.stdout.is_empty());
+        assert!(output.status.success() && output.stdout.is_empty() && output.stderr.is_empty());
         Ok(Bridge::drain(channel.dir.path()))
     };
     for (callback, event, tool, expected) in [
@@ -318,6 +319,14 @@ fn mac_hook_binary_roundtrip_codex_protocols() -> anyhow::Result<()> {
             assert_eq!(events[0].source, Some(Tool::Codex));
             assert_eq!(events[0].kind, expected);
             assert!(!serde_json::to_string(&events[0])?.contains("not forwarded"));
+            let raw = fs::read_to_string(root.path().join(".codex-hook-status.json"))?;
+            let snapshot: serde_json::Value = serde_json::from_str(&raw)?;
+            assert_eq!(snapshot.as_object().unwrap().len(), 1);
+            let snapshot = &snapshot["latest"];
+            assert_eq!(snapshot.as_object().unwrap().len(), 3);
+            assert_eq!(snapshot["event"], serde_json::to_value(expected)?);
+            assert_eq!(snapshot["outcome"], "Queued");
+            assert!(snapshot["at_ms"].is_i64() && raw.len() <= 256);
         }
     }
     assert!(
@@ -328,6 +337,21 @@ fn mac_hook_binary_roundtrip_codex_protocols() -> anyhow::Result<()> {
         )?
         .is_empty()
     );
+    let outcome = || -> anyhow::Result<String> {
+        let raw = fs::read(root.path().join(".codex-hook-status.json"))?;
+        Ok(
+            serde_json::from_slice::<serde_json::Value>(&raw)?["latest"]["outcome"]
+                .as_str()
+                .unwrap()
+                .to_string(),
+        )
+    };
+    assert_eq!(outcome()?, "Invalid");
     assert!(run(&["__hook"], "Stop", "")?.is_empty());
+    for i in 0..128 {
+        fs::write(channel.dir.path().join(i.to_string()), b"")?;
+    }
+    assert!(run(&["--subagent-hook", "codex"], "Stop", "")?.is_empty());
+    assert_eq!(outcome()?, "Busy");
     Ok(())
 }

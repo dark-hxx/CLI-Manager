@@ -33,6 +33,7 @@ pub(crate) struct Agents {
     panes: HashMap<u64, Pane>,
     pub(crate) setup_busy: bool,
     primary: [Option<setup::Report>; 2],
+    last_codex_hook: Option<bridge::diagnostic::Snapshot>,
     primary_paths: [bool; 2],
     primary_notes: [bool; 2],
     bridge_revision: u64,
