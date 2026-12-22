@@ -43,6 +43,8 @@ url = "2"
 zeroize = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# Without font-kit, GPUI 0.3 lays out text but uses NoopTextSystem to paint it.
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit"] }
 aes-gcm = { version = "0.10", features = ["zeroize"] }
 security-framework = "3.5"
 rustix = { version = "1", features = ["fs"] }

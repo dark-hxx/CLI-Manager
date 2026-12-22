@@ -50,6 +50,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Link the native GPUI executable
         run: cargo build --locked --bin cli-manager
+      - name: Verify macOS UI and terminal glyphs
+        if: runner.os == 'macOS'
+        run: ./target/debug/cli-manager --check-text-rendering
       - name: Desktop platform, terminal, network, files and history
         run: >-
           python scripts/ci-tests.py

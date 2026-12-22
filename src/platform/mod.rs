@@ -2,6 +2,8 @@
 #[cfg(target_os = "macos")]
 mod macos;
 pub(crate) mod resources;
+#[cfg(any(target_os = "macos", test))]
+pub(crate) mod text_check;
 #[cfg(windows)]
 mod windows;
 

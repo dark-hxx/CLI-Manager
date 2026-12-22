@@ -43,6 +43,7 @@ PY
 plutil -lint "$app/Contents/Info.plist"
 codesign --force --sign - "$app"
 codesign --verify --strict --verbose "$app"
+"$bin" --check-text-rendering
 ln -s /Applications "$stage/image/Applications"
 hdiutil create -volname "CLI-Manager" -srcfolder "$stage/image" -format UDZO "$stage/test.dmg"
 hdiutil verify "$stage/test.dmg"
