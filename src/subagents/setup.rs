@@ -330,8 +330,28 @@ impl Plan {
     fn apply(self) -> Result<bool, Issue> {
         let target = Target::new(self.tool, &self.dir)?;
         for change in &self.changes {
-            if target.read(&change.file)?.0 != change.before {
+            let (before, program) = target.read(&change.file)?;
+            if before != change.before {
                 return Err(Issue::Changed);
+            }
+            if self.tool == Tool::Codex && change.file.ends_with("hooks.json") {
+                // Check the command destination again after confirmation. The old
+                // bundle may have reappeared or this copy may itself have moved.
+                if !self.remove && hooks::legacy::transient(&program) {
+                    return Err(Issue::Unsafe);
+                }
+                let fresh = hooks::analyze(
+                    self.tool,
+                    &program,
+                    &change.file,
+                    before.as_deref().map_or(b"{}".as_slice(), Vec::as_slice),
+                    &toml::Table::new(),
+                    self.module,
+                    self.remove,
+                )?;
+                if fresh.after != change.after {
+                    return Err(Issue::Changed);
+                }
             }
             if change.after.len() > 256 * 1024 {
                 return Err(Issue::Limit);
@@ -373,21 +393,23 @@ impl Plan {
     pub(crate) fn description(&self, ui: &Workspace) -> (&'static str, String, &'static str) {
         let title = if self.remove && self.renamed {
             ui.t(
-                "移除 Hook（含同目录旧版 fardock.exe）？",
-                "Remove hooks including the previous fardock.exe?",
+                "移除 Hook（含已识别的旧版命令）？",
+                "Remove hooks including recognized legacy commands?",
             )
         } else if self.remove {
             ui.t("移除 Hook？", "Remove hooks?")
         } else if self.renamed {
             ui.t(
-                "将旧版 Hook 迁至 cli-manager.exe？",
-                "Migrate old hooks to cli-manager.exe?",
+                "将旧版 Hook 迁至当前 CLI-Manager？",
+                "Migrate old hooks to this CLI-Manager?",
             )
         } else {
             ui.t("安装或补全 Hook？", "Install or repair hooks?")
         };
         let action = if self.remove {
             ui.t("移除", "Remove")
+        } else if self.renamed {
+            ui.t("修复", "Repair")
         } else {
             ui.t("安装", "Install")
         };
@@ -428,6 +450,14 @@ impl Plan {
                 "Your CLI will invoke this CLI-Manager executable. Trust is not granted.",
             )
         };
+        let migration = if self.renamed && self.tool == Tool::Codex && !self.remove {
+            ui.t(
+                "将匹配的旧命令更新为当前程序，超时设为 15 秒。请在 Codex /hooks 中重新核对。\n",
+                "Update matching callbacks to this executable with a 15-second timeout. Review in Codex /hooks.\n",
+            )
+        } else {
+            ""
+        };
         let backup = ui.t(
             "原文件先备份至同目录，可能含敏感信息。",
             "Same-folder backups may contain sensitive settings.",
@@ -435,7 +465,7 @@ impl Plan {
         (
             title,
             format!(
-                "{} · {module}\n{files}\n{note}\n{backup}",
+                "{} · {module}\n{files}\n{migration}{note}\n{backup}",
                 self.tool.label()
             ),
             action,
@@ -552,6 +582,20 @@ impl Workspace {
         let Some(dir) = self.primary_dir(tool) else {
             return;
         };
+        if tool == Tool::Codex
+            && !remove
+            && module != Some(M::Feature)
+            && std::env::current_exe().is_ok_and(|path| hooks::legacy::transient(&path))
+        {
+            self.show(
+                self.t(
+                    "请先将 CLI-Manager 拖到「应用程序」并从那里重新打开，再安装或修复 Hook。",
+                    "Move CLI-Manager to Applications and reopen it there before installing or repairing hooks.",
+                ),
+                cx,
+            );
+            return;
+        }
         let profile = self.hook_profile();
         let request = self.request;
         self.agents.setup_busy = true;
@@ -672,6 +716,47 @@ impl Workspace {
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    #[test]
+    fn codex_repair_needs_confirmation_and_backs_up_only_the_changed_file() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let file = root.path().join("hooks.json");
+        let config = root.path().join("config.toml");
+        let trust = b"[features]\nhooks=true\n[hooks.state.custom]\nenabled=false\n";
+        std::fs::write(&config, trust)?;
+        let plan = || {
+            Plan::prepare(
+                Tool::Codex,
+                root.path().to_owned(),
+                None,
+                Some(M::Stop),
+                false,
+            )
+            .unwrap()
+        };
+        let (_, initial) = plan();
+        let mut doc: Value = serde_json::from_slice(&initial.changes[0].after)?;
+        doc["hooks"]["Stop"][0]["hooks"][0]["timeout"] = serde_json::json!(5);
+        let before = serde_json::to_vec(&doc)?;
+        std::fs::write(&file, &before)?;
+        let (report, stale) = plan();
+        assert!(report.renamed && !report.trusted);
+        assert_eq!(std::fs::read(&file)?, before);
+        std::fs::write(&file, b"{}")?;
+        assert!(matches!(stale.apply(), Err(Issue::Changed)));
+        std::fs::write(&file, &before)?;
+        plan().1.apply().unwrap();
+        let backups = std::fs::read_dir(root.path())?
+            .flatten()
+            .filter(|f| f.file_name().to_string_lossy().ends_with(".bak"))
+            .collect::<Vec<_>>();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(std::fs::read(backups[0].path())?, before);
+        assert_eq!(std::fs::read(config)?, trust);
+        assert_eq!(std::fs::read(file)?, *initial.changes[0].after);
+        assert!(plan().1.changes.is_empty());
+        Ok(())
+    }
 
     #[cfg(windows)]
     #[test]

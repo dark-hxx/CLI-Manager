@@ -1,5 +1,12 @@
 # 1.5.4 · 2026-12-17 · GPUI 开发版 S6
 
+## Codex Hook P0 · 2026-12-22
+
+- 未拿到用户的 Mac 报错原文。对照原版 `src-tauri/src/features/hooks/settings/{mod,json_hooks,codex}.rs`、`main.rs` 以及 Codex 0.179.0 的 `command_runner.rs`。修复前隔离测试证实原版命令未被识别、5 秒模板未提示修复；未能证明这是该用户唯一的失败原因。
+- Windows x64：格式、工作区检查、全目标严格 Clippy、调试构建通过。全量 578 通过、5 忽略；另跑 2 个标记忽略的用例均通过：隔离 Codex 0.179.0 的 profile 安装移除，以及真实调试程序新旧协议的进程回调（合成输入，核对投递、无输出、退出、错配与缺参）。未用真实账号提交任务。
+- 扩展屏隔离 GPUI 窗口核对 Stop 迁移：中英文确认、预览后配置变化拒绝写入、重新确认后原件备份、15 秒回调及待审核提示。未操作用户原生配置；回退见 [README](README.md)。
+- Apple Silicon：Windows 宿主隔离副本仅为交叉检查切换 GPUI runtime_shaders 并复用本地 Apple 构建脚本适配，应用源码不变，`cargo check --all-targets --target aarch64-apple-darwin` 通过。Mac 专有旧路径、链接及并存安装用例和新旧协议回调已纳入现有测试筛选；未在 Mac 执行，未打 DMG，未验证用户的实际安装环境。
+
 ## Hook 通知卡片 · 2026-12-22
 
 - 对照原版 `App.tsx`、`notifications-actions.css`、`terminalStatus.ts` 和 `codex_goal.rs`。Windows 扩展屏隔离 GPUI 窗口、两个临时项目、CMD 终端和合成 Hook；关掉系统通知及任务栏提醒。核对中英文、右下角叠放、关闭图标、长来源省略、外部无跳转、单条关闭和错峰 5 秒过期。点击「去回答」从项目 2 切回项目 1 的原终端，终端会话标识未变；不存在的标签提示已关闭，保留当前焦点。

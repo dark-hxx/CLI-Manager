@@ -247,3 +247,87 @@ fn mac_hook_binary_roundtrip() -> anyhow::Result<()> {
     assert_eq!(events[0].kind, Kind::Stop);
     Ok(())
 }
+
+// Both platforms use the actual headless process. On the Mac runner this
+// shares the existing mac_hook_binary_roundtrip test filter.
+#[test]
+#[ignore = "requires CLI_MANAGER_TEST_BINARY from the native build"]
+fn mac_hook_binary_roundtrip_codex_protocols() -> anyhow::Result<()> {
+    use std::process::{Command, Stdio};
+    use std::time::Instant;
+    let binary = PathBuf::from(std::env::var_os("CLI_MANAGER_TEST_BINARY").unwrap());
+    assert!(binary.is_absolute() && binary.is_file());
+    let root = tempfile::tempdir()?;
+    let channel = Bridge::new()?;
+    let run = |args: &[&str], event: &str, tool: &str| -> anyhow::Result<Vec<Signal>> {
+        let mut command = Command::new(&binary);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000);
+        }
+        let mut child = command
+            .current_dir(root.path())
+            .env("FARDOCK_HOME", root.path())
+            .env("CODEX_HOME", root.path())
+            .env(KEY, channel.key().unwrap())
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let data = serde_json::json!({
+            "session_id":"018f0012-aaaa-4000-8181-0123456789ab",
+            "hook_event_name":event,"tool_name":tool,"prompt":"not forwarded"
+        });
+        let _ = child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(data.to_string().as_bytes());
+        let start = Instant::now();
+        while child.try_wait()?.is_none() {
+            if start.elapsed() > Duration::from_secs(15) {
+                let _ = child.kill();
+                let _ = child.wait();
+                anyhow::bail!("Hook did not exit within the configured timeout");
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        let output = child.wait_with_output()?;
+        assert!(output.status.success() && output.stdout.is_empty());
+        Ok(Bridge::drain(channel.dir.path()))
+    };
+    for (callback, event, tool, expected) in [
+        ("SessionStart", "SessionStart", "", Kind::SessionStart),
+        (
+            "Notification",
+            "PreToolUse",
+            "request_user_input_async",
+            Kind::Question,
+        ),
+        ("ToolStart", "PreToolUse", "Read", Kind::PreToolUse),
+        ("ToolStop", "PostToolUse", "Read", Kind::PostToolUse),
+        ("Stop", "Stop", "", Kind::Stop),
+    ] {
+        for args in [
+            &["__hook", "--source", "codex", "--event", callback][..],
+            &["--subagent-hook", "codex"][..],
+        ] {
+            let events = run(args, event, tool)?;
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].source, Some(Tool::Codex));
+            assert_eq!(events[0].kind, expected);
+            assert!(!serde_json::to_string(&events[0])?.contains("not forwarded"));
+        }
+    }
+    assert!(
+        run(
+            &["__hook", "--source", "codex", "--event", "Stop"],
+            "SessionStart",
+            ""
+        )?
+        .is_empty()
+    );
+    assert!(run(&["__hook"], "Stop", "")?.is_empty());
+    Ok(())
+}

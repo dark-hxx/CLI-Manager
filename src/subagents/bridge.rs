@@ -43,7 +43,7 @@ pub(crate) enum TaskPhase {
 #[derive(Deserialize)]
 struct Payload {
     #[serde(alias = "hookEventName", alias = "event")]
-    hook_event_name: Kind,
+    hook_event_name: Option<Kind>,
     #[serde(alias = "sessionId", alias = "thread_id")]
     session_id: String,
     #[serde(default, alias = "toolName")]
@@ -98,12 +98,30 @@ impl Signal {
     }
 
     fn primary(source: Option<Tool>, input: &[u8]) -> Option<Self> {
+        Self::primary_callback(source, input, None)
+    }
+
+    fn primary_callback(source: Option<Tool>, input: &[u8], legacy: Option<&str>) -> Option<Self> {
         if input.len() > MAX_BYTES {
             return None;
         }
         let raw: Payload =
             serde_json::from_slice(input.strip_prefix(b"\xef\xbb\xbf").unwrap_or(input)).ok()?;
-        let kind = match raw.hook_event_name {
+        let native = if let Some(callback) = legacy {
+            let &(event, _, _) = super::hooks::legacy::CALLBACKS
+                .iter()
+                .find(|&&(_, _, name)| name == callback)?;
+            let expected: Kind = serde_json::from_value(serde_json::Value::from(event)).ok()?;
+            if source != Some(Tool::Codex)
+                || raw.hook_event_name.is_some_and(|actual| actual != expected)
+            {
+                return None;
+            }
+            expected
+        } else {
+            raw.hook_event_name?
+        };
+        let kind = match native {
             Kind::PreToolUse | Kind::Notification
                 if matches!(
                     raw.tool_name.as_deref(),
@@ -122,6 +140,9 @@ impl Signal {
             }
             k => k,
         };
+        if legacy == Some("Notification") && kind != Kind::Question {
+            return None;
+        }
         if matches!(
             kind,
             Kind::PermissionRequest | Kind::Question | Kind::Notification
@@ -373,10 +394,26 @@ fn send(path: &Path, event: Signal) -> std::io::Result<()> {
 }
 
 // 已失效、禁用或伪造的托管通道不可降级为外部事件。
-pub(crate) fn handle() {
+pub(crate) fn handle(original: bool) {
     let args: Vec<_> = std::env::args_os().skip(2).collect();
-    let adapter = args.first().and_then(|s| s.to_str());
-    let event = args.get(1).and_then(|s| s.to_str());
+    let (adapter, event, legacy) = if original {
+        let [source_flag, source, event_flag, name] = args.as_slice() else {
+            return;
+        };
+        if source_flag != "--source" || source != "codex" || event_flag != "--event" {
+            return;
+        }
+        let Some(callback) = name.to_str() else {
+            return;
+        };
+        (Some("codex"), None, Some(callback))
+    } else {
+        (
+            args.first().and_then(|s| s.to_str()),
+            args.get(1).and_then(|s| s.to_str()),
+            None,
+        )
+    };
     if adapter == Some("agy") {
         let response = if event == Some("Stop") {
             r#"{"decision":"stop"}"#
@@ -405,7 +442,7 @@ pub(crate) fn handle() {
         && let Some(signal) = match (adapter, event) {
             (Some(source), Some(name)) => adapt(source, name, &data),
             (Some("claude"), None) => Signal::primary(Some(Tool::Claude), &data),
-            (Some("codex"), None) => Signal::primary(Some(Tool::Codex), &data),
+            (Some("codex"), None) => Signal::primary_callback(Some(Tool::Codex), &data, legacy),
             (None, None) => Signal::decode(&data),
             _ => None,
         }
@@ -694,8 +731,8 @@ impl Workspace {
         if renamed {
             body = body.child(text(
                 self.t(
-                    "检测到同目录旧版 fardock.exe 的 Hook。确认修复后将改用 cli-manager.exe。",
-                    "Hooks still point to fardock.exe in this folder. Confirm repair to use cli-manager.exe.",
+                    "检测到旧版 Hook 或失效路径。请确认当前安装位置再修复，修复后需在 CLI 中核对授权。",
+                    "Legacy hooks or outdated paths detected. Check this installation before repairing, then review trust in the CLI.",
                 ),
                 12.,
                 p.accent,

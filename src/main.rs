@@ -56,8 +56,11 @@ fn main() {
         settings::statusline::agy::handle();
         return;
     }
-    if initial.as_deref() == Some(std::path::Path::new("--subagent-hook")) {
-        subagents::bridge::handle();
+    // Both protocols are headless, even for malformed or unsupported callbacks.
+    if let Some(mode @ ("--subagent-hook" | "__hook")) =
+        initial.as_deref().and_then(|arg| arg.to_str())
+    {
+        subagents::bridge::handle(mode == "__hook");
         return;
     }
     #[cfg(windows)]

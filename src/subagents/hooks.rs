@@ -1,4 +1,7 @@
 //! 对照原生命令和 matcher 检查；只合并/移除精确归属当前程序的组。
+pub(super) mod legacy;
+#[cfg(test)]
+mod migration_tests;
 use super::setup::Fields;
 use crate::{
     extensions::ConfigIssue as Issue,
@@ -39,9 +42,10 @@ struct Rule {
 }
 fn group(exe: &Path, source: &str) -> Result<Value, Issue> {
     let path = exe.to_str().ok_or(Issue::Unsafe)?;
+    let timeout = if source == " codex" { 15 } else { 5 };
     if path.starts_with('/') && !path.chars().any(char::is_control) {
         let command = format!("'{}' --subagent-hook{source}", path.replace('\'', "'\\''"));
-        return Ok(json!({"hooks":[{"type":"command","command":command,"timeout":5}]}));
+        return Ok(json!({"hooks":[{"type":"command","command":command,"timeout":timeout}]}));
     }
     if !exe.is_absolute() || !crate::terminal::safe_argument(path) || path.contains(['$', '\u{60}'])
     {
@@ -51,7 +55,7 @@ fn group(exe: &Path, source: &str) -> Result<Value, Issue> {
     let command = format!(
         "powershell.exe -NoLogo -NoProfile -NonInteractive -Command \"& '{exe}' --subagent-hook{source}\""
     );
-    Ok(json!({"hooks":[{"type":"command","command":command,"timeout":5}]}))
+    Ok(json!({"hooks":[{"type":"command","command":command,"timeout":timeout}]}))
 }
 
 fn rules(tool: Tool, exe: &Path, previous: Option<&Path>) -> Result<Vec<Rule>, Issue> {
@@ -192,7 +196,18 @@ pub(super) fn analyze(
         for (idx, raw) in existing.into_iter().enumerate() {
             let entry: Value = serde_json::from_str(raw.get()).map_err(|_| Issue::Format)?;
             let commands = entry["hooks"].as_array().ok_or(Issue::Format)?;
-            if !entry.to_string().contains("--subagent-hook") {
+            let gpui = commands.iter().any(|cmd| {
+                cmd["command"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("--subagent-hook"))
+            });
+            let original = tool == Tool::Codex
+                && commands.iter().any(|cmd| {
+                    cmd["command"]
+                        .as_str()
+                        .is_some_and(|s| s.contains("__hook --source codex --event "))
+                });
+            if !gpui && !original {
                 keep.push(raw.to_owned());
                 continue;
             }
@@ -200,11 +215,12 @@ pub(super) fn analyze(
             let parsed: Fields = serde_json::from_str(raw.get()).map_err(|_| Issue::Format)?;
             serde_json::from_str::<Vec<Fields>>(parsed.0["hooks"].get())
                 .map_err(|_| Issue::Format)?;
-            if commands.len() != 1 {
-                return Err(Issue::Changed);
-            }
             if let Some(rule) = rules.iter_mut().find(|r| {
-                r.event == event && (r.group == entry || r.previous.as_ref() == Some(&entry))
+                commands.len() == 1
+                    && r.event == event
+                    && (r.group == entry
+                        || r.previous.as_ref() == Some(&entry)
+                        || (tool == Tool::Codex && legacy::matches(r, &entry, exe, prior)))
             }) {
                 managed = true;
                 rule.count += 1;
@@ -223,6 +239,9 @@ pub(super) fn analyze(
                 } else {
                     keep.push(raw.to_owned())
                 }
+            } else if !gpui {
+                // A third-party or mixed group is never ours based on a marker alone.
+                keep.push(raw.to_owned());
             } else if entry == old || prior_old.as_ref() == Some(&entry) {
                 let module = match event {
                     "SessionStart" => M::Start,
