@@ -8,7 +8,7 @@ use crate::{
 };
 use gpui::{ClipboardItem, Div, Stateful, prelude::*, px, rgb};
 pub(super) use hooks::HookNumber;
-pub(crate) use hooks::{HookEditor, HookModule, HookStatus, HookToast, Notifications};
+pub(crate) use hooks::{HookEditor, HookModule, HookStatus, HookToasts, Notifications};
 use std::time::Duration;
 
 #[derive(Clone, Copy)]
@@ -21,6 +21,8 @@ pub(crate) enum Event {
     Failure,
     Interrupted,
     Waiting,
+    Question,
+    Reminder,
     Finished,
 }
 pub(super) struct Notice {
@@ -234,16 +236,14 @@ impl Workspace {
         })
         .detach();
     }
-    pub(crate) fn hook_event(&mut self, tool: Tool, event: Event, cx: &mut Context<Self>) {
-        self.receive_notice(tool, event, false, cx);
-    }
     pub(crate) fn receive_notice(
         &mut self,
         tool: Tool,
         event: Event,
-        external: bool,
+        tab: Option<u64>,
         cx: &mut Context<Self>,
     ) {
+        let external = tab.is_none();
         let prefs = &self.prefs.appearance;
         let n = &prefs.notifications;
         if external && (!n.external || !n.enabled(tool)) {
@@ -256,8 +256,11 @@ impl Workspace {
             Event::Started | Event::Failed | Event::Exited(_) => None,
             Event::SessionStart => Some("SessionStart"),
             Event::Running => Some("UserPromptSubmit"),
-            Event::Waiting if matches!(tool, Tool::Claude | Tool::Grok) => Some("Notification"),
-            Event::Waiting => Some("PermissionRequest"),
+            Event::Reminder => Some("Notification"),
+            Event::Waiting | Event::Question if matches!(tool, Tool::Claude | Tool::Grok) => {
+                Some("Notification")
+            }
+            Event::Waiting | Event::Question => Some("PermissionRequest"),
             Event::Finished => Some("Stop"),
             Event::Failure => Some("StopFailure"),
             Event::Interrupted => None,
@@ -266,7 +269,6 @@ impl Workspace {
             n.targets.dispatch(name, tool.command());
         }
         let alert = n.alerts(tool, event);
-        let popup = !matches!(event, Event::SessionStart | Event::Running);
         let entry = Notice {
             when: jiff::Zoned::now().strftime("%H:%M:%S").to_string(),
             tool,
@@ -276,7 +278,8 @@ impl Workspace {
         let msg = self.event_label(&entry);
         self.preferences.events.insert(0, entry);
         self.preferences.events.truncate(30);
-        self.notify_hook(msg, alert, popup, cx);
+        self.notify_hook(msg, alert, cx);
+        self.show_hook_toast(tool, event, tab, cx);
     }
     pub(super) fn event_label(&self, entry: &Notice) -> String {
         let label = match entry.event {
@@ -284,6 +287,8 @@ impl Workspace {
             Event::Running => self.t("运行中", "Running").to_owned(),
             Event::Interrupted => self.t("任务中断", "Task interrupted").to_owned(),
             Event::Failure => self.t("执行失败", "Task failed").to_owned(),
+            Event::Reminder => self.t("提醒", "Attention").to_owned(),
+            Event::Question => self.t("需要选择或回答", "Response Needed").to_owned(),
             Event::Waiting => self.t("等待确认", "Awaiting confirmation").to_owned(),
             Event::Finished => self.t("任务完成", "Task completed").to_owned(),
             Event::Started => self.t("终端已启动", "Terminal started").to_owned(),

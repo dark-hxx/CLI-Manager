@@ -128,7 +128,7 @@ impl Workspace {
                     .update(cx, |ui, cx| {
                         for e in events {
                             if let Some((tool, event)) = sessions.accept(&e) {
-                                ui.receive_notice(tool, event, true, cx);
+                                ui.receive_notice(tool, event, None, cx);
                             }
                         }
                     })

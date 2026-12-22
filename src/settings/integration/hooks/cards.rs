@@ -76,7 +76,7 @@ impl Notifications {
         let module = match event {
             Event::SessionStart => Start,
             Event::Running => Running,
-            Event::Waiting => Attention,
+            Event::Waiting | Event::Question | Event::Reminder => Attention,
             Event::Finished | Event::Interrupted => Stop,
             Event::Failure => Failure,
             _ => return true,
@@ -419,6 +419,8 @@ fn bells_share_native_event_not_tool_or_popup() {
     };
     n.toggle(Tool::Claude, HookModule::Attention);
     assert!(n.alerts(Tool::Grok, Event::Waiting));
+    assert!(n.alerts(Tool::Claude, Event::Reminder));
+    assert!(!n.alerts(Tool::Codex, Event::Question));
     assert!(!n.alerts(Tool::Codex, Event::Waiting));
     n.toggle(Tool::Kimi, HookModule::Attention);
     assert!(n.alerts(Tool::Codex, Event::Waiting));

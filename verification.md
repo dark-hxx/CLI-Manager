@@ -1,5 +1,11 @@
 # 1.5.4 · 2026-12-17 · GPUI 开发版 S6
 
+## Hook 通知卡片 · 2026-12-22
+
+- 对照原版 `App.tsx`、`notifications-actions.css`、`terminalStatus.ts` 和 `codex_goal.rs`。Windows 扩展屏隔离 GPUI 窗口、两个临时项目、CMD 终端和合成 Hook；关掉系统通知及任务栏提醒。核对中英文、右下角叠放、关闭图标、长来源省略、外部无跳转、单条关闭和错峰 5 秒过期。点击「去回答」从项目 2 切回项目 1 的原终端，终端会话标识未变；不存在的标签提示已关闭，保留当前焦点。
+- 在隔离副本中给测试终端接入托管通道，用 `--subagent-hook codex` 和临时 SQLite 复测：active 不弹，complete 间隔超过两秒重复发送只显示一次，blocked 显示提醒，异步提问显示去回答。单测覆盖限额、失效库、只读查询、去重过期与新一轮重置。首次测试中夹具重复创建临时目录失败，改为幂等创建后全量通过：573 通过，4 忽略；格式、工作区检查、严格 Clippy 和调试构建通过。代码索引排除 `settings/integration/` 子目录，相关调用以源码、差异和实窗复核。
+- 未连接真实 CLI 账号、远端服务或验证 macOS 实窗。仅在托管本机 Codex 通道查询已知本地库；无库的旧版按普通 Stop 处理，已有库查询出错或状态未知时不报完成。不复制 CLI 正文作为第三行摘要，不将终端标题送到第三方。无配置或数据库迁移，未打包。
+
 ## macOS 文字空白 · 2026-12-22
 
 - 截图中标题、设置与按钮文字同时空白。旧 Apple Silicon 依赖树缺少 `gpui_platform_macos/font-kit`，GPUI 0.3 会选用只排版、不绘制字形的 `NoopTextSystem`。现仅 macOS 启用 `gpui_platform/font-kit`，已核对它传递到 macOS 和 Apple 后端，Windows 未启用。

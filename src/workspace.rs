@@ -11,6 +11,7 @@ use std::{
 
 use crate::{
     model::{self, Language, Panel, Project, Settings, Tool},
+    settings::Event,
     surface::Geometry,
     terminal::Session,
 };
@@ -1027,6 +1028,13 @@ impl Workspace {
                 .then(crate::subagents::bridge::Bridge::new)
                 .and_then(Result::ok)
                 .map(|mut bridge| {
+                    if tool == Tool::Codex {
+                        bridge.goals = crate::subagents::bridge::GoalStore::for_launch(
+                            home.as_deref(),
+                            &env,
+                            lang,
+                        );
+                    }
                     bridge.native_transcript = matches!(tool, Tool::Claude | Tool::Codex)
                         && transcript_root.as_deref().is_some_and(|path| {
                             crate::session_history::native_source(tool, path, home.as_deref())
@@ -1076,86 +1084,87 @@ impl Workspace {
         });
         cx.spawn(async move |this, cx| {
             let result = launch.await;
-            let Ok(Some(rx)) =
-                this.update(cx, |ui, cx| {
-                    let index = ui.tabs.iter().position(|t| t.id == id)?;
-                    let focused = ui.active() == Some(id);
-                    let lang = ui.lang();
-                    let tab = &mut ui.tabs[index];
-                    cx.notify();
-                    match result {
-                        Err(err) => {
-                            let hint = if tab.resumed {
-                                lang.t("无法续聊", "Cannot resume")
-                            } else if provider_name.is_some() {
-                                lang.t(
-                                    "启动失败，请检查工具和供应商配置",
-                                    "Check CLI and provider configuration",
-                                )
-                            } else {
-                                lang.t("无法启动，请检查目录和程序", "Check folder and executable")
-                            };
-                            let message = format!("{hint}: {err}");
-                            if restoring {
-                                // 只有快照启动失败才摘除标签。手动启动保留失败界面供重试。
-                                let focused = ui.desktop.focus() == Some(id);
-                                ui.desktop.remove(id);
-                                ui.tabs.remove(index);
-                                if focused && let Some(next) = ui.desktop.focus() {
-                                    if ui.page == Page::Desk
-                                        && ui.confirm.is_none()
-                                        && ui.editor.is_none()
-                                    {
-                                        ui.select_tab(next, cx);
-                                    } else {
-                                        ui.prefs.last = ui.tab(next).map(|t| t.project);
-                                    }
+            let Ok(Some(rx)) = this.update(cx, |ui, cx| {
+                let index = ui.tabs.iter().position(|t| t.id == id)?;
+                let focused = ui.active() == Some(id);
+                let lang = ui.lang();
+                let tab = &mut ui.tabs[index];
+                cx.notify();
+                match result {
+                    Err(err) => {
+                        let hint = if tab.resumed {
+                            lang.t("无法续聊", "Cannot resume")
+                        } else if provider_name.is_some() {
+                            lang.t(
+                                "启动失败，请检查工具和供应商配置",
+                                "Check CLI and provider configuration",
+                            )
+                        } else {
+                            lang.t("无法启动，请检查目录和程序", "Check folder and executable")
+                        };
+                        let message = format!("{hint}: {err}");
+                        if restoring {
+                            // 只有快照启动失败才摘除标签。手动启动保留失败界面供重试。
+                            let focused = ui.desktop.focus() == Some(id);
+                            ui.desktop.remove(id);
+                            ui.tabs.remove(index);
+                            if focused && let Some(next) = ui.desktop.focus() {
+                                if ui.page == Page::Desk
+                                    && ui.confirm.is_none()
+                                    && ui.editor.is_none()
+                                {
+                                    ui.select_tab(next, cx);
+                                } else {
+                                    ui.prefs.last = ui.tab(next).map(|t| t.project);
                                 }
-                                ui.show(message, cx);
-                            } else {
-                                tab.process = Process::Failed(message);
                             }
-                            ui.hook_event(tool, crate::settings::Event::Failed, cx);
-                            None
+                            ui.show(message, cx);
+                        } else {
+                            tab.process = Process::Failed(message);
                         }
-                        Ok(((session, rx), bridge)) => {
-                            // 必须复核异步返回的标签仍存在，再向它自己的 PTY 提交一次。
-                            if let Some(bytes) = startup
-                                && !session.input(bytes)
-                            {
-                                tab.process = Process::Failed(lang.t(
-                                "终端已结束，未能发送启动命令",
-                                "The terminal exited before the startup command could be sent",
-                            ).into());
-                                ui.hook_event(tool, crate::settings::Event::Failed, cx);
-                                return None;
-                            }
-                            let reveal = focused && provider_name.is_some();
-                            tab.provider = provider_name;
-                            tab.process = Process::Open(Box::new(session));
-                            if tool != Tool::Ssh {
-                                ui.prefs.record(tab.project, tool);
-                                ui.save();
-                            }
-                            if reveal {
-                                ui.reveal_focused_tab();
-                            }
-                            let same_source = agent_root.as_deref()
-                                == ui.prefs.session_sources.get(tool)
-                                && launch_home.as_deref() == ui.prefs.session_sources.home(tool);
-                            if let Some(mut channel) = bridge {
-                                channel.native_transcript &= same_source;
-                                ui.listen_for_agents(id, tool, channel, cx);
-                            }
-                            if same_source && let Some(source) = agent_source {
-                                ui.watch_agents(id, source, false, cx);
-                            }
-                            ui.hook_event(tool, crate::settings::Event::Started, cx);
-                            Some(rx)
-                        }
+                        ui.receive_notice(tool, Event::Failed, Some(id), cx);
+                        None
                     }
-                })
-            else {
+                    Ok(((session, rx), bridge)) => {
+                        // 必须复核异步返回的标签仍存在，再向它自己的 PTY 提交一次。
+                        if let Some(bytes) = startup
+                            && !session.input(bytes)
+                        {
+                            tab.process = Process::Failed(
+                                lang.t(
+                                    "终端已结束，未能发送启动命令",
+                                    "The terminal exited before the startup command could be sent",
+                                )
+                                .into(),
+                            );
+                            ui.receive_notice(tool, Event::Failed, Some(id), cx);
+                            return None;
+                        }
+                        let reveal = focused && provider_name.is_some();
+                        tab.provider = provider_name;
+                        tab.process = Process::Open(Box::new(session));
+                        if tool != Tool::Ssh {
+                            ui.prefs.record(tab.project, tool);
+                            ui.save();
+                        }
+                        if reveal {
+                            ui.reveal_focused_tab();
+                        }
+                        let same_source = agent_root.as_deref()
+                            == ui.prefs.session_sources.get(tool)
+                            && launch_home.as_deref() == ui.prefs.session_sources.home(tool);
+                        if let Some(mut channel) = bridge {
+                            channel.native_transcript &= same_source;
+                            ui.listen_for_agents(id, tool, channel, cx);
+                        }
+                        if same_source && let Some(source) = agent_source {
+                            ui.watch_agents(id, source, false, cx);
+                        }
+                        ui.receive_notice(tool, Event::Started, Some(id), cx);
+                        Some(rx)
+                    }
+                }
+            }) else {
                 return;
             };
             while rx.recv().await.is_ok() {
@@ -1173,7 +1182,7 @@ impl Workspace {
                         let code = tab.session().and_then(Session::code);
                         ui.templates.drop_tab(id);
                         ui.agent_parent_exited(id);
-                        ui.hook_event(tool, crate::settings::Event::Exited(code), cx);
+                        ui.receive_notice(tool, Event::Exited(code), Some(id), cx);
                     }
                     !done
                 });

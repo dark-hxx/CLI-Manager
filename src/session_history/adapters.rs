@@ -2,6 +2,10 @@
 mod formats;
 #[cfg(any(windows, target_os = "macos"))]
 mod opencode;
+#[cfg(any(windows, target_os = "macos"))]
+mod sqlite;
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) use sqlite::codex_goal_row;
 #[cfg(test)]
 mod tests;
 

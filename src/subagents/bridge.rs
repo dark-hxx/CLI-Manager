@@ -12,6 +12,8 @@ use std::{
 };
 
 mod external;
+mod goal;
+pub(crate) use goal::Store as GoalStore;
 
 pub(crate) const KEY: &str = "FARDOCK_AGENT_CHANNEL";
 const PREFIX: &str = "fardock-agent-";
@@ -23,7 +25,8 @@ enum Kind {
     SubagentStart,
     SubagentStop,
     UserPromptSubmit,
-    #[serde(alias = "Notification")]
+    Notification,
+    Question,
     PermissionRequest,
     PreToolUse,
     StopFailure,
@@ -57,6 +60,8 @@ struct Payload {
 
 #[derive(Serialize, Deserialize)]
 struct Signal {
+    #[serde(skip)]
+    goal: Option<goal::Goal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source: Option<Tool>,
     kind: Kind,
@@ -99,13 +104,13 @@ impl Signal {
         let raw: Payload =
             serde_json::from_slice(input.strip_prefix(b"\xef\xbb\xbf").unwrap_or(input)).ok()?;
         let kind = match raw.hook_event_name {
-            Kind::PreToolUse
+            Kind::PreToolUse | Kind::Notification
                 if matches!(
                     raw.tool_name.as_deref(),
                     Some("request_user_input" | "request_user_input_async" | "AskUserQuestion")
                 ) =>
             {
-                Kind::PermissionRequest
+                Kind::Question
             }
             Kind::UserPromptSubmit
                 if raw
@@ -117,8 +122,10 @@ impl Signal {
             }
             k => k,
         };
-        if kind == Kind::PermissionRequest
-            && source == Some(Tool::Codex)
+        if matches!(
+            kind,
+            Kind::PermissionRequest | Kind::Question | Kind::Notification
+        ) && source == Some(Tool::Codex)
             && matches!(
                 raw.permission_mode.as_deref(),
                 Some("dontAsk" | "bypassPermissions")
@@ -127,6 +134,7 @@ impl Signal {
             return None;
         }
         let signal = Self {
+            goal: None,
             source,
             kind,
             sent: SystemTime::now()
@@ -168,6 +176,7 @@ fn local_command(source: Option<Tool>, prompt: &str) -> bool {
 
 #[derive(Default)]
 struct Task {
+    seen_goals: Vec<(goal::Goal, u64)>,
     sent: u64,
     children: std::collections::HashSet<String>,
     parent: Option<String>,
@@ -204,7 +213,12 @@ impl Task {
             }
             return None;
         }
-        if event.kind == Kind::PreToolUse && self.phase == Some(Kind::PermissionRequest) {
+        if event.kind == Kind::PreToolUse
+            && matches!(
+                self.phase,
+                Some(Kind::PermissionRequest | Kind::Question | Kind::Notification)
+            )
+        {
             return None;
         }
         if matches!(
@@ -213,6 +227,13 @@ impl Task {
         ) && matches!(event.kind, Kind::PostToolUse | Kind::PreToolUse)
         {
             return None;
+        }
+        if event.kind == Kind::UserPromptSubmit {
+            self.seen_goals.clear();
+        } else if event.kind == Kind::Stop
+            && let Some(goal) = event.goal.as_ref()
+        {
+            return self.goal_stop(goal, event.sent);
         }
         // A user may install just Stop or just approvals; the next turn then has
         // no intermediate running event. Suppress duplicates only within a burst.
@@ -227,6 +248,8 @@ impl Task {
             Kind::SessionStart => Some(Event::SessionStart),
             Kind::UserPromptSubmit => Some(Event::Running),
             Kind::PermissionRequest => Some(Event::Waiting),
+            Kind::Question => Some(Event::Question),
+            Kind::Notification => Some(Event::Reminder),
             Kind::Stop | Kind::StopFailure | Kind::Interrupt => {
                 self.children.clear();
                 Some(match event.kind {
@@ -241,6 +264,7 @@ impl Task {
 }
 
 pub(crate) struct Bridge {
+    pub(crate) goals: Option<GoalStore>,
     pub(crate) native_transcript: bool,
     dir: tempfile::TempDir,
     task: Task,
@@ -271,6 +295,7 @@ fn open_regular(path: &Path) -> std::io::Result<fs::File> {
 impl Bridge {
     pub(crate) fn new() -> std::io::Result<Self> {
         channel(PREFIX).map(|dir| Self {
+            goals: None,
             dir,
             task: Task::default(),
             native_transcript: false,
@@ -493,6 +518,7 @@ fn adapt(source: &str, name: &str, bytes: &[u8]) -> Option<Signal> {
         None
     };
     let signal = Signal {
+        goal: None,
         source: Some(tool),
         kind,
         sent: SystemTime::now()
@@ -898,7 +924,7 @@ impl Workspace {
         use crate::settings::Event;
         let (_, bridge) = self.agents.channels.get(&id)?;
         match bridge.task.phase? {
-            Kind::PermissionRequest => Some(Event::Waiting),
+            Kind::Question | Kind::Notification | Kind::PermissionRequest => Some(Event::Waiting),
             Kind::UserPromptSubmit | Kind::PostToolUse | Kind::PreToolUse => Some(Event::Running),
             Kind::Stop => Some(Event::Finished),
             Kind::StopFailure => Some(Event::Failure),
@@ -958,7 +984,7 @@ impl Workspace {
                 .as_ref()
                 .is_none_or(|p| p == &event.parent);
         if let Some(notice) = notice {
-            self.hook_event(tool, notice, cx);
+            self.receive_notice(tool, notice, Some(tab), cx);
         }
         if !transcript
             || !matches!(tool, Tool::Claude | Tool::Codex)
@@ -1017,17 +1043,25 @@ impl Workspace {
         &mut self,
         tab: u64,
         tool: Tool,
-        bridge: Bridge,
+        mut bridge: Bridge,
         cx: &mut Context<Self>,
     ) {
+        let goals = bridge.goals.take().map(std::sync::Arc::new);
         let path = bridge.dir.path().to_owned();
         self.agents.channels.insert(tab, (tool, bridge));
         cx.spawn(async move |view, cx| {
             loop {
                 let inbox = path.clone();
+                let goals = goals.clone();
                 let events = cx
                     .background_executor()
-                    .spawn(async move { Bridge::drain(&inbox) })
+                    .spawn(async move {
+                        let mut events = Bridge::drain(&inbox);
+                        if let Some(store) = goals {
+                            store.enrich(&mut events);
+                        }
+                        events
+                    })
                     .await;
                 let alive = view.update(cx, |ui, cx| {
                     if !ui.agents.channels.contains_key(&tab)
@@ -1159,9 +1193,25 @@ mod tests {
                     .unwrap()
                     .contains("exported")
             );
-            assert!(matches!(task.transition(&question), Some(Event::Waiting)));
+            assert!(matches!(task.transition(&question), Some(Event::Question)));
             assert!(task.transition(&question).is_none());
             task.transition(&read(Tool::Codex, "PostToolUse", name, "", "").unwrap());
+        }
+        for (name, kind) in [
+            ("AskUserQuestion", Kind::Question),
+            ("", Kind::Notification),
+        ] {
+            let notice = read(Tool::Claude, "Notification", name, "", "").unwrap();
+            assert_eq!(notice.kind, kind);
+            assert!(matches!(
+                task.transition(&notice),
+                Some(Event::Question | Event::Reminder)
+            ));
+            assert!(
+                task.transition(&read(Tool::Claude, "PreToolUse", "edit", "", "").unwrap())
+                    .is_none()
+            );
+            assert_eq!(task.phase, Some(kind));
         }
         assert!(matches!(
             task.transition(&read(Tool::Claude, "StopFailure", "", "", "").unwrap()),

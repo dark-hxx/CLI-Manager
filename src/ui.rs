@@ -905,7 +905,9 @@ impl Render for Workspace {
                     ))
                 },
             )
-            .children(self.hook_toast(p, cx))
+            .when(overlay.is_none(), |el| {
+                el.children(self.hook_toast(p, window.viewport_size(), cx))
+            })
             .children(self.tab_hover_card(cx))
             .when_some(self.commands.as_ref(), |el, commands| {
                 el.child(self.command_view(commands, p, cx))

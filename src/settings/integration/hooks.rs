@@ -1,10 +1,12 @@
 use super::*;
 mod cards;
 mod targets;
+mod toast;
 pub(crate) use cards::{HookModule, HookStatus};
 pub(crate) use targets::{HookEditor, Targets};
+pub(crate) use toast::HookToasts;
 
-use gpui::{FontWeight, Task};
+use gpui::FontWeight;
 use serde::{Deserialize, Serialize};
 
 const BELL: &str = "Bell";
@@ -124,12 +126,6 @@ impl Notifications {
             self.flash && !focused,
         )
     }
-}
-
-pub(crate) struct HookToast {
-    message: String,
-    // Dropping the replaced card also cancels its timer.
-    _timer: Option<Task<()>>,
 }
 
 #[cfg(windows)]
@@ -342,13 +338,7 @@ impl Workspace {
         })
         .detach();
     }
-    pub(crate) fn notify_hook(
-        &mut self,
-        msg: String,
-        alert: bool,
-        popup: bool,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn notify_hook(&mut self, msg: String, alert: bool, cx: &mut Context<Self>) {
         let prefs = &self.prefs.appearance.notifications;
         #[cfg(any(windows, target_os = "macos"))]
         if alert
@@ -396,62 +386,7 @@ impl Workspace {
                 }
             });
         }
-        if popup && prefs.toast {
-            self.show_hook_toast(msg, cx);
-        }
         cx.notify();
-    }
-
-    fn show_hook_toast(&mut self, message: String, cx: &mut Context<Self>) {
-        let timer = self
-            .prefs
-            .appearance
-            .notifications
-            .close_delay()
-            .map(|delay| {
-                cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(delay).await;
-                    let _ = this.update(cx, |ui, cx| {
-                        ui.preferences.hook_toast = None;
-                        cx.notify();
-                    });
-                })
-            });
-        self.preferences.hook_toast = Some(HookToast {
-            message,
-            _timer: timer,
-        });
-        cx.notify();
-    }
-
-    pub(crate) fn hook_toast(&self, p: Theme, cx: &Context<Self>) -> Option<Div> {
-        let toast = self.preferences.hook_toast.as_ref()?;
-        Some(
-            row()
-                .absolute()
-                .right(px(20.))
-                .top(px(56.))
-                .occlude()
-                .rounded_lg()
-                .border_1()
-                .border_color(rgb(p.line))
-                .bg(rgb(p.panel))
-                .shadow_lg()
-                .pl(px(14.))
-                .pr(px(8.))
-                .py(px(9.))
-                .gap(px(10.))
-                .child(p.symbol(symbols::BELL, 16.))
-                .child(text(&toast.message, 13., p.text).max_w(px(360.)).truncate())
-                .child(
-                    p.icon_button("close-hook-toast", CROSS)
-                        .tooltip(p.tip(self.t("关闭通知", "Dismiss notification")))
-                        .on_click(cx.listener(|ui, _, _, cx| {
-                            ui.preferences.hook_toast = None;
-                            cx.notify();
-                        })),
-                ),
-        )
     }
 
     pub(super) fn hook_settings(&self, p: Theme, cx: &Context<Self>) -> Div {
@@ -460,8 +395,8 @@ impl Workspace {
             (
                 self.t("Hook 通知弹框", "Hook Toast Notifications"),
                 self.t(
-                    "控制各 CLI 的右上角弹框；终端标签小圆点不受弹框开关影响。",
-                    "Manage top-right notifications without affecting terminal tab indicators.",
+                    "控制各 CLI 的右下角弹框；终端标签小圆点不受弹框开关影响。",
+                    "Manage bottom-right notifications without affecting terminal tab indicators.",
                 ),
             ),
             (
@@ -553,7 +488,7 @@ impl Workspace {
             p,
             move |ui, _| {
                 ui.prefs.appearance.notifications.toast ^= true;
-                ui.preferences.hook_toast = None;
+                ui.preferences.hook_toasts.clear();
             },
             cx,
         ));
@@ -571,9 +506,7 @@ impl Workspace {
             p,
             move |ui, cx| {
                 ui.prefs.appearance.notifications.auto_close ^= true;
-                if let Some(card) = ui.preferences.hook_toast.take() {
-                    ui.show_hook_toast(card.message, cx);
-                }
+                ui.reset_hook_timers(cx);
             },
             cx,
         ));
@@ -679,7 +612,7 @@ impl Workspace {
             );
             body=body.child(
                 row().py(px(14.)).border_t_1().border_color(rgb(p.line)).gap(px(12.))
-                .child(icon(BELL,16.,if n.system{p.accent}else{p.muted}))
+                .child(p.status(symbols::BELL,16.,if n.system{p.accent}else{p.muted}))
                 .child(description(self.t("系统通知","System notifications"), help, p))
                 .child(self.preference_switch("hook-system",n.system,p,|ui,_|{
                     let n=&mut ui.prefs.appearance.notifications;
