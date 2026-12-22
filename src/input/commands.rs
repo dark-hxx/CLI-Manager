@@ -399,7 +399,7 @@ impl Workspace {
 #[test]
 fn fuzzy_command_search_matches_label_or_path_and_resets_selection() {
     let mut commands = Commands::default();
-    for label in ["新建终端", "FarDock"] {
+    for label in ["新建终端", "CLI-Manager"] {
         commands.items.push(Item {
             action: Action::New,
             category: "",
@@ -408,7 +408,7 @@ fn fuzzy_command_search_matches_label_or_path_and_resets_selection() {
             detail: "F:/gitRepository".into(),
         });
     }
-    for (query, hits) in [("fdK", 1), ("新终", 1), ("GIT", 2), ("missing", 0)] {
+    for (query, hits) in [("cMg", 1), ("新终", 1), ("GIT", 2), ("missing", 0)] {
         commands.index = 1;
         commands.line = Line::from_text(query.into());
         commands.filter();

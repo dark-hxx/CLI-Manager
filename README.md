@@ -1,6 +1,6 @@
 # CLI-Manager · GPUI
 
-`clim-gpui` 是 [CLI-Manager](https://github.com/dark-hxx/CLI-Manager) 的 Rust + GPUI 桌面分支，面向 Windows x64。不依赖 Tauri，也不自动导入正式版数据。[功能清单](docs/功能清单.md) · [界面迁移计划](docs/GPUI界面迁移与验收.md) · [更新记录](CHANGELOG.md) · [验证与限制](verification.md) · [资源来源](assets/README.md)
+`clim-gpui` 是 [CLI-Manager](https://github.com/dark-hxx/CLI-Manager) 的 Rust + GPUI 桌面分支，面向 Windows x64。不依赖 Tauri。首次启动在当前工作区为空、配置可写且没有待处理终端恢复确认时，会只读探测旧版 CLI-Manager 默认 `.cli-manager/cli-manager.db`；检测到后先询问是否打开导入预览，拒绝不写数据，同意仍需在预览页再次确认才会写入。也可在设置中手动导入旧版工作区配置。[功能清单](docs/功能清单.md) · [界面迁移计划](docs/GPUI界面迁移与验收.md) · [更新记录](CHANGELOG.md) · [验证与限制](verification.md) · [资源来源](assets/README.md)
 
 ## 项目、供应商与侧栏
 
@@ -22,7 +22,7 @@
 
 在「设置 → Hook」检查或管理本机配置。移动或卸载程序前，先移除指向旧程序的 Hook。子代理由 CLI 自行派发。
 
-Windows 在原目录升级后，如 Hook 仍指向同目录的 `fardock.exe`，可在「设置 → Hook」选择「修复旧版 Hook」。确认后先备份，再将匹配旧版模板的回调迁至 `cli-manager.exe`。安装器不会改写 CLI 配置。其他目录、手动修改的命令及旧版状态栏命令不自动迁移。
+Windows 在原目录升级后，如 Hook 仍指向同目录的旧版 `fardock.exe`，可在「设置 → Hook」选择「修复旧版 Hook」。确认后先备份，再将匹配旧版模板的回调迁至 `cli-manager.exe`。安装器不会改写 CLI 配置。其他目录、手动修改的命令及旧版状态栏命令不自动迁移。这里的旧文件名仅用于兼容旧版 CLI-Manager。
 
 从原版切换或应用移动后，进入「设置 → Hook」，展开对应 CLI 并刷新，看到「修复旧版 Hook」后先核对位置再确认。Mac 请先将 `CLI-Manager.app` 拖入「应用程序」，退出镜像中的程序、推出 DMG，再从新位置打开。只迁移能核对归属的标准注册，不接管另一份仍存在的应用。修复后重开 CLI。需回退时，先退出 CLI，核对旧程序仍可用后再恢复同目录对应的 `*.fardock-*.bak` 备份。
 
@@ -39,6 +39,8 @@ Pi 和 Grok 会优先复用已识别的原版 `extensions/cli-manager-hook.ts` �
 Windows 工作区默认保存在程序旁的 `data/workspace.json`。macOS 适配中的默认数据目录为 `~/Library/Application Support/CLI-Manager-GPUI`，尚未发布 Mac 版。两端可用 `FARDOCK_HOME` 指定独立数据目录，必须是绝对路径。
 
 工作区 v11 兼容读取 v1–v10。首次写回旧版本前会保存原文件（如 `workspace.v10.json`），同名不同内容时拒绝覆盖。回退时先退出应用并另存当前配置，再把旧版原文件复制为 `workspace.json`。导出备份不含代理认证。
+
+在「设置 → 同步与备份」可使用旧版 CLI-Manager 安装版的默认数据目录（用户主目录下的 `.cli-manager`，内含 `cli-manager.db`），也可选择其他目录。导入会只读读取该数据库，合并项目、目录层级、命令模板，以及可安全映射的参数、环境变量和本地启动命令；不会导入历史对话、供应商密钥、代理、计费日志、Worktree 设置、SSH 项目或外部 CLI 配置。写入前会在同目录另存 `workspace.before-import-*.json`，已有项目、目录和模板不会被覆盖，重复导入不会重复创建。
 
 Windows 的 DPAPI 密文与 macOS 的钥匙串密钥不能互换。请为两个系统分别指定工作区，不要直接共用数据目录。
 

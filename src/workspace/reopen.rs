@@ -342,11 +342,32 @@ impl Workspace {
     fn finish_startup(&mut self, cx: &mut Context<Self>) {
         if let Some(path) = self.initial_path.take() {
             self.open_path(path, cx);
-        } else {
-            self.reload_project(cx);
+            return;
         }
+        self.reload_project(cx);
+        self.offer_legacy_cli_manager_upgrade(cx);
+    }
+
+    fn offer_legacy_cli_manager_upgrade(&mut self, cx: &mut Context<Self>) {
+        if !self.recovery_checked
+            || self.confirm.is_some()
+            || self.reopening.is_some()
+            || self.storage_error.is_some()
+            || !self.workspace_writable()
+            || !self.prefs.projects.is_empty()
+            || !self.prefs.folders.is_empty()
+            || !self.prefs.order.is_empty()
+        {
+            return;
+        }
+        let Some(directory) = crate::legacy_import::default_database() else {
+            return;
+        };
+        self.confirm = Some(Confirm::LegacyImport(directory));
+        cx.notify();
     }
     pub(super) fn begin_reopen(&mut self, cx: &mut Context<Self>) {
+        self.recovery_checked = true;
         if Self::CAN_REOPEN_TABS && self.writer.is_some() {
             match path().and_then(|p| Snapshot::load(&p)) {
                 Ok(Some(snapshot)) => {

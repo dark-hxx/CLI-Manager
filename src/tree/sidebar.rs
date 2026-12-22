@@ -39,7 +39,7 @@ impl TreeMetrics {
             inset,
             gap,
             end,
-            height: if dense { 32. } else { 36. },
+            height: if dense { 27. } else { 31. },
             step: if dense { 14. } else { 16. },
             branch: if dense { 8. } else { 10. },
             base: if dense { 6. } else { 8. },
@@ -154,19 +154,27 @@ pub(super) fn count_label(count: usize) -> String {
 }
 
 pub(super) fn count_chip(count: usize, status: Option<u32>, p: Theme) -> Div {
+    let light = p.light_surface();
+    let base = if light { p.panel } else { p.rail };
+    let fill = mix(base, p.nav, if light { 58 } else { 22 });
+    let tint = status.unwrap_or(p.primary);
+    let border = mix(fill, tint, if light { 22 } else { 18 });
     row()
         .flex_none()
-        .h(px(15.))
-        .px(px(3.))
-        .gap(px(2.))
+        .h(px(16.))
+        .min_w(px(18.))
+        .px(px(if status.is_some() { 4. } else { 5. }))
+        .justify_center()
+        .gap(px(3.))
+        .bg(rgb(fill))
         .border_1()
-        .border_color(rgb(p.active))
+        .border_color(rgb(border))
         .rounded_full()
         .when_some(status, |el, color| el.child(dot(color).size(px(5.))))
         .child(text(
             count_label(count),
             10.,
-            if status.is_some() { p.green } else { p.muted },
+            if status.is_some() { p.sub } else { p.muted },
         ))
 }
 

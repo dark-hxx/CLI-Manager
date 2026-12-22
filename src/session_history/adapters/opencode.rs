@@ -1,4 +1,4 @@
-use super::{sqlite::Db, *};
+use super::*;
 use serde_json::Value;
 
 fn valid_id(id: &str) -> bool {
@@ -8,7 +8,7 @@ fn valid_id(id: &str) -> bool {
 }
 
 pub(super) fn catalog(file: Candidate, current: &impl Fn() -> bool) -> io::Result<Vec<Entry>> {
-    let db = Db::open(&file)?;
+    let db = sqlite::open(&file)?;
     let mut rows = Vec::new();
     let sql = c"SELECT s.id,s.directory,s.title,s.time_updated,
                     (SELECT count(*) FROM message m WHERE m.session_id=s.id)
@@ -47,7 +47,7 @@ pub(super) fn read(item: &Entry, current: &impl Fn() -> bool) -> io::Result<Conv
         .as_deref()
         .filter(|s| valid_id(s))
         .ok_or(io::ErrorKind::InvalidData)?;
-    let db = Db::open(&item.file)?;
+    let db = sqlite::open(&item.file)?;
     let mut data = Conversation::default();
     let mut last = String::new();
     let mut count = 0;
@@ -113,14 +113,17 @@ pub(super) fn read(item: &Entry, current: &impl Fn() -> bool) -> io::Result<Conv
 fn sqlite_reads_two_sessions_without_cross_contamination() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("中文 历史/opencode.db");
-    super::sqlite::fixture(&path, &[
-        c"CREATE TABLE session(id,directory,title,time_updated)",
-        c"CREATE TABLE message(id,session_id,time_created,data)",
-        c"CREATE TABLE part(id,session_id,message_id,time_created,data)",
-        c"INSERT INTO session VALUES ('ses_A','demo','a',100),('ses_B','demo','b',101)",
-        c"INSERT INTO message VALUES ('m1','ses_A',100,'{\"role\":\"user\"}'),('m2','ses_B',101,'{\"role\":\"assistant\"}')",
-        c"INSERT INTO part VALUES ('p1','ses_A','m1',100,'{\"type\":\"text\",\"text\":\"alpha\"}'),('p2','ses_B','m2',101,'{\"type\":\"text\",\"text\":\"beta\"}')"
-    ]);
+    fs::create_dir(path.parent().unwrap()).unwrap();
+    crate::sqlite::execute_batch_for_test(
+        &path,
+        "CREATE TABLE session(id,directory,title,time_updated);
+         CREATE TABLE message(id,session_id,time_created,data);
+         CREATE TABLE part(id,session_id,message_id,time_created,data);
+         INSERT INTO session VALUES ('ses_A','demo','a',100),('ses_B','demo','b',101);
+         INSERT INTO message VALUES ('m1','ses_A',100,'{\"role\":\"user\"}'),('m2','ses_B',101,'{\"role\":\"assistant\"}');
+         INSERT INTO part VALUES ('p1','ses_A','m1',100,'{\"type\":\"text\",\"text\":\"alpha\"}'),('p2','ses_B','m2',101,'{\"type\":\"text\",\"text\":\"beta\"}');",
+    )
+    .unwrap();
     let before = fs::read(&path).unwrap();
     let (rows, stats) = super::scan(Kind::OpenCode, &path, vec![], &|| true);
     assert_eq!(stats.shown, 2);

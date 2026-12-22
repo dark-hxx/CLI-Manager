@@ -28,11 +28,17 @@ impl Snapshot {
             .and_then(|p| p.parent().map(Path::to_owned));
         let default_dir = crate::model::default_data_dir().ok();
         let legacy = dirs::data_local_dir()
-            .map(|dir| dir.join("FarDock/workspace.json"))
-            .filter(|p| {
-                std::env::var_os("FARDOCK_HOME").is_none()
-                    && p.parent() != directory.as_deref()
-                    && crate::extensions::local_drive_metadata(p).is_some_and(|m| m.is_file())
+            .filter(|_| std::env::var_os("FARDOCK_HOME").is_none())
+            .and_then(|dir| {
+                [
+                    dir.join("CLI-Manager/workspace.json"),
+                    dir.join("FarDock/workspace.json"),
+                ]
+                .into_iter()
+                .find(|p| {
+                    p.parent() != directory.as_deref()
+                        && crate::extensions::local_drive_metadata(p).is_some_and(|m| m.is_file())
+                })
             });
         let usage = directory
             .as_deref()

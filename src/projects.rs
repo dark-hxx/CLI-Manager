@@ -553,52 +553,32 @@ impl Workspace {
             0
         };
         let t = |zh, en| self.t(zh, en);
-        let amber = if self.prefs.light { 0xa05e12 } else { 0xf0a239 };
-        let violet = if self.prefs.light { 0x7048bf } else { 0xbb93ff };
         let mut items = vec![];
         if folder {
             items.extend([
-                (
-                    Action::StartFolder,
-                    PLAY,
-                    t("启动本目录", "Start folder"),
-                    p.green,
-                ),
+                (Action::StartFolder, PLAY, t("启动本目录", "Start folder")),
                 (
                     Action::StopFolder,
                     STOP,
                     t("停止本目录终端", "Stop terminals"),
-                    p.red,
                 ),
             ]);
         } else {
             items.extend([
-                (Action::Open, PLAY, t("打开终端", "Open terminal"), p.green),
+                (Action::Open, PLAY, t("打开终端", "Open terminal")),
                 (
                     Action::External,
                     EXTERNAL,
                     t("打开外部终端", "External terminal"),
-                    p.sub,
                 ),
-                (
-                    Action::AddProject,
-                    ADD,
-                    t("新增终端", "Add terminal"),
-                    p.blue,
-                ),
-                (Action::New, TERMINAL, t("新开会话", "New session"), p.sub),
-                (Action::Right, SPLIT, t("向右分屏", "Split right"), p.blue),
-                (
-                    Action::Down,
-                    SPLIT_DOWN,
-                    t("向下分屏", "Split down"),
-                    p.blue,
-                ),
+                (Action::AddProject, ADD, t("新增终端", "Add terminal")),
+                (Action::New, TERMINAL, t("新开会话", "New session")),
+                (Action::Right, SPLIT, t("向右分屏", "Split right")),
+                (Action::Down, SPLIT_DOWN, t("向下分屏", "Split down")),
                 (
                     Action::Clone,
                     COPY,
                     t("克隆项目配置", "Clone project profile"),
-                    p.sub,
                 ),
             ]);
         }
@@ -610,59 +590,27 @@ impl Workspace {
             } else {
                 t("加入已选", "Add to selection")
             },
-            p.sub,
         ));
         if !self.selected.is_empty() {
-            items.push((
-                Action::Batch,
-                PLAY,
-                t("启动已选", "Launch selected"),
-                p.green,
-            ));
+            items.push((Action::Batch, PLAY, t("启动已选", "Launch selected")));
         }
         if folder {
             items.extend([
-                (
-                    Action::Child,
-                    FOLDER,
-                    t("新增子目录", "New subfolder"),
-                    p.blue,
-                ),
-                (
-                    Action::AddProject,
-                    ADD,
-                    t("新增终端", "Add terminal"),
-                    p.blue,
-                ),
+                (Action::Child, FOLDER, t("新增子目录", "New subfolder")),
+                (Action::AddProject, ADD, t("新增终端", "Add terminal")),
             ]);
         } else {
             items.extend([
-                (
-                    Action::Reveal,
-                    FOLDER,
-                    t("打开所在目录", "Open folder"),
-                    p.blue,
-                ),
-                (Action::Files, GRID, t("浏览文件", "Browse files"), p.blue),
-                (
-                    Action::Sessions,
-                    HISTORY,
-                    t("会话历史", "Session history"),
-                    violet,
-                ),
+                (Action::Reveal, FOLDER, t("打开所在目录", "Open folder")),
+                (Action::Files, GRID, t("浏览文件", "Browse files")),
+                (Action::Sessions, HISTORY, t("会话历史", "Session history")),
                 (
                     Action::Extensions,
                     SLIDERS,
                     t("项目扩展", "Project extensions"),
-                    violet,
                 ),
-                (Action::Git, BRANCH, t("Git 变更", "Git changes"), amber),
-                (
-                    Action::History,
-                    HISTORY,
-                    t("启动记录", "Recent launches"),
-                    violet,
-                ),
+                (Action::Git, BRANCH, t("Git 变更", "Git changes")),
+                (Action::History, HISTORY, t("启动记录", "Recent launches")),
                 (
                     Action::Pin,
                     PIN,
@@ -671,31 +619,19 @@ impl Workspace {
                     } else {
                         t("置顶项目", "Pin project")
                     },
-                    amber,
                 ),
                 (
                     Action::Providers,
                     TRANSFER,
                     t("切换供应商", "Switch provider"),
-                    violet,
                 ),
-                (
-                    Action::Group,
-                    FOLDER,
-                    t("移动到目录", "Move to folder"),
-                    p.blue,
-                ),
+                (Action::Group, FOLDER, t("移动到目录", "Move to folder")),
             ]);
         }
         items.extend([
-            (Action::Rename, PEN, t("重命名", "Rename"), amber),
-            (Action::Edit, SLIDERS, t("修改", "Edit"), p.muted),
-            (
-                Action::Appearance,
-                PALETTE,
-                t("外观标记", "Appearance"),
-                violet,
-            ),
+            (Action::Rename, PEN, t("重命名", "Rename")),
+            (Action::Edit, SLIDERS, t("修改", "Edit")),
+            (Action::Appearance, PALETTE, t("外观标记", "Appearance")),
             (
                 Action::Remove,
                 TRASH,
@@ -704,18 +640,12 @@ impl Workspace {
                 } else {
                     t("移除项目", "Remove project")
                 },
-                p.red,
             ),
         ]);
         if id == 0 {
             items = vec![
-                (Action::Child, FOLDER, t("新建目录", "New folder"), p.blue),
-                (
-                    Action::AddProject,
-                    ADD,
-                    t("新增终端", "Add terminal"),
-                    p.sub,
-                ),
+                (Action::Child, FOLDER, t("新建目录", "New folder")),
+                (Action::AddProject, ADD, t("新增终端", "Add terminal")),
             ];
         }
         let mark = self
@@ -726,7 +656,8 @@ impl Workspace {
         if menu.launch.is_some() {
             items.clear();
         }
-        let entries = items.into_iter().map(|(action, glyph, label, hue)| {
+        let menu_bg = p.menu_surface();
+        let entries = items.into_iter().map(|(action, glyph, label)| {
             let disabled = match action {
                 Action::StopFolder => n_live == 0,
                 Action::StartFolder | Action::Select => scope.is_empty(),
@@ -741,39 +672,54 @@ impl Workspace {
                 Action::Batch => format!("{label}  ({})", self.selected.len()),
                 _ => label.to_owned(),
             };
+            let ink = if destructive { p.red } else { p.sub };
             col()
                 .flex_none()
                 .when(separator, |el| {
-                    el.child(gpui::div().h(px(1.)).mx(px(7.)).my(px(4.)).bg(rgb(p.line)))
+                    el.child(
+                        gpui::div()
+                            .h(px(1.))
+                            .mx(px(6.))
+                            .my(px(3.))
+                            .bg(p.menu_separator()),
+                    )
                 })
                 .child(
                     row()
                         .id(("action", action as usize))
-                        .gap(px(9.))
-                        .min_h(px(30.))
+                        .gap(px(8.))
+                        .min_h(px(26.))
                         .py(px(4.))
-                        .px(px(9.))
-                        .rounded_md()
+                        .px(px(8.))
+                        .rounded(px(6.))
                         .flex_none()
+                        .text_color(rgb(ink))
                         .when(disabled, |e| e.opacity(0.46))
                         .when(!disabled, |e| {
                             e.cursor_pointer()
                                 .hover(move |style| {
-                                    style.bg(rgb(if destructive {
-                                        crate::settings::mix(p.panel, p.red, 10)
-                                    } else {
-                                        p.hover
-                                    }))
+                                    style
+                                        .bg(rgb(if destructive {
+                                            crate::settings::mix(menu_bg, p.red, 10)
+                                        } else {
+                                            p.hover
+                                        }))
+                                        .text_color(rgb(if destructive { p.red } else { p.text }))
                                 })
                                 .on_click(cx.listener(move |ui, _, _, cx| {
                                     ui.project_action(id, action, cx)
                                 }))
                         })
-                        .child(p.home(glyph, 14., hue))
                         .child(
-                            text(caption, 13., if destructive { p.red } else { p.sub })
+                            icon(glyph, 14., ink).when(!destructive, |glyph| glyph.opacity(0.75)),
+                        )
+                        .child(
+                            gpui::div()
+                                .text_size(gpui::rems(12. / 16.))
+                                .line_height(gpui::rems(1.))
                                 .flex_1()
-                                .truncate(),
+                                .truncate()
+                                .child(caption),
                         )
                         .when(action == Action::Appearance, |e| {
                             e.child(icon(if menu.colors { DOWN } else { CHEVRON }, 11., p.muted))
@@ -787,11 +733,11 @@ impl Workspace {
         let list = p
             .floating_menu(("project-menu", id))
             .w(px(if self.lang() == crate::model::Language::English {
-                208.
+                196.
             } else if folder {
-                181.
+                168.
             } else {
-                194.
+                176.
             }))
             .max_h(px(height - 44.))
             .overflow_y_scroll()

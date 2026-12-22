@@ -162,8 +162,8 @@ impl Workspace {
                     text(
                         if empty {
                             self.t(
-                                "请先在设置中确认 Codex 或 Claude 的本机目录。",
-                                "Confirm a local Codex or Claude directory in settings.",
+                                "未检测到可用的本机历史目录。可在设置中启用 Codex 或 Claude，或手动选择其他目录。",
+                                "No usable local history folder was detected. Enable Codex or Claude in settings, or choose another folder.",
                             )
                         } else {
                             self.t(

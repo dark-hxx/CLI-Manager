@@ -38,7 +38,7 @@ impl Message {
             .replace("{{id}}", &self.id)
             .replace("{{event}}", self.event)
             .replace("{{time}}", &self.time)
-            .replace("{{project}}", "FarDock")
+            .replace("{{project}}", "CLI-Manager")
     }
     fn apply(&self, v: &mut Value) {
         match v {
@@ -352,7 +352,7 @@ fn accepted(provider: Provider, bytes: &[u8]) -> bool {
 }
 
 pub(super) fn valid(c: &Config, p: Provider) -> bool {
-    c.build(p, &Message::new("FarDock", 3)).is_some()
+    c.build(p, &Message::new("CLI-Manager", 3)).is_some()
 }
 
 pub(super) fn send(t: &Target, source: &str, event: usize, current: &dyn Fn() -> bool) -> bool {
@@ -571,7 +571,7 @@ mod tests {
         let body = request.split_once("\r\n\r\n").unwrap().1;
         assert_eq!(
             serde_json::from_str::<Value>(body).unwrap(),
-            json!({"source":"Codex","event":"PermissionRequest","project":"FarDock"})
+            json!({"source":"Codex","event":"PermissionRequest","project":"CLI-Manager"})
         );
         Ok(())
     }
