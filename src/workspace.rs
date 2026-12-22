@@ -206,7 +206,7 @@ pub struct Workspace {
     pub(crate) held_enter: Option<crate::input::HeldEnter>,
     pub find: Option<crate::find::Find>,
     pub cursor: Option<Bounds<Pixels>>,
-    pub selecting: Option<u64>,
+    pub(crate) selecting: Option<crate::surface::Gesture>,
     pub tab_scroll: ScrollHandle,
     pub(crate) tab_overflow: Option<crate::terminal_tabs::TabOverflow>,
     pub(crate) zoomed_pane: Option<u64>,

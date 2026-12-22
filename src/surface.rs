@@ -1,3 +1,5 @@
+mod links;
+pub(crate) use links::Gesture;
 pub(crate) mod scrollbar;
 
 use crate::{
@@ -323,7 +325,14 @@ impl Frame {
         Self { spans, cursor }
     }
 
-    fn paint(self, geo: Geometry, preedit: &str, focused: bool, window: &mut Window, cx: &mut App) {
+    fn paint(
+        self,
+        geo: &Geometry,
+        preedit: &str,
+        focused: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         let h = px(geo.ch);
         let face = font(geo.face.clone());
         // 紧凑行距下，先画全部底色，避免后一行的选区或 ANSI 背景盖住字形下沿。
@@ -360,7 +369,7 @@ impl Frame {
                 strikethrough: None,
             };
             let force = span.text.is_ascii().then_some(px(geo.cw));
-            let mask = span.glyph_mask(&geo);
+            let mask = span.glyph_mask(geo);
             let line =
                 window
                     .text_system()
@@ -493,23 +502,37 @@ impl Workspace {
     pub(crate) fn terminal_grid(&self, id: u64, cx: &Context<Self>) -> impl IntoElement + use<> {
         let view = cx.entity();
         let input = view.clone();
+        let hover_view = view.clone();
         let focus = self.focus.clone();
         // 单击只建立选区起点，松开后高亮仍可保留；两者都不是正在选字。
-        let pointer =
-            if self.selecting == Some(id) && self.session(id).is_some_and(Session::has_selection) {
-                gpui::CursorStyle::IBeam
-            } else {
-                gpui::CursorStyle::Arrow
-            };
-        let release =
+        let pointer = if self.selecting.as_ref().is_some_and(|s| s.id == id)
+            && self.session(id).is_some_and(Session::has_selection)
+        {
+            gpui::CursorStyle::IBeam
+        } else {
+            gpui::CursorStyle::Arrow
+        };
+        let release = move |inside: bool| {
             move |ui: &mut Workspace, e: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>| {
-                if ui.selecting == Some(id) {
-                    ui.selecting = None;
+                if let Some(mut gesture) = ui.selecting.take_if(|s| s.id == id) {
+                    gesture.moved(e.position);
+                    if inside
+                        && let Some((_, link)) = gesture.link
+                        && ui.active() == Some(id)
+                        && ui.menu.is_none()
+                        && ui.confirm.is_none()
+                        && !cx.has_active_drag()
+                        && !ui.session(id).is_some_and(Session::has_selection)
+                        && ui.web_link(id, e.position).as_ref() == Some(&link)
+                    {
+                        cx.open_url(link.url.as_str());
+                    }
                     cx.notify();
                 } else {
                     ui.terminal_mouse(id, Mouse::Release, e.position, e.modifiers);
                 }
-            };
+            }
+        };
         let active = self.active() == Some(id)
             && self.find.is_none()
             && self.menu.is_none()
@@ -530,11 +553,17 @@ impl Workspace {
                 cx.listener(move |ui, event: &MouseDownEvent, window, cx| {
                     window.focus(&ui.focus, cx);
                     ui.focus_tab(id, cx);
-                    if ui.terminal_mouse(id, Mouse::Press, event.position, event.modifiers) {
+                    let link = (event.click_count == 1 && links::shortcut(event.modifiers))
+                        .then(|| ui.web_link(id, event.position))
+                        .flatten()
+                        .map(|link| (event.position, link));
+                    if link.is_none()
+                        && ui.terminal_mouse(id, Mouse::Press, event.position, event.modifiers)
+                    {
                         ui.selecting = None;
                         return;
                     }
-                    ui.selecting = Some(id);
+                    ui.selecting = Some(Gesture { id, link });
                     let kind = match event.click_count {
                         2 => SelectionType::Semantic,
                         3.. => SelectionType::Lines,
@@ -552,7 +581,11 @@ impl Workspace {
                 if e.pressed_button.is_none() && ui.selecting.take().is_some() {
                     cx.notify();
                 }
-                if ui.selecting == Some(id) && e.pressed_button == Some(MouseButton::Left) {
+                if let Some(gesture) = &mut ui.selecting
+                    && gesture.id == id
+                    && e.pressed_button == Some(MouseButton::Left)
+                {
+                    gesture.moved(e.position);
                     ui.drag_select(id, e.position, None);
                     cx.notify();
                 } else if ui.selecting.is_none() {
@@ -564,8 +597,8 @@ impl Workspace {
                     ui.terminal_mouse(id, action, e.position, e.modifiers);
                 }
             }))
-            .on_mouse_up(MouseButton::Left, cx.listener(release))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(release))
+            .on_mouse_up(MouseButton::Left, cx.listener(release(true)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(release(false)))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |ui, e: &MouseDownEvent, window, cx| {
@@ -617,7 +650,15 @@ impl Workspace {
                                 return None;
                             };
                             session.resize(geo.size);
-                            let frame = Frame::capture(&session.term.lock(), &geo);
+                            let term = session.term.lock();
+                            let frame = Frame::capture(&term, &geo);
+                            let hover =
+                                (ui.selecting.is_none() && !cx.has_active_drag()).then(|| {
+                                    let hit =
+                                        window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal);
+                                    (hit, links::highlight(&term, &geo, window.mouse_position()))
+                                });
+                            drop(term);
                             if active {
                                 ui.cursor = frame.cursor.map(|(bounds, _)| bounds);
                             }
@@ -627,7 +668,7 @@ impl Workspace {
                                     let _ = next.update(cx, |_, cx| cx.notify());
                                 });
                             }
-                            Some((geo, frame))
+                            Some((geo, frame, hover))
                         })
                     },
                     move |bounds, snapshot, window, cx| {
@@ -638,15 +679,18 @@ impl Workspace {
                                 cx,
                             );
                         }
-                        if let Some((geo, frame)) = snapshot {
+                        if let Some((geo, frame, hover)) = snapshot {
                             window.with_content_mask(Some(ContentMask { bounds }), |window| {
                                 frame.paint(
-                                    geo,
+                                    &geo,
                                     &preedit,
                                     active && focus.is_focused(window),
                                     window,
                                     cx,
-                                )
+                                );
+                                if let Some((hit, lines)) = hover {
+                                    links::paint(hover_view, id, hit, lines, &geo, window, cx);
+                                }
                             });
                         }
                     },
