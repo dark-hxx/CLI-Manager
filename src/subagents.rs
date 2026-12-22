@@ -63,6 +63,8 @@ struct Pane {
     error: bool,
     limited: bool,
     vertical: bool,
+    // 主终端占比，左右和上下分别记忆。窄窗自动堆叠不改动宽窗比例。
+    terminal_percent: [f32; 2],
     scroll: ScrollHandle,
     after: SystemTime,
     check: Instant,
@@ -94,6 +96,7 @@ impl Pane {
             error: false,
             limited: false,
             vertical: false,
+            terminal_percent: [50.; 2],
             scroll: ScrollHandle::new(),
             after: SystemTime::now(),
             check: now,
@@ -337,6 +340,15 @@ impl Pane {
 }
 
 impl Agents {
+    pub(crate) fn resize(&mut self, id: u64, vertical: bool, percent: f32) {
+        if id != HISTORY
+            && let Some(pane) = self.panes.get_mut(&id).filter(|pane| pane.open)
+        {
+            pane.terminal_percent[usize::from(vertical)] = percent.clamp(20., 80.);
+            pane.pin();
+        }
+    }
+
     pub(crate) fn linked_source(&self, tab: u64) -> Option<&Source> {
         let source = &self.panes.get(&tab)?.source;
         (!source.file.as_os_str().is_empty()).then_some(source)

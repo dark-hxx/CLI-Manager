@@ -8,6 +8,7 @@ mod panes;
 use crate::layout::{Edge, PaneLeaf, PaneNode, Workspan};
 pub(crate) use menu::TabMenu;
 pub(crate) use movement::DropTarget;
+pub(crate) use panes::SplitGrip;
 
 use crate::{
     settings::{Event, mix},

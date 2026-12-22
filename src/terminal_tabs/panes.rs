@@ -1,8 +1,22 @@
 use super::*;
 use gpui::{CursorStyle, ScrollHandle, relative};
 
-#[derive(Clone)]
-struct SplitGrip(u64);
+// 分屏节点和主终端的 ID 可能相同；拖动只作用于起点对应的窗格和方向。
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum SplitGrip {
+    Terminal(u64, bool),
+    Agent(u64, bool),
+}
+
+impl SplitGrip {
+    fn resize(self, ui: &mut Workspace, percent: f32) {
+        match self {
+            Self::Terminal(key, _) => ui.desktop.percent(key, percent.round() as u8),
+            Self::Agent(id, vertical) => ui.agents.resize(id, vertical, percent),
+        }
+    }
+}
+
 impl Render for SplitGrip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div().size(px(1.))
@@ -311,29 +325,6 @@ impl Workspace {
         };
         let vertical = s.vertical;
         let ratio = f32::from(s.percent) / 100.;
-        let key = s.id;
-        let locked = self.prefs.appearance.splits.locked;
-        let grip = div()
-            .id(("split-grip", key))
-            .flex_none()
-            .bg(rgb(p.line))
-            .when(vertical, |el| el.h(px(4.)).w_full())
-            .when(!vertical, |el| el.w(px(4.)).h_full())
-            .when(!locked, |el| {
-                el.cursor(if vertical {
-                    CursorStyle::ResizeUpDown
-                } else {
-                    CursorStyle::ResizeLeftRight
-                })
-                .hover(move |s| s.bg(rgb(p.accent)))
-                .on_drag(SplitGrip(key), |d, _, _, cx| cx.new(|_| d.clone()))
-                .on_click(cx.listener(move |ui, e: &ClickEvent, _, cx| {
-                    if e.click_count() == 2 && !ui.layout_locked(cx) {
-                        ui.desktop.percent(key, 50);
-                        cx.notify();
-                    }
-                }))
-            });
         let first = self.node_view(
             &s.first,
             true,
@@ -352,24 +343,74 @@ impl Workspace {
             p,
             cx,
         );
+        self.split_group(
+            SplitGrip::Terminal(s.id, vertical),
+            first
+                .flex_none()
+                .when(vertical, |e| e.h(relative(ratio)))
+                .when(!vertical, |e| e.w(relative(ratio))),
+            second,
+            p,
+            cx,
+        )
+    }
+
+    pub(crate) fn split_group(
+        &self,
+        target: SplitGrip,
+        first: Div,
+        second: impl IntoElement,
+        p: Theme,
+        cx: &Context<Self>,
+    ) -> Div {
+        let (key, vertical, group_id) = match target {
+            SplitGrip::Terminal(id, vertical) => (id, vertical, "split-group"),
+            SplitGrip::Agent(id, vertical) => (id, vertical, "agent-split-group"),
+        };
+        let locked = self.prefs.appearance.splits.locked;
+        let tip = if locked {
+            self.t("终端布局已锁定", "Terminal layout is locked")
+        } else {
+            self.t(
+                "拖动调整大小，双击均分",
+                "Drag to resize, double-click to split evenly",
+            )
+        };
+        let grip = div()
+            .id(("split-grip", key))
+            .flex_none()
+            .bg(rgb(p.line))
+            .tooltip(p.tip(tip))
+            .when(vertical, |el| el.h(px(4.)).w_full())
+            .when(!vertical, |el| el.w(px(4.)).h_full())
+            .when(!locked, |el| {
+                el.cursor(if vertical {
+                    CursorStyle::ResizeUpDown
+                } else {
+                    CursorStyle::ResizeLeftRight
+                })
+                .hover(move |s| s.bg(rgb(p.accent)))
+                .on_drag(target, |d, _, _, cx| cx.new(|_| *d))
+                .on_click(cx.listener(move |ui, e: &ClickEvent, _, cx| {
+                    if e.click_count() == 2 && !ui.layout_locked(cx) {
+                        target.resize(ui, 50.);
+                        cx.notify();
+                    }
+                }))
+            });
         let group = row()
-            .id(("split-group", key))
+            .id((group_id, key))
             .flex_1()
             .min_w_0()
             .min_h_0()
             .items_stretch()
             .overflow_hidden()
             .when(vertical, |e| e.flex_col())
-            .child(
-                first
-                    .flex_none()
-                    .when(vertical, |e| e.h(relative(ratio)))
-                    .when(!vertical, |e| e.w(relative(ratio))),
-            )
+            .child(first)
             .child(grip)
             .child(second)
             .on_drag_move(cx.listener(move |ui, e: &DragMoveEvent<SplitGrip>, _, cx| {
-                if e.drag(cx).0 != key || ui.prefs.appearance.splits.locked {
+                if *e.drag(cx) != target || ui.prefs.appearance.splits.locked {
                     return;
                 }
                 let offset = e.event.position - e.bounds.origin;
@@ -378,10 +419,7 @@ impl Workspace {
                 } else {
                     (offset.x, e.bounds.size.width)
                 };
-                ui.desktop.percent(
-                    key,
-                    (100. * f32::from(at) / f32::from(extent).max(1.)).round() as u8,
-                );
+                target.resize(ui, 100. * f32::from(at) / f32::from(extent).max(1.));
                 cx.notify();
             }));
         col().flex_1().min_w_0().min_h_0().child(group)

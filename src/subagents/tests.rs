@@ -224,6 +224,40 @@ fn two_parents_in_one_directory_open_and_close_independently() -> std::io::Resul
 }
 
 #[test]
+fn split_sizes_follow_parent_and_axis_without_switching_readers() -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut pane = fixture(dir.path())?;
+    writeln!(child(dir.path(), "one")?, "{}", message("one"))?;
+    scan(&mut pane);
+    let mut agents = Agents::default();
+    agents.panes.insert(2, Pane::new(pane.source.clone(), true));
+    agents
+        .panes
+        .insert(HISTORY, Pane::new(pane.source.clone(), true));
+    agents.panes.insert(1, pane);
+    agents.read(2);
+    agents.resize(1, false, 65.);
+    agents.resize(1, true, 120.);
+    agents.resize(2, false, -10.);
+    agents.resize(HISTORY, true, 70.);
+    assert_eq!(agents.reader, Some(2));
+    assert!(agents.panes[&1].manual && agents.panes[&1].snapshot.is_some());
+    assert_eq!(agents.panes[&1].terminal_percent, [65., 80.]);
+    assert_eq!(agents.panes[&2].terminal_percent, [20., 50.]);
+    assert_eq!(agents.panes[&HISTORY].terminal_percent, [50.; 2]);
+
+    agents.panes.get_mut(&1).unwrap().hide();
+    agents.resize(1, false, 30.);
+    agents.panes.get_mut(&1).unwrap().open = true;
+    agents.resize(1, true, 50.);
+    assert_eq!(agents.panes[&1].terminal_percent, [65., 50.]);
+    agents.close(1);
+    agents.resize(1, true, 30.);
+    assert!(!agents.panes.contains_key(&1));
+    Ok(())
+}
+
+#[test]
 fn history_does_not_replace_a_live_reader_or_poll_after_loading() -> std::io::Result<()> {
     let dir = tempfile::tempdir()?;
     let mut live = fixture(dir.path())?;
