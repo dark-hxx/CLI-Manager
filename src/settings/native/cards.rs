@@ -243,7 +243,12 @@ impl Workspace {
                         ),
                 );
         }
-        let file = self.native_path(tool, true).unwrap_or_default();
+        let file = state.state[i]
+            .as_ref()
+            .and_then(|v| v.as_ref().ok())
+            .map(|info| info.path.clone())
+            .or_else(|| self.native_path(tool, true))
+            .unwrap_or_default();
         let root = base(&file, tool).unwrap_or_else(|| std::path::Path::new(""));
         let info = state.state[i].as_ref().and_then(|v| v.as_ref().ok());
         let isolated = info.is_some_and(|v| v.isolated);
@@ -258,9 +263,9 @@ impl Workspace {
         let can_remove = !state.busy && matches!(status, S::Installed | S::Partial);
         let notes = [
                 self.t("使用 KIMI_CODE_HOME 或 ~/.kimi-code/config.toml，不迁移旧版 ~/.kimi。只管理本程序注册的事件，不改变凭据或启动目录。已有会话请执行 /reload。","Uses KIMI_CODE_HOME or ~/.kimi-code/config.toml. Does not migrate ~/.kimi or change credentials. Run /reload in existing sessions."),
-                self.t("在 extensions/fardock.ts 注册 session_start、agent_start 和 agent_settled。新会话自动加载，已有会话请执行 /reload。","Installs session_start, agent_start and agent_settled in extensions/fardock.ts. Run /reload in existing sessions."),
-                self.t("写入 hooks/fardock.json，并将 config.toml 的 compat.claude.hooks 与 compat.cursor.hooks 设为 false，卸载保留这两项。","Installs hooks/fardock.json. Sets compat.claude.hooks and compat.cursor.hooks to false in config.toml. Removal preserves isolation."),
-                self.t("仅管理用户级 hooks.json 中的 fardock-antigravity 回调。保留其他应用配置；遇到同名冲突不覆盖。","Only manages the fardock-antigravity group in user-level hooks.json. Other applications and conflicting entries are protected.")
+                self.t("在扩展目录注册会话和运行事件。检测到原版 cli-manager-hook.ts 时原位修复。新会话自动加载，已有会话请执行 /reload。","Registers lifecycle events. Repairs a recognized cli-manager-hook.ts in place. Run /reload in existing sessions."),
+                self.t("优先复用原版 hooks/cli-manager.json，否则写入 hooks/fardock.json。将 config.toml 的 compat.claude.hooks 与 compat.cursor.hooks 设为 false，卸载保留这两项。","Reuses hooks/cli-manager.json if present, otherwise installs hooks/fardock.json. Sets compat.claude.hooks and compat.cursor.hooks to false in config.toml. Removal preserves isolation."),
+                self.t("仅管理用户级 hooks.json 中核对过的本程序和原版回调。保留其他应用配置；遇到同名冲突不覆盖。","Only manages verified current and legacy callbacks in user-level hooks.json. Other applications and conflicting entries are protected.")
             ][i];
         let install = if info.is_some_and(|v| v.renamed) {
             self.t("修复旧版 Hook", "Repair legacy hooks")
@@ -398,8 +403,8 @@ impl Workspace {
                             "Select an existing accessible CLI root directory.",
                         ),
                         S::Conflict => self.t(
-                            "配置格式异常或存在外部同名项，未覆盖。",
-                            "Invalid config or conflicting registration. Nothing overwritten.",
+                            "配置异常、两版同时注册或存在同名冲突，未覆盖。",
+                            "Invalid, duplicate or conflicting registration. Nothing overwritten.",
                         ),
                         _ if !cfg!(windows) => {
                             self.t("请核对配置路径和访问权限。", "Check permissions and path.")

@@ -4,6 +4,7 @@ mod conversation;
 mod discovery;
 mod estimate;
 mod hooks;
+pub(crate) use hooks::legacy as hook_compat;
 mod parse;
 pub(crate) mod setup;
 mod view;

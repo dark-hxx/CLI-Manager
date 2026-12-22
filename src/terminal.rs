@@ -304,6 +304,15 @@ impl Session {
                     }
                     wsl.push_str(key);
                 }
+                if tool == Tool::Agy {
+                    // WSL supplies this value, never the Windows host.
+                    let mut entries = wsl
+                        .split(':')
+                        .filter(|entry| entry.split('/').next() != Some("WSL_DISTRO_NAME"))
+                        .collect::<Vec<_>>();
+                    entries.push("WSL_DISTRO_NAME/w");
+                    *wsl = entries.join(":");
+                }
             }
             env.insert(key.into(), channel);
         } else if Tool::CLIS.contains(&tool) {

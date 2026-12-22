@@ -13,6 +13,7 @@ use std::{
 
 pub(super) mod diagnostic;
 use diagnostic::Outcome;
+mod antigravity;
 #[cfg(test)]
 mod codex_tests;
 mod external;
@@ -58,6 +59,8 @@ struct Payload {
     prompt: Option<String>,
     #[serde(default, alias = "agentId")]
     agent_id: Option<String>,
+    #[serde(default, alias = "toolUseId")]
+    tool_use_id: Option<String>,
     #[serde(default, alias = "agentType")]
     agent_type: Option<String>,
 }
@@ -117,14 +120,21 @@ impl Signal {
             serde_json::from_slice(input.strip_prefix(b"\xef\xbb\xbf").unwrap_or(input))
                 .map_err(|_| Outcome::Invalid)?;
         let native = if let Some(callback) = legacy {
-            let &(event, _, _) = super::hooks::legacy::CALLBACKS
+            let definitions = match source {
+                Some(Tool::Codex) => super::hook_compat::CALLBACKS,
+                Some(Tool::Claude) => super::hook_compat::CLAUDE,
+                _ => return Err(Outcome::Invalid),
+            };
+            let expected = definitions
                 .iter()
-                .find(|&&(_, _, name)| name == callback)
+                .filter(|&&(_, _, name)| name == callback)
+                .filter_map(|&(event, _, _)| {
+                    serde_json::from_value::<Kind>(serde_json::Value::from(event)).ok()
+                })
+                .find(|expected| raw.hook_event_name.is_none_or(|actual| actual == *expected))
                 .ok_or(Outcome::Invalid)?;
-            let expected: Kind = serde_json::from_value(serde_json::Value::from(event))
-                .map_err(|_| Outcome::Invalid)?;
-            if source != Some(Tool::Codex)
-                || raw.hook_event_name.is_some_and(|actual| actual != expected)
+            if matches!(callback, "AgentToolStart" | "AgentToolStop")
+                && !matches!(raw.tool_name.as_deref(), Some("Agent" | "Task"))
             {
                 return Err(Outcome::Invalid);
             }
@@ -132,7 +142,14 @@ impl Signal {
         } else {
             raw.hook_event_name.ok_or(Outcome::Invalid)?
         };
+        let agent_tool = source == Some(Tool::Claude)
+            && matches!(raw.tool_name.as_deref(), Some("Agent" | "Task"))
+            && matches!(native, Kind::PreToolUse | Kind::PostToolUse)
+            && (matches!(legacy, Some("AgentToolStart" | "AgentToolStop"))
+                || (legacy.is_none() && raw.tool_use_id.is_some()));
         let kind = match native {
+            Kind::PreToolUse if agent_tool => Kind::SubagentStart,
+            Kind::PostToolUse if agent_tool => Kind::SubagentStop,
             Kind::PreToolUse | Kind::Notification
                 if matches!(
                     raw.tool_name.as_deref(),
@@ -151,7 +168,7 @@ impl Signal {
             }
             k => k,
         };
-        if legacy == Some("Notification") && kind != Kind::Question {
+        if legacy == Some("Notification") && !matches!(kind, Kind::Question | Kind::Notification) {
             return Err(Outcome::Filtered);
         }
         if matches!(
@@ -176,7 +193,11 @@ impl Signal {
                 .try_into()
                 .map_err(|_| Outcome::Invalid)?,
             parent: raw.session_id,
-            agent: raw.agent_id,
+            agent: if agent_tool {
+                raw.tool_use_id.or(raw.agent_id)
+            } else {
+                raw.agent_id
+            },
             role: raw.agent_type.filter(|s| safe_role(s)),
         };
         signal.valid().then_some(signal).ok_or(Outcome::Invalid)
@@ -408,16 +429,30 @@ fn send(path: &Path, event: &Signal) -> std::io::Result<()> {
 pub(crate) fn handle(original: bool) {
     let args: Vec<_> = std::env::args_os().skip(2).collect();
     let (adapter, event, legacy) = if original {
-        let [source_flag, source, event_flag, name] = args.as_slice() else {
+        let [source_flag, source, event_flag, name, extra @ ..] = args.as_slice() else {
             return;
         };
-        if source_flag != "--source" || source != "codex" || event_flag != "--event" {
+        if source_flag != "--source" || event_flag != "--event" {
             return;
         }
         let Some(callback) = name.to_str() else {
             return;
         };
-        (Some("codex"), None, Some(callback))
+        match source.to_str() {
+            Some("codex" | "claude") if extra.is_empty() => (source.to_str(), None, Some(callback)),
+            Some("grok") if extra.is_empty() => (Some("grok"), Some(callback), None),
+            Some("kimi") if matches!(extra,[owner,value] if owner=="--owner" && value=="cli-manager-local") =>
+            {
+                let native = if callback == "UserPromptSubmit" {
+                    "TurnStarted"
+                } else {
+                    callback
+                };
+                (Some("kimi"), Some(native), None)
+            }
+            Some("antigravity") => return antigravity::handle(callback, extra),
+            _ => return,
+        }
     } else {
         (
             args.first().and_then(|s| s.to_str()),
@@ -426,14 +461,7 @@ pub(crate) fn handle(original: bool) {
         )
     };
     if adapter == Some("agy") {
-        let response = if event == Some("Stop") {
-            r#"{"decision":"stop"}"#
-        } else if event == Some("PreToolUse") {
-            r#"{"decision":"ask"}"#
-        } else {
-            "{}"
-        };
-        let _ = writeln!(std::io::stdout(), "{response}");
+        return antigravity::handle(event.unwrap_or_default(), args.get(2..).unwrap_or_default());
     }
     let codex = adapter == Some("codex") && event.is_none();
     let path = match std::env::var(KEY) {
@@ -474,8 +502,10 @@ pub(crate) fn handle(original: bool) {
         return;
     }
     if let Some(signal) = match (adapter, event) {
+        (Some("claude"), name) => {
+            Signal::primary_callback(Some(Tool::Claude), &data, legacy.or(name)).ok()
+        }
         (Some(source), Some(name)) => adapt(source, name, &data),
-        (Some("claude"), None) => Signal::primary(Some(Tool::Claude), &data),
         (None, None) => Signal::decode(&data),
         _ => None,
     } {
@@ -484,6 +514,9 @@ pub(crate) fn handle(original: bool) {
 }
 
 fn adapt(source: &str, name: &str, bytes: &[u8]) -> Option<Signal> {
+    if source == "agy" {
+        return antigravity::observe(name, bytes);
+    }
     if bytes.len() > MAX_BYTES {
         return None;
     }
@@ -492,9 +525,7 @@ fn adapt(source: &str, name: &str, bytes: &[u8]) -> Option<Signal> {
         .into_iter()
         .find(|tool| tool.command() == source)?;
     let kind = match (source, name) {
-        ("agy", "PreInvocation")
-        | ("kimi", "TurnStarted")
-        | ("grok" | "pi", "UserPromptSubmit") => Kind::UserPromptSubmit,
+        ("kimi", "TurnStarted") | ("grok" | "pi", "UserPromptSubmit") => Kind::UserPromptSubmit,
         ("kimi", "PermissionResult") | ("grok", "PostToolUse" | "ToolStop") => Kind::PostToolUse,
         ("grok", "ToolStart") => Kind::PreToolUse,
         ("grok" | "kimi", "PermissionRequest") => Kind::PermissionRequest,
@@ -503,32 +534,6 @@ fn adapt(source: &str, name: &str, bytes: &[u8]) -> Option<Signal> {
         ("kimi" | "pi" | "grok", "StopFailure") => Kind::StopFailure,
         ("kimi" | "pi", "Interrupt") => Kind::Interrupt,
         (_, "SessionStart") => Kind::SessionStart,
-        ("agy", "Stop") => {
-            if input["fullyIdle"] != true {
-                return None;
-            }
-            if input["error"]
-                .as_str()
-                .is_some_and(|e| !e.trim().is_empty())
-            {
-                Kind::StopFailure
-            } else {
-                match input["terminationReason"].as_str()? {
-                    "NO_TOOL_CALL" | "TERMINAL_STEP_TYPE" | "INJECTED_RESPONSE" | "model_stop" => {
-                        Kind::Stop
-                    }
-                    "USER_CANCELED" => Kind::Interrupt,
-                    "ERROR"
-                    | "MAX_INVOCATIONS"
-                    | "MAX_FORCED_INVOCATIONS"
-                    | "MAX_TOKEN_BUDGET_EXCEEDED"
-                    | "TERMINAL_CUSTOM_HOOK"
-                    | "error"
-                    | "max_steps_exceeded" => Kind::StopFailure,
-                    _ => return None,
-                }
-            }
-        }
         (_, "Stop") => Kind::Stop,
         _ => return None,
     };
@@ -547,30 +552,7 @@ fn adapt(source: &str, name: &str, bytes: &[u8]) -> Option<Signal> {
     {
         return None;
     }
-    let id = if tool == Tool::Agy {
-        field(&["conversationId"])
-    } else {
-        field(&["sessionId", "session_id"])
-    }?;
-    if tool == Tool::Agy {
-        if !crate::session_history::valid_id(id) {
-            return None;
-        }
-        if let Some(path) = field(&["transcriptPath"]).filter(|s| !s.trim().is_empty()) {
-            let path = path.replace('\\', "/").to_ascii_lowercase();
-            let parent = path
-                .strip_suffix("transcript.jsonl")
-                .or_else(|| path.strip_suffix("transcript_full.jsonl"))?;
-            if parent.split('/').any(|s| s == "..")
-                || !parent.ends_with(&format!(
-                    "/antigravity-cli/brain/{}/.system_generated/logs/",
-                    id.to_ascii_lowercase()
-                ))
-            {
-                return None;
-            }
-        }
-    }
+    let id = field(&["sessionId", "session_id"])?;
     let agent = if matches!(kind, Kind::SubagentStart | Kind::SubagentStop) {
         Some(
             field(&[
@@ -596,11 +578,7 @@ fn adapt(source: &str, name: &str, bytes: &[u8]) -> Option<Signal> {
             .as_micros()
             .try_into()
             .ok()?,
-        parent: if tool == Tool::Agy {
-            id.to_ascii_lowercase()
-        } else {
-            id.to_owned()
-        },
+        parent: id.to_owned(),
         agent,
         role: None,
     };
@@ -1230,6 +1208,47 @@ mod tests {
             Some(crate::settings::Event::Finished)
         ));
     }
+    #[test]
+    fn claude_agent_tool_fallback_pairs_only_matching_callbacks() {
+        let parse = |name: &str, tool: &str, callback: Option<&str>| {
+            let input = serde_json::json!({"hook_event_name":name,"session_id":"018f0012-aaaa-4000-8181-0123456789ab","tool_name":tool,"tool_use_id":"tool-01","tool_input":{"prompt":"private"}});
+            Signal::primary_callback(Some(Tool::Claude), input.to_string().as_bytes(), callback)
+        };
+        for (name, callback, kind) in [
+            ("PreToolUse", "AgentToolStart", Kind::SubagentStart),
+            ("PostToolUse", "AgentToolStop", Kind::SubagentStop),
+        ] {
+            for tool in ["Task", "Agent"] {
+                for arg in [None, Some(callback)] {
+                    let event = parse(name, tool, arg).unwrap();
+                    assert_eq!(event.kind, kind);
+                    assert_eq!(event.agent.as_deref(), Some("tool-01"));
+                    assert!(!serde_json::to_string(&event).unwrap().contains("private"));
+                }
+            }
+            assert!(parse(name, "Read", Some(callback)).is_err());
+        }
+        assert_eq!(
+            parse("PreToolUse", "Agent", Some("ToolStart"))
+                .unwrap()
+                .kind,
+            Kind::PreToolUse
+        );
+        assert!(parse("PostToolUse", "Task", Some("AgentToolStart")).is_err());
+        assert_eq!(
+            parse("PreToolUse", "AskUserQuestion", Some("Notification"))
+                .unwrap()
+                .kind,
+            Kind::Question
+        );
+        assert_eq!(
+            parse("Notification", "", Some("Notification"))
+                .unwrap()
+                .kind,
+            Kind::Notification
+        );
+    }
+
     #[test]
     fn adapter_events_do_not_forward_content() {
         let id = "018f0012-aaaa-4000-8181-0123456789ab";

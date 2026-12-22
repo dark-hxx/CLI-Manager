@@ -536,19 +536,22 @@ impl Workspace {
                 self.t("粘贴", "Paste"),
             ),
         };
-        let destructive = !matches!(
-            action,
-            Confirm::Reopen
-                | Confirm::Paste(..)
-                | Confirm::ProviderDefault(..)
-                | Confirm::AgentHooks(_)
-        );
+        let updating_hooks = matches!(action,Confirm::NativeHooks(plan) if !plan.removing());
+        let destructive = !updating_hooks
+            && !matches!(
+                action,
+                Confirm::Reopen
+                    | Confirm::Paste(..)
+                    | Confirm::ProviderDefault(..)
+                    | Confirm::AgentHooks(_)
+            );
         let color = if destructive { p.red } else { p.accent };
         let glyph = match action {
             Confirm::Reopen => TERMINAL,
             Confirm::Paste(..) => PASTE,
             Confirm::Quit | Confirm::StopFolder(..) => STOP,
             Confirm::ProviderDefault(..) | Confirm::AgentHooks(_) => GEAR,
+            Confirm::NativeHooks(_) if updating_hooks => GEAR,
             _ => TRASH,
         };
         col()

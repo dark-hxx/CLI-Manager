@@ -161,3 +161,68 @@ fn relocation_requires_a_missing_bundle_and_never_follows_links() {
     std::fs::write(&path, b"another install").unwrap();
     assert!(matches!(inspect(&doc, None), Err(Issue::Changed)));
 }
+
+#[test]
+fn original_claude_and_five_second_callbacks_upgrade_without_claiming_foreign_groups() {
+    let mut settings = json!({"hooks":{},"env":{"extra":7}});
+    for &(event, matcher, callback) in legacy::CLAUDE {
+        let cmd = format!("'{MAC}' __hook --source claude --event {callback}");
+        let group =
+            json!({"matcher":matcher,"hooks":[{"type":"command","command":cmd,"timeout":15}]});
+        settings["hooks"]
+            .as_object_mut()
+            .unwrap()
+            .entry(event)
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .unwrap()
+            .push(group);
+    }
+    let foreign = json!({"hooks":[{"command":"another --source claude","type":"command"}]});
+    settings["hooks"]["Stop"]
+        .as_array_mut()
+        .unwrap()
+        .push(foreign.clone());
+    let check = |input: &Value, only, remove| {
+        analyze(
+            Tool::Claude,
+            Path::new(MAC),
+            Path::new("settings.json"),
+            &serde_json::to_vec(input).unwrap(),
+            &toml::Table::new(),
+            only,
+            remove,
+        )
+        .unwrap()
+    };
+    let partial = check(&settings, Some(M::Subagent), false);
+    let doc: Value = serde_json::from_slice(&partial.after).unwrap();
+    assert_eq!(doc["hooks"]["Stop"], settings["hooks"]["Stop"]);
+    assert_eq!(
+        doc["hooks"]["PreToolUse"][0],
+        settings["hooks"]["PreToolUse"][0]
+    );
+    assert_eq!(doc["hooks"]["PreToolUse"][1]["matcher"], "Agent|Task");
+    let migrated = check(&doc, None, false);
+    assert!(migrated.renamed);
+    let doc: Value = serde_json::from_slice(&migrated.after).unwrap();
+    assert!(!doc.to_string().contains("__hook"));
+    assert_eq!(doc["hooks"]["Stop"][0]["hooks"][0]["timeout"], 15);
+    assert_eq!(doc["hooks"]["PreToolUse"].as_array().unwrap().len(), 3);
+    assert_eq!(check(&doc, None, false).after, migrated.after);
+    for before in [&settings, &doc] {
+        let removed = check(before, None, true);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&removed.after).unwrap(),
+            json!({"hooks":{"Stop":[foreign]},"env":{"extra":7}})
+        );
+    }
+    let old = json!({"hooks":[{"type":"command","command":format!("'{MAC}' --subagent-hook claude"),"timeout":5}]});
+    let old = json!({"hooks":{"PreToolUse":[old],"PostToolUse":[old],"Stop":[old]}});
+    let next = check(&old, None, false);
+    assert!(next.renamed);
+    assert_eq!(
+        check(&serde_json::from_slice(&next.after).unwrap(), None, false).after,
+        next.after
+    );
+}

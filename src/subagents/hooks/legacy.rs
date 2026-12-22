@@ -1,4 +1,4 @@
-//! Match whole historical Codex registrations. Never execute a command from hooks.json.
+//! Match whole historical CLI registrations. Never execute a command from hooks.json.
 use super::*;
 
 // The original launcher encoded the semantic event in argv, including both
@@ -21,7 +21,7 @@ pub(in crate::subagents) const CALLBACKS: &[(&str, &str, &str)] = &[
 
 const BUNDLE: &str = "/CLI-Manager.app/Contents/MacOS/cli-manager";
 
-pub(in crate::subagents) fn transient(path: &Path) -> bool {
+pub(crate) fn transient(path: &Path) -> bool {
     let Some(path) = path.to_str() else {
         return false;
     };
@@ -37,7 +37,7 @@ pub(in crate::subagents) fn transient(path: &Path) -> bool {
             })
 }
 
-fn missing_bundle(old: &str, current: &str) -> bool {
+pub(crate) fn missing_bundle(old: &str, current: &str) -> bool {
     if !current.ends_with(BUNDLE)
         || !old.ends_with(BUNDLE)
         || old.len() > 4096
@@ -70,70 +70,108 @@ fn missing_bundle(old: &str, current: &str) -> bool {
     }
 }
 
-fn original(exe: &str, event: &str, matcher: &str) -> Value {
-    let arg = format!("__hook --source codex --event {event}");
-    let command = if exe.starts_with('/') {
+pub(in crate::subagents) const CLAUDE: &[(&str, &str, &str)] = &[
+    ("SessionStart", "", "SessionStart"),
+    ("UserPromptSubmit", "", "UserPromptSubmit"),
+    (
+        "Notification",
+        "permission_prompt|idle_prompt",
+        "Notification",
+    ),
+    ("PreToolUse", "AskUserQuestion", "Notification"),
+    ("Stop", "", "Stop"),
+    ("StopFailure", "", "StopFailure"),
+    ("SubagentStart", "", "SubagentStart"),
+    ("SubagentStop", "", "SubagentStop"),
+    ("PreToolUse", "Agent|Task", "AgentToolStart"),
+    ("PostToolUse", "Agent|Task", "AgentToolStop"),
+    ("PreToolUse", "", "ToolStart"),
+    ("PostToolUse", "", "ToolStop"),
+];
+
+pub(crate) fn original_command(exe: &str, source: &str, event: &str) -> String {
+    let mut arg = format!("__hook --source {source} --event {event}");
+    if source == "kimi" {
+        arg.push_str(" --owner cli-manager-local");
+    }
+    if exe.starts_with('/') {
         format!("'{}' {arg}", exe.replace('\'', "'\\''"))
     } else {
         format!(
             "powershell -NoProfile -ExecutionPolicy Bypass -Command \"& '{}' {arg}\"",
-            exe.replace('\'', "''")
+            exe.replace('/', "\\").replace('\'', "''")
         )
-    };
-    json!({"matcher":matcher,"hooks":[{"type":"command","command":command,"timeout":15}]})
+    }
 }
 
-// The parsed path is only a candidate. Regenerate the entire quoted command
-// and group before inspecting a stale bundle or modifying any configuration.
-pub(super) fn matches(rule: &Rule, entry: &Value, exe: &Path, previous: Option<&Path>) -> bool {
-    let Some(current) = exe.to_str() else {
-        return false;
-    };
-    let matcher = rule.group["matcher"].as_str().unwrap_or("");
-    let Some(&(_, _, callback)) = CALLBACKS
-        .iter()
-        .find(|&&(event, pattern, _)| event == rule.event && pattern == matcher)
-    else {
-        return false;
-    };
-    for template in std::iter::once(&rule.group).chain(rule.previous.iter()) {
-        let mut five = template.clone();
-        five["hooks"][0]["timeout"] = json!(5);
-        if *entry == five {
-            return true;
-        }
-    }
-    if *entry == original(current, callback, matcher)
-        || previous
-            .and_then(Path::to_str)
-            .is_some_and(|old| *entry == original(old, callback, matcher))
+// Regenerate the entire template before probing a quoted, stale .app path.
+// Never use config-supplied executable names as a launch destination.
+pub(crate) fn verified_command(current: &str, cmd: &str, exact: impl Fn(&str) -> bool) -> bool {
+    if exact(current)
+        || crate::settings::native::previous_hook_program(current)
+            .as_deref()
+            .is_some_and(&exact)
     {
         return true;
     }
     if !current.ends_with(BUNDLE) {
         return false;
     }
-    let Some(quoted) = entry["hooks"][0]["command"]
-        .as_str()
-        .and_then(|s| s.strip_prefix('\''))
-        .and_then(|s| {
-            s.split_once("' --subagent-hook codex")
-                .or_else(|| s.split_once("' __hook --source codex "))
-        })
-        .map(|(path, _)| path)
+    let Some((path, _)) = cmd.strip_prefix('\'').and_then(|s| {
+        s.split_once("' --subagent-hook ")
+            .or_else(|| s.split_once("' __hook --source "))
+    }) else {
+        return false;
+    };
+    let old = path.replace("'\\''", "'");
+    old != current && old.ends_with(BUNDLE) && exact(&old) && missing_bundle(&old, current)
+}
+
+pub(super) fn matches(tool: Tool, rule: &Rule, entry: &Value, exe: &Path) -> bool {
+    let Some(current) = exe.to_str() else {
+        return false;
+    };
+    let Some(command) = entry["hooks"][0]["command"].as_str() else {
+        return false;
+    };
+    let matcher = rule.group["matcher"].as_str().unwrap_or("");
+    let definitions = if tool == Tool::Claude {
+        CLAUDE
+    } else {
+        CALLBACKS
+    };
+    let Some(&(_, _, callback)) = definitions
+        .iter()
+        .find(|&&(native, pattern, _)| native == rule.event && pattern == matcher)
     else {
         return false;
     };
-    let old = quoted.replace("'\\''", "'");
-    if old == current || !old.ends_with(BUNDLE) {
-        return false;
-    }
-    let mut moved = rule.group.clone();
-    moved["hooks"][0]["command"] = json!(format!(
-        "'{}' --subagent-hook codex",
-        old.replace('\'', "'\\''")
-    ));
-    let exact = *entry == moved || *entry == original(&old, callback, matcher);
-    moved["hooks"][0]["timeout"] = json!(5);
-    (exact || *entry == moved) && missing_bundle(&old, current)
+    verified_command(current, command, |candidate| {
+        let original = original_command(candidate, tool.command(), callback);
+        if *entry
+            == json!({"matcher":matcher,"hooks":[{"type":"command","command":original,"timeout":15}]})
+        {
+            return true;
+        }
+        let Some(mut template) = group(Path::new(candidate), rule.source).ok() else {
+            return false;
+        };
+        if !matcher.is_empty() {
+            template["matcher"] = json!(matcher);
+        }
+        if *entry == template {
+            return true;
+        }
+        template["hooks"][0]["timeout"] = json!(5);
+        if tool == Tool::Claude
+            && matcher.is_empty()
+            && matches!(rule.event, "PreToolUse" | "PostToolUse")
+        {
+            return group(Path::new(candidate), " claude").is_ok_and(|mut old| {
+                old["hooks"][0]["timeout"] = json!(5);
+                *entry == old
+            });
+        }
+        *entry == template
+    })
 }

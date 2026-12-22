@@ -1,5 +1,5 @@
 //! 对照原生命令和 matcher 检查；只合并/移除精确归属当前程序的组。
-pub(super) mod legacy;
+pub(crate) mod legacy;
 #[cfg(test)]
 mod migration_tests;
 use super::setup::Fields;
@@ -38,12 +38,12 @@ struct Rule {
     module: M,
     event: &'static str,
     group: Value,
-    previous: Option<Value>,
+    source: &'static str,
     count: usize,
 }
 fn group(exe: &Path, source: &str) -> Result<Value, Issue> {
     let path = exe.to_str().ok_or(Issue::Unsafe)?;
-    let timeout = if source == " codex" { 15 } else { 5 };
+    let timeout = if source.is_empty() { 5 } else { 15 };
     if path.starts_with('/') && !path.chars().any(char::is_control) {
         let command = format!("'{}' --subagent-hook{source}", path.replace('\'', "'\\''"));
         return Ok(json!({"hooks":[{"type":"command","command":command,"timeout":timeout}]}));
@@ -59,43 +59,43 @@ fn group(exe: &Path, source: &str) -> Result<Value, Issue> {
     Ok(json!({"hooks":[{"type":"command","command":command,"timeout":timeout}]}))
 }
 
-fn rules(tool: Tool, exe: &Path, previous: Option<&Path>) -> Result<Vec<Rule>, Issue> {
+fn rules(tool: Tool, exe: &Path) -> Result<Vec<Rule>, Issue> {
     use M::*;
-    let claude = tool == Tool::Claude;
-    let source = if claude { " claude" } else { " codex" };
-    let template = group(exe, source)?;
-    let prior = previous.map(|path| group(path, source)).transpose()?;
-    let mut out = vec![];
-    let mut add = |module, event, matcher: &str| {
-        let with_matcher = |mut value: Value| {
-            if !matcher.is_empty() {
-                value["matcher"] = json!(matcher);
-            }
-            value
+    let definitions = if tool == Tool::Claude {
+        legacy::CLAUDE
+    } else {
+        legacy::CALLBACKS
+    };
+    let mut out = Vec::new();
+    for &(event, matcher, callback) in definitions {
+        let module = match callback {
+            "SessionStart" => Start,
+            "UserPromptSubmit" => Running,
+            "Notification" | "PermissionRequest" => Attention,
+            "Stop" => Stop,
+            "StopFailure" => Failure,
+            _ => Subagent,
         };
+        let source = match (tool, callback) {
+            (Tool::Claude, "AgentToolStart") => " claude AgentToolStart",
+            (Tool::Claude, "AgentToolStop") => " claude AgentToolStop",
+            (Tool::Claude, "ToolStart") => " claude ToolStart",
+            (Tool::Claude, "ToolStop") => " claude ToolStop",
+            (Tool::Claude, _) => " claude",
+            _ => " codex",
+        };
+        let mut template = group(exe, source)?;
+        if !matcher.is_empty() {
+            template["matcher"] = json!(matcher);
+        }
         out.push(Rule {
             module,
             event,
-            group: with_matcher(template.clone()),
-            previous: prior.clone().map(with_matcher),
+            group: template,
+            source,
             count: 0,
         });
-    };
-    add(Start, "SessionStart", "");
-    add(Running, "UserPromptSubmit", "");
-    add(Stop, "Stop", "");
-    if claude {
-        add(Attention, "Notification", "permission_prompt|idle_prompt");
-        add(Attention, "PreToolUse", "AskUserQuestion");
-        add(Failure, "StopFailure", "");
-    } else {
-        add(Attention, "PermissionRequest", "");
-        add(Attention, "PreToolUse", "^request_user_input(_async)?$");
     }
-    add(Subagent, "SubagentStart", "");
-    add(Subagent, "SubagentStop", "");
-    add(Subagent, "PreToolUse", "");
-    add(Subagent, "PostToolUse", "");
     Ok(out)
 }
 
@@ -162,7 +162,7 @@ pub(super) fn analyze(
         .to_str()
         .and_then(crate::settings::native::previous_hook_program);
     let prior = prior.as_deref().map(Path::new);
-    let mut rules = rules(tool, exe, prior)?;
+    let mut rules = rules(tool, exe)?;
     let old = group(exe, "")?;
     let prior_old = prior.map(|path| group(path, "")).transpose()?;
     let mut renamed = false;
@@ -211,12 +211,11 @@ pub(super) fn analyze(
                     .as_str()
                     .is_some_and(|s| s.contains("--subagent-hook"))
             });
-            let original = tool == Tool::Codex
-                && commands.iter().any(|cmd| {
-                    cmd["command"]
-                        .as_str()
-                        .is_some_and(|s| s.contains("__hook --source codex --event "))
-                });
+            let original = commands.iter().any(|cmd| {
+                cmd["command"].as_str().is_some_and(|s| {
+                    s.contains(&format!("__hook --source {} --event ", tool.command()))
+                })
+            });
             if !gpui && !original {
                 keep.push(raw.to_owned());
                 continue;
@@ -228,9 +227,7 @@ pub(super) fn analyze(
             if let Some(rule) = rules.iter_mut().find(|r| {
                 commands.len() == 1
                     && r.event == event
-                    && (r.group == entry
-                        || r.previous.as_ref() == Some(&entry)
-                        || (tool == Tool::Codex && legacy::matches(r, &entry, exe, prior)))
+                    && (r.group == entry || legacy::matches(tool, r, &entry, exe))
             }) {
                 managed = true;
                 rule.count += 1;

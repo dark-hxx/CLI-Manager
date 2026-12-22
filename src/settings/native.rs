@@ -221,6 +221,14 @@ impl Workspace {
         if self.preferences.native.busy || !self.provider_writable(cx) {
             return;
         }
+        if hook
+            && !remove
+            && std::env::current_exe()
+                .is_ok_and(|path| crate::subagents::hook_compat::transient(&path))
+        {
+            self.show(self.t("请先将 CLI-Manager 拖到「应用程序」并从那里重新打开，再安装或修复 Hook。","Move CLI-Manager to Applications and reopen it before installing or repairing hooks."),cx);
+            return;
+        }
         let Some(path) = self.native_path(tool, hook) else {
             return;
         };
@@ -275,7 +283,7 @@ impl Workspace {
     }
     fn ready(&self, r: &Review) -> bool {
         let hook = r.layout.is_none();
-        if self.native_path(r.tool, hook).as_ref() != Some(&r.path) {
+        if self.native_path(r.tool, hook).as_ref() != Some(&r.requested) {
             return false;
         }
         if let Some(layout) = &r.layout {
@@ -573,11 +581,23 @@ impl Workspace {
 }
 
 impl Review {
+    pub(crate) fn removing(&self) -> bool {
+        self.action == Action::Remove
+    }
+
     pub(crate) fn description(&self, ui: &Workspace) -> (&'static str, String, &'static str) {
-        let (title, label) = if self.action == Action::Remove {
+        let (title, label) = if self.removing() {
             (
                 ui.t("移除托管配置？", "Remove managed configuration?"),
                 ui.t("确认移除", "Remove"),
+            )
+        } else if self.renamed {
+            (
+                ui.t(
+                    "将旧版 Hook 迁至当前 CLI-Manager？",
+                    "Migrate old hooks to this CLI-Manager?",
+                ),
+                ui.t("修复", "Repair"),
             )
         } else {
             (
@@ -594,11 +614,20 @@ impl Review {
         details.push_str(&format!("\n{}\n", self.path.display()));
         if self.renamed {
             details.push_str(if self.action == Action::Remove {
-                ui.t("包括同目录旧版 fardock.exe 的回调。\n", "Includes callbacks to the previous fardock.exe in this folder.\n")
+                ui.t(
+                    "移除所选事件，包括已识别的旧版注册。\n",
+                    "Remove selected events, including verified legacy registrations.\n",
+                )
             } else if self.tool == Tool::Pi {
-                ui.t("Pi 扩展中的所有事件将一同改用 cli-manager.exe。\n", "All events in the Pi extension will use cli-manager.exe.\n")
+                ui.t(
+                    "Pi 扩展中的所有事件将一同改用当前程序。\n",
+                    "All Pi extension events will use the current executable.\n",
+                )
             } else {
-                ui.t("将选中的同目录旧版 fardock.exe 回调迁至 cli-manager.exe。\n", "Switch selected callbacks from fardock.exe in this folder to cli-manager.exe.\n")
+                ui.t(
+                    "将选中的旧版回调迁至当前程序。\n",
+                    "Migrate selected legacy callbacks to this executable.\n",
+                )
             });
         }
         if self.tool == Tool::Grok && self.action != Action::Remove {

@@ -384,7 +384,7 @@ impl Plan {
             if before != change.before {
                 return Err(Issue::Changed);
             }
-            if self.tool == Tool::Codex && change.file.ends_with("hooks.json") {
+            if change.file.ends_with(file_name(self.tool)) {
                 // Check the command destination again after confirmation. The old
                 // bundle may have reappeared or this copy may itself have moved.
                 if !self.remove && hooks::legacy::transient(&program) {
@@ -518,7 +518,12 @@ impl Plan {
                 "Your CLI will invoke this CLI-Manager executable. Trust is not granted.",
             )
         };
-        let migration = if self.renamed && self.tool == Tool::Codex && !self.remove {
+        let migration = if self.renamed && self.tool == Tool::Claude && !self.remove {
+            ui.t(
+                "将匹配的旧命令更新为当前程序，超时设为 15 秒。\n",
+                "Update matching callbacks to this executable with a 15-second timeout.\n",
+            )
+        } else if self.renamed && self.tool == Tool::Codex && !self.remove {
             ui.t(
                 "将匹配的旧命令更新为当前程序，超时设为 15 秒。请在 Codex /hooks 中重新核对。\n",
                 "Update matching callbacks to this executable with a 15-second timeout. Review in Codex /hooks.\n",
@@ -660,8 +665,7 @@ impl Workspace {
         let Some(dir) = self.primary_dir(tool) else {
             return;
         };
-        if tool == Tool::Codex
-            && !remove
+        if !remove
             && module != Some(M::Feature)
             && std::env::current_exe().is_ok_and(|path| hooks::legacy::transient(&path))
         {

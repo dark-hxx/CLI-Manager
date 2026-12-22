@@ -1,5 +1,12 @@
 # 1.5.4 · 2026-12-17 · GPUI 开发版 S6
 
+## 其余五种 CLI 的 Hook P0 · 2026-12-22
+
+- 参照 CLI-Manager `befe1c59` 的 Hook 设置、回调客户端和 Kimi / Antigravity 事件定义。修复前 Windows 调试程序对 Claude、Kimi、Grok、Antigravity 的原版 Stop 命令均退出 0 却未投递；修复后原版与 GPUI 参数均各投递一次。临时通道和合成输入另测 Claude Agent / Task 前后配对、Kimi 本机所有者与 SSH 拒收、Antigravity 被动响应、350 KB 载荷、模拟发行版缺失/错配/一致。保持 stdin 打开时测试进程约 0.91 秒退出（含进程启动）。
+- 扩展屏隔离 GPUI 窗口用原版 Pi 模板生成夹具，核对原文件路径、取消不写、确认修复、同目录备份和状态回显，修复确认不再显示删除图标。Node.js 22 加载迁移后的扩展（测试路径指向调试程序），模拟每轮重复 agent_start、agent_settled，三轮各一次运行，分别收到完成、失败和中断。不是五种真实 CLI 的完整联调。
+- Windows x64：工作区格式、检查、调试构建、严格 Clippy 通过，589 通过、6 忽略；另跑 3 项 Codex 回归均通过。初测发现旧测试用明文改写含空格的 Windows 路径，在新版 Antigravity 启动器中没有改到内容；已改成篡改实际注册参数并断言夹具确有变化。验证原位迁移、旧模板、模块补全与移除、双文件冲突、过期预览、其他应用配置保护。回退按 [README](README.md) 的同目录备份说明操作。
+- Apple Silicon 沿用下方 Codex P0 的隔离构建适配做全目标交叉类型检查，通过。Mac 路径移动测试已加入，尚未在 Mac 或真实 WSL 上执行。未打包、推送、触发 Actions 或修改真实 CLI 配置。其他 CLI 的脱敏状态与重试留给 P1。
+
 ## Codex Hook P1 · 2026-12-22
 
 - 对照原版 `src-tauri/src/features/hooks/settings/{mod,codex}.rs`、`client.rs`。重复审核表先按当前目录实际注册的标准命令、事件和序号匹配，解析表头并校验整份 TOML，只能单独确认修复全局 `config.toml`，不修供应商 profile。验证单双引号、最后一条为禁用、BOM/CRLF、第三方和格式异常拒写、预览后两份原件变化拒写、同目录备份和再次刷新。回退先退出 CLI 并核对备份；恢复损坏的原件也会恢复重复表。
