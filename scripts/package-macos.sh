@@ -45,7 +45,7 @@ codesign --force --sign - "$app"
 codesign --verify --strict --verbose "$app"
 "$bin" --check-text-rendering
 CLI_MANAGER_TEST_BINARY="$bin" cargo test --locked --bin cli-manager -- \
-    --ignored --test-threads=1 signed_bundle_codex_callbacks_after_move mac_hook_binary_roundtrip_codex_protocols
+    --ignored --test-threads=1 signed_bundle_callbacks_after_move mac_hook_binary_roundtrip_codex_protocols
 ln -s /Applications "$stage/image/Applications"
 hdiutil create -volname "CLI-Manager" -srcfolder "$stage/image" -format UDZO "$stage/test.dmg"
 hdiutil verify "$stage/test.dmg"

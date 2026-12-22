@@ -279,6 +279,12 @@ impl Workspace {
         } else {
             self.t("删除 Hook", "Remove hooks")
         };
+        let panel = panel.child(diagnostic::status(
+            self,
+            p,
+            tool,
+            state.last_callbacks[i].as_ref(),
+        ));
         let panel = panel.child(if agy {
             row()
                 .gap(px(7.))

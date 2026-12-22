@@ -173,7 +173,7 @@ trust_level = "trusted"
 #[cfg(target_os = "macos")]
 #[test]
 #[ignore = "requires a signed CLI_MANAGER_TEST_BINARY in a CLI-Manager.app bundle"]
-fn signed_bundle_codex_callbacks_after_move() -> anyhow::Result<()> {
+fn signed_bundle_callbacks_after_move() -> anyhow::Result<()> {
     let staged = PathBuf::from(std::env::var_os("CLI_MANAGER_TEST_BINARY").unwrap());
     const BIN: &str = "Contents/MacOS/cli-manager";
     let app = staged.ancestors().nth(3).unwrap();
@@ -262,5 +262,5 @@ fn signed_bundle_codex_callbacks_after_move() -> anyhow::Result<()> {
         let current = inspect(&new, &migrated.after).unwrap();
         assert!(!current.renamed && !current.trusted);
     }
-    Ok(())
+    super::native_tests::check_registrations(&new.join(BIN))
 }

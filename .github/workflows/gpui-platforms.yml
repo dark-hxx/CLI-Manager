@@ -77,6 +77,10 @@ jobs:
           storage_override_must_be_absolute_and_wins_over_default
           workspace_lock_survives_atomic_saves_and_releases_on_exit
           --test-threads=4
+      - uses: actions/setup-node@v5
+        if: runner.os == 'macOS'
+        with:
+          node-version: '22'
       - name: Check credentials, session restore and Hook delivery with a disposable Keychain
         if: runner.os == 'macOS'
         shell: bash

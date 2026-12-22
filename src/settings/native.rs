@@ -8,6 +8,7 @@ use super::{
     statusline::{CODEX_FIELDS, ClaudeStatus, agy},
 };
 use crate::settings::{HookModule, HookStatus};
+use crate::subagents::bridge::diagnostic;
 use crate::{model::Tool, style::*, workspace::Workspace};
 use config::Action;
 pub(crate) use config::Review;
@@ -17,6 +18,21 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 pub(crate) const EXTRA: [Tool; 4] = [Tool::Kimi, Tool::Pi, Tool::Grok, Tool::Agy];
+
+#[cfg(test)]
+pub(crate) fn test_registration(tool: Tool, exe: &str) -> Vec<u8> {
+    registration::plan(
+        tool,
+        b"",
+        exe,
+        Selection {
+            module: None,
+            remove: false,
+        },
+    )
+    .expect("fresh native hook registration")
+    .after
+}
 
 // Derive the only supported rename from the running program, never from a command
 // in a user file. Preserve the exact separator used by Windows or wslpath.
@@ -63,6 +79,7 @@ pub(crate) struct Controls {
     busy: bool,
     review: Option<Review>,
     state: [Option<Result<config::Overview, HookStatus>>; 4],
+    last_callbacks: [Option<diagnostic::Snapshot>; 4],
     paths_open: [bool; 4],
     notes_open: [bool; 4],
     distro_menu: Option<usize>,
@@ -173,9 +190,9 @@ impl Workspace {
         let original = paths.clone();
         let distros = self.prefs.appearance.notifications.hook_wsl.clone();
         cx.spawn(async move |this, cx| {
-            let state = cx
+            let (state, callbacks) = cx
                 .background_spawn(async move {
-                    std::array::from_fn(|i| {
+                    let state = std::array::from_fn(|i| {
                         if !inspect_all && !enabled[i] {
                             return None;
                         }
@@ -196,7 +213,9 @@ impl Workspace {
                                     .map(|v| v.0)
                                 }),
                         )
-                    })
+                    });
+                    let callbacks = inspect_all.then(|| EXTRA.map(diagnostic::latest));
+                    (state, callbacks)
                 })
                 .await;
             let _ = this.update(cx, |ui, cx| {
@@ -204,6 +223,9 @@ impl Workspace {
                     && EXTRA.map(|t| ui.native_path(t, true)) == original
                 {
                     ui.preferences.native.state = state;
+                    if let Some(callbacks) = callbacks {
+                        ui.preferences.native.last_callbacks = callbacks;
+                    }
                     cx.notify();
                 }
             });

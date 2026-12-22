@@ -1,5 +1,13 @@
 # 1.5.4 · 2026-12-17 · GPUI 开发版 S6
 
+## 其余五种 CLI 的 Hook P1 · 2026-12-22
+
+- 参照原版 `features/hooks/client.rs` 的同一事件重试。GPUI 只对原子入队前的临时失败等待 80 ms 再试一次，不重跑命令或 Pi 生命周期。Antigravity 先回应，读取限 600 ms，观察流程总等待仍限 800 ms。通道已禁用、不归本应用或无法确定来源时不写入其他 CLI 的状态。
+- 在应用数据目录分开保存 `.{claude,codex,kimi,pi,grok,agy}-hook-status.json`，沿用 Codex 格式。只记时间、枚举事件和结果，不记路径、会话、原始错误或内容。按规则过滤不算失败。并发或不可写时可能漏记，不作审计日志。旧版忽略新增文件，回退无需还原原生配置。
+- Windows x64：工作区格式、检查、调试构建、严格 Clippy 通过，590 通过、7 忽略。另跑 `mac_hook_binary_roundtrip` 筛选的两个跨平台忽略项通过。以临时数据目录、托管通道和调试程序执行新生成的 Claude、Kimi、Grok、Antigravity 命令，覆盖非法输入后恢复、事件类型和脱敏状态。Node 22.19 加载实际生成的 Pi 扩展，模拟重复启动和结束，收到一次启动、运行和完成。并非真实账号或五款 CLI 端到端测试。
+- 单独验证四种旧命令、Grok 过滤、Pi 队满及超限、Antigravity 超限与输入阻塞。保持输入管道打开时本次测得约 125 ms 收到响应、750 ms 退出，记录输入超时且未入队。扩展屏隔离 GPUI 窗口核对中文 Pi 成功和上次失败并列、英文 Kimi 空态与失效通道刷新。
+- Apple Silicon 沿用 Codex P0 的隔离适配，应用源码一致，全目标交叉类型检查通过。工作流 YAML 和打包脚本 Bash 语法通过。个人仓库 Mac 测试和签名后移动应用副本的检查已接入新增用例。未推送、运行 Actions、生成 DMG 或在 Mac / WSL 实测。
+
 ## 其余五种 CLI 的 Hook P0 · 2026-12-22
 
 - 参照 CLI-Manager `befe1c59` 的 Hook 设置、回调客户端和 Kimi / Antigravity 事件定义。修复前 Windows 调试程序对 Claude、Kimi、Grok、Antigravity 的原版 Stop 命令均退出 0 却未投递；修复后原版与 GPUI 参数均各投递一次。临时通道和合成输入另测 Claude Agent / Task 前后配对、Kimi 本机所有者与 SSH 拒收、Antigravity 被动响应、350 KB 载荷、模拟发行版缺失/错配/一致。保持 stdin 打开时测试进程约 0.91 秒退出（含进程启动）。

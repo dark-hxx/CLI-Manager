@@ -611,7 +611,10 @@ impl Workspace {
                                 .unwrap_or_else(|issue| Report::failed(tool, issue))
                         })
                     });
-                    (reports, super::bridge::diagnostic::latest())
+                    (
+                        reports,
+                        [Tool::Claude, Tool::Codex].map(super::bridge::diagnostic::latest),
+                    )
                 })
                 .await;
             let _ = view.update(cx, |ui, cx| {
@@ -620,7 +623,7 @@ impl Workspace {
                 }
                 ui.agents.checking = false;
                 ui.agents.primary = result.0;
-                ui.agents.last_codex_hook = result.1;
+                ui.agents.primary_callbacks = result.1;
                 cx.notify();
             });
         })

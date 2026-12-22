@@ -35,22 +35,31 @@ pub(super) fn handle(event: &str, args: &[OsString]) {
     let name = event.to_owned();
     let (finish, wait) = std::sync::mpsc::channel();
     let worker = std::thread::Builder::new().spawn(move || {
-        if let Some(path) = inbox(&key) {
-            let mut input = vec![];
-            if std::io::stdin()
-                .take((LIMIT + 1) as u64)
-                .read_to_end(&mut input)
-                .is_ok()
-                && let Some(event) = adapt("agy", &name, &input)
-            {
-                let _ = send(&path, &event);
-            }
+        if let Some(path) = managed_inbox(&key, Some(Tool::Agy)) {
+            let event = bounded_input().and_then(|bytes| adapt(Tool::Agy, &name, &bytes));
+            diagnostic::dispatch(Tool::Agy, &path, event);
         }
         let _ = finish.send(());
     });
     if worker.is_ok() {
         let _ = wait.recv_timeout(Duration::from_millis(800));
     }
+}
+
+// Reserve the remaining part of the 800 ms ceiling for delivery and diagnostics.
+// A late reader has no access to the channel and cannot enqueue a stale event.
+fn bounded_input() -> Result<Vec<u8>, Outcome> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .spawn(move || {
+            let _ = tx.send(read_input(LIMIT));
+        })
+        .map_err(|_| Outcome::Input)?;
+    rx.recv_timeout(Duration::from_millis(600))
+        .map_err(|err| match err {
+            std::sync::mpsc::RecvTimeoutError::Timeout => Outcome::InputTimeout,
+            std::sync::mpsc::RecvTimeoutError::Disconnected => Outcome::Input,
+        })?
 }
 
 #[derive(Deserialize)]
@@ -65,11 +74,11 @@ struct Input {
     error: Option<String>,
 }
 
-pub(super) fn observe(name: &str, bytes: &[u8]) -> Option<Signal> {
+pub(super) fn observe(name: &str, bytes: &[u8]) -> Result<Signal, Outcome> {
     if bytes.len() > LIMIT {
-        return None;
+        return Err(Outcome::TooLarge);
     }
-    let input: Input = serde_json::from_slice(bytes).ok()?;
+    let input: Input = serde_json::from_slice(bytes).map_err(|_| Outcome::Invalid)?;
     let id = input.conversation_id.to_ascii_lowercase();
     if !crate::session_history::valid_id(&id)
         || input
@@ -78,7 +87,7 @@ pub(super) fn observe(name: &str, bytes: &[u8]) -> Option<Signal> {
             .map(str::trim)
             .is_some_and(|s| !s.is_empty() && s != name)
     {
-        return None;
+        return Err(Outcome::Invalid);
     }
     if let Some(path) = input
         .transcript_path
@@ -89,13 +98,14 @@ pub(super) fn observe(name: &str, bytes: &[u8]) -> Option<Signal> {
         let path = path.replace('\\', "/").to_ascii_lowercase();
         let parent = path
             .strip_suffix("transcript.jsonl")
-            .or_else(|| path.strip_suffix("transcript_full.jsonl"))?;
+            .or_else(|| path.strip_suffix("transcript_full.jsonl"))
+            .ok_or(Outcome::Filtered)?;
         if parent.split('/').any(|s| s == "..")
             || !parent.ends_with(&format!(
                 "/antigravity-cli/brain/{id}/.system_generated/logs/"
             ))
         {
-            return None;
+            return Err(Outcome::Filtered);
         }
     }
     let kind = match name {
@@ -105,7 +115,11 @@ pub(super) fn observe(name: &str, bytes: &[u8]) -> Option<Signal> {
             if input.error.as_deref().is_some_and(|s| !s.trim().is_empty()) {
                 Kind::StopFailure
             } else {
-                match input.termination_reason.as_deref()? {
+                match input
+                    .termination_reason
+                    .as_deref()
+                    .ok_or(Outcome::Invalid)?
+                {
                     "NO_TOOL_CALL" | "TERMINAL_STEP_TYPE" | "INJECTED_RESPONSE" | "model_stop" => {
                         Kind::Stop
                     }
@@ -117,13 +131,14 @@ pub(super) fn observe(name: &str, bytes: &[u8]) -> Option<Signal> {
                     | "TERMINAL_CUSTOM_HOOK"
                     | "error"
                     | "max_steps_exceeded" => Kind::StopFailure,
-                    _ => return None,
+                    _ => return Err(Outcome::Filtered),
                 }
             }
         }
-        _ => return None,
+        "Stop" if input.fully_idle == Some(false) => return Err(Outcome::Filtered),
+        _ => return Err(Outcome::Invalid),
     };
-    Some(Signal {
+    Ok(Signal {
         source: Some(Tool::Agy),
         kind,
         parent: id,
@@ -132,10 +147,10 @@ pub(super) fn observe(name: &str, bytes: &[u8]) -> Option<Signal> {
         goal: None,
         sent: SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
-            .ok()?
+            .map_err(|_| Outcome::Invalid)?
             .as_micros()
             .try_into()
-            .ok()?,
+            .map_err(|_| Outcome::Invalid)?,
     })
 }
 
@@ -146,6 +161,14 @@ fn bounded_input_never_forwards_tool_or_error_text() {
     assert_eq!(signal.kind, Kind::StopFailure);
     assert!(serde_json::to_string(&signal).unwrap().len() < 512);
     input["transcriptPath"] = false.into();
-    assert!(observe("Stop", input.to_string().as_bytes()).is_none());
-    assert!(observe("Stop", &vec![b' '; LIMIT + 1]).is_none());
+    assert!(matches!(
+        observe("Stop", input.to_string().as_bytes()),
+        Err(Outcome::Invalid)
+    ));
+    assert!(matches!(
+        observe("Stop", &vec![b' '; LIMIT + 1]),
+        Err(Outcome::TooLarge)
+    ));
+    let active = br#"{"conversationId":"018f0012-aaaa-4000-8181-0123456789ab","fullyIdle":false}"#;
+    assert!(matches!(observe("Stop", active), Err(Outcome::Filtered)));
 }

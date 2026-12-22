@@ -1,10 +1,21 @@
-//! Last Codex callback across this app's channels, not a receipt from a specific tab.
+//! Last callback per CLI across this app's channels, not a receipt from a specific tab.
 //! Only closed enums and a timestamp may cross this boundary. No raw errors or payloads.
 use super::*;
 use crate::extensions::local_drive_metadata;
 use std::io::{self, ErrorKind};
 
-const FILE: &str = ".codex-hook-status.json";
+// No path component comes from argv, stdin, the CLI Home or the session.
+fn file(tool: Tool) -> Option<&'static str> {
+    Some(match tool {
+        Tool::Claude => ".claude-hook-status.json",
+        Tool::Codex => ".codex-hook-status.json",
+        Tool::Kimi => ".kimi-hook-status.json",
+        Tool::Pi => ".pi-hook-status.json",
+        Tool::Grok => ".grok-hook-status.json",
+        Tool::Agy => ".agy-hook-status.json",
+        _ => return None,
+    })
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum Outcome {
@@ -12,6 +23,7 @@ pub(super) enum Outcome {
     QueuedAfterRetry,
     Filtered,
     Input,
+    InputTimeout,
     Invalid,
     TooLarge,
     Expired,
@@ -22,7 +34,7 @@ pub(super) enum Outcome {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(in crate::subagents) struct Snapshot {
+pub(crate) struct Snapshot {
     latest: Record,
     #[serde(skip_serializing_if = "Option::is_none")]
     previous_failure: Option<Record>,
@@ -45,7 +57,18 @@ impl Record {
     }
 }
 
-pub(super) fn deliver(mut attempt: impl FnMut() -> io::Result<()>) -> Outcome {
+// Only retry an unsuccessful atomic enqueue. Never rerun a CLI or a hook script.
+pub(super) fn dispatch(tool: Tool, path: &Path, result: Result<Signal, Outcome>) {
+    match result {
+        Ok(signal) => {
+            let outcome = deliver(|| send(path, &signal));
+            record(tool, Some(signal.kind), outcome);
+        }
+        Err(outcome) => record(tool, None, outcome),
+    }
+}
+
+fn deliver(mut attempt: impl FnMut() -> io::Result<()>) -> Outcome {
     for retry in [false, true] {
         match attempt() {
             Ok(()) => {
@@ -79,14 +102,15 @@ fn read(path: &Path) -> Option<Snapshot> {
     serde_json::from_reader(open_regular(path).ok()?.take(257)).ok()
 }
 
-pub(in crate::subagents) fn latest() -> Option<Snapshot> {
-    read(&crate::model::data_dir().ok()?.join(FILE))
+pub(crate) fn latest(tool: Tool) -> Option<Snapshot> {
+    read(&crate::model::data_dir().ok()?.join(file(tool)?))
 }
 
-pub(super) fn record(event: Option<Kind>, outcome: Outcome) {
+pub(super) fn record(tool: Tool, event: Option<Kind>, outcome: Outcome) {
     if let Ok(root) = crate::model::data_dir() {
         let _ = save(
             &root,
+            tool,
             Record {
                 at_ms: jiff::Timestamp::now().as_millisecond(),
                 event,
@@ -96,11 +120,14 @@ pub(super) fn record(event: Option<Kind>, outcome: Outcome) {
     }
 }
 
-fn save(root: &Path, latest: Record) -> io::Result<()> {
+fn save(root: &Path, tool: Tool, latest: Record) -> io::Result<()> {
     if !local_drive_metadata(root).is_some_and(|m| m.is_dir()) {
         return Ok(());
     }
-    let path = root.join(FILE);
+    let Some(name) = file(tool) else {
+        return Ok(());
+    };
+    let path = root.join(name);
     let old = read(&path);
     let replace = old.is_some();
     // A later successful callback must not erase the only clue about an intermittent failure.
@@ -130,8 +157,8 @@ fn save(root: &Path, latest: Record) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn status(ui: &Workspace, p: Theme) -> Div {
-    let Some(snapshot) = &ui.agents.last_codex_hook else {
+pub(crate) fn status(ui: &Workspace, p: Theme, tool: Tool, snapshot: Option<&Snapshot>) -> Div {
+    let Some(snapshot) = snapshot else {
         return text(
             ui.t("最近回调 · 暂无本机记录", "Last callback · No local record"),
             12.,
@@ -145,6 +172,7 @@ pub(super) fn status(ui: &Workspace, p: Theme) -> Div {
     };
     let latest = label(
         ui,
+        tool,
         &snapshot.latest,
         ui.t("最近回调（本机）", "Last local callback"),
     );
@@ -152,7 +180,7 @@ pub(super) fn status(ui: &Workspace, p: Theme) -> Div {
         snapshot.previous_failure.as_ref(),
         |line, last| {
             line.child(text(
-                label(ui, last, ui.t("上次失败", "Previous failure")),
+                label(ui, tool, last, ui.t("上次失败", "Previous failure")),
                 12.,
                 p.sub,
             ))
@@ -160,14 +188,16 @@ pub(super) fn status(ui: &Workspace, p: Theme) -> Div {
     )
 }
 
-fn label(ui: &Workspace, s: &Record, title: &str) -> String {
+fn label(ui: &Workspace, tool: Tool, s: &Record, title: &str) -> String {
     use Outcome::*;
     let message = match s.outcome {
         Queued => ui.t("已投递", "Queued"),
         QueuedAfterRetry => ui.t("重试后已投递", "Queued after retry"),
         Filtered => ui.t("已按规则忽略", "Filtered"),
+        InputTimeout => ui.t("等待输入超时", "Input timed out"),
         Input => ui.t("无法读取输入", "Input read failed"),
         Invalid => ui.t("事件格式无效", "Invalid event"),
+        TooLarge if tool == Tool::Agy => ui.t("输入超过 2 MiB", "Input over 2 MiB"),
         TooLarge => ui.t("输入超过 256 KiB", "Input over 256 KiB"),
         Expired => ui.t(
             "通道失效，请重开终端",
@@ -184,7 +214,15 @@ fn label(ui: &Workspace, s: &Record, title: &str) -> String {
                 .to_string()
         })
         .unwrap_or_default();
-    let event = s.event.map(|k| format!(" · {k:?}")).unwrap_or_default();
+    let event = s
+        .event
+        .map(|k| match (tool, k) {
+            (Tool::Kimi, Kind::UserPromptSubmit) => " · TurnStarted".to_owned(),
+            (Tool::Kimi, Kind::PostToolUse) => " · PermissionResult".to_owned(),
+            (Tool::Agy, Kind::UserPromptSubmit) => " · PreInvocation".to_owned(),
+            _ => format!(" · {k:?}"),
+        })
+        .unwrap_or_default();
     format!("{title} · {time}{event} · {message}")
 }
 
@@ -215,16 +253,51 @@ fn transient_failures_retry_once_and_terminal_errors_do_not_retry() {
 }
 
 #[test]
+fn callback_files_are_independent_and_filtering_is_not_failure() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let tools = [
+        Tool::Claude,
+        Tool::Codex,
+        Tool::Kimi,
+        Tool::Pi,
+        Tool::Grok,
+        Tool::Agy,
+    ];
+    for (i, tool) in tools.into_iter().enumerate() {
+        for outcome in [Outcome::Busy, Outcome::Filtered, Outcome::Queued] {
+            save(
+                root.path(),
+                tool,
+                Record {
+                    at_ms: i as i64,
+                    event: None,
+                    outcome,
+                },
+            )?;
+        }
+    }
+    for (i, tool) in tools.into_iter().enumerate() {
+        let saved = read(&root.path().join(file(tool).unwrap())).unwrap();
+        assert_eq!(saved.latest.at_ms, i as i64);
+        let previous = saved.previous_failure.unwrap();
+        assert_eq!(previous.at_ms, i as i64);
+        assert_eq!(previous.outcome, Outcome::Busy);
+    }
+    assert!(file(Tool::Cmd).is_none());
+    Ok(())
+}
+
+#[test]
 fn snapshots_never_replace_foreign_files() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
-    let path = root.path().join(FILE);
+    let path = root.path().join(file(Tool::Codex).unwrap());
     fs::write(&path, b"unrelated")?;
     let snapshot = Record {
         at_ms: 1,
         event: None,
         outcome: Outcome::Invalid,
     };
-    assert!(save(root.path(), snapshot).is_err());
+    assert!(save(root.path(), Tool::Codex, snapshot).is_err());
     assert_eq!(fs::read(path)?, b"unrelated");
     Ok(())
 }
@@ -243,6 +316,7 @@ fn successful_callbacks_retain_only_the_most_recent_failure() -> anyhow::Result<
     {
         save(
             root.path(),
+            Tool::Codex,
             Record {
                 at_ms: index as i64,
                 event: Some(Kind::Stop),
@@ -250,7 +324,7 @@ fn successful_callbacks_retain_only_the_most_recent_failure() -> anyhow::Result<
             },
         )?;
     }
-    let path = root.path().join(FILE);
+    let path = root.path().join(file(Tool::Codex).unwrap());
     let saved = read(&path).unwrap();
     assert_eq!(saved.previous_failure.unwrap().outcome, Outcome::Busy);
     assert_eq!(saved.latest.outcome, Outcome::QueuedAfterRetry);

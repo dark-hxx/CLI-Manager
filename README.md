@@ -30,7 +30,7 @@ Pi 和 Grok 会优先复用已识别的原版 `extensions/cli-manager-hook.ts` �
 
 如果提示「修复重复审核记录」，先预览并确认。仅清理所选目录 `config.toml` 里可核对归属的重复审核表，每组保留最后一条，包括禁用决定。修复不会同时安装或启用 Hook。
 
-排查 Codex 报错时，展开「设置 → Hook → Codex」，点「刷新状态」查看最近回调和上次失败。这里汇总当前应用数据目录下的回调，不按标签区分。「已投递」表示已写入本机队列；命令没能启动或接收已关闭时，可能没有新记录。
+排查 Hook 报错时，在「设置 → Hook」点「刷新全部」，展开对应 CLI 查看最近回调和上次失败。六种 CLI 分别记录，同一应用数据目录下不按标签或 CLI Home 区分。「已投递」只表示已写入本机队列；命令未启动、接收已关闭或记录不可写时，可能没有新记录。
 
 托管 Codex 会在所选 Codex 配置目录保留 `fardock-p-*.config.toml`，用于记住该供应商的 Hook 审核和项目目录信任。首次使用或命令变更时，请在 Codex 的 `/hooks` 中核对后再决定是否信任，并重开 CLI。卸载不删除这些文件。
 
@@ -48,4 +48,4 @@ Windows 的 DPAPI 密文与 macOS 的钥匙串密钥不能互换。请为两个�
 
 安装 Rust、MSVC 和 Windows SDK 后，在仓库根目录执行 `cargo run --locked`。调试程序为 `target\debug\cli-manager.exe`。安装 Python 3 和 NSIS 3 后，可用 `.\scripts\package.ps1 -Profile dev` 构建带版本号的测试包。开发约定见 [AGENTS.md](AGENTS.md)；项目记忆工具可用 `.\scripts\trellis.ps1 doctor` 检查。
 
-Apple Silicon 本地试验需要 Rust、Xcode（含 Metal 工具链）和 Python 3。用 `FARDOCK_HOME="$(mktemp -d)" cargo run --locked` 隔离试运行；用 `bash scripts/package-macos.sh` 构建 `target/mac-preview/` 下的临时签名 DMG。仅供开发验证，未公证，不是正式安装包。
+Apple Silicon 本地试验需要 Rust、Xcode（含 Metal 工具链）和 Python 3。用 `FARDOCK_HOME="$(mktemp -d)" cargo run --locked` 隔离试运行；用 `bash scripts/package-macos.sh` 构建 `target/mac-preview/` 下的临时签名 DMG。打包时验证 Pi 扩展还需要 Node.js 22.6 以上（推荐 22 LTS）。仅供开发验证，未公证，不是正式安装包。

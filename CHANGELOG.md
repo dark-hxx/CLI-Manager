@@ -15,6 +15,7 @@
 
 ## 1.5.4 · 2026-12-18 · 跨平台开发分支（未发布）
 
+- TEMP · Claude、Kimi、Grok、Pi 和 Antigravity 也能在 Hook 设置中分别查看最近回调和上次失败。仅在临时入队失败时重试一次，不重放 CLI 命令。Antigravity 可区分输入超时和按规则忽略。
 - TEMP · Claude、Kimi、Grok、Pi 和 Antigravity 支持识别并确认修复原版标准 Hook，补齐 Mac 应用移动和临时安装位置保护。Claude 跟踪 Agent / Task，Pi 同轮不重复上报运行，Antigravity 先响应再限时投递。
 - TEMP · Codex Hook 支持预览并备份修复重复审核表，不代用户授信。投递遇临时错误时重试一次，设置页显示最近回调和上次失败的脱敏状态。
 - TEMP · Codex 兼容原版 `__hook` 入口，旧命令不再误入桌面启动流程。设置页可预览并备份迁移原版与 5 秒回调，新注册超时为 15 秒。Mac 支持修复已失效的标准应用路径，阻止从安装镜像或 App Translocation 路径注册。
