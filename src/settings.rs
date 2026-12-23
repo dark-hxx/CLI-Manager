@@ -108,7 +108,9 @@ impl Workspace {
         let active = (self.page == Page::Settings).then_some(self.section);
         self.preferences.gutter = page_gutter(width);
         if active != self.preferences.active_section {
-            if self.preferences.active_section == Some(Section::LocalPlugins) {
+            if self.preferences.active_section == Some(Section::LocalPlugins)
+                && self.page != Page::Marketplace
+            {
                 self.plugins.leave(cx);
             }
             self.preferences.active_section = active;

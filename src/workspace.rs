@@ -26,6 +26,7 @@ pub enum Page {
     Desk,
     History,
     Sessions,
+    Marketplace,
     Settings,
 }
 
@@ -216,6 +217,7 @@ pub(crate) enum Open {
 
 pub struct Workspace {
     pub(crate) plugins: crate::plugins::Panel,
+    pub(crate) market: crate::marketplace::Market,
     pub(crate) saving_tabs: bool,
     reopening: Option<reopen::Snapshot>,
     recovery_checked: bool,
@@ -309,6 +311,7 @@ impl Workspace {
         prefs.session_sources.adopt_defaults();
         let mut ui = Self {
             plugins: Default::default(),
+            market: Default::default(),
             saving_tabs: false,
             reopening: None,
             recovery_checked: false,
@@ -607,8 +610,16 @@ impl Workspace {
         if self.page == Page::Sessions {
             self.sessions.blur();
         }
+        if self.page == Page::Marketplace && page != self.page {
+            self.plugins.leave(cx);
+            self.market.clear_media();
+            self.market.focused = false;
+        }
         self.reset_input();
         self.page = page;
+        if page == Page::Marketplace {
+            self.plugin_action(crate::plugins::Action::Refresh, cx);
+        }
         self.files.typing = self.file_pane_visible();
         if page == Page::Settings {
             self.refresh_settings_section(cx);
@@ -1403,6 +1414,11 @@ impl Workspace {
     pub fn paste_text(&mut self, text: String, cx: &mut Context<Self>) {
         if self.commands.is_some() {
             self.command_insert(&text);
+            cx.notify();
+            return;
+        }
+        if self.page == Page::Marketplace {
+            self.market_insert(&text);
             cx.notify();
             return;
         }

@@ -1,6 +1,7 @@
 //! v1 插件包：签名覆盖原始清单字节，清单精确列出每份载荷及其 SHA-256。
 //! 安装与启动均重新检查磁盘文件，不从插件清单或注册表接受新的信任根。
 mod archive;
+pub(super) mod details;
 mod executable;
 #[cfg(test)]
 mod tests;
@@ -137,6 +138,12 @@ fn expected(m: &Manifest, signed: bool) -> Result<HashSet<&str>> {
 pub(super) fn validate(m: &Manifest) -> Result<()> {
     validate_id(&m.id)?;
     m.contributes.validate(m.kind)?;
+    m.meta.validate()?;
+    let screenshot = &m.meta.screenshot;
+    ensure!(
+        screenshot.is_empty() || (screenshot.ends_with(".png") && m.files.contains_key(screenshot)),
+        "截图必须是清单中的 PNG / Invalid screenshot"
+    );
     ensure!(
         !m.name.trim().is_empty()
             && m.name.len() <= 192

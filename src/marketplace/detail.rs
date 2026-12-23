@@ -1,0 +1,419 @@
+use super::*;
+use crate::plugins::Kind;
+
+impl Workspace {
+    pub(super) fn market_install_button(
+        &self,
+        candidate: &Candidate,
+        installed: Option<&Item>,
+        p: Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let candidate = candidate.clone();
+        let updating = installed.is_some();
+        let running = installed.is_some_and(|it| matches!(it.status, Status::Running(_)));
+        let title = if updating {
+            self.t("更新", "Update")
+        } else {
+            self.t("安装", "Install")
+        };
+        let hint = if running {
+            self.t(
+                "在详情页停止插件后再更新",
+                "Stop this plugin in Details before updating",
+            )
+        } else {
+            self.t(
+                "查看插件包并确认安装",
+                "Review the package before installing",
+            )
+        };
+        button(
+            p.primary(format!(
+                "market-add-{}-{}",
+                candidate.manifest.id, candidate.manifest.version
+            ))
+            .child(title)
+            .tooltip(p.tip(hint)),
+            !self.plugins.busy
+                && !running
+                && self.workspace_writable()
+                && self.plugins.confirm.is_none(),
+            cx,
+            move |ui, cx| {
+                ui.market.rollback = None;
+                ui.plugin_candidate(candidate.clone(), cx);
+            },
+        )
+    }
+
+    pub(super) fn market_detail(&self, id: &str, p: Theme, width: f32, cx: &Context<Self>) -> Div {
+        let item = self.plugins.items.iter().find(|it| it.manifest.id == id);
+        let cat = self.plugins.catalog.as_ref();
+        let latest = cat.and_then(|c| c.versions(id).next());
+        let selectable = match item {
+            Some(it) => cat.and_then(|c| c.update(&it.manifest)),
+            None => latest,
+        };
+        let current = item.map(|it| &it.manifest);
+        let shown = if self.market.tab == Tab::Installed {
+            current.or_else(|| latest.map(|c| &c.manifest))
+        } else {
+            latest.map(|c| &c.manifest).or(current)
+        };
+        let Some(m) = shown else {
+            return message(
+                self.t(
+                    "插件不在当前列表中，请返回或刷新。",
+                    "This item is no longer available. Go back or refresh.",
+                ),
+                p.sub,
+                p,
+            );
+        };
+        let mut view = col().gap(px(12.)).min_w_0().flex_none();
+        if let Some(it) = item {
+            view = view.child(self.local_plugin_card(it, p, width, cx));
+        }
+        if let Some(candidate) = selectable {
+            let pkg = &candidate.manifest;
+            let mut hero = card(p)
+                .p(px(16.))
+                .gap(px(9.))
+                .border_color(rgb(mix(p.line, p.accent, 42)))
+                .child(
+                    row()
+                        .gap(px(9.))
+                        .child(icon("Package", 18., p.accent))
+                        .child(
+                            text(&pkg.name, 15., p.text)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .flex_1()
+                                .min_w_0()
+                                .truncate(),
+                        )
+                        .child(self.market_install_button(candidate, item, p, cx)),
+                );
+            let version = if let Some(old) = current {
+                format!(
+                    "{}  ·  v{} → v{}",
+                    self.t("可用更新", "Available update"),
+                    old.version,
+                    pkg.version
+                )
+            } else {
+                format!("{}  ·  v{}", self.local_plugin_kind(pkg.kind), pkg.version)
+            };
+            hero = hero.child(text(version, 12., p.accent)).child(
+                text(candidate.path.display().to_string(), 12., p.muted)
+                    .truncate()
+                    .id("market-pkg-path")
+                    .tooltip(p.tip(candidate.path.display().to_string())),
+            );
+            if item.is_some_and(|it| matches!(it.status, Status::Running(_))) {
+                hero = hero.child(message(
+                    self.t("请先停止插件再更新。", "Stop the plugin before updating."),
+                    p.blue,
+                    p,
+                ));
+            }
+            view = view.child(hero);
+        } else if let Some(candidate) = latest
+            && let Some(current) = current
+            && candidate.manifest.kind != current.kind
+        {
+            view = view.child(message(
+                self.t(
+                    "目录项与已安装插件类型不同，无法更新。",
+                    "The catalog and installed plugin types differ. Update blocked.",
+                ),
+                p.red,
+                p,
+            ));
+        }
+        view = view.child(self.market_metadata(m, p, cx));
+        if item.is_some() || !m.meta.screenshot.is_empty() {
+            view = view.child(self.market_media(m, item.is_some(), p, cx));
+        }
+        if !m.meta.changelog.is_empty()
+            && cat.is_none_or(|c| c.versions(id).all(|v| &v.manifest != m))
+        {
+            view = view.child(
+                card(p)
+                    .p(px(14.))
+                    .gap(px(8.))
+                    .child(
+                        text(
+                            self.t("当前版本更新日志", "Current release notes"),
+                            13.,
+                            p.text,
+                        )
+                        .font_weight(FontWeight::MEDIUM),
+                    )
+                    .child(text(&m.meta.changelog, 12., p.sub)),
+            );
+        }
+        if let Some(it) = item {
+            if let Some(prev) = &it.previous {
+                view = view.child(self.market_previous(it, prev, p, cx));
+            }
+            if !it.log.is_empty() || it.startup_ms.is_some() {
+                view = view.child(
+                    card(p)
+                        .p(px(14.))
+                        .gap(px(6.))
+                        .child(
+                            row()
+                                .flex_wrap()
+                                .gap(px(8.))
+                                .child(
+                                    text(self.t("运行记录", "Activity"), 13., p.text)
+                                        .font_weight(FontWeight::MEDIUM),
+                                )
+                                .when_some(it.startup_ms, |d, ms| {
+                                    d.child(
+                                        p.badge(format!("{} {ms} ms", self.t("启动", "Startup"))),
+                                    )
+                                }),
+                        )
+                        .children(it.log.iter().rev().map(|s| text(s, 12., p.sub))),
+                );
+            }
+        }
+        if let Some(cat) = cat
+            && latest.is_some()
+        {
+            let mut history = card(p).p(px(14.)).gap(px(10.)).child(
+                text(
+                    self.t("目录版本与更新日志", "Local versions & release notes"),
+                    14.,
+                    p.text,
+                )
+                .font_weight(FontWeight::MEDIUM),
+            );
+            for entry in cat.versions(id) {
+                let manifest = &entry.manifest;
+                let mut head = row().gap(px(8.)).child(
+                    text(format!("v{}", manifest.version), 13., p.text)
+                        .min_w_0()
+                        .truncate(),
+                );
+                if current == Some(manifest) {
+                    head = head.child(p.badge(self.t("已安装", "Installed")));
+                } else if current.is_some_and(|old| old.version == manifest.version) {
+                    head = head.child(text(
+                        self.t("同版本内容不同", "Different contents"),
+                        12.,
+                        p.red,
+                    ));
+                } else if can_choose(current, manifest)
+                    && selectable.is_none_or(|c| c.manifest != *manifest)
+                {
+                    head = head
+                        .child(row().flex_1())
+                        .child(self.market_install_button(entry, item, p, cx));
+                }
+                history = history.child(
+                    col()
+                        .gap(px(6.))
+                        .pt(px(9.))
+                        .border_t_1()
+                        .border_color(rgb(p.line))
+                        .child(head)
+                        .when(!manifest.meta.changelog.is_empty(), |d| {
+                            d.child(text(&manifest.meta.changelog, 12., p.sub))
+                        }),
+                );
+            }
+            view = view.child(history);
+        }
+        view
+    }
+
+    fn market_metadata(&self, m: &Manifest, p: Theme, cx: &Context<Self>) -> Div {
+        let meta = &m.meta;
+        let key = category(m);
+        let (_, _, zh, en) = CATEGORIES
+            .iter()
+            .copied()
+            .find(|c| c.0 == key)
+            .unwrap_or(CATEGORIES[7]);
+        let mut tags = row()
+            .gap(px(6.))
+            .flex_wrap()
+            .child(p.badge(self.t(zh, en)))
+            .child(p.badge(m.target.clone()))
+            .child(p.badge(format!("API {}", m.api_version)));
+        if !meta.min_host.is_empty() {
+            tags = tags.child(p.badge(format!("CLI-Manager ≥ {}", meta.min_host)));
+        }
+        if !meta.license.is_empty() {
+            tags = tags.child(p.badge(meta.license.clone()));
+        }
+        let mut info = card(p)
+            .p(px(14.))
+            .gap(px(9.))
+            .child(
+                row()
+                    .flex_wrap()
+                    .gap(px(9.))
+                    .child(
+                        text(self.t("插件信息", "About"), 14., p.text)
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .child(text(format!("v{}", m.version), 12., p.muted))
+                    .when(!meta.author.is_empty(), |d| {
+                        d.child(icon("UserRound", 14., p.sub))
+                            .child(text(&meta.author, 12., p.sub).truncate())
+                    }),
+            )
+            .child(text(&m.id, 12., p.muted))
+            .child(tags)
+            .when(!m.description.is_empty(), |d| {
+                d.child(text(&m.description, 13., p.text))
+            });
+        if !meta.keywords.is_empty() {
+            info = info.child(text(
+                format!("#{}", meta.keywords.join("   #")),
+                12.,
+                p.blue,
+            ));
+        }
+        let permissions = if m.kind == Kind::Native {
+            self.t(
+                "原生程序使用当前用户的系统权限，不受沙箱保护。",
+                "Native process runs with your account permissions, outside a sandbox.",
+            )
+        } else {
+            self.t(
+                "无需额外宿主权限，不执行原生程序。",
+                "No extra host permissions or native process.",
+            )
+        };
+        info = info.child(message(
+            permissions,
+            if m.kind == Kind::Native {
+                p.accent
+            } else {
+                p.blue
+            },
+            p,
+        ));
+        let contributions = &m.contributes;
+        let mut features = row().gap(px(6.)).flex_wrap();
+        let commands = contributions
+            .commands
+            .iter()
+            .map(|c| c.title.as_str())
+            .collect::<Vec<_>>();
+        for (label, n) in [
+            (self.t("命令", "Commands"), commands.len()),
+            (self.t("设置", "Settings"), contributions.settings.len()),
+            (self.t("菜单", "Menus"), contributions.menus.len()),
+            (
+                self.t("状态栏", "Status bar"),
+                usize::from(contributions.status_bar.is_some()),
+            ),
+        ] {
+            if n > 0 {
+                features = features.child(p.badge(format!("{label} {n}")));
+            }
+        }
+        if !commands.is_empty() || !contributions.settings.is_empty() {
+            info = info.child(features).when(!commands.is_empty(), |d| {
+                d.child(text(commands.join("  ·  "), 12., p.sub))
+            });
+        }
+        if !meta.repository.is_empty() || !meta.issues.is_empty() {
+            let mut links = row().gap(px(8.)).flex_wrap();
+            for (key, label, url) in [
+                ("repo", self.t("源代码", "Source"), &meta.repository),
+                ("issues", self.t("问题反馈", "Issues"), &meta.issues),
+            ] {
+                if !url.is_empty() {
+                    let url = url.clone();
+                    links = links.child(button(
+                        p.button(format!("market-{key}"), label)
+                            .child(icon(EXTERNAL, 13., p.sub))
+                            .tooltip(p.tip(url.clone())),
+                        true,
+                        cx,
+                        move |_, cx| cx.open_url(&url),
+                    ));
+                }
+            }
+            info = info.child(links);
+        }
+        info
+    }
+
+    fn market_previous(
+        &self,
+        item: &Item,
+        previous: &Manifest,
+        p: Theme,
+        cx: &Context<Self>,
+    ) -> Div {
+        let versions = (item.manifest.version.clone(), previous.version.clone());
+        let asking = self.market.rollback.as_ref() == Some(&versions);
+        let running = matches!(item.status, Status::Running(_));
+        let ready = !running
+            && !self.plugins.busy
+            && self.workspace_writable()
+            && self.plugins.confirm.is_none();
+        let id = item.manifest.id.clone();
+        let mut actions = row()
+            .gap(px(9.))
+            .flex_wrap()
+            .child(icon("RotateCcw", 15., p.sub))
+            .child(text(
+                format!(
+                    "{}  ·  v{}",
+                    self.t("保留版本", "Retained release"),
+                    previous.version
+                ),
+                13.,
+                p.sub,
+            ))
+            .child(row().flex_1());
+        if asking {
+            actions = actions
+                .child(button(
+                    p.button("market-rollback-cancel", self.t("取消", "Cancel")),
+                    true,
+                    cx,
+                    |ui, _| ui.market.rollback = None,
+                ))
+                .child(button(
+                    p.button("market-rollback-ok", self.t("确认回退", "Confirm rollback"))
+                        .text_color(rgb(p.red)),
+                    ready,
+                    cx,
+                    move |ui, cx| {
+                        ui.market.rollback = None;
+                        ui.plugin_action(Action::Rollback(id.clone()), cx);
+                    },
+                ));
+        } else {
+            actions = actions.child(button(
+                p.button("market-rollback", self.t("回退", "Roll back")),
+                ready,
+                cx,
+                move |ui, _| ui.market.rollback = Some(versions.clone()),
+            ));
+        }
+        card(p).p(px(14.)).gap(px(9.)).child(actions)
+            .when(asking,|d|d.child(message(self.t("回退将禁用插件并保留插件数据。请确认旧版兼容当前数据。","Rollback disables the plugin and keeps its data. Ensure the previous release can read that data."),p.accent,p)))
+            .when(running,|d|d.child(text(self.t("停止运行后可以回退。","Stop the plugin to roll back."),12.,p.muted)))
+    }
+}
+
+pub(super) fn can_choose(current: Option<&Manifest>, candidate: &Manifest) -> bool {
+    let Some(current) = current else {
+        return true;
+    };
+    current.id == candidate.id
+        && current.kind == candidate.kind
+        && matches!((semver::Version::parse(&candidate.version),semver::Version::parse(&current.version)),
+        (Ok(next),Ok(old)) if next.cmp_precedence(&old).is_gt())
+}

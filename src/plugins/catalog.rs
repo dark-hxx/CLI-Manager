@@ -1,0 +1,166 @@
+//! On-demand local catalog. Discovery never registers a package or keeps an extracted tree.
+use super::{
+    Manifest,
+    host::Host,
+    registry::{Preview, Registry, Store},
+};
+use crate::extensions::local_drive_metadata;
+use anyhow::{Context, Result, ensure};
+use semver::Version;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+#[cfg(test)]
+mod tests;
+
+const MAX_ENTRIES: usize = 4096;
+const MAX_PACKAGES: usize = 64;
+const SCAN_BUDGET: Duration = Duration::from_secs(15);
+
+#[derive(Clone, Debug)]
+pub(crate) struct Candidate {
+    pub manifest: Manifest,
+    pub path: PathBuf,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Catalog {
+    pub directory: PathBuf,
+    /// One row per unambiguous release, ordered by plugin ID and descending SemVer.
+    pub entries: Vec<Candidate>,
+    pub warnings: Vec<String>,
+}
+
+impl Catalog {
+    pub(crate) fn latest(&self) -> impl Iterator<Item = &Candidate> {
+        self.entries
+            .chunk_by(|a, b| a.manifest.id == b.manifest.id)
+            .map(|versions| &versions[0])
+    }
+
+    pub(crate) fn versions<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a Candidate> {
+        self.entries.iter().filter(move |c| c.manifest.id == id)
+    }
+
+    pub(crate) fn update(&self, installed: &Manifest) -> Option<&Candidate> {
+        let latest = self.latest().find(|c| c.manifest.id == installed.id)?;
+        (latest.manifest.kind == installed.kind
+            && Version::parse(&latest.manifest.version)
+                .ok()?
+                .cmp_precedence(&Version::parse(&installed.version).ok()?)
+                .is_gt())
+        .then_some(latest)
+    }
+
+    fn group_releases(&mut self, mut releases: Vec<(Version, Candidate)>) {
+        releases.sort_by(|(va, a), (vb, b)| {
+            a.manifest
+                .id
+                .cmp(&b.manifest.id)
+                .then_with(|| vb.cmp_precedence(va))
+        });
+        for group in releases.chunk_by(|a, b| a.1.manifest.id == b.1.manifest.id) {
+            let first = &group[0].1.manifest;
+            if group.iter().any(|(_, c)| c.manifest.kind != first.kind) {
+                self.warnings.push(format!(
+                    "{}: 同一 ID 存在不同类型，已忽略 / Conflicting plugin types",
+                    first.id
+                ));
+                continue;
+            }
+            // Build metadata is not part of upgrade precedence. Never let directory
+            // enumeration order decide which of two conflicting packages to install.
+            for versions in group.chunk_by(|a, b| a.0.cmp_precedence(&b.0).is_eq()) {
+                let candidate = &versions[0].1;
+                if versions
+                    .iter()
+                    .any(|(_, c)| c.manifest != candidate.manifest)
+                {
+                    self.warnings.push(format!(
+                        "{} v{}: 版本内容冲突，已忽略 / Conflicting releases",
+                        first.id, candidate.manifest.version
+                    ));
+                } else {
+                    self.entries.push(candidate.clone());
+                }
+            }
+        }
+    }
+}
+
+impl Store {
+    pub(super) fn scan(&self, directory: &Path) -> Result<Catalog> {
+        ensure!(
+            local_drive_metadata(directory).is_some_and(|m| m.is_dir()),
+            "请选择无链接的本地目录 / Select a local directory without links"
+        );
+        let start = Instant::now();
+        let mut paths = Vec::new();
+        let files = fs::read_dir(directory).context("无法读取插件目录 / Cannot read catalog")?;
+        for (i, entry) in files.enumerate() {
+            // Never report a partial scan as complete: an omitted release may conflict.
+            ensure!(
+                i < MAX_ENTRIES,
+                "目录条目超过 {MAX_ENTRIES} / Too many directory entries"
+            );
+            let path = entry?.path();
+            if path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("fdplug"))
+            {
+                ensure!(
+                    paths.len() < MAX_PACKAGES,
+                    "每次最多扫描 {MAX_PACKAGES} 个插件包 / Package limit: {MAX_PACKAGES}"
+                );
+                paths.push(path);
+            }
+        }
+        paths.sort();
+        let mut catalog = Catalog {
+            directory: directory.to_owned(),
+            ..Default::default()
+        };
+        let mut releases = Vec::new();
+        // Use the regular preview verifier but not the user's installed versions:
+        // older/equal releases belong in version history too. Drop each stage immediately.
+        let empty = Registry::default();
+        for path in paths {
+            ensure!(
+                start.elapsed() < SCAN_BUDGET,
+                "扫描超时，请减少插件包数量 / Scan timed out; try a smaller folder"
+            );
+            match self.inspect(&empty, &path) {
+                Ok(preview) => {
+                    let version = Version::parse(&preview.version)?;
+                    releases.push((
+                        version,
+                        Candidate {
+                            manifest: (*preview).clone(),
+                            path,
+                        },
+                    ));
+                }
+                Err(error) => catalog.warnings.push(format!(
+                    "{:?}: {error:#}",
+                    path.file_name().unwrap_or_default()
+                )),
+            }
+        }
+        catalog.group_releases(releases);
+        Ok(catalog)
+    }
+}
+
+impl Host {
+    pub(super) fn inspect_candidate(&self, candidate: &Candidate) -> Result<Preview> {
+        let preview = self.inspect(&candidate.path)?;
+        ensure!(
+            *preview == candidate.manifest,
+            "目录中的插件已变化，请刷新 / Catalog package changed; refresh first"
+        );
+        Ok(preview)
+    }
+}

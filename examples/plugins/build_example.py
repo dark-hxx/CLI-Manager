@@ -58,13 +58,26 @@ def build(output, native, focus=False, version="1.0.0"):
         data = encode({"accent": "#52D3BE"})
         description = "Sample resource for local installation. No code or UI contributions."
 
+    notes = "首次发布 / Initial release"
+    if focus and version == "1.1.0":
+        contributes["commands"].append({
+            "id": "help", "title": "使用提示 / Tip",
+            "action": {"notify": "点击底部专注标记即可切换 · Click the focus indicator to toggle it."},
+        })
+        notes = "新增使用提示命令 / Added a tip command"
     manifest = encode({
+        "meta": {
+            "category": "productivity" if focus else "development" if native else "appearance",
+            "author": "CLI-Manager Examples", "minHost": "1.5.4",
+            "keywords": [plugin, "示例"], "changelog": notes,
+        },
         "id": f"example.{plugin}", "name": f"Example · {plugin.title()}",
         "version": version, "contributes": contributes, "apiVersion": 1, "type": kind, "target": target,
         "description": description, "entry": entry, "permissions": [],
         "files": {entry: hashlib.sha256(data).hexdigest()},
     })
-    package = output / f"example.{plugin}.fdplug"
+    suffix = "" if version == "1.0.0" else f"-{version}"
+    package = output / f"example.{plugin}{suffix}.fdplug"
     with ZipFile(package, "x", compression=ZIP_DEFLATED) as archive:
         archive.writestr("manifest.json", manifest)
         archive.writestr(entry, data)
@@ -82,5 +95,9 @@ if __name__ == "__main__":
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--focus", action="store_true", help="build a declarative status indicator")
     group.add_argument("--native", action="store_true", help="build the native demo and print its one-use public key")
+    group.add_argument("--catalog", action="store_true", help="build resources and two releases of the focus plugin")
     args = parser.parse_args()
     build(args.output, args.native, args.focus)
+    if args.catalog:
+        build(args.output, False, True)
+        build(args.output, False, True, "1.1.0")

@@ -1,0 +1,307 @@
+//! Local marketplace. The selection is an ID, never a row number or a cached package.
+mod detail;
+mod listing;
+mod media;
+mod navigation;
+
+impl Workspace {
+    pub(crate) fn market_insert(&mut self, text: &str) {
+        if self.market.focused && self.plugins.preview.is_none() && self.market.detail.is_none() {
+            self.market.search.insert(text, 160);
+            self.market.search_changed();
+        }
+    }
+
+    pub(crate) fn market_key(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let key = &event.keystroke;
+        let name = key.key.as_str();
+        if event.is_held && matches!(name, "escape" | "enter") {
+            return true;
+        }
+        if name == "escape" {
+            if self.plugins.preview.is_some() {
+                self.plugin_cancel(cx);
+            } else if self.plugins.confirm.take().is_none() && !self.market.back() {
+                if self.market.focused {
+                    self.market.focused = false;
+                } else {
+                    self.navigate(Page::Desk, cx);
+                }
+            }
+        } else if self.plugins.preview.is_some() || self.market.detail.is_some() {
+            return false;
+        } else if key.modifiers.control && name == "f" {
+            self.market.focused = true;
+            self.market.search.all = true;
+        } else if !self.market.focused {
+            return false;
+        } else if key.modifiers.control {
+            match name {
+                "a" => self.market.search.all = true,
+                "v" if !event.is_held => self.paste(cx),
+                "c" | "x" if self.market.search.all => {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                        self.market.search.query.clone(),
+                    ));
+                    if name == "x" {
+                        self.market.search = Line::default();
+                        self.market.search_changed();
+                    }
+                }
+                _ => return false,
+            }
+        } else if name == "enter" {
+            self.market_open_first(cx);
+        } else if matches!(
+            name,
+            "backspace" | "delete" | "home" | "end" | "left" | "right"
+        ) {
+            self.market.search.edit(name);
+            if matches!(name, "backspace" | "delete") {
+                self.market.search_changed();
+            }
+        } else {
+            return false;
+        }
+        cx.notify();
+        true
+    }
+}
+#[cfg(test)]
+mod tests;
+
+use crate::{
+    find::Line,
+    plugins::{Action, Item, Manifest, Status, catalog::Candidate},
+    settings::mix,
+    style::*,
+    workspace::{Page, Workspace},
+};
+use gpui::{Div, FontWeight, ScrollHandle, Stateful, div, prelude::*, px, rgb};
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Tab {
+    #[default]
+    Explore,
+    Installed,
+    Updates,
+}
+
+#[derive(Default)]
+pub(crate) struct Market {
+    pub(crate) search: Line,
+    pub(crate) focused: bool,
+    tab: Tab,
+    category: &'static str,
+    filters_open: bool,
+    detail: Option<String>,
+    assets: media::DetailAssets,
+    rollback: Option<(String, String)>,
+    page: usize,
+    list_scroll: ScrollHandle,
+    detail_scroll: ScrollHandle,
+}
+
+impl Market {
+    pub(crate) fn open_installed(&mut self) {
+        *self = Self {
+            tab: Tab::Installed,
+            ..Self::default()
+        };
+    }
+
+    pub(crate) fn open_explore(&mut self) {
+        *self = Self::default();
+    }
+
+    pub(crate) fn clear_media(&mut self) {
+        self.assets = Default::default();
+    }
+    pub(crate) fn back(&mut self) -> bool {
+        self.clear_media();
+        self.rollback.take().is_some()
+            || self.detail.take().is_some()
+            || std::mem::take(&mut self.filters_open)
+    }
+
+    pub(crate) fn search_changed(&mut self) {
+        self.page = 0;
+        self.list_scroll = ScrollHandle::default();
+    }
+
+    fn select(&mut self, id: &str) {
+        self.focused = false;
+        self.filters_open = false;
+        self.clear_media();
+        self.detail = Some(id.to_owned());
+        self.detail_scroll = ScrollHandle::default();
+        self.rollback = None;
+    }
+}
+
+const CATEGORIES: [(&str, &str, &str, &str); 8] = [
+    ("", GRID, "全部分类", "All categories"),
+    ("development", CODE, "开发工具", "Development"),
+    ("productivity", "Zap", "效率工具", "Productivity"),
+    ("appearance", PALETTE, "外观主题", "Appearance"),
+    ("system", "Server", "系统集成", "System"),
+    ("vcs", BRANCH, "版本控制", "Version control"),
+    ("ai", "Bot", "AI 扩展", "AI extensions"),
+    ("other", "Package", "其他", "Other"),
+];
+
+fn category(m: &Manifest) -> &'static str {
+    CATEGORIES[1..]
+        .iter()
+        .find(|c| c.0 == m.meta.category)
+        .map_or("other", |c| c.0)
+}
+
+fn card(p: Theme) -> Div {
+    col()
+        .flex_none()
+        .min_w_0()
+        .rounded(px(11.))
+        .bg(rgb(p.panel))
+        .border_1()
+        .border_color(rgb(p.line))
+}
+
+fn message(body: &str, color: u32, p: Theme) -> Div {
+    row()
+        .flex_none()
+        .items_start()
+        .gap(px(8.))
+        .p(px(10.))
+        .rounded(px(8.))
+        .bg(rgb(mix(p.panel, color, 8)))
+        .child(icon("Info", 15., color))
+        .child(text(body, 12., p.sub).min_w_0().flex_1())
+}
+
+fn button(
+    button: Stateful<Div>,
+    enabled: bool,
+    cx: &Context<Workspace>,
+    action: impl Fn(&mut Workspace, &mut Context<Workspace>) + 'static,
+) -> Stateful<Div> {
+    if enabled {
+        button.on_click(cx.listener(move |ui, _, _, cx| {
+            ui.market.focused = false;
+            ui.preedit.clear();
+            action(ui, cx);
+            cx.notify();
+        }))
+    } else {
+        button.opacity(0.45).cursor_default()
+    }
+}
+
+impl Workspace {
+    pub(crate) fn marketplace(&self, p: Theme, width: f32, cx: &Context<Self>) -> Div {
+        let narrow = width < 700.;
+        let content = (width - if narrow { 24. } else { 220. }).max(160.);
+        let state = &self.plugins;
+        let detail = self.market.detail.as_deref();
+        let preview = state.preview.as_ref();
+        let mut body = col()
+            .flex_none()
+            .min_w_0()
+            .gap(px(12.))
+            .pr(px(9.))
+            .pb(px(18.));
+        if !self.workspace_writable() {
+            body = body.child(message(
+                self.t(
+                    "工作区只读，请在可写实例中管理插件。",
+                    "Workspace is read-only. Manage plugins in the writable instance.",
+                ),
+                p.blue,
+                p,
+            ));
+        }
+        if let Some(error) = &state.error {
+            body = body.child(message(error, p.red, p));
+        }
+        body = if let Some(m) = preview {
+            body.child(self.local_plugin_preview(m, p, cx))
+        } else if let Some(id) = detail {
+            body.child(self.market_detail(id, p, content, cx))
+        } else {
+            body.child(self.market_listing(p, content, cx))
+        };
+        let scroll = if detail.is_some() {
+            &self.market.detail_scroll
+        } else {
+            &self.market.list_scroll
+        };
+        let well = col()
+            .id(if preview.is_some() {
+                "market-preview"
+            } else {
+                "market-body"
+            })
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .when(preview.is_none(), |d| d.track_scroll(scroll))
+            .child(body);
+        let listing = preview.is_none() && detail.is_none();
+        col()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .bg(rgb(p.bg))
+            .child(self.market_header(p, width, cx))
+            .child(
+                row()
+                    .items_stretch()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .when(!narrow && preview.is_none(), |d| {
+                        d.child(self.market_nav(p, false, cx))
+                    })
+                    .child(
+                        col()
+                            .min_w_0()
+                            .flex_1()
+                            .min_h_0()
+                            .gap(px(12.))
+                            .px(px(if narrow { 12. } else { 20. }))
+                            .pt(px(14.))
+                            .when(narrow && listing, |d| d.child(self.market_nav(p, true, cx)))
+                            .when(listing, |d| d.child(self.market_search(p, cx)))
+                            .when(detail.is_some() && preview.is_none(), |d| {
+                                d.child(
+                                    row().child(button(
+                                        p.button("market-back", "")
+                                            .child(icon(BACK, 14., p.sub))
+                                            .child(self.t("返回列表", "Back to list")),
+                                        true,
+                                        cx,
+                                        |ui, _| {
+                                            ui.market.clear_media();
+                                            ui.market.detail = None;
+                                            ui.market.rollback = None;
+                                            ui.plugins.confirm = None;
+                                        },
+                                    )),
+                                )
+                            })
+                            .child(
+                                col()
+                                    .relative()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .child(well)
+                                    .when(preview.is_none(), |d| d.child(scroll_hint(scroll, p))),
+                            ),
+                    ),
+            )
+    }
+}

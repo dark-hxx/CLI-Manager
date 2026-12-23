@@ -27,6 +27,10 @@ pub(super) struct Host {
     registry: Registry,
     running: HashMap<String, Process>,
     failures: HashMap<String, String>,
+    logs: HashMap<String, Vec<String>>,
+    startup: HashMap<String, u64>,
+    sampler: Option<sysinfo::System>,
+    usage: HashMap<String, (u64, Option<f32>)>,
 }
 
 impl Host {
@@ -39,7 +43,66 @@ impl Host {
             store,
             running: HashMap::new(),
             failures: HashMap::new(),
+            logs: HashMap::new(),
+            startup: HashMap::new(),
+            sampler: None,
+            usage: HashMap::new(),
         })
+    }
+    pub fn scan(&self, directory: &Path) -> Result<super::catalog::Catalog> {
+        self.store.scan(directory)
+    }
+
+    fn note(&mut self, id: &str, event: &str) {
+        let log = self.logs.entry(id.to_string()).or_default();
+        if log.len() >= 8 {
+            log.remove(0);
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        log.push(format!(
+            "{:02}:{:02}:{:02} UTC · {event}",
+            now / 3600 % 24,
+            now / 60 % 60,
+            now % 60
+        ));
+    }
+
+    pub fn sample(&mut self, visible: bool) -> bool {
+        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+        if !visible || self.running.is_empty() {
+            self.sampler = None;
+            return !std::mem::take(&mut self.usage).is_empty();
+        }
+        let pids: Vec<_> = self
+            .running
+            .values()
+            .map(|p| Pid::from_u32(p.pid()))
+            .collect();
+        let sys = self.sampler.get_or_insert_with(System::new);
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&pids),
+            true,
+            ProcessRefreshKind::nothing()
+                .with_cpu()
+                .with_memory()
+                .without_tasks(),
+        );
+        let old = std::mem::take(&mut self.usage);
+        for (id, process) in &self.running {
+            if let Some(stat) = sys.process(Pid::from_u32(process.pid())) {
+                self.usage.insert(
+                    id.clone(),
+                    (
+                        stat.memory(),
+                        old.contains_key(id).then(|| stat.cpu_usage()),
+                    ),
+                );
+            }
+        }
+        self.usage != old
     }
     pub fn inspect(&self, path: &Path) -> Result<Preview> {
         self.store.inspect(&self.registry, path)
@@ -63,13 +126,21 @@ impl Host {
                     manifest: record.manifest.clone(),
                     enabled: record.enabled,
                     values: record.settings(),
+                    previous: record.previous.clone(),
+                    startup_ms: self.startup.get(id).copied(),
+                    log: self.logs.get(id).cloned().unwrap_or_default(),
+                    usage: self
+                        .usage
+                        .get(id)
+                        .copied()
+                        .filter(|_| self.running.contains_key(id)),
                     status,
                 }
             })
             .collect()
     }
     pub fn poll(&mut self) -> bool {
-        let mut changed = false;
+        let mut exited = Vec::new();
         self.running.retain(|id, process| {
             if !process.exited() {
                 return true;
@@ -78,14 +149,22 @@ impl Host {
                 id.clone(),
                 "插件意外退出或 IPC 断开 / Unexpected exit or IPC disconnect".into(),
             );
-            changed = true;
+            exited.push(id.clone());
             false
         });
-        changed
+        for id in &exited {
+            self.note(id, "意外退出 / Unexpected exit");
+            self.sampler = None; // Release cached process handles, also when the last plugin exits.
+            self.usage.clear();
+        }
+        !exited.is_empty()
     }
     fn stop(&mut self, id: &str) -> Result<()> {
         if let Some(mut process) = self.running.remove(id) {
             process.stop()?;
+            self.sampler = None; // Release cached process handles, also when the last plugin exits.
+            self.usage.clear();
+            self.note(id, "停止 / Stopped");
         }
         self.failures.remove(id);
         Ok(())
@@ -111,7 +190,11 @@ impl Host {
         let m = &record.manifest;
         let storage = self.store.storage(id)?;
         let executable = self.store.checked(m)?;
+        let started = std::time::Instant::now();
         let process = Process::start(&executable, &storage, id, &m.version)?;
+        self.startup
+            .insert(id.to_owned(), started.elapsed().as_millis() as u64);
+        self.note(id, &format!("启动 / Started · PID {}", process.pid()));
         self.running.insert(id.to_owned(), process);
         self.failures.remove(id);
         Ok(())
@@ -159,12 +242,15 @@ impl Host {
                     Ok(text) => text,
                     Err(e) => {
                         self.running.remove(id);
+                        self.sampler = None;
+                        self.usage.clear();
                         self.failures.insert(id.clone(), format!("{e:#}"));
                         return Err(e);
                     }
                 }
             }
         };
+        self.note(id, "命令完成 / Command completed");
         Ok(format!("[{name}] {text}"))
     }
 
@@ -200,7 +286,24 @@ impl Host {
                     "更新前请停止插件 / Stop before updating"
                 );
                 self.store.install(&mut self.registry, candidate)?;
+                self.startup.remove(&id);
+                self.note(&id, "安装 / Installed");
                 self.failures.remove(&id);
+            }
+            Action::Rollback(id) => {
+                ensure!(
+                    !self.running.contains_key(&id),
+                    "请先停止插件 / Stop before rollback"
+                );
+                self.store.rollback(&mut self.registry, &id)?;
+                self.startup.remove(&id);
+                self.failures.remove(&id);
+                self.note(&id, "已回退 / Rolled back");
+            }
+            Action::Restart(id) => {
+                ensure!(self.running.contains_key(&id), "插件未运行 / Not running");
+                self.stop(&id)?;
+                return self.apply(Action::Start(id), None, writable);
             }
             Action::Configure(id, key, value) => {
                 self.store.configure(&mut self.registry, &id, &key, value)?
@@ -215,11 +318,14 @@ impl Host {
             }
             Action::Uninstall(id) => {
                 self.stop(&id)?;
+                self.logs.remove(&id);
+                self.startup.remove(&id);
                 self.store.uninstall(&mut self.registry, &id)?;
             }
             Action::Start(id) => {
                 if let Err(error) = self.start(&id) {
                     if !self.running.contains_key(&id) && self.registry.find(&id).is_ok() {
+                        self.note(&id, "启动失败 / Start failed");
                         self.failures.insert(id, format!("{error:#}"));
                     }
                     return Err(error);
@@ -232,10 +338,14 @@ impl Host {
                     .get_mut(&id)
                     .context("插件未运行 / Not running")?;
                 if let Err(error) = process.ping() {
+                    self.note(&id, "IPC 检测失败 / IPC failed");
                     self.running.remove(&id);
+                    self.sampler = None;
+                    self.usage.clear();
                     self.failures.insert(id, format!("{error:#}"));
                     return Err(error);
                 }
+                self.note(&id, "IPC 检测通过 / IPC passed");
             }
         }
         Ok(())

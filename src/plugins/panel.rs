@@ -16,6 +16,7 @@ type SharedHost = Arc<Mutex<Host>>;
 #[derive(Default)]
 pub(crate) struct Panel {
     pub items: Vec<Item>,
+    pub catalog: Option<super::catalog::Catalog>,
     pub status_scroll: gpui::ScrollHandle,
     pub preview: Option<Preview>,
     pub busy: bool,
@@ -28,6 +29,8 @@ pub(crate) struct Panel {
 
 enum Job {
     Inspect(PathBuf),
+    Scan(PathBuf),
+    Candidate(Box<super::catalog::Candidate>),
     Apply(Action),
     Invoke(super::Shortcut),
 }
@@ -51,7 +54,9 @@ impl Panel {
 
 impl Workspace {
     fn on_plugin_page(&self) -> bool {
-        self.page == Page::Settings && self.section == Section::LocalPlugins && !self.restoring
+        (self.page == Page::Marketplace
+            || (self.page == Page::Settings && self.section == Section::LocalPlugins))
+            && !self.restoring
     }
     pub(crate) fn plugin_cancel(&mut self, cx: &mut Context<Self>) {
         self.plugins.discard_preview(cx);
@@ -59,7 +64,21 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(crate) fn plugin_candidate(
+        &mut self,
+        candidate: super::catalog::Candidate,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_plugin_job(Job::Candidate(Box::new(candidate)), cx);
+    }
+
+    pub(crate) fn plugin_directory(&mut self, cx: &mut Context<Self>) {
+        self.pick_plugin_path(true, cx);
+    }
     pub(crate) fn plugin_import(&mut self, cx: &mut Context<Self>) {
+        self.pick_plugin_path(false, cx);
+    }
+    fn pick_plugin_path(&mut self, folder: bool, cx: &mut Context<Self>) {
         if self.picking
             || self.plugins.busy
             || self.plugins.preview.is_some()
@@ -71,12 +90,16 @@ impl Workspace {
         self.plugins.confirm = None;
         let epoch = self.plugins.epoch;
         let rx = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
+            files: !folder,
+            directories: folder,
             multiple: false,
             prompt: Some(
-                self.t("选择 .fdplug 插件包", "Choose a .fdplug package")
-                    .into(),
+                (if folder {
+                    self.t("选择插件包目录", "Choose a package folder")
+                } else {
+                    self.t("选择 .fdplug 插件包", "Choose a .fdplug package")
+                })
+                .into(),
             ),
         });
         cx.spawn(async move |view, cx| {
@@ -90,7 +113,14 @@ impl Workspace {
                 match selected {
                     Ok(Ok(Some(paths))) => {
                         if let Some(path) = paths.into_iter().next() {
-                            ui.run_plugin_job(Job::Inspect(path), cx);
+                            ui.run_plugin_job(
+                                if folder {
+                                    Job::Scan(path)
+                                } else {
+                                    Job::Inspect(path)
+                                },
+                                cx,
+                            );
                         }
                     }
                     Ok(Ok(None)) => {}
@@ -121,7 +151,15 @@ impl Workspace {
         {
             return;
         }
-        self.run_plugin_job(Job::Apply(action), cx);
+        if matches!(action, Action::Refresh)
+            && self.page == Page::Marketplace
+            && self.workspace_writable()
+            && let Some(catalog) = &self.plugins.catalog
+        {
+            self.run_plugin_job(Job::Scan(catalog.directory.clone()), cx);
+        } else {
+            self.run_plugin_job(Job::Apply(action), cx);
+        }
     }
 
     fn run_plugin_job(&mut self, job: Job, cx: &mut Context<Self>) {
@@ -135,7 +173,17 @@ impl Workspace {
             return;
         }
         let invoking = matches!(job, Job::Invoke(_));
+        let installed = matches!(
+            job,
+            Job::Apply(Action::Install | Action::Rollback(_) | Action::Uninstall(_))
+        );
+        let scan = matches!(job, Job::Scan(_));
+        let change_source = matches!(&job,Job::Scan(path) if self.plugins.catalog.as_ref().is_none_or(|cat|&cat.directory!=path));
         let success = match &job {
+            Job::Apply(Action::Rollback(_)) => Some(self.t(
+                "已回退，需重新启用",
+                "Rolled back. Enable the plugin to use it.",
+            )),
             Job::Apply(Action::Install) => Some(self.t(
                 "插件已安装，需手动启用",
                 "Installed. Enable the plugin to use it.",
@@ -167,11 +215,26 @@ impl Workspace {
                 .lock()
                 .map_err(|_| anyhow::anyhow!("插件服务不可用 / Plugin service unavailable"))?;
             let mut message = None;
+            let mut catalog = None;
             let result = match job {
                 Job::Invoke(shortcut) => service.invoke(shortcut, writable).map(|text| {
                     message = Some(text);
                     None
                 }),
+                Job::Scan(path) => {
+                    ensure!(writable, "工作区只读 / Read-only workspace");
+                    service
+                        .apply(Action::Refresh, None, writable)
+                        .and_then(|_| service.scan(&path))
+                        .map(|result| {
+                            catalog = Some(result);
+                            None
+                        })
+                }
+                Job::Candidate(candidate) => {
+                    ensure!(writable, "工作区只读 / Read-only workspace");
+                    service.inspect_candidate(&candidate).map(Some)
+                }
                 Job::Inspect(path) => {
                     ensure!(writable, "工作区只读 / Read-only workspace");
                     service.inspect(&path).map(Some)
@@ -180,23 +243,34 @@ impl Workspace {
             };
             let items = service.items();
             drop(service);
-            Ok::<_, anyhow::Error>((host, items, result, message))
+            Ok::<_, anyhow::Error>((host, items, result, message, catalog))
         });
         cx.spawn(async move |view, cx| {
             let response = request.await;
             let _ = view.update(cx, |ui, cx| {
                 let current = ui.on_plugin_page() && epoch == ui.plugins.epoch;
                 ui.plugins.busy = false;
-                let result: Result<_> = response.and_then(|(host, items, result, message)| {
-                    if let Some(message) = message {
-                        ui.show(message, cx);
-                    }
-                    ui.plugins.host = Some(host);
-                    ui.plugins.items = items;
-                    result
-                });
+                let result: Result<_> =
+                    response.and_then(|(host, items, result, message, catalog)| {
+                        if current && let Some(catalog) = catalog {
+                            ui.market.clear_media();
+                            ui.plugins.catalog = Some(catalog);
+                            if change_source {
+                                ui.market.open_explore();
+                            }
+                        }
+                        if let Some(message) = message {
+                            ui.show(message, cx);
+                        }
+                        ui.plugins.host = Some(host);
+                        ui.plugins.items = items;
+                        result
+                    });
                 match result {
                     Ok(candidate) => {
+                        if current && installed && ui.page == Page::Marketplace {
+                            ui.market.open_installed();
+                        }
                         ui.plugins.preview = candidate;
                         if !current {
                             ui.plugins.discard_preview(cx);
@@ -206,6 +280,9 @@ impl Workspace {
                         }
                     }
                     Err(error) => {
+                        if current && scan && !change_source {
+                            ui.plugins.catalog = None;
+                        }
                         ui.plugins.error = Some(format!("{error:#}"));
                         if invoking {
                             ui.show(format!("{error:#}"), cx);
@@ -240,12 +317,16 @@ impl Workspace {
         self.plugins.monitor = Some(cx.spawn(async move |view, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
+                let Ok(visible) = view.read_with(cx, |ui, _| ui.page == Page::Marketplace) else {
+                    break;
+                };
                 let service = host.clone();
                 let changed = cx
                     .background_executor()
                     .spawn(async move {
                         let mut host = service.lock().ok()?;
-                        host.poll().then(|| host.items())
+                        let exited = host.poll();
+                        (host.sample(visible) || exited).then(|| host.items())
                     })
                     .await;
                 if let Some(items) = changed {

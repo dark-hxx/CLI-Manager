@@ -1,3 +1,41 @@
+#[test]
+fn declared_screenshot_is_digest_checked_before_decoding() -> Result<()> {
+    let mut m = manifest(Kind::Declarative, "index.json", b"{}");
+    m.meta.screenshot = "preview.png".to_owned();
+    assert!(validate(&m).is_err());
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([9, 8, 7, 255]))
+        .write_to(&mut out, image::ImageFormat::Png)?;
+    let image = out.into_inner();
+    m.files.insert(
+        m.meta.screenshot.clone(),
+        format!("{:x}", Sha256::digest(&image)),
+    );
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("example.fdplug");
+    let raw = serde_json::to_vec(&m)?;
+    archive(
+        &path,
+        &[
+            (MANIFEST, &raw),
+            ("index.json", b"{}"),
+            ("preview.png", &image),
+        ],
+    )?;
+    let bgra = details::screenshot(&m, Some(&path))?;
+    assert_eq!(bgra.get_pixel(0, 0).0, [7, 8, 9, 255]);
+    archive(
+        &path,
+        &[
+            (MANIFEST, &raw),
+            ("index.json", b"{}"),
+            ("preview.png", b"modified"),
+        ],
+    )?;
+    assert!(details::screenshot(&m, Some(&path)).is_err());
+    Ok(())
+}
+
 use super::*;
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::json;
@@ -19,6 +57,7 @@ fn manifest(kind: Kind, entry: &str, bytes: &[u8]) -> Manifest {
         .into(),
         api_version: 1,
         entry: entry.into(),
+        meta: Default::default(),
         contributes: Default::default(),
         permissions: vec![],
         files: BTreeMap::from([(entry.to_string(), format!("{:x}", Sha256::digest(bytes)))]),
@@ -96,6 +135,12 @@ fn reject_manifest_ambiguity_and_unsupported_features() -> Result<()> {
         ("permissions", json!(["readKeys"])),
         ("version", json!("1.2")),
         ("entry", json!("other.json")),
+        ("meta", json!({"repository":"file:///invalid"})),
+        (
+            "meta",
+            json!({"issues":"https://github.com.bad.example/a/b"}),
+        ),
+        ("meta", json!({"minHost":"999.0.0"})),
         ("unknown", json!(true)),
     ] {
         let old = raw[field].take();

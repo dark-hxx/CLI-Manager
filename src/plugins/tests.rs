@@ -19,6 +19,7 @@ fn package(root: &Path, version: &str) -> Result<PathBuf> {
         target: "universal".into(),
         api_version: 1,
         entry: "panel.json".into(),
+        meta: Default::default(),
         contributes: serde_json::from_value(serde_json::json!({
             "commands":[{"id":"toggle","title":"切换模式","action":{"toggle":"active"}}],
             "settings":[{"key":"active","title":"专注模式","default":false}],
@@ -173,6 +174,41 @@ fn upgrade_is_immutable_retains_one_prior_version_and_rolls_back_on_conflict() -
 }
 
 #[test]
+fn rollback_rechecks_retained_files_preserves_settings_and_requires_enable() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut host = Host::load(Store::new(root.path(), None))?;
+    let id = "example.cards";
+    for ver in ["1.0.0", "2.0.0"] {
+        let preview = host.inspect(&package(root.path(), ver)?)?;
+        host.apply(Action::Install, Some(preview), true)?;
+        host.apply(Action::Enable(id.into()), None, true)?;
+        if ver == "1.0.0" {
+            host.apply(
+                Action::Configure(id.into(), "active".into(), true),
+                None,
+                true,
+            )?;
+        }
+    }
+    let file = root
+        .path()
+        .join("plugins/installed/example.cards/1.0.0/panel.json");
+    let old = fs::read(&file)?;
+    fs::write(&file, b"{}")?;
+    let rollback = Action::Rollback(id.into());
+    assert!(host.apply(rollback.clone(), None, true).is_err());
+    assert_eq!(host.items()[0].manifest.version, "2.0.0");
+    fs::write(&file, old)?;
+    assert!(host.apply(rollback.clone(), None, false).is_err());
+    host.apply(rollback.clone(), None, true)?;
+    let item = host.items().remove(0);
+    assert_eq!(item.manifest.version, "1.0.0");
+    assert!(item.values["active"] && !item.enabled && item.previous.is_none());
+    assert!(host.apply(rollback, None, true).is_err());
+    Ok(())
+}
+
+#[test]
 fn registry_rejects_linked_storage_and_registry_files() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let store = Store::new(dir.path(), None);
@@ -194,6 +230,7 @@ fn registry_rejects_linked_storage_and_registry_files() -> Result<()> {
 
 #[test]
 fn signed_package_to_real_child_and_back_across_restarts() -> Result<()> {
+    use anyhow::Context;
     use base64::{Engine, engine::general_purpose::STANDARD};
     use ed25519_dalek::{Signer, SigningKey};
     use std::process::Command;
@@ -233,6 +270,7 @@ fn signed_package_to_real_child_and_back_across_restarts() -> Result<()> {
         target: target.into(),
         api_version: 1,
         entry: entry.clone(),
+        meta: Default::default(),
         contributes: serde_json::from_value(serde_json::json!({
             "commands":[{"id":"greet","title":"Hello","action":"native"}],
             "settings":[{"key":"compact","title":"Compact","default":false}]
@@ -268,10 +306,32 @@ fn signed_package_to_real_child_and_back_across_restarts() -> Result<()> {
     drop(host);
     let mut host = open()?;
     assert_eq!(host.items()[0].status, Status::Ready);
-    host.apply(Action::Start(id.into()), None, true)?;
+    // Swap the payload before its first launch. Truncating a recently executed image
+    // can collide with a Windows image section, even after its process has exited.
+    let binary = dir
+        .join("plugins/installed/example.hello/1.2.3")
+        .join(&entry);
+    let intact = dir.join("intact");
+    fs::rename(&binary, &intact).context("set aside signed executable")?;
+    fs::write(&binary, b"changed").context("stage invalid executable")?;
+    let failure = host
+        .apply(Action::Start(id.into()), None, true)
+        .unwrap_err();
+    assert!(format!("{failure:#}").contains("SHA-256"), "{failure:#}");
+    assert!(matches!(host.items()[0].status, Status::Failed(_)));
+    fs::rename(&binary, dir.join("changed")).context("remove invalid executable")?;
+    fs::rename(&intact, &binary).context("restore original signed image")?;
+    host.apply(Action::Start(id.into()), None, true)
+        .context("retry verified plugin")?;
     assert!(matches!(host.items()[0].status, Status::Running(_)));
     assert!(host.apply(Action::Start(id.into()), None, true).is_err());
     host.apply(Action::Ping(id.into()), None, true)?;
+    assert!(host.items()[0].startup_ms.is_some());
+    assert!(!host.items()[0].log.is_empty());
+    host.apply(Action::Restart(id.into()), None, true)?;
+    host.sample(true);
+    host.sample(false);
+    assert!(host.items()[0].usage.is_none());
     let item = host.items().remove(0);
     let shortcut = item.shortcut(&item.manifest.contributes.commands[0]);
     assert!(
@@ -289,15 +349,10 @@ fn signed_package_to_real_child_and_back_across_restarts() -> Result<()> {
     host.apply(Action::Disable(id.into()), None, true)?;
     assert_eq!(host.items()[0].status, Status::Disabled);
     host.apply(Action::Enable(id.into()), None, true)?;
-    let binary = dir
-        .join("plugins/installed/example.hello/1.2.3")
-        .join(&entry);
-    fs::write(&binary, b"changed")?;
-    assert!(host.apply(Action::Start(id.into()), None, true).is_err());
-    assert!(matches!(host.items()[0].status, Status::Failed(_)));
-    fs::write(&binary, &bytes)?;
-    host.apply(Action::Start(id.into()), None, true)?;
-    host.apply(Action::Uninstall(id.into()), None, true)?;
+    host.apply(Action::Start(id.into()), None, true)
+        .context("restart after disable")?;
+    host.apply(Action::Uninstall(id.into()), None, true)
+        .context("uninstall running plugin")?;
     assert!(!binary.exists());
     assert!(open()?.items().is_empty());
     Ok(())

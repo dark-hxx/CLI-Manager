@@ -11,7 +11,7 @@ use zip::ZipArchive;
 
 // v1 只接受无归档注释的单卷 ZIP32。在 ZIP 库按文件名归并之前读取原始计数，
 // 限制分配并检测带有两个同名清单（或其它同名文件）的歧义归档。
-fn archive(file: File) -> Result<ZipArchive<BufReader<File>>> {
+pub(super) fn archive(file: File) -> Result<ZipArchive<BufReader<File>>> {
     ensure!(
         file.metadata()?.len() >= 42,
         "插件包为空或不完整，请重新选择 .fdplug 文件 / Incomplete plugin package"

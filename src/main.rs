@@ -13,6 +13,7 @@ mod input;
 mod keys;
 mod layout;
 mod legacy_import;
+mod marketplace;
 mod model;
 mod online;
 mod platform;

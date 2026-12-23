@@ -22,7 +22,7 @@ pub(super) struct Record {
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub values: std::collections::BTreeMap<String, bool>,
-    previous: Option<Manifest>,
+    pub previous: Option<Manifest>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,6 +143,58 @@ fn create(path: &Path) -> Result<()> {
         fs::create_dir(path)?;
     }
     directory(path)
+}
+
+// Windows can keep an image section mapped briefly after the process has exited.
+// Only retry OS file-use errors, never integrity failures or registry mutations.
+fn after_exit(mut operation: impl FnMut() -> Result<()>) -> Result<()> {
+    #[cfg(windows)]
+    for delay in [15, 30, 60, 120, 240] {
+        use windows_sys::Win32::Foundation::{
+            ERROR_ACCESS_DENIED, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION,
+            ERROR_USER_MAPPED_FILE,
+        };
+        match operation() {
+            Err(e)
+                if matches!(
+                    e.downcast_ref::<std::io::Error>()
+                        .and_then(std::io::Error::raw_os_error)
+                        .map(|v| v as u32),
+                    Some(
+                        ERROR_ACCESS_DENIED
+                            | ERROR_LOCK_VIOLATION
+                            | ERROR_SHARING_VIOLATION
+                            | ERROR_USER_MAPPED_FILE
+                    )
+                ) =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(delay))
+            }
+            result => return result,
+        }
+    }
+    operation()
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn retirement_retries_mapped_images_but_never_retries_integrity_failures() {
+    let mut calls = 0;
+    after_exit(|| {
+        calls += 1;
+        if calls == 1 {
+            return Err(std::io::Error::from_raw_os_error(1224).into());
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(calls, 2);
+    let err = after_exit(|| {
+        calls += 1;
+        anyhow::bail!("hash mismatch")
+    });
+    assert!(err.is_err());
+    assert_eq!(calls, 3);
 }
 
 impl Store {
@@ -330,6 +382,33 @@ impl Store {
         self.commit(current, next)
     }
 
+    pub fn rollback(&self, current: &mut Registry, id: &str) -> Result<()> {
+        let mut next = current.clone();
+        let record = next
+            .records
+            .iter_mut()
+            .find(|r| r.manifest.id == id)
+            .context("Plugin not installed")?;
+        let previous = record
+            .previous
+            .take()
+            .context("无可回退版本 / No previous version")?;
+        self.checked(&previous)?;
+        let retired = std::mem::replace(&mut record.manifest, previous);
+        record.enabled = false;
+        record.values.retain(|k, _| {
+            record
+                .manifest
+                .contributes
+                .settings
+                .iter()
+                .any(|s| &s.key == k)
+        });
+        self.commit(current, next)?;
+        self.retire(&retired)
+            .context("回退完成，未删除无法核验的文件 / Rolled back; unverified files retained")
+    }
+
     fn retire(&self, m: &Manifest) -> Result<()> {
         let dir = self.version(m);
         if !present(&dir)? {
@@ -337,11 +416,21 @@ impl Store {
         }
         // Never recursively delete a user-supplied directory. Reject unexpected entries,
         // hard links and modified packages; move verified content to a private directory.
-        self.checked(m)?;
         let retired = tempfile::Builder::new()
             .prefix("remove-")
             .tempdir_in(self.subdir("staging")?)?;
-        fs::rename(dir, retired.path().join("package"))?;
+        let staged = retired.path().join("package");
+        after_exit(|| {
+            self.checked(m)?;
+            fs::rename(&dir, &staged).context("无法移入卸载暂存区 / Could not stage removal")
+        })?;
+        after_exit(|| {
+            if present(&staged)? {
+                directory(&staged)?;
+                fs::remove_dir_all(&staged).context("暂存文件仍被占用 / Staged files are busy")?;
+            }
+            Ok(())
+        })?;
         retired.close()?;
         Ok(())
     }

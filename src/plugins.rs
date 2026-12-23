@@ -1,9 +1,11 @@
 //! Local package management. Only explicitly started native plugins get a process.
 //! The workspace writer owns the registry; a read-only instance can only inspect it.
+pub(crate) mod catalog;
 mod contributions;
 pub(crate) use contributions::{Contributions, Shortcut};
 mod host;
 mod package;
+pub(crate) use package::details::{screenshot, storage_size};
 mod panel;
 mod registry;
 mod runtime;
@@ -36,11 +38,79 @@ pub(crate) struct Manifest {
     pub target: String,
     pub entry: String,
     #[serde(default)]
+    pub meta: Metadata,
+    #[serde(default)]
     pub contributes: Contributions,
     #[serde(default)]
     pub permissions: Vec<String>,
     #[serde(deserialize_with = "package::unique_files")]
     pub files: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct Metadata {
+    pub author: String,
+    pub category: String,
+    pub keywords: Vec<String>,
+    pub changelog: String,
+    pub license: String,
+    pub repository: String,
+    pub issues: String,
+    pub min_host: String,
+    pub screenshot: String,
+}
+
+impl Metadata {
+    pub(super) fn validate(&self) -> anyhow::Result<()> {
+        use anyhow::ensure;
+        use contributions::label;
+        let valid_link = |s: &str| {
+            s.is_empty()
+                || (s.starts_with("https://github.com/")
+                    && label(s, 320)
+                    && url::Url::parse(s).is_ok_and(|u| {
+                        u.host_str() == Some("github.com")
+                            && u.path_segments()
+                                .is_some_and(|p| p.filter(|s| !s.is_empty()).count() >= 2)
+                    }))
+        };
+        ensure!(
+            (self.author.is_empty() || label(&self.author, 120))
+                && (self.license.is_empty() || label(&self.license, 96))
+                && self.changelog.len() <= 4096
+                && self
+                    .changelog
+                    .lines()
+                    .all(|s| s.is_empty() || label(s, 4096))
+                && self.keywords.len() <= 16
+                && self.keywords.iter().all(|k| label(k, 64))
+                && matches!(
+                    self.category.as_str(),
+                    "" | "development"
+                        | "productivity"
+                        | "appearance"
+                        | "system"
+                        | "vcs"
+                        | "ai"
+                        | "other"
+                )
+                && valid_link(&self.repository)
+                && valid_link(&self.issues),
+            "插件市场信息无效 / Invalid plugin metadata"
+        );
+        if !self.min_host.is_empty() {
+            let min = semver::Version::parse(&self.min_host)?;
+            ensure!(
+                semver::Version::parse(env!("CARGO_PKG_VERSION"))?
+                    .cmp_precedence(&min)
+                    .is_ge(),
+                "需要主程序 {} 或以上 / Newer host required",
+                min
+            );
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,6 +127,10 @@ pub(crate) struct Item {
     pub enabled: bool,
     pub status: Status,
     pub values: BTreeMap<String, bool>,
+    pub previous: Option<Manifest>,
+    pub startup_ms: Option<u64>,
+    pub log: Vec<String>,
+    pub usage: Option<(u64, Option<f32>)>,
 }
 
 #[derive(Debug, Clone)]
@@ -68,6 +142,8 @@ pub(crate) enum Action {
     Uninstall(String),
     Start(String),
     Stop(String),
+    Restart(String),
+    Rollback(String),
     Ping(String),
     Configure(String, String, bool),
 }

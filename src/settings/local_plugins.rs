@@ -50,6 +50,16 @@ impl Workspace {
             })
             .child(row().flex_1())
             .child(control(
+                p.button("plugins-market", self.t("插件市场", "Marketplace"))
+                    .child(icon("Puzzle", 14., p.accent)),
+                available,
+                cx,
+                |ui, cx| {
+                    ui.market.open_installed();
+                    ui.navigate(crate::workspace::Page::Marketplace, cx);
+                },
+            ))
+            .child(control(
                 p.icon_button("plugins-refresh", REFRESH)
                     .tooltip(p.tip(self.t("刷新插件列表", "Refresh plugins"))),
                 available,
@@ -107,7 +117,7 @@ impl Workspace {
             )
     }
 
-    fn local_plugin_kind(&self, kind: Kind) -> &'static str {
+    pub(crate) fn local_plugin_kind(&self, kind: Kind) -> &'static str {
         match kind {
             Kind::Native => self.t("原生", "Native"),
             Kind::Declarative => self.t("声明式", "Declarative"),
@@ -115,7 +125,7 @@ impl Workspace {
         }
     }
 
-    fn local_plugin_preview(&self, m: &Manifest, p: Theme, cx: &Context<Self>) -> Div {
+    pub(crate) fn local_plugin_preview(&self, m: &Manifest, p: Theme, cx: &Context<Self>) -> Div {
         let previous = self.plugins.items.iter().find(|it| it.manifest.id == m.id);
         let running = previous.is_some_and(|it| matches!(it.status, Status::Running(_)));
         let (label, version) = if let Some(old) = previous {
@@ -237,7 +247,13 @@ impl Workspace {
             .child(confirm)
     }
 
-    fn local_plugin_card(&self, item: &Item, p: Theme, width: f32, cx: &Context<Self>) -> Div {
+    pub(crate) fn local_plugin_card(
+        &self,
+        item: &Item,
+        p: Theme,
+        width: f32,
+        cx: &Context<Self>,
+    ) -> Div {
         let m = &item.manifest;
         let id = &m.id;
         let editable =
@@ -343,6 +359,17 @@ impl Workspace {
                 },
                 |d, reason| d.child(notice(p, "CircleAlert", p.red, reason)),
             )
+            .when_some(item.usage, |d, (bytes, cpu)| {
+                d.child(text(
+                    format!(
+                        "{:.1} MiB  ·  CPU {}",
+                        bytes as f64 / 1048576.,
+                        cpu.map_or_else(|| "…".to_owned(), |v| format!("{v:.1}%"))
+                    ),
+                    12.,
+                    p.muted,
+                ))
+            })
             .when(enabled && !removing, |d| {
                 d.children(m.contributes.settings.iter().map(|setting| {
                     let key = setting.key.clone();
@@ -421,6 +448,15 @@ impl Workspace {
                         };
                         ui.plugin_action(action, cx)
                     },
+                ))
+            })
+            .when(running, |d| {
+                let key = id.clone();
+                d.child(control(
+                    p.button(format!("plugin-restart-{id}"), self.t("重启", "Restart")),
+                    editable,
+                    cx,
+                    move |ui, cx| ui.plugin_action(Action::Restart(key.clone()), cx),
                 ))
             })
             .when(running, |d| {

@@ -910,7 +910,7 @@ impl Render for Workspace {
         };
         let viewport = f32::from(window.viewport_size().width);
         self.prepare_settings(viewport, cx);
-        let p = if self.page == Page::Settings {
+        let p = if matches!(self.page, Page::Settings | Page::Marketplace) {
             p.settings_surface()
         } else {
             p
@@ -933,6 +933,7 @@ impl Render for Workspace {
             Page::Sessions => self
                 .history_workspace(p, widths.terminal, window.viewport_size().height, cx)
                 .into_any_element(),
+            Page::Marketplace => self.marketplace(p, viewport, cx).into_any_element(),
             Page::Settings => self
                 .settings(
                     p,
@@ -1011,15 +1012,18 @@ impl Render for Workspace {
             .when(self.page == Page::Settings, |el| {
                 el.child(self.settings_sidebar(p, cx))
             })
-            .when(self.page != Page::Settings && side > 0., |el| {
-                el.child(
-                    self.sidebar(side, p, cx)
-                        .relative()
-                        .when(side > crate::dock::COMPACT_SIDEBAR, |sidebar| {
-                            sidebar.child(self.divider(true, side, p, cx))
-                        }),
-                )
-            })
+            .when(
+                !matches!(self.page, Page::Settings | Page::Marketplace) && side > 0.,
+                |el| {
+                    el.child(
+                        self.sidebar(side, p, cx)
+                            .relative()
+                            .when(side > crate::dock::COMPACT_SIDEBAR, |sidebar| {
+                                sidebar.child(self.divider(true, side, p, cx))
+                            }),
+                    )
+                },
+            )
             .child(right)
             .when_some(self.message.clone(), |el, msg| {
                 el.child(

@@ -278,6 +278,12 @@ impl Workspace {
             cx.notify();
             return;
         }
+        if self.page == Page::Marketplace {
+            if self.market_key(event, cx) {
+                cx.stop_propagation();
+            }
+            return;
+        }
         if self.quick_target().is_some() {
             if self.quick_template_key(key, cx) {
                 cx.stop_propagation();
@@ -613,7 +619,9 @@ impl EntityInputHandler for Workspace {
         if self.menu.is_some() {
             return;
         }
-        if self.commands.is_some() {
+        if self.page == Page::Marketplace {
+            self.market_insert(text);
+        } else if self.commands.is_some() {
             self.command_insert(text);
         } else if let Some(draft) = &mut self.tree_edit {
             draft.line.insert(text, 80);
