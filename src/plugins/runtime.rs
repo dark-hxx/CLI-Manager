@@ -203,6 +203,23 @@ impl Process {
         Ok(reply.result)
     }
 
+    pub(super) fn invoke(
+        &mut self,
+        command: &str,
+        settings: std::collections::BTreeMap<String, bool>,
+    ) -> Result<String> {
+        let result = self.call(
+            "executeCommand",
+            &json!({"command":command,"settings":settings}),
+            START_TIMEOUT,
+        )?;
+        let text = result
+            .as_str()
+            .filter(|s| super::contributions::label(s, 360))
+            .context("无效的插件响应 / Invalid command response")?;
+        Ok(text.to_owned())
+    }
+
     pub(super) fn ping(&mut self) -> Result<()> {
         let result = self
             .call("ping", &json!({}), PING_TIMEOUT)

@@ -203,11 +203,36 @@ impl Workspace {
                 d.child(notice(p, "ShieldAlert", p.accent, risk))
             })
             .when(m.kind != Kind::Native, |d| {
-                d.child(notice(p, "Info", p.blue, self.t(
-                    "此类插件仅登记资源和启用状态，当前版本不会加载界面扩展或运行程序。",
-                    "This version records the package and its enabled state without loading UI extensions or running code.",
-                )))
+                d.child(notice(
+                    p,
+                    "Info",
+                    p.blue,
+                    self.t(
+                        "声明式扩展仅使用宿主提供的操作，不会启动独立程序。",
+                        "Data-only packages cannot launch a process.",
+                    ),
+                ))
             })
+            .when(
+                !m.contributes.commands.is_empty() || !m.contributes.settings.is_empty(),
+                |d| {
+                    d.child(text(
+                        format!(
+                            "{}: {}  ·  {}: {}  ·  {}: {}  ·  {}: {}",
+                            self.t("命令", "Commands"),
+                            m.contributes.commands.len(),
+                            self.t("菜单", "Menus"),
+                            m.contributes.menus.len(),
+                            self.t("设置", "Settings"),
+                            m.contributes.settings.len(),
+                            self.t("状态栏", "Status bar"),
+                            usize::from(m.contributes.status_bar.is_some())
+                        ),
+                        12.,
+                        p.sub,
+                    ))
+                },
+            )
             .child(hint)
             .child(confirm)
     }
@@ -318,6 +343,43 @@ impl Workspace {
                 },
                 |d, reason| d.child(notice(p, "CircleAlert", p.red, reason)),
             )
+            .when(enabled && !removing, |d| {
+                d.children(m.contributes.settings.iter().map(|setting| {
+                    let key = setting.key.clone();
+                    let value = item.values[&key];
+                    let owner = id.clone();
+                    row()
+                        .gap(px(8.))
+                        .justify_between()
+                        .child(text(&setting.title, 13., p.text).flex_1().min_w_0())
+                        .child(control(
+                            self.switch_view(format!("plugin-setting-{id}-{key}"), value, p),
+                            editable,
+                            cx,
+                            move |ui, cx| {
+                                ui.plugin_action(
+                                    Action::Configure(owner.clone(), key.clone(), !value),
+                                    cx,
+                                );
+                            },
+                        ))
+                }))
+                .when(!m.contributes.commands.is_empty(), |d| {
+                    d.child(row().gap(px(6.)).flex_wrap().children(
+                        m.contributes.commands.iter().map(|command| {
+                            let shortcut = item.shortcut(command);
+                            control(
+                                p.button(format!("plugin-command-{id}-{}", command.id), "")
+                                    .child(icon(COMMAND, 14., p.sub))
+                                    .child(text(&command.title, 12., p.text).truncate()),
+                                editable && item.active(),
+                                cx,
+                                move |ui, cx| ui.invoke_plugin(shortcut.clone(), cx),
+                            )
+                        }),
+                    ))
+                })
+            })
             .child(if removing {
                 self.local_plugin_remove(item, p, cx)
             } else {

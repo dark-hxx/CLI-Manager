@@ -4,7 +4,7 @@ use gpui::{
     UniformListScrollHandle, div, prelude::*, px, rgb, rgba, uniform_list,
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Action {
     New,
     History,
@@ -13,6 +13,7 @@ enum Action {
     Theme,
     Project(u64),
     Template(u64, Key),
+    Plugin(crate::plugins::Shortcut),
 }
 
 struct Item {
@@ -79,7 +80,7 @@ impl Commands {
         };
         let item = &self.items[self.matches[i].0];
         let selected = self.index == i;
-        let action = item.action;
+        let action = item.action.clone();
         col().w_full().h(px(34.)).child(
             row()
                 .id(("command-row", i))
@@ -105,12 +106,12 @@ impl Commands {
                         cx.notify();
                     }
                 }))
-                .on_click(cx.listener(move |ui, _, _, cx| ui.run_command(action, cx))),
+                .on_click(cx.listener(move |ui, _, _, cx| ui.run_command(action.clone(), cx))),
         )
     }
 
     fn selected(&self) -> Option<Action> {
-        Some(self.items[self.matches.get(self.index)?.0].action)
+        Some(self.items[self.matches.get(self.index)?.0].action.clone())
     }
 }
 
@@ -120,6 +121,7 @@ impl Workspace {
         let mut commands = Commands::default();
         let mut push = |action, icon, title: &str, detail: String| {
             let category = match action {
+                Plugin(_) => self.t("插件", "Plugins"),
                 Project(_) => self.t("项目", "Projects"),
                 Template(..) => self.t("命令模板", "Templates"),
                 _ => self.t("操作", "Actions"),
@@ -200,6 +202,14 @@ impl Workspace {
                 );
             }
         }
+        for shortcut in self.plugins.commands_at("palette") {
+            push(
+                Plugin(shortcut.clone()),
+                LAYERS,
+                &shortcut.title,
+                shortcut.plugin,
+            );
+        }
         commands.filter();
         self.commands = Some(commands);
         cx.notify();
@@ -219,6 +229,7 @@ impl Workspace {
         self.preedit.clear();
         cx.notify();
         match action {
+            Action::Plugin(shortcut) => self.invoke_plugin(shortcut, cx),
             Action::New => self.new_shell(cx),
             Action::History => self.open_sessions(None, cx),
             Action::Split(id, vertical) if self.active() == Some(id) => {

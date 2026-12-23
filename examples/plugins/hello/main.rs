@@ -46,6 +46,13 @@ pub fn main() -> io::Result<()> {
                 initialized = true;
                 format!(r#"{{"apiVersion":1,"id":"example.hello","version":"{version}"}}"#)
             }
+            "executeCommand" if initialized && params.contains(r#""command":"greet""#) => {
+                if params.contains(r#""compact":true"#) {
+                    r#""Hello!""#.to_string()
+                } else {
+                    r#""Hello from the native plugin process!""#.to_string()
+                }
+            }
             "ping" if initialized => r#""pong""#.to_string(),
             "shutdown" if initialized => "null".to_string(),
             _ => return Ok(()),

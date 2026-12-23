@@ -1,4 +1,5 @@
 use super::*;
+use crate::plugins::Shortcut;
 use crate::style::{CODE, COPY, FILE, PASTE, PEN, TRASH};
 use gpui::{Keystroke, Pixels, Point, ScrollHandle, Size, anchored, deferred, div};
 
@@ -30,8 +31,14 @@ pub(crate) struct FileMenu {
     scroll: ScrollHandle,
 }
 
+#[derive(Clone, PartialEq)]
+enum MenuAction {
+    Builtin(Command),
+    Plugin(Shortcut),
+}
+
 struct Item {
-    command: Command,
+    action: MenuAction,
     label: String,
     glyph: &'static str,
     separator: bool,
@@ -115,7 +122,7 @@ impl Workspace {
         let mut items = Vec::new();
         let mut add = |command, label: String, glyph, separator, enabled| {
             items.push(Item {
-                command,
+                action: MenuAction::Builtin(command),
                 label,
                 glyph,
                 separator,
@@ -247,11 +254,27 @@ impl Workspace {
                 true,
             );
         }
+        for (i, shortcut) in self
+            .plugins
+            .commands_at("file.context")
+            .into_iter()
+            .enumerate()
+        {
+            items.push(Item {
+                label: shortcut.title.clone(),
+                action: MenuAction::Plugin(shortcut),
+                glyph: "Puzzle",
+                separator: i == 0,
+                enabled: self.workspace_writable()
+                    && !self.plugins.busy
+                    && self.plugins.preview.is_none(),
+            });
+        }
         items
     }
 
-    fn file_menu_action(&mut self, cmd: Command, cx: &mut Context<Self>) {
-        if cmd == Command::Formats {
+    fn file_menu_action(&mut self, action: MenuAction, cx: &mut Context<Self>) {
+        if action == MenuAction::Builtin(Command::Formats) {
             if let Some(m) = self.menu.as_mut().and_then(|m| m.files.as_mut()) {
                 m.formats = true;
                 m.cursor = Some(0);
@@ -259,7 +282,18 @@ impl Workspace {
             }
             cx.notify();
         } else if let Some(menu) = self.menu.take().and_then(|m| m.files) {
-            self.run_file_command(menu, cmd, cx);
+            match action {
+                MenuAction::Builtin(cmd) => self.run_file_command(menu, cmd, cx),
+                MenuAction::Plugin(shortcut) => {
+                    if !menu.formats
+                        && menu.target.current(self)
+                        && !self.files.writing
+                        && self.plugins.commands_at("file.context").contains(&shortcut)
+                    {
+                        self.invoke_plugin(shortcut, cx);
+                    }
+                }
+            }
             cx.notify();
         }
     }
@@ -282,9 +316,9 @@ impl Workspace {
             "enter" | "right" => {
                 if let Some(item) = current
                     && item.enabled
-                    && (key == "enter" || item.command == Command::Formats)
+                    && (key == "enter" || item.action == MenuAction::Builtin(Command::Formats))
                 {
-                    self.file_menu_action(item.command, cx);
+                    self.file_menu_action(item.action.clone(), cx);
                 }
             }
             "up" | "down" => {
@@ -312,10 +346,16 @@ impl Workspace {
         viewport: Size<Pixels>,
         cx: &Context<Self>,
     ) -> gpui::AnyElement {
+        let items = self.file_items(menu);
         let list = p
             .floating_menu("file-context")
             .w(px(
-                if matches!(self.lang(), crate::model::Language::Chinese) {
+                if items
+                    .iter()
+                    .any(|i| matches!(i.action, MenuAction::Plugin(_)))
+                {
+                    238.
+                } else if matches!(self.lang(), crate::model::Language::Chinese) {
                     168.
                 } else {
                     218.
@@ -330,68 +370,68 @@ impl Workspace {
                     cx.notify();
                 }
             }))
-            .children(
-                self.file_items(menu)
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, item)| {
-                        let cmd = item.command;
-                        let danger = cmd == Command::Trash;
-                        let ink = if danger { p.red } else { p.sub };
-                        col()
-                            .flex_none()
-                            .when(item.separator, |r| {
-                                r.child(
-                                    div().mx(px(6.)).my(px(3.)).h(px(1.)).bg(p.menu_separator()),
-                                )
+            .children(items.into_iter().enumerate().map(|(i, item)| {
+                let action = item.action;
+                let danger = action == MenuAction::Builtin(Command::Trash);
+                let formats = action == MenuAction::Builtin(Command::Formats);
+                let plugin = match &action {
+                    MenuAction::Plugin(s) => Some((
+                        s.name.clone(),
+                        format!("{} · {}\n{}", s.name, s.plugin, s.title),
+                    )),
+                    _ => None,
+                };
+                let ink = if danger { p.red } else { p.sub };
+                col()
+                    .flex_none()
+                    .when(item.separator, |r| {
+                        r.child(div().mx(px(6.)).my(px(3.)).h(px(1.)).bg(p.menu_separator()))
+                    })
+                    .child(
+                        row()
+                            .id(("file-command", i))
+                            .h(px(26.))
+                            .rounded(px(6.))
+                            .px(px(8.))
+                            .gap(px(8.))
+                            .text_color(rgb(ink))
+                            .when(!item.enabled, |r| r.opacity(0.43))
+                            .when(menu.cursor == Some(i), |r| {
+                                r.bg(rgb(p.active)).text_color(rgb(if danger {
+                                    p.red
+                                } else {
+                                    p.text
+                                }))
                             })
-                            .child(
-                                row()
-                                    .id(("file-command", i))
-                                    .h(px(26.))
-                                    .rounded(px(6.))
-                                    .px(px(8.))
-                                    .gap(px(8.))
-                                    .text_color(rgb(ink))
-                                    .when(!item.enabled, |r| r.opacity(0.43))
-                                    .when(menu.cursor == Some(i), |r| {
-                                        r.bg(rgb(p.active)).text_color(rgb(if danger {
+                            .when(item.enabled, |r| {
+                                r.cursor_pointer()
+                                    .hover(move |r| {
+                                        r.bg(rgb(p.hover)).text_color(rgb(if danger {
                                             p.red
                                         } else {
                                             p.text
                                         }))
                                     })
-                                    .when(item.enabled, |r| {
-                                        r.cursor_pointer()
-                                            .hover(move |r| {
-                                                r.bg(rgb(p.hover)).text_color(rgb(if danger {
-                                                    p.red
-                                                } else {
-                                                    p.text
-                                                }))
-                                            })
-                                            .on_click(cx.listener(move |ui, _, _, cx| {
-                                                ui.file_menu_action(cmd, cx)
-                                            }))
-                                    })
-                                    .child(
-                                        icon(item.glyph, 14., ink)
-                                            .when(!danger, |g| g.opacity(0.75)),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(gpui::rems(12. / 16.))
-                                            .line_height(gpui::rems(1.))
-                                            .flex_1()
-                                            .truncate()
-                                            .child(item.label),
-                                    )
-                                    .when(cmd == Command::Formats, |r| {
-                                        r.child(icon(CHEVRON, 12., p.sub))
-                                    }),
+                                    .on_click(cx.listener(move |ui, _, _, cx| {
+                                        ui.file_menu_action(action.clone(), cx)
+                                    }))
+                            })
+                            .child(icon(item.glyph, 14., ink).when(!danger, |g| g.opacity(0.75)))
+                            .child(
+                                div()
+                                    .text_size(gpui::rems(12. / 16.))
+                                    .line_height(gpui::rems(1.))
+                                    .flex_1()
+                                    .truncate()
+                                    .child(item.label),
                             )
-                    }),
-            );
+                            .when_some(plugin, |r, (name, tip)| {
+                                r.tooltip(p.tip(tip))
+                                    .child(text(name, 11., p.muted).max_w(px(74.)).truncate())
+                            })
+                            .when(formats, |r| r.child(icon(CHEVRON, 12., p.sub))),
+                    )
+            }));
         deferred(
             anchored()
                 .position(at)

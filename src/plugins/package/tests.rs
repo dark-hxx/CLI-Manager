@@ -19,6 +19,7 @@ fn manifest(kind: Kind, entry: &str, bytes: &[u8]) -> Manifest {
         .into(),
         api_version: 1,
         entry: entry.into(),
+        contributes: Default::default(),
         permissions: vec![],
         files: BTreeMap::from([(entry.to_string(), format!("{:x}", Sha256::digest(bytes)))]),
     }

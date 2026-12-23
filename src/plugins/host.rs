@@ -1,5 +1,6 @@
 use super::{
-    Action, Item, Kind, Status,
+    Action, Item, Kind, Shortcut, Status,
+    contributions::Operation,
     registry::{Preview, Registry, Store},
     runtime::Process,
 };
@@ -61,6 +62,7 @@ impl Host {
                 Item {
                     manifest: record.manifest.clone(),
                     enabled: record.enabled,
+                    values: record.settings(),
                     status,
                 }
             })
@@ -114,6 +116,58 @@ impl Host {
         self.failures.remove(id);
         Ok(())
     }
+    pub fn invoke(&mut self, shortcut: Shortcut, writable: bool) -> Result<String> {
+        ensure!(writable, "工作区只读 / Read-only workspace");
+        self.poll();
+        let id = &shortcut.plugin;
+        let record = self.registry.find(id)?;
+        ensure!(
+            record.enabled
+                && record.manifest.version == shortcut.version
+                && !self.failures.contains_key(id)
+                && (record.manifest.kind != Kind::Native || self.running.contains_key(id)),
+            "插件不可用 / Plugin unavailable"
+        );
+        let command = record
+            .manifest
+            .contributes
+            .commands
+            .iter()
+            .find(|c| c.id == shortcut.command)
+            .context("命令已失效 / Command unavailable")?;
+        ensure!(
+            self.store.load()? == self.registry,
+            "请先刷新插件 / Refresh plugins first"
+        );
+        let settings = record.settings();
+        let name = record.manifest.name.clone();
+        let text = match &command.action {
+            Operation::Notify(text) => text.clone(),
+            Operation::Toggle(k) => {
+                let value = !settings[k];
+                let title = command.title.clone();
+                let key = k.clone();
+                self.store.configure(&mut self.registry, id, &key, value)?;
+                format!("{title} · {}", if value { "ON" } else { "OFF" })
+            }
+            Operation::Native => {
+                let process = self
+                    .running
+                    .get_mut(id)
+                    .context("请先启动 / Start plugin first")?;
+                match process.invoke(&command.id, settings) {
+                    Ok(text) => text,
+                    Err(e) => {
+                        self.running.remove(id);
+                        self.failures.insert(id.clone(), format!("{e:#}"));
+                        return Err(e);
+                    }
+                }
+            }
+        };
+        Ok(format!("[{name}] {text}"))
+    }
+
     pub fn apply(
         &mut self,
         action: Action,
@@ -147,6 +201,9 @@ impl Host {
                 );
                 self.store.install(&mut self.registry, candidate)?;
                 self.failures.remove(&id);
+            }
+            Action::Configure(id, key, value) => {
+                self.store.configure(&mut self.registry, &id, &key, value)?
             }
             Action::Enable(id) => {
                 self.store.enable(&mut self.registry, &id, true)?;

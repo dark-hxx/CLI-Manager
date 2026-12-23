@@ -16,6 +16,7 @@ type SharedHost = Arc<Mutex<Host>>;
 #[derive(Default)]
 pub(crate) struct Panel {
     pub items: Vec<Item>,
+    pub status_scroll: gpui::ScrollHandle,
     pub preview: Option<Preview>,
     pub busy: bool,
     pub error: Option<String>,
@@ -28,6 +29,7 @@ pub(crate) struct Panel {
 enum Job {
     Inspect(PathBuf),
     Apply(Action),
+    Invoke(super::Shortcut),
 }
 
 impl Panel {
@@ -102,6 +104,17 @@ impl Workspace {
         .detach();
     }
 
+    pub(crate) fn invoke_plugin(&mut self, shortcut: super::Shortcut, cx: &mut Context<Self>) {
+        if self.plugins.busy || self.plugins.preview.is_some() {
+            self.show(
+                self.t("请先完成插件操作", "Finish the current plugin action first"),
+                cx,
+            );
+            return;
+        }
+        self.run_plugin_job(Job::Invoke(shortcut), cx);
+    }
+
     pub(crate) fn plugin_action(&mut self, action: Action, cx: &mut Context<Self>) {
         if let Action::Uninstall(id) = &action
             && self.plugins.confirm.as_ref() != Some(id)
@@ -121,6 +134,7 @@ impl Workspace {
         if !matches!(job, Job::Apply(Action::Refresh)) && !self.provider_writable(cx) {
             return;
         }
+        let invoking = matches!(job, Job::Invoke(_));
         let success = match &job {
             Job::Apply(Action::Install) => Some(self.t(
                 "插件已安装，需手动启用",
@@ -152,7 +166,12 @@ impl Workspace {
             let mut service = host
                 .lock()
                 .map_err(|_| anyhow::anyhow!("插件服务不可用 / Plugin service unavailable"))?;
+            let mut message = None;
             let result = match job {
+                Job::Invoke(shortcut) => service.invoke(shortcut, writable).map(|text| {
+                    message = Some(text);
+                    None
+                }),
                 Job::Inspect(path) => {
                     ensure!(writable, "工作区只读 / Read-only workspace");
                     service.inspect(&path).map(Some)
@@ -161,14 +180,17 @@ impl Workspace {
             };
             let items = service.items();
             drop(service);
-            Ok::<_, anyhow::Error>((host, items, result))
+            Ok::<_, anyhow::Error>((host, items, result, message))
         });
         cx.spawn(async move |view, cx| {
             let response = request.await;
             let _ = view.update(cx, |ui, cx| {
                 let current = ui.on_plugin_page() && epoch == ui.plugins.epoch;
                 ui.plugins.busy = false;
-                let result: Result<_> = response.and_then(|(host, items, result)| {
+                let result: Result<_> = response.and_then(|(host, items, result, message)| {
+                    if let Some(message) = message {
+                        ui.show(message, cx);
+                    }
                     ui.plugins.host = Some(host);
                     ui.plugins.items = items;
                     result
@@ -185,7 +207,9 @@ impl Workspace {
                     }
                     Err(error) => {
                         ui.plugins.error = Some(format!("{error:#}"));
-                        if !current {
+                        if invoking {
+                            ui.show(format!("{error:#}"), cx);
+                        } else if !current {
                             ui.show(
                                 ui.t("本地插件操作失败", "Local plugin operation failed"),
                                 cx,

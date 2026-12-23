@@ -20,6 +20,8 @@ const MAX_REGISTRY: u64 = 8 * 1024 * 1024;
 pub(super) struct Record {
     pub manifest: Manifest,
     pub enabled: bool,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub values: std::collections::BTreeMap<String, bool>,
     previous: Option<Manifest>,
 }
 
@@ -28,6 +30,22 @@ pub(super) struct Record {
 pub(super) struct Registry {
     schema: u32,
     pub records: Vec<Record>,
+}
+
+impl Record {
+    pub fn settings(&self) -> std::collections::BTreeMap<String, bool> {
+        self.manifest
+            .contributes
+            .settings
+            .iter()
+            .map(|s| {
+                (
+                    s.key.clone(),
+                    self.values.get(&s.key).copied().unwrap_or(s.default),
+                )
+            })
+            .collect()
+    }
 }
 
 impl Default for Registry {
@@ -55,6 +73,14 @@ impl Registry {
         for record in &self.records {
             let current = &record.manifest;
             package::validate(current)?;
+            ensure!(
+                record.values.keys().all(|key| current
+                    .contributes
+                    .settings
+                    .iter()
+                    .any(|s| &s.key == key)),
+                "无效的设置键 / Unknown setting"
+            );
             ensure!(ids.insert(&current.id), "插件注册表存在重复 ID");
             if let Some(old) = &record.previous {
                 package::validate(old)?;
@@ -219,6 +245,7 @@ impl Store {
         let mut record = Record {
             manifest,
             enabled: false,
+            values: Default::default(),
             previous: None,
         };
         let mut retired = None;
@@ -229,6 +256,15 @@ impl Store {
         {
             let old = next.records.remove(index);
             upgrade(&old.manifest, &record.manifest)?;
+            record.values = old.values;
+            record.values.retain(|k, _| {
+                record
+                    .manifest
+                    .contributes
+                    .settings
+                    .iter()
+                    .any(|s| &s.key == k)
+            });
             retired = old.previous;
             record.previous = Some(old.manifest);
         }
@@ -270,6 +306,27 @@ impl Store {
             self.checked(&record.manifest)?;
         }
         record.enabled = enabled;
+        self.commit(current, next)
+    }
+
+    pub fn configure(
+        &self,
+        current: &mut Registry,
+        id: &str,
+        key: &str,
+        value: bool,
+    ) -> Result<()> {
+        let mut next = current.clone();
+        let r = next
+            .records
+            .iter_mut()
+            .find(|r| r.manifest.id == id)
+            .context("Plugin not installed")?;
+        ensure!(
+            r.enabled && r.manifest.contributes.settings.iter().any(|s| s.key == key),
+            "设置不可用 / Setting unavailable"
+        );
+        r.values.insert(key.into(), value);
         self.commit(current, next)
     }
 

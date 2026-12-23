@@ -136,6 +136,7 @@ fn expected(m: &Manifest, signed: bool) -> Result<HashSet<&str>> {
 
 pub(super) fn validate(m: &Manifest) -> Result<()> {
     validate_id(&m.id)?;
+    m.contributes.validate(m.kind)?;
     ensure!(
         !m.name.trim().is_empty()
             && m.name.len() <= 192

@@ -1,5 +1,7 @@
 //! Local package management. Only explicitly started native plugins get a process.
 //! The workspace writer owns the registry; a read-only instance can only inspect it.
+mod contributions;
+pub(crate) use contributions::{Contributions, Shortcut};
 mod host;
 mod package;
 mod panel;
@@ -34,6 +36,8 @@ pub(crate) struct Manifest {
     pub target: String,
     pub entry: String,
     #[serde(default)]
+    pub contributes: Contributions,
+    #[serde(default)]
     pub permissions: Vec<String>,
     #[serde(deserialize_with = "package::unique_files")]
     pub files: BTreeMap<String, String>,
@@ -52,6 +56,7 @@ pub(crate) struct Item {
     pub manifest: Manifest,
     pub enabled: bool,
     pub status: Status,
+    pub values: BTreeMap<String, bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -64,4 +69,5 @@ pub(crate) enum Action {
     Start(String),
     Stop(String),
     Ping(String),
+    Configure(String, String, bool),
 }

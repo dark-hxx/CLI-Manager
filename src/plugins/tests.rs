@@ -19,6 +19,12 @@ fn package(root: &Path, version: &str) -> Result<PathBuf> {
         target: "universal".into(),
         api_version: 1,
         entry: "panel.json".into(),
+        contributes: serde_json::from_value(serde_json::json!({
+            "commands":[{"id":"toggle","title":"切换模式","action":{"toggle":"active"}}],
+            "settings":[{"key":"active","title":"专注模式","default":false}],
+            "menus":[{"location":"terminal.context","command":"toggle"},{"location":"file.context","command":"toggle"}],
+            "statusBar":{"text":"专注","offText":"休息","setting":"active","command":"toggle"}
+        }))?,
         permissions: vec![],
         files: [(
             "panel.json".to_owned(),
@@ -35,6 +41,53 @@ fn package(root: &Path, version: &str) -> Result<PathBuf> {
     zip.write_all(data)?;
     zip.finish()?;
     Ok(path)
+}
+
+#[test]
+fn registration_is_scoped_persistent_and_revocable() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let open = || Host::load(Store::new(root.path(), None));
+    let mut host = open()?;
+    let id = "example.cards";
+    let preview = host.inspect(&package(root.path(), "1.0.0")?)?;
+    host.apply(Action::Install, Some(preview), true)?;
+    let mut panel = super::Panel::default();
+    panel.items = host.items();
+    assert!(panel.commands_at("palette").is_empty());
+    host.apply(Action::Enable(id.into()), None, true)?;
+    panel.items = host.items();
+    let action = panel.commands_at("palette").remove(0);
+    assert_eq!(
+        panel.commands_at("file.context"),
+        std::slice::from_ref(&action)
+    );
+    assert_eq!(
+        panel.commands_at("terminal.context"),
+        std::slice::from_ref(&action)
+    );
+    assert_eq!(panel.commands_at("statusBar")[0].title, "休息");
+    assert!(host.invoke(action.clone(), false).is_err());
+    assert!(host.invoke(action.clone(), true)?.ends_with("ON"));
+    let mut host = open()?;
+    panel.items = host.items();
+    assert_eq!(panel.commands_at("statusBar")[0].title, "专注");
+    assert!(
+        host.apply(
+            Action::Configure(id.into(), "other".into(), true),
+            None,
+            true
+        )
+        .is_err()
+    );
+    let mut c = panel.items[0].manifest.contributes.clone();
+    c.commands.clear();
+    assert!(c.validate(Kind::Declarative).is_err());
+    host.apply(Action::Disable(id.into()), None, true)?;
+    assert!(host.invoke(action, true).is_err());
+    panel.items = host.items();
+    assert!(panel.commands_at("statusBar").is_empty());
+    assert!(panel.commands_at("terminal.context").is_empty());
+    Ok(())
 }
 
 #[test]
@@ -180,6 +233,10 @@ fn signed_package_to_real_child_and_back_across_restarts() -> Result<()> {
         target: target.into(),
         api_version: 1,
         entry: entry.clone(),
+        contributes: serde_json::from_value(serde_json::json!({
+            "commands":[{"id":"greet","title":"Hello","action":"native"}],
+            "settings":[{"key":"compact","title":"Compact","default":false}]
+        }))?,
         permissions: vec![],
         files: [(entry.clone(), format!("{:x}", Sha256::digest(&bytes)))].into(),
     };
@@ -215,6 +272,18 @@ fn signed_package_to_real_child_and_back_across_restarts() -> Result<()> {
     assert!(matches!(host.items()[0].status, Status::Running(_)));
     assert!(host.apply(Action::Start(id.into()), None, true).is_err());
     host.apply(Action::Ping(id.into()), None, true)?;
+    let item = host.items().remove(0);
+    let shortcut = item.shortcut(&item.manifest.contributes.commands[0]);
+    assert!(
+        host.invoke(shortcut.clone(), true)?
+            .contains("native plugin process")
+    );
+    host.apply(
+        Action::Configure(id.into(), "compact".into(), true),
+        None,
+        true,
+    )?;
+    assert_eq!(host.invoke(shortcut, true)?, "[Hello] Hello!");
     host.apply(Action::Stop(id.into()), None, true)?;
     host.apply(Action::Start(id.into()), None, true)?;
     host.apply(Action::Disable(id.into()), None, true)?;

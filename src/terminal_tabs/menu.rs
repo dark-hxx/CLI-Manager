@@ -36,7 +36,7 @@ enum Origin {
     Terminal,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 enum Action {
     Select(u64),
     Close,
@@ -64,6 +64,7 @@ enum Action {
     Empty,
     Existing(u64),
     Project(u64),
+    Plugin(crate::plugins::Shortcut),
     Back,
 }
 
@@ -436,6 +437,18 @@ impl Workspace {
         if let Some(label) = self.agent_action_label(tab.id) {
             entries.push(Entry::new(Agents, label, BRANCH));
         }
+        for (i, shortcut) in self
+            .plugins
+            .commands_at("terminal.context")
+            .into_iter()
+            .enumerate()
+        {
+            let label = shortcut.title.clone();
+            let entry = Entry::new(Plugin(shortcut), label, "Puzzle").enabled(
+                self.workspace_writable() && !self.plugins.busy && self.plugins.preview.is_none(),
+            );
+            entries.push(if i == 0 { entry.group() } else { entry });
+        }
         entries
     }
 
@@ -490,6 +503,14 @@ impl Workspace {
             .children(entries.into_iter().enumerate().map(|(i, entry)| {
                 let action = entry.action;
                 let danger = !content && action == Action::Close;
+                let split = matches!(action, Action::Split(_));
+                let plugin = match &action {
+                    Action::Plugin(s) => Some((
+                        s.name.clone(),
+                        format!("{} · {}\n{}", s.name, s.plugin, s.title),
+                    )),
+                    _ => None,
+                };
                 let ink = if danger { p.red } else { p.sub };
                 col()
                     .flex_none()
@@ -522,7 +543,7 @@ impl Workspace {
                                         }))
                                     })
                                     .on_click(cx.listener(move |ui, _, _, cx| {
-                                        ui.run_tab_action(action, cx)
+                                        ui.run_tab_action(action.clone(), cx)
                                     }))
                             })
                             .when(!entry.glyph.is_empty(), |el| {
@@ -538,9 +559,11 @@ impl Workspace {
                                     .truncate()
                                     .child(entry.label),
                             )
-                            .when(matches!(action, Action::Split(_)), |el| {
-                                el.child(icon(CHEVRON, 12., p.muted))
-                            }),
+                            .when_some(plugin, |el, (name, tip)| {
+                                el.tooltip(p.tip(tip))
+                                    .child(text(name, 11., p.muted).max_w(px(74.)).truncate())
+                            })
+                            .when(split, |el| el.child(icon(CHEVRON, 12., p.muted))),
                     )
             }));
         let anchor = if menu.list && menu.origin == Origin::Workspan {
@@ -588,7 +611,7 @@ impl Workspace {
                     && entry.enabled
                     && (key == "enter" || matches!(entry.action, Action::Split(_)))
                 {
-                    self.run_tab_action(entry.action, cx);
+                    self.run_tab_action(entry.action.clone(), cx);
                 }
             }
             "up" | "down" => {
@@ -658,6 +681,7 @@ impl Workspace {
         let host = tab.ssh.clone();
         let run_startup = tab.run_startup;
         match action {
+            Plugin(shortcut) => self.invoke_plugin(shortcut, cx),
             Select(target) => {
                 if self.tab(target).is_some_and(|tab| !tab.parked) {
                     self.select_tab(target, cx);

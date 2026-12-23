@@ -15,9 +15,10 @@ def encode(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
-def build(output, native):
+def build(output, native, focus=False, version="1.0.0"):
     output.mkdir(parents=True, exist_ok=True)
     key = None
+    contributes = {}
     if native:
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
         from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
@@ -36,6 +37,22 @@ def build(output, native):
         kind, plugin, entry = "native", "hello", f"bin/{name}"
         key = Ed25519PrivateKey.generate()
         description = "Local JSON-RPC example: initialize, ping, shutdown."
+        contributes = {
+            "commands": [{"id": "greet", "title": "Hello", "action": "native"}],
+            "settings": [{"key": "compact", "title": "简短问候 / Compact greeting", "default": False}],
+            "menus": [{"location": "terminal.context", "command": "greet"}],
+            "statusBar": {"text": "Hello", "command": "greet"},
+        }
+    elif focus:
+        kind, plugin, target, entry = "declarative", "focus", "universal", "focus.json"
+        data = encode({"version": version})
+        description = "切换专注状态标记 · Toggle a persistent focus indicator."
+        contributes = {
+            "commands": [{"id": "switch", "title": "切换专注 / Toggle focus", "action": {"toggle": "focus"}}],
+            "settings": [{"key": "focus", "title": "专注中 / Focused", "default": False}],
+            "menus": [{"location": loc, "command": "switch"} for loc in ("terminal.context", "file.context")],
+            "statusBar": {"text": "专注 · Focus", "offText": "休息 · Break", "setting": "focus", "command": "switch"},
+        }
     else:
         kind, plugin, target, entry = "resource", "colors", "universal", "colors.json"
         data = encode({"accent": "#52D3BE"})
@@ -43,7 +60,7 @@ def build(output, native):
 
     manifest = encode({
         "id": f"example.{plugin}", "name": f"Example · {plugin.title()}",
-        "version": "1.0.0", "apiVersion": 1, "type": kind, "target": target,
+        "version": version, "contributes": contributes, "apiVersion": 1, "type": kind, "target": target,
         "description": description, "entry": entry, "permissions": [],
         "files": {entry: hashlib.sha256(data).hexdigest()},
     })
@@ -62,6 +79,8 @@ def build(output, native):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="directory for the new .fdplug")
-    parser.add_argument("--native", action="store_true", help="build the native demo and print its one-use public key")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--focus", action="store_true", help="build a declarative status indicator")
+    group.add_argument("--native", action="store_true", help="build the native demo and print its one-use public key")
     args = parser.parse_args()
-    build(args.output, args.native)
+    build(args.output, args.native, args.focus)

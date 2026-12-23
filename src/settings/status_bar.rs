@@ -268,7 +268,12 @@ impl Workspace {
     pub(crate) fn bar_height(&self) -> f32 {
         if self.page == Page::Desk
             && self.prefs.appearance.info_enabled
-            && self.prefs.appearance.info_items().next().is_some()
+            && (self.prefs.appearance.info_items().next().is_some()
+                || self
+                    .plugins
+                    .items
+                    .iter()
+                    .any(|item| item.active() && item.manifest.contributes.status_bar.is_some()))
         {
             HEIGHT
         } else {
@@ -673,18 +678,85 @@ impl Workspace {
         Some(entry)
     }
 
+    fn plugin_status_item(
+        &self,
+        shortcut: crate::plugins::Shortcut,
+        limit: f32,
+        colors: BarColors,
+        p: Theme,
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let enabled =
+            self.workspace_writable() && !self.plugins.busy && self.plugins.preview.is_none();
+        row()
+            .id(format!("plugin-status-{}", shortcut.plugin))
+            .flex_none()
+            .h(px(20.))
+            .max_w(px(limit))
+            .px(px(4.))
+            .gap(px(5.))
+            .rounded(px(4.))
+            .tooltip(p.tip(format!(
+                "{} · {}\n{}",
+                shortcut.name, shortcut.plugin, shortcut.title
+            )))
+            .child(p.status(symbols::PUZZLE, 13., colors.accent))
+            .child(
+                text(&shortcut.title, 11.5, colors.value)
+                    .min_w_0()
+                    .truncate(),
+            )
+            .when(!enabled, |e| e.opacity(0.55))
+            .when(enabled, |e| {
+                e.cursor_pointer()
+                    .hover(move |s| s.bg(rgba(colors.foreground << 8 | 0x14)))
+                    .on_click(cx.listener(move |ui, _, _, cx| {
+                        ui.invoke_plugin(shortcut.clone(), cx);
+                    }))
+            })
+    }
+
     pub(crate) fn info_bar(&self, width: f32, p: Theme, cx: &Context<Self>) -> Div {
         let palette = self.prefs.appearance.terminal_palette(self.prefs.light);
         let background = palette.background;
         let colors = BarColors::new(background, palette.foreground);
         let order = &self.prefs.appearance;
         let compact = width < 755.;
+        let shortcuts = self.plugins.commands_at("statusBar");
+        let has_plugins = !shortcuts.is_empty();
         let mut left = row()
             .flex_1()
             .min_w_0()
             .h_full()
             .overflow_hidden()
             .gap(px(if compact { 8. } else { 18. }))
+            .when(has_plugins, |el| {
+                let limit = (width * 0.24).clamp(56., 300.);
+                el.child(
+                    row()
+                        .id("plugin-status-strip")
+                        .flex_none()
+                        .max_w(px(limit))
+                        .h_full()
+                        .gap(px(5.))
+                        .track_scroll(&self.plugins.status_scroll)
+                        .overflow_x_scroll()
+                        .on_scroll(cx.listener(|ui, e: &gpui::ScrollEvent, _, cx| {
+                            let delta = e.delta.pixel_delta(px(28.));
+                            if delta.y.abs() > delta.x.abs() {
+                                let scroll = &ui.plugins.status_scroll;
+                                scroll.set_offset(gpui::point(scroll.offset().x + delta.y, px(0.)));
+                                cx.stop_propagation();
+                                cx.notify();
+                            }
+                        }))
+                        .children(
+                            shortcuts.into_iter().map(|s| {
+                                self.plugin_status_item(s, limit.min(154.), colors, p, cx)
+                            }),
+                        ),
+                )
+            })
             .children(
                 order
                     .info_items()
@@ -716,7 +788,9 @@ impl Workspace {
             );
         }
         // Keep the token count visible even at minimum width with a wide project tree.
-        let max_metrics = if width < 485. {
+        let max_metrics = if has_plugins && width < 557. {
+            ((width - 178.).max(0.) / 76.).floor() as usize
+        } else if width < 485. {
             5
         } else if width < 557. {
             6
