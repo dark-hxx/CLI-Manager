@@ -215,6 +215,7 @@ pub(crate) enum Open {
 }
 
 pub struct Workspace {
+    pub(crate) plugins: crate::plugins::Panel,
     pub(crate) saving_tabs: bool,
     reopening: Option<reopen::Snapshot>,
     recovery_checked: bool,
@@ -307,6 +308,7 @@ impl Workspace {
         };
         prefs.session_sources.adopt_defaults();
         let mut ui = Self {
+            plugins: Default::default(),
             saving_tabs: false,
             reopening: None,
             recovery_checked: false,
@@ -500,6 +502,16 @@ impl Workspace {
         self.tabs.iter().find(|t| t.id == id)
     }
     pub(crate) fn allow_window_close(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.plugins.busy {
+            self.show(
+                self.t(
+                    "请等待本地插件操作结束再退出",
+                    "Wait for the plugin operation before quitting",
+                ),
+                cx,
+            );
+            return false;
+        }
         if self.restoring
             || self.history_writing()
             || self.agents.setup_busy

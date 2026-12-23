@@ -16,6 +16,7 @@ mod legacy_import;
 mod model;
 mod online;
 mod platform;
+mod plugins;
 mod pricing;
 mod projects;
 mod provider;

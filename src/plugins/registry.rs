@@ -1,0 +1,315 @@
+//! The atomic registry replacement is the commit point. A version is immutable once
+//! installed. Only package directories are retired; storage/ is never part of an update.
+use super::{Manifest, package};
+use crate::{extensions::local_drive_metadata, files::text_buffer::identity};
+use anyhow::{Context, Result, ensure};
+use semver::Version;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashSet,
+    fs::{self, File},
+    io::{Read, Write},
+    path::{Path, PathBuf},
+};
+use tempfile::{NamedTempFile, TempDir};
+
+const MAX_REGISTRY: u64 = 8 * 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Record {
+    pub manifest: Manifest,
+    pub enabled: bool,
+    previous: Option<Manifest>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Registry {
+    schema: u32,
+    pub records: Vec<Record>,
+}
+
+impl Default for Registry {
+    fn default() -> Self {
+        Self {
+            schema: 1,
+            records: Vec::new(),
+        }
+    }
+}
+
+impl Registry {
+    pub fn find(&self, id: &str) -> Result<&Record> {
+        self.records
+            .iter()
+            .find(|r| r.manifest.id == id)
+            .context("插件未安装 / Plugin not installed")
+    }
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            self.schema == 1 && self.records.len() <= 512,
+            "插件注册表版本或数量无效"
+        );
+        let mut ids = HashSet::new();
+        for record in &self.records {
+            let current = &record.manifest;
+            package::validate(current)?;
+            ensure!(ids.insert(&current.id), "插件注册表存在重复 ID");
+            if let Some(old) = &record.previous {
+                package::validate(old)?;
+                upgrade(old, current)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn upgrade(old: &Manifest, new: &Manifest) -> Result<()> {
+    ensure!(
+        old.id == new.id && old.kind == new.kind,
+        "不能更改插件身份或类型 / Plugin identity or type changed"
+    );
+    ensure!(
+        Version::parse(&new.version)?
+            .cmp_precedence(&Version::parse(&old.version)?)
+            .is_gt(),
+        "只能安装更高版本 / A newer version is required"
+    );
+    Ok(())
+}
+
+pub(crate) struct Preview {
+    manifest: Manifest,
+    staged: TempDir,
+}
+
+impl std::ops::Deref for Preview {
+    type Target = Manifest;
+    fn deref(&self) -> &Manifest {
+        &self.manifest
+    }
+}
+
+pub(super) struct Store {
+    root: PathBuf,
+    trusted: Option<[u8; 32]>,
+}
+
+fn present(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn directory(path: &Path) -> Result<()> {
+    ensure!(
+        local_drive_metadata(path).is_some_and(|m| m.is_dir()),
+        "插件目录不可用或包含链接 / Unsafe plugin directory"
+    );
+    Ok(())
+}
+
+fn create(path: &Path) -> Result<()> {
+    if !present(path)? {
+        fs::create_dir(path)?;
+    }
+    directory(path)
+}
+
+impl Store {
+    pub fn new(data: &Path, trusted: Option<[u8; 32]>) -> Self {
+        Self {
+            root: data.join("plugins"),
+            trusted,
+        }
+    }
+
+    fn subdir(&self, name: &str) -> Result<PathBuf> {
+        directory(self.root.parent().context("missing data directory")?)?;
+        create(&self.root)?;
+        let dir = self.root.join(name);
+        create(&dir)?;
+        Ok(dir)
+    }
+
+    pub fn storage(&self, id: &str) -> Result<PathBuf> {
+        package::validate_id(id)?;
+        let path = self.subdir("storage")?.join(id);
+        create(&path)?;
+        Ok(path)
+    }
+
+    fn version(&self, m: &Manifest) -> PathBuf {
+        self.root.join("installed").join(&m.id).join(&m.version)
+    }
+
+    pub fn load(&self) -> Result<Registry> {
+        if !present(&self.root)? {
+            return Ok(Registry::default());
+        }
+        directory(&self.root)?;
+        let path = self.root.join("registry.json");
+        if !present(&path)? {
+            return Ok(Registry::default());
+        }
+        ensure!(
+            local_drive_metadata(&path).is_some_and(|m| m.is_file() && m.len() <= MAX_REGISTRY),
+            "插件注册表无效 / Invalid registry file"
+        );
+        let file = File::open(path)?;
+        ensure!(!identity(&file)?.1, "拒绝硬链接的插件注册表");
+        let mut bytes = Vec::new();
+        file.take(MAX_REGISTRY + 1).read_to_end(&mut bytes)?;
+        ensure!(bytes.len() as u64 <= MAX_REGISTRY, "插件注册表过大");
+        let registry: Registry = serde_json::from_slice(&bytes)
+            .context("无法解析插件注册表 / Invalid plugin registry")?;
+        registry.validate()?;
+        Ok(registry)
+    }
+
+    fn commit(&self, current: &mut Registry, next: Registry) -> Result<()> {
+        next.validate()?;
+        let bytes = serde_json::to_vec_pretty(&next)?;
+        ensure!(bytes.len() as u64 <= MAX_REGISTRY, "插件注册表过大");
+        directory(&self.root)?;
+        let mut file = NamedTempFile::new_in(&self.root)?;
+        file.write_all(&bytes)?;
+        file.as_file().sync_all()?;
+        // The workspace holds the single writer lock. Also detect external edits.
+        ensure!(
+            self.load()? == *current,
+            "插件列表已变化，请刷新 / Registry changed; refresh first"
+        );
+        file.persist(self.root.join("registry.json"))?;
+        *current = next;
+        Ok(())
+    }
+
+    pub fn checked(&self, m: &Manifest) -> Result<PathBuf> {
+        package::validate(m)?;
+        let dir = self.version(m);
+        ensure!(
+            package::verify(&dir, self.trusted.as_ref())? == *m,
+            "插件与注册表不符 / Plugin manifest changed"
+        );
+        Ok(dir.join(&m.entry))
+    }
+
+    pub fn inspect(&self, current: &Registry, path: &Path) -> Result<Preview> {
+        let staged = tempfile::Builder::new()
+            .prefix("install-")
+            .tempdir_in(self.subdir("staging")?)?;
+        let manifest = package::unpack(path, staged.path(), self.trusted.as_ref())?;
+        if let Ok(old) = current.find(&manifest.id) {
+            upgrade(&old.manifest, &manifest)?;
+        }
+        Ok(Preview { manifest, staged })
+    }
+
+    pub fn install(&self, current: &mut Registry, preview: Preview) -> Result<()> {
+        let Preview { manifest, staged } = preview;
+        ensure!(
+            package::verify(staged.path(), self.trusted.as_ref())? == manifest,
+            "预览后插件内容已变化 / Staged package changed"
+        );
+        let mut next = current.clone();
+        let mut record = Record {
+            manifest,
+            enabled: false,
+            previous: None,
+        };
+        let mut retired = None;
+        if let Some(index) = next
+            .records
+            .iter()
+            .position(|r| r.manifest.id == record.manifest.id)
+        {
+            let old = next.records.remove(index);
+            upgrade(&old.manifest, &record.manifest)?;
+            retired = old.previous;
+            record.previous = Some(old.manifest);
+        }
+        let parent = self.subdir("installed")?.join(&record.manifest.id);
+        create(&parent)?;
+        let destination = self.version(&record.manifest);
+        // A crash between the directory rename and registry replacement may leave an
+        // orphan. Reuse it only if the freshly selected package verifies identically.
+        let orphan = present(&destination)?;
+        if orphan {
+            self.checked(&record.manifest)?;
+        } else {
+            fs::rename(staged.path(), &destination)?;
+        }
+        next.records.push(record);
+        next.records
+            .sort_by(|a, b| a.manifest.id.cmp(&b.manifest.id));
+        if let Err(error) = self.commit(current, next) {
+            if !orphan {
+                fs::rename(destination, staged.path()).context("安装未注册，无法撤回暂存目录")?;
+            }
+            return Err(error);
+        }
+        if let Some(old) = retired {
+            self.retire(&old)
+                .context("升级完成，旧版本未能清理 / Updated; previous files retained")?;
+        }
+        Ok(())
+    }
+
+    pub fn enable(&self, current: &mut Registry, id: &str, enabled: bool) -> Result<()> {
+        let mut next = current.clone();
+        let record = next
+            .records
+            .iter_mut()
+            .find(|r| r.manifest.id == id)
+            .context("插件未安装")?;
+        if enabled {
+            self.checked(&record.manifest)?;
+        }
+        record.enabled = enabled;
+        self.commit(current, next)
+    }
+
+    fn retire(&self, m: &Manifest) -> Result<()> {
+        let dir = self.version(m);
+        if !present(&dir)? {
+            return Ok(());
+        }
+        // Never recursively delete a user-supplied directory. Reject unexpected entries,
+        // hard links and modified packages; move verified content to a private directory.
+        self.checked(m)?;
+        let retired = tempfile::Builder::new()
+            .prefix("remove-")
+            .tempdir_in(self.subdir("staging")?)?;
+        fs::rename(dir, retired.path().join("package"))?;
+        retired.close()?;
+        Ok(())
+    }
+
+    pub fn uninstall(&self, current: &mut Registry, id: &str) -> Result<()> {
+        let mut next = current.clone();
+        let index = next
+            .records
+            .iter()
+            .position(|r| r.manifest.id == id)
+            .context("插件未安装")?;
+        let removed = next.records.remove(index);
+        self.commit(current, next)?;
+        let mut warning = None;
+        for version in std::iter::once(removed.manifest).chain(removed.previous) {
+            if let Err(e) = self.retire(&version) {
+                warning = Some(e);
+            }
+        }
+        if let Some(e) = warning {
+            return Err(e.context(
+                "已注销，未删除无法核验的插件文件 / Unregistered; unverified files retained",
+            ));
+        }
+        let _ = fs::remove_dir(self.root.join("installed").join(id));
+        Ok(())
+    }
+}

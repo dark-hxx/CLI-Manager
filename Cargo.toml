@@ -12,6 +12,9 @@ description = "CLI-Manager — native project and terminal workspace"
 alacritty_terminal = { version = "0.26", default-features = false }
 anyhow = "1"
 async-channel = "2"
+ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["std"] }
+semver = "1"
+zip = { version = "=4.6.1", default-features = false, features = ["deflate-flate2"] }
 dirs = "6"
 ignore = "0.4"
 notify = "6.1.1"
@@ -42,13 +45,15 @@ toml_edit = "0.25"
 url = "2"
 zeroize = "1"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # Without font-kit, GPUI 0.3 lays out text but uses NoopTextSystem to paint it.
 gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit"] }
 aes-gcm = { version = "0.10", features = ["zeroize"] }
 security-framework = "3.5"
 rustix = { version = "1", features = ["fs"] }
-libc = "0.2"
 shlex = "2"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSGraphics", "NSSound", "NSPasteboard", "NSPasteboardItem"] }
@@ -73,6 +78,8 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    "Win32_System_JobObjects",
+    "Win32_Security",
     "Win32_System_ProcessStatus",
     "Win32_System_Performance",
     "Win32_Media_Audio",

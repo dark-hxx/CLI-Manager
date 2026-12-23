@@ -58,7 +58,7 @@ jobs:
           python scripts/ci-tests.py
           platform:: git:: settings::general::tests::
           settings::integration::monitor_tests:: settings::sidebar:: settings::status_bar::
-          files:: online:: pricing::sync:: extensions::
+          files:: online:: pricing::sync:: extensions:: plugins::
           session_history:: workspace::reopen:: workspace::restore::
           subagents:: settings::native:: settings::integration::hooks::
           provider::profile:: model::cli_home:: terminal::options::

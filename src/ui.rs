@@ -909,7 +909,7 @@ impl Render for Workspace {
                 .or_else(|| self.provider_details(p, cx))
         };
         let viewport = f32::from(window.viewport_size().width);
-        self.prepare_settings(viewport);
+        self.prepare_settings(viewport, cx);
         let p = if self.page == Page::Settings {
             p.settings_surface()
         } else {

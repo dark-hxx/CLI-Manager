@@ -1,0 +1,67 @@
+"""Generate local v1 samples. Not a store publisher; no signing secrets are written."""
+import argparse
+import base64
+import hashlib
+import json
+from pathlib import Path
+import platform
+import subprocess
+import sys
+import tempfile
+from zipfile import ZipFile, ZIP_DEFLATED
+
+
+def encode(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def build(output, native):
+    output.mkdir(parents=True, exist_ok=True)
+    key = None
+    if native:
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+        target = {
+            ("Windows", "amd64"): "windows-x64",
+            ("Darwin", "arm64"): "darwin-arm64",
+            ("Darwin", "x86_64"): "darwin-x64",
+        }[(platform.system(), platform.machine().lower())]
+        name = "hello.exe" if sys.platform == "win32" else "hello"
+        source = Path(__file__).parent / "hello" / "main.rs"
+        with tempfile.TemporaryDirectory(dir=output) as tmp:
+            exe = Path(tmp) / name
+            subprocess.run(["rustc", "--edition=2024", "-C", "strip=symbols", source, "-o", exe], check=True)
+            data = exe.read_bytes()
+        kind, plugin, entry = "native", "hello", f"bin/{name}"
+        key = Ed25519PrivateKey.generate()
+        description = "Local JSON-RPC example: initialize, ping, shutdown."
+    else:
+        kind, plugin, target, entry = "resource", "colors", "universal", "colors.json"
+        data = encode({"accent": "#52D3BE"})
+        description = "Sample resource for local installation. No code or UI contributions."
+
+    manifest = encode({
+        "id": f"example.{plugin}", "name": f"Example · {plugin.title()}",
+        "version": "1.0.0", "apiVersion": 1, "type": kind, "target": target,
+        "description": description, "entry": entry, "permissions": [],
+        "files": {entry: hashlib.sha256(data).hexdigest()},
+    })
+    package = output / f"example.{plugin}.fdplug"
+    with ZipFile(package, "x", compression=ZIP_DEFLATED) as archive:
+        archive.writestr("manifest.json", manifest)
+        archive.writestr(entry, data)
+        if key:
+            signature = base64.b64encode(key.sign(manifest)).decode("ascii")
+            archive.writestr("signature.json", encode({"signature": signature}))
+    if key:
+        public = key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+        print(base64.b64encode(public).decode("ascii"))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path, help="directory for the new .fdplug")
+    parser.add_argument("--native", action="store_true", help="build the native demo and print its one-use public key")
+    args = parser.parse_args()
+    build(args.output, args.native)

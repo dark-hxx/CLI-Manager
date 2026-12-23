@@ -1,0 +1,253 @@
+//! One supervised native plugin. All blocking calls run on the plugin worker,
+//! never the GPUI thread. v1 allows one in-flight request and no notifications.
+use crate::platform::plugin_process::Group;
+use anyhow::{Context, Result, bail, ensure};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    path::Path,
+    process::{Child, Command, Stdio},
+    sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel},
+    thread,
+    time::{Duration, Instant},
+};
+
+#[cfg(test)]
+mod tests;
+
+const START_TIMEOUT: Duration = Duration::from_secs(5);
+const PING_TIMEOUT: Duration = Duration::from_secs(2);
+const STOP_TIMEOUT: Duration = Duration::from_secs(1);
+const MAX_FRAME: usize = 64 * 1024;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Response {
+    jsonrpc: String,
+    id: u64,
+    result: Value,
+}
+
+fn read_response(reader: &mut impl BufRead) -> Option<Response> {
+    let mut frame = Vec::new();
+    reader
+        .take((MAX_FRAME + 1) as u64)
+        .read_until(b'\n', &mut frame)
+        .ok()?;
+    if frame.len() > MAX_FRAME || frame.last() != Some(&b'\n') {
+        return None;
+    }
+    serde_json::from_slice(&frame).ok()
+}
+
+pub(super) struct Process {
+    child: Child,
+    group: Option<Group>,
+    requests: Option<SyncSender<Vec<u8>>>,
+    responses: Receiver<Response>,
+    serial: u64,
+}
+
+impl Process {
+    pub(super) fn start(
+        executable: &Path,
+        storage: &Path,
+        id: &str,
+        version: &str,
+    ) -> Result<Self> {
+        ensure!(
+            executable.is_absolute() && storage.is_absolute(),
+            "插件路径必须为绝对路径 / Absolute plugin paths required"
+        );
+        #[cfg(windows)]
+        ensure!(
+            executable
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe")),
+            "Windows 原生插件必须是 EXE / Native Windows plugins must be EXE files"
+        );
+        let mut command = Command::new(executable);
+        command
+            .current_dir(storage)
+            .env_clear()
+            .env("HOME", storage)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            // A plugin may emit arbitrary data on stderr, including secrets.
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            let root =
+                std::env::var_os("SystemRoot").context("缺少系统目录 / Missing SystemRoot")?;
+            command
+                .env("SystemRoot", &root)
+                .env("PATH", Path::new(&root).join("System32"))
+                .env("USERPROFILE", storage)
+                .env("TEMP", storage)
+                .env("TMP", storage);
+        }
+        #[cfg(unix)]
+        command
+            .env("PATH", "/usr/bin:/bin")
+            .env("TMPDIR", storage)
+            .env("LANG", "en_US.UTF-8");
+
+        let (child, group) =
+            Group::spawn(&mut command).context("无法启动插件进程 / Plugin launch failed")?;
+        let (requests, outbound) = sync_channel::<Vec<u8>>(1);
+        let (inbound, responses) = sync_channel(1);
+        // Own the process before any fallible setup so every early return kills and reaps it.
+        let mut process = Self {
+            child,
+            group: Some(group),
+            requests: Some(requests),
+            responses,
+            serial: 0,
+        };
+        let mut input = process
+            .child
+            .stdin
+            .take()
+            .context("插件输入不可用 / Missing plugin stdin")?;
+        let mut output = BufReader::new(
+            process
+                .child
+                .stdout
+                .take()
+                .context("插件输出不可用 / Missing plugin stdout")?,
+        );
+        // A wedged child must not block timeout handling even when its stdin pipe fills.
+        thread::Builder::new()
+            .name("plugin-input".into())
+            .spawn(move || {
+                while let Ok(frame) = outbound.recv() {
+                    if input.write_all(&frame).is_err() {
+                        break;
+                    }
+                }
+            })?;
+        thread::Builder::new()
+            .name("plugin-output".into())
+            .spawn(move || {
+                while let Some(response) = read_response(&mut output) {
+                    if inbound.try_send(response).is_err() {
+                        break;
+                    }
+                }
+            })?;
+
+        let identity = json!({"apiVersion":1, "id":id, "version":version});
+        let result = process.call("initialize", &identity, START_TIMEOUT)?;
+        ensure!(
+            result == identity,
+            "插件身份、版本或协议版本不匹配 / Plugin identity or API version mismatch"
+        );
+        ensure!(
+            !process.exited(),
+            "插件在初始化后断开 / Plugin disconnected during initialization"
+        );
+        Ok(process)
+    }
+
+    pub(super) fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    pub(super) fn exited(&mut self) -> bool {
+        if self.group.is_none() {
+            return true;
+        }
+        // No call is in flight: a frame here is unsolicited (v1 cannot resynchronize).
+        if !matches!(self.child.try_wait(), Ok(None))
+            || !matches!(self.responses.try_recv(), Err(TryRecvError::Empty))
+        {
+            self.requests.take();
+            self.group.take();
+            return true;
+        }
+        false
+    }
+
+    fn call(&mut self, method: &str, params: &Value, timeout: Duration) -> Result<Value> {
+        ensure!(
+            !self.exited(),
+            "插件进程已退出或通信中断 / Plugin exited or disconnected"
+        );
+        self.serial += 1;
+        let request = json!({
+            "jsonrpc":"2.0", "id":self.serial, "method":method, "params":params
+        });
+        let mut frame = serde_json::to_vec(&request)?;
+        frame.push(b'\n');
+        ensure!(
+            frame.len() <= MAX_FRAME,
+            "插件请求过长 / Plugin request too large"
+        );
+        self.requests
+            .as_ref()
+            .context("插件已停止 / Plugin stopped")?
+            .try_send(frame)
+            .map_err(|_| anyhow::anyhow!("无法发送插件请求 / Plugin request failed"))?;
+        let reply = match self.responses.recv_timeout(timeout) {
+            Ok(value) => value,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                bail!("插件响应超时 / Plugin timeout: {method}")
+            }
+            Err(_) => bail!("插件通信中断或响应格式无效 / Invalid or missing response: {method}"),
+        };
+        ensure!(
+            reply.jsonrpc == "2.0" && reply.id == self.serial,
+            "插件响应序号或协议错误 / Invalid RPC version or sequence"
+        );
+        Ok(reply.result)
+    }
+
+    pub(super) fn ping(&mut self) -> Result<()> {
+        let result = self
+            .call("ping", &json!({}), PING_TIMEOUT)
+            .and_then(|value| {
+                ensure!(value == "pong", "插件未正确响应 / Invalid ping response");
+                Ok(())
+            });
+        if result.is_err() {
+            let _ = self.terminate();
+        }
+        result
+    }
+
+    pub(super) fn stop(&mut self) -> Result<()> {
+        let deadline = Instant::now() + STOP_TIMEOUT;
+        if matches!(
+            self.call("shutdown", &json!({}), STOP_TIMEOUT),
+            Ok(Value::Null)
+        ) {
+            while Instant::now() < deadline && self.child.try_wait()?.is_none() {
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+        self.terminate()
+    }
+
+    fn terminate(&mut self) -> Result<()> {
+        // Also reap helpers if the primary process exited without waiting for them.
+        self.requests.take();
+        self.group.take();
+        if self.child.try_wait()?.is_none() {
+            // The job / process group may have killed this child between try_wait and kill.
+            if let Err(err) = self.child.kill()
+                && self.child.try_wait()?.is_none()
+            {
+                return Err(err.into());
+            }
+            self.child.wait()?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.terminate();
+    }
+}

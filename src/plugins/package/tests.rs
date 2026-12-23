@@ -1,0 +1,266 @@
+use super::*;
+use ed25519_dalek::{Signer, SigningKey};
+use serde_json::json;
+use std::io::Write;
+use zip::{ZipWriter, write::SimpleFileOptions};
+
+fn manifest(kind: Kind, entry: &str, bytes: &[u8]) -> Manifest {
+    Manifest {
+        id: "sample.metrics".into(),
+        version: "1.0.0".into(),
+        name: "指标".into(),
+        description: String::new(),
+        kind,
+        target: if kind == Kind::Native {
+            target()
+        } else {
+            "universal"
+        }
+        .into(),
+        api_version: 1,
+        entry: entry.into(),
+        permissions: vec![],
+        files: BTreeMap::from([(entry.to_string(), format!("{:x}", Sha256::digest(bytes)))]),
+    }
+}
+
+fn archive(path: &Path, items: &[(&str, &[u8])]) -> Result<()> {
+    let mut zip = ZipWriter::new(File::create(path)?);
+    for &(name, content) in items {
+        zip.start_file(name, SimpleFileOptions::default())?;
+        zip.write_all(content)?;
+    }
+    zip.finish()?;
+    Ok(())
+}
+
+#[test]
+fn local_json_packages_verify_before_and_after_install() -> Result<()> {
+    for kind in [Kind::Resource, Kind::Declarative] {
+        let root = tempfile::tempdir()?;
+        let output = tempfile::tempdir_in(root.path())?;
+        let path = root.path().join("离线 安装.fdplug");
+        let bytes = br#"{"value":true}"#;
+        let m = manifest(kind, "assets/config.json", bytes);
+        archive(
+            &path,
+            &[(MANIFEST, &serde_json::to_vec(&m)?), (&m.entry, bytes)],
+        )?;
+        let dir = output.path();
+        assert_eq!(unpack(&path, dir, None)?, m);
+        assert_eq!(verify(dir, None)?, m);
+        assert!(unpack(&path, dir, None).is_err());
+        fs::write(dir.join("sidecar.dll"), b"not declared")?;
+        assert!(verify(dir, None).is_err());
+        fs::remove_file(dir.join("sidecar.dll"))?;
+        fs::create_dir(dir.join("extra"))?;
+        assert!(verify(dir, None).is_err());
+        fs::remove_dir(dir.join("extra"))?;
+        let data = dir.join(&m.entry);
+        let other = root.path().join("alias");
+        fs::hard_link(&data, &other)?;
+        assert!(verify(dir, None).is_err());
+        fs::remove_file(other)?;
+        fs::write(&data, b"{}")?;
+        assert!(verify(dir, None).is_err());
+        fs::remove_file(data)?;
+        assert!(verify(dir, None).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn reject_manifest_ambiguity_and_unsupported_features() -> Result<()> {
+    for id in [
+        "",
+        "sample",
+        ".sample",
+        "example.",
+        "sample.a..b",
+        "sample/other",
+        "evil.COM5",
+        "Nul.test",
+        "a.con",
+        "-scope.tool",
+        "abc.def:2",
+    ] {
+        assert!(validate_id(id).is_err(), "{id}");
+    }
+    let m = manifest(Kind::Resource, "theme.json", b"{}");
+    let mut raw = serde_json::to_value(&m)?;
+    for (field, value) in [
+        ("apiVersion", json!(2)),
+        ("target", json!("unknown")),
+        ("name", json!("spoof\u{202e}txt")),
+        ("permissions", json!(["readKeys"])),
+        ("version", json!("1.2")),
+        ("entry", json!("other.json")),
+        ("unknown", json!(true)),
+    ] {
+        let old = raw[field].take();
+        raw[field] = value;
+        if let Ok(candidate) = serde_json::from_value::<Manifest>(raw.clone()) {
+            assert!(validate(&candidate).is_err(), "{field}");
+        }
+        raw[field] = old;
+    }
+    let encoded =
+        serde_json::to_string(&m)?.replace("\"files\":{", "\"files\":{\"theme.json\":\"abc\",");
+    assert!(serde_json::from_str::<Manifest>(&encoded).is_err());
+    let mut m = m;
+    for extra in [
+        "theme.JSON",
+        "theme.json/data",
+        "MANIFEST.JSON",
+        "signature.json",
+        "MANIFEST.JSON/payload.json",
+        "../escape.json",
+    ] {
+        m.files.insert(extra.to_owned(), "0".repeat(64));
+        assert!(validate(&m).is_err(), "{extra}");
+        m.files.remove(extra);
+    }
+    Ok(())
+}
+
+#[test]
+fn reject_cross_platform_aliases_links_and_oversized_headers_before_writing() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("invalid.fdplug");
+    let dest = tempfile::tempdir_in(root.path())?;
+    fs::write(&path, b"bad data")?;
+    assert!(
+        unpack(&path, dest.path(), None)
+            .unwrap_err()
+            .to_string()
+            .contains("Incomplete plugin package")
+    );
+    for name in [
+        "../escape",
+        "/escape",
+        "a//b",
+        "./file",
+        "folder/..",
+        "C:/abs",
+        r"a\b",
+        "x/COM3.txt",
+        "x/aux",
+        "x/dir.",
+        "data:alt",
+        "A/B ",
+        "Manifest.Json",
+    ] {
+        archive(&path, &[(MANIFEST, b"{}"), (name, b"{}")])?;
+        assert!(unpack(&path, dest.path(), None).is_err(), "{name}");
+        assert!(fs::read_dir(dest.path())?.next().is_none(), "{name}");
+    }
+    let mut writer = ZipWriter::new(File::create(&path)?);
+    writer.start_file(MANIFEST, SimpleFileOptions::default())?;
+    writer.write_all(b"{}")?;
+    writer.add_symlink("assets/link", "../outside", SimpleFileOptions::default())?;
+    writer.finish()?;
+    assert!(unpack(&path, dest.path(), None).is_err());
+    archive(
+        &path,
+        &[(MANIFEST, &vec![b'x'; 256 * 1024 + 1]), ("a", b"{}")],
+    )?;
+    assert!(unpack(&path, dest.path(), None).is_err());
+    assert!(fs::read_dir(dest.path())?.next().is_none());
+    Ok(())
+}
+
+#[test]
+fn duplicate_zip_entries_are_not_silently_merged() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("duplicate.fdplug");
+    archive(&path, &[(MANIFEST, b"{}"), ("manifesz.json", b"{}")])?;
+    // ZipWriter 本身不接受重名。合成两份同名清单，同时更新本地文件头和中央目录。
+    let mut bytes = fs::read(&path)?;
+    let mut changed = 0;
+    for chunk in bytes
+        .windows(MANIFEST.len())
+        .enumerate()
+        .filter_map(|(i, b)| (b == b"manifesz.json").then_some(i))
+        .collect::<Vec<_>>()
+    {
+        bytes[chunk + 7] = b't';
+        changed += 1;
+    }
+    assert_eq!(changed, 2);
+    fs::write(&path, bytes)?;
+    let dest = tempfile::tempdir_in(root.path())?;
+    assert!(unpack(&path, dest.path(), None).is_err());
+    assert!(fs::read_dir(dest.path())?.next().is_none());
+    Ok(())
+}
+
+#[test]
+fn non_native_entries_must_be_json_objects() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let file = root.path().join("invalid.fdplug");
+    for bytes in [b"[]" as &[u8], b"not-json"] {
+        let dest = tempfile::tempdir_in(root.path())?;
+        let m = manifest(Kind::Declarative, "data.json", bytes);
+        archive(
+            &file,
+            &[(MANIFEST, &serde_json::to_vec(&m)?), (&m.entry, bytes)],
+        )?;
+        assert!(unpack(&file, dest.path(), None).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn native_needs_trusted_raw_manifest_and_intact_platform_executable() -> Result<()> {
+    #[cfg(windows)]
+    let (entry, bytes) = (
+        "bin/test.exe",
+        fs::read(
+            Path::new(&std::env::var_os("SystemRoot").context("SystemRoot")?)
+                .join("System32/where.exe"),
+        )?,
+    );
+    #[cfg(target_os = "macos")]
+    let (entry, bytes) = ("bin/test", fs::read("/usr/bin/true")?);
+    let m = manifest(Kind::Native, entry, &bytes);
+    let raw = serde_json::to_vec(&m)?;
+    let key = SigningKey::from_bytes(&[31; 32]);
+    let public = key.verifying_key().to_bytes();
+    let proof =
+        serde_json::to_vec(&json!({"signature":STANDARD.encode(key.sign(&raw).to_bytes())}))?;
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("signed.fdplug");
+    archive(&path, &[(MANIFEST, &raw), (entry, &bytes)])?;
+    let attempt = |key: Option<&[u8; 32]>| -> Result<()> {
+        let dir = tempfile::tempdir_in(root.path())?;
+        assert!(unpack(&path, dir.path(), key).is_err());
+        Ok(())
+    };
+    attempt(Some(&public))?;
+    archive(
+        &path,
+        &[(MANIFEST, &raw), (entry, &bytes), (SIGNATURE, &proof)],
+    )?;
+    attempt(None)?;
+    attempt(Some(
+        &SigningKey::from_bytes(&[32; 32]).verifying_key().to_bytes(),
+    ))?;
+    let dir = tempfile::tempdir_in(root.path())?;
+    assert_eq!(unpack(&path, dir.path(), Some(&public))?, m);
+    assert_eq!(verify(dir.path(), Some(&public))?, m);
+    fs::write(dir.path().join(MANIFEST), serde_json::to_vec_pretty(&m)?)?;
+    assert!(verify(dir.path(), Some(&public)).is_err());
+    fs::write(dir.path().join(MANIFEST), &raw)?;
+    fs::write(dir.path().join(entry), b"changed")?;
+    assert!(verify(dir.path(), Some(&public)).is_err());
+    let fake = b"not a native executable";
+    let bad = serde_json::to_vec(&manifest(Kind::Native, entry, fake))?;
+    let proof =
+        serde_json::to_vec(&json!({"signature":STANDARD.encode(key.sign(&bad).to_bytes())}))?;
+    archive(
+        &path,
+        &[(MANIFEST, &bad), (entry, fake), (SIGNATURE, &proof)],
+    )?;
+    attempt(Some(&public))?;
+    Ok(())
+}

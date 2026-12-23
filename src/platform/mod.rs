@@ -1,6 +1,12 @@
 //! Native capabilities used by the shared workspace and Git services.
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(windows)]
+#[path = "windows/plugin_process.rs"]
+pub(crate) mod plugin_process;
+#[cfg(unix)]
+#[path = "macos/plugin_process.rs"]
+pub(crate) mod plugin_process;
 pub(crate) mod resources;
 #[cfg(any(target_os = "macos", test))]
 pub(crate) mod text_check;

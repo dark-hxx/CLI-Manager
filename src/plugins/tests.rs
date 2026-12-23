@@ -1,0 +1,235 @@
+use super::{Action, Kind, Manifest, Status, host::Host, registry::Store};
+use anyhow::Result;
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+};
+use zip::{ZipWriter, write::SimpleFileOptions};
+
+fn package(root: &Path, version: &str) -> Result<PathBuf> {
+    let data = br#"{"title":"Example"}"#;
+    let m = Manifest {
+        id: "example.cards".into(),
+        name: "示例".into(),
+        description: String::new(),
+        kind: Kind::Declarative,
+        version: version.into(),
+        target: "universal".into(),
+        api_version: 1,
+        entry: "panel.json".into(),
+        permissions: vec![],
+        files: [(
+            "panel.json".to_owned(),
+            format!("{:x}", Sha256::digest(data)),
+        )]
+        .into(),
+    };
+    let path = root.join(format!("示例 {version}.fdplug"));
+    let mut zip = ZipWriter::new(fs::File::create(&path)?);
+    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    zip.start_file("manifest.json", options)?;
+    zip.write_all(&serde_json::to_vec(&m)?)?;
+    zip.start_file("panel.json", options)?;
+    zip.write_all(data)?;
+    zip.finish()?;
+    Ok(path)
+}
+
+#[test]
+fn install_enable_reopen_disable_uninstall_preserves_private_storage() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let open = || Host::load(Store::new(root.path(), None));
+    let mut host = open()?;
+    let path = package(root.path(), "1.0.0")?;
+    let preview = host.inspect(&path)?;
+    assert!(host.items().is_empty());
+    host.apply(Action::Install, Some(preview), true)?;
+    assert_eq!(host.items()[0].status, Status::Disabled);
+    let id = "example.cards";
+    host.apply(Action::Enable(id.into()), None, true)?;
+    drop(host);
+    let mut host = open()?;
+    assert_eq!(host.items()[0].status, Status::Ready);
+    assert!(host.apply(Action::Start(id.into()), None, true).is_err());
+    let storage = Store::new(root.path(), None).storage(id)?.join("private");
+    fs::write(&storage, b"keep")?;
+    host.apply(Action::Disable(id.into()), None, true)?;
+    assert!(!open()?.items()[0].enabled);
+    host.apply(Action::Uninstall(id.into()), None, true)?;
+    assert_eq!(fs::read(storage)?, b"keep");
+    assert!(!root.path().join("plugins/installed/example.cards").exists());
+    assert!(open()?.items().is_empty());
+    Ok(())
+}
+
+#[test]
+fn staged_packages_cannot_change_after_preview_and_read_only_cannot_mutate() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut host = Host::load(Store::new(root.path(), None))?;
+    let path = package(root.path(), "1.0.0")?;
+    let candidate = host.inspect(&path)?;
+    let staging = root.path().join("plugins/staging");
+    let staged = fs::read_dir(&staging)?.next().unwrap()?.path();
+    fs::write(staged.join("panel.json"), b"{}")?;
+    assert!(host.apply(Action::Install, Some(candidate), true).is_err());
+    assert!(!staged.exists());
+    let candidate = host.inspect(&path)?;
+    assert!(host.apply(Action::Install, Some(candidate), false).is_err());
+    assert!(host.items().is_empty());
+    assert!(fs::read_dir(&staging)?.next().is_none());
+    assert!(!root.path().join("plugins/registry.json").exists());
+    Ok(())
+}
+
+#[test]
+fn upgrade_is_immutable_retains_one_prior_version_and_rolls_back_on_conflict() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut host = Host::load(Store::new(root.path(), None))?;
+    let id = "example.cards";
+    let dir = root.path().join("plugins/installed").join(id);
+    for version in ["1.0.0", "1.0.1", "1.1.0"] {
+        let path = package(root.path(), version)?;
+        let candidate = host.inspect(&path)?;
+        host.apply(Action::Install, Some(candidate), true)?;
+        assert!(!host.items()[0].enabled);
+        assert!(host.inspect(&path).is_err());
+        host.apply(Action::Enable(id.into()), None, true)?;
+    }
+    assert_eq!(fs::read_dir(&dir)?.count(), 2);
+    assert!(!dir.join("1.0.0").exists());
+    assert!(host.inspect(&package(root.path(), "1.0.2")?).is_err());
+    let candidate = host.inspect(&package(root.path(), "2.0.0")?)?;
+    let file = root.path().join("plugins/registry.json");
+    let original = fs::read(&file)?;
+    fs::write(&file, b"{")?;
+    assert!(host.apply(Action::Install, Some(candidate), true).is_err());
+    assert_eq!(fs::read(&file)?, b"{");
+    assert!(!dir.join("2.0.0").exists());
+    assert_eq!(host.items()[0].manifest.version, "1.1.0");
+    fs::write(&file, original)?;
+    fs::write(dir.join("1.1.0/user.txt"), b"foreign")?;
+    assert!(
+        host.apply(Action::Uninstall(id.into()), None, true)
+            .is_err()
+    );
+    assert_eq!(fs::read(dir.join("1.1.0/user.txt"))?, b"foreign");
+    assert!(host.items().is_empty());
+    Ok(())
+}
+
+#[test]
+fn registry_rejects_linked_storage_and_registry_files() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::new(dir.path(), None);
+    let root = dir.path().join("plugins");
+    fs::create_dir(&root)?;
+    let outside = dir.path().join("external");
+    fs::write(&outside, b"{}")?;
+    fs::hard_link(&outside, root.join("registry.json"))?;
+    assert!(store.load().is_err());
+    assert!(store.storage("../foreign").is_err());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(dir.path(), root.join("storage"))?;
+        assert!(store.storage("example.cards").is_err());
+        assert!(!dir.path().join("example.cards").exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn signed_package_to_real_child_and_back_across_restarts() -> Result<()> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use ed25519_dalek::{Signer, SigningKey};
+    use std::process::Command;
+    let root = tempfile::tempdir()?;
+    let dir = root.path();
+    let entry = format!("bin/hello{}", std::env::consts::EXE_SUFFIX);
+    fs::create_dir(dir.join("bin"))?;
+    let mut compiler = Command::new("rustc");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        compiler.creation_flags(0x0800_0000);
+    }
+    assert!(
+        compiler
+            .arg("--edition=2024")
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/plugins/hello/main.rs"))
+            .arg("-o")
+            .arg(dir.join(&entry))
+            .status()?
+            .success()
+    );
+    let bytes = fs::read(dir.join(&entry))?;
+    let id = "example.hello";
+    let target = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("windows", "x86_64") => "windows-x64",
+        ("macos", "aarch64") => "darwin-arm64",
+        ("macos", "x86_64") => "darwin-x64",
+        _ => anyhow::bail!("unsupported host"),
+    };
+    let manifest = Manifest {
+        id: id.into(),
+        name: "Hello".into(),
+        description: String::new(),
+        version: "1.2.3".into(),
+        kind: Kind::Native,
+        target: target.into(),
+        api_version: 1,
+        entry: entry.clone(),
+        permissions: vec![],
+        files: [(entry.clone(), format!("{:x}", Sha256::digest(&bytes)))].into(),
+    };
+    let key = SigningKey::from_bytes(&[27; 32]);
+    let raw = serde_json::to_vec(&manifest)?;
+    let signature = serde_json::to_vec(
+        &serde_json::json!({"signature":STANDARD.encode(key.sign(&raw).to_bytes())}),
+    )?;
+    let path = dir.join("Hello world.fdplug");
+    let mut zip = ZipWriter::new(fs::File::create(&path)?);
+    for (name, data) in [
+        ("manifest.json", &raw),
+        ("signature.json", &signature),
+        (entry.as_str(), &bytes),
+    ] {
+        zip.start_file(
+            name,
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated),
+        )?;
+        zip.write_all(data)?;
+    }
+    drop(zip.finish()?);
+    let open = || Host::load(Store::new(dir, Some(key.verifying_key().to_bytes())));
+    let mut host = open()?;
+    let preview = host.inspect(&path)?;
+    host.apply(Action::Install, Some(preview), true)?;
+    assert!(host.apply(Action::Start(id.into()), None, true).is_err());
+    host.apply(Action::Enable(id.into()), None, true)?;
+    drop(host);
+    let mut host = open()?;
+    assert_eq!(host.items()[0].status, Status::Ready);
+    host.apply(Action::Start(id.into()), None, true)?;
+    assert!(matches!(host.items()[0].status, Status::Running(_)));
+    assert!(host.apply(Action::Start(id.into()), None, true).is_err());
+    host.apply(Action::Ping(id.into()), None, true)?;
+    host.apply(Action::Stop(id.into()), None, true)?;
+    host.apply(Action::Start(id.into()), None, true)?;
+    host.apply(Action::Disable(id.into()), None, true)?;
+    assert_eq!(host.items()[0].status, Status::Disabled);
+    host.apply(Action::Enable(id.into()), None, true)?;
+    let binary = dir
+        .join("plugins/installed/example.hello/1.2.3")
+        .join(&entry);
+    fs::write(&binary, b"changed")?;
+    assert!(host.apply(Action::Start(id.into()), None, true).is_err());
+    assert!(matches!(host.items()[0].status, Status::Failed(_)));
+    fs::write(&binary, &bytes)?;
+    host.apply(Action::Start(id.into()), None, true)?;
+    host.apply(Action::Uninstall(id.into()), None, true)?;
+    assert!(!binary.exists());
+    assert!(open()?.items().is_empty());
+    Ok(())
+}
