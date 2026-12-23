@@ -1,0 +1,25 @@
+{
+  "id": "fardock.focus",
+  "name": "专注标记 · Focus",
+  "version": "1.0.0",
+  "type": "declarative",
+  "apiVersion": 1,
+  "entry": "focus.json",
+  "description": "从状态栏、命令面板或终端标签菜单切换工作状态。只更新本插件的标记，不读取终端内容。",
+  "permissions": [],
+  "meta": {
+    "category": "productivity",
+    "author": "FarDock",
+    "keywords": ["专注", "专心", "focus", "status"],
+    "repository": "https://github.com/GAMPA228/FarDock",
+    "issues": "https://github.com/GAMPA228/FarDock/issues",
+    "minHost": "1.5.4",
+    "changelog": "首版：在正常与专注之间切换，重启后保留状态。"
+  },
+  "contributes": {
+    "settings": [{"key":"focused","title":"专注中 / Focused","default":false}],
+    "commands": [{"id":"toggle","title":"切换专注标记 / Toggle focus","action":{"toggle":"focused"}}],
+    "menus": [{"location":"terminal.context","command":"toggle"}],
+    "statusBar": {"command":"toggle","text":"专注 · Focus","setting":"focused","offText":"正常 · Available"}
+  }
+}

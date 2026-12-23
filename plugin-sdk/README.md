@@ -25,7 +25,7 @@ python plugin-sdk/plugin.py pack demo-hello --output unsigned
 - `native` 工程自带 SDK 代码、Cargo.toml、Cargo.lock、src/main.rs；不用让别人安装宿主源码。改动 ID 后也要更新源码中传入的 ID；改版本时同步 plugin.json 和 Cargo.toml，再在工程中运行 `cargo check` 并提交更新的 Cargo.lock。
 - `smoke` 实际构建并在临时工作目录中发送四条 v1 请求，使用设置默认值，检查握手、ping、指定原生命令、退出响应及退出码。若命令名变更，相应替换 `--command`。这不是完整的宿主、沙箱或逐条超时仿真。**构建、测试和运行都只应针对可信工程**，构建脚本也能执行代码。
 - `pack` 以 `cargo build --locked --release --bins --target ...` 构建唯一的原生二进制，输出 `<id>-<version>-<target>.fdplug`。默认构建本机版本，可指定 `--target windows-x64`、`darwin-arm64` 或 `darwin-x64`；Apple Silicon 构建 Intel 版需先安装 `x86_64-apple-darwin` target。其他跨平台构建请在目标系统进行。非原生输出 `universal`。
-- 默认不签名。**未签名的原生包是待审核产物，不可直接安装**。提交上架时提交插件源码，不要提交二进制、私钥、缓存或本地调试数据。正式发布由市场维护者审核、构建、签名，详见完整仓库的插件发布指南。
+- 默认不签名。**未签名的原生包是待审核产物，不可直接安装**。提交上架时提交插件源码，不要提交二进制、私钥、缓存或本地调试数据。正式发布由市场维护者审核、构建、签名，详见[插件发布指南](../plugin-store/README.md)。
 
 ## 原生插件本机联调
 

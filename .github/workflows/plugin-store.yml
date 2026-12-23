@@ -1,0 +1,171 @@
+name: Plugin store
+
+on:
+  pull_request:
+    branches: [clim-gpui]
+    paths:
+      - 'plugin-store/**'
+      - 'plugin-sdk/**'
+      - '.github/workflows/plugin-store.yml'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish reviewed clim-gpui sources after environment approval
+        type: boolean
+        default: false
+      bootstrap:
+        description: First publication only (create plugin-store-v1, never replace)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: plugin-store-${{ github.event.pull_request.number || 'release' }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.repository == 'GAMPA228/FarDock'
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-latest, target: universal}
+          - {os: windows-latest, target: windows-x64}
+          - {os: macos-15, target: darwin-arm64}
+          - {os: macos-15, target: darwin-x64}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - if: matrix.target == 'darwin-x64'
+        run: rustup target add x86_64-apple-darwin
+      - name: Test the native SDK scaffold (not a release artifact)
+        if: matrix.target != 'universal'
+        run: |
+          python -B plugin-sdk/plugin.py init smoke-src --kind native --id demo.tool
+          python -B plugin-sdk/plugin.py pack smoke-src --output smoke-out --target ${{ matrix.target }}
+      - if: matrix.target == 'windows-x64' || matrix.target == 'darwin-arm64'
+        run: python -B plugin-sdk/plugin.py smoke smoke-src
+      - name: Test the standalone SDK and offline store
+        if: matrix.target == 'universal'
+        run: |
+          cargo test --manifest-path plugin-sdk/Cargo.toml --locked --all-targets
+          python -B plugin-sdk/test_plugin.py
+          python -m pip install --only-binary=:all: cryptography==50.0.1
+          python -I -B plugin-store/test_store.py
+      - name: Check sources and build without signing credentials
+        run: python -I -B plugin-store/store.py build --target ${{ matrix.target }} --output unsigned
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-${{ matrix.target }}
+          path: unsigned/*.fdplug
+          if-no-files-found: ignore
+          retention-days: 3
+
+  review:
+    needs: build
+    if: github.repository == 'GAMPA228/FarDock'
+    outputs:
+      digest: ${{ steps.reviewed.outputs.digest }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - run: 'python -m pip install --only-binary=:all: cryptography==50.0.1'
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: unsigned-*
+          merge-multiple: true
+          path: unsigned
+      - name: Verify all targets and simulate signing with an ephemeral key
+        id: reviewed
+        run: |
+          mkdir -p unsigned
+          python -I -B plugin-store/store.py sign --input unsigned --output demo --run-id 1 --attempt 1 --serial 1 --demo
+          find unsigned -type f -name '*.fdplug' -exec sha256sum {} \; | LC_ALL=C sort > reviewed.sha256
+          cat reviewed.sha256 >> "$GITHUB_STEP_SUMMARY"
+          echo "digest=$(sha256sum reviewed.sha256 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+  sign:
+    needs: review
+    if: >-
+      github.repository == 'GAMPA228/FarDock' && github.ref == 'refs/heads/clim-gpui' &&
+      github.event_name == 'workflow_dispatch' && inputs.publish
+    environment: plugin-release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - run: 'python -m pip install --only-binary=:all: cryptography==50.0.1'
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: unsigned-*
+          merge-multiple: true
+          path: unsigned
+      - name: Match every input to the approved review
+        env:
+          EXPECTED: ${{ needs.review.outputs.digest }}
+        run: |
+          mkdir -p unsigned
+          find unsigned -type f -name '*.fdplug' -exec sha256sum {} \; | LC_ALL=C sort > approved.sha256
+          test "$(sha256sum approved.sha256 | cut -d' ' -f1)" = "$EXPECTED"
+      - name: Re-verify packages and sign reviewed snapshot
+        env:
+          PLUGIN_STORE_PRIVATE_KEY: ${{ secrets.PLUGIN_STORE_PRIVATE_KEY }}
+          CLI_MANAGER_PLUGIN_PUBLIC_KEY: ${{ vars.CLI_MANAGER_PLUGIN_PUBLIC_KEY }}
+        run: |
+          python -I -B plugin-store/store.py sign --input unsigned --output signed \
+            --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" \
+            --serial "$((GITHUB_RUN_NUMBER * 1000 + GITHUB_RUN_ATTEMPT))"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed-${{ github.run_attempt }}
+          path: signed/
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    needs: sign
+    if: >-
+      github.repository == 'GAMPA228/FarDock' && github.ref == 'refs/heads/clim-gpui' &&
+      github.event_name == 'workflow_dispatch' && inputs.publish
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - run: 'python -m pip install --only-binary=:all: cryptography==50.0.1'
+      - uses: actions/download-artifact@v5
+        with:
+          name: signed-${{ github.run_attempt }}
+          path: signed
+      - name: Publish separate prereleases, verify assets, then advance signed index
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLI_MANAGER_PLUGIN_PUBLIC_KEY: ${{ vars.CLI_MANAGER_PLUGIN_PUBLIC_KEY }}
+          BOOTSTRAP: ${{ inputs.bootstrap }}
+        run: python -I -B plugin-store/publish.py
