@@ -5,8 +5,8 @@ mod view;
 use crate::model::{Language, Tool};
 use anyhow::{Result, ensure};
 pub(crate) use panel::{Mode, ProxyDraft, ProxyPanel};
-pub(crate) use proxy::upgrade_proxy;
 use proxy::{Endpoint, Proxy};
+pub(crate) use proxy::{MarketProxy, upgrade_proxy};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 pub(crate) use view::ConnectionEditor;
@@ -366,6 +366,30 @@ mod tests {
         assert_eq!(restored.hosts, settings.hosts);
         settings.hosts.push(sample_host());
         assert!(!settings.valid());
+    }
+
+    #[test]
+    fn marketplace_only_uses_the_saved_global_proxy() -> Result<()> {
+        let mut settings = Connections::default();
+        let endpoint = Endpoint {
+            url: "socks5h://127.0.0.1:8080".into(),
+            bypass: "test.local;localhost".into(),
+            ..Default::default()
+        };
+        settings.cli.insert("codex".into(), Proxy::Direct);
+        assert!(settings.market_proxy().resolve()?.is_none());
+        settings.global = Proxy::Custom(endpoint.clone());
+        let snapshot = settings.market_proxy();
+        settings.global = Proxy::Disabled(endpoint.clone());
+        assert!(settings.market_proxy().resolve()?.is_none());
+        let (url, bypass) = snapshot.resolve()?.unwrap();
+        assert_eq!(*url, endpoint.url);
+        assert_eq!(bypass, "localhost,127.0.0.1,::1,test.local");
+        settings.global = Proxy::Direct;
+        assert_eq!(settings.market_proxy().resolve()?.unwrap().1, "*");
+        settings.global = Proxy::Custom(Endpoint::default());
+        assert!(settings.market_proxy().resolve().is_err());
+        Ok(())
     }
 
     #[test]

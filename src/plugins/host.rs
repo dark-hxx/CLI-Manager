@@ -11,7 +11,8 @@ use std::{collections::HashMap, path::Path};
 // Only a key pinned by the host build is trusted. Never read a key from the
 // plugin, its registry, the caller's runtime environment or a project directory.
 fn trusted_key() -> Result<Option<[u8; 32]>> {
-    let Some(value) = option_env!("CLI_MANAGER_PLUGIN_PUBLIC_KEY") else {
+    let Some(value) = option_env!("CLI_MANAGER_PLUGIN_PUBLIC_KEY").filter(|s| !s.trim().is_empty())
+    else {
         return Ok(None);
     };
     let bytes = STANDARD
@@ -23,7 +24,8 @@ fn trusted_key() -> Result<Option<[u8; 32]>> {
 }
 
 pub(super) struct Host {
-    store: Store,
+    pub(super) store: Store,
+    pub(super) policy: super::store::Policy,
     registry: Registry,
     running: HashMap<String, Process>,
     failures: HashMap<String, String>,
@@ -40,6 +42,7 @@ impl Host {
     pub fn load(store: Store) -> Result<Self> {
         Ok(Self {
             registry: store.load()?,
+            policy: store.read_policy(),
             store,
             running: HashMap::new(),
             failures: HashMap::new(),
@@ -49,8 +52,29 @@ impl Host {
             usage: HashMap::new(),
         })
     }
+    pub(super) fn apply_policy(&mut self, policy: super::store::Policy) {
+        self.policy = policy;
+        self.running.retain(|id, _| {
+            self.registry
+                .find(id)
+                .is_ok_and(|r| self.policy.allow(&r.manifest).is_ok())
+        });
+        self.sampler = None;
+        self.usage.clear();
+    }
+
     pub fn scan(&self, directory: &Path) -> Result<super::catalog::Catalog> {
-        self.store.scan(directory)
+        let mut catalog = self.store.scan(directory)?;
+        catalog.entries.retain(|candidate| {
+            if let Err(error) = self.policy.allow(&candidate.manifest) {
+                catalog
+                    .warnings
+                    .push(format!("{}: {error}", candidate.manifest.id));
+                return false;
+            }
+            true
+        });
+        Ok(catalog)
     }
 
     fn note(&mut self, id: &str, event: &str) {
@@ -105,7 +129,9 @@ impl Host {
         self.usage != old
     }
     pub fn inspect(&self, path: &Path) -> Result<Preview> {
-        self.store.inspect(&self.registry, path)
+        let preview = self.store.inspect(&self.registry, path)?;
+        self.policy.allow(&preview)?;
+        Ok(preview)
     }
     pub fn items(&self) -> Vec<Item> {
         self.registry
@@ -113,7 +139,9 @@ impl Host {
             .iter()
             .map(|record| {
                 let id = &record.manifest.id;
-                let status = if let Some(process) = self.running.get(id) {
+                let status = if let Err(e) = self.policy.allow(&record.manifest) {
+                    Status::Blocked(e.to_string())
+                } else if let Some(process) = self.running.get(id) {
                     Status::Running(process.pid())
                 } else if let Some(error) = self.failures.get(id) {
                     Status::Failed(error.clone())
@@ -188,6 +216,7 @@ impl Host {
             "注册表已变更，请刷新 / Refresh the registry first"
         );
         let m = &record.manifest;
+        self.policy.allow(m)?;
         let storage = self.store.storage(id)?;
         let executable = self.store.checked(m)?;
         let started = std::time::Instant::now();
@@ -211,6 +240,7 @@ impl Host {
                 && (record.manifest.kind != Kind::Native || self.running.contains_key(id)),
             "插件不可用 / Plugin unavailable"
         );
+        self.policy.allow(&record.manifest)?;
         let command = record
             .manifest
             .contributes
@@ -280,6 +310,7 @@ impl Host {
             }
             Action::Install => {
                 let candidate = preview.context("请重新选择插件包 / Select a package first")?;
+                self.policy.allow(&candidate)?;
                 let id = candidate.id.clone();
                 ensure!(
                     !self.running.contains_key(&id),
@@ -295,6 +326,9 @@ impl Host {
                     !self.running.contains_key(&id),
                     "请先停止插件 / Stop before rollback"
                 );
+                if let Some(previous) = &self.registry.find(&id)?.previous {
+                    self.policy.allow(previous)?;
+                }
                 self.store.rollback(&mut self.registry, &id)?;
                 self.startup.remove(&id);
                 self.failures.remove(&id);
@@ -306,9 +340,11 @@ impl Host {
                 return self.apply(Action::Start(id), None, writable);
             }
             Action::Configure(id, key, value) => {
+                self.policy.allow(&self.registry.find(&id)?.manifest)?;
                 self.store.configure(&mut self.registry, &id, &key, value)?
             }
             Action::Enable(id) => {
+                self.policy.allow(&self.registry.find(&id)?.manifest)?;
                 self.store.enable(&mut self.registry, &id, true)?;
                 self.failures.remove(&id);
             }

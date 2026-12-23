@@ -48,6 +48,7 @@ pub(crate) fn request(
     public: bool,
     json: Option<&[u8]>,
     current: &dyn Fn() -> bool,
+    location: Option<&mut Zeroizing<String>>,
 ) -> Result<Zeroizing<Vec<u8>>> {
     const FAILED: &str = "HTTPS request failed";
     ensure!(current(), "Cancelled");
@@ -77,7 +78,9 @@ pub(crate) fn request(
         host
     });
     let port = url.port_or_known_default().ok_or_else(|| anyhow!(FAILED))?;
-    let path = wide(&url[url::Position::BeforePath..url::Position::AfterQuery]);
+    let path = Zeroizing::new(wide(
+        &url[url::Position::BeforePath..url::Position::AfterQuery],
+    ));
     // SAFETY: 同步 WinHTTP，不保留回调或借用缓冲区。所有宽字符串以 NUL 结尾；
     // request、connection、session 按声明逆序释放，证书校验使用系统默认策略。
     unsafe {
@@ -159,6 +162,32 @@ pub(crate) fn request(
             ) != 0,
             FAILED
         );
+        if status == 302
+            && public
+            && json.is_none()
+            && let Some(location) = location
+        {
+            // Never use WinHTTP automatic redirect handling. Only the marketplace
+            // caller can examine this header and authorize one fresh CDN request.
+            let mut header = Zeroizing::new(vec![0u16; crate::online::MAX_LOCATION + 1]);
+            let mut bytes = (header.len() * size_of::<u16>()) as u32;
+            ensure!(
+                WinHttpQueryHeaders(
+                    request.0,
+                    WINHTTP_QUERY_LOCATION,
+                    null(),
+                    header.as_mut_ptr().cast(),
+                    &mut bytes,
+                    null_mut()
+                ) != 0,
+                FAILED
+            );
+            // On success WinHttpQueryHeaders excludes the terminating NUL from bytes.
+            let units = bytes as usize / size_of::<u16>();
+            ensure!((1..=crate::online::MAX_LOCATION).contains(&units), FAILED);
+            **location = String::from_utf16(&header[..units]).map_err(|_| anyhow!(FAILED))?;
+            return Ok(Zeroizing::new(Vec::new()));
+        }
         ensure!(
             if public {
                 status == 200

@@ -1,6 +1,6 @@
 use super::mix;
 use crate::{
-    plugins::{Action, Item, Kind, Manifest, Status},
+    plugins::{Action, Item, Kind, Preview, Status},
     style::*,
     workspace::Workspace,
 };
@@ -125,7 +125,7 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn local_plugin_preview(&self, m: &Manifest, p: Theme, cx: &Context<Self>) -> Div {
+    pub(crate) fn local_plugin_preview(&self, m: &Preview, p: Theme, cx: &Context<Self>) -> Div {
         let previous = self.plugins.items.iter().find(|it| it.manifest.id == m.id);
         let running = previous.is_some_and(|it| matches!(it.status, Status::Running(_)));
         let (label, version) = if let Some(old) = previous {
@@ -196,6 +196,16 @@ impl Workspace {
                     .child(text(version, 12., p.sub)),
             )
             .child(text(detail, 12., p.sub))
+            .child(
+                text(
+                    format!("{}: {}", self.t("来源", "Source"), m.source),
+                    12.,
+                    p.sub,
+                )
+                .truncate()
+                .id("plugins-preview-source")
+                .tooltip(p.tip(m.source.clone())),
+            )
             .child(
                 text(
                     format!("{}: {}", self.t("入口", "Entry"), m.entry),
@@ -270,6 +280,7 @@ impl Workspace {
                 format!("{} · PID {pid}", self.t("运行中", "Running")),
                 p.green,
             ),
+            Status::Blocked(_) => (self.t("已阻止", "Blocked").to_owned(), p.red),
             Status::Failed(_) => (self.t("异常", "Error").to_owned(), p.red),
         };
         let toggle = if matches!(item.status, Status::Running(_)) {
@@ -279,6 +290,7 @@ impl Workspace {
         } else {
             self.t("启用插件", "Enable plugin")
         };
+        let blocked = matches!(item.status, Status::Blocked(_));
         let enabled = item.enabled;
         let key = id.clone();
         let status = row()
@@ -289,7 +301,7 @@ impl Workspace {
             .child(control(
                 self.switch_view(format!("plugin-toggle-{id}"), enabled, p)
                     .tooltip(p.tip(toggle)),
-                editable && !removing,
+                editable && !removing && (!blocked || enabled),
                 cx,
                 move |ui, cx| {
                     let action = if enabled {
@@ -354,7 +366,7 @@ impl Workspace {
             })
             .when_some(
                 match &item.status {
-                    Status::Failed(reason) => Some(reason),
+                    Status::Failed(reason) | Status::Blocked(reason) => Some(reason),
                     _ => None,
                 },
                 |d, reason| d.child(notice(p, "CircleAlert", p.red, reason)),
@@ -370,7 +382,7 @@ impl Workspace {
                     p.muted,
                 ))
             })
-            .when(enabled && !removing, |d| {
+            .when(enabled && !removing && !blocked, |d| {
                 d.children(m.contributes.settings.iter().map(|setting| {
                     let key = setting.key.clone();
                     let value = item.values[&key];
@@ -438,7 +450,7 @@ impl Workspace {
                     p.button(format!("plugin-run-{id}"), "")
                         .child(icon(glyph, 14., p.sub))
                         .child(label),
-                    editable && item.enabled,
+                    editable && item.enabled && !matches!(item.status, Status::Blocked(_)),
                     cx,
                     move |ui, cx| {
                         let action = if running {

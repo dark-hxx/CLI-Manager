@@ -9,10 +9,12 @@ pub(crate) use package::details::{screenshot, storage_size};
 mod panel;
 mod registry;
 mod runtime;
+mod store;
 #[cfg(test)]
 mod tests;
 
 pub(crate) use panel::Panel;
+pub(crate) use registry::Preview;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -119,6 +121,7 @@ pub(crate) enum Status {
     Ready,
     Running(u32),
     Failed(String),
+    Blocked(String),
 }
 
 #[derive(Debug, Clone)]

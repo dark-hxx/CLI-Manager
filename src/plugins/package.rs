@@ -94,7 +94,7 @@ fn safe_path(path: &str) -> bool {
     path.len() <= 180 && path.split('/').count() <= 12 && path.split('/').all(safe_part)
 }
 
-fn target() -> &'static str {
+pub(super) fn target() -> &'static str {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("windows", "x86_64") => "windows-x64",
         ("macos", "aarch64") => "darwin-arm64",
@@ -189,7 +189,7 @@ pub(super) fn validate(m: &Manifest) -> Result<()> {
     Ok(())
 }
 
-fn open(path: &Path) -> Result<File> {
+pub(super) fn open(path: &Path) -> Result<File> {
     ensure!(
         local_drive_metadata(path).is_some_and(|m| m.is_file()),
         "插件文件不是本地普通文件，或路径包含链接"
@@ -222,7 +222,7 @@ fn open(path: &Path) -> Result<File> {
     Ok(file)
 }
 
-fn read_limited(file: File, max: u64) -> Result<Vec<u8>> {
+pub(super) fn read_limited(file: File, max: u64) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     file.take(max + 1).read_to_end(&mut bytes)?;
     ensure!(bytes.len() as u64 <= max, "插件文件过大");

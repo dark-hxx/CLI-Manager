@@ -2,6 +2,11 @@
 target/
 /dist/
 /data/
+*.fdplug
+/plugin-store/*.key
+/plugin-store/*.pem
+/plugin-store/.env
+/plugin-sdk/.env
 
 # Local UI captures and recordings, not application assets.
 /screenshots/

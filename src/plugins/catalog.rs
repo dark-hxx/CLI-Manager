@@ -24,14 +24,35 @@ const SCAN_BUDGET: Duration = Duration::from_secs(15);
 pub(crate) struct Candidate {
     pub manifest: Manifest,
     pub path: PathBuf,
+    pub(super) release: Option<super::store::Release>,
 }
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Catalog {
     pub directory: PathBuf,
+    pub serial: Option<u64>,
     /// One row per unambiguous release, ordered by plugin ID and descending SemVer.
     pub entries: Vec<Candidate>,
     pub warnings: Vec<String>,
+}
+
+impl Candidate {
+    pub(crate) fn online(&self) -> bool {
+        self.release.is_some()
+    }
+    pub(crate) fn source(&self) -> String {
+        self.release.as_ref().map_or_else(
+            || self.path.display().to_string(),
+            |r| {
+                let size = match r.size {
+                    0..1024 => format!("{} B", r.size),
+                    1024..1048576 => format!("{:.1} KiB", r.size as f64 / 1024.),
+                    _ => format!("{:.2} MiB", r.size as f64 / 1048576.),
+                };
+                format!("GAMPA228/FarDock · {} · {size}", r.tag)
+            },
+        )
+    }
 }
 
 impl Catalog {
@@ -55,7 +76,7 @@ impl Catalog {
         .then_some(latest)
     }
 
-    fn group_releases(&mut self, mut releases: Vec<(Version, Candidate)>) {
+    pub(super) fn group_releases(&mut self, mut releases: Vec<(Version, Candidate)>) {
         releases.sort_by(|(va, a), (vb, b)| {
             a.manifest
                 .id
@@ -140,6 +161,7 @@ impl Store {
                         Candidate {
                             manifest: (*preview).clone(),
                             path,
+                            release: None,
                         },
                     ));
                 }

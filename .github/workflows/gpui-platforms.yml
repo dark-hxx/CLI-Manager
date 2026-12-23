@@ -29,6 +29,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:
+      CLI_MANAGER_PLUGIN_PUBLIC_KEY: ${{ vars.CLI_MANAGER_PLUGIN_PUBLIC_KEY }}
       CARGO_TERM_COLOR: always
       CARGO_PROFILE_TEST_DEBUG: "0"
     steps:

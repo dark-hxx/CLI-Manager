@@ -1,5 +1,7 @@
 //! 公共目录 GET 和私有供应商请求共用系统传输层；不共用认证、代理或重定向。
+use anyhow::{Result, ensure};
 use url::Url;
+use zeroize::Zeroizing;
 
 pub(crate) fn get(url: &str, limit: usize, current: &dyn Fn() -> bool) -> Result<Vec<u8>, String> {
     let url = Url::parse(url).map_err(|_| "Invalid URL")?;
@@ -22,8 +24,9 @@ pub(crate) fn get(url: &str, limit: usize, current: &dyn Fn() -> bool) -> Result
     #[cfg(any(windows, target_os = "macos"))]
     {
         let headers = zeroize::Zeroizing::new("Accept: */*\r\n".to_owned());
-        let mut data = crate::platform::online::request(&url, headers, limit, true, None, current)
-            .map_err(|e| e.to_string())?;
+        let mut data =
+            crate::platform::online::request(&url, headers, limit, true, None, current, None)
+                .map_err(|e| e.to_string())?;
         Ok(std::mem::take(&mut data))
     }
     #[cfg(not(any(windows, target_os = "macos")))]
@@ -38,7 +41,211 @@ pub(crate) fn private(
     body: Option<&[u8]>,
     current: &dyn Fn() -> bool,
 ) -> anyhow::Result<zeroize::Zeroizing<Vec<u8>>> {
-    crate::platform::online::request(url, headers, limit, false, body, current)
+    crate::platform::online::request(url, headers, limit, false, body, current, None)
+}
+
+const RELEASES: &str = "https://github.com/GAMPA228/FarDock/releases/download/";
+pub(crate) const MAX_LOCATION: usize = 16 * 1024;
+
+// Check the original bytes, not just Url's canonical form: a default port,
+// userinfo, escaped separator or dot segment must not be normalized away.
+fn plugin_endpoint(raw: &str) -> bool {
+    let Some((tag, file)) = raw.strip_prefix(RELEASES).and_then(|p| p.split_once('/')) else {
+        return false;
+    };
+    if tag == "plugin-store-v1" {
+        return file == "index.json";
+    }
+    let Some((run, attempt)) = tag.strip_prefix("plugins-").and_then(|p| p.split_once('-')) else {
+        return false;
+    };
+    [run, attempt]
+        .iter()
+        .all(|v| !v.is_empty() && v.len() <= 20 && v.bytes().all(|b| b.is_ascii_digit()))
+        && file.len() <= 255
+        && file.ends_with(".fdplug")
+        && !file.starts_with('.')
+        && file
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+fn release_asset(raw: &str) -> Result<Url> {
+    const REJECTED: &str = "插件下载重定向无效 / Invalid release redirect";
+    ensure!(
+        raw.len() <= MAX_LOCATION
+            && raw
+                .bytes()
+                .all(|b| b.is_ascii_graphic() && !matches!(b, b'\\' | b'#'))
+            && raw.starts_with(
+                "https://release-assets.githubusercontent.com/github-production-release-asset/"
+            ),
+        REJECTED
+    );
+    let url = Url::parse(raw).map_err(|_| anyhow::anyhow!(REJECTED))?;
+    ensure!(
+        url.as_str() == raw && url.path().starts_with("/github-production-release-asset/"),
+        REJECTED
+    );
+    Ok(url)
+}
+
+/// Each hop has a fresh anonymous session. The signed CDN URL is never logged,
+/// passed in argv, returned to the catalog, or stored in its offline cache.
+pub(crate) fn plugin_get(
+    proxy: &crate::connections::MarketProxy,
+    raw: &str,
+    limit: usize,
+    current: &dyn Fn() -> bool,
+) -> Result<Vec<u8>> {
+    ensure!(current(), "Cancelled");
+    let route = proxy.resolve()?;
+    plugin_transfer(raw, limit, current, |url, limit, current, location| {
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            if let Some((address, bypass)) = &route {
+                return crate::platform::curl::plugin_request(
+                    url,
+                    limit,
+                    current,
+                    location,
+                    (address, bypass),
+                )
+                .map_err(|_| {
+                    anyhow::anyhow!(
+                        "市场请求失败，请检查全局代理和网络 / Check your global proxy and network"
+                    )
+                });
+            }
+            let headers = Zeroizing::new("Accept: application/octet-stream\r\n".to_owned());
+            crate::platform::online::request(url, headers, limit, true, None, current, location)
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            let _ = (url, limit, current, location);
+            anyhow::bail!("Unsupported platform")
+        }
+    })
+}
+
+fn plugin_transfer(
+    raw: &str,
+    limit: usize,
+    current: &dyn Fn() -> bool,
+    mut request: impl FnMut(
+        &Url,
+        usize,
+        &dyn Fn() -> bool,
+        Option<&mut Zeroizing<String>>,
+    ) -> Result<Zeroizing<Vec<u8>>>,
+) -> Result<Vec<u8>> {
+    ensure!(
+        plugin_endpoint(raw) && (1..=32 * 1024 * 1024).contains(&limit),
+        "Unsupported plugin endpoint"
+    );
+    let start = std::time::Instant::now();
+    let active = || current() && start.elapsed() < std::time::Duration::from_secs(50);
+    ensure!(active(), "Cancelled");
+    let mut location = Zeroizing::new(String::new());
+    let mut data = request(&Url::parse(raw)?, limit, &active, Some(&mut location))?;
+    ensure!(active(), "Cancelled");
+    if !location.is_empty() {
+        let asset = release_asset(&location)?;
+        data = request(&asset, limit, &active, None)?;
+        ensure!(active(), "Cancelled");
+    }
+    ensure!(data.len() <= limit, "Response too large");
+    Ok(std::mem::take(&mut data))
+}
+
+#[test]
+fn release_get_only_authorizes_our_index_and_versioned_assets() {
+    for invalid in [
+        "https://github.com/GAMPA228/FarDock/releases/download/plugins-1-1/a.zip",
+        "https://github.com/GAMPA228/FarDock/releases/download/plugin-store-v1/index.json?token=abc",
+        "https://github.com/GAMPA228/FarDock/releases/download/plugins-1-1/a%2fb.fdplug",
+        "https://github.com/GAMPA228/FarDock/releases/download/plugins-1-1/../a.fdplug",
+        "https://github.com/GAMPA228/FarDock/releases/download/plugins-1-1/a.fdplug#x",
+        "https://github.com:443/GAMPA228/FarDock/releases/download/plugin-store-v1/index.json",
+        "https://user@github.com/GAMPA228/FarDock/releases/download/plugin-store-v1/index.json",
+        "https://github.com/other/FarDock/releases/download/plugin-store-v1/index.json",
+        "http://github.com/GAMPA228/FarDock/releases/download/plugin-store-v1/index.json",
+    ] {
+        assert!(!plugin_endpoint(invalid));
+    }
+    assert!(plugin_endpoint(&format!(
+        "{RELEASES}plugins-128-1/example.focus-1.0.1-universal.fdplug"
+    )));
+    let index = format!("{RELEASES}plugin-store-v1/index.json");
+    assert_eq!(
+        plugin_get(&Default::default(), &index, 1024, &|| false)
+            .unwrap_err()
+            .to_string(),
+        "Cancelled"
+    );
+    assert!(
+        plugin_transfer(
+            &index,
+            32 * 1024 * 1024 + 1,
+            &|| true,
+            |_, _, _, _| unreachable!()
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn release_redirect_is_bounded_cancellable_and_does_not_expose_signed_queries() -> Result<()> {
+    let index = format!("{RELEASES}plugin-store-v1/index.json");
+    let asset = "https://release-assets.githubusercontent.com/github-production-release-asset/123/asset?sig=a%2Fbc&sp=r";
+    let mut requests = 0;
+    let data = plugin_transfer(&index, 3, &|| true, |url, limit, _, location| {
+        requests += 1;
+        assert_eq!(limit, 3);
+        if requests == 1 {
+            assert_eq!(url.as_str(), index);
+            location.unwrap().push_str(asset);
+            Ok(Zeroizing::new(Vec::new()))
+        } else {
+            assert_eq!(url.as_str(), asset);
+            assert!(location.is_none());
+            Ok(Zeroizing::new(vec![1, 2, 3]))
+        }
+    })?;
+    assert_eq!(requests, 2);
+    assert_eq!(data, [1, 2, 3]);
+    assert!(
+        plugin_transfer(&index, 1, &|| true, |_, _, _, _| Ok(Zeroizing::new(vec![
+            0, 1
+        ])))
+        .is_err()
+    );
+    let active = std::cell::Cell::new(true);
+    let error = plugin_transfer(&index, 10, &|| active.get(), |_, _, _, location| {
+        location.unwrap().push_str(asset);
+        active.set(false);
+        Ok(Zeroizing::new(Vec::new()))
+    })
+    .unwrap_err();
+    assert_eq!(error.to_string(), "Cancelled");
+    for invalid in [
+        asset.replace("https:", "http:"),
+        asset.replace(".com/", ".com.attacker.example/"),
+        asset.replace(".com/", ".com:8443/"),
+        asset.replace("https://", "https://user@"),
+        asset.replace("123/", "../../"),
+        asset.replace("release-asset/", "other/"),
+        format!("{asset}#fragment"),
+        format!("{asset}\r\n"),
+    ] {
+        let error = plugin_transfer(&index, 128, &|| true, |_, _, _, location| {
+            location.unwrap().push_str(&invalid);
+            Ok(Zeroizing::new(Vec::new()))
+        })
+        .unwrap_err();
+        assert!(!format!("{error:#}").contains("sig="));
+    }
+    Ok(())
 }
 
 #[test]

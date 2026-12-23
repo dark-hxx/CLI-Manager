@@ -70,6 +70,26 @@ impl Workspace {
     }
 
     fn market_read_asset(&mut self, manifest: Option<Manifest>, cx: &mut Context<Self>) {
+        if let Some(m) = &manifest
+            && let Some(c) = self
+                .plugins
+                .catalog
+                .as_ref()
+                .and_then(|cat| cat.versions(&m.id).find(|c| c.online() && c.manifest == *m))
+            && !self.plugins.items.iter().any(|it| it.manifest == *m)
+        {
+            self.plugin_picture(c.clone(), cx);
+            return;
+        }
+        self.market_read_verified(manifest, cx);
+    }
+
+    pub(crate) fn market_show_picture(&mut self, manifest: Manifest, cx: &mut Context<Self>) {
+        if self.market.detail.as_ref() == Some(&manifest.id) {
+            self.market_read_verified(Some(manifest), cx);
+        }
+    }
+    fn market_read_verified(&mut self, manifest: Option<Manifest>, cx: &mut Context<Self>) {
         let Some(id) = self.market.detail.clone() else {
             return;
         };
@@ -78,7 +98,10 @@ impl Workspace {
                 .catalog
                 .as_ref()?
                 .versions(&id)
-                .find(|v| v.manifest == *m)
+                .find(|v| {
+                    v.manifest == *m
+                        && (!v.online() || !self.plugins.items.iter().any(|it| it.manifest == *m))
+                })
                 .map(|v| v.path.clone())
         });
         self.market.assets.error = None;

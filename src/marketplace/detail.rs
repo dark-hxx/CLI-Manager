@@ -105,10 +105,10 @@ impl Workspace {
                 format!("{}  ·  v{}", self.local_plugin_kind(pkg.kind), pkg.version)
             };
             hero = hero.child(text(version, 12., p.accent)).child(
-                text(candidate.path.display().to_string(), 12., p.muted)
+                text(candidate.source(), 12., p.muted)
                     .truncate()
                     .id("market-pkg-path")
-                    .tooltip(p.tip(candidate.path.display().to_string())),
+                    .tooltip(p.tip(candidate.source())),
             );
             if item.is_some_and(|it| matches!(it.status, Status::Running(_))) {
                 hero = hero.child(message(
@@ -185,7 +185,7 @@ impl Workspace {
         {
             let mut history = card(p).p(px(14.)).gap(px(10.)).child(
                 text(
-                    self.t("目录版本与更新日志", "Local versions & release notes"),
+                    self.t("版本历史与更新日志", "Versions & release notes"),
                     14.,
                     p.text,
                 )

@@ -86,6 +86,9 @@ impl Workspace {
         let list = self.market_results();
         let cat = self.plugins.catalog.as_ref();
         let title = match self.market.tab {
+            Tab::Explore if cat.is_some_and(|c| c.serial.is_some()) => {
+                self.t("在线目录", "Online catalog")
+            }
             Tab::Explore => self.t("本地目录", "Local catalog"),
             Tab::Installed => self.t("已安装", "Installed"),
             Tab::Updates => self.t("可用更新", "Available updates"),
@@ -98,10 +101,21 @@ impl Workspace {
         if self.market.tab != Tab::Installed
             && let Some(cat) = cat
         {
-            let path = cat.directory.display().to_string();
+            let path = cat.serial.map_or_else(
+                || cat.directory.display().to_string(),
+                |serial| format!("GAMPA228/FarDock · #{serial}"),
+            );
             heading = heading
                 .child(row().flex_1())
-                .child(icon(FOLDER, 14., p.muted))
+                .child(icon(
+                    if cat.serial.is_some() {
+                        "Globe"
+                    } else {
+                        FOLDER
+                    },
+                    14.,
+                    p.muted,
+                ))
                 .child(
                     text(&path, 12., p.muted)
                         .min_w_0()
@@ -135,7 +149,14 @@ impl Workspace {
             let (glyph, label, hint) = if self.plugins.busy {
                 (REFRESH, self.t("正在读取插件…", "Reading plugins…"), "")
             } else if missing {
-                ("FolderOpen",self.t("从本地目录发现插件","Discover plugins in a folder"),self.t("选择存放 .fdplug 的文件夹，浏览可安装的插件和新版本。","Choose a folder containing .fdplug packages to browse local releases and updates."))
+                (
+                    "FolderOpen",
+                    self.t("选择插件来源", "Choose a catalog"),
+                    self.t(
+                        "点击在线目录从 GitHub 获取签名目录，或选择含 .fdplug 的本地文件夹。",
+                        "Sync the signed GitHub catalog or select a local folder of .fdplug packages.",
+                    ),
+                )
             } else if filtered {
                 (
                     SEARCH,
@@ -151,8 +172,8 @@ impl Workspace {
                         "Package",
                         self.t("目录中没有可用插件", "No compatible packages"),
                         self.t(
-                            "检查目录中的插件包，或重新选择目录。",
-                            "Check the packages or choose another folder.",
+                            "尝试刷新，或切换插件来源。",
+                            "Try refreshing or changing the catalog source.",
                         ),
                     ),
                     Tab::Installed => (
@@ -168,7 +189,7 @@ impl Workspace {
                         self.t("未发现可用更新", "No updates found"),
                         self.t(
                             "只比较所选目录中的兼容版本。",
-                            "Only compatible releases in this folder are compared.",
+                            "Only compatible versions in this catalog are compared.",
                         ),
                     ),
                 }
@@ -275,6 +296,7 @@ impl Workspace {
                 Status::Disabled => (self.t("禁用", "Disabled"), p.muted),
                 Status::Ready => (self.t("启用", "Enabled"), p.blue),
                 Status::Running(_) => (self.t("运行中", "Running"), p.green),
+                Status::Blocked(_) => (self.t("已阻止", "Blocked"), p.red),
                 Status::Failed(_) => (self.t("异常", "Error"), p.red),
             };
             actions = actions.child(dot(color)).child(text(label, 11., color));

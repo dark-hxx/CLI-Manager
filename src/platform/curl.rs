@@ -2,7 +2,7 @@
 use anyhow::{Context, Result, ensure};
 use std::{
     io::{Read, Write},
-    process::{Child, Command, Stdio},
+    process::{Child, Stdio},
     sync::mpsc,
     time::Duration,
 };
@@ -37,6 +37,7 @@ fn option(config: &mut String, name: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn request(
     url: &Url,
     headers: Zeroizing<String>,
@@ -44,6 +45,67 @@ pub(crate) fn request(
     public: bool,
     payload: Option<&[u8]>,
     current: &dyn Fn() -> bool,
+    location: Option<&mut Zeroizing<String>>,
+) -> Result<Zeroizing<Vec<u8>>> {
+    send(
+        url,
+        headers,
+        limit,
+        public,
+        payload,
+        current,
+        Route {
+            location,
+            proxy: None,
+        },
+    )
+}
+
+struct Route<'a> {
+    location: Option<&'a mut Zeroizing<String>>,
+    proxy: Option<(&'a str, &'a str)>,
+}
+
+pub(crate) fn plugin_request(
+    url: &Url,
+    limit: usize,
+    current: &dyn Fn() -> bool,
+    location: Option<&mut Zeroizing<String>>,
+    proxy: (&str, &str),
+) -> Result<Zeroizing<Vec<u8>>> {
+    send(
+        url,
+        Zeroizing::new("Accept: application/octet-stream\r\n".into()),
+        limit,
+        true,
+        None,
+        current,
+        Route {
+            location,
+            proxy: Some(proxy),
+        },
+    )
+}
+
+#[cfg(windows)]
+fn system_curl() -> Result<std::process::Command> {
+    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+    let mut buf = [0u16; 512];
+    // SAFETY: provide the full writable buffer length, check for truncation.
+    let len = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    ensure!((1..buf.len()).contains(&len), FAILED);
+    let dir = std::path::PathBuf::from(String::from_utf16(&buf[..len]).context(FAILED)?);
+    Ok(super::windows::hidden_command(dir.join("curl.exe")))
+}
+
+fn send(
+    url: &Url,
+    headers: Zeroizing<String>,
+    limit: usize,
+    public: bool,
+    payload: Option<&[u8]>,
+    current: &dyn Fn() -> bool,
+    Route { location, proxy }: Route<'_>,
 ) -> Result<Zeroizing<Vec<u8>>> {
     ensure!(current(), "Cancelled");
     ensure!(
@@ -77,8 +139,23 @@ pub(crate) fn request(
             std::str::from_utf8(bytes).context(FAILED)?,
         )?;
     }
-    let mut cmd = Command::new("/usr/bin/curl");
-    cmd.env_clear().args([
+    let capture = location.is_some() && public && payload.is_none();
+    #[cfg(windows)]
+    let mut cmd = system_curl()?;
+    #[cfg(target_os = "macos")]
+    let mut cmd = std::process::Command::new("/usr/bin/curl");
+    cmd.env_clear();
+    // Winsock cannot find its providers with an empty Windows environment.
+    #[cfg(windows)]
+    {
+        let root = std::path::Path::new(cmd.get_program())
+            .parent()
+            .and_then(std::path::Path::parent)
+            .context(FAILED)?
+            .to_owned();
+        cmd.env("SystemRoot", root);
+    }
+    cmd.args([
         "-q",
         "--silent",
         "--globoff",
@@ -101,10 +178,21 @@ pub(crate) fn request(
         "--max-filesize",
         &limit.to_string(),
         "--write-out",
-        "%{http_code}",
+        if capture {
+            "\n%{redirect_url}%{http_code}"
+        } else {
+            "%{http_code}"
+        },
     ]);
     if public {
         cmd.arg("--compressed");
+    }
+    if let Some((address, bypass)) = proxy {
+        ensure!(public && payload.is_none(), FAILED);
+        // Keep credentials off argv, inherited environment and diagnostics.
+        option(&mut config, "proxy", address)?;
+        option(&mut config, "noproxy", bypass)?;
+    } else if public {
         for var in [
             "https_proxy",
             "HTTPS_PROXY",
@@ -132,7 +220,12 @@ pub(crate) fn request(
         .stderr(Stdio::null())
         .spawn()
         .context(FAILED)?;
-    let transfer = transfer(&mut child, config, limit, current);
+    let pipe_limit = if capture {
+        limit + 1 + crate::online::MAX_LOCATION
+    } else {
+        limit
+    };
+    let transfer = transfer(&mut child, config, pipe_limit, current);
     if transfer.is_err() {
         let _ = child.kill();
     }
@@ -140,12 +233,50 @@ pub(crate) fn request(
     let mut body = transfer?;
     ensure!(current(), "Cancelled");
     ensure!(exit.code() != Some(63), "Response too large");
-    ensure!(exit.success() && body.len() >= 3, FAILED);
+    ensure!(exit.success(), FAILED);
+    parse_reply(
+        &mut body,
+        limit,
+        public,
+        if capture { location } else { None },
+    )?;
+    Ok(body)
+}
+
+// Only the initial Release request appends a redirect URL. Never use curl -L.
+// A binary body may end in newlines, so only strip curl's final separator.
+fn parse_reply(
+    body: &mut Zeroizing<Vec<u8>>,
+    limit: usize,
+    public: bool,
+    location: Option<&mut Zeroizing<String>>,
+) -> Result<()> {
+    ensure!(body.len() >= 3, FAILED);
     let len = body.len() - 3;
     let status = std::str::from_utf8(&body[len..])
         .ok()
         .and_then(|v| v.parse::<u16>().ok())
         .context(FAILED)?;
+    let len = if let Some(location) = location {
+        let separator = body[..len]
+            .iter()
+            .rposition(|&b| b == b'\n')
+            .context(FAILED)?;
+        let url = &body[separator + 1..len];
+        if status == 302 {
+            ensure!(
+                !url.is_empty() && url.len() <= crate::online::MAX_LOCATION,
+                FAILED
+            );
+            location.push_str(std::str::from_utf8(url).context(FAILED)?);
+            *body = Zeroizing::new(Vec::new());
+            return Ok(());
+        }
+        ensure!(url.is_empty(), FAILED);
+        separator
+    } else {
+        len
+    };
     ensure!(
         if public {
             status == 200
@@ -154,8 +285,9 @@ pub(crate) fn request(
         },
         "Request failed (HTTP {status})"
     );
+    ensure!(len <= limit, "Response too large");
     body.truncate(len);
-    Ok(body)
+    Ok(())
 }
 
 fn transfer(
@@ -207,6 +339,79 @@ mod tests {
     use std::{net::TcpListener, time::Instant};
 
     #[test]
+    fn market_proxy_tunnels_https_and_respects_bypass_without_exposing_auth() -> Result<()> {
+        // Both paths end locally. The proxy rejects CONNECT before any TLS or DNS lookup.
+        let proxy = TcpListener::bind("127.0.0.1:0")?;
+        let origin = TcpListener::bind("127.0.0.1:0")?;
+        proxy.set_nonblocking(true)?;
+        origin.set_nonblocking(true)?;
+        let url = Url::parse(&format!("https://{}/index.json", origin.local_addr()?))?;
+        let address = format!("http://test:fixture-only@{}", proxy.local_addr()?);
+        for bypass in ["", "127.0.0.1"] {
+            let result = std::thread::scope(|scope| -> Result<_> {
+                let task =
+                    scope.spawn(|| plugin_request(&url, 1024, &|| true, None, (&address, bypass)));
+                let start = Instant::now();
+                let listener = if bypass.is_empty() { &proxy } else { &origin };
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(e)
+                            if e.kind() == std::io::ErrorKind::WouldBlock
+                                && start.elapsed() < Duration::from_secs(5)
+                                && !task.is_finished() =>
+                        {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        Err(e) => return Err(e.into()),
+                    }
+                };
+                stream.set_nonblocking(false)?;
+                stream.set_read_timeout(Some(Duration::from_secs(4)))?;
+                if bypass.is_empty() {
+                    let mut buf = vec![];
+                    std::io::BufRead::read_until(
+                        &mut std::io::BufReader::new(&stream),
+                        b'\n',
+                        &mut buf,
+                    )?;
+                    assert_eq!(
+                        buf,
+                        format!("CONNECT {} HTTP/1.1\r\n", origin.local_addr()?).as_bytes()
+                    );
+                    stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")?;
+                }
+                drop(stream);
+                Ok(task.join().unwrap())
+            })?;
+            let error = format!("{:#}", result.unwrap_err());
+            assert!(!error.contains("fixture-only"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn release_reply_separates_binary_body_and_forbids_extra_hops() -> Result<()> {
+        let mut location = Zeroizing::new(String::new());
+        let mut body = Zeroizing::new(b"abc\n\n200".to_vec());
+        parse_reply(&mut body, 4, true, Some(&mut location))?;
+        assert_eq!(body.as_slice(), b"abc\n");
+        assert!(location.is_empty());
+
+        let mut body = Zeroizing::new(b"too large\n200".to_vec());
+        assert!(parse_reply(&mut body, 4, true, Some(&mut location)).is_err());
+        let mut first = Zeroizing::new(b"ignored\nhttps://example.com/a?sig=x302".to_vec());
+        parse_reply(&mut first, 128, true, Some(&mut location))?;
+        assert_eq!(location.as_str(), "https://example.com/a?sig=x");
+        assert!(first.is_empty());
+        for public in [true, false] {
+            let mut next = Zeroizing::new(b"ignored302".to_vec());
+            assert!(parse_reply(&mut next, 128, public, None).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn curl_config_quotes_json_and_rejects_injected_directives() -> Result<()> {
         let mut config = String::new();
         option(&mut config, "data-raw", r#"{"text":"引号\"与\\路径"}"#)?;
@@ -226,7 +431,8 @@ mod tests {
                     128,
                     public,
                     None,
-                    &|| true
+                    &|| true,
+                    None
                 )
                 .is_err()
             );
@@ -273,9 +479,15 @@ mod tests {
                     }
                     Ok(())
                 });
-                let err = request(&url, Zeroizing::new(String::new()), 8, false, None, &|| {
-                    !stall || !connected.load(std::sync::atomic::Ordering::Acquire)
-                })
+                let err = request(
+                    &url,
+                    Zeroizing::new(String::new()),
+                    8,
+                    false,
+                    None,
+                    &|| !stall || !connected.load(std::sync::atomic::Ordering::Acquire),
+                    None,
+                )
                 .unwrap_err();
                 worker.join().unwrap()?;
                 assert_eq!(

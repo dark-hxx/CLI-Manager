@@ -7,7 +7,10 @@ use anyhow::{Result, ensure};
 use gpui::{AppContext, Context, PathPromptOptions, Task};
 use std::{
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -20,6 +23,7 @@ pub(crate) struct Panel {
     pub status_scroll: gpui::ScrollHandle,
     pub preview: Option<Preview>,
     pub busy: bool,
+    cancel: Option<Arc<AtomicBool>>,
     pub error: Option<String>,
     pub confirm: Option<String>,
     host: Option<SharedHost>,
@@ -30,13 +34,32 @@ pub(crate) struct Panel {
 enum Job {
     Inspect(PathBuf),
     Scan(PathBuf),
+    Online,
+    Picture(Box<super::catalog::Candidate>),
     Candidate(Box<super::catalog::Candidate>),
     Apply(Action),
     Invoke(super::Shortcut),
 }
 
 impl Panel {
+    pub(crate) fn transferring(&self) -> bool {
+        self.cancel.is_some()
+    }
+
+    pub(crate) fn cancelling(&self) -> bool {
+        self.cancel
+            .as_ref()
+            .is_some_and(|c| c.load(Ordering::Acquire))
+    }
+
+    pub(crate) fn cancel_transfer(&self) {
+        if let Some(cancel) = &self.cancel {
+            cancel.store(true, Ordering::Release);
+        }
+    }
+
     pub(crate) fn leave(&mut self, cx: &mut Context<Workspace>) {
+        self.cancel_transfer();
         self.epoch += 1;
         self.confirm = None;
         self.discard_preview(cx);
@@ -62,6 +85,31 @@ impl Workspace {
         self.plugins.discard_preview(cx);
         self.plugins.error = None;
         cx.notify();
+    }
+
+    pub(crate) fn plugin_online(&mut self, cx: &mut Context<Self>) {
+        self.run_plugin_job(Job::Online, cx);
+    }
+
+    pub(crate) fn plugin_picture(
+        &mut self,
+        candidate: super::catalog::Candidate,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_plugin_job(Job::Picture(Box::new(candidate)), cx);
+    }
+
+    pub(crate) fn plugin_refresh_market(&mut self, cx: &mut Context<Self>) {
+        if self
+            .plugins
+            .catalog
+            .as_ref()
+            .is_some_and(|c| c.serial.is_some())
+        {
+            self.plugin_online(cx);
+        } else {
+            self.plugin_action(Action::Refresh, cx);
+        }
     }
 
     pub(crate) fn plugin_candidate(
@@ -155,6 +203,7 @@ impl Workspace {
             && self.page == Page::Marketplace
             && self.workspace_writable()
             && let Some(catalog) = &self.plugins.catalog
+            && catalog.serial.is_none()
         {
             self.run_plugin_job(Job::Scan(catalog.directory.clone()), cx);
         } else {
@@ -178,7 +227,22 @@ impl Workspace {
             Job::Apply(Action::Install | Action::Rollback(_) | Action::Uninstall(_))
         );
         let scan = matches!(job, Job::Scan(_));
-        let change_source = matches!(&job,Job::Scan(path) if self.plugins.catalog.as_ref().is_none_or(|cat|&cat.directory!=path));
+        let network = matches!(job, Job::Online | Job::Picture(_))
+            || matches!(&job,Job::Candidate(c) if c.online());
+        let cancel = network.then(|| Arc::new(AtomicBool::new(false)));
+        let change_source = match &job {
+            Job::Scan(path) => self
+                .plugins
+                .catalog
+                .as_ref()
+                .is_none_or(|cat| cat.serial.is_some() || &cat.directory != path),
+            Job::Online => self
+                .plugins
+                .catalog
+                .as_ref()
+                .is_none_or(|cat| cat.serial.is_none()),
+            _ => false,
+        };
         let success = match &job {
             Job::Apply(Action::Rollback(_)) => Some(self.t(
                 "已回退，需重新启用",
@@ -198,8 +262,10 @@ impl Workspace {
             _ => None,
         };
         let writable = self.workspace_writable();
+        let proxy = network.then(|| self.prefs.connections.market_proxy());
         let state = &mut self.plugins;
         state.busy = true;
+        state.cancel = cancel.clone();
         state.error = None;
         state.confirm = None;
         state.monitor = None;
@@ -214,6 +280,18 @@ impl Workspace {
             let mut service = host
                 .lock()
                 .map_err(|_| anyhow::anyhow!("插件服务不可用 / Plugin service unavailable"))?;
+            let current = || {
+                cancel
+                    .as_ref()
+                    .is_none_or(|flag| !flag.load(Ordering::Acquire))
+            };
+            let get = |url: &str, limit: usize, active: &dyn Fn() -> bool| {
+                let proxy = proxy
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("Not a transfer"))?;
+                crate::online::plugin_get(proxy, url, limit, active)
+            };
+            let mut picture = None;
             let mut message = None;
             let mut catalog = None;
             let result = match job {
@@ -221,6 +299,23 @@ impl Workspace {
                     message = Some(text);
                     None
                 }),
+                Job::Online => {
+                    ensure!(writable, "工作区只读 / Read-only workspace");
+                    service
+                        .apply(Action::Refresh, None, writable)
+                        .and_then(|_| service.sync_market(&get, &current))
+                        .map(|result| {
+                            catalog = Some(result);
+                            None
+                        })
+                }
+                Job::Picture(c) => {
+                    ensure!(writable, "工作区只读 / Read-only workspace");
+                    service.download(&c, &get, &current).map(|_| {
+                        picture = Some(c.manifest);
+                        None
+                    })
+                }
                 Job::Scan(path) => {
                     ensure!(writable, "工作区只读 / Read-only workspace");
                     service
@@ -233,7 +328,11 @@ impl Workspace {
                 }
                 Job::Candidate(candidate) => {
                     ensure!(writable, "工作区只读 / Read-only workspace");
-                    service.inspect_candidate(&candidate).map(Some)
+                    if candidate.online() {
+                        service.download(&candidate, &get, &current).map(Some)
+                    } else {
+                        service.inspect_candidate(&candidate).map(Some)
+                    }
                 }
                 Job::Inspect(path) => {
                     ensure!(writable, "工作区只读 / Read-only workspace");
@@ -243,15 +342,23 @@ impl Workspace {
             };
             let items = service.items();
             drop(service);
-            Ok::<_, anyhow::Error>((host, items, result, message, catalog))
+            Ok::<_, anyhow::Error>((host, items, result, message, catalog, picture))
         });
         cx.spawn(async move |view, cx| {
             let response = request.await;
             let _ = view.update(cx, |ui, cx| {
-                let current = ui.on_plugin_page() && epoch == ui.plugins.epoch;
+                let cancelled = ui
+                    .plugins
+                    .cancel
+                    .take()
+                    .is_some_and(|flag| flag.load(Ordering::Acquire));
+                let current = !cancelled && ui.on_plugin_page() && epoch == ui.plugins.epoch;
                 ui.plugins.busy = false;
                 let result: Result<_> =
-                    response.and_then(|(host, items, result, message, catalog)| {
+                    response.and_then(|(host, items, result, message, catalog, picture)| {
+                        if current && let Some(m) = picture {
+                            ui.market_show_picture(m, cx);
+                        }
                         if current && let Some(catalog) = catalog {
                             ui.market.clear_media();
                             ui.plugins.catalog = Some(catalog);
@@ -279,6 +386,7 @@ impl Workspace {
                             ui.show(text, cx);
                         }
                     }
+                    Err(_) if cancelled => {}
                     Err(error) => {
                         if current && scan && !change_source {
                             ui.plugins.catalog = None;

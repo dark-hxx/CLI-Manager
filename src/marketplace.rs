@@ -23,7 +23,9 @@ impl Workspace {
             return true;
         }
         if name == "escape" {
-            if self.plugins.preview.is_some() {
+            if self.plugins.transferring() {
+                self.plugins.cancel_transfer();
+            } else if self.plugins.preview.is_some() {
                 self.plugin_cancel(cx);
             } else if self.plugins.confirm.take().is_none() && !self.market.back() {
                 if self.market.focused {

@@ -21,8 +21,38 @@ impl Workspace {
                     .truncate(),
             )
             .child(row().min_w_0().flex_1().when(self.plugins.busy, |d| {
-                d.child(text(self.t("处理中…", "Working…"), 12., p.muted).truncate())
+                let label = if self.plugins.cancelling() {
+                    self.t("正在取消…", "Cancelling…")
+                } else if self.plugins.transferring() {
+                    self.t("正在获取并验证…", "Fetching and verifying…")
+                } else {
+                    self.t("处理中…", "Working…")
+                };
+                d.child(text(label, 12., p.muted).truncate())
             }))
+            .when(self.plugins.transferring(), |d| {
+                d.child(button(
+                    p.button("market-cancel-sync", self.t("取消传输", "Cancel")),
+                    !self.plugins.cancelling(),
+                    cx,
+                    |ui, cx| {
+                        ui.plugins.cancel_transfer();
+                        cx.notify();
+                    },
+                ))
+            })
+            .child(button(
+                p.button("market-github", "")
+                    .child(icon("Globe", 15., p.accent))
+                    .when(width >= 720., |d| d.child(self.t("在线目录", "Online")))
+                    .tooltip(p.tip(self.t(
+                        "从 GitHub 同步已签名目录，跟随设置中的全局代理",
+                        "Sync from GitHub using global proxy settings",
+                    ))),
+                editable,
+                cx,
+                |ui, cx| ui.plugin_online(cx),
+            ))
             .child(button(
                 p.button("market-directory", "")
                     .child(icon("FolderOpen", 15., p.sub))
@@ -44,12 +74,12 @@ impl Workspace {
             .child(button(
                 p.icon_button("market-refresh", REFRESH)
                     .tooltip(p.tip(self.t(
-                        "刷新目录和已安装插件",
-                        "Refresh folder and installed plugins",
+                        "刷新当前来源和已安装插件",
+                        "Refresh source and installed plugins",
                     ))),
                 idle,
                 cx,
-                |ui, cx| ui.plugin_action(Action::Refresh, cx),
+                |ui, cx| ui.plugin_refresh_market(cx),
             ))
             .child(button(
                 p.icon_button("market-close", CROSS)

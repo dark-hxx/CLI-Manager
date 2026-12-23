@@ -108,6 +108,13 @@ fn upgrade(old: &Manifest, new: &Manifest) -> Result<()> {
 pub(crate) struct Preview {
     manifest: Manifest,
     staged: TempDir,
+    pub source: String,
+}
+
+impl Preview {
+    pub(super) fn signed(&self) -> bool {
+        self.staged.path().join("signature.json").is_file()
+    }
 }
 
 impl std::ops::Deref for Preview {
@@ -118,8 +125,8 @@ impl std::ops::Deref for Preview {
 }
 
 pub(super) struct Store {
-    root: PathBuf,
-    trusted: Option<[u8; 32]>,
+    pub(super) root: PathBuf,
+    pub(super) trusted: Option<[u8; 32]>,
 }
 
 fn present(path: &Path) -> Result<bool> {
@@ -205,7 +212,7 @@ impl Store {
         }
     }
 
-    fn subdir(&self, name: &str) -> Result<PathBuf> {
+    pub(super) fn subdir(&self, name: &str) -> Result<PathBuf> {
         directory(self.root.parent().context("missing data directory")?)?;
         create(&self.root)?;
         let dir = self.root.join(name);
@@ -284,11 +291,17 @@ impl Store {
         if let Ok(old) = current.find(&manifest.id) {
             upgrade(&old.manifest, &manifest)?;
         }
-        Ok(Preview { manifest, staged })
+        Ok(Preview {
+            manifest,
+            staged,
+            source: path.display().to_string(),
+        })
     }
 
     pub fn install(&self, current: &mut Registry, preview: Preview) -> Result<()> {
-        let Preview { manifest, staged } = preview;
+        let Preview {
+            manifest, staged, ..
+        } = preview;
         ensure!(
             package::verify(staged.path(), self.trusted.as_ref())? == manifest,
             "预览后插件内容已变化 / Staged package changed"
