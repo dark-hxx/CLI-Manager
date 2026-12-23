@@ -17,7 +17,7 @@ use std::{
 
 pub(super) const TOOLS: [Tool; 2] = [Tool::Codex, Tool::Claude];
 const MAX_VISITS: usize = 8192;
-const HEAD: u64 = 192 * 1024;
+pub(super) const HEAD: u64 = 192 * 1024;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -334,7 +334,7 @@ fn collect(root: &Path, stats: &mut Stats, current: &impl Fn() -> bool) -> Vec<C
     found
 }
 
-// 价格识别不建标题、预览或父子树；按两个来源合并后的新旧顺序共用用量读取预算。
+// 价格识别和今日统计共用来源枚举，不建标题、预览或父子树。
 pub(super) fn price_files(
     sources: &Sources,
     current: &impl Fn() -> bool,

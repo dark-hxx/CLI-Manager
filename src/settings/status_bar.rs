@@ -156,6 +156,35 @@ pub(super) struct Daily {
     day: jiff::civil::Date,
     checked: Instant,
     counts: Option<DailyReport>,
+    stale: bool,
+}
+
+impl Daily {
+    fn refreshed(
+        previous: Option<Self>,
+        sources: Sources,
+        day: jiff::civil::Date,
+        counts: Option<DailyReport>,
+    ) -> Self {
+        if counts.is_none()
+            && let Some(mut last) = previous
+            && last.day == day
+            && last.sources == sources
+            && let Some(report) = last.counts.as_mut()
+        {
+            report.partial = true;
+            last.stale = true;
+            last.checked = Instant::now();
+            return last;
+        }
+        Self {
+            sources,
+            day,
+            counts,
+            checked: Instant::now(),
+            stale: false,
+        }
+    }
 }
 
 fn short_cost(usd: &str) -> String {
@@ -279,15 +308,15 @@ impl Workspace {
                             return None;
                         }
                     }
-                    Some(sources.clone())
+                    Some((sources.clone(), ui.workspace_writable()))
                 }) else {
                     break;
                 };
-                if let Some(sources) = job {
+                if let Some((sources, writable)) = job {
                     let (sources, counts) = cx
                         .background_executor()
                         .spawn(async move {
-                            let counts = today_tokens(&sources, &now);
+                            let counts = today_tokens(&sources, &now, writable);
                             (sources, counts)
                         })
                         .await;
@@ -298,12 +327,12 @@ impl Workspace {
                                 && ui.prefs.session_sources == sources
                                 && jiff::Zoned::now().date() == day
                             {
-                                ui.preferences.daily = Some(Daily {
+                                ui.preferences.daily = Some(Daily::refreshed(
+                                    ui.preferences.daily.take(),
                                     sources,
                                     day,
                                     counts,
-                                    checked: Instant::now(),
-                                });
+                                ));
                                 cx.notify();
                             }
                         })
@@ -385,6 +414,14 @@ impl Workspace {
             return ("—".into(), tip.into());
         };
         let label = self.labels()[id];
+        let stale = if daily.is_some_and(|d| d.stale) {
+            self.t(
+                "（刷新失败，显示上次结果）",
+                " (refresh failed, showing previous result)",
+            )
+        } else {
+            ""
+        };
         if id == 16 {
             let (cost, missing) = self.prefs.pricing.usage_cost(&report.rows);
             let amount = match cost {
@@ -400,7 +437,7 @@ impl Workspace {
             );
             return (
                 format!("{amount}{marker}"),
-                format!("{label} · {amount}{marker}\n{note}: {missing}"),
+                format!("{label} · {amount}{marker}{stale}\n{note}: {missing}"),
             );
         }
         let total = if matches!(id, 17 | 18) {
@@ -432,7 +469,7 @@ impl Workspace {
         };
         (
             format!("{}{marker}", compact_tokens(total)),
-            format!("{label} · {total}{warning}\n{note}"),
+            format!("{label} · {total}{warning}{stale}\n{note}"),
         )
     }
 
@@ -709,6 +746,42 @@ impl Workspace {
             .child(left)
             .child(right)
     }
+}
+
+#[test]
+fn daily_failure_retains_only_same_source_and_day() {
+    let sources = Sources::default();
+    let day = jiff::civil::date(2026, 12, 23);
+    let success = || {
+        Daily::refreshed(
+            None,
+            sources.clone(),
+            day,
+            Some(DailyReport {
+                by_tool: [42, 0],
+                ..Default::default()
+            }),
+        )
+    };
+    let retained = Daily::refreshed(Some(success()), sources.clone(), day, None);
+    assert!(retained.stale);
+    assert_eq!(retained.counts.unwrap().by_tool, [42, 0]);
+    assert!(
+        Daily::refreshed(
+            Some(success()),
+            sources.clone(),
+            day.tomorrow().unwrap(),
+            None
+        )
+        .counts
+        .is_none()
+    );
+    let changed = serde_json::from_value(serde_json::json!({"codex":"other"})).unwrap();
+    assert!(
+        Daily::refreshed(Some(success()), changed, day, None)
+            .counts
+            .is_none()
+    );
 }
 
 #[test]

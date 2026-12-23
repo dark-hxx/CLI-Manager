@@ -7,13 +7,17 @@ use std::{
     io::Read,
 };
 
-const MIB: u64 = 1024 * 1024;
-pub(crate) const FILE_LIMIT: u64 = 24 * MIB;
-const BUDGET: u64 = 128 * MIB;
+mod cache;
+#[cfg(test)]
+#[path = "usage/tests.rs"]
+mod integration;
+mod stream;
+pub(crate) use cache::{LinkedSample, linked_sample};
+
 const MAX_MODELS: usize = 512;
 const MAX_COUNT: u64 = 1_000_000_000_000;
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct Report {
     pub activity: [u64; 3],
     pub tools: BTreeMap<String, u64>,
@@ -69,6 +73,7 @@ struct Info {
 }
 #[derive(Deserialize)]
 struct Counts {
+    total_tokens: Option<u64>,
     input_tokens: u64,
     output_tokens: u64,
     #[serde(default)]
@@ -159,19 +164,6 @@ impl Report {
         }
         totals
     }
-
-    fn record(&mut self, model: &str, values: [u64; 4]) {
-        if values == [0; 4] {
-            return;
-        }
-        if values.iter().any(|&v| v > MAX_COUNT)
-            || (self.rows.len() >= MAX_MODELS && !self.rows.contains_key(model))
-        {
-            self.partial = true;
-            return;
-        }
-        self.partial |= !add(self.rows.entry(model.to_owned()).or_default(), values);
-    }
 }
 
 fn model(value: Option<String>) -> String {
@@ -185,34 +177,42 @@ fn parse_usage(tool: Tool, bytes: &[u8], current: &impl Fn() -> bool) -> Report 
     parse_counts(tool, bytes, current, None, None).unwrap_or_default()
 }
 
-// 已关联转录仍可能在追加。只统计换行结束的记录；不跨会话累加或信任文本提示的用量。
-pub(crate) fn linked_usage(
+type Day = std::ops::Range<jiff::Timestamp>;
+
+fn local_day(now: &jiff::Zoned) -> Option<Day> {
+    Some(
+        now.start_of_day().ok()?.timestamp()..now.tomorrow().ok()?.start_of_day().ok()?.timestamp(),
+    )
+}
+
+#[cfg(test)]
+fn linked_usage(
     tool: Tool,
     parent: &str,
     bytes: &[u8],
     current: &impl Fn() -> bool,
 ) -> Option<Report> {
-    let end = bytes.iter().rposition(|b| *b == b'\n')?;
-    let report = parse_counts(tool, &bytes[..=end], current, Some(parent), None)?;
-    current().then_some(report)
+    parse_counts(tool, bytes, current, Some(parent), None)
 }
 
-type Day = std::ops::Range<jiff::Timestamp>;
-
-fn in_day(day: Option<&Day>, stamp: Option<&serde_json::Value>, report: &mut Report) -> bool {
-    let Some(day) = day else {
-        return true;
+#[cfg(test)]
+fn parse_counts(
+    tool: Tool,
+    bytes: &[u8],
+    current: &impl Fn() -> bool,
+    linked: Option<&str>,
+    day: Option<&Day>,
+) -> Option<Report> {
+    let mut stream = stream::Stream::default();
+    stream.consume(tool, bytes, current, linked, day).ok()?;
+    let mut result = stream.detail;
+    result.partial |= day.is_some() && stream.progress.undated;
+    result.rows = if day.is_some() {
+        stream.progress.today
+    } else {
+        stream.progress.all
     };
-    match stamp
-        .and_then(|s| s.as_str())
-        .and_then(|s| s.parse::<jiff::Timestamp>().ok())
-    {
-        Some(ts) => day.contains(&ts),
-        None => {
-            report.partial = true;
-            false
-        }
-    }
+    Some(result)
 }
 
 // File names are display-only. Never open paths or keep the patch body.
@@ -251,218 +251,83 @@ fn edited_files(tool: Tool, line: &[u8], out: &mut Vec<String>) {
     }
 }
 
-fn parse_counts(
-    tool: Tool,
-    bytes: &[u8],
-    current: &impl Fn() -> bool,
-    linked: Option<&str>,
-    day: Option<&Day>,
-) -> Option<Report> {
-    let mut result = Report::default();
-    let mut last = [0u64; 3];
-    let mut active = String::new();
-    let mut messages = HashMap::new();
-    let mut seen = HashSet::new();
-    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
-    for (i, line) in bytes.split(|b| *b == b'\n').enumerate() {
-        if i % 128 == 0 && !current() {
-            break;
-        }
-        if i >= 100_000 {
-            result.partial = true;
-            break;
-        }
-        if line.len() > 512 * 1024 {
-            result.partial = true;
-            continue;
-        }
-        if line.iter().all(u8::is_ascii_whitespace) {
-            continue;
-        }
-        let Ok(record) = serde_json::from_slice::<Line>(line) else {
-            result.partial = true;
-            continue;
-        };
-        if record.meta || record.side {
-            continue;
-        }
-        if let Some(parent) = linked {
-            match (tool, record.kind.as_str()) {
-                (Tool::Claude, "user" | "assistant")
-                    if record.session_id.as_deref() != Some(parent) =>
-                {
-                    return None;
-                }
-                // 首行由 discovery 校验。中途再遇到会话头，不能继续沿用之前的计数。
-                (Tool::Codex, "session_meta") if i != 0 => return None,
-                _ => {}
-            }
-            result.activity(tool, &record, line, &mut seen);
-        }
-        if linked.is_some()
-            && matches!(
-                (tool, record.kind.as_str()),
-                (Tool::Claude, "assistant") | (Tool::Codex, "event_msg")
-            )
-            && (line.windows(8).any(|w| w == b"tool_use")
-                || line.windows(15).any(|w| w == b"patch_apply_end"))
-        {
-            edited_files(tool, line, &mut result.changes);
-        }
-        match (tool, record.kind.as_str()) {
-            (Tool::Codex, "turn_context") => {
-                active = model(record.payload.and_then(|p| p.model));
-            }
-            (Tool::Codex, "event_msg") => {
-                let Some(event) = record
-                    .payload
-                    .filter(|e| e.kind.as_deref() == Some("token_count"))
-                else {
-                    continue;
-                };
-                let Some(info) = event.info else {
-                    continue;
-                };
-                if linked.is_some() {
-                    result.context = info
-                        .last_token_usage
-                        .as_ref()
-                        .and_then(|v| v.get("input_tokens")?.as_u64())
-                        .zip(info.model_context_window.as_ref().and_then(|v| v.as_u64()))
-                        .filter(|&(n, m)| n <= m && m > 0);
-                }
-                let Some(count) = info.total_token_usage else {
-                    continue;
-                };
-                let now = [
-                    count.input_tokens,
-                    count.cached_input_tokens,
-                    count.output_tokens,
-                ];
-                // 不重复计入旧快照，也不将 reasoning_output_tokens 再加到 output_tokens。
-                if now == last {
-                    continue;
-                }
-                if now
-                    .iter()
-                    .zip(last)
-                    .any(|(&n, old)| n < old || n > MAX_COUNT)
-                    || now[1] - last[1] > now[0] - last[0]
-                {
-                    result.partial = true;
-                    continue;
-                }
-                let read = now[1] - last[1];
-                // Yesterday's cumulative snapshot still supplies today's baseline.
-                if in_day(day, record.timestamp.as_ref(), &mut result) {
-                    if linked.is_some() {
-                        result.active_model.clone_from(&active);
-                        result.trend.push(now[0] - last[0] + now[2] - last[2]);
-                    }
-                    result.record(
-                        &active,
-                        [now[0] - last[0] - read, now[2] - last[2], read, 0],
-                    );
-                }
-                last = now;
-            }
-            (Tool::Claude, "assistant") => {
-                let Some(message) = record
-                    .message
-                    .filter(|m| m.role.as_deref() == Some("assistant"))
-                else {
-                    continue;
-                };
-                let Some(c) = message.usage else {
-                    continue;
-                };
-                let counts = [
-                    c.input_tokens,
-                    c.output_tokens,
-                    c.cache_read_input_tokens,
-                    c.cache_creation_input_tokens,
-                ];
-                let label = model(message.model);
-                if linked.is_some() {
-                    result.active_model.clone_from(&label);
-                }
-                let included = in_day(day, record.timestamp.as_ref(), &mut result);
-                if let Some(id) = message.id.filter(|s| !s.is_empty()) {
-                    // 同一条流式回复可能出现多次，只保留最终快照。
-                    messages.insert(
-                        (id, record.request_id),
-                        (i, label, if included { counts } else { [0; 4] }),
-                    );
-                } else if included {
-                    if linked.is_some() && counts.iter().all(|&n| n <= MAX_COUNT) {
-                        result.trend.push(counts.iter().sum());
-                    }
-                    result.record(&label, counts);
-                }
-            }
-            _ => {}
-        }
-    }
-    let mut messages: Vec<_> = messages.into_values().collect();
-    if linked.is_some() {
-        messages.sort_by_key(|v| v.0);
-    }
-    for (_, name, values) in messages {
-        if linked.is_some() && values.iter().all(|&n| n <= MAX_COUNT) {
-            result.trend.push(values.iter().sum());
-        }
-        result.record(&name, values);
-    }
-    result.trend.drain(..result.trend.len().saturating_sub(512));
-    Some(result)
+#[cfg(test)]
+pub(super) fn scan(entries: &[Entry], current: impl Fn() -> bool) -> Report {
+    scan_history(entries, false, current)
 }
 
-pub(super) fn scan(entries: &[Entry], current: impl Fn() -> bool) -> Report {
+pub(super) fn scan_history(
+    entries: &[Entry],
+    writable: bool,
+    current: impl Fn() -> bool,
+) -> Report {
     scan_files(
         entries
             .iter()
             .map(|entry| (entry.tool, &entry.file, entry.native_id.as_deref())),
+        writable,
         current,
     )
 }
 
 pub(super) fn scan_files<'a>(
     entries: impl Iterator<Item = (Tool, &'a Candidate, Option<&'a str>)>,
+    writable: bool,
     current: impl Fn() -> bool,
 ) -> Report {
-    scan_period(entries, current, None)
+    let Some(day) = local_day(&jiff::Zoned::now()) else {
+        return Report {
+            partial: true,
+            ..Default::default()
+        };
+    };
+    scan_period(
+        entries,
+        &current,
+        &day,
+        false,
+        cache::Cache::workspace(writable).as_ref(),
+    )
 }
 
-pub(crate) fn today_tokens(sources: &reader::Sources, now: &jiff::Zoned) -> Option<Report> {
+pub(crate) fn today_tokens(
+    sources: &reader::Sources,
+    now: &jiff::Zoned,
+    writable: bool,
+) -> Option<Report> {
+    let day = local_day(now)?;
+    daily(sources, &day, cache::Cache::workspace(writable).as_ref())
+}
+
+fn daily(sources: &reader::Sources, day: &Day, cache: Option<&cache::Cache>) -> Option<Report> {
     if sources.empty() {
         return None;
     }
-    let start = now.start_of_day().ok()?.timestamp();
-    let end = now.tomorrow().ok()?.start_of_day().ok()?.timestamp();
-    let day = start..end;
     let (files, limited) = reader::price_files(sources, &|| true);
     let today = files
         .iter()
-        .filter(|(_, file)| file.modified >= std::time::SystemTime::from(start));
+        .filter(|(_, file)| file.modified >= std::time::SystemTime::from(day.start));
     let mut totals = scan_period(
         today.map(|(tool, file)| (*tool, file, None)),
-        || true,
-        Some(&day),
+        &|| true,
+        day,
+        true,
+        cache,
     );
-    let partial = limited || totals.partial || totals.skipped > 0;
-    if partial && totals.counted == 0 {
+    totals.partial |= limited || totals.skipped > 0;
+    if totals.partial && totals.counted == 0 {
         return None;
     }
-    totals.partial = partial;
     Some(totals)
 }
 
 fn scan_period<'a>(
     entries: impl Iterator<Item = (Tool, &'a Candidate, Option<&'a str>)>,
-    current: impl Fn() -> bool,
-    day: Option<&Day>,
+    current: &impl Fn() -> bool,
+    day: &Day,
+    today_only: bool,
+    cache: Option<&cache::Cache>,
 ) -> Report {
-    let mut remaining = BUDGET;
     let mut seen = HashSet::new();
     let mut total = Report::default();
     for (tool, source, native_id) in entries {
@@ -472,38 +337,55 @@ fn scan_period<'a>(
                 ..Default::default()
             };
         }
-        let size = source.size;
-        let known = native_id.map(|id| (tool.command(), id.to_owned()));
-        if size > FILE_LIMIT
-            || size > remaining
-            || known.as_ref().is_some_and(|id| seen.contains(id))
-        {
-            total.skipped += 1;
-            continue;
-        }
-        let Ok(file) = source.open() else {
+        // 每日枚举与实际读取之间，前一个大文件可能已耗时数秒。此处没有索引身份绑定，
+        // 在轮到该文件时再固定快照；历史面板绑定过的文件仍严格复验原始指纹。
+        let opened = if today_only && source.file_id.is_none() {
+            reader::open_regular(&source.path)
+        } else {
+            source.open()
+        };
+        let Ok(mut file) = opened else {
             total.skipped += 1;
             continue;
         };
-        remaining -= size;
-        let mut data = Vec::with_capacity(size as usize);
-        if file.take(size).read_to_end(&mut data).ok() != Some(size as usize)
-            || source.open().is_err()
-        {
-            total.skipped += 1;
-            continue;
-        }
+        let refreshed;
+        let source = if today_only && source.file_id.is_none() {
+            let Ok(meta) = file.metadata() else {
+                total.skipped += 1;
+                continue;
+            };
+            refreshed = Candidate {
+                size: meta.len(),
+                modified: meta.modified().unwrap_or(std::time::UNIX_EPOCH),
+                ..source.clone()
+            };
+            &refreshed
+        } else {
+            source
+        };
         let mut cwd = None;
-        let identity = known.or_else(|| {
-            let (id, path) = reader::usage_source(tool, &data, &current);
+        let mut identity = native_id.map(|id| (tool.command(), id.to_owned()));
+        if identity.is_none() {
+            // 项目和会话归属只从本次验证过的文件头读取，不信任持久化计数。
+            let mut head = Vec::new();
+            let n = source.size.min(reader::HEAD + 1);
+            if (&mut file).take(n).read_to_end(&mut head).ok() != Some(n as usize) {
+                total.skipped += 1;
+                continue;
+            }
+            let (id, path) = reader::usage_source(tool, &head, current);
             cwd = path;
-            id.map(|id| (tool.command(), id))
-        });
+            identity = id.map(|id| (tool.command(), id));
+        }
         if identity.as_ref().is_some_and(|id| seen.contains(id)) {
             total.skipped += 1;
             continue;
         }
-        let usage = parse_counts(tool, &data, &current, None, day).unwrap_or_default();
+        let Ok(usage) = cache::read(tool, source, &mut file, cache, day, today_only, current)
+        else {
+            total.skipped += 1;
+            continue;
+        };
         total.partial |= usage.partial;
         if usage.rows.is_empty() {
             total.no_usage += 1;
@@ -518,7 +400,7 @@ fn scan_period<'a>(
                 total.partial = true;
                 continue;
             }
-            if day.is_some() {
+            if today_only {
                 if let Some(path) = cwd
                     .as_ref()
                     .filter(|p| p.is_absolute() && p.as_os_str().len() <= 4096)

@@ -1,5 +1,11 @@
 # 1.5.4 · 2026-12-17 · GPUI 开发版 S6
 
+## 长会话用量统计 · 2026-12-23
+
+- Windows：`cargo fmt --all -- --check`、`cargo check --locked --workspace`、`cargo clippy --locked --workspace --all-targets` 通过；`cargo test --locked --workspace` 611 通过、8 忽略。合成用例覆盖超过 128 MiB、跨日、半行追加、枚举后追加、替换、损坏缓存、错会话拒绝、刷新失败隔离。
+- 另单跑忽略项 `local_daily_rollout_probe`：用显式指定的本机 Codex 来源只读核对，临时目录内重开 SQLite，冷/热两次均计入两份大记录，无跳过、计数一致，无部分统计标记。仅测试统计链路，未在安装版或 macOS 图形界面验收。
+- 不迁移工作区。退出后可单独移除数据目录的 `history-cache/usage-v1.sqlite` 重建；旧版本不依赖该文件。
+
 ## 合并旧版导入与 Hook 更新 · 2026-12-22
 
 - 合并 `c26430d` 与 `c06f9ab`：旧版导入、OpenCode 会话与 Codex 目标共用系统 SQLite 只读连接，历史读取保留文件和附属文件校验。确认弹窗保留导入与 Hook 安装、修复的非删除样式。首次严格 Clippy 命中五处相同行高表达式，等值改为 1 rem。

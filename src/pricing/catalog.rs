@@ -295,8 +295,10 @@ impl Workspace {
         let request = Arc::downgrade(&owner);
         self.prices.scanning = Some(owner);
         let current = request.clone();
-        let task = cx
-            .background_spawn(async move { sources.price_history(|| current.strong_count() > 0) });
+        let writable = self.workspace_writable();
+        let task = cx.background_spawn(async move {
+            sources.price_history_cached(writable, || current.strong_count() > 0)
+        });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |ui, cx| {

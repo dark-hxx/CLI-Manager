@@ -12,7 +12,7 @@ mod resume;
 mod usage;
 pub(crate) use reader::same_directory;
 pub(crate) use resume::{Resume, native_source, valid_id};
-pub(crate) use usage::{FILE_LIMIT as USAGE_FILE_LIMIT, linked_usage};
+pub(crate) use usage::{LinkedSample, linked_sample};
 pub(crate) use usage::{Report as DailyReport, today_tokens};
 mod controls;
 mod recovery;

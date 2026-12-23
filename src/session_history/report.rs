@@ -25,10 +25,20 @@ fn partial(index: &reader::Index, report: &usage::Report) -> bool {
 }
 
 impl reader::Sources {
+    #[cfg(test)]
     pub(crate) fn price_history(&self, current: impl Fn() -> bool) -> History {
+        self.price_history_cached(false, current)
+    }
+
+    pub(crate) fn price_history_cached(
+        &self,
+        writable: bool,
+        current: impl Fn() -> bool,
+    ) -> History {
         let (files, limited) = reader::price_files(self, &current);
         let report = usage::scan_files(
             files.iter().map(|(tool, file)| (*tool, file, None)),
+            writable,
             &current,
         );
         if !current() {
@@ -89,8 +99,10 @@ impl Workspace {
             .collect::<Vec<_>>();
         let pending = self.sessions.begin();
         let current = pending.clone();
-        let task = cx
-            .background_spawn(async move { usage::scan(&entries, || current.strong_count() != 0) });
+        let writable = self.workspace_writable();
+        let task = cx.background_spawn(async move {
+            usage::scan_history(&entries, writable, || current.strong_count() != 0)
+        });
         cx.spawn(async move |this, cx| {
             let report = task.await;
             let _ = this.update(cx, |ui, cx| {
@@ -298,13 +310,37 @@ impl Workspace {
             self.t("缺价模型", "Unpriced"),
             missing
         );
-        pane.child(summary).child(table)
-            .child(row().flex_none().flex_wrap().gap(px(10.))
-                .child(text(footer,12.,p.sub))
-                .when(partial,|el|el.child(text(self.t("部分统计","Partial results"),12.,p.accent)))
-                .when(editable,|el|el.child(div().flex_1()).child(
-                    p.button("usage-unpriced",self.t("补全缺价","Review missing prices"))
-                    .on_click(cx.listener(|ui,_,_,cx|ui.price_report(None,cx))))))
-            .child(text(self.t("按本地单价估算，输入不含缓存。未定价模型不计费，非账号账单。单文件限 24 MiB，本次限 128 MiB。","Local estimate only. Input excludes cache. Unpriced models excluded. 24 MiB per file / 128 MiB total."),12.,p.muted).flex_none())
+        pane.child(summary)
+            .child(table)
+            .child(
+                row()
+                    .flex_none()
+                    .flex_wrap()
+                    .gap(px(10.))
+                    .child(text(footer, 12., p.sub))
+                    .when(partial, |el| {
+                        el.child(text(self.t("部分统计", "Partial results"), 12., p.accent))
+                    })
+                    .when(editable, |el| {
+                        el.child(div().flex_1()).child(
+                            p.button(
+                                "usage-unpriced",
+                                self.t("补全缺价", "Review missing prices"),
+                            )
+                            .on_click(cx.listener(|ui, _, _, cx| ui.price_report(None, cx))),
+                        )
+                    }),
+            )
+            .child(
+                text(
+                    self.t(
+                        "按本地单价估算，输入不含缓存。未定价模型不计费，非账号账单。",
+                        "Local estimate only. Input excludes cache. Unpriced models excluded.",
+                    ),
+                    12.,
+                    p.muted,
+                )
+                .flex_none(),
+            )
     }
 }

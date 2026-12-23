@@ -288,22 +288,25 @@ impl Document {
     }
 
     pub fn usage(&self, current: &impl Fn() -> bool) -> io::Result<Option<usage::Report>> {
-        if self.item.adapter.is_some() || self.item.file.size > usage::FILE_LIMIT {
+        if self.item.adapter.is_some() {
             return Ok(None);
         }
-        let mut bytes = Vec::new();
-        self.item
-            .file
-            .open()?
-            .take(self.item.file.size)
-            .read_to_end(&mut bytes)?;
+        let report = if let Some(id) = self.item.native_id.as_deref() {
+            let mut file = self.item.file.open()?;
+            usage::linked_sample(self.item.tool, id, &mut file, None, current)
+                .ok()
+                .flatten()
+                .map(|s| s.report().clone())
+        } else {
+            Some(usage::scan_history(
+                std::slice::from_ref(&self.item),
+                false,
+                current,
+            ))
+        };
         self.item.file.open()?;
         active(current)?;
-        Ok(if let Some(id) = self.item.native_id.as_deref() {
-            usage::linked_usage(self.item.tool, id, &bytes, current)
-        } else {
-            Some(usage::scan(std::slice::from_ref(&self.item), current))
-        })
+        Ok(report)
     }
 }
 

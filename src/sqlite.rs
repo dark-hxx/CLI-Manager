@@ -1,4 +1,4 @@
-//! 系统 SQLite 的薄只读封装。连接不跟随符号链接，所有查询由调用方使用固定 SQL。
+//! 系统 SQLite。外部数据源只读；唯一可写入口是应用自己的可丢弃用量缓存。
 use std::{
     ffi::{CStr, CString, c_char, c_int, c_void},
     io,
@@ -62,19 +62,62 @@ impl Drop for Statement {
 
 impl Connection {
     pub(crate) fn open_readonly(path: &Path, max_length: c_int) -> io::Result<Self> {
+        let db = Self::open(path, max_length, 1)?;
+        db.query(c"PRAGMA query_only=ON", None, &|| true, |_| Ok(true))?;
+        Ok(db)
+    }
+
+    pub(crate) fn open_usage_cache(dir: &Path) -> io::Result<Self> {
+        use crate::{extensions::local_drive_metadata, files::text_buffer::identity};
+        if !local_drive_metadata(dir).is_some_and(|m| m.is_dir()) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let path = dir.join("usage-v1.sqlite");
+        for name in [
+            "usage-v1.sqlite-journal",
+            "usage-v1.sqlite-wal",
+            "usage-v1.sqlite-shm",
+        ] {
+            if dir.join(name).try_exists()? || dir.join(name).is_symlink() {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+        }
+        match std::fs::symlink_metadata(&path) {
+            Ok(m)
+                if m.is_file()
+                    && !crate::files::is_link(&m)
+                    && !identity(&std::fs::File::open(&path)?)?.1 => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                std::fs::File::create_new(&path)?;
+            }
+            _ => return Err(io::ErrorKind::PermissionDenied.into()),
+        }
+        // READWRITE，不对用户配置的 CLI 数据库开放写模式。
+        let db = Self::open(&path, 1024 * 1024, 2)?;
+        for sql in [
+            c"PRAGMA journal_mode=MEMORY",
+            c"PRAGMA max_page_count=8192",
+            c"PRAGMA busy_timeout=100",
+        ] {
+            db.query(sql, None, &|| true, |_| Ok(true))?;
+        }
+        Ok(db)
+    }
+
+    fn open(path: &Path, max_length: c_int, mode: c_int) -> io::Result<Self> {
         #[cfg(target_os = "macos")]
         let physical = crate::platform::paths::physical(path);
         #[cfg(target_os = "macos")]
         let path = physical.as_deref().unwrap_or(path);
         let name = CString::new(path.to_str().ok_or(io::ErrorKind::InvalidInput)?)?;
         // SQLITE_OPEN_NOFOLLOW（SQLite 3.31+）拒绝文件在打开期间被替换为链接。
-        let flags = if cfg!(target_os = "macos") {
-            1 | 0x0100_0000
+        let flags = if cfg!(target_os = "macos") || mode != 1 {
+            mode | 0x0100_0000
         } else {
-            1
+            mode
         };
         let mut handle = ptr::null_mut();
-        // SAFETY: name 以 NUL 结尾；SQLITE_OPEN_READONLY 不允许创建或写入数据库。
+        // SAFETY: name 以 NUL 结尾，模式由上面的两个固定入口指定。
         let result = unsafe { sqlite3_open_v2(name.as_ptr(), &mut handle, flags, ptr::null()) };
         if result != 0 {
             if !handle.is_null() {
@@ -90,11 +133,7 @@ impl Connection {
         unsafe {
             sqlite3_limit(connection.0, 0, max_length.max(0));
         }
-        for pragma in [
-            c"PRAGMA trusted_schema=OFF",
-            c"PRAGMA query_only=ON",
-            c"PRAGMA temp_store=MEMORY",
-        ] {
+        for pragma in [c"PRAGMA trusted_schema=OFF", c"PRAGMA temp_store=MEMORY"] {
             connection.query(pragma, None, &|| true, |_| Ok(true))?;
         }
         Ok(connection)
@@ -105,21 +144,38 @@ impl Connection {
         sql: &CStr,
         id: Option<&str>,
         current: &impl Fn() -> bool,
+        visit: impl FnMut(&Statement) -> io::Result<bool>,
+    ) -> io::Result<()> {
+        self.run(sql, id.as_slice(), current, visit)
+    }
+
+    pub(crate) fn run(
+        &self,
+        sql: &CStr,
+        args: &[&str],
+        current: &impl Fn() -> bool,
         mut visit: impl FnMut(&Statement) -> io::Result<bool>,
     ) -> io::Result<()> {
-        if id.is_some_and(|value| value.len() >= c_int::MAX as usize) {
+        if args.iter().any(|value| value.len() >= c_int::MAX as usize) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let mut stmt = Statement(ptr::null_mut());
-        // SAFETY: sql 为有 NUL 结尾的固定或本函数存活期内的语句；id 借用至 stmt 析构。
+        // SAFETY: SQL 以 NUL 结尾，所有绑定文本均借用至 stmt 析构。
         unsafe {
             if sqlite3_prepare_v2(self.0, sql.as_ptr(), -1, &mut stmt.0, ptr::null_mut()) != 0 {
                 return Err(io::ErrorKind::InvalidData.into());
             }
-            if let Some(id) = id
-                && sqlite3_bind_text(stmt.0, 1, id.as_ptr().cast(), id.len() as c_int, None) != 0
-            {
-                return Err(io::ErrorKind::InvalidInput.into());
+            for (index, value) in args.iter().enumerate() {
+                if sqlite3_bind_text(
+                    stmt.0,
+                    (index + 1) as c_int,
+                    value.as_ptr().cast(),
+                    value.len() as c_int,
+                    None,
+                ) != 0
+                {
+                    return Err(io::ErrorKind::InvalidInput.into());
+                }
             }
             loop {
                 if !current() {

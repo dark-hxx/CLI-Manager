@@ -3,61 +3,26 @@ use super::{Pane, Source, Workspace, discovery};
 use crate::{session_history, session_history::DailyReport as History};
 use gpui::{Context, Window};
 use std::{
-    fs::File,
-    io::{self, Read, Seek},
+    io,
     sync::{Arc, Weak},
-    time::{Duration, SystemTime},
+    time::Duration,
 };
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Stamp {
-    len: u64,
-    modified: SystemTime,
-}
-
-impl Stamp {
-    fn read(file: &File) -> io::Result<Self> {
-        let meta = file.metadata()?;
-        Ok(Self {
-            len: meta.len(),
-            modified: meta.modified()?,
-        })
-    }
-}
 
 pub(super) struct Estimate {
     owner: Weak<()>,
-    stamp: Stamp,
-    usage: History,
+    usage: Arc<session_history::LinkedSample>,
 }
 
-// Ok(None) 仅表示可沿用上次结果；文件失效、超限或正在被替换时必须清除。
 fn sample(
     source: &Source,
-    cached: Option<Stamp>,
+    cached: Option<&session_history::LinkedSample>,
     current: impl Fn() -> bool,
-) -> io::Result<Option<(Stamp, History)>> {
+) -> io::Result<Option<session_history::LinkedSample>> {
     if !current() || !session_history::valid_id(&source.parent) {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let mut file = discovery::verified_parent(source)?;
-    let stamp = Stamp::read(&file)?;
-    if cached == Some(stamp) {
-        return Ok(None);
-    }
-    if stamp.len > session_history::USAGE_FILE_LIMIT || !current() {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    // 校验、读取使用同一句柄。必须从头累积，不能把截取的尾部误当作整段会话。
-    file.rewind()?;
-    let mut data = Vec::with_capacity(stamp.len as usize);
-    (&mut file).take(stamp.len).read_to_end(&mut data)?;
-    if data.len() as u64 != stamp.len || Stamp::read(&file)? != stamp {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    let usage = session_history::linked_usage(source.tool, &source.parent, &data, &current)
-        .ok_or(io::ErrorKind::InvalidData)?;
-    Ok(Some((stamp, usage)))
+    session_history::linked_sample(source.tool, &source.parent, &mut file, cached, &current)
 }
 
 impl Workspace {
@@ -91,7 +56,7 @@ impl Workspace {
     pub(crate) fn linked_report(&self) -> Option<&History> {
         let estimate = self.agents.estimate.as_ref()?;
         let pane = self.estimate_pane()?;
-        (estimate.owner.as_ptr() == Arc::as_ptr(&pane.lifetime)).then_some(&estimate.usage)
+        (estimate.owner.as_ptr() == Arc::as_ptr(&pane.lifetime)).then_some(estimate.usage.report())
     }
 
     pub(crate) fn start_linked_estimates(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -118,7 +83,7 @@ impl Workspace {
                         .estimate
                         .as_ref()
                         .filter(|last| last.owner.ptr_eq(&owner))
-                        .map(|last| last.stamp);
+                        .map(|last| last.usage.clone());
                     Some((owner, pane.source.clone(), cached))
                 }) else {
                     break;
@@ -127,10 +92,12 @@ impl Workspace {
                     continue;
                 };
                 let key = owner.clone();
-                let result = cx
-                    .background_executor()
-                    .spawn(async move { sample(&source, cached, || key.strong_count() > 0) })
-                    .await;
+                let result =
+                    cx.background_executor()
+                        .spawn(async move {
+                            sample(&source, cached.as_deref(), || key.strong_count() > 0)
+                        })
+                        .await;
                 if view
                     .update_in(cx, |ui, window, cx| {
                         // 相同标签也可重新关联，旧任务绝不能写到新主会话。
@@ -146,11 +113,10 @@ impl Workspace {
                         }
                         match result {
                             Ok(None) => return,
-                            Ok(Some((stamp, usage))) => {
+                            Ok(Some(usage)) => {
                                 ui.agents.estimate = Some(Estimate {
                                     owner,
-                                    stamp,
-                                    usage,
+                                    usage: Arc::new(usage),
                                 });
                             }
                             Err(_) => {
@@ -176,7 +142,7 @@ mod tests {
     use super::*;
     use crate::{model::Tool, pricing::Pricing};
     use serde_json::json;
-    use std::io::Write;
+    use std::{fs::File, io::Write};
 
     const ID: &str = "018f0012-aaaa-4000-8181-0123456789ab";
 
@@ -201,11 +167,12 @@ mod tests {
         }}});
         write!(file, "{event}")?;
         let source = discovery::locate(Tool::Codex, root, root, ID, || true)?;
-        let (stamp, history) = sample(&source, None, || true)?.unwrap();
-        assert!(history.rows.is_empty());
-        assert!(sample(&source, Some(stamp), || true)?.is_none());
+        let sample1 = sample(&source, None, || true)?.unwrap();
+        assert!(sample1.report().rows.is_empty());
+        assert!(sample(&source, Some(&sample1), || true)?.is_none());
         writeln!(file, "\n{event}")?;
-        let (_, history) = sample(&source, Some(stamp), || true)?.unwrap();
+        let sample2 = sample(&source, Some(&sample1), || true)?.unwrap();
+        let history = sample2.report();
         assert_eq!(history.rows["demo"], [75, 4, 25, 0]);
         assert_eq!(history.trend, [104]);
         assert_eq!(history.active_model, "demo");
@@ -227,7 +194,7 @@ mod tests {
     }
 
     #[test]
-    fn linked_claude_rejects_mixed_ids_wrong_directory_and_oversize() -> anyhow::Result<()> {
+    fn linked_claude_rejects_mixed_ids_and_wrong_directory() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let root = dir.path();
         let path = root.join(format!("{ID}.jsonl"));
@@ -242,14 +209,15 @@ mod tests {
         };
         writeln!(file, "{}", reply(ID))?;
         let source = discovery::locate(Tool::Claude, root, root, ID, || true)?;
-        let (stamp, history) = sample(&source, None, || true)?.unwrap();
+        let sample1 = sample(&source, None, || true)?.unwrap();
+        let history = sample1.report();
         assert_eq!(Pricing::default().usage_cost(&history.rows), (None, 1));
         let mut wrong = source.clone();
         wrong.cwd = root.join("elsewhere");
-        assert!(sample(&wrong, Some(stamp), || true).is_err());
+        assert!(sample(&wrong, Some(&sample1), || true).is_err());
         writeln!(file, "{}", reply("other"))?;
-        assert!(sample(&source, Some(stamp), || true).is_err());
-        file.set_len(session_history::USAGE_FILE_LIMIT + 1)?;
+        assert!(sample(&source, Some(&sample1), || true).is_err());
+        file.set_len(25 * 1024 * 1024)?;
         assert!(sample(&source, None, || true).is_err());
         Ok(())
     }

@@ -309,7 +309,7 @@ fn unproven_codex_subagent_cannot_become_a_resumable_parent() {
 }
 
 #[test]
-fn usage_deduplicates_per_tool_and_rejects_changed_or_oversized_sources() -> anyhow::Result<()> {
+fn usage_deduplicates_per_tool_and_reuses_large_unchanged_copy() -> anyhow::Result<()> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path();
     let sid = "12345678-9abc-1234-8abc-112233445566";
@@ -345,6 +345,14 @@ fn usage_deduplicates_per_tool_and_rejects_changed_or_oversized_sources() -> any
     for name in ["a.jsonl", "b.jsonl"] {
         fs::write(sources.get(Tool::Codex).unwrap().join(name), b"changed")?;
     }
+    // 小副本失效后，仍可从未变化的大副本读取有效记录，不丢失 Codex。
+    let report = super::usage::scan(&index.entries, || true);
+    assert_eq!((report.counted, report.skipped), (2, 4));
+    assert_eq!(report.totals(), [40, 60, 0, 0]);
+    fs::write(
+        sources.get(Tool::Codex).unwrap().join("large.jsonl"),
+        b"changed",
+    )?;
     let report = super::usage::scan(&index.entries, || true);
     assert_eq!((report.counted, report.skipped), (1, 5));
     assert_eq!(report.totals(), [30, 40, 0, 0]);
