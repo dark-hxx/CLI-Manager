@@ -1,0 +1,58 @@
+# CLI-Manager 插件开发工具（v1）
+
+这里是可单独复制的 SDK，不依赖 GPUI、桌面主程序或在线服务。Python 3.11+ 的命令行工具负责创建工程、检查清单、打包和本地联调；原生插件另需支持 Rust 2024 的工具链。只有临时开发签名需要 Python `cryptography`。SDK 的 Cargo 工作区和宿主分离，避免改插件时重编主程序。
+
+## 创建和试用
+
+以下命令从 SDK 的上一级目录执行，工程及输出目录可自行替换，不会覆盖已有工程和包。
+
+```powershell
+python plugin-sdk/plugin.py init demo-cards --kind declarative --id demo.cards
+python plugin-sdk/plugin.py check demo-cards
+python plugin-sdk/plugin.py pack demo-cards --output output
+```
+
+打开主程序右侧拼图 → 选择目录 → 选择 `output` → 安装 → 启用。在命令面板、终端标签右键或底部状态栏点击 Hello，会出现由宿主显示的消息。选择 `--kind resource` 则只登记静态资源，不注册命令。
+
+```powershell
+python plugin-sdk/plugin.py init demo-hello --kind native --id demo.hello
+python plugin-sdk/plugin.py check demo-hello
+python plugin-sdk/plugin.py smoke demo-hello --command greet
+python plugin-sdk/plugin.py pack demo-hello --output unsigned
+```
+
+- `check` 检查模板、载荷路径与限制、贡献项引用和版本，不运行插件。最终验收以宿主和发布审核为准。
+- `native` 工程自带 SDK 代码、Cargo.toml、Cargo.lock、src/main.rs；不用让别人安装宿主源码。改动 ID 后也要更新源码中传入的 ID；改版本时同步 plugin.json 和 Cargo.toml，再在工程中运行 `cargo check` 并提交更新的 Cargo.lock。
+- `smoke` 实际构建并在临时工作目录中发送四条 v1 请求，使用设置默认值，检查握手、ping、指定原生命令、退出响应及退出码。若命令名变更，相应替换 `--command`。这不是完整的宿主、沙箱或逐条超时仿真。**构建、测试和运行都只应针对可信工程**，构建脚本也能执行代码。
+- `pack` 以 `cargo build --locked --release --bins --target ...` 构建唯一的原生二进制，输出 `<id>-<version>-<target>.fdplug`。默认构建本机版本，可指定 `--target windows-x64`、`darwin-arm64` 或 `darwin-x64`；Apple Silicon 构建 Intel 版需先安装 `x86_64-apple-darwin` target。其他跨平台构建请在目标系统进行。非原生输出 `universal`。
+- 默认不签名。**未签名的原生包是待审核产物，不可直接安装**。提交上架时提交插件源码，不要提交二进制、私钥、缓存或本地调试数据。正式发布由市场维护者审核、构建、签名，详见完整仓库的插件发布指南。
+
+## 原生插件本机联调
+
+从完整仓库根目录开一个独立临时 PowerShell，准备好上述工程及 `cryptography` 后执行：
+
+```powershell
+$pub = python plugin-sdk/plugin.py pack demo-hello --output local-test --dev-sign
+if ($LASTEXITCODE -ne 0) { throw "签名失败" }
+$env:CLI_MANAGER_PLUGIN_PUBLIC_KEY = $pub
+cargo build --locked --bin cli-manager
+if ($LASTEXITCODE -ne 0) { throw "编译失败" }
+$env:FARDOCK_HOME = Join-Path $PWD 'target/sdk-test-data'
+.\target\debug\cli-manager.exe
+```
+
+开发模式只在内存中生成一次性 Ed25519 密钥，标准输出是公钥，标准错误是包路径；不读取或写入任何正式签名密钥。每次重新签名需新输出位置并用新公钥重新编译调试宿主。在市场选择 `local-test` → 安装、启用，再手动启动。切换 Compact greeting 后再次调用 Hello 比较结果。关闭临时 PowerShell 可清除本次环境配置。不要将开发公钥带入正式构建或信任不明公钥。
+
+## 协议
+
+工程根目录 `plugin.json` 是 UTF-8 JSON，使用 [v1 清单](../docs/本地插件.md) 字段，去掉自动构造的 `files` 和 `target`；原生插件还应去掉 `entry`。静态载荷仅从 `payload/` 收集，入口、截图等相对该目录，原生入口由工具写入 `bin/plugin.exe` 或 `bin/plugin`。不要把配置秘密放进载荷。不可用链接、父目录、同名或大小写冲突路径。发布市场另有包大小等限制。
+
+[原生示例](examples/hello.rs) 通过 `clim_plugin_sdk::serve(id, version, handler)` 接收命令和插件自己的布尔设置，回调可以持有状态。命令响应必须为 1–360 字节的单行文本，需在 5 秒内完成。协议保留 stdout，禁止在其中打印日志；stdin EOF 和 shutdown 都应正常退出。主程序不会向插件传入终端正文、凭据或文件路径。
+
+## SDK 自检
+
+```powershell
+cargo test --locked --manifest-path plugin-sdk/Cargo.toml
+cargo clippy --locked --manifest-path plugin-sdk/Cargo.toml --all-targets -- -D warnings
+python -B plugin-sdk/test_plugin.py
+```
