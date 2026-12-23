@@ -4,6 +4,7 @@ mod conversation;
 mod discovery;
 mod estimate;
 mod hooks;
+mod lifecycle;
 pub(crate) use hooks::legacy as hook_compat;
 mod parse;
 pub(crate) mod setup;
@@ -59,7 +60,6 @@ struct Pane {
     snapshot: Option<(Child, Transcript)>,
     conversation: Conversation,
     saved: HashMap<String, Conversation>,
-    manual: bool,
     open: bool,
     loading: bool,
     error: bool,
@@ -71,7 +71,10 @@ struct Pane {
     after: SystemTime,
     check: Instant,
     until: Instant,
-    closing: Option<Instant>,
+    closing: HashMap<String, Instant>,
+    close_timer: Option<(Instant, gpui::Task<()>)>,
+    dismissed: Arc<HashSet<String>>,
+    pending: HashMap<String, Instant>,
     stopped: HashSet<String>,
     roles: HashMap<String, String>,
     requested: Option<String>,
@@ -92,7 +95,6 @@ impl Pane {
             snapshot: None,
             conversation: Conversation::default(),
             saved: HashMap::new(),
-            manual,
             open: manual,
             loading: true,
             error: false,
@@ -103,7 +105,10 @@ impl Pane {
             after: SystemTime::now(),
             check: now,
             until: now + PENDING,
-            closing: None,
+            closing: HashMap::new(),
+            close_timer: None,
+            dismissed: Arc::default(),
+            pending: HashMap::new(),
             stopped: HashSet::new(),
             roles: HashMap::new(),
             requested: None,
@@ -116,12 +121,7 @@ impl Pane {
     }
 
     fn ended(&self, item: &Child) -> bool {
-        item.ended || self.stopped.contains(&item.id)
-    }
-
-    fn pin(&mut self) {
-        self.manual = true;
-        self.closing = None;
+        item.ended || self.stopped.contains(&item.id) || self.closing.contains_key(&item.id)
     }
 
     fn switch(&mut self, selected: Option<String>) {
@@ -143,7 +143,6 @@ impl Pane {
         let Some(index) = self.items.iter().position(|child| child.id == id) else {
             return false;
         };
-        self.pin();
         if self.selected.as_deref() != Some(id) {
             self.switch(Some(id.to_owned()));
             self.refresh();
@@ -160,48 +159,30 @@ impl Pane {
         self.loading = true;
     }
 
-    fn schedule_close(&mut self, now: Instant) {
-        if self.open
-            && !self.manual
-            && !self.conversation.reading_earlier()
-            && !self.items.is_empty()
-            && self.items.iter().all(|item| self.ended(item))
-        {
-            self.closing.get_or_insert(now);
-        } else {
-            self.closing = None;
-        }
-    }
-
-    fn close_if_due(&mut self, now: Instant, delay: Option<Duration>) -> bool {
-        if self.conversation.reading_earlier() {
-            self.closing = None;
-        }
-        if let Some(delay) = delay
-            && self
-                .closing
-                .is_some_and(|since| now.duration_since(since) >= delay)
-            && self.requested.is_none()
-        {
-            self.hide();
-            return true;
-        }
-        false
-    }
-
     fn signal(&mut self, id: &str, stop: bool) {
         let now = Instant::now();
         if stop {
-            if self.stopped.len() < 128 {
+            // 无 Start 也无转录的孤立 Stop 不应参与下一批任务的发现。
+            if self.pending.contains_key(id) || self.items.iter().any(|c| c.id == id) {
                 self.stopped.insert(id.to_owned());
             }
             if self.requested.as_deref() == Some(id) {
                 self.requested = None;
             }
         } else {
+            self.revision += 1;
             self.stopped.remove(id);
+            self.closing.remove(id);
+            if self.dismissed.contains(id) {
+                Arc::make_mut(&mut self.dismissed).remove(id);
+            }
+            if let Some(child) = self.items.iter_mut().find(|c| c.id == id) {
+                child.ended = false;
+            }
+            if self.pending.len() < 128 {
+                self.pending.insert(id.to_owned(), now + PENDING);
+            }
             self.requested = Some(id.to_owned());
-            self.closing = None;
             self.until = now + PENDING;
         }
         self.check = now;
@@ -218,8 +199,7 @@ impl Pane {
         self.scroll = ScrollHandle::new();
         self.check = Instant::now();
         self.until = self.check;
-        self.closing = None;
-        self.manual = false;
+        self.pending.clear();
         self.selected = None;
         self.requested = None;
         self.after = SystemTime::now();
@@ -269,7 +249,21 @@ impl Pane {
             }
             None
         };
+        self.pending.retain(|_, until| now < *until);
+        // 缓存扫描只刷新已在列表中的任务，不用再次复制与筛选整批 ID。
+        let tracked = if cached.is_none() && !self.linked_manually {
+            self.items
+                .iter()
+                .map(|item| &item.id)
+                .chain(self.pending.keys())
+                .cloned()
+                .collect()
+        } else {
+            HashSet::new()
+        };
         Some(Scan {
+            tracked,
+            dismissed: self.dismissed.clone(),
             cached,
             revision: self.revision,
             source: self.source.clone(),
@@ -280,12 +274,17 @@ impl Pane {
             } else {
                 self.snapshot.as_ref().map(|(child, _)| child.clone())
             },
-            manual: self.manual,
+            manual: self.linked_manually,
             after: self.after,
         })
     }
 
-    fn accept(&mut self, revision: u64, result: std::io::Result<Update>) -> bool {
+    fn accept(
+        &mut self,
+        revision: u64,
+        result: std::io::Result<Update>,
+        delay: Option<Duration>,
+    ) -> bool {
         if self.revision != revision {
             return false;
         }
@@ -317,6 +316,9 @@ impl Pane {
         self.error = false;
         self.limited = update.listing.limited;
         self.items = update.listing.items;
+        for child in &self.items {
+            self.pending.remove(&child.id);
+        }
         if switched {
             self.switch(update.selected);
         }
@@ -336,7 +338,7 @@ impl Pane {
             self.snapshot = Some((child, transcript));
             self.conversation.appended();
         }
-        self.schedule_close(Instant::now());
+        self.schedule_close(Instant::now(), delay);
         changed
     }
 }
@@ -347,7 +349,6 @@ impl Agents {
             && let Some(pane) = self.panes.get_mut(&id).filter(|pane| pane.open)
         {
             pane.terminal_percent[usize::from(vertical)] = percent.clamp(20., 80.);
-            pane.pin();
         }
     }
 
@@ -383,8 +384,7 @@ impl Agents {
     }
 
     fn read(&mut self, id: u64) {
-        if let Some(pane) = self.panes.get_mut(&id).filter(|pane| pane.open) {
-            pane.pin();
+        if self.panes.get(&id).is_some_and(|pane| pane.open) {
             self.reader = Some(id);
             self.reading = true;
         }
@@ -431,6 +431,8 @@ impl Agents {
 }
 
 struct Scan {
+    tracked: HashSet<String>,
+    dismissed: Arc<HashSet<String>>,
     source: Source,
     selected: Option<String>,
     requested: Option<String>,
@@ -460,6 +462,7 @@ impl Scan {
                 &current,
             )?;
         }
+        let discover = self.cached.is_none();
         let mut listing = if let Some(mut known) = self.cached {
             if let Some(item) = known
                 .items
@@ -472,12 +475,13 @@ impl Scan {
         } else {
             discovery::discover(source, &current)?
         };
-        // 续聊、手动收起、延迟结束之后，历史子会话不能自己重新抢占一半窗口。
-        if !self.manual {
+        // 文件时间只用于发现正在运行的任务。旧日志补写、续聊或刷新不能复活已结束标签。
+        if discover && !self.manual {
             listing.items.retain(|item| {
-                item.modified >= self.after
-                    || self.requested.as_ref() == Some(&item.id)
-                    || self.selected.as_ref() == Some(&item.id)
+                !self.dismissed.contains(&item.id)
+                    && (self.tracked.contains(&item.id)
+                        || self.requested.as_ref() == Some(&item.id)
+                        || (!item.ended && item.modified >= self.after))
             });
         }
         let position = |id: &Option<String>| {
@@ -606,7 +610,7 @@ impl Workspace {
         cx.notify();
         cx.spawn(async move |view, cx| {
             while lifetime.strong_count() > 0 {
-                let Ok((job, wait)) = view.update(cx, |ui, cx| {
+                let Ok((job, wait)) = view.update(cx, |ui, _| {
                     if id != HISTORY && ui.tab(id).is_none() {
                         ui.agents.remove(id);
                         return (None, None);
@@ -614,7 +618,14 @@ impl Workspace {
                     if !ui.agent_scan_enabled(id) {
                         return (None, ui.agents.panes.get_mut(&id).map(Pane::pause));
                     }
-                    (ui.next_agent_scan(id, cx), None)
+                    let live = ui.tab(id).is_some_and(|t| t.live());
+                    (
+                        ui.agents
+                            .panes
+                            .get_mut(&id)
+                            .and_then(|pane| pane.scan(Instant::now(), live)),
+                        None,
+                    )
                 }) else {
                     break;
                 };
@@ -653,16 +664,6 @@ impl Workspace {
         .detach();
     }
 
-    fn next_agent_scan(&mut self, id: u64, cx: &mut Context<Self>) -> Option<Scan> {
-        let live = self.tab(id).is_some_and(|t| t.live());
-        let pane = self.agents.panes.get_mut(&id)?;
-        let now = Instant::now();
-        if pane.close_if_due(now, self.prefs.appearance.notifications.close_delay()) {
-            cx.notify();
-        }
-        pane.scan(now, live)
-    }
-
     fn accept_agent_scan(
         &mut self,
         id: u64,
@@ -673,9 +674,14 @@ impl Workspace {
         let Some(pane) = self.agents.panes.get_mut(&id) else {
             return;
         };
-        if pane.accept(revision, result) {
+        if pane.accept(
+            revision,
+            result,
+            self.prefs.appearance.notifications.close_delay(),
+        ) {
             cx.notify();
         }
+        pane.arm_close_timer(id, cx);
     }
 }
 

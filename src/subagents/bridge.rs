@@ -8,7 +8,7 @@ use std::{
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 pub(crate) mod diagnostic;
@@ -1112,6 +1112,11 @@ impl Workspace {
         }
         if let Some(id) = event.agent {
             pane.signal(&id, stop);
+            pane.schedule_close(
+                Instant::now(),
+                self.prefs.appearance.notifications.close_delay(),
+            );
+            pane.arm_close_timer(tab, cx);
             if let Some(role) = event.role
                 && pane.roles.len() < 128
             {

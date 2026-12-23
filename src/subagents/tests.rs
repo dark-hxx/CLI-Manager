@@ -54,7 +54,121 @@ fn message(body: &str) -> String {
 
 fn scan(pane: &mut Pane) -> bool {
     let job = pane.scan(pane.check, true).unwrap();
-    pane.accept(job.revision, job.run(|| true))
+    pane.accept(job.revision, job.run(|| true), Some(PENDING))
+}
+
+#[test]
+fn four_finished_children_expire_while_the_fifth_is_running() -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut pane = fixture(dir.path())?;
+    for id in ["Lorentz", "Galileo", "Banach", "Curie", "Fermat"] {
+        pane.signal(id, false);
+        writeln!(child(dir.path(), id)?, "{}", message(id))?;
+        scan(&mut pane);
+    }
+    for id in ["Galileo", "Banach", "Curie", "Fermat"] {
+        pane.signal(id, true);
+    }
+    scan(&mut pane);
+    assert_eq!(pane.items.len(), 5);
+    assert!(pane.select("Galileo"));
+    scan(&mut pane);
+    let late = pane.scan(pane.check, true).unwrap();
+    assert!(pane.close_if_due(Instant::now() + PENDING));
+    assert!(!pane.accept(late.revision, late.run(|| true), None));
+    scan(&mut pane);
+    assert_eq!(pane.items.len(), 1);
+    assert_eq!(pane.selected.as_deref(), Some("Lorentz"));
+    assert_eq!(
+        pane.snapshot.as_ref().unwrap().1.messages[0].text,
+        "Lorentz"
+    );
+    // Hook 停止后日志本身可能没有结束标记，甚至还有迟到的追加。
+    writeln!(child(dir.path(), "Galileo")?, "{}", message("late write"))?;
+    pane.signal("new", false);
+    writeln!(child(dir.path(), "new")?, "{}", message("new"))?;
+    scan(&mut pane);
+    assert_eq!(pane.items.len(), 2);
+    assert!(
+        pane.items
+            .iter()
+            .all(|c| matches!(c.id.as_str(), "Lorentz" | "new"))
+    );
+    assert!(pane.saved.is_empty());
+    pane.signal("Galileo", false);
+    scan(&mut pane);
+    assert!(
+        pane.items
+            .iter()
+            .any(|c| c.id == "Galileo" && !pane.ended(c))
+    );
+    Ok(())
+}
+
+#[test]
+fn independent_deadlines_survive_read_resize_and_repeated_stop() -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut pane = fixture(dir.path())?;
+    for id in ["first", "second"] {
+        writeln!(child(dir.path(), id)?, "{}", message(id))?;
+    }
+    scan(&mut pane);
+    let now = Instant::now();
+    pane.signal("first", true);
+    pane.schedule_close(now, None);
+    pane.signal("first", true);
+    pane.signal("second", true);
+    pane.schedule_close(now + Duration::from_secs(3), Some(Duration::from_secs(20)));
+    let mut agents = Agents::default();
+    agents.panes.insert(1, pane);
+    agents.read(1);
+    agents.resize(1, false, 70.);
+    let pane = agents.panes.get_mut(&1).unwrap();
+    assert!(pane.select("second"));
+    assert!(!pane.close_if_due(now + Duration::from_secs(9)));
+    assert!(pane.close_if_due(now + Duration::from_secs(10)));
+    assert_eq!(pane.items.len(), 1);
+    assert_eq!(pane.selected.as_deref(), Some("second"));
+    assert!(!pane.close_if_due(now + Duration::from_secs(22)));
+    assert!(pane.close_if_due(now + Duration::from_secs(23)));
+    assert!(!pane.open);
+    Ok(())
+}
+
+#[test]
+fn finished_history_is_not_a_live_task_but_concurrent_starts_can_end_before_scan()
+-> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut pane = fixture(dir.path())?;
+    for id in ["old", "rapid", "parallel"] {
+        let mut file = child(dir.path(), id)?;
+        writeln!(file, "{}", message(id))?;
+        writeln!(
+            file,
+            "{}",
+            json!({"type":"event_msg","payload":{"type":"task_complete"}})
+        )?;
+    }
+    pane.signal("rapid", false);
+    pane.signal("parallel", false);
+    scan(&mut pane);
+    assert_eq!(pane.items.len(), 2);
+    assert!(pane.items.iter().all(|c| c.id != "old" && pane.ended(c)));
+    let mut history = Pane::new(pane.source.clone(), true);
+    scan(&mut history);
+    assert_eq!(history.items.len(), 3);
+    assert!(history.closing.is_empty());
+    assert!(history.select("old"));
+    let end = pane.closing["rapid"];
+    pane.signal("incoming", false);
+    assert!(pane.close_if_due(end));
+    assert!(!pane.open && pane.requested.as_deref() == Some("incoming"));
+    writeln!(child(dir.path(), "incoming")?, "{}", message("incoming"))?;
+    scan(&mut pane);
+    assert!(pane.open && pane.items.len() == 1);
+    assert_eq!(pane.selected.as_deref(), Some("incoming"));
+    assert!(history.open && history.selected.as_deref() == Some("old"));
+    Ok(())
 }
 
 #[test]
@@ -79,13 +193,14 @@ fn only_complete_messages_open_and_stopping_does_not_extend_the_deadline() -> st
     pane.signal("review", true);
     let before = Instant::now();
     scan(&mut pane);
-    let end = pane.closing.unwrap();
-    assert!(end >= before && end <= Instant::now());
-    pane.schedule_close(end);
-    assert_eq!(pane.closing, Some(end));
+    let end = pane.closing["review"];
+    assert!(end >= before + PENDING && end <= Instant::now() + PENDING);
+    pane.schedule_close(end, None);
+    assert_eq!(pane.closing["review"], end);
     assert!(pane.select("review"));
-    pane.schedule_close(end);
-    assert!(pane.closing.is_none());
+    pane.schedule_close(end, Some(PENDING));
+    assert!(pane.close_if_due(end));
+    assert!(!pane.open && pane.items.is_empty());
     Ok(())
 }
 
@@ -103,10 +218,10 @@ fn pending_expires_and_late_results_cannot_reopen_hidden_tabs() -> std::io::Resu
     pane.signal("quick", false);
     pane.signal("quick", true);
     scan(&mut pane);
-    assert!(pane.open && pane.closing.is_some());
+    assert!(pane.open && pane.closing.contains_key("quick"));
     let job = pane.scan(pane.check, true).unwrap();
     pane.hide();
-    assert!(!pane.accept(job.revision, job.run(|| true)));
+    assert!(!pane.accept(job.revision, job.run(|| true), None));
     assert!(!pane.open && pane.snapshot.is_none());
     assert!(pane.scan(pane.check, true).is_none());
     assert!(!pane.wants_scan(Instant::now(), true, true));
@@ -139,7 +254,7 @@ fn inherited_only_candidate_does_not_hide_a_real_reply() -> std::io::Result<()> 
     scan(&mut pane);
     assert!(pane.open);
     assert_eq!(pane.selected.as_deref(), Some("real"));
-    assert!(pane.closing.is_none());
+    assert!(pane.closing.is_empty());
     Ok(())
 }
 
@@ -159,11 +274,11 @@ fn discovery_does_not_reorder_tabs_or_hijack_selected_agent() -> std::io::Result
     assert_eq!(pane.selected.as_deref(), Some("one"));
     pane.signal("one", true);
     scan(&mut pane);
-    assert!(pane.closing.is_none());
+    assert!(pane.closing.contains_key("one"));
     let pending = pane.scan(pane.check, true).unwrap();
     assert!(!pane.select("removed"));
     assert!(pane.select("two"));
-    assert!(!pane.accept(pending.revision, pending.run(|| true)));
+    assert!(!pane.accept(pending.revision, pending.run(|| true), None));
     assert!(pane.snapshot.is_none());
     scan(&mut pane);
     assert_eq!(pane.snapshot.as_ref().unwrap().1.messages[0].text, "second");
@@ -186,7 +301,7 @@ fn two_parents_in_one_directory_open_and_close_independently() -> std::io::Resul
     assert!(!right.open && right.items.is_empty());
     writeln!(b)?;
     scan(&mut right);
-    assert!(left.accept(first.revision, first.run(|| true)));
+    assert!(left.accept(first.revision, first.run(|| true), None));
     assert!(left.open && right.open);
     assert_eq!(left.items.len(), 1);
     assert_eq!(right.items.len(), 1);
@@ -202,16 +317,14 @@ fn two_parents_in_one_directory_open_and_close_independently() -> std::io::Resul
     agents.panes.insert(9, right);
     assert!(!agents.reading);
     agents.read(9);
-    let delay = Duration::from_secs(2);
     let left = agents.panes.get_mut(&7).unwrap();
-    let since = left.closing.unwrap();
-    assert!(!left.close_if_due(since, Some(delay)));
-    assert!(!left.close_if_due(since + delay, None));
-    assert!(left.close_if_due(since + delay, Some(delay)));
+    let end = left.closing["left"];
+    assert!(!left.close_if_due(end - Duration::from_millis(1)));
+    assert!(left.close_if_due(end));
     assert!(!left.open && left.snapshot.is_none());
     agents.close(7);
     let right = &agents.panes[&9];
-    assert!(right.open && right.closing.is_none());
+    assert!(right.open && right.closing.contains_key("right"));
     assert_eq!(
         right.snapshot.as_ref().unwrap().1.messages[0].text,
         "second"
@@ -241,7 +354,7 @@ fn split_sizes_follow_parent_and_axis_without_switching_readers() -> std::io::Re
     agents.resize(2, false, -10.);
     agents.resize(HISTORY, true, 70.);
     assert_eq!(agents.reader, Some(2));
-    assert!(agents.panes[&1].manual && agents.panes[&1].snapshot.is_some());
+    assert!(!agents.panes[&1].linked_manually && agents.panes[&1].snapshot.is_some());
     assert_eq!(agents.panes[&1].terminal_percent, [65., 80.]);
     assert_eq!(agents.panes[&2].terminal_percent, [20., 50.]);
     assert_eq!(agents.panes[&HISTORY].terminal_percent, [50.; 2]);
@@ -265,7 +378,7 @@ fn history_does_not_replace_a_live_reader_or_poll_after_loading() -> std::io::Re
     scan(&mut live);
     let mut history = Pane::new(live.source.clone(), true);
     let job = history.scan(history.check, false).unwrap();
-    assert!(history.accept(job.revision, job.run(|| true)));
+    assert!(history.accept(job.revision, job.run(|| true), None));
     assert!(history.scan(history.check, false).is_none());
     assert_eq!(history.selected.as_deref(), Some("same"));
     let mut agents = Agents::default();
@@ -299,7 +412,7 @@ fn eligible_parents_wake_and_resume_with_fresh_discovery() -> std::io::Result<()
     let pane = agents.panes.get_mut(&1).unwrap();
     let job = pane.scan(Instant::now(), true).unwrap();
     assert!(job.cached.is_none());
-    assert!(pane.accept(job.revision, job.run(|| true)));
+    assert!(pane.accept(job.revision, job.run(|| true), None));
     assert_eq!(pane.items.len(), 2);
     assert_eq!(pane.selected.as_deref(), Some("one"));
     agents.close(2);

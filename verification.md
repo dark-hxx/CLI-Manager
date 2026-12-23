@@ -1,5 +1,11 @@
 # 1.5.4 · 2026-12-17 · GPUI 开发版 S6
 
+## 实时子代理独立关闭 P0 · 2026-12-23
+
+- 先在旧实现复现：同一父会话有五个子任务，四个结束，选择其中一个后推进至 60 秒，未移除任何标签。修复后按 ID 独立计时，复测通过。覆盖不同截止时间、重复 Stop、关闭通知自动关闭后的 10 秒回退、历史与实时列表、迟到扫描、同 ID 再启动、切换与拖动。
+- Windows 扩展屏隔离 GPUI 窗口，临时数据目录、CMD 主终端、合成 Codex JSONL，向窗格注入停止信号。设置 5 秒，选中 Galileo、进入阅读并调整分屏后，观察到 5 个标签 → 仅 Lorentz → 面板关闭并释放阅读焦点。未使用真实 CLI 派发或实机验证 Mac。无数据迁移，不改原始日志。
+- `cargo fmt --all -- --check`、`cargo check --locked --workspace`、`cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo build --locked` 通过。`cargo test --locked --workspace` 614 通过、8 忽略。已移除本次临时验收副本、测试数据及专用构建产物。
+
 ## 长会话用量统计 · 2026-12-23
 
 - Windows：`cargo fmt --all -- --check`、`cargo check --locked --workspace`、`cargo clippy --locked --workspace --all-targets` 通过；`cargo test --locked --workspace` 611 通过、8 忽略。合成用例覆盖超过 128 MiB、跨日、半行追加、枚举后追加、替换、损坏缓存、错会话拒绝、刷新失败隔离。

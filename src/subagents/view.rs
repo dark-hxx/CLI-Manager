@@ -75,7 +75,6 @@ impl Workspace {
             if pane.open {
                 // 保留最后一次有证据的内容，不把父进程退出误标成每个子任务完成。
                 pane.refresh();
-                pane.pin();
             } else {
                 self.agents.remove(id);
             }
@@ -105,7 +104,6 @@ impl Workspace {
             if pane.open {
                 self.hide_agents(id, cx);
             } else {
-                pane.pin();
                 pane.open = true;
                 pane.refresh();
                 cx.notify();
@@ -317,7 +315,6 @@ impl Workspace {
                             && let Some(pane) = ui.agents.panes.get_mut(&id)
                         {
                             pane.vertical = !pane.vertical;
-                            pane.pin();
                             cx.notify();
                         }
                     })),
