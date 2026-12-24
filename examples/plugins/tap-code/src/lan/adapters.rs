@@ -5,13 +5,46 @@ use windows_sys::Win32::{
     Networking::WinSock::{AF_INET, IpDadStatePreferred, SOCKADDR_IN},
 };
 
-fn supported(address: Ipv4Addr, name: &str, description: &str) -> bool {
-    // Shared 100.64/10 is not necessarily a tailnet. Do not treat ISP CGNAT as a private adapter.
-    address.is_private()
-        || (super::tailnet(address)
-            && [name, description]
-                .iter()
-                .any(|s| s.to_ascii_lowercase().contains("tailscale")))
+// 100.64/10 also occurs on physical ISP interfaces. Accept that range only
+// on a recognized overlay; the tunnel name alone (e.g. "wt0") is not proof.
+fn candidate_label(ip: Ipv4Addr, name: &str, description: &str, if_type: u32) -> Option<String> {
+    let name = name.trim();
+    let desc = description.trim();
+    let has = |brand: &str| {
+        [name, desc]
+            .iter()
+            .any(|s| s.to_ascii_lowercase().contains(brand))
+    };
+    let overlay = if has("tailscale") {
+        Some("Tailscale")
+    } else if has("netbird") {
+        Some("NetBird")
+    } else if matches!(if_type, IF_TYPE_PROP_VIRTUAL | IF_TYPE_TUNNEL)
+        && ["WireGuard Tunnel", "Wintun Userspace Tunnel"]
+            .iter()
+            .any(|d| desc.eq_ignore_ascii_case(d))
+    {
+        // NetBird defaults to wt0 but also allows renaming. Windows reports
+        // the driver, not the owner: don't mislabel other WireGuard tunnels.
+        Some("WireGuard")
+    } else {
+        None
+    };
+    if !ip.is_private() && !(super::shared_range(ip) && overlay.is_some()) {
+        return None;
+    }
+    let name = if name.is_empty() { desc } else { name };
+    let label = match overlay {
+        Some(kind)
+            if !name
+                .to_ascii_lowercase()
+                .contains(&kind.to_ascii_lowercase()) =>
+        {
+            format!("{kind} · {name}")
+        }
+        _ => name.to_owned(),
+    };
+    Some(crate::clean(&label, 78))
 }
 
 pub fn interfaces() -> Vec<(Ipv4Addr, String)> {
@@ -64,31 +97,105 @@ pub fn interfaces() -> Vec<(Ipv4Addr, String)> {
                         continue;
                     }
                     let ip = Ipv4Addr::from(socket.sin_addr.S_un.S_addr.to_ne_bytes());
-                    if supported(ip, &name, &desc) && !result.iter().any(|(old, _)| old == &ip) {
-                        result.push((ip, crate::clean(name.trim(), 62)));
+                    if let Some(label) = candidate_label(ip, &name, &desc, adapter.IfType)
+                        && !result.iter().any(|(old, _)| old == &ip)
+                    {
+                        result.push((ip, label));
                     }
                 }
             }
-            result.sort_by_key(|(ip, _)| super::tailnet(*ip));
+            result.sort_by_key(|(ip, _)| super::shared_range(*ip));
             return result;
         }
     }
     Vec::new()
 }
 
-#[test]
-fn only_private_or_identified_tailscale_networks() {
-    let allowed = |addr: &str, name: &str| supported(addr.parse().unwrap(), name, "");
-    assert!(allowed("192.168.1.20", "Wi-Fi"));
-    assert!(allowed("100.64.1.2", "Tailscale"));
-    assert!(!allowed("100.64.1.2", "Ethernet"));
-    for addr in [
-        "0.0.0.0",
-        "100.128.1.2",
-        "127.0.0.1",
-        "169.254.23.11",
-        "8.8.8.8",
-    ] {
-        assert!(!allowed(addr, "Tailscale"));
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_range_requires_a_recognized_overlay_and_keeps_its_identity() {
+        let ip = Ipv4Addr::new(100, 95, 1, 2);
+        for (name, desc, kind, expected) in [
+            (
+                "wt0",
+                "WireGuard Tunnel",
+                IF_TYPE_PROP_VIRTUAL,
+                Some("WireGuard · wt0"),
+            ),
+            (
+                "office",
+                "Wintun Userspace Tunnel",
+                IF_TYPE_TUNNEL,
+                Some("WireGuard · office"),
+            ),
+            (
+                "NetBird",
+                "WireGuard Tunnel",
+                IF_TYPE_PROP_VIRTUAL,
+                Some("NetBird"),
+            ),
+            (
+                "vpn",
+                "Tailscale Tunnel",
+                IF_TYPE_PROP_VIRTUAL,
+                Some("Tailscale · vpn"),
+            ),
+            ("Tailscale", "", IF_TYPE_PROP_VIRTUAL, Some("Tailscale")),
+            ("wt0", "Ethernet", IF_TYPE_ETHERNET_CSMACD, None),
+            (
+                "ethernet",
+                "WireGuard Tunnel",
+                IF_TYPE_ETHERNET_CSMACD,
+                None,
+            ),
+            ("unknown", "Tunnel", IF_TYPE_TUNNEL, None),
+        ] {
+            assert_eq!(candidate_label(ip, name, desc, kind).as_deref(), expected);
+        }
+        assert_eq!(
+            candidate_label(
+                "192.168.1.20".parse().unwrap(),
+                "Wi-Fi",
+                "",
+                IF_TYPE_IEEE80211
+            )
+            .as_deref(),
+            Some("Wi-Fi")
+        );
+        for addr in [
+            "0.0.0.0",
+            "100.128.1.2",
+            "127.0.0.1",
+            "169.254.23.11",
+            "8.8.8.8",
+        ] {
+            assert!(
+                candidate_label(
+                    addr.parse().unwrap(),
+                    "wt0",
+                    "WireGuard Tunnel",
+                    IF_TYPE_PROP_VIRTUAL
+                )
+                .is_none()
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a local, active overlay adapter; enumeration only"]
+    fn real_overlay_candidate() {
+        let ip: Ipv4Addr = std::env::var("TAP_CODE_TEST_OVERLAY_IP")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let label = std::env::var("TAP_CODE_TEST_OVERLAY_LABEL").unwrap();
+        assert!(
+            interfaces()
+                .iter()
+                .any(|(found, name)| *found == ip && name == &label)
+        );
     }
 }

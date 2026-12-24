@@ -23,7 +23,7 @@ pub fn interfaces() -> Vec<(Ipv4Addr, String)> {
     Vec::new()
 }
 
-fn tailnet(ip: Ipv4Addr) -> bool {
+fn shared_range(ip: Ipv4Addr) -> bool {
     matches!(ip.octets(), [100, 64..=127, _, _])
 }
 
@@ -48,7 +48,7 @@ fn verified_endpoint(
     adapters: &[(Ipv4Addr, String)],
     info: &Value,
 ) -> Option<String> {
-    if !(ip.is_private() || tailnet(ip)) || !adapters.iter().any(|(actual, _)| *actual == ip) {
+    if !(ip.is_private() || shared_range(ip)) || !adapters.iter().any(|(actual, _)| *actual == ip) {
         return None;
     }
     let addr = base.strip_prefix("http://")?.parse::<SocketAddrV4>().ok()?;
@@ -77,7 +77,7 @@ fn local_network(c: &Client) -> Result<Option<Local>> {
         let addr = ip.to_string();
         (
             Some(*ip) != core.lan,
-            tailnet(*ip),
+            shared_range(*ip),
             !reported.is_some_and(|rows| rows.iter().any(|row| row == &addr)),
         )
     });
@@ -313,15 +313,7 @@ impl Network {
                 let options = local
                     .adapters
                     .into_iter()
-                    .map(|(ip, name)| {
-                        let tag = if tailnet(ip) && !name.to_ascii_lowercase().contains("tailscale")
-                        {
-                            "Tailscale "
-                        } else {
-                            ""
-                        };
-                        (ip.to_string(), format!("{tag}{name}  ·  {ip}"))
-                    })
+                    .map(|(ip, name)| (ip.to_string(), format!("{name}  ·  {ip}")))
                     .collect();
                 v = v.choice(
                     "lan.adapter",
@@ -456,7 +448,7 @@ mod tests {
     #[test]
     fn shared_range_is_bounded() {
         for (octet, valid) in [(63, false), (64, true), (127, true), (128, false)] {
-            assert_eq!(tailnet(Ipv4Addr::new(100, octet, 0, 0)), valid);
+            assert_eq!(shared_range(Ipv4Addr::new(100, octet, 0, 0)), valid);
         }
     }
 }
