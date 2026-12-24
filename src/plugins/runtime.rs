@@ -51,6 +51,12 @@ pub(super) struct Process {
     event_cursor: u64,
     last_activity: Option<&'static str>,
     terminals: Vec<std::sync::Weak<terminal::Writer>>,
+    panel: Option<PanelGrant>,
+}
+
+struct PanelGrant {
+    project: Option<u64>,
+    choices: Vec<(String, bool)>,
 }
 
 impl Process {
@@ -101,6 +107,7 @@ impl Process {
         command: &str,
         cols: u16,
         rows: u16,
+        binding: Option<u64>,
     ) -> Result<terminal::Stream> {
         ensure!(!self.exited(), "插件已停止 / Plugin stopped");
         self.terminals.retain(|lease| lease.strong_count() != 0);
@@ -110,6 +117,9 @@ impl Process {
         );
         ensure!(cols > 0 && rows > 0, "Invalid terminal dimensions");
         let mut cmd = Self::command(executable, storage)?;
+        if let Some(binding) = binding {
+            cmd.env("CLIM_PROJECT_BINDING", binding.to_string());
+        }
         cmd.args(["--clim-terminal-v1", command])
             .arg(cols.to_string())
             .arg(rows.to_string());
@@ -148,6 +158,7 @@ impl Process {
             last_activity: None,
             event_cursor: 0,
             terminals: Vec::new(),
+            panel: None,
         };
         let mut input = process
             .child
@@ -248,17 +259,48 @@ impl Process {
         Ok(reply.result)
     }
 
+    pub(super) fn show_panel(&mut self, project: Option<u64>, spec: &super::services::PanelSpec) {
+        self.panel = Some(PanelGrant {
+            project,
+            choices: spec
+                .actions
+                .iter()
+                .map(|a| (a.id.clone(), a.paste))
+                .collect(),
+        });
+    }
+
+    pub(super) fn check_action(
+        &mut self,
+        project: Option<u64>,
+        action: &str,
+        text: Option<&str>,
+    ) -> Result<()> {
+        let valid = self.panel.take().is_some_and(|grant| {
+            grant.project == project
+                && grant
+                    .choices
+                    .iter()
+                    .any(|(id, paste)| id == action && *paste == text.is_some())
+        });
+        ensure!(
+            valid && text.is_none_or(|s| super::contributions::label(s, 4096)),
+            "面板已过期 / Stale panel action"
+        );
+        Ok(())
+    }
+
     pub(super) fn invoke(
         &mut self,
-        command: &str,
-        settings: std::collections::BTreeMap<String, Value>,
+        method: &str,
+        mut params: Value,
+        binding: Option<u64>,
     ) -> Result<Value> {
-        let result = self.call(
-            "executeCommand",
-            &json!({"command":command,"settings":settings}),
-            START_TIMEOUT,
-        )?;
-        Ok(result)
+        self.panel = None;
+        if let Some(binding) = binding {
+            params["binding"] = json!(binding);
+        }
+        self.call(method, &params, START_TIMEOUT)
     }
 
     pub(super) fn sync_context(&mut self, context: &Value) -> Result<()> {

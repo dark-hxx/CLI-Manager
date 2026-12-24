@@ -25,6 +25,7 @@ image = { version = "0.25", default-features = false, features = ["bmp", "gif", 
 resvg = { version = "0.49", default-features = false }
 jiff = "0.2"
 percent-encoding = "2"
+qrcodegen = "1.8"
 pulldown-cmark = { version = "0.13", default-features = false }
 encoding_rs = "0.8.35"
 chardetng = "1.0.0"

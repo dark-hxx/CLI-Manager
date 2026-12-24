@@ -9,12 +9,16 @@ pub(super) const CONTEXT: &str = "host.context.v1";
 pub(super) const PRESENTATION: &str = "ui.presentation.v1";
 const SHARE: &str = "agent.activity";
 pub(super) const TERMINAL: &str = "terminal.provider.v1";
+pub(super) const PANEL: &str = "ui.panel.v1";
+pub(super) const BINDING: &str = "workspace.binding.v1";
 
 pub(crate) fn supports(name: &str) -> bool {
     matches!(
         name,
         ACTIVITY
             | TERMINAL
+            | PANEL
+            | BINDING
             | PRESENTATION
             | "ui.locales.v1"
             | "ui.icons.v1"
@@ -91,6 +95,14 @@ impl Manifest {
             "事件需声明 host.context.v1 和 agent.activity.v1 / Missing event dependencies"
         );
         let native = self.kind == Kind::Native;
+        ensure!(
+            !self.requests(PANEL) || self.requests(super::services::CAPABILITY),
+            "插件面板需声明 host.services.v1 / Missing host services"
+        );
+        ensure!(
+            !self.requests(BINDING) || self.requires.iter().any(|k| k == TERMINAL),
+            "项目绑定仅限终端插件 / Binding requires a terminal provider"
+        );
         let terminal = self
             .contributes
             .commands

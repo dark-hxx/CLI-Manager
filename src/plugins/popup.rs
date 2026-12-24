@@ -1,4 +1,6 @@
 //! All transient plugin surfaces live in the owning workspace. No nested event loops.
+mod panel;
+
 use super::services::Effect;
 use super::{Item, Panel, Shortcut, Status};
 use crate::{settings::Section, style::*, workspace::Workspace};
@@ -13,6 +15,9 @@ enum Pick {
     Copy(String),
     Reveal(std::path::PathBuf),
     Choice(String, String),
+    Panel(super::services::PanelAction),
+    Submit { id: String, paste: bool },
+    Close,
     Cancel,
 }
 struct Row {
@@ -23,17 +28,20 @@ struct Row {
 
 pub(crate) struct Popup {
     owner: (String, String, Status),
+    project: Option<u64>,
     title: String,
     subtitle: String,
     position: Option<Point<Pixels>>,
     rows: Vec<Row>,
     cursor: usize,
     scroll: ScrollHandle,
+    panel: Option<panel::Content>,
 }
 
 impl Popup {
     fn confirm(
         item: &Item,
+        project: Option<u64>,
         title: &str,
         subtitle: String,
         accept: &str,
@@ -42,6 +50,7 @@ impl Popup {
     ) -> Self {
         let mut dialog = Self::new(
             item,
+            project,
             title.into(),
             None,
             vec![
@@ -60,19 +69,27 @@ impl Popup {
         dialog.subtitle = subtitle;
         dialog
     }
-    fn new(item: &Item, title: String, position: Option<Point<Pixels>>, rows: Vec<Row>) -> Self {
+    fn new(
+        item: &Item,
+        project: Option<u64>,
+        title: String,
+        position: Option<Point<Pixels>>,
+        rows: Vec<Row>,
+    ) -> Self {
         Self {
             owner: (
                 item.manifest.id.clone(),
                 item.manifest.version.clone(),
                 item.status.clone(),
             ),
+            project,
             title,
             subtitle: item.manifest.id.clone(),
             position,
             rows,
             cursor: 0,
             scroll: ScrollHandle::default(),
+            panel: None,
         }
     }
     fn matches(&self, i: &Item) -> bool {
@@ -101,6 +118,32 @@ impl Panel {
 }
 
 impl Workspace {
+    pub(crate) fn plugin_terminals(&self, project: u64) -> Vec<Shortcut> {
+        if !self.workspace_writable()
+            || !self
+                .project()
+                .is_some_and(|p| p.id == project && p.ssh.is_none())
+        {
+            return Vec::new();
+        }
+        let mut commands = Vec::new();
+        for item in self
+            .plugins
+            .items
+            .iter()
+            .filter(|i| i.enabled && matches!(i.status, Status::Running(_)))
+        {
+            for command in &item.manifest.contributes.commands {
+                if command.confirm
+                    && matches!(command.action, super::contributions::Operation::Terminal)
+                {
+                    commands.push(item.shortcut(command, self.lang()));
+                }
+            }
+        }
+        commands
+    }
+
     pub(crate) fn plugin_choices(
         &mut self,
         id: &str,
@@ -138,7 +181,7 @@ impl Workspace {
                 pick: Pick::Choice(key.into(), value),
             })
             .collect();
-        let mut menu = Popup::new(item, title.into(), Some(position), rows);
+        let mut menu = Popup::new(item, self.project_id(), title.into(), Some(position), rows);
         menu.select(current);
         self.plugins.popup = Some(menu);
         cx.notify();
@@ -181,6 +224,7 @@ impl Workspace {
         self.market.focused = false;
         self.plugins.popup = Some(Popup::new(
             item,
+            self.project_id(),
             item.manifest.display_name(self.lang()).into(),
             Some(at),
             rows,
@@ -225,19 +269,21 @@ impl Workspace {
                 return true;
             }
             format!(
-                "{} · {}\n{}",
+                "{} · {}\n{}\n{}",
                 action.plugin,
                 action.command,
                 self.t(
-                    "仅授权本次新终端。输入和粘贴的文字将发给插件，不共享其他终端。",
-                    "Only this new terminal shares typed and pasted text with the plugin."
-                )
+                    "此标签的输入和粘贴内容将发给插件，不共享其他终端。",
+                    "Typed and pasted text in this tab goes to the plugin. Other tabs are not shared."
+                ),
+                self.project().map_or("", |p| p.name.as_str()),
             )
         } else {
             format!("{} · {} · {}", action.name, action.plugin, action.title)
         };
         self.plugins.popup = Some(Popup::confirm(
             item,
+            self.project_id(),
             if terminal {
                 self.t("打开插件终端？", "Open plugin terminal?")
             } else {
@@ -290,6 +336,13 @@ impl Workspace {
         match effect {
             Effect::Message(_) => unreachable!(),
             Effect::Terminal(stream) => self.open_plugin_terminal(id, stream, cx),
+            Effect::Panel(spec) => {
+                self.plugins.popup =
+                    Popup::panel(item, self.project_id(), spec, self.t("关闭", "Close"));
+                if self.plugins.popup.is_none() {
+                    self.show(self.t("无法生成二维码", "Could not encode QR code"), cx);
+                }
+            }
             Effect::Settings => self.manage_plugin(id, cx),
             Effect::Menu => {
                 self.open_plugin_menu(id, gpui::point(px(0.), px(0.)), cx);
@@ -300,6 +353,7 @@ impl Workspace {
             Effect::Storage(path) => {
                 self.plugins.popup = Some(Popup::confirm(
                     item,
+                    self.project_id(),
                     self.t("显示插件数据目录？", "Reveal plugin data folder?"),
                     format!("{name} · {id}"),
                     self.t("在文件管理器中显示", "Reveal in file manager"),
@@ -310,6 +364,7 @@ impl Workspace {
             Effect::Copy(value) => {
                 self.plugins.popup = Some(Popup::confirm(
                     item,
+                    self.project_id(),
                     self.t("替换剪贴板内容？", "Replace clipboard contents?"),
                     id.into(),
                     self.t("复制", "Copy"),
@@ -355,6 +410,16 @@ impl Workspace {
             return;
         };
         cx.notify();
+        if popup.project != self.project_id() {
+            self.show(
+                self.t(
+                    "项目已切换，请重新操作",
+                    "Project changed. Reopen the action.",
+                ),
+                cx,
+            );
+            return;
+        }
         if self.plugins.busy
             || self.confirm.is_some()
             || self.plugins.preview.is_some()
@@ -370,7 +435,9 @@ impl Workspace {
                 super::Action::SetField(popup.owner.0, key, value.into()),
                 cx,
             ),
-            Pick::Cancel => {}
+            Pick::Cancel | Pick::Close => {}
+            Pick::Panel(action) => self.pick_panel_action(popup.owner, action, cx),
+            Pick::Submit { id, paste } => self.submit_panel_action(popup.owner, id, paste, cx),
             Pick::Command(cmd) => self.invoke_plugin(cmd, cx),
             Pick::Manage => self.manage_plugin(&popup.owner.0, cx),
             Pick::Copy(value) => {
@@ -389,6 +456,18 @@ impl Workspace {
     ) -> Option<AnyElement> {
         let model = self.plugins.popup.as_ref()?;
         let dialog = model.position.is_none();
+        let width = if model.panel.is_some()
+            || model
+                .rows
+                .iter()
+                .any(|r| matches!(&r.pick, Pick::Command(c) if c.confirmed))
+        {
+            560.
+        } else if dialog {
+            380.
+        } else {
+            274.
+        };
         let copy = model.rows.iter().find_map(|row| {
             if let Pick::Copy(value) = &row.pick {
                 Some(value.clone())
@@ -398,7 +477,7 @@ impl Workspace {
         });
         let menu = p
             .floating_menu("plugin-popup")
-            .w((size.width - px(20.)).min(px(if dialog { 380. } else { 274. })))
+            .w((size.width - px(20.)).min(px(width)))
             .max_h(size.height - px(20.))
             .on_mouse_down_out(cx.listener(|ui, _, _, cx| {
                 ui.plugins.popup = None;
@@ -418,6 +497,9 @@ impl Workspace {
                         1
                     })),
             )
+            .when_some(model.panel.as_ref(), |menu, panel| {
+                menu.child(panel.view(p))
+            })
             .when_some(copy, |d, value| {
                 d.child(
                     col()

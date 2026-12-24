@@ -1,0 +1,231 @@
+//! Native command replies are data, not executable commands or arbitrary UI.
+use super::{Item, Pick, Popup, Row, Status, Workspace};
+use crate::{
+    plugins::{
+        contributions::label,
+        services::{PanelAction, PanelSpec},
+    },
+    style::*,
+};
+use gpui::{Bounds, Context, ScrollHandle, canvas, div, fill, point, prelude::*, px, rgb, size};
+use qrcodegen::{QrCode, QrCodeEcc};
+use std::sync::Arc;
+
+pub(super) struct Content {
+    body: String,
+    code: Option<Arc<QrCode>>,
+    scroll: ScrollHandle,
+}
+
+impl Popup {
+    pub(super) fn panel(
+        item: &Item,
+        project: Option<u64>,
+        spec: PanelSpec,
+        close: &str,
+    ) -> Option<Self> {
+        let code = spec
+            .qr
+            .map(|payload| QrCode::encode_text(&payload, QrCodeEcc::Medium).map(Arc::new))
+            .transpose()
+            .ok()?;
+        let mut rows = spec
+            .actions
+            .into_iter()
+            .map(|action| Row {
+                label: action.label.clone(),
+                glyph: if action.paste { "Copy" } else { PLAY },
+                pick: Pick::Panel(action),
+            })
+            .collect::<Vec<_>>();
+        rows.push(Row {
+            label: close.into(),
+            glyph: "X",
+            pick: Pick::Close,
+        });
+        let mut popup = Self::new(item, project, spec.title, None, rows);
+        popup.panel = Some(Content {
+            body: spec.body,
+            code,
+            scroll: ScrollHandle::default(),
+        });
+        Some(popup)
+    }
+}
+
+impl Content {
+    pub(super) fn view(&self, p: Theme) -> impl IntoElement + use<> {
+        row()
+            .flex_none()
+            .m(px(6.))
+            .rounded(px(6.))
+            .p(px(10.))
+            .gap(px(14.))
+            .bg(rgb(p.panel))
+            .when_some(self.code.clone(), |r, code| r.child(qr_view(code)))
+            .when(!self.body.is_empty(), |r| {
+                r.child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .id("plugin-panel-text")
+                                .max_h(px(224.))
+                                .track_scroll(&self.scroll)
+                                .overflow_y_scroll()
+                                .pr(px(12.))
+                                .child(text(&self.body, 13., p.text).whitespace_normal()),
+                        )
+                        .child(scroll_hint(&self.scroll, p)),
+                )
+            })
+    }
+}
+
+// Four-module quiet zone, integral device-pixel modules and no persistent image cache.
+fn qr_view(code: Arc<QrCode>) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            window.paint_quad(fill(bounds, rgb(0xffffff)));
+            let scale = window.scale_factor();
+            let n = code.size();
+            let span = f32::from(bounds.size.width) * scale;
+            let step = (span / (n + 8) as f32).floor();
+            let margin = (span - n as f32 * step) / 2.;
+            let pixel = |offset, i: i32| {
+                px(((f32::from(offset) * scale + margin).round() + i as f32 * step) / scale)
+            };
+            for y in 0..n {
+                let mut x = 0;
+                while x < n {
+                    if !code.get_module(x, y) {
+                        x += 1;
+                        continue;
+                    }
+                    let start = x;
+                    while x < n && code.get_module(x, y) {
+                        x += 1;
+                    }
+                    let rect = Bounds::new(
+                        point(pixel(bounds.left(), start), pixel(bounds.top(), y)),
+                        size(px((x - start) as f32 * step / scale), px(step / scale)),
+                    );
+                    window.paint_quad(fill(rect, rgb(0x000000)));
+                }
+            }
+        },
+    )
+    .size(px(224.))
+    .flex_none()
+}
+
+impl Workspace {
+    pub(super) fn pick_panel_action(
+        &mut self,
+        owner: (String, String, Status),
+        action: PanelAction,
+        cx: &mut Context<Self>,
+    ) {
+        if !action.paste && !action.confirm {
+            self.submit_panel_action(owner, action.id, false, cx);
+            return;
+        }
+        let Some(item) = self.plugins.items.iter().find(|item| {
+            item.manifest.id == owner.0 && item.manifest.version == owner.1 && item.active()
+        }) else {
+            return;
+        };
+        let (title, accept) = if action.paste {
+            (
+                self.t(
+                    "将当前剪贴板文字发送给以下插件？",
+                    "Send clipboard text to this plugin?",
+                ),
+                self.t("仅发送一次", "Send once"),
+            )
+        } else {
+            (
+                self.t("确认插件操作？", "Confirm plugin action?"),
+                self.t("确认执行", "Run action"),
+            )
+        };
+        self.plugins.popup = Some(Popup::confirm(
+            item,
+            self.project_id(),
+            title,
+            format!("{}\n{}", owner.0, action.label),
+            accept,
+            PLAY,
+            Pick::Submit {
+                id: action.id,
+                paste: action.paste,
+            },
+        ));
+    }
+
+    pub(super) fn submit_panel_action(
+        &mut self,
+        owner: (String, String, Status),
+        id: String,
+        paste: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let text = if paste {
+            let Some(text) = cx
+                .read_from_clipboard()
+                .and_then(|item| item.text())
+                .filter(|s| label(s, 4096))
+            else {
+                self.show(
+                    self.t(
+                        "未发送，请先复制单行文本（最多 4096 字节）",
+                        "Not sent. Copy a single line of text (up to 4096 bytes).",
+                    ),
+                    cx,
+                );
+                return;
+            };
+            Some(text)
+        } else {
+            None
+        };
+        self.invoke_panel_action(owner.0, owner.1, id, text, cx);
+    }
+}
+
+#[test]
+fn qr_only_panel_is_dismissible_and_tied_to_project_and_running_process() {
+    let mut item = Item {
+        origin: Default::default(),
+        manifest: serde_json::from_value(serde_json::json!({
+            "id":"demo.panel","name":"Demo","type":"native","version":"1.0.0",
+            "target":"windows-x64","apiVersion":1,"entry":"bin/plugin.exe",
+            "files":{},"permissions":[]
+        }))
+        .unwrap(),
+        enabled: true,
+        status: Status::Running(23),
+        values: Default::default(),
+        previous: None,
+        startup_ms: None,
+        log: Vec::new(),
+        usage: None,
+    };
+    let spec = PanelSpec {
+        title: "Pair".into(),
+        body: String::new(),
+        qr: Some("q".repeat(512)),
+        actions: Vec::new(),
+    };
+    let popup = Popup::panel(&item, Some(9), spec, "Close").unwrap();
+    assert_eq!(popup.project, Some(9));
+    assert!(matches!(popup.rows[popup.cursor].pick, Pick::Close));
+    let code = popup.panel.as_ref().unwrap().code.as_ref().unwrap();
+    assert!((code.size() + 8) * 2 <= 224);
+    assert!(popup.matches(&item));
+    item.status = Status::Running(24);
+    assert!(!popup.matches(&item));
+}

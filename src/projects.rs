@@ -1,5 +1,7 @@
+mod launch;
+
 use crate::{
-    model::{Panel, Tool},
+    model::Panel,
     style::*,
     workspace::{Confirm, Page, Workspace},
 };
@@ -16,7 +18,7 @@ pub struct Menu {
     pub(crate) documents: Option<crate::files::DocumentMenu>,
     pub(crate) position: Point<Pixels>,
     colors: bool,
-    launch: Option<Tool>,
+    launch: Option<launch::Launcher>,
 }
 
 impl Menu {
@@ -39,6 +41,7 @@ impl Menu {
 #[derive(Clone, Copy, PartialEq)]
 enum Action {
     Open,
+    Plugin,
     External,
     New,
     Right,
@@ -191,6 +194,13 @@ impl Workspace {
         }
     }
     fn project_action(&mut self, id: u64, action: Action, cx: &mut Context<Self>) {
+        if action == Action::Plugin {
+            let Some(menu) = self.menu.take().filter(|m| m.target == id) else {
+                return;
+            };
+            self.open_launcher(id, menu.position, true, cx);
+            return;
+        }
         if action == Action::Appearance {
             if let Some(menu) = self.menu.as_mut() {
                 menu.colors = !menu.colors;
@@ -330,18 +340,6 @@ impl Workspace {
         cx.notify();
     }
 
-    pub fn launch_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let Some(id) = self.project_id() else {
-            self.new_project(None, cx);
-            return;
-        };
-        self.popup(id, position, cx);
-        let tool = self.default_tool();
-        if let Some(menu) = &mut self.menu {
-            menu.launch = Some(tool);
-        }
-    }
-
     pub fn menu_key(&mut self, key: &str, window: &gpui::Window, cx: &mut Context<Self>) {
         if self.menu.as_ref().is_some_and(|m| m.tasks) {
             if key == "escape" {
@@ -366,71 +364,7 @@ impl Workspace {
             self.tab_menu_key(key, cx);
             return;
         }
-        let Some(menu) = self.menu.as_mut() else {
-            return;
-        };
-        match (key, menu.launch) {
-            ("escape", _) => self.menu = None,
-            ("enter", Some(tool)) => {
-                self.menu = None;
-                self.launch(tool, false, cx);
-            }
-            ("up" | "down", Some(tool)) => {
-                let options: Vec<_> = self.prefs.enabled_shells().chain(Tool::CLIS).collect();
-                let i = options
-                    .iter()
-                    .position(|&it| it == tool)
-                    .unwrap_or_default();
-                let step = if key == "up" { options.len() - 1 } else { 1 };
-                menu.launch = Some(options[(i + step) % options.len()]);
-            }
-            _ => return,
-        }
-        cx.notify();
-    }
-
-    fn session_options(&self, tool: Tool, p: Theme, cx: &Context<Self>) -> gpui::Div {
-        col().children(
-            self.prefs
-                .enabled_shells()
-                .chain(Tool::CLIS)
-                .enumerate()
-                .map(|(index, option)| {
-                    col()
-                        .flex_none()
-                        .when(index == 0 || option == Tool::CLIS[0], |el| {
-                            el.child(
-                                text(if index == 0 { "Shell" } else { "CLI" }, 11., p.muted)
-                                    .py(px(5.))
-                                    .px(px(8.)),
-                            )
-                        })
-                        .child(
-                            row()
-                                .id(("session-tool", index))
-                                .h(px(30.))
-                                .px(px(8.))
-                                .gap(px(8.))
-                                .cursor_pointer()
-                                .rounded_md()
-                                .when(tool == option, |r| r.bg(rgb(p.hover)))
-                                .hover(move |r| r.bg(rgb(p.active)))
-                                .child(crate::editor::tool_icon(option, p))
-                                .child(
-                                    text(self.prefs.tool_label(option).to_owned(), 13., p.text)
-                                        .flex_1()
-                                        .truncate(),
-                                )
-                                .when(self.default_tool() == option, |r| {
-                                    r.child(icon(CHECK, 13., p.accent))
-                                })
-                                .on_click(cx.listener(move |ui, _, _, cx| {
-                                    ui.menu = None;
-                                    ui.launch(option, false, cx);
-                                })),
-                        )
-                }),
-        )
+        self.launcher_key(key, cx);
     }
 
     fn icon_choices(&self, id: u64, theme: Theme, cx: &Context<Self>) -> gpui::Div {
@@ -584,6 +518,12 @@ impl Workspace {
                     t("克隆项目配置", "Clone project profile"),
                 ),
             ]);
+            if menu.launch.is_none() && !self.plugin_terminals(id).is_empty() {
+                items.insert(
+                    1,
+                    (Action::Plugin, TERMINAL, t("插件终端…", "Plugin terminal…")),
+                );
+            }
         }
         items.push((
             Action::Select,
@@ -735,13 +675,21 @@ impl Workspace {
         });
         let list = p
             .floating_menu(("project-menu", id))
-            .w(px(if self.lang() == crate::model::Language::English {
-                196.
-            } else if folder {
-                168.
-            } else {
-                176.
-            }))
+            .w(px(
+                if menu
+                    .launch
+                    .as_ref()
+                    .is_some_and(|launch| launch.has_plugins())
+                {
+                    288.
+                } else if self.lang() == crate::model::Language::English {
+                    196.
+                } else if folder {
+                    168.
+                } else {
+                    176.
+                },
+            ))
             .max_h(px(height - 44.))
             .overflow_y_scroll()
             .on_mouse_down_out(cx.listener(|ui, _, _, cx| {
@@ -749,8 +697,9 @@ impl Workspace {
                 cx.notify();
             }))
             .children(entries)
-            .when_some(menu.launch, |el, tool| {
-                el.child(self.session_options(tool, p, cx))
+            .when_some(menu.launch.as_ref(), |el, launch| {
+                el.track_scroll(&launch.scroll)
+                    .children(self.session_options(id, launch, p, cx))
             });
         deferred(
             anchored()

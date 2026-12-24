@@ -383,7 +383,8 @@ impl Workspace {
                     TerminatePlugin,
                     t("结束插件会话…", "Terminate plugin session…"),
                     STOP,
-                ),
+                )
+                .enabled(tab.session().is_some_and(|s| s.writable())),
             );
         }
         if self.has_terminal_background() {

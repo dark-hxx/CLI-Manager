@@ -109,8 +109,25 @@ pub struct AgentEvents {
     pub dropped: u64,
 }
 
+#[derive(serde::Serialize)]
+pub struct Panel {
+    pub title: String,
+    pub body: String,
+    pub qr: Option<String>,
+    pub actions: Vec<PanelAction>,
+}
+
+#[derive(serde::Serialize)]
+pub struct PanelAction {
+    pub id: String,
+    pub label: String,
+    pub confirm: bool,
+    pub paste: bool,
+}
+
 /// A single reply to a user-invoked command. Services never accept paths or foreign plugin IDs.
 pub enum Reply {
+    Panel(Panel),
     Message(String),
     Menu,
     Settings,
@@ -130,6 +147,11 @@ impl From<&str> for Reply {
 impl Reply {
     fn wire(self) -> io::Result<Value> {
         Ok(match self {
+            Self::Panel(panel) => {
+                let mut result = serde_json::to_value(panel)?;
+                result["service"] = json!("panel");
+                result
+            }
             Self::Message(text) if valid_result(&text) => Value::String(text),
             Self::Menu => json!({"service":"menu"}),
             Self::Settings => json!({"service":"settings"}),
@@ -143,6 +165,13 @@ impl Reply {
 }
 
 pub trait Plugin {
+    /// Only sent for a currently displayed ui.panel.v1 action.
+    fn panel_action(&mut self, _: &str, _: Option<String>, _: Option<u64>) -> io::Result<Reply> {
+        Err(invalid())
+    }
+    fn bound_command(&mut self, command: &str, settings: &Fields, _: u64) -> io::Result<Reply> {
+        self.command(command, settings)
+    }
     fn events(&mut self, _: AgentEvents) -> io::Result<()> {
         Err(invalid())
     }
@@ -176,6 +205,15 @@ struct Request {
 struct Command {
     command: String,
     settings: Fields,
+    binding: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PanelInput {
+    action: String,
+    text: Option<String>,
+    binding: Option<u64>,
 }
 
 fn invalid() -> io::Error {
@@ -329,7 +367,29 @@ fn run_plugin(
             }
             "executeCommand" if initialized => {
                 let cmd: Command = serde_json::from_value(request.params)?;
-                plugin.command(&cmd.command, &cmd.settings)?.wire()?
+                match cmd.binding {
+                    Some(key) => plugin.bound_command(&cmd.command, &cmd.settings, key)?,
+                    None => plugin.command(&cmd.command, &cmd.settings)?,
+                }
+                .wire()?
+            }
+            "panelAction" if initialized => {
+                let input: PanelInput = serde_json::from_value(request.params)?;
+                if !(1..=64).contains(&input.action.len())
+                    || !input
+                        .action
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+                    || input
+                        .text
+                        .as_ref()
+                        .is_some_and(|v| v.len() > 4096 || v.chars().any(char::is_control))
+                {
+                    return Err(invalid());
+                }
+                plugin
+                    .panel_action(&input.action, input.text, input.binding)?
+                    .wire()?
             }
             "shutdown" if initialized && request.params == json!({}) => Value::Null,
             _ => return Err(invalid()),
@@ -385,6 +445,54 @@ mod tests {
             "initialize",
             json!({"apiVersion":1,"id":"demo.test","version":"0.1.0"}),
         )
+    }
+
+    #[test]
+    fn panel_callback_is_bound_and_rejects_extra_input() -> io::Result<()> {
+        struct Example;
+        impl Plugin for Example {
+            fn command(&mut self, _: &str, _: &Fields) -> io::Result<Reply> {
+                Err(invalid())
+            }
+            fn panel_action(
+                &mut self,
+                action: &str,
+                text: Option<String>,
+                binding: Option<u64>,
+            ) -> io::Result<Reply> {
+                assert_eq!(
+                    (action, text.as_deref(), binding),
+                    ("connect", Some("one"), Some(42))
+                );
+                Ok(Reply::Panel(Panel {
+                    title: "Test".into(),
+                    body: "OK".into(),
+                    qr: None,
+                    actions: vec![],
+                }))
+            }
+        }
+        let request = |params: Value| -> io::Result<String> {
+            let mut out = Vec::new();
+            let input = format!(
+                "{}\n{}\n",
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":init().1}),
+                json!({"jsonrpc":"2.0","id":2,"method":"panelAction","params":params})
+            );
+            run_plugin(input.as_bytes(), &mut out, "demo.test", "0.1.0", Example)?;
+            Ok(String::from_utf8(out).unwrap())
+        };
+        let reply = request(json!({"action":"connect","binding":42,"text":"one"}))?;
+        assert!(reply.contains("\"service\":\"panel\"") && !reply.contains("one"));
+        for bad in [
+            json!({"action":"a/b"}),
+            json!({"action":"a","text":"x\n"}),
+            json!({"action":"a","text":"x".repeat(4097)}),
+            json!({"action":"a","file":"path"}),
+        ] {
+            assert!(request(bad).is_err());
+        }
+        Ok(())
     }
 
     #[test]

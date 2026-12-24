@@ -26,7 +26,16 @@ fn terminal_declarations_are_native_required_and_confirmed() -> Result<()> {
     m.requires = std::mem::take(&mut m.optional);
     m.validate_declarations()?;
     m.compatible()?;
+    m.requires.push(super::capabilities::BINDING.into());
+    m.validate_declarations()?;
+    m.requires.push(super::capabilities::PANEL.into());
+    assert!(m.validate_declarations().is_err());
+    m.requires.push(super::services::CAPABILITY.into());
+    m.validate_declarations()?;
+    m.compatible()?;
     m.contributes.commands.clear();
+    assert!(m.validate_declarations().is_err());
+    m.requires.retain(|k| k != super::capabilities::TERMINAL);
     assert!(m.validate_declarations().is_err());
     Ok(())
 }

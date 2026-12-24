@@ -155,7 +155,11 @@ impl Writer {
     pub(crate) fn close(&self, terminate: bool) {
         let mut q = self.queue();
         if q.close.is_none() {
-            q.close = Some(if terminate { b'T' } else { b'D' });
+            q.close = Some(if terminate && !q.read_only {
+                b'T'
+            } else {
+                b'D'
+            });
             q.packets.clear();
             q.bytes = 0;
             self.0.ready.notify_one();
@@ -305,6 +309,17 @@ mod tests {
         assert_eq!(decode(&mut bytes)?, Frame::Output(vec![0, 255]));
         assert_eq!(decode(&mut bytes)?, Frame::Control(false));
         assert_eq!(decode(&mut bytes)?, Frame::Exit(-2));
+        Ok(())
+    }
+
+    #[test]
+    fn read_only_cannot_terminate_after_losing_control() -> io::Result<()> {
+        let (writer, _) = Writer::channel();
+        writer.control(false);
+        writer.close(true);
+        let mut out = vec![];
+        writer.pump(&mut out)?;
+        assert_eq!(out, b"D\0\0\0\0");
         Ok(())
     }
 

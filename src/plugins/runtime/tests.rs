@@ -54,6 +54,24 @@ fn real_sidecar_handshake_ping_shutdown_errors_timeout_and_tree_reaping() -> Res
     assert_ne!(hello.pid(), std::process::id());
     hello.ping()?;
     let storage = root.path().join("hello");
+    let spec = super::super::services::PanelSpec {
+        title: "QA".into(),
+        body: String::new(),
+        qr: None,
+        actions: vec![super::super::services::PanelAction {
+            id: "input".into(),
+            label: "Paste".into(),
+            confirm: true,
+            paste: true,
+        }],
+    };
+    hello.show_panel(Some(1), &spec);
+    assert!(hello.check_action(Some(2), "input", Some("a")).is_err());
+    hello.show_panel(Some(1), &spec);
+    assert!(hello.check_action(Some(1), "input", None).is_err());
+    hello.show_panel(Some(1), &spec);
+    hello.check_action(Some(1), "input", Some("a"))?;
+    assert!(hello.check_action(Some(1), "input", Some("a")).is_err());
     let wait = |ready: &dyn Fn() -> bool| {
         let deadline = Instant::now() + Duration::from_secs(3);
         while !ready() {
@@ -63,7 +81,7 @@ fn real_sidecar_handshake_ping_shutdown_errors_timeout_and_tree_reaping() -> Res
     };
     use crate::terminal::{Session, Size};
     let (mut control, _) = Session::attach_plugin(
-        hello.open_terminal(&executable, &storage, "control", 100, 32)?,
+        hello.open_terminal(&executable, &storage, "control", 100, 32, None)?,
         100,
     )?;
     wait(&|| !control.writable());
@@ -79,7 +97,7 @@ fn real_sidecar_handshake_ping_shutdown_errors_timeout_and_tree_reaping() -> Res
     wait(&|| control.done());
     assert_eq!(control.code(), Some(7));
     let (failed, _) = Session::attach_plugin(
-        hello.open_terminal(&executable, &storage, "interrupted", 100, 32)?,
+        hello.open_terminal(&executable, &storage, "interrupted", 100, 32, None)?,
         100,
     )?;
     wait(&|| failed.done());
@@ -87,10 +105,10 @@ fn real_sidecar_handshake_ping_shutdown_errors_timeout_and_tree_reaping() -> Res
     hello.ping()?;
     assert!(
         hello
-            .open_terminal(&executable, &storage, "malformed", 100, 32)
+            .open_terminal(&executable, &storage, "malformed", 100, 32, None)
             .is_err()
     );
-    let detached = hello.open_terminal(&executable, &storage, "detach", 100, 32)?;
+    let detached = hello.open_terminal(&executable, &storage, "detach", 100, 32, None)?;
     drop(detached);
     let until = Instant::now() + Duration::from_secs(3);
     while !storage.join("detached").exists() {
@@ -101,7 +119,7 @@ fn real_sidecar_handshake_ping_shutdown_errors_timeout_and_tree_reaping() -> Res
         thread::sleep(Duration::from_millis(10));
     }
     let (writer, unread) = hello
-        .open_terminal(&executable, &storage, "blocked", 100, 32)?
+        .open_terminal(&executable, &storage, "blocked", 100, 32, None)?
         .split();
     let lock = fs::File::open(storage.join("blocked.lock"))?;
     assert!(matches!(lock.try_lock(), Err(fs::TryLockError::WouldBlock)));
@@ -133,7 +151,14 @@ fn real_sidecar_handshake_ping_shutdown_errors_timeout_and_tree_reaping() -> Res
 
     let mut crash = launch("crash")?;
     let (linked, _) = Session::attach_plugin(
-        crash.open_terminal(&executable, &root.path().join("crash"), "detach", 100, 32)?,
+        crash.open_terminal(
+            &executable,
+            &root.path().join("crash"),
+            "detach",
+            100,
+            32,
+            None,
+        )?,
         100,
     )?;
     assert!(crash.ping().is_err() && crash.exited());

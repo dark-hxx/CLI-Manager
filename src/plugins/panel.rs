@@ -38,12 +38,21 @@ pub(crate) struct Panel {
 
 enum Job {
     Inspect(PathBuf),
-    Scan { directory: PathBuf, reveal: bool },
+    Scan {
+        directory: PathBuf,
+        reveal: bool,
+    },
     Online,
     Picture(Box<super::catalog::Candidate>),
     Candidate(Box<super::catalog::Candidate>),
     Apply(Action),
     Invoke(super::Shortcut),
+    PanelAction {
+        plugin: String,
+        version: String,
+        action: String,
+        text: Option<String>,
+    },
 }
 
 impl Panel {
@@ -217,6 +226,25 @@ impl Workspace {
         }
     }
 
+    pub(super) fn invoke_panel_action(
+        &mut self,
+        plugin: String,
+        version: String,
+        action: String,
+        text: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_plugin_job(
+            Job::PanelAction {
+                plugin,
+                version,
+                action,
+                text,
+            },
+            cx,
+        );
+    }
+
     pub(crate) fn plugin_action(&mut self, action: Action, cx: &mut Context<Self>) {
         if let Action::Uninstall(id) = &action
             && self.plugins.confirm.as_ref() != Some(id)
@@ -237,11 +265,14 @@ impl Workspace {
             return;
         }
         self.plugins.popup = None;
-        let invoking = matches!(job, Job::Invoke(_));
         let owner = match &job {
             Job::Invoke(cmd) => Some((cmd.plugin.clone(), cmd.version.clone())),
+            Job::PanelAction {
+                plugin, version, ..
+            } => Some((plugin.clone(), version.clone())),
             _ => None,
         };
+        let invoking = owner.is_some();
         let surface_epoch = self.plugins.surface_epoch;
         let project = self.project_id();
         let installed = matches!(
@@ -317,10 +348,36 @@ impl Workspace {
             let mut message = None;
             let mut catalog = None;
             let result = match job {
-                Job::Invoke(shortcut) => service.execute(shortcut, writable).map(|text| {
-                    message = Some(text);
-                    None
-                }),
+                Job::PanelAction {
+                    plugin,
+                    version,
+                    action,
+                    text,
+                } => service
+                    .dispatch(
+                        super::host::Invocation::Panel {
+                            plugin,
+                            version,
+                            action,
+                            text,
+                        },
+                        writable,
+                        project,
+                    )
+                    .map(|effect| {
+                        message = Some(effect);
+                        None
+                    }),
+                Job::Invoke(shortcut) => service
+                    .dispatch(
+                        super::host::Invocation::Command(shortcut),
+                        writable,
+                        project,
+                    )
+                    .map(|text| {
+                        message = Some(text);
+                        None
+                    }),
                 Job::Online => {
                     ensure!(writable, "工作区只读 / Read-only workspace");
                     service
@@ -416,8 +473,11 @@ impl Workspace {
                         ui.plugins.items = items;
                         if let (Some((id, version)), Some(effect)) = (owner, message)
                             && surface_epoch == ui.plugins.surface_epoch
-                            && (!matches!(effect, super::services::Effect::Terminal(_))
-                                || project == ui.project_id())
+                            && (!matches!(
+                                effect,
+                                super::services::Effect::Terminal(_)
+                                    | super::services::Effect::Panel(_)
+                            ) || project == ui.project_id())
                         {
                             ui.plugin_effect(&id, &version, effect, cx);
                         }

@@ -1,5 +1,5 @@
 //! Single response to a user command, never an unsolicited sidecar message.
-//! No paths, URLs, project selectors, executable names or plugin IDs on this wire.
+//! No executable targets on this wire; even QR payloads are only displayed.
 use super::contributions::label;
 use anyhow::{Result, ensure};
 use serde::Deserialize;
@@ -15,6 +15,45 @@ enum Request {
     Settings {},
     Storage {},
     Copy { text: String },
+    Panel(PanelSpec),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PanelSpec {
+    pub title: String,
+    pub body: String,
+    pub qr: Option<String>,
+    pub actions: Vec<PanelAction>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PanelAction {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub confirm: bool,
+    #[serde(default)]
+    pub paste: bool,
+}
+
+impl PanelSpec {
+    fn valid(&self) -> bool {
+        let mut ids = std::collections::HashSet::new();
+        label(&self.title, 100)
+            && (self.body.is_empty() || label(&self.body.replace('\n', " "), 600))
+            && self.qr.as_ref().is_none_or(|qr| label(qr, 512))
+            && self.actions.len() <= 16
+            && self.actions.iter().all(|a| {
+                (1..=64).contains(&a.id.len())
+                    && a.id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+                    && ids.insert(&a.id)
+                    && label(&a.label, 120)
+            })
+    }
 }
 
 pub(super) enum Effect {
@@ -25,6 +64,7 @@ pub(super) enum Effect {
     Settings,
     Storage(PathBuf),
     Copy(String),
+    Panel(PanelSpec),
 }
 
 pub(super) fn decode(
@@ -46,11 +86,52 @@ pub(super) fn decode(
         Request::Menu {} => Effect::Menu,
         Request::Settings {} => Effect::Settings,
         Request::Storage {} => Effect::Storage(storage()?),
+        Request::Panel(panel) => {
+            ensure!(panel.valid(), "插件面板无效 / Invalid plugin panel");
+            Effect::Panel(panel)
+        }
         Request::Copy { text } => {
             ensure!(label(&text, 120), "无效的复制内容 / Invalid copy request");
             Effect::Copy(text)
         }
     })
+}
+
+#[test]
+fn panels_limit_display_data_and_allow_only_opaque_actions() {
+    use serde_json::json;
+    let panel = json!({"service":"panel","title":"配对","body":"Line 1\nLine 2",
+        "qr":"a".repeat(512),"actions":[{"id":"a.b-0_1","label":"Paste","paste":true}]});
+    let parse = |v| decode(v, true, || unreachable!());
+    assert!(matches!(parse(panel.clone()),Ok(Effect::Panel(spec)) if spec.actions[0].paste));
+    assert!(decode(panel.clone(), false, || unreachable!()).is_err());
+    for (field, value) in [
+        ("title", json!("x".repeat(101))),
+        ("body", json!("x".repeat(601))),
+        ("body", json!("\u{202e}bad")),
+        ("qr", json!("x".repeat(513))),
+        (
+            "actions",
+            json!([{"id":"x","label":"y","command":"terminal"}]),
+        ),
+        ("actions", json!([{"id":"x/y","label":"y"}])),
+        (
+            "actions",
+            json!([{"id":"x","label":"y"},{"id":"x","label":"z"}]),
+        ),
+        (
+            "actions",
+            json!(
+                (0..17)
+                    .map(|i| json!({"id":i.to_string(),"label":"z"}))
+                    .collect::<Vec<_>>()
+            ),
+        ),
+    ] {
+        let mut bad = panel.clone();
+        bad[field] = value;
+        assert!(parse(bad).is_err());
+    }
 }
 
 #[test]

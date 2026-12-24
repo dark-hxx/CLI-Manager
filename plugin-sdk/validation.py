@@ -256,6 +256,8 @@ def capabilities(m):
                 and int(item.rsplit(".v", 1)[1]) <= 65535, "invalid or duplicate capability")
         seen.add(item)
     provider = any(c["action"] == "terminal" for c in m.get("contributes", {}).get("commands", []))
+    require("ui.panel.v1" not in seen or "host.services.v1" in seen, "panel requires host services")
+    require("workspace.binding.v1" not in seen or provider, "binding requires a terminal provider")
     require("terminal.provider.v1" not in optional and ("terminal.provider.v1" in required) == provider,
             "terminal commands and required terminal.provider.v1 must be declared together")
     require(m["type"] == "native" or not seen.intersection({"agent.activity.v1", "host.context.v1", "host.services.v1"}),

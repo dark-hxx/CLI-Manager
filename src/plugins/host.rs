@@ -22,6 +22,16 @@ fn trusted_key() -> Result<Option<[u8; 32]>> {
     })?))
 }
 
+pub(super) enum Invocation {
+    Command(Shortcut),
+    Panel {
+        plugin: String,
+        version: String,
+        action: String,
+        text: Option<String>,
+    },
+}
+
 pub(super) struct Host {
     presentation: Option<super::presentation::Presentation>,
     pub(super) store: Store,
@@ -329,18 +339,35 @@ impl Host {
         self.failures.remove(id);
         Ok(())
     }
+    #[cfg(test)]
     pub(super) fn execute(
         &mut self,
         shortcut: Shortcut,
         writable: bool,
     ) -> Result<super::services::Effect> {
+        self.dispatch(Invocation::Command(shortcut), writable, None)
+    }
+
+    pub(super) fn dispatch(
+        &mut self,
+        invocation: Invocation,
+        writable: bool,
+        project: Option<u64>,
+    ) -> Result<super::services::Effect> {
+        use super::capabilities::{BINDING, PANEL};
+        use super::services::Effect;
         ensure!(writable, "工作区只读 / Read-only workspace");
         self.poll();
-        let id = &shortcut.plugin;
+        let (id, version) = match &invocation {
+            Invocation::Command(cmd) => (&cmd.plugin, &cmd.version),
+            Invocation::Panel {
+                plugin, version, ..
+            } => (plugin, version),
+        };
         let record = self.registry.find(id)?;
         ensure!(
             record.enabled
-                && record.manifest.version == shortcut.version
+                && &record.manifest.version == version
                 && !self.failures.contains_key(id)
                 && (record.manifest.kind != Kind::Native || self.running.contains_key(id)),
             "插件不可用 / Plugin unavailable"
@@ -349,21 +376,38 @@ impl Host {
         self.store.trust_current()?;
         self.policy.allow(&record.manifest)?;
         record.manifest.compatible()?;
-        let command = record
-            .manifest
-            .contributes
-            .commands
-            .iter()
-            .find(|c| c.id == shortcut.command)
-            .context("命令已失效 / Command unavailable")?;
         ensure!(
             self.store.load()? == self.registry,
             "请先刷新插件 / Refresh plugins first"
         );
-        ensure!(
-            !command.confirm || shortcut.confirmed,
-            "需确认插件命令 / Plugin command requires confirmation"
-        );
+        let binding = project.filter(|_| record.manifest.requests(BINDING));
+        let command = match &invocation {
+            Invocation::Command(shortcut) => {
+                let cmd = record
+                    .manifest
+                    .contributes
+                    .commands
+                    .iter()
+                    .find(|c| c.id == shortcut.command)
+                    .context("命令已失效 / Command unavailable")?;
+                ensure!(
+                    !cmd.confirm || shortcut.confirmed,
+                    "需确认插件命令 / Plugin command requires confirmation"
+                );
+                Some(cmd)
+            }
+            Invocation::Panel { action, text, .. } => {
+                ensure!(
+                    record.manifest.requests(PANEL),
+                    "未声明面板能力 / Panel not declared"
+                );
+                self.running
+                    .get_mut(id)
+                    .context("插件已停止 / Plugin stopped")?
+                    .check_action(project, action, text.as_deref())?;
+                None
+            }
+        };
         let settings = record.settings();
         let lang = self
             .presentation
@@ -371,12 +415,17 @@ impl Host {
             .map(|p| p.lang)
             .unwrap_or_default();
         let name = record.manifest.display_name(lang).to_owned();
-        let text = match &command.action {
+        let text = match command.map(|cmd| &cmd.action).unwrap_or(&Operation::Native) {
             Operation::Notify(text) => record
                 .manifest
-                .localized(lang, &format!("notify.{}", command.id), text)
+                .localized(
+                    lang,
+                    &format!("notify.{}", command.context("Missing command")?.id),
+                    text,
+                )
                 .to_owned(),
             Operation::Toggle(k) => {
+                let command = command.context("Missing command")?;
                 let value = !settings[k]
                     .as_bool()
                     .context("Expected a boolean setting")?;
@@ -396,10 +445,13 @@ impl Host {
                 )
             }
             Operation::Terminal => {
+                let command = command.context("Missing command")?;
                 ensure!(
-                    shortcut.confirmed
-                        && command.confirm
-                        && record.manifest.requests(super::capabilities::TERMINAL),
+                    project.is_some() || !record.manifest.requests(BINDING),
+                    "请先选择项目 / Select a project first"
+                );
+                ensure!(
+                    command.confirm && record.manifest.requests(super::capabilities::TERMINAL),
                     "请先授权此插件终端 / Confirm this plugin terminal first"
                 );
                 let storage = self.store.storage(id)?;
@@ -409,7 +461,14 @@ impl Host {
                     .running
                     .get_mut(id)
                     .context("请先启动 / Start plugin first")?
-                    .open_terminal(&executable, &storage, &command.id, size.cols, size.rows)?;
+                    .open_terminal(
+                        &executable,
+                        &storage,
+                        &command.id,
+                        size.cols,
+                        size.rows,
+                        binding,
+                    )?;
                 self.note(id, "打开插件终端", "Opened plugin terminal", None);
                 return Ok(super::services::Effect::Terminal(stream));
             }
@@ -418,15 +477,38 @@ impl Host {
                     .running
                     .get_mut(id)
                     .context("请先启动 / Start plugin first")?;
-                match process.invoke(&command.id, settings).and_then(|reply| {
-                    super::services::decode(
+                let (method, params) = match &invocation {
+                    Invocation::Command(cmd) => (
+                        "executeCommand",
+                        serde_json::json!({"command":cmd.command,"settings":settings}),
+                    ),
+                    Invocation::Panel { action, text, .. } => (
+                        "panelAction",
+                        serde_json::json!({"action":action,"text":text}),
+                    ),
+                };
+                match process.invoke(method, params, binding).and_then(|reply| {
+                    let effect = super::services::decode(
                         reply,
                         record.manifest.requests(super::services::CAPABILITY),
                         || self.store.storage(id),
-                    )
+                    )?;
+                    ensure!(
+                        !matches!(effect, Effect::Panel(_)) || record.manifest.requests(PANEL),
+                        "未声明面板能力 / Panel not declared"
+                    );
+                    ensure!(
+                        command.is_some()
+                            || matches!(effect, Effect::Panel(_) | Effect::Message(_)),
+                        "无效面板响应 / Invalid panel response"
+                    );
+                    Ok(effect)
                 }) {
                     Ok(super::services::Effect::Message(text)) => text,
                     Ok(service) => {
+                        if let Effect::Panel(ref spec) = service {
+                            process.show_panel(project, spec);
+                        }
                         self.note(id, "服务请求", "Service request", None);
                         return Ok(service);
                     }
