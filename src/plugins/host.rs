@@ -335,6 +335,10 @@ impl Host {
             self.store.load()? == self.registry,
             "请先刷新插件 / Refresh plugins first"
         );
+        ensure!(
+            !command.confirm || shortcut.confirmed,
+            "需确认插件命令 / Plugin command requires confirmation"
+        );
         let settings = record.settings();
         let lang = self
             .presentation

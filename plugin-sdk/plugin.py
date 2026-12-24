@@ -52,14 +52,15 @@ def init(root, name, kind, with_host=False):
         package = (SDK / "Cargo.toml").read_text("utf8").split("[package]", 1)[1]
         (root / "sdk/Cargo.toml").write_text("[package]" + package, encoding="utf8")
         if with_host:
-            manifest.update(requires=["host.context.v1", "ui.presentation.v1", "ui.icons.v1", "ui.locales.v1"],
+            manifest["contributes"]["commands"].append({"id":"review","title":"Review context","action":"native","confirm": True})
+            manifest.update(requires=["ui.menu.v1", "ui.confirm.v1", "host.context.v1", "ui.presentation.v1", "ui.icons.v1", "ui.locales.v1"],
                             optional=["agent.activity.v1"], permissions=["agent.activity"],
                             meta={"icon": "activity"})
             (root / "locales").mkdir()
             translations = {
-                "zh-CN": {"name": "宿主信息", "description": "查看当前主题与授权状态", "command.greet": "查看宿主信息",
+                "zh-CN": {"name": "宿主信息", "command.review":"确认后查看", "description": "查看当前主题与授权状态", "command.greet": "查看宿主信息",
                           "status.text": "宿主信息", "setting.compact": "精简信息"},
-                "en-US": {"name": "Host info", "description": "Inspect the current theme and permissions",
+                "en-US": {"name": "Host info", "command.review":"Review with confirmation", "description": "Inspect the current theme and permissions",
                           "command.greet": "Show host info", "status.text": "Host info", "setting.compact": "Compact info"}
             }
             for locale, labels in translations.items():

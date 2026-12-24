@@ -279,7 +279,8 @@ impl Workspace {
         cx.observe_window_activation(window, |ui, window, cx| {
             if !window.is_window_active() {
                 ui.release_enter();
-                if ui.selecting.take().is_some() {
+                let dismissed = ui.plugins.popup.take().is_some();
+                if ui.selecting.take().is_some() || dismissed {
                     cx.notify();
                 }
             }
@@ -570,6 +571,7 @@ impl Workspace {
         self.preedit.clear();
         self.find = None;
         self.menu = None;
+        self.plugins.popup = None;
         self.tree_edit = None;
         self.rename_group = None;
         self.tree_drop = None;
@@ -1386,7 +1388,7 @@ impl Workspace {
             cx.notify();
             return;
         }
-        if self.menu.is_some() || self.confirm.is_some() {
+        if self.menu.is_some() || self.confirm.is_some() || self.plugins.popup.is_some() {
             return;
         }
         if let Some(draft) = &mut self.tree_edit {

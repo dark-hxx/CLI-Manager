@@ -215,6 +215,7 @@ impl Workspace {
             || self.find.is_some()
             || self.tree_edit.is_some()
             || self.menu.is_some()
+            || self.plugins.popup.is_some()
             || !self.preedit.is_empty()
         {
             return None;
@@ -243,6 +244,7 @@ impl Workspace {
         if self.restoring
             || self.confirm.is_some()
             || self.menu.is_some()
+            || self.plugins.popup.is_some()
             || !self.preedit.is_empty()
         {
             return;

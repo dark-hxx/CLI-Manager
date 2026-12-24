@@ -8,6 +8,7 @@ mod host;
 mod package;
 pub(crate) use package::details::{screenshot, storage_size};
 mod panel;
+mod popup;
 mod presentation;
 mod registry;
 mod runtime;

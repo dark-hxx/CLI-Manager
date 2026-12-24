@@ -20,6 +20,8 @@ pub(crate) struct Command {
     pub id: String,
     pub title: String,
     pub action: Operation,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub confirm: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +61,7 @@ pub(crate) struct StatusBar {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct Shortcut {
     pub glyph: &'static str,
+    pub(super) confirmed: bool,
     pub plugin: String,
     pub version: String,
     pub command: String,
@@ -158,6 +161,7 @@ impl Item {
                 .to_owned(),
             name: self.manifest.display_name(lang).to_owned(),
             glyph: self.manifest.glyph("Puzzle"),
+            confirmed: false,
         }
     }
 }

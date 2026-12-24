@@ -103,7 +103,8 @@ def contributions(data, kind):
             require(kind == "native" and item["default"] is False, "activity is opt-in and native only")
         require(label(item["title"], 144) and type(item["default"]) is bool, "invalid setting")
     for item in commands:
-        fields(item, "id title action")
+        fields(item, "id title action", "confirm")
+        require(type(item.get("confirm", False)) is bool, "invalid command confirmation")
         register(item["id"], ids)
         require(label(item["title"], 120), "invalid command title")
         op = item["action"]

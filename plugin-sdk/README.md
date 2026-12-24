@@ -70,6 +70,10 @@ python -B plugin-sdk/plugin.py pack sample-host --output target/sample-host
 
 保持插件运行，切换宿主语言及浅深主题，再执行同一命令。标题、设置与状态栏跟随语言；[原生回调](examples/host.rs)读取 `ctx.presentation`，用当前语言报告浅深色、强调色和分享状态。声明为可选能力时应处理缺失快照。只用宿主内的命令、设置等声明式入口，无须原生进程即可使用翻译及图标。完整字段及回退规则见[主题、语言和图标](../docs/本地插件.md#主题语言和图标)。
 
+## 插件菜单和确认
+
+复用宿主命令列表，无须调用系统菜单。可声明 `ui.menu.v1`、`ui.confirm.v1`；`--host` 模板的 `review` 命令示范 `confirm: true`。
+
 ## SDK 自检
 
 ```powershell

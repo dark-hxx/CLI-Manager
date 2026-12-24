@@ -179,7 +179,7 @@ impl Market {
         self.list_scroll = ScrollHandle::default();
     }
 
-    fn select(&mut self, id: &str) {
+    pub(crate) fn select(&mut self, id: &str) {
         self.focused = false;
         self.menu = None;
         self.clear_media();

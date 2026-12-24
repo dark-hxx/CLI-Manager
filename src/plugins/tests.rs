@@ -25,7 +25,8 @@ fn package(root: &Path, version: &str) -> Result<PathBuf> {
               "setting.active":"Focus mode","status.text":"Focus","status.offText":"Rest"}}
         }))?,
         contributes: serde_json::from_value(serde_json::json!({
-            "commands":[{"id":"toggle","title":"切换模式","action":{"toggle":"active"}}],
+            "commands":[{"id":"toggle","title":"切换模式","action":{"toggle":"active"}},
+            {"id":"review","title":"确认","action":{"notify":"Accepted"},"confirm":true}],
             "settings":[{"key":"active","title":"专注模式","default":false}],
             "menus":[{"location":"terminal.context","command":"toggle"},{"location":"file.context","command":"toggle"}],
             "statusBar":{"text":"专注","offText":"休息","setting":"active","command":"toggle"}
@@ -73,6 +74,10 @@ fn registration_is_scoped_persistent_and_revocable() -> Result<()> {
         std::slice::from_ref(&action)
     );
     assert_eq!(panel.commands_at("statusBar", Chinese)[0].title, "休息");
+    let mut review = panel.commands_at("palette", English).remove(1);
+    assert!(host.invoke(review.clone(), true).is_err());
+    review.confirmed = true;
+    assert!(host.invoke(review, true)?.ends_with("Accepted"));
     let before = panel.items[0].manifest.clone();
     for location in ["palette", "file.context", "terminal.context"] {
         let shortcut = panel.commands_at(location, English).remove(0);

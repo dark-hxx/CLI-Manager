@@ -18,6 +18,7 @@ type SharedHost = Arc<Mutex<Host>>;
 
 #[derive(Default)]
 pub(crate) struct Panel {
+    pub(crate) popup: Option<super::popup::Popup>,
     pub items: Vec<Item>,
     pub trust: super::trust::LocalTrust,
     pub catalog: Option<super::catalog::Catalog>,
@@ -73,6 +74,7 @@ impl Panel {
     }
 
     pub(crate) fn leave(&mut self, cx: &mut Context<Workspace>) {
+        self.popup = None;
         self.cancel_transfer();
         self.epoch += 1;
         self.confirm = None;
@@ -207,7 +209,9 @@ impl Workspace {
             );
             return;
         }
-        self.run_plugin_job(Job::Invoke(shortcut), cx);
+        if !self.confirm_plugin_command(&shortcut, cx) {
+            self.run_plugin_job(Job::Invoke(shortcut), cx);
+        }
     }
 
     pub(crate) fn plugin_action(&mut self, action: Action, cx: &mut Context<Self>) {
@@ -229,6 +233,7 @@ impl Workspace {
         if !matches!(job, Job::Apply(Action::Refresh)) && !self.provider_writable(cx) {
             return;
         }
+        self.plugins.popup = None;
         let invoking = matches!(job, Job::Invoke(_));
         let installed = matches!(
             job,
@@ -506,6 +511,7 @@ impl Workspace {
                     if view
                         .update(cx, |ui, cx| {
                             ui.plugins.items = items;
+                            ui.plugins.check_popup();
                             cx.notify();
                         })
                         .is_err()

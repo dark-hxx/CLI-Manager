@@ -89,6 +89,7 @@ impl Workspace {
         if self.restoring
             || self.active().is_none()
             || self.menu.is_some()
+            || self.plugins.popup.is_some()
             || self.tree_edit.is_some()
             || self.find.is_some()
             || !self.preedit.is_empty()
@@ -224,6 +225,11 @@ impl Workspace {
 
     pub fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.restoring {
+            cx.stop_propagation();
+            return;
+        }
+        if self.plugins.popup.is_some() {
+            self.plugin_popup_key(&event.keystroke.key, event.is_held, cx);
             cx.stop_propagation();
             return;
         }
@@ -608,7 +614,7 @@ impl EntityInputHandler for Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.restoring || self.confirm.is_some() {
+        if self.restoring || self.confirm.is_some() || self.plugins.popup.is_some() {
             return;
         }
         if self.quick_target().is_some() {
@@ -657,6 +663,9 @@ impl EntityInputHandler for Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.plugins.popup.is_some() {
+            return;
+        }
         self.preedit = text.chars().filter(|c| !c.is_control()).collect();
         window.notify_text_input_changed(&self.focus);
         cx.notify();

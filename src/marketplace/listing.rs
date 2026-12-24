@@ -343,6 +343,19 @@ impl Workspace {
             _ => format!("v{}", m.version),
         };
         actions = actions.child(row().flex_1());
+        if installed.is_some_and(Item::active)
+            && self.market.tab == Tab::Installed
+            && !self.plugins.busy
+        {
+            let owner = id.clone();
+            actions = actions.child(
+                p.icon_button(format!("plugin-actions-{id}"), "Ellipsis")
+                    .tooltip(p.tip(self.t("插件操作", "Plugin actions")))
+                    .on_click(cx.listener(move |ui, e: &gpui::ClickEvent, _, cx| {
+                        ui.open_plugin_menu(&owner, e.position(), cx)
+                    })),
+            );
+        }
         let focus = id.clone();
         actions = actions.child(button(
             p.button(
@@ -363,6 +376,19 @@ impl Workspace {
         let heading = button(
             col()
                 .id(format!("market-tile-{id}"))
+                .when(
+                    installed.is_some_and(Item::active) && self.market.tab == Tab::Installed,
+                    |tile| {
+                        let owner = id.clone();
+                        tile.on_mouse_down(
+                            gpui::MouseButton::Right,
+                            cx.listener(move |ui, e: &gpui::MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                ui.open_plugin_menu(&owner, e.position, cx);
+                            }),
+                        )
+                    },
+                )
                 .cursor_pointer()
                 .gap(px(10.))
                 .min_h(px(86.))

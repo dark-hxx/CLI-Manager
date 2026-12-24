@@ -59,6 +59,11 @@ class PluginTest(unittest.TestCase):
         m, _ = prepare(src, "windows-x64")
         self.assertEqual(m["meta"]["locales"]["zh-CN"]["command.greet"], "查看宿主信息")
         self.assertEqual(m["meta"]["icon"], "activity")
+        self.assertTrue(m["contributes"]["commands"][1]["confirm"])
+        m["contributes"]["commands"][1]["confirm"] = "yes"
+        with self.assertRaises(ValueError):
+            validate_manifest(m)
+        m["contributes"]["commands"][1]["confirm"] = True
         for meta in ({"icon": "../test.svg"}, {"locales": {"en-US": {"setting.host.agentActivity": "safe"}}},
                      {"locales": {"zh-CN": {"command.unknown": "test"}}}, {"locales": {"en": {}}}):
             with self.assertRaises(ValueError):

@@ -688,8 +688,16 @@ impl Workspace {
     ) -> gpui::Stateful<Div> {
         let enabled =
             self.workspace_writable() && !self.plugins.busy && self.plugins.preview.is_none();
+        let owner = shortcut.plugin.clone();
         row()
             .id(format!("plugin-status-{}", shortcut.plugin))
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(move |ui, e: &gpui::MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    ui.open_plugin_menu(&owner, e.position, cx);
+                }),
+            )
             .flex_none()
             .h(px(20.))
             .max_w(px(limit))

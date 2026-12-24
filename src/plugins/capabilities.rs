@@ -16,6 +16,8 @@ pub(crate) fn supports(name: &str) -> bool {
             | PRESENTATION
             | "ui.locales.v1"
             | "ui.icons.v1"
+            | "ui.menu.v1"
+            | "ui.confirm.v1"
             | CONTEXT
             | "commands.v1"
             | "settings.boolean.v1"
