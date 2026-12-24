@@ -178,7 +178,12 @@ impl Workspace {
                                     )
                                 }),
                         )
-                        .children(it.log.iter().rev().map(|s| text(s, 12., p.sub))),
+                        .children(
+                            it.log
+                                .iter()
+                                .rev()
+                                .map(|s| text(s.display(self.lang()), 12., p.sub)),
+                        ),
                 );
             }
         }

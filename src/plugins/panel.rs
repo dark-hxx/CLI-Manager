@@ -18,6 +18,7 @@ type SharedHost = Arc<Mutex<Host>>;
 
 #[derive(Default)]
 pub(crate) struct Panel {
+    pub(crate) surface_epoch: u64,
     pub(crate) popup: Option<super::popup::Popup>,
     pub items: Vec<Item>,
     pub(super) events: super::events::Journal,
@@ -76,6 +77,7 @@ impl Panel {
 
     pub(crate) fn leave(&mut self, cx: &mut Context<Workspace>) {
         self.popup = None;
+        self.surface_epoch += 1;
         self.cancel_transfer();
         self.epoch += 1;
         self.confirm = None;
@@ -236,6 +238,11 @@ impl Workspace {
         }
         self.plugins.popup = None;
         let invoking = matches!(job, Job::Invoke(_));
+        let owner = match &job {
+            Job::Invoke(cmd) => Some((cmd.plugin.clone(), cmd.version.clone())),
+            _ => None,
+        };
+        let surface_epoch = self.plugins.surface_epoch;
         let installed = matches!(
             job,
             Job::Apply(Action::Install | Action::Rollback(_) | Action::Uninstall(_))
@@ -309,7 +316,7 @@ impl Workspace {
             let mut message = None;
             let mut catalog = None;
             let result = match job {
-                Job::Invoke(shortcut) => service.invoke(shortcut, writable).map(|text| {
+                Job::Invoke(shortcut) => service.execute(shortcut, writable).map(|text| {
                     message = Some(text);
                     None
                 }),
@@ -403,12 +410,14 @@ impl Workspace {
                                 ui.market.open_explore();
                             }
                         }
-                        if let Some(message) = message {
-                            ui.show(message, cx);
-                        }
                         ui.plugins.host = Some(host);
                         ui.plugins.events.sync(&items);
                         ui.plugins.items = items;
+                        if let (Some((id, version)), Some(effect)) = (owner, message)
+                            && surface_epoch == ui.plugins.surface_epoch
+                        {
+                            ui.plugin_effect(&id, &version, effect, cx);
+                        }
                         result
                     });
                 match result {

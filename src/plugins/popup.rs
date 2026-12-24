@@ -1,4 +1,5 @@
 //! All transient plugin surfaces live in the owning workspace. No nested event loops.
+use super::services::Effect;
 use super::{Item, Panel, Shortcut, Status};
 use crate::{settings::Section, style::*, workspace::Workspace};
 use gpui::{
@@ -9,6 +10,8 @@ use gpui::{
 enum Pick {
     Command(Shortcut),
     Manage,
+    Copy(String),
+    Reveal(std::path::PathBuf),
     Choice(String, String),
     Cancel,
 }
@@ -29,6 +32,34 @@ pub(crate) struct Popup {
 }
 
 impl Popup {
+    fn confirm(
+        item: &Item,
+        title: &str,
+        subtitle: String,
+        accept: &str,
+        glyph: &'static str,
+        pick: Pick,
+    ) -> Self {
+        let mut dialog = Self::new(
+            item,
+            title.into(),
+            None,
+            vec![
+                Row {
+                    label: String::new(),
+                    glyph: "X",
+                    pick: Pick::Cancel,
+                },
+                Row {
+                    label: accept.into(),
+                    glyph,
+                    pick,
+                },
+            ],
+        );
+        dialog.subtitle = subtitle;
+        dialog
+    }
     fn new(item: &Item, title: String, position: Option<Point<Pixels>>, rows: Vec<Row>) -> Self {
         Self {
             owner: (
@@ -182,27 +213,89 @@ impl Workspace {
         let mut action = item.shortcut(c, self.lang());
         action.confirmed = true;
         let subtitle = format!("{} · {} · {}", action.name, action.plugin, action.title);
-        let mut popup = Popup::new(
+        self.plugins.popup = Some(Popup::confirm(
             item,
-            self.t("执行插件命令？", "Run plugin command?").into(),
-            None,
-            vec![
-                Row {
-                    label: self.t("取消", "Cancel").into(),
-                    glyph: "X",
-                    pick: Pick::Cancel,
-                },
-                Row {
-                    label: self.t("确认执行", "Run command").into(),
-                    glyph: PLAY,
-                    pick: Pick::Command(action),
-                },
-            ],
-        );
-        popup.subtitle = subtitle;
-        self.plugins.popup = Some(popup);
+            self.t("执行插件命令？", "Run plugin command?"),
+            subtitle,
+            self.t("确认执行", "Run command"),
+            PLAY,
+            Pick::Command(action),
+        ));
         cx.notify();
         true
+    }
+
+    pub(super) fn plugin_effect(
+        &mut self,
+        id: &str,
+        version: &str,
+        effect: Effect,
+        cx: &mut Context<Self>,
+    ) {
+        if let Effect::Message(message) = effect {
+            self.show(message, cx);
+            return;
+        }
+        if self.plugins.popup.is_some()
+            || self.plugins.confirm.is_some()
+            || self.plugins.preview.is_some()
+            || self.confirm.is_some()
+            || self.commands.is_some()
+            || self.editor.is_some()
+            || self.menu.is_some()
+            || !self.workspace_writable()
+        {
+            return;
+        }
+        let Some(item) = self
+            .plugins
+            .items
+            .iter()
+            .find(|it| it.manifest.id == id && it.manifest.version == version && it.active())
+        else {
+            return;
+        };
+        let name = item.manifest.display_name(self.lang());
+        match effect {
+            Effect::Message(_) => unreachable!(),
+            Effect::Settings => self.manage_plugin(id, cx),
+            Effect::Menu => {
+                self.open_plugin_menu(id, gpui::point(px(0.), px(0.)), cx);
+                if let Some(menu) = &mut self.plugins.popup {
+                    menu.position = None;
+                }
+            }
+            Effect::Storage(path) => {
+                self.plugins.popup = Some(Popup::confirm(
+                    item,
+                    self.t("显示插件数据目录？", "Reveal plugin data folder?"),
+                    format!("{name} · {id}"),
+                    self.t("在文件管理器中显示", "Reveal in file manager"),
+                    FOLDER,
+                    Pick::Reveal(path),
+                ));
+            }
+            Effect::Copy(value) => {
+                self.plugins.popup = Some(Popup::confirm(
+                    item,
+                    self.t("替换剪贴板内容？", "Replace clipboard contents?"),
+                    id.into(),
+                    self.t("复制", "Copy"),
+                    "Copy",
+                    Pick::Copy(value),
+                ));
+            }
+        }
+        cx.notify();
+    }
+
+    fn manage_plugin(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.section = Section::Plugins;
+        if !self.on_plugin_page() {
+            self.open_settings(cx);
+        }
+        self.market.open_installed();
+        self.market.select(id);
     }
 
     pub(crate) fn plugin_popup_key(&mut self, key: &str, held: bool, cx: &mut Context<Self>) {
@@ -230,7 +323,11 @@ impl Workspace {
             return;
         };
         cx.notify();
-        if self.plugins.busy || self.confirm.is_some() || self.plugins.preview.is_some() {
+        if self.plugins.busy
+            || self.confirm.is_some()
+            || self.plugins.preview.is_some()
+            || !self.workspace_writable()
+        {
             return;
         }
         let Some(row) = popup.rows.into_iter().nth(index) else {
@@ -243,14 +340,12 @@ impl Workspace {
             ),
             Pick::Cancel => {}
             Pick::Command(cmd) => self.invoke_plugin(cmd, cx),
-            Pick::Manage => {
-                self.section = Section::Plugins;
-                if !self.on_plugin_page() {
-                    self.open_settings(cx);
-                }
-                self.market.open_installed();
-                self.market.select(&popup.owner.0);
+            Pick::Manage => self.manage_plugin(&popup.owner.0, cx),
+            Pick::Copy(value) => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(value));
+                self.show(self.t("已复制", "Copied"), cx);
             }
+            Pick::Reveal(path) => cx.reveal_path(&path),
         }
     }
 
@@ -262,6 +357,13 @@ impl Workspace {
     ) -> Option<AnyElement> {
         let model = self.plugins.popup.as_ref()?;
         let dialog = model.position.is_none();
+        let copy = model.rows.iter().find_map(|row| {
+            if let Pick::Copy(value) = &row.pick {
+                Some(value.clone())
+            } else {
+                None
+            }
+        });
         let menu = p
             .floating_menu("plugin-popup")
             .w((size.width - px(20.)).min(px(if dialog { 380. } else { 274. })))
@@ -284,6 +386,19 @@ impl Workspace {
                         1
                     })),
             )
+            .when_some(copy, |d, value| {
+                d.child(
+                    col()
+                        .id("plugin-copy-preview")
+                        .max_h(px(106.))
+                        .overflow_y_scroll()
+                        .m(px(6.))
+                        .rounded(px(6.))
+                        .p(px(8.))
+                        .bg(rgb(p.panel))
+                        .child(text(value, 13., p.text).whitespace_normal()),
+                )
+            })
             .child(div().mx(px(6.)).my(px(3.)).h(px(1.)).bg(p.menu_separator()))
             .child(
                 col()
@@ -294,6 +409,11 @@ impl Workspace {
                     .overflow_y_scroll()
                     .children(model.rows.iter().enumerate().map(|(i, r)| {
                         let current = i == model.cursor;
+                        let label = if matches!(r.pick, Pick::Cancel) {
+                            self.t("取消", "Cancel").to_owned()
+                        } else {
+                            r.label.clone()
+                        };
                         row()
                             .id(("plugin-choice", i))
                             .flex_none()
@@ -317,11 +437,11 @@ impl Workspace {
                                 |row| row.child(p.home(r.glyph, 15., p.sub)),
                             )
                             .child(
-                                text(&r.label, 12.5, if current { p.accent } else { p.text })
+                                text(&label, 12.5, if current { p.accent } else { p.text })
                                     .min_w_0()
                                     .truncate(),
                             )
-                            .tooltip(p.tip(r.label.clone()))
+                            .tooltip(p.tip(label))
                             .on_click(cx.listener(move |ui, _, _, cx| {
                                 cx.stop_propagation();
                                 ui.pick_plugin_row(i, cx);

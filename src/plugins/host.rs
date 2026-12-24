@@ -29,7 +29,7 @@ pub(super) struct Host {
     registry: Registry,
     running: HashMap<String, Process>,
     failures: HashMap<String, String>,
-    logs: HashMap<String, Vec<String>>,
+    logs: HashMap<String, Vec<super::LogEntry>>,
     startup: HashMap<String, u64>,
     sampler: Option<sysinfo::System>,
     usage: HashMap<String, (u64, Option<f32>)>,
@@ -91,7 +91,7 @@ impl Host {
         Ok(catalog)
     }
 
-    fn note(&mut self, id: &str, event: &str) {
+    fn note(&mut self, id: &str, zh: &'static str, en: &'static str, pid: Option<u32>) {
         let log = self.logs.entry(id.to_string()).or_default();
         if log.len() >= 8 {
             log.remove(0);
@@ -100,12 +100,17 @@ impl Host {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        log.push(format!(
-            "{:02}:{:02}:{:02} UTC · {event}",
-            now / 3600 % 24,
-            now / 60 % 60,
-            now % 60
-        ));
+        log.push(super::LogEntry {
+            zh,
+            en,
+            pid,
+            time: format!(
+                "{:02}:{:02}:{:02} UTC",
+                now / 3600 % 24,
+                now / 60 % 60,
+                now % 60
+            ),
+        });
     }
 
     pub fn sample(&mut self, visible: bool) -> bool {
@@ -268,7 +273,7 @@ impl Host {
             false
         });
         for id in &exited {
-            self.note(id, "意外退出 / Unexpected exit");
+            self.note(id, "意外退出", "Unexpected exit", None);
             self.sampler = None; // Release cached process handles, also when the last plugin exits.
             self.usage.clear();
         }
@@ -280,7 +285,7 @@ impl Host {
             self.sampler = None; // Release cached process handles, also when the last plugin exits.
             self.usage.clear();
             stopped?;
-            self.note(id, "停止 / Stopped");
+            self.note(id, "停止", "Stopped", None);
         }
         self.failures.remove(id);
         Ok(())
@@ -319,12 +324,16 @@ impl Host {
         }
         self.startup
             .insert(id.to_owned(), started.elapsed().as_millis() as u64);
-        self.note(id, &format!("启动 / Started · PID {}", process.pid()));
+        self.note(id, "启动", "Started", Some(process.pid()));
         self.running.insert(id.to_owned(), process);
         self.failures.remove(id);
         Ok(())
     }
-    pub fn invoke(&mut self, shortcut: Shortcut, writable: bool) -> Result<String> {
+    pub(super) fn execute(
+        &mut self,
+        shortcut: Shortcut,
+        writable: bool,
+    ) -> Result<super::services::Effect> {
         ensure!(writable, "工作区只读 / Read-only workspace");
         self.poll();
         let id = &shortcut.plugin;
@@ -391,8 +400,18 @@ impl Host {
                     .running
                     .get_mut(id)
                     .context("请先启动 / Start plugin first")?;
-                match process.invoke(&command.id, settings) {
-                    Ok(text) => text,
+                match process.invoke(&command.id, settings).and_then(|reply| {
+                    super::services::decode(
+                        reply,
+                        record.manifest.requests(super::services::CAPABILITY),
+                        || self.store.storage(id),
+                    )
+                }) {
+                    Ok(super::services::Effect::Message(text)) => text,
+                    Ok(service) => {
+                        self.note(id, "服务请求", "Service request", None);
+                        return Ok(service);
+                    }
                     Err(e) => {
                         self.running.remove(id);
                         self.sampler = None;
@@ -403,8 +422,8 @@ impl Host {
                 }
             }
         };
-        self.note(id, "命令完成 / Command completed");
-        Ok(format!("[{name}] {text}"))
+        self.note(id, "命令完成", "Command completed", None);
+        Ok(super::services::Effect::Message(format!("[{name}] {text}")))
     }
 
     fn check_settings(&self, id: &str) -> Result<()> {
@@ -458,7 +477,7 @@ impl Host {
                 );
                 self.store.install(&mut self.registry, candidate)?;
                 self.startup.remove(&id);
-                self.note(&id, "安装 / Installed");
+                self.note(&id, "安装", "Installed", None);
                 self.failures.remove(&id);
             }
             Action::Rollback(id) => {
@@ -472,7 +491,7 @@ impl Host {
                 self.store.rollback(&mut self.registry, &id)?;
                 self.startup.remove(&id);
                 self.failures.remove(&id);
-                self.note(&id, "已回退 / Rolled back");
+                self.note(&id, "已回退", "Rolled back", None);
             }
             Action::Restart(id) => {
                 ensure!(self.running.contains_key(&id), "插件未运行 / Not running");
@@ -533,7 +552,7 @@ impl Host {
             Action::Start(id) => {
                 if let Err(error) = self.start(&id) {
                     if !self.running.contains_key(&id) && self.registry.find(&id).is_ok() {
-                        self.note(&id, "启动失败 / Start failed");
+                        self.note(&id, "启动失败", "Start failed", None);
                         self.failures.insert(id, format!("{error:#}"));
                     }
                     return Err(error);
@@ -546,14 +565,14 @@ impl Host {
                     .get_mut(&id)
                     .context("插件未运行 / Not running")?;
                 if let Err(error) = process.ping() {
-                    self.note(&id, "IPC 检测失败 / IPC failed");
+                    self.note(&id, "IPC 检测失败", "IPC failed", None);
                     self.running.remove(&id);
                     self.sampler = None;
                     self.usage.clear();
                     self.failures.insert(id, format!("{error:#}"));
                     return Err(error);
                 }
-                self.note(&id, "IPC 检测通过 / IPC passed");
+                self.note(&id, "IPC 检测通过", "IPC passed", None);
             }
         }
         Ok(())

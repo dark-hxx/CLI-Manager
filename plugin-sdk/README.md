@@ -23,7 +23,7 @@ python plugin-sdk/plugin.py pack demo-hello --output unsigned
 
 - `check` 检查模板、载荷路径与限制、贡献项引用和版本，不运行插件。最终验收以宿主和发布审核为准。
 - `native` 工程自带 SDK 代码、Cargo.toml、Cargo.lock、src/main.rs；不用让别人安装宿主源码。改动 ID 后也要更新源码中传入的 ID；改版本时同步 plugin.json 和 Cargo.toml，再在工程中运行 `cargo check` 并提交更新的 Cargo.lock。
-- `smoke` 实际构建并在临时工作目录中发送四条 v1 请求，使用设置默认值，检查握手、ping、指定原生命令、退出响应及退出码。若命令名变更，相应替换 `--command`。这不是完整的宿主、沙箱或逐条超时仿真。**构建、测试和运行都只应针对可信工程**，构建脚本也能执行代码。
+- `smoke` 实际构建并在临时工作目录中发送四条基础 v1 请求（订阅时另发 hostContext），使用设置默认值，检查握手、ping、指定原生命令、退出响应及退出码。若命令名变更，相应替换 `--command`。这不是完整的宿主、沙箱或逐条超时仿真。**构建、测试和运行都只应针对可信工程**，构建脚本也能执行代码。
 - `pack` 以 `cargo build --locked --release --bins --target ...` 构建唯一的原生二进制，输出 `<id>-<version>-<target>.fdplug`。默认构建本机版本，可指定 `--target windows-x64`、`darwin-arm64` 或 `darwin-x64`；Apple Silicon 构建 Intel 版需先安装 `x86_64-apple-darwin` target。其他跨平台构建请在目标系统进行。非原生输出 `universal`。
 - 默认不签名。**自己构建的未签名原生包可在普通版「本地安装 → 开发者与信任」开启开发者模式后安装**。提交上架时提交插件源码，不要提交二进制、私钥、缓存或本地调试数据。正式发布由市场维护者审核、构建、签名，详见[插件发布指南](../plugin-store/README.md)。
 
@@ -43,7 +43,7 @@ $pub
 
 工程根目录 `plugin.json` 是 UTF-8 JSON，使用 [v1 清单](../docs/本地插件.md) 字段，去掉自动构造的 `files` 和 `target`；原生插件还应去掉 `entry`。静态载荷仅从 `payload/` 收集，入口、截图等相对该目录，原生入口由工具写入 `bin/plugin.exe` 或 `bin/plugin`。不要把配置秘密放进载荷。不可用链接、父目录、同名或大小写冲突路径。发布市场另有包大小等限制。
 
-[原生示例](examples/hello.rs) 通过 `clim_plugin_sdk::serve(id, version, handler)` 接收命令和插件自己的布尔设置，回调可以持有状态。命令响应必须为 1–360 字节的单行文本，需在 5 秒内完成。协议保留 stdout，禁止在其中打印日志；stdin EOF 和 shutdown 都应正常退出。主程序不会向插件传入终端正文、凭据或文件路径。
+[原生示例](examples/hello.rs) 通过 `clim_plugin_sdk::serve(id, version, handler)` 接收命令和插件自己的布尔设置，回调可以持有状态。普通命令响应必须为 1–360 字节的单行文本，需在 5 秒内完成。协议保留 stdout，禁止在其中打印日志；stdin EOF 和 shutdown 都应正常退出。主程序不会向插件传入终端正文、凭据或文件路径。
 
 需要接收智能体聚合状态时，改用 `clim_plugin_sdk::serve_with_activity(id, version, handler, |state: clim_plugin_sdk::Activity| { /* 更新视图 */ })`，声明 `{"key":"host.agentActivity","title":"Follow agent activity","default":false}` 设置。由用户手动开启。普通插件继续使用 `serve`，无需改动。详见[协议](../docs/本地插件.md#进程与通信)和[桌宠示例](../examples/plugins/desktop-pet)。
 
@@ -81,6 +81,18 @@ python -B plugin-sdk/plugin.py pack sample-host --output target/sample-host
 ## 插件 Hook 事件
 
 `--host` 示例由 `Plugin::events` 接收批次，在用户执行命令时报告计数。订阅 `events.agent.v1` 时同时声明 `host.context.v1`、`agent.activity.v1` 与 `permissions: ["agent.activity"]`；以 `ctx.granted("agent.activity")` 为准，撤销后清除旧显示。
+
+## 插件宿主服务
+
+原生插件声明 `host.services.v1`。使用 `Plugin::command` 返回 `io::Result<Reply>`，例如 `Ok(Reply::Settings)`、`Ok(Reply::Copy("1.0.0".into()))`。普通提示用 `Ok("Done".into())`。旧布尔型回调仍返回字符串。服务是对单次用户操作的响应，插件不能主动向宿主写请求或假定用户一定确认。
+
+### 开发和发布前检查
+
+1. 从 [宿主示例](examples/host.rs) 开始。只声明实际使用的能力。缺可选能力、未授权或撤销时降级，清空旧状态，不借普通设置申请权限。不要依赖安装位置或固定版本号猜测功能。
+2. 宿主内的操作使用宿主菜单、确认和表单，不为同一入口另做系统弹窗。静态文案用 `locales`，动态文案按当前语言生成。验证窄窗口、切换主题、失焦、外部点击与 Esc。
+3. 本地依次执行 `check`、`smoke`、`pack`。示例可用 `python -B plugin-sdk/plugin.py smoke sample-host --command copy` 校验返回格式；它不接触系统剪贴板。安装后再验证命令效果、取消、重启、升级、撤权、禁用与卸载；不能用模拟回应代替实际效果。
+4. Hook 只消费批次、汇总与遗漏数，不记录终端内容，不依赖每个中间状态都能收到。联调时从真实受管终端触发回调，而非只向插件写模拟消息。
+5. 只使用自己的工作目录，退出和 stdin EOF 时释放资源。原生插件仍有当前系统用户权限；审核依赖和子进程。按[上架说明](../plugin-store/README.md)更新版本、审核并签名。
 
 ## SDK 自检
 

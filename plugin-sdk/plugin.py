@@ -58,7 +58,11 @@ def init(root, name, kind, with_host=False):
                  "default":"full", "options":[{"value":"full","title":"Full"},{"value":"brief","title":"Brief"}]},
                 {"key":"scale", "title":"Scale", "default":100,"min":50,"max":200,"step":10}
             ])
-            manifest.update(requires=["settings.form.v1","ui.menu.v1", "ui.confirm.v1", "host.context.v1", "ui.presentation.v1", "ui.icons.v1", "ui.locales.v1"],
+            commands = {"actions":("打开操作菜单", "Show actions"), "preferences":("插件设置", "Plugin settings"),
+                        "copy":("复制版本信息…", "Copy version info…"), "data":("显示数据目录…", "Reveal data folder…")}
+            manifest["contributes"]["commands"].extend(
+                {"id": key, "title": en, "action": "native"} for key, (_, en) in commands.items())
+            manifest.update(requires=["host.services.v1", "settings.form.v1","ui.menu.v1", "ui.confirm.v1", "host.context.v1", "ui.presentation.v1", "ui.icons.v1", "ui.locales.v1"],
                             optional=["agent.activity.v1","events.agent.v1"], permissions=["agent.activity"],
                             meta={"icon": "activity"})
             (root / "locales").mkdir()
@@ -70,6 +74,7 @@ def init(root, name, kind, with_host=False):
                 "en-US": {"name": "Host info", "command.review":"Review with confirmation", "description": "Inspect the current theme and permissions",
                           "command.greet": "Show host info", "status.text": "Host info", "setting.compact": "Compact info"}
             }
+            translations["zh-CN"].update({"command." + k: zh for k, (zh, _) in commands.items()})
             for locale, labels in translations.items():
                 (root / "locales" / (locale + ".json")).write_bytes(encoded(labels))
         example = (SDK / "examples" / ("host.rs" if with_host else "hello.rs")).read_text("utf8")
@@ -240,7 +245,13 @@ def smoke(root, command):
         method = sequence[index - 1][0]
         if method == "executeCommand":
             from validation import label
-            require(label(message, 360), "invalid command result")
+            if isinstance(message, dict):
+                require("host.services.v1" in requested and
+                        (message in ({"service":"menu"}, {"service":"settings"}, {"service":"storage"}) or
+                         (set(message) == {"service", "text"} and message["service"] == "copy" and label(message["text"], 120))),
+                        "invalid service request")
+            else:
+                require(label(message, 360), "invalid command result")
         else:
             require(message == {"initialize": identity, "ping": "pong"}.get(method), "unexpected result")
     return " / ".join(method for method, _ in sequence) + " OK"

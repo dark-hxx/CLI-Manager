@@ -107,11 +107,44 @@ pub struct AgentEvents {
     pub dropped: u64,
 }
 
+/// A single reply to a user-invoked command. Services never accept paths or foreign plugin IDs.
+pub enum Reply {
+    Message(String),
+    Menu,
+    Settings,
+    Storage,
+    Copy(String),
+}
+impl From<String> for Reply {
+    fn from(text: String) -> Self {
+        Self::Message(text)
+    }
+}
+impl From<&str> for Reply {
+    fn from(text: &str) -> Self {
+        Self::Message(text.to_owned())
+    }
+}
+impl Reply {
+    fn wire(self) -> io::Result<Value> {
+        Ok(match self {
+            Self::Message(text) if valid_result(&text) => Value::String(text),
+            Self::Menu => json!({"service":"menu"}),
+            Self::Settings => json!({"service":"settings"}),
+            Self::Storage => json!({"service":"storage"}),
+            Self::Copy(text) if text.len() <= 120 && valid_result(&text) => {
+                json!({"service":"copy","text":text})
+            }
+            _ => return Err(invalid()),
+        })
+    }
+}
+
 pub trait Plugin {
     fn events(&mut self, _: AgentEvents) -> io::Result<()> {
         Err(invalid())
     }
-    fn command(&mut self, command: &str, settings: &Fields) -> io::Result<String>;
+    fn command(&mut self, command: &str, settings: &Fields) -> io::Result<Reply>;
     fn context(&mut self, _: HostContext) -> io::Result<()> {
         Err(invalid())
     }
@@ -206,7 +239,7 @@ fn session(
         context: Option<&'b mut dyn FnMut(HostContext)>,
     }
     impl<H: FnMut(&str, &Settings) -> String> Plugin for Legacy<'_, '_, H> {
-        fn command(&mut self, command: &str, settings: &Fields) -> io::Result<String> {
+        fn command(&mut self, command: &str, settings: &Fields) -> io::Result<Reply> {
             let flags = settings
                 .iter()
                 .map(|(key, value)| match value {
@@ -214,7 +247,7 @@ fn session(
                     _ => Err(invalid()),
                 })
                 .collect::<io::Result<Settings>>()?;
-            Ok((self.handler)(command, &flags))
+            Ok((self.handler)(command, &flags).into())
         }
         fn context(&mut self, value: HostContext) -> io::Result<()> {
             self.context.as_mut().ok_or_else(invalid)?(value);
@@ -294,11 +327,7 @@ fn run_plugin(
             }
             "executeCommand" if initialized => {
                 let cmd: Command = serde_json::from_value(request.params)?;
-                let text = plugin.command(&cmd.command, &cmd.settings)?;
-                if !valid_result(&text) {
-                    return Err(invalid());
-                }
-                Value::String(text)
+                plugin.command(&cmd.command, &cmd.settings)?.wire()?
             }
             "shutdown" if initialized && request.params == json!({}) => Value::Null,
             _ => return Err(invalid()),
@@ -354,6 +383,17 @@ mod tests {
             "initialize",
             json!({"apiVersion":1,"id":"demo.test","version":"0.1.0"}),
         )
+    }
+
+    #[test]
+    fn bounded_host_services() {
+        assert!(Reply::Copy("x".repeat(121)).wire().is_err());
+        assert!(Reply::Copy("a\nb".into()).wire().is_err());
+        assert_eq!(Reply::Menu.wire().unwrap(), json!({"service":"menu"}));
+        assert_eq!(
+            Reply::Copy("OK".into()).wire().unwrap(),
+            json!({"service":"copy","text":"OK"})
+        );
     }
 
     #[test]

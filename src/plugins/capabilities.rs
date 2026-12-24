@@ -17,6 +17,7 @@ pub(crate) fn supports(name: &str) -> bool {
             | "ui.locales.v1"
             | "ui.icons.v1"
             | super::events::AGENT
+            | super::services::CAPABILITY
             | "ui.menu.v1"
             | "ui.confirm.v1"
             | CONTEXT
@@ -89,7 +90,10 @@ impl Manifest {
         );
         let native = self.kind == Kind::Native;
         ensure!(
-            native || !(self.requests(CONTEXT) || self.requests(ACTIVITY)),
+            native
+                || !(self.requests(CONTEXT)
+                    || self.requests(ACTIVITY)
+                    || self.requests(super::services::CAPABILITY)),
             "此能力仅限原生插件 / Native capability on data-only plugin"
         );
         ensure!(

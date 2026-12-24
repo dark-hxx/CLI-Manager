@@ -1,5 +1,12 @@
 # 1.5.4 · 2026-12-17 · GPUI 开发版 S6
 
+## 插件平台 ⑥ · 插件宿主服务 · 2026-12-24
+
+- Windows x64：工作区格式、check、Clippy 全目标 -D warnings 通过。首次高并发全量回归仅有既有 running_pty_keeps_snapshot_readable_until_exit 在退出时文件尚可见；Event::Exit 与后台 join 释放快照存在时序窗口。独立复跑通过，随后两次 --test-threads=4 全量均 662 通过、11 忽略，未改动终端。另显式运行 sdk_context_fixture_roundtrip 通过。
+- 独立 SDK Rust 4、Python 6、离线商店 9 项通过。使用 --host 工程实际构建和打包，smoke 覆盖 greet、review、actions、preferences、copy、data。验证未声明服务、未知字段、越权目标路径、超长或多行复制被拒绝。
+- 联合验收：用临时入口在左侧扩展屏启动隔离的 Release GPUI 测试宿主，调用真实插件处理函数。未签名拒绝、开发模式安装、启用、下拉键盘选择（full → brief）、启动、菜单、外部点击（GPUI 鼠标事件）、Esc、确认执行、取消复制和目录请求、设置跳转、停止及卸载均完成。未改真实剪贴板或打开文件管理器。
+- 使用隔离的 CMD ConPTY 通过 --subagent-hook codex 发送合成 UserPromptSubmit、重复 PermissionRequest、Stop，经真实文件通道、任务状态机、订阅与 SDK 进程。同 PID 从中文浅色切到英文深色，Waiting 收到 2 个、Success 累计 3 个、遗漏 0，撤权后 not shared。未连接真实账号或外部模型。非正式安装版，未在 macOS、高 DPI 各档或实际 Alt+Tab 中复验。联调后对只读按钮、失效请求和记录语言做收尾并重跑编译、测试。按包清理临时宿主编译物，F 盘可用空间增加约 49 MiB，本地忽略的本轮 QA 工程约 6.9 MiB。
+
 ## 插件平台 ⑤ · 插件 Hook 事件 · 2026-12-24
 
 Windows：插件模块 38 通过、3 忽略，Clippy 通过。另用生成的独立原生进程验证两条短时事件合并送达、重复轮询不重发、撤权清理和必需授权停进程。真实桥接回调与界面留到联合验证。

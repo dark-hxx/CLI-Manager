@@ -211,17 +211,13 @@ impl Process {
         &mut self,
         command: &str,
         settings: std::collections::BTreeMap<String, Value>,
-    ) -> Result<String> {
+    ) -> Result<Value> {
         let result = self.call(
             "executeCommand",
             &json!({"command":command,"settings":settings}),
             START_TIMEOUT,
         )?;
-        let text = result
-            .as_str()
-            .filter(|s| super::contributions::label(s, 360))
-            .context("无效的插件响应 / Invalid command response")?;
-        Ok(text.to_owned())
+        Ok(result)
     }
 
     pub(super) fn sync_context(&mut self, context: &Value) -> Result<()> {

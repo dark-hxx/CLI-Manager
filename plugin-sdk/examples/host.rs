@@ -1,4 +1,4 @@
-use clim_plugin_sdk::{Activity, Field, Fields, HostContext, Plugin};
+use clim_plugin_sdk::{Activity, Field, Fields, HostContext, Plugin, Reply};
 use std::io;
 
 #[derive(Default)]
@@ -29,7 +29,7 @@ impl Plugin for Example {
         self.activity = state;
         Ok(())
     }
-    fn command(&mut self, _: &str, settings: &Fields) -> io::Result<String> {
+    fn command(&mut self, command: &str, settings: &Fields) -> io::Result<Reply> {
         let Some(ctx) = self.host.as_ref() else {
             return Ok("No host context".into());
         };
@@ -38,6 +38,20 @@ impl Plugin for Example {
         };
         let zh = ui.locale == "zh-CN";
         let t = |cn, en| if zh { cn } else { en };
+        if matches!(command, "actions" | "preferences" | "data" | "copy") {
+            if !ctx.supports("host.services.v1") {
+                return Ok(t("宿主服务不可用", "Host services unavailable").into());
+            }
+            return Ok(match command {
+                "actions" => Reply::Menu,
+                "preferences" => Reply::Settings,
+                "data" => Reply::Storage,
+                _ => Reply::Copy(format!(
+                    "CLI-Manager {} · {}",
+                    ctx.host_version, ctx.platform
+                )),
+            });
+        }
         let state = if !ctx.supports("agent.activity.v1") {
             t("不可用", "unavailable")
         } else if !ctx.granted("agent.activity") {
@@ -57,7 +71,7 @@ impl Plugin for Example {
             t("深色", "Dark")
         };
         if settings.get("compact") == Some(&Field::Switch(true)) {
-            return Ok(format!("{mode} · {state}"));
+            return Ok(format!("{mode} · {state}").into());
         }
         let accent = ui.colors.get("accent").map_or("-", String::as_str);
         let scale = match settings.get("scale") {
@@ -83,7 +97,8 @@ impl Plugin for Example {
         Ok(format!(
             "{}{platform} · {mode} · {accent} · {state} · {scale}%{events}",
             ctx.host_version
-        ))
+        )
+        .into())
     }
 }
 

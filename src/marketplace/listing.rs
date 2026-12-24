@@ -343,10 +343,12 @@ impl Workspace {
             _ => format!("v{}", m.version),
         };
         actions = actions.child(row().flex_1());
-        if installed.is_some_and(Item::active)
+        let show_actions = installed.is_some_and(Item::active)
             && self.market.tab == Tab::Installed
-            && !self.plugins.busy
-        {
+            && self.workspace_writable()
+            && self.plugins.confirm.is_none()
+            && !self.plugins.busy;
+        if show_actions {
             let owner = id.clone();
             actions = actions.child(
                 p.icon_button(format!("plugin-actions-{id}"), "Ellipsis")
@@ -376,19 +378,16 @@ impl Workspace {
         let heading = button(
             col()
                 .id(format!("market-tile-{id}"))
-                .when(
-                    installed.is_some_and(Item::active) && self.market.tab == Tab::Installed,
-                    |tile| {
-                        let owner = id.clone();
-                        tile.on_mouse_down(
-                            gpui::MouseButton::Right,
-                            cx.listener(move |ui, e: &gpui::MouseDownEvent, _, cx| {
-                                cx.stop_propagation();
-                                ui.open_plugin_menu(&owner, e.position, cx);
-                            }),
-                        )
-                    },
-                )
+                .when(show_actions, |tile| {
+                    let owner = id.clone();
+                    tile.on_mouse_down(
+                        gpui::MouseButton::Right,
+                        cx.listener(move |ui, e: &gpui::MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            ui.open_plugin_menu(&owner, e.position, cx);
+                        }),
+                    )
+                })
                 .cursor_pointer()
                 .gap(px(10.))
                 .min_h(px(86.))

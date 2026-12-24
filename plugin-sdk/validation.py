@@ -252,7 +252,7 @@ def capabilities(m):
                 re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*\.v[1-9][0-9]*", item)
                 and int(item.rsplit(".v", 1)[1]) <= 65535, "invalid or duplicate capability")
         seen.add(item)
-    require(m["type"] == "native" or not seen.intersection({"agent.activity.v1", "host.context.v1"}),
+    require(m["type"] == "native" or not seen.intersection({"agent.activity.v1", "host.context.v1", "host.services.v1"}),
             "native capabilities on data-only plugin")
     require("ui.presentation.v1" not in seen or "host.context.v1" in seen, "presentation requires host context")
     require("events.agent.v1" not in seen or {"host.context.v1", "agent.activity.v1"} <= seen,

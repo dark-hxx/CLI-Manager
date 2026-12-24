@@ -9,6 +9,15 @@ use std::{
 };
 use zip::{ZipWriter, write::SimpleFileOptions};
 
+impl Host {
+    fn invoke(&mut self, shortcut: super::Shortcut, writable: bool) -> Result<String> {
+        match self.execute(shortcut, writable)? {
+            super::services::Effect::Message(s) => Ok(s),
+            _ => anyhow::bail!("expected legacy text response"),
+        }
+    }
+}
+
 fn package(root: &Path, version: &str) -> Result<PathBuf> {
     let data = br#"{"title":"Example"}"#;
     let m = Manifest {
@@ -349,7 +358,17 @@ fn signed_package_to_real_child_and_back_across_restarts() -> Result<()> {
     assert!(host.apply(Action::Start(id.into()), None, true).is_err());
     host.apply(Action::Ping(id.into()), None, true)?;
     assert!(host.items()[0].startup_ms.is_some());
-    assert!(!host.items()[0].log.is_empty());
+    let item = host.items().remove(0);
+    assert!(
+        item.log
+            .iter()
+            .any(|e| e.display(Chinese).contains("启动 · PID"))
+    );
+    assert!(
+        item.log
+            .iter()
+            .any(|e| e.display(English).contains("Started · PID"))
+    );
     host.apply(Action::Restart(id.into()), None, true)?;
     host.sample(true);
     host.sample(false);
@@ -537,6 +556,23 @@ fn sdk_context_fixture_roundtrip() -> Result<()> {
     host.apply(Action::Start(id.into()), None, true)?;
     let item = host.items().remove(0);
     let cmd = item.shortcut(&item.manifest.contributes.commands[0], Default::default());
+    for (key, expected) in [
+        ("actions", "menu"),
+        ("preferences", "settings"),
+        ("data", "storage"),
+        ("copy", "copy"),
+    ] {
+        let mut shortcut = cmd.clone();
+        shortcut.command = key.into();
+        let effect = host.execute(shortcut, true)?;
+        use super::services::Effect;
+        match (expected, effect) {
+            ("menu", Effect::Menu) | ("settings", Effect::Settings) => {}
+            ("storage", Effect::Storage(p)) => assert_eq!(p, host.store.storage(id)?),
+            ("copy", Effect::Copy(s)) => assert!(s.contains(env!("CARGO_PKG_VERSION"))),
+            _ => anyhow::bail!("unexpected service response"),
+        }
+    }
     let grant = |v| Action::Configure(id.into(), super::AGENT_ACTIVITY.into(), v);
     assert!(!host.send_activity("working", &Default::default()));
     let initial = host.invoke(cmd.clone(), true)?;

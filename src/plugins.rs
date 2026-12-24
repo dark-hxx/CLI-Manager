@@ -13,6 +13,7 @@ mod popup;
 mod presentation;
 mod registry;
 mod runtime;
+mod services;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -148,6 +149,23 @@ pub(crate) enum Status {
 }
 
 #[derive(Debug, Clone)]
+pub(crate) struct LogEntry {
+    pub time: String,
+    pub zh: &'static str,
+    pub en: &'static str,
+    pub pid: Option<u32>,
+}
+impl LogEntry {
+    pub(crate) fn display(&self, lang: crate::model::Language) -> String {
+        let suffix = self
+            .pid
+            .map(|pid| format!(" · PID {pid}"))
+            .unwrap_or_default();
+        format!("{} · {}{suffix}", self.time, lang.t(self.zh, self.en))
+    }
+}
+
+#[derive(Debug, Clone)]
 pub(crate) struct Item {
     pub origin: trust::Origin,
     pub manifest: Manifest,
@@ -156,7 +174,7 @@ pub(crate) struct Item {
     pub values: BTreeMap<String, serde_json::Value>,
     pub previous: Option<Manifest>,
     pub startup_ms: Option<u64>,
-    pub log: Vec<String>,
+    pub log: Vec<LogEntry>,
     pub usage: Option<(u64, Option<f32>)>,
 }
 

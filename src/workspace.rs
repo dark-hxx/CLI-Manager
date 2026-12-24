@@ -279,6 +279,7 @@ impl Workspace {
         cx.observe_window_activation(window, |ui, window, cx| {
             if !window.is_window_active() {
                 ui.release_enter();
+                ui.plugins.surface_epoch += 1;
                 let dismissed = ui.plugins.popup.take().is_some();
                 if ui.selecting.take().is_some() || dismissed {
                     cx.notify();
@@ -571,6 +572,7 @@ impl Workspace {
         self.preedit.clear();
         self.find = None;
         self.menu = None;
+        self.plugins.surface_epoch += 1;
         self.plugins.popup = None;
         self.tree_edit = None;
         self.rename_group = None;
