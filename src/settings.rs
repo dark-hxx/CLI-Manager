@@ -98,7 +98,7 @@ pub enum Section {
     Statusline,
     Workspace,
     InfoBar,
-    LocalPlugins,
+    Plugins,
     Developer,
     About,
 }
@@ -108,10 +108,9 @@ impl Workspace {
         let active = (self.page == Page::Settings).then_some(self.section);
         self.preferences.gutter = page_gutter(width);
         if active != self.preferences.active_section {
-            if self.preferences.active_section == Some(Section::LocalPlugins)
-                && self.page != Page::Marketplace
-            {
+            if self.preferences.active_section == Some(Section::Plugins) {
                 self.plugins.leave(cx);
+                self.market.open_installed();
             }
             self.preferences.active_section = active;
             if let Some(section) = active {
@@ -150,7 +149,7 @@ impl Workspace {
                 }
             }
             Section::General => self.refresh_data_storage(cx),
-            Section::LocalPlugins => self.plugin_action(crate::plugins::Action::Refresh, cx),
+            Section::Plugins => self.plugin_action(crate::plugins::Action::Refresh, cx),
             Section::Proxy => {
                 *self.proxy_panel = crate::connections::ProxyPanel::new(&self.prefs.connections)
             }
@@ -178,7 +177,7 @@ impl Workspace {
             Section::Statusline => self.t("状态栏", "CLI status line"),
             Section::Workspace => self.t("侧边栏", "Sidebar"),
             Section::InfoBar => self.t("终端信息栏", "Terminal info bar"),
-            Section::LocalPlugins => self.t("本地插件", "Local plugins"),
+            Section::Plugins => self.t("插件", "Plugins"),
             Section::Developer => self.t("开发者", "Developer"),
             Section::About => self.t("关于", "About"),
         }
@@ -303,7 +302,7 @@ impl Workspace {
                     .child(item(Section::Statusline, symbols::STATUS))
                     .child(item(Section::Workspace, symbols::LEFT))
                     .child(item(Section::InfoBar, symbols::TERM_INFO))
-                    .child(item(Section::LocalPlugins, symbols::LAYERS))
+                    .child(item(Section::Plugins, symbols::LAYERS))
                     .child(group(self.t("系统", "System")))
                     .child(item(Section::Developer, symbols::DEVELOPER))
                     .child(item(Section::About, symbols::ABOUT)),
@@ -511,17 +510,7 @@ impl Workspace {
         let area = width - px(NAVIGATION_WIDTH);
         let (description, body) = match self.section {
             Section::General => return self.general_settings(p, area, cx),
-            Section::LocalPlugins => (
-                self.t(
-                    "安装或升级 .fdplug 插件包，管理启用状态与独立进程。",
-                    "Install or update .fdplug packages and manage plugin processes.",
-                ),
-                body.child(self.local_plugins_settings(
-                    p,
-                    f32::from(area - self.settings_gutter() * 2.),
-                    cx,
-                )),
-            ),
+            Section::Plugins => return self.plugin_settings(p, area.into(), cx),
             Section::Terminal => return self.terminal_settings(p, area.into(), cx),
             Section::Shortcuts => return self.shortcuts_page(p, cx),
             Section::Workspace => (

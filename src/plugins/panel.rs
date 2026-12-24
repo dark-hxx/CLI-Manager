@@ -29,11 +29,12 @@ pub(crate) struct Panel {
     host: Option<SharedHost>,
     monitor: Option<Task<()>>,
     epoch: u64,
+    last_sync: Option<std::time::Instant>,
 }
 
 enum Job {
     Inspect(PathBuf),
-    Scan(PathBuf),
+    Scan { directory: PathBuf, reveal: bool },
     Online,
     Picture(Box<super::catalog::Candidate>),
     Candidate(Box<super::catalog::Candidate>),
@@ -42,6 +43,18 @@ enum Job {
 }
 
 impl Panel {
+    pub(crate) fn needs_sync(&self) -> bool {
+        match &self.catalog {
+            None => true,
+            Some(catalog) => {
+                catalog.serial.is_some()
+                    && self
+                        .last_sync
+                        .is_none_or(|last| last.elapsed() >= Duration::from_secs(300))
+            }
+        }
+    }
+
     pub(crate) fn transferring(&self) -> bool {
         self.cancel.is_some()
     }
@@ -76,11 +89,10 @@ impl Panel {
 }
 
 impl Workspace {
-    fn on_plugin_page(&self) -> bool {
-        (self.page == Page::Marketplace
-            || (self.page == Page::Settings && self.section == Section::LocalPlugins))
-            && !self.restoring
+    pub(crate) fn on_plugin_page(&self) -> bool {
+        self.page == Page::Settings && self.section == Section::Plugins && !self.restoring
     }
+
     pub(crate) fn plugin_cancel(&mut self, cx: &mut Context<Self>) {
         self.plugins.discard_preview(cx);
         self.plugins.error = None;
@@ -100,15 +112,16 @@ impl Workspace {
     }
 
     pub(crate) fn plugin_refresh_market(&mut self, cx: &mut Context<Self>) {
-        if self
-            .plugins
-            .catalog
-            .as_ref()
-            .is_some_and(|c| c.serial.is_some())
-        {
-            self.plugin_online(cx);
-        } else {
-            self.plugin_action(Action::Refresh, cx);
+        match &self.plugins.catalog {
+            Some(cat) if cat.serial.is_none() => self.run_plugin_job(
+                Job::Scan {
+                    directory: cat.directory.clone(),
+                    reveal: false,
+                },
+                cx,
+            ),
+            _ if super::store_configured() => self.plugin_online(cx),
+            _ => self.plugin_action(Action::Refresh, cx),
         }
     }
 
@@ -163,7 +176,10 @@ impl Workspace {
                         if let Some(path) = paths.into_iter().next() {
                             ui.run_plugin_job(
                                 if folder {
-                                    Job::Scan(path)
+                                    Job::Scan {
+                                        directory: path,
+                                        reveal: true,
+                                    }
                                 } else {
                                     Job::Inspect(path)
                                 },
@@ -199,16 +215,7 @@ impl Workspace {
         {
             return;
         }
-        if matches!(action, Action::Refresh)
-            && self.page == Page::Marketplace
-            && self.workspace_writable()
-            && let Some(catalog) = &self.plugins.catalog
-            && catalog.serial.is_none()
-        {
-            self.run_plugin_job(Job::Scan(catalog.directory.clone()), cx);
-        } else {
-            self.run_plugin_job(Job::Apply(action), cx);
-        }
+        self.run_plugin_job(Job::Apply(action), cx);
     }
 
     fn run_plugin_job(&mut self, job: Job, cx: &mut Context<Self>) {
@@ -226,23 +233,18 @@ impl Workspace {
             job,
             Job::Apply(Action::Install | Action::Rollback(_) | Action::Uninstall(_))
         );
-        let scan = matches!(job, Job::Scan(_));
-        let network = matches!(job, Job::Online | Job::Picture(_))
+        let rescan = matches!(job, Job::Scan { reveal: false, .. });
+        let read_cache = matches!(job, Job::Apply(Action::Refresh))
+            && self.on_plugin_page()
+            && self.plugins.catalog.is_none()
+            && self.workspace_writable()
+            && super::store_configured();
+        let syncing = matches!(job, Job::Online);
+        let network = syncing
+            || matches!(job, Job::Picture(_))
             || matches!(&job,Job::Candidate(c) if c.online());
         let cancel = network.then(|| Arc::new(AtomicBool::new(false)));
-        let change_source = match &job {
-            Job::Scan(path) => self
-                .plugins
-                .catalog
-                .as_ref()
-                .is_none_or(|cat| cat.serial.is_some() || &cat.directory != path),
-            Job::Online => self
-                .plugins
-                .catalog
-                .as_ref()
-                .is_none_or(|cat| cat.serial.is_none()),
-            _ => false,
-        };
+        let reveal = matches!(job, Job::Scan { reveal: true, .. });
         let success = match &job {
             Job::Apply(Action::Rollback(_)) => Some(self.t(
                 "已回退，需重新启用",
@@ -316,7 +318,9 @@ impl Workspace {
                         None
                     })
                 }
-                Job::Scan(path) => {
+                Job::Scan {
+                    directory: path, ..
+                } => {
                     ensure!(writable, "工作区只读 / Read-only workspace");
                     service
                         .apply(Action::Refresh, None, writable)
@@ -338,7 +342,12 @@ impl Workspace {
                     ensure!(writable, "工作区只读 / Read-only workspace");
                     service.inspect(&path).map(Some)
                 }
-                Job::Apply(action) => service.apply(action, preview, writable).map(|()| None),
+                Job::Apply(action) => service.apply(action, preview, writable).and_then(|()| {
+                    if read_cache {
+                        catalog = service.cached_market()?;
+                    }
+                    Ok(None)
+                }),
             };
             let items = service.items();
             drop(service);
@@ -361,8 +370,11 @@ impl Workspace {
                         }
                         if current && let Some(catalog) = catalog {
                             ui.market.clear_media();
+                            if syncing {
+                                ui.plugins.last_sync = Some(std::time::Instant::now());
+                            }
                             ui.plugins.catalog = Some(catalog);
-                            if change_source {
+                            if reveal {
                                 ui.market.open_explore();
                             }
                         }
@@ -375,7 +387,7 @@ impl Workspace {
                     });
                 match result {
                     Ok(candidate) => {
-                        if current && installed && ui.page == Page::Marketplace {
+                        if current && installed {
                             ui.market.open_installed();
                         }
                         ui.plugins.preview = candidate;
@@ -388,17 +400,14 @@ impl Workspace {
                     }
                     Err(_) if cancelled => {}
                     Err(error) => {
-                        if current && scan && !change_source {
+                        if current && rescan {
                             ui.plugins.catalog = None;
                         }
                         ui.plugins.error = Some(format!("{error:#}"));
                         if invoking {
                             ui.show(format!("{error:#}"), cx);
                         } else if !current {
-                            ui.show(
-                                ui.t("本地插件操作失败", "Local plugin operation failed"),
-                                cx,
-                            );
+                            ui.show(ui.t("插件操作失败", "Plugin operation failed"), cx);
                         }
                     }
                 }
@@ -425,7 +434,7 @@ impl Workspace {
         self.plugins.monitor = Some(cx.spawn(async move |view, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
-                let Ok(visible) = view.read_with(cx, |ui, _| ui.page == Page::Marketplace) else {
+                let Ok(visible) = view.read_with(cx, |ui, _| ui.on_plugin_page()) else {
                     break;
                 };
                 let service = host.clone();

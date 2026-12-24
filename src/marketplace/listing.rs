@@ -49,12 +49,14 @@ impl Workspace {
                 .flat_map(|c| c.latest())
                 .map(|it| &it.manifest)
                 .collect(),
-            Tab::Installed => self.plugins.items.iter().map(|it| &it.manifest).collect(),
-            Tab::Updates => self
+            Tab::Installed => self
                 .plugins
                 .items
                 .iter()
-                .filter_map(|it| cat?.update(&it.manifest))
+                .filter(|it| {
+                    !self.market.updates_only
+                        || cat.is_some_and(|c| c.update(&it.manifest).is_some())
+                })
                 .map(|it| &it.manifest)
                 .collect(),
         };
@@ -85,46 +87,40 @@ impl Workspace {
     pub(super) fn market_listing(&self, p: Theme, width: f32, cx: &Context<Self>) -> Div {
         let list = self.market_results();
         let cat = self.plugins.catalog.as_ref();
-        let title = match self.market.tab {
-            Tab::Explore if cat.is_some_and(|c| c.serial.is_some()) => {
-                self.t("在线目录", "Online catalog")
-            }
-            Tab::Explore => self.t("本地目录", "Local catalog"),
-            Tab::Installed => self.t("已安装", "Installed"),
-            Tab::Updates => self.t("可用更新", "Available updates"),
-        };
         let mut view = col().flex_none().min_w_0().gap(px(12.));
-        let mut heading = row()
-            .gap(px(8.))
-            .child(text(title, 14., p.text).font_weight(FontWeight::SEMIBOLD))
-            .child(p.badge(list.len().to_string()));
-        if self.market.tab != Tab::Installed
-            && let Some(cat) = cat
-        {
-            let path = cat.serial.map_or_else(
+        let installed = self.market.tab == Tab::Installed;
+        if !installed && let Some(cat) = cat {
+            let online = cat.serial.is_some();
+            let source = cat.serial.map_or_else(
                 || cat.directory.display().to_string(),
                 |serial| format!("GAMPA228/FarDock · #{serial}"),
             );
-            heading = heading
-                .child(row().flex_1())
-                .child(icon(
-                    if cat.serial.is_some() {
-                        "Globe"
-                    } else {
-                        FOLDER
-                    },
-                    14.,
-                    p.muted,
-                ))
-                .child(
-                    text(&path, 12., p.muted)
-                        .min_w_0()
-                        .truncate()
-                        .id("market-path")
-                        .tooltip(p.tip(path)),
-                );
+            view = view.child(
+                row()
+                    .min_w_0()
+                    .gap(px(8.))
+                    .child(icon(if online { "Globe" } else { FOLDER }, 14., p.muted))
+                    .child(
+                        text(&source, 12., p.muted)
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .id("market-path")
+                            .tooltip(p.tip(source)),
+                    )
+                    .when(!online && crate::plugins::store_configured(), |d| {
+                        d.child(button(
+                            p.button(
+                                "market-online",
+                                self.t("切换到在线目录", "Use online catalog"),
+                            ),
+                            self.workspace_writable() && !self.plugins.busy,
+                            cx,
+                            |ui, cx| ui.plugin_online(cx),
+                        ))
+                    }),
+            );
         }
-        view = view.child(heading);
         if self.market.tab != Tab::Installed
             && let Some(cat) = cat
             && !cat.warnings.is_empty()
@@ -143,66 +139,78 @@ impl Workspace {
             );
         }
         if list.is_empty() {
-            let missing = self.market.tab != Tab::Installed && cat.is_none();
-            let filtered =
-                !self.market.search.query.trim().is_empty() || !self.market.category.is_empty();
-            let (glyph, label, hint) = if self.plugins.busy {
+            let filtered = !self.market.search.query.trim().is_empty()
+                || !self.market.category.is_empty()
+                || self.market.updates_only;
+            let waiting = self.plugins.busy;
+            let missing = !installed && cat.is_none();
+            let (glyph, label, hint) = if waiting {
                 (REFRESH, self.t("正在读取插件…", "Reading plugins…"), "")
-            } else if missing {
+            } else if missing && !crate::plugins::store_configured() {
                 (
                     "FolderOpen",
-                    self.t("选择插件来源", "Choose a catalog"),
+                    self.t("从本地目录浏览插件", "Browse a local catalog"),
                     self.t(
-                        "点击在线目录从 GitHub 获取签名目录，或选择含 .fdplug 的本地文件夹。",
-                        "Sync the signed GitHub catalog or select a local folder of .fdplug packages.",
+                        "此版本暂未接入在线市场。请选择包含 .fdplug 插件包的目录。",
+                        "The online store isn't available in this build. Choose a folder of .fdplug files.",
+                    ),
+                )
+            } else if missing {
+                (
+                    "Globe",
+                    self.t("尚未加载在线目录", "Catalog not loaded"),
+                    self.t(
+                        "可刷新重试，或从本地安装菜单选择目录。",
+                        "Refresh to retry or choose a folder under Install locally.",
                     ),
                 )
             } else if filtered {
                 (
                     SEARCH,
-                    self.t("没有匹配的插件", "No matches"),
+                    self.t("没有匹配的插件", "No matching plugins"),
                     self.t(
                         "换个关键词，或清除筛选条件。",
-                        "Try another keyword or clear the filters.",
+                        "Try another keyword or clear your filters.",
+                    ),
+                )
+            } else if installed {
+                (
+                    "Puzzle",
+                    self.t("尚未安装插件", "No plugins installed"),
+                    self.t(
+                        "浏览插件市场，或从本地安装。",
+                        "Browse the marketplace or install a local package.",
                     ),
                 )
             } else {
-                match self.market.tab {
-                    Tab::Explore => (
-                        "Package",
-                        self.t("目录中没有可用插件", "No compatible packages"),
-                        self.t(
-                            "尝试刷新，或切换插件来源。",
-                            "Try refreshing or changing the catalog source.",
-                        ),
+                (
+                    "Package",
+                    self.t("目录中没有可用插件", "No compatible packages"),
+                    self.t(
+                        "尝试刷新，或切换插件来源。",
+                        "Try refreshing or changing the catalog source.",
                     ),
-                    Tab::Installed => (
-                        "Puzzle",
-                        self.t("尚未安装插件", "No plugins installed"),
-                        self.t(
-                            "从探索页选择插件，或直接安装本地文件。",
-                            "Browse Explore or install a package from disk.",
-                        ),
-                    ),
-                    Tab::Updates => (
-                        "CircleCheck",
-                        self.t("未发现可用更新", "No updates found"),
-                        self.t(
-                            "只比较所选目录中的兼容版本。",
-                            "Only compatible versions in this catalog are compared.",
-                        ),
-                    ),
-                }
+                )
             };
-            let mut empty = card(p)
+            let mut empty = col()
                 .items_center()
                 .gap(px(10.))
-                .p(px(28.))
-                .child(icon(glyph, 32., p.accent))
+                .py(px(42.))
+                .px(px(12.))
+                .child(
+                    row()
+                        .size(px(56.))
+                        .rounded_full()
+                        .justify_center()
+                        .bg(rgb(mix(p.bg, p.accent, 10)))
+                        .child(icon(glyph, 27., p.accent)),
+                )
                 .child(text(label, 15., p.text).font_weight(FontWeight::SEMIBOLD))
-                .when(!hint.is_empty(), |d| d.child(text(hint, 13., p.sub)));
-            if !self.plugins.busy {
-                if !missing && filtered {
+                .when(!hint.is_empty(), |d| {
+                    d.child(text(hint, 13., p.sub).text_center())
+                });
+            if !waiting {
+                if filtered && !missing {
                     empty = empty.child(button(
                         p.button("market-reset", self.t("清除筛选", "Clear filters")),
                         true,
@@ -210,23 +218,36 @@ impl Workspace {
                         |ui, _| {
                             ui.market.search = Line::default();
                             ui.market.category = "";
+                            ui.market.updates_only = false;
                             ui.market.search_changed();
                         },
                     ));
-                } else if self.workspace_writable() {
-                    let installed = self.market.tab == Tab::Installed;
-                    let action = if installed {
-                        self.t("本地安装", "Install file")
-                    } else {
-                        self.t("选择目录", "Choose folder")
-                    };
+                } else if installed {
                     empty = empty.child(button(
-                        p.primary("market-empty-action").child(action),
+                        p.primary("market-browse")
+                            .mt(px(6.))
+                            .h(px(32.))
+                            .child(self.t("浏览插件市场", "Browse marketplace")),
+                        !self.picking,
+                        cx,
+                        |ui, cx| ui.switch_plugin_tab(Tab::Explore, cx),
+                    ));
+                } else if self.workspace_writable() {
+                    let online = missing && crate::plugins::store_configured();
+                    empty = empty.child(button(
+                        p.button(
+                            "market-source",
+                            if online {
+                                self.t("重新加载", "Retry")
+                            } else {
+                                self.t("选择本地目录", "Choose local folder")
+                            },
+                        ),
                         !self.picking,
                         cx,
                         move |ui, cx| {
-                            if installed {
-                                ui.plugin_import(cx)
+                            if online {
+                                ui.plugin_online(cx)
                             } else {
                                 ui.plugin_directory(cx)
                             }
@@ -238,7 +259,7 @@ impl Workspace {
         }
         let page = self.market.page.min((list.len() - 1) / PAGE_SIZE);
         let pages = list.len().div_ceil(PAGE_SIZE);
-        let columns = (width / 314.).floor().clamp(1., 3.) as usize;
+        let columns = (width / 314.).floor().clamp(1., 6.) as usize;
         let start = page * PAGE_SIZE;
         for chunk in list[start..list.len().min(start + PAGE_SIZE)].chunks(columns) {
             let mut line = row().gap(px(12.)).items_stretch().flex_none().min_w_0();
@@ -287,19 +308,24 @@ impl Workspace {
             cat.and_then(|c| c.versions(&m.id).next())
         };
         let id = m.id.clone();
-        let mut actions = row()
-            .gap(px(6.))
-            .flex_wrap()
-            .child(p.badge(self.local_plugin_kind(m.kind)));
+        let mut actions = row().gap(px(6.)).flex_wrap();
+        if installed.is_none() {
+            actions = actions.child(p.badge(self.local_plugin_kind(m.kind)));
+        }
         if let Some(item) = installed {
             let (label, color) = match item.status {
-                Status::Disabled => (self.t("禁用", "Disabled"), p.muted),
-                Status::Ready => (self.t("启用", "Enabled"), p.blue),
+                Status::Disabled => (self.t("已禁用", "Disabled"), p.muted),
+                Status::Ready => (self.t("已启用", "Enabled"), p.blue),
                 Status::Running(_) => (self.t("运行中", "Running"), p.green),
                 Status::Blocked(_) => (self.t("已阻止", "Blocked"), p.red),
                 Status::Failed(_) => (self.t("异常", "Error"), p.red),
             };
-            actions = actions.child(dot(color)).child(text(label, 11., color));
+            if self.market.tab == Tab::Installed {
+                actions = actions.child(self.plugin_toggle(item, p, cx));
+            } else {
+                actions = actions.child(dot(color));
+            }
+            actions = actions.child(text(label, 11., color));
         }
         let author = if m.meta.author.is_empty() {
             &m.id
@@ -315,7 +341,14 @@ impl Workspace {
         actions = actions.child(row().flex_1());
         let focus = id.clone();
         actions = actions.child(button(
-            p.button(format!("market-info-{id}"), self.t("详情", "Details")),
+            p.button(
+                format!("market-info-{id}"),
+                if installed.is_some() {
+                    self.t("管理", "Manage")
+                } else {
+                    self.t("详情", "Details")
+                },
+            ),
             true,
             cx,
             move |ui, _| ui.market.select(&focus),
@@ -328,6 +361,7 @@ impl Workspace {
                 .id(format!("market-tile-{id}"))
                 .cursor_pointer()
                 .gap(px(10.))
+                .min_h(px(86.))
                 .flex_1()
                 .tooltip(p.tip(self.t("查看详情", "View details")))
                 .child(
@@ -342,7 +376,22 @@ impl Workspace {
                                     .truncate(),
                             )
                             .child(
-                                text(format!("{author}  ·  {version}"), 12., p.muted).truncate(),
+                                row()
+                                    .min_w_0()
+                                    .gap(px(6.))
+                                    .child(text(author, 12., p.muted).min_w_0().truncate())
+                                    .child(
+                                        text(
+                                            version,
+                                            12.,
+                                            if installed.is_some() && candidate.is_some() {
+                                                p.accent
+                                            } else {
+                                                p.muted
+                                            },
+                                        )
+                                        .flex_none(),
+                                    ),
                             ),
                     ),
                 )

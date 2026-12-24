@@ -26,7 +26,6 @@ pub enum Page {
     Desk,
     History,
     Sessions,
-    Marketplace,
     Settings,
 }
 
@@ -610,16 +609,8 @@ impl Workspace {
         if self.page == Page::Sessions {
             self.sessions.blur();
         }
-        if self.page == Page::Marketplace && page != self.page {
-            self.plugins.leave(cx);
-            self.market.clear_media();
-            self.market.focused = false;
-        }
         self.reset_input();
         self.page = page;
-        if page == Page::Marketplace {
-            self.plugin_action(crate::plugins::Action::Refresh, cx);
-        }
         self.files.typing = self.file_pane_visible();
         if page == Page::Settings {
             self.refresh_settings_section(cx);
@@ -1417,7 +1408,7 @@ impl Workspace {
             cx.notify();
             return;
         }
-        if self.page == Page::Marketplace {
+        if self.on_plugin_page() {
             self.market_insert(&text);
             cx.notify();
             return;

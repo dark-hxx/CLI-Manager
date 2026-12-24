@@ -220,10 +220,7 @@ impl Workspace {
     }
 
     pub(crate) fn show_workspace_tools(&self) -> bool {
-        !matches!(
-            self.page,
-            Page::Settings | Page::Sessions | Page::Marketplace
-        )
+        !matches!(self.page, Page::Settings | Page::Sessions)
     }
 
     pub(crate) fn workspace_widths(&self, window: &Window) -> Widths {
@@ -755,12 +752,6 @@ impl Workspace {
                             ),
                     )
                 })
-                .child(
-                    p.icon_button("rail-market", "Puzzle")
-                        .size(px(RAIL_BUTTON))
-                        .tooltip(p.tip(self.t("插件市场", "Marketplace")))
-                        .on_click(cx.listener(|ui, _, _, cx| ui.navigate(Page::Marketplace, cx))),
-                )
                 .when(sidebar.extra[0], |e| {
                     e.child(extra(
                         SideView::Timeline,

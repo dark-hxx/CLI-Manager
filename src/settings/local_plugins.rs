@@ -32,91 +32,6 @@ fn notice(p: Theme, glyph: &'static str, color: u32, message: &str) -> Div {
 }
 
 impl Workspace {
-    pub(super) fn local_plugins_settings(&self, p: Theme, width: f32, cx: &Context<Self>) -> Div {
-        let state = &self.plugins;
-        let writable = self.workspace_writable();
-        let available = !state.busy && state.preview.is_none();
-        let install = self.t("安装或更新", "Install or update");
-        let header = row()
-            .flex_wrap()
-            .flex_none()
-            .gap(px(8.))
-            .child(
-                text(self.t("已安装", "Installed"), 14., p.text).font_weight(FontWeight::SEMIBOLD),
-            )
-            .child(p.badge(state.items.len().to_string()))
-            .when(state.busy, |d| {
-                d.child(text(self.t("处理中…", "Working…"), 12., p.muted))
-            })
-            .child(row().flex_1())
-            .child(control(
-                p.button("plugins-market", self.t("插件市场", "Marketplace"))
-                    .child(icon("Puzzle", 14., p.accent)),
-                available,
-                cx,
-                |ui, cx| {
-                    ui.market.open_installed();
-                    ui.navigate(crate::workspace::Page::Marketplace, cx);
-                },
-            ))
-            .child(control(
-                p.icon_button("plugins-refresh", REFRESH)
-                    .tooltip(p.tip(self.t("刷新插件列表", "Refresh plugins"))),
-                available,
-                cx,
-                |ui, cx| ui.plugin_action(Action::Refresh, cx),
-            ))
-            .child(control(
-                p.primary("plugins-import")
-                    .child(icon(ADD, 14., p.on_primary))
-                    .child(install)
-                    .tooltip(p.tip(self.t("选择本地 .fdplug 文件", "Choose a local .fdplug file"))),
-                available && writable,
-                cx,
-                |ui, cx| ui.plugin_import(cx),
-            ));
-        let empty = state.items.is_empty() && state.error.is_none() && available;
-        let read_only = self.t(
-            "工作区只读。请关闭占用该工作区的实例后重新打开。",
-            "This workspace is read-only. Close the other instance and reopen.",
-        );
-        col()
-            .flex_none()
-            .min_w_0()
-            .gap(px(12.))
-            .child(header)
-            .when(!writable, |d| d.child(notice(p, "Info", p.blue, read_only)))
-            .when_some(state.error.as_deref(), |d, message| {
-                d.child(notice(p, "CircleAlert", p.red, message))
-            })
-            .when_some(state.preview.as_ref(), |d, m| {
-                d.child(self.local_plugin_preview(m, p, cx))
-            })
-            .when(empty, |d| {
-                let title = self.t("尚未安装插件", "No plugins installed");
-                let hint = self.t(
-                    "选择 .fdplug 文件后，确认插件信息即可安装。",
-                    "Choose a .fdplug file and review its details before installing.",
-                );
-                d.child(
-                    p.settings_card()
-                        .items_center()
-                        .py(px(34.))
-                        .px(px(16.))
-                        .gap(px(8.))
-                        .child(icon("Package", 32., p.muted))
-                        .child(text(title, 14., p.text).font_weight(FontWeight::MEDIUM))
-                        .when(writable, |d| d.child(text(hint, 12., p.muted))),
-                )
-            })
-            .children(
-                state
-                    .items
-                    .iter()
-                    .map(|item| self.local_plugin_card(item, p, width, cx)),
-            )
-    }
-
     pub(crate) fn local_plugin_kind(&self, kind: Kind) -> &'static str {
         match kind {
             Kind::Native => self.t("原生", "Native"),
@@ -257,6 +172,38 @@ impl Workspace {
             .child(confirm)
     }
 
+    pub(crate) fn plugin_toggle(&self, item: &Item, p: Theme, cx: &Context<Self>) -> Stateful<Div> {
+        let id = &item.manifest.id;
+        let editable =
+            self.workspace_writable() && !self.plugins.busy && self.plugins.preview.is_none();
+        let toggle = if matches!(item.status, Status::Running(_)) {
+            self.t("禁用插件并停止运行", "Disable and stop plugin")
+        } else if item.enabled {
+            self.t("禁用插件", "Disable plugin")
+        } else {
+            self.t("启用插件", "Enable plugin")
+        };
+        let blocked = matches!(item.status, Status::Blocked(_));
+        let enabled = item.enabled;
+        let key = id.clone();
+        control(
+            self.switch_view(format!("plugin-toggle-{id}"), enabled, p)
+                .tooltip(p.tip(toggle)),
+            editable && self.plugins.confirm.is_none() && (!blocked || enabled),
+            cx,
+            move |ui, cx| {
+                ui.market.focused = false;
+                ui.preedit.clear();
+                let action = if enabled {
+                    Action::Disable(key.clone())
+                } else {
+                    Action::Enable(key.clone())
+                };
+                ui.plugin_action(action, cx)
+            },
+        )
+    }
+
     pub(crate) fn local_plugin_card(
         &self,
         item: &Item,
@@ -283,35 +230,14 @@ impl Workspace {
             Status::Blocked(_) => (self.t("已阻止", "Blocked").to_owned(), p.red),
             Status::Failed(_) => (self.t("异常", "Error").to_owned(), p.red),
         };
-        let toggle = if matches!(item.status, Status::Running(_)) {
-            self.t("禁用插件并停止运行", "Disable and stop plugin")
-        } else if item.enabled {
-            self.t("禁用插件", "Disable plugin")
-        } else {
-            self.t("启用插件", "Enable plugin")
-        };
         let blocked = matches!(item.status, Status::Blocked(_));
         let enabled = item.enabled;
-        let key = id.clone();
         let status = row()
             .gap(px(8.))
             .flex_none()
             .child(dot(color))
             .child(text(label, 12., color))
-            .child(control(
-                self.switch_view(format!("plugin-toggle-{id}"), enabled, p)
-                    .tooltip(p.tip(toggle)),
-                editable && !removing && (!blocked || enabled),
-                cx,
-                move |ui, cx| {
-                    let action = if enabled {
-                        Action::Disable(key.clone())
-                    } else {
-                        Action::Enable(key.clone())
-                    };
-                    ui.plugin_action(action, cx)
-                },
-            ));
+            .child(self.plugin_toggle(item, p, cx));
         let title = row()
             .gap(px(8.))
             .min_w_0()

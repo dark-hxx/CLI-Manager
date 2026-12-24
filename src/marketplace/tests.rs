@@ -61,3 +61,24 @@ fn escape_closes_only_innermost_prompt_then_restores_search() {
     state.open_explore();
     assert!(state.tab == Tab::Explore && state.category.is_empty());
 }
+
+#[test]
+fn settings_default_and_dropdown_navigation_stay_in_the_plugin_section() {
+    let mut state = Market::default();
+    assert!(state.tab == Tab::Installed && !state.updates_only);
+    state.menu = Some(Menu::Install);
+    state.move_menu(Menu::Install, "up");
+    assert_eq!(state.highlight, 1);
+    assert!(state.back());
+    assert!(state.menu.is_none());
+    state.updates_only = true;
+    state.open_explore();
+    assert!(state.tab == Tab::Explore && !state.updates_only);
+    state.move_menu(Menu::Category, "end");
+    assert_eq!(state.highlight, CATEGORIES.len() - 1);
+    state.move_menu(Menu::Category, "down");
+    assert_eq!(state.highlight, 0);
+    state.category = "development";
+    state.open_installed();
+    assert!(state.tab == Tab::Installed && state.category.is_empty());
+}

@@ -239,6 +239,20 @@ impl Store {
 }
 
 impl Host {
+    // Opening Settings never contacts GitHub. Restore the last verified snapshot
+    // so the Installed tab can show updates before a manual/online refresh.
+    pub(super) fn cached_market(&self) -> Result<Option<Catalog>> {
+        let Some((policy, entries)) = self.store.snapshot()? else {
+            return Ok(None);
+        };
+        self.policy.accepts(&policy)?;
+        ensure!(
+            self.policy.serial == policy.serial,
+            "请刷新在线目录 / Refresh the online catalog"
+        );
+        self.store.online_catalog(&policy, entries).map(Some)
+    }
+
     pub(super) fn sync_market(
         &mut self,
         get: &Get<'_>,

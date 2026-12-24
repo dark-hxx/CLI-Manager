@@ -11,8 +11,7 @@ use std::{collections::HashMap, path::Path};
 // Only a key pinned by the host build is trusted. Never read a key from the
 // plugin, its registry, the caller's runtime environment or a project directory.
 fn trusted_key() -> Result<Option<[u8; 32]>> {
-    let Some(value) = option_env!("CLI_MANAGER_PLUGIN_PUBLIC_KEY").filter(|s| !s.trim().is_empty())
-    else {
+    let Some(value) = super::STORE_KEY.filter(|s| !s.trim().is_empty()) else {
         return Ok(None);
     };
     let bytes = STANDARD

@@ -1,246 +1,332 @@
 use super::*;
 
+impl Market {
+    pub(super) fn move_menu(&mut self, menu: Menu, key: &str) {
+        let count = if menu == Menu::Install {
+            2
+        } else {
+            CATEGORIES.len()
+        };
+        self.highlight = match key {
+            "home" => 0,
+            "end" => count - 1,
+            "up" => (self.highlight + count - 1) % count,
+            _ => (self.highlight + 1) % count,
+        };
+    }
+}
+
 impl Workspace {
-    pub(super) fn market_header(&self, p: Theme, width: f32, cx: &Context<Self>) -> Div {
-        let idle = !self.plugins.busy && self.plugins.preview.is_none() && !self.picking;
-        let editable = idle && self.workspace_writable();
-        let choose = self.t("选择目录", "Choose folder");
-        let import = self.t("本地安装", "Install file");
-        row()
-            .h(px(52.))
-            .flex_none()
-            .px(px(14.))
-            .gap(px(8.))
-            .bg(rgb(p.rail))
-            .border_b_1()
-            .border_color(rgb(p.line))
-            .child(icon("Puzzle", 19., p.accent))
-            .child(
-                text(self.t("插件市场", "Marketplace"), 15., p.text)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .truncate(),
-            )
-            .child(row().min_w_0().flex_1().when(self.plugins.busy, |d| {
-                let label = if self.plugins.cancelling() {
-                    self.t("正在取消…", "Cancelling…")
-                } else if self.plugins.transferring() {
-                    self.t("正在获取并验证…", "Fetching and verifying…")
-                } else {
-                    self.t("处理中…", "Working…")
-                };
-                d.child(text(label, 12., p.muted).truncate())
-            }))
-            .when(self.plugins.transferring(), |d| {
-                d.child(button(
-                    p.button("market-cancel-sync", self.t("取消传输", "Cancel")),
-                    !self.plugins.cancelling(),
-                    cx,
-                    |ui, cx| {
-                        ui.plugins.cancel_transfer();
-                        cx.notify();
-                    },
-                ))
-            })
-            .child(button(
-                p.button("market-github", "")
-                    .child(icon("Globe", 15., p.accent))
-                    .when(width >= 720., |d| d.child(self.t("在线目录", "Online")))
-                    .tooltip(p.tip(self.t(
-                        "从 GitHub 同步已签名目录，跟随设置中的全局代理",
-                        "Sync from GitHub using global proxy settings",
-                    ))),
-                editable,
-                cx,
-                |ui, cx| ui.plugin_online(cx),
-            ))
-            .child(button(
-                p.button("market-directory", "")
-                    .child(icon("FolderOpen", 15., p.sub))
-                    .when(width >= 640., |d| d.child(choose))
-                    .tooltip(p.tip(choose)),
-                editable,
-                cx,
-                |ui, cx| ui.plugin_directory(cx),
-            ))
-            .child(button(
-                p.primary("market-install")
-                    .child(icon(ADD, 15., p.on_primary))
-                    .when(width >= 500., |d| d.child(import))
-                    .tooltip(p.tip(import)),
-                editable,
-                cx,
-                |ui, cx| ui.plugin_import(cx),
-            ))
-            .child(button(
-                p.icon_button("market-refresh", REFRESH)
-                    .tooltip(p.tip(self.t(
-                        "刷新当前来源和已安装插件",
-                        "Refresh source and installed plugins",
-                    ))),
-                idle,
-                cx,
-                |ui, cx| ui.plugin_refresh_market(cx),
-            ))
-            .child(button(
-                p.icon_button("market-close", CROSS)
-                    .tooltip(p.tip(self.t("关闭插件市场", "Close marketplace"))),
-                true,
-                cx,
-                |ui, cx| ui.navigate(Page::Desk, cx),
-            ))
+    pub(super) fn switch_plugin_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        if self.plugins.preview.is_some() || self.picking {
+            return;
+        }
+        self.plugins.confirm = None;
+        self.market.menu = None;
+        if self.plugins.transferring() {
+            self.plugins.cancel_transfer();
+        } else if self.plugins.busy {
+            return;
+        }
+        if tab == Tab::Installed {
+            self.market.open_installed();
+        } else {
+            self.market.open_explore();
+            if self.workspace_writable()
+                && crate::plugins::store_configured()
+                && self.plugins.needs_sync()
+            {
+                self.plugin_online(cx);
+            }
+        }
     }
 
-    pub(super) fn market_nav(&self, p: Theme, narrow: bool, cx: &Context<Self>) -> Div {
-        let state = &self.market;
-        let items = &self.plugins.items;
-        let updates = items
+    pub(super) fn market_header(&self, p: Theme, width: f32, cx: &Context<Self>) -> Div {
+        let idle = !self.plugins.busy && !self.picking && self.plugins.preview.is_none();
+        let mut tabs = row()
+            .flex_none()
+            .gap(px(if width < 460. { 10. } else { 22. }));
+        for (tab, id, label) in [
+            (
+                Tab::Installed,
+                "plugins-installed",
+                self.t("已安装", "Installed"),
+            ),
+            (
+                Tab::Explore,
+                "plugins-market",
+                self.t("插件市场", "Marketplace"),
+            ),
+        ] {
+            let active = tab == self.market.tab;
+            let tint = if active { p.accent } else { p.sub };
+            let tab_button = row()
+                .id(id)
+                .h(px(46.))
+                .flex_none()
+                .gap(px(7.))
+                .cursor_pointer()
+                .border_b_2()
+                .border_color(if active {
+                    rgb(p.accent)
+                } else {
+                    gpui::transparent_black().into()
+                })
+                .text_color(rgb(tint))
+                .text_size(gpui::rems(13. / 16.))
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .hover(move |s| s.text_color(rgb(p.accent)))
+                .child(label)
+                .when(tab == Tab::Installed, |d| {
+                    d.child(p.badge(self.plugins.items.len().to_string()))
+                });
+            tabs = tabs.child(button(
+                tab_button,
+                idle || self.plugins.transferring(),
+                cx,
+                move |ui, cx| {
+                    if ui.market.tab != tab || ui.market.detail.is_some() {
+                        ui.switch_plugin_tab(tab, cx);
+                    }
+                },
+            ));
+        }
+        let transfer = self.plugins.transferring();
+        let mut actions = row().flex_none().gap(px(8.));
+        if self.plugins.busy {
+            let label = if self.plugins.cancelling() {
+                self.t("正在取消…", "Cancelling…")
+            } else if transfer {
+                self.t("正在获取并验证…", "Fetching and verifying…")
+            } else {
+                self.t("处理中…", "Working…")
+            };
+            actions = actions
+                .child(text(label, 12., p.muted))
+                .when(transfer, |d| {
+                    d.child(button(
+                        p.icon_button("market-cancel-sync", CROSS)
+                            .tooltip(p.tip(self.t("取消传输", "Cancel transfer"))),
+                        !self.plugins.cancelling(),
+                        cx,
+                        |ui, _| ui.plugins.cancel_transfer(),
+                    ))
+                });
+        } else if self.market.detail.is_none() && self.plugins.preview.is_none() {
+            actions = actions
+                .child(button(
+                    p.icon_button("market-refresh", REFRESH).tooltip(
+                        p.tip(self.t("刷新插件和当前目录", "Refresh plugins and catalog")),
+                    ),
+                    idle,
+                    cx,
+                    |ui, cx| {
+                        if ui.workspace_writable() {
+                            ui.plugin_refresh_market(cx)
+                        } else {
+                            ui.plugin_action(Action::Refresh, cx)
+                        }
+                    },
+                ))
+                .child(self.market_dropdown(Menu::Install, p, width < 440., cx));
+        }
+        row()
+            .flex_none()
+            .min_w_0()
+            .mx(self.settings_gutter())
+            .mb(px(16.))
+            .border_b_1()
+            .border_color(rgb(p.line))
+            .justify_between()
+            .gap(px(6.))
+            .when(width < 355. || (self.plugins.busy && width < 460.), |d| {
+                d.flex_wrap().pb(px(6.))
+            })
+            .child(tabs)
+            .child(actions)
+    }
+
+    pub(super) fn market_filters(&self, p: Theme, width: f32, cx: &Context<Self>) -> Div {
+        let installed = self.market.tab == Tab::Installed;
+        let updates = self
+            .plugins
+            .items
             .iter()
-            .filter(|it| {
+            .filter(|item| {
                 self.plugins
                     .catalog
                     .as_ref()
-                    .is_some_and(|cat| cat.update(&it.manifest).is_some())
+                    .is_some_and(|cat| cat.update(&item.manifest).is_some())
             })
             .count();
-        let nav = |id: String, glyph: &'static str, label: &'static str, selected: bool| {
-            row()
-                .id(id)
-                .flex_none()
-                .cursor_pointer()
-                .gap(px(8.))
-                .px(px(9.))
-                .h(px(32.))
-                .rounded(px(8.))
-                .when(selected, |d| d.bg(rgb(p.active)))
-                .when(!selected, |d| d.hover(move |s| s.bg(rgb(p.hover))))
-                .child(icon(glyph, 15., if selected { p.accent } else { p.muted }))
-                .child(
-                    text(label, 13., if selected { p.accent } else { p.sub })
-                        .truncate()
-                        .font_weight(if selected {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::NORMAL
-                        }),
-                )
-        };
-        let tabs = [
-            (Tab::Explore, "Puzzle", self.t("探索插件", "Explore"), None),
-            (
-                Tab::Installed,
-                "Package",
-                self.t("已安装", "Installed"),
-                Some(items.len()),
-            ),
-            (
-                Tab::Updates,
-                "Download",
-                self.t("可更新", "Updates"),
-                Some(updates),
-            ),
-        ];
-        let mut group = if narrow { row().flex_wrap() } else { col() };
-        group = group.gap(px(4.)).flex_none();
-        for (tab, glyph, label, count) in tabs {
-            let b = nav(
-                format!("market-nav-{glyph}"),
-                glyph,
-                label,
-                state.tab == tab,
-            )
-            .when_some(count, |d, n| {
-                d.child(row().flex_1()).child(p.badge(n.to_string()))
-            });
-            group = group.child(button(b, true, cx, move |ui, _| {
-                ui.market = Market {
-                    tab,
-                    ..Market::default()
-                };
-                ui.plugins.confirm = None;
-            }));
-        }
-        if narrow {
-            let index = CATEGORIES
-                .iter()
-                .position(|c| c.0 == state.category)
-                .unwrap_or(0);
-            let (_, glyph, zh, en) = CATEGORIES[index];
-            group = group.child(button(
-                p.button("market-filter", "")
-                    .child(icon(glyph, 14., p.sub))
-                    .child(self.t(zh, en))
-                    .child(icon(
-                        if state.filters_open {
-                            "ChevronUp"
-                        } else {
-                            DOWN
-                        },
-                        12.,
-                        p.muted,
-                    ))
-                    .tooltip(p.tip(self.t("切换分类", "Change category"))),
+        let mut tools = row().flex_none().gap(px(8.));
+        if !installed {
+            tools = tools.child(self.market_dropdown(Menu::Category, p, false, cx));
+        } else if updates > 0 || self.market.updates_only {
+            tools = tools.child(button(
+                p.button("plugins-updates", "")
+                    .h(px(34.))
+                    .rounded(px(8.))
+                    .when(self.market.updates_only, |d| {
+                        d.bg(rgb(p.active)).border_color(rgb(p.accent))
+                    })
+                    .child(icon("Download", 14., p.accent))
+                    .child(self.t("可更新", "Updates"))
+                    .child(p.badge(updates.to_string())),
                 true,
                 cx,
-                move |ui, _| {
-                    ui.market.filters_open = !ui.market.filters_open;
+                |ui, _| {
+                    ui.market.updates_only = !ui.market.updates_only;
+                    ui.market.search_changed();
                 },
             ));
-            if !state.filters_open {
-                return group;
-            }
         }
-        let mut categories = if narrow { row().flex_wrap() } else { col() }
-            .gap(px(3.))
-            .flex_none();
-        for (key, glyph, zh, en) in CATEGORIES {
-            let b = nav(
-                format!("market-category-{key}"),
-                glyph,
-                self.t(zh, en),
-                state.category == key,
-            );
-            categories = categories.child(button(b, true, cx, move |ui, _| {
-                ui.market.category = key;
-                ui.market.filters_open = false;
-                ui.market.detail = None;
-                ui.market.rollback = None;
-                ui.plugins.confirm = None;
-                ui.market.search_changed();
-            }));
-        }
-        if narrow {
-            return col().gap(px(6.)).flex_none().child(group).child(
-                col()
-                    .id("market-filters")
-                    .max_h(px(108.))
-                    .overflow_y_scroll()
-                    .child(categories),
-            );
-        }
-        col()
-            .w(px(180.))
+        row()
+            .min_w_0()
             .flex_none()
-            .bg(rgb(p.rail))
-            .border_r_1()
-            .border_color(rgb(p.line))
+            .gap(px(10.))
+            .px(self.settings_gutter())
+            .pb(px(16.))
+            .when(width < 355., |d| d.flex_col().items_start())
             .child(
-                col()
-                    .id("market-nav")
-                    .p(px(10.))
-                    .overflow_y_scroll()
-                    .min_h_0()
-                    .gap(px(12.))
-                    .child(group)
-                    .child(div().h(px(1.)).flex_none().bg(rgb(p.line)))
-                    .child(categories),
+                self.market_search(p, cx)
+                    .min_w_0()
+                    .when(width >= 355., |d| d.flex_1())
+                    .when(width < 355., |d| d.w_full()),
             )
+            .child(tools)
+    }
+
+    pub(super) fn choose_market_option(
+        &mut self,
+        menu: Menu,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.market.menu = None;
+        match menu {
+            Menu::Category => {
+                self.market.category = CATEGORIES[index].0;
+                self.market.search_changed();
+            }
+            Menu::Install if index == 0 => self.plugin_import(cx),
+            Menu::Install => self.plugin_directory(cx),
+        }
+    }
+
+    fn market_dropdown(&self, menu: Menu, p: Theme, compact: bool, cx: &Context<Self>) -> Div {
+        let install = menu == Menu::Install;
+        let options = if install {
+            &[
+                ("file", "Package", "安装插件包…", "Install package…"),
+                ("folder", FOLDER, "选择本地目录…", "Choose local folder…"),
+            ][..]
+        } else {
+            &CATEGORIES[..]
+        };
+        let selected = options
+            .iter()
+            .position(|c| c.0 == self.market.category)
+            .unwrap_or_default();
+        let (_, glyph, zh, en) = options[selected];
+        let label = if install {
+            self.t("本地安装", "Install locally")
+        } else {
+            self.t(zh, en)
+        };
+        let trigger = if install {
+            p.primary("plugins-install")
+                .child(icon(ADD, 15., p.on_primary))
+        } else {
+            p.button("plugins-category", "")
+                .child(icon(glyph, 14., p.sub))
+        };
+        let open = self.market.menu == Some(menu);
+        let button = button(
+            trigger
+                .h(px(32.))
+                .rounded(px(8.))
+                .when(!compact, |d| d.child(label))
+                .child(icon(
+                    if open { "ChevronUp" } else { DOWN },
+                    13.,
+                    if install { p.on_primary } else { p.sub },
+                ))
+                .tooltip(p.tip(label)),
+            !install || (self.workspace_writable() && !self.picking && !self.plugins.busy),
+            cx,
+            move |ui, _| {
+                ui.market.menu = (!open).then_some(menu);
+                ui.market.highlight = selected;
+            },
+        );
+        let mut host = row().relative().flex_none().child(button);
+        if open {
+            let list = p
+                .floating_menu("plugin-options")
+                .w(px(208.))
+                .max_h(px(268.))
+                .overflow_y_scroll()
+                .on_mouse_down_out(cx.listener(move |ui, _, _, cx| {
+                    if ui.market.menu == Some(menu) {
+                        ui.market.menu = None;
+                        cx.notify();
+                    }
+                }))
+                .children(
+                    options
+                        .iter()
+                        .enumerate()
+                        .map(|(index, &(_, glyph, zh, en))| {
+                            let current = !install && selected == index;
+                            let color = if current { p.accent } else { p.text };
+                            p.button(("plugin-option", index), "")
+                                .h(px(31.))
+                                .rounded(px(6.))
+                                .justify_start()
+                                .bg(if self.market.highlight == index {
+                                    rgb(p.active)
+                                } else {
+                                    gpui::transparent_black().into()
+                                })
+                                .child(icon(glyph, 15., color))
+                                .child(text(self.t(zh, en), 12., color).flex_1())
+                                .when(current, |d| d.child(icon(CHECK, 14., p.accent)))
+                                .on_click(cx.listener(move |ui, _, _, cx| {
+                                    ui.choose_market_option(menu, index, cx);
+                                    cx.notify();
+                                }))
+                        }),
+                );
+            host = host.child(
+                div().absolute().top(px(36.)).right_0().child(
+                    gpui::deferred(
+                        gpui::anchored()
+                            .anchor(gpui::Anchor::TopRight)
+                            .position_mode(gpui::AnchoredPositionMode::Local)
+                            .snap_to_window_with_margin(px(8.))
+                            .child(list),
+                    )
+                    .with_priority(4),
+                ),
+            );
+        }
+        host
     }
 
     pub(super) fn market_search(&self, p: Theme, cx: &Context<Self>) -> Div {
-        let placeholder = self.t(
-            "搜索名称、作者、ID 或关键词",
-            "Search name, author, ID or keywords",
-        );
+        let placeholder = if self.market.tab == Tab::Installed {
+            self.t("搜索已安装插件", "Search installed plugins")
+        } else {
+            self.t(
+                "搜索名称、作者、ID 或关键词",
+                "Search name, author, ID or keywords",
+            )
+        };
         let line = &self.market.search;
         let field = if self.market.focused {
             self.line_field(line, placeholder, p, cx)

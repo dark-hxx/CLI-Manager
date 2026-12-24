@@ -1,12 +1,23 @@
-//! Local marketplace. The selection is an ID, never a row number or a cached package.
+//! Plugin management within Settings. The selection is an ID, never a row number or a cached package.
 mod detail;
 mod listing;
 mod media;
 mod navigation;
 
 impl Workspace {
+    fn has_plugin_list(&self) -> bool {
+        match self.market.tab {
+            Tab::Installed => !self.plugins.items.is_empty(),
+            Tab::Explore => self.plugins.catalog.is_some(),
+        }
+    }
+
     pub(crate) fn market_insert(&mut self, text: &str) {
-        if self.market.focused && self.plugins.preview.is_none() && self.market.detail.is_none() {
+        if self.market.focused
+            && self.has_plugin_list()
+            && self.plugins.preview.is_none()
+            && self.market.detail.is_none()
+        {
             self.market.search.insert(text, 160);
             self.market.search_changed();
         }
@@ -22,7 +33,14 @@ impl Workspace {
         if event.is_held && matches!(name, "escape" | "enter") {
             return true;
         }
-        if name == "escape" {
+        if let Some(menu) = self.market.menu {
+            match name {
+                "up" | "down" | "home" | "end" => self.market.move_menu(menu, name),
+                "enter" => self.choose_market_option(menu, self.market.highlight, cx),
+                "escape" | "tab" => self.market.menu = None,
+                _ => return false,
+            }
+        } else if name == "escape" {
             if self.plugins.transferring() {
                 self.plugins.cancel_transfer();
             } else if self.plugins.preview.is_some() {
@@ -31,12 +49,23 @@ impl Workspace {
                 if self.market.focused {
                     self.market.focused = false;
                 } else {
-                    self.navigate(Page::Desk, cx);
+                    self.leave_settings_for(None, cx);
                 }
+            }
+        } else if key.modifiers.control && name == "tab" {
+            if self.plugins.preview.is_none() && !self.plugins.busy {
+                self.switch_plugin_tab(
+                    if self.market.tab == Tab::Installed {
+                        Tab::Explore
+                    } else {
+                        Tab::Installed
+                    },
+                    cx,
+                );
             }
         } else if self.plugins.preview.is_some() || self.market.detail.is_some() {
             return false;
-        } else if key.modifiers.control && name == "f" {
+        } else if key.modifiers.control && name == "f" && self.has_plugin_list() {
             self.market.focused = true;
             self.market.search.all = true;
         } else if !self.market.focused {
@@ -81,16 +110,21 @@ use crate::{
     plugins::{Action, Item, Manifest, Status, catalog::Candidate},
     settings::mix,
     style::*,
-    workspace::{Page, Workspace},
+    workspace::Workspace,
 };
 use gpui::{Div, FontWeight, ScrollHandle, Stateful, div, prelude::*, px, rgb};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Tab {
     #[default]
-    Explore,
     Installed,
-    Updates,
+    Explore,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Menu {
+    Install,
+    Category,
 }
 
 #[derive(Default)]
@@ -99,7 +133,9 @@ pub(crate) struct Market {
     pub(crate) focused: bool,
     tab: Tab,
     category: &'static str,
-    filters_open: bool,
+    updates_only: bool,
+    menu: Option<Menu>,
+    highlight: usize,
     detail: Option<String>,
     assets: media::DetailAssets,
     rollback: Option<(String, String)>,
@@ -110,14 +146,14 @@ pub(crate) struct Market {
 
 impl Market {
     pub(crate) fn open_installed(&mut self) {
-        *self = Self {
-            tab: Tab::Installed,
-            ..Self::default()
-        };
+        *self = Self::default();
     }
 
     pub(crate) fn open_explore(&mut self) {
-        *self = Self::default();
+        *self = Self {
+            tab: Tab::Explore,
+            ..Self::default()
+        };
     }
 
     pub(crate) fn clear_media(&mut self) {
@@ -125,9 +161,7 @@ impl Market {
     }
     pub(crate) fn back(&mut self) -> bool {
         self.clear_media();
-        self.rollback.take().is_some()
-            || self.detail.take().is_some()
-            || std::mem::take(&mut self.filters_open)
+        self.rollback.take().is_some() || self.detail.take().is_some() || self.menu.take().is_some()
     }
 
     pub(crate) fn search_changed(&mut self) {
@@ -137,7 +171,7 @@ impl Market {
 
     fn select(&mut self, id: &str) {
         self.focused = false;
-        self.filters_open = false;
+        self.menu = None;
         self.clear_media();
         self.detail = Some(id.to_owned());
         self.detail_scroll = ScrollHandle::default();
@@ -204,18 +238,13 @@ fn button(
 }
 
 impl Workspace {
-    pub(crate) fn marketplace(&self, p: Theme, width: f32, cx: &Context<Self>) -> Div {
-        let narrow = width < 700.;
-        let content = (width - if narrow { 24. } else { 220. }).max(160.);
+    pub(crate) fn plugin_settings(&self, p: Theme, width: f32, cx: &Context<Self>) -> Div {
+        let gutter = self.settings_gutter();
+        let content = (width - 2. * f32::from(gutter)).max(160.);
         let state = &self.plugins;
         let detail = self.market.detail.as_deref();
         let preview = state.preview.as_ref();
-        let mut body = col()
-            .flex_none()
-            .min_w_0()
-            .gap(px(12.))
-            .pr(px(9.))
-            .pb(px(18.));
+        let mut body = col().flex_none().min_w_0().gap(px(12.)).pb(px(28.));
         if !self.workspace_writable() {
             body = body.child(message(
                 self.t(
@@ -241,69 +270,64 @@ impl Workspace {
         } else {
             &self.market.list_scroll
         };
+        let listing = preview.is_none() && detail.is_none();
         let well = col()
             .id(if preview.is_some() {
-                "market-preview"
+                "plugins-preview"
+            } else if detail.is_some() {
+                "plugins-detail"
             } else {
-                "market-body"
+                "plugins-list"
             })
             .flex_1()
             .min_h_0()
+            .min_w_0()
             .overflow_y_scroll()
+            .px(gutter)
             .when(preview.is_none(), |d| d.track_scroll(scroll))
             .child(body);
-        let listing = preview.is_none() && detail.is_none();
         col()
-            .size_full()
+            .flex_1()
             .min_w_0()
             .min_h_0()
-            .bg(rgb(p.bg))
-            .child(self.market_header(p, width, cx))
+            .child(self.settings_heading(
+                self.t("插件", "Plugins"),
+                self.t(
+                    "管理已安装的插件，发现更多扩展。",
+                    "Manage plugins and discover extensions.",
+                ),
+                p,
+                cx,
+            ))
+            .child(self.market_header(p, content, cx))
+            .when(listing && self.has_plugin_list(), |d| {
+                d.child(self.market_filters(p, content, cx))
+            })
+            .when(detail.is_some() && preview.is_none(), |d| {
+                d.child(
+                    row().px(gutter).pb(px(12.)).child(button(
+                        p.button("market-back", "")
+                            .child(icon(BACK, 14., p.sub))
+                            .child(self.t("返回列表", "Back to list")),
+                        true,
+                        cx,
+                        |ui, _| {
+                            ui.plugins.cancel_transfer();
+                            ui.market.clear_media();
+                            ui.market.detail = None;
+                            ui.market.rollback = None;
+                            ui.plugins.confirm = None;
+                        },
+                    )),
+                )
+            })
             .child(
-                row()
-                    .items_stretch()
+                col()
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .min_w_0()
-                    .when(!narrow && preview.is_none(), |d| {
-                        d.child(self.market_nav(p, false, cx))
-                    })
-                    .child(
-                        col()
-                            .min_w_0()
-                            .flex_1()
-                            .min_h_0()
-                            .gap(px(12.))
-                            .px(px(if narrow { 12. } else { 20. }))
-                            .pt(px(14.))
-                            .when(narrow && listing, |d| d.child(self.market_nav(p, true, cx)))
-                            .when(listing, |d| d.child(self.market_search(p, cx)))
-                            .when(detail.is_some() && preview.is_none(), |d| {
-                                d.child(
-                                    row().child(button(
-                                        p.button("market-back", "")
-                                            .child(icon(BACK, 14., p.sub))
-                                            .child(self.t("返回列表", "Back to list")),
-                                        true,
-                                        cx,
-                                        |ui, _| {
-                                            ui.market.clear_media();
-                                            ui.market.detail = None;
-                                            ui.market.rollback = None;
-                                            ui.plugins.confirm = None;
-                                        },
-                                    )),
-                                )
-                            })
-                            .child(
-                                col()
-                                    .relative()
-                                    .flex_1()
-                                    .min_h_0()
-                                    .child(well)
-                                    .when(preview.is_none(), |d| d.child(scroll_hint(scroll, p))),
-                            ),
-                    ),
+                    .child(well)
+                    .when(preview.is_none(), |d| d.child(scroll_hint(scroll, p))),
             )
     }
 }

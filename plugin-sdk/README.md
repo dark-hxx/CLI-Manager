@@ -12,7 +12,7 @@ python plugin-sdk/plugin.py check demo-cards
 python plugin-sdk/plugin.py pack demo-cards --output output
 ```
 
-打开主程序右侧拼图 → 选择目录 → 选择 `output` → 安装 → 启用。在命令面板、终端标签右键或底部状态栏点击 Hello，会出现由宿主显示的消息。选择 `--kind resource` 则只登记静态资源，不注册命令。
+打开主程序设置 → 插件 → 本地安装 → 选择本地目录 → 选择 `output` → 安装 → 启用。在命令面板、终端标签右键或底部状态栏点击 Hello，会出现由宿主显示的消息。选择 `--kind resource` 则只登记静态资源，不注册命令。
 
 ```powershell
 python plugin-sdk/plugin.py init demo-hello --kind native --id demo.hello

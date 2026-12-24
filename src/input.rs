@@ -278,7 +278,7 @@ impl Workspace {
             cx.notify();
             return;
         }
-        if self.page == Page::Marketplace {
+        if self.on_plugin_page() && self.commands.is_none() && self.menu.is_none() {
             if self.market_key(event, cx) {
                 cx.stop_propagation();
             }
@@ -619,7 +619,7 @@ impl EntityInputHandler for Workspace {
         if self.menu.is_some() {
             return;
         }
-        if self.page == Page::Marketplace {
+        if self.on_plugin_page() && self.commands.is_none() {
             self.market_insert(text);
         } else if self.commands.is_some() {
             self.command_insert(text);
