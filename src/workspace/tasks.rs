@@ -66,15 +66,10 @@ impl Workspace {
                 }
             }
         };
-        let location = tab
-            .ssh
-            .as_ref()
-            .map(|h| format!("SSH · {}", h.name))
-            .or_else(|| {
-                self.prefs
-                    .project(tab.project)
-                    .map(|v| v.path.display().to_string())
-            })
+        let location = self
+            .prefs
+            .project(tab.project)
+            .map(|v| v.path.display().to_string())
             .unwrap_or_default();
         let label_tool = self.prefs.tool_label(tab.tool);
         col()

@@ -38,7 +38,7 @@ fn paste_prefers_files_then_bitmap_and_never_falls_back_to_unrelated_text() {
 }
 
 #[test]
-fn attachment_paths_are_quoted_per_terminal_and_never_leak_to_ssh() {
+fn attachment_paths_are_quoted_per_terminal() {
     let paths = [
         PathBuf::from(r"C:\图 片\a'b.png"),
         PathBuf::from(r"D:\b.png"),
@@ -89,8 +89,6 @@ fn attachment_paths_are_quoted_per_terminal_and_never_leak_to_ssh() {
     ] {
         assert_eq!(render(tool, true), Err(Issue::UnsupportedTool));
     }
-    assert_eq!(render(Tool::Ssh, false), Err(Issue::Remote));
-    assert_eq!(render(Tool::Ssh, true), Err(Issue::Remote));
     assert_eq!(
         quote(Path::new(r"\\host\share\a.png"), Tool::Wsl),
         Err(Issue::Path)

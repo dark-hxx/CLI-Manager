@@ -53,12 +53,7 @@ pub(super) struct Snapshot {
 }
 
 // 只比较启动上下文，不保存参数、环境或密钥的另一份副本。
-pub(super) fn signature(
-    prefs: &Settings,
-    project: &Project,
-    tool: Tool,
-    host: Option<&crate::connections::Host>,
-) -> Vec<u8> {
+pub(super) fn signature(prefs: &Settings, project: &Project, tool: Tool) -> Vec<u8> {
     let shell = if tool.is_shell() {
         tool
     } else {
@@ -72,7 +67,7 @@ pub(super) fn signature(
         &project.env,
         &project.ssh,
         prefs.connections.for_project(&project.proxy),
-        host,
+        (), // 旧版本地快照在此位置序列化为 null，保留原签名。
         prefs.common(tool),
         prefs.provider(project, tool),
         prefs.session_sources.home(tool),
@@ -89,19 +84,14 @@ impl SavedTab {
         let Some(project) = prefs.project(self.project) else {
             return false;
         };
-        let tool = match (self.tool, self.ssh.as_deref()) {
-            (Some(tool), None) if !tool.is_shell() || prefs.shell_enabled(tool) => tool,
-            (None, Some(name)) if prefs.connections.host(name).is_some() => Tool::Ssh,
-            _ => return false,
+        let Some(tool) = self.tool else {
+            return false;
         };
-        !self.signature.is_empty()
-            && self.signature
-                == signature(
-                    prefs,
-                    project,
-                    tool,
-                    self.ssh.as_deref().and_then(|n| prefs.connections.host(n)),
-                )
+        self.ssh.is_none()
+            && project.ssh.is_none()
+            && (!tool.is_shell() || prefs.shell_enabled(tool))
+            && !self.signature.is_empty()
+            && self.signature == signature(prefs, project, tool)
             && self.source.as_ref().is_none_or(|source| {
                 source.tool == tool
                     && prefs.session_sources.get(tool) == Some(source.root.as_path())
@@ -129,8 +119,8 @@ impl Snapshot {
                 Some(SavedTab {
                     id: tab.id,
                     project: tab.project,
-                    tool: (tab.tool != Tool::Ssh).then_some(tab.tool),
-                    ssh: tab.ssh.as_ref().map(|v| v.name.clone()),
+                    tool: Some(tab.tool),
+                    ssh: None,
                     source,
                     title: tab.title.clone(),
                     signature: tab.signature.clone(),
@@ -277,17 +267,13 @@ impl Snapshot {
             if !saved.matches(&ui.prefs) {
                 continue;
             }
-            let tool = saved.tool.unwrap_or(Tool::Ssh);
-            let host = saved
-                .ssh
-                .as_deref()
-                .and_then(|n| ui.prefs.connections.host(n))
-                .cloned();
+            let Some(tool) = saved.tool else {
+                continue;
+            };
             let resumed = saved.source.is_some();
             let id = ui.insert_tab(
                 saved.project,
                 tool,
-                host,
                 saved.source,
                 resumed,
                 saved.run_startup,
@@ -370,7 +356,15 @@ impl Workspace {
         self.recovery_checked = true;
         if Self::CAN_REOPEN_TABS && self.writer.is_some() {
             match path().and_then(|p| Snapshot::load(&p)) {
-                Ok(Some(snapshot)) => {
+                Ok(Some(mut snapshot)) => {
+                    snapshot.tabs.retain(|tab| {
+                        tab.ssh.is_none()
+                            && tab.tool.is_some()
+                            && self
+                                .prefs
+                                .project(tab.project)
+                                .is_none_or(|p| p.ssh.is_none())
+                    });
                     let settings = &self.prefs.appearance.general;
                     let enabled = settings.restore_tabs && !snapshot.tabs.is_empty();
                     let auto = settings.auto_restore_tabs;
@@ -465,7 +459,7 @@ mod tests {
             tool: Some(prefs.shell),
             ssh: None,
             title: Some("private terminal title".into()),
-            signature: signature(prefs, prefs.project(project).unwrap(), prefs.shell, None),
+            signature: signature(prefs, prefs.project(project).unwrap(), prefs.shell),
             source: None,
         }
     }
@@ -484,21 +478,12 @@ mod tests {
         saved.tool = None;
         saved.ssh = Some("unknown".into());
         assert!(!saved.matches(&prefs));
-        let host: crate::connections::Host = serde_json::from_str(
-            r#"{"name":"demo","group":"","host":"localhost","username":"test","port":22}"#,
-        )
-        .unwrap();
-        saved.ssh = Some(host.name.clone());
-        saved.signature = signature(
-            &prefs,
-            prefs.project(project).unwrap(),
-            Tool::Ssh,
-            Some(&host),
-        );
-        prefs.connections.hosts.push(host);
-        assert!(saved.matches(&prefs));
-        prefs.connections.hosts.clear();
+        saved.tool = Some(prefs.shell);
         assert!(!saved.matches(&prefs));
+        prefs.project_mut(project).unwrap().ssh = Some("demo".into());
+        let saved = tab(&prefs, project);
+        assert!(!saved.matches(&prefs));
+        prefs.project_mut(project).unwrap().ssh = None;
         let saved = tab(&prefs, project);
         prefs.remove(project);
         assert!(!saved.matches(&prefs));

@@ -236,6 +236,9 @@ impl Workspace {
             }
             return;
         }
+        if matches!(action, Action::External) && !self.require_local_project(id, cx) {
+            return;
+        }
         let Some(project) = self.prefs.project(id) else {
             return;
         };

@@ -18,7 +18,7 @@ fn drag_text(
     target: &Project,
     tool: Tool,
 ) -> Result<String, Issue> {
-    if source.ssh.is_some() || target.ssh.is_some() || tool == Tool::Ssh {
+    if source.ssh.is_some() || target.ssh.is_some() {
         return Err(Issue::Remote);
     }
     if source.id != drag.project
@@ -120,8 +120,6 @@ impl Workspace {
             Err(Issue::Closed)
         } else if tab.paste.busy {
             Err(Issue::Busy)
-        } else if tab.ssh.is_some() {
-            Err(Issue::Remote)
         } else {
             drag_text(drag, source, target, tab.tool)
         };
@@ -214,7 +212,15 @@ mod tests {
         let absolute = drag_text(&drag, &source, &target, Tool::Claude).unwrap();
         assert!(absolute.starts_with(source.path.to_str().unwrap()));
         assert_eq!(
-            drag_text(&drag, &source, &target, Tool::Ssh),
+            drag_text(
+                &drag,
+                &source,
+                &Project {
+                    ssh: Some("legacy".into()),
+                    ..target
+                },
+                Tool::Claude
+            ),
             Err(Issue::Remote)
         );
     }

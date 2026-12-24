@@ -90,7 +90,6 @@ pub enum Section {
     Providers,
     Extensions,
     Pricing,
-    Ssh,
     Proxy,
     Backup,
     Sessions,
@@ -117,7 +116,7 @@ impl Workspace {
                 let groups = [
                     Section::General,
                     Section::Providers,
-                    Section::Ssh,
+                    Section::Proxy,
                     Section::Hooks,
                     Section::Developer,
                 ];
@@ -169,7 +168,6 @@ impl Workspace {
             Section::Providers => self.t("供应商", "Providers"),
             Section::Extensions => self.t("MCP 与 Skills", "MCP & Skills"),
             Section::Pricing => self.t("模型价格", "Model pricing"),
-            Section::Ssh => self.t("SSH 主机", "SSH hosts"),
             Section::Proxy => self.t("代理配置", "Proxy"),
             Section::Backup => self.t("同步与备份", "Sync & backup"),
             Section::Sessions => self.t("历史会话", "Session history"),
@@ -293,7 +291,6 @@ impl Workspace {
                     .child(item(Section::Extensions, symbols::PUZZLE))
                     .child(item(Section::Pricing, symbols::COINS))
                     .child(group(self.t("连接与数据", "Connections & data")))
-                    .child(item(Section::Ssh, symbols::SSH))
                     .child(item(Section::Proxy, symbols::GLOBE))
                     .child(item(Section::Backup, symbols::SYNC))
                     .child(item(Section::Sessions, symbols::HISTORY.classic("History")))
@@ -561,7 +558,6 @@ impl Workspace {
                     )),
             ),
             Section::Pricing => return self.pricing_page(p, area.into(), cx),
-            Section::Ssh => return self.connection_page(p, cx),
             Section::Proxy => {
                 return self.proxy_page(p, f32::from(area - self.settings_gutter() * 2.), cx);
             }

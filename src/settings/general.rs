@@ -545,20 +545,21 @@ impl Workspace {
             },
             cx,
         ));
-        let sessions = col().child(restore).when(g.restore_tabs, |el| {
-            let auto = setting(
+        let sessions =
+            col().child(restore).when(g.restore_tabs, |el| {
+                let auto = setting(
                 self.t("自动恢复", "Restore automatically"),
                 self.t(
-                    "跳过询问，重新启动标签，包括启动命令、参数和 SSH 连接。",
-                    "Skip the prompt and relaunch tabs, including startup commands, arguments and SSH connections.",
+                    "跳过询问，重新启动标签，包括启动命令和参数。",
+                    "Skip the prompt and relaunch tabs, including startup commands and arguments.",
                 ),
                 p,
             ).child(self.preference_switch("restore-tabs-auto", g.auto_restore_tabs, p, |ui, _| {
                 let g = &mut ui.prefs.appearance.general;
                 g.auto_restore_tabs = !g.auto_restore_tabs;
             }, cx));
-            el.child(separator(p)).child(auto)
-        });
+                el.child(separator(p)).child(auto)
+            });
         col()
             .relative()
             .flex_1()

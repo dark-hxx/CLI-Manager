@@ -70,7 +70,6 @@ pub struct Tab {
     pub project: u64,
     pub provider: Option<String>,
     pub tool: Tool,
-    pub ssh: Option<crate::connections::Host>,
     pub(crate) resumed: bool,
     pub process: Process,
     pub geometry: Option<Geometry>,
@@ -252,7 +251,6 @@ pub struct Workspace {
     pub(crate) agents: crate::subagents::Agents,
     pub prices: crate::pricing::PriceEditor,
     pub backups: crate::backup::Backups,
-    pub connection_editor: crate::connections::ConnectionEditor,
     pub proxy_panel: Box<crate::connections::ProxyPanel>,
     pub(crate) hook_editor: crate::settings::HookEditor,
     pub preferences: crate::settings::Preferences,
@@ -336,7 +334,6 @@ impl Workspace {
             agents: Default::default(),
             prices: Default::default(),
             backups: Default::default(),
-            connection_editor: Default::default(),
             proxy_panel: Default::default(),
             hook_editor: Default::default(),
             preferences: Default::default(),
@@ -589,7 +586,6 @@ impl Workspace {
         self.agents.clear_history();
         self.backups.blur();
         self.extensions.blur();
-        self.connection_editor = Default::default();
         *self.proxy_panel = Default::default();
         self.preferences.recording = None;
         self.preferences.searching_status = false;
@@ -673,7 +669,7 @@ impl Workspace {
                     Ok(dir) => {
                         let id = ui.prefs.select(dir);
                         ui.choose(id, cx);
-                        if ui.active().is_none() && ui.default_tool() != Tool::Ssh {
+                        if ui.active().is_none() {
                             ui.launch(ui.default_tool(), false, cx);
                         }
                     }
@@ -812,40 +808,26 @@ impl Workspace {
     pub(crate) fn launch_project(&mut self, cx: &mut Context<Self>) {
         let tool = self.default_tool();
         if tool.is_shell() && self.project().is_some_and(|p| !p.startup_cmd.is_empty()) {
-            self.launch_terminal(tool, false, None, None, true, cx);
+            self.launch_terminal(tool, false, None, true, cx);
         } else {
             self.launch(tool, false, cx);
         }
     }
 
     pub fn launch(&mut self, tool: Tool, split: bool, cx: &mut Context<Self>) {
-        let mut ssh = None;
-        if tool == Tool::Ssh {
-            ssh = self
-                .project()
-                .and_then(|item| item.ssh.as_deref())
-                .and_then(|name| self.prefs.connections.host(name))
-                .cloned();
-            if ssh.is_none() {
-                self.show(self.t("未选择 SSH 主机", "No SSH host selected"), cx);
-                return;
-            }
-        }
-        self.launch_terminal(tool, split, ssh, None, false, cx);
+        self.launch_terminal(tool, split, None, false, cx);
     }
 
-    pub(crate) fn connect_host(&mut self, host: crate::connections::Host, cx: &mut Context<Self>) {
-        if self.project_id().is_none() {
-            self.show(
-                self.t(
-                    "请先选择终端所属的本地项目",
-                    "Choose a local project for this tab first",
-                ),
-                cx,
-            );
-            return;
+    pub(crate) fn require_local_project(&mut self, id: u64, cx: &mut Context<Self>) -> bool {
+        if self
+            .prefs
+            .project(id)
+            .is_some_and(|item| item.ssh.is_some())
+        {
+            self.show(self.t("内置 SSH 已移除，旧项目配置已保留。请新建本地终端。", "Built-in SSH was removed. The old project is preserved. Create a local terminal instead."), cx);
+            return false;
         }
-        self.launch_terminal(Tool::Ssh, false, Some(host), None, false, cx);
+        true
     }
 
     pub(crate) fn launch_resume(
@@ -862,14 +844,13 @@ impl Workspace {
             return;
         }
         self.choose(project, cx);
-        self.launch_terminal(resume.tool, false, None, Some(resume), false, cx);
+        self.launch_terminal(resume.tool, false, Some(resume), false, cx);
     }
 
     fn launch_terminal(
         &mut self,
         tool: Tool,
         split: bool,
-        ssh: Option<crate::connections::Host>,
         resume: Option<crate::session_history::Resume>,
         run_startup: bool,
         cx: &mut Context<Self>,
@@ -898,13 +879,13 @@ impl Workspace {
             );
             return;
         }
-        if split && self.layout_locked(cx) {
+        if !self.require_local_project(project, cx) || (split && self.layout_locked(cx)) {
             return;
         }
         let origin = resume
             .as_ref()
             .and_then(crate::session_history::Resume::agent_source);
-        let id = self.insert_tab(project, tool, ssh, origin, resume.is_some(), run_startup);
+        let id = self.insert_tab(project, tool, origin, resume.is_some(), run_startup);
         self.reset_input();
         let anchor = self.desktop.focus();
         self.desktop.add(id, self.prefs.appearance.splits.workspans);
@@ -920,7 +901,6 @@ impl Workspace {
         &mut self,
         project: u64,
         tool: Tool,
-        ssh: Option<crate::connections::Host>,
         source: Option<crate::subagents::Source>,
         resumed: bool,
         run_startup: bool,
@@ -937,7 +917,6 @@ impl Workspace {
             title: None,
             project,
             provider: None,
-            ssh,
             resumed,
             tool,
             process: Process::Starting,
@@ -1004,9 +983,9 @@ impl Workspace {
         let profile = self.prefs.provider(item, tool);
         // Capture the target now, never retarget a running child when the binding changes.
         if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
-            tab.signature = reopen::signature(&self.prefs, item, tool, tab.ssh.as_ref());
+            tab.signature = reopen::signature(&self.prefs, item, tool);
             tab.provider = None;
-            let shell = if tool.is_shell() || tool == Tool::Ssh {
+            let shell = if tool.is_shell() {
                 tool
             } else {
                 item.shell_or(self.prefs.shell)
@@ -1032,7 +1011,7 @@ impl Workspace {
             String::new()
         };
         let env = item.env.clone();
-        // 仅由显式项目启动生成；空白 Shell、SSH 和历史续聊不继承命令。
+        // 仅由显式项目启动生成；空白 Shell 和历史续聊不继承命令。
         let startup = self
             .tab(id)
             .filter(|tab| {
@@ -1043,17 +1022,12 @@ impl Workspace {
             })
             .and_then(|_| crate::terminal::startup::input(&item.startup_cmd, tool));
         let cmd_init = tool == Tool::Cmd && startup.is_some();
-        let ssh = self.tab(id).and_then(|tab| tab.ssh.clone());
         let history = self.prefs.appearance.scrollback();
         let connections = self.prefs.connections.for_launch(
             &item.proxy,
             tool,
             startup.as_ref().map(|_| item.startup_cmd.as_str()),
         );
-        let remote_proxy = ssh
-            .as_ref()
-            .filter(|host| item.ssh.as_ref() == Some(&host.name))
-            .map(|_| item.proxy.clone());
         let status = if tool == Tool::Claude {
             self.prefs.appearance.claude_status_line()
         } else {
@@ -1064,10 +1038,6 @@ impl Workspace {
             .custom_shell(tool)
             .map(|shell| shell.path.clone());
         let launch = cx.background_spawn(async move {
-            if let Some(host) = ssh {
-                return Session::spawn_ssh(&path, host, history, remote_proxy.as_ref(), &env, lang)
-                    .map(|result| (result, None));
-            }
             let bridge = enable_hook
                 .then(crate::subagents::bridge::Bridge::new)
                 .and_then(Result::ok)
@@ -1187,10 +1157,8 @@ impl Workspace {
                         let reveal = focused && provider_name.is_some();
                         tab.provider = provider_name;
                         tab.process = Process::Open(Box::new(session));
-                        if tool != Tool::Ssh {
-                            ui.prefs.record(tab.project, tool);
-                            ui.save();
-                        }
+                        ui.prefs.record(tab.project, tool);
+                        ui.save();
                         if reveal {
                             ui.reveal_focused_tab();
                         }
@@ -1437,8 +1405,8 @@ impl Workspace {
             || self.target_insert(&text)
             || self.preference_insert(&text)
             || self.pricing_insert(&text)
-            || self.connection_insert(&text)
             || self.extension_insert(&text)
+            || self.proxy_insert(&text)
             || self.history_source_insert(&text)
             || self.history_insert(&text, cx)
             || self.files_insert(&text)

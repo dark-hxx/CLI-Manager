@@ -583,7 +583,6 @@ impl Workspace {
     pub(crate) fn agent_can_link(&self, id: u64, source: &Source) -> bool {
         self.tab(id).is_some_and(|t| {
             t.live()
-                && t.ssh.is_none()
                 && (t.tool == source.tool || (t.tool.is_shell() && t.tool != Tool::Wsl))
                 && self
                     .prefs

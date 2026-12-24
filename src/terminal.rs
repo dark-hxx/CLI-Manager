@@ -27,7 +27,6 @@ mod launcher;
 mod mouse;
 pub(crate) use mouse::Mouse;
 mod options;
-mod remote_proxy;
 pub(crate) mod startup;
 #[cfg(windows)]
 mod windows_pty;
@@ -100,7 +99,6 @@ pub fn indexed(n: usize) -> u32 {
 struct Signals {
     pulse: async_channel::Sender<()>,
     sender: OnceLock<EventLoopSender>,
-    remote_proxy: std::sync::Mutex<Option<remote_proxy::Bootstrap>>,
     size: std::sync::Mutex<WindowSize>,
     exited: AtomicBool,
     exit_code: AtomicI64,
@@ -125,16 +123,6 @@ impl EventListener for Bridge {
         let s = &self.0;
         match event {
             Event::PtyWrite(text) => s.reply(text),
-            Event::Title(title) => {
-                if let Ok(mut pending) = s.remote_proxy.lock()
-                    && pending
-                        .as_ref()
-                        .is_some_and(|request| request.ready == title)
-                    && let Some(request) = pending.take()
-                {
-                    s.reply(request.input);
-                }
-            }
             Event::TextAreaSizeRequest(format) => {
                 if let Ok(size) = s.size.lock() {
                     s.reply(format(*size));
@@ -225,24 +213,6 @@ impl Runtime {
 }
 
 impl Session {
-    pub fn spawn_ssh(
-        path: &Path,
-        host: crate::connections::Host,
-        history: usize,
-        proxy: Option<&crate::connections::ProjectProxy>,
-        env: &str,
-        lang: Language,
-    ) -> Result<(Self, async_channel::Receiver<()>)> {
-        ensure!(
-            path.is_absolute() && path.is_dir(),
-            "Project directory unavailable"
-        );
-        let mut args = host.args()?;
-        let bootstrap = remote_proxy::prepare(proxy, env, lang, &mut args)?;
-        let program = shell::ssh(args)?;
-        Self::start_pty(path, program, HashMap::new(), None, history, bootstrap)
-    }
-
     // 调用方在后台执行；项目、程序和供应商文件的磁盘检查都不能在渲染线程进行。
     pub fn spawn_project(
         path: &Path,
@@ -358,20 +328,9 @@ impl Session {
     fn start_with_snapshot(
         path: &Path,
         program: tty::Shell,
-        env: HashMap<String, String>,
-        snapshot: Option<tempfile::NamedTempFile>,
-        history: usize,
-    ) -> Result<(Self, async_channel::Receiver<()>)> {
-        Self::start_pty(path, program, env, snapshot, history, None)
-    }
-
-    fn start_pty(
-        path: &Path,
-        program: tty::Shell,
         mut env: HashMap<String, String>,
         snapshot: Option<tempfile::NamedTempFile>,
         history: usize,
-        remote_proxy: Option<remote_proxy::Bootstrap>,
     ) -> Result<(Self, async_channel::Receiver<()>)> {
         // 快照已写完。启动前关闭写句柄，否则 Windows 下 Hook 的只读检查会遇到共享冲突。
         // 仅把清理路径交给 PTY 退出线程，启动失败时也会自动清理。
@@ -403,7 +362,6 @@ impl Session {
         let pty = windows_pty::WindowsPty::new(pty);
         let (pulse, notices) = async_channel::bounded(1);
         let signals = Arc::new(Signals {
-            remote_proxy: std::sync::Mutex::new(remote_proxy),
             pulse,
             sender: OnceLock::new(),
             size: std::sync::Mutex::new(size.window()),

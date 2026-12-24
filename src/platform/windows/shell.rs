@@ -37,13 +37,6 @@ pub(crate) fn available_shells(project: Option<&Path>) -> Option<[bool; Tool::SH
     }))
 }
 
-pub(crate) fn ssh(args: Vec<String>) -> Result<tty::Shell> {
-    Ok(tty::Shell::new(system_program("OpenSSH\\ssh.exe"), args))
-}
-pub(crate) fn remote_command(command: String) -> String {
-    format!("\"{command}\"")
-}
-
 pub(crate) fn project_shell(
     path: &Path,
     tool: Tool,

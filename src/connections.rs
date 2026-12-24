@@ -1,6 +1,5 @@
 mod panel;
 mod proxy;
-mod view;
 
 use crate::model::{Language, Tool};
 use anyhow::{Result, ensure};
@@ -9,7 +8,6 @@ use proxy::{Endpoint, Proxy};
 pub(crate) use proxy::{MarketProxy, upgrade_proxy};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
-pub(crate) use view::ConnectionEditor;
 
 const HOST_LIMIT: usize = 128;
 pub(crate) const PROXY_KEYS: [&str; 4] = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"];
@@ -17,14 +15,15 @@ pub(crate) const PROXY_KEYS: [&str; 4] = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROX
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Connections {
-    pub hosts: Vec<Host>,
+    // 只为旧工作区和备份保留主机记录，不能用于启动。
+    hosts: Vec<Host>,
     global: Proxy,
     cli: BTreeMap<String, Proxy>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Host {
+struct Host {
     pub name: String,
     pub group: String,
     host: String,
@@ -84,16 +83,6 @@ impl Host {
         }
         Ok(())
     }
-
-    pub(crate) fn args(&self) -> Result<Vec<String>> {
-        self.check(Language::English).map_err(anyhow::Error::msg)?;
-        let mut args = vec!["-p".into(), self.port.to_string()];
-        if !self.username.is_empty() {
-            args.extend(["-l".into(), self.username.clone()]);
-        }
-        args.push(self.host.clone());
-        Ok(args)
-    }
 }
 #[derive(Clone, PartialEq, Eq, Default, Debug, Serialize, Deserialize)]
 pub enum ProjectProxy {
@@ -112,8 +101,8 @@ impl ProjectProxy {
 }
 
 impl Connections {
-    pub(crate) fn host(&self, name: &str) -> Option<&Host> {
-        self.hosts.iter().find(|host| host.name == name)
+    pub(crate) fn has_legacy_host(&self, name: &str) -> bool {
+        self.hosts.iter().any(|host| host.name == name)
     }
 
     pub(crate) fn for_project(&self, mode: &ProjectProxy) -> Self {
@@ -133,72 +122,6 @@ impl Connections {
             global,
             cli,
         }
-    }
-
-    // 只解析用户主动粘贴的四种字段；不读取 ~/.ssh，不执行 Include、Match 或代理命令。
-    fn preview_hosts(&self, raw: &str, lang: Language) -> Result<Vec<Host>, &'static str> {
-        let invalid = lang.t(
-            "请粘贴 OpenSSH 片段：每条需要 Host 和 HostName，仅可另含 User、Port。不要复制凭据或其他指令。",
-            "Paste OpenSSH entries with Host and HostName, optionally User and Port. Omit credentials and all other directives.",
-        );
-        if raw.len() > 64 * 1024 {
-            return Err(lang.t("粘贴内容超过 64 KiB", "Clipboard text exceeds 64 KiB."));
-        }
-        let mut hosts = Vec::new();
-        let mut names: HashSet<_> = self.hosts.iter().map(|h| h.name.to_lowercase()).collect();
-        let mut port_set = false;
-        for line in raw.trim_start_matches('\u{feff}').lines() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            let mut words = line.split_ascii_whitespace();
-            let directive = words.next().ok_or(invalid)?.to_ascii_lowercase();
-            let value = words.next().ok_or(invalid)?;
-            if words.next().is_some() {
-                return Err(invalid);
-            }
-            if directive == "host" {
-                if !value
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-                {
-                    return Err(invalid);
-                }
-                if names.len() >= HOST_LIMIT || !names.insert(value.to_lowercase()) {
-                    return Err(lang.t(
-                        "主机重名或超过 128 台，未导入",
-                        "Duplicate host or 128-host limit exceeded. Nothing imported.",
-                    ));
-                }
-                hosts.push(Host {
-                    name: value.into(),
-                    host: String::new(),
-                    username: String::new(),
-                    group: String::new(),
-                    port: 22,
-                });
-                port_set = false;
-                continue;
-            }
-            let item = hosts.last_mut().ok_or(invalid)?;
-            match directive.as_str() {
-                "hostname" if item.host.is_empty() => item.host = value.into(),
-                "user" if item.username.is_empty() => item.username = value.into(),
-                "port" if !port_set && value.bytes().all(|c| c.is_ascii_digit()) => {
-                    item.port = value.parse().map_err(|_| invalid)?;
-                    port_set = true;
-                }
-                _ => return Err(invalid),
-            }
-        }
-        if hosts.is_empty() {
-            return Err(invalid);
-        }
-        for item in &hosts {
-            item.check(lang)?;
-        }
-        Ok(hosts)
     }
 
     pub(crate) fn valid(&self) -> bool {
@@ -230,7 +153,7 @@ impl Connections {
     }
 
     pub(crate) fn apply(&self, tool: Tool, env: &mut HashMap<String, String>) -> Result<()> {
-        if matches!(tool, Tool::Ssh | Tool::CustomShell(_)) {
+        if matches!(tool, Tool::CustomShell(_)) {
             return Ok(());
         }
         self.apply_rule(
@@ -240,7 +163,7 @@ impl Connections {
         )
     }
 
-    pub(crate) fn apply_rule(
+    fn apply_rule(
         &self,
         tool: Tool,
         env: &mut HashMap<String, String>,
@@ -306,15 +229,16 @@ mod tests {
         prefs.save(&file)?;
         let reopened = crate::model::Settings::load(&file)?;
         let item = reopened.project(id).unwrap();
-        assert_eq!(item.default_app(), Some(Tool::Ssh));
-        assert_eq!(
-            reopened
-                .connections
-                .host(item.ssh.as_ref().unwrap())
-                .unwrap()
-                .args()?,
-            ["-p", "22", "example.invalid"]
-        );
+        assert_eq!(item.ssh.as_deref(), Some("demo"));
+        assert_eq!(reopened.connections.hosts, prefs.connections.hosts);
+        let mut edited = reopened;
+        let local = edited.select(dir.path().to_owned());
+        assert_ne!(local, id);
+        assert!(edited.project(local).unwrap().ssh.is_none());
+        edited.save(&file)?;
+        let saved = crate::model::Settings::load(&file)?;
+        assert_eq!(saved.project(id).unwrap().ssh.as_deref(), Some("demo"));
+        assert_eq!(saved.connections.hosts, prefs.connections.hosts);
         Ok(())
     }
 
@@ -331,15 +255,11 @@ mod tests {
     }
 
     #[test]
-    fn ssh_arguments_are_separate_and_validated_at_launch() {
+    fn legacy_hosts_are_validated_without_a_launcher() {
         let mut host = sample_host();
-        assert_eq!(
-            host.args().unwrap(),
-            ["-p", "2222", "-l", "test-user", "example.invalid"]
-        );
         host.username.clear();
         host.host = "::1".into();
-        assert_eq!(host.args().unwrap(), ["-p", "2222", "::1"]);
+        assert!(host.check(Language::English).is_ok());
         for bad in [
             "-bad",
             "user@host",
@@ -350,12 +270,12 @@ mod tests {
             "bad;arg",
         ] {
             host.host = bad.into();
-            assert!(host.args().is_err());
+            assert!(host.check(Language::English).is_err());
         }
         host.host = "localhost".into();
         for bad in ["-v", "a b", "a@b", "$USER", "x;y"] {
             host.username = bad.into();
-            assert!(host.args().is_err());
+            assert!(host.check(Language::English).is_err());
         }
         let mut settings = Connections {
             hosts: vec![sample_host()],

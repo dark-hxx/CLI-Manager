@@ -229,7 +229,6 @@ fn shell_targets_are_local_project_only_and_ephemeral() {
     assert!(!form.accepts_shell(None, 1, Tool::Cmd));
     assert!(!form.accepts_shell(Some(1), 2, Tool::Cmd));
     assert!(!form.accepts_shell(Some(1), 1, Tool::Codex));
-    assert!(!form.accepts_shell(Some(1), 1, Tool::Ssh));
     assert!(form.accepts_shell(Some(1), 1, Tool::PowerShell));
     assert!(form.accepts_shell(Some(1), 1, Tool::CustomShell(7)));
     assert!(!form.accepts_shell(Some(1), 2, Tool::CustomShell(7)));

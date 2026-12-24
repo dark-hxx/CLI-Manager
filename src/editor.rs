@@ -32,7 +32,6 @@ pub struct Editor {
     menu_scroll: ScrollHandle,
     form_scroll: ScrollHandle,
     shell: Option<Tool>,
-    ssh: Option<String>,
     pub(crate) proxy: crate::connections::ProxyDraft,
     color: Option<u32>,
     tool: Option<Tool>,
@@ -49,7 +48,6 @@ impl Editor {
             tool: None,
             picker: None,
             shell: None,
-            ssh: None,
             proxy: crate::connections::ProxyDraft::project(&Default::default()),
             highlight: 0,
             menu_scroll: Default::default(),
@@ -76,7 +74,7 @@ impl Editor {
         self.error = None;
     }
     fn startup_visible(&self) -> bool {
-        self.terminal() && self.tool.is_none() && self.ssh.is_none()
+        self.terminal() && self.tool.is_none()
     }
     fn startup_cmd(&self) -> &str {
         if self.startup_visible() {
@@ -160,6 +158,9 @@ impl Workspace {
     }
 
     pub fn edit_project(&mut self, id: u64, duplicate: bool, group: bool, cx: &mut Context<Self>) {
+        if !self.require_local_project(id, cx) {
+            return;
+        }
         let Some(item) = self.prefs.project(id) else {
             return;
         };
@@ -173,7 +174,6 @@ impl Workspace {
             item.parent,
             item.color,
         );
-        editor.ssh = item.ssh.clone();
         editor.proxy = crate::connections::ProxyDraft::project(&item.proxy);
         editor.tool = item.tool.filter(|t| Tool::CLIS.contains(t));
         editor.shell = item
@@ -449,7 +449,6 @@ impl Workspace {
         item.color = editor.color;
         item.parent = editor.parent;
         item.shell = editor.shell;
-        item.ssh = editor.ssh.clone();
         item.proxy = proxy;
         item.tool = editor.tool;
         item.args = editor.cli_args().to_owned();

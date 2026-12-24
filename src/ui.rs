@@ -425,8 +425,8 @@ impl Workspace {
                     self.t("上次退出时有", "Restore"),
                     self.reopen_count(),
                     self.t(
-                        "个终端标签未关闭，是否恢复？可验证的会话将尝试续聊，其余标签将按原配置重启，包括启动命令、参数和 SSH 连接。",
-                        "open terminal tabs? Verified sessions will try to resume. Others will restart with their startup commands, arguments and SSH connections.",
+                        "个终端标签未关闭，是否恢复？可验证的会话将尝试续聊，其余标签将按原配置重启，包括启动命令和参数。",
+                        "open terminal tabs? Verified sessions will try to resume. Others will restart with their startup commands and arguments.",
                     )
                 ),
                 self.t("恢复", "Restore"),

@@ -2,6 +2,8 @@
 
 ## 当前结论
 
+**2026-12-24 · SSH 范围调整**：此前截图清单里的 SSH 主机与连接属于历史实现，当前 GPUI 边界以[终端跨层约定](../spec/backend/terminal-contracts.md)为准。
+
 **2026-12-21 · 产品命名（用户纠正）**：GPUI 版本仍是 **CLI-Manager**，不是 FarDock。旧版与 GPUI 版应分别称为“旧版 CLI-Manager”和“GPUI 版 CLI-Manager”；导入、升级和界面提示不得使用 FarDock 作为产品名。
 
 **2026-12-17 · TEMP / 应用标识（用户纠正）**：GPUI 分支的名称、Logo、内置图标和可执行文件名均要对齐 `master`，不能只改窗口文案。`ef10c4a7` 的 `src-tauri/tauri.conf.json` 产品名为 `CLI-Manager`，`src-tauri/Cargo.toml` 和 `scripts/package-portable.ps1` 对应 `cli-manager.exe`。默认图标是 `f845583b` 引入的 V7 纯符号；标题栏 PNG 和 EXE 图标分别取自 `WindowTitleBar.tsx` 与 Tauri 打包配置。GPUI 的[内嵌资源](../../assets/README.md)不依赖 Tauri。保留工作区、安装身份和原生 Hook 配置文件名；已写入的旧程序绝对路径不自动改写，见[切换版本](../../README.md)。

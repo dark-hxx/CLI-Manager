@@ -59,9 +59,6 @@ pub enum Tool {
     Cline,
     Omp,
     ZCode,
-    // SSH lives only in an open tab, never as a persisted CLI or shell.
-    #[serde(skip)]
-    Ssh,
 }
 
 impl Tool {
@@ -93,7 +90,7 @@ impl Tool {
     ];
 
     pub fn is_shell(self) -> bool {
-        !Self::CLIS.contains(&self) && self != Self::Ssh
+        !Self::CLIS.contains(&self)
     }
 
     pub fn command(self) -> &'static str {
@@ -122,7 +119,6 @@ impl Tool {
             Self::Cline => "cline",
             Self::Omp => "omp",
             Self::ZCode => "zcode",
-            Self::Ssh => "ssh",
         }
     }
 
@@ -168,7 +164,6 @@ impl Tool {
             Self::Cline => "Cline CLI",
             Self::Omp => "Oh My Pi",
             Self::ZCode => "ZCode",
-            Self::Ssh => "SSH",
         }
     }
 }
@@ -203,6 +198,7 @@ pub struct Project {
     #[serde(default)]
     pub shell: Option<Tool>,
     #[serde(default)]
+    // 旧版绑定仍需随配置回写，不得把这类项目当成本地项目启动。
     pub ssh: Option<String>,
     #[serde(default)]
     pub proxy: crate::connections::ProjectProxy,
@@ -218,11 +214,8 @@ pub struct Project {
 
 impl Project {
     pub fn default_app(&self) -> Option<Tool> {
-        if self.ssh.is_some() {
-            Some(Tool::Ssh)
-        } else {
-            self.tool.filter(|tool| Tool::CLIS.contains(tool))
-        }
+        self.tool
+            .filter(|tool| self.ssh.is_none() && Tool::CLIS.contains(tool))
     }
 
     pub fn shell_or(&self, default: Tool) -> Tool {
@@ -587,7 +580,7 @@ impl Settings {
                     && project
                         .ssh
                         .as_deref()
-                        .is_none_or(|name| self.connections.host(name).is_some())
+                        .is_none_or(|name| self.connections.has_legacy_host(name))
                     && !matches!(project.tool, Some(Tool::CustomShell(_)))
                     && self.shell_enabled(project.shell_or(self.shell))
                     && ids.insert(project.id)
@@ -777,8 +770,9 @@ impl Settings {
     // Folder picking reuses an existing project. Explicit clones keep distinct identities.
     pub fn select(&mut self, path: PathBuf) -> u64 {
         let matches = |p: &Project| {
-            p.path == path
-                || cfg!(windows) && p.path.as_os_str().eq_ignore_ascii_case(path.as_os_str())
+            p.ssh.is_none()
+                && (p.path == path
+                    || cfg!(windows) && p.path.as_os_str().eq_ignore_ascii_case(path.as_os_str()))
         };
         let existing = self
             .last

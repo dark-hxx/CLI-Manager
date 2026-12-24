@@ -66,12 +66,12 @@ jobs:
           shell_bindings_use_local_platform_and_reject_foreign_interpreters
           codex_native_overlays_cannot_mix_unmanaged_headers_and_auth_into_managed_requests
           unix_pty_resizes_and_preserves_project_proxy_and_exit_status
-          terminal::remote_proxy:: ssh_arguments_are_separate_and_validated_at_launch
+          legacy_hosts_are_validated_without_a_launcher assigned_host_roundtrips_and_missing_reference_is_rejected
           explicit_variables_override_cli_then_global_in_new_terminals
           proxy_precedence_follows_actual_agent_and_preserves_explicit_keys
           mac_command_preserves_physical_control_and_repeat
           unix_attachment_quotes_preserve_literal_path
-          attachment_paths_are_quoted_per_terminal_and_never_leak_to_ssh
+          attachment_paths_are_quoted_per_terminal
           native_bitmap_becomes_png_until_owner_drops
           pasteboard_tiff_is_decoded_as_a_png_attachment
           titlebar::layout:: input::routing::

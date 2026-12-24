@@ -5,7 +5,11 @@ use super::{
     Connections, Endpoint, ProjectProxy, Proxy, Tool,
     proxy::{self, Issue, Parts},
 };
-use crate::{find::Line, workspace::Workspace};
+use crate::{
+    find::Line,
+    settings::Section,
+    workspace::{Page, Workspace},
+};
 use gpui::{ClipboardItem, Context, Keystroke, ScrollHandle, prelude::*};
 use std::{sync::Arc, time::Duration};
 
@@ -320,7 +324,18 @@ impl Workspace {
         }
     }
 
-    pub(super) fn proxy_key(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn proxy_insert(&mut self, text: &str) -> bool {
+        if self.page != Page::Settings || self.section != Section::Proxy {
+            return false;
+        }
+        self.proxy_panel.insert(text);
+        true
+    }
+
+    pub(crate) fn proxy_key(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
+        if self.page != Page::Settings || self.section != Section::Proxy {
+            return false;
+        }
         let panel = &mut self.proxy_panel;
         let selected = panel.selected;
         if key.key == "escape" && panel.copy.take().is_some() {

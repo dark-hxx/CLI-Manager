@@ -678,7 +678,6 @@ impl Workspace {
         let tool = tab.tool;
         let title = self.tab_title(tab);
         let alias = tab.title.clone();
-        let host = tab.ssh.clone();
         let run_startup = tab.run_startup;
         match action {
             Plugin(shortcut) => self.invoke_plugin(shortcut, cx),
@@ -792,8 +791,6 @@ impl Workspace {
                         let before = self.tabs.len();
                         if action == New {
                             self.new_shell(cx);
-                        } else if let Some(host) = host {
-                            self.connect_host(host, cx)
                         } else if run_startup && tool == self.default_tool() {
                             self.launch_project(cx)
                         } else {

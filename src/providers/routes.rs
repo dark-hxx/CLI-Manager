@@ -191,9 +191,7 @@ impl Workspace {
         let active = self
             .tabs
             .iter()
-            .filter(|tab| {
-                tab.tool == tool && tab.session().is_some_and(|s| !s.done()) && tab.ssh.is_none()
-            })
+            .filter(|tab| tab.tool == tool && tab.session().is_some_and(|s| !s.done()))
             .collect::<Vec<_>>();
         let sessions = super::details::card(p)
             .child(

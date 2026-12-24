@@ -116,7 +116,7 @@ fn titlebar_and_navigation_switch_artwork_with_theme() {
         ..dark
     };
     for glyph in [
-        MINUS, SQUARE, RESTORE, X, MORE, GENERAL, SSH, ABOUT, NEW, FILES, GIT,
+        MINUS, SQUARE, RESTORE, X, MORE, GENERAL, ABOUT, NEW, FILES, GIT,
     ] {
         assert_ne!(glyph.path(dark), glyph.path(classic));
         assert_eq!(glyph.path(dark), glyph.path(light));
