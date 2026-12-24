@@ -1055,6 +1055,8 @@ impl Workspace {
         {
             return;
         }
+        use crate::settings::Event;
+        let was_running = matches!(self.tab_hook_event(tab), Some(Event::Running));
         let Some((_, bridge)) = self.agents.channels.get_mut(&tab) else {
             return;
         };
@@ -1065,6 +1067,13 @@ impl Workspace {
                 .parent
                 .as_ref()
                 .is_none_or(|p| p == &event.parent);
+        // Tool callbacks can leave a waiting phase without emitting a second toast.
+        if let Some(change) = notice.or_else(|| {
+            (!was_running && matches!(self.tab_hook_event(tab), Some(Event::Running)))
+                .then_some(Event::Running)
+        }) {
+            self.plugins.record_agent_event(change);
+        }
         if let Some(notice) = notice {
             self.receive_notice(tool, notice, Some(tab), cx);
         }

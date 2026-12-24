@@ -86,7 +86,31 @@ pub enum Field {
 }
 pub type Fields = std::collections::BTreeMap<String, Field>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentEvent {
+    SessionStart,
+    Running,
+    Waiting,
+    Question,
+    Reminder,
+    Finished,
+    Failure,
+    Interrupted,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentEvents {
+    pub state: Activity,
+    pub events: Vec<AgentEvent>,
+    pub dropped: u64,
+}
+
 pub trait Plugin {
+    fn events(&mut self, _: AgentEvents) -> io::Result<()> {
+        Err(invalid())
+    }
     fn command(&mut self, command: &str, settings: &Fields) -> io::Result<String>;
     fn context(&mut self, _: HostContext) -> io::Result<()> {
         Err(invalid())
@@ -253,6 +277,14 @@ fn run_plugin(
                     return Err(invalid());
                 }
                 plugin.context(payload)?;
+                Value::Null
+            }
+            "agentEvents" if initialized => {
+                let batch: AgentEvents = serde_json::from_value(request.params)?;
+                if batch.events.is_empty() || batch.events.len() > 32 {
+                    return Err(invalid());
+                }
+                plugin.events(batch)?;
                 Value::Null
             }
             "agentActivity" if initialized => {

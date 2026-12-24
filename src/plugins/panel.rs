@@ -20,6 +20,7 @@ type SharedHost = Arc<Mutex<Host>>;
 pub(crate) struct Panel {
     pub(crate) popup: Option<super::popup::Popup>,
     pub items: Vec<Item>,
+    pub(super) events: super::events::Journal,
     pub trust: super::trust::LocalTrust,
     pub catalog: Option<super::catalog::Catalog>,
     pub status_scroll: gpui::ScrollHandle,
@@ -406,6 +407,7 @@ impl Workspace {
                             ui.show(message, cx);
                         }
                         ui.plugins.host = Some(host);
+                        ui.plugins.events.sync(&items);
                         ui.plugins.items = items;
                         result
                     });
@@ -467,7 +469,7 @@ impl Workspace {
         self.plugins.monitor = Some(cx.spawn(async move |view, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
-                let Ok((visible, state, presentation)) = view.read_with(cx, |ui, _| {
+                let Ok((visible, state, presentation, events)) = view.read_with(cx, |ui, _| {
                     let subscribed = ui.plugins.items.iter().any(|it| {
                         matches!(it.status, Status::Running(_))
                             && it
@@ -495,7 +497,12 @@ impl Workspace {
                                 && it.manifest.requests(super::capabilities::PRESENTATION)
                         })
                         .then(|| ui.plugin_presentation());
-                    (ui.on_plugin_page(), state, presentation)
+                    (
+                        ui.on_plugin_page(),
+                        state,
+                        presentation,
+                        ui.plugins.events.clone(),
+                    )
                 }) else {
                     break;
                 };
@@ -506,7 +513,7 @@ impl Workspace {
                         let mut host = service.lock().ok()?;
                         let exited = host.poll();
                         let failed = presentation.is_some_and(|p| host.present(p));
-                        let failed = host.send_activity(state) || failed;
+                        let failed = host.send_activity(state, &events) || failed;
                         (host.sample(visible) || exited || failed).then(|| host.items())
                     })
                     .await;
@@ -514,6 +521,7 @@ impl Workspace {
                     let running = items.iter().any(|i| matches!(i.status, Status::Running(_)));
                     if view
                         .update(cx, |ui, cx| {
+                            ui.plugins.events.sync(&items);
                             ui.plugins.items = items;
                             ui.plugins.check_popup();
                             cx.notify();

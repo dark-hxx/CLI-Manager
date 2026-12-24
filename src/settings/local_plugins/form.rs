@@ -25,10 +25,17 @@ impl Workspace {
                     .child(icon("ShieldAlert", 15., p.accent))
                     .child(
                         text(
-                            self.t(
-                                "分享智能体状态（不含终端内容）",
-                                "Share agent status (no terminal content)",
-                            ),
+                            if m.requests(crate::plugins::events::AGENT) {
+                                self.t(
+                                    "分享智能体状态及后续 Hook 事件类型（不含内容）",
+                                    "Share agent status and future Hook event types (no content)",
+                                )
+                            } else {
+                                self.t(
+                                    "分享智能体状态（不含终端内容）",
+                                    "Share agent status (no terminal content)",
+                                )
+                            },
                             13.,
                             p.text,
                         )

@@ -99,6 +99,16 @@ impl Workspace {
                 )
             };
             body = body.child(notice(p, "ShieldAlert", p.blue, info));
+            if m.requests(crate::plugins::events::AGENT) {
+                body = body.child(text(
+                    self.t(
+                        "授权后同时分享新的 Hook 事件类型，不含路径、标识或会话内容。",
+                        "Also shares new Hook event types; no paths, IDs or transcript.",
+                    ),
+                    12.,
+                    p.sub,
+                ));
+            }
         }
         body
     }

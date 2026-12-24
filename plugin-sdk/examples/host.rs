@@ -5,11 +5,24 @@ use std::io;
 struct Example {
     host: Option<HostContext>,
     activity: Activity,
+    count: u64,
+    missed: u64,
 }
 
 impl Plugin for Example {
     fn context(&mut self, ctx: HostContext) -> io::Result<()> {
+        if !ctx.granted("agent.activity") {
+            self.activity = Activity::Idle;
+            self.count = 0;
+            self.missed = 0;
+        }
         self.host = Some(ctx);
+        Ok(())
+    }
+    fn events(&mut self, batch: clim_plugin_sdk::AgentEvents) -> io::Result<()> {
+        self.count += batch.events.len() as u64;
+        self.missed += batch.dropped;
+        self.activity = batch.state;
         Ok(())
     }
     fn activity(&mut self, state: Activity) -> io::Result<()> {
@@ -58,8 +71,17 @@ impl Plugin for Example {
         } else {
             String::new()
         };
+        let events = if ctx.supports("events.agent.v1") && ctx.granted("agent.activity") {
+            if zh {
+                format!(" · {} 个事件，遗漏 {}", self.count, self.missed)
+            } else {
+                format!(" · {} events, {} missed", self.count, self.missed)
+            }
+        } else {
+            String::new()
+        };
         Ok(format!(
-            "{}{platform} · {mode} · {accent} · {state} · {scale}%",
+            "{}{platform} · {mode} · {accent} · {state} · {scale}%{events}",
             ctx.host_version
         ))
     }

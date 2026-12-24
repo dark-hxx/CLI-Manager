@@ -78,6 +78,10 @@ python -B plugin-sdk/plugin.py pack sample-host --output target/sample-host
 
 原生包声明 `settings.form.v1`。混合字段使用 `serve_plugin` 和 `Plugin::command`，从 `Fields` 读取 `Field::Switch`、`Field::Choice`、`Field::Number`。旧方法继续只接收布尔值。见 [示例](examples/host.rs)。
 
+## 插件 Hook 事件
+
+`--host` 示例由 `Plugin::events` 接收批次，在用户执行命令时报告计数。订阅 `events.agent.v1` 时同时声明 `host.context.v1`、`agent.activity.v1` 与 `permissions: ["agent.activity"]`；以 `ctx.granted("agent.activity")` 为准，撤销后清除旧显示。
+
 ## SDK 自检
 
 ```powershell

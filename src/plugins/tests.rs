@@ -470,14 +470,14 @@ fn codex_pet_plugin_end_to_end() -> Result<()> {
     fs::write(folder.join("current-pet.txt"), "local:qa")?;
     host.apply(Action::Enable(id.into()), None, true)?;
     host.apply(Action::Start(id.into()), None, true)?;
-    assert!(!host.send_activity("working"));
+    assert!(!host.send_activity("working", &Default::default()));
     host.apply(
         Action::Configure(id.into(), AGENT_ACTIVITY.into(), true),
         None,
         true,
     )?;
     for state in ["working", "waiting", "success", "error", "idle"] {
-        assert!(!host.send_activity(state));
+        assert!(!host.send_activity(state, &Default::default()));
         std::thread::sleep(std::time::Duration::from_millis(400));
         host.apply(Action::Ping(id.into()), None, true)?;
     }
@@ -496,13 +496,13 @@ fn codex_pet_plugin_end_to_end() -> Result<()> {
         assert!(!reply.contains("Unknown command") && !reply.contains("Window unavailable"));
     }
     host.apply(Action::Restart(id.into()), None, true)?;
-    assert!(!host.send_activity("working"));
+    assert!(!host.send_activity("working", &Default::default()));
     host.apply(
         Action::Configure(id.into(), AGENT_ACTIVITY.into(), false),
         None,
         true,
     )?;
-    assert!(!host.send_activity("waiting"));
+    assert!(!host.send_activity("waiting", &Default::default()));
     host.apply(Action::Ping(id.into()), None, true)?;
     host.apply(Action::Disable(id.into()), None, true)?;
     host.apply(Action::Uninstall(id.into()), None, true)?;
@@ -538,7 +538,7 @@ fn sdk_context_fixture_roundtrip() -> Result<()> {
     let item = host.items().remove(0);
     let cmd = item.shortcut(&item.manifest.contributes.commands[0], Default::default());
     let grant = |v| Action::Configure(id.into(), super::AGENT_ACTIVITY.into(), v);
-    assert!(!host.send_activity("working"));
+    assert!(!host.send_activity("working", &Default::default()));
     let initial = host.invoke(cmd.clone(), true)?;
     assert!(
         initial.contains(env!("CARGO_PKG_VERSION")) && initial.contains("not shared"),
@@ -546,8 +546,18 @@ fn sdk_context_fixture_roundtrip() -> Result<()> {
     );
     assert!(host.apply(grant(true), None, false).is_err());
     host.apply(grant(true), None, true)?;
-    assert!(!host.send_activity("waiting"));
-    assert!(host.invoke(cmd.clone(), true)?.contains("Waiting"));
+    let mut panel = super::Panel::default();
+    panel.events.sync(&host.items());
+    panel.record_agent_event(crate::settings::Event::Running);
+    panel.record_agent_event(crate::settings::Event::Waiting);
+    for _ in 0..2 {
+        assert!(!host.send_activity("waiting", &panel.events));
+    }
+    let report = host.invoke(cmd.clone(), true)?;
+    assert!(
+        report.contains("Waiting") && report.contains("2 events"),
+        "{report}"
+    );
     host.apply(grant(false), None, true)?;
     assert!(host.invoke(cmd.clone(), true)?.contains("not shared"));
     let field = |k: &str, v| Action::SetField(id.into(), k.into(), v);

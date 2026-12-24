@@ -255,6 +255,8 @@ def capabilities(m):
     require(m["type"] == "native" or not seen.intersection({"agent.activity.v1", "host.context.v1"}),
             "native capabilities on data-only plugin")
     require("ui.presentation.v1" not in seen or "host.context.v1" in seen, "presentation requires host context")
+    require("events.agent.v1" not in seen or {"host.context.v1", "agent.activity.v1"} <= seen,
+            "event subscription requires host context and agent activity")
     expected = ["agent.activity"] if "agent.activity.v1" in seen else []
     require(m.get("permissions", []) == expected, "unsupported or mismatched permission")
     for item in m.get("contributes", {}).get("settings", []):

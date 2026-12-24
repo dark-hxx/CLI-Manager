@@ -16,6 +16,7 @@ pub(crate) fn supports(name: &str) -> bool {
             | PRESENTATION
             | "ui.locales.v1"
             | "ui.icons.v1"
+            | super::events::AGENT
             | "ui.menu.v1"
             | "ui.confirm.v1"
             | CONTEXT
@@ -60,7 +61,10 @@ impl Manifest {
     }
 
     pub(crate) fn needs_grant(&self, granted: bool) -> bool {
-        self.requires.iter().any(|k| k == ACTIVITY) && !granted
+        self.requires
+            .iter()
+            .any(|k| k == ACTIVITY || k == super::events::AGENT)
+            && !granted
     }
 
     pub(super) fn validate_declarations(&self) -> Result<()> {
@@ -77,6 +81,11 @@ impl Manifest {
         ensure!(
             !self.requests(PRESENTATION) || self.requests(CONTEXT),
             "展示快照需要 host.context.v1 / Presentation requires host.context.v1"
+        );
+        ensure!(
+            !self.requests(super::events::AGENT)
+                || (self.requests(CONTEXT) && self.requests(ACTIVITY)),
+            "事件需声明 host.context.v1 和 agent.activity.v1 / Missing event dependencies"
         );
         let native = self.kind == Kind::Native;
         ensure!(

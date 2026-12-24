@@ -4,6 +4,7 @@ pub(crate) mod capabilities;
 pub(crate) mod catalog;
 mod contributions;
 pub(crate) use contributions::{AGENT_ACTIVITY, Contributions, Setting, Shortcut};
+pub(crate) mod events;
 mod host;
 mod package;
 pub(crate) use package::details::{screenshot, storage_size};

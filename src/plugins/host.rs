@@ -217,14 +217,30 @@ impl Host {
         true
     }
 
-    pub(super) fn send_activity(&mut self, state: &'static str) -> bool {
+    pub(super) fn send_activity(
+        &mut self,
+        state: &'static str,
+        journal: &super::events::Journal,
+    ) -> bool {
         let before = self.running.len();
         self.running.retain(|id, process| {
             let subscribed = self
                 .registry
                 .find(id)
                 .is_ok_and(|r| r.enabled && r.activity_granted());
-            if let Err(e) = process.activity(subscribed.then_some(state)) {
+            let delivery = process.activity(subscribed.then_some(state)).and_then(|_| {
+                if subscribed
+                    && self
+                        .registry
+                        .find(id)?
+                        .manifest
+                        .requests(super::events::AGENT)
+                {
+                    process.events(id, state, journal)?;
+                }
+                Ok(())
+            });
+            if let Err(e) = delivery {
                 self.failures.insert(id.clone(), format!("{e:#}"));
                 return false;
             }

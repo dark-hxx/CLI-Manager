@@ -59,7 +59,7 @@ def init(root, name, kind, with_host=False):
                 {"key":"scale", "title":"Scale", "default":100,"min":50,"max":200,"step":10}
             ])
             manifest.update(requires=["settings.form.v1","ui.menu.v1", "ui.confirm.v1", "host.context.v1", "ui.presentation.v1", "ui.icons.v1", "ui.locales.v1"],
-                            optional=["agent.activity.v1"], permissions=["agent.activity"],
+                            optional=["agent.activity.v1","events.agent.v1"], permissions=["agent.activity"],
                             meta={"icon": "activity"})
             (root / "locales").mkdir()
             translations = {

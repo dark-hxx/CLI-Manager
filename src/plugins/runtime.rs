@@ -47,6 +47,7 @@ pub(super) struct Process {
     requests: Option<SyncSender<Vec<u8>>>,
     responses: Receiver<Response>,
     serial: u64,
+    event_cursor: u64,
     last_activity: Option<&'static str>,
 }
 
@@ -106,6 +107,7 @@ impl Process {
             responses,
             serial: 0,
             last_activity: None,
+            event_cursor: 0,
         };
         let mut input = process
             .child
@@ -244,6 +246,24 @@ impl Process {
         )?;
         ensure!(value.is_null(), "无效状态响应 / Invalid activity response");
         self.last_activity = state;
+        Ok(())
+    }
+
+    pub(super) fn events(
+        &mut self,
+        id: &str,
+        state: &str,
+        journal: &super::events::Journal,
+    ) -> Result<()> {
+        if let Some(batch) = journal.pending(id, self.pid(), self.event_cursor) {
+            let value = self.call(
+                "agentEvents",
+                &json!({"state":state,"events":batch.events,"dropped":batch.dropped}),
+                PING_TIMEOUT,
+            )?;
+            ensure!(value.is_null(), "插件未确认事件 / Events not acknowledged");
+            self.event_cursor = journal.cursor();
+        }
         Ok(())
     }
 
