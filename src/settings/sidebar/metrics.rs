@@ -168,7 +168,7 @@ impl Workspace {
                                 button.bg(rgb(theme.active))
                             })
                             .hover(move |style| style.bg(rgb(theme.hover)))
-                            .child(crate::editor::tool_icon(tab.tool, theme))
+                            .child(Self::tab_icon(tab, theme))
                             .child(text(title, 11., theme.sub).max_w(px(80.)).truncate())
                             .on_click(cx.listener(move |ui, _, _, cx| {
                                 ui.choose(project, cx);
@@ -190,7 +190,8 @@ impl Workspace {
             .map(|session| &session.cwd)
             .or_else(|| project.map(|project| &project.path))
             .map(|path| path.display().to_string())
-            .unwrap_or_default();
+            .filter(|path| !path.is_empty())
+            .unwrap_or_else(|| "—".into());
         let native = self.agents.live_source(tab.id);
         let identity = native
             .map(|source| source.parent.clone())
@@ -227,7 +228,16 @@ impl Workspace {
                 .id("metric-path")
                 .tooltip(theme.tip(path)),
         )
-        .child(field("Shell", tab.shell_label.clone(), theme.accent, theme))
+        .child(field(
+            if tab.is_plugin() {
+                self.t("插件", "Plugin")
+            } else {
+                "Shell"
+            },
+            tab.shell_label.clone(),
+            theme.accent,
+            theme,
+        ))
         .when_some(identity, |body, identity| {
             body.child(
                 row()

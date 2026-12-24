@@ -134,7 +134,10 @@ def contributions(data, kind):
         register(item["id"], ids)
         require(label(item["title"], 120), "invalid command title")
         op = item["action"]
-        if op == "native":
+        if op == "terminal":
+            require(kind == "native" and item.get("confirm") is True,
+                    "terminal commands require a native plugin and confirm=true")
+        elif op == "native":
             require(kind == "native", "native action requires native plugin")
         else:
             require(isinstance(op, dict) and len(op) == 1
@@ -252,6 +255,9 @@ def capabilities(m):
                 re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*\.v[1-9][0-9]*", item)
                 and int(item.rsplit(".v", 1)[1]) <= 65535, "invalid or duplicate capability")
         seen.add(item)
+    provider = any(c["action"] == "terminal" for c in m.get("contributes", {}).get("commands", []))
+    require("terminal.provider.v1" not in optional and ("terminal.provider.v1" in required) == provider,
+            "terminal commands and required terminal.provider.v1 must be declared together")
     require(m["type"] == "native" or not seen.intersection({"agent.activity.v1", "host.context.v1", "host.services.v1"}),
             "native capabilities on data-only plugin")
     require("ui.presentation.v1" not in seen or "host.context.v1" in seen, "presentation requires host context")

@@ -8,11 +8,13 @@ pub(crate) const ACTIVITY: &str = "agent.activity.v1";
 pub(super) const CONTEXT: &str = "host.context.v1";
 pub(super) const PRESENTATION: &str = "ui.presentation.v1";
 const SHARE: &str = "agent.activity";
+pub(super) const TERMINAL: &str = "terminal.provider.v1";
 
 pub(crate) fn supports(name: &str) -> bool {
     matches!(
         name,
         ACTIVITY
+            | TERMINAL
             | PRESENTATION
             | "ui.locales.v1"
             | "ui.icons.v1"
@@ -89,6 +91,17 @@ impl Manifest {
             "事件需声明 host.context.v1 和 agent.activity.v1 / Missing event dependencies"
         );
         let native = self.kind == Kind::Native;
+        let terminal = self
+            .contributes
+            .commands
+            .iter()
+            .any(|c| matches!(c.action, super::contributions::Operation::Terminal));
+        ensure!(
+            !self.optional.iter().any(|k| k == TERMINAL)
+                && self.requires.iter().any(|k| k == TERMINAL) == terminal
+                && (!terminal || native),
+            "终端命令必须由原生插件声明必需能力 terminal.provider.v1 / Invalid terminal provider"
+        );
         ensure!(
             native
                 || !(self.requests(CONTEXT)

@@ -395,6 +395,24 @@ impl Host {
                     }
                 )
             }
+            Operation::Terminal => {
+                ensure!(
+                    shortcut.confirmed
+                        && command.confirm
+                        && record.manifest.requests(super::capabilities::TERMINAL),
+                    "请先授权此插件终端 / Confirm this plugin terminal first"
+                );
+                let storage = self.store.storage(id)?;
+                let executable = self.store.checked(&record.manifest, record.origin)?;
+                let size = crate::terminal::Size::INITIAL;
+                let stream = self
+                    .running
+                    .get_mut(id)
+                    .context("请先启动 / Start plugin first")?
+                    .open_terminal(&executable, &storage, &command.id, size.cols, size.rows)?;
+                self.note(id, "打开插件终端", "Opened plugin terminal", None);
+                return Ok(super::services::Effect::Terminal(stream));
+            }
             Operation::Native => {
                 let process = self
                     .running

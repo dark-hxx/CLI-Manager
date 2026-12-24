@@ -91,6 +91,7 @@ impl Workspace {
             });
         }
         (tab.live()
+            && !tab.is_plugin()
             && (matches!(tab.tool, Tool::Codex | Tool::Claude)
                 || (tab.tool.is_shell() && tab.tool != Tool::Wsl)))
             .then(|| self.t("子代理 · 关联主会话", "Link subagent session"))

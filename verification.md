@@ -1,5 +1,12 @@
 # 1.5.4 · 2026-12-17 · GPUI 开发版 S6
 
+## 通用终端后端与插件接口
+
+- 2026-12-24 Windows x64：`cargo test --workspace --locked -- --test-threads=4` 665 通过、12 忽略。另用 SDK 生成 `demo.terminal`，将 `CLI_MANAGER_TERMINAL_FIXTURE` 指向生成的 fdplug，显式运行 `cargo test --locked --bin cli-manager sdk_terminal_fixture_roundtrip -- --ignored` 通过。工作区 fmt、check --tests、Clippy 全目标 -D warnings 通过，独立 SDK Rust 7、Python 8、商店 9 项通过；greet / console 两种 smoke 均通过。
+- 真实子进程：未确认和只读工作区拒绝执行，双终端中文回显与尺寸独立，显式终止有退出码，撤销信任后拒绝继续输入。故障用例覆盖只读切换、键释放、错误握手、截断/超限帧、异常退出、主插件崩溃、队列整笔拒绝、收发阻塞时 RPC 仍可响应及停止回收。
+- 左扩展屏、临时 FARDOCK_HOME、隔离开发版 GPUI 测试入口：调用真实插件安装、启用、启动、状态栏和标签菜单命令处理函数，Esc 取消不创建标签，键盘确认返回工作台；中文文本粘贴与回显、第二个标签隔离、调用分屏、关闭其中一个、停止插件、拒绝回落本地重启通过。不是系统鼠标或系统剪贴板端到端实测。随后调整插件标签默认标题、确认文案并重跑自动回归。
+- 原有 Windows ConPTY、CMD 启动、PowerShell 连续输出、Codex 启动参数、链接、滚动、复制、布局与恢复走自动测试。未用真实 Codex 账号、输入法、手机、Tap Code Core 或 macOS 做联调。没有修改真实安装和配置。
+
 ## 插件平台 ⑥ · 插件宿主服务 · 2026-12-24
 
 - Windows x64：工作区格式、check、Clippy 全目标 -D warnings 通过。首次高并发全量回归仅有既有 running_pty_keeps_snapshot_readable_until_exit 在退出时文件尚可见；Event::Exit 与后台 join 释放快照存在时序窗口。独立复跑通过，随后两次 --test-threads=4 全量均 662 通过、11 忽略，未改动终端。另显式运行 sdk_context_fixture_roundtrip 通过。

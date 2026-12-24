@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from zipfile import ZipFile
 
-from plugin import SDK, encoded, init, pack, prepare
+from plugin import SDK, check_terminal_reply, encoded, init, pack, prepare
 from validation import loads, validate_manifest
 
 
@@ -52,6 +52,41 @@ class PluginTest(unittest.TestCase):
                       {"meta": {"minHost": "1.2.0", "maxHost": "1.2.0-rc.1"}}]:
             with self.assertRaises(ValueError):
                 validate_manifest({**m, **patch})
+
+    def test_terminal_template_requires_explicit_confirmation_and_capability(self):
+        src = self.root / "terminal"
+        with self.assertRaises(ValueError):
+            init(src, "sample.console", "declarative", terminal=True)
+        init(src, "sample.console", "native", terminal=True)
+        self.assertTrue((src / "sdk/src/terminal.rs").is_file())
+        manifest, _ = prepare(src, "windows-x64")
+        self.assertEqual(manifest["requires"], ["terminal.provider.v1"])
+        self.assertEqual(manifest["permissions"], [])
+        command = manifest["contributes"]["commands"][0]
+        self.assertEqual(command["action"], "terminal")
+        for patch in [{"requires": []}, {"requires": [], "optional": manifest["requires"]},
+                      {"permissions": ["terminal.provider"]}, {"contributes": {}, "meta": {}},
+                      {"type": "declarative", "target": "universal", "entry": "main.json",
+                       "files": {"main.json": "0" * 64}}]:
+            with self.assertRaises(ValueError):
+                validate_manifest({**manifest, **patch})
+        for wrong in [False, 1, "yes"]:
+            command["confirm"] = wrong
+            with self.assertRaises(ValueError):
+                validate_manifest(manifest)
+        del command["confirm"]
+        with self.assertRaises(ValueError):
+            validate_manifest(manifest)
+
+    def test_terminal_smoke_frames(self):
+        hello = b"H\0\0\0\0"
+        exit_ok = b"X\0\0\0\4\0\0\0\0"
+        check_terminal_reply(hello)
+        check_terminal_reply(hello + b"C\0\0\0\1\0O\0\0\0\1!" + exit_ok)
+        for bad in [b"", hello + hello, hello + b"C\0\0\0\1\2", hello + b"O\0\0\0\0",
+                    hello + b"O\0\0\0\1", hello + exit_ok * 2, hello + b"X"]:
+            with self.assertRaises(ValueError):
+                check_terminal_reply(bad)
 
     def test_form_settings(self):
         src = self.root / "form"

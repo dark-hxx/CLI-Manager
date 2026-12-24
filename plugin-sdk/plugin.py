@@ -24,8 +24,9 @@ def encoded(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
 
 
-def init(root, name, kind, with_host=False):
-    require(not with_host or kind == "native", "--host needs a native template")
+def init(root, name, kind, with_host=False, terminal=False):
+    require(not (with_host and terminal), "choose --host or --terminal")
+    require(not (with_host or terminal) or kind == "native", "--host and --terminal need a native template")
     validate_id(name)
     require(not root.exists(), "choose a new directory")
     root.mkdir(parents=True)
@@ -48,7 +49,8 @@ def init(root, name, kind, with_host=False):
         ]
         (root / "sdk/src").mkdir(parents=True)
         (root / "src").mkdir()
-        shutil.copyfile(SDK / "src/lib.rs", root / "sdk/src/lib.rs")
+        for module in ("lib.rs", "terminal.rs"):
+            shutil.copyfile(SDK / "src" / module, root / "sdk/src" / module)
         package = (SDK / "Cargo.toml").read_text("utf8").split("[package]", 1)[1]
         (root / "sdk/Cargo.toml").write_text("[package]" + package, encoding="utf8")
         if with_host:
@@ -77,7 +79,21 @@ def init(root, name, kind, with_host=False):
             translations["zh-CN"].update({"command." + k: zh for k, (zh, _) in commands.items()})
             for locale, labels in translations.items():
                 (root / "locales" / (locale + ".json")).write_bytes(encoded(labels))
-        example = (SDK / "examples" / ("host.rs" if with_host else "hello.rs")).read_text("utf8")
+        if terminal:
+            manifest.update(requires=["terminal.provider.v1"], meta={
+                "icon": "terminal",
+                "locales": {"zh-CN": {"command.console": "打开插件终端", "command.greet": "查看说明",
+                                      "status.text": "插件终端"}},
+            })
+            manifest["contributes"] = {
+                "commands": [{"id": "console", "title": "Open plugin terminal",
+                              "action": "terminal", "confirm": True},
+                             {"id": "greet", "title": "About the console", "action": "native"}],
+                "menus": [{"location": "terminal.context", "command": "console"}],
+                "statusBar": {"text": "Console", "command": "console"},
+            }
+        template = "terminal.rs" if terminal else "host.rs" if with_host else "hello.rs"
+        example = (SDK / "examples" / template).read_text("utf8")
         (root / "src/main.rs").write_text(example.replace("demo.hello", name), encoding="utf8")
         (root / "Cargo.toml").write_text(
             '[workspace]\nresolver = "3"\n\n[package]\nname = "clim-addon"\nversion = "0.1.0"\n'
@@ -205,14 +221,45 @@ def pack(root, output, target, dev):
     return public or str(package)
 
 
+def check_terminal_reply(data):
+    require(data.startswith(b"H\0\0\0\0"), "missing terminal handshake")
+    offset = 5
+    while offset < len(data):
+        require(offset + 5 <= len(data), "truncated terminal header")
+        tag = data[offset]
+        length = int.from_bytes(data[offset + 1:offset + 5], "big")
+        offset += 5
+        require(length <= 65536 and offset + length <= len(data), "invalid terminal frame length")
+        body = data[offset:offset + length]
+        offset += length
+        require((tag == ord("O") and body) or (tag == ord("C") and body in (b"\0", b"\1"))
+                or (tag == ord("X") and body == bytes(4) and offset == len(data)),
+                "invalid terminal response")
+
+
+def smoke_process(root, args, frames):
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        env = {"HOME": tmp, "USERPROFILE": tmp, "TEMP": tmp, "TMP": tmp}
+        if os.name == "nt":
+            env["SystemRoot"] = os.environ["SystemRoot"]
+        return subprocess.run(args, input=frames, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              env=env, cwd=tmp, timeout=12, check=True).stdout
+
+
 def smoke(root, command):
     m, _ = prepare(root, None)
     require(m["type"] == "native", "smoke requires a native plugin")
     actions = m.get("contributes", {})
-    settings = {s["key"]: s["default"] for s in actions.get("settings", [])}
-    require(any(c["id"] == command and c["action"] == "native" for c in actions.get("commands", [])),
-            "select a declared native command")
+    operation = next((c["action"] for c in actions.get("commands", []) if c["id"] == command), None)
+    require(operation in ("native", "terminal"), "select a declared native or terminal command")
     exe = compile_native(root, m)
+    if operation == "terminal":
+        # Never inject keystrokes into an arbitrary external provider.
+        args = [exe, "--clim-terminal-v1", command, "96", "28"]
+        frames = b"R\0\0\0\x04\0\x50\0\x18D\0\0\0\0"
+        check_terminal_reply(smoke_process(root, args, frames))
+        return "terminal handshake / resize sent / detach sent / process exit OK"
+    settings = {s["key"]: s["default"] for s in actions.get("settings", [])}
     identity = {k: m[k] for k in ("apiVersion", "id", "version")}
     sequence = [("initialize", identity), ("ping", {}), ("executeCommand", {"command": command, "settings": settings}),
                 ("shutdown", {})]
@@ -229,13 +276,7 @@ def smoke(root, command):
         sequence.insert(1, ("hostContext", context))
     frames = b"".join(encoded({"id": i, "method": method, "params": params, "jsonrpc": "2.0"}) + b"\n"
                       for i, (method, params) in enumerate(sequence, 1))
-    with tempfile.TemporaryDirectory(dir=root) as tmp:
-        env = {"HOME": tmp, "USERPROFILE": tmp, "TEMP": tmp, "TMP": tmp}
-        if os.name == "nt":
-            env["SystemRoot"] = os.environ["SystemRoot"]
-        run = subprocess.run([exe], input=frames, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                             env=env, cwd=tmp, timeout=12, check=True)
-    replies = run.stdout.splitlines(keepends=True)
+    replies = smoke_process(root, [exe], frames).splitlines(keepends=True)
     require(len(replies) == len(sequence), "unexpected number of replies")
     for index, frame in enumerate(replies, 1):
         require(len(frame) <= 65536 and frame.endswith(b"\n"), "invalid frame")
@@ -265,7 +306,9 @@ def main():
         sub.add_argument("dir", type=Path)
         if action == "init":
             sub.add_argument("--id", required=True)
-            sub.add_argument("--host", action="store_true", help="native host context and permission example")
+            template = sub.add_mutually_exclusive_group()
+            template.add_argument("--host", action="store_true", help="native host context and permission example")
+            template.add_argument("--terminal", action="store_true", help="native interactive terminal example")
             sub.add_argument("--kind", required=True, choices=["resource", "declarative", "native"])
         if action in ("pack", "check"):
             sub.add_argument("--target", choices=[*TARGETS, "universal"])
@@ -277,7 +320,7 @@ def main():
     args = parser.parse_args()
     root = args.dir.absolute()
     if args.action == "init":
-        init(root, args.id, args.kind, args.host)
+        init(root, args.id, args.kind, args.host, args.terminal)
         print(root)
     elif args.action == "check":
         manifest, _ = prepare(root, args.target)

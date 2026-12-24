@@ -13,6 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) mod terminal;
 #[cfg(test)]
 mod tests;
 
@@ -49,15 +50,11 @@ pub(super) struct Process {
     serial: u64,
     event_cursor: u64,
     last_activity: Option<&'static str>,
+    terminals: Vec<std::sync::Weak<terminal::Writer>>,
 }
 
 impl Process {
-    pub(super) fn start(
-        executable: &Path,
-        storage: &Path,
-        id: &str,
-        version: &str,
-    ) -> Result<Self> {
+    fn command(executable: &Path, storage: &Path) -> Result<Command> {
         ensure!(
             executable.is_absolute() && storage.is_absolute(),
             "插件路径必须为绝对路径 / Absolute plugin paths required"
@@ -94,7 +91,49 @@ impl Process {
             .env("PATH", "/usr/bin:/bin")
             .env("TMPDIR", storage)
             .env("LANG", "en_US.UTF-8");
+        Ok(command)
+    }
 
+    pub(super) fn open_terminal(
+        &mut self,
+        executable: &Path,
+        storage: &Path,
+        command: &str,
+        cols: u16,
+        rows: u16,
+    ) -> Result<terminal::Stream> {
+        ensure!(!self.exited(), "插件已停止 / Plugin stopped");
+        self.terminals.retain(|lease| lease.strong_count() != 0);
+        ensure!(
+            self.terminals.len() < 8,
+            "每个插件最多 8 个终端 / Terminal limit reached"
+        );
+        ensure!(cols > 0 && rows > 0, "Invalid terminal dimensions");
+        let mut cmd = Self::command(executable, storage)?;
+        cmd.args(["--clim-terminal-v1", command])
+            .arg(cols.to_string())
+            .arg(rows.to_string());
+        let (stream, lease) = terminal::Stream::start(&mut cmd)?;
+        self.terminals.push(lease);
+        ensure!(!self.exited(), "插件已停止 / Plugin stopped");
+        Ok(stream)
+    }
+
+    fn detach_terminals(&mut self) {
+        for lease in &self.terminals {
+            if let Some(writer) = lease.upgrade() {
+                writer.close(false);
+            }
+        }
+    }
+
+    pub(super) fn start(
+        executable: &Path,
+        storage: &Path,
+        id: &str,
+        version: &str,
+    ) -> Result<Self> {
+        let mut command = Self::command(executable, storage)?;
         let (child, group) =
             Group::spawn(&mut command).context("无法启动插件进程 / Plugin launch failed")?;
         let (requests, outbound) = sync_channel::<Vec<u8>>(1);
@@ -108,6 +147,7 @@ impl Process {
             serial: 0,
             last_activity: None,
             event_cursor: 0,
+            terminals: Vec::new(),
         };
         let mut input = process
             .child
@@ -166,6 +206,7 @@ impl Process {
         if !matches!(self.child.try_wait(), Ok(None))
             || !matches!(self.responses.try_recv(), Err(TryRecvError::Empty))
         {
+            self.detach_terminals();
             self.requests.take();
             self.group.take();
             return true;
@@ -277,6 +318,7 @@ impl Process {
     }
 
     pub(super) fn stop(&mut self) -> Result<()> {
+        self.detach_terminals();
         let deadline = Instant::now() + STOP_TIMEOUT;
         if matches!(
             self.call("shutdown", &json!({}), STOP_TIMEOUT),
@@ -286,10 +328,22 @@ impl Process {
                 thread::sleep(Duration::from_millis(10));
             }
         }
-        self.terminate()
+        self.terminate()?;
+        // Uninstall can immediately follow a successful stop. On Windows the
+        // executable must no longer be held by any terminal child at that point.
+        let until = deadline + STOP_TIMEOUT;
+        while self.terminals.iter().any(|lease| lease.strong_count() != 0) {
+            ensure!(
+                Instant::now() < until,
+                "插件终端仍在退出 / Terminal process is still exiting"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        Ok(())
     }
 
     fn terminate(&mut self) -> Result<()> {
+        self.detach_terminals();
         // Also reap helpers if the primary process exited without waiting for them.
         self.requests.take();
         self.group.take();

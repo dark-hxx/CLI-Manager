@@ -212,12 +212,43 @@ impl Workspace {
         };
         let mut action = item.shortcut(c, self.lang());
         action.confirmed = true;
-        let subtitle = format!("{} · {} · {}", action.name, action.plugin, action.title);
+        let terminal = matches!(c.action, super::contributions::Operation::Terminal);
+        let subtitle = if terminal {
+            if !self.project().is_some_and(|p| p.ssh.is_none()) || self.tabs.len() >= 32 {
+                self.show(
+                    self.t(
+                        "请选择本地项目并确保有空余标签（最多 32 个）",
+                        "Select a local project with a free tab slot (32 max)",
+                    ),
+                    cx,
+                );
+                return true;
+            }
+            format!(
+                "{} · {}\n{}",
+                action.plugin,
+                action.command,
+                self.t(
+                    "仅授权本次新终端。输入和粘贴的文字将发给插件，不共享其他终端。",
+                    "Only this new terminal shares typed and pasted text with the plugin."
+                )
+            )
+        } else {
+            format!("{} · {} · {}", action.name, action.plugin, action.title)
+        };
         self.plugins.popup = Some(Popup::confirm(
             item,
-            self.t("执行插件命令？", "Run plugin command?"),
+            if terminal {
+                self.t("打开插件终端？", "Open plugin terminal?")
+            } else {
+                self.t("执行插件命令？", "Run plugin command?")
+            },
             subtitle,
-            self.t("确认执行", "Run command"),
+            if terminal {
+                self.t("允许并打开", "Allow and open")
+            } else {
+                self.t("确认执行", "Run command")
+            },
             PLAY,
             Pick::Command(action),
         ));
@@ -258,6 +289,7 @@ impl Workspace {
         let name = item.manifest.display_name(self.lang());
         match effect {
             Effect::Message(_) => unreachable!(),
+            Effect::Terminal(stream) => self.open_plugin_terminal(id, stream, cx),
             Effect::Settings => self.manage_plugin(id, cx),
             Effect::Menu => {
                 self.open_plugin_menu(id, gpui::point(px(0.), px(0.)), cx);

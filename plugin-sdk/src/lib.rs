@@ -1,7 +1,9 @@
-//! Native CLI-Manager v1 sidecar. stdout is exclusively for framed JSON-RPC.
+//! Native CLI-Manager v1 sidecar. stdout is reserved for the host protocol.
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Read, Write};
+
+pub mod terminal;
 
 /// Aggregate agent state only. No terminal text, project identifiers or credentials.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]

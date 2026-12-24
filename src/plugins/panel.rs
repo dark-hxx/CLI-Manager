@@ -243,6 +243,7 @@ impl Workspace {
             _ => None,
         };
         let surface_epoch = self.plugins.surface_epoch;
+        let project = self.project_id();
         let installed = matches!(
             job,
             Job::Apply(Action::Install | Action::Rollback(_) | Action::Uninstall(_))
@@ -415,6 +416,8 @@ impl Workspace {
                         ui.plugins.items = items;
                         if let (Some((id, version)), Some(effect)) = (owner, message)
                             && surface_epoch == ui.plugins.surface_epoch
+                            && (!matches!(effect, super::services::Effect::Terminal(_))
+                                || project == ui.project_id())
                         {
                             ui.plugin_effect(&id, &version, effect, cx);
                         }

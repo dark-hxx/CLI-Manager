@@ -186,6 +186,17 @@ impl Workspace {
         let hint = match &tab.process {
             Process::Starting => Some(self.t("正在创建终端…", "Opening terminal…").to_owned()),
             Process::Failed(e) => Some(e.clone()),
+            Process::Open(s) if s.is_plugin() && s.done() && s.code().is_none() => Some(
+                self.t(
+                    "插件终端已断开，未收到退出码",
+                    "Plugin terminal disconnected without an exit code",
+                )
+                .to_owned(),
+            ),
+            Process::Open(s) if s.is_plugin() && !s.done() && !s.writable() => Some(
+                self.t("插件终端 · 只读", "Plugin terminal · Read-only")
+                    .to_owned(),
+            ),
             Process::Open(session) if session.done() => {
                 let code = session
                     .code()
@@ -236,7 +247,7 @@ impl Workspace {
                                 .id(("process-status", id))
                                 .tooltip(p.tip(hint)),
                         )
-                        .when(!live, |el| {
+                        .when(!live && !tab.is_plugin(), |el| {
                             el.child(
                                 p.button(
                                     ("retry", id),
@@ -475,6 +486,13 @@ impl Workspace {
                 selection.description(self),
                 self.t("移到回收站","Move to Recycle Bin"),
             ),
+            Confirm::TerminatePlugin(id) => (
+                self.t("结束插件会话？", "Terminate plugin session?"),
+                format!("{} · {}",self.tab(*id).map_or("", |tab| tab.shell_label.as_str()), self.t(
+                    "将请求后端终止任务。如只需断开，请取消并关闭标签。",
+                    "This requests termination. To disconnect instead, cancel and close the tab.")),
+                self.t("请求终止","Request termination"),
+            ),
             Confirm::Quit if self.files.has_unsaved(None) => (
                 self.t("仍有文件未保存","Unsaved files"),
                 self.t("退出会丢弃所有未保存的文件草稿，并关闭活动终端。","Quitting discards unsaved file edits and closes running terminals.").to_owned(),
@@ -483,8 +501,8 @@ impl Workspace {
             Confirm::Quit => (
                 self.t("退出 CLI-Manager？", "Quit CLI-Manager?"),
                 self.t(
-                    "退出将终止所有活动进程。选择「转入后台」只会最小化 CLI-Manager，任务将继续运行。",
-                    "Quit stops all processes. Background minimizes CLI-Manager and keeps tasks running.",
+                    "退出将结束本地终端并断开插件终端。选择「转入后台」只会最小化 CLI-Manager，任务将继续运行。",
+                    "Quit stops local terminals and disconnects plugin terminals. Background minimizes CLI-Manager and keeps tasks running.",
                 ).to_owned(),
                 self.t("退出", "Quit"),
             ),
@@ -561,7 +579,7 @@ impl Workspace {
             Confirm::Reopen => TERMINAL,
             Confirm::LegacyImport(_) => FOLDER,
             Confirm::Paste(..) => PASTE,
-            Confirm::Quit | Confirm::StopFolder(..) => STOP,
+            Confirm::Quit | Confirm::StopFolder(..) | Confirm::TerminatePlugin(_) => STOP,
             Confirm::ProviderDefault(..) | Confirm::AgentHooks(_) => GEAR,
             Confirm::NativeHooks(_) if updating_hooks => GEAR,
             _ => TRASH,

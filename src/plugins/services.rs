@@ -19,6 +19,8 @@ enum Request {
 
 pub(super) enum Effect {
     Message(String),
+    // Only Host::execute can construct this; never accepted from a JSON reply.
+    Terminal(super::terminal_stream::Stream),
     Menu,
     Settings,
     Storage(PathBuf),
@@ -58,6 +60,7 @@ fn requests_cannot_target_paths_peers_or_run_without_the_capability() {
         json!({"service":"storage","path":".."}),
         json!({"service":"settings","plugin":"other.id"}),
         json!({"service":"exec"}),
+        json!({"service":"terminal"}),
         json!({"service":"copy","text":"a\nb"}),
         json!({"service":"copy","text":"x".repeat(121)}),
         json!({"service":"menu","extra":null}),

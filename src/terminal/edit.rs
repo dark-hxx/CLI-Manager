@@ -18,7 +18,7 @@ pub(super) struct Input {
 impl Session {
     pub(crate) fn edit_key(&self, key: &Keystroke, tool: Tool) -> bool {
         let m = key.modifiers;
-        if m.alt || m.platform {
+        if m.alt || m.platform || !self.writable() {
             return false;
         }
         let name = key.key.as_str();
@@ -33,9 +33,7 @@ impl Session {
         };
         let bytes = self.edit.borrow_mut().handle(&mut self.term.lock(), action);
         let Some(bytes) = bytes else { return false };
-        if !bytes.is_empty() && !self.done() {
-            let _ = self.tx.send(Msg::Input(bytes.into()));
-        }
+        self.signals.input(bytes);
         true
     }
 }

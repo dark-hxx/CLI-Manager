@@ -156,7 +156,12 @@ impl Workspace {
             return;
         }
         let edit = &mut self.preferences.terminal_edit;
-        if self.prefs.shell_bound(tool) || self.tabs.iter().any(|tab| tab.tool == tool) {
+        if self.prefs.shell_bound(tool)
+            || self
+                .tabs
+                .iter()
+                .any(|tab| !tab.is_plugin() && tab.tool == tool)
+        {
             edit.removing = None;
             self.show(
                 self.t(

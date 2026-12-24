@@ -23,7 +23,7 @@ python plugin-sdk/plugin.py pack demo-hello --output unsigned
 
 - `check` 检查模板、载荷路径与限制、贡献项引用和版本，不运行插件。最终验收以宿主和发布审核为准。
 - `native` 工程自带 SDK 代码、Cargo.toml、Cargo.lock、src/main.rs；不用让别人安装宿主源码。改动 ID 后也要更新源码中传入的 ID；改版本时同步 plugin.json 和 Cargo.toml，再在工程中运行 `cargo check` 并提交更新的 Cargo.lock。
-- `smoke` 实际构建并在临时工作目录中发送四条基础 v1 请求（订阅时另发 hostContext），使用设置默认值，检查握手、ping、指定原生命令、退出响应及退出码。若命令名变更，相应替换 `--command`。这不是完整的宿主、沙箱或逐条超时仿真。**构建、测试和运行都只应针对可信工程**，构建脚本也能执行代码。
+- `smoke` 对普通原生命令实际构建并在临时工作目录中发送四条基础 v1 请求（订阅时另发 hostContext），使用设置默认值，检查握手、ping、指定原生命令、退出响应及退出码。若命令名变更，相应替换 `--command`。终端命令用下文的独立通道。这不是完整的宿主、沙箱或逐条超时仿真。**构建、测试和运行都只应针对可信工程**，构建脚本也能执行代码。
 - `pack` 以 `cargo build --locked --release --bins --target ...` 构建唯一的原生二进制，输出 `<id>-<version>-<target>.fdplug`。默认构建本机版本，可指定 `--target windows-x64`、`darwin-arm64` 或 `darwin-x64`；Apple Silicon 构建 Intel 版需先安装 `x86_64-apple-darwin` target。其他跨平台构建请在目标系统进行。非原生输出 `universal`。
 - 默认不签名。**自己构建的未签名原生包可在普通版「本地安装 → 开发者与信任」开启开发者模式后安装**。提交上架时提交插件源码，不要提交二进制、私钥、缓存或本地调试数据。正式发布由市场维护者审核、构建、签名，详见[插件发布指南](../plugin-store/README.md)。
 
@@ -69,6 +69,29 @@ python -B plugin-sdk/plugin.py pack sample-host --output target/sample-host
 ```
 
 保持插件运行，切换宿主语言及浅深主题，再执行同一命令。标题、设置与状态栏跟随语言；[原生回调](examples/host.rs)读取 `ctx.presentation`，用当前语言报告浅深色、强调色和分享状态。声明为可选能力时应处理缺失快照。只用宿主内的命令、设置等声明式入口，无须原生进程即可使用翻译及图标。完整字段及回退规则见[主题、语言和图标](../docs/本地插件.md#主题语言和图标)。
+
+## 通用终端后端
+
+```powershell
+python -B plugin-sdk/plugin.py init demo-console --kind native --terminal --id demo.console
+python -B plugin-sdk/plugin.py check demo-console
+python -B plugin-sdk/plugin.py smoke demo-console --command greet
+python -B plugin-sdk/plugin.py smoke demo-console --command console
+python -B plugin-sdk/plugin.py pack demo-console --output local-test
+```
+
+模板包含普通 RPC 进程和[独立交互控制台](examples/terminal.rs)，共用一个二进制。`greet` 测普通命令；`console` 测二进制握手和响应格式，发送调整尺寸与断开请求并检查进程退出，不向任意后端注入按键。在可信隔离环境中按上文方法安装、启用、启动插件，通过终端标签右键「打开插件终端」确认新建，再输入 `help`、`echo 你好`、`size`，调整窗口后重试 `size`，最后 `exit`。示例只实现内建命令，不运行系统 Shell，不需要第三方服务。
+
+原生清单必须把 `terminal.provider.v1` 列入 **requires** 而非 optional，并在 `contributes.commands` 中声明如 `{"id":"console","title":"Open plugin terminal","action":"terminal","confirm":true}`。不新增 permissions。每次确认只为该命令新建独立终端，插件不会因此获得其他终端的输入、输出、项目路径或凭据。子进程只处理自身会话，不能向普通 JSON-RPC 进程的标准输出发送终端帧。
+
+没有额外参数时走原有 RPC；子进程参数为 `--clim-terminal-v1 <command-id> <cols> <rows>`。先调用 [terminal::launch](src/terminal.rs)，校验命令后 `accept()` 一次，发送握手并获得可分别交给两个线程的读写端。每帧是 **1 字节 ASCII 标签 + 4 字节大端无符号载荷长度 + 至多 65536 字节载荷**，帧边界不保证与 UTF-8 字符或 ANSI 序列对齐。
+
+| 方向 | 标签与载荷 |
+|---|---|
+| 宿主 → 插件 | `I` 非空输入；`R` 列、行（两个非零 u16 大端）；`D` 空，断开；`T` 空，明确终止 |
+| 插件 → 宿主 | `H` 空，首帧；`O` 非空输出；`C` 单字节 0 只读 / 1 可输入（默认）；`X` i32 大端退出码，最后一帧 |
+
+独立终端提供者须自己检查实际输入权，不能仅依赖 `set_writable` 阻断已在途的输入。收到断开或干净 EOF 时释放本次连接并退出，不据此结束持久远程会话；只有明确终止或后端实际退出才报告结束。不要记录按键、正文或凭据。
 
 ## 插件菜单和确认
 

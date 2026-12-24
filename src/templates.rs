@@ -770,9 +770,9 @@ impl Workspace {
                 .scope
                 .tab()
                 .is_none_or(|id| id == tab.id && self.template_session() == Some(id))
-            && tab
-                .session()
-                .is_some_and(|s| !s.done() && !s.mode().contains(TermMode::ALT_SCREEN))
+            && tab.session().is_some_and(|s| {
+                !s.is_plugin() && !s.done() && !s.mode().contains(TermMode::ALT_SCREEN)
+            })
     }
 
     // Never silently fall back to the focused tab if the selected shell exits.
@@ -791,7 +791,7 @@ impl Workspace {
                 tab.tool.is_shell()
                     && tab
                         .session()
-                        .is_some_and(|s| !s.mode().contains(TermMode::ALT_SCREEN))
+                        .is_some_and(|s| !s.is_plugin() && !s.mode().contains(TermMode::ALT_SCREEN))
             });
         self.templates
             .entries(&self.prefs, Some(target))

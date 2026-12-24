@@ -9,6 +9,97 @@ use std::{
 };
 use zip::{ZipWriter, write::SimpleFileOptions};
 
+#[test]
+fn terminal_declarations_are_native_required_and_confirmed() -> Result<()> {
+    let mut m: Manifest = serde_json::from_value(serde_json::json!({
+        "id":"demo.terminal","name":"Console","type":"native","version":"1.0.0",
+        "target":"windows-x64","apiVersion":1,"entry":"bin/plugin.exe","files":{},
+        "permissions":[],"contributes":{"commands":[{"id":"open","title":"Console","action":"terminal"}]}
+    }))?;
+    assert!(m.contributes.validate(m.kind).is_err());
+    m.contributes.commands[0].confirm = true;
+    m.contributes.validate(m.kind)?;
+    assert!(m.contributes.validate(Kind::Declarative).is_err());
+    assert!(m.validate_declarations().is_err());
+    m.optional.push(super::capabilities::TERMINAL.into());
+    assert!(m.validate_declarations().is_err());
+    m.requires = std::mem::take(&mut m.optional);
+    m.validate_declarations()?;
+    m.compatible()?;
+    m.contributes.commands.clear();
+    assert!(m.validate_declarations().is_err());
+    Ok(())
+}
+
+#[test]
+#[ignore = "Set CLI_MANAGER_TERMINAL_FIXTURE to an SDK-generated demo.terminal --terminal package"]
+fn sdk_terminal_fixture_roundtrip() -> Result<()> {
+    use super::services::Effect;
+    use crate::terminal::{Session, Size};
+    use std::time::{Duration, Instant};
+    fn wait(predicate: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !predicate() {
+            assert!(Instant::now() < deadline, "terminal response timeout");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    let root = tempfile::tempdir()?;
+    let mut host = Host::load(Store::new(root.path(), None))?;
+    let id = "demo.terminal";
+    let path = std::env::var_os("CLI_MANAGER_TERMINAL_FIXTURE").expect("select SDK fixture");
+    host.apply(
+        Action::Trust(super::trust::Change::Developer(true)),
+        None,
+        true,
+    )?;
+    let preview = host.inspect(Path::new(&path))?;
+    assert_eq!(preview.id, id);
+    host.apply(Action::Install, Some(preview), true)?;
+    host.apply(Action::Enable(id.into()), None, true)?;
+    host.apply(Action::Start(id.into()), None, true)?;
+    let item = host.items().remove(0);
+    let mut cmd = item.shortcut(&item.manifest.contributes.commands[0], English);
+    assert!(host.execute(cmd.clone(), true).is_err());
+    cmd.confirmed = true;
+    assert!(host.execute(cmd.clone(), false).is_err());
+    let open = |host: &mut Host| -> Result<Session> {
+        let Effect::Terminal(stream) = host.execute(cmd.clone(), true)? else {
+            anyhow::bail!("terminal expected");
+        };
+        Ok(Session::attach_plugin(stream, 500)?.0)
+    };
+    let mut first = open(&mut host)?;
+    let second = open(&mut host)?;
+    assert!(first.is_plugin() && first.writable() && first.cwd.as_os_str().is_empty());
+    wait(|| first.text().contains("console>") && second.text().contains("console>"));
+    first.resize(Size {
+        cols: 112,
+        rows: 37,
+        ..Size::INITIAL
+    });
+    assert!(first.input("echo 你好\rsize\r".as_bytes().to_vec()));
+    wait(|| first.text().contains("112x37"));
+    assert!(first.text().matches("你好").count() >= 2);
+    assert!(!second.text().contains("你好"));
+    assert!(second.input(b"size\r".to_vec()));
+    wait(|| second.text().contains("96x28"));
+    host.apply(Action::Ping(id.into()), None, true)?;
+    first.terminate_plugin();
+    wait(|| first.done());
+    assert_eq!(first.code(), Some(0));
+    assert!(!first.input(b"x".to_vec()) && second.writable());
+    host.apply(
+        Action::Trust(super::trust::Change::Developer(false)),
+        None,
+        true,
+    )?;
+    wait(|| second.done());
+    assert!(!second.input(b"x".to_vec()));
+    assert!(host.execute(cmd, true).is_err());
+    Ok(())
+}
+
 impl Host {
     fn invoke(&mut self, shortcut: super::Shortcut, writable: bool) -> Result<String> {
         match self.execute(shortcut, writable)? {

@@ -118,6 +118,8 @@ impl Workspace {
         };
         let result = if tab.parked || !tab.live() || tab.session().is_none() {
             Err(Issue::Closed)
+        } else if tab.is_plugin() {
+            Err(Issue::Plugin)
         } else if tab.paste.busy {
             Err(Issue::Busy)
         } else {

@@ -30,6 +30,7 @@ pub(crate) enum Operation {
     Notify(String),
     Toggle(String),
     Native,
+    Terminal,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,6 +109,7 @@ impl Contributions {
                 Operation::Toggle(k) => k != AGENT_ACTIVITY && switches.contains(k),
                 Operation::Notify(text) => label(text, 360),
                 Operation::Native => kind == Kind::Native,
+                Operation::Terminal => kind == Kind::Native && c.confirm,
             };
             ensure!(valid, "无效的命令动作 / Invalid command action");
         }

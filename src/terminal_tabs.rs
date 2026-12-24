@@ -100,9 +100,30 @@ impl Render for TabDrag {
 }
 
 impl Workspace {
+    pub(crate) fn tab_tool_label<'a>(&'a self, tab: &'a Tab) -> &'a str {
+        if tab.is_plugin() {
+            &tab.shell_label
+        } else {
+            self.prefs.tool_label(tab.tool)
+        }
+    }
+
+    pub(crate) fn tab_icon(tab: &Tab, p: Theme) -> Div {
+        if tab.is_plugin() {
+            row()
+                .size(px(16.))
+                .flex_none()
+                .justify_center()
+                .child(icon("Puzzle", 15., p.sub))
+        } else {
+            crate::editor::tool_icon(tab.tool, p)
+        }
+    }
+
     pub(crate) fn tab_title(&self, tab: &Tab) -> String {
         tab.title
             .clone()
+            .or_else(|| tab.is_plugin().then(|| tab.shell_label.clone()))
             .or_else(|| self.prefs.project(tab.project).map(|p| p.name.clone()))
             .unwrap_or_else(|| self.prefs.tool_label(tab.tool).to_owned())
     }
@@ -234,8 +255,8 @@ impl Workspace {
                 el.hover(move |style| style.bg(rgb(hover)).border_color(rgb(mix(bg, fg, 40))))
             })
             .child(indicator)
-            .child(crate::editor::tool_icon(
-                tab.tool,
+            .child(Self::tab_icon(
+                tab,
                 Theme {
                     text: ink,
                     sub: ink,

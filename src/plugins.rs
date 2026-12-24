@@ -13,6 +13,7 @@ mod popup;
 mod presentation;
 mod registry;
 mod runtime;
+pub(crate) use runtime::terminal as terminal_stream;
 mod services;
 mod store;
 #[cfg(test)]

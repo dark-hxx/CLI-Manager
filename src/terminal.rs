@@ -13,7 +13,6 @@ use alacritty_terminal::{
 };
 use anyhow::{Result, ensure};
 use std::{
-    borrow::Cow,
     collections::HashMap,
     path::Path,
     sync::{
@@ -22,6 +21,8 @@ use std::{
     },
 };
 
+mod backend;
+use backend::Backend;
 mod edit;
 mod launcher;
 mod mouse;
@@ -98,17 +99,20 @@ pub fn indexed(n: usize) -> u32 {
 
 struct Signals {
     pulse: async_channel::Sender<()>,
-    sender: OnceLock<EventLoopSender>,
+    sender: OnceLock<Backend>,
     size: std::sync::Mutex<WindowSize>,
     exited: AtomicBool,
     exit_code: AtomicI64,
 }
 
 impl Signals {
+    fn input(&self, bytes: Vec<u8>) -> bool {
+        !bytes.is_empty()
+            && !self.exited.load(Ordering::Acquire)
+            && self.sender.get().is_some_and(|tx| tx.input(bytes))
+    }
     fn reply(&self, text: String) {
-        if let Some(tx) = self.sender.get() {
-            let _ = tx.send(Msg::Input(Cow::Owned(text.into_bytes())));
-        }
+        self.input(text.into_bytes());
     }
     fn wake(&self) {
         // 队列只合并“需要重绘”通知，字节流由 PTY 线程按序直接解析到网格中。
@@ -160,7 +164,6 @@ pub struct Session {
     pub(crate) cwd: std::path::PathBuf,
     pub term: Arc<FairMutex<Term<Bridge>>>,
     signals: Arc<Signals>,
-    tx: EventLoopSender,
     pub size: Size,
 }
 
@@ -360,6 +363,33 @@ impl Session {
         let pty = result?;
         #[cfg(windows)]
         let pty = windows_pty::WindowsPty::new(pty);
+        let (session, notices) = Self::grid(path, history);
+        let listener = Bridge(session.signals.clone());
+        let event_loop = EventLoop::new(
+            session.term.clone(),
+            listener,
+            pty,
+            options.drain_on_exit,
+            false,
+        )?;
+        let _ = session
+            .signals
+            .sender
+            .set(Backend::Local(event_loop.channel()));
+        let reader = event_loop.spawn();
+        let end = session.signals.clone();
+        // 不能在 GPUI 线程等待 ConPTY 关闭。
+        std::thread::spawn(move || {
+            let _ = reader.join();
+            drop(snapshot);
+            end.exited.store(true, Ordering::Release);
+            end.wake();
+        });
+        Ok((session, notices))
+    }
+
+    fn grid(path: &Path, history: usize) -> (Self, async_channel::Receiver<()>) {
+        let size = Size::INITIAL;
         let (pulse, notices) = async_channel::bounded(1);
         let signals = Arc::new(Signals {
             pulse,
@@ -379,20 +409,8 @@ impl Session {
             osc52: Osc52::Disabled,
             ..Default::default()
         };
-        let term = Arc::new(FairMutex::new(Term::new(config, &size, listener.clone())));
-        let event_loop = EventLoop::new(term.clone(), listener, pty, options.drain_on_exit, false)?;
-        let tx = event_loop.channel();
-        let _ = signals.sender.set(tx.clone());
-        let reader = event_loop.spawn();
-        let end = signals.clone();
-        // 处理正常子进程退出之外的管道断开；不能在 GPUI 线程等待 ConPTY 关闭。
-        std::thread::spawn(move || {
-            let _ = reader.join();
-            drop(snapshot);
-            end.exited.store(true, Ordering::Release);
-            end.wake();
-        });
-        Ok((
+        let term = Arc::new(FairMutex::new(Term::new(config, &size, listener)));
+        (
             Self {
                 edit: Default::default(),
                 pointer: Default::default(),
@@ -401,12 +419,11 @@ impl Session {
                 started: std::time::Instant::now(),
                 cwd: path.to_owned(),
                 term,
-                tx,
                 signals,
                 size,
             },
             notices,
-        ))
+        )
     }
 
     pub fn done(&self) -> bool {
@@ -420,13 +437,11 @@ impl Session {
     }
 
     pub(crate) fn release_key(&self, bytes: Vec<u8>) {
-        if !bytes.is_empty() && !self.done() {
-            let _ = self.tx.send(Msg::Input(bytes.into()));
-        }
+        self.signals.input(bytes);
     }
 
     pub fn input(&self, mut bytes: Vec<u8>) -> bool {
-        if self.done() || bytes.is_empty() {
+        if !self.writable() || bytes.is_empty() {
             return false;
         }
         {
@@ -437,7 +452,7 @@ impl Session {
                 term.scroll_display(Scroll::Bottom);
             }
         }
-        self.tx.send(Msg::Input(bytes.into())).is_ok()
+        self.signals.input(bytes)
     }
 
     pub fn resize(&mut self, size: Size) {
@@ -449,8 +464,10 @@ impl Session {
         if let Ok(mut metric) = self.signals.size.lock() {
             *metric = size.window();
         }
-        if !self.done() {
-            let _ = self.tx.send(Msg::Resize(size.window()));
+        if !self.done()
+            && let Some(tx) = self.signals.sender.get()
+        {
+            tx.resize(size);
         }
     }
 
@@ -541,7 +558,9 @@ fn find_in_grid<T: EventListener>(
 
 impl Drop for Session {
     fn drop(&mut self) {
-        let _ = self.tx.send(Msg::Shutdown);
+        if let Some(tx) = self.signals.sender.get() {
+            tx.close(false);
+        }
     }
 }
 
