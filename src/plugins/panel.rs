@@ -19,6 +19,7 @@ type SharedHost = Arc<Mutex<Host>>;
 #[derive(Default)]
 pub(crate) struct Panel {
     pub items: Vec<Item>,
+    pub trust: super::trust::LocalTrust,
     pub catalog: Option<super::catalog::Catalog>,
     pub status_scroll: gpui::ScrollHandle,
     pub preview: Option<Preview>,
@@ -246,6 +247,9 @@ impl Workspace {
         let cancel = network.then(|| Arc::new(AtomicBool::new(false)));
         let reveal = matches!(job, Job::Scan { reveal: true, .. });
         let success = match &job {
+            Job::Apply(Action::Trust(_)) => {
+                Some(self.t("本地信任设置已更新", "Local trust settings updated"))
+            }
             Job::Apply(Action::Rollback(_)) => Some(self.t(
                 "已回退，需重新启用",
                 "Rolled back. Enable the plugin to use it.",
@@ -350,8 +354,9 @@ impl Workspace {
                 }),
             };
             let items = service.items();
+            let trust = service.store.local.clone();
             drop(service);
-            Ok::<_, anyhow::Error>((host, items, result, message, catalog, picture))
+            Ok::<_, anyhow::Error>((host, items, trust, result, message, catalog, picture))
         });
         cx.spawn(async move |view, cx| {
             let response = request.await;
@@ -364,7 +369,19 @@ impl Workspace {
                 let current = !cancelled && ui.on_plugin_page() && epoch == ui.plugins.epoch;
                 ui.plugins.busy = false;
                 let result: Result<_> =
-                    response.and_then(|(host, items, result, message, catalog, picture)| {
+                    response.and_then(|(host, items, trust, result, message, catalog, picture)| {
+                        if ui.plugins.trust != trust {
+                            ui.plugins.trust = trust;
+                            if ui
+                                .plugins
+                                .catalog
+                                .as_ref()
+                                .is_some_and(|c| c.serial.is_none())
+                            {
+                                ui.plugins.catalog = None;
+                                ui.market.clear_media();
+                            }
+                        }
                         if current && let Some(m) = picture {
                             ui.market_show_picture(m, cx);
                         }

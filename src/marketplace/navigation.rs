@@ -1,9 +1,20 @@
 use super::*;
 
+const INSTALL: [(&str, &str, &str, &str); 3] = [
+    ("file", "Package", "安装插件包…", "Install package…"),
+    ("folder", FOLDER, "选择本地目录…", "Choose local folder…"),
+    (
+        "trust",
+        "ShieldAlert",
+        "开发者与信任…",
+        "Developer & trust…",
+    ),
+];
+
 impl Market {
     pub(super) fn move_menu(&mut self, menu: Menu, key: &str) {
         let count = if menu == Menu::Install {
-            2
+            INSTALL.len()
         } else {
             CATEGORIES.len()
         };
@@ -89,7 +100,7 @@ impl Workspace {
                 idle || self.plugins.transferring(),
                 cx,
                 move |ui, cx| {
-                    if ui.market.tab != tab || ui.market.detail.is_some() {
+                    if ui.market.tab != tab || ui.market.detail.is_some() || ui.market.trust_open {
                         ui.switch_plugin_tab(tab, cx);
                     }
                 },
@@ -116,7 +127,10 @@ impl Workspace {
                         |ui, _| ui.plugins.cancel_transfer(),
                     ))
                 });
-        } else if self.market.detail.is_none() && self.plugins.preview.is_none() {
+        } else if !self.market.trust_open
+            && self.market.detail.is_none()
+            && self.plugins.preview.is_none()
+        {
             actions = actions
                 .child(button(
                     p.icon_button("market-refresh", REFRESH).tooltip(
@@ -214,17 +228,21 @@ impl Workspace {
                 self.market.search_changed();
             }
             Menu::Install if index == 0 => self.plugin_import(cx),
-            Menu::Install => self.plugin_directory(cx),
+            Menu::Install if index == 1 => self.plugin_directory(cx),
+            Menu::Install => {
+                self.market.focused = false;
+                self.market.trust_open = true;
+                self.market.pending_trust = None;
+                self.market.detail_scroll = ScrollHandle::default();
+                self.plugins.error = None;
+            }
         }
     }
 
     fn market_dropdown(&self, menu: Menu, p: Theme, compact: bool, cx: &Context<Self>) -> Div {
         let install = menu == Menu::Install;
         let options = if install {
-            &[
-                ("file", "Package", "安装插件包…", "Install package…"),
-                ("folder", FOLDER, "选择本地目录…", "Choose local folder…"),
-            ][..]
+            &INSTALL[..]
         } else {
             &CATEGORIES[..]
         };

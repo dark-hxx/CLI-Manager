@@ -232,3 +232,37 @@ fn verify_publisher_output_with_desktop_loader() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn local_development_and_author_keys_never_authorize_market_downloads() -> Result<()> {
+    use crate::plugins::trust::Change;
+    let root = tempfile::tempdir()?;
+    let key = SigningKey::from_bytes(&[51; 32]);
+    let author = SigningKey::from_bytes(&[52; 32]);
+    let mut h = Host::load(Store::new(
+        root.path(),
+        Some(key.verifying_key().to_bytes()),
+    ))?;
+    h.apply(Action::Trust(Change::Developer(true)), None, true)?;
+    h.apply(
+        Action::Trust(Change::Add(author.verifying_key().to_bytes())),
+        None,
+        true,
+    )?;
+    let (index, package) = release(&author, true)?;
+    let file = root.path().join("local.fdplug");
+    fs::write(&file, &package)?;
+    assert!(h.inspect(&file).is_ok());
+    assert!(
+        h.sync_market(&|_, _, _| Ok(signed(&author, index.clone())), &|| true)
+            .is_err()
+    );
+    let catalog = h.sync_market(&|_, _, _| Ok(signed(&key, index.clone())), &|| true)?;
+    assert!(
+        h.download(&catalog.entries[0], &|_, _, _| Ok(package.clone()), &|| {
+            true
+        })
+        .is_err()
+    );
+    Ok(())
+}

@@ -20,7 +20,7 @@ $env:PLUGIN_DEMO_DIR = (Resolve-Path target/store-demo).Path
 cargo test --locked verify_publisher_output_with_desktop_loader -- --ignored
 ```
 
-当前示例只有声明式插件。若新增原生插件，必须在各平台分别构建 Windows 和 Mac 包并把完整产物汇入同一输入目录（`--target windows-x64`、`darwin-arm64`、`darwin-x64`）。签名前严格核对文件集、来源模板、静态载荷、结构、目标和文件摘要。演练签名只在内存生成一次性密钥，输出 `demo.pub`、`index.json` 和签名包。按[本地插件说明](../docs/本地插件.md)把 `demo.pub` 内容作为临时的编译时公钥，使用隔离数据目录验证本地安装。此步骤不联网发布，不能用作正式密钥管理。
+当前示例只有声明式插件。若新增原生插件，必须在各平台分别构建 Windows 和 Mac 包并把完整产物汇入同一输入目录（`--target windows-x64`、`darwin-arm64`、`darwin-x64`）。签名前严格核对文件集、来源模板、静态载荷、结构、目标和文件摘要。演练签名只在内存生成一次性密钥，输出 `demo.pub`、`index.json` 和签名包。按[本地插件说明](../docs/本地插件.md)在隔离数据目录把 `demo.pub` 内容添加到「开发者与信任」验证本地安装（不改变市场信任根）。此步骤不联网发布，不能用作正式密钥管理。
 
 ## 正式发布的前置条件（维护者手动配置）
 

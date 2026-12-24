@@ -355,5 +355,33 @@ fn signed_package_to_real_child_and_back_across_restarts() -> Result<()> {
         .context("uninstall running plugin")?;
     assert!(!binary.exists());
     assert!(open()?.items().is_empty());
+    // The ordinary build has no market key. Revocation must also stop a live child.
+    use super::trust::{Change, parse_key};
+    let public = key.verifying_key().to_bytes();
+    assert_eq!(parse_key(&STANDARD.encode(public))?, public);
+    assert!(parse_key("not a public key").is_err());
+    assert!(parse_key(&STANDARD.encode([0; 32])).is_err());
+    let add = Action::Trust(Change::Add(public));
+    assert!(host.apply(add.clone(), None, true).is_err());
+    let local = || Host::load(Store::new(dir, None));
+    let mut h = local()?;
+    h.apply(add.clone(), None, true)?;
+    assert!(h.apply(add.clone(), None, true).is_err());
+    let mut h = local()?;
+    let staged = h.inspect(&path)?;
+    h.apply(Action::Install, Some(staged), true)?;
+    h.apply(Action::Enable(id.into()), None, true)?;
+    h.apply(Action::Start(id.into()), None, true)?;
+    let item = h.items().remove(0);
+    let cmd = item.shortcut(&item.manifest.contributes.commands[0]);
+    h.apply(Action::Trust(Change::Remove(public)), None, true)?;
+    assert!(matches!(h.items()[0].status, Status::Blocked(_)));
+    assert!(h.invoke(cmd, true).is_err());
+    assert!(h.apply(Action::Ping(id.into()), None, true).is_err());
+    assert!(h.apply(Action::Start(id.into()), None, true).is_err());
+    let mut h = local()?;
+    h.apply(add, None, true)?;
+    assert_eq!(h.items()[0].status, Status::Disabled);
+    h.apply(Action::Uninstall(id.into()), None, true)?;
     Ok(())
 }

@@ -12,6 +12,7 @@ mod runtime;
 mod store;
 #[cfg(test)]
 mod tests;
+pub(crate) mod trust;
 
 pub(crate) use panel::Panel;
 
@@ -132,6 +133,7 @@ pub(crate) enum Status {
 
 #[derive(Debug, Clone)]
 pub(crate) struct Item {
+    pub origin: trust::Origin,
     pub manifest: Manifest,
     pub enabled: bool,
     pub status: Status,
@@ -144,6 +146,7 @@ pub(crate) struct Item {
 
 #[derive(Debug, Clone)]
 pub(crate) enum Action {
+    Trust(trust::Change),
     Refresh,
     Install,
     Enable(String),

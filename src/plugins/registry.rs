@@ -1,6 +1,9 @@
 //! The atomic registry replacement is the commit point. A version is immutable once
 //! installed. Only package directories are retired; storage/ is never part of an update.
-use super::{Manifest, package};
+use super::{
+    Manifest, package,
+    trust::{LocalTrust, Origin},
+};
 use crate::{extensions::local_drive_metadata, files::text_buffer::identity};
 use anyhow::{Context, Result, ensure};
 use semver::Version;
@@ -18,6 +21,8 @@ const MAX_REGISTRY: u64 = 8 * 1024 * 1024;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Record {
+    #[serde(default, skip_serializing_if = "Origin::legacy")]
+    pub origin: Origin,
     pub manifest: Manifest,
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -33,6 +38,13 @@ pub(super) struct Registry {
 }
 
 impl Record {
+    fn check_origin(&self, origin: Origin) -> Result<()> {
+        ensure!(
+            self.origin.matches(origin),
+            "签名来源变化，请先卸载旧版 / Signer changed; uninstall first"
+        );
+        Ok(())
+    }
     pub fn settings(&self) -> std::collections::BTreeMap<String, bool> {
         self.manifest
             .contributes
@@ -106,15 +118,10 @@ fn upgrade(old: &Manifest, new: &Manifest) -> Result<()> {
 }
 
 pub(crate) struct Preview {
+    pub origin: Origin,
     manifest: Manifest,
     staged: TempDir,
     pub source: String,
-}
-
-impl Preview {
-    pub(super) fn signed(&self) -> bool {
-        self.staged.path().join("signature.json").is_file()
-    }
 }
 
 impl std::ops::Deref for Preview {
@@ -126,10 +133,11 @@ impl std::ops::Deref for Preview {
 
 pub(super) struct Store {
     pub(super) root: PathBuf,
+    pub(super) local: LocalTrust,
     pub(super) trusted: Option<[u8; 32]>,
 }
 
-fn present(path: &Path) -> Result<bool> {
+pub(super) fn present(path: &Path) -> Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -137,7 +145,7 @@ fn present(path: &Path) -> Result<bool> {
     }
 }
 
-fn directory(path: &Path) -> Result<()> {
+pub(super) fn directory(path: &Path) -> Result<()> {
     ensure!(
         local_drive_metadata(path).is_some_and(|m| m.is_dir()),
         "插件目录不可用或包含链接 / Unsafe plugin directory"
@@ -209,6 +217,7 @@ impl Store {
         Self {
             root: data.join("plugins"),
             trusted,
+            local: LocalTrust::default(),
         }
     }
 
@@ -255,7 +264,7 @@ impl Store {
         Ok(registry)
     }
 
-    fn commit(&self, current: &mut Registry, next: Registry) -> Result<()> {
+    pub(super) fn commit(&self, current: &mut Registry, next: Registry) -> Result<()> {
         next.validate()?;
         let bytes = serde_json::to_vec_pretty(&next)?;
         ensure!(bytes.len() as u64 <= MAX_REGISTRY, "插件注册表过大");
@@ -273,25 +282,66 @@ impl Store {
         Ok(())
     }
 
-    pub fn checked(&self, m: &Manifest) -> Result<PathBuf> {
+    fn trust(&self) -> package::Trust<'_> {
+        package::Trust {
+            official: self.trusted.as_ref(),
+            local: Some(&self.local),
+        }
+    }
+
+    pub fn checked(&self, m: &Manifest, origin: Origin) -> Result<PathBuf> {
+        self.local.allow(origin)?;
+        self.trust_current()?;
+        self.check_files(m, origin, self.trust())
+    }
+
+    fn check_files(
+        &self,
+        m: &Manifest,
+        origin: Origin,
+        trust: package::Trust<'_>,
+    ) -> Result<PathBuf> {
         package::validate(m)?;
         let dir = self.version(m);
+        let (verified, actual) = package::verify(&dir, trust)?;
         ensure!(
-            package::verify(&dir, self.trusted.as_ref())? == *m,
+            verified == *m && origin.matches(actual),
             "插件与注册表不符 / Plugin manifest changed"
         );
         Ok(dir.join(&m.entry))
     }
 
     pub fn inspect(&self, current: &Registry, path: &Path) -> Result<Preview> {
+        self.inspect_with(current, path, self.trust())
+    }
+
+    pub(super) fn inspect_official(&self, path: &Path) -> Result<Preview> {
+        self.inspect_with(
+            &Registry::default(),
+            path,
+            package::Trust {
+                official: self.trusted.as_ref(),
+                local: None,
+            },
+        )
+    }
+
+    fn inspect_with(
+        &self,
+        current: &Registry,
+        path: &Path,
+        trust: package::Trust<'_>,
+    ) -> Result<Preview> {
         let staged = tempfile::Builder::new()
             .prefix("install-")
             .tempdir_in(self.subdir("staging")?)?;
-        let manifest = package::unpack(path, staged.path(), self.trusted.as_ref())?;
+        let (manifest, origin) = package::unpack(path, staged.path(), trust)?;
         if let Ok(old) = current.find(&manifest.id) {
             upgrade(&old.manifest, &manifest)?;
+            old.check_origin(origin)?;
         }
         Ok(Preview {
+            origin,
             manifest,
             staged,
             source: path.display().to_string(),
@@ -300,14 +350,20 @@ impl Store {
 
     pub fn install(&self, current: &mut Registry, preview: Preview) -> Result<()> {
         let Preview {
-            manifest, staged, ..
+            origin,
+            manifest,
+            staged,
+            ..
         } = preview;
+        self.trust_current()?;
+        let (verified, actual) = package::verify(staged.path(), self.trust())?;
         ensure!(
-            package::verify(staged.path(), self.trusted.as_ref())? == manifest,
+            verified == manifest && origin == actual,
             "预览后插件内容已变化 / Staged package changed"
         );
         let mut next = current.clone();
         let mut record = Record {
+            origin,
             manifest,
             enabled: false,
             values: Default::default(),
@@ -321,6 +377,7 @@ impl Store {
         {
             let old = next.records.remove(index);
             upgrade(&old.manifest, &record.manifest)?;
+            old.check_origin(origin)?;
             record.values = old.values;
             record.values.retain(|k, _| {
                 record
@@ -340,7 +397,7 @@ impl Store {
         // orphan. Reuse it only if the freshly selected package verifies identically.
         let orphan = present(&destination)?;
         if orphan {
-            self.checked(&record.manifest)?;
+            self.checked(&record.manifest, record.origin)?;
         } else {
             fs::rename(staged.path(), &destination)?;
         }
@@ -354,7 +411,7 @@ impl Store {
             return Err(error);
         }
         if let Some(old) = retired {
-            self.retire(&old)
+            self.retire(&old, origin)
                 .context("升级完成，旧版本未能清理 / Updated; previous files retained")?;
         }
         Ok(())
@@ -368,7 +425,7 @@ impl Store {
             .find(|r| r.manifest.id == id)
             .context("插件未安装")?;
         if enabled {
-            self.checked(&record.manifest)?;
+            self.checked(&record.manifest, record.origin)?;
         }
         record.enabled = enabled;
         self.commit(current, next)
@@ -406,7 +463,8 @@ impl Store {
             .previous
             .take()
             .context("无可回退版本 / No previous version")?;
-        self.checked(&previous)?;
+        self.checked(&previous, record.origin)?;
+        let origin = record.origin;
         let retired = std::mem::replace(&mut record.manifest, previous);
         record.enabled = false;
         record.values.retain(|k, _| {
@@ -418,11 +476,11 @@ impl Store {
                 .any(|s| &s.key == k)
         });
         self.commit(current, next)?;
-        self.retire(&retired)
+        self.retire(&retired, origin)
             .context("回退完成，未删除无法核验的文件 / Rolled back; unverified files retained")
     }
 
-    fn retire(&self, m: &Manifest) -> Result<()> {
+    fn retire(&self, m: &Manifest, origin: Origin) -> Result<()> {
         let dir = self.version(m);
         if !present(&dir)? {
             return Ok(());
@@ -434,7 +492,22 @@ impl Store {
             .tempdir_in(self.subdir("staging")?)?;
         let staged = retired.path().join("package");
         after_exit(|| {
-            self.checked(m)?;
+            // For removal only, verify against the original pin even after revocation.
+            let local = LocalTrust {
+                developer: origin == Origin::Developer,
+                keys: match origin {
+                    Origin::User(k) => vec![k],
+                    _ => vec![],
+                },
+            };
+            self.check_files(
+                m,
+                origin,
+                package::Trust {
+                    official: self.trusted.as_ref(),
+                    local: Some(&local),
+                },
+            )?;
             fs::rename(&dir, &staged).context("无法移入卸载暂存区 / Could not stage removal")
         })?;
         after_exit(|| {
@@ -459,7 +532,7 @@ impl Store {
         self.commit(current, next)?;
         let mut warning = None;
         for version in std::iter::once(removed.manifest).chain(removed.previous) {
-            if let Err(e) = self.retire(&version) {
+            if let Err(e) = self.retire(&version, removed.origin) {
                 warning = Some(e);
             }
         }

@@ -42,6 +42,29 @@ use serde_json::json;
 use std::io::Write;
 use zip::{ZipWriter, write::SimpleFileOptions};
 
+fn unpack(path: &Path, dir: &Path, official: Option<&Key>) -> Result<Manifest> {
+    super::unpack(
+        path,
+        dir,
+        Trust {
+            official,
+            local: None,
+        },
+    )
+    .map(|v| v.0)
+}
+
+fn verify(dir: &Path, official: Option<&Key>) -> Result<Manifest> {
+    super::verify(
+        dir,
+        Trust {
+            official,
+            local: None,
+        },
+    )
+    .map(|v| v.0)
+}
+
 fn manifest(kind: Kind, entry: &str, bytes: &[u8]) -> Manifest {
     Manifest {
         id: "sample.metrics".into(),
@@ -308,5 +331,91 @@ fn native_needs_trusted_raw_manifest_and_intact_platform_executable() -> Result<
         &[(MANIFEST, &bad), (entry, fake), (SIGNATURE, &proof)],
     )?;
     attempt(Some(&public))?;
+    Ok(())
+}
+
+#[test]
+fn developer_mode_accepts_only_missing_signatures_and_pins_installed_origins() -> Result<()> {
+    use crate::plugins::{Action, Status, host::Host, registry::Store, trust::Change};
+    #[cfg(windows)]
+    let (entry, bytes) = (
+        "bin/test.exe",
+        fs::read(
+            Path::new(&std::env::var_os("SystemRoot").context("SystemRoot")?)
+                .join("System32/where.exe"),
+        )?,
+    );
+    #[cfg(target_os = "macos")]
+    let (entry, bytes) = ("bin/test", fs::read("/usr/bin/true")?);
+    let mut m = manifest(Kind::Native, entry, &bytes);
+    let id = m.id.clone();
+    let raw = serde_json::to_vec(&m)?;
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("example.fdplug");
+    let open = || Host::load(Store::new(root.path(), None));
+    let mut h = open()?;
+    let dev = |on| Action::Trust(Change::Developer(on));
+    archive(&path, &[(MANIFEST, &raw), (entry, &bytes)])?;
+    assert!(h.inspect(&path).is_err());
+    assert!(h.apply(dev(true), None, false).is_err());
+    assert!(h.scan(root.path())?.entries.is_empty());
+    h.apply(dev(true), None, true)?;
+    let mut h = open()?;
+    let catalog = h.scan(root.path())?;
+    let staged = h.inspect_candidate(&catalog.entries[0])?;
+    assert_eq!(staged.origin, Origin::Developer);
+    h.apply(dev(false), None, true)?;
+    assert!(h.apply(Action::Install, Some(staged), true).is_err());
+    h.apply(dev(true), None, true)?;
+    let staged = h.inspect(&path)?;
+    h.apply(Action::Install, Some(staged), true)?;
+    h.apply(Action::Enable(id.clone()), None, true)?;
+    m.version = "1.1.0".into();
+    let update = serde_json::to_vec(&m)?;
+    archive(&path, &[(MANIFEST, &update), (entry, &bytes)])?;
+    let staged = h.inspect(&path)?;
+    h.apply(Action::Install, Some(staged), true)?;
+    h.apply(Action::Enable(id.clone()), None, true)?;
+    h.apply(dev(false), None, true)?;
+    let mut h = open()?;
+    assert!(matches!(h.items()[0].status, Status::Blocked(_)));
+    assert!(h.apply(Action::Enable(id.clone()), None, true).is_err());
+    assert!(h.apply(Action::Rollback(id.clone()), None, true).is_err());
+    h.apply(dev(true), None, true)?;
+    assert_eq!(h.items()[0].status, Status::Disabled);
+    h.apply(Action::Rollback(id.clone()), None, true)?;
+    h.apply(Action::Uninstall(id.clone()), None, true)?;
+    let key = SigningKey::from_bytes(&[43; 32]);
+    let public = key.verifying_key().to_bytes();
+    let proof =
+        serde_json::to_vec(&json!({"signature":STANDARD.encode(key.sign(&raw).to_bytes())}))?;
+    archive(
+        &path,
+        &[(MANIFEST, &raw), (entry, &bytes), (SIGNATURE, &proof)],
+    )?;
+    assert!(h.inspect(&path).is_err());
+    h.apply(Action::Trust(Change::Add(public)), None, true)?;
+    let staged = h.inspect(&path)?;
+    assert_eq!(staged.origin, Origin::User(public));
+    h.apply(Action::Install, Some(staged), true)?;
+    archive(
+        &path,
+        &[(MANIFEST, &update), (entry, &bytes), (SIGNATURE, &proof)],
+    )?;
+    assert!(h.inspect(&path).is_err());
+    archive(&path, &[(MANIFEST, &update), (entry, &bytes)])?;
+    assert!(h.inspect(&path).is_err());
+    let file = root
+        .path()
+        .join("plugins/installed")
+        .join(&id)
+        .join("1.0.0/signature.json");
+    fs::remove_file(&file)?;
+    assert!(h.apply(Action::Enable(id.clone()), None, true).is_err());
+    fs::write(file, &proof)?;
+    h.apply(Action::Enable(id.clone()), None, true)?;
+    h.apply(Action::Trust(Change::Remove(public)), None, true)?;
+    h.apply(Action::Uninstall(id.clone()), None, true)?;
+    assert!(!root.path().join("plugins/installed").join(&id).exists());
     Ok(())
 }

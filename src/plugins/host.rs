@@ -8,7 +8,7 @@ use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::{collections::HashMap, path::Path};
 
-// Only a key pinned by the host build is trusted. Never read a key from the
+// Only the host build can pin the official market key. Never read a key from the
 // plugin, its registry, the caller's runtime environment or a project directory.
 fn trusted_key() -> Result<Option<[u8; 32]>> {
     let Some(value) = super::STORE_KEY.filter(|s| !s.trim().is_empty()) else {
@@ -38,7 +38,8 @@ impl Host {
     pub fn open() -> Result<Self> {
         Self::load(Store::new(&crate::model::data_dir()?, trusted_key()?))
     }
-    pub fn load(store: Store) -> Result<Self> {
+    pub fn load(mut store: Store) -> Result<Self> {
+        store.local = store.load_trust()?;
         Ok(Self {
             registry: store.load()?,
             policy: store.read_policy(),
@@ -58,6 +59,18 @@ impl Host {
                 .find(id)
                 .is_ok_and(|r| self.policy.allow(&r.manifest).is_ok())
         });
+        self.sampler = None;
+        self.usage.clear();
+    }
+
+    fn enforce_trust(&mut self) {
+        let allowed = |id: &str| {
+            self.registry
+                .find(id)
+                .is_ok_and(|r| r.enabled && self.store.local.allow(r.origin).is_ok())
+        };
+        self.running.retain(|id, _| allowed(id));
+        self.failures.retain(|id, _| allowed(id));
         self.sampler = None;
         self.usage.clear();
     }
@@ -138,7 +151,12 @@ impl Host {
             .iter()
             .map(|record| {
                 let id = &record.manifest.id;
-                let status = if let Err(e) = self.policy.allow(&record.manifest) {
+                let status = if let Err(e) = self
+                    .store
+                    .local
+                    .allow(record.origin)
+                    .and_then(|_| self.policy.allow(&record.manifest))
+                {
                     Status::Blocked(e.to_string())
                 } else if let Some(process) = self.running.get(id) {
                     Status::Running(process.pid())
@@ -150,6 +168,7 @@ impl Host {
                     Status::Disabled
                 };
                 Item {
+                    origin: record.origin,
                     manifest: record.manifest.clone(),
                     enabled: record.enabled,
                     values: record.settings(),
@@ -217,7 +236,7 @@ impl Host {
         let m = &record.manifest;
         self.policy.allow(m)?;
         let storage = self.store.storage(id)?;
-        let executable = self.store.checked(m)?;
+        let executable = self.store.checked(m, record.origin)?;
         let started = std::time::Instant::now();
         let process = Process::start(&executable, &storage, id, &m.version)?;
         self.startup
@@ -239,6 +258,8 @@ impl Host {
                 && (record.manifest.kind != Kind::Native || self.running.contains_key(id)),
             "插件不可用 / Plugin unavailable"
         );
+        self.store.local.allow(record.origin)?;
+        self.store.trust_current()?;
         self.policy.allow(&record.manifest)?;
         let command = record
             .manifest
@@ -295,7 +316,16 @@ impl Host {
         );
         self.poll();
         match action {
+            Action::Trust(change) => {
+                let result = self.store.change_trust(change, &mut self.registry);
+                self.enforce_trust();
+                result?;
+            }
             Action::Refresh => {
+                let trust = self.store.load_trust();
+                self.store.local = trust.as_ref().cloned().unwrap_or_default();
+                self.enforce_trust();
+                trust?;
                 let registry = self.store.load()?;
                 // An external registry change must not silently retarget a running plugin.
                 for id in self.running.keys() {
@@ -339,6 +369,8 @@ impl Host {
                 return self.apply(Action::Start(id), None, writable);
             }
             Action::Configure(id, key, value) => {
+                self.store.local.allow(self.registry.find(&id)?.origin)?;
+                self.store.trust_current()?;
                 self.policy.allow(&self.registry.find(&id)?.manifest)?;
                 self.store.configure(&mut self.registry, &id, &key, value)?
             }

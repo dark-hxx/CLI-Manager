@@ -6,7 +6,10 @@ mod executable;
 #[cfg(test)]
 mod tests;
 
-use super::{Kind, Manifest};
+use super::{
+    Kind, Manifest,
+    trust::{Key, LocalTrust, Origin},
+};
 use crate::{extensions::local_drive_metadata, files::text_buffer::identity};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -235,22 +238,40 @@ struct Proof {
     signature: String,
 }
 
-fn check_signature(dir: &Path, raw: &[u8], trusted: Option<&[u8; 32]>) -> Result<bool> {
+#[derive(Clone, Copy)]
+pub(super) struct Trust<'a> {
+    pub official: Option<&'a Key>,
+    pub local: Option<&'a LocalTrust>,
+}
+
+fn check_signature(dir: &Path, raw: &[u8], kind: Kind, trust: Trust<'_>) -> Result<Origin> {
     let path = dir.join(SIGNATURE);
     if let Err(error) = fs::symlink_metadata(&path) {
-        if error.kind() == std::io::ErrorKind::NotFound {
-            return Ok(false);
+        if error.kind() != std::io::ErrorKind::NotFound {
+            return Err(error.into());
         }
-        return Err(error.into());
+        if kind != Kind::Native {
+            return Ok(Origin::UnsignedData);
+        }
+        ensure!(
+            trust.local.is_some_and(|l| l.developer),
+            "未签名原生插件仅限本地开发，请在「本地安装 → 开发者与信任」中设置 / Unsigned native plugin: see Local install → Developer & trust"
+        );
+        return Ok(Origin::Developer);
     }
-    let key = VerifyingKey::from_bytes(trusted.context(
-        "此构建未配置插件签名公钥，无法安装签名包 / This build has no trusted plugin signing key",
-    )?)?;
-    let proof: Proof = serde_json::from_slice(&read_limited(open(&path)?, 4096)?)?;
+    let proof: Proof = serde_json::from_slice(&read_limited(open(&path)?, 4096)?)
+        .context("签名格式无效 / Invalid signature format")?;
     let signature = Signature::from_slice(&STANDARD.decode(proof.signature)?)?;
-    key.verify_strict(raw, &signature)
-        .context("插件签名校验失败")?;
-    Ok(true)
+    let valid = |bytes: &Key| {
+        VerifyingKey::from_bytes(bytes).is_ok_and(|key| key.verify_strict(raw, &signature).is_ok())
+    };
+    if trust.official.is_some_and(valid) {
+        return Ok(Origin::Official);
+    }
+    if let Some(key) = trust.local.and_then(|l| l.keys.iter().find(|k| valid(k))) {
+        return Ok(Origin::User(*key));
+    }
+    anyhow::bail!("签名无效或公钥不受信任 / Invalid signature or untrusted key")
 }
 
 fn inspect_tree(
@@ -291,19 +312,16 @@ fn inspect_tree(
     Ok(())
 }
 
-pub(super) fn verify(dir: &Path, trusted: Option<&[u8; 32]>) -> Result<Manifest> {
+pub(super) fn verify(dir: &Path, trusted: Trust<'_>) -> Result<(Manifest, Origin)> {
     verify_inner(dir, trusted, false)
 }
 
-fn verify_inner(dir: &Path, trusted: Option<&[u8; 32]>, installing: bool) -> Result<Manifest> {
+fn verify_inner(dir: &Path, trusted: Trust<'_>, installing: bool) -> Result<(Manifest, Origin)> {
     let raw = read_limited(open(&dir.join(MANIFEST))?, 256 * 1024)?;
     let manifest: Manifest = serde_json::from_slice(&raw).context("插件清单格式错误")?;
     validate(&manifest)?;
-    let signed = check_signature(dir, &raw, trusted)?;
-    ensure!(
-        signed || !matches!(manifest.kind, Kind::Native),
-        "原生插件需要可信签名"
-    );
+    let origin = check_signature(dir, &raw, manifest.kind, trusted)?;
+    let signed = matches!(origin, Origin::Official | Origin::User(_));
     let mut paths = expected(&manifest, signed)?;
     inspect_tree(dir, "", &mut paths, &manifest)?;
     ensure!(paths.is_empty(), "插件文件缺失");
@@ -337,5 +355,5 @@ fn verify_inner(dir: &Path, trusted: Option<&[u8; 32]>, installing: bool) -> Res
             }
         }
     }
-    Ok(manifest)
+    Ok((manifest, origin))
 }

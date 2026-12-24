@@ -55,9 +55,15 @@ impl Workspace {
             )
         };
         let available = !self.plugins.busy;
+        let unsigned = m.origin == crate::plugins::trust::Origin::Developer;
+        let label = if unsigned {
+            self.t("仍然安装", "Install anyway")
+        } else {
+            label
+        };
         let risk = self.t(
-            "签名已验证。原生插件运行时不受沙箱隔离，拥有当前用户的系统权限。请仅安装来自可信来源的插件。",
-            "Signature verified. Native plugins run outside a sandbox with your user privileges. Install only from trusted sources.",
+            "原生插件运行时不受沙箱隔离，拥有当前用户的系统权限。请仅安装来自可信来源的插件。",
+            "Native plugins run outside a sandbox with your user privileges. Install only from trusted sources.",
         );
         let detail = format!(
             "{}  ·  {}  ·  {}  ·  API {}",
@@ -111,6 +117,11 @@ impl Workspace {
                     .child(text(version, 12., p.sub)),
             )
             .child(text(detail, 12., p.sub))
+            .child(text(
+                self.plugin_origin(m.origin),
+                12.,
+                if unsigned { p.red } else { p.sub },
+            ))
             .child(
                 text(
                     format!("{}: {}", self.t("来源", "Source"), m.source),
@@ -135,7 +146,12 @@ impl Workspace {
                 d.child(text(&m.description, 12., p.sub).line_clamp(3))
             })
             .when(m.kind == Kind::Native, |d| {
-                d.child(notice(p, "ShieldAlert", p.accent, risk))
+                d.child(notice(
+                    p,
+                    "ShieldAlert",
+                    if unsigned { p.red } else { p.accent },
+                    risk,
+                ))
             })
             .when(m.kind != Kind::Native, |d| {
                 d.child(notice(
@@ -308,6 +324,7 @@ impl Workspace {
                     p.muted,
                 ))
             })
+            .child(text(self.plugin_origin(item.origin), 12., p.sub))
             .when(enabled && !removing && !blocked, |d| {
                 d.children(m.contributes.settings.iter().map(|setting| {
                     let key = setting.key.clone();
