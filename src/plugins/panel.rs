@@ -470,7 +470,11 @@ impl Workspace {
                 let Ok((visible, state, presentation)) = view.read_with(cx, |ui, _| {
                     let subscribed = ui.plugins.items.iter().any(|it| {
                         matches!(it.status, Status::Running(_))
-                            && it.values.get(super::contributions::AGENT_ACTIVITY) == Some(&true)
+                            && it
+                                .values
+                                .get(super::contributions::AGENT_ACTIVITY)
+                                .and_then(serde_json::Value::as_bool)
+                                == Some(true)
                     });
                     let state = if subscribed {
                         agent_state(

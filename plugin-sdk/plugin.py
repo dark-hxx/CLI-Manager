@@ -53,13 +53,20 @@ def init(root, name, kind, with_host=False):
         (root / "sdk/Cargo.toml").write_text("[package]" + package, encoding="utf8")
         if with_host:
             manifest["contributes"]["commands"].append({"id":"review","title":"Review context","action":"native","confirm": True})
-            manifest.update(requires=["ui.menu.v1", "ui.confirm.v1", "host.context.v1", "ui.presentation.v1", "ui.icons.v1", "ui.locales.v1"],
+            manifest["contributes"]["settings"].extend([
+                {"key":"detail", "title":"Detail", "group":"Display", "description":"Include the platform",
+                 "default":"full", "options":[{"value":"full","title":"Full"},{"value":"brief","title":"Brief"}]},
+                {"key":"scale", "title":"Scale", "default":100,"min":50,"max":200,"step":10}
+            ])
+            manifest.update(requires=["settings.form.v1","ui.menu.v1", "ui.confirm.v1", "host.context.v1", "ui.presentation.v1", "ui.icons.v1", "ui.locales.v1"],
                             optional=["agent.activity.v1"], permissions=["agent.activity"],
                             meta={"icon": "activity"})
             (root / "locales").mkdir()
             translations = {
                 "zh-CN": {"name": "宿主信息", "command.review":"确认后查看", "description": "查看当前主题与授权状态", "command.greet": "查看宿主信息",
-                          "status.text": "宿主信息", "setting.compact": "精简信息"},
+                          "settingGroup.detail":"显示", "settingDesc.detail":"是否显示系统平台",
+                          "setting.detail":"信息量","option.detail.full":"完整","option.detail.brief":"简略",
+                          "setting.scale":"缩放比例","status.text": "宿主信息", "setting.compact": "精简信息"},
                 "en-US": {"name": "Host info", "command.review":"Review with confirmation", "description": "Inspect the current theme and permissions",
                           "command.greet": "Show host info", "status.text": "Host info", "setting.compact": "Compact info"}
             }

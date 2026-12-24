@@ -352,7 +352,9 @@ impl Host {
                 .localized(lang, &format!("notify.{}", command.id), text)
                 .to_owned(),
             Operation::Toggle(k) => {
-                let value = !settings[k];
+                let value = !settings[k]
+                    .as_bool()
+                    .context("Expected a boolean setting")?;
                 let title = record
                     .manifest
                     .localized(lang, &format!("command.{}", command.id), &command.title)
@@ -387,6 +389,14 @@ impl Host {
         };
         self.note(id, "命令完成 / Command completed");
         Ok(format!("[{name}] {text}"))
+    }
+
+    fn check_settings(&self, id: &str) -> Result<()> {
+        let record = self.registry.find(id)?;
+        self.store.local.allow(record.origin)?;
+        self.store.trust_current()?;
+        self.policy.allow(&record.manifest)?;
+        record.manifest.compatible()
     }
 
     pub fn apply(
@@ -453,11 +463,16 @@ impl Host {
                 self.stop(&id)?;
                 return self.apply(Action::Start(id), None, writable);
             }
+            Action::SetField(id, key, value) => {
+                self.check_settings(&id)?;
+                self.store.set_field(&mut self.registry, &id, &key, value)?;
+            }
+            Action::ResetFields(id) => {
+                self.check_settings(&id)?;
+                self.store.reset_fields(&mut self.registry, &id)?;
+            }
             Action::Configure(id, key, value) => {
-                self.store.local.allow(self.registry.find(&id)?.origin)?;
-                self.store.trust_current()?;
-                self.policy.allow(&self.registry.find(&id)?.manifest)?;
-                self.registry.find(&id)?.manifest.compatible()?;
+                self.check_settings(&id)?;
                 self.store.configure(&mut self.registry, &id, &key, value)?;
                 if key == super::AGENT_ACTIVITY {
                     let m = &self.registry.find(&id)?.manifest;

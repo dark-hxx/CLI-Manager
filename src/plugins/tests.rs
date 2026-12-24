@@ -223,7 +223,7 @@ fn rollback_rechecks_retained_files_preserves_settings_and_requires_enable() -> 
     host.apply(rollback.clone(), None, true)?;
     let item = host.items().remove(0);
     assert_eq!(item.manifest.version, "1.0.0");
-    assert!(item.values["active"] && !item.enabled && item.previous.is_none());
+    assert!(item.values["active"] == true && !item.enabled && item.previous.is_none());
     assert!(host.apply(rollback, None, true).is_err());
     Ok(())
 }
@@ -415,9 +415,9 @@ fn activity_requires_an_explicit_native_setting_no_toggle_or_default_grant() -> 
     }))?;
     assert!(c.validate(Kind::Declarative).is_err());
     c.validate(Kind::Native)?;
-    c.settings[0].default = true;
+    c.settings[0].default = true.into();
     assert!(c.validate(Kind::Native).is_err());
-    c.settings[0].default = false;
+    c.settings[0].default = false.into();
     c.commands.push(serde_json::from_value(serde_json::json!({
         "id":"toggle","title":"Toggle","action":{"toggle":"host.agentActivity"}
     }))?);
@@ -550,6 +550,17 @@ fn sdk_context_fixture_roundtrip() -> Result<()> {
     assert!(host.invoke(cmd.clone(), true)?.contains("Waiting"));
     host.apply(grant(false), None, true)?;
     assert!(host.invoke(cmd.clone(), true)?.contains("not shared"));
+    let field = |k: &str, v| Action::SetField(id.into(), k.into(), v);
+    assert!(host.apply(field("scale", 103.into()), None, true).is_err());
+    host.apply(field("scale", 120.into()), None, true)?;
+    host.apply(field("detail", "brief".into()), None, true)?;
+    let detail = host.invoke(cmd.clone(), true)?;
+    assert!(
+        detail.contains("120%") && !detail.contains(super::package::target()),
+        "{detail}"
+    );
+    host.apply(Action::ResetFields(id.into()), None, true)?;
+    assert!(host.invoke(cmd.clone(), true)?.contains("100%"));
     ui.lang = Chinese;
     ui.theme = crate::style::Theme::new(true);
     ui.theme.accent = 0x1a9be1;

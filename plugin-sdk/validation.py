@@ -96,12 +96,38 @@ def contributions(data, kind):
         keys.add(key)
 
     keys, ids, locations = set(), set(), set()
+    switches = set()
     for item in settings:
-        fields(item, "key title default")
-        register(item["key"], keys)
-        if item["key"] == "host.agentActivity":
-            require(kind == "native" and item["default"] is False, "activity is opt-in and native only")
-        require(label(item["title"], 144) and type(item["default"]) is bool, "invalid setting")
+        fields(item, "key title default", "description group options min max step")
+        name, value = item["key"], item["default"]
+        register(name, keys)
+        require(label(item["title"], 144), "invalid setting title")
+        for field, maximum in (("group", 96), ("description", 360)):
+            require(item.get(field, "") == "" or label(item[field], maximum), "invalid setting " + field)
+        if name == "host.agentActivity":
+            require(kind == "native" and value is False and not item.get("description") and not item.get("group"),
+                    "activity is opt-in and native only")
+        options = item.get("options", [])
+        require(isinstance(options, list), "invalid options")
+        if type(value) is int:
+            lo, hi, step = item.get("min"), item.get("max"), item.get("step", 1)
+            require(kind == "native" and not options and all(type(n) is int for n in (lo, hi, step))
+                    and -1_000_000 <= lo < hi <= 1_000_000 and lo <= value <= hi and step > 0
+                    and (hi - lo) % step == 0 and (value - lo) % step == 0, "invalid integer range")
+        else:
+            require(not {"min", "max", "step"}.intersection(item), "range requires integer default")
+            if type(value) is bool:
+                require(not options, "boolean setting cannot declare options")
+                switches.add(name)
+            else:
+                require(kind == "native" and isinstance(value, str) and 2 <= len(options) <= 16,
+                        "invalid enum default or option count")
+                seen = set()
+                for option in options:
+                    fields(option, "value title")
+                    register(option["value"], seen)
+                    require("." not in option["value"] and label(option["title"], 120), "invalid option")
+                require(value in seen, "enum default not among options")
     for item in commands:
         fields(item, "id title action", "confirm")
         require(type(item.get("confirm", False)) is bool, "invalid command confirmation")
@@ -113,7 +139,7 @@ def contributions(data, kind):
         else:
             require(isinstance(op, dict) and len(op) == 1
                     and (label(op.get("notify"), 360)
-                         or (isinstance(op.get("toggle"), str) and op["toggle"] in keys and op["toggle"] != "host.agentActivity")), "invalid action")
+                         or (isinstance(op.get("toggle"), str) and op["toggle"] in switches and op["toggle"] != "host.agentActivity")), "invalid action")
     for item in menus:
         fields(item, "location command")
         pair = item["location"], item["command"]
@@ -125,7 +151,7 @@ def contributions(data, kind):
         setting, off = status.get("setting"), status.get("offText")
         require(label(status["text"], 60) and isinstance(status["command"], str)
                 and status["command"] in ids and ((setting is None and off is None) or
-                (isinstance(setting, str) and setting in keys and label(off, 60))), "invalid status bar")
+                (isinstance(setting, str) and setting in switches and label(off, 60))), "invalid status bar")
 
 
 def plain(path, directory=False):
@@ -166,6 +192,12 @@ def presentation(meta, c):
     for item in c.get("settings", []):
         if item["key"] != "host.agentActivity":
             limits["setting." + item["key"]] = 144
+            if item.get("description"):
+                limits["settingDesc." + item["key"]] = 360
+            if item.get("group"):
+                limits["settingGroup." + item["key"]] = 96
+            for option in item.get("options", []):
+                limits["option." + item["key"] + "." + option["value"]] = 120
     if c.get("statusBar"):
         limits["status.text"] = 60
         if "offText" in c["statusBar"]:

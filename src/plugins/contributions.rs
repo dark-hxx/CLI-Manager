@@ -39,13 +39,8 @@ pub(crate) struct Menu {
     pub command: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Setting {
-    pub key: String,
-    pub title: String,
-    pub default: bool,
-}
+mod settings;
+pub(crate) use settings::Setting;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -93,15 +88,15 @@ impl Contributions {
             "扩展项超限 / Too many contributions"
         );
         let mut keys = HashSet::new();
+        let mut switches = HashSet::new();
         for s in &self.settings {
             ensure!(
-                s.key != AGENT_ACTIVITY || (kind == Kind::Native && !s.default),
-                "智能体状态仅供原生插件手动开启 / Agent activity must be opt-in and native"
-            );
-            ensure!(
-                key(&s.key) && keys.insert(&s.key) && label(&s.title, 144),
+                key(&s.key) && keys.insert(&s.key) && s.valid(kind),
                 "无效或重复的插件设置 / Invalid or duplicate setting"
             );
+            if s.default.is_boolean() {
+                switches.insert(&s.key);
+            }
         }
         let mut commands = HashSet::new();
         for c in &self.commands {
@@ -110,7 +105,7 @@ impl Contributions {
                 "无效或重复命令 / Invalid or duplicate command"
             );
             let valid = match &c.action {
-                Operation::Toggle(k) => k != AGENT_ACTIVITY && keys.contains(k),
+                Operation::Toggle(k) => k != AGENT_ACTIVITY && switches.contains(k),
                 Operation::Notify(text) => label(text, 360),
                 Operation::Native => kind == Kind::Native,
             };
@@ -131,7 +126,7 @@ impl Contributions {
                     && label(&s.text, 60)
                     && match (&s.setting, &s.off_text) {
                         (None, None) => true,
-                        (Some(k), Some(text)) => keys.contains(k) && label(text, 60),
+                        (Some(k), Some(text)) => switches.contains(k) && label(text, 60),
                         _ => false,
                     },
                 "无效的状态栏声明 / Invalid status item"
@@ -180,11 +175,9 @@ impl Panel {
                         && s.command == command.id
                     {
                         let mut shortcut = item.shortcut(command, lang);
-                        shortcut.title = if s
-                            .setting
-                            .as_ref()
-                            .is_some_and(|k| item.values.get(k) == Some(&false))
-                        {
+                        shortcut.title = if s.setting.as_ref().is_some_and(|k| {
+                            item.values.get(k).and_then(serde_json::Value::as_bool) == Some(false)
+                        }) {
                             item.manifest.localized(
                                 lang,
                                 "status.offText",

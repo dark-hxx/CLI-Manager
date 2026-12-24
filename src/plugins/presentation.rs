@@ -83,7 +83,7 @@ impl Manifest {
                     {
                         360
                     }
-                    _ => 0,
+                    _ => c.setting_label_limit(key).unwrap_or(0),
                 },
             };
             ensure!(

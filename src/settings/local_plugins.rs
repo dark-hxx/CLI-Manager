@@ -1,3 +1,4 @@
+mod form;
 use super::mix;
 use crate::{
     plugins::{Action, Item, Kind, Preview, Status},
@@ -398,52 +399,9 @@ impl Workspace {
             })
             .child(text(self.plugin_origin(item.origin), 12., p.sub))
             .when(enabled && !removing && !blocked, |d| {
-                let settings = m
-                    .contributes
-                    .settings
-                    .iter()
-                    .filter(|s| s.key != crate::plugins::AGENT_ACTIVITY)
-                    .map(|s| {
-                        (
-                            s.key.as_str(),
-                            m.localized(self.lang(), &format!("setting.{}", s.key), &s.title),
-                        )
-                    });
-                let activity = m.shares_activity().then_some((
-                    crate::plugins::AGENT_ACTIVITY,
-                    self.t(
-                        "分享智能体状态（不含终端内容）",
-                        "Share agent status (no terminal content)",
-                    ),
-                ));
-                d.children(
-                    activity
-                        .into_iter()
-                        .chain(settings)
-                        .map(|(setting, title)| {
-                            let key = setting.to_owned();
-                            let value = item.values[&key];
-                            let owner = id.clone();
-                            row()
-                                .gap(px(8.))
-                                .justify_between()
-                                .child(text(title, 13., p.text).flex_1().min_w_0())
-                                .child(control(
-                                    self.switch_view(
-                                        format!("plugin-setting-{id}-{key}"),
-                                        value,
-                                        p,
-                                    ),
-                                    editable,
-                                    cx,
-                                    move |ui, cx| {
-                                        ui.plugin_action(
-                                            Action::Configure(owner.clone(), key.clone(), !value),
-                                            cx,
-                                        );
-                                    },
-                                ))
-                        }),
+                d.when(
+                    m.shares_activity() || !m.contributes.settings.is_empty(),
+                    |d| d.child(self.plugin_form(item, editable, width, p, cx)),
                 )
                 .when(!m.contributes.commands.is_empty(), |d| {
                     d.child(row().gap(px(6.)).flex_wrap().children(
@@ -497,7 +455,10 @@ impl Workspace {
                         && !matches!(item.status, Status::Blocked(_))
                         && (running
                             || !item.manifest.needs_grant(
-                                item.values.get(crate::plugins::AGENT_ACTIVITY) == Some(&true),
+                                item.values
+                                    .get(crate::plugins::AGENT_ACTIVITY)
+                                    .and_then(serde_json::Value::as_bool)
+                                    == Some(true),
                             )),
                     cx,
                     move |ui, cx| {

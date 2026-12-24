@@ -208,7 +208,7 @@ impl Process {
     pub(super) fn invoke(
         &mut self,
         command: &str,
-        settings: std::collections::BTreeMap<String, bool>,
+        settings: std::collections::BTreeMap<String, Value>,
     ) -> Result<String> {
         let result = self.call(
             "executeCommand",

@@ -20,6 +20,7 @@ pub(crate) fn supports(name: &str) -> bool {
             | "ui.confirm.v1"
             | CONTEXT
             | "commands.v1"
+            | "settings.form.v1"
             | "settings.boolean.v1"
             | "menus.context.v1"
             | "statusbar.v1"

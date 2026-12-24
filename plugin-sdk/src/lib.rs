@@ -76,6 +76,30 @@ pub fn serve_with_host(
     )
 }
 
+/// Additional scalar types for settings.form.v1. Legacy callbacks still receive bools only.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum Field {
+    Switch(bool),
+    Number(i32),
+    Choice(String),
+}
+pub type Fields = std::collections::BTreeMap<String, Field>;
+
+pub trait Plugin {
+    fn command(&mut self, command: &str, settings: &Fields) -> io::Result<String>;
+    fn context(&mut self, _: HostContext) -> io::Result<()> {
+        Err(invalid())
+    }
+    fn activity(&mut self, _: Activity) -> io::Result<()> {
+        Err(invalid())
+    }
+}
+
+pub fn serve_plugin(id: &str, version: &str, plugin: impl Plugin) -> io::Result<()> {
+    run_plugin(io::stdin().lock(), io::stdout().lock(), id, version, plugin)
+}
+
 pub type Settings = std::collections::BTreeMap<String, bool>;
 const MAX_FRAME: u64 = 65536;
 
@@ -92,7 +116,7 @@ struct Request {
 #[serde(deny_unknown_fields)]
 struct Command {
     command: String,
-    settings: Settings,
+    settings: Fields,
 }
 
 fn invalid() -> io::Error {
@@ -144,13 +168,58 @@ pub fn serve_with_activity(
 }
 
 fn session(
+    input: impl BufRead,
+    output: impl Write,
+    id: &str,
+    version: &str,
+    handler: impl FnMut(&str, &Settings) -> String,
+    activity: Option<&mut dyn FnMut(Activity)>,
+    context: Option<&mut dyn FnMut(HostContext)>,
+) -> io::Result<()> {
+    struct Legacy<'a, 'b, H> {
+        handler: H,
+        activity: Option<&'a mut dyn FnMut(Activity)>,
+        context: Option<&'b mut dyn FnMut(HostContext)>,
+    }
+    impl<H: FnMut(&str, &Settings) -> String> Plugin for Legacy<'_, '_, H> {
+        fn command(&mut self, command: &str, settings: &Fields) -> io::Result<String> {
+            let flags = settings
+                .iter()
+                .map(|(key, value)| match value {
+                    Field::Switch(on) => Ok((key.clone(), *on)),
+                    _ => Err(invalid()),
+                })
+                .collect::<io::Result<Settings>>()?;
+            Ok((self.handler)(command, &flags))
+        }
+        fn context(&mut self, value: HostContext) -> io::Result<()> {
+            self.context.as_mut().ok_or_else(invalid)?(value);
+            Ok(())
+        }
+        fn activity(&mut self, value: Activity) -> io::Result<()> {
+            self.activity.as_mut().ok_or_else(invalid)?(value);
+            Ok(())
+        }
+    }
+    run_plugin(
+        input,
+        output,
+        id,
+        version,
+        Legacy {
+            handler,
+            activity,
+            context,
+        },
+    )
+}
+
+fn run_plugin(
     mut input: impl BufRead,
     mut output: impl Write,
     id: &str,
     version: &str,
-    mut handler: impl FnMut(&str, &Settings) -> String,
-    mut activity: Option<&mut dyn FnMut(Activity)>,
-    mut context: Option<&mut dyn FnMut(HostContext)>,
+    mut plugin: impl Plugin,
 ) -> io::Result<()> {
     let identity = json!({"apiVersion":1,"id":id,"version":version});
     let mut initialized = false;
@@ -183,18 +252,17 @@ fn session(
                 if payload.api_version != 1 {
                     return Err(invalid());
                 }
-                context.as_mut().ok_or_else(invalid)?(payload);
+                plugin.context(payload)?;
                 Value::Null
             }
             "agentActivity" if initialized => {
                 let params: ActivityParams = serde_json::from_value(request.params)?;
-                let on_activity = activity.as_mut().ok_or_else(invalid)?;
-                on_activity(params.state);
+                plugin.activity(params.state)?;
                 Value::Null
             }
             "executeCommand" if initialized => {
                 let cmd: Command = serde_json::from_value(request.params)?;
-                let text = handler(&cmd.command, &cmd.settings);
+                let text = plugin.command(&cmd.command, &cmd.settings)?;
                 if !valid_result(&text) {
                     return Err(invalid());
                 }

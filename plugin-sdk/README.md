@@ -55,7 +55,7 @@ python -B plugin-sdk/plugin.py smoke sample-host
 python -B plugin-sdk/plugin.py pack sample-host --output target/sample-host
 ```
 
-在隔离数据目录按本地开发流程安装，启用、启动、执行示例命令；开启分享后再执行，比较状态。模板通过 `serve_with_host` 的上下文回调获得 `HostContext`。`supports` 表示宿主支持已请求的能力，`granted` 表示用户另行授权，二者不同。详见[能力与授权](../docs/本地插件.md#能力与授权)。smoke 模拟可选能力缺失，不调用真实宿主。
+在隔离数据目录按本地开发流程安装，启用、启动、执行示例命令；开启分享后再执行，比较状态。模板通过 `serve_plugin` 的上下文回调获得 `HostContext`。`supports` 表示宿主支持已请求的能力，`granted` 表示用户另行授权，二者不同。详见[能力与授权](../docs/本地插件.md#能力与授权)。smoke 模拟可选能力缺失，不调用真实宿主。
 
 该示例还生成 `locales/zh-CN.json` 和 `locales/en-US.json`，并用 `meta.icon: "activity"` 选择宿主图标。以中文资源为例：
 
@@ -73,6 +73,10 @@ python -B plugin-sdk/plugin.py pack sample-host --output target/sample-host
 ## 插件菜单和确认
 
 复用宿主命令列表，无须调用系统菜单。可声明 `ui.menu.v1`、`ui.confirm.v1`；`--host` 模板的 `review` 命令示范 `confirm: true`。
+
+## 插件设置表单
+
+原生包声明 `settings.form.v1`。混合字段使用 `serve_plugin` 和 `Plugin::command`，从 `Fields` 读取 `Field::Switch`、`Field::Choice`、`Field::Number`。旧方法继续只接收布尔值。见 [示例](examples/host.rs)。
 
 ## SDK 自检
 

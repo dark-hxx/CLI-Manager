@@ -53,6 +53,19 @@ class PluginTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate_manifest({**m, **patch})
 
+    def test_form_settings(self):
+        src = self.root / "form"
+        init(src, "sample.form", "native", True)
+        m, _ = prepare(src, "windows-x64")
+        fields = {s["key"]: s for s in m["contributes"]["settings"]}
+        for field, invalid in (("detail", "other"), ("scale", 101), ("scale", True), ("scale", 201)):
+            value = fields[field]["default"]
+            fields[field]["default"] = invalid
+            with self.assertRaises(ValueError):
+                validate_manifest(m)
+            fields[field]["default"] = value
+        validate_manifest(m)
+
     def test_localized_labels_and_symbols(self):
         src = self.root / "localized"
         init(src, "sample.localized", "native", True)

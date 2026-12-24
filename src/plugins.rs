@@ -3,7 +3,7 @@
 pub(crate) mod capabilities;
 pub(crate) mod catalog;
 mod contributions;
-pub(crate) use contributions::{AGENT_ACTIVITY, Contributions, Shortcut};
+pub(crate) use contributions::{AGENT_ACTIVITY, Contributions, Setting, Shortcut};
 mod host;
 mod package;
 pub(crate) use package::details::{screenshot, storage_size};
@@ -152,7 +152,7 @@ pub(crate) struct Item {
     pub manifest: Manifest,
     pub enabled: bool,
     pub status: Status,
-    pub values: BTreeMap<String, bool>,
+    pub values: BTreeMap<String, serde_json::Value>,
     pub previous: Option<Manifest>,
     pub startup_ms: Option<u64>,
     pub log: Vec<String>,
@@ -173,4 +173,6 @@ pub(crate) enum Action {
     Rollback(String),
     Ping(String),
     Configure(String, String, bool),
+    SetField(String, String, serde_json::Value),
+    ResetFields(String),
 }

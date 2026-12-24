@@ -8,6 +8,7 @@ use crate::{extensions::local_drive_metadata, files::text_buffer::identity};
 use anyhow::{Context, Result, ensure};
 use semver::Version;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::{
     collections::HashSet,
     fs::{self, File},
@@ -26,7 +27,7 @@ pub(super) struct Record {
     pub manifest: Manifest,
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub values: std::collections::BTreeMap<String, bool>,
+    pub values: std::collections::BTreeMap<String, Value>,
     pub previous: Option<Manifest>,
 }
 
@@ -45,7 +46,7 @@ impl Record {
         );
         Ok(())
     }
-    pub fn settings(&self) -> std::collections::BTreeMap<String, bool> {
+    pub fn settings(&self) -> std::collections::BTreeMap<String, Value> {
         let mut values: std::collections::BTreeMap<_, _> = self
             .manifest
             .contributes
@@ -54,26 +55,50 @@ impl Record {
             .map(|s| {
                 (
                     s.key.clone(),
-                    self.values.get(&s.key).copied().unwrap_or(s.default),
+                    self.values.get(&s.key).unwrap_or(&s.default).clone(),
                 )
             })
             .collect();
         if self.manifest.shares_activity() {
-            values.insert(super::AGENT_ACTIVITY.to_owned(), self.activity_granted());
+            values.insert(
+                super::AGENT_ACTIVITY.to_owned(),
+                self.activity_granted().into(),
+            );
         }
         values
     }
     pub(super) fn activity_granted(&self) -> bool {
-        self.manifest.shares_activity() && self.values.get(super::AGENT_ACTIVITY) == Some(&true)
+        self.manifest.shares_activity()
+            && self
+                .values
+                .get(super::AGENT_ACTIVITY)
+                .and_then(Value::as_bool)
+                == Some(true)
     }
-    fn accepts(&self, key: &str) -> bool {
-        (key == super::AGENT_ACTIVITY && self.manifest.shares_activity())
-            || self
-                .manifest
+
+    fn accepts(&self, key: &str, value: &Value) -> bool {
+        if key == super::AGENT_ACTIVITY {
+            self.manifest.shares_activity() && value.is_boolean()
+        } else {
+            self.manifest
                 .contributes
                 .settings
                 .iter()
-                .any(|s| s.key == key)
+                .any(|s| s.key == key && s.accepts(value))
+        }
+    }
+
+    fn retain_compatible_settings(&mut self) {
+        // Version changes revoke consent. A renamed option or narrower range uses the new default.
+        self.values.retain(|k, v| {
+            k != super::AGENT_ACTIVITY
+                && self
+                    .manifest
+                    .contributes
+                    .settings
+                    .iter()
+                    .any(|s| &s.key == k && s.accepts(v))
+        });
     }
 }
 
@@ -103,8 +128,11 @@ impl Registry {
             let current = &record.manifest;
             package::validate_stored(current)?;
             ensure!(
-                record.values.keys().all(|key| record.accepts(key)),
-                "无效的设置键 / Unknown setting"
+                record
+                    .values
+                    .iter()
+                    .all(|(key, value)| record.accepts(key, value)),
+                "设置键或值无效 / Invalid setting key or value"
             );
             ensure!(ids.insert(&current.id), "插件注册表存在重复 ID");
             if let Some(old) = &record.previous {
@@ -394,16 +422,7 @@ impl Store {
             upgrade(&old.manifest, &record.manifest)?;
             old.check_origin(origin)?;
             record.values = old.values;
-            // Consent belongs to one version, never silently transfer to a new binary.
-            record.values.remove(super::AGENT_ACTIVITY);
-            record.values.retain(|k, _| {
-                record
-                    .manifest
-                    .contributes
-                    .settings
-                    .iter()
-                    .any(|s| &s.key == k)
-            });
+            record.retain_compatible_settings();
             retired = old.previous;
             record.previous = Some(old.manifest);
         }
@@ -455,6 +474,30 @@ impl Store {
         key: &str,
         value: bool,
     ) -> Result<()> {
+        self.write_setting(current, id, key, Value::Bool(value))
+    }
+
+    pub fn set_field(
+        &self,
+        current: &mut Registry,
+        id: &str,
+        key: &str,
+        value: Value,
+    ) -> Result<()> {
+        ensure!(
+            key != super::AGENT_ACTIVITY,
+            "不能通过表单修改授权 / Consent is not a form field"
+        );
+        self.write_setting(current, id, key, value)
+    }
+
+    fn write_setting(
+        &self,
+        current: &mut Registry,
+        id: &str,
+        key: &str,
+        value: Value,
+    ) -> Result<()> {
         let mut next = current.clone();
         let r = next
             .records
@@ -462,10 +505,22 @@ impl Store {
             .find(|r| r.manifest.id == id)
             .context("Plugin not installed")?;
         ensure!(
-            r.enabled && r.accepts(key),
-            "设置不可用 / Setting unavailable"
+            r.enabled && r.accepts(key, &value),
+            "设置不可用或值无效 / Setting unavailable or invalid value"
         );
         r.values.insert(key.into(), value);
+        self.commit(current, next)
+    }
+
+    pub fn reset_fields(&self, current: &mut Registry, id: &str) -> Result<()> {
+        let mut next = current.clone();
+        let r = next
+            .records
+            .iter_mut()
+            .find(|r| r.manifest.id == id)
+            .context("Plugin not installed")?;
+        ensure!(r.enabled, "设置不可用 / Setting unavailable");
+        r.values.retain(|k, _| k == super::AGENT_ACTIVITY);
         self.commit(current, next)
     }
 
@@ -484,15 +539,7 @@ impl Store {
         let origin = record.origin;
         let retired = std::mem::replace(&mut record.manifest, previous);
         record.enabled = false;
-        record.values.remove(super::AGENT_ACTIVITY);
-        record.values.retain(|k, _| {
-            record
-                .manifest
-                .contributes
-                .settings
-                .iter()
-                .any(|s| &s.key == k)
-        });
+        record.retain_compatible_settings();
         self.commit(current, next)?;
         self.retire(&retired, origin)
             .context("回退完成，未删除无法核验的文件 / Rolled back; unverified files retained")
@@ -562,4 +609,72 @@ impl Store {
         let _ = fs::remove_dir(self.root.join("installed").join(id));
         Ok(())
     }
+}
+
+#[test]
+fn form_values_persist_reset_and_drop_stale_overrides_without_granting() -> Result<()> {
+    use serde_json::json;
+    let root = tempfile::tempdir()?;
+    let store = Store::new(root.path(), None);
+    fs::create_dir(&store.root)?;
+    let id = "example.settings";
+    let entry = format!("bin/test{}", std::env::consts::EXE_SUFFIX);
+    let manifest = serde_json::from_value(json!({
+        "id":id, "name":"Form", "type":"native","apiVersion":1,"version":"1.0.0",
+        "target":package::target(), "entry":entry, "files":{(entry.clone()):"0".repeat(64)},
+        "requires":["settings.form.v1"], "optional":["agent.activity.v1"],"permissions":["agent.activity"],
+        "contributes":{"settings":[
+            {"key":"compact","title":"Compact","default":false},
+            {"key":"size","title":"Size","default":8,"min":2,"max":12,"step":2},
+            {"key":"mode","title":"Mode","default":"dark","options":[
+                {"value":"dark","title":"Dark"},{"value":"light","title":"Light"}]}
+        ]}
+    }))?;
+    let record = Record {
+        origin: Origin::Developer,
+        manifest,
+        enabled: true,
+        values: Default::default(),
+        previous: None,
+    };
+    let mut registry = Registry::default();
+    store.commit(
+        &mut registry,
+        Registry {
+            records: vec![record],
+            ..Default::default()
+        },
+    )?;
+    for (key, value) in [
+        ("bad", json!(true)),
+        ("size", json!(9)),
+        ("mode", json!("unknown")),
+        (super::AGENT_ACTIVITY, json!(true)),
+    ] {
+        assert!(store.set_field(&mut registry, id, key, value).is_err());
+    }
+    assert!(!registry.find(id)?.activity_granted());
+    store.configure(&mut registry, id, super::AGENT_ACTIVITY, true)?;
+    store.configure(&mut registry, id, "compact", true)?;
+    store.set_field(&mut registry, id, "size", json!(12))?;
+    store.set_field(&mut registry, id, "mode", json!("light"))?;
+    let mut reopened = store.load()?;
+    let values = reopened.find(id)?.settings();
+    assert_eq!(values["size"], 12);
+    assert_eq!(values["mode"], "light");
+    assert_eq!(values["compact"], json!(true));
+    let mut updated = reopened.find(id)?.clone();
+    updated.manifest.contributes.settings[1].max = Some(10);
+    updated.retain_compatible_settings();
+    assert!(!updated.activity_granted());
+    assert_eq!(updated.settings()["size"], 8);
+    assert_eq!(updated.settings()["mode"], "light");
+    store.reset_fields(&mut reopened, id)?;
+    let reopened = store.load()?;
+    assert!(reopened.find(id)?.activity_granted());
+    let values = reopened.find(id)?.settings();
+    assert_eq!(values["size"], 8);
+    assert_eq!(values["mode"], "dark");
+    assert_eq!(values["compact"], json!(false));
+    Ok(())
 }

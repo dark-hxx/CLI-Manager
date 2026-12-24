@@ -9,6 +9,7 @@ use gpui::{
 enum Pick {
     Command(Shortcut),
     Manage,
+    Choice(String, String),
     Cancel,
 }
 struct Row {
@@ -69,6 +70,49 @@ impl Panel {
 }
 
 impl Workspace {
+    pub(crate) fn plugin_choices(
+        &mut self,
+        id: &str,
+        key: &str,
+        choices: Vec<(String, String)>,
+        selected: &str,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        if choices.is_empty()
+            || self.plugins.busy
+            || self.plugins.preview.is_some()
+            || !self.workspace_writable()
+        {
+            return;
+        }
+        let Some(item) =
+            self.plugins.items.iter().find(|i| {
+                i.manifest.id == id && i.enabled && !matches!(i.status, Status::Blocked(_))
+            })
+        else {
+            return;
+        };
+        let m = &item.manifest;
+        let Some(setting) = m.contributes.settings.iter().find(|s| s.key == key) else {
+            return;
+        };
+        let title = m.localized(self.lang(), &format!("setting.{key}"), &setting.title);
+        let current = choices.iter().position(|(v, _)| v == selected).unwrap_or(0);
+        let rows = choices
+            .into_iter()
+            .map(|(value, label)| Row {
+                label,
+                glyph: if value == selected { "Check" } else { "" },
+                pick: Pick::Choice(key.into(), value),
+            })
+            .collect();
+        let mut menu = Popup::new(item, title.into(), Some(position), rows);
+        menu.select(current);
+        self.plugins.popup = Some(menu);
+        cx.notify();
+    }
+
     pub(crate) fn open_plugin_menu(&mut self, id: &str, at: Point<Pixels>, cx: &mut Context<Self>) {
         if self.plugins.busy
             || self.plugins.preview.is_some()
@@ -193,6 +237,10 @@ impl Workspace {
             return;
         };
         match row.pick {
+            Pick::Choice(key, value) => self.plugin_action(
+                super::Action::SetField(popup.owner.0, key, value.into()),
+                cx,
+            ),
             Pick::Cancel => {}
             Pick::Command(cmd) => self.invoke_plugin(cmd, cx),
             Pick::Manage => {
@@ -263,7 +311,11 @@ impl Workspace {
                                     cx.notify();
                                 }
                             }))
-                            .child(p.home(r.glyph, 15., p.sub))
+                            .when_else(
+                                r.glyph.is_empty(),
+                                |row| row.child(div().size(px(15.)).flex_none()),
+                                |row| row.child(p.home(r.glyph, 15., p.sub)),
+                            )
                             .child(
                                 text(&r.label, 12.5, if current { p.accent } else { p.text })
                                     .min_w_0()
