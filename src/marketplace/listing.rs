@@ -7,10 +7,14 @@ pub(super) fn matches_search(m: &Manifest, query: &str) -> bool {
         return true;
     }
     let haystack = format!(
-        "{} {} {} {} {}",
+        "{} {} {} {} {} {} {} {} {}",
         m.name,
         m.id,
         m.description,
+        m.display_name(crate::model::Language::Chinese),
+        m.display_name(crate::model::Language::English),
+        m.description(crate::model::Language::Chinese),
+        m.description(crate::model::Language::English),
         m.meta.author,
         m.meta.keywords.join(" ")
     )
@@ -36,7 +40,7 @@ fn emblem(m: &Manifest, p: Theme) -> Div {
         .rounded(px(10.))
         .justify_center()
         .bg(sheen(mix(p.panel, color, 20), mix(p.panel, color, 8)))
-        .child(icon(glyph, 20., color))
+        .child(p.home(m.glyph(glyph), 20., color))
 }
 
 impl Workspace {
@@ -371,7 +375,7 @@ impl Workspace {
                             .min_w_0()
                             .gap(px(4.))
                             .child(
-                                text(&m.name, 14., p.text)
+                                text(m.display_name(self.lang()), 14., p.text)
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .truncate(),
                             )
@@ -397,10 +401,10 @@ impl Workspace {
                 )
                 .child(
                     text(
-                        if m.description.is_empty() {
-                            &m.id
+                        if m.description(self.lang()).is_empty() {
+                            m.id.as_str()
                         } else {
-                            &m.description
+                            m.description(self.lang())
                         },
                         12.,
                         p.sub,

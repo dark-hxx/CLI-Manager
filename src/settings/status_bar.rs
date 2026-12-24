@@ -700,7 +700,7 @@ impl Workspace {
                 "{} · {}\n{}",
                 shortcut.name, shortcut.plugin, shortcut.title
             )))
-            .child(p.status(symbols::PUZZLE, 13., colors.accent))
+            .child(p.home(shortcut.glyph, 13., colors.accent))
             .child(
                 text(&shortcut.title, 11.5, colors.value)
                     .min_w_0()
@@ -722,7 +722,7 @@ impl Workspace {
         let colors = BarColors::new(background, palette.foreground);
         let order = &self.prefs.appearance;
         let compact = width < 755.;
-        let shortcuts = self.plugins.commands_at("statusBar");
+        let shortcuts = self.plugins.commands_at("statusBar", self.lang());
         let has_plugins = !shortcuts.is_empty();
         let mut left = row()
             .flex_1()

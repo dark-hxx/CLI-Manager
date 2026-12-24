@@ -84,9 +84,9 @@ impl Workspace {
                 .child(
                     row()
                         .gap(px(9.))
-                        .child(icon("Package", 18., p.accent))
+                        .child(p.home(pkg.glyph("Package"), 18., p.accent))
                         .child(
-                            text(&pkg.name, 15., p.text)
+                            text(pkg.display_name(self.lang()), 15., p.text)
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .flex_1()
                                 .min_w_0()
@@ -271,8 +271,8 @@ impl Workspace {
             )
             .child(text(&m.id, 12., p.muted))
             .child(tags)
-            .when(!m.description.is_empty(), |d| {
-                d.child(text(&m.description, 13., p.text))
+            .when(!m.description(self.lang()).is_empty(), |d| {
+                d.child(text(m.description(self.lang()), 13., p.text))
             });
         if !meta.keywords.is_empty() {
             info = info.child(text(

@@ -53,6 +53,22 @@ class PluginTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate_manifest({**m, **patch})
 
+    def test_localized_labels_and_symbols(self):
+        src = self.root / "localized"
+        init(src, "sample.localized", "native", True)
+        m, _ = prepare(src, "windows-x64")
+        self.assertEqual(m["meta"]["locales"]["zh-CN"]["command.greet"], "查看宿主信息")
+        self.assertEqual(m["meta"]["icon"], "activity")
+        for meta in ({"icon": "../test.svg"}, {"locales": {"en-US": {"setting.host.agentActivity": "safe"}}},
+                     {"locales": {"zh-CN": {"command.unknown": "test"}}}, {"locales": {"en": {}}}):
+            with self.assertRaises(ValueError):
+                validate_manifest({**m, "meta": meta})
+        path = src / "locales" / "zh-CN.json"
+        for invalid in [b'{"name":"one","name":"two"}', b" " * 65537]:
+            path.write_bytes(invalid)
+            with self.assertRaises(ValueError):
+                prepare(src, "windows-x64")
+
     def test_refuses_ambiguous_or_unsafe_template(self):
         with self.assertRaises(ValueError):
             loads('{"id":1,"id":2}')

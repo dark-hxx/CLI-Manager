@@ -1,4 +1,5 @@
 use super::{Action, Kind, Manifest, Status, host::Host, registry::Store};
+use crate::model::Language::{Chinese, English};
 use anyhow::Result;
 use sha2::{Digest, Sha256};
 use std::{
@@ -19,7 +20,10 @@ fn package(root: &Path, version: &str) -> Result<PathBuf> {
         target: "universal".into(),
         api_version: 1,
         entry: "panel.json".into(),
-        meta: Default::default(),
+        meta: serde_json::from_value(serde_json::json!({
+            "icon":"branch","locales":{"en-US":{"name":"Cards","command.toggle":"Toggle",
+              "setting.active":"Focus mode","status.text":"Focus","status.offText":"Rest"}}
+        }))?,
         contributes: serde_json::from_value(serde_json::json!({
             "commands":[{"id":"toggle","title":"切换模式","action":{"toggle":"active"}}],
             "settings":[{"key":"active","title":"专注模式","default":false}],
@@ -56,24 +60,33 @@ fn registration_is_scoped_persistent_and_revocable() -> Result<()> {
     host.apply(Action::Install, Some(preview), true)?;
     let mut panel = super::Panel::default();
     panel.items = host.items();
-    assert!(panel.commands_at("palette").is_empty());
+    assert!(panel.commands_at("palette", Chinese).is_empty());
     host.apply(Action::Enable(id.into()), None, true)?;
     panel.items = host.items();
-    let action = panel.commands_at("palette").remove(0);
+    let action = panel.commands_at("palette", Chinese).remove(0);
     assert_eq!(
-        panel.commands_at("file.context"),
+        panel.commands_at("file.context", Chinese),
         std::slice::from_ref(&action)
     );
     assert_eq!(
-        panel.commands_at("terminal.context"),
+        panel.commands_at("terminal.context", Chinese),
         std::slice::from_ref(&action)
     );
-    assert_eq!(panel.commands_at("statusBar")[0].title, "休息");
+    assert_eq!(panel.commands_at("statusBar", Chinese)[0].title, "休息");
+    let before = panel.items[0].manifest.clone();
+    for location in ["palette", "file.context", "terminal.context"] {
+        let shortcut = panel.commands_at(location, English).remove(0);
+        assert_eq!(shortcut.title, "Toggle");
+        assert_eq!(shortcut.name, "Cards");
+        assert_eq!(shortcut.glyph, crate::style::BRANCH);
+    }
+    assert_eq!(panel.commands_at("statusBar", English)[0].title, "Rest");
+    assert_eq!(panel.items[0].manifest, before);
     assert!(host.invoke(action.clone(), false).is_err());
-    assert!(host.invoke(action.clone(), true)?.ends_with("ON"));
+    assert!(host.invoke(action.clone(), true)?.ends_with("开"));
     let mut host = open()?;
     panel.items = host.items();
-    assert_eq!(panel.commands_at("statusBar")[0].title, "专注");
+    assert_eq!(panel.commands_at("statusBar", Chinese)[0].title, "专注");
     assert!(
         host.apply(
             Action::Configure(id.into(), "other".into(), true),
@@ -88,8 +101,8 @@ fn registration_is_scoped_persistent_and_revocable() -> Result<()> {
     host.apply(Action::Disable(id.into()), None, true)?;
     assert!(host.invoke(action, true).is_err());
     panel.items = host.items();
-    assert!(panel.commands_at("statusBar").is_empty());
-    assert!(panel.commands_at("terminal.context").is_empty());
+    assert!(panel.commands_at("statusBar", Chinese).is_empty());
+    assert!(panel.commands_at("terminal.context", Chinese).is_empty());
     Ok(())
 }
 
@@ -337,7 +350,7 @@ fn signed_package_to_real_child_and_back_across_restarts() -> Result<()> {
     host.sample(false);
     assert!(host.items()[0].usage.is_none());
     let item = host.items().remove(0);
-    let shortcut = item.shortcut(&item.manifest.contributes.commands[0]);
+    let shortcut = item.shortcut(&item.manifest.contributes.commands[0], Default::default());
     assert!(
         host.invoke(shortcut.clone(), true)?
             .contains("native plugin process")
@@ -377,7 +390,7 @@ fn signed_package_to_real_child_and_back_across_restarts() -> Result<()> {
     h.apply(Action::Enable(id.into()), None, true)?;
     h.apply(Action::Start(id.into()), None, true)?;
     let item = h.items().remove(0);
-    let cmd = item.shortcut(&item.manifest.contributes.commands[0]);
+    let cmd = item.shortcut(&item.manifest.contributes.commands[0], Default::default());
     h.apply(Action::Trust(Change::Remove(public)), None, true)?;
     assert!(matches!(h.items()[0].status, Status::Blocked(_)));
     assert!(h.invoke(cmd, true).is_err());
@@ -472,6 +485,7 @@ fn codex_pet_plugin_end_to_end() -> Result<()> {
                 .iter()
                 .find(|c| c.id == command)
                 .unwrap(),
+            Default::default(),
         );
         let reply = host.invoke(shortcut, true)?;
         assert!(!reply.contains("Unknown command") && !reply.contains("Window unavailable"));
@@ -497,6 +511,13 @@ fn sdk_context_fixture_roundtrip() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut host = Host::load(Store::new(root.path(), None))?;
     let id = "example.context";
+    let mut ui = super::presentation::Presentation {
+        lang: English,
+        theme: crate::style::Theme::new(false),
+        font: "Test".into(),
+        size: 14,
+    };
+    host.present(ui.clone());
     let path = std::env::var_os("CLI_MANAGER_CONTEXT_FIXTURE")
         .expect("choose the locally built test fixture");
     host.apply(
@@ -510,7 +531,7 @@ fn sdk_context_fixture_roundtrip() -> Result<()> {
     host.apply(Action::Enable(id.into()), None, true)?;
     host.apply(Action::Start(id.into()), None, true)?;
     let item = host.items().remove(0);
-    let cmd = item.shortcut(&item.manifest.contributes.commands[0]);
+    let cmd = item.shortcut(&item.manifest.contributes.commands[0], Default::default());
     let grant = |v| Action::Configure(id.into(), super::AGENT_ACTIVITY.into(), v);
     assert!(!host.send_activity("working"));
     let initial = host.invoke(cmd.clone(), true)?;
@@ -523,7 +544,48 @@ fn sdk_context_fixture_roundtrip() -> Result<()> {
     assert!(!host.send_activity("waiting"));
     assert!(host.invoke(cmd.clone(), true)?.contains("Waiting"));
     host.apply(grant(false), None, true)?;
-    assert!(host.invoke(cmd, true)?.contains("not shared"));
+    assert!(host.invoke(cmd.clone(), true)?.contains("not shared"));
+    ui.lang = Chinese;
+    ui.theme = crate::style::Theme::new(true);
+    ui.theme.accent = 0x1a9be1;
+    assert!(!host.present(ui.clone()));
+    assert!(!host.present(ui));
+    let localized = host.invoke(cmd.clone(), true)?;
+    assert!(
+        localized.contains("[宿主信息]") && localized.contains("浅色 · #1a9be1 · 未共享"),
+        "{localized}"
+    );
+    host.apply(
+        Action::Configure(id.into(), "compact".into(), true),
+        None,
+        true,
+    )?;
+    assert_eq!(host.invoke(cmd, true)?, "[宿主信息] 浅色 · 未共享");
+    assert_eq!(host.items()[0].status, item.status);
+    host.apply(Action::Uninstall(id.into()), None, true)?;
+
+    // Exercise the same unsigned SDK binary with mandatory, not optional, sharing.
+    let mut manifest = item.manifest;
+    manifest
+        .optional
+        .retain(|s| s != super::capabilities::ACTIVITY);
+    manifest.requires.push(super::capabilities::ACTIVITY.into());
+    let required = root.path().join("required.fdplug");
+    let mut source = zip::ZipArchive::new(fs::File::open(&path)?)?;
+    let mut zip = ZipWriter::new(fs::File::create(&required)?);
+    zip.start_file("manifest.json", SimpleFileOptions::default())?;
+    zip.write_all(&serde_json::to_vec(&manifest)?)?;
+    zip.raw_copy_file(source.by_name(&manifest.entry)?)?;
+    drop(zip.finish()?);
+    let preview = host.inspect(&required)?;
+    host.apply(Action::Install, Some(preview), true)?;
+    host.apply(Action::Enable(id.into()), None, true)?;
+    assert!(host.apply(Action::Start(id.into()), None, true).is_err());
+    host.apply(grant(true), None, true)?;
+    host.apply(Action::Start(id.into()), None, true)?;
+    assert!(matches!(host.items()[0].status, Status::Running(_)));
+    host.apply(grant(false), None, true)?;
+    assert_eq!(host.items()[0].status, Status::Ready);
     host.apply(Action::Uninstall(id.into()), None, true)?;
     Ok(())
 }

@@ -128,11 +128,10 @@ impl Workspace {
             "Native plugins run outside a sandbox with your user privileges. Install only from trusted sources.",
         );
         let detail = format!(
-            "{}  ·  {}  ·  {}  ·  API {}",
+            "{}  ·  {}  ·  {}",
             m.id,
             self.local_plugin_kind(m.kind),
-            m.target,
-            m.api_version
+            m.target
         );
         let hint = if running {
             let stop = self.t(
@@ -170,9 +169,9 @@ impl Workspace {
                 row()
                     .flex_wrap()
                     .gap(px(8.))
-                    .child(icon("Package", 17., p.accent))
+                    .child(p.home(m.glyph("Package"), 17., p.accent))
                     .child(
-                        text(&m.name, 14., p.text)
+                        text(m.display_name(self.lang()), 14., p.text)
                             .min_w_0()
                             .font_weight(FontWeight::SEMIBOLD),
                     )
@@ -215,8 +214,8 @@ impl Workspace {
                 .id("plugins-preview-entry")
                 .tooltip(p.tip(m.entry.clone())),
             )
-            .when(!m.description.is_empty(), |d| {
-                d.child(text(&m.description, 12., p.sub).line_clamp(3))
+            .when(!m.description(self.lang()).is_empty(), |d| {
+                d.child(text(m.description(self.lang()), 12., p.sub).line_clamp(3))
             })
             .when(m.kind == Kind::Native, |d| {
                 d.child(notice(
@@ -330,22 +329,22 @@ impl Workspace {
         let title = row()
             .gap(px(8.))
             .min_w_0()
-            .child(icon(
-                match m.kind {
+            .child(p.home(
+                m.glyph(match m.kind {
                     Kind::Native => TERMINAL,
                     Kind::Resource => PALETTE,
                     Kind::Declarative => LAYERS,
-                },
+                }),
                 16.,
                 p.accent,
             ))
             .child(
-                text(&m.name, 14., p.text)
+                text(m.display_name(self.lang()), 14., p.text)
                     .font_weight(FontWeight::SEMIBOLD)
                     .min_w_0()
                     .truncate()
                     .id(format!("plugin-name-{id}"))
-                    .tooltip(p.tip(m.name.clone())),
+                    .tooltip(p.tip(format!("{} · {}", m.display_name(self.lang()), m.id))),
             )
             .child(
                 text(format!("v{}", m.version), 12., p.muted)
@@ -376,8 +375,8 @@ impl Workspace {
                             .tooltip(p.tip(id.clone())),
                     ),
             )
-            .when(!m.description.is_empty(), |d| {
-                d.child(text(&m.description, 12., p.sub).line_clamp(2))
+            .when(!m.description(self.lang()).is_empty(), |d| {
+                d.child(text(m.description(self.lang()), 12., p.sub).line_clamp(2))
             })
             .when_some(
                 match &item.status {
@@ -404,7 +403,12 @@ impl Workspace {
                     .settings
                     .iter()
                     .filter(|s| s.key != crate::plugins::AGENT_ACTIVITY)
-                    .map(|s| (s.key.as_str(), s.title.as_str()));
+                    .map(|s| {
+                        (
+                            s.key.as_str(),
+                            m.localized(self.lang(), &format!("setting.{}", s.key), &s.title),
+                        )
+                    });
                 let activity = m.shares_activity().then_some((
                     crate::plugins::AGENT_ACTIVITY,
                     self.t(
@@ -444,11 +448,11 @@ impl Workspace {
                 .when(!m.contributes.commands.is_empty(), |d| {
                     d.child(row().gap(px(6.)).flex_wrap().children(
                         m.contributes.commands.iter().map(|command| {
-                            let shortcut = item.shortcut(command);
+                            let shortcut = item.shortcut(command, self.lang());
                             control(
                                 p.button(format!("plugin-command-{id}-{}", command.id), "")
-                                    .child(icon(COMMAND, 14., p.sub))
-                                    .child(text(&command.title, 12., p.text).truncate()),
+                                    .child(p.home(m.glyph(COMMAND), 14., p.sub))
+                                    .child(text(&shortcut.title, 12., p.text).truncate()),
                                 editable && item.active(),
                                 cx,
                                 move |ui, cx| ui.invoke_plugin(shortcut.clone(), cx),

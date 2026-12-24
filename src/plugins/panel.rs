@@ -269,6 +269,7 @@ impl Workspace {
         };
         let writable = self.workspace_writable();
         let proxy = network.then(|| self.prefs.connections.market_proxy());
+        let presentation = self.plugin_presentation();
         let state = &mut self.plugins;
         state.busy = true;
         state.cancel = cancel.clone();
@@ -286,6 +287,7 @@ impl Workspace {
             let mut service = host
                 .lock()
                 .map_err(|_| anyhow::anyhow!("插件服务不可用 / Plugin service unavailable"))?;
+            service.present(presentation);
             let current = || {
                 cancel
                     .as_ref()
@@ -436,6 +438,15 @@ impl Workspace {
         cx.notify();
     }
 
+    fn plugin_presentation(&self) -> super::presentation::Presentation {
+        super::presentation::Presentation {
+            lang: self.lang(),
+            theme: self.prefs.appearance.theme(self.prefs.light),
+            font: self.interface_font().to_owned(),
+            size: self.prefs.appearance.general.size,
+        }
+    }
+
     fn monitor_plugins(&mut self, cx: &mut Context<Self>) {
         if !self
             .plugins
@@ -451,7 +462,7 @@ impl Workspace {
         self.plugins.monitor = Some(cx.spawn(async move |view, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
-                let Ok((visible, state)) = view.read_with(cx, |ui, _| {
+                let Ok((visible, state, presentation)) = view.read_with(cx, |ui, _| {
                     let subscribed = ui.plugins.items.iter().any(|it| {
                         matches!(it.status, Status::Running(_))
                             && it.values.get(super::contributions::AGENT_ACTIVITY) == Some(&true)
@@ -466,7 +477,16 @@ impl Workspace {
                     } else {
                         "idle"
                     };
-                    (ui.on_plugin_page(), state)
+                    let presentation = ui
+                        .plugins
+                        .items
+                        .iter()
+                        .any(|it| {
+                            matches!(it.status, Status::Running(_))
+                                && it.manifest.requests(super::capabilities::PRESENTATION)
+                        })
+                        .then(|| ui.plugin_presentation());
+                    (ui.on_plugin_page(), state, presentation)
                 }) else {
                     break;
                 };
@@ -476,7 +496,8 @@ impl Workspace {
                     .spawn(async move {
                         let mut host = service.lock().ok()?;
                         let exited = host.poll();
-                        let failed = host.send_activity(state);
+                        let failed = presentation.is_some_and(|p| host.present(p));
+                        let failed = host.send_activity(state) || failed;
                         (host.sample(visible) || exited || failed).then(|| host.items())
                     })
                     .await;

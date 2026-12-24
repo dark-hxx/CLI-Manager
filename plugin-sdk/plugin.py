@@ -7,14 +7,13 @@ import os
 from pathlib import Path
 import platform
 import shutil
-import stat
 import subprocess
 import sys
 import tempfile
 import tomllib
 from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 
-from validation import TARGETS, loads, require, validate_id, validate_manifest
+from validation import TARGETS, merge_locales, plain, loads, require, validate_id, validate_manifest
 
 
 SDK = Path(__file__).resolve().parent
@@ -53,8 +52,18 @@ def init(root, name, kind, with_host=False):
         package = (SDK / "Cargo.toml").read_text("utf8").split("[package]", 1)[1]
         (root / "sdk/Cargo.toml").write_text("[package]" + package, encoding="utf8")
         if with_host:
-            manifest.update(requires=["host.context.v1"], optional=["agent.activity.v1"],
-                            permissions=["agent.activity"])
+            manifest.update(requires=["host.context.v1", "ui.presentation.v1", "ui.icons.v1", "ui.locales.v1"],
+                            optional=["agent.activity.v1"], permissions=["agent.activity"],
+                            meta={"icon": "activity"})
+            (root / "locales").mkdir()
+            translations = {
+                "zh-CN": {"name": "宿主信息", "description": "查看当前主题与授权状态", "command.greet": "查看宿主信息",
+                          "status.text": "宿主信息", "setting.compact": "精简信息"},
+                "en-US": {"name": "Host info", "description": "Inspect the current theme and permissions",
+                          "command.greet": "Show host info", "status.text": "Host info", "setting.compact": "Compact info"}
+            }
+            for locale, labels in translations.items():
+                (root / "locales" / (locale + ".json")).write_bytes(encoded(labels))
         example = (SDK / "examples" / ("host.rs" if with_host else "hello.rs")).read_text("utf8")
         (root / "src/main.rs").write_text(example.replace("demo.hello", name), encoding="utf8")
         (root / "Cargo.toml").write_text(
@@ -73,15 +82,6 @@ def host():
     return {("Windows", "amd64"): "windows-x64",
             ("Darwin", "x86_64"): "darwin-x64",
             ("Darwin", "arm64"): "darwin-arm64"}.get((platform.system(), platform.machine().lower()))
-
-
-def plain(path, directory=False):
-    info = path.lstat()
-    require(not (getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT),
-            f"refusing reparse point: {path}")
-    require(stat.S_ISDIR(info.st_mode) if directory else
-            stat.S_ISREG(info.st_mode) and info.st_nlink == 1, f"refusing link or special file: {path}")
-    return info.st_size
 
 
 def payload(directory):
@@ -111,6 +111,7 @@ def prepare(root, target):
     m = loads(source.read_bytes())
     require(isinstance(m, dict) and not {"target", "files"}.intersection(m),
             "target and files are generated")
+    merge_locales(root, m)
     files = payload(root / "payload")
     if m.get("type") == "native":
         require("entry" not in m, "native entry is generated")
@@ -204,9 +205,15 @@ def smoke(root, command):
                 ("shutdown", {})]
     requested = m.get("requires", []) + m.get("optional", [])
     if "host.context.v1" in requested:
-        sequence.insert(1, ("hostContext", {"apiVersion": 1, "hostVersion": "0.0.0-smoke",
-            "platform": m["target"], "available": m.get("requires", []),
-            "unavailable": m.get("optional", []), "granted": []}))
+        context = {"apiVersion": 1, "hostVersion": "0.0.0-smoke",
+                   "platform": m["target"], "available": m.get("requires", []),
+                   "unavailable": m.get("optional", []), "granted": []}
+        if "ui.presentation.v1" in context["available"]:
+            context["presentation"] = {
+                "locale": "en-US", "light": False, "iconStyle": "modern", "fontFamily": "System",
+                "fontSize": 13, "buttonHeight": 28, "buttonRadius": 10, "buttonGap": 6,
+                "colors": {"accent": "#80b7ff"}}
+        sequence.insert(1, ("hostContext", context))
     frames = b"".join(encoded({"id": i, "method": method, "params": params, "jsonrpc": "2.0"}) + b"\n"
                       for i, (method, params) in enumerate(sequence, 1))
     with tempfile.TemporaryDirectory(dir=root) as tmp:

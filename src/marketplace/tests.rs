@@ -15,6 +15,11 @@ fn legacy_metadata_and_multilingual_search() {
     let mut m = plugin();
     assert_eq!(category(&m), "other");
     assert!(matches_search(&m, "示例 tool"));
+    m.meta.locales = serde_json::from_value(
+        serde_json::json!({"en-US":{"name":"Workbench","description":"Brush"}}),
+    )
+    .unwrap();
+    assert!(matches_search(&m, "示例 workbench brush"));
     m.meta.category = "development".to_string();
     m.meta.author = "Author".to_string();
     m.meta.keywords.push("Query".to_string());

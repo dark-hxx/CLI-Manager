@@ -1,5 +1,12 @@
 # 1.5.4 · 2026-12-17 · GPUI 开发版 S6
 
+## 插件平台 ② · 2026-12-24
+
+- Windows：工作区 fmt --check、check --workspace --tests、Clippy 全目标 -D warnings 通过；完整测试 655 通过、11 忽略。另显式执行 sdk_context_fixture_roundtrip，通过原生进程语言与主题热更新、重复快照、命令与设置、可选授权和必需授权（未授权拒启、撤销停进程）。覆盖旧 v1 进程、缺译回退、翻译与图标白名单、文件及终端菜单、状态栏和搜索。
+- 独立 SDK Rust 测试 3、Python 测试 5、商店离线测试 9 通过；SDK fmt、Clippy、--host 示例 smoke 和 pack 通过。系统 Python 的 -I 隔离模式不可见用户安装的 cryptography，商店测试改用普通 Python -B，未联网或发布。
+- 通过临时测试入口驱动当前 GPUI 源码，在左侧扩展屏、隔离 FARDOCK_HOME 实测：未签名拒绝 → 开发者模式 → 预览、安装、启用、启动 → 中文浅色（#0969da，未共享）→ 授权、切换英文深色（#d28376，Idle）→ 撤销、停止、卸载。切换前后同 PID，状态栏从「宿主信息」变为 Host info。操作调用界面实际处理函数，非人工点击；双屏截图坐标偏移，已删除截偏图片，不据此判断视觉细节。未验证 macOS、真实市场发布、所有 DPI 或输入法。
+- 清理时批量递归删除被拦截，已用 Cargo 按临时工程清理编译物，F 盘可用空间增加约 531 MiB；本地忽略的三个临时测试工程约 6.6 MiB 未清理。不改桌宠和真实安装。
+
 ## 插件平台 ① · 2026-12-24
 
 - Windows：工作区 check（含 tests）、格式化及 Clippy 全目标 -D warnings；插件测试 30 通过、3 忽略。另用独立 SDK 生成 --host 原生示例，smoke、pack 后显式运行 sdk_context_fixture_roundtrip，通过真实安装、启用、启动、未授权隔离、只读拒绝、授权后状态传递、撤销和卸载。SDK Rust 3、Python 4 测试通过。

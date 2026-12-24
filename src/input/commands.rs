@@ -81,6 +81,12 @@ impl Commands {
         let item = &self.items[self.matches[i].0];
         let selected = self.index == i;
         let action = item.action.clone();
+        let ink = if selected { p.accent } else { p.sub };
+        let glyph = if matches!(action, Action::Plugin(_)) {
+            p.home(item.icon, 15., ink)
+        } else {
+            icon(item.icon, 15., ink)
+        };
         col().w_full().h(px(34.)).child(
             row()
                 .id(("command-row", i))
@@ -91,11 +97,7 @@ impl Commands {
                 .px(px(10.))
                 .gap(px(9.))
                 .when(selected, |el| el.bg(rgb(p.active)))
-                .child(icon(
-                    item.icon,
-                    15.,
-                    if selected { p.accent } else { p.sub },
-                ))
+                .child(glyph)
                 .child(text(&item.title, 13., p.text).flex_1().min_w_0().truncate())
                 .child(text(&item.detail, 11., p.muted).max_w(px(224.)).truncate())
                 .on_mouse_move(cx.listener(move |ui, _, _, cx| {
@@ -202,10 +204,10 @@ impl Workspace {
                 );
             }
         }
-        for shortcut in self.plugins.commands_at("palette") {
+        for shortcut in self.plugins.commands_at("palette", self.lang()) {
             push(
                 Plugin(shortcut.clone()),
-                LAYERS,
+                shortcut.glyph,
                 &shortcut.title,
                 shortcut.plugin,
             );

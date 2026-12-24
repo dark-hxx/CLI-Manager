@@ -30,6 +30,22 @@ pub struct HostContext {
     pub available: Vec<String>,
     pub unavailable: Vec<String>,
     pub granted: Vec<String>,
+    pub presentation: Option<Presentation>,
+}
+
+/// Logical pixels and #rrggbb colors from the active host, only for ui.presentation.v1.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Presentation {
+    pub locale: String,
+    pub light: bool,
+    pub icon_style: String,
+    pub font_family: String,
+    pub font_size: u8,
+    pub button_height: f32,
+    pub button_radius: f32,
+    pub button_gap: f32,
+    pub colors: std::collections::BTreeMap<String, String>,
 }
 
 impl HostContext {

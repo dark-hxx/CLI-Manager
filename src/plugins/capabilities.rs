@@ -6,12 +6,16 @@ use std::collections::HashSet;
 
 pub(crate) const ACTIVITY: &str = "agent.activity.v1";
 pub(super) const CONTEXT: &str = "host.context.v1";
+pub(super) const PRESENTATION: &str = "ui.presentation.v1";
 const SHARE: &str = "agent.activity";
 
 pub(crate) fn supports(name: &str) -> bool {
     matches!(
         name,
         ACTIVITY
+            | PRESENTATION
+            | "ui.locales.v1"
+            | "ui.icons.v1"
             | CONTEXT
             | "commands.v1"
             | "settings.boolean.v1"
@@ -66,6 +70,10 @@ impl Manifest {
                     .chain(&self.optional)
                     .all(|v| valid(v) && seen.insert(v)),
             "能力名无效或重复 / Invalid or duplicate capability"
+        );
+        ensure!(
+            !self.requests(PRESENTATION) || self.requests(CONTEXT),
+            "展示快照需要 host.context.v1 / Presentation requires host.context.v1"
         );
         let native = self.kind == Kind::Native;
         ensure!(
@@ -124,7 +132,11 @@ impl Manifest {
         Ok(())
     }
 
-    pub(super) fn context(&self, granted: bool) -> Value {
+    pub(super) fn context(
+        &self,
+        granted: bool,
+        ui: Option<&super::presentation::Presentation>,
+    ) -> Result<Value> {
         let (available, missing): (Vec<_>, Vec<_>) = self
             .requires
             .iter()
@@ -135,7 +147,12 @@ impl Manifest {
         } else {
             vec![]
         };
-        json!({"apiVersion":1,"hostVersion":env!("CARGO_PKG_VERSION"),"platform":super::package::target(),
-            "available":available,"unavailable":missing,"granted":permissions})
+        let mut context = json!({"apiVersion":1,"hostVersion":env!("CARGO_PKG_VERSION"),"platform":super::package::target(),
+            "available":available,"unavailable":missing,"granted":permissions});
+        if self.requests(PRESENTATION) {
+            let ui = ui.ok_or_else(|| anyhow::anyhow!("缺少界面上下文 / Missing UI context"))?;
+            context["presentation"] = ui.snapshot();
+        }
+        Ok(context)
     }
 }

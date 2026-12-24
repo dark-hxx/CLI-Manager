@@ -35,21 +35,21 @@ const MAX_ENTRIES: usize = 512;
 const MANIFEST: &str = "manifest.json";
 const SIGNATURE: &str = "signature.json";
 
-pub(super) fn unique_files<'de, D: Deserializer<'de>>(
+pub(super) fn unique_strings<'de, D: Deserializer<'de>>(
     d: D,
 ) -> Result<BTreeMap<String, String>, D::Error> {
     struct Files;
     impl<'de> Visitor<'de> for Files {
         type Value = BTreeMap<String, String>;
         fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-            f.write_str("unique payload files")
+            f.write_str("unique plugin keys")
         }
         fn visit_map<M: MapAccess<'de>>(self, mut entries: M) -> Result<Self::Value, M::Error> {
             let mut files = BTreeMap::new();
             while let Some((path, hash)) = entries.next_entry()? {
                 if files.len() >= MAX_ENTRIES || files.insert(path, hash).is_some() {
                     return Err(serde::de::Error::custom(
-                        "duplicate or excessive plugin files",
+                        "duplicate or excessive plugin keys",
                     ));
                 }
             }
@@ -170,6 +170,7 @@ pub(super) fn validate_stored(m: &Manifest) -> Result<()> {
         "插件版本无效"
     );
     m.validate_declarations()?;
+    m.validate_presentation()?;
     let native = matches!(m.kind, Kind::Native);
     ensure!(
         (!native && m.target == "universal") || (!m.target.is_empty() && m.target == target()),

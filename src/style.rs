@@ -23,7 +23,11 @@ impl Render for Hint {
     }
 }
 
-#[derive(Copy, Clone)]
+pub(crate) const BUTTON_HEIGHT: f32 = 28.;
+pub(crate) const BUTTON_GAP: f32 = 6.;
+pub(crate) const BUTTON_RADIUS: f32 = 10.;
+
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub struct Theme {
     pub classic: bool,
     pub bg: u32,
@@ -182,11 +186,11 @@ impl Theme {
     pub fn button(self, id: impl Into<ElementId>, label: &'static str) -> Stateful<Div> {
         row()
             .id(id)
-            .h(px(28.))
+            .h(px(BUTTON_HEIGHT))
             .px(px(10.))
-            .gap(px(6.))
+            .gap(px(BUTTON_GAP))
             .justify_center()
-            .rounded(px(10.))
+            .rounded(px(BUTTON_RADIUS))
             .flex_none()
             .cursor_pointer()
             .border_1()
@@ -208,11 +212,11 @@ impl Theme {
         let pressed = crate::settings::mix(self.primary_hover, shade, 20);
         row()
             .id(id)
-            .h(px(28.))
+            .h(px(BUTTON_HEIGHT))
             .px(px(10.))
-            .gap(px(6.))
+            .gap(px(BUTTON_GAP))
             .justify_center()
-            .rounded(px(10.))
+            .rounded(px(BUTTON_RADIUS))
             .flex_none()
             .cursor_pointer()
             .bg(rgb(self.primary))

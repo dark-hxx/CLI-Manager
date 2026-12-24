@@ -13,7 +13,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parent
 SDK = ROOT.parent / "plugin-sdk"
 sys.path.insert(0, str(SDK))
-from validation import TARGETS, loads, require, validate_id, validate_manifest, version
+from validation import TARGETS, merge_locales, loads, require, validate_id, validate_manifest, version
 
 MIB = 1024 * 1024
 PACKAGE_BOUND = 32 * MIB
@@ -61,6 +61,7 @@ def sources():
         path = folder / "plugin.json"
         require(regular(path) <= 256 * 1024, "oversized manifest")
         template = loads(path.read_bytes())
+        merge_locales(folder, template)
         pid, ver = template["id"], template["version"]
         validate_id(pid)
         version(ver)

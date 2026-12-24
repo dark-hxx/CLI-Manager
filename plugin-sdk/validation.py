@@ -1,6 +1,7 @@
 """Offline v1 manifest checks shared by the SDK and the release signer."""
 import json
 import re
+import stat
 from pathlib import PurePosixPath
 from urllib.parse import urlsplit
 
@@ -126,8 +127,55 @@ def contributions(data, kind):
                 (isinstance(setting, str) and setting in keys and label(off, 60))), "invalid status bar")
 
 
+def plain(path, directory=False):
+    info = path.lstat()
+    require(not (getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT),
+            f"refusing reparse point: {path}")
+    require(stat.S_ISDIR(info.st_mode) if directory else
+            stat.S_ISREG(info.st_mode) and info.st_nlink == 1, f"refusing link or special file: {path}")
+    return info.st_size
+
+
+def merge_locales(root, m):
+    folder = root / "locales"
+    if not folder.exists() and not folder.is_symlink():
+        return
+    plain(folder, True)
+    meta = m.setdefault("meta", {})
+    require(isinstance(meta, dict) and "locales" not in meta, "use either locales/ or meta.locales")
+    data = {}
+    for src in folder.iterdir():
+        require(src.name in ("zh-CN.json", "en-US.json") and plain(src) <= 64 * 1024,
+                "unsupported or oversized locale file")
+        data[src.stem] = loads(src.read_bytes())
+    require(data, "empty locales directory")
+    meta["locales"] = data
+
+
+def presentation(meta, c):
+    require(meta.get("icon", "") in ("", "package", "terminal", "folder", "code", "branch", "palette",
+                                      "layers", "bot", "zap", "server", "activity"), "unknown plugin icon")
+    translations = meta.get("locales", {})
+    fields(translations, "", "zh-CN en-US")
+    limits = {"name": 192, "description": 2048}
+    for command in c.get("commands", []):
+        limits["command." + command["id"]] = 120
+        if isinstance(command["action"], dict) and "notify" in command["action"]:
+            limits["notify." + command["id"]] = 360
+    for item in c.get("settings", []):
+        if item["key"] != "host.agentActivity":
+            limits["setting." + item["key"]] = 144
+    if c.get("statusBar"):
+        limits["status.text"] = 60
+        if "offText" in c["statusBar"]:
+            limits["status.offText"] = 60
+    for table in translations.values():
+        require(isinstance(table, dict) and all(label(v, limits.get(k, 0)) for k, v in table.items()),
+                "invalid or undeclared translation")
+
+
 def metadata(meta, files):
-    fields(meta, "", "author category keywords changelog license repository issues minHost maxHost screenshot")
+    fields(meta, "", "author category keywords changelog license repository issues minHost maxHost screenshot icon locales")
     for key, size in (("author", 120), ("license", 96)):
         require(meta.get(key, "") == "" or label(meta[key], size), "invalid " + key)
     require(meta.get("category", "") in ("", "development", "productivity", "appearance", "system",
@@ -173,6 +221,7 @@ def capabilities(m):
         seen.add(item)
     require(m["type"] == "native" or not seen.intersection({"agent.activity.v1", "host.context.v1"}),
             "native capabilities on data-only plugin")
+    require("ui.presentation.v1" not in seen or "host.context.v1" in seen, "presentation requires host context")
     expected = ["agent.activity"] if "agent.activity.v1" in seen else []
     require(m.get("permissions", []) == expected, "unsupported or mismatched permission")
     for item in m.get("contributes", {}).get("settings", []):
@@ -202,3 +251,4 @@ def validate_manifest(m):
     contributions(m.get("contributes", {}), kind)
     capabilities(m)
     metadata(m.get("meta", {}), m["files"])
+    presentation(m.get("meta", {}), m.get("contributes", {}))

@@ -23,6 +23,7 @@ fn trusted_key() -> Result<Option<[u8; 32]>> {
 }
 
 pub(super) struct Host {
+    presentation: Option<super::presentation::Presentation>,
     pub(super) store: Store,
     pub(super) policy: super::store::Policy,
     registry: Registry,
@@ -41,6 +42,7 @@ impl Host {
     pub fn load(mut store: Store) -> Result<Self> {
         store.local = store.load_trust()?;
         Ok(Self {
+            presentation: None,
             registry: store.load()?,
             policy: store.read_policy(),
             store,
@@ -186,6 +188,35 @@ impl Host {
             })
             .collect()
     }
+    pub(super) fn present(&mut self, next: super::presentation::Presentation) -> bool {
+        if self.presentation.as_ref() == Some(&next) {
+            return false;
+        }
+        self.presentation = Some(next);
+        let before = self.running.len();
+        self.running.retain(|id, process| {
+            let result = self.registry.find(id).and_then(|record| {
+                let m = &record.manifest;
+                if m.requests(super::capabilities::PRESENTATION) {
+                    let ctx = m.context(record.activity_granted(), self.presentation.as_ref())?;
+                    process.sync_context(&ctx)?;
+                }
+                Ok(())
+            });
+            if let Err(e) = result {
+                self.failures.insert(id.clone(), format!("{e:#}"));
+                return false;
+            }
+            true
+        });
+        if self.running.len() == before {
+            return false;
+        }
+        self.sampler = None;
+        self.usage.clear();
+        true
+    }
+
     pub(super) fn send_activity(&mut self, state: &'static str) -> bool {
         let before = self.running.len();
         self.running.retain(|id, process| {
@@ -267,7 +298,8 @@ impl Host {
         let started = std::time::Instant::now();
         let mut process = Process::start(&executable, &storage, id, &m.version)?;
         if m.requests(super::capabilities::CONTEXT) {
-            process.sync_context(&m.context(record.activity_granted()))?;
+            process
+                .sync_context(&m.context(record.activity_granted(), self.presentation.as_ref())?)?;
         }
         self.startup
             .insert(id.to_owned(), started.elapsed().as_millis() as u64);
@@ -304,15 +336,33 @@ impl Host {
             "请先刷新插件 / Refresh plugins first"
         );
         let settings = record.settings();
-        let name = record.manifest.name.clone();
+        let lang = self
+            .presentation
+            .as_ref()
+            .map(|p| p.lang)
+            .unwrap_or_default();
+        let name = record.manifest.display_name(lang).to_owned();
         let text = match &command.action {
-            Operation::Notify(text) => text.clone(),
+            Operation::Notify(text) => record
+                .manifest
+                .localized(lang, &format!("notify.{}", command.id), text)
+                .to_owned(),
             Operation::Toggle(k) => {
                 let value = !settings[k];
-                let title = command.title.clone();
+                let title = record
+                    .manifest
+                    .localized(lang, &format!("command.{}", command.id), &command.title)
+                    .to_owned();
                 let key = k.clone();
                 self.store.configure(&mut self.registry, id, &key, value)?;
-                format!("{title} · {}", if value { "ON" } else { "OFF" })
+                format!(
+                    "{title} · {}",
+                    if value {
+                        lang.t("开", "ON")
+                    } else {
+                        lang.t("关", "OFF")
+                    }
+                )
             }
             Operation::Native => {
                 let process = self
@@ -415,7 +465,8 @@ impl Host {
                                 process.activity(None)?;
                             }
                             if m.requests(super::capabilities::CONTEXT) {
-                                process.sync_context(&m.context(value))?;
+                                process
+                                    .sync_context(&m.context(value, self.presentation.as_ref())?)?;
                             }
                             Ok(())
                         })();

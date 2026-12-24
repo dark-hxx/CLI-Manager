@@ -57,6 +57,19 @@ python -B plugin-sdk/plugin.py pack sample-host --output target/sample-host
 
 在隔离数据目录按本地开发流程安装，启用、启动、执行示例命令；开启分享后再执行，比较状态。模板通过 `serve_with_host` 的上下文回调获得 `HostContext`。`supports` 表示宿主支持已请求的能力，`granted` 表示用户另行授权，二者不同。详见[能力与授权](../docs/本地插件.md#能力与授权)。smoke 模拟可选能力缺失，不调用真实宿主。
 
+该示例还生成 `locales/zh-CN.json` 和 `locales/en-US.json`，并用 `meta.icon: "activity"` 选择宿主图标。以中文资源为例：
+
+```json
+{
+  "name": "宿主信息",
+  "command.greet": "查看宿主信息",
+  "status.text": "宿主信息",
+  "setting.compact": "精简信息"
+}
+```
+
+保持插件运行，切换宿主语言及浅深主题，再执行同一命令。标题、设置与状态栏跟随语言；[原生回调](examples/host.rs)读取 `ctx.presentation`，用当前语言报告浅深色、强调色和分享状态。声明为可选能力时应处理缺失快照。只用宿主内的命令、设置等声明式入口，无须原生进程即可使用翻译及图标。完整字段及回退规则见[主题、语言和图标](../docs/本地插件.md#主题语言和图标)。
+
 ## SDK 自检
 
 ```powershell

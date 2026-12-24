@@ -439,12 +439,13 @@ impl Workspace {
         }
         for (i, shortcut) in self
             .plugins
-            .commands_at("terminal.context")
+            .commands_at("terminal.context", self.lang())
             .into_iter()
             .enumerate()
         {
             let label = shortcut.title.clone();
-            let entry = Entry::new(Plugin(shortcut), label, "Puzzle").enabled(
+            let glyph = shortcut.glyph;
+            let entry = Entry::new(Plugin(shortcut), label, glyph).enabled(
                 self.workspace_writable() && !self.plugins.busy && self.plugins.preview.is_none(),
             );
             entries.push(if i == 0 { entry.group() } else { entry });
@@ -512,6 +513,11 @@ impl Workspace {
                     _ => None,
                 };
                 let ink = if danger { p.red } else { p.sub };
+                let glyph = if plugin.is_some() {
+                    p.home(entry.glyph, 14., ink)
+                } else {
+                    icon(entry.glyph, 14., ink)
+                };
                 col()
                     .flex_none()
                     .when(entry.separator, |el| {
@@ -547,9 +553,7 @@ impl Workspace {
                                     }))
                             })
                             .when(!entry.glyph.is_empty(), |el| {
-                                el.child(
-                                    icon(entry.glyph, 14., ink).when(!danger, |g| g.opacity(0.75)),
-                                )
+                                el.child(glyph.when(!danger, |g| g.opacity(0.75)))
                             })
                             .child(
                                 div()

@@ -8,6 +8,7 @@ mod host;
 mod package;
 pub(crate) use package::details::{screenshot, storage_size};
 mod panel;
+mod presentation;
 mod registry;
 mod runtime;
 mod store;
@@ -57,7 +58,7 @@ pub(crate) struct Manifest {
     pub requires: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub optional: Vec<String>,
-    #[serde(deserialize_with = "package::unique_files")]
+    #[serde(deserialize_with = "package::unique_strings")]
     pub files: BTreeMap<String, String>,
 }
 
@@ -75,6 +76,10 @@ pub(crate) struct Metadata {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub max_host: String,
     pub screenshot: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub icon: String,
+    #[serde(skip_serializing_if = "presentation::Locales::is_empty")]
+    pub locales: presentation::Locales,
 }
 
 impl Metadata {

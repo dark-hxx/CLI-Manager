@@ -438,10 +438,10 @@ fn compatibility_checks_features_even_at_the_same_version() -> Result<()> {
     m.permissions = vec!["agent.activity".into()];
     validate(&m)?;
     assert!(m.needs_grant(false) && !m.needs_grant(true));
-    let context = m.context(false);
+    let context = m.context(false, None)?;
     assert_eq!(context["unavailable"], json!(["future.menu.v2"]));
     assert_eq!(context["granted"], json!([]));
-    assert_eq!(m.context(true)["granted"], json!(["agent.activity"]));
+    assert_eq!(m.context(true, None)?["granted"], json!(["agent.activity"]));
     m.requires.push(m.optional.pop().unwrap());
     assert!(
         validate(&m)
@@ -457,5 +457,67 @@ fn compatibility_checks_features_even_at_the_same_version() -> Result<()> {
     m.meta.min_host.clear();
     m.meta.max_host = "0.0.1".into();
     assert!(validate(&m).is_err());
+    Ok(())
+}
+
+#[test]
+fn localization_is_bounded_and_cannot_relabel_permissions() -> Result<()> {
+    let mut m = manifest(Kind::Declarative, "index.json", b"{}");
+    m.contributes = serde_json::from_value(
+        json!({"commands":[{"id":"hello","title":"Hello","action":{"notify":"Hello!"}}]}),
+    )?;
+    m.meta.locales = serde_json::from_value(json!({"zh-CN":{"notify.hello":"您好"}}))?;
+    validate(&m)?;
+    use crate::model::Language::{Chinese, English};
+    assert_eq!(m.localized(Chinese, "notify.hello", "Hello!"), "您好");
+    assert_eq!(m.localized(English, "notify.hello", "Hello!"), "Hello!");
+    assert!(
+        serde_json::from_str::<crate::plugins::presentation::Locales>(
+            r#"{"en-US":{"name":"a","name":"b"}}"#
+        )
+        .is_err()
+    );
+    m.meta.icon = "../bad.svg".into();
+    assert!(validate(&m).is_err());
+    m.meta.icon.clear();
+    for labels in [
+        json!({"setting.host.agentActivity":"safe"}),
+        json!({"notify.hello":"x".repeat(361)}),
+        json!({"command.bogus":"foo"}),
+        json!({"name":"a\nb"}),
+    ] {
+        m.meta.locales = serde_json::from_value(json!({"zh-CN":labels}))?;
+        assert!(validate(&m).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn presentation_is_opt_in_and_uses_host_tokens() -> Result<()> {
+    use crate::plugins::presentation::Presentation;
+    let mut m = manifest(
+        Kind::Native,
+        if cfg!(windows) { "bin/a.exe" } else { "bin/a" },
+        b"binary",
+    );
+    let ui = Presentation {
+        lang: crate::model::Language::English,
+        theme: crate::style::Theme::new(false),
+        font: "Example".into(),
+        size: 15,
+    };
+    assert!(m.context(false, Some(&ui))?.get("presentation").is_none());
+    m.optional.push("ui.presentation.v1".into());
+    assert!(validate(&m).is_err());
+    m.requires.push("host.context.v1".into());
+    validate(&m)?;
+    let ctx = m.context(false, Some(&ui))?;
+    let tokens = &ctx["presentation"];
+    assert_eq!(tokens["locale"], "en-US");
+    assert_eq!(tokens["fontSize"], 15);
+    assert_eq!(
+        tokens["colors"]["accent"],
+        format!("#{:06x}", ui.theme.accent)
+    );
     Ok(())
 }

@@ -45,6 +45,21 @@ class ReleaseTests(unittest.TestCase):
     def sign(self):
         store.sign(self.inputs, self.outputs, self.key, self.tag, 1001)
 
+    def test_locale_inputs_are_reviewed_before_signing(self):
+        folder = self.root / "plugins" / "demo.cards" / "locales"
+        folder.mkdir()
+        path = folder / "zh-CN.json"
+        path.write_bytes(store.encode({"name": "卡片"}))
+        self.inputs = self.root / "localized"
+        store.build("universal", self.inputs)
+        template = next(iter(store.sources().values()))
+        self.assertEqual(template["meta"]["locales"]["zh-CN"]["name"], "卡片")
+        package = next(self.inputs.iterdir())
+        store.inspect(package, template)
+        path.write_bytes(store.encode({"name": "修改"}))
+        with self.assertRaises(ValueError):
+            store.inspect(package, next(iter(store.sources().values())))
+
     def test_signed_snapshot_and_serial(self):
         self.sign()
         raw = (self.outputs / "index.json").read_bytes()

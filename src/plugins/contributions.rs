@@ -1,5 +1,6 @@
 //! Data-only declarations. No plugin string is evaluated as shell input.
 use super::{Item, Kind, Panel, Status};
+use crate::model::Language;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -57,6 +58,7 @@ pub(crate) struct StatusBar {
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct Shortcut {
+    pub glyph: &'static str,
     pub plugin: String,
     pub version: String,
     pub command: String,
@@ -145,19 +147,23 @@ impl Item {
                 _ => false,
             }
     }
-    pub fn shortcut(&self, command: &Command) -> Shortcut {
+    pub fn shortcut(&self, command: &Command, lang: Language) -> Shortcut {
         Shortcut {
             plugin: self.manifest.id.clone(),
             version: self.manifest.version.clone(),
             command: command.id.clone(),
-            title: command.title.clone(),
-            name: self.manifest.name.clone(),
+            title: self
+                .manifest
+                .localized(lang, &format!("command.{}", command.id), &command.title)
+                .to_owned(),
+            name: self.manifest.display_name(lang).to_owned(),
+            glyph: self.manifest.glyph("Puzzle"),
         }
     }
 }
 
 impl Panel {
-    pub(crate) fn commands_at(&self, location: &str) -> Vec<Shortcut> {
+    pub(crate) fn commands_at(&self, location: &str, lang: Language) -> Vec<Shortcut> {
         let mut out = Vec::new();
         for item in self.items.iter().filter(|i| i.active()) {
             let c = &item.manifest.contributes;
@@ -169,17 +175,21 @@ impl Panel {
                     if let Some(s) = &c.status_bar
                         && s.command == command.id
                     {
-                        let mut shortcut = item.shortcut(command);
+                        let mut shortcut = item.shortcut(command, lang);
                         shortcut.title = if s
                             .setting
                             .as_ref()
                             .is_some_and(|k| item.values.get(k) == Some(&false))
                         {
-                            s.off_text.as_ref().unwrap_or(&s.text)
+                            item.manifest.localized(
+                                lang,
+                                "status.offText",
+                                s.off_text.as_ref().unwrap_or(&s.text),
+                            )
                         } else {
-                            &s.text
+                            item.manifest.localized(lang, "status.text", &s.text)
                         }
-                        .clone();
+                        .to_owned();
                         out.push(shortcut);
                     }
                 } else if location == "palette"
@@ -187,7 +197,7 @@ impl Panel {
                         .iter()
                         .any(|m| m.location == location && m.command == command.id)
                 {
-                    out.push(item.shortcut(command));
+                    out.push(item.shortcut(command, lang));
                 }
             }
         }
