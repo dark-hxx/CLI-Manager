@@ -134,9 +134,7 @@ impl Workspace {
             .filter(|i| i.enabled && matches!(i.status, Status::Running(_)))
         {
             for command in &item.manifest.contributes.commands {
-                if command.confirm
-                    && matches!(command.action, super::contributions::Operation::Terminal)
-                {
+                if command.confirm && command.terminal() {
                     commands.push(item.shortcut(command, self.lang()));
                 }
             }
@@ -188,6 +186,16 @@ impl Workspace {
     }
 
     pub(crate) fn open_plugin_menu(&mut self, id: &str, at: Point<Pixels>, cx: &mut Context<Self>) {
+        self.plugin_menu(id, at, false, cx);
+    }
+
+    pub(crate) fn plugin_menu(
+        &mut self,
+        id: &str,
+        at: Point<Pixels>,
+        terminals: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.plugins.busy
             || self.plugins.preview.is_some()
             || self.confirm.is_some()
@@ -208,18 +216,25 @@ impl Workspace {
         };
         let mut rows = Vec::new();
         for c in &item.manifest.contributes.commands {
+            if terminals && !c.terminal() {
+                continue;
+            }
             let cmd = item.shortcut(c, self.lang());
             rows.push(Row {
                 label: cmd.title.clone(),
-                glyph: cmd.glyph,
+                glyph: if c.terminal() { TERMINAL } else { cmd.glyph },
                 pick: Pick::Command(cmd),
             });
         }
-        rows.push(Row {
-            label: self.t("管理插件", "Manage plugin").into(),
-            glyph: GEAR,
-            pick: Pick::Manage,
-        });
+        if !terminals {
+            rows.push(Row {
+                label: self.t("管理插件", "Manage plugin").into(),
+                glyph: GEAR,
+                pick: Pick::Manage,
+            });
+        } else if rows.is_empty() {
+            return;
+        }
         self.menu = None;
         self.market.focused = false;
         self.plugins.popup = Some(Popup::new(
@@ -256,7 +271,7 @@ impl Workspace {
         };
         let mut action = item.shortcut(c, self.lang());
         action.confirmed = true;
-        let terminal = matches!(c.action, super::contributions::Operation::Terminal);
+        let terminal = c.terminal();
         let subtitle = if terminal {
             if !self.project().is_some_and(|p| p.ssh.is_none()) || self.tabs.len() >= 32 {
                 self.show(
@@ -456,6 +471,7 @@ impl Workspace {
     ) -> Option<AnyElement> {
         let model = self.plugins.popup.as_ref()?;
         let dialog = model.position.is_none();
+        let panel = model.panel.is_some();
         let width = if model.panel.is_some()
             || model
                 .rows
@@ -490,7 +506,12 @@ impl Workspace {
                     .py(px(7.))
                     .gap(px(3.))
                     .flex_none()
-                    .child(text(&model.title, 13., p.text).truncate())
+                    .when(panel, |d| d.pt(px(10.)))
+                    .child(
+                        text(&model.title, if panel { 16. } else { 13. }, p.text)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .truncate(),
+                    )
                     .child(text(&model.subtitle, 11.5, p.sub).line_clamp(if dialog {
                         4
                     } else {
@@ -531,7 +552,11 @@ impl Workspace {
                         row()
                             .id(("plugin-choice", i))
                             .flex_none()
-                            .h(px(32.))
+                            .h(px(if panel { 39. } else { 32. }))
+                            .when(panel, |d| d.mx(px(6.)).my(px(1.)))
+                            .when(panel && matches!(r.pick, Pick::Close), |d| {
+                                d.mt(px(6.)).justify_center()
+                            })
                             .rounded(px(6.))
                             .px(px(9.))
                             .gap(px(8.))
@@ -551,10 +576,23 @@ impl Workspace {
                                 |row| row.child(p.home(r.glyph, 15., p.sub)),
                             )
                             .child(
-                                text(&label, 12.5, if current { p.accent } else { p.text })
-                                    .min_w_0()
-                                    .truncate(),
+                                text(
+                                    &label,
+                                    if panel { 13. } else { 12.5 },
+                                    if current {
+                                        p.accent
+                                    } else if matches!(r.pick, Pick::Close) {
+                                        p.sub
+                                    } else {
+                                        p.text
+                                    },
+                                )
+                                .min_w_0()
+                                .truncate(),
                             )
+                            .when(matches!(r.pick, Pick::Panel(_)), |d| {
+                                d.child(row().flex_1()).child(icon(CHEVRON, 14., p.muted))
+                            })
                             .tooltip(p.tip(label))
                             .on_click(cx.listener(move |ui, _, _, cx| {
                                 cx.stop_propagation();

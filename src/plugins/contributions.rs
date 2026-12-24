@@ -78,6 +78,12 @@ pub(super) fn label(s: &str, max: usize) -> bool {
         matches!(c,'\u{061c}'|'\u{200e}'|'\u{200f}'|'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
 }
 
+impl Command {
+    pub(crate) fn terminal(&self) -> bool {
+        self.action == Operation::Terminal
+    }
+}
+
 impl Contributions {
     pub(super) fn validate(&self, kind: Kind) -> Result<()> {
         ensure!(

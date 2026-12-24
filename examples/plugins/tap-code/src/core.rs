@@ -89,6 +89,14 @@ impl Client {
         };
         let info = client.info()?;
         client.backend = key(&info["backendId"])?.to_owned();
+        if let Some(old) = Self::load()? {
+            ensure!(
+                old.backend == client.backend,
+                "内核身份已变更，原有绑定未修改。切换内核请先清除旧连接。"
+            );
+            client.bindings = old.bindings;
+            client.mobile = old.mobile;
+        }
         client.save()?;
         Ok(client)
     }

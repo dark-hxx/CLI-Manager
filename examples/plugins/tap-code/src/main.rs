@@ -1,5 +1,7 @@
 mod core;
 mod devices;
+mod local;
+mod panel;
 mod projects;
 mod stream;
 
@@ -70,110 +72,123 @@ fn clean(s: &str, max: usize) -> String {
 
 #[derive(Default)]
 struct App {
+    english: bool,
     devices: devices::Devices,
     project: Option<u64>,
     choices: projects::Choices,
     base: Option<String>,
+    detected: Option<local::LocalCore>,
     offered: Vec<(String, bool)>,
 }
 
 impl App {
-    fn home(&self, client: Option<&Client>) -> View {
-        let Some(c) = client else {
-            let body = format!(
-                "先复制 Core 地址，再复制独立设备令牌。不要使用供应商 API Key。\n地址：{}\n登录后用 Windows DPAPI 保存。粘贴后请清空剪贴板。",
-                self.base.as_deref().unwrap_or("未设置 / Not set")
-            );
-            let mut v = View::new("Tap Code · 连接已有内核", body)
-                .paste("base", "粘贴 Core 地址 · Paste URL");
-            if let Some(base) = &self.base {
-                v = v.paste("token", &format!("粘贴令牌至 · {}", clean(base, 92)))
-            }
-            v = v.action("help", "如何连接？ · Connection help");
-            return v;
-        };
-        let binding = self.project.and_then(|id| c.bindings.get(&id));
-        let body = format!(
-            "{}\n项目：{} · 会话：{}\n使用 Core 的账号、Profile 与 Hook。右键新建终端选择插件；关闭标签只断开连接。",
-            c.base,
-            binding.map_or("未绑定", |b| &b.name),
-            binding
-                .and_then(|b| b.session.as_deref())
-                .unwrap_or("未选择")
-        );
-        let mut v =
-            View::new("Tap Code · Core", body).action("status", "连接状态 · Check connection");
-        if self.project.is_some() {
-            v = v
-                .action("projects", "绑定 Core 项目 · Bind project")
-                .paste("add", "粘贴 Core 上的目录并添加 · Add project");
-        }
-        if binding.is_some() {
-            v = v
-                .action("sessions", "会话、历史与审批 · Sessions")
-                .action("codex", "Codex · Profile")
-                .action("claude", "Claude · Profile")
-                .confirm("unbind", "解除当前项目绑定 · Unbind");
-        }
-        v.paste("mobile", "粘贴手机可访问的 HTTPS 地址 · Mobile URL")
-            .action("device.pair", "配对手机 · Pair phone")
-            .action("device.list", "设备管理 · Devices")
-            .confirm("logout", "清除连接与绑定，不撤销设备或停止会话 · Forget")
-    }
-
     fn handle(&mut self, id: &str, text: Option<String>) -> Result<View> {
-        if id == "help" {
-            return Ok(View::new(
-                "连接已有 Core · API 1",
-                "在官方 Core 管理工具中确认地址，为桌面单独生成有限期令牌。只粘贴令牌本身。\n本机示例：http://127.0.0.1:端口。远程和手机请使用同一内核的 HTTPS 根地址。\n插件不会启动、更新或停止你的服务。请在官方工具中管理服务与撤销桌面令牌。",
-            ));
-        }
         if id == "logout" {
             Client::forget()?;
             *self = Self {
+                english: self.english,
                 project: self.project,
                 ..Default::default()
             };
-            return Ok(self.home(None));
+            return Ok(self.detect());
         }
-        let Some(mut c) = Client::load().context("读取失败，请清除后重新连接")? else {
-            match id {
-                "base" => self.base = Some(address(text.as_deref().context("请复制地址")?)?),
-                "token" => {
-                    let client = Client::login(
-                        self.base.clone().context("请先选择地址")?,
-                        text.context("请复制令牌")?,
-                    )?;
-                    return Ok(self.home(Some(&client)));
-                }
-                _ => (),
+        let saved = Client::load()
+            .context("无法读取本机连接；请核对 Windows 账户，或清除记录后重新连接。")?;
+        match id {
+            "detect" => return Ok(self.detect()),
+            "manual" => return Ok(self.manual()),
+            "base" => {
+                self.base = Some(address(text.as_deref().context("请复制地址")?)?);
+                self.detected = None;
+                return Ok(self.manual());
             }
-            return Ok(self.home(None));
+            "token" => {
+                let c = Client::login(
+                    self.base.clone().context("请先选择地址")?,
+                    text.context("请复制令牌")?,
+                )?;
+                return Ok(self.connected(&c));
+            }
+            "authorize" => {
+                let core = self.detected.take().context("请重新检测本机内核")?;
+                let c = core.connect().map_err(|e| {
+                    anyhow::anyhow!("{e}。请到内核设备列表核对并撤销多余的 FarDock 授权。")
+                })?;
+                return Ok(self.connected(&c));
+            }
+            _ => {}
+        }
+        let Some(mut c) = saved else {
+            return Ok(if self.base.is_some() && self.detected.is_none() {
+                self.manual()
+            } else {
+                self.detect()
+            });
         };
         match id {
-            "home" => Ok(self.home(Some(&c))),
+            "home" => match c.info() {
+                Ok(_) => Ok(self.connected(&c)),
+                Err(err) => {
+                    self.base = Some(c.base.clone());
+                    Ok(View::new(
+                        self.t("无法连接 Tap Code", "Cannot connect to Tap Code"),
+                        format!(
+                            "{}\n{}\n已保留项目绑定。请检查内核是否运行，授权过期可重新连接。",
+                            c.base,
+                            clean(&err.to_string(), 180)
+                        ),
+                    )
+                    .action("home", self.t("重试连接", "Retry"))
+                    .action(
+                        "detect",
+                        self.t("重新检测本机内核", "Check local Core again"),
+                    )
+                    .action(
+                        "manual",
+                        self.t("使用设备令牌重新连接", "Reconnect with a device token"),
+                    )
+                    .confirm(
+                        "logout",
+                        self.t(
+                            "清除本机连接和项目绑定",
+                            "Forget this connection and all project bindings",
+                        ),
+                    ))
+                }
+            },
+            "project" => Ok(self.project_settings(&c)),
+            "phone" => Ok(self.phone(&c)),
             "mobile" => {
-                let base = address(text.as_deref().context("请复制手机连接地址")?)?;
-                ensure!(
-                    base.starts_with("https://"),
-                    "手机需要指向同一内核的 HTTPS 地址"
-                );
+                let base = devices::mobile_address(&address(
+                    text.as_deref().context("请复制手机连接地址")?,
+                )?)?;
                 c.mobile = Some(base);
                 c.save()?;
                 self.devices = Default::default();
-                Ok(self.home(Some(&c)))
+                Ok(self.phone(&c))
             }
             "status" => {
                 let info = c.info()?;
                 Ok(View::new(
-                    "Core · 在线",
+                    self.t("连接详情", "Connection details"),
                     format!(
-                        "API 1 · {} · {}\n手机：{}\n外部内核由你管理。退出桌面不停止服务；重启内核能否保留会话取决于 Holder。",
+                        "{}\nCore  {}   /   API 1\n{}",
                         c.base,
-                        clean(info["version"].as_str().unwrap_or("未报告版本"),32),
-                        c.mobile.as_ref().unwrap_or(&c.base)
+                        clean(info["version"].as_str().unwrap_or("—"), 32),
+                        self.t(
+                            "退出桌面不会停止内核。清除本机连接不会撤销设备或结束会话。",
+                            "Closing the desktop does not stop Core. Forgetting this connection will not revoke devices or end sessions.",
+                        ),
                     ),
-                ).action("impact","检查重启影响 · Check restart impact").action("help","管理说明 · Help"))
+                )
+                .action("impact", self.t("检查重启影响", "Check restart impact"))
+                .confirm(
+                    "logout",
+                    self.t(
+                        "清除本机连接和项目绑定",
+                        "Forget this connection and all project bindings",
+                    ),
+                ))
             }
             "impact" => {
                 let sessions = c.get("/sessions")?;
@@ -214,12 +229,16 @@ impl App {
     }
 
     fn reply(&mut self, id: &str, text: Option<String>) -> Reply {
+        self.choices.english = self.english;
         let mut view = match self.handle(id, text) {
             Ok(v) => v,
             Err(err) => {
-                let mut v = View::new("Tap Code · 操作未完成", clean(&err.to_string(), 300));
+                let mut v = View::new(
+                    self.t("Tap Code · 操作未完成", "Tap Code · Action failed"),
+                    clean(&err.to_string(), 300),
+                );
                 if id == "home" {
-                    v = v.confirm("logout", "清除本机连接与项目绑定 · Forget")
+                    v = v.confirm("logout", "清除本机连接与项目绑定")
                 }
                 v
             }
@@ -229,9 +248,9 @@ impl App {
                 .0
                 .actions
                 .iter()
-                .any(|a| matches!(a.id.as_str(), "base" | "status"))
+                .any(|a| matches!(a.id.as_str(), "home" | "status" | "detect"))
         {
-            view = view.action("home", "返回 · Home")
+            view = view.action("home", self.t("返回首页", "Back to home"))
         }
         self.offered = view
             .0
@@ -250,6 +269,11 @@ impl App {
 }
 
 impl Plugin for App {
+    fn context(&mut self, ctx: sdk::HostContext) -> io::Result<()> {
+        self.english = ctx.presentation.is_some_and(|p| p.locale == "en-US");
+        Ok(())
+    }
+
     fn command(&mut self, _: &str, _: &sdk::Fields) -> io::Result<Reply> {
         self.open(None)
     }

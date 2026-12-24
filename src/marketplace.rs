@@ -141,6 +141,7 @@ pub(crate) struct Market {
     menu: Option<Menu>,
     highlight: usize,
     detail: Option<String>,
+    pub(crate) management: bool,
     trust_open: bool,
     pending_trust: Option<crate::plugins::trust::Change>,
     assets: media::DetailAssets,
@@ -183,6 +184,7 @@ impl Market {
         self.focused = false;
         self.menu = None;
         self.clear_media();
+        self.management = false;
         self.detail = Some(id.to_owned());
         self.detail_scroll = ScrollHandle::default();
         self.rollback = None;

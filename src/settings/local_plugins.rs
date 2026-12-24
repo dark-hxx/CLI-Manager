@@ -322,10 +322,7 @@ impl Workspace {
                 p.blue,
             ),
             Status::Ready => (self.t("已启用", "Enabled").to_owned(), p.green),
-            Status::Running(pid) => (
-                format!("{} · PID {pid}", self.t("运行中", "Running")),
-                p.green,
-            ),
+            Status::Running(_) => (self.t("插件运行中", "Plugin running").into(), p.green),
             Status::Blocked(_) => (self.t("已阻止", "Blocked").to_owned(), p.red),
             Status::Failed(_) => (self.t("异常", "Error").to_owned(), p.red),
         };
@@ -337,67 +334,144 @@ impl Workspace {
             .child(dot(color))
             .child(text(label, 12., color))
             .child(self.plugin_toggle(item, p, cx));
-        let title = row()
-            .gap(px(8.))
-            .min_w_0()
-            .child(p.home(
-                m.glyph(match m.kind {
-                    Kind::Native => TERMINAL,
-                    Kind::Resource => PALETTE,
-                    Kind::Declarative => LAYERS,
-                }),
-                16.,
-                p.accent,
-            ))
-            .child(
-                text(m.display_name(self.lang()), 14., p.text)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .min_w_0()
-                    .truncate()
-                    .id(format!("plugin-name-{id}"))
-                    .tooltip(p.tip(format!("{} · {}", m.display_name(self.lang()), m.id))),
-            )
-            .child(
-                text(format!("v{}", m.version), 12., p.muted)
-                    .min_w_0()
-                    .truncate(),
-            );
-        p.settings_card()
-            .p(px(16.))
-            .gap(px(9.))
+        let glyph = m.glyph(match m.kind {
+            Kind::Native => TERMINAL,
+            Kind::Resource => PALETTE,
+            Kind::Declarative => LAYERS,
+        });
+        let managing = self.market.management || removing;
+        let mut card = p
+            .settings_card()
+            .p(px(18.))
+            .gap(px(14.))
             .child(
                 row()
-                    .gap(px(10.))
-                    .justify_between()
-                    .when(width < 510., |d| d.flex_col().items_start())
-                    .child(title)
+                    .gap(px(12.))
+                    .flex_wrap()
+                    .child(
+                        row()
+                            .size(px(44.))
+                            .flex_none()
+                            .justify_center()
+                            .rounded(px(12.))
+                            .bg(rgb(mix(p.panel, p.accent, 13)))
+                            .child(p.home(glyph, 23., p.accent)),
+                    )
+                    .child(
+                        col()
+                            .min_w_0()
+                            .flex_1()
+                            .flex_basis(px(220.))
+                            .gap(px(5.))
+                            .child(
+                                row()
+                                    .gap(px(9.))
+                                    .child(
+                                        text(m.display_name(self.lang()), 16., p.text)
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .min_w_0()
+                                            .truncate()
+                                            .id(format!("plugin-name-{id}"))
+                                            .tooltip(p.tip(format!(
+                                                "{} · {}",
+                                                m.display_name(self.lang()),
+                                                id
+                                            ))),
+                                    )
+                                    .child(
+                                        text(format!("v{}", m.version), 12., p.muted).truncate(),
+                                    ),
+                            )
+                            .when(!m.description(self.lang()).is_empty(), |d| {
+                                d.child(text(m.description(self.lang()), 13., p.sub).line_clamp(2))
+                            }),
+                    )
                     .child(status),
             )
-            .child(
-                row()
-                    .gap(px(8.))
-                    .min_w_0()
-                    .child(p.badge(self.local_plugin_kind(m.kind)))
-                    .child(
-                        text(format!("{id}  ·  {}", m.target), 12., p.muted)
-                            .truncate()
-                            .min_w_0()
-                            .id(format!("plugin-id-{id}"))
-                            .tooltip(p.tip(id.clone())),
-                    ),
-            )
-            .when(!m.description(self.lang()).is_empty(), |d| {
-                d.child(text(m.description(self.lang()), 12., p.sub).line_clamp(2))
-            })
             .when_some(
                 match &item.status {
                     Status::Failed(reason) | Status::Blocked(reason) => Some(reason),
                     _ => None,
                 },
                 |d, reason| d.child(notice(p, "CircleAlert", p.red, reason)),
-            )
-            .when_some(item.usage, |d, (bytes, cpu)| {
-                d.child(text(
+            );
+        if enabled
+            && !blocked
+            && !removing
+            && (m.shares_activity() || !m.contributes.settings.is_empty())
+        {
+            card = card.child(self.plugin_form(item, editable, width, p, cx));
+        }
+        if item.active() && !removing && !m.contributes.commands.is_empty() {
+            card = card.child(self.local_plugin_commands(item, p, width, editable, cx));
+        }
+        card = card.child(
+            row()
+                .flex_wrap()
+                .gap(px(8.))
+                .pt(px(12.))
+                .border_t_1()
+                .border_color(rgb(p.settings_divider()))
+                .child(text(
+                    format!(
+                        "{}  ·  {}",
+                        self.local_plugin_kind(m.kind),
+                        self.plugin_origin(item.origin)
+                    ),
+                    12.,
+                    p.sub,
+                ))
+                .when(m.kind == Kind::Native, |d| {
+                    d.child(text(
+                        self.t(
+                            "使用当前用户权限，非沙箱运行",
+                            "Runs with your account permissions, outside a sandbox",
+                        ),
+                        12.,
+                        p.muted,
+                    ))
+                })
+                .child(row().flex_1())
+                .when(enabled && !blocked && !item.active() && !removing, |d| {
+                    let key = id.clone();
+                    let grant = m.needs_grant(
+                        item.values
+                            .get(crate::plugins::AGENT_ACTIVITY)
+                            .and_then(serde_json::Value::as_bool)
+                            == Some(true),
+                    );
+                    d.child(control(
+                        p.primary(format!("plugin-run-{id}"))
+                            .child(icon(PLAY, 14., p.on_primary))
+                            .child(self.t("启动插件", "Start plugin")),
+                        editable && !grant,
+                        cx,
+                        move |ui, cx| ui.plugin_action(Action::Start(key.clone()), cx),
+                    ))
+                })
+                .when(!removing, |d| {
+                    d.child(control(
+                        p.button("plugin-management", self.t("插件管理", "Manage plugin"))
+                            .child(icon(if managing { DOWN } else { CHEVRON }, 14., p.sub)),
+                        true,
+                        cx,
+                        |ui, cx| {
+                            ui.market.management = !ui.market.management;
+                            cx.notify();
+                        },
+                    ))
+                }),
+        );
+        if removing {
+            return card.child(self.local_plugin_remove(item, p, cx));
+        }
+        if managing {
+            let mut details = row().flex_wrap().gap(px(12.));
+            if let Status::Running(pid) = item.status {
+                details = details.child(text(format!("PID {pid}"), 12., p.muted));
+            }
+            if let Some((bytes, cpu)) = item.usage {
+                details = details.child(text(
                     format!(
                         "{:.1} MiB  ·  CPU {}",
                         bytes as f64 / 1048576.,
@@ -405,35 +479,82 @@ impl Workspace {
                     ),
                     12.,
                     p.muted,
-                ))
-            })
-            .child(text(self.plugin_origin(item.origin), 12., p.sub))
-            .when(enabled && !removing && !blocked, |d| {
-                d.when(
-                    m.shares_activity() || !m.contributes.settings.is_empty(),
-                    |d| d.child(self.plugin_form(item, editable, width, p, cx)),
-                )
-                .when(!m.contributes.commands.is_empty(), |d| {
-                    d.child(row().gap(px(6.)).flex_wrap().children(
-                        m.contributes.commands.iter().map(|command| {
-                            let shortcut = item.shortcut(command, self.lang());
-                            control(
-                                p.button(format!("plugin-command-{id}-{}", command.id), "")
-                                    .child(p.home(m.glyph(COMMAND), 14., p.sub))
-                                    .child(text(&shortcut.title, 12., p.text).truncate()),
-                                editable && item.active(),
-                                cx,
-                                move |ui, cx| ui.invoke_plugin(shortcut.clone(), cx),
-                            )
-                        }),
-                    ))
+                ));
+            }
+            card = card
+                .when(matches!(item.status, Status::Running(_)), |d| {
+                    d.child(details)
                 })
-            })
-            .child(if removing {
-                self.local_plugin_remove(item, p, cx)
+                .child(self.local_plugin_actions(item, p, editable, cx));
+        }
+        card
+    }
+
+    fn local_plugin_commands(
+        &self,
+        item: &Item,
+        p: Theme,
+        width: f32,
+        editable: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        let m = &item.manifest;
+        let id = &m.id;
+        let mut actions = row().gap(px(8.)).flex_wrap();
+        let mut terminals = false;
+        for command in &m.contributes.commands {
+            if command.terminal() {
+                terminals = true;
+                continue;
+            }
+            let shortcut = item.shortcut(command, self.lang());
+            let key = format!("plugin-command-{id}-{}", command.id);
+            let primary = m.requests("ui.panel.v1")
+                && m.contributes
+                    .status_bar
+                    .as_ref()
+                    .is_some_and(|bar| bar.command == command.id);
+            let button = if primary {
+                p.primary(key)
             } else {
-                self.local_plugin_actions(item, p, editable, cx)
-            })
+                p.button(key, "")
+            };
+            actions = actions.child(control(
+                button
+                    .max_w(px((width - 56.).max(140.)))
+                    .child(icon(
+                        if primary { GEAR } else { COMMAND },
+                        14.,
+                        if primary { p.on_primary } else { p.sub },
+                    ))
+                    .child(
+                        gpui::div()
+                            .min_w_0()
+                            .truncate()
+                            .child(shortcut.title.clone()),
+                    )
+                    .tooltip(p.tip(shortcut.title.clone())),
+                editable,
+                cx,
+                move |ui, cx| ui.invoke_plugin(shortcut.clone(), cx),
+            ));
+        }
+        if terminals {
+            let owner = id.clone();
+            let button = p
+                .button(format!("plugin-terminals-{id}"), "")
+                .child(icon(TERMINAL, 14., p.sub))
+                .child(self.t("终端操作", "Terminal actions"))
+                .child(icon(DOWN, 13., p.sub));
+            actions = actions.child(if editable {
+                button.on_click(cx.listener(move |ui, e: &gpui::ClickEvent, _, cx| {
+                    ui.plugin_menu(&owner, e.position(), true, cx)
+                }))
+            } else {
+                button.opacity(0.45).cursor_default()
+            });
+        }
+        actions
     }
 
     fn local_plugin_actions(
@@ -449,36 +570,15 @@ impl Workspace {
         row()
             .gap(px(8.))
             .flex_wrap()
-            .when(item.manifest.kind == Kind::Native, |d| {
+            .when(running, |d| {
                 let key = id.clone();
-                let (glyph, label) = if running {
-                    (STOP, self.t("停止", "Stop"))
-                } else {
-                    (PLAY, self.t("启动", "Start"))
-                };
                 d.child(control(
                     p.button(format!("plugin-run-{id}"), "")
-                        .child(icon(glyph, 14., p.sub))
-                        .child(label),
-                    editable
-                        && item.enabled
-                        && !matches!(item.status, Status::Blocked(_))
-                        && (running
-                            || !item.manifest.needs_grant(
-                                item.values
-                                    .get(crate::plugins::AGENT_ACTIVITY)
-                                    .and_then(serde_json::Value::as_bool)
-                                    == Some(true),
-                            )),
+                        .child(icon(STOP, 14., p.sub))
+                        .child(self.t("停止", "Stop")),
+                    editable,
                     cx,
-                    move |ui, cx| {
-                        let action = if running {
-                            Action::Stop(key.clone())
-                        } else {
-                            Action::Start(key.clone())
-                        };
-                        ui.plugin_action(action, cx)
-                    },
+                    move |ui, cx| ui.plugin_action(Action::Stop(key.clone()), cx),
                 ))
             })
             .when(running, |d| {

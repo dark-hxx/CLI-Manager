@@ -131,8 +131,12 @@ impl Workspace {
                 p,
             ));
         }
+        let installed = current == Some(m);
+        if installed && !self.market.management && self.market.rollback.is_none() {
+            return view;
+        }
         view = view
-            .child(self.market_metadata(m, p, cx))
+            .child(self.market_metadata(m, installed, p, cx))
             .child(card(p).p(px(14.)).child(self.plugin_compatibility(m, p)));
         if item.is_some() || !m.meta.screenshot.is_empty() {
             view = view.child(self.market_media(m, item.is_some(), p, cx));
@@ -237,7 +241,7 @@ impl Workspace {
         view
     }
 
-    fn market_metadata(&self, m: &Manifest, p: Theme, cx: &Context<Self>) -> Div {
+    fn market_metadata(&self, m: &Manifest, installed: bool, p: Theme, cx: &Context<Self>) -> Div {
         let meta = &m.meta;
         let key = category(m);
         let (_, _, zh, en) = CATEGORIES
@@ -268,7 +272,9 @@ impl Workspace {
                         text(self.t("插件信息", "About"), 14., p.text)
                             .font_weight(FontWeight::SEMIBOLD),
                     )
-                    .child(text(format!("v{}", m.version), 12., p.muted))
+                    .when(!installed, |r| {
+                        r.child(text(format!("v{}", m.version), 12., p.muted))
+                    })
                     .when(!meta.author.is_empty(), |d| {
                         d.child(icon("UserRound", 14., p.sub))
                             .child(text(&meta.author, 12., p.sub).truncate())
@@ -276,7 +282,7 @@ impl Workspace {
             )
             .child(text(&m.id, 12., p.muted))
             .child(tags)
-            .when(!m.description(self.lang()).is_empty(), |d| {
+            .when(!installed && !m.description(self.lang()).is_empty(), |d| {
                 d.child(text(m.description(self.lang()), 13., p.text))
             });
         if !meta.keywords.is_empty() {
@@ -311,7 +317,7 @@ impl Workspace {
         let commands = contributions
             .commands
             .iter()
-            .map(|c| c.title.as_str())
+            .map(|c| m.localized(self.lang(), &format!("command.{}", c.id), &c.title))
             .collect::<Vec<_>>();
         for (label, n) in [
             (self.t("命令", "Commands"), commands.len()),
@@ -326,7 +332,7 @@ impl Workspace {
                 features = features.child(p.badge(format!("{label} {n}")));
             }
         }
-        if !commands.is_empty() || !contributions.settings.is_empty() {
+        if !installed && (!commands.is_empty() || !contributions.settings.is_empty()) {
             info = info.child(features).when(!commands.is_empty(), |d| {
                 d.child(text(commands.join("  ·  "), 12., p.sub))
             });

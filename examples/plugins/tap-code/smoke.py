@@ -285,6 +285,12 @@ def pairing(core, rpc):
     # Simulate the mobile wire protocol only. The QR host is a placeholder;
     # the HTTP client always connects to the isolated loopback Core.
     rpc.panel("home")
+    settings = rpc.panel("phone")
+    check(not any(a["id"] == "device.pair" for a in settings["actions"]), "no QR from loopback")
+    invalid = rpc.panel("mobile", text="https://127.0.0.1")
+    check(not invalid.get("qr") and "HTTPS" in invalid["body"], "reject local mobile address")
+    rpc.panel("home")
+    rpc.panel("phone")
     rpc.panel("mobile", text="https://qa.invalid")
     panel = rpc.panel("device.pair")
     match = re.fullmatch(r"https://qa\.invalid/#/pair/([a-f0-9]{32})", panel.get("qr") or "")
@@ -320,8 +326,23 @@ def exercise(core, plugin, job, cwd, env, relay):
         return Bridge(job, plugin, cwd, env, command)
 
     rpc = open_bridge()
-    rpc.rpc("initialize", apiVersion=1, id="fardock.tap-code", version="0.1.0")
-    rpc.rpc("executeCommand", command="manage", settings={}, binding=1)
+    rpc.rpc("initialize", apiVersion=1, id="fardock.tap-code", version="0.1.1")
+    def language(locale):
+        rpc.rpc("hostContext", apiVersion=1, hostVersion="1.5.4", platform="windows",
+                available=[], unavailable=[], granted=[],
+                presentation=dict(locale=locale, light=False, iconStyle="modern", fontFamily="default",
+                                  fontSize=13, buttonHeight=28, buttonRadius=8, buttonGap=6, colors={}))
+    language("en-US")
+    english = rpc.rpc("executeCommand", command="manage", settings={}, binding=1)
+    check(english["title"] in ("Connect to Tap Code", "Local Core detected"), "localized discovery")
+    language("zh-CN")
+    initial = rpc.rpc("executeCommand", command="manage", settings={}, binding=1)
+    check(not (cwd / "connection.dpapi").exists(), "discovery must not log in")
+    check(any(a["id"] == "manual" for a in initial["actions"]), "manual fallback")
+    check(all(a["confirm"] for a in initial["actions"] if a["id"] == "authorize"), "explicit grant")
+    manual = rpc.panel("manual")
+    check(not any(a["id"] == "authorize" for a in manual["actions"]), "manual must not offer a local grant")
+    check(not (cwd / "connection.dpapi").exists(), "manual navigation has no side effects")
     rpc.panel("base", text=f"http://127.0.0.1:{relay.server_address[1]}")
     bad = rpc.panel("token", text="invalid-device-token")
     check(not (cwd / "connection.dpapi").exists() and "invalid-device-token" not in str(bad), "invalid login")
@@ -333,6 +354,7 @@ def exercise(core, plugin, job, cwd, env, relay):
     rpc.panel("project.0")
     for agent in ("codex", "claude"):
         rpc.panel("home")
+        rpc.panel("project")
         profiles = rpc.panel(agent)
         check(any(a["id"]=="default" for a in profiles["actions"]), "profile defaults")
         rpc.panel("default")
@@ -409,6 +431,7 @@ def exercise(core, plugin, job, cwd, env, relay):
     print("Natural process exit and real status OK")
     pairing(core, rpc)
     rpc.panel("home")
+    rpc.panel("status")
     rpc.panel("logout")
     check(not (cwd / "connection.dpapi").exists(), "local logout")
     rpc.rpc("shutdown")

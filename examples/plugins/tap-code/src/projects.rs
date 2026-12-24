@@ -118,12 +118,17 @@ pub fn start(client: &Client, binding: u64, launch: Launch) -> Result<()> {
 
 #[derive(Default)]
 pub struct Choices {
+    pub(super) english: bool,
     items: Vec<Value>,
     approval: Option<(String, Value)>,
     kind: String,
 }
 
 impl Choices {
+    fn t(&self, zh: &'static str, en: &'static str) -> &'static str {
+        if self.english { en } else { zh }
+    }
+
     fn page(&self, page: usize) -> Result<View> {
         let kind = self.kind.as_str();
         let (title, help) = match kind {
@@ -146,10 +151,10 @@ impl Choices {
             format!("{help}\n{} 项 · 第 {} 页", self.items.len(), page + 1),
         );
         if kind == "session" {
-            v = v.action("history", "查看原生历史 · History")
+            v = v.action("history", self.t("查看原生历史", "Session history"))
         }
         if matches!(kind, "codex" | "claude") {
-            v = v.action("default", "跟随 Core 默认 · Default")
+            v = v.action("default", self.t("跟随 Core 默认", "Use Core default"))
         }
         for (i, item) in self.items.iter().enumerate().skip(page * 9).take(9) {
             let label = match kind {
@@ -188,10 +193,10 @@ impl Choices {
             };
         }
         if page > 0 {
-            v = v.action(format!("page.{}", page - 1), "上一页 · Previous")
+            v = v.action(format!("page.{}", page - 1), self.t("上一页", "Previous"))
         }
         if (page + 1) * 9 < self.items.len() {
-            v = v.action(format!("page.{}", page + 1), "下一页 · Next")
+            v = v.action(format!("page.{}", page + 1), self.t("下一页", "Next"))
         }
         Ok(v)
     }
@@ -226,7 +231,7 @@ impl Choices {
                 "已选中运行中的会话",
                 format!("{sid}\n通过插件终端只读查看或接管。"),
             )
-            .action("review", "检查待审批 · Review"));
+            .action("review", self.t("检查待审批", "Check approval")));
         }
         if let Some((kind, index)) = action.split_once('.') {
             ensure!(kind == self.kind, "选择已过期");
@@ -255,7 +260,7 @@ impl Choices {
                         name
                     ),
                 )
-                .action("sessions", "选择已有会话 · Sessions"));
+                .action("sessions", self.t("选择已有会话", "Select a session")));
             }
             let b = c.bindings.get_mut(&local).context("请重新绑定")?;
             match kind {
@@ -285,11 +290,11 @@ impl Choices {
                     b.session = running.then(|| id.to_owned());
                     c.save()?;
                     if running {
-                        view = view.action("review", "检查待审批 · Review")
+                        view = view.action("review", self.t("检查待审批", "Check approval"))
                     }
                     return Ok(view
-                        .action("history", "查看原生历史 · History")
-                        .action("sessions", "返回会话 · Sessions"));
+                        .action("history", self.t("查看原生历史", "Session history"))
+                        .action("sessions", self.t("返回会话", "Back to sessions")));
                 }
                 "history" => {
                     let mut view = View::new(
@@ -305,10 +310,10 @@ impl Choices {
                     if key(&item["tapSessionId"]).is_ok() {
                         view = view.action(
                             format!("linked.{index}"),
-                            "核对并选择关联会话 · Select linked session",
+                            self.t("核对并选择关联会话", "Review linked session"),
                         );
                     }
-                    return Ok(view.action("history", "返回历史 · History"));
+                    return Ok(view.action("history", self.t("返回历史", "Back to history")));
                 }
                 "codex" | "claude" => {
                     b.profiles.insert(kind.into(), key(&item["id"])?.into());
@@ -373,7 +378,9 @@ impl Choices {
                     .context("会话已变化")?;
                 let approval = &current["approval"];
                 if approval.is_null() {
-                    return Ok(View::new("没有待审批操作", "").action("review", "刷新 · Refresh"));
+                    return Ok(
+                        View::new("没有待审批操作", "").action("review", self.t("刷新", "Refresh"))
+                    );
                 }
                 let aid = key(&approval["id"])?;
                 if action == "review" {
@@ -385,8 +392,8 @@ impl Choices {
                     };
                     self.approval = Some((sid, approval.clone()));
                     return Ok(View::new("Core · 单次审批", message)
-                        .confirm("allow", "仅允许一次 · Allow once")
-                        .confirm("deny", "拒绝 · Deny"));
+                        .confirm("allow", self.t("仅允许一次", "Allow once"))
+                        .confirm("deny", self.t("拒绝", "Deny")));
                 }
                 ensure!(
                     self.approval.take() == Some((sid.clone(), approval.clone())),
@@ -397,7 +404,7 @@ impl Choices {
                     json!({"decision":action}),
                 )?;
                 ensure!(result["ok"] == true, "审批结果未确认，请刷新");
-                Ok(View::new("已提交审批", action).action("review", "刷新 · Refresh"))
+                Ok(View::new("已提交审批", action).action("review", self.t("刷新", "Refresh")))
             }
             _ => bail!("未知操作"),
         }

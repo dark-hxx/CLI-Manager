@@ -34,7 +34,13 @@ impl Popup {
             .into_iter()
             .map(|action| Row {
                 label: action.label.clone(),
-                glyph: if action.paste { "Copy" } else { PLAY },
+                glyph: if action.paste {
+                    "Copy"
+                } else if action.confirm {
+                    CHECK
+                } else {
+                    ""
+                },
                 pick: Pick::Panel(action),
             })
             .collect::<Vec<_>>();
@@ -58,8 +64,8 @@ impl Content {
         row()
             .flex_none()
             .m(px(6.))
-            .rounded(px(6.))
-            .p(px(10.))
+            .rounded(px(9.))
+            .p(px(14.))
             .gap(px(14.))
             .bg(rgb(p.panel))
             .when_some(self.code.clone(), |r, code| r.child(qr_view(code)))
@@ -76,7 +82,11 @@ impl Content {
                                 .track_scroll(&self.scroll)
                                 .overflow_y_scroll()
                                 .pr(px(12.))
-                                .child(text(&self.body, 13., p.text).whitespace_normal()),
+                                .child(
+                                    text(&self.body, 13., p.text)
+                                        .line_height(px(21.))
+                                        .whitespace_normal(),
+                                ),
                         )
                         .child(scroll_hint(&self.scroll, p)),
                 )

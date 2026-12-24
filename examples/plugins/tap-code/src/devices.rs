@@ -141,7 +141,7 @@ pub fn command(client: &Client, command: &str, state: &mut Devices) -> Result<Vi
     Ok(view)
 }
 
-fn mobile_address(raw: &str) -> Result<String> {
+pub(crate) fn mobile_address(raw: &str) -> Result<String> {
     let url = Url::parse(raw).context("手机连接地址无效")?;
     let remote = match url.host() {
         Some(Host::Domain(d)) => {
@@ -318,7 +318,7 @@ fn devices(client: &Client, state: &mut Devices, page: usize) -> Result<View> {
     }
     Ok(view
         .action(format!("device.page.{page}"), "刷新设备")
-        .action("device.pair", "配对手机"))
+        .action("phone", "手机配对与设备"))
 }
 
 #[cfg(test)]
