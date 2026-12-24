@@ -418,6 +418,10 @@ impl Workspace {
         }
     }
 
+    pub(crate) fn workspace_revision(&self) -> Option<u64> {
+        self.writer.as_ref().map(|w| w.revision)
+    }
+
     pub(crate) fn workspace_writable(&self) -> bool {
         self.writer.as_ref().is_some_and(|w| !w.queue.is_closed())
     }

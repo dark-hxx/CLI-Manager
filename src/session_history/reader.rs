@@ -69,6 +69,68 @@ pub(super) struct Extra {
 }
 
 impl Sources {
+    pub(crate) fn import_locations(&mut self, data: &serde_json::Value) -> usize {
+        let sources = &data["historySourceSettings"];
+        let mut skipped = 0;
+        for (tool, name, folder) in [
+            (Tool::Codex, "codex", "sessions"),
+            (Tool::Claude, "claude", "projects"),
+        ] {
+            let source = &sources[name];
+            let root = data[format!("{name}HookConfigDir")]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .or_else(|| source["activeInstance"]["locations"]["configRoot"].as_str());
+            if let Some(root) = root {
+                let path = Path::new(root).join(folder);
+                if !directory(&path) {
+                    skipped += 1;
+                    continue;
+                }
+                self.set(tool, Some(path));
+            }
+            if source["enabled"] == false {
+                self.disable(tool);
+            }
+        }
+        for kind in super::adapters::Kind::ALL {
+            let source = &sources[kind.id()];
+            let slot = if kind.database() {
+                "sessionDb"
+            } else if kind.config_root() {
+                "configRoot"
+            } else {
+                "sessionRoot"
+            };
+            let path = source["activeInstance"]["locations"][slot]
+                .as_str()
+                .map(PathBuf::from)
+                .or_else(|| {
+                    if kind == super::adapters::Kind::Grok {
+                        data["grokHookConfigDir"]
+                            .as_str()
+                            .map(|s| Path::new(s).join("sessions"))
+                    } else {
+                        None
+                    }
+                });
+            if let Some(path) = path {
+                if !local(&path) || !kind.valid(&path) {
+                    skipped += 1;
+                    continue;
+                }
+                self.extra.insert(
+                    kind,
+                    Extra {
+                        path,
+                        enabled: source["enabled"].as_bool().unwrap_or(true),
+                    },
+                );
+            }
+        }
+        skipped
+    }
+
     pub fn valid(&self) -> bool {
         self.extra.values().all(|v| local(&v.path))
             && TOOLS.into_iter().all(|tool| {

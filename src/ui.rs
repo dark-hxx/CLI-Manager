@@ -434,8 +434,8 @@ impl Workspace {
             Confirm::LegacyImport(_) => (
                 self.t("升级 CLI-Manager 架构", "Upgrade CLI-Manager architecture"),
                 self.t(
-                    "检测到本机旧版 CLI-Manager 数据目录，可直接进入导入预览以迁移项目、目录、图标颜色、命令模板与界面外观。",
-                    "A local legacy CLI-Manager data folder was found. Open the import preview to migrate projects, folders, icons and colors, command templates and appearance.",
+                    "检测到旧版 CLI-Manager 数据。进入预览可核对项目、模板、用户设置、价格、代理及供应商密钥。",
+                    "Legacy CLI-Manager data found. Preview projects, templates, preferences, prices, proxies and provider keys.",
                 )
                 .to_owned(),
                 self.t("进入预览", "Open preview"),

@@ -75,6 +75,37 @@ fn valid_prompt(value: &str) -> bool {
     value.len() <= LIMIT && !value.contains('\0')
 }
 
+impl Settings {
+    pub(crate) fn import_history_naming(
+        &mut self,
+        raw: &serde_json::Value,
+        id: Option<u64>,
+    ) -> Option<bool> {
+        let model = raw["modelId"].as_str().unwrap_or_default().trim();
+        let prompt = raw["customPrompt"].as_str().unwrap_or_default();
+        if !valid_prompt(prompt) || !model.is_empty() && !model_name(model) {
+            return None;
+        }
+        let enabled_at = if raw["enabled"].as_bool()? {
+            let selected = self.providers.iter().find(|p| Some(p.id) == id)?;
+            if !self.provider_enabled(selected.id) || !available(selected, self) || model.is_empty()
+            {
+                return None;
+            }
+            Some(raw["enabledAt"].as_i64().filter(|time| *time > 0)?)
+        } else {
+            None
+        };
+        self.history_naming = Config {
+            provider: id,
+            model: model.into(),
+            prompt: prompt.into(),
+            enabled_at,
+        };
+        Some(enabled_at.is_some())
+    }
+}
+
 fn injected(text: &str) -> bool {
     let lower = text.trim().to_ascii_lowercase();
     let first = lower

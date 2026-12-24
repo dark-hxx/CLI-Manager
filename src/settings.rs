@@ -4,6 +4,7 @@ mod controls;
 mod general;
 mod info_settings;
 mod integration;
+mod legacy;
 mod local_plugins;
 pub(crate) mod native;
 mod palettes;

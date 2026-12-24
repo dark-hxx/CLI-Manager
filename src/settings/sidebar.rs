@@ -24,8 +24,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Sidebar {
-    expanded: [bool; 5],
-    skin: usize,
+    pub(super) expanded: [bool; 5],
+    pub(super) skin: usize,
     pub(crate) filter: bool,
     pub(crate) merged: bool,
     pub(crate) single: bool,
@@ -35,9 +35,9 @@ pub(crate) struct Sidebar {
     pub(crate) extra: [bool; 2],
     pub(crate) cpu_cat: bool,
     #[serde(deserialize_with = "read_stats")]
-    stats: Vec<(usize, bool)>,
+    pub(super) stats: Vec<(usize, bool)>,
     #[serde(deserialize_with = "read_resources")]
-    resources: Vec<(usize, bool)>,
+    pub(super) resources: Vec<(usize, bool)>,
 }
 
 impl Default for Sidebar {
