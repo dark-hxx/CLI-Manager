@@ -4,8 +4,8 @@ mod ui;
 pub(crate) use ui::State;
 
 use crate::{
-    extensions::{local_drive_metadata, local_path},
     files::is_link,
+    local_fs::{local_drive_metadata, local_path},
     model::{Language, Project, Settings, Tool},
     sqlite::Connection,
     templates::Template,

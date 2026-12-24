@@ -50,7 +50,6 @@ impl Workspace {
             || self.history_writing()
             || !self.tabs.is_empty()
             || self.picking
-            || self.extensions.busy
             || self.storage_error.is_some()
             || self
                 .writer
@@ -97,7 +96,6 @@ impl Workspace {
         if self.restoring
             || self.history_writing()
             || self.picking
-            || self.extensions.busy
             || self.storage_error.is_some()
             || self
                 .writer
@@ -162,7 +160,6 @@ impl Workspace {
         self.sync_external_hooks(cx);
         self.refresh_hook_status(cx);
         self.catalog = Default::default();
-        self.extensions = Default::default();
         self.templates = Default::default();
         self.prices = Default::default();
         self.sessions = Default::default();

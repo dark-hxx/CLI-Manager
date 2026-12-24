@@ -3,8 +3,8 @@ pub(super) use catalog::{catalog, search};
 
 use super::parse::{self, Conversation};
 use crate::{
-    extensions::{local_metadata, local_path},
     files::is_link,
+    local_fs::{local_metadata, local_path},
     model::Tool,
 };
 use serde::{Deserialize, Serialize};

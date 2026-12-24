@@ -193,7 +193,7 @@ impl Appearance {
             && self.claude_status.valid()
             && self.agy.valid()
             && self.hook_sound.as_ref().is_none_or(|path| {
-                crate::extensions::local_path(path)
+                crate::local_fs::local_path(path)
                     && path
                         .extension()
                         .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
@@ -204,7 +204,7 @@ impl Appearance {
                 .bridge_dirs
                 .iter()
                 .flatten()
-                .all(|p| crate::extensions::local_path(p))
+                .all(|p| crate::local_fs::local_path(p))
             && self.notifications.valid()
             && self.sidebar.valid()
             && self.terminal.valid()

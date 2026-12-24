@@ -566,15 +566,11 @@ impl Workspace {
             Confirm::NativeHooks(_) if updating_hooks => GEAR,
             _ => TRASH,
         };
+        let legacy = matches!(action, Confirm::LegacyImport(_));
+        let scroll_body = legacy || body.chars().count() > 240 || body.contains('\n');
         let badge_bg = mix(p.panel, color, if light { 10 } else { 18 });
         let badge_border = mix(p.panel, color, if light { 22 } else { 30 });
         let card_border = mix(p.panel, p.line, if light { 78 } else { 90 });
-        let divider = mix(p.panel, p.line, if light { 58 } else { 78 });
-        let footer_bg = if light {
-            mix(p.panel, p.rail, 55)
-        } else {
-            mix(p.panel, p.bg, 38)
-        };
         let header_title = match action {
             Confirm::ArchiveSessions { count, .. } if *count > 0 => format!(
                 "{} {count} {}",
@@ -589,28 +585,31 @@ impl Workspace {
             _ => self.t("取消", "Cancel"),
         };
         let header_icon = row()
-            .size(px(36.))
+            .size(px(32.))
             .flex_none()
             .justify_center()
-            .rounded(px(10.))
+            .rounded(px(9.))
             .bg(rgb(badge_bg))
             .border_1()
             .border_color(rgb(badge_border))
-            .child(if matches!(action, Confirm::LegacyImport(_)) {
-                p.status(symbols::DATA, 18., color)
+            .child(if legacy {
+                p.status(symbols::DATA, 16., color)
             } else {
-                icon(glyph, 17., color)
+                icon(glyph, 16., color)
             });
         let mut body_content = col()
             .id("confirm-body")
-            .min_h_0()
-            .overflow_y_scroll()
-            .px(px(22.))
+            .px(px(20.))
             .pt(px(2.))
-            .pb(px(18.))
+            .pb(px(16.))
             .gap(px(12.))
+            .when(scroll_body, |el| {
+                el.min_h_0().max_h(px(340.)).overflow_y_scroll()
+            })
             .child(
                 text(body, 13., p.sub)
+                    .w_full()
+                    .min_w_0()
                     .line_height(gpui::rems(20. / 16.))
                     .flex_none(),
             );
@@ -682,7 +681,7 @@ impl Workspace {
             let active_red = mix(p.red, 0, 22);
             row()
                 .id("accept")
-                .h(px(34.))
+                .h(px(32.))
                 .px(px(16.))
                 .justify_center()
                 .rounded(px(8.))
@@ -698,7 +697,7 @@ impl Workspace {
                 .on_click(cx.listener(|ui, _, w, cx| ui.answer(true, w, cx)))
         } else {
             p.primary("accept")
-                .h(px(34.))
+                .h(px(32.))
                 .px(px(16.))
                 .rounded(px(8.))
                 .text_size(gpui::rems(13. / 16.))
@@ -712,10 +711,10 @@ impl Workspace {
             .occlude()
             .items_center()
             .justify_center()
-            .bg(gpui::rgba(if light { 0x0f172a58 } else { 0x00000088 }))
+            .bg(gpui::rgba(if light { 0x0f172a70 } else { 0x0000009e }))
             .child(
                 col()
-                    .w(px(468.))
+                    .w(px(if legacy { 468. } else { 432. }))
                     .max_w(gpui::relative(0.92))
                     .max_h(gpui::relative(0.86))
                     .min_h_0()
@@ -728,28 +727,24 @@ impl Workspace {
                     .child(
                         row()
                             .flex_none()
-                            .items_start()
+                            .when(legacy, |el| el.items_start())
                             .gap(px(12.))
-                            .px(px(22.))
-                            .pt(px(20.))
-                            .pb(px(12.))
+                            .px(px(20.))
+                            .pt(px(18.))
+                            .pb(px(10.))
                             .child(header_icon)
                             .child(
                                 col()
                                     .flex_1()
                                     .min_w_0()
                                     .gap(px(3.))
-                                    .pt(px(if matches!(action, Confirm::LegacyImport(_)) {
-                                        0.
-                                    } else {
-                                        6.
-                                    }))
                                     .child(
                                         text(header_title, 15., p.text)
+                                            .min_w_0()
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .line_height(gpui::rems(21. / 16.)),
                                     )
-                                    .when(matches!(action, Confirm::LegacyImport(_)), |el| {
+                                    .when(legacy, |el| {
                                         el.child(
                                             text(
                                                 self.t(
@@ -783,16 +778,14 @@ impl Workspace {
                         row()
                             .flex_none()
                             .flex_wrap()
-                            .px(px(22.))
-                            .py(px(14.))
-                            .bg(rgb(footer_bg))
-                            .border_t_1()
-                            .border_color(rgb(divider))
+                            .px(px(20.))
+                            .pt(px(4.))
+                            .pb(px(18.))
                             .justify_end()
                             .gap(px(8.))
                             .child(
                                 p.button("cancel", cancel_label)
-                                    .h(px(34.))
+                                    .h(px(32.))
                                     .px(px(14.))
                                     .rounded(px(8.))
                                     .text_size(gpui::rems(13. / 16.))
@@ -808,7 +801,7 @@ impl Workspace {
                                 |e| {
                                     e.child(
                                         p.button("keep-running", self.t("转入后台", "Background"))
-                                            .h(px(34.))
+                                            .h(px(32.))
                                             .px(px(14.))
                                             .rounded(px(8.))
                                             .text_size(gpui::rems(13. / 16.))

@@ -1,7 +1,7 @@
 //! The atomic registry replacement is the commit point. A version is immutable once
 //! installed. Only package directories are retired; storage/ is never part of an update.
 use super::{Manifest, package};
-use crate::{extensions::local_drive_metadata, files::text_buffer::identity};
+use crate::{files::text_buffer::identity, local_fs::local_drive_metadata};
 use anyhow::{Context, Result, ensure};
 use semver::Version;
 use serde::{Deserialize, Serialize};

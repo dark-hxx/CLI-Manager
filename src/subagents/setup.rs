@@ -2,7 +2,7 @@
 use super::{Workspace, hooks};
 use crate::settings::native::wsl;
 use crate::{
-    extensions::{
+    local_fs::{
         ConfigIssue as Issue, apply_cli_config, inspect_cli_config, local_drive_metadata,
         local_path,
     },

@@ -3,7 +3,7 @@ use super::{
     Day, Report, Tool, reader,
     stream::{Progress, Stream},
 };
-use crate::{extensions::local_drive_metadata, files::text_buffer::identity, sqlite::Connection};
+use crate::{files::text_buffer::identity, local_fs::local_drive_metadata, sqlite::Connection};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{

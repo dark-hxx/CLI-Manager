@@ -1,6 +1,6 @@
 //! Codex 把审核决定保存在 --profile 指向的文件里。只继承本地同一身份的决定，
 //! 不扫描随机旧文件，不向全局配置写入，也不在启动时计算或补发信任哈希。
-use crate::{extensions, model::Language};
+use crate::{local_fs, model::Language};
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 #[cfg(not(target_os = "macos"))]
@@ -102,10 +102,9 @@ pub(super) fn publish(
     let path = dir.join(format!("{name}.config.toml"));
     let _writer = WRITER.lock().map_err(|_| anyhow::anyhow!(access))?;
     #[cfg(not(target_os = "macos"))]
-    let _guards =
-        extensions::lock_cli_publish_directory(dir).map_err(|_| anyhow::anyhow!(access))?;
+    let _guards = local_fs::lock_cli_publish_directory(dir).map_err(|_| anyhow::anyhow!(access))?;
     #[cfg(not(target_os = "macos"))]
-    let read = || extensions::inspect_cli_config(&path).map_err(|_| anyhow::anyhow!(access));
+    let read = || local_fs::inspect_cli_config(&path).map_err(|_| anyhow::anyhow!(access));
     #[cfg(target_os = "macos")]
     let parent = crate::platform::cli_config::Directory::open(dir).context(access)?;
     #[cfg(target_os = "macos")]
@@ -113,7 +112,7 @@ pub(super) fn publish(
     #[cfg(target_os = "macos")]
     let read = || {
         parent
-            .read(file, extensions::CODEX_PROFILE_LIMIT)
+            .read(file, local_fs::CODEX_PROFILE_LIMIT)
             .context(access)
     };
     let before = read()?;
@@ -130,7 +129,7 @@ pub(super) fn publish(
         return Ok(name);
     }
     let bytes = toml::to_string_pretty(&next).ok().context(invalid)?;
-    ensure!(bytes.len() <= extensions::CODEX_PROFILE_LIMIT, access);
+    ensure!(bytes.len() <= local_fs::CODEX_PROFILE_LIMIT, access);
     #[cfg(target_os = "macos")]
     parent
         .publish(dir, file, before.as_deref(), bytes.as_bytes())

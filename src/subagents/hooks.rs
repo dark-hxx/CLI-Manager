@@ -4,7 +4,7 @@ pub(crate) mod legacy;
 mod migration_tests;
 use super::setup::Fields;
 use crate::{
-    extensions::ConfigIssue as Issue,
+    local_fs::ConfigIssue as Issue,
     model::Tool,
     settings::{HookModule as M, HookStatus as S},
 };

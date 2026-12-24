@@ -2,7 +2,7 @@
 use super::*;
 use super::{HookModule as M, HookStatus as S, registration::Selection};
 use crate::{
-    extensions::{apply_cli_config, inspect_cli_config},
+    local_fs::{apply_cli_config, inspect_cli_config},
     subagents::setup::Fields,
 };
 use serde_json::{Value, json, value::to_raw_value};
@@ -188,11 +188,11 @@ fn local_snapshot(path: &Path, create_parent: bool) -> Result<Option<Vec<u8>>, S
     let parent = path.parent().ok_or(S::Missing)?;
     if create_parent {
         let root = parent.parent().ok_or(S::Missing)?;
-        let _held = crate::extensions::lock_cli_directory(root).map_err(|_| S::Missing)?;
+        let _held = crate::local_fs::lock_cli_directory(root).map_err(|_| S::Missing)?;
         if !parent.try_exists().map_err(|_| S::Error)? {
             return Ok(None);
         }
-    } else if crate::extensions::lock_cli_directory(parent).is_err() {
+    } else if crate::local_fs::lock_cli_directory(parent).is_err() {
         return Err(S::Missing);
     }
     inspect_cli_config(path).map_err(|_| S::Error)
@@ -476,7 +476,7 @@ impl Review {
             let Some(root) = parent.parent() else {
                 return false;
             };
-            let Ok(lock) = crate::extensions::lock_cli_directory(root) else {
+            let Ok(lock) = crate::local_fs::lock_cli_directory(root) else {
                 return false;
             };
             if original.is_none() && matches!(parent.try_exists(), Ok(false)) {
@@ -485,7 +485,7 @@ impl Review {
                     let (Some(dir), Some(name)) = (lock.last(), parent.file_name()) else {
                         return false;
                     };
-                    if crate::platform::extensions::create_directory_at(dir, name).is_err() {
+                    if crate::platform::safe_fs::create_directory_at(dir, name).is_err() {
                         return false;
                     }
                 }

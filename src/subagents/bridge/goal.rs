@@ -109,7 +109,7 @@ impl Store {
 
     fn configured(&self) -> Option<PathBuf> {
         let path = self.home.join("config.toml");
-        let meta = crate::extensions::local_drive_metadata(&path)?;
+        let meta = crate::local_fs::local_drive_metadata(&path)?;
         if !meta.is_file() || meta.len() > 512 * 1024 {
             return None;
         }
@@ -138,7 +138,7 @@ impl Store {
                 "state_5.sqlite",
             ] {
                 let path = root.join(rel);
-                if crate::extensions::local_drive_metadata(&path).is_none() {
+                if crate::local_fs::local_drive_metadata(&path).is_none() {
                     continue;
                 }
                 return match crate::session_history::codex_goal_row(&path, thread) {

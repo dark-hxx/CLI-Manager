@@ -281,7 +281,7 @@ fn valid_wav(path: &std::path::Path) -> bool {
     let mut header = [0; 12];
     path.extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("wav"))
-        && crate::extensions::local_drive_metadata(path)
+        && crate::local_fs::local_drive_metadata(path)
             .is_some_and(|m| m.is_file() && m.len() <= 8 * 1024 * 1024)
         && std::fs::File::open(path)
             .and_then(|mut f| f.read_exact(&mut header))

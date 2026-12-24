@@ -72,7 +72,7 @@ impl Directory {
         before: Option<&[u8]>,
         data: &[u8],
     ) -> io::Result<()> {
-        let limit = crate::extensions::CODEX_PROFILE_LIMIT;
+        let limit = crate::local_fs::CODEX_PROFILE_LIMIT;
         if data.len() > limit || self.0.metadata()?.mode() & 0o002 != 0 {
             return Err(ErrorKind::PermissionDenied.into());
         }
@@ -117,7 +117,7 @@ pub(crate) fn read_native(path: &Path) -> io::Result<Option<Vec<u8>>> {
     let parent = path.parent().ok_or(ErrorKind::InvalidInput)?;
     let name = path.file_name().ok_or(ErrorKind::InvalidInput)?;
     match Directory::open(parent) {
-        Ok(dir) => dir.read(name, crate::extensions::NATIVE_CONFIG_LIMIT),
+        Ok(dir) => dir.read(name, crate::local_fs::NATIVE_CONFIG_LIMIT),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     }

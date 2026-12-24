@@ -1,5 +1,5 @@
 use super::*;
-use crate::extensions::local_drive_metadata;
+use crate::local_fs::local_drive_metadata;
 use std::{fs, io::Write, path::Path};
 use tempfile::{Builder, NamedTempFile};
 

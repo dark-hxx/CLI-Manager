@@ -1,6 +1,6 @@
 //! 只处理用户选择的本机文件，不读 CLI 配置和项目目录，不写工作区原件。
 
-use crate::{extensions::local_drive_metadata, model::Settings, provider::platform};
+use crate::{local_fs::local_drive_metadata, model::Settings, provider::platform};
 use std::{
     fs::File,
     io::{Read, Write},
@@ -119,7 +119,6 @@ fn decode(bytes: &[u8]) -> Result<Settings, Issue> {
         ]
         .iter()
         .all(|&key| raw[key].is_array())
-        || !raw["extensions"].is_object()
     {
         return Err(Issue::Format);
     }
@@ -226,5 +225,18 @@ mod tests {
             create(root.path().to_owned(), &prefs).unwrap_err(),
             Issue::Format
         );
+    }
+
+    #[test]
+    fn decode_accepts_current_and_legacy_backups_with_removed_extensions() {
+        let root = tempfile::tempdir().unwrap();
+        let mut prefs = Settings::default();
+        let id = prefs.select(root.path().to_owned());
+        let current = serde_json::to_vec(&prefs).unwrap();
+        assert!(decode(&current).unwrap().project(id).is_some());
+        let mut legacy = serde_json::to_value(&prefs).unwrap();
+        legacy["extensions"] = serde_json::json!({"mcp": {"mcpServers": {}}, "skills": []});
+        let restored = decode(&serde_json::to_vec(&legacy).unwrap()).unwrap();
+        assert!(restored.project(id).is_some());
     }
 }

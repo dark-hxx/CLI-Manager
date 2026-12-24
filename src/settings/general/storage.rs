@@ -37,7 +37,7 @@ impl Snapshot {
                 .into_iter()
                 .find(|p| {
                     p.parent() != directory.as_deref()
-                        && crate::extensions::local_drive_metadata(p).is_some_and(|m| m.is_file())
+                        && crate::local_fs::local_drive_metadata(p).is_some_and(|m| m.is_file())
                 })
             });
         let usage = directory
@@ -96,7 +96,7 @@ impl Usage {
 
     fn scan(dir: &Path, limit: usize) -> Option<Self> {
         if dir.file_name().is_none()
-            || !crate::extensions::local_drive_metadata(dir).is_some_and(|m| m.is_dir())
+            || !crate::local_fs::local_drive_metadata(dir).is_some_and(|m| m.is_dir())
         {
             return None;
         }
@@ -117,8 +117,7 @@ impl Usage {
             else {
                 continue;
             };
-            let Some(meta) =
-                crate::extensions::local_metadata(&entry.path()).filter(|m| m.is_file())
+            let Some(meta) = crate::local_fs::local_metadata(&entry.path()).filter(|m| m.is_file())
             else {
                 usage.partial = true;
                 continue;

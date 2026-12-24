@@ -242,7 +242,7 @@ pub(crate) fn check_shell_file(
 ) -> Result<()> {
     ensure!(
         valid_shell_path(program)
-            && crate::extensions::local_drive_metadata(program).is_some_and(|m| m.is_file()),
+            && crate::local_fs::local_drive_metadata(program).is_some_and(|m| m.is_file()),
         lang.t(
             "请选择存在的本地 .exe 文件，不支持链接",
             "Choose an existing local .exe, not a link"

@@ -4,7 +4,7 @@ use super::{
     host::Host,
     registry::{Preview, Registry, Store},
 };
-use crate::extensions::local_drive_metadata;
+use crate::local_fs::local_drive_metadata;
 use anyhow::{Context, Result, ensure};
 use semver::Version;
 use std::{

@@ -88,7 +88,6 @@ pub enum Section {
     Shortcuts,
     Templates,
     Providers,
-    Extensions,
     Pricing,
     Proxy,
     Backup,
@@ -138,6 +137,21 @@ impl Workspace {
         self.navigate(Page::Settings, cx);
     }
 
+    pub(crate) fn leave_settings_for(&mut self, section: Option<Section>, cx: &mut Context<Self>) {
+        if !self.can_leave_provider_editor(cx) {
+            return;
+        }
+        match section {
+            None => self.navigate(Page::Desk, cx),
+            Some(section) => {
+                self.reset_input();
+                self.section = section;
+                self.refresh_settings_section(cx);
+            }
+        }
+        cx.notify();
+    }
+
     pub(crate) fn refresh_settings_section(&mut self, cx: &mut Context<Self>) {
         match self.section {
             Section::Sessions => {
@@ -153,7 +167,6 @@ impl Workspace {
                 *self.proxy_panel = crate::connections::ProxyPanel::new(&self.prefs.connections)
             }
             Section::Hooks => self.refresh_hook_status(cx),
-            Section::Extensions => self.resolve_extension_homes(),
             Section::Terminal if self.prefs.appearance.terminal.expanded[1] => self.scan_shells(cx),
             _ => {}
         }
@@ -166,7 +179,6 @@ impl Workspace {
             Section::Shortcuts => self.t("快捷键", "Keyboard shortcuts"),
             Section::Templates => self.t("命令模板", "Command templates"),
             Section::Providers => self.t("供应商", "Providers"),
-            Section::Extensions => self.t("MCP 与 Skills", "MCP & Skills"),
             Section::Pricing => self.t("模型价格", "Model pricing"),
             Section::Proxy => self.t("代理配置", "Proxy"),
             Section::Backup => self.t("同步与备份", "Sync & backup"),
@@ -283,12 +295,11 @@ impl Workspace {
                     .child(item(Section::Terminal, symbols::TERMINAL))
                     .child(item(Section::Shortcuts, symbols::KEYS))
                     .child(item(Section::Templates, symbols::TEMPLATE))
-                    .child(group(self.t("AI 与扩展", "AI & extensions")))
+                    .child(group(self.t("AI 与模型", "AI & models")))
                     .child(item(
                         Section::Providers,
                         symbols::PROVIDERS.classic("Sparkles"),
                     ))
-                    .child(item(Section::Extensions, symbols::PUZZLE))
                     .child(item(Section::Pricing, symbols::COINS))
                     .child(group(self.t("连接与数据", "Connections & data")))
                     .child(item(Section::Proxy, symbols::GLOBE))
@@ -568,7 +579,6 @@ impl Workspace {
             }
             Section::Providers => return self.provider_catalog(p, area.into(), cx),
             Section::Templates => return self.templates_page(p, area, cx),
-            Section::Extensions => return self.extensions_page(p, area.into(), cx),
         };
         col()
             .flex_1()

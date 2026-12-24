@@ -359,7 +359,6 @@ pub struct Settings {
     pub codex_common: String,
     pub claude_common: String,
     pub templates: Vec<crate::templates::Template>,
-    pub extensions: crate::extensions::Library,
     pub panel: Option<Panel>,
     pub(crate) workspace_layout: WorkspaceLayout,
     #[serde(skip_serializing_if = "crate::files::ignore::Ignored::is_empty")]
@@ -402,7 +401,6 @@ impl Default for Settings {
             codex_common: String::new(),
             claude_common: String::new(),
             templates: vec![],
-            extensions: Default::default(),
             panel: None,
             workspace_layout: Default::default(),
             file_ignored: Default::default(),
@@ -546,7 +544,6 @@ impl Settings {
                     .map_err(anyhow::Error::msg)?;
             }
         }
-        ensure!(self.extensions.valid(), "invalid extension library");
         let mut ids = std::collections::HashSet::new();
         for profile in &self.providers {
             ensure!(
@@ -1172,6 +1169,19 @@ mod tests {
             assert!(Settings::load(&file).is_err());
             assert_eq!(fs::read_to_string(&file)?, bytes);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_workspace_ignores_removed_extensions_field() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let file = temp.path().join("workspace.json");
+        fs::write(
+            &file,
+            r#"{"version":11,"extensions":{"mcp":[{"id":"legacy","name":"legacy","transport":"stdio","command":"npx"}],"skills":[]}}"#,
+        )?;
+        let loaded = Settings::load(&file)?;
+        assert!(loaded.validate().is_ok());
         Ok(())
     }
 }

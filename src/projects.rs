@@ -51,7 +51,6 @@ enum Action {
     Git,
     History,
     Sessions,
-    Extensions,
     Pin,
     Providers,
     Edit,
@@ -275,7 +274,6 @@ impl Workspace {
             Action::Remove => self.ask(Confirm::Remove(id), cx),
             Action::Pin => self.toggle_project_pin(id, cx),
             Action::Providers => self.show_providers(id, cx),
-            Action::Extensions => self.open_project_extensions(id, cx),
             Action::Sessions => self.open_sessions(Some(id), cx),
             Action::History => {
                 self.navigate(Page::History, cx);
@@ -607,11 +605,6 @@ impl Workspace {
                 (Action::Reveal, FOLDER, t("打开所在目录", "Open folder")),
                 (Action::Files, GRID, t("浏览文件", "Browse files")),
                 (Action::Sessions, HISTORY, t("会话历史", "Session history")),
-                (
-                    Action::Extensions,
-                    SLIDERS,
-                    t("项目扩展", "Project extensions"),
-                ),
                 (Action::Git, BRANCH, t("Git 变更", "Git changes")),
                 (Action::History, HISTORY, t("启动记录", "Recent launches")),
                 (

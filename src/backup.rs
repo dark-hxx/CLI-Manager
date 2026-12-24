@@ -85,7 +85,7 @@ impl Workspace {
         self.backup_io(
             generation,
             move || {
-                if !crate::extensions::local_drive_metadata(&file)
+                if !crate::local_fs::local_drive_metadata(&file)
                     .is_some_and(|m| m.is_file() && m.len() <= 32 * 1024 * 1024)
                 {
                     return Err(Issue::Io);

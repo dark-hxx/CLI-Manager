@@ -374,7 +374,7 @@ impl Bridge {
         for entry in files.take(64).flatten() {
             let path = entry.path();
             if path.extension().is_none_or(|ext| ext != "event")
-                || !crate::extensions::local_drive_metadata(&path)
+                || !crate::local_fs::local_drive_metadata(&path)
                     .is_some_and(|m| m.is_file() && m.len() < 512)
             {
                 continue;
@@ -424,7 +424,7 @@ fn scoped_inbox(key: &str, prefix: &str) -> Option<PathBuf> {
     #[cfg(not(target_os = "macos"))]
     {
         let path = std::env::temp_dir().join(key);
-        crate::extensions::local_drive_metadata(&path)
+        crate::local_fs::local_drive_metadata(&path)
             .filter(|m| m.is_dir())
             .map(|_| path)
     }

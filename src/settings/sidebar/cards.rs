@@ -262,25 +262,18 @@ impl Workspace {
                 )
             }
             (Group::Stats, 5) => {
-                let (mcp, skills) = self.prefs.extensions.local_counts();
                 let mut tools: Vec<_> = self
                     .linked_report()
                     .into_iter()
                     .flat_map(|report| report.tools.iter())
                     .collect();
                 tools.sort_by_key(|(_, count)| std::cmp::Reverse(**count));
-                body.child(line(labels[0], self.info_value(0)))
-                    .children(
-                        tools
-                            .into_iter()
-                            .take(8)
-                            .map(|(name, count)| line(name, count.to_string())),
-                    )
-                    .child(line(self.t("本地 MCP", "Local MCP"), mcp.to_string()))
-                    .child(line(
-                        self.t("本地 Skills", "Local Skills"),
-                        skills.to_string(),
-                    ))
+                body.child(line(labels[0], self.info_value(0))).children(
+                    tools
+                        .into_iter()
+                        .take(8)
+                        .map(|(name, count)| line(name, count.to_string())),
+                )
             }
             (Group::Stats, 6) => {
                 let count = self

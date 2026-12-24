@@ -19,8 +19,8 @@ mod windows;
 
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{
-    MONO_FONTS, UI_FONTS, bridge, cli_config, credentials, extensions, file_clipboard, files,
-    notifications, paths, recovery, shell, system_language,
+    MONO_FONTS, UI_FONTS, bridge, cli_config, credentials, file_clipboard, files, notifications,
+    paths, recovery, safe_fs, shell, system_language,
 };
 #[cfg(windows)]
 pub(crate) use windows::{credentials, file_clipboard, online, paths, shell, system_language};

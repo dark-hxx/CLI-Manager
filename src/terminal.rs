@@ -645,8 +645,8 @@ mod tests {
         let data = b"[features]\nhooks=true";
         file.write_all(data)?;
         file.flush()?;
-        let inspect = || crate::extensions::inspect_cli_config(&path);
-        assert_eq!(inspect(), Err(crate::extensions::ConfigIssue::Busy));
+        let inspect = || crate::local_fs::inspect_cli_config(&path);
+        assert_eq!(inspect(), Err(crate::local_fs::ConfigIssue::Busy));
         let shell = tty::Shell::new(system_program("cmd.exe"), vec!["/D".into(), "/Q".into()]);
         let (session, _) =
             Session::start_with_snapshot(dir.path(), shell, HashMap::new(), Some(file), 1000)?;

@@ -45,10 +45,7 @@ impl Backdrop {
     }
     pub(crate) fn valid(&self) -> bool {
         (5..=70).contains(&self.opacity)
-            && self
-                .path
-                .as_deref()
-                .is_none_or(crate::extensions::local_path)
+            && self.path.as_deref().is_none_or(crate::local_fs::local_path)
     }
 }
 

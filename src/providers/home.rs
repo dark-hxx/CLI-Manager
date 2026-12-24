@@ -35,7 +35,7 @@ impl Preview {
             .iter()
             .map(|&name| {
                 let present = config_ok
-                    && crate::extensions::local_drive_metadata(&config.join(name))
+                    && crate::local_fs::local_drive_metadata(&config.join(name))
                         .is_some_and(|m| m.is_file());
                 (name, present)
             })

@@ -81,7 +81,7 @@ fn read_image_file(path: &Path) -> Result<DynamicImage, Issue> {
     if !image_extension(path) {
         return Err(Issue::Unsupported);
     }
-    if !crate::extensions::local_drive_metadata(path).is_some_and(|m| m.is_file()) {
+    if !crate::local_fs::local_drive_metadata(path).is_some_and(|m| m.is_file()) {
         return Err(Issue::Unavailable);
     }
     let mut opts = File::options();

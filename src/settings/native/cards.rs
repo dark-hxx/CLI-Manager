@@ -104,7 +104,7 @@ impl Workspace {
         let dir = (!input.is_empty()).then(|| PathBuf::from(input));
         if dir
             .as_ref()
-            .is_some_and(|d| !crate::extensions::local_path(d))
+            .is_some_and(|d| !crate::local_fs::local_path(d))
         {
             self.show(
                 if cfg!(windows) {

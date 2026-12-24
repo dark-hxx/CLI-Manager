@@ -13,7 +13,7 @@ use super::{
     reader::{Candidate, Entry, Stats},
     transcript,
 };
-use crate::{extensions::local_drive_metadata, model::Tool};
+use crate::{local_fs::local_drive_metadata, model::Tool};
 use jiff::{Timestamp, tz::TimeZone};
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};

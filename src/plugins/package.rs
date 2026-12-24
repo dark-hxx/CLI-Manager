@@ -7,7 +7,7 @@ mod executable;
 mod tests;
 
 use super::{Kind, Manifest};
-use crate::{extensions::local_drive_metadata, files::text_buffer::identity};
+use crate::{files::text_buffer::identity, local_fs::local_drive_metadata};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signature, VerifyingKey};

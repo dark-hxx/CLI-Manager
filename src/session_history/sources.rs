@@ -2,8 +2,8 @@
 use super::{Sources, adapters::Kind, reader};
 use crate::{
     editor::tool_icon,
-    extensions::local_path,
     find::Line,
+    local_fs::local_path,
     model::{Tool, cli_home},
     settings::Section,
     style::{HISTORY, REFRESH, Theme, col, icon, row, text},

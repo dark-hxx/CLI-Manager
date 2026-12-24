@@ -1,7 +1,7 @@
 //! Last callback per CLI across this app's channels, not a receipt from a specific tab.
 //! Only closed enums and a timestamp may cross this boundary. No raw errors or payloads.
 use super::*;
-use crate::extensions::local_drive_metadata;
+use crate::local_fs::local_drive_metadata;
 use std::io::{self, ErrorKind};
 
 // No path component comes from argv, stdin, the CLI Home or the session.

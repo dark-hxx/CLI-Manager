@@ -255,7 +255,6 @@ pub struct Workspace {
     pub(crate) hook_editor: crate::settings::HookEditor,
     pub preferences: crate::settings::Preferences,
     pub restoring: bool,
-    pub extensions: crate::extensions::Extensions,
     pub catalog: crate::providers::Catalog,
     pub menu: Option<crate::projects::Menu>,
     pub editor: Option<crate::editor::Editor>,
@@ -338,7 +337,6 @@ impl Workspace {
             hook_editor: Default::default(),
             preferences: Default::default(),
             restoring: false,
-            extensions: Default::default(),
             catalog: Default::default(),
             menu: None,
             selected: HashSet::new(),
@@ -516,7 +514,6 @@ impl Workspace {
         if self.restoring
             || self.history_writing()
             || self.agents.setup_busy
-            || self.extensions.publishing()
             || !self.can_leave_provider_editor(cx)
         {
             false
@@ -585,7 +582,6 @@ impl Workspace {
         self.agents.reading = false;
         self.agents.clear_history();
         self.backups.blur();
-        self.extensions.blur();
         *self.proxy_panel = Default::default();
         self.preferences.recording = None;
         self.preferences.searching_status = false;
@@ -1405,7 +1401,6 @@ impl Workspace {
             || self.target_insert(&text)
             || self.preference_insert(&text)
             || self.pricing_insert(&text)
-            || self.extension_insert(&text)
             || self.proxy_insert(&text)
             || self.history_source_insert(&text)
             || self.history_insert(&text, cx)

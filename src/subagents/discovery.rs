@@ -1,7 +1,7 @@
 //! 仅查找用户选定的本机历史目录。目录和文件名是候选条件，不是会话身份证明。
 use crate::{
-    extensions::{local_drive_metadata, local_path},
     files::is_link,
+    local_fs::{local_drive_metadata, local_path},
     model::Tool,
 };
 use serde_json::{Value, json};

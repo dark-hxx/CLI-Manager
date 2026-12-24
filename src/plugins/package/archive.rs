@@ -1,5 +1,5 @@
 use super::{MANIFEST, MAX_BYTES, MAX_ENTRIES, Manifest, SIGNATURE, open, safe_path, verify_inner};
-use crate::extensions::local_drive_metadata;
+use crate::local_fs::local_drive_metadata;
 use anyhow::{Result, ensure};
 use std::{
     collections::HashSet,
