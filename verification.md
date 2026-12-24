@@ -1,5 +1,15 @@
 # 1.5.4 · 2026-12-17 · GPUI 开发版 S6
 
+## Tap Code 独立插件
+
+- 2026-12-24 Windows x64，宿主 1.5.4 开发版、独立插件 0.1.0、官方 Core pre-0.0.4 / server 656，协议和 API 均为 1。[重现命令](examples/plugins/tap-code/README.md#本地构建和隔离检查)。只复制服务端 EXE，临时 HOME 与数据目录、随机回环端口、测试令牌及 CMD。未使用官方桌面端、用户的服务数据或真实账号。
+- 主工作区 fmt、check --tests、build --locked、全目标 Clippy -D warnings；680 项中 668 通过、12 忽略，另显式运行 SDK 终端夹具通过。SDK Rust 8、插件 Rust 12、Python SDK 8、商店 9 项通过；独立插件和 SDK Clippy 通过。SDK pack 生成未签名本地 Windows 包 1,545,749 字节；首次 release 构建 22.54 s、后续增量 3.63 s（非整应用）。
+- 真实隔离 Core：错误令牌不落盘、DPAPI 文件无明文令牌、未绑定项目拒绝、Profile 默认值及历史查询、重启影响、退出清除连接。原 CMD 同 PID 同变量重接，mode con 137×39；扣住 ACK 并断开首条 WebSocket 后只补缺失输出，计数命令只执行一次；只读者及失权旧端均不能输入或终止，控制端显式结束、自然 exit 17 如实返回。隔离 Job 中 restartEnds=true，**不能承诺重启 Core 会保活**。
+- 手机协议模拟：用不可达的示例域名生成二维码文本，实际请求只走回环。独立测试客户端 claim → 核对设备名和四位数字 → 批准 1 天 → collect → 访问项目 → 撤销后拒绝访问，桌面仍可用。不是 Android/iOS 真机扫码，也未验证 HTTPS 反代、长时间过期、实际移动网络。
+- 左扩展屏独立 GPUI 开发测试入口：真实插件安装、启用、启动、状态栏、Esc、项目及二维码面板、启动菜单、确认、输入算式并检查 CMD 实际结果、关闭标签及停止插件后原内核会话仍在。通过宿主方法传临时值，未动系统剪贴板。初次依赖 COMSPEC 的短等待断言不稳定，改用确定性算术结果；一次面板提前消失，增加项目/失焦代次诊断后全链通过，未确定该次关闭原因。
+- 单次采样，插件 release 进程从 spawn 到握手约 47 ms，开三个 CMD 到可输入分别 219/203/203 ms。GetProcessMemoryInfo 工作集：配置后 RPC 10.64 MiB、Core 21.02 MiB；三会话 RPC 10.64 MiB、Core 23.46 MiB、每个流进程 10.86–10.88 MiB。不含 GPUI、CMD/ConPTY；共享页可能重复计算，不是私有内存或长期基准。
+- 未做正式应用发布、macOS 插件、真机和真实 Codex / Claude 账号联调。历史双 ID、Profile 选择和简单审批校验有单元覆盖，非真实 Hook 审批成功证据。自管 Core 下载、可信安装、升级回滚与后台托管仍未实现。按[八轮计划](docs/Tap-Code跨端终端计划.md)继续，不要自动改动已有服务。
+
 ## 通用终端后端与插件接口
 
 - 2026-12-24 Windows x64：`cargo test --workspace --locked -- --test-threads=4` 665 通过、12 忽略。另用 SDK 生成 `demo.terminal`，将 `CLI_MANAGER_TERMINAL_FIXTURE` 指向生成的 fdplug，显式运行 `cargo test --locked --bin cli-manager sdk_terminal_fixture_roundtrip -- --ignored` 通过。工作区 fmt、check --tests、Clippy 全目标 -D warnings 通过，独立 SDK Rust 7、Python 8、商店 9 项通过；greet / console 两种 smoke 均通过。

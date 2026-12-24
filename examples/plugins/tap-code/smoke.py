@@ -1,0 +1,453 @@
+"""Windows loopback integration: python smoke.py tap-code-server.exe [tap-code-bridge.exe].
+
+Only the server executable is copied, not its configuration or any companion.
+All credentials are transient. Never echo child output, RPC payloads or HTTP bodies.
+"""
+import argparse
+import ctypes
+import hashlib
+import http.client
+import json
+import os
+import queue
+import re
+import secrets
+import select
+import shutil
+import socket
+import socketserver
+import struct
+import subprocess
+import tempfile
+import threading
+import time
+from ctypes import wintypes as wt
+from pathlib import Path
+
+
+def check(condition, reason):
+    if not condition:
+        raise RuntimeError(reason)
+
+
+def isolated_env(root):
+    windows = Path(os.environ["SystemRoot"])
+    system = windows / "System32"
+    env = {k: str(root) for k in ("APPDATA", "LOCALAPPDATA", "USERPROFILE", "HOME", "TMP", "TEMP")}
+    env.update(SystemRoot=str(windows), WINDIR=str(windows), COMSPEC=str(system / "cmd.exe"),
+               PATHEXT=".EXE;.COM;.BAT;.CMD", PATH=os.pathsep.join(map(str, (system, windows))))
+    return env
+
+
+class Job:
+    """Track just our descendants (including ConPTY); never kill by name."""
+    def __init__(self):
+        self.win = ctypes.WinDLL("kernel32", use_last_error=True)
+        self.win.CreateJobObjectW.restype = wt.HANDLE
+        self.win.OpenProcess.restype = wt.HANDLE
+        self.handle = wt.HANDLE(self.win.CreateJobObjectW(None, None))
+        check(self.handle, "create isolated job")
+        self.processes = []
+
+    def spawn(self, args, cwd, env, rpc=True):
+        channel = subprocess.PIPE if rpc else subprocess.DEVNULL
+        proc = subprocess.Popen(args, cwd=cwd, env=env, creationflags=subprocess.CREATE_NO_WINDOW,
+                                stdin=channel, stdout=channel, stderr=subprocess.DEVNULL)
+        self.processes.append(proc)
+        check(self.win.AssignProcessToJobObject(self.handle, wt.HANDLE(int(proc._handle))),
+              "assign isolated job")
+        return proc
+
+    def pids(self, executable):
+        # JOBOBJECT_BASIC_PROCESS_ID_LIST: 2 DWORDs, then an array of ULONG_PTR.
+        buf = ctypes.create_string_buffer(8 + 128 * ctypes.sizeof(ctypes.c_size_t))
+        check(self.win.QueryInformationJobObject(self.handle, 3, buf, len(buf), None),
+              "enumerate isolated job")
+        count = wt.DWORD.from_buffer(buf, 4).value
+        result = []
+        for pid in (ctypes.c_size_t * count).from_buffer(buf, 8):
+            handle = wt.HANDLE(self.win.OpenProcess(0x1000, False, pid))
+            if not handle:
+                continue
+            try:
+                name = ctypes.create_unicode_buffer(1024)
+                length = wt.DWORD(len(name))
+                if self.win.QueryFullProcessImageNameW(handle, 0, name, ctypes.byref(length)):
+                    if Path(name.value).name.lower() == executable.lower():
+                        result.append(pid)
+            finally:
+                self.win.CloseHandle(handle)
+        return result
+
+    def close(self):
+        self.win.TerminateJobObject(self.handle, 0)
+        for proc in self.processes:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait(5)
+            if proc.stdin:
+                proc.stdin.close()
+                proc.stdout.close()
+        self.win.CloseHandle(self.handle)
+
+
+class Core:
+    def __init__(self, root, exe, env, job):
+        copied = shutil.copyfile(exe, root / "tap-code-server.exe")
+        args = [copied, "--data-dir", root / "data"]
+        result = subprocess.run([*args, "token", "create", "--days", "1", "--label", "QA", "--plain"],
+                                cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, timeout=8, check=True,
+                                creationflags=subprocess.CREATE_NO_WINDOW)
+        self.token = result.stdout.decode("ascii").strip()
+        check(self.token and self.token.isprintable(), "create isolated token")
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            self.port = sock.getsockname()[1]
+        host = f"127.0.0.1:{self.port}"
+        self.proc = job.spawn([*args, "serve", "--listen", host], root, env, rpc=False)
+        until = time.monotonic() + 10
+        while True:
+            try:
+                info = self.api("info")
+                break
+            except ConnectionError:
+                check(time.monotonic() < until, "server startup")
+                time.sleep(.1)
+        check(info["protocolVersion"] == 1, "Core protocol")
+        check(any(agent["id"] == "shell" and agent["available"] for agent in info["agents"]),
+              "shell available")
+        check(self.api("projects") == [] and self.api("sessions") == [], "empty isolated data")
+        project = root / "sample"
+        project.mkdir()
+        self.project = self.api("projects", {"name": "QA", "path": str(project)})["id"]
+        print("Core v1: fresh data, loopback authentication and project OK")
+
+    def api(self, path, body=None, *, token=None, revoked=False):
+        check(self.proc.poll() is None, "isolated Core not running")
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=4)
+        try:
+            headers = {"Content-Type": "application/json"}
+            if not path.startswith("pair/"):
+                headers["Authorization"] = "Bearer " + (self.token if token is None else token)
+            conn.request("GET" if body is None else "POST", "/api/v1/" + path,
+                         None if body is None else json.dumps(body), headers)
+            response = conn.getresponse()
+            if revoked:
+                check(response.status in (401, 403), "revocation enforcement")
+                return None
+            check(200 <= response.status < 300, f"Core HTTP {response.status}")
+            payload = response.read(2_097_152)
+            return json.loads(payload) if payload else None
+        finally:
+            conn.close()
+
+    def current(self):
+        rows = self.api("sessions")
+        check(len(rows) == 1, "expected one session")
+        row = rows[0]
+        check(row["projectId"] == self.project and row["agent"] == "shell", "session binding")
+        check(re.fullmatch("[a-zA-Z0-9_-]+", row["id"]), "session id")
+        check(row["status"] == "running", "shell running")
+        return "sessions/" + row["id"], row.get("restartEnds")
+
+    def exited(self, path):
+        until = time.monotonic() + 5
+        while self.api(path)["status"] != "exited":
+            check(time.monotonic() < until, "shell did not terminate")
+            time.sleep(.1)
+
+
+class Bridge:
+    def __init__(self, job, plugin, cwd, env, command=None, binding=1):
+        args = [plugin]
+        if command:
+            args.extend(["--clim-terminal-v1", command, "92", "28"])
+            env = dict(env, CLIM_PROJECT_BINDING=str(binding))
+        self.proc = job.spawn(args, cwd, env)
+        self.messages = queue.Queue(256)
+        self.request_id = 0
+        threading.Thread(target=self.read, args=(command,), daemon=True).start()
+
+    def read(self, terminal):
+        stream = self.proc.stdout
+        try:
+            while True:
+                if terminal:
+                    tag, length = struct.unpack(">cI", stream.read(5))
+                    check(length <= 65536, "terminal frame too long")
+                    payload = stream.read(length)
+                    check(len(payload) == length, "short terminal frame")
+                    self.messages.put((tag, payload), timeout=3)
+                else:
+                    self.messages.put(json.loads(stream.readline(65537)), timeout=3)
+        except (ValueError, RuntimeError, struct.error, OSError, queue.Full):
+            self.messages.put(None)
+
+    def receive(self, step, timeout=8):
+        try:
+            msg = self.messages.get(timeout=max(0, timeout))
+        except queue.Empty:
+            raise RuntimeError("timeout: " + step) from None
+        check(msg is not None, "unexpected plugin EOF: " + step)
+        return msg
+
+    def write(self, payload):
+        self.proc.stdin.write(payload)
+        self.proc.stdin.flush()
+
+    def rpc(self, method, **params):
+        self.request_id += 1
+        request = dict(jsonrpc="2.0", id=self.request_id, method=method, params=params)
+        self.write(json.dumps(request).encode() + b"\n")
+        reply = self.receive(method)
+        check(reply["id"] == self.request_id and "result" in reply, "RPC " + method)
+        return reply["result"]
+
+    def panel(self, action, **fields):
+        result = self.rpc("panelAction", action=action, binding=1, **fields)
+        check(isinstance(result, dict) and result.get("service") == "panel", "panel " + action)
+        return result
+
+    def frame(self, tag, data=b""):
+        self.write(struct.pack(">cI", tag, len(data)) + data)
+
+    def wait_for(self, frame, step):
+        until = time.monotonic() + 8
+        while self.receive(step, until - time.monotonic()) != frame:
+            check(time.monotonic() < until, step)
+
+    def ready(self):
+        check(self.receive("handshake") == (b"H", b""), "terminal handshake")
+        self.wait_for((b"C", b"\1"), "control grant")
+
+    def expect(self, marker, step):
+        until = time.monotonic() + 8
+        output = bytearray()
+        while marker not in output:
+            check(time.monotonic() < until and len(output) < 1 << 20, "missing " + step)
+            tag, payload = self.receive(step, until - time.monotonic())
+            if tag == b"O":
+                output.extend(payload)
+        return bytes(output)
+
+    def finish(self, tag):
+        self.frame(tag)
+        check(self.proc.wait(5) == 0, "terminal close")
+
+
+class DropLink(socketserver.BaseRequestHandler):
+    """Transparent loopback relay. Drop only the first QA terminal, not Core."""
+    def handle(self):
+        client = self.request
+        try:
+            with socket.create_connection(("127.0.0.1", self.server.port), 5) as upstream:
+                terminal = False
+                withheld = b""
+                while True:
+                    for source in select.select([client, upstream], [], [])[0]:
+                        data = source.recv(65536)
+                        if not data:
+                            return
+                        if source is client:
+                            upstream.sendall(data)
+                            continue
+                        if data.startswith(b"HTTP/1.1 101"):
+                            terminal = True
+                        marker = self.server.interrupt
+                        if terminal and marker:
+                            # Hold the ACK and close only after the test command
+                            # has actually run. Never persist or log the payload.
+                            withheld = (withheld + data)[-65536:]
+                            if marker in withheld:
+                                self.server.interrupt = None
+                                return
+                        else:
+                            client.sendall(data)
+        except OSError:
+            return
+
+
+def reconnect(shell, relay, marker):
+    relay.interrupt = b"LOST_" + marker
+    shell.frame(b"I", b"set /a FD_COUNT+=1 & echo LOST_%FD_QA%\r")
+    shell.wait_for((b"C", b"\0"), "disconnect")
+    replay = shell.expect(b"LOST_" + marker, "missing output after reconnect")
+    check(relay.interrupt is None and b"FIRST_" + marker not in replay, "cursor continuity")
+    check(b"Unconfirmed input" in replay, "notify uncertain delivery")
+    shell.wait_for((b"C", b"\1"), "automatic reacquire")
+    shell.frame(b"I", b"echo COUNT_%FD_COUNT%_OK\r")
+    shell.expect(b"COUNT_1_OK", "unacknowledged input not repeated")
+    print("Interrupted WebSocket: cursor recovery, one execution despite lost ACK OK")
+
+
+def pairing(core, rpc):
+    # Simulate the mobile wire protocol only. The QR host is a placeholder;
+    # the HTTP client always connects to the isolated loopback Core.
+    rpc.panel("home")
+    rpc.panel("mobile", text="https://qa.invalid")
+    panel = rpc.panel("device.pair")
+    match = re.fullmatch(r"https://qa\.invalid/#/pair/([a-f0-9]{32})", panel.get("qr") or "")
+    check(match, "pair QR")
+    code = match.group(1)
+    refresh = next(a["id"] for a in panel["actions"] if a["id"].startswith("device.refresh."))
+    secret = secrets.token_hex(32)
+    digest = hashlib.sha256(secret.encode()).digest()
+    digits = f"{int.from_bytes(digest[:2], 'big') % 10000:04}"
+    name = "QA-Phone"
+    core.api("pair/claim", dict(code=code, name=name, verifier=digest.hex()))
+    review = rpc.panel(refresh)
+    check(digits in review["body"] and name in review["body"], "pairing confirmation")
+    approve = next(a for a in review["actions"] if a["id"].startswith("device.day."))
+    check(approve["confirm"], "device grant requires confirmation")
+    rpc.panel(approve["id"])
+    issued = core.api("pair/collect", dict(code=code, secret=secret))
+    check(issued["state"] == "approved" and issued["token"] != core.token, "device grant")
+    mobile = issued["token"]
+    check(core.api("projects", token=mobile)[0]["id"] == core.project, "device access")
+    rpc.panel(refresh)
+    devices = rpc.panel("device.list")
+    revoke = next(a for a in devices["actions"] if a["id"].startswith("device.revoke.") and name in a["label"])
+    check(revoke["confirm"], "revocation requires confirmation")
+    rpc.panel(revoke["id"])
+    core.api("projects", token=mobile, revoked=True)
+    check(core.api("projects")[0]["id"] == core.project, "desktop remains authorized")
+    print("Simulated phone: QR payload, claim, number match, 1-day grant, collect and revoke OK")
+
+
+def exercise(core, plugin, job, cwd, env, relay):
+    def open_bridge(command=None):
+        return Bridge(job, plugin, cwd, env, command)
+
+    rpc = open_bridge()
+    rpc.rpc("initialize", apiVersion=1, id="fardock.tap-code", version="0.1.0")
+    rpc.rpc("executeCommand", command="manage", settings={}, binding=1)
+    rpc.panel("base", text=f"http://127.0.0.1:{relay.server_address[1]}")
+    bad = rpc.panel("token", text="invalid-device-token")
+    check(not (cwd / "connection.dpapi").exists() and "invalid-device-token" not in str(bad), "invalid login")
+    rpc.panel("home")
+    rpc.panel("token", text=core.token)
+    protected = (cwd / "connection.dpapi").read_bytes()
+    check(protected and core.token.encode() not in protected, "protected token")
+    rpc.panel("projects")
+    rpc.panel("project.0")
+    for agent in ("codex", "claude"):
+        rpc.panel("home")
+        profiles = rpc.panel(agent)
+        check(any(a["id"]=="default" for a in profiles["actions"]), "profile defaults")
+        rpc.panel("default")
+    rpc.panel("home")
+    rpc.panel("sessions")
+    history = rpc.panel("history")
+    check("History" in history["title"] or "历史" in history["title"], "project history")
+    rpc.panel("home")
+    unrelated = Bridge(job, plugin, cwd, env, "shell", binding=2)
+    unrelated.wait_for((b"C", b"\0"), "unbound project must be read-only")
+    check(unrelated.proc.wait(5) == 0 and core.api("sessions") == [], "cross-project isolation")
+    shell = open_bridge("shell")
+    shell.ready()
+    path, restart = core.current()
+    rpc.panel("status")
+    impact = rpc.panel("impact")
+    check(f"重启即结束：{int(bool(restart))}" in impact["body"], "restart impact")
+    rpc.panel("home")
+    pids = job.pids("cmd.exe")
+    check(len(pids) == 1, "one cmd process")
+    print(f"RPC binding, live shell and control OK; restartEnds={restart}")
+    marker = secrets.token_hex(8).encode()
+    shell.frame(b"I", b"set FD_QA=" + marker + b"\r")
+    shell.frame(b"I", b"echo FIRST_%FD_QA%\r")
+    shell.expect(b"FIRST_" + marker, "cmd state")
+    reconnect(shell, relay, marker)
+    shell.frame(b"R", struct.pack(">HH", 137, 39))
+    time.sleep(.5)
+    shell.frame(b"I", b"mode con\r")
+    shell.frame(b"I", b"echo GRID_%FD_QA%\r")
+    grid = shell.expect(b"GRID_" + marker, "resize")
+    # ConPTY inserts cursor positioning sequences between localized labels and values.
+    grid = re.sub(rb"\x1b\[[0-9;?]*[a-zA-Z]", b" ", grid)
+    check(re.search(rb"\b39\b\D+\b137\b", grid), "mode con grid")
+    shell.finish(b"D")
+    check(core.current()[0] == path and job.pids("cmd.exe") == pids, "detach without restart")
+    rpc.panel("sessions")
+    rpc.panel("session.0")
+    # With no current owner even an explicit T from a viewer must only detach.
+    observer = open_bridge("attach")
+    observer.expect(b"FIRST_" + marker, "observer replay")
+    observer.frame(b"I", b"set FD_QA=forbidden\r")
+    observer.finish(b"T")
+    check(core.current()[0] == path, "observer cannot terminate")
+    resumed = open_bridge("control")
+    resumed.ready()
+    resumed.frame(b"I", b"echo RESUMED_%FD_QA%\r")
+    resumed.expect(b"RESUMED_" + marker, "reconnected cmd state")
+    check(core.current()[0] == path and job.pids("cmd.exe") == pids, "same cmd and session")
+    print("137x39 resize, detach, reconnect and preserved shell PID + variable OK")
+    viewer = open_bridge("attach")
+    viewer.expect(b"RESUMED_" + marker, "viewer replay")
+    resumed.frame(b"I", b"echo OWNER_%FD_QA%\r")
+    viewer.expect(b"OWNER_" + marker, "attach does not steal control")
+    viewer.finish(b"T")
+    check(core.current()[0] == path, "read-only cannot terminate the session")
+    taker = open_bridge("control")
+    taker.ready()
+    resumed.wait_for((b"C", b"\0"), "control revocation")
+    resumed.frame(b"I", b"set FD_QA=forbidden\r")
+    time.sleep(.2)
+    taker.frame(b"I", b"echo TAKEN_%FD_QA%\r")
+    taker.expect(b"TAKEN_" + marker, "takeover preserved state")
+    resumed.finish(b"T")
+    check(core.current()[0] == path, "former owner cannot terminate")
+    taker.finish(b"T")
+    core.exited(path)
+    print("Explicit takeover, read-only previous client and terminate OK")
+    normal = open_bridge("shell")
+    normal.ready()
+    normal.frame(b"I", b"exit 17\r")
+    normal.wait_for((b"X", struct.pack(">i", 17)), "exit status")
+    check(normal.proc.wait(5) == 0, "terminal exit")
+    print("Natural process exit and real status OK")
+    pairing(core, rpc)
+    rpc.panel("home")
+    rpc.panel("logout")
+    check(not (cwd / "connection.dpapi").exists(), "local logout")
+    rpc.rpc("shutdown")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("server", type=Path)
+    parser.add_argument("plugin", type=Path, nargs="?")
+    args = parser.parse_args()
+    check(os.name == "nt", "Windows only")
+    with tempfile.TemporaryDirectory(prefix="fardock-tap-qa-") as tmp:
+        root = Path(tmp)
+        job = Job()
+        try:
+            env = isolated_env(root)
+            core = Core(root, args.server.resolve(strict=True), env, job)
+            if args.plugin:
+                storage = root / "plugin"
+                storage.mkdir()
+                with socketserver.ThreadingTCPServer(("127.0.0.1", 0), DropLink) as relay:
+                    relay.daemon_threads = True
+                    relay.port = core.port
+                    relay.interrupt = None
+                    threading.Thread(target=relay.serve_forever, daemon=True).start()
+                    try:
+                        exercise(core, args.plugin.resolve(strict=True), job, storage, env, relay)
+                    finally:
+                        relay.shutdown()
+            else:
+                core.api("sessions", dict(projectId=core.project, agent="shell", cols=96, rows=28))
+                path, restart = core.current()
+                print(f"Core only: shell running; restartEnds={restart}")
+                core.api(path + "/terminate", {})
+                core.exited(path)
+                print("Core only: termination OK")
+        finally:
+            job.close()
+
+
+if __name__ == "__main__":
+    main()
