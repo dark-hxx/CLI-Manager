@@ -200,6 +200,13 @@ fn replace(path: &Path, expected: Option<&str>, next: Option<&str>) -> Result<()
     Ok(())
 }
 
+fn finished_restart(status: &serde_json::Value, started: u64) -> bool {
+    let job = &status["job"];
+    job["kind"] == "restart"
+        && job["startedAt"].as_u64() == Some(started)
+        && job["running"] == false
+}
+
 impl LocalCore {
     fn address(&self, ip: Option<Ipv4Addr>) -> Result<SocketAddrV4> {
         let lo = self
@@ -232,16 +239,22 @@ impl LocalCore {
         self.check_running()
     }
 
-    fn request_restart(&self, client: &Client) -> Result<()> {
+    fn request_restart(&self, client: &Client) -> Result<Option<u64>> {
         self.check_running()?;
-        client
+        let reply = client
             .post(RESTART, serde_json::json!({}))
-            .context("内核未接受重启请求")?;
-        Ok(())
+            .context("无法确认内核已接受重启请求")?;
+        let job = &reply["job"];
+        Ok(if job["kind"] == "restart" {
+            job["startedAt"].as_u64()
+        } else {
+            None
+        })
     }
 
-    fn reconnected(&self, client: &Client, target: Option<Ipv4Addr>) -> bool {
+    fn reconnected(&self, client: &Client, target: Option<Ipv4Addr>, job: Option<u64>) -> bool {
         let deadline = Instant::now() + Duration::from_secs(35);
+        let mut next_check = Instant::now() + Duration::from_secs(2);
         while Instant::now() < deadline {
             sleep(Duration::from_millis(350));
             if let Some(new) = discover_at(&self.instance.root)
@@ -252,11 +265,32 @@ impl LocalCore {
             {
                 return true;
             }
+            // A restart request being accepted is not proof that the worker
+            // restarted Core. Match this job, and only query the old instance.
+            if let Some(started) = job
+                && Instant::now() >= next_check
+            {
+                next_check = Instant::now() + Duration::from_secs(2);
+                if self.check_running().is_ok()
+                    && client
+                        .get("/system/update")
+                        .is_ok_and(|s| finished_restart(&s, started))
+                    && self.check_running().is_ok()
+                {
+                    break;
+                }
+            }
         }
         false
     }
 
-    pub fn configure(&self, client: &Client, ip: Option<Ipv4Addr>) -> Result<()> {
+    pub fn configure(
+        &self,
+        client: &Client,
+        ip: Option<Ipv4Addr>,
+        report: &impl Fn(crate::lan::Step),
+    ) -> Result<()> {
+        use crate::lan::Step;
         let root = &self.instance.root;
         let config = known_folder(&FOLDERID_RoamingAppData)
             .context("找不到当前用户配置目录")?
@@ -294,15 +328,21 @@ impl LocalCore {
             replace(&path, Some(&next), old.as_deref())
                 .context("无法安全回滚，请立即在官方工具检查监听配置")
         };
-        if let Err(err) = self.request_restart(client) {
-            restore()?;
-            bail!("{err}，已恢复原配置，请刷新核对");
-        }
+        report(Step::Restart);
+        let job = match self.request_restart(client) {
+            Ok(job) => job,
+            Err(err) => {
+                restore()?;
+                bail!("{err}，已恢复原配置，请刷新核对");
+            }
+        };
         // The official restart worker acquires .deploy.lock itself.
         drop(lock);
-        if self.reconnected(client, ip) {
+        report(Step::Verify);
+        if self.reconnected(client, ip, job) {
             return Ok(());
         }
+        report(Step::Recover);
         // The official script can spend up to 25 seconds waiting for health
         // and another 10 seconds waiting for a logon task to start.
         let deadline = Instant::now() + Duration::from_secs(12);
@@ -326,15 +366,17 @@ impl LocalCore {
             && new.verified(client).is_ok()
         {
             if new.lan == self.lan {
-                bail!("监听切换未生效，已恢复原配置");
+                bail!(
+                    "内核仍监听 {before}，未切换到 {target}。原配置已恢复；请在 Tap Code 官方桌面端的局域网设置中切换，再回来配对。"
+                );
             }
             if client
                 .get("/sessions")
                 .is_ok_and(|v| check_impact(&v).is_ok())
-                && new.request_restart(client).is_ok()
+                && let Ok(recovery_job) = new.request_restart(client)
             {
                 drop(lock);
-                if new.reconnected(client, self.lan) {
+                if new.reconnected(client, self.lan, recovery_job) {
                     bail!("切换失败，已恢复原监听并核实内核身份");
                 }
             }
@@ -348,6 +390,18 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn only_finished_matching_restart_can_end_wait_early() {
+        let mut s = json!({"job":{"kind":"restart","startedAt":10,"running":false}});
+        assert!(finished_restart(&s, 10));
+        assert!(!finished_restart(&s, 9));
+        s["job"]["running"] = json!(true);
+        assert!(!finished_restart(&s, 10));
+        s["job"]["running"] = json!(false);
+        s["job"]["kind"] = json!("apply");
+        assert!(!finished_restart(&s, 10));
+        assert!(!finished_restart(&json!({}), 10));
+    }
     #[test]
     fn editing_keeps_bom_comments_unknown_keys_and_line_endings() {
         let before = "127.0.0.1:44321".parse().unwrap();

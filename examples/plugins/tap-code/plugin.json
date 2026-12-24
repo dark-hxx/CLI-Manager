@@ -1,7 +1,7 @@
 {
   "id":"fardock.tap-code",
   "name":"Tap Code · 跨端终端",
-  "version":"0.2.1",
+  "version":"0.2.2",
   "apiVersion":1,
   "type":"native",
   "permissions":[],

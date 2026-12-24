@@ -12,7 +12,9 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 use std::{
     net::{Ipv4Addr, SocketAddrV4},
+    sync::mpsc::{self, Receiver},
     thread::{self, JoinHandle},
+    time::Instant,
 };
 use url::Url;
 
@@ -27,11 +29,28 @@ fn shared_range(ip: Ipv4Addr) -> bool {
     matches!(ip.octets(), [100, 64..=127, _, _])
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Step {
+    Check,
+    Restart,
+    Verify,
+    Recover,
+    Pair,
+}
+
+struct Change {
+    address: SocketAddrV4,
+    start: Instant,
+    step: Step,
+    updates: Receiver<Step>,
+    worker: JoinHandle<Result<Devices>>,
+}
+
 #[derive(Default)]
 pub struct Network {
     selected: Option<Ipv4Addr>,
     review: Option<(LocalCore, Option<Ipv4Addr>)>,
-    work: Option<JoinHandle<Result<Devices>>>,
+    work: Option<Change>,
     use_https: bool,
     english: bool,
 }
@@ -133,13 +152,31 @@ impl Network {
         text: Option<String>,
     ) -> Result<View> {
         self.english = english;
-        if let Some(work) = &self.work {
-            if !work.is_finished() {
-                return Ok(self.progress());
+        if let Some(work) = &mut self.work {
+            for step in work.updates.try_iter() {
+                work.step = step;
             }
-            let result = self.work.take().context("任务已结束")?.join();
+            if !work.worker.is_finished() {
+                return Ok(progress(
+                    work.step,
+                    work.address,
+                    work.start.elapsed().as_secs(),
+                    english,
+                ));
+            }
+            let result = self.work.take().context("任务已结束")?.worker.join();
             *devices = Devices::default();
-            *devices = result.map_err(|_| anyhow::anyhow!("监听更改中断，请检查内核状态"))??;
+            match result.unwrap_or_else(|_| Err(anyhow::anyhow!("监听更改中断，请检查内核状态")))
+            {
+                Ok(new) => *devices = new,
+                Err(err) => {
+                    return Ok(View::new(
+                        self.t("网络设置未完成", "Network change incomplete"),
+                        crate::clean(&err.to_string(), 490),
+                    )
+                    .action("lan.access", self.t("返回网络设置", "Network settings")));
+                }
+            }
             self.use_https = false;
             if let Some(poll) = devices.poll_id() {
                 return self.show(c, devices, english, &poll, None);
@@ -163,15 +200,27 @@ impl Network {
             "lan.apply" => {
                 let (core, target) = self.review.take().context("确认已失效，请重新选择网卡")?;
                 ensure!(c.base == core.base, "内核已切换，请重新选择");
+                let address = SocketAddrV4::new(
+                    target.unwrap_or(Ipv4Addr::LOCALHOST),
+                    Url::parse(&c.base)?
+                        .port_or_known_default()
+                        .context("内核端口无效")?,
+                );
+                let (tx, updates) = mpsc::channel();
+                let start = Instant::now();
                 let client = c.clone();
                 let work = thread::Builder::new()
                     .name("configure-listener".into())
                     .spawn(move || {
-                        core.configure(&client, target)?;
+                        let report = |step| {
+                            let _ = tx.send(step);
+                        };
+                        core.configure(&client, target, &report)?;
                         // Opening a pairing is part of the confirmed enable request.
                         // Timer callbacks only read status, never create new grants.
                         let mut devices = Devices::default();
                         if target.is_some() {
+                            report(Step::Pair);
                             let endpoint = local_network(&client)?
                                 .and_then(|status| status.active)
                                 .context("监听已更改，请检查当前网卡地址")?;
@@ -187,8 +236,14 @@ impl Network {
                         Ok(devices)
                     })
                     .context("无法启动网络设置任务")?;
-                self.work = Some(work);
-                Ok(self.progress())
+                self.work = Some(Change {
+                    worker: work,
+                    step: Step::Check,
+                    address,
+                    start,
+                    updates,
+                });
+                Ok(progress(Step::Check, address, 0, english))
             }
             "lan.https" | "lan.direct" => {
                 self.use_https = id == "lan.https";
@@ -392,18 +447,32 @@ impl Network {
                 .action("lan.access", self.t("取消", "Cancel")),
         )
     }
+}
 
-    fn progress(&self) -> View {
-        View::new(
-            self.t("正在应用网络设置", "Applying network settings"),
-            self.t(
-                "正在重启并核对内核身份。请勿停止插件或退出应用。",
-                "Restarting and checking Core identity. Do not stop the plugin or quit the app.",
+fn progress(step: Step, address: SocketAddrV4, elapsed: u64, english: bool) -> View {
+    let (zh, en) = match step {
+        Step::Check => ("检查网卡与会话", "Checking adapter and sessions"),
+        Step::Restart => ("请求内核重启", "Requesting Core restart"),
+        Step::Verify => ("等待新监听就绪", "Waiting for new listener"),
+        Step::Recover => ("核对结果与恢复配置", "Checking result and recovery"),
+        Step::Pair => ("正在生成配对码", "Preparing pairing code"),
+    };
+    let (title, body) = if english {
+        (
+            "Network settings",
+            format!(
+                "{en}  ·  {elapsed}s\n{address}\nThis page updates automatically. Keep the plugin running."
             ),
         )
-        .poll("lan.progress")
-        .action("lan.check", self.t("查看进度", "Check progress"))
-    }
+    } else {
+        (
+            "网络设置",
+            format!(
+                "{zh}  ·  已用 {elapsed} 秒\n目标地址：{address}\n状态会自动更新。可关闭此页，请保持插件运行。"
+            ),
+        )
+    };
+    View::new(title, body).poll("lan.progress")
 }
 
 #[cfg(test)]
@@ -411,6 +480,20 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn progress_shows_real_stage_and_time_without_manual_refresh() {
+        let address = "127.0.0.1:3001".parse().unwrap();
+        for (step, label) in [(Step::Verify, "等待新监听"), (Step::Recover, "恢复配置")] {
+            let v = progress(step, address, 12, false);
+            assert!(
+                v.0.body.contains(label)
+                    && v.0.body.contains("12 秒")
+                    && v.0.body.contains("127.0.0.1:3001")
+            );
+            assert!(v.0.actions.is_empty());
+            assert_eq!(v.1.poll.as_deref(), Some("lan.progress"));
+        }
+    }
     #[test]
     fn qr_target_requires_matching_loopback_twin_interface_and_listener() {
         let base = "http://127.0.0.1:17642";

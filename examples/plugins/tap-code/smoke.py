@@ -328,7 +328,7 @@ def exercise(core, plugin, job, cwd, env, relay):
         return Bridge(job, plugin, cwd, env, command)
 
     rpc = open_bridge()
-    rpc.rpc("initialize", apiVersion=1, id="fardock.tap-code", version="0.2.1")
+    rpc.rpc("initialize", apiVersion=1, id="fardock.tap-code", version="0.2.2")
     def language(locale):
         rpc.rpc("hostContext", apiVersion=1, hostVersion="1.5.4", platform="windows",
                 available=[], unavailable=[], granted=[],

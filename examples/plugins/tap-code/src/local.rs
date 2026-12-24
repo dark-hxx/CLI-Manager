@@ -31,7 +31,12 @@ impl LocalCore {
     pub fn connect(&self) -> Result<Client> {
         anyhow::bail!("此平台请使用设备令牌连接")
     }
-    pub fn configure(&self, _: &Client, _: Option<Ipv4Addr>) -> Result<()> {
+    pub fn configure(
+        &self,
+        _: &Client,
+        _: Option<Ipv4Addr>,
+        _: &impl Fn(crate::lan::Step),
+    ) -> Result<()> {
         anyhow::bail!("此平台请使用官方工具管理网络")
     }
 }
