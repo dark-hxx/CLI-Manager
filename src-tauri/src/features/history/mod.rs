@@ -96,6 +96,7 @@ pub(crate) use index_cache::{
 mod session_detail;
 mod session_query;
 pub mod detail_page;
+pub mod context_composition;
 mod codex_lookup;
 pub(crate) use session_detail::build_session_detail;
 use session_detail::{

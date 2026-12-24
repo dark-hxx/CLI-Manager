@@ -290,6 +290,7 @@ export const TERMINAL_STATS_CARD_KEYS: readonly TerminalStatsCardKey[] = [
   "tokenUsage",
   "tokenTrend",
   "modelContext",
+  "contextComposition",
   "tools",
   "agentCapabilities",
   "latestChanges",
@@ -616,6 +617,7 @@ const DEFAULTS: Settings = {
     tokenUsage: true,
     tokenTrend: true,
     modelContext: true,
+    contextComposition: true,
     tools: true,
     agentCapabilities: true,
     latestChanges: true,
@@ -1032,6 +1034,12 @@ export function migrateTerminalStatsCardOrder(value: unknown): TerminalStatsCard
     if (!validKeys.has(key) || seen.has(key)) continue;
     seen.add(key);
     ordered.push(key);
+  }
+
+  // 旧版顺序没有上下文构成卡片：紧跟“模型与上下文”，而不是落到末尾。
+  if (!seen.has("contextComposition") && seen.has("modelContext")) {
+    seen.add("contextComposition");
+    ordered.splice(ordered.indexOf("modelContext") + 1, 0, "contextComposition");
   }
 
   for (const key of defaults) {

@@ -58,6 +58,9 @@ import { TerminalSquare } from "../../../shared/ui/icons";
 import { TerminalPanelHeader } from "../api/TerminalPanelHeader";
 import { AgentCapabilitiesCard } from "./AgentCapabilitiesCard";
 import { useAgentCapabilities } from "../../agents/api/useAgentCapabilities";
+import { ContextCompositionCard, type ContextCompositionNotice } from "./ContextCompositionCard";
+import { useContextComposition } from "../hooks/useContextComposition";
+import { supportsContextComposition } from "../../history/api/contextComposition";
 
 interface TerminalStatsPanelProps {
   activeSessionId: string | null;
@@ -594,6 +597,16 @@ export function TerminalStatsPanel({ activeSessionId, open, visible = true, embe
     enabled: terminalStatsCardVisibility.agentCapabilities,
     refreshSeq: `${refreshSeq}:${statsPanelRefreshSeq}`,
   });
+  // 只解析本机与 WSL 的部分 CLI；其余情况给出原因且不发请求。
+  const compositionSource = boundSession?.source ?? sourceFilter;
+  const compositionNotice: ContextCompositionNotice | null = isSshProject
+    ? "ssh"
+    : compositionSource && !supportsContextComposition(compositionSource) ? "agent" : boundSession ? null : "waiting";
+  const contextComposition = useContextComposition(
+    boundSession,
+    panelActive && terminalStatsCardVisibility.contextComposition && compositionNotice === null,
+    refreshSeq,
+  );
 
   // 首次打开侧栏时再触发一次刷新，避开面板激活与历史源初始化同帧完成导致的空态停留。
   useEffect(() => {
@@ -856,6 +869,15 @@ export function TerminalStatsPanel({ activeSessionId, open, visible = true, embe
             displayModel={boundSession?.usage?.current_model ?? boundStats.dominantModel}
             exactContextLimit={boundSession?.usage?.context_window ?? null}
             reasoningEffort={terminalSession?.cliReasoningEffort ?? null}
+          />
+        );
+      case "contextComposition":
+        return (
+          <ContextCompositionCard
+            key={cardKey}
+            composition={contextComposition.composition}
+            failed={contextComposition.failed}
+            notice={compositionNotice}
           />
         );
       case "tools":

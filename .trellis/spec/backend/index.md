@@ -21,6 +21,7 @@
 | [Tauri Updater Contracts](./tauri-updater-contracts.md) | Signed updater config, capabilities, release artifacts, and install/relaunch UX contracts | Active |
 | [cc-switch Integration Contracts](./ccswitch-integration-contracts.md) | External SQLite read-only access (sqlx, no rusqlite), secret masking, and per-project settings.json env replacement | Active |
 | [History Stats Contracts](./history-stats-contracts.md) | History usage stats payloads, token/cost fields, cache behavior, and frontend normalization | Active |
+| [Context Composition Contracts](./context-composition-contracts.md) | 上下文构成的请求边界、父链还原、固定/动态校准、覆盖度与隐私约束 | Active |
 | [History Index Contracts](./history-index-contracts.md) | Cached history list, FTS5 search, incremental refresh, failure fallback, and history conversion mutation boundaries | Active |
 | [Model Pricing Contracts](./model-pricing-contracts.md) | User-configurable model prices, remote sync, backend cache bridge, and cost calculation authority | Active |
 | [CLI Hook Contracts](./cli-hook-contracts.md) | 本地及 SSH Claude/Codex Hook 安装、事件、bridge payload、通知与子 Agent transcript 路由；agy 本机及指定 WSL 发行版的被动 Hook | Active |

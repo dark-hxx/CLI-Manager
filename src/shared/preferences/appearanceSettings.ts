@@ -62,6 +62,7 @@ export type TerminalStatsCardKey =
   | "tokenUsage"
   | "tokenTrend"
   | "modelContext"
+  | "contextComposition"
   | "tools"
   | "agentCapabilities"
   | "latestChanges"

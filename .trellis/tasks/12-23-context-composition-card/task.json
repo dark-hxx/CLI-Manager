@@ -1,0 +1,12 @@
+{
+  "id": "context-composition-card",
+  "name": "context-composition-card",
+  "title": "实时统计面板新增上下文构成卡片（P1：Claude，P2：其他 CLI）",
+  "description": "在右侧实时统计面板展示最近一次主线程请求的上下文构成，覆盖系统提示词、工具、MCP、技能、记忆、文件、工具结果与会话内容；P1 支持本地/WSL Claude 会话，P2 增加 Codex、Pi、Grok、OpenCode、Antigravity。",
+  "status": "in_progress",
+  "dev_type": "fullstack",
+  "scope": "history, stats, terminal, settings",
+  "createdAt": "2026-12-23",
+  "branch": "master",
+  "base_branch": "master"
+}

@@ -806,6 +806,7 @@ pub fn run() {
             commands::history_backup::history_backup_preflight_file,
             commands::history_backup::history_backup_export_manifest,
             commands::history::history_search,
+            commands::history::context_composition::history_get_context_composition,
             commands::history::history_get_index_status,
             commands::history::history_get_index_v2_status,
             commands::history::history_index_v2_preview_adapter_sessions,

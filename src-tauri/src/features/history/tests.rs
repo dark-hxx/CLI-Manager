@@ -37,5 +37,7 @@ mod transcript_activity;
 mod live_transcript;
 mod usage_stats;
 mod detail_view;
+mod context_composition;
+mod context_composition_sources;
 
 mod tool_observations;
