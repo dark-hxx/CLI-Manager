@@ -115,6 +115,7 @@ class Core:
                 check(time.monotonic() < until, "server startup")
                 time.sleep(.1)
         check(info["protocolVersion"] == 1, "Core protocol")
+        check(info.get("listenAddress") == host, "Core reports its bound address")
         check(any(agent["id"] == "shell" and agent["available"] for agent in info["agents"]),
               "shell available")
         check(self.api("projects") == [] and self.api("sessions") == [], "empty isolated data")
@@ -291,8 +292,7 @@ def pairing(core, rpc):
     check(not invalid.get("qr") and "HTTPS" in invalid["body"], "reject local mobile address")
     rpc.panel("home")
     rpc.panel("phone")
-    rpc.panel("mobile", text="https://qa.invalid")
-    panel = rpc.panel("device.pair")
+    panel = rpc.panel("mobile", text="https://qa.invalid")
     match = re.fullmatch(r"https://qa\.invalid/#/pair/([a-f0-9]{32})", panel.get("qr") or "")
     check(match, "pair QR")
     code = match.group(1)
@@ -302,7 +302,9 @@ def pairing(core, rpc):
     digits = f"{int.from_bytes(digest[:2], 'big') % 10000:04}"
     name = "QA-Phone"
     core.api("pair/claim", dict(code=code, name=name, verifier=digest.hex()))
-    review = rpc.panel(refresh)
+    poll = panel["live"]["poll"]
+    check(poll.startswith("device.poll.") and panel["live"]["expiresAt"] > time.time()*1000, "live pairing")
+    review = rpc.panel(poll)
     check(digits in review["body"] and name in review["body"], "pairing confirmation")
     approve = next(a for a in review["actions"] if a["id"].startswith("device.day."))
     check(approve["confirm"], "device grant requires confirmation")
@@ -326,7 +328,7 @@ def exercise(core, plugin, job, cwd, env, relay):
         return Bridge(job, plugin, cwd, env, command)
 
     rpc = open_bridge()
-    rpc.rpc("initialize", apiVersion=1, id="fardock.tap-code", version="0.1.1")
+    rpc.rpc("initialize", apiVersion=1, id="fardock.tap-code", version="0.2.0")
     def language(locale):
         rpc.rpc("hostContext", apiVersion=1, hostVersion="1.5.4", platform="windows",
                 available=[], unavailable=[], granted=[],

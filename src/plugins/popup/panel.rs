@@ -24,6 +24,7 @@ impl Popup {
         spec: PanelSpec,
         close: &str,
     ) -> Option<Self> {
+        let live = spec.live;
         let code = spec
             .qr
             .map(|payload| QrCode::encode_text(&payload, QrCodeEcc::Medium).map(Arc::new))
@@ -50,6 +51,9 @@ impl Popup {
             pick: Pick::Close,
         });
         let mut popup = Self::new(item, project, spec.title, None, rows);
+        if let Some(live) = live {
+            popup.add_controls(live);
+        }
         popup.panel = Some(Content {
             body: spec.body,
             code,
@@ -60,7 +64,19 @@ impl Popup {
 }
 
 impl Content {
-    pub(super) fn view(&self, p: Theme) -> impl IntoElement + use<> {
+    pub(super) fn view(
+        &self,
+        p: Theme,
+        remaining: Option<u64>,
+        expired: &'static str,
+        viewport: gpui::Size<gpui::Pixels>,
+    ) -> impl IntoElement + use<> {
+        let qr_size = if viewport.height < px(650.) || viewport.width < px(540.) {
+            168.
+        } else {
+            208.
+        };
+        let height = if self.code.is_some() { qr_size } else { 132. };
         row()
             .flex_none()
             .m(px(6.))
@@ -68,17 +84,21 @@ impl Content {
             .p(px(14.))
             .gap(px(14.))
             .bg(rgb(p.panel))
-            .when_some(self.code.clone(), |r, code| r.child(qr_view(code)))
-            .when(!self.body.is_empty(), |r| {
+            .when_some(
+                self.code.clone().filter(|_| remaining != Some(0)),
+                |r, code| r.child(qr_view(code, qr_size)),
+            )
+            .when(!self.body.is_empty() || remaining.is_some(), |r| {
                 r.child(
-                    div()
+                    col()
+                        .gap(px(6.))
                         .relative()
                         .flex_1()
                         .min_w_0()
                         .child(
                             div()
                                 .id("plugin-panel-text")
-                                .max_h(px(224.))
+                                .max_h(px(height - if remaining.is_some() { 26. } else { 0. }))
                                 .track_scroll(&self.scroll)
                                 .overflow_y_scroll()
                                 .pr(px(12.))
@@ -88,14 +108,25 @@ impl Content {
                                         .whitespace_normal(),
                                 ),
                         )
-                        .child(scroll_hint(&self.scroll, p)),
+                        .child(scroll_hint(&self.scroll, p))
+                        .when_some(remaining, |d, seconds| {
+                            d.child(if seconds == 0 {
+                                text(expired, 13., p.red)
+                            } else {
+                                text(
+                                    format!("{:02}:{:02}", seconds / 60, seconds % 60),
+                                    14.,
+                                    p.accent,
+                                )
+                            })
+                        }),
                 )
             })
     }
 }
 
 // Four-module quiet zone, integral device-pixel modules and no persistent image cache.
-fn qr_view(code: Arc<QrCode>) -> impl IntoElement {
+fn qr_view(code: Arc<QrCode>, side: f32) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
@@ -128,7 +159,7 @@ fn qr_view(code: Arc<QrCode>) -> impl IntoElement {
             }
         },
     )
-    .size(px(224.))
+    .size(px(side))
     .flex_none()
 }
 
@@ -228,6 +259,7 @@ fn qr_only_panel_is_dismissible_and_tied_to_project_and_running_process() {
         title: "Pair".into(),
         body: String::new(),
         qr: Some("q".repeat(512)),
+        live: None,
         actions: Vec::new(),
     };
     let popup = Popup::panel(&item, Some(9), spec, "Close").unwrap();

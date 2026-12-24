@@ -1,5 +1,7 @@
 //! All transient plugin surfaces live in the owning workspace. No nested event loops.
+mod live;
 mod panel;
+use super::services::Control;
 
 use super::services::Effect;
 use super::{Item, Panel, Shortcut, Status};
@@ -16,6 +18,9 @@ enum Pick {
     Reveal(std::path::PathBuf),
     Choice(String, String),
     Panel(super::services::PanelAction),
+    Field(Control),
+    Option { id: String, value: String },
+    Input { id: String, text: String },
     Submit { id: String, paste: bool },
     Close,
     Cancel,
@@ -36,6 +41,8 @@ pub(crate) struct Popup {
     cursor: usize,
     scroll: ScrollHandle,
     panel: Option<panel::Content>,
+    live: live::State,
+    pub(super) pending: bool,
 }
 
 impl Popup {
@@ -90,6 +97,8 @@ impl Popup {
             cursor: 0,
             scroll: ScrollHandle::default(),
             panel: None,
+            live: Default::default(),
+            pending: false,
         }
     }
     fn matches(&self, i: &Item) -> bool {
@@ -97,10 +106,46 @@ impl Popup {
             && i.manifest.version == self.owner.1
             && i.status == self.owner.2
     }
-    fn select(&mut self, n: usize) {
+    pub(super) fn resume_refresh(&mut self, old: Self) {
+        if self.owner != old.owner || self.project != old.project || self.title != old.title {
+            return;
+        }
+        let same = |r: &Row| match (&old.rows[old.cursor].pick, &r.pick) {
+            (Pick::Close, Pick::Close) => true,
+            (Pick::Panel(a), Pick::Panel(b)) => {
+                a.id == b.id && a.label == b.label && a.confirm == b.confirm && a.paste == b.paste
+            }
+            (
+                Pick::Field(Control::Choice { id: a, .. }),
+                Pick::Field(Control::Choice { id: b, .. }),
+            )
+            | (
+                Pick::Field(Control::Input { id: a, .. }),
+                Pick::Field(Control::Input { id: b, .. }),
+            )
+            | (
+                Pick::Field(Control::Toggle { id: a, .. }),
+                Pick::Field(Control::Toggle { id: b, .. }),
+            ) => a == b,
+            _ => false,
+        };
+        if let Some(cursor) = self.rows.iter().position(same) {
+            self.cursor = cursor;
+            self.scroll = old.scroll;
+            if cursor != old.cursor {
+                self.scroll.scroll_to_item(cursor);
+            }
+        } else {
+            // Never move Enter onto a newly arrived approval.
+            self.cursor = self.rows.len() - 1;
+        }
+    }
+
+    fn select(&mut self, n: usize, reverse: bool) {
         if n < self.rows.len() && self.cursor != n {
             self.cursor = n;
-            self.scroll.scroll_to_item(n);
+            self.skip_headers(reverse);
+            self.scroll.scroll_to_item(self.cursor);
         }
     }
 }
@@ -180,7 +225,7 @@ impl Workspace {
             })
             .collect();
         let mut menu = Popup::new(item, self.project_id(), title.into(), Some(position), rows);
-        menu.select(current);
+        menu.select(current, false);
         self.plugins.popup = Some(menu);
         cx.notify();
     }
@@ -356,6 +401,8 @@ impl Workspace {
                     Popup::panel(item, self.project_id(), spec, self.t("关闭", "Close"));
                 if self.plugins.popup.is_none() {
                     self.show(self.t("无法生成二维码", "Could not encode QR code"), cx);
+                } else {
+                    self.start_panel_timer(cx);
                 }
             }
             Effect::Settings => self.manage_plugin(id, cx),
@@ -404,13 +451,21 @@ impl Workspace {
         let Some(p) = &mut self.plugins.popup else {
             return;
         };
+        if key == "escape" && p.collapse_fields() {
+            self.preedit.clear();
+            cx.notify();
+            return;
+        }
         let n = p.rows.len();
         match key {
-            "escape" | "tab" => self.plugins.popup = None,
-            "down" => p.select((p.cursor + 1) % n),
-            "up" => p.select((p.cursor + n - 1) % n),
-            "home" => p.select(0),
-            "end" => p.select(n - 1),
+            "escape" | "tab" => {
+                self.plugins.popup = None;
+                self.preedit.clear();
+            }
+            "down" => p.select((p.cursor + 1) % n, false),
+            "up" => p.select((p.cursor + n - 1) % n, true),
+            "home" => p.select(0, false),
+            "end" => p.select(n - 1, true),
             "enter" | "space" if !held => {
                 let i = p.cursor;
                 self.pick_plugin_row(i, cx);
@@ -421,7 +476,20 @@ impl Workspace {
     }
     fn pick_plugin_row(&mut self, index: usize, cx: &mut Context<Self>) {
         self.plugins.check_popup();
-        let Some(popup) = self.plugins.popup.take() else {
+        if self.plugins.busy {
+            if self
+                .plugins
+                .popup
+                .as_ref()
+                .and_then(|p| p.rows.get(index))
+                .is_some_and(|r| matches!(r.pick, Pick::Close))
+            {
+                self.plugins.popup = None;
+                cx.notify();
+            }
+            return;
+        }
+        let Some(mut popup) = self.plugins.popup.take() else {
             return;
         };
         cx.notify();
@@ -442,14 +510,24 @@ impl Workspace {
         {
             return;
         }
-        let Some(row) = popup.rows.into_iter().nth(index) else {
+        if index >= popup.rows.len() {
             return;
-        };
+        }
+        if matches!(popup.rows[index].pick, Pick::Field(_)) {
+            self.pick_live_control(popup, index, cx);
+            return;
+        }
+        self.preedit.clear();
+        let row = popup.rows.remove(index);
         match row.pick {
             Pick::Choice(key, value) => self.plugin_action(
                 super::Action::SetField(popup.owner.0, key, value.into()),
                 cx,
             ),
+            Pick::Field(_) => unreachable!(),
+            Pick::Input { id, text } | Pick::Option { id, value: text } => {
+                self.invoke_panel_action(popup.owner.0, popup.owner.1, id, Some(text), cx)
+            }
             Pick::Cancel | Pick::Close => {}
             Pick::Panel(action) => self.pick_panel_action(popup.owner, action, cx),
             Pick::Submit { id, paste } => self.submit_panel_action(popup.owner, id, paste, cx),
@@ -496,6 +574,7 @@ impl Workspace {
             .w((size.width - px(20.)).min(px(width)))
             .max_h(size.height - px(20.))
             .on_mouse_down_out(cx.listener(|ui, _, _, cx| {
+                ui.preedit.clear();
                 ui.plugins.popup = None;
                 cx.stop_propagation();
                 cx.notify();
@@ -519,7 +598,7 @@ impl Workspace {
                     })),
             )
             .when_some(model.panel.as_ref(), |menu, panel| {
-                menu.child(panel.view(p))
+                menu.child(panel.view(p, model.live.remaining(), self.t("已过期", "Expired"), size))
             })
             .when_some(copy, |d, value| {
                 d.child(
@@ -544,6 +623,9 @@ impl Workspace {
                     .overflow_y_scroll()
                     .children(model.rows.iter().enumerate().map(|(i, r)| {
                         let current = i == model.cursor;
+                        if let Pick::Field(control) = &r.pick {
+                            return self.live_field(model, i, control, p, cx).into_any_element();
+                        }
                         let label = if matches!(r.pick, Pick::Cancel) {
                             self.t("取消", "Cancel").to_owned()
                         } else {
@@ -552,7 +634,16 @@ impl Workspace {
                         row()
                             .id(("plugin-choice", i))
                             .flex_none()
-                            .h(px(if panel { 39. } else { 32. }))
+                            .h(px(if panel && model.live.has_fields {
+                                34.
+                            } else if panel {
+                                39.
+                            } else {
+                                32.
+                            }))
+                            .when(matches!(r.pick, Pick::Option { .. }), |d| {
+                                d.pl(px(34.)).bg(rgb(p.panel))
+                            })
                             .when(panel, |d| d.mx(px(6.)).my(px(1.)))
                             .when(panel && matches!(r.pick, Pick::Close), |d| {
                                 d.mt(px(6.)).justify_center()
@@ -564,6 +655,7 @@ impl Workspace {
                             .when(current, |d| d.bg(rgb(p.active)))
                             .on_mouse_move(cx.listener(move |ui, _, _, cx| {
                                 if let Some(p) = &mut ui.plugins.popup
+                                    && p.live.editor.is_none()
                                     && p.cursor != i
                                 {
                                     p.cursor = i;
@@ -598,6 +690,7 @@ impl Workspace {
                                 cx.stop_propagation();
                                 ui.pick_plugin_row(i, cx);
                             }))
+                            .into_any_element()
                     })),
             );
         let backdrop = div().absolute().inset_0().occlude();

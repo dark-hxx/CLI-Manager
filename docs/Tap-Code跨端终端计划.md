@@ -6,7 +6,9 @@
 
 **2026-12-24 进展**：用户要求第 2、3 轮先行，随后推进其余部分。现有 Core 路线已接入[独立 Windows 插件](../examples/plugins/tap-code/README.md)，[隔离验收](../verification.md#tap-code-独立插件)覆盖真实 CMD、会话接力及配对协议。用户已安装 Core，已下载官方桌面端和移动端；未访问真实凭据、改配置、接入已有会话或开放外网端口。官方桌面端只作对照，不是运行依赖。
 
-**0.1.1 连接改版**：宿主区分常用命令、终端下拉及管理详情，不识别具体插件 ID。独立插件按 Windows 当前用户的受管安装记录、进程、镜像和实际监听发现 Core。仅已核验版本经二次确认可创建 7 天桌面授权；未识别版本及远程服务保留手动流程。手机入口独立，需要用户提供手机可达的同一 Core HTTPS 地址；不自动改变监听或提供公网访问。详见[操作步骤](../examples/plugins/tap-code/README.md)。
+**0.1.1 连接改版（历史）**：宿主区分常用命令、终端下拉及管理详情，不识别具体插件 ID。独立插件按 Windows 当前用户的受管安装记录、进程、镜像和实际监听发现 Core。仅已核验版本经二次确认可创建 7 天桌面授权；未识别版本及远程服务保留手动流程。手机入口独立，需要用户提供手机可达的同一 Core HTTPS 地址；不自动改变监听或提供公网访问。详见[操作步骤](../examples/plugins/tap-code/README.md)。
+
+**0.2.0 手机配对**：GPUI 与 SDK 新增通用动态面板。插件支持已核验 Windows 受管实例的单网卡访问、重启风险检查、重启后校验和失败恢复，另支持手填 HTTPS。仅在明确确认后更改监听，局域网 HTTP 明文风险及关闭方法见[插件说明](../examples/plugins/tap-code/README.md)。已在隔离环境验证协议、模拟手机与控件；下一步用测试机验证真实监听切换和 Android / iOS 扫码，不以模拟结果替代。官方 Windows 参照 [LAN 页面](https://github.com/tapaixx/tapcode/blob/85b9c6c025aec001721b8183e96c70c6f9f150d3/app/lib/pages/settings/lan_page.dart) 和 [服务重启](https://github.com/tapaixx/tapcode/blob/85b9c6c025aec001721b8183e96c70c6f9f150d3/server/src/update.rs#L4155)。
 
 **接续规则：** 每次开工、跨会话或上下文压缩后，先读本页和[终端约定](../.trellis/spec/backend/terminal-contracts.md)，对照 Git、现有实现和上一轮证据。每轮收尾在本页更新状态、实际验证、未通过项和下一步，详细记录链接到[验收报告](../verification.md)。核心验收未通过就记录阻塞，不能只凭编译、模拟消息或菜单出现标为完成。需要改变架构方向或放宽权限时先说明差异。
 

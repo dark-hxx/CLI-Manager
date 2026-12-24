@@ -96,7 +96,7 @@ impl Workspace {
     pub(crate) fn line_field_with_preedit(
         &self,
         line: &Line,
-        placeholder: &'static str,
+        placeholder: &str,
         preedit: &str,
         p: Theme,
         cx: &Context<Self>,

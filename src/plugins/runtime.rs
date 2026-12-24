@@ -55,8 +55,10 @@ pub(super) struct Process {
 }
 
 struct PanelGrant {
+    poll: Option<String>,
     project: Option<u64>,
     choices: Vec<(String, bool)>,
+    options: std::collections::HashMap<String, Vec<String>>,
 }
 
 impl Process {
@@ -260,14 +262,37 @@ impl Process {
     }
 
     pub(super) fn show_panel(&mut self, project: Option<u64>, spec: &super::services::PanelSpec) {
-        self.panel = Some(PanelGrant {
+        use super::services::Control;
+        let mut grant = PanelGrant {
+            poll: spec.live.as_ref().and_then(|live| live.poll.clone()),
             project,
             choices: spec
                 .actions
                 .iter()
                 .map(|a| (a.id.clone(), a.paste))
                 .collect(),
-        });
+            options: Default::default(),
+        };
+        if let Some(live) = &spec.live {
+            if let Some(id) = &live.poll {
+                grant.choices.push((id.clone(), false));
+            }
+            for c in &live.controls {
+                match c {
+                    Control::Section { .. } => {}
+                    Control::Toggle { id, .. } => grant.choices.push((id.clone(), false)),
+                    Control::Input { id, .. } => grant.choices.push((id.clone(), true)),
+                    Control::Choice { id, options, .. } => {
+                        grant.choices.push((id.clone(), true));
+                        grant.options.insert(
+                            id.clone(),
+                            options.iter().map(|o| o.value.clone()).collect(),
+                        );
+                    }
+                }
+            }
+        }
+        self.panel = Some(grant);
     }
 
     pub(super) fn check_action(
@@ -275,9 +300,14 @@ impl Process {
         project: Option<u64>,
         action: &str,
         text: Option<&str>,
-    ) -> Result<()> {
-        let valid = self.panel.take().is_some_and(|grant| {
+    ) -> Result<bool> {
+        let panel = self.panel.take();
+        let valid = panel.as_ref().is_some_and(|grant| {
             grant.project == project
+                && grant
+                    .options
+                    .get(action)
+                    .is_none_or(|options| options.iter().any(|v| Some(v.as_str()) == text))
                 && grant
                     .choices
                     .iter()
@@ -287,7 +317,7 @@ impl Process {
             valid && text.is_none_or(|s| super::contributions::label(s, 4096)),
             "面板已过期 / Stale panel action"
         );
-        Ok(())
+        Ok(panel.is_some_and(|grant| grant.poll.as_deref() == Some(action)))
     }
 
     pub(super) fn invoke(

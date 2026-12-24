@@ -264,7 +264,16 @@ impl Workspace {
         if !matches!(job, Job::Apply(Action::Refresh)) && !self.provider_writable(cx) {
             return;
         }
-        self.plugins.popup = None;
+        // Keep a visible panel during a read-only refresh, without letting a
+        // late response reopen it if the user closed it during the request.
+        let refreshing = matches!(job, Job::PanelAction { .. }) && self.plugins.popup.is_some();
+        if refreshing {
+            if let Some(popup) = &mut self.plugins.popup {
+                popup.pending = true;
+            }
+        } else {
+            self.plugins.popup = None;
+        }
         let owner = match &job {
             Job::Invoke(cmd) => Some((cmd.plugin.clone(), cmd.version.clone())),
             Job::PanelAction {
@@ -441,6 +450,8 @@ impl Workspace {
                     .is_some_and(|flag| flag.load(Ordering::Acquire));
                 let current = !cancelled && ui.on_plugin_page() && epoch == ui.plugins.epoch;
                 ui.plugins.busy = false;
+                let previous = ui.plugins.popup.take_if(|p| refreshing && p.pending);
+                let present = !refreshing || previous.is_some();
                 let result: Result<_> =
                     response.and_then(|(host, items, trust, result, message, catalog, picture)| {
                         if ui.plugins.trust != trust {
@@ -472,6 +483,7 @@ impl Workspace {
                         ui.plugins.events.sync(&items);
                         ui.plugins.items = items;
                         if let (Some((id, version)), Some(effect)) = (owner, message)
+                            && present
                             && surface_epoch == ui.plugins.surface_epoch
                             && (!matches!(
                                 effect,
@@ -480,6 +492,9 @@ impl Workspace {
                             ) || project == ui.project_id())
                         {
                             ui.plugin_effect(&id, &version, effect, cx);
+                            if let (Some(popup), Some(old)) = (&mut ui.plugins.popup, previous) {
+                                popup.resume_refresh(old);
+                            }
                         }
                         result
                     });

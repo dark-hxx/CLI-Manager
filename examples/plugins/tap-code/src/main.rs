@@ -1,5 +1,6 @@
 mod core;
 mod devices;
+mod lan;
 mod local;
 mod panel;
 mod projects;
@@ -11,16 +12,67 @@ use core::{Client, address};
 use serde_json::json;
 use std::io;
 
-struct View(Panel);
+struct View(Panel, sdk::Live);
 
 impl View {
     fn new(title: impl Into<String>, body: impl Into<String>) -> Self {
-        Self(Panel {
-            title: title.into(),
-            body: body.into(),
-            actions: vec![],
-            qr: None,
-        })
+        Self(
+            Panel {
+                title: title.into(),
+                body: body.into(),
+                actions: vec![],
+                qr: None,
+            },
+            sdk::Live::default(),
+        )
+    }
+    fn section(mut self, label: &str) -> Self {
+        self.1.controls.push(sdk::Control::Section {
+            label: label.into(),
+        });
+        self
+    }
+    fn toggle(mut self, id: &str, label: &str, on: bool) -> Self {
+        self.1.controls.push(sdk::Control::Toggle {
+            id: id.into(),
+            label: label.into(),
+            on,
+        });
+        self
+    }
+    fn choice(
+        mut self,
+        id: &str,
+        label: &str,
+        selected: &str,
+        options: Vec<(String, String)>,
+    ) -> Self {
+        self.1.controls.push(sdk::Control::Choice {
+            id: id.into(),
+            label: label.into(),
+            selected: selected.into(),
+            options: options
+                .into_iter()
+                .map(|(value, label)| sdk::Choice { value, label })
+                .collect(),
+        });
+        self
+    }
+    fn input(mut self, id: &str, label: &str, placeholder: &str) -> Self {
+        self.1.controls.push(sdk::Control::Input {
+            id: id.into(),
+            label: label.into(),
+            placeholder: placeholder.into(),
+        });
+        self
+    }
+    fn poll(mut self, id: impl Into<String>) -> Self {
+        self.1.poll = Some(id.into());
+        self
+    }
+    fn expires(mut self, ms: u64) -> Self {
+        self.1.expires_at = Some(ms);
+        self
     }
     fn push(
         mut self,
@@ -74,6 +126,7 @@ fn clean(s: &str, max: usize) -> String {
 struct App {
     english: bool,
     devices: devices::Devices,
+    network: lan::Network,
     project: Option<u64>,
     choices: projects::Choices,
     base: Option<String>,
@@ -125,6 +178,20 @@ impl App {
                 self.detect()
             });
         };
+        if self.network.busy()
+            || matches!(id, "phone" | "mobile")
+            || id.starts_with("lan.")
+            || id.starts_with("device.")
+        {
+            let id = if self.network.busy() {
+                "lan.progress"
+            } else {
+                id
+            };
+            return self
+                .network
+                .show(&mut c, &mut self.devices, self.english, id, text);
+        }
         match id {
             "home" => match c.info() {
                 Ok(_) => Ok(self.connected(&c)),
@@ -157,16 +224,6 @@ impl App {
                 }
             },
             "project" => Ok(self.project_settings(&c)),
-            "phone" => Ok(self.phone(&c)),
-            "mobile" => {
-                let base = devices::mobile_address(&address(
-                    text.as_deref().context("请复制手机连接地址")?,
-                )?)?;
-                c.mobile = Some(base);
-                c.save()?;
-                self.devices = Default::default();
-                Ok(self.phone(&c))
-            }
             "status" => {
                 let info = c.info()?;
                 Ok(View::new(
@@ -205,7 +262,7 @@ impl App {
                 Ok(View::new(
                     "外部 Core · 重启影响",
                     format!(
-                        "全内核运行中：{live}\n内核明确标记重启即结束：{risk}\n其余会话未标记风险，不代表一定能恢复。插件不会替你执行重启。"
+                        "全内核运行中：{live}\n内核明确标记重启即结束：{risk}\n其余会话未标记风险，不代表一定能恢复。更改监听设置可能重启内核。"
                     ),
                 ))
             }
@@ -221,7 +278,6 @@ impl App {
                 self.choices
                     .show(&mut c, self.project.context("请选择项目")?, "projects")
             }
-            id if id.starts_with("device.") => devices::command(&c, id, &mut self.devices),
             _ => self
                 .choices
                 .show(&mut c, self.project.context("请先选择本地项目")?, id),
@@ -244,6 +300,7 @@ impl App {
             }
         };
         if id != "home"
+            && !self.network.busy()
             && !view
                 .0
                 .actions
@@ -258,7 +315,24 @@ impl App {
             .iter()
             .map(|a| (a.id.clone(), a.paste))
             .collect();
-        Reply::Panel(view.0)
+        for control in &view.1.controls {
+            use sdk::Control;
+            match control {
+                Control::Section { .. } => {}
+                Control::Toggle { id, .. } => self.offered.push((id.clone(), false)),
+                Control::Choice { id, .. } | Control::Input { id, .. } => {
+                    self.offered.push((id.clone(), true))
+                }
+            }
+        }
+        if let Some(id) = &view.1.poll {
+            self.offered.push((id.clone(), false));
+        }
+        if view.1.controls.is_empty() && view.1.poll.is_none() && view.1.expires_at.is_none() {
+            Reply::Panel(view.0)
+        } else {
+            Reply::LivePanel(view.0, view.1)
+        }
     }
 
     fn open(&mut self, binding: Option<u64>) -> io::Result<Reply> {

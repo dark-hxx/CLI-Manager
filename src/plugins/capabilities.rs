@@ -9,6 +9,7 @@ pub(super) const CONTEXT: &str = "host.context.v1";
 pub(super) const PRESENTATION: &str = "ui.presentation.v1";
 const SHARE: &str = "agent.activity";
 pub(super) const TERMINAL: &str = "terminal.provider.v1";
+pub(super) const LIVE: &str = "ui.panel.live.v1";
 pub(super) const PANEL: &str = "ui.panel.v1";
 pub(super) const BINDING: &str = "workspace.binding.v1";
 
@@ -17,6 +18,7 @@ pub(crate) fn supports(name: &str) -> bool {
         name,
         ACTIVITY
             | TERMINAL
+            | LIVE
             | PANEL
             | BINDING
             | PRESENTATION
@@ -93,6 +95,10 @@ impl Manifest {
             !self.requests(super::events::AGENT)
                 || (self.requests(CONTEXT) && self.requests(ACTIVITY)),
             "事件需声明 host.context.v1 和 agent.activity.v1 / Missing event dependencies"
+        );
+        ensure!(
+            !self.requests(LIVE) || self.requests(PANEL),
+            "动态面板需要 ui.panel.v1 / Missing panel capability"
         );
         let native = self.kind == Kind::Native;
         ensure!(

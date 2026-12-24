@@ -19,6 +19,10 @@ struct Pairing {
     id: String,
     code: String,
     short: String,
+    #[serde(rename = "expiresAt")]
+    expires_at: u64,
+    #[serde(skip)]
+    english: bool,
     #[serde(skip)]
     address: String,
     #[serde(skip)]
@@ -38,7 +42,23 @@ struct Device {
     current: bool,
 }
 
-pub fn command(client: &Client, command: &str, state: &mut Devices) -> Result<View> {
+impl Devices {
+    pub(super) fn address(&self) -> Option<&str> {
+        self.pending.as_ref().map(|pair| pair.address.as_str())
+    }
+
+    pub(super) fn poll_id(&self) -> Option<String> {
+        self.pending.as_ref().map(|pair| pair.key("poll"))
+    }
+}
+
+pub(super) fn command(
+    client: &Client,
+    command: &str,
+    state: &mut Devices,
+    target: Option<String>,
+    english: bool,
+) -> Result<View> {
     if state.base != client.base {
         *state = Devices {
             base: client.base.clone(),
@@ -70,17 +90,25 @@ pub fn command(client: &Client, command: &str, state: &mut Devices) -> Result<Vi
         );
     }
 
-    let address = mobile_address(client.mobile.as_deref().unwrap_or(&client.base))?;
-    if request == "pair" && state.pending.as_ref().is_none_or(|p| p.address != address) {
-        let response = client.post("/pairings", json!({"by":"FarDock"}))?;
-        let pair = pairing(response, address)?;
-        let view = pair.waiting();
-        state.pending = Some(pair);
-        return Ok(view);
+    // Only the network page can supply a validated QR destination. Requests
+    // for pairing status still go to the authenticated desktop origin.
+    if request == "pair" {
+        let address = target.context("请先选择手机连接方式")?;
+        if let Some(pair) = state.pending.as_mut() {
+            pair.address = address;
+        } else {
+            let response = client.post("/pairings", json!({"by":"FarDock"}))?;
+            let mut pair = pairing(response, address)?;
+            pair.english = english;
+            let view = pair.waiting();
+            state.pending = Some(pair);
+            return Ok(view);
+        }
     }
-    let Some(pair) = state.pending.as_mut().filter(|p| p.address == address) else {
+    let Some(pair) = state.pending.as_mut() else {
         return Ok(again("配对已失效，请重新开始。"));
     };
+    pair.english = english;
     let action = if request == "pair" {
         "refresh"
     } else {
@@ -97,6 +125,10 @@ pub fn command(client: &Client, command: &str, state: &mut Devices) -> Result<Vi
     let path = format!("/pairings/{}", pair.id);
     let status = match client.get(&path) {
         Ok(status) => status,
+        Err(_) if expired(pair.expires_at) => {
+            state.pending = None;
+            return Ok(again("配对码已过期。如已批准，请到设备列表确认授权。"));
+        }
         Err(_) => {
             return Ok(View::new("暂时无法查询配对", "可能已过期或连接中断。如果已批准，请先查看设备列表。重新开始不会撤销已发出的凭据。")
                 .action(pair.key("refresh"), "重试")
@@ -108,6 +140,9 @@ pub fn command(client: &Client, command: &str, state: &mut Devices) -> Result<Vi
         Some("waiting") if action == "cancel" => {
             client.delete(&path)?;
             again("配对已取消。")
+        }
+        Some("waiting" | "claimed") if expired(pair.expires_at) => {
+            again("配对码已过期，请重新配对。")
         }
         Some("waiting") => return Ok(pair.waiting()),
         Some("claimed") => {
@@ -172,6 +207,12 @@ pub(crate) fn mobile_address(raw: &str) -> Result<String> {
     Ok(url.origin().ascii_serialization())
 }
 
+fn expired(deadline: u64) -> bool {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .is_ok_and(|d| d.as_millis() >= deadline.into())
+}
+
 fn pairing(reply: Value, address: String) -> Result<Pairing> {
     let mut pair: Pairing = serde_json::from_value(reply).context("内核返回无效配对")?;
     for key in [&pair.code, &pair.id] {
@@ -190,6 +231,10 @@ fn pairing(reply: Value, address: String) -> Result<Pairing> {
                 .bytes()
                 .all(|b| b"23456789ABCDEFGHJKMNPQRSTUVWXYZ".contains(&b)),
         "无效短码"
+    );
+    ensure!(
+        pair.expires_at > 0 && pair.expires_at <= 9_999_999_999_999,
+        "无效配对期限"
     );
     pair.address = address;
     Ok(pair)
@@ -212,14 +257,38 @@ impl Pairing {
         format!("device.{action}.{}", self.id)
     }
 
+    fn t(&self, zh: &'static str, en: &'static str) -> &'static str {
+        if self.english { en } else { zh }
+    }
+
     fn waiting(&self) -> View {
-        View::new("配对手机", format!(
-            "用 Tap Code 扫码，或手动输入地址和短码：\n{}\n{}　（生成后 5 分钟有效）\n手机提交后，请在这里刷新并核对数字。",
-            self.address, self.short
-        ))
-        .qr(self.qr())
-        .action(self.key("refresh"), "刷新配对状态")
-        .action(self.key("cancel"), "取消配对")
+        let hint = self.t(
+            "在手机 Tap Code 选择「用配对码登录 → 扫描二维码」，或输入下方地址和短码。",
+            "In Tap Code on your phone, scan this QR or enter the address and short code.",
+        );
+        let body = format!(
+            "{hint}\n{}\n{}-{}",
+            self.address,
+            &self.short[..4],
+            &self.short[4..]
+        );
+        View::new(self.t("手机扫码配对", "Pair your phone"), body)
+            .qr(self.qr())
+            .expires(self.expires_at)
+            .poll(self.key("poll"))
+            .action(
+                "lan.access",
+                self.t("连接方式与局域网设置", "Connection & LAN settings"),
+            )
+            .action(
+                "device.list",
+                self.t("管理已授权设备", "Authorized devices"),
+            )
+            .action(
+                self.key("refresh"),
+                self.t("刷新配对状态", "Refresh status"),
+            )
+            .action(self.key("cancel"), self.t("取消配对", "Cancel pairing"))
     }
 
     fn qr(&self) -> String {
@@ -228,23 +297,43 @@ impl Pairing {
     }
 
     fn review(&self, claim: &Claim) -> View {
-        let mut view = View::new("核对手机", format!(
-            "核对数字：{}\n设备：{}\n仅在手机显示相同数字时允许。将授予该设备内核访问权限，可查看和操作其他会话，不是单会话只读。",
-            claim.check, display_name(&claim.name)
-        )).action(self.key("reject"), "拒绝配对");
+        let hint = self.t("仅在双方数字相同时允许。手机可访问整个内核，包括其他项目和会话。","Match these four digits on both devices. The phone will have access to all Core projects and sessions.");
+        let mut view = View::new(
+            self.t("核对手机", "Review phone"),
+            format!(
+                "{}   ·   {}\n{hint}",
+                claim.check,
+                display_name(&claim.name)
+            ),
+        )
+        .expires(self.expires_at)
+        .poll(self.key("poll"))
+        .action(self.key("reject"), self.t("拒绝配对", "Reject"));
         for (id, days) in GRANTS {
-            view = view.confirm(self.key(id), format!("数字一致，允许 {days} 天"));
+            let label = if self.english {
+                format!("Digits match · Grant access for {days} day(s)")
+            } else {
+                format!("数字一致，允许 {days} 天")
+            };
+            view = view.confirm(self.key(id), label);
         }
         view
     }
 
     fn approved(&self) -> View {
         View::new(
-            "已批准，等待手机连接",
-            "请保持手机配对页打开，连接后刷新确认。如需取消授权，请在设备列表中撤销。",
+            self.t("已批准，等待手机连接", "Approved · Waiting for phone"),
+            self.t(
+                "保持手机配对页打开，连接后自动更新。如需取消授权，请在设备列表中撤销。",
+                "Keep the phone pairing screen open. You can revoke access in the device list.",
+            ),
         )
-        .action(self.key("refresh"), "刷新连接状态")
-        .action("device.list", "管理设备")
+        .poll(self.key("poll"))
+        .action(
+            self.key("refresh"),
+            self.t("刷新连接状态", "Refresh status"),
+        )
+        .action("device.list", self.t("管理设备", "Manage devices"))
     }
 }
 
@@ -329,14 +418,31 @@ mod tests {
     fn qr_uses_only_the_mobile_origin_and_temporary_long_code() -> Result<()> {
         let address = mobile_address("https://phone.example.org:8443/")?;
         let code = "ef".repeat(16);
-        let mut response =
-            json!({"id":"ab".repeat(16), "code":code, "short":"ABCD2345", "token":"not-in-qr"});
+        let mut response = json!({
+            "id":"ab".repeat(16), "code":code, "short":"ABCD2345",
+            "token":"not-in-qr","expiresAt":1_800_000_000_000_u64
+        });
         let pending = pairing(response.clone(), address.clone())?;
         assert_eq!(
             pending.qr(),
             format!("https://phone.example.org:8443/#/pair/{code}")
         );
         assert!(!pending.key("refresh").contains(&code));
+        let view = pending.waiting();
+        assert!(view.0.body.contains("ABCD-2345"));
+        assert!(!view.0.body.contains(&code));
+        assert_eq!(view.1.expires_at, Some(1_800_000_000_000));
+        assert_eq!(view.1.poll, Some(pending.key("poll")));
+        assert!(!pending.key("poll").contains(&code));
+        for (key, invalid) in [
+            ("expiresAt", json!(0)),
+            ("short", json!("ABCD234")),
+            ("short", json!("ABCD0000")),
+        ] {
+            let mut bad = response.clone();
+            bad[key] = invalid;
+            assert!(pairing(bad, address.clone()).is_err());
+        }
         response["code"] = json!("?query");
         assert!(pairing(response, address).is_err());
         Ok(())

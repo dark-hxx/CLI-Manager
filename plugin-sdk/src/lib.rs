@@ -109,6 +109,46 @@ pub struct AgentEvents {
     pub dropped: u64,
 }
 
+/// Optional data for ui.panel.live.v1. Poll is a read-only action that the
+/// host invokes only while this panel is visible. Expiry uses Unix milliseconds.
+#[derive(Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Live {
+    pub controls: Vec<Control>,
+    pub poll: Option<String>,
+    pub expires_at: Option<u64>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum Control {
+    Section {
+        label: String,
+    },
+    Toggle {
+        id: String,
+        label: String,
+        on: bool,
+    },
+    Choice {
+        id: String,
+        label: String,
+        selected: String,
+        options: Vec<Choice>,
+    },
+    Input {
+        id: String,
+        label: String,
+        placeholder: String,
+    },
+}
+
+#[derive(serde::Serialize)]
+pub struct Choice {
+    pub value: String,
+    pub label: String,
+}
+
 #[derive(serde::Serialize)]
 pub struct Panel {
     pub title: String,
@@ -128,6 +168,7 @@ pub struct PanelAction {
 /// A single reply to a user-invoked command. Services never accept paths or foreign plugin IDs.
 pub enum Reply {
     Panel(Panel),
+    LivePanel(Panel, Live),
     Message(String),
     Menu,
     Settings,
@@ -147,6 +188,11 @@ impl From<&str> for Reply {
 impl Reply {
     fn wire(self) -> io::Result<Value> {
         Ok(match self {
+            Self::LivePanel(panel, live) => {
+                let mut result = Self::Panel(panel).wire()?;
+                result["live"] = serde_json::to_value(live)?;
+                result
+            }
             Self::Panel(panel) => {
                 let mut result = serde_json::to_value(panel)?;
                 result["service"] = json!("panel");
@@ -611,4 +657,29 @@ fn activity_is_an_opt_in_closed_enum() -> io::Result<()> {
         .is_err()
     );
     Ok(())
+}
+
+#[test]
+fn live_wire_extends_legacy_panel_without_altering_it() {
+    let panel = || Panel {
+        title: "Test".into(),
+        body: String::new(),
+        qr: None,
+        actions: vec![],
+    };
+    let live = Live {
+        poll: Some("tick".into()),
+        expires_at: Some(1000),
+        controls: vec![Control::Toggle {
+            id: "enabled".into(),
+            label: "On".into(),
+            on: true,
+        }],
+    };
+    let mut result = Reply::LivePanel(panel(), live).wire().unwrap();
+    assert_eq!(
+        result.as_object_mut().unwrap().remove("live").unwrap(),
+        json!({"poll":"tick","expiresAt":1000,"controls":[{"type":"toggle","label":"On","id":"enabled","on":true}]})
+    );
+    assert_eq!(result, Reply::Panel(panel()).wire().unwrap());
 }

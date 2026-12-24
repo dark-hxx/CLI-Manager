@@ -6,16 +6,41 @@ fn require_unique_loopback_owned_by_core() {
     let ip = u32::from_ne_bytes([127, 0, 0, 1]);
     let port = 14761u16.to_be() as u32;
     let mut table = [2, 2, ip, port, 0, 0, 39, 2, ip, port + 1, 0, 0, 42];
-    assert_eq!(
-        unique_loopback(39, &table),
-        Some((Ipv4Addr::LOCALHOST, 14761))
-    );
+    assert_eq!(unique_loopback(39, &table), Some((14761, None)));
     assert_eq!(unique_loopback(29, &table), None);
     assert_eq!(unique_loopback(39, &table[..11]), None);
     table[12] = 39;
     assert_eq!(unique_loopback(39, &table), None);
     table[0] = 1;
     table[2] = 0;
+    assert_eq!(unique_loopback(39, &table), None);
+}
+
+#[test]
+fn twin_requires_one_matching_loopback_and_one_unambiguous_private_listener() {
+    let port = 14761u16.to_be() as u32;
+    let ip = Ipv4Addr::new(192, 168, 54, 8);
+    let lo = u32::from_ne_bytes([127, 0, 0, 1]);
+    let addr = u32::from_ne_bytes(ip.octets());
+    let mut table = [2, 2, addr, port, 0, 0, 39, 2, lo, port, 0, 0, 39];
+    assert_eq!(unique_loopback(39, &table), Some((14761, Some(ip))));
+    table[12] = 22;
+    assert_eq!(unique_loopback(39, &table), None);
+    table[12] = 39;
+    table[9] = port + 1;
+    assert_eq!(unique_loopback(39, &table), None);
+    table[9] = port;
+    for host in [[0, 0, 0, 0], [127, 0, 0, 1], [198, 51, 100, 12]] {
+        table[2] = u32::from_ne_bytes(host);
+        assert_eq!(unique_loopback(39, &table), None);
+    }
+    table[2] = u32::from_ne_bytes([100, 80, 0, 1]);
+    assert_eq!(
+        unique_loopback(39, &table),
+        Some((14761, Some(Ipv4Addr::new(100, 80, 0, 1))))
+    );
+    table[6] = 22;
+    table[2] = lo;
     assert_eq!(unique_loopback(39, &table), None);
 }
 

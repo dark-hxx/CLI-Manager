@@ -256,6 +256,7 @@ def capabilities(m):
                 and int(item.rsplit(".v", 1)[1]) <= 65535, "invalid or duplicate capability")
         seen.add(item)
     provider = any(c["action"] == "terminal" for c in m.get("contributes", {}).get("commands", []))
+    require("ui.panel.live.v1" not in seen or "ui.panel.v1" in seen, "live panels require ui.panel.v1")
     require("ui.panel.v1" not in seen or "host.services.v1" in seen, "panel requires host services")
     require("workspace.binding.v1" not in seen or provider, "binding requires a terminal provider")
     require("terminal.provider.v1" not in optional and ("terminal.provider.v1" in required) == provider,

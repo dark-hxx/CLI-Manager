@@ -25,6 +25,7 @@ pub(super) struct PanelSpec {
     pub body: String,
     pub qr: Option<String>,
     pub actions: Vec<PanelAction>,
+    pub live: Option<Live>,
 }
 
 #[derive(Deserialize)]
@@ -38,20 +39,100 @@ pub(super) struct PanelAction {
     pub paste: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(super) struct Live {
+    #[serde(default)]
+    pub controls: Vec<Control>,
+    pub poll: Option<String>,
+    pub expires_at: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, tag = "type", rename_all = "camelCase")]
+pub(super) enum Control {
+    Section {
+        label: String,
+    },
+    Toggle {
+        id: String,
+        label: String,
+        on: bool,
+    },
+    Choice {
+        id: String,
+        label: String,
+        selected: String,
+        options: Vec<Choice>,
+    },
+    Input {
+        id: String,
+        label: String,
+        placeholder: String,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Choice {
+    pub value: String,
+    pub label: String,
+}
+
+fn key(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
 impl PanelSpec {
     fn valid(&self) -> bool {
         let mut ids = std::collections::HashSet::new();
-        label(&self.title, 100)
-            && (self.body.is_empty() || label(&self.body.replace('\n', " "), 600))
-            && self.qr.as_ref().is_none_or(|qr| label(qr, 512))
-            && self.actions.len() <= 16
-            && self.actions.iter().all(|a| {
-                (1..=64).contains(&a.id.len())
-                    && a.id
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-                    && ids.insert(&a.id)
-                    && label(&a.label, 120)
+        let mut allow = |id: &str| key(id) && ids.insert(id.to_owned());
+        if !label(&self.title, 100)
+            || !(self.body.is_empty() || label(&self.body.replace('\n', " "), 600))
+            || self.qr.as_ref().is_some_and(|qr| !label(qr, 512))
+            || self.actions.len() > 16
+            || !self
+                .actions
+                .iter()
+                .all(|a| allow(&a.id) && label(&a.label, 120))
+        {
+            return false;
+        }
+        let Some(live) = &self.live else { return true };
+        live.controls.len() <= 8
+            && self.actions.len() + live.controls.len() <= 16
+            && live.poll.as_deref().is_none_or(&mut allow)
+            && live.expires_at.is_none_or(|t| t <= 9_999_999_999_999)
+            && live.controls.iter().all(|c| match c {
+                Control::Section { label: s } => label(s, 120),
+                Control::Toggle { id, label: s, .. } => allow(id) && label(s, 120),
+                Control::Input {
+                    id,
+                    label: s,
+                    placeholder,
+                } => {
+                    allow(id)
+                        && label(s, 120)
+                        && (placeholder.is_empty() || label(placeholder, 120))
+                }
+                Control::Choice {
+                    id,
+                    label: s,
+                    selected,
+                    options,
+                } => {
+                    let mut values = std::collections::HashSet::new();
+                    allow(id)
+                        && label(s, 120)
+                        && (1..=24).contains(&options.len())
+                        && options.iter().all(|o| {
+                            key(&o.value) && values.insert(&o.value) && label(&o.label, 120)
+                        })
+                        && values.contains(selected)
+                }
             })
     }
 }
@@ -153,4 +234,34 @@ fn requests_cannot_target_paths_peers_or_run_without_the_capability() {
         decode(json!("ready"), false, || unreachable!()),
         Ok(Effect::Message(_))
     ));
+}
+
+#[test]
+fn live_controls_share_the_action_namespace_and_bound_the_choices() {
+    use serde_json::json;
+    let panel = json!({"service":"panel","title":"Test","body":"","actions":[{"id":"ok","label":"Go"}],
+    "live":{"poll":"tick","expiresAt":1000,"controls":[
+        {"type":"choice","id":"pick","label":"Pick","selected":"x","options":[{"value":"x","label":"X"}]},
+        {"type":"section","label":"Group"},{"type":"input","id":"url","label":"Link","placeholder":""},
+        {"type":"toggle","id":"enabled","label":"Enabled","on":false}
+    ]}});
+    let parse = |p| decode(p, true, || unreachable!());
+    assert!(parse(panel.clone()).is_ok());
+    for (path, value) in [
+        ("/live/poll", json!("ok")),
+        ("/live/controls/2/id", json!("tick")),
+        ("/live/controls/0/selected", json!("wrong")),
+        (
+            "/live/controls/0/options",
+            json!(vec![json!({"value":"x","label":"X"}); 2]),
+        ),
+        (
+            "/live/controls",
+            json!(vec![json!({"type":"section","label":"Group"}); 9]),
+        ),
+    ] {
+        let mut bad = panel.clone();
+        *bad.pointer_mut(path).unwrap() = value;
+        assert!(parse(bad).is_err(), "{path}");
+    }
 }

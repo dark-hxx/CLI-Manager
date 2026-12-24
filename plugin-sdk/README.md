@@ -102,6 +102,17 @@ python -B plugin-sdk/plugin.py pack demo-console --output local-test
 - 仅终端提供者可声明 `workspace.binding.v1`。选中项目后，`executeCommand` 通过可选的数字 `binding` 调用 `Plugin::bound_command`，面板回调带相同值，独立终端子进程从 `CLIM_PROJECT_BINDING` 读十进制值。仅是本工作区内的项目编号，不是路径、令牌或权限证明。启动侧须重查目标归属、身份和控制权。无项目时用原 command，旧插件的 RPC 和子进程环境不变。
 - 操作授权绑定当前进程、项目与一次面板结果；替换、重启或停用后不得复用。示例：[独立 Tap Code 适配器](../examples/plugins/tap-code/)。
 
+### 动态面板
+
+附加声明 `ui.panel.live.v1`（依赖上述面板和宿主服务）后，可返回 `Reply::LivePanel(panel, Live { controls, poll, expires_at })`，旧版 `Reply::Panel` 不变。示例为面板响应中额外的字段：
+
+```json
+{"live":{"controls":[{"type":"section","label":"连接"},{"type":"toggle","id":"enable","label":"开启","on":false},{"type":"choice","id":"net","label":"网卡","selected":"wifi","options":[{"value":"wifi","label":"Wi-Fi"}]},{"type":"input","id":"url","label":"地址","placeholder":"https://"}],"poll":"status","expiresAt":1800000000000}}
+```
+
+- 最多 8 个控件，与按钮合计不超过 16。控件、按钮、轮询共用唯一 ID；选项 1–24 个，值使用同一 ID 格式且不可重复，selected 必须在其中。选项回传其 value；输入框由用户编辑并确认后才发送单行 text，开关不带文本，插件根据原状态处理。敏感变更请另行展示影响并请求确认。
+- `expiresAt` 为 Unix 毫秒，过期隐藏二维码；服务端仍须检查有效期。`poll` 约每两秒发一次无文本回调，编辑或展开选项时暂停，面板关闭即停止。轮询仅可查询状态，不能申请授权或执行变更。每次回调消耗一次授权，需继续刷新时在返回的面板重新声明。
+
 ## 插件菜单和确认
 
 复用宿主命令列表，无须调用系统菜单。可声明 `ui.menu.v1`、`ui.confirm.v1`；`--host` 模板的 `review` 命令示范 `confirm: true`。

@@ -1,3 +1,5 @@
+mod configure;
+
 use super::{Client, LocalCore, Result};
 use anyhow::{Context, bail, ensure};
 use serde::Deserialize;
@@ -51,9 +53,13 @@ struct Record {
 // The host deliberately redirects plugin home variables. Do not follow an
 // inherited environment variable, PATH lookup, .cmd shim or PowerShell script.
 pub fn discover() -> Option<LocalCore> {
+    discover_at(&known_folder(&FOLDERID_LocalAppData)?.join("tap-code"))
+}
+
+fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
     let mut path = null_mut();
     // SAFETY: on success Shell returns a NUL-terminated COM allocation.
-    let mut root = unsafe {
+    unsafe {
         // An explicit current-user token lets Shell resolve the registered folder
         // without expanding the sandboxed USERPROFILE in the plugin environment.
         let mut token = null_mut();
@@ -66,7 +72,7 @@ pub fn discover() -> Option<LocalCore> {
             return None;
         }
         let token = OwnedHandle::from_raw_handle(token);
-        let hr = SHGetKnownFolderPath(&FOLDERID_LocalAppData, 0, token.as_raw_handle(), &mut path);
+        let hr = SHGetKnownFolderPath(id, 0, token.as_raw_handle(), &mut path);
         if path.is_null() {
             return None;
         }
@@ -75,10 +81,8 @@ pub fn discover() -> Option<LocalCore> {
             PathBuf::from(OsString::from_wide(std::slice::from_raw_parts(path, len)))
         });
         CoTaskMemFree(path.cast());
-        value?
-    };
-    root.push("tap-code");
-    discover_at(&root)
+        value
+    }
 }
 
 fn discover_at(root: &Path) -> Option<LocalCore> {
@@ -110,9 +114,10 @@ fn discover_at(root: &Path) -> Option<LocalCore> {
     if managed_image(root, &record.exe)? != image {
         return None;
     }
-    let (ip, port) = listener(record.pid)?;
+    let (port, lan) = unique_loopback(record.pid, &listeners()?)?;
     Some(LocalCore {
-        base: format!("http://{ip}:{port}"),
+        base: format!("http://127.0.0.1:{port}"),
+        lan,
         instance: Instance {
             root: root.into(),
             image,
@@ -191,7 +196,7 @@ fn token_user(process: HANDLE) -> Option<Box<[usize; 32]>> {
     }
 }
 
-fn listener(pid: u32) -> Option<(Ipv4Addr, u16)> {
+fn listeners() -> Option<Vec<u32>> {
     // Snapshot actual sockets; no probing of ports or reading server.env.
     let mut table = vec![0u32; 1024];
     for _ in 0..3 {
@@ -207,7 +212,10 @@ fn listener(pid: u32) -> Option<(Ipv4Addr, u16)> {
             )
         };
         match status {
-            0 => return unique_loopback(pid, &table),
+            0 => {
+                table.truncate(size as usize / 4);
+                return Some(table);
+            }
             ERROR_INSUFFICIENT_BUFFER if (4..=4_194_304).contains(&size) => {
                 table.resize((size as usize).div_ceil(4), 0);
             }
@@ -217,19 +225,56 @@ fn listener(pid: u32) -> Option<(Ipv4Addr, u16)> {
     None
 }
 
-fn unique_loopback(pid: u32, table: &[u32]) -> Option<(Ipv4Addr, u16)> {
+fn sockets(table: &[u32]) -> Option<impl Iterator<Item = (u32, Ipv4Addr, u16)> + '_> {
     // MIB_TCPTABLE_OWNER_PID: DWORD count, then six DWORDs per IPv4 row.
     let (&count, data) = table.split_first()?;
-    let rows = data
+    let (rows, _) = data
         .get(..(count as usize).checked_mul(6)?)?
-        .as_chunks::<6>()
-        .0
-        .iter();
-    let mut owned = rows.filter(|row| row[5] == pid);
-    let row = owned.next()?;
-    let ip = Ipv4Addr::from(row[1].to_ne_bytes());
-    let port = u16::from_be(row[2] as u16);
-    (ip.is_loopback() && port != 0 && owned.next().is_none()).then_some((ip, port))
+        .as_chunks::<6>();
+    Some(rows.iter().map(|row| {
+        (
+            row[5],
+            Ipv4Addr::from(row[1].to_ne_bytes()),
+            u16::from_be(row[2] as u16),
+        )
+    }))
+}
+
+// A managed Core bound to a specific LAN interface also listens locally on
+// the same port (loopback_twin). Its device credential must never use the LAN.
+fn unique_loopback(pid: u32, table: &[u32]) -> Option<(u16, Option<Ipv4Addr>)> {
+    let mut port = None;
+    let mut local = false;
+    let mut lan = None;
+    for (_, ip, p) in sockets(table)?.filter(|row| row.0 == pid) {
+        if p == 0 || port.is_some_and(|v| v != p) {
+            return None;
+        }
+        port = Some(p);
+        if ip == Ipv4Addr::LOCALHOST && !local {
+            local = true;
+        } else if (ip.is_private() || shared_range(ip)) && lan.is_none() {
+            lan = Some(ip);
+        } else {
+            return None;
+        }
+    }
+    let port = port?;
+    if !local
+        || sockets(table)?.any(|(other, ip, p)| {
+            other != pid
+                && p == port
+                && (ip.is_unspecified() || ip == Ipv4Addr::LOCALHOST || Some(ip) == lan)
+        })
+    {
+        return None;
+    }
+    Some((port, lan))
+}
+
+fn shared_range(ip: Ipv4Addr) -> bool {
+    let [a, b, ..] = ip.octets();
+    a == 100 && (64..128).contains(&b)
 }
 
 fn tested_image(image: &Path) -> Option<File> {

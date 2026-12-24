@@ -1,0 +1,411 @@
+//! Declarative controls. Drafts are owned by this popup, never by a terminal.
+use super::{Control, Pick, Popup, Row, Workspace};
+use crate::{
+    find::Line,
+    plugins::services::{Live, PanelAction},
+    style::*,
+};
+use gpui::{Context, KeyDownEvent, Task, prelude::*, px, rgb};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+#[derive(Default)]
+pub(super) struct State {
+    pub(super) has_fields: bool,
+    pub(super) editor: Option<(usize, Line)>,
+    poll: Option<String>,
+    expires: Option<u64>,
+    timer: Option<Task<()>>,
+}
+
+fn seconds_left(end: u64, now: u64) -> u64 {
+    end.saturating_sub(now).div_ceil(1000)
+}
+
+impl State {
+    pub(super) fn remaining(&self) -> Option<u64> {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()?
+            .as_millis() as u64;
+        self.expires.map(|end| seconds_left(end, now))
+    }
+}
+
+impl Popup {
+    pub(super) fn add_controls(&mut self, live: Live) {
+        self.live.poll = live.poll;
+        self.live.expires = live.expires_at;
+        self.live.has_fields = !live.controls.is_empty();
+        let controls = live.controls.into_iter().map(|field| Row {
+            pick: Pick::Field(field),
+            label: String::new(),
+            glyph: "",
+        });
+        self.rows.splice(0..0, controls);
+        self.skip_headers(false);
+    }
+
+    pub(super) fn skip_headers(&mut self, reverse: bool) {
+        let n = self.rows.len();
+        // The host always supplies a final close row.
+        while matches!(
+            self.rows[self.cursor].pick,
+            Pick::Field(Control::Section { .. })
+        ) {
+            self.cursor = (self.cursor + if reverse { n - 1 } else { 1 }) % n;
+        }
+    }
+
+    fn dropdown(&self) -> Option<usize> {
+        self.rows
+            .iter()
+            .position(|r| matches!(r.pick, Pick::Option { .. }))
+            .map(|i| i.saturating_sub(1))
+    }
+
+    pub(super) fn collapse_fields(&mut self) -> bool {
+        if let Some(i) = self.dropdown() {
+            self.rows.retain(|r| !matches!(r.pick, Pick::Option { .. }));
+            self.cursor = i;
+            return true;
+        }
+        self.live.editor.take().is_some()
+    }
+
+    fn toggle_choice(&mut self, index: usize) {
+        let old = self.dropdown();
+        let index = index
+            - self
+                .rows
+                .iter()
+                .take(index)
+                .filter(|r| matches!(r.pick, Pick::Option { .. }))
+                .count();
+        self.collapse_fields();
+        if old == Some(index) {
+            return;
+        }
+        let Pick::Field(Control::Choice {
+            id,
+            selected,
+            options,
+            ..
+        }) = &self.rows[index].pick
+        else {
+            return;
+        };
+        let selected_index = options
+            .iter()
+            .position(|o| o.value == *selected)
+            .unwrap_or(0);
+        let rows: Vec<_> = options
+            .iter()
+            .map(|o| Row {
+                pick: Pick::Option {
+                    id: id.clone(),
+                    value: o.value.clone(),
+                },
+                label: o.label.clone(),
+                glyph: if *selected == o.value { CHECK } else { "" },
+            })
+            .collect();
+        self.rows.splice(index + 1..index + 1, rows);
+        self.cursor = index + 1 + selected_index;
+        self.scroll.scroll_to_item(self.cursor);
+    }
+}
+
+impl Workspace {
+    pub(super) fn start_panel_timer(&mut self, cx: &mut Context<Self>) {
+        let Some(p) = &mut self.plugins.popup else {
+            return;
+        };
+        if p.live.poll.is_none() && p.live.expires.is_none() {
+            return;
+        }
+        let start = Instant::now();
+        // The task is dropped with its popup. Do not refresh over input,
+        // confirmations or a different project. Never read the clipboard here.
+        p.live.timer = Some(cx.spawn(async move |weak, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let again = weak.update(cx, |ui, cx| {
+                    let Some(p) = ui.plugins.popup.as_ref() else {
+                        return false;
+                    };
+                    if p.project != ui.project_id() || !ui.workspace_writable() {
+                        return false;
+                    }
+                    let remaining = p.live.remaining();
+                    if remaining.is_some() {
+                        cx.notify();
+                    }
+                    if ui.plugins.busy || p.live.editor.is_some() || p.dropdown().is_some() {
+                        return true;
+                    }
+                    let Some(id) = p.live.poll.clone() else {
+                        return remaining != Some(0);
+                    };
+                    if remaining != Some(0) && start.elapsed() < Duration::from_secs(2) {
+                        return true;
+                    }
+                    if !ui
+                        .plugins
+                        .items
+                        .iter()
+                        .any(|it| p.matches(it) && it.active())
+                    {
+                        return false;
+                    }
+                    ui.invoke_panel_action(p.owner.0.clone(), p.owner.1.clone(), id, None, cx);
+                    false
+                });
+                if !matches!(again, Ok(true)) {
+                    break;
+                }
+            }
+        }));
+    }
+
+    pub(super) fn pick_live_control(
+        &mut self,
+        mut popup: Popup,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let Pick::Field(control) = &popup.rows[index].pick else {
+            return;
+        };
+        match control {
+            Control::Section { .. } => {}
+            Control::Toggle { id, label, .. } => {
+                let action = PanelAction {
+                    id: id.clone(),
+                    label: label.clone(),
+                    confirm: false,
+                    paste: false,
+                };
+                self.pick_panel_action(popup.owner, action, cx);
+                return;
+            }
+            Control::Choice { .. } => popup.toggle_choice(index),
+            Control::Input { id, label, .. } => {
+                if let Some((i, line)) = &popup.live.editor
+                    && *i == index
+                {
+                    if !line.query.trim().is_empty()
+                        && self.preedit.is_empty()
+                        && let Some(item) = self
+                            .plugins
+                            .items
+                            .iter()
+                            .find(|it| popup.matches(it) && it.active())
+                    {
+                        self.plugins.popup = Some(Popup::confirm(
+                            item,
+                            popup.project,
+                            self.t("发送输入内容给插件？", "Send input to plugin?"),
+                            format!("{} · {}\n{}", popup.owner.0, label, line.query),
+                            self.t("仅发送一次", "Send once"),
+                            CHECK,
+                            Pick::Input {
+                                id: id.clone(),
+                                text: line.query.clone(),
+                            },
+                        ));
+                        return;
+                    }
+                } else {
+                    let i = index
+                        - popup
+                            .rows
+                            .iter()
+                            .take(index)
+                            .filter(|r| matches!(r.pick, Pick::Option { .. }))
+                            .count();
+                    popup.collapse_fields();
+                    popup.cursor = i;
+                    popup.live.editor = Some((i, Line::default()));
+                    popup.scroll.scroll_to_item(i);
+                }
+            }
+        }
+        self.preedit.clear();
+        self.plugins.popup = Some(popup);
+    }
+
+    pub(crate) fn editing_live_input(&self) -> bool {
+        self.plugins
+            .popup
+            .as_ref()
+            .is_some_and(|p| p.live.editor.is_some())
+    }
+
+    pub(crate) fn insert_live_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        if let Some((_, line)) = self
+            .plugins
+            .popup
+            .as_mut()
+            .and_then(|p| p.live.editor.as_mut())
+            && crate::plugins::contributions::label(text, 4096)
+        {
+            line.insert(text, 1024);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn live_input_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let Some((_, line)) = self
+            .plugins
+            .popup
+            .as_mut()
+            .and_then(|p| p.live.editor.as_mut())
+        else {
+            return false;
+        };
+        let k = &event.keystroke;
+        let key = k.key.as_str();
+        if !self.preedit.is_empty() {
+            return true;
+        }
+        if k.modifiers.control || k.modifiers.platform {
+            match key {
+                "a" => line.all = true,
+                "v" if !event.is_held => {
+                    if let Some(value) = cx.read_from_clipboard().and_then(|it| it.text()) {
+                        self.insert_live_text(&value, cx);
+                    }
+                }
+                "c" | "x" if line.all => {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(line.query.clone()));
+                    if key == "x" {
+                        *line = Line::default();
+                    }
+                }
+                _ => {}
+            }
+        } else {
+            match key {
+                "escape" | "enter" | "tab" => return false,
+                _ => line.edit(key),
+            }
+        }
+        cx.notify();
+        true
+    }
+
+    pub(super) fn live_field(
+        &self,
+        model: &Popup,
+        i: usize,
+        field: &Control,
+        p: Theme,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let current = i == model.cursor;
+        let clickable = row()
+            .id(("plugin-control", i))
+            .flex_none()
+            .mx(px(8.))
+            .px(px(10.))
+            .gap(px(10.))
+            .h(px(40.))
+            .rounded(px(7.))
+            .cursor_pointer()
+            .when(current, |d| d.bg(rgb(p.active)))
+            .hover(move |d| d.bg(rgb(p.hover)))
+            .on_click(cx.listener(move |ui, _, _, cx| {
+                cx.stop_propagation();
+                ui.pick_plugin_row(i, cx);
+            }));
+        let title = |label: &str| text(label, 13., p.text).min_w_0().truncate();
+        match field {
+            Control::Section { label } => row()
+                .flex_none()
+                .h(px(31.))
+                .px(px(18.))
+                .child(
+                    text(label, 12., p.accent)
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .truncate(),
+                )
+                .into_any_element(),
+            Control::Toggle { label, on, .. } => clickable
+                .child(title(label))
+                .child(row().flex_1())
+                .child(self.switch_view(("plugin-live-switch", i), *on, p))
+                .into_any_element(),
+            Control::Choice {
+                label,
+                selected,
+                options,
+                ..
+            } => {
+                let value = options
+                    .iter()
+                    .find(|o| o.value == *selected)
+                    .map(|o| o.label.clone())
+                    .unwrap_or_default();
+                clickable
+                    .child(title(label))
+                    .child(row().flex_1())
+                    .child(
+                        row()
+                            .min_w_0()
+                            .max_w(px(290.))
+                            .h(px(28.))
+                            .rounded(px(6.))
+                            .bg(rgb(p.raised))
+                            .px(px(9.))
+                            .gap(px(6.))
+                            .child(text(&value, 12., p.text).truncate().min_w_0())
+                            .child(icon(DOWN, 14., p.sub)),
+                    )
+                    .tooltip(p.tip(value))
+                    .into_any_element()
+            }
+            Control::Input {
+                label, placeholder, ..
+            } => {
+                if let Some((_, line)) = model.live.editor.as_ref().filter(|(index, _)| *index == i)
+                {
+                    return row()
+                        .flex_none()
+                        .mx(px(12.))
+                        .h(px(42.))
+                        .gap(px(8.))
+                        .child(self.line_field_with_preedit(
+                            line,
+                            placeholder,
+                            &self.preedit,
+                            p,
+                            cx,
+                        ))
+                        .child(
+                            p.primary(("plugin-submit", i))
+                                .child(self.t("提交", "Submit"))
+                                .on_click(cx.listener(move |ui, _, _, cx| {
+                                    cx.stop_propagation();
+                                    ui.pick_plugin_row(i, cx);
+                                })),
+                        )
+                        .into_any_element();
+                }
+                clickable
+                    .child(title(label))
+                    .child(row().flex_1())
+                    .child(text(placeholder, 12., p.muted).min_w_0().truncate())
+                    .child(icon(CHEVRON, 14., p.sub))
+                    .into_any_element()
+            }
+        }
+    }
+}
+
+#[test]
+fn countdown_does_not_hide_a_code_early_or_wrap_after_expiry() {
+    assert_eq!(seconds_left(1001, 0), 2);
+    assert_eq!(seconds_left(1001, 1000), 1);
+    assert_eq!(seconds_left(1001, 1001), 0);
+    assert_eq!(seconds_left(1001, 2000), 0);
+}

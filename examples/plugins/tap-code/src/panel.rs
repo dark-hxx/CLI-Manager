@@ -1,4 +1,4 @@
-use crate::{App, Client, View, clean, devices, local};
+use crate::{App, Client, View, clean, local};
 
 impl App {
     pub(super) fn t(&self, zh: &'static str, en: &'static str) -> &'static str {
@@ -184,43 +184,6 @@ impl App {
         .confirm(
             "unbind",
             self.t("解除当前项目绑定", "Unbind current project"),
-        )
-    }
-
-    pub(super) fn phone(&self, c: &Client) -> View {
-        let target = c.mobile.as_deref().unwrap_or(&c.base);
-        let view = if let Ok(url) = devices::mobile_address(target) {
-            View::new(
-                self.t("手机配对与设备", "Phone pairing & devices"),
-                format!(
-                    "{url}\n{}",
-                    self.t(
-                        "请确认手机能通过该地址访问同一个内核。生成配对码后，用官方 Tap Code 扫码。",
-                        "Check that your phone reaches the same Core here. Scan the pairing code with Tap Code.",
-                    )
-                ),
-            )
-            .action(
-                "device.pair",
-                self.t("生成或查看配对码", "Show pairing code"),
-            )
-            .paste("mobile", self.t("更换手机连接地址", "Change mobile URL"))
-        } else {
-            View::new(
-                self.t("设置手机连接", "Set up phone access"),
-                self.t(
-                    "电脑的本机地址不能用于手机。请先为同一个内核配置手机可访问的 HTTPS 地址，支持 WebSocket，再复制地址。\n插件不会开放端口或修改防火墙。",
-                    "The local address only works on this PC. Configure an HTTPS URL with WebSocket support that reaches this Core from your phone. The plugin does not open ports or modify firewall settings.",
-                ),
-            )
-            .paste(
-                "mobile",
-                self.t("粘贴手机可访问的 HTTPS 地址", "Paste HTTPS URL for phone"),
-            )
-        };
-        view.action(
-            "device.list",
-            self.t("管理已授权设备", "Manage authorized devices"),
         )
     }
 }

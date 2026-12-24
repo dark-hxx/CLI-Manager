@@ -381,6 +381,7 @@ impl Host {
             "请先刷新插件 / Refresh plugins first"
         );
         let binding = project.filter(|_| record.manifest.requests(BINDING));
+        let mut polling = false;
         let command = match &invocation {
             Invocation::Command(shortcut) => {
                 let cmd = record
@@ -401,7 +402,8 @@ impl Host {
                     record.manifest.requests(PANEL),
                     "未声明面板能力 / Panel not declared"
                 );
-                self.running
+                polling = self
+                    .running
                     .get_mut(id)
                     .context("插件已停止 / Plugin stopped")?
                     .check_action(project, action, text.as_deref())?;
@@ -494,6 +496,11 @@ impl Host {
                         || self.store.storage(id),
                     )?;
                     ensure!(
+                        !matches!(&effect,Effect::Panel(spec) if spec.live.is_some())
+                            || record.manifest.requests(super::capabilities::LIVE),
+                        "未声明动态面板能力 / Live panel not declared"
+                    );
+                    ensure!(
                         !matches!(effect, Effect::Panel(_)) || record.manifest.requests(PANEL),
                         "未声明面板能力 / Panel not declared"
                     );
@@ -509,7 +516,9 @@ impl Host {
                         if let Effect::Panel(ref spec) = service {
                             process.show_panel(project, spec);
                         }
-                        self.note(id, "服务请求", "Service request", None);
+                        if !polling {
+                            self.note(id, "服务请求", "Service request", None);
+                        }
                         return Ok(service);
                     }
                     Err(e) => {

@@ -58,6 +58,7 @@ fn real_sidecar_handshake_ping_shutdown_errors_timeout_and_tree_reaping() -> Res
         title: "QA".into(),
         body: String::new(),
         qr: None,
+        live: None,
         actions: vec![super::super::services::PanelAction {
             id: "input".into(),
             label: "Paste".into(),
@@ -72,6 +73,24 @@ fn real_sidecar_handshake_ping_shutdown_errors_timeout_and_tree_reaping() -> Res
     hello.show_panel(Some(1), &spec);
     hello.check_action(Some(1), "input", Some("a"))?;
     assert!(hello.check_action(Some(1), "input", Some("a")).is_err());
+    let live = serde_json::from_value(serde_json::json!({
+        "title":"Test","body":"","actions":[], "live":{"poll":"tick","controls":[
+            {"type":"choice","id":"pick","label":"Pick","selected":"x","options":[{"value":"x","label":"X"}]}
+        ]}
+    }))?;
+    for (action, text) in [
+        ("tick", Some("unexpected")),
+        ("pick", Some("other")),
+        ("pick", None),
+    ] {
+        hello.show_panel(Some(1), &live);
+        assert!(hello.check_action(Some(1), action, text).is_err());
+    }
+    hello.show_panel(Some(1), &live);
+    assert!(hello.check_action(Some(1), "tick", None)?);
+    assert!(hello.check_action(Some(1), "tick", None).is_err());
+    hello.show_panel(Some(1), &live);
+    assert!(!hello.check_action(Some(1), "pick", Some("x"))?);
     let wait = |ready: &dyn Fn() -> bool| {
         let deadline = Instant::now() + Duration::from_secs(3);
         while !ready() {

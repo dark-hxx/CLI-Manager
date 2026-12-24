@@ -1,6 +1,7 @@
-//! Discovery is read-only. Only the confirmed local action may create a device.
+//! Discovery is read-only. Device grants and network changes require separate confirmations.
 use crate::Client;
 use anyhow::Result;
+use std::net::Ipv4Addr;
 
 #[cfg(windows)]
 mod windows;
@@ -8,6 +9,7 @@ mod windows;
 #[derive(PartialEq)]
 pub struct LocalCore {
     pub base: String,
+    pub lan: Option<Ipv4Addr>,
     #[cfg(windows)]
     instance: windows::Instance,
 }
@@ -28,5 +30,8 @@ impl LocalCore {
 
     pub fn connect(&self) -> Result<Client> {
         anyhow::bail!("此平台请使用设备令牌连接")
+    }
+    pub fn configure(&self, _: &Client, _: Option<Ipv4Addr>) -> Result<()> {
+        anyhow::bail!("此平台请使用官方工具管理网络")
     }
 }
