@@ -1,6 +1,3 @@
-import { resolveProjectPath } from "../../projects/api/groupPath";
-import { resolveProjectStartupCommand } from "../../projects/api/projectStartupCommand";
-import { resolveHistoryProjectPath } from "./historyProjectPaths";
 import { historyPathsMatch, resolveHistoryResumeEnvironment } from "../lib/historyResumeEnvironment";
 import { defaultShellForOs, getOsPlatform } from "../../../shared/platform/shell";
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
@@ -278,15 +275,6 @@ export function HistoryWorkspace({ active = true, onOpenSettings }: HistoryWorks
   const messageRefs = useRef<Record<number, HTMLDivElement | null>>({});
   const pendingScrollMessageRef = useRef<number | null>(null);
   const sidebarRef = useRef<HTMLElement | null>(null);
-  const shellRef = useRef<HTMLDivElement | null>(null);
-  const [wide, setWide] = useState(false);
-  useEffect(() => {
-    const root = shellRef.current;
-    if (!root || !active) return;
-    const observer = new ResizeObserver(([entry]) => setWide(entry.contentRect.width >= 980));
-    observer.observe(root);
-    return () => observer.disconnect();
-  }, [active]);
   const isResizing = useRef(false);
   const resizeFrameRef = useRef<number | null>(null);
   const resizingWidthRef = useRef(historySidebarWidth);
@@ -424,9 +412,8 @@ export function HistoryWorkspace({ active = true, onOpenSettings }: HistoryWorks
       resizingWidthRef.current = historySidebarWidth;
       const onMove = (ev: MouseEvent) => {
         if (!isResizing.current) return;
-        const bounds = sidebarRef.current?.getBoundingClientRect();
-        if (!bounds) return;
-        const rawWidth = wide ? bounds.right - ev.clientX : ev.clientX - bounds.left;
+        const left = sidebarRef.current?.getBoundingClientRect().left ?? 0;
+        const rawWidth = ev.clientX - left;
         const nextWidth = Math.max(220, Math.min(520, rawWidth));
         resizingWidthRef.current = nextWidth;
         if (resizeFrameRef.current !== null) return;
@@ -457,7 +444,7 @@ export function HistoryWorkspace({ active = true, onOpenSettings }: HistoryWorks
       document.body.style.cursor = "col-resize";
       document.body.style.userSelect = "none";
     },
-    [wide, historySidebarWidth, updateSetting]
+    [historySidebarWidth, updateSetting]
   );
 
   useEffect(() => {
@@ -470,7 +457,7 @@ export function HistoryWorkspace({ active = true, onOpenSettings }: HistoryWorks
       void runGlobalSearch(globalQuery);
     }, 220);
     return () => clearTimeout(timer);
-  }, [globalQuery, projectIdFilter, projectPathFilter, runGlobalSearch, scopedProjectPathFilter, sourceFilter]);
+  }, [globalQuery, projectPathFilter, runGlobalSearch, scopedProjectPathFilter, sourceFilter]);
 
   useEffect(() => {
     if (!active) return;
@@ -1431,62 +1418,6 @@ export function HistoryWorkspace({ active = true, onOpenSettings }: HistoryWorks
     setMatchCursor((prev) => (prev + 1) % matchIndices.length);
   };
 
-  const [creating, setCreating] = useState(false);
-  const launchTarget = historyProjects.find(project => project.id === projectIdFilter);
-  const scopedTree = scopedProjectPathFilter ? worktrees.find(tree =>
-    tree.project_id === projectIdFilter && tree.path === scopedProjectPathFilter) : undefined;
-  const targetPath = launchTarget?.environment_type === "ssh"
-    ? launchTarget.remote_path.trim()
-    : launchTarget ? resolveProjectPath(launchTarget, groups).trim() : "";
-  // SSH launch always uses the configured remote_path, never a local worktree override.
-  const matchesHost = launchTarget?.environment_type === "ssh"
-    ? !scopedProjectPathFilter && !!launchTarget.ssh_host_id && launchTarget.ssh_host_id === remoteContext?.hostId
-    : !remoteContext;
-  const launchPath = launchTarget && matchesHost && targetPath === projectPathFilter
-    && resolveHistoryProjectPath(launchTarget) === projectPathFilter
-    ? scopedProjectPathFilter
-      ? (scopedTree && scopedTree.status !== "missing" ? scopedTree.path : "")
-      : targetPath
-    : "";
-  const startInProject = async (title: string) => {
-    if (!launchTarget || !launchPath || creating) return;
-    const project = scopedTree ? projectWithWorktreeProviderOverrides(launchTarget, scopedTree) : launchTarget;
-    setCreating(true);
-    try {
-      if (project.environment_type !== "ssh" && project.environment_type !== "wsl" && project.shell !== "wsl") {
-        const kind = await invoke<string>("file_get_path_kind", { path: launchPath });
-        if (kind !== "directory") {
-          toast.error(t("history.newSession.unavailable"));
-          return;
-        }
-      }
-      const selected = useHistoryStore.getState();
-      if (!selected.isOpen || selected.projectIdFilter !== project.id || selected.projectPathFilter !== projectPathFilter
-        || selected.scopedProjectPathFilter !== scopedProjectPathFilter) return;
-      const latest = useProjectStore.getState();
-      if (!latest.projects.includes(launchTarget) || latest.groups !== groups
-        || (scopedTree && !useWorktreeStore.getState().worktrees.includes(scopedTree))) {
-        toast.error(t("history.newSession.unavailable"));
-        return;
-      }
-      // A title is display metadata only. Never interpolate user input into a shell command.
-      await createSession(project.id, launchPath, title || scopedTree?.name || project.name,
-        project.environment_type === "ssh" ? undefined : resolveProjectStartupCommand(project),
-        parseProjectEnvVars(project),
-        project.shell && project.shell !== "powershell" ? project.shell : undefined,
-        undefined, scopedTree?.id, project.environment_type === "ssh" ? project.ssh_host_id ?? undefined : undefined);
-      const current = useHistoryStore.getState();
-      if (current.isOpen && current.projectIdFilter === project.id && current.projectPathFilter === projectPathFilter
-        && current.scopedProjectPathFilter === scopedProjectPathFilter) {
-        closeHistory();
-      }
-    } catch (error) {
-      toast.error(t("history.newSession.failed"), { description: String(error) });
-    } finally {
-      setCreating(false);
-    }
-  };
-
   const jumpPrev = () => {
     if (matchIndices.length === 0) return;
     setMatchCursor((prev) => (prev - 1 + matchIndices.length) % matchIndices.length);
@@ -1494,9 +1425,8 @@ export function HistoryWorkspace({ active = true, onOpenSettings }: HistoryWorks
 
   return (
     <>
-      <div ref={shellRef} id="history-workspace" className="ui-history-shell flex h-full min-h-0 min-w-0 overflow-hidden rounded-2xl">
+      <div id="history-workspace" className="ui-history-shell flex h-full min-h-0 min-w-0 overflow-hidden rounded-2xl">
         <HistoryListPane
-          wide={wide}
           historySidebarWidth={historySidebarWidth}
           sidebarRef={sidebarRef}
           sessionListRef={sessionListRef}
@@ -1540,7 +1470,7 @@ export function HistoryWorkspace({ active = true, onOpenSettings }: HistoryWorks
             void setSourceFilter(value as HistorySourceFilter);
           }}
           onProjectPathFilterChange={(value, projectId) => {
-            void openHistory({ projectPath: value, projectId: projectId ?? null, sourceFilter: "all" }).catch((error) => {
+            void openHistory({ projectPath: value, projectId: projectId ?? null }).catch((error) => {
               toast.error(t("history.toast.refreshFailed"), { description: String(error) });
             });
           }}
@@ -1572,7 +1502,7 @@ export function HistoryWorkspace({ active = true, onOpenSettings }: HistoryWorks
         ref={(el) => {
           setDiffContainer(el);
         }}
-        className="ui-history-detail relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+        className="ui-history-detail relative flex min-h-0 min-w-0 flex-1 overflow-hidden"
       >
         <div className="grid min-h-0 min-w-0 flex-1 grid-rows-[auto_1fr] overflow-hidden">
           <SessionDetailPane
@@ -1644,26 +1574,6 @@ export function HistoryWorkspace({ active = true, onOpenSettings }: HistoryWorks
             onOpenEditAudit={() => setEditAuditOpen(true)}
           />
         </div>
-
-        {launchTarget && (
-          <form key={JSON.stringify([projectIdFilter, launchPath])}
-            onSubmit={event => {
-              event.preventDefault();
-              void startInProject(String(new FormData(event.currentTarget).get("title") ?? "").trim());
-            }}
-            className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border/60 bg-surface-container-lowest p-2">
-            <span className="min-w-0 flex-auto truncate px-2 text-xs text-text-secondary" title={launchPath}>
-              {launchPath ? `${launchTarget.name} · ${launchPath}` : t("history.newSession.unavailable")}
-            </span>
-            <input name="title" maxLength={100} disabled={!launchPath || creating}
-              className="ui-focus-ring h-8 min-w-0 flex-1 basis-32 rounded-lg border border-border bg-surface px-2 text-xs"
-              placeholder={t("history.newSession.title")} aria-label={t("history.newSession.title")} />
-            <button type="submit" className="ui-focus-ring shrink-0 rounded-lg bg-primary px-3 py-2 text-xs font-medium text-on-primary disabled:opacity-50"
-              disabled={!launchPath || creating}>
-              {creating ? t("common.loading") : t("history.newSession.start")}
-            </button>
-          </form>
-        )}
 
         <PromptLibrary
           open={promptOpen}

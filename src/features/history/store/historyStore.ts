@@ -499,19 +499,13 @@ export const useHistoryStore = create<HistoryStore>((set, get) => ({
         consumerId: previousRemoteContext.consumerId,
       }).catch(() => undefined);
     }
-    const projectChanged =
+    const filterChanged =
+      nextSourceFilter !== get().sourceFilter ||
       nextProjectPathFilter !== get().projectPathFilter ||
       nextProjectIdFilter !== get().projectIdFilter ||
       nextScopedProjectPathFilter !== get().scopedProjectPathFilter ||
       nextRemoteContext?.consumerId !== previousRemoteContext?.consumerId;
-    const filterChanged = projectChanged || nextSourceFilter !== get().sourceFilter;
     const hasSessions = get().sessions.length > 0;
-    if (projectChanged) {
-      // Invalidate in-flight reads before publishing the new directory, including a slow SSH sync.
-      sessionListRequestSeq += 1;
-      sessionDetailRequestSeq += 1;
-      globalSearchRequestSeq += 1;
-    }
     const stopPerf = createPerfMarker("history.open", {
       sourceFilter: nextSourceFilter,
       projectPathFilter: nextProjectPathFilter ?? "__all__",
@@ -521,12 +515,6 @@ export const useHistoryStore = create<HistoryStore>((set, get) => ({
     });
     set({
       isOpen: true,
-      ...(projectChanged ? {
-        sessions: [], activeSessionKey: null, activeSession: null, searchHits: [],
-        loadingSessions: false, loadingMoreSessions: false, loadingSessionDetail: false,
-        loadingMoreMessages: false, searching: false, hasMoreSessions: false,
-        sessionListOffset: 0, focusedMessageIndex: null, sessionsIndexGeneration: -1,
-      } : {}),
       sourceFilter: nextSourceFilter,
       projectPathFilter: nextProjectPathFilter,
       projectIdFilter: nextProjectIdFilter,
@@ -583,7 +571,7 @@ export const useHistoryStore = create<HistoryStore>((set, get) => ({
         }
         try {
           await refreshRemote(false);
-          if (isCurrentOpenRequest() && get().sessions.length === 0) {
+          if (get().sessions.length === 0) {
             await refreshRemote(true);
           }
         } catch (error) {

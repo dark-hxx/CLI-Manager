@@ -52,7 +52,6 @@ function historyProjectPath(project: Project): string {
 }
 
 interface HistoryListPaneProps {
-  wide: boolean;
   historySidebarWidth: number;
   sidebarRef: RefObject<HTMLElement | null>;
   sessionListRef: RefObject<HTMLDivElement | null>;
@@ -334,7 +333,6 @@ function filterHistoryProjectTree(nodes: HistoryProjectTreeNode[], query: string
 }
 
 export function HistoryListPane({
-  wide,
   historySidebarWidth,
   sidebarRef,
   sessionListRef,
@@ -590,17 +588,6 @@ export function HistoryListPane({
   }, [sourceMenuOpen]);
 
   useEffect(() => {
-    if (wide) {
-      setProjectMenuOpen(false);
-      projectMenuWasOpenRef.current = false;
-      setCollapsedFilterGroups(previous => {
-        if (!selectedAncestorGroupIds.some(id => previous.has(id))) return previous;
-        const next = new Set(previous);
-        for (const id of selectedAncestorGroupIds) next.delete(id);
-        return next;
-      });
-      return;
-    }
     const wasOpen = projectMenuWasOpenRef.current;
     projectMenuWasOpenRef.current = projectMenuOpen;
 
@@ -617,7 +604,7 @@ export function HistoryListPane({
       }
       setCollapsedFilterGroups(nextCollapsed);
     }
-  }, [wide, projectGroupIds, projectMenuOpen, selectedAncestorGroupIds]);
+  }, [projectGroupIds, projectMenuOpen, selectedAncestorGroupIds]);
 
   useEffect(() => {
     if (!projectMenuOpen) return;
@@ -637,7 +624,7 @@ export function HistoryListPane({
   }, [projectMenuOpen]);
 
   useEffect(() => {
-    if ((!wide && !projectMenuOpen) || normalizedProjectSearch) return;
+    if (!projectMenuOpen || normalizedProjectSearch) return;
     if (!projectPathFilter && !projectIdFilter) return;
 
     const frame = window.requestAnimationFrame(() => {
@@ -653,7 +640,7 @@ export function HistoryListPane({
       });
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [wide, normalizedProjectSearch, projectIdFilter, projectMenuOpen, projectPathFilter, selectedAncestorGroupIds]);
+  }, [normalizedProjectSearch, projectIdFilter, projectMenuOpen, projectPathFilter, selectedAncestorGroupIds]);
 
   const rows = useMemo<HistoryListRow[]>(() => {
     if (loadingSessions) return [{ type: "loading", id: "loading" }];
@@ -768,72 +755,11 @@ export function HistoryListPane({
     );
   };
 
-  const projectPicker = (
-    <>
-      <div className="ui-history-search-shell mb-1 gap-2 px-2 py-1.5 text-text-secondary">
-        <Search size={13} />
-        <input
-          value={projectSearchQuery}
-          onChange={(e) => setProjectSearchQuery(e.target.value)}
-          aria-label={t("history.projectFilter.searchAria")}
-          placeholder={t("history.projectFilter.searchPlaceholder")}
-          className="flex-1 bg-transparent text-[12px] outline-none"
-        />
-        {projectSearchQuery && (
-          <button
-            type="button"
-            onClick={() => setProjectSearchQuery("")}
-            className="ui-flat-action inline-flex h-5 w-5 items-center justify-center rounded-md px-0 text-text-muted"
-            aria-label={t("history.projectFilter.clearSearch")}
-            title={t("history.projectFilter.clearSearch")}
-          >
-            <X size={12} />
-          </button>
-        )}
-      </div>
-      <div
-        ref={projectTreeScrollRef}
-        className={`ui-thin-scroll space-y-0.5 overflow-y-auto pr-1 ${wide ? "min-h-0 flex-1" : "max-h-52"}`}
-        role="tree"
-        aria-label={t("history.projectFilter.treeAria")}
-      >
-        <button
-          type="button"
-          onClick={() => handleProjectFilterChange(null)}
-          className="ui-tree-node ui-tree-project ui-focus-ring flex h-7 w-full items-center gap-1.5 rounded-lg px-2 text-left text-[12px]"
-          data-selected={!projectPathFilter && !projectIdFilter ? "true" : "false"}
-        >
-          <Folder size={13} className="shrink-0" />
-          <span className="min-w-0 flex-1 truncate font-medium">{t("history.allProjects")}</span>
-          <span className="ui-tree-count-badge rounded-full px-1.5 text-[10px] font-medium">{projects.length}</span>
-        </button>
-        {filteredProjectTree.length > 0 ? (
-          filteredProjectTree.map((node) => renderProjectNode(node))
-        ) : (
-          <div className="px-2 py-1.5 text-[11px] text-text-muted">
-            {normalizedProjectSearch ? t("history.projectFilter.noMatches") : t("history.projectFilter.empty")}
-          </div>
-        )}
-        {normalizedProjectSearch && filteredProjectTree.length > 0 && (
-          <div className="px-2 py-1 text-[10px] text-text-muted">{t("history.projectFilter.matchCount", { count: filteredProjectCount })}</div>
-        )}
-      </div>
-    </>
-  );
-
   return (
-    <>
-    {wide && (
-      <nav aria-label={t("history.projectFilter.treeAria")}
-        className="ui-history-sidebar relative flex w-52 shrink-0 flex-col gap-1 p-3">
-        <h2 className="mb-1 truncate text-xs font-semibold text-text-secondary">{t("history.projectFilter.source")}</h2>
-        {projectPicker}
-      </nav>
-    )}
     <aside
       ref={sidebarRef}
       className="ui-history-sidebar relative flex min-h-0 min-w-[220px] max-w-[70%] flex-col"
-      style={{ width: historySidebarWidth, ...(wide ? { order: 2, maxWidth: "38%", borderLeft: "1px solid var(--border)" } : {}) }}
+      style={{ width: historySidebarWidth }}
     >
       <div className="ui-history-sidebar-top p-3">
         <div className="flex items-center gap-2">
@@ -965,7 +891,7 @@ export function HistoryListPane({
           <div className="px-3 pt-1 text-[10px] text-danger">{t("history.index.error")}</div>
         )}
 
-        {!wide && <div ref={projectDropdownRef} className="relative mt-2">
+        <div ref={projectDropdownRef} className="relative mt-2">
           <button
             type="button"
             onClick={() => setProjectMenuOpen((open) => !open)}
@@ -994,10 +920,57 @@ export function HistoryListPane({
 
           {projectMenuOpen && (
             <div className="absolute left-0 right-0 top-full z-30 mt-1 rounded-xl border border-border/70 bg-surface-container-lowest p-1 shadow-lg">
-              {projectPicker}
+              <div className="ui-history-search-shell mb-1 gap-2 px-2 py-1.5 text-text-secondary">
+                <Search size={13} />
+                <input
+                  value={projectSearchQuery}
+                  onChange={(e) => setProjectSearchQuery(e.target.value)}
+                  aria-label={t("history.projectFilter.searchAria")}
+                  placeholder={t("history.projectFilter.searchPlaceholder")}
+                  className="flex-1 bg-transparent text-[12px] outline-none"
+                />
+                {projectSearchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setProjectSearchQuery("")}
+                    className="ui-flat-action inline-flex h-5 w-5 items-center justify-center rounded-md px-0 text-text-muted"
+                    aria-label={t("history.projectFilter.clearSearch")}
+                    title={t("history.projectFilter.clearSearch")}
+                  >
+                    <X size={12} />
+                  </button>
+                )}
+              </div>
+              <div
+                ref={projectTreeScrollRef}
+                className="ui-thin-scroll max-h-52 space-y-0.5 overflow-y-auto pr-1"
+                role="tree"
+                aria-label={t("history.projectFilter.treeAria")}
+              >
+                <button
+                  type="button"
+                  onClick={() => handleProjectFilterChange(null)}
+                  className="ui-tree-node ui-tree-project ui-focus-ring flex h-7 w-full items-center gap-1.5 rounded-lg px-2 text-left text-[12px]"
+                  data-selected={!projectPathFilter && !projectIdFilter ? "true" : "false"}
+                >
+                  <Folder size={13} className="shrink-0" />
+                  <span className="min-w-0 flex-1 truncate font-medium">{t("history.allProjects")}</span>
+                  <span className="ui-tree-count-badge rounded-full px-1.5 text-[10px] font-medium">{projects.length}</span>
+                </button>
+                {filteredProjectTree.length > 0 ? (
+                  filteredProjectTree.map((node) => renderProjectNode(node))
+                ) : (
+                  <div className="px-2 py-1.5 text-[11px] text-text-muted">
+                    {normalizedProjectSearch ? t("history.projectFilter.noMatches") : t("history.projectFilter.empty")}
+                  </div>
+                )}
+                {normalizedProjectSearch && filteredProjectTree.length > 0 && (
+                  <div className="px-2 py-1 text-[10px] text-text-muted">{t("history.projectFilter.matchCount", { count: filteredProjectCount })}</div>
+                )}
+              </div>
             </div>
           )}
-        </div>}
+        </div>
 
         {selectionMode ? (
           <div className="mt-2 rounded-xl border border-border/60 bg-surface-container-lowest p-2">
@@ -1400,10 +1373,9 @@ export function HistoryListPane({
 
       <div
         onMouseDown={onStartResize}
-        className={`ui-history-resize-handle absolute bottom-0 top-0 z-10 w-1.5 cursor-col-resize transition-colors ${wide ? "left-0" : "right-0"}`}
+        className="ui-history-resize-handle absolute bottom-0 right-0 top-0 z-10 w-1.5 cursor-col-resize transition-colors"
         style={{ opacity: 0.6 }}
       />
     </aside>
-    </>
   );
 }
