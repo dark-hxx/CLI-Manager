@@ -139,6 +139,11 @@ fn expected(m: &Manifest, signed: bool) -> Result<HashSet<&str>> {
 }
 
 pub(super) fn validate(m: &Manifest) -> Result<()> {
+    validate_stored(m)?;
+    m.compatible()
+}
+
+pub(super) fn validate_stored(m: &Manifest) -> Result<()> {
     validate_id(&m.id)?;
     m.contributes.validate(m.kind)?;
     m.meta.validate()?;
@@ -164,10 +169,7 @@ pub(super) fn validate(m: &Manifest) -> Result<()> {
         m.version.len() <= 64 && Version::parse(&m.version).is_ok(),
         "插件版本无效"
     );
-    ensure!(
-        m.api_version == 1 && m.permissions.is_empty(),
-        "插件协议或所需权限尚不支持"
-    );
+    m.validate_declarations()?;
     let native = matches!(m.kind, Kind::Native);
     ensure!(
         (!native && m.target == "universal") || (!m.target.is_empty() && m.target == target()),
@@ -319,7 +321,11 @@ pub(super) fn verify(dir: &Path, trusted: Trust<'_>) -> Result<(Manifest, Origin
 fn verify_inner(dir: &Path, trusted: Trust<'_>, installing: bool) -> Result<(Manifest, Origin)> {
     let raw = read_limited(open(&dir.join(MANIFEST))?, 256 * 1024)?;
     let manifest: Manifest = serde_json::from_slice(&raw).context("插件清单格式错误")?;
-    validate(&manifest)?;
+    if installing {
+        validate(&manifest)?;
+    } else {
+        validate_stored(&manifest)?;
+    }
     let origin = check_signature(dir, &raw, manifest.kind, trusted)?;
     let signed = matches!(origin, Origin::Official | Origin::User(_));
     let mut paths = expected(&manifest, signed)?;

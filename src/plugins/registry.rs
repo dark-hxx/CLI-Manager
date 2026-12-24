@@ -46,7 +46,8 @@ impl Record {
         Ok(())
     }
     pub fn settings(&self) -> std::collections::BTreeMap<String, bool> {
-        self.manifest
+        let mut values: std::collections::BTreeMap<_, _> = self
+            .manifest
             .contributes
             .settings
             .iter()
@@ -56,7 +57,23 @@ impl Record {
                     self.values.get(&s.key).copied().unwrap_or(s.default),
                 )
             })
-            .collect()
+            .collect();
+        if self.manifest.shares_activity() {
+            values.insert(super::AGENT_ACTIVITY.to_owned(), self.activity_granted());
+        }
+        values
+    }
+    pub(super) fn activity_granted(&self) -> bool {
+        self.manifest.shares_activity() && self.values.get(super::AGENT_ACTIVITY) == Some(&true)
+    }
+    fn accepts(&self, key: &str) -> bool {
+        (key == super::AGENT_ACTIVITY && self.manifest.shares_activity())
+            || self
+                .manifest
+                .contributes
+                .settings
+                .iter()
+                .any(|s| s.key == key)
     }
 }
 
@@ -84,18 +101,14 @@ impl Registry {
         let mut ids = HashSet::new();
         for record in &self.records {
             let current = &record.manifest;
-            package::validate(current)?;
+            package::validate_stored(current)?;
             ensure!(
-                record.values.keys().all(|key| current
-                    .contributes
-                    .settings
-                    .iter()
-                    .any(|s| &s.key == key)),
+                record.values.keys().all(|key| record.accepts(key)),
                 "无效的设置键 / Unknown setting"
             );
             ensure!(ids.insert(&current.id), "插件注册表存在重复 ID");
             if let Some(old) = &record.previous {
-                package::validate(old)?;
+                package::validate_stored(old)?;
                 upgrade(old, current)?;
             }
         }
@@ -290,6 +303,7 @@ impl Store {
     }
 
     pub fn checked(&self, m: &Manifest, origin: Origin) -> Result<PathBuf> {
+        m.compatible()?;
         self.local.allow(origin)?;
         self.trust_current()?;
         self.check_files(m, origin, self.trust())
@@ -301,7 +315,7 @@ impl Store {
         origin: Origin,
         trust: package::Trust<'_>,
     ) -> Result<PathBuf> {
-        package::validate(m)?;
+        package::validate_stored(m)?;
         let dir = self.version(m);
         let (verified, actual) = package::verify(&dir, trust)?;
         ensure!(
@@ -356,6 +370,7 @@ impl Store {
             ..
         } = preview;
         self.trust_current()?;
+        manifest.compatible()?;
         let (verified, actual) = package::verify(staged.path(), self.trust())?;
         ensure!(
             verified == manifest && origin == actual,
@@ -379,6 +394,8 @@ impl Store {
             upgrade(&old.manifest, &record.manifest)?;
             old.check_origin(origin)?;
             record.values = old.values;
+            // Consent belongs to one version, never silently transfer to a new binary.
+            record.values.remove(super::AGENT_ACTIVITY);
             record.values.retain(|k, _| {
                 record
                     .manifest
@@ -445,7 +462,7 @@ impl Store {
             .find(|r| r.manifest.id == id)
             .context("Plugin not installed")?;
         ensure!(
-            r.enabled && r.manifest.contributes.settings.iter().any(|s| s.key == key),
+            r.enabled && r.accepts(key),
             "设置不可用 / Setting unavailable"
         );
         r.values.insert(key.into(), value);
@@ -467,6 +484,7 @@ impl Store {
         let origin = record.origin;
         let retired = std::mem::replace(&mut record.manifest, previous);
         record.enabled = false;
+        record.values.remove(super::AGENT_ACTIVITY);
         record.values.retain(|k, _| {
             record
                 .manifest

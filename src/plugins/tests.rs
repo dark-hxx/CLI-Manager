@@ -27,6 +27,8 @@ fn package(root: &Path, version: &str) -> Result<PathBuf> {
             "statusBar":{"text":"专注","offText":"休息","setting":"active","command":"toggle"}
         }))?,
         permissions: vec![],
+        requires: vec![],
+        optional: vec![],
         files: [(
             "panel.json".to_owned(),
             format!("{:x}", Sha256::digest(data)),
@@ -276,6 +278,8 @@ fn signed_package_to_real_child_and_back_across_restarts() -> Result<()> {
             "settings":[{"key":"compact","title":"Compact","default":false}]
         }))?,
         permissions: vec![],
+        requires: vec![],
+        optional: vec![],
         files: [(entry.clone(), format!("{:x}", Sha256::digest(&bytes)))].into(),
     };
     let key = SigningKey::from_bytes(&[27; 32]);
@@ -484,5 +488,42 @@ fn codex_pet_plugin_end_to_end() -> Result<()> {
     host.apply(Action::Disable(id.into()), None, true)?;
     host.apply(Action::Uninstall(id.into()), None, true)?;
     assert!(folder.join("pets/qa.zip").is_file());
+    Ok(())
+}
+
+#[test]
+#[ignore = "Set CLI_MANAGER_CONTEXT_FIXTURE to an SDK-generated example.context --host package"]
+fn sdk_context_fixture_roundtrip() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut host = Host::load(Store::new(root.path(), None))?;
+    let id = "example.context";
+    let path = std::env::var_os("CLI_MANAGER_CONTEXT_FIXTURE")
+        .expect("choose the locally built test fixture");
+    host.apply(
+        Action::Trust(super::trust::Change::Developer(true)),
+        None,
+        true,
+    )?;
+    let preview = host.inspect(Path::new(&path))?;
+    assert_eq!(preview.id, id);
+    host.apply(Action::Install, Some(preview), true)?;
+    host.apply(Action::Enable(id.into()), None, true)?;
+    host.apply(Action::Start(id.into()), None, true)?;
+    let item = host.items().remove(0);
+    let cmd = item.shortcut(&item.manifest.contributes.commands[0]);
+    let grant = |v| Action::Configure(id.into(), super::AGENT_ACTIVITY.into(), v);
+    assert!(!host.send_activity("working"));
+    let initial = host.invoke(cmd.clone(), true)?;
+    assert!(
+        initial.contains(env!("CARGO_PKG_VERSION")) && initial.contains("not shared"),
+        "{initial}"
+    );
+    assert!(host.apply(grant(true), None, false).is_err());
+    host.apply(grant(true), None, true)?;
+    assert!(!host.send_activity("waiting"));
+    assert!(host.invoke(cmd.clone(), true)?.contains("Waiting"));
+    host.apply(grant(false), None, true)?;
+    assert!(host.invoke(cmd, true)?.contains("not shared"));
+    host.apply(Action::Uninstall(id.into()), None, true)?;
     Ok(())
 }

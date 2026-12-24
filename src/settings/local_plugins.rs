@@ -40,6 +40,68 @@ impl Workspace {
         }
     }
 
+    pub(crate) fn plugin_compatibility(&self, m: &crate::plugins::Manifest, p: Theme) -> Div {
+        use crate::plugins::capabilities::{ACTIVITY, supports};
+        let mut body = col().gap(px(6.)).flex_none().min_w_0();
+        let version = match (m.meta.min_host.as_str(), m.meta.max_host.as_str()) {
+            ("", "") => String::new(),
+            (min, "") => format!(" ≥ {min}"),
+            ("", max) => format!(" ≤ {max}"),
+            (min, max) => format!(" {min} – {max}"),
+        };
+        let compatible = m.compatible();
+        let label = format!(
+            "{} {}  ·  API {}{}",
+            self.t("当前宿主", "Host"),
+            env!("CARGO_PKG_VERSION"),
+            m.api_version,
+            if version.is_empty() {
+                String::new()
+            } else {
+                format!("  ·  {}{version}", self.t("版本要求", "Requires"))
+            }
+        );
+        body = body.child(text(label, 12., p.sub));
+        if let Err(e) = compatible {
+            body = body.child(notice(p, "CircleAlert", p.red, &e.to_string()));
+        }
+        for (keys, label) in [
+            (&m.requires, self.t("必需", "Required")),
+            (&m.optional, self.t("可选", "Optional")),
+        ] {
+            for name in keys {
+                let (state, color) = if supports(name) {
+                    (self.t("支持", "Supported"), p.green)
+                } else {
+                    (self.t("当前构建不可用", "Unavailable in this build"), p.red)
+                };
+                body = body.child(
+                    row()
+                        .flex_wrap()
+                        .gap(px(6.))
+                        .child(text(label, 12., p.sub))
+                        .child(text(name, 12., p.text))
+                        .child(text(state, 12., color)),
+                );
+            }
+        }
+        if m.shares_activity() {
+            let info = if m.requests(ACTIVITY) && m.needs_grant(false) {
+                self.t(
+                    "需授权：分享聚合智能体状态。未授权不能启动，撤销后停止。",
+                    "Required: share aggregate agent status. Revoking stops this plugin.",
+                )
+            } else {
+                self.t(
+                    "可选授权：分享聚合智能体状态，不含终端内容。",
+                    "Optional: share aggregate agent status, without terminal content.",
+                )
+            };
+            body = body.child(notice(p, "ShieldAlert", p.blue, info));
+        }
+        body
+    }
+
     pub(crate) fn local_plugin_preview(&self, m: &Preview, p: Theme, cx: &Context<Self>) -> Div {
         let previous = self.plugins.items.iter().find(|it| it.manifest.id == m.id);
         let running = previous.is_some_and(|it| matches!(it.status, Status::Running(_)));
@@ -117,6 +179,17 @@ impl Workspace {
                     .child(text(version, 12., p.sub)),
             )
             .child(text(detail, 12., p.sub))
+            .child(self.plugin_compatibility(m, p))
+            .when(previous.is_some() && m.shares_activity(), |d| {
+                d.child(text(
+                    self.t(
+                        "更新后需重新授权分享状态。",
+                        "Grant status access again after updating.",
+                    ),
+                    12.,
+                    p.accent,
+                ))
+            })
             .child(text(
                 self.plugin_origin(m.origin),
                 12.,
@@ -326,34 +399,48 @@ impl Workspace {
             })
             .child(text(self.plugin_origin(item.origin), 12., p.sub))
             .when(enabled && !removing && !blocked, |d| {
-                d.children(m.contributes.settings.iter().map(|setting| {
-                    let key = setting.key.clone();
-                    let value = item.values[&key];
-                    let owner = id.clone();
-                    let title = if key == crate::plugins::AGENT_ACTIVITY {
-                        self.t(
-                            "分享智能体状态（不含终端内容）",
-                            "Share agent status (no terminal content)",
-                        )
-                    } else {
-                        &setting.title
-                    };
-                    row()
-                        .gap(px(8.))
-                        .justify_between()
-                        .child(text(title, 13., p.text).flex_1().min_w_0())
-                        .child(control(
-                            self.switch_view(format!("plugin-setting-{id}-{key}"), value, p),
-                            editable,
-                            cx,
-                            move |ui, cx| {
-                                ui.plugin_action(
-                                    Action::Configure(owner.clone(), key.clone(), !value),
+                let settings = m
+                    .contributes
+                    .settings
+                    .iter()
+                    .filter(|s| s.key != crate::plugins::AGENT_ACTIVITY)
+                    .map(|s| (s.key.as_str(), s.title.as_str()));
+                let activity = m.shares_activity().then_some((
+                    crate::plugins::AGENT_ACTIVITY,
+                    self.t(
+                        "分享智能体状态（不含终端内容）",
+                        "Share agent status (no terminal content)",
+                    ),
+                ));
+                d.children(
+                    activity
+                        .into_iter()
+                        .chain(settings)
+                        .map(|(setting, title)| {
+                            let key = setting.to_owned();
+                            let value = item.values[&key];
+                            let owner = id.clone();
+                            row()
+                                .gap(px(8.))
+                                .justify_between()
+                                .child(text(title, 13., p.text).flex_1().min_w_0())
+                                .child(control(
+                                    self.switch_view(
+                                        format!("plugin-setting-{id}-{key}"),
+                                        value,
+                                        p,
+                                    ),
+                                    editable,
                                     cx,
-                                );
-                            },
-                        ))
-                }))
+                                    move |ui, cx| {
+                                        ui.plugin_action(
+                                            Action::Configure(owner.clone(), key.clone(), !value),
+                                            cx,
+                                        );
+                                    },
+                                ))
+                        }),
+                )
                 .when(!m.contributes.commands.is_empty(), |d| {
                     d.child(row().gap(px(6.)).flex_wrap().children(
                         m.contributes.commands.iter().map(|command| {
@@ -401,7 +488,13 @@ impl Workspace {
                     p.button(format!("plugin-run-{id}"), "")
                         .child(icon(glyph, 14., p.sub))
                         .child(label),
-                    editable && item.enabled && !matches!(item.status, Status::Blocked(_)),
+                    editable
+                        && item.enabled
+                        && !matches!(item.status, Status::Blocked(_))
+                        && (running
+                            || !item.manifest.needs_grant(
+                                item.values.get(crate::plugins::AGENT_ACTIVITY) == Some(&true),
+                            )),
                     cx,
                     move |ui, cx| {
                         let action = if running {

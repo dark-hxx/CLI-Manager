@@ -98,6 +98,8 @@ def contributions(data, kind):
     for item in settings:
         fields(item, "key title default")
         register(item["key"], keys)
+        if item["key"] == "host.agentActivity":
+            require(kind == "native" and item["default"] is False, "activity is opt-in and native only")
         require(label(item["title"], 144) and type(item["default"]) is bool, "invalid setting")
     for item in commands:
         fields(item, "id title action")
@@ -109,7 +111,7 @@ def contributions(data, kind):
         else:
             require(isinstance(op, dict) and len(op) == 1
                     and (label(op.get("notify"), 360)
-                         or (isinstance(op.get("toggle"), str) and op["toggle"] in keys)), "invalid action")
+                         or (isinstance(op.get("toggle"), str) and op["toggle"] in keys and op["toggle"] != "host.agentActivity")), "invalid action")
     for item in menus:
         fields(item, "location command")
         pair = item["location"], item["command"]
@@ -125,7 +127,7 @@ def contributions(data, kind):
 
 
 def metadata(meta, files):
-    fields(meta, "", "author category keywords changelog license repository issues minHost screenshot")
+    fields(meta, "", "author category keywords changelog license repository issues minHost maxHost screenshot")
     for key, size in (("author", 120), ("license", 96)):
         require(meta.get(key, "") == "" or label(meta[key], size), "invalid " + key)
     require(meta.get("category", "") in ("", "development", "productivity", "appearance", "system",
@@ -144,18 +146,46 @@ def metadata(meta, files):
                     and len([s for s in urlsplit(link).path.split("/") if s]) >= 2, "invalid GitHub link")
     if meta.get("minHost", "") != "":
         version(meta["minHost"])
+    if meta.get("maxHost", "") != "":
+        version(meta["maxHost"])
+        if meta.get("minHost"):
+            require(precedence(meta["minHost"]) <= precedence(meta["maxHost"]), "invalid host range")
     shot = meta.get("screenshot", "")
     require(isinstance(shot, str) and (not shot or (shot.endswith(".png") and shot in files)),
             "invalid screenshot")
 
 
+def precedence(text):
+    core, _, pre = text.split("+")[0].partition("-")
+    parts = [(0, int(i)) if i.isdecimal() else (1, i) for i in pre.split(".")]
+    return tuple(map(int, core.split("."))), not pre, parts
+
+
+def capabilities(m):
+    required, optional = m.get("requires", []), m.get("optional", [])
+    require(type(required) is list and type(optional) is list and len(required) + len(optional) <= 24,
+            "invalid capabilities")
+    seen = set()
+    for item in required + optional:
+        require(isinstance(item, str) and len(item) <= 64 and item not in seen and
+                re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*\.v[1-9][0-9]*", item)
+                and int(item.rsplit(".v", 1)[1]) <= 65535, "invalid or duplicate capability")
+        seen.add(item)
+    require(m["type"] == "native" or not seen.intersection({"agent.activity.v1", "host.context.v1"}),
+            "native capabilities on data-only plugin")
+    expected = ["agent.activity"] if "agent.activity.v1" in seen else []
+    require(m.get("permissions", []) == expected, "unsupported or mismatched permission")
+    for item in m.get("contributes", {}).get("settings", []):
+        require(item["key"] != "host.agentActivity" or not seen or expected, "declare activity permission")
+
+
 def validate_manifest(m):
     fields(m, "id name version type target apiVersion entry files",
-           "description permissions meta contributes")
+           "description permissions meta contributes requires optional")
     validate_id(m["id"])
     version(m["version"])
-    require(type(m["apiVersion"]) is int and m["apiVersion"] == 1 and m.get("permissions", []) == [],
-            "v1 requires apiVersion=1 and no permissions")
+    require(type(m["apiVersion"]) is int and m["apiVersion"] == 1,
+            "v1 requires apiVersion=1")
     require(label(m["name"], 192) and (m.get("description", "") == "" or label(m["description"], 2048)),
             "invalid name or description")
     kind, entry, target = m["type"], m["entry"], m["target"]
@@ -170,4 +200,5 @@ def validate_manifest(m):
     else:
         require(entry.endswith(".json"), "expected JSON entry")
     contributions(m.get("contributes", {}), kind)
+    capabilities(m)
     metadata(m.get("meta", {}), m["files"])

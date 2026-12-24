@@ -1,0 +1,141 @@
+//! v1 additions are opt-in: legacy sidecars must never see an unsolicited method.
+use super::{AGENT_ACTIVITY, Kind, Manifest};
+use anyhow::{Result, ensure};
+use serde_json::{Value, json};
+use std::collections::HashSet;
+
+pub(crate) const ACTIVITY: &str = "agent.activity.v1";
+pub(super) const CONTEXT: &str = "host.context.v1";
+const SHARE: &str = "agent.activity";
+
+pub(crate) fn supports(name: &str) -> bool {
+    matches!(
+        name,
+        ACTIVITY
+            | CONTEXT
+            | "commands.v1"
+            | "settings.boolean.v1"
+            | "menus.context.v1"
+            | "statusbar.v1"
+    )
+}
+
+fn valid(name: &str) -> bool {
+    let Some((base, version)) = name.rsplit_once(".v") else {
+        return false;
+    };
+    name.len() <= 64
+        && version
+            .parse::<u16>()
+            .is_ok_and(|v| v > 0 && v.to_string() == version)
+        && base.split('.').all(|s| {
+            !s.is_empty()
+                && s.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+}
+
+impl Manifest {
+    pub(crate) fn requests(&self, name: &str) -> bool {
+        self.requires
+            .iter()
+            .chain(&self.optional)
+            .any(|k| k == name)
+    }
+
+    pub(crate) fn shares_activity(&self) -> bool {
+        self.permissions.iter().any(|k| k == SHARE)
+            || self
+                .contributes
+                .settings
+                .iter()
+                .any(|s| s.key == AGENT_ACTIVITY)
+    }
+
+    pub(crate) fn needs_grant(&self, granted: bool) -> bool {
+        self.requires.iter().any(|k| k == ACTIVITY) && !granted
+    }
+
+    pub(super) fn validate_declarations(&self) -> Result<()> {
+        let mut seen = HashSet::new();
+        ensure!(
+            self.requires.len() + self.optional.len() <= 24
+                && self
+                    .requires
+                    .iter()
+                    .chain(&self.optional)
+                    .all(|v| valid(v) && seen.insert(v)),
+            "能力名无效或重复 / Invalid or duplicate capability"
+        );
+        let native = self.kind == Kind::Native;
+        ensure!(
+            native || !(self.requests(CONTEXT) || self.requests(ACTIVITY)),
+            "此能力仅限原生插件 / Native capability on data-only plugin"
+        );
+        ensure!(
+            (self.permissions.is_empty() && !self.requests(ACTIVITY))
+                || (self.requests(ACTIVITY) && self.permissions == [SHARE]),
+            "权限不支持或与能力声明不一致 / Unsupported or mismatched permission"
+        );
+        // v1.0 sidecars used a reserved boolean switch without a capability block.
+        ensure!(
+            !self.shares_activity() || self.requests(ACTIVITY) || seen.is_empty(),
+            "请显式声明 agent.activity.v1 与 agent.activity 权限 / Declare activity capability and permission"
+        );
+        Ok(())
+    }
+
+    pub(crate) fn compatible(&self) -> Result<()> {
+        ensure!(
+            self.api_version == 1,
+            "插件 API {} 不兼容，当前为 1 / Incompatible API version",
+            self.api_version
+        );
+        let version = semver::Version::parse(env!("CARGO_PKG_VERSION"))?;
+        if !self.meta.min_host.is_empty() {
+            ensure!(
+                version
+                    .cmp_precedence(&semver::Version::parse(&self.meta.min_host)?)
+                    .is_ge(),
+                "需要主程序 {} 或以上 / Newer host required",
+                self.meta.min_host
+            );
+        }
+        if !self.meta.max_host.is_empty() {
+            ensure!(
+                version
+                    .cmp_precedence(&semver::Version::parse(&self.meta.max_host)?)
+                    .is_le(),
+                "仅支持主程序 {} 或更早版本 / Host too new",
+                self.meta.max_host
+            );
+        }
+        let missing: Vec<_> = self
+            .requires
+            .iter()
+            .filter(|k| !supports(k))
+            .map(String::as_str)
+            .collect();
+        ensure!(
+            missing.is_empty(),
+            "此构建缺少必需能力，请升级主程序或更换插件版本 / Missing required capabilities: {}",
+            missing.join(", ")
+        );
+        Ok(())
+    }
+
+    pub(super) fn context(&self, granted: bool) -> Value {
+        let (available, missing): (Vec<_>, Vec<_>) = self
+            .requires
+            .iter()
+            .chain(&self.optional)
+            .partition(|s| supports(s));
+        let permissions = if granted && self.shares_activity() {
+            vec![SHARE]
+        } else {
+            vec![]
+        };
+        json!({"apiVersion":1,"hostVersion":env!("CARGO_PKG_VERSION"),"platform":super::package::target(),
+            "available":available,"unavailable":missing,"granted":permissions})
+    }
+}

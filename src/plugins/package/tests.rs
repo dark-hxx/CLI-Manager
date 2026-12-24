@@ -83,6 +83,8 @@ fn manifest(kind: Kind, entry: &str, bytes: &[u8]) -> Manifest {
         meta: Default::default(),
         contributes: Default::default(),
         permissions: vec![],
+        requires: vec![],
+        optional: vec![],
         files: BTreeMap::from([(entry.to_string(), format!("{:x}", Sha256::digest(bytes)))]),
     }
 }
@@ -417,5 +419,43 @@ fn developer_mode_accepts_only_missing_signatures_and_pins_installed_origins() -
     h.apply(Action::Trust(Change::Remove(public)), None, true)?;
     h.apply(Action::Uninstall(id.clone()), None, true)?;
     assert!(!root.path().join("plugins/installed").join(&id).exists());
+    Ok(())
+}
+
+#[test]
+fn compatibility_checks_features_even_at_the_same_version() -> Result<()> {
+    let mut m = manifest(
+        Kind::Native,
+        if cfg!(windows) { "bin/a.exe" } else { "bin/a" },
+        b"binary",
+    );
+    let version = env!("CARGO_PKG_VERSION").to_owned();
+    m.meta.min_host = version.clone();
+    m.meta.max_host = version;
+    m.requires = vec!["host.context.v1".into(), "agent.activity.v1".into()];
+    m.optional = vec!["future.menu.v2".into()];
+    assert!(validate(&m).is_err());
+    m.permissions = vec!["agent.activity".into()];
+    validate(&m)?;
+    assert!(m.needs_grant(false) && !m.needs_grant(true));
+    let context = m.context(false);
+    assert_eq!(context["unavailable"], json!(["future.menu.v2"]));
+    assert_eq!(context["granted"], json!([]));
+    assert_eq!(m.context(true)["granted"], json!(["agent.activity"]));
+    m.requires.push(m.optional.pop().unwrap());
+    assert!(
+        validate(&m)
+            .unwrap_err()
+            .to_string()
+            .contains("future.menu.v2")
+    );
+    validate_stored(&m)?;
+    m.requires.pop();
+    m.optional.push("agent.activity.v1".into());
+    assert!(validate(&m).is_err());
+    m.optional.clear();
+    m.meta.min_host.clear();
+    m.meta.max_host = "0.0.1".into();
+    assert!(validate(&m).is_err());
     Ok(())
 }

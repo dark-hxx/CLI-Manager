@@ -42,6 +42,17 @@ class PluginTest(unittest.TestCase):
             manifest, _ = prepare(src, target)
             self.assertEqual(manifest["entry"], "bin/plugin" + suffix)
 
+    def test_capability_and_permission_declarations(self):
+        src = self.root / "host"
+        init(src, "sample.context", "native", True)
+        m, _ = prepare(src, "windows-x64")
+        validate_manifest({**m, "optional": ["future.some.v2", "agent.activity.v1"]})
+        for patch in [{"permissions": []}, {"requires": ["agent.activity.v1"]},
+                      {"optional": ["host.context.v1"]}, {"requires": ["future/v2"]},
+                      {"meta": {"minHost": "1.2.0", "maxHost": "1.2.0-rc.1"}}]:
+            with self.assertRaises(ValueError):
+                validate_manifest({**m, **patch})
+
     def test_refuses_ambiguous_or_unsafe_template(self):
         with self.assertRaises(ValueError):
             loads('{"id":1,"id":2}')

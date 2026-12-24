@@ -25,7 +25,8 @@ def encoded(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
 
 
-def init(root, name, kind):
+def init(root, name, kind, with_host=False):
+    require(not with_host or kind == "native", "--host needs a native template")
     validate_id(name)
     require(not root.exists(), "choose a new directory")
     root.mkdir(parents=True)
@@ -51,7 +52,10 @@ def init(root, name, kind):
         shutil.copyfile(SDK / "src/lib.rs", root / "sdk/src/lib.rs")
         package = (SDK / "Cargo.toml").read_text("utf8").split("[package]", 1)[1]
         (root / "sdk/Cargo.toml").write_text("[package]" + package, encoding="utf8")
-        example = (SDK / "examples/hello.rs").read_text("utf8")
+        if with_host:
+            manifest.update(requires=["host.context.v1"], optional=["agent.activity.v1"],
+                            permissions=["agent.activity"])
+        example = (SDK / "examples" / ("host.rs" if with_host else "hello.rs")).read_text("utf8")
         (root / "src/main.rs").write_text(example.replace("demo.hello", name), encoding="utf8")
         (root / "Cargo.toml").write_text(
             '[workspace]\nresolver = "3"\n\n[package]\nname = "clim-addon"\nversion = "0.1.0"\n'
@@ -198,6 +202,11 @@ def smoke(root, command):
     identity = {k: m[k] for k in ("apiVersion", "id", "version")}
     sequence = [("initialize", identity), ("ping", {}), ("executeCommand", {"command": command, "settings": settings}),
                 ("shutdown", {})]
+    requested = m.get("requires", []) + m.get("optional", [])
+    if "host.context.v1" in requested:
+        sequence.insert(1, ("hostContext", {"apiVersion": 1, "hostVersion": "0.0.0-smoke",
+            "platform": m["target"], "available": m.get("requires", []),
+            "unavailable": m.get("optional", []), "granted": []}))
     frames = b"".join(encoded({"id": i, "method": method, "params": params, "jsonrpc": "2.0"}) + b"\n"
                       for i, (method, params) in enumerate(sequence, 1))
     with tempfile.TemporaryDirectory(dir=root) as tmp:
@@ -207,18 +216,19 @@ def smoke(root, command):
         run = subprocess.run([exe], input=frames, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                              env=env, cwd=tmp, timeout=12, check=True)
     replies = run.stdout.splitlines(keepends=True)
-    require(len(replies) == 4, "unexpected number of replies")
+    require(len(replies) == len(sequence), "unexpected number of replies")
     for index, frame in enumerate(replies, 1):
         require(len(frame) <= 65536 and frame.endswith(b"\n"), "invalid frame")
         reply = loads(frame)
         message = reply["result"]
         require(reply == {"jsonrpc": "2.0", "id": index, "result": message}, "invalid response envelope")
-        if index == 3:
+        method = sequence[index - 1][0]
+        if method == "executeCommand":
             from validation import label
             require(label(message, 360), "invalid command result")
         else:
-            require(message == [identity, "pong", None, None][index - 1], "unexpected result")
-    return "initialize / ping / executeCommand / shutdown OK"
+            require(message == {"initialize": identity, "ping": "pong"}.get(method), "unexpected result")
+    return " / ".join(method for method, _ in sequence) + " OK"
 
 
 def main():
@@ -229,6 +239,7 @@ def main():
         sub.add_argument("dir", type=Path)
         if action == "init":
             sub.add_argument("--id", required=True)
+            sub.add_argument("--host", action="store_true", help="native host context and permission example")
             sub.add_argument("--kind", required=True, choices=["resource", "declarative", "native"])
         if action in ("pack", "check"):
             sub.add_argument("--target", choices=[*TARGETS, "universal"])
@@ -240,7 +251,7 @@ def main():
     args = parser.parse_args()
     root = args.dir.absolute()
     if args.action == "init":
-        init(root, args.id, args.kind)
+        init(root, args.id, args.kind, args.host)
         print(root)
     elif args.action == "check":
         manifest, _ = prepare(root, args.target)

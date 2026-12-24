@@ -155,6 +155,7 @@ impl Host {
                     .store
                     .local
                     .allow(record.origin)
+                    .and_then(|_| record.manifest.compatible())
                     .and_then(|_| self.policy.allow(&record.manifest))
                 {
                     Status::Blocked(e.to_string())
@@ -188,9 +189,10 @@ impl Host {
     pub(super) fn send_activity(&mut self, state: &'static str) -> bool {
         let before = self.running.len();
         self.running.retain(|id, process| {
-            let subscribed = self.registry.find(id).is_ok_and(|r| {
-                r.enabled && r.values.get(super::contributions::AGENT_ACTIVITY) == Some(&true)
-            });
+            let subscribed = self
+                .registry
+                .find(id)
+                .is_ok_and(|r| r.enabled && r.activity_granted());
             if let Err(e) = process.activity(subscribed.then_some(state)) {
                 self.failures.insert(id.clone(), format!("{e:#}"));
                 return false;
@@ -227,9 +229,10 @@ impl Host {
     }
     fn stop(&mut self, id: &str) -> Result<()> {
         if let Some(mut process) = self.running.remove(id) {
-            process.stop()?;
+            let stopped = process.stop();
             self.sampler = None; // Release cached process handles, also when the last plugin exits.
             self.usage.clear();
+            stopped?;
             self.note(id, "停止 / Stopped");
         }
         self.failures.remove(id);
@@ -255,10 +258,17 @@ impl Host {
         );
         let m = &record.manifest;
         self.policy.allow(m)?;
+        ensure!(
+            !m.needs_grant(record.activity_granted()),
+            "请先授权分享智能体状态 / Grant agent activity first"
+        );
         let storage = self.store.storage(id)?;
         let executable = self.store.checked(m, record.origin)?;
         let started = std::time::Instant::now();
-        let process = Process::start(&executable, &storage, id, &m.version)?;
+        let mut process = Process::start(&executable, &storage, id, &m.version)?;
+        if m.requests(super::capabilities::CONTEXT) {
+            process.sync_context(&m.context(record.activity_granted()))?;
+        }
         self.startup
             .insert(id.to_owned(), started.elapsed().as_millis() as u64);
         self.note(id, &format!("启动 / Started · PID {}", process.pid()));
@@ -281,6 +291,7 @@ impl Host {
         self.store.local.allow(record.origin)?;
         self.store.trust_current()?;
         self.policy.allow(&record.manifest)?;
+        record.manifest.compatible()?;
         let command = record
             .manifest
             .contributes
@@ -392,7 +403,31 @@ impl Host {
                 self.store.local.allow(self.registry.find(&id)?.origin)?;
                 self.store.trust_current()?;
                 self.policy.allow(&self.registry.find(&id)?.manifest)?;
-                self.store.configure(&mut self.registry, &id, &key, value)?
+                self.registry.find(&id)?.manifest.compatible()?;
+                self.store.configure(&mut self.registry, &id, &key, value)?;
+                if key == super::AGENT_ACTIVITY {
+                    let m = &self.registry.find(&id)?.manifest;
+                    if m.needs_grant(value) {
+                        self.stop(&id)?;
+                    } else if let Some(process) = self.running.get_mut(&id) {
+                        let result = (|| -> Result<()> {
+                            if !value {
+                                process.activity(None)?;
+                            }
+                            if m.requests(super::capabilities::CONTEXT) {
+                                process.sync_context(&m.context(value))?;
+                            }
+                            Ok(())
+                        })();
+                        if let Err(err) = result {
+                            self.running.remove(&id);
+                            self.sampler = None;
+                            self.usage.clear();
+                            self.failures.insert(id.clone(), format!("{err:#}"));
+                            return Err(err);
+                        }
+                    }
+                }
             }
             Action::Enable(id) => {
                 self.policy.allow(&self.registry.find(&id)?.manifest)?;

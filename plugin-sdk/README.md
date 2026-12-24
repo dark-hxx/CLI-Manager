@@ -47,6 +47,16 @@ $pub
 
 需要接收智能体聚合状态时，改用 `clim_plugin_sdk::serve_with_activity(id, version, handler, |state: clim_plugin_sdk::Activity| { /* 更新视图 */ })`，声明 `{"key":"host.agentActivity","title":"Follow agent activity","default":false}` 设置。由用户手动开启。普通插件继续使用 `serve`，无需改动。详见[协议](../docs/本地插件.md#进程与通信)和[桌宠示例](../examples/plugins/desktop-pet)。
 
+## 宿主协商示例
+
+```powershell
+python -B plugin-sdk/plugin.py init sample-host --id example.context --kind native --host
+python -B plugin-sdk/plugin.py smoke sample-host
+python -B plugin-sdk/plugin.py pack sample-host --output target/sample-host
+```
+
+在隔离数据目录按本地开发流程安装，启用、启动、执行示例命令；开启分享后再执行，比较状态。模板通过 `serve_with_host` 的上下文回调获得 `HostContext`。`supports` 表示宿主支持已请求的能力，`granted` 表示用户另行授权，二者不同。详见[能力与授权](../docs/本地插件.md#能力与授权)。smoke 模拟可选能力缺失，不调用真实宿主。
+
 ## SDK 自检
 
 ```powershell

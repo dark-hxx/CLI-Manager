@@ -131,7 +131,9 @@ impl Workspace {
                 p,
             ));
         }
-        view = view.child(self.market_metadata(m, p, cx));
+        view = view
+            .child(self.market_metadata(m, p, cx))
+            .child(card(p).p(px(14.)).child(self.plugin_compatibility(m, p)));
         if item.is_some() || !m.meta.screenshot.is_empty() {
             view = view.child(self.market_media(m, item.is_some(), p, cx));
         }

@@ -21,6 +21,45 @@ struct ActivityParams {
     state: Activity,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostContext {
+    pub api_version: u32,
+    pub host_version: String,
+    pub platform: String,
+    pub available: Vec<String>,
+    pub unavailable: Vec<String>,
+    pub granted: Vec<String>,
+}
+
+impl HostContext {
+    pub fn supports(&self, name: &str) -> bool {
+        self.available.iter().any(|s| s == name)
+    }
+    pub fn granted(&self, permission: &str) -> bool {
+        self.granted.iter().any(|s| s == permission)
+    }
+}
+
+/// Declare host.context.v1 to receive a snapshot after initialize and on changes.
+pub fn serve_with_host(
+    id: &str,
+    version: &str,
+    handler: impl FnMut(&str, &Settings) -> String,
+    mut context: impl FnMut(HostContext),
+    mut activity: impl FnMut(Activity),
+) -> io::Result<()> {
+    session(
+        io::stdin().lock(),
+        io::stdout().lock(),
+        id,
+        version,
+        handler,
+        Some(&mut activity),
+        Some(&mut context),
+    )
+}
+
 pub type Settings = std::collections::BTreeMap<String, bool>;
 const MAX_FRAME: u64 = 65536;
 
@@ -65,6 +104,7 @@ pub fn serve(
         version,
         handler,
         None,
+        None,
     )
 }
 
@@ -83,6 +123,7 @@ pub fn serve_with_activity(
         version,
         handler,
         Some(&mut activity),
+        None,
     )
 }
 
@@ -93,6 +134,7 @@ fn session(
     version: &str,
     mut handler: impl FnMut(&str, &Settings) -> String,
     mut activity: Option<&mut dyn FnMut(Activity)>,
+    mut context: Option<&mut dyn FnMut(HostContext)>,
 ) -> io::Result<()> {
     let identity = json!({"apiVersion":1,"id":id,"version":version});
     let mut initialized = false;
@@ -120,6 +162,14 @@ fn session(
                 identity.clone()
             }
             "ping" if initialized && request.params == json!({}) => json!("pong"),
+            "hostContext" if initialized => {
+                let payload: HostContext = serde_json::from_value(request.params)?;
+                if payload.api_version != 1 {
+                    return Err(invalid());
+                }
+                context.as_mut().ok_or_else(invalid)?(payload);
+                Value::Null
+            }
             "agentActivity" if initialized => {
                 let params: ActivityParams = serde_json::from_value(request.params)?;
                 let on_activity = activity.as_mut().ok_or_else(invalid)?;
@@ -175,6 +225,7 @@ mod tests {
                     cmd.into()
                 }
             },
+            None,
             None,
         )?;
         out.lines()
@@ -266,6 +317,7 @@ fn activity_is_an_opt_in_closed_enum() -> io::Result<()> {
         "1",
         |_, _| unreachable!(),
         Some(&mut |value| state = value),
+        None,
     )?;
     assert_eq!(state, Activity::Waiting);
     assert!(
@@ -275,7 +327,8 @@ fn activity_is_an_opt_in_closed_enum() -> io::Result<()> {
             "test",
             "1",
             |_, _| unreachable!(),
-            None
+            None,
+            None,
         )
         .is_err()
     );
@@ -286,7 +339,8 @@ fn activity_is_an_opt_in_closed_enum() -> io::Result<()> {
             "test",
             "1",
             |_, _| unreachable!(),
-            Some(&mut |_| {})
+            Some(&mut |_| {}),
+            None,
         )
         .is_err()
     );

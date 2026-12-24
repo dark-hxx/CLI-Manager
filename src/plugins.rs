@@ -1,5 +1,6 @@
 //! Local package management. Only explicitly started native plugins get a process.
 //! The workspace writer owns the registry; a read-only instance can only inspect it.
+pub(crate) mod capabilities;
 pub(crate) mod catalog;
 mod contributions;
 pub(crate) use contributions::{AGENT_ACTIVITY, Contributions, Shortcut};
@@ -52,6 +53,10 @@ pub(crate) struct Manifest {
     pub contributes: Contributions,
     #[serde(default)]
     pub permissions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requires: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub optional: Vec<String>,
     #[serde(deserialize_with = "package::unique_files")]
     pub files: BTreeMap<String, String>,
 }
@@ -67,6 +72,8 @@ pub(crate) struct Metadata {
     pub repository: String,
     pub issues: String,
     pub min_host: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub max_host: String,
     pub screenshot: String,
 }
 
@@ -108,14 +115,16 @@ impl Metadata {
                 && valid_link(&self.issues),
             "插件市场信息无效 / Invalid plugin metadata"
         );
-        if !self.min_host.is_empty() {
-            let min = semver::Version::parse(&self.min_host)?;
+        let version = |s: &str| -> anyhow::Result<Option<semver::Version>> {
+            ensure!(s.len() <= 64, "无效的宿主版本 / Invalid host version");
+            Ok((!s.is_empty())
+                .then(|| semver::Version::parse(s))
+                .transpose()?)
+        };
+        if let (Some(min), Some(max)) = (version(&self.min_host)?, version(&self.max_host)?) {
             ensure!(
-                semver::Version::parse(env!("CARGO_PKG_VERSION"))?
-                    .cmp_precedence(&min)
-                    .is_ge(),
-                "需要主程序 {} 或以上 / Newer host required",
-                min
+                min.cmp_precedence(&max).is_le(),
+                "宿主版本范围无效 / Invalid host version range"
             );
         }
         Ok(())

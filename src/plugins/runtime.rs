@@ -222,6 +222,15 @@ impl Process {
         Ok(text.to_owned())
     }
 
+    pub(super) fn sync_context(&mut self, context: &Value) -> Result<()> {
+        let result = self.call("hostContext", context, PING_TIMEOUT)?;
+        ensure!(
+            result.is_null(),
+            "宿主能力协商失败 / Host context not acknowledged"
+        );
+        Ok(())
+    }
+
     pub(super) fn activity(&mut self, state: Option<&'static str>) -> Result<()> {
         if self.last_activity == state {
             return Ok(());

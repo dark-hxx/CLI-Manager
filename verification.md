@@ -1,5 +1,10 @@
 # 1.5.4 · 2026-12-17 · GPUI 开发版 S6
 
+## 插件平台 ① · 2026-12-24
+
+- Windows：工作区 check（含 tests）、格式化及 Clippy 全目标 -D warnings；插件测试 30 通过、3 忽略。另用独立 SDK 生成 --host 原生示例，smoke、pack 后显式运行 sdk_context_fixture_roundtrip，通过真实安装、启用、启动、未授权隔离、只读拒绝、授权后状态传递、撤销和卸载。SDK Rust 3、Python 4 测试通过。
+- 仅验证宿主授权边界，不提供原生沙箱。未替用户安装，未测试 macOS；实窗与全量回归在第二轮合并核对。
+
 ## [桌面宠物 0.2.0 · Codex 格式](examples/plugins/desktop-pet/README.md) · 2026-12-24
 
 - Windows x64 工作区 fmt、check、Clippy 严格检查和 Release 构建通过，652 项通过、10 项忽略；另单独运行忽略的 `codex_pet_plugin_end_to_end`，实际经宿主安装本地 0.2.0 包、在左侧扩展屏启动、配置、发状态、Ping、调用命令、重启、禁用和卸载，保留存储。独立 SDK 的 Rust / Python 各 3 项通过。
