@@ -185,6 +185,26 @@ impl Host {
             })
             .collect()
     }
+    pub(super) fn send_activity(&mut self, state: &'static str) -> bool {
+        let before = self.running.len();
+        self.running.retain(|id, process| {
+            let subscribed = self.registry.find(id).is_ok_and(|r| {
+                r.enabled && r.values.get(super::contributions::AGENT_ACTIVITY) == Some(&true)
+            });
+            if let Err(e) = process.activity(subscribed.then_some(state)) {
+                self.failures.insert(id.clone(), format!("{e:#}"));
+                return false;
+            }
+            true
+        });
+        if self.running.len() != before {
+            self.sampler = None;
+            self.usage.clear();
+            return true;
+        }
+        false
+    }
+
     pub fn poll(&mut self) -> bool {
         let mut exited = Vec::new();
         self.running.retain(|id, process| {

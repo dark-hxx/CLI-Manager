@@ -45,6 +45,8 @@ $pub
 
 [原生示例](examples/hello.rs) 通过 `clim_plugin_sdk::serve(id, version, handler)` 接收命令和插件自己的布尔设置，回调可以持有状态。命令响应必须为 1–360 字节的单行文本，需在 5 秒内完成。协议保留 stdout，禁止在其中打印日志；stdin EOF 和 shutdown 都应正常退出。主程序不会向插件传入终端正文、凭据或文件路径。
 
+需要接收智能体聚合状态时，改用 `clim_plugin_sdk::serve_with_activity(id, version, handler, |state: clim_plugin_sdk::Activity| { /* 更新视图 */ })`，声明 `{"key":"host.agentActivity","title":"Follow agent activity","default":false}` 设置。由用户手动开启。普通插件继续使用 `serve`，无需改动。详见[协议](../docs/本地插件.md#进程与通信)和[桌宠示例](../examples/plugins/desktop-pet)。
+
 ## SDK 自检
 
 ```powershell

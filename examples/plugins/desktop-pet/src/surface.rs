@@ -1,4 +1,4 @@
-use crate::sprite::{H, Pixels, W};
+use crate::sprite::{H, W};
 use std::{io, ptr::null_mut};
 use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*, UI::WindowsAndMessaging::*};
 
@@ -45,7 +45,7 @@ impl Surface {
         }
     }
 
-    pub fn show(&mut self, hwnd: HWND, center: POINT, frame: &Pixels) -> io::Result<()> {
+    pub fn show(&mut self, hwnd: HWND, center: POINT, frame: &[u32]) -> io::Result<()> {
         let scale = self.scale;
         let size = SIZE {
             cx: W * scale,
@@ -65,10 +65,17 @@ impl Surface {
         unsafe {
             GdiFlush();
             let dst = std::slice::from_raw_parts_mut(self.bits, (size.cx * size.cy) as usize);
-            for (y, row) in dst.chunks_exact_mut(size.cx as usize).enumerate() {
-                let start = y / scale as usize * W as usize;
-                for (x, block) in row.chunks_exact_mut(scale as usize).enumerate() {
-                    block.fill(frame[start + x]);
+            if frame.len() == dst.len() {
+                dst.copy_from_slice(frame);
+            } else {
+                if frame.len() != (W * H) as usize {
+                    return Err(io::Error::other("Invalid pixel count"));
+                }
+                for (y, row) in dst.chunks_exact_mut(size.cx as usize).enumerate() {
+                    let start = y / scale as usize * W as usize;
+                    for (x, block) in row.chunks_exact_mut(scale as usize).enumerate() {
+                        block.fill(frame[start + x]);
+                    }
                 }
             }
             if UpdateLayeredWindow(

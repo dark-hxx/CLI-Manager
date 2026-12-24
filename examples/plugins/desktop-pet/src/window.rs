@@ -1,4 +1,7 @@
 use crate::{
+    catalog::Selection,
+    menu::{self, Change, Request},
+    sheet::{Activity, Cell},
     sprite::{Frame, H, Mood, Pixels, W},
     surface::Surface,
 };
@@ -19,8 +22,10 @@ use windows_sys::{
     core::w,
 };
 
+const ACTIVITY: u32 = WM_APP + 4;
 const COMMAND: u32 = WM_APP + 1;
 const REFLOW: u32 = WM_APP + 2;
+const SELECTED: u32 = WM_APP + 3;
 const POSE: &str = "mikan-position.txt";
 
 struct Home {
@@ -110,6 +115,10 @@ struct Pet {
     mood: Mood,
     since: Instant,
     last: Option<Pixels>,
+    skin: Selection,
+    cell: Option<Cell>,
+    activity: Activity,
+    selection: Option<mpsc::Receiver<Option<Change>>>,
 }
 
 impl Pet {
@@ -129,6 +138,10 @@ impl Pet {
             mood: Mood::Idle,
             since: Instant::now(),
             last: None,
+            skin: Selection::default(),
+            cell: None,
+            activity: Activity::Idle,
+            selection: None,
         };
         pet.show(false)?;
         Ok(pet)
@@ -144,12 +157,34 @@ impl Pet {
             return Ok(());
         }
         let elapsed = self.since.elapsed().as_millis();
-        if let Some(next) = transition(self.mood, elapsed) {
+        if (self.mood != Mood::Idle || self.activity == Activity::Idle)
+            && let Some(next) = transition(self.mood, elapsed)
+        {
             self.pose(next);
+        }
+        let elapsed = self.since.elapsed().as_millis();
+        if let Some(sheet) = &self.skin.sheet {
+            let cell = sheet.cell(self.mood, self.activity, elapsed);
+            if self.cell != Some(cell) {
+                let k = self.surface.scale;
+                let pixels = sheet.render(cell, (W * k) as usize, (H * k) as usize);
+                self.surface.show(self.hwnd, self.home.center, &pixels)?;
+                self.cell = Some(cell);
+            }
+            return Ok(());
         }
         let tick = (self.since.elapsed().as_millis() / 110 % 304) as u32;
         let frame = Frame {
-            mood: self.mood,
+            mood: if self.mood == Mood::Idle {
+                match self.activity {
+                    Activity::Working => Mood::Eating,
+                    Activity::Success => Mood::Happy,
+                    Activity::Waiting | Activity::Error => Mood::Carried,
+                    Activity::Idle => Mood::Idle,
+                }
+            } else {
+                self.mood
+            },
             tick,
         }
         .draw();
@@ -166,12 +201,15 @@ impl Pet {
             self.surface = Surface::new(scale)?;
         }
         self.last = None;
+        self.cell = None;
         self.draw()
     }
 
     fn timer(&self) -> io::Result<()> {
         let ms = if self.drag.is_some() {
             16
+        } else if self.skin.sheet.is_some() {
+            65
         } else if self.mood == Mood::Asleep {
             400
         } else {
@@ -188,9 +226,81 @@ impl Pet {
         Ok(())
     }
 
+    fn request(&mut self, request: Request) -> io::Result<()> {
+        if self.selection.is_some() {
+            return Ok(());
+        }
+        let address = self.hwnd as usize;
+        let key = self.skin.key.clone();
+        let mut point = self.home.center;
+        // SAFETY: capture pointer position before the directory scan starts.
+        unsafe {
+            GetCursorPos(&mut point);
+        }
+        let (send, recv) = mpsc::channel();
+        thread::Builder::new()
+            .name("pet-picker".into())
+            .spawn(move || {
+                let change = menu::run(request, &key, point);
+                if send.send(change).is_ok() {
+                    unsafe {
+                        PostMessageW(address as HWND, SELECTED, 0, 0);
+                    }
+                }
+            })?;
+        self.selection = Some(recv);
+        Ok(())
+    }
+
+    fn selected(&mut self) -> io::Result<()> {
+        let Some(recv) = self.selection.as_ref() else {
+            return Ok(());
+        };
+        let Ok(change) = recv.try_recv() else {
+            return Ok(());
+        };
+        self.selection = None;
+        match change {
+            Some(Change::Select(s)) => {
+                self.skin = s;
+                self.pose(Mood::Idle);
+                self.show(false)?;
+            }
+            Some(Change::Command(cmd)) => {
+                self.command(cmd)?;
+            }
+            None => {}
+        }
+        Ok(())
+    }
+
+    fn activity(&mut self, state: Activity) -> io::Result<()> {
+        if self.activity != state {
+            self.activity = state;
+            if self.drag.is_none() {
+                self.pose(Mood::Idle);
+                self.draw()?;
+                self.timer()?;
+            }
+        }
+        Ok(())
+    }
+
     fn command(&mut self, action: &str) -> io::Result<&'static str> {
         if self.drag.is_some() {
-            return Ok("请先松开小橘 / Finish dragging first");
+            return Ok("请先松开宠物 / Finish dragging first");
+        }
+        if matches!(action, "manage" | "import") {
+            if self.selection.is_some() {
+                return Ok("请先完成当前操作 / Picker already open");
+            }
+            let request = if action == "import" {
+                Request::Import
+            } else {
+                Request::Manage
+            };
+            self.request(request)?;
+            return Ok("请选择宠物 / Choose a pet");
         }
         if action == "toggle" && !self.hidden {
             self.hidden = true;
@@ -201,7 +311,7 @@ impl Pet {
             return Ok("已隐藏，再点一次显示 / Hidden · click again to show");
         }
         let text = match action {
-            "toggle" => "小橘回来了 / Mikan is back",
+            "toggle" => "宠物已显示 / Pet is back",
             "nap" if self.mood == Mood::Asleep => {
                 self.pose(Mood::Happy);
                 "睡醒啦 / Good morning!"
@@ -224,7 +334,7 @@ impl Pet {
             }
             "recall" => {
                 self.pose(Mood::Happy);
-                "小橘到啦 / Here I am!"
+                "宠物到啦 / Here I am!"
             }
             _ => return Ok("未知命令 / Unknown command"),
         };
@@ -367,12 +477,18 @@ fn make_window() -> io::Result<HWND> {
 pub fn run() -> io::Result<()> {
     let hwnd = make_window()?;
     let mut pet = Pet::create(hwnd, Home::load())?;
+    if std::path::Path::new("current-pet.txt").exists() {
+        pet.request(Request::Restore)?;
+    }
     let (send, receive) = mpsc::channel();
+    let (notify, activity) = mpsc::channel();
     let address = hwnd as usize;
     // Never block the GUI on stdin. Only integer messages cross the Win32 queue.
     thread::spawn(move || {
-        let result =
-            clim_plugin_sdk::serve("fardock.mikan", env!("CARGO_PKG_VERSION"), |cmd, _| {
+        let result = clim_plugin_sdk::serve_with_activity(
+            "fardock.mikan",
+            env!("CARGO_PKG_VERSION"),
+            |cmd, _| {
                 let (reply, wait) = mpsc::channel();
                 if send.send((cmd.to_owned(), reply)).is_ok()
                     && unsafe { PostMessageW(address as HWND, COMMAND, 0, 0) } != 0
@@ -381,7 +497,15 @@ pub fn run() -> io::Result<()> {
                     return message;
                 }
                 "窗口无响应 / Window unavailable".to_owned()
-            });
+            },
+            |state| {
+                if notify.send(state).is_ok() {
+                    unsafe {
+                        PostMessageW(address as HWND, ACTIVITY, 0, 0);
+                    }
+                }
+            },
+        );
         let _ = result;
         unsafe {
             PostMessageW(address as HWND, WM_CLOSE, 0, 0);
@@ -402,12 +526,18 @@ pub fn run() -> io::Result<()> {
                     let _ = reply.send(text.to_owned());
                 }
             }
+            ACTIVITY => {
+                if let Ok(state) = activity.try_recv() {
+                    pet.activity(state)?
+                }
+            }
+            SELECTED => pet.selected()?,
             REFLOW if pet.drag.is_none() => pet.place(false)?,
             WM_LBUTTONDOWN => pet.press(msg.pt)?,
             WM_LBUTTONUP => pet.motion(msg.pt, true)?,
             WM_MOUSEMOVE if pet.drag.is_some() => pet.motion(msg.pt, false)?,
             WM_RBUTTONUP => {
-                pet.command("nap")?;
+                pet.command("manage")?;
             }
             WM_TIMER if pet.drag.is_some() => {
                 let mut point = POINT::default();

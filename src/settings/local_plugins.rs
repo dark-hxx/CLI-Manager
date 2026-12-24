@@ -330,10 +330,18 @@ impl Workspace {
                     let key = setting.key.clone();
                     let value = item.values[&key];
                     let owner = id.clone();
+                    let title = if key == crate::plugins::AGENT_ACTIVITY {
+                        self.t(
+                            "分享智能体状态（不含终端内容）",
+                            "Share agent status (no terminal content)",
+                        )
+                    } else {
+                        &setting.title
+                    };
                     row()
                         .gap(px(8.))
                         .justify_between()
-                        .child(text(&setting.title, 13., p.text).flex_1().min_w_0())
+                        .child(text(title, 13., p.text).flex_1().min_w_0())
                         .child(control(
                             self.switch_view(format!("plugin-setting-{id}-{key}"), value, p),
                             editable,

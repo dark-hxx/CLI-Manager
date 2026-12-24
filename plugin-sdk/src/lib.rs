@@ -3,6 +3,24 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Read, Write};
 
+/// Aggregate agent state only. No terminal text, project identifiers or credentials.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Activity {
+    #[default]
+    Idle,
+    Working,
+    Waiting,
+    Success,
+    Error,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActivityParams {
+    state: Activity,
+}
+
 pub type Settings = std::collections::BTreeMap<String, bool>;
 const MAX_FRAME: u64 = 65536;
 
@@ -46,6 +64,25 @@ pub fn serve(
         id,
         version,
         handler,
+        None,
+    )
+}
+
+/// Optional v1 extension. Declare a boolean setting named host.agentActivity
+/// with default=false. Older hosts simply never send this request.
+pub fn serve_with_activity(
+    id: &str,
+    version: &str,
+    handler: impl FnMut(&str, &Settings) -> String,
+    mut activity: impl FnMut(Activity),
+) -> io::Result<()> {
+    session(
+        io::stdin().lock(),
+        io::stdout().lock(),
+        id,
+        version,
+        handler,
+        Some(&mut activity),
     )
 }
 
@@ -55,6 +92,7 @@ fn session(
     id: &str,
     version: &str,
     mut handler: impl FnMut(&str, &Settings) -> String,
+    mut activity: Option<&mut dyn FnMut(Activity)>,
 ) -> io::Result<()> {
     let identity = json!({"apiVersion":1,"id":id,"version":version});
     let mut initialized = false;
@@ -82,6 +120,12 @@ fn session(
                 identity.clone()
             }
             "ping" if initialized && request.params == json!({}) => json!("pong"),
+            "agentActivity" if initialized => {
+                let params: ActivityParams = serde_json::from_value(request.params)?;
+                let on_activity = activity.as_mut().ok_or_else(invalid)?;
+                on_activity(params.state);
+                Value::Null
+            }
             "executeCommand" if initialized => {
                 let cmd: Command = serde_json::from_value(request.params)?;
                 let text = handler(&cmd.command, &cmd.settings);
@@ -131,6 +175,7 @@ mod tests {
                     cmd.into()
                 }
             },
+            None,
         )?;
         out.lines()
             .map(|s| Ok(serde_json::from_str(&s?)?))
@@ -203,4 +248,47 @@ mod tests {
             assert!(run(&bad).is_err());
         }
     }
+}
+
+#[test]
+fn activity_is_an_opt_in_closed_enum() -> io::Result<()> {
+    let input = concat!(
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"apiVersion":1,"id":"test","version":"1"}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":2,"method":"agentActivity","params":{"state":"waiting"}}"#,
+        "\n",
+    );
+    let mut state = Activity::Idle;
+    session(
+        input.as_bytes(),
+        vec![],
+        "test",
+        "1",
+        |_, _| unreachable!(),
+        Some(&mut |value| state = value),
+    )?;
+    assert_eq!(state, Activity::Waiting);
+    assert!(
+        session(
+            input.as_bytes(),
+            vec![],
+            "test",
+            "1",
+            |_, _| unreachable!(),
+            None
+        )
+        .is_err()
+    );
+    assert!(
+        session(
+            input.replace("waiting", "invalid").as_bytes(),
+            vec![],
+            "test",
+            "1",
+            |_, _| unreachable!(),
+            Some(&mut |_| {})
+        )
+        .is_err()
+    );
+    Ok(())
 }

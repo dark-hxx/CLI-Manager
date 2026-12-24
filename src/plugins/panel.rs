@@ -451,7 +451,23 @@ impl Workspace {
         self.plugins.monitor = Some(cx.spawn(async move |view, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
-                let Ok(visible) = view.read_with(cx, |ui, _| ui.on_plugin_page()) else {
+                let Ok((visible, state)) = view.read_with(cx, |ui, _| {
+                    let subscribed = ui.plugins.items.iter().any(|it| {
+                        matches!(it.status, Status::Running(_))
+                            && it.values.get(super::contributions::AGENT_ACTIVITY) == Some(&true)
+                    });
+                    let state = if subscribed {
+                        agent_state(
+                            ui.tabs
+                                .iter()
+                                .filter(|t| t.live())
+                                .filter_map(|t| ui.tab_hook_event(t.id)),
+                        )
+                    } else {
+                        "idle"
+                    };
+                    (ui.on_plugin_page(), state)
+                }) else {
                     break;
                 };
                 let service = host.clone();
@@ -460,7 +476,8 @@ impl Workspace {
                     .spawn(async move {
                         let mut host = service.lock().ok()?;
                         let exited = host.poll();
-                        (host.sample(visible) || exited).then(|| host.items())
+                        let failed = host.send_activity(state);
+                        (host.sample(visible) || exited || failed).then(|| host.items())
                     })
                     .await;
                 if let Some(items) = changed {
@@ -479,4 +496,38 @@ impl Workspace {
             }
         }));
     }
+}
+
+fn agent_state(events: impl Iterator<Item = crate::settings::Event>) -> &'static str {
+    use crate::settings::Event;
+    events
+        .map(|event| match event {
+            Event::Waiting => (4, "waiting"),
+            Event::Failure => (3, "error"),
+            Event::Running => (2, "working"),
+            Event::Finished => (1, "success"),
+            _ => (0, "idle"),
+        })
+        .max()
+        .map_or("idle", |(_, state)| state)
+}
+
+#[test]
+fn aggregate_agent_status_prioritizes_attention_and_excludes_details() {
+    use crate::settings::Event::*;
+    for (skip, expected) in ["waiting", "error", "working", "success", "idle"]
+        .into_iter()
+        .enumerate()
+    {
+        let events = [
+            Waiting,
+            Failure,
+            Running,
+            Finished,
+            Interrupted,
+            SessionStart,
+        ];
+        assert_eq!(agent_state(events.into_iter().skip(skip).rev()), expected);
+    }
+    assert_eq!(agent_state(std::iter::empty()), "idle");
 }

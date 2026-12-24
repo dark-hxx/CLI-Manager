@@ -64,6 +64,8 @@ pub(crate) struct Shortcut {
     pub name: String,
 }
 
+pub(crate) const AGENT_ACTIVITY: &str = "host.agentActivity";
+
 fn key(s: &str) -> bool {
     (1..=48).contains(&s.len())
         && s.bytes()
@@ -88,6 +90,10 @@ impl Contributions {
         let mut keys = HashSet::new();
         for s in &self.settings {
             ensure!(
+                s.key != AGENT_ACTIVITY || (kind == Kind::Native && !s.default),
+                "智能体状态仅供原生插件手动开启 / Agent activity must be opt-in and native"
+            );
+            ensure!(
                 key(&s.key) && keys.insert(&s.key) && label(&s.title, 144),
                 "无效或重复的插件设置 / Invalid or duplicate setting"
             );
@@ -99,7 +105,7 @@ impl Contributions {
                 "无效或重复命令 / Invalid or duplicate command"
             );
             let valid = match &c.action {
-                Operation::Toggle(k) => keys.contains(k),
+                Operation::Toggle(k) => k != AGENT_ACTIVITY && keys.contains(k),
                 Operation::Notify(text) => label(text, 360),
                 Operation::Native => kind == Kind::Native,
             };

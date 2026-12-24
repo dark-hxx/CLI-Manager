@@ -2,7 +2,7 @@
 //! The workspace writer owns the registry; a read-only instance can only inspect it.
 pub(crate) mod catalog;
 mod contributions;
-pub(crate) use contributions::{Contributions, Shortcut};
+pub(crate) use contributions::{AGENT_ACTIVITY, Contributions, Shortcut};
 mod host;
 mod package;
 pub(crate) use package::details::{screenshot, storage_size};

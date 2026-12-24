@@ -47,6 +47,7 @@ pub(super) struct Process {
     requests: Option<SyncSender<Vec<u8>>>,
     responses: Receiver<Response>,
     serial: u64,
+    last_activity: Option<&'static str>,
 }
 
 impl Process {
@@ -104,6 +105,7 @@ impl Process {
             requests: Some(requests),
             responses,
             serial: 0,
+            last_activity: None,
         };
         let mut input = process
             .child
@@ -218,6 +220,22 @@ impl Process {
             .filter(|s| super::contributions::label(s, 360))
             .context("无效的插件响应 / Invalid command response")?;
         Ok(text.to_owned())
+    }
+
+    pub(super) fn activity(&mut self, state: Option<&'static str>) -> Result<()> {
+        if self.last_activity == state {
+            return Ok(());
+        }
+        // Clear an old indicator once when the user opts out. Non-subscribers
+        // never receive this extension, including older v1 plugins.
+        let value = self.call(
+            "agentActivity",
+            &json!({"state":state.unwrap_or("idle")}),
+            PING_TIMEOUT,
+        )?;
+        ensure!(value.is_null(), "无效状态响应 / Invalid activity response");
+        self.last_activity = state;
+        Ok(())
     }
 
     pub(super) fn ping(&mut self) -> Result<()> {

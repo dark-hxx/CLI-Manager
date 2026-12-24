@@ -385,3 +385,104 @@ fn signed_package_to_real_child_and_back_across_restarts() -> Result<()> {
     h.apply(Action::Uninstall(id.into()), None, true)?;
     Ok(())
 }
+
+#[test]
+fn activity_requires_an_explicit_native_setting_no_toggle_or_default_grant() -> Result<()> {
+    let mut c: super::Contributions = serde_json::from_value(serde_json::json!({
+        "settings":[{"key":"host.agentActivity","default":false,"title":"Follow activity"}]
+    }))?;
+    assert!(c.validate(Kind::Declarative).is_err());
+    c.validate(Kind::Native)?;
+    c.settings[0].default = true;
+    assert!(c.validate(Kind::Native).is_err());
+    c.settings[0].default = false;
+    c.commands.push(serde_json::from_value(serde_json::json!({
+        "id":"toggle","title":"Toggle","action":{"toggle":"host.agentActivity"}
+    }))?);
+    assert!(c.validate(Kind::Native).is_err());
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "Requires an explicitly built local Mikan 0.2.0 package and a left secondary display"]
+fn codex_pet_plugin_end_to_end() -> Result<()> {
+    use super::{AGENT_ACTIVITY, trust::Change};
+    use windows::Win32::{
+        Foundation::POINT,
+        Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromPoint},
+    };
+    let point = POINT { x: -420, y: 420 };
+    // SAFETY: read-only test of the window position before launching the fixture.
+    assert!(!unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONULL) }.is_invalid());
+    let root = tempfile::tempdir()?;
+    let mut host = Host::load(Store::new(root.path(), None))?;
+    let id = "fardock.mikan";
+    let package = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/mikan-local/fardock.mikan-0.2.0-windows-x64.fdplug");
+    host.apply(Action::Trust(Change::Developer(true)), None, true)?;
+    let staged = host.inspect(&package)?;
+    assert_eq!(staged.id, id);
+    host.apply(Action::Install, Some(staged), true)?;
+    let folder = host.store.storage(id)?;
+    fs::write(folder.join("mikan-position.txt"), "-420 420 2")?;
+    fs::create_dir(folder.join("pets"))?;
+    let mut zip = ZipWriter::new(fs::File::create(folder.join("pets/qa.zip"))?);
+    zip.start_file("pet.json", SimpleFileOptions::default())?;
+    zip.write_all(br#"{"id":"qa","displayName":"Test","spritesheetPath":"sheet.webp"}"#)?;
+    zip.start_file("sheet.webp", SimpleFileOptions::default())?;
+    let mut pixels = image::RgbaImage::new(1536, 1872);
+    for (x, y, pixel) in pixels.enumerate_pixels_mut() {
+        if (48..144).contains(&(x % 192)) && (56..152).contains(&(y % 208)) {
+            let row = y / 208;
+            *pixel = image::Rgba([(row * 25) as u8, 100, 210, 255]);
+        }
+    }
+    image::codecs::webp::WebPEncoder::new_lossless(&mut zip).encode(
+        pixels.as_raw(),
+        1536,
+        1872,
+        image::ExtendedColorType::Rgba8,
+    )?;
+    zip.finish()?;
+    fs::write(folder.join("current-pet.txt"), "local:qa")?;
+    host.apply(Action::Enable(id.into()), None, true)?;
+    host.apply(Action::Start(id.into()), None, true)?;
+    assert!(!host.send_activity("working"));
+    host.apply(
+        Action::Configure(id.into(), AGENT_ACTIVITY.into(), true),
+        None,
+        true,
+    )?;
+    for state in ["working", "waiting", "success", "error", "idle"] {
+        assert!(!host.send_activity(state));
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        host.apply(Action::Ping(id.into()), None, true)?;
+    }
+    let item = host.items().remove(0);
+    for command in ["pet", "feed", "nap", "toggle", "toggle", "size"] {
+        let shortcut = item.shortcut(
+            item.manifest
+                .contributes
+                .commands
+                .iter()
+                .find(|c| c.id == command)
+                .unwrap(),
+        );
+        let reply = host.invoke(shortcut, true)?;
+        assert!(!reply.contains("Unknown command") && !reply.contains("Window unavailable"));
+    }
+    host.apply(Action::Restart(id.into()), None, true)?;
+    assert!(!host.send_activity("working"));
+    host.apply(
+        Action::Configure(id.into(), AGENT_ACTIVITY.into(), false),
+        None,
+        true,
+    )?;
+    assert!(!host.send_activity("waiting"));
+    host.apply(Action::Ping(id.into()), None, true)?;
+    host.apply(Action::Disable(id.into()), None, true)?;
+    host.apply(Action::Uninstall(id.into()), None, true)?;
+    assert!(folder.join("pets/qa.zip").is_file());
+    Ok(())
+}
