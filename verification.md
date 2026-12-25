@@ -2,6 +2,12 @@
 
 ## Tap Code 独立插件
 
+**自有 Core 兼容验证 · 2026-12-25 · Windows x64（未部署）**
+
+- [Core 仓库](docs/Tap-Code跨端终端计划.md#当前结论) 基于官方 656（`core-pre-0.0.4` / `85b9c6c`），本地 `fardock/history-compat` 的 `308cf6c` 只改历史读取与测试。Codex 首句可能在 256 KiB 后，按完整行读到首句或隐藏线程即停，上限 8 MiB；Claude 与尾部范围不变。
+- 新回归在修复前项目匹配 0/2；修复后改动文件 rustfmt、锁定依赖离线构建及 `--test all history::` 9 项通过。用同一批 28 条合成 rollout 测移动端所用的 `/history?agent=codex` 和带 `projectId` 的查询：官方 6/14，兼容版 14/14，两种查询均排除 14 条子代理或环境记录。
+- 隔离 Core 与 0.5.0 插件：临时将 smoke.py 续聊样例替换为首句前超过 1 MiB 的新版记录，历史选择、测试 CLI 重复续聊、模拟扫码和重连通过。未用真机、真实账号或原始会话做续聊；宿主和插件的受管安装及身份校验仍指向官方版。
+
 **0.5.0 / 宿主 1.5.7 · 2026-12-25 · Windows x64**
 
 - 主程序 fmt、check、严格 Clippy 通过；工作区 687 通过、16 忽略。插件 32 通过、2 忽略；SDK Rust 10、Python 8 项通过；两者格式和严格 Clippy 通过。

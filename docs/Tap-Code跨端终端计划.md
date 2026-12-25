@@ -2,6 +2,8 @@
 
 ## 当前结论
 
+**Core 仓库（2026-12-25 用户确认）**：Tap Code 内核在独立仓库开发，后续获准推送时使用个人 fork [GAMPA228/tapcode](https://github.com/GAMPA228/tapcode)（`origin`），[tapaixx/tapcode](https://github.com/tapaixx/tapcode)（`upstream`）只作上游参照。与 FarDock 宿主和插件的推送目标区分；不代表已发布或已切换安装来源。
+
 **2026-12-24 用户认可方向，通用接口已开始实施。** 桌面只用 FarDock 的 GPUI；主程序补通用、按需授权的终端接口；独立插件适配 Tap Code Core；移动端复用官方 Android / iOS 客户端。不是再装一套 Windows 桌面端，不引入 Flutter 桌面运行时或 WebView，不自研手机 App。Web 客户端不在首版范围。
 
 **2026-12-24 进展**：用户要求第 2、3 轮先行，随后推进其余部分。现有 Core 路线已接入[独立 Windows 插件](../examples/plugins/tap-code/README.md)，[隔离验收](../verification.md#tap-code-独立插件)覆盖真实 CMD、会话接力及配对协议。用户已安装 Core，已下载官方桌面端和移动端；未访问真实凭据、改配置、接入已有会话或开放外网端口。官方桌面端只作对照，不是运行依赖。
