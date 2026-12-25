@@ -2,6 +2,8 @@
 
 ## 当前结论
 
+**内核下载与版本（2026-12-25 用户明确，待实现）**：由 Tap Code 插件管理内核版本和下载来源。安装或更新时，用户可在插件内自行填写版本号和下载地址，不是把固定值从宿主搬到插件。更换版本或地址不应要求修改、重编或发布 FarDock。允许下载不等于授权该内核接收供应商密钥。
+
 **Core 仓库（2026-12-25 用户确认）**：Tap Code 内核在独立仓库开发，后续获准推送时使用个人 fork [GAMPA228/tapcode](https://github.com/GAMPA228/tapcode)（`origin`），[tapaixx/tapcode](https://github.com/tapaixx/tapcode)（`upstream`）只作上游参照。与 FarDock 宿主和插件的推送目标区分；不代表已发布或已切换安装来源。
 
 **解耦第 5 轮（2026-12-25）**：已按 1.5.7 / 0.5.0 同版本重打 Windows x64 本地包。隔离验证发行包、服务重启、失败恢复、双供应商切换及历史复用。先更新宿主；已有 0.5.0 时只卸载旧插件再装，不卸载 Core。[更新与回退](../examples/plugins/tap-code/README.md#使用) · [验收与限制](../verification.md#tap-code-独立插件)。下一步用测试账号、真实网卡、手机和桌面界面核对配对及续聊，尚未远程发布。
