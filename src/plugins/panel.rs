@@ -284,6 +284,54 @@ impl Workspace {
         let invoking = owner.is_some();
         let surface_epoch = self.plugins.surface_epoch;
         let project = self.project_id();
+        let mut exchange = match &job {
+            Job::PanelAction { action, .. }
+                if super::exchange::notice(action, self.lang()).is_some() =>
+            {
+                super::exchange::Exchange::capture(&self.prefs, project, Some(action))
+            }
+            Job::Invoke(_) => super::exchange::Exchange::capture(&self.prefs, project, None),
+            _ => Default::default(),
+        };
+        if matches!(&job,Job::PanelAction{action,..} if action.starts_with("component.")) {
+            let (tx, rx) = std::sync::mpsc::channel();
+            exchange.progress = Some(tx);
+            let started = std::time::Instant::now();
+            cx.spawn(async move |weak, cx| {
+                let mut stage = "check";
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(400))
+                        .await;
+                    match rx.try_recv() {
+                        Ok(s) => stage = s,
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+                        Err(_) => {}
+                    }
+                    let active = weak.update(cx, |ui, cx| {
+                        let name = match stage {
+                            "stop" => ui.t("停止旧服务", "Stopping service"),
+                            "start" => ui.t("启动并检查监听", "Starting and checking listener"),
+                            "verify" => ui.t("核对身份与会话", "Verifying identity and sessions"),
+                            "recover" => {
+                                ui.t("检查并恢复原配置", "Checking and restoring settings")
+                            }
+                            _ => ui.t("核对配置与会话", "Checking settings and sessions"),
+                        };
+                        let Some(p) = ui.plugins.popup.as_mut().filter(|p| p.pending) else {
+                            return false;
+                        };
+                        p.title = format!("{name} · {} s", started.elapsed().as_secs());
+                        cx.notify();
+                        true
+                    });
+                    if !matches!(active, Ok(true)) {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
         let installed = matches!(
             job,
             Job::Apply(Action::Install | Action::Rollback(_) | Action::Uninstall(_))
@@ -372,6 +420,7 @@ impl Workspace {
                         },
                         writable,
                         project,
+                        exchange,
                     )
                     .map(|effect| {
                         message = Some(effect);
@@ -382,6 +431,7 @@ impl Workspace {
                         super::host::Invocation::Command(shortcut),
                         writable,
                         project,
+                        exchange,
                     )
                     .map(|text| {
                         message = Some(text);

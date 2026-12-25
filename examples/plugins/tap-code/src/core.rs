@@ -29,6 +29,8 @@ pub struct Binding {
     pub name: String,
     pub session: Option<String>,
     pub profiles: BTreeMap<String, String>,
+    #[serde(default)]
+    pub sources: BTreeMap<String, u64>,
 }
 
 fn http() -> Option<Http> {

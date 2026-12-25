@@ -345,7 +345,12 @@ impl Host {
         shortcut: Shortcut,
         writable: bool,
     ) -> Result<super::services::Effect> {
-        self.dispatch(Invocation::Command(shortcut), writable, None)
+        self.dispatch(
+            Invocation::Command(shortcut),
+            writable,
+            None,
+            Default::default(),
+        )
     }
 
     pub(super) fn dispatch(
@@ -353,6 +358,7 @@ impl Host {
         invocation: Invocation,
         writable: bool,
         project: Option<u64>,
+        exchange: super::exchange::Exchange,
     ) -> Result<super::services::Effect> {
         use super::capabilities::{BINDING, PANEL};
         use super::services::Effect;
@@ -382,6 +388,7 @@ impl Host {
         );
         let binding = project.filter(|_| record.manifest.requests(BINDING));
         let mut polling = false;
+        let mut confirmed = false;
         let command = match &invocation {
             Invocation::Command(shortcut) => {
                 let cmd = record
@@ -402,6 +409,10 @@ impl Host {
                     record.manifest.requests(PANEL),
                     "未声明面板能力 / Panel not declared"
                 );
+                confirmed = self
+                    .running
+                    .get(id)
+                    .is_some_and(|p| p.confirmed_button(action));
                 polling = self
                     .running
                     .get_mut(id)
@@ -469,7 +480,14 @@ impl Host {
                         &command.id,
                         size.cols,
                         size.rows,
-                        binding,
+                        binding.map(|id| {
+                            (
+                                id,
+                                exchange.routes.filter(|_| {
+                                    record.manifest.requests(super::capabilities::PROJECTS)
+                                }),
+                            )
+                        }),
                     )?;
                 self.note(id, "打开插件终端", "Opened plugin terminal", None);
                 return Ok(super::services::Effect::Terminal(stream));
@@ -479,7 +497,7 @@ impl Host {
                     .running
                     .get_mut(id)
                     .context("请先启动 / Start plugin first")?;
-                let (method, params) = match &invocation {
+                let (method, mut params) = match &invocation {
                     Invocation::Command(cmd) => (
                         "executeCommand",
                         serde_json::json!({"command":cmd.command,"settings":settings}),
@@ -489,7 +507,25 @@ impl Host {
                         serde_json::json!({"action":action,"text":text}),
                     ),
                 };
+                let progress = exchange.progress.clone();
+                let component = if let Invocation::Panel { action, .. } = &invocation
+                    && super::exchange::authorize(
+                        &record.manifest,
+                        action,
+                        confirmed && !polling,
+                        exchange,
+                        &mut params,
+                    )? {
+                    Some(action)
+                } else {
+                    None
+                };
                 match process.invoke(method, params, binding).and_then(|reply| {
+                    let reply = if let Some(action) = component {
+                        super::exchange::manage(process, action, progress, reply)?
+                    } else {
+                        reply
+                    };
                     let effect = super::services::decode(
                         reply,
                         record.manifest.requests(super::services::CAPABILITY),

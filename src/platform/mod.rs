@@ -3,6 +3,9 @@
 pub(crate) mod curl;
 #[cfg(target_os = "macos")]
 pub(crate) use curl as online;
+#[cfg(windows)]
+#[path = "windows/component.rs"]
+pub(crate) mod component;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(windows)]

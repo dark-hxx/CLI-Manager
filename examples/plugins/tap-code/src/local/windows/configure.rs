@@ -1,4 +1,4 @@
-//! Only the already-authorized, locally managed Core can restart itself.
+//! A confirmed host operation controls only the verified local service.
 //! The plugin never launches a replacement server or touches firewall rules.
 use super::*;
 use crate::lan::check_impact;
@@ -20,7 +20,6 @@ use windows_sys::Win32::{
 
 // Official pre-0.0.4 scripts/tap-code.ps1 (UTF-8, excluding BOM, LF).
 const MANAGEMENT_HASH: &str = "58254b56debfda4df32c8c58239e4ccd602df4107f983015625f20acf203976a";
-const RESTART: &str = "/system/service/restart";
 
 fn directory(path: &Path) -> Result<File> {
     let file = File::options()
@@ -200,13 +199,6 @@ fn replace(path: &Path, expected: Option<&str>, next: Option<&str>) -> Result<()
     Ok(())
 }
 
-fn finished_restart(status: &serde_json::Value, started: u64) -> bool {
-    let job = &status["job"];
-    job["kind"] == "restart"
-        && job["startedAt"].as_u64() == Some(started)
-        && job["running"] == false
-}
-
 impl LocalCore {
     fn address(&self, ip: Option<Ipv4Addr>) -> Result<SocketAddrV4> {
         let lo = self
@@ -238,150 +230,230 @@ impl LocalCore {
         );
         self.check_running()
     }
+}
 
-    fn request_restart(&self, client: &Client) -> Result<Option<u64>> {
-        self.check_running()?;
-        let reply = client
-            .post(RESTART, serde_json::json!({}))
-            .context("无法确认内核已接受重启请求")?;
-        let job = &reply["job"];
-        Ok(if job["kind"] == "restart" {
-            job["startedAt"].as_u64()
+struct Backup {
+    path: PathBuf,
+    old: Option<String>,
+    next: String,
+}
+
+pub(crate) struct Operation {
+    root: PathBuf,
+    before: Option<LocalCore>,
+    expected: SocketAddrV4,
+    backup: Option<Backup>,
+    live: Vec<String>,
+    stop: bool,
+    recovering: bool,
+}
+
+fn paths() -> Result<(PathBuf, PathBuf)> {
+    let root = known_folder(&FOLDERID_LocalAppData)
+        .context("Missing LocalAppData")?
+        .join("tap-code");
+    let cfg = known_folder(&FOLDERID_RoamingAppData)
+        .context("Missing AppData")?
+        .join("tap-code");
+    directory(&root)?;
+    directory(&cfg)?;
+    Ok((root, cfg.join("server.env")))
+}
+
+fn configured(value: &str) -> Result<SocketAddrV4> {
+    let mut addr = None;
+    for line in value.trim_start_matches('\u{feff}').lines() {
+        if let Some((key, value)) = line.split_once('=')
+            && key.trim().eq_ignore_ascii_case("TAP_CODE_LISTEN")
+        {
+            ensure!(addr.is_none(), "监听设置重复 / Duplicate listener");
+            addr = Some(
+                value
+                    .trim()
+                    .trim_matches(['\'', '"'])
+                    .parse::<SocketAddrV4>()
+                    .context("监听地址不受支持 / Unsupported listener")?,
+            );
+        }
+    }
+    // pre-0.0.4 Invoke-TapStartBackend default, only when server.env omits the key.
+    let addr = addr.unwrap_or(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 3001));
+    Ok(addr)
+}
+
+fn validate_listener(addr: SocketAddrV4) -> Result<SocketAddrV4> {
+    let ip = *addr.ip();
+    ensure!(
+        addr.port() != 0
+            && (ip == Ipv4Addr::LOCALHOST
+                || ((ip.is_private() || shared_range(ip))
+                    && crate::lan::interfaces().iter().any(|(a, _)| *a == ip))),
+        "监听网卡不可用或不是受信任地址 / Listener not local or unavailable"
+    );
+    Ok(addr)
+}
+
+pub(crate) fn offline() -> Result<SocketAddrV4> {
+    let (root, path) = paths()?;
+    ensure!(
+        discover_at(&root).is_none(),
+        "内核已在运行 / Already online"
+    );
+    let image = managed_image(&root, &root.join("current").join(SERVER))
+        .context("未发现受管内核 / Managed Core not found")?;
+    tested_image(&image).context("未验证版本 / Unverified version")?;
+    validate_listener(configured(&read_env(&path)?.unwrap_or_default())?)
+}
+
+impl Operation {
+    pub fn start(expected: SocketAddrV4) -> Result<Self> {
+        let (root, _) = paths()?;
+        ensure!(offline()? == expected, "配置已变化 / Listener changed");
+        Ok(Self {
+            root,
+            before: None,
+            expected,
+            backup: None,
+            live: vec![],
+            stop: false,
+            recovering: false,
+        })
+    }
+    pub fn prepare(
+        core: LocalCore,
+        c: &Client,
+        change: Option<Option<Ipv4Addr>>,
+        stop: bool,
+    ) -> Result<Self> {
+        let (root, path) = paths()?;
+        let _script = management_script(&core.instance)?;
+        ensure!(core.can_authorize(), "内核未验证 / Unverified Core");
+        core.verified(c)?;
+        let rows = c.get("/sessions")?;
+        check_impact(&rows)?;
+        let live = rows
+            .as_array()
+            .context("Missing sessions")?
+            .iter()
+            .filter(|s| s["status"] == "running")
+            .map(|s| crate::core::key(&s["id"]).map(str::to_owned))
+            .collect::<Result<Vec<_>>>()?;
+        let before = core.address(core.lan)?;
+        let expected = core.address(change.unwrap_or(core.lan))?;
+        let _lock = deploy_lock(&root)?;
+        core.check_running()?;
+        let old = read_env(&path)?;
+        if !stop {
+            ensure!(
+                configured(old.as_deref().unwrap_or(""))? == before,
+                "原监听设置已变化 / Listener changed"
+            );
+            if change.is_none() {
+                validate_listener(before)?;
+            }
+        }
+        let backup = if let Some(ip) = change {
+            ensure!(ip != core.lan, "监听已变更 / Listener changed");
+            if let Some(ip) = ip {
+                ensure!(
+                    (ip.is_private() || shared_range(ip))
+                        && crate::lan::interfaces().iter().any(|(a, _)| *a == ip),
+                    "所选网卡不可用 / Adapter unavailable"
+                );
+                let table = listeners().context("无法检查监听端口")?;
+                ensure!(
+                    !sockets(&table)
+                        .context("无法读取监听状态")?
+                        .any(|(_, addr, p)| p == expected.port()
+                            && (addr.is_unspecified() || addr == ip)),
+                    "目标端口被占用 / Port busy"
+                );
+            }
+            let next = updated(old.as_deref().unwrap_or_default(), before, expected)?;
+            replace(&path, old.as_deref(), Some(&next))?;
+            Some(Backup { path, old, next })
         } else {
             None
+        };
+        // The official manager takes .deploy.lock itself. Never hold it across RPC.
+        Ok(Self {
+            root,
+            before: Some(core),
+            expected,
+            backup,
+            live,
+            stop,
+            recovering: false,
         })
     }
 
-    fn reconnected(&self, client: &Client, target: Option<Ipv4Addr>, job: Option<u64>) -> bool {
-        let deadline = Instant::now() + Duration::from_secs(35);
-        let mut next_check = Instant::now() + Duration::from_secs(2);
-        while Instant::now() < deadline {
-            sleep(Duration::from_millis(350));
-            if let Some(new) = discover_at(&self.instance.root)
-                && new.instance != self.instance
-                && new.instance.image == self.instance.image
-                && new.lan == target
-                && new.verified(client).is_ok()
-            {
-                return true;
-            }
-            // A restart request being accepted is not proof that the worker
-            // restarted Core. Match this job, and only query the old instance.
-            if let Some(started) = job
-                && Instant::now() >= next_check
-            {
-                next_check = Instant::now() + Duration::from_secs(2);
-                if self.check_running().is_ok()
-                    && client
-                        .get("/system/update")
-                        .is_ok_and(|s| finished_restart(&s, started))
-                    && self.check_running().is_ok()
-                {
-                    break;
-                }
-            }
-        }
-        false
+    pub fn pair_after(&self) -> bool {
+        self.backup.is_some() && !self.expected.ip().is_loopback()
     }
 
-    pub fn configure(
-        &self,
-        client: &Client,
-        ip: Option<Ipv4Addr>,
-        report: &impl Fn(crate::lan::Step),
-    ) -> Result<()> {
-        use crate::lan::Step;
-        let root = &self.instance.root;
-        let config = known_folder(&FOLDERID_RoamingAppData)
-            .context("找不到当前用户配置目录")?
-            .join("tap-code");
-        let path = config.join("server.env");
-        let _root = directory(root)?;
-        let _config = directory(&config)?;
-        let _verified = tested_image(&self.instance.image).context("此内核版本不支持修改监听")?;
-        let _script = management_script(&self.instance)?;
-        self.verified(client)?;
-        if self.lan == ip {
-            return Ok(());
-        }
-        check_impact(&client.get("/sessions")?)?;
-        let before = self.address(self.lan)?;
-        let target = self.address(ip)?;
-        let lock = deploy_lock(root)?;
-        if let Some(ip) = ip {
+    pub fn complete(&mut self, c: Option<&Client>, error: Option<String>) -> Result<bool> {
+        let current = discover_at(&self.root);
+        let failed = error.is_some();
+        let detail = error
+            .as_deref()
+            .unwrap_or("未核实服务状态 / Service unavailable");
+        if self.stop {
+            let before = self.before.as_ref().context("Missing instance")?;
             ensure!(
-                (ip.is_private() || shared_range(ip))
-                    && crate::lan::interfaces().iter().any(|(addr, _)| *addr == ip),
-                "所选可信网卡已不可用，请重新检测"
+                !failed && current.is_none() && process_image(before.instance.pid).is_none(),
+                "停止未确认 / Stop unconfirmed: {detail}"
             );
-            let table = listeners().context("无法检查监听端口")?;
-            let occupied = sockets(&table)
-                .context("无法读取监听状态")?
-                .any(|(_, addr, p)| p == target.port() && (addr.is_unspecified() || addr == ip));
-            ensure!(!occupied, "网卡上的该端口已被占用");
+            return Ok(true);
         }
-        self.check_running()?;
-        let old = read_env(&path)?;
-        let next = updated(old.as_deref().unwrap_or_default(), before, target)?;
-        replace(&path, old.as_deref(), Some(&next))?;
-        let restore = || {
-            replace(&path, Some(&next), old.as_deref())
-                .context("无法安全回滚，请立即在官方工具检查监听配置")
-        };
-        report(Step::Restart);
-        let job = match self.request_restart(client) {
-            Ok(job) => job,
-            Err(err) => {
-                restore()?;
-                bail!("{err}，已恢复原配置，请刷新核对");
-            }
-        };
-        // The official restart worker acquires .deploy.lock itself.
-        drop(lock);
-        report(Step::Verify);
-        if self.reconnected(client, ip, job) {
-            return Ok(());
-        }
-        report(Step::Recover);
-        // The official script can spend up to 25 seconds waiting for health
-        // and another 10 seconds waiting for a logon task to start.
-        let deadline = Instant::now() + Duration::from_secs(12);
-        let lock = loop {
-            match deploy_lock(root) {
-                Ok(lock) => break lock,
-                Err(_) if Instant::now() < deadline => sleep(Duration::from_millis(250)),
-                Err(_) => bail!("重启未完成，部署锁仍被占用。请立即在官方工具核对监听"),
-            }
-        };
-        if let Some(new) = discover_at(root)
-            && new.instance.image == self.instance.image
-            && new.lan == ip
-            && new.verified(client).is_ok()
+        if let Some(new) = current.as_ref()
+            && new.address(new.lan)? == self.expected
+            && self.before.as_ref().is_none_or(|b| {
+                new.instance != b.instance && new.instance.image == b.instance.image
+            })
+            && new.can_authorize()
         {
-            return Ok(());
-        }
-        restore()?;
-        if let Some(new) = discover_at(root)
-            && new.instance.image == self.instance.image
-            && new.verified(client).is_ok()
-        {
-            if new.lan == self.lan {
-                bail!(
-                    "内核仍监听 {before}，未切换到 {target}。原配置已恢复；请在 Tap Code 官方桌面端的局域网设置中切换，再回来配对。"
-                );
-            }
-            if client
-                .get("/sessions")
-                .is_ok_and(|v| check_impact(&v).is_ok())
-                && let Ok(recovery_job) = new.request_restart(client)
-            {
-                drop(lock);
-                if new.reconnected(client, self.lan, recovery_job) {
-                    bail!("切换失败，已恢复原监听并核实内核身份");
+            if self.before.is_some() {
+                let c = c.context("连接已失效 / Connection expired")?;
+                new.verified(c)?;
+                if !self.live.is_empty() {
+                    let deadline = Instant::now() + Duration::from_secs(4);
+                    loop {
+                        let rows = c.get("/sessions")?;
+                        if rows.as_array().is_some_and(|rows| {
+                            self.live.iter().all(|id| {
+                                rows.iter()
+                                    .any(|s| s["id"] == *id && s["status"] == "running")
+                            })
+                        }) {
+                            break;
+                        }
+                        ensure!(
+                            Instant::now() < deadline,
+                            "已重启，但部分会话未恢复 / Some sessions did not reconnect"
+                        );
+                        sleep(Duration::from_millis(250));
+                    }
                 }
             }
+            ensure!(
+                !self.recovering,
+                "切换失败，已恢复原配置与服务 / Change failed; original service restored"
+            );
+            return Ok(true);
         }
-        bail!("已恢复原配置，无法确认运行状态。请使用官方工具重新启动内核并核对监听范围。")
+        if let Some(backup) = self.backup.take() {
+            let _lock = deploy_lock(&self.root)?;
+            replace(&backup.path, Some(&backup.next), backup.old.as_deref())
+                .context("配置有并发修改，未覆盖 / Cannot safely roll back")?;
+            if failed && !self.recovering && current.is_none() {
+                self.recovering = true;
+                let before = self.before.as_ref().context("Missing original instance")?;
+                self.expected = before.address(before.lan)?;
+                return Ok(false);
+            }
+            bail!("已恢复原配置，请核对运行状态 / Settings restored: {detail}");
+        }
+        bail!("未确认内核状态 / Core not verified: {detail}")
     }
 }
 
@@ -391,17 +463,22 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn only_finished_matching_restart_can_end_wait_early() {
-        let mut s = json!({"job":{"kind":"restart","startedAt":10,"running":false}});
-        assert!(finished_restart(&s, 10));
-        assert!(!finished_restart(&s, 9));
-        s["job"]["running"] = json!(true);
-        assert!(!finished_restart(&s, 10));
-        s["job"]["running"] = json!(false);
-        s["job"]["kind"] = json!("apply");
-        assert!(!finished_restart(&s, 10));
-        assert!(!finished_restart(&json!({}), 10));
+    fn cold_start_requires_a_known_listener() {
+        assert_eq!(
+            configured("TAP_CODE_LISTEN=127.0.0.1:18973")
+                .unwrap()
+                .port(),
+            18973
+        );
+        for v in ["0.0.0.0:3100", "127.0.0.1:0", "8.8.8.8:80", "invalid"] {
+            assert!(
+                configured(&format!("TAP_CODE_LISTEN={v}"))
+                    .and_then(validate_listener)
+                    .is_err()
+            );
+        }
     }
+
     #[test]
     fn editing_keeps_bom_comments_unknown_keys_and_line_endings() {
         let before = "127.0.0.1:44321".parse().unwrap();
@@ -454,7 +531,7 @@ mod tests {
         );
         for item in [
             json!([{"status":"running","restartEnds":true}]),
-            json!([{"status":"running"}]),
+            json!([{"status":"running","restartEnds":null}]),
             json!([{}]),
             json!(null),
         ] {

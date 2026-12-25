@@ -2,6 +2,13 @@
 
 ## Tap Code 独立插件
 
+**0.3.0 · 2026-12-25 · Windows x64，隔离环境**
+
+- 主程序 fmt、check、Clippy 严格检查通过，工作区 673 通过、13 忽略；SDK Rust 10 项、Python 8 项通过。插件 25 通过、2 忽略，另单独运行 `isolated_core_login` 通过；插件 Clippy、清单校验和 release 编译通过。
+- Core 656 的 HTTP 重启在隔离测试中接受任务但未替换旧进程。改用宿主 Windows 组件执行器：临时实例、独立 AppData、临时令牌与随机回环监听，经 `managed_fixture` 调用经核验的官方脚本。启动、重启和停止通过。重启后服务 PID 变化，首个 Shell 会话 ID 不变，插件重新接管后仍读到先前设置的随机环境变量。没有用另开 Shell 代替保活。受限 Job 下会失去 Holder 的会话仍阻断重启。
+- [隔离联调](examples/plugins/tap-code/smoke.py)：真实 Core、release 插件、CMD 和模拟手机配对/撤销。四条项目记录包括同目录两个项目、一个新目录和一个缺失目录；两次同步均绑定三条、跳过一条，第二次不重复创建。供应商变化提示重映射。合成 Codex rollout 由 Core 识别，用测试 Profile 将标记变量传至临时 CLI 替身，两次续聊只产生一个活动会话。
+- 限制：宿主执行器与插件接口分层测试，未在 GPUI 真窗口点按；未操作真实服务、真实网卡或账号，未做 Claude CLI、Android/iOS 真机验证。未生成宿主发行包。图谱默认排除 examples，使用插件源码、独立测试及联调补验。
+
 **0.2.0 · 2026-12-24 · Windows x64**
 
 - 主程序 Clippy 全目标无警告，工作区 670 通过、12 忽略；SDK Rust 9 项和 Python 8 项通过，插件常规 21 项及单独运行的 isolated_core_login 通过，SDK 和插件 Clippy、清单检查通过。覆盖动态面板授权、选项及轮询、网卡筛选、重启影响、临时配置锁和回滚。隔离 NSIS 安装、更新、快捷方式、卸载和数据保留通过。

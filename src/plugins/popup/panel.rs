@@ -193,11 +193,12 @@ impl Workspace {
                 self.t("确认执行", "Run action"),
             )
         };
+        let notice = crate::plugins::exchange::notice(&action.id, self.lang()).unwrap_or("");
         self.plugins.popup = Some(Popup::confirm(
             item,
             self.project_id(),
             title,
-            format!("{}\n{}", owner.0, action.label),
+            format!("{}\n{}\n{}", owner.0, notice, action.label),
             accept,
             PLAY,
             Pick::Submit {
@@ -233,6 +234,28 @@ impl Workspace {
         } else {
             None
         };
+        if crate::plugins::exchange::notice(&id, self.lang()).is_some()
+            && let Some(item) = self
+                .plugins
+                .items
+                .iter()
+                .find(|item| item.manifest.id == owner.0)
+        {
+            let spec = PanelSpec {
+                title: self.t("正在核对配置", "Checking settings").into(),
+                body: self
+                    .t(
+                        "正在等待服务响应，请勿重复操作。关闭不会取消任务。",
+                        "Waiting for the service. Closing does not cancel.",
+                    )
+                    .into(),
+                actions: vec![],
+                live: None,
+                qr: None,
+            };
+            self.plugins.popup =
+                Popup::panel(item, self.project_id(), spec, self.t("关闭", "Close"));
+        }
         self.invoke_panel_action(owner.0, owner.1, id, text, cx);
     }
 }

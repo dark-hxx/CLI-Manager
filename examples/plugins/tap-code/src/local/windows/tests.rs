@@ -165,6 +165,7 @@ fn isolated_core_login() {
     assert_eq!(renewed.bindings[&9].project, "fixture");
     assert_eq!(renewed.mobile, client.mobile);
     assert_eq!(client.base, core.base);
+    assert_eq!(client.info().unwrap()["listenAddress"], address.to_string());
     assert_eq!(Client::load().unwrap().unwrap().base, core.base);
     fs::remove_file(data.join("server.pid")).unwrap();
     assert!(core.check_running().is_err());

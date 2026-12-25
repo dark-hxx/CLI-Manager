@@ -46,10 +46,6 @@ impl Devices {
     pub(super) fn address(&self) -> Option<&str> {
         self.pending.as_ref().map(|pair| pair.address.as_str())
     }
-
-    pub(super) fn poll_id(&self) -> Option<String> {
-        self.pending.as_ref().map(|pair| pair.key("poll"))
-    }
 }
 
 pub(super) fn command(

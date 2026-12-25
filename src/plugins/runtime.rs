@@ -57,6 +57,7 @@ pub(super) struct Process {
 struct PanelGrant {
     poll: Option<String>,
     project: Option<u64>,
+    confirmed: Vec<String>,
     choices: Vec<(String, bool)>,
     options: std::collections::HashMap<String, Vec<String>>,
 }
@@ -109,7 +110,7 @@ impl Process {
         command: &str,
         cols: u16,
         rows: u16,
-        binding: Option<u64>,
+        binding: Option<(u64, Option<[Option<u64>; 2]>)>,
     ) -> Result<terminal::Stream> {
         ensure!(!self.exited(), "插件已停止 / Plugin stopped");
         self.terminals.retain(|lease| lease.strong_count() != 0);
@@ -119,7 +120,10 @@ impl Process {
         );
         ensure!(cols > 0 && rows > 0, "Invalid terminal dimensions");
         let mut cmd = Self::command(executable, storage)?;
-        if let Some(binding) = binding {
+        if let Some((binding, routes)) = binding {
+            if let Some(routes) = routes {
+                cmd.env("CLIM_PROVIDER_IDS", json!(routes).to_string());
+            }
             cmd.env("CLIM_PROJECT_BINDING", binding.to_string());
         }
         cmd.args(["--clim-terminal-v1", command])
@@ -266,6 +270,12 @@ impl Process {
         let mut grant = PanelGrant {
             poll: spec.live.as_ref().and_then(|live| live.poll.clone()),
             project,
+            confirmed: spec
+                .actions
+                .iter()
+                .filter(|a| a.confirm && !a.paste)
+                .map(|a| a.id.clone())
+                .collect(),
             choices: spec
                 .actions
                 .iter()
@@ -293,6 +303,12 @@ impl Process {
             }
         }
         self.panel = Some(grant);
+    }
+
+    pub(super) fn confirmed_button(&self, action: &str) -> bool {
+        self.panel
+            .as_ref()
+            .is_some_and(|p| p.confirmed.iter().any(|id| id == action))
     }
 
     pub(super) fn check_action(
@@ -330,7 +346,18 @@ impl Process {
         if let Some(binding) = binding {
             params["binding"] = json!(binding);
         }
-        self.call(method, &params, START_TIMEOUT)
+        let slow = method == "componentResult"
+            || params.get("exchange").is_some()
+            || params.get("component").is_some();
+        self.call(
+            method,
+            &params,
+            if slow {
+                Duration::from_secs(20)
+            } else {
+                START_TIMEOUT
+            },
+        )
     }
 
     pub(super) fn sync_context(&mut self, context: &Value) -> Result<()> {

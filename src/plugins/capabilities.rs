@@ -11,6 +11,8 @@ const SHARE: &str = "agent.activity";
 pub(super) const TERMINAL: &str = "terminal.provider.v1";
 pub(super) const LIVE: &str = "ui.panel.live.v1";
 pub(super) const PANEL: &str = "ui.panel.v1";
+pub(super) const MANAGED: &str = "runtime.component.v1";
+pub(super) const PROJECTS: &str = "workspace.projects.v1";
 pub(super) const BINDING: &str = "workspace.binding.v1";
 
 pub(crate) fn supports(name: &str) -> bool {
@@ -20,6 +22,8 @@ pub(crate) fn supports(name: &str) -> bool {
             | TERMINAL
             | LIVE
             | PANEL
+            | MANAGED
+            | PROJECTS
             | BINDING
             | PRESENTATION
             | "ui.locales.v1"
@@ -99,6 +103,14 @@ impl Manifest {
         ensure!(
             !self.requests(LIVE) || self.requests(PANEL),
             "动态面板需要 ui.panel.v1 / Missing panel capability"
+        );
+        ensure!(
+            !self.requests(PROJECTS) || (self.requests(BINDING) && self.requests(PANEL)),
+            "Project exchange requires binding and panel"
+        );
+        ensure!(
+            !self.requests(MANAGED) || self.requests(PANEL),
+            "Component management requires a panel"
         );
         let native = self.kind == Kind::Native;
         ensure!(

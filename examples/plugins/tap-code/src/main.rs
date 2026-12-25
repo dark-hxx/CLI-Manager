@@ -2,9 +2,11 @@ mod core;
 mod devices;
 mod lan;
 mod local;
+mod management;
 mod panel;
 mod projects;
 mod stream;
+mod sync;
 
 use anyhow::{Context, Result, ensure};
 use clim_plugin_sdk::{self as sdk, Panel, PanelAction, Plugin, Reply};
@@ -127,6 +129,11 @@ struct App {
     english: bool,
     devices: devices::Devices,
     network: lan::Network,
+    sync: sync::Sync,
+    #[cfg(windows)]
+    operation: Option<local::Operation>,
+    #[cfg(windows)]
+    start_address: Option<std::net::SocketAddrV4>,
     project: Option<u64>,
     choices: projects::Choices,
     base: Option<String>,
@@ -136,6 +143,9 @@ struct App {
 
 impl App {
     fn handle(&mut self, id: &str, text: Option<String>) -> Result<View> {
+        if self.sync.busy() {
+            return self.sync.progress(self.english);
+        }
         if id == "logout" {
             Client::forget()?;
             *self = Self {
@@ -148,6 +158,15 @@ impl App {
         let saved = Client::load()
             .context("无法读取本机连接；请核对 Windows 账户，或清除记录后重新连接。")?;
         match id {
+            #[cfg(windows)]
+            "component.start" => {
+                self.operation = Some(local::Operation::start(
+                    self.start_address
+                        .take()
+                        .context("请重新检查监听 / Check listener again")?,
+                )?);
+                return Ok(View::new("Core", ""));
+            }
             "detect" => return Ok(self.detect()),
             "manual" => return Ok(self.manual()),
             "base" => {
@@ -178,16 +197,38 @@ impl App {
                 self.detect()
             });
         };
-        if self.network.busy()
-            || matches!(id, "phone" | "mobile")
-            || id.starts_with("lan.")
-            || id.starts_with("device.")
-        {
-            let id = if self.network.busy() {
-                "lan.progress"
+        #[cfg(windows)]
+        if matches!(
+            id,
+            "component.stop" | "component.restart" | "component.listen"
+        ) {
+            let (core, change) = if id == "component.listen" {
+                let (core, ip) = self
+                    .network
+                    .review
+                    .take()
+                    .context("请重新选择网卡 / Select adapter again")?;
+                (core, Some(ip))
             } else {
-                id
+                (
+                    self.detected.take().context("请重新检测 / Check again")?,
+                    None,
+                )
             };
+            self.operation = Some(local::Operation::prepare(
+                core,
+                &c,
+                change,
+                id == "component.stop",
+            )?);
+            return Ok(View::new("Core", ""));
+        }
+        if id.starts_with("workspace.") || id == "sync.apply" {
+            return self
+                .sync
+                .handle(&mut c, id, self.project, &mut self.choices, self.english);
+        }
+        if matches!(id, "phone" | "mobile") || id.starts_with("lan.") || id.starts_with("device.") {
             return self
                 .network
                 .show(&mut c, &mut self.devices, self.english, id, text);
@@ -286,7 +327,16 @@ impl App {
 
     fn reply(&mut self, id: &str, text: Option<String>) -> Reply {
         self.choices.english = self.english;
-        let mut view = match self.handle(id, text) {
+        let result = self.handle(id, text);
+        #[cfg(windows)]
+        if self.operation.is_some() && result.is_ok() {
+            return Reply::Manage;
+        }
+        self.render(id, result)
+    }
+
+    fn render(&mut self, id: &str, result: Result<View>) -> Reply {
+        let mut view = match result {
             Ok(v) => v,
             Err(err) => {
                 let mut v = View::new(
@@ -299,8 +349,15 @@ impl App {
                 v
             }
         };
+        if matches!(
+            id,
+            "home" | "detect" | "logout" | "status" | "component.done" | "authorize" | "token"
+        ) && !self.sync.busy()
+        {
+            self.management(&mut view);
+        }
         if id != "home"
-            && !self.network.busy()
+            && !self.sync.busy()
             && !view
                 .0
                 .actions
@@ -338,11 +395,27 @@ impl App {
     fn open(&mut self, binding: Option<u64>) -> io::Result<Reply> {
         self.project = binding;
         self.choices = Default::default();
+        self.sync.pending.clear();
         Ok(self.reply("home", None))
     }
 }
 
 impl Plugin for App {
+    fn exchange(&mut self, rows: Vec<sdk::ProjectRef>) -> io::Result<()> {
+        self.sync.shared = rows;
+        Ok(())
+    }
+    #[cfg(windows)]
+    fn component_result(&mut self, error: Option<String>) -> io::Result<Reply> {
+        let result = self.component_finished(error);
+        if matches!(result, Ok(None)) {
+            return Ok(Reply::Recover);
+        }
+        Ok(self.render(
+            "component.done",
+            result.and_then(|r| r.context("Missing result")),
+        ))
+    }
     fn context(&mut self, ctx: sdk::HostContext) -> io::Result<()> {
         self.english = ctx.presentation.is_some_and(|p| p.locale == "en-US");
         Ok(())
@@ -368,7 +441,9 @@ impl Plugin for App {
         {
             return Ok("操作已失效，请重新打开面板 / Reopen the panel".into());
         }
-        Ok(self.reply(action, text))
+        let reply = self.reply(action, text);
+        self.sync.shared.clear();
+        Ok(reply)
     }
 }
 

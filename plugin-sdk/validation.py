@@ -259,6 +259,8 @@ def capabilities(m):
     require("ui.panel.live.v1" not in seen or "ui.panel.v1" in seen, "live panels require ui.panel.v1")
     require("ui.panel.v1" not in seen or "host.services.v1" in seen, "panel requires host services")
     require("workspace.binding.v1" not in seen or provider, "binding requires a terminal provider")
+    require("workspace.projects.v1" not in seen or {"workspace.binding.v1", "ui.panel.v1"} <= seen, "projects require binding and panel")
+    require("runtime.component.v1" not in seen or "ui.panel.v1" in seen, "components require a panel")
     require("terminal.provider.v1" not in optional and ("terminal.provider.v1" in required) == provider,
             "terminal commands and required terminal.provider.v1 must be declared together")
     require(m["type"] == "native" or not seen.intersection({"agent.activity.v1", "host.context.v1", "host.services.v1"}),

@@ -11,8 +11,8 @@ impl App {
             return View::new(
                 self.t("连接 Tap Code", "Connect to Tap Code"),
                 self.t(
-                    "未找到正在运行的本机内核。请先在 Tap Code 启动服务，再点重新检测。\n如果使用远程或自定义安装的内核，请选择手动连接。",
-                    "No local Core found. Start the service in Tap Code and check again.\nFor remote or custom installations, connect manually.",
+                    "未找到正在运行的本机内核。可启动受管版本，或在官方工具启动后重新检测。\n如果使用远程或自定义安装的内核，请选择手动连接。",
+                    "No local Core found. Start the managed version or use the official tool and retry.\nFor remote or custom installations, connect manually.",
                 ),
             )
             .action("detect", self.t("重新检测", "Check again"))
@@ -151,6 +151,29 @@ impl App {
                     ),
                 );
         }
+        if c.base.starts_with("http://127.0.0.1:") {
+            if self.project.is_some() {
+                view = view.confirm(
+                    "workspace.sync",
+                    self.t("同步当前项目", "Sync current project"),
+                );
+            }
+            view = view.confirm(
+                "workspace.all",
+                self.t("批量同步本地项目", "Sync local projects"),
+            );
+        }
+        if binding.is_some() {
+            view = view
+                .confirm(
+                    "workspace.route",
+                    self.t(
+                        "映射供应商到 Core Profile",
+                        "Map providers to Core profiles",
+                    ),
+                )
+                .action("history", self.t("历史续聊", "Resume history"));
+        }
         view.action("phone", self.t("手机配对与设备", "Phone pairing & devices"))
             .action("status", self.t("连接详情", "Connection details"))
     }
@@ -171,8 +194,10 @@ impl App {
                 )
             ),
         )
-        .action("codex", self.t("Codex 启动配置", "Codex profile"))
-        .action("claude", self.t("Claude 启动配置", "Claude profile"))
+        .confirm(
+            "workspace.route",
+            self.t("供应商与启动配置", "Providers and profiles"),
+        )
         .action("projects", self.t("切换绑定项目", "Change project"))
         .paste(
             "add",

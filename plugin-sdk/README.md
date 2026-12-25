@@ -98,9 +98,16 @@ python -B plugin-sdk/plugin.py pack demo-console --output local-test
 原生清单声明 `host.services.v1` 和 `ui.panel.v1` 后，使用 `Reply::Panel(Panel { title, body, qr, actions })`。按钮为 `PanelAction { id, label, confirm, paste }`，后两个布尔值在 JSON 中默认 false。宿主独立绘制，二维码只编码字符串，不执行或打开它。
 
 - UTF-8 字节上限：标题 100、正文 600（可换行）、可选 QR 512、按钮名 120；最多 16 个操作，ID 为 1–64 个字母、数字或 `._-`，同页唯一。
-- 用户选择后触发 `panelAction`，例如 `{"action":"refresh","text":null,"binding":42}`，SDK 分发至 `Plugin::panel_action`。只可回复新面板或短消息。取消、失焦、关闭没有回调。即使声明 paste，也必须经用户当次确认才能获得剪贴板单行文字（最多 4096 字节）；不得记录文字或在错误信息中反射它。应用端不代清空系统剪贴板。
+- 用户选择后触发 `panelAction`，例如 `{"action":"refresh","text":null,"binding":42}`，SDK 分发至 `Plugin::panel_action`。除下述受管组件操作外，只可回复新面板或短消息。取消、失焦、关闭没有回调。即使声明 paste，也必须经用户当次确认才能获得剪贴板单行文字（最多 4096 字节）；不得记录文字或在错误信息中反射它。应用端不代清空系统剪贴板。
 - 仅终端提供者可声明 `workspace.binding.v1`。选中项目后，`executeCommand` 通过可选的数字 `binding` 调用 `Plugin::bound_command`，面板回调带相同值，独立终端子进程从 `CLIM_PROJECT_BINDING` 读十进制值。仅是本工作区内的项目编号，不是路径、令牌或权限证明。启动侧须重查目标归属、身份和控制权。无项目时用原 command，旧插件的 RPC 和子进程环境不变。
 - 操作授权绑定当前进程、项目与一次面板结果；替换、重启或停用后不得复用。示例：[独立 Tap Code 适配器](../examples/plugins/tap-code/)。
+
+### 确认式项目交换与受管组件
+
+下列保留 ID 只能由当前面板的 `confirm:true` 非粘贴按钮触发。宿主显示授权范围，按项目和面板一次性消费，不接受定时轮询或输入控件冒充按钮。
+
+- `workspace.projects.v1` 依赖面板和 `workspace.binding.v1`。SDK 在 `panel_action` 前调用 `exchange(Vec<ProjectRef>)`。`workspace.sync` / `workspace.all` 只交付当前 / 全部非 SSH 项目的 id、name、path（60 KiB 内）；`workspace.route` 交付当前项目 id 和 Codex、Claude 供应商 id、name；`workspace.resume` 只交付编号。独立终端确认时环境 `CLIM_PROVIDER_IDS` 是按上述工具顺序排列的可空编号 JSON 数组。无密钥、启动脚本或其他环境。仅项目绑定能力不含此扩展。
+- `runtime.component.v1` 不是任意命令执行器。限宿主 Windows 白名单（目前仅默认受管 Tap Code pre-0.0.4）。`component.start/stop/restart/listen`（各使用完整前缀）确认后插件先预检，以 `Reply::Manage` 请求当前操作，宿主复核固定目录、版本和文件散列。主程序后台执行后以 `componentResult`（`{error: null|string}`）回调。重启失败且插件已安全还原配置时最多响应一次 `Reply::Recover` 申请启动原服务，最终必须回面板或消息。不得在锁内等待外部服务。不能以脚本返回值替代就绪验证。
 
 ### 动态面板
 

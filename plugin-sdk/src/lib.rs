@@ -174,6 +174,10 @@ pub enum Reply {
     Settings,
     Storage,
     Copy(String),
+    /// Continue the host-confirmed component action. No command or path is accepted.
+    Manage,
+    /// Only after a failed restart: start with the restored configuration once.
+    Recover,
 }
 impl From<String> for Reply {
     fn from(text: String) -> Self {
@@ -199,6 +203,8 @@ impl Reply {
                 result
             }
             Self::Message(text) if valid_result(&text) => Value::String(text),
+            Self::Manage => json!({"service":"managed"}),
+            Self::Recover => json!({"service":"recover"}),
             Self::Menu => json!({"service":"menu"}),
             Self::Settings => json!({"service":"settings"}),
             Self::Storage => json!({"service":"storage"}),
@@ -210,7 +216,39 @@ impl Reply {
     }
 }
 
+#[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectRef {
+    pub id: u64,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub path: String,
+    pub codex: Option<ProviderRef>,
+    pub claude: Option<ProviderRef>,
+}
+#[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderRef {
+    pub id: u64,
+    #[serde(default)]
+    pub name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ComponentResult {
+    error: Option<String>,
+}
+
 pub trait Plugin {
+    fn exchange(&mut self, _: Vec<ProjectRef>) -> io::Result<()> {
+        Err(invalid())
+    }
+    fn component_result(&mut self, _: Option<String>) -> io::Result<Reply> {
+        Err(invalid())
+    }
+
     /// Only sent for a currently displayed ui.panel.v1 action.
     fn panel_action(&mut self, _: &str, _: Option<String>, _: Option<u64>) -> io::Result<Reply> {
         Err(invalid())
@@ -257,6 +295,8 @@ struct Command {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PanelInput {
+    exchange: Option<Vec<ProjectRef>>,
+    component: Option<bool>,
     action: String,
     text: Option<String>,
     binding: Option<u64>,
@@ -433,10 +473,21 @@ fn run_plugin(
                 {
                     return Err(invalid());
                 }
+                if let Some(projects) = input.exchange {
+                    plugin.exchange(projects)?;
+                }
+                if input.component.is_some()
+                    && (input.component != Some(true) || !input.action.starts_with("component."))
+                {
+                    return Err(invalid());
+                }
                 plugin
                     .panel_action(&input.action, input.text, input.binding)?
                     .wire()?
             }
+            "componentResult" if initialized => plugin
+                .component_result(serde_json::from_value::<ComponentResult>(request.params)?.error)?
+                .wire()?,
             "shutdown" if initialized && request.params == json!({}) => Value::Null,
             _ => return Err(invalid()),
         };
@@ -491,6 +542,51 @@ mod tests {
             "initialize",
             json!({"apiVersion":1,"id":"demo.test","version":"0.1.0"}),
         )
+    }
+
+    #[test]
+    fn confirmed_component_and_project_exchange_use_separate_frames() -> io::Result<()> {
+        struct Bridge;
+        impl Plugin for Bridge {
+            fn command(&mut self, _: &str, _: &Fields) -> io::Result<Reply> {
+                Err(invalid())
+            }
+            fn exchange(&mut self, rows: Vec<ProjectRef>) -> io::Result<()> {
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0].codex.as_ref().unwrap().id, 8);
+                assert!(rows[0].path.is_empty());
+                Ok(())
+            }
+            fn panel_action(
+                &mut self,
+                action: &str,
+                _: Option<String>,
+                _: Option<u64>,
+            ) -> io::Result<Reply> {
+                match action {
+                    "component.restart" => Ok(Reply::Manage),
+                    "workspace.resume" => Ok("selected".into()),
+                    _ => Err(invalid()),
+                }
+            }
+            fn component_result(&mut self, error: Option<String>) -> io::Result<Reply> {
+                assert!(error.is_none());
+                Ok("ready".into())
+            }
+        }
+        let mut out = vec![];
+        let mut input = String::new();
+        for (id,(method,params)) in [init(),("panelAction",json!({"action":"component.restart","component":true})),("componentResult",json!({"error":null})),("panelAction",json!({"action":"workspace.resume","binding":2,"exchange":[{"id":2,"codex":{"id":8}}]}))].into_iter().enumerate(){
+            input.push_str(&format!("{}\n",json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})));
+        }
+        run_plugin(input.as_bytes(), &mut out, "demo.test", "0.1.0", Bridge)?;
+        let replies = String::from_utf8(out).unwrap();
+        assert!(
+            replies.contains("\"service\":\"managed\"")
+                && replies.contains("ready")
+                && replies.contains("selected")
+        );
+        Ok(())
     }
 
     #[test]

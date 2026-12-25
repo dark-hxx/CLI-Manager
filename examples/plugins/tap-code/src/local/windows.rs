@@ -1,4 +1,5 @@
 mod configure;
+pub(crate) use configure::{Operation, offline};
 
 use super::{Client, LocalCore, Result};
 use anyhow::{Context, bail, ensure};

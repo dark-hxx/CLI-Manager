@@ -6,6 +6,7 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use clim_plugin_sdk::terminal::Launch;
 use serde_json::{Value, json};
+mod continuation;
 
 fn text(v: &Value) -> &str {
     v.as_str().unwrap_or("—")
@@ -89,6 +90,11 @@ pub fn start(client: &Client, binding: u64, launch: Launch) -> Result<()> {
                 Ok(id.to_owned())
             }
             name @ ("codex" | "claude" | "shell") => {
+                let routes = std::env::var("CLIM_PROVIDER_IDS")
+                    .ok()
+                    .map(|v| serde_json::from_str::<[Option<u64>; 2]>(&v))
+                    .transpose()?;
+                continuation::check_route(b, name, routes)?;
                 let session =
                     client.post("/sessions", launch_body(&info, b, name, launch.size)?)?;
                 ensure!(
@@ -122,6 +128,8 @@ pub struct Choices {
     items: Vec<Value>,
     approval: Option<(String, Value)>,
     kind: String,
+    mapping: Option<clim_plugin_sdk::ProjectRef>,
+    history: Option<Value>,
 }
 
 impl Choices {
@@ -143,7 +151,7 @@ impl Choices {
             "history" => ("Core · 原生历史", "仅选定项目，历史不是运行中的终端。"),
             _ => (
                 "Core · Profile",
-                "由 Core 启动并负责 Hook，不使用本地供应商。",
+                "Core 按所选 Profile 启动，不复制 FarDock 密钥。",
             ),
         };
         let mut v = View::new(
@@ -297,6 +305,7 @@ impl Choices {
                         .action("sessions", self.t("返回会话", "Back to sessions")));
                 }
                 "history" => {
+                    self.history = Some(item.clone());
                     let mut view = View::new(
                         "Core · 原生会话",
                         format!(
@@ -313,9 +322,26 @@ impl Choices {
                             self.t("核对并选择关联会话", "Review linked session"),
                         );
                     }
+                    let tool = text(&item["agent"]);
+                    if matches!(tool, "codex" | "claude") && key(&item["agentSessionId"]).is_ok() {
+                        let profile = b.profiles.get(tool).map_or("Core default", String::as_str);
+                        view = view.confirm(
+                            "workspace.resume",
+                            format!(
+                                "{} · {}",
+                                self.t("继续会话", "Resume session"),
+                                clean(profile, 65)
+                            ),
+                        );
+                    }
                     return Ok(view.action("history", self.t("返回历史", "Back to history")));
                 }
                 "codex" | "claude" => {
+                    continuation::remember_source(
+                        b,
+                        kind,
+                        self.mapping.as_ref().filter(|p| p.id == local),
+                    );
                     b.profiles.insert(kind.into(), key(&item["id"])?.into());
                     c.save()?;
                     return Ok(View::new(
@@ -340,14 +366,23 @@ impl Choices {
                     .cloned()
                     .collect(),
             ),
-            "history" => self.display(
-                "history",
-                list(&c.get(&format!("/history?projectId={project}"))?["items"])?
-                    .iter()
-                    .filter(|s| s["projectId"] == project)
-                    .cloned()
-                    .collect(),
-            ),
+            "history" => {
+                let response = c.get(&format!("/history?projectId={project}"))?;
+                let mut v = self.display(
+                    "history",
+                    list(&response["items"])?
+                        .iter()
+                        .filter(|s| s["projectId"] == project)
+                        .cloned()
+                        .collect(),
+                )?;
+                if response["truncated"] == true {
+                    v.0.body.push_str(
+                        self.t("\n内核仅返回部分历史。", "\nCore returned partial history."),
+                    );
+                }
+                Ok(v)
+            }
             "claude" | "codex" => {
                 let info = c.info()?;
                 let a = agent(&info, action)?;
@@ -360,9 +395,26 @@ impl Choices {
                     .get(action)
                     .map_or("默认", String::as_str);
                 v.0.body.push_str(&format!("\n{action} · 当前：{selected}"));
+                if let Some(p) = self.mapping.as_ref().filter(|p| p.id == local) {
+                    v.0.body.push_str(&format!(
+                        "\nFarDock: {}",
+                        continuation::provider_name(p, action)
+                    ));
+                }
+                if self.items.is_empty() {
+                    v.0.body.push_str(self.t(
+                        "\n暂无 Profile，请先在 Core 配置。",
+                        "\nNo profiles. Configure one in Core first.",
+                    ));
+                }
                 Ok(v)
             }
             "default" => {
+                continuation::remember_source(
+                    b,
+                    &self.kind,
+                    self.mapping.as_ref().filter(|p| p.id == local),
+                );
                 b.profiles.remove(&self.kind);
                 c.save()?;
                 Ok(View::new("已恢复默认", "仅新建时生效。"))

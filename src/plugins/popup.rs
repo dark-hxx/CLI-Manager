@@ -34,7 +34,7 @@ struct Row {
 pub(crate) struct Popup {
     owner: (String, String, Status),
     project: Option<u64>,
-    title: String,
+    pub(super) title: String,
     subtitle: String,
     position: Option<Point<Pixels>>,
     rows: Vec<Row>,
@@ -328,14 +328,19 @@ impl Workspace {
                 );
                 return true;
             }
+            let scope = if item.manifest.requests(super::capabilities::PROJECTS) {
+                self.t(
+                    "分享本标签输入和当前项目供应商编号，不含密钥。",
+                    "Share tab input and project provider IDs, not keys.",
+                )
+            } else {
+                self.t("此标签的输入和粘贴内容将发给插件，不共享其他终端。","Typed and pasted text in this tab goes to the plugin. Other tabs are not shared.")
+            };
             format!(
                 "{} · {}\n{}\n{}",
                 action.plugin,
                 action.command,
-                self.t(
-                    "此标签的输入和粘贴内容将发给插件，不共享其他终端。",
-                    "Typed and pasted text in this tab goes to the plugin. Other tabs are not shared."
-                ),
+                scope,
                 self.project().map_or("", |p| p.name.as_str()),
             )
         } else {

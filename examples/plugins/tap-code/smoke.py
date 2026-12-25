@@ -21,6 +21,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import uuid
 from ctypes import wintypes as wt
 from pathlib import Path
 
@@ -323,12 +324,55 @@ def pairing(core, rpc):
     print("Simulated phone: QR payload, claim, number match, 1-day grant, collect and revoke OK")
 
 
+def stub_codex(root, env):
+    """Never launch the user's CLI. The stub proves the selected Profile reaches the child."""
+    stub = root / "bin"
+    stub.mkdir()
+    env["PATH"] = str(stub) + os.pathsep + env["PATH"]
+    env["CODEX_HOME"] = str(root / ".codex")
+    (stub / "codex.cmd").write_text(
+        '@echo off\nif "%1"=="--version" (echo codex-cli 0.179.0 & exit /b)\n'
+        'if "%FD_TEST_PROFILE%"=="example" echo matched>"%USERPROFILE%\\matched"\n'
+        'set /p dummy=\n')
+
+
+def exercise_resume(core, rpc, root, path):
+    codex = next(a for a in core.api("info")["agents"] if a["id"] == "codex")
+    check(Path(codex["executable"]).resolve() == (root / "bin/codex.cmd").resolve(), "isolated stub")
+    native = str(uuid.uuid4())
+    date = "2026-12-25T10:00:00Z"
+    rollout = root / ".codex/sessions/2026/12/25"
+    rollout.mkdir(parents=True, exist_ok=True)
+    entries = [("session_meta", dict(id=native, cwd=path, timestamp=date, source="cli", originator="codex_cli_rs")),
+               ("event_msg", dict(type="user_message", message="QA"))]
+    (rollout / f"rollout-2026-12-25T10-00-00-{native}.jsonl").write_text(
+        "".join(json.dumps(dict(timestamp=date, type=k, payload=v)) + "\n" for k, v in entries))
+    profile = core.api("agents/codex/profiles", dict(name="QA", env=[dict(name="FD_TEST_PROFILE", value="example")]))
+    rpc.panel("home")
+    rpc.panel("workspace.route", exchange=[dict(id=1, codex=dict(id=72, name="Provider A"))])
+    choices = rpc.panel("codex")
+    rpc.panel(next(a["id"] for a in choices["actions"] if profile["id"] in a["label"]))
+    for _ in range(2):
+        rpc.panel("home")
+        rpc.panel("history")
+        rpc.panel("history.0")
+        rpc.panel("workspace.resume", exchange=[dict(id=1, codex=dict(id=72))])
+        until = time.monotonic() + 5
+        while not (root / "matched").exists():
+            check(time.monotonic() < until, "profile missing in CLI")
+            time.sleep(.1)
+        current = [s for s in core.api("sessions") if s.get("agentSessionId") == native]
+        check(len(current) == 1 and current[0]["profile"] == profile["id"], "resume must reuse the session")
+    core.api("sessions/" + current[0]["id"] + "/terminate", {})
+    print("Native rollout, provider to Core Profile to CLI stub, repeat resume OK")
+
+
 def exercise(core, plugin, job, cwd, env, relay):
     def open_bridge(command=None):
         return Bridge(job, plugin, cwd, env, command)
 
     rpc = open_bridge()
-    rpc.rpc("initialize", apiVersion=1, id="fardock.tap-code", version="0.2.2")
+    rpc.rpc("initialize", apiVersion=1, id="fardock.tap-code", version="0.3.0")
     def language(locale):
         rpc.rpc("hostContext", apiVersion=1, hostVersion="1.5.4", platform="windows",
                 available=[], unavailable=[], granted=[],
@@ -357,6 +401,7 @@ def exercise(core, plugin, job, cwd, env, relay):
     for agent in ("codex", "claude"):
         rpc.panel("home")
         rpc.panel("project")
+        rpc.panel("workspace.route", exchange=[dict(id=1)])
         profiles = rpc.panel(agent)
         check(any(a["id"]=="default" for a in profiles["actions"]), "profile defaults")
         rpc.panel("default")
@@ -433,6 +478,37 @@ def exercise(core, plugin, job, cwd, env, relay):
     print("Natural process exit and real status OK")
     pairing(core, rpc)
     rpc.panel("home")
+    path = core.api("projects")[0]["path"]
+    other = cwd.parent / "sync-new"
+    other.mkdir()
+    shared = [
+        dict(id=1, name="QA", path=path),
+        dict(id=3, name="QA second", path=path),
+        dict(id=4, name="New", path=str(other)),
+        dict(id=5, name="Missing", path=str(other / "does_not_exist")),
+    ]
+    for added in (1, 0):
+        review = rpc.panel("workspace.all", exchange=shared)
+        check(any(a["id"] == "sync.apply" and a["confirm"] for a in review["actions"]), "confirm sync")
+        result = rpc.panel("sync.apply")
+        until = time.monotonic() + 10
+        while result.get("live", {}).get("poll"):
+            check(time.monotonic() < until, "sync timed out")
+            time.sleep(.1)
+            result = rpc.panel("sync.progress")
+        check(f"绑定 3 · 新增目录 {added} · 跳过 1" in result["body"], "sync summary")
+        check(len(core.api("projects")) == 2, "idempotent project sync")
+        rpc.panel("home")
+    mapping = rpc.panel("workspace.route", exchange=[dict(id=1, codex=dict(id=72, name="Provider A"))])
+    check("Provider A" in str(mapping) and "Provider B" not in str(mapping), "project-scoped mapping")
+    rpc.panel("codex")
+    rpc.panel("default")
+    rpc.panel("home")
+    mapping = rpc.panel("workspace.route", exchange=[dict(id=1, codex=dict(id=73, name="Provider B"))])
+    check("未映射" in str(mapping), "do not reuse stale provider mapping")
+    print("Project sync, same-directory isolation and provider change OK")
+    exercise_resume(core, rpc, cwd.parent, path)
+    rpc.panel("home")
     rpc.panel("status")
     rpc.panel("logout")
     check(not (cwd / "connection.dpapi").exists(), "local logout")
@@ -450,6 +526,8 @@ def main():
         job = Job()
         try:
             env = isolated_env(root)
+            if args.plugin:
+                stub_codex(root, env)
             core = Core(root, args.server.resolve(strict=True), env, job)
             if args.plugin:
                 storage = root / "plugin"
