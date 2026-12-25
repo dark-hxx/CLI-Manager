@@ -8,6 +8,7 @@ mod local_plugins;
 pub(crate) mod native;
 mod palettes;
 mod sidebar;
+use sidebar::CompositionFocus;
 pub(crate) use sidebar::SideView;
 mod status_bar;
 pub(crate) mod statusline;

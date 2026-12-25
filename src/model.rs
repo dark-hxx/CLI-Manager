@@ -260,7 +260,6 @@ pub(crate) struct PanelWidths {
     pub git: u16,
     pub stats: u16,
     pub resources: u16,
-    pub timeline: u16,
     pub providers: u16,
 }
 
@@ -271,7 +270,6 @@ impl Default for PanelWidths {
             git: 196,
             stats: 203,
             resources: 300,
-            timeline: 300,
             providers: 320,
         }
     }
@@ -291,7 +289,6 @@ impl PanelWidths {
             Panel::Stats => match view {
                 SideView::Stats => &mut self.stats,
                 SideView::Resources => &mut self.resources,
-                SideView::Timeline => &mut self.timeline,
             },
         }
     }

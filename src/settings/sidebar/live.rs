@@ -236,6 +236,13 @@ impl Workspace {
                 context.map_or_else(|| "—".into(), |(f, _)| format!("{:.1}%", 100. * f)),
                 context.map_or(p.muted, |(_, color)| color),
             ),
+            8 => (
+                "Layers",
+                p.blue,
+                self.composition_total()
+                    .map_or_else(|| "—".into(), compact_tokens),
+                p.blue,
+            ),
             _ => (
                 "StatTools",
                 p.blue,
@@ -404,6 +411,7 @@ impl Workspace {
                     )
                 }))
             }
+            8 => self.composition_card(body, p, cx),
             _ => {
                 let mut tools: Vec<_> = report.into_iter().flat_map(|r| r.tools.iter()).collect();
                 tools.sort_by_key(|(_, n)| std::cmp::Reverse(**n));
@@ -549,21 +557,21 @@ impl Workspace {
     }
 }
 
-fn yellow(theme: Theme) -> u32 {
+pub(super) fn yellow(theme: Theme) -> u32 {
     if theme.light_surface() {
         0x915b00
     } else {
         0xe7c54e
     }
 }
-fn magenta(theme: Theme) -> u32 {
+pub(super) fn magenta(theme: Theme) -> u32 {
     if theme.light_surface() {
         0x984581
     } else {
         0xcb80bb
     }
 }
-fn track(p: Theme) -> Div {
+pub(super) fn track(p: Theme) -> Div {
     row()
         .h(px(6.))
         .flex_none()

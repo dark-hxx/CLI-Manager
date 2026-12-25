@@ -66,7 +66,7 @@ impl Workspace {
         p
     }
     fn stats_card(&self, group: Group, id: usize, p: Theme, cx: &Context<Self>) -> Div {
-        if group == Group::Stats && id < 6 {
+        if group == Group::Stats && (id < 6 || id == 8) {
             return self.live_card(id, p, cx);
         }
         let title = self.side_title(group, id);
@@ -247,7 +247,6 @@ impl Workspace {
         match self.preferences.side_view {
             SideView::Stats => self.t("实时统计", "Live stats"),
             SideView::Resources => self.t("系统资源监控", "System resources"),
-            SideView::Timeline => self.t("时间轴", "Timeline"),
         }
     }
     pub(crate) fn cpu_cat(&self, p: Theme) -> gpui::Stateful<Div> {
@@ -286,12 +285,7 @@ impl Workspace {
             p.red = 0xf46668;
             p.blue = 0x619afa;
         }
-        col()
-            .flex_1()
-            .min_h_0()
-            .when(view != SideView::Timeline, |body| {
-                self.with_metrics_header(body, p, cx)
-            })
+        self.with_metrics_header(col().flex_1().min_h_0(), p, cx)
             .child(
                 col()
                     .id(("stats-scroll", view as usize))
@@ -301,25 +295,6 @@ impl Workspace {
                     .p(px(8.))
                     .when(view == SideView::Stats, |el| el.pr(px(20.)))
                     .gap(px(8.))
-                    .when(view == SideView::Timeline, |e| {
-                        e.child(text(
-                            self.t(
-                                "时间轴 · 本次运行的 Hook 事件",
-                                "Timeline · Hook events this run",
-                            ),
-                            14.,
-                            p.text,
-                        ))
-                        .when(self.preferences.events.is_empty(), |e| {
-                            e.child(text(self.t("暂无事件", "No events"), 13., p.muted))
-                        })
-                        .children(
-                            self.preferences
-                                .events
-                                .iter()
-                                .map(|v| text(self.event_label(v), 12., p.sub)),
-                        )
-                    })
                     .children(
                         groups
                             .into_iter()

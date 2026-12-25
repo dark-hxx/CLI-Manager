@@ -3,6 +3,7 @@ mod adapters;
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) use adapters::codex_goal_row;
 mod cache;
+pub(crate) mod context_composition;
 pub(crate) mod naming;
 mod parse;
 pub(crate) use parse::assistant_answers;

@@ -570,9 +570,7 @@ impl Workspace {
             .bg(rgb(p.bg));
         // 独立面板自带标题栏时仅在合并模式保留切换入口。
         let files_header = panel == Panel::Files && self.project_id().is_some();
-        let stats_header =
-            panel == Panel::Stats && self.preferences.side_view != SideView::Timeline;
-        if !self.prefs.appearance.sidebar.merged && (files_header || stats_header) {
+        if !self.prefs.appearance.sidebar.merged && (files_header || panel == Panel::Stats) {
             return dock.child(body);
         }
         dock.child(
@@ -645,7 +643,7 @@ impl Workspace {
                 )
                 .on_click(cx.listener(move |ui, _, _, cx| ui.show_side_view(view, cx)))
         };
-        let parked = !sidebar.extra[2] && self.tabs.iter().any(|tab| tab.parked);
+        let parked = !sidebar.extra[1] && self.tabs.iter().any(|tab| tab.parked);
         let tasks = || {
             let count = self.background_tasks().count();
             action("rail-tasks", symbols::LAYERS)
@@ -746,14 +744,6 @@ impl Workspace {
                                 cx.listener(|ui, _, _, cx| ui.open_sessions(ui.project_id(), cx)),
                             ),
                     )
-                })
-                .when(sidebar.extra[0], |e| {
-                    e.child(extra(
-                        SideView::Timeline,
-                        "rail-timeline",
-                        symbols::REPLAY,
-                        self.t("时间轴", "Timeline"),
-                    ))
                 })
                 .when(hidden, |el| {
                     el.child(

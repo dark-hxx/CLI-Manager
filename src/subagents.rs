@@ -3,6 +3,7 @@ pub(crate) mod bridge;
 mod conversation;
 mod discovery;
 mod estimate;
+pub(crate) use estimate::CompositionState;
 mod hooks;
 mod lifecycle;
 pub(crate) use hooks::legacy as hook_compat;
@@ -45,6 +46,7 @@ pub(crate) struct Agents {
     reader: Option<u64>,
     pub(crate) reading: bool,
     estimate: Option<estimate::Estimate>,
+    breakdown: Option<estimate::Breakdown>,
     refresh: Option<async_channel::Sender<()>>,
 }
 
@@ -371,6 +373,7 @@ impl Agents {
         self.reader = None;
         self.reading = false;
         self.estimate = None;
+        self.breakdown = None;
     }
 
     pub(crate) fn close(&mut self, id: u64) {

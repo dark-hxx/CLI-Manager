@@ -1,16 +1,52 @@
 //! 只跟随已经定位的主转录，不为估算另扫目录、不根据工作目录推断会话。
 use super::{Pane, Source, Workspace, discovery};
-use crate::{session_history, session_history::DailyReport as History};
-use gpui::{Context, Window};
+use crate::{
+    model::Tool,
+    session_history,
+    session_history::{
+        DailyReport as History,
+        context_composition::{Composition, CompositionLog},
+    },
+};
+use gpui::{AsyncWindowContext, Context, WeakEntity, Window};
 use std::{
     io,
-    sync::{Arc, Weak},
+    sync::{Arc, Mutex, Weak},
     time::Duration,
 };
 
 pub(super) struct Estimate {
     owner: Weak<()>,
     usage: Arc<session_history::LinkedSample>,
+}
+
+/// 上下文构成与用量统计各自解析：任一失败都不影响另一项。
+pub(super) struct Breakdown {
+    owner: Weak<()>,
+    log: Arc<Mutex<CompositionLog>>,
+    result: Result<Option<Arc<Composition>>, ()>,
+}
+
+pub(crate) enum CompositionState<'a> {
+    Ready(&'a Composition),
+    Loading,
+    Failed,
+    /// 尚未关联会话，或会话还没有产生请求用量。
+    Waiting,
+    Unsupported,
+}
+
+fn compose(
+    source: &Source,
+    log: &Mutex<CompositionLog>,
+    current: impl Fn() -> bool,
+) -> io::Result<Option<Arc<Composition>>> {
+    if !current() || !session_history::valid_id(&source.parent) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut file = discovery::verified_parent(source)?;
+    let mut log = log.lock().unwrap_or_else(|error| error.into_inner());
+    log.read(&mut file, &current)
 }
 
 fn sample(
@@ -32,11 +68,48 @@ impl Workspace {
         }
     }
 
-    fn estimate_pane(&self) -> Option<&Pane> {
-        let usage_card = self.page == crate::workspace::Page::Desk
+    fn live_stats_visible(&self) -> bool {
+        self.page == crate::workspace::Page::Desk
             && self.is_stats_open()
             && self.preferences.side_view == crate::settings::SideView::Stats
-            && self.prefs.appearance.sidebar.shows_usage();
+    }
+
+    // 只在卡片可见时解析，底栏单独启用估算不读取构成。
+    fn composition_pane(&self) -> Option<&Pane> {
+        (self.live_stats_visible() && self.prefs.appearance.sidebar.shows_composition())
+            .then(|| self.estimate_pane())?
+    }
+
+    pub(crate) fn linked_composition(&self) -> CompositionState<'_> {
+        let Some(pane) = self.composition_pane() else {
+            let tool = self
+                .active()
+                .and_then(|id| self.tab(id))
+                .map(|tab| tab.tool);
+            return match tool {
+                Some(tool) if !tool.is_shell() && !matches!(tool, Tool::Claude | Tool::Codex) => {
+                    CompositionState::Unsupported
+                }
+                _ => CompositionState::Waiting,
+            };
+        };
+        match self
+            .agents
+            .breakdown
+            .as_ref()
+            .filter(|last| last.owner.as_ptr() == Arc::as_ptr(&pane.lifetime))
+        {
+            None => CompositionState::Loading,
+            Some(last) => match &last.result {
+                Ok(Some(data)) => CompositionState::Ready(data),
+                Ok(None) => CompositionState::Waiting,
+                Err(()) => CompositionState::Failed,
+            },
+        }
+    }
+
+    fn estimate_pane(&self) -> Option<&Pane> {
+        let usage_card = self.live_stats_visible() && self.prefs.appearance.sidebar.shows_usage();
         if !(self.prefs.appearance.info_enabled || usage_card)
             || (self.active().is_none() && !self.agents.reading)
         {
@@ -89,6 +162,9 @@ impl Workspace {
                     break;
                 };
                 let Some((owner, source, cached)) = job else {
+                    if !Self::refresh_composition(&view, cx).await {
+                        break;
+                    }
                     continue;
                 };
                 let key = owner.clone();
@@ -128,12 +204,64 @@ impl Workspace {
                         cx.notify();
                     })
                     .is_err()
+                    || !Self::refresh_composition(&view, cx).await
                 {
                     break;
                 }
             }
         })
         .detach();
+    }
+
+    // 返回 false 表示窗口已关闭。
+    async fn refresh_composition(view: &WeakEntity<Self>, cx: &mut AsyncWindowContext) -> bool {
+        let Ok(job) = view.update_in(cx, |ui, window, _| {
+            let Some(pane) = ui.composition_pane().filter(|_| window.is_visible()) else {
+                ui.agents.breakdown = None;
+                return None;
+            };
+            let owner = Arc::downgrade(&pane.lifetime);
+            let log = match &ui.agents.breakdown {
+                Some(last) if last.owner.ptr_eq(&owner) => last.log.clone(),
+                _ => Arc::new(Mutex::new(CompositionLog::new(pane.source.tool)?)),
+            };
+            Some((owner, pane.source.clone(), log))
+        }) else {
+            return false;
+        };
+        let Some((owner, source, log)) = job else {
+            return true;
+        };
+        let (key, state) = (owner.clone(), log.clone());
+        let result = cx
+            .background_executor()
+            .spawn(async move { compose(&source, &state, || key.strong_count() > 0) })
+            .await
+            .map_err(|_| ());
+        view.update_in(cx, |ui, window, cx| {
+            // 等待期间可能切换或重新关联会话，旧结果不得写到新会话。
+            if !window.is_visible()
+                || ui
+                    .composition_pane()
+                    .is_none_or(|pane| owner.as_ptr() != Arc::as_ptr(&pane.lifetime))
+            {
+                ui.agents.breakdown = None;
+                return;
+            }
+            let same = ui.agents.breakdown.as_ref().is_some_and(|last| {
+                last.owner.ptr_eq(&owner)
+                    && match (&last.result, &result) {
+                        (Ok(Some(old)), Ok(Some(new))) => Arc::ptr_eq(old, new),
+                        (Ok(None), Ok(None)) | (Err(()), Err(())) => true,
+                        _ => false,
+                    }
+            });
+            if !same {
+                ui.agents.breakdown = Some(Breakdown { owner, log, result });
+                cx.notify();
+            }
+        })
+        .is_ok()
     }
 }
 

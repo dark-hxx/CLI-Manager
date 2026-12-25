@@ -51,6 +51,7 @@ pub struct Preferences {
     pub(crate) app_memory: super::app_memory::AppMemory,
     pub(super) top_processes: Vec<TopProcess>,
     pub(crate) side_view: super::SideView,
+    pub(super) composition: super::CompositionFocus,
     pub(super) daily: Option<super::status_bar::Daily>,
     pub(super) events: Vec<Notice>,
 }

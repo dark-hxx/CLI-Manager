@@ -1,5 +1,11 @@
 # 1.5.4 · 2026-12-17 · GPUI 开发版 S6
 
+## 取消时间轴、上下文构成、滚动条显隐与项目多开 · 2026-12-25
+
+- Windows x64：开发构建通过；严格 Clippy 仅剩已放行的 `manual-checked-ops`。测试 638 通过、2 失败、9 忽略。`conpty_forwards_each_target_as_one_argument_to_local_test_shims` 改动前已失败；`running_pty_keeps_snapshot_readable_until_exit` 为原有竞态，交替单独运行时改动前 4 次失败 2 次，改动后 4 次失败 1 次。
+- 隔离数据目录启动调试版并截图核对：带旧时间轴字段的配置正常读取，时间轴入口消失；项目列表与终端滚动条静止时隐藏、滚动时出现、停止后消失；连点三次播放按钮打开三个同项目标签；“上下文构成”默认位于“模型与上下文”之后。鼠标与键盘由窗口消息模拟。
+- “上下文构成”的解析只有单元测试，界面只核对了空状态，未用真实 Codex、Claude 会话核对数据、悬停和展开。置顶区滚动条、折叠侧栏弹出层、浅色主题与 macOS 未验证。
+
 ## 底栏应用内存对齐原版 · 2026-12-25
 
 - Windows x64：严格 Clippy（放行 `manual-checked-ops`）和开发构建通过；测试 626 通过、0 失败、9 忽略，另跳过改动前已失败的 `conpty_forwards_each_target_as_one_argument_to_local_test_shims`。
