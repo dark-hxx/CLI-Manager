@@ -24,6 +24,7 @@ mod sources;
 mod tests;
 mod transcript;
 mod view;
+mod wsl_sources;
 
 // 仅启用具备受保护归档和无覆盖还原实现的平台。
 pub(crate) const ARCHIVE_AVAILABLE: bool = cfg!(any(windows, target_os = "macos"));
@@ -89,6 +90,7 @@ pub struct Sessions {
     progress: Option<(usize, usize)>,
     transcript: transcript::Transcript,
     sources: sources::Draft,
+    wsl: wsl_sources::State,
     recovery: recovery::State,
     field: Option<Field>,
     global: Line,
@@ -185,6 +187,7 @@ impl Workspace {
 
     pub fn open_sessions(&mut self, project: Option<u64>, cx: &mut Context<Self>) {
         self.prefs.session_sources.adopt_defaults();
+        self.adopt_wsl_history(cx);
         self.navigate(Page::Sessions, cx);
         self.sessions.project = project;
         self.sessions.scoped = project.is_some();

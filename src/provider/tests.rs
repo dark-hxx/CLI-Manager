@@ -1315,6 +1315,7 @@ fn codex_rechecks_changed_hooks_but_not_saved_decisions() -> anyhow::Result<()> 
         .unwrap();
     let launch = |review: bool| -> anyhow::Result<_> {
         let runtime = Runtime {
+            wsl: false,
             cmd_init: false,
             home: Some(temp.path().to_owned()),
             lang: Language::English,
@@ -1392,6 +1393,7 @@ fn codex_reads_long_profile_through_conpty() -> anyhow::Result<()> {
     let saved = Settings::load(&file)?;
     let plan = LaunchProvider::capture(&saved.providers[0], &saved);
     let runtime = Runtime {
+        wsl: false,
         cmd_init: false,
         home: Some(dir.path().to_owned()),
         lang: Language::English,

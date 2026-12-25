@@ -80,21 +80,7 @@ impl<'de> Deserialize<'de> for Fields<'de> {
 }
 
 // UNC 输入只用于标识发行版和核对 Home，绝不经 SMB 访问。
-fn wsl_dir(dir: &Path) -> Option<(&str, String)> {
-    if !cfg!(windows) {
-        return None;
-    }
-    let input = dir.to_str()?.strip_prefix(r"\\")?;
-    let (host, tail) = input.split_once('\\')?;
-    if !host.eq_ignore_ascii_case("wsl$") && !host.eq_ignore_ascii_case("wsl.localhost") {
-        return None;
-    }
-    let (distro, path) = tail.split_once('\\')?;
-    Some((
-        distro,
-        format!("/{}", path.trim_end_matches('\\').replace('\\', "/")),
-    ))
-}
+use crate::wsl::unc as wsl_dir;
 pub(super) fn allowed_dir(dir: &Path) -> bool {
     local_path(dir) || wsl_dir(dir).is_some()
 }
@@ -106,7 +92,7 @@ impl Target {
     fn new(tool: Tool, dir: &Path) -> Result<Self, Issue> {
         let exe = std::env::current_exe()?;
         if let Some((distro, path)) = wsl_dir(dir) {
-            let home = wsl::home(distro).ok_or(Issue::Io)?;
+            let home = wsl::home(&distro).ok_or(Issue::Io)?;
             let folder = if tool == Tool::Codex {
                 ".codex"
             } else {
@@ -116,7 +102,7 @@ impl Target {
                 return Err(Issue::Unsafe);
             }
             return Ok(Self {
-                wsl: Some((distro.to_owned(), path)),
+                wsl: Some((distro, path)),
                 exe,
             });
         }
@@ -930,6 +916,7 @@ mod tests {
             .unwrap();
         let provider = LaunchProvider::capture(&prefs.providers[0], &prefs);
         let runtime = Runtime {
+            wsl: false,
             cmd_init: false,
             home: Some(temp.path().to_owned()),
             lang: Language::English,

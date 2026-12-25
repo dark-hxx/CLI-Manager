@@ -230,6 +230,7 @@ pub(crate) fn prepare(
     args: &[String],
     target: &mut Option<String>,
     snapshot: &mut Option<NamedTempFile>,
+    wsl: bool,
 ) -> Result<()> {
     ensure!(decode(encoded).is_some(), "Invalid Claude layout");
     ensure!(
@@ -245,10 +246,13 @@ pub(crate) fn prepare(
         crate::terminal::safe_argument(path) && !path.contains(['$', '`']) && exe.is_absolute(),
         "Unsupported Claude status line executable path"
     );
-    let command = format!(
-        "\"{}\" --claude-statusline {encoded}",
+    // 发行版内的 Claude 经 interop 调用同一个 Windows 程序。
+    let program = if wsl {
+        crate::wsl::drive_to_linux(&exe).context("Invalid executable path")?
+    } else {
         path.replace('\\', "/")
-    );
+    };
+    let command = format!("\"{program}\" --claude-statusline {encoded}");
     // Only merge FarDock's own disposable settings file, never a user-supplied path.
     let mut config = if let Some(temp) = snapshot {
         temp.rewind()?;
@@ -479,13 +483,31 @@ mod tests {
         a.claude_status.enabled = true;
         let code = a.claude_status_line().unwrap();
         assert!(decode("00 &").is_none());
-        assert!(prepare(&code, &["--settings=my.json".into()], &mut None, &mut None).is_err());
-        assert!(prepare(&code, &[], &mut Some("external.json".into()), &mut None).is_err());
+        assert!(
+            prepare(
+                &code,
+                &["--settings=my.json".into()],
+                &mut None,
+                &mut None,
+                false
+            )
+            .is_err()
+        );
+        assert!(
+            prepare(
+                &code,
+                &[],
+                &mut Some("external.json".into()),
+                &mut None,
+                false
+            )
+            .is_err()
+        );
         let mut tmp = NamedTempFile::new()?;
         tmp.write_all(br#"{"model":"opus"}"#)?;
         let mut file = Some(tmp);
         let mut path = Some("managed.json".into());
-        prepare(&code, &[], &mut path, &mut file)?;
+        prepare(&code, &[], &mut path, &mut file, false)?;
         let data: Value = serde_json::from_slice(&std::fs::read(path.as_ref().unwrap())?)?;
         assert_eq!(data["model"], "opus");
         assert!(

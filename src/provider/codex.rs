@@ -236,31 +236,39 @@ pub(super) fn check_native(
             #[cfg(not(target_os = "macos"))]
             anyhow::bail!(unreadable);
         };
-        let bytes = zeroize::Zeroizing::new(bytes);
-        let config: toml::Table = toml::from_slice(&bytes).ok().context(unreadable)?;
-        let Some(table) = config
-            .get("model_providers")
-            .and_then(|v| v.get(id))
-            .and_then(|v| v.as_table())
-        else {
-            continue;
-        };
-        let conflict = [
-            "auth",
-            "aws",
-            "experimental_bearer_token",
-            "env_http_headers",
-            "http_headers",
-            "query_params",
-        ]
-        .iter()
-        .filter_map(|field| table.get(*field))
-        .any(|value| !value.as_table().is_some_and(|t| t.is_empty()));
-        ensure!(!conflict,
-            lang.t(
-                "Codex 同名配置另有认证、请求头或查询参数，请使用原 CLI 配置或独立的 CLI Home",
-                "Conflicting Codex auth, headers or query parameters. Use the original CLI settings or a separate CLI Home.",
-            ));
+        check_document(id, bytes, lang)?;
     }
+    Ok(())
+}
+
+pub(super) fn check_document(id: &str, bytes: Vec<u8>, lang: Language) -> Result<()> {
+    let bytes = zeroize::Zeroizing::new(bytes);
+    let config: toml::Table = toml::from_slice(&bytes).ok().context(lang.t(
+        "无法安全检查 Codex 配置，请检查 CLI Home 和项目的 config.toml",
+        "Cannot check Codex settings. Check CLI Home and the project config.toml.",
+    ))?;
+    let Some(table) = config
+        .get("model_providers")
+        .and_then(|v| v.get(id))
+        .and_then(|v| v.as_table())
+    else {
+        return Ok(());
+    };
+    let conflict = [
+        "auth",
+        "aws",
+        "experimental_bearer_token",
+        "env_http_headers",
+        "http_headers",
+        "query_params",
+    ]
+    .iter()
+    .filter_map(|field| table.get(*field))
+    .any(|value| !value.as_table().is_some_and(|t| t.is_empty()));
+    ensure!(!conflict,
+        lang.t(
+            "Codex 同名配置另有认证、请求头或查询参数，请使用原 CLI 配置或独立的 CLI Home",
+            "Conflicting Codex auth, headers or query parameters. Use the original CLI settings or a separate CLI Home.",
+        ));
     Ok(())
 }

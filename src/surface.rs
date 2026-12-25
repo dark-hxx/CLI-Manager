@@ -657,7 +657,16 @@ impl Workspace {
                                     let hit =
                                         window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal);
                                     let pos = window.mouse_position();
-                                    (hit, links::highlight(&term, &geo, pos, &session.cwd))
+                                    (
+                                        hit,
+                                        links::highlight(
+                                            &term,
+                                            &geo,
+                                            pos,
+                                            &session.cwd,
+                                            session.wsl.as_ref(),
+                                        ),
+                                    )
                                 });
                             drop(term);
                             if active {

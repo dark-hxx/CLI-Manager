@@ -8,7 +8,9 @@ enum Place {
 }
 
 fn place(path: &Path, project: Option<(u64, PathBuf)>) -> Option<Place> {
-    if crate::local_fs::local_drive_metadata(path)?.is_dir() {
+    let meta =
+        crate::local_fs::local_drive_metadata(path).or_else(|| crate::wsl::metadata(path))?;
+    if meta.is_dir() {
         return Some(Place::Folder);
     }
     // 用磁盘上的真实大小写定位，避免同一文件打开两个标签。

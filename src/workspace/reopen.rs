@@ -94,7 +94,12 @@ impl SavedTab {
             && self.signature == signature(prefs, project, tool)
             && self.source.as_ref().is_none_or(|source| {
                 source.tool == tool
-                    && prefs.session_sources.get(tool) == Some(source.root.as_path())
+                    && prefs
+                        .session_sources
+                        .root_in(tool, crate::wsl::place(project, prefs.shell).as_ref())
+                        .is_some_and(|root| {
+                            crate::session_history::same_directory(&root, &source.root)
+                        })
                     && crate::session_history::same_directory(&project.path, &source.cwd)
             })
     }

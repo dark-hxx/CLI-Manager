@@ -40,6 +40,22 @@ pub struct Sources {
     codex_explicit: bool,
     #[serde(skip_serializing_if = "is_false")]
     claude_explicit: bool,
+    // 发行版用户主目录的 UNC 路径，每个发行版一项。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    wsl: Vec<PathBuf>,
+    // 用户移除过的发行版不再自动加入。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    wsl_removed: Vec<String>,
+}
+
+/// 一个工具的一处历史目录。`native` 表示它就是 CLI 在该环境中实际使用的目录。
+pub(super) struct Root {
+    pub path: PathBuf,
+    pub native: bool,
+}
+
+fn same_distro(home: &Path, name: &str) -> bool {
+    crate::wsl::unc(home).is_some_and(|(distro, _)| distro.eq_ignore_ascii_case(name))
 }
 
 fn is_false(value: &bool) -> bool {
@@ -62,6 +78,82 @@ impl Sources {
                         .home(tool)
                         .is_none_or(crate::model::cli_home::valid_parent)
             })
+            // 其他平台没有 WSL，保留随配置带来的条目但不使用。
+            && (!cfg!(windows)
+                || self.wsl.iter().all(|home| {
+                    crate::wsl::unc(home).is_some()
+                        && crate::model::cli_home::valid_parent(home)
+                }))
+    }
+    pub(super) fn wsl_homes(&self) -> &[PathBuf] {
+        if cfg!(windows) { &self.wsl } else { &[] }
+    }
+    pub(super) fn wsl_decided(&self, distro: &str) -> bool {
+        self.wsl.iter().any(|home| same_distro(home, distro))
+            || self
+                .wsl_removed
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(distro))
+    }
+    pub(super) fn add_wsl(&mut self, home: PathBuf) -> bool {
+        let Some((distro, _)) = crate::wsl::unc(&home) else {
+            return false;
+        };
+        if !crate::model::cli_home::valid_parent(&home) {
+            return false;
+        }
+        self.wsl.retain(|old| !same_distro(old, &distro));
+        self.wsl_removed
+            .retain(|name| !name.eq_ignore_ascii_case(&distro));
+        self.wsl.push(home);
+        true
+    }
+    pub(super) fn remove_wsl(&mut self, distro: &str) {
+        self.wsl.retain(|home| !same_distro(home, distro));
+        if !self.wsl_decided(distro) {
+            self.wsl_removed.push(distro.to_owned());
+        }
+    }
+    // 为此工具指定了同一发行版内的 CLI Home 时，读取那里的记录。
+    fn wsl_home(&self, tool: Tool, home: &Path) -> PathBuf {
+        let distro = crate::wsl::unc(home).map(|(distro, _)| distro);
+        self.home(tool)
+            .filter(|own| distro.is_some_and(|name| same_distro(own, &name)))
+            .unwrap_or(home)
+            .to_owned()
+    }
+    pub(super) fn roots(&self, tool: Tool) -> Vec<Root> {
+        let mut roots = Vec::new();
+        if let Some(path) = self.get(tool) {
+            roots.push(Root {
+                path: path.to_owned(),
+                native: super::native_source(tool, path, self.home(tool)),
+            });
+        }
+        for home in self.wsl_homes() {
+            let home = self.wsl_home(tool, home);
+            if let Some(path) = crate::model::cli_home::history_dir(tool, Some(&home)) {
+                roots.push(Root {
+                    path,
+                    native: self.home(tool).is_none_or(|own| same_directory(own, &home)),
+                });
+            }
+        }
+        roots
+    }
+    /// CLI 在给定环境中运行时使用的历史目录；尚未加入或配置冲突时返回 None。
+    pub(crate) fn root_in(&self, tool: Tool, place: Option<&crate::wsl::Place>) -> Option<PathBuf> {
+        let Some(place) = place else {
+            return self.get(tool).map(Path::to_owned);
+        };
+        let distro = place.distro.as_deref()?;
+        self.roots(tool)
+            .into_iter()
+            .find(|root| root.native && same_distro(&root.path, distro))
+            .map(|root| root.path)
+    }
+    pub(crate) fn has(&self, tool: Tool) -> bool {
+        self.get(tool).is_some() || TOOLS.contains(&tool) && !self.wsl_homes().is_empty()
     }
     pub(crate) fn home(&self, tool: Tool) -> Option<&Path> {
         match tool {
@@ -158,7 +250,10 @@ impl Sources {
         true
     }
     pub(crate) fn empty(&self) -> bool {
-        self.codex.is_none() && self.claude.is_none() && !self.extra.values().any(|v| v.enabled)
+        self.codex.is_none()
+            && self.claude.is_none()
+            && self.wsl_homes().is_empty()
+            && !self.extra.values().any(|v| v.enabled)
     }
 }
 
@@ -251,7 +346,30 @@ pub(super) fn directory(path: &Path) -> bool {
     local(path) && local_metadata(path).is_some_and(|m| m.is_dir())
 }
 
+fn collect_wsl(root: &Path, stats: &mut Stats) -> Vec<Candidate> {
+    let Ok((found, partial)) = crate::wsl::find_records(root, 5) else {
+        stats.unavailable = true;
+        return Vec::new();
+    };
+    stats.limited |= partial || found.len() > MAX_VISITS;
+    let ignored = ["history.jsonl", "session_index.jsonl"].map(|name| root.join(name));
+    found
+        .into_iter()
+        .filter(|item| !ignored.contains(&item.path))
+        .take(MAX_VISITS)
+        .map(|item| Candidate {
+            path: item.path,
+            file_id: None,
+            modified: item.modified,
+            size: item.size,
+        })
+        .collect()
+}
+
 fn collect(root: &Path, stats: &mut Stats, current: &impl Fn() -> bool) -> Vec<Candidate> {
+    if crate::wsl::unc(root).is_some() {
+        return collect_wsl(root, stats);
+    }
     let mut stack = vec![(root.to_owned(), 0)];
     let mut found = Vec::new();
     let mut visited = 0;
@@ -342,8 +460,8 @@ pub(super) fn price_files(
     let mut files = Vec::new();
     let mut stats = Stats::default();
     for tool in TOOLS {
-        if let Some(root) = sources.get(tool) {
-            let found = collect(root, &mut stats, current);
+        for root in sources.roots(tool) {
+            let found = collect(&root.path, &mut stats, current);
             if !current() {
                 return (Vec::new(), true);
             }
@@ -400,13 +518,14 @@ impl Candidate {
             &bytes
         };
         let mut data = parse::parse(tool, slice, current);
+        data.cwd = data.cwd.map(|dir| crate::wsl::record_dir(&self.path, dir));
         data.limited |= self.size > HEAD;
         Ok(data)
     }
 
     pub(super) fn open(&self) -> io::Result<File> {
         let path = &self.path;
-        if !local(path) {
+        if !local(path) && crate::wsl::unc(path).is_none() {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         let file = open_regular(path)?;
@@ -416,11 +535,15 @@ impl Candidate {
 
     fn verify(&self, file: &File) -> io::Result<()> {
         let meta = file.metadata()?;
-        if !meta.is_file()
-            || is_link(&meta)
-            || meta.len() != self.size
-            || meta.modified().unwrap_or(SystemTime::UNIX_EPOCH) != self.modified
-        {
+        let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        // 发行版报告的时间经 9P 后可能丢失秒以下的精度。
+        let same_time = modified == self.modified
+            || crate::wsl::unc(&self.path).is_some()
+                && modified
+                    .duration_since(self.modified)
+                    .unwrap_or_else(|err| err.duration())
+                    < std::time::Duration::from_secs(1);
+        if !meta.is_file() || is_link(&meta) || meta.len() != self.size || !same_time {
             return Err(io::ErrorKind::InvalidData.into());
         }
         if let Some(expected) = self.file_id
@@ -437,7 +560,8 @@ pub(super) use crate::platform::files::open_regular;
 
 #[cfg(not(target_os = "macos"))]
 pub(super) fn open_regular(path: &Path) -> io::Result<File> {
-    if !path.parent().is_some_and(directory) {
+    let wsl = crate::wsl::unc(path).is_some();
+    if !wsl && !path.parent().is_some_and(directory) {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     let meta = fs::symlink_metadata(path)?;
@@ -511,6 +635,12 @@ pub(crate) use crate::platform::paths::same_path as same_directory;
 pub(crate) fn same_directory(cwd: &Path, project: &Path) -> bool {
     if !cfg!(windows) || cwd == project {
         return cwd == project;
+    }
+    // 发行版名称不分大小写，其中的路径区分大小写。
+    match (crate::wsl::unc(cwd), crate::wsl::unc(project)) {
+        (Some(a), Some(b)) => return a.0.eq_ignore_ascii_case(&b.0) && a.1 == b.1,
+        (None, None) => {}
+        _ => return false,
     }
     fn plain(path: &Path) -> &Path {
         path.to_str()

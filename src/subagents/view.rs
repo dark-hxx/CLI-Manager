@@ -90,9 +90,7 @@ impl Workspace {
                 self.t("显示子代理", "Show subagents")
             });
         }
-        (tab.live()
-            && (matches!(tab.tool, Tool::Codex | Tool::Claude)
-                || (tab.tool.is_shell() && tab.tool != Tool::Wsl)))
+        (tab.live() && (matches!(tab.tool, Tool::Codex | Tool::Claude) || tab.tool.is_shell()))
             .then(|| self.t("子代理 · 关联主会话", "Link subagent session"))
     }
 

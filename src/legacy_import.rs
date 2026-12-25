@@ -80,6 +80,8 @@ pub(crate) struct Summary {
     pub appearance_imported: bool,
     pub skipped_ssh: usize,
     pub skipped_invalid: usize,
+    /// 无法确定所属发行版的 WSL 项目。
+    pub skipped_wsl: usize,
     pub skipped_settings: usize,
     pub skipped_templates: usize,
     pub limited: bool,
@@ -87,7 +89,11 @@ pub(crate) struct Summary {
 
 impl Summary {
     pub(crate) fn skipped_total(&self) -> usize {
-        self.skipped_ssh + self.skipped_invalid + self.skipped_settings + self.skipped_templates
+        self.skipped_ssh
+            + self.skipped_wsl
+            + self.skipped_invalid
+            + self.skipped_settings
+            + self.skipped_templates
     }
 }
 
@@ -662,8 +668,17 @@ fn parse_plan(
         let group_id = nonempty(&row[4]);
         let group_name = nonempty(&row[5]);
         let path = effective_project_path(row, &raw_groups, group_id, group_name);
-        let Some(path) = path.and_then(|path| normalize_project_path(&path)) else {
-            skipped.skipped_invalid += 1;
+        let linux = path.as_deref().and_then(linux_path);
+        let resolved = match &linux {
+            Some(path) => wsl_project_path(path, crate::wsl::default_distro),
+            None => path.and_then(|path| normalize_project_path(&path)),
+        };
+        let Some(path) = resolved else {
+            if linux.is_some() {
+                skipped.skipped_wsl += 1;
+            } else {
+                skipped.skipped_invalid += 1;
+            }
             continue;
         };
         let folder = if let Some(id) = group_id.filter(|id| valid_group_ids.contains(*id)) {
@@ -1073,10 +1088,28 @@ fn nonempty(raw: &str) -> Option<&str> {
     (!value.is_empty()).then_some(value)
 }
 
+/// 旧版允许把发行版内的目录直接写成 Linux 路径。
+fn linux_path(raw: &str) -> Option<String> {
+    let raw = raw.trim().trim_matches('"');
+    (cfg!(windows) && raw.starts_with('/') && !raw.starts_with("//")).then(|| raw.to_owned())
+}
+
+/// 旧版在默认发行版中打开 Linux 路径。这里写明发行版，以后更改默认值也不会换环境。
+fn wsl_project_path(raw: &str, distro: impl FnOnce() -> Option<String>) -> Option<PathBuf> {
+    match crate::wsl::linux_to_drive(raw) {
+        Some(path) => normalize_project_path(path.to_str()?),
+        None => crate::wsl::to_unc(&distro()?, raw),
+    }
+}
+
 fn normalize_project_path(raw: &str) -> Option<PathBuf> {
     let raw = raw.trim().trim_matches('"');
     if raw.is_empty() || raw.len() > 4096 {
         return None;
+    }
+    // 不为预览逐个启动发行版；目录在打开终端时于发行版内核对，失败会说明原因。
+    if let Some((distro, dir)) = crate::wsl::unc(Path::new(raw)) {
+        return crate::wsl::to_unc(&distro, &dir);
     }
     let path = strip_windows_verbatim(PathBuf::from(raw))?;
     if !local_path(&path) {
@@ -1354,6 +1387,33 @@ mod tests {
             default_directory_for_home(Path::new("/home/test")),
             Path::new("/home/test/.cli-manager")
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wsl_projects_keep_their_distribution() {
+        let inside = r"\\wsl.localhost\Debian\srv\app";
+        for raw in [
+            inside,
+            r"\\wsl$\Debian\srv\app",
+            r"\\?\UNC\wsl$\Debian\srv\app\",
+        ] {
+            assert_eq!(normalize_project_path(raw), Some(inside.into()), "{raw}");
+        }
+        assert_eq!(normalize_project_path(r"\\server\share\app"), None);
+        let raw = linux_path(" \"/srv/app\" ").unwrap();
+        assert_eq!(
+            wsl_project_path(&raw, || Some("Debian".into())),
+            Some(inside.into())
+        );
+        assert_eq!(wsl_project_path(&raw, || None), None);
+        assert!(linux_path("//server/share").is_none() && linux_path(r"D:\a").is_none());
+        // 盘符挂载目录仍按本机目录检查，不查询发行版。
+        assert_eq!(
+            wsl_project_path("/mnt/c/fardock-missing-folder", || panic!("distro")),
+            None
+        );
+        assert!(wsl_project_path("/mnt/c/Windows", || panic!("distro")).is_some());
     }
 
     #[test]

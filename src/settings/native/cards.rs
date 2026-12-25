@@ -61,45 +61,35 @@ impl Workspace {
             return;
         }
         let input = value.trim().trim_matches('"');
-        if cfg!(windows)
-            && let Some(path) = input.strip_prefix(r"\\")
-        {
-            let mut parts = path.splitn(3, '\\');
-            if let (Some(host), Some(name), Some(tail)) = (parts.next(), parts.next(), parts.next())
-                && (host.eq_ignore_ascii_case("wsl.localhost") || host.eq_ignore_ascii_case("wsl$"))
-            {
-                let expected = format!("/{}", tail.replace('\\', "/").trim_end_matches('/'));
-                let name = name.to_owned();
-                self.preferences.native.busy = true;
-                cx.notify();
-                cx.spawn(async move |this, cx| {
-                    let found = cx
-                        .background_spawn(async move {
-                            let home = wsl::home(&name)?;
-                            let relative =
-                                base(std::path::Path::new(wsl::hook_target(tool)?), tool)?
-                                    .to_str()?;
-                            (format!("{home}/{relative}") == expected).then_some(name)
-                        })
-                        .await;
-                    let _ = this.update(cx, |ui, cx| {
-                        ui.preferences.native.busy = false;
-                        if let Some(name) = found {
-                            ui.set_extra_distro(i, Some(name), cx);
-                        } else {
-                            ui.show(
-                                ui.t(
-                                    "仅支持所选 WSL 用户的默认 CLI 目录",
-                                    "Choose the default CLI folder in the WSL user's home",
-                                ),
-                                cx,
-                            );
-                        }
-                    });
-                })
-                .detach();
-                return;
-            }
+        if let Some((name, expected)) = crate::wsl::unc(std::path::Path::new(input)) {
+            self.preferences.native.busy = true;
+            cx.notify();
+            cx.spawn(async move |this, cx| {
+                let found = cx
+                    .background_spawn(async move {
+                        let home = wsl::home(&name)?;
+                        let relative =
+                            base(std::path::Path::new(wsl::hook_target(tool)?), tool)?.to_str()?;
+                        (format!("{home}/{relative}") == expected).then_some(name)
+                    })
+                    .await;
+                let _ = this.update(cx, |ui, cx| {
+                    ui.preferences.native.busy = false;
+                    if let Some(name) = found {
+                        ui.set_extra_distro(i, Some(name), cx);
+                    } else {
+                        ui.show(
+                            ui.t(
+                                "仅支持所选 WSL 用户的默认 CLI 目录",
+                                "Choose the default CLI folder in the WSL user's home",
+                            ),
+                            cx,
+                        );
+                    }
+                });
+            })
+            .detach();
+            return;
         }
         let dir = (!input.is_empty()).then(|| PathBuf::from(input));
         if dir

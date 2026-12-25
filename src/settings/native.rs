@@ -253,11 +253,11 @@ impl Workspace {
         } else {
             self.preferences.native.distro.clone()
         };
-        let takeover = hook
-            && !remove
-            && EXTRA.iter().position(|t| *t == tool).is_some_and(|i| {
-                self.preferences.native.extra_status(i) == HookStatus::Conflict
-            });
+        let takeover =
+            hook && !remove
+                && EXTRA.iter().position(|t| *t == tool).is_some_and(|i| {
+                    self.preferences.native.extra_status(i) == HookStatus::Conflict
+                });
         let layout = (!hook).then(|| self.current_profile());
         self.preferences.native.busy = true;
         self.preferences.native.review = None;

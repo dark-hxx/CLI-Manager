@@ -59,6 +59,7 @@ mod tests {
         let saved = Settings::load(&config)?;
         let project = saved.project(1).unwrap();
         let runtime = Runtime {
+            wsl: false,
             cmd_init: false,
             agent_key: None,
             home: None,
@@ -71,17 +72,18 @@ mod tests {
         assert_eq!(runtime.history, 1000);
         let mut env = HashMap::new();
         let mut args = Vec::new();
-        runtime.configure(Tool::Cmd, &mut args, &mut env)?;
+        runtime.configure(Tool::Cmd, &mut args, &mut env, None)?;
         assert_eq!(env["HTTP_PROXY"], "http://127.0.0.1:7788");
         assert!(args.is_empty());
         env.clear();
         let config_dir = tmp.path().join(".codex");
         std::fs::create_dir(&config_dir)?;
         let runtime = Runtime {
+            wsl: false,
             home: Some(tmp.path().to_owned()),
             ..runtime
         };
-        runtime.configure(Tool::Codex, &mut args, &mut env)?;
+        runtime.configure(Tool::Codex, &mut args, &mut env, None)?;
         assert_eq!(env["CODEX_HOME"], config_dir.to_string_lossy());
         let bin = tmp.path().join("codex.cmd");
         std::fs::write(
@@ -98,7 +100,8 @@ mod tests {
             ),
         )?;
         let program = cli_shell(&bin, Tool::Codex, None, &args)?;
-        let (session, _) = Session::start_with_snapshot(&dir, program, env, None, runtime.history)?;
+        let (session, _) =
+            Session::start_with_snapshot(&dir, program, env, None, runtime.history, false)?;
         let until = Instant::now() + Duration::from_secs(10);
         while !session.done() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(40));
@@ -106,7 +109,7 @@ mod tests {
         assert_eq!(session.code(), Some(0));
         assert!(
             runtime
-                .configure(Tool::Codex, &mut args, &mut HashMap::new())
+                .configure(Tool::Codex, &mut args, &mut HashMap::new(), None)
                 .is_err()
         );
         Ok(())

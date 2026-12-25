@@ -48,6 +48,38 @@ impl Prepared {
         self.target = Some(super::profile::publish(&dir, provider, &id, &body, lang)?);
         Ok(())
     }
+
+    /// CLI 在发行版内运行时，专属配置写到该发行版的 Codex Home。
+    pub(crate) fn materialize_wsl(
+        &mut self,
+        home: Option<&str>,
+        place: &crate::wsl::Place,
+        lang: Language,
+    ) -> Result<()> {
+        let Some((provider, id, body)) = self.codex_profile.take() else {
+            return Ok(());
+        };
+        let error = lang.t(
+            "无法读取 WSL 发行版内的 Codex 配置",
+            "Cannot read Codex settings in the WSL distribution",
+        );
+        let home = match home {
+            Some(dir) => dir.to_owned(),
+            None => place.home().context(error)?,
+        };
+        let dir = format!("{}/.codex", home.trim_end_matches('/'));
+        let project = format!("{}/.codex", place.dir.trim_end_matches('/'));
+        for root in [&dir, &project] {
+            let path = format!("{root}/config.toml");
+            if let Some(bytes) = place.read(&path, 256 * 1024).context(error)? {
+                codex::check_document(&id, bytes, lang)?;
+            }
+        }
+        self.target = Some(super::profile::publish_wsl(
+            place, &dir, provider, &id, &body, lang,
+        )?);
+        Ok(())
+    }
 }
 
 fn check_options(tool: Tool, args: &[String], env: &HashMap<String, String>) -> Result<()> {

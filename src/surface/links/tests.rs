@@ -19,7 +19,7 @@ fn terminal(cols: u16, text: &str) -> (Geometry, Term<VoidListener>) {
 }
 
 fn link_at(term: &Term<VoidListener>, geo: &Geometry, pos: Point<Pixels>) -> Option<Link> {
-    at(term, geo, pos, Path::new(""))
+    at(term, geo, pos, Path::new(""), None)
 }
 
 impl Link {
@@ -42,7 +42,12 @@ fn markdown_url_tracks_scrollback_and_excludes_punctuation() {
     let link = link_at(&term, &geo, start).unwrap();
     assert_eq!(link.web(), "https://example.org/a_(b)?x=1#here");
     assert_eq!(link_at(&term, &geo, geo.pos(0, 1)), Some(link));
-    assert_eq!(highlight(&term, &geo, start, Path::new("")).lines.len(), 3);
+    assert_eq!(
+        highlight(&term, &geo, start, Path::new(""), None)
+            .lines
+            .len(),
+        3
+    );
     assert!(link_at(&term, &geo, geo.pos(10, 0)).is_none());
     assert!(link_at(&term, &geo, geo.pos(5, 2)).is_none());
     assert!(link_at(&term, &geo, geo.pos(20, 0)).is_none());
@@ -168,8 +173,8 @@ fn local_paths_from_command_output_keep_their_target_and_line() {
         ("(/c/x/a.rs:12:5)", "a.rs", r"C:\x\a.rs", Some(12)),
         ("cat '/f/my dir/a.rs'", "dir", r"F:\my dir\a.rs", None),
     ] {
-        let found =
-            path::find(text, text.find(pick).unwrap(), cwd).unwrap_or_else(|| panic!("{text}"));
+        let found = path::find(text, text.find(pick).unwrap(), cwd, None)
+            .unwrap_or_else(|| panic!("{text}"));
         assert_eq!(
             (found.path.as_path(), found.line),
             (Path::new(path), line),
@@ -191,7 +196,7 @@ fn local_paths_from_command_output_keep_their_target_and_line() {
         ("\"cargo run src/a.rs\"", "run"),
     ] {
         assert!(
-            path::find(text, text.find(pick).unwrap(), cwd).is_none(),
+            path::find(text, text.find(pick).unwrap(), cwd, None).is_none(),
             "{text}"
         );
     }
@@ -215,7 +220,7 @@ fn wrapped_paths_and_file_uris_are_clickable() {
         );
     }
     assert_eq!(
-        highlight(&term, &geo, geo.pos(5, 1), Path::new(""))
+        highlight(&term, &geo, geo.pos(5, 1), Path::new(""), None)
             .lines
             .len(),
         2
@@ -227,4 +232,55 @@ fn wrapped_paths_and_file_uris_are_clickable() {
             line: Some(9)
         }
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn wsl_output_opens_files_in_the_session_distribution() {
+    use crate::wsl::Place;
+    let cwd = Path::new(r"\\wsl.localhost\Debian\srv\app");
+    let place = Place::of(cwd).unwrap();
+    for (text, pick, path, line) in [
+        (
+            "at /srv/app/src/a.rs:12",
+            "a.rs",
+            r"\\wsl.localhost\Debian\srv\app\src\a.rs",
+            Some(12),
+        ),
+        (
+            "src/a.rs:3",
+            "a.rs",
+            r"\\wsl.localhost\Debian\srv\app\src\a.rs",
+            Some(3),
+        ),
+        (
+            "'/home/a b/x.rs'",
+            "x.rs",
+            r"\\wsl.localhost\Debian\home\a b\x.rs",
+            None,
+        ),
+        ("/mnt/d/x/a.rs", "a.rs", r"D:\x\a.rs", None),
+        (
+            "/c/x/a.rs",
+            "a.rs",
+            r"\\wsl.localhost\Debian\c\x\a.rs",
+            None,
+        ),
+    ] {
+        let found = path::find(text, text.find(pick).unwrap(), cwd, Some(&place))
+            .unwrap_or_else(|| panic!("{text}"));
+        assert_eq!(
+            (found.path.as_path(), found.line),
+            (Path::new(path), line),
+            "{text}"
+        );
+    }
+    for text in ["~/a.rs", r"\\server\share\a.rs", "../../../a.rs"] {
+        let at = text.find("a.rs").unwrap();
+        let found = path::find(text, at, cwd, Some(&place));
+        assert!(
+            found.is_none_or(|f| f.path.starts_with(r"\\wsl.localhost\Debian")),
+            "{text}"
+        );
+    }
 }

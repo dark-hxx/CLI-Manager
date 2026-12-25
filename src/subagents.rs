@@ -438,6 +438,19 @@ impl Agents {
         }
     }
 
+    pub(crate) fn forget_wsl(&mut self, tool: Tool, distro: &str) {
+        self.panes.retain(|_, pane| {
+            pane.source.tool != tool
+                || !crate::wsl::unc(&pane.source.root)
+                    .is_some_and(|(name, _)| name.eq_ignore_ascii_case(distro))
+        });
+        if let Some(id) = self.reader
+            && !self.panes.contains_key(&id)
+        {
+            self.release_reader(id);
+        }
+    }
+
     pub(crate) fn history_open(&self) -> bool {
         self.panes.contains_key(&HISTORY)
     }
@@ -596,12 +609,26 @@ impl Workspace {
     pub(crate) fn agent_can_link(&self, id: u64, source: &Source) -> bool {
         self.tab(id).is_some_and(|t| {
             t.live()
-                && (t.tool == source.tool || (t.tool.is_shell() && t.tool != Tool::Wsl))
+                && (t.tool == source.tool || t.tool.is_shell())
                 && self
                     .prefs
                     .project(t.project)
                     .is_some_and(|p| crate::session_history::same_directory(&p.path, &source.cwd))
-        }) && self.prefs.session_sources.get(source.tool) == Some(source.root.as_path())
+        }) && self
+            .agent_root(id, source.tool)
+            .is_some_and(|root| crate::session_history::same_directory(&root, &source.root))
+    }
+
+    /// 此标签中的 CLI 写入会话记录的目录。WSL 标签只对应自己的发行版。
+    pub(crate) fn agent_root(&self, id: u64, tool: Tool) -> Option<std::path::PathBuf> {
+        let tab = self.tab(id)?;
+        let project = self.prefs.project(tab.project)?;
+        let place = match tab.tool {
+            Tool::Wsl => Some(crate::wsl::resolved(&project.path)),
+            shell if shell.is_shell() => None,
+            _ => crate::wsl::place(project, self.prefs.shell),
+        };
+        self.prefs.session_sources.root_in(tool, place.as_ref())
     }
 
     pub(crate) fn watch_agents(

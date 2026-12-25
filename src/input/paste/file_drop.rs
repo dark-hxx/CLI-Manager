@@ -9,6 +9,9 @@ use gpui::{Context, Window};
 use std::path::{Component, Path};
 
 fn same_folder(a: &Path, b: &Path) -> bool {
+    if let (Some((a, left)), Some((b, right))) = (crate::wsl::unc(a), crate::wsl::unc(b)) {
+        return a.eq_ignore_ascii_case(&b) && left == right;
+    }
     a == b || (cfg!(windows) && a.as_os_str().eq_ignore_ascii_case(b.as_os_str()))
 }
 
@@ -17,6 +20,7 @@ fn drag_text(
     source: &Project,
     target: &Project,
     tool: Tool,
+    place: Option<&crate::wsl::Place>,
 ) -> Result<String, Issue> {
     if source.ssh.is_some() || target.ssh.is_some() {
         return Err(Issue::Remote);
@@ -48,14 +52,19 @@ fn drag_text(
                 _ => format!("@{}/{}", source.name, &anchor[1..]),
             }
         } else {
-            let mut absolute = source
-                .path
-                .join(path)
-                .into_os_string()
-                .into_string()
-                .map_err(|_| Issue::Path)?;
+            let absolute = source.path.join(path);
+            let (mut absolute, separator) = match place {
+                Some(place) => (place.translate(&absolute).ok_or(Issue::Path)?, '/'),
+                None => (
+                    absolute
+                        .into_os_string()
+                        .into_string()
+                        .map_err(|_| Issue::Path)?,
+                    std::path::MAIN_SEPARATOR,
+                ),
+            };
             if *directory {
-                absolute.push(std::path::MAIN_SEPARATOR);
+                absolute.push(separator);
             }
             absolute
         };
@@ -65,7 +74,7 @@ fn drag_text(
         {
             return Err(Issue::Path);
         }
-        if tool == Tool::Wsl && !local {
+        if tool == Tool::Wsl && !local && place.is_none() {
             text.push_str(&quote(Path::new(&raw), tool)?);
         } else if tool.is_shell()
             && raw
@@ -121,7 +130,13 @@ impl Workspace {
         } else if tab.paste.busy {
             Err(Issue::Busy)
         } else {
-            drag_text(drag, source, target, tab.tool)
+            drag_text(
+                drag,
+                source,
+                target,
+                tab.tool,
+                tab.session().and_then(|s| s.wsl.as_ref()),
+            )
         };
         let text = match result {
             Ok(text) => text,
@@ -177,7 +192,7 @@ mod tests {
             (None, "@示例/src/文.md @示例/dir/ "),
         ] {
             source.tool = tool;
-            let text = drag_text(&drag, &source, &other, Tool::Codex).unwrap();
+            let text = drag_text(&drag, &source, &other, Tool::Codex, None).unwrap();
             assert_eq!(text, expected);
             for mode in [TermMode::empty(), TermMode::BRACKETED_PASTE] {
                 let bytes = keys::paste(&text, mode);
@@ -209,7 +224,7 @@ mod tests {
         let source = project(1, "a");
         let target = project(2, "b");
         let drag = selection(&source);
-        let absolute = drag_text(&drag, &source, &target, Tool::Claude).unwrap();
+        let absolute = drag_text(&drag, &source, &target, Tool::Claude, None).unwrap();
         assert!(absolute.starts_with(source.path.to_str().unwrap()));
         assert_eq!(
             drag_text(
@@ -219,7 +234,8 @@ mod tests {
                     ssh: Some("legacy".into()),
                     ..target
                 },
-                Tool::Claude
+                Tool::Claude,
+                None,
             ),
             Err(Issue::Remote)
         );
@@ -232,18 +248,47 @@ mod tests {
         let mut drag = selection(&source);
         drag.entries = vec![("file name.txt".into(), false)].into();
         assert_eq!(
-            drag_text(&drag, &source, &source, Tool::Cmd).unwrap(),
+            drag_text(&drag, &source, &source, Tool::Cmd, None).unwrap(),
             "\"file name.txt\" "
         );
         assert_eq!(
-            drag_text(&drag, &source, &source, Tool::Wsl).unwrap(),
+            drag_text(&drag, &source, &source, Tool::Wsl, None).unwrap(),
             "'file name.txt' "
         );
         #[cfg(windows)]
         assert_eq!(
-            drag_text(&drag, &source, &project(2, "b"), Tool::Wsl).unwrap(),
+            drag_text(&drag, &source, &project(2, "b"), Tool::Wsl, None).unwrap(),
             "'/mnt/d/work/a/file name.txt' "
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn programs_inside_a_distribution_receive_linux_paths() {
+        let mut source = project(1, "a");
+        let mut drag = selection(&source);
+        drag.entries = vec![("file name.txt".into(), false)].into();
+        let place = crate::wsl::Place {
+            distro: Some("Debian".into()),
+            dir: "/srv/app".into(),
+        };
+        let target = project(2, "b");
+        let text = drag_text(&drag, &source, &target, Tool::Claude, Some(&place)).unwrap();
+        assert!(text.contains("/mnt/d/work/a/file name.txt"), "{text}");
+        // 其他发行版的文件在这里不可见，不能给出错误路径。
+        source.path = r"\\wsl.localhost\Ubuntu\srv\a".into();
+        let mut drag = selection(&source);
+        drag.entries = vec![("x.txt".into(), false)].into();
+        assert_eq!(
+            drag_text(&drag, &source, &target, Tool::Claude, Some(&place)),
+            Err(Issue::Path)
+        );
+        let same = Path::new(r"\\wsl$\ubuntu\srv\a");
+        assert!(same_folder(&source.path, same));
+        assert!(!same_folder(
+            &source.path,
+            Path::new(r"\\wsl$\ubuntu\srv\A")
+        ));
     }
 
     #[test]
@@ -253,19 +298,19 @@ mod tests {
         for bad in ["../secret", ".git/config", "a\nrun", "x\r", "a\u{1b}b"] {
             drag.entries = vec![("ok".into(), false), (bad.into(), false)].into();
             assert_eq!(
-                drag_text(&drag, &source, &source, Tool::Cmd),
+                drag_text(&drag, &source, &source, Tool::Cmd, None),
                 Err(Issue::Path)
             );
         }
         let drag = selection(&source);
         source.name = "x\nrun".into();
         assert_eq!(
-            drag_text(&drag, &source, &source, Tool::Cmd),
+            drag_text(&drag, &source, &source, Tool::Cmd, None),
             Err(Issue::Path)
         );
         source.path.push("other");
         assert_eq!(
-            drag_text(&drag, &source, &source, Tool::Cmd),
+            drag_text(&drag, &source, &source, Tool::Cmd, None),
             Err(Issue::Path)
         );
     }

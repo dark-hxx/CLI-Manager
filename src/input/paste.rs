@@ -131,10 +131,11 @@ impl Issue {
     }
 }
 
-#[derive(Clone, Copy)]
 struct Destination {
     prefix: &'static str,
     shell: Tool,
+    // 程序在发行版内运行时，把宿主路径换成其中可见的路径。
+    place: Option<crate::wsl::Place>,
 }
 
 impl Destination {
@@ -149,7 +150,7 @@ impl Destination {
             }
             _ => "",
         };
-        // FarDock 直启的本机 AI CLI 不是通过项目 Shell 启动，不能按项目 WSL 偏好改写其路径。
+        // 本机直启的 CLI 使用 Windows 路径；在发行版内运行的由 inside 改写。
         let shell = if tool.is_shell() || (image_only && tool == Tool::Codex) {
             tool
         } else if cfg!(target_os = "macos") {
@@ -157,16 +158,33 @@ impl Destination {
         } else {
             Tool::PowerShell
         };
-        Ok(Self { prefix, shell })
+        Ok(Self {
+            prefix,
+            shell,
+            place: None,
+        })
     }
 
-    fn format(self, paths: &[PathBuf]) -> Result<String, Issue> {
+    fn inside(mut self, place: Option<crate::wsl::Place>) -> Self {
+        if place.is_some() && self.shell != Tool::Codex {
+            self.shell = Tool::Sh;
+        }
+        self.place = place;
+        self
+    }
+
+    fn format(&self, paths: &[PathBuf]) -> Result<String, Issue> {
         let mut result = String::new();
         for path in paths {
             if !result.is_empty() {
                 result.push(' ');
             }
             result.push_str(self.prefix);
+            let inner = match &self.place {
+                Some(place) => Some(place.translate(path).ok_or(Issue::Path)?),
+                None => None,
+            };
+            let path = inner.as_deref().map_or(path.as_path(), Path::new);
             result.push_str(&quote(path, self.shell)?);
             if result.len() > 1024 * 1024 {
                 return Err(Issue::Path);
@@ -280,7 +298,7 @@ impl Workspace {
                 && matches!(&content, Content::Paths(paths)
                 if paths.len() == 1 && images::image_extension(&paths[0])));
         let dest = match Destination::new(tool, image_only) {
-            Ok(dest) => dest,
+            Ok(dest) => dest.inside(tab.session().and_then(|s| s.wsl.clone())),
             Err(issue) => {
                 self.show(issue.message(self.lang()), cx);
                 return;
@@ -299,7 +317,7 @@ impl Workspace {
             return;
         };
         tab.paste.busy = true;
-        let work = cx.background_spawn(async move { images::convert(content, dest) });
+        let work = cx.background_spawn(async move { images::convert(content, &dest) });
         cx.spawn(async move |this, cx| {
             let mut batch = match work.await {
                 Ok(batch) => batch,

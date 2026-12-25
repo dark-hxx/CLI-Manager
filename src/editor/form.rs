@@ -661,7 +661,10 @@ impl Workspace {
                             .w_full()
                             .gap(px(7.))
                             .child(self.editor_pick(e, Picker::Path, p, cx))
-                            .child(field(1, self.t("输入本地绝对路径", "Absolute local path")))
+                            .child(field(
+                                1,
+                                self.t("输入本地绝对路径或 WSL 路径", "Absolute local or WSL path"),
+                            ))
                             .child(browse()),
                     ),
                 );

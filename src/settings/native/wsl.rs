@@ -3,28 +3,13 @@ use crate::model::Tool;
 use std::{
     io::{Read, Write},
     path::Path,
-    process::{Command, Stdio},
+    process::Stdio,
 };
 
-fn wsl() -> Option<Command> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        let mut cmd = Command::new(crate::terminal::system_program("wsl.exe").trim_matches('"'));
-        cmd.creation_flags(0x08000000);
-        Some(cmd)
-    }
-    #[cfg(not(windows))]
-    None
-}
-pub(crate) fn valid(s: &str) -> bool {
-    s.len() <= 128
-        && s.starts_with(|c: char| c.is_ascii_alphanumeric())
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b" ._-".contains(&b))
-}
+pub(crate) use crate::wsl::valid_distro as valid;
+
 pub(crate) fn list() -> Vec<String> {
-    let Some(mut command) = wsl() else {
+    let Some(mut command) = crate::wsl::command(None) else {
         return vec![];
     };
     let Ok(out) = command.args(["--list", "--quiet"]).output() else {
@@ -78,10 +63,8 @@ fn run(name: &str, target: &str, exe: &str, data: Option<(&[u8], &[u8])>) -> Opt
     if !valid(name) {
         return None;
     }
-    let mut child = wsl()?
+    let mut child = crate::wsl::command(Some(name))?
         .args([
-            "--distribution",
-            name,
             "--exec",
             "/usr/bin/python3",
             "-I",

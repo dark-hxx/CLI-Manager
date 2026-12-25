@@ -345,7 +345,7 @@ impl Workspace {
         }
         let total = if matches!(id, 17 | 18) {
             let tool = if id == 17 { Tool::Claude } else { Tool::Codex };
-            if daily.is_none_or(|d| d.sources.get(tool).is_none()) {
+            if daily.is_none_or(|d| !d.sources.has(tool)) {
                 return (
                     "—".into(),
                     self.t(

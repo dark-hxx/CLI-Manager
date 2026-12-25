@@ -1,9 +1,6 @@
 //! 历史索引只缓存标题、身份和对话的文件偏移。打开详情或搜索前始终重新核对原件。
 use super::{Candidate, Entry, Index, Sources, TOOLS, collect, same_directory};
-use crate::{
-    model::Tool,
-    session_history::{resume, transcript},
-};
+use crate::{model::Tool, session_history::transcript};
 use sha1::{Digest, Sha1};
 use std::{
     collections::{HashMap, HashSet},
@@ -77,7 +74,12 @@ fn inspect(
     current: &impl Fn() -> bool,
 ) -> io::Result<Option<Entry>> {
     let mut reader = file.open()?;
-    file.file_id = Some(crate::files::text_buffer::identity(&reader)?.0);
+    // 9P 不保证返回稳定的文件 ID，发行版内的记录只按大小和时间复核。
+    file.file_id = if crate::wsl::unc(&file.path).is_some() {
+        None
+    } else {
+        Some(crate::files::text_buffer::identity(&reader)?.0)
+    };
     let head = file.header(&mut reader, tool, current)?;
     reader.rewind()?;
     let mut messages = Messages::default();
@@ -158,15 +160,14 @@ pub(in crate::session_history) fn catalog(
     let mut work = Vec::new();
     let mut total = 0;
     for (slot, tool) in TOOLS.into_iter().enumerate() {
-        let Some(root) = sources.get(tool) else {
-            continue;
-        };
-        let files = collect(root, &mut result.stats[slot], &current);
-        if !current() {
-            return Index::default();
+        for root in sources.roots(tool) {
+            let files = collect(&root.path, &mut result.stats[slot], &current);
+            if !current() {
+                return Index::default();
+            }
+            total += files.len();
+            work.push((slot, tool, root, files));
         }
-        total += files.len();
-        work.push((slot, tool, root, files));
     }
     let zone = jiff::tz::TimeZone::system();
     let mut seen = HashSet::new();
@@ -175,7 +176,8 @@ pub(in crate::session_history) fn catalog(
     progress(done, total, &result.entries);
     for (slot, tool, root, files) in work {
         let stats = &mut result.stats[slot];
-        let native_source = resume::native_source(tool, root, sources.home(tool));
+        let native_source = root.native;
+        let root = root.path.as_path();
         for file in files {
             if !current() {
                 return Index::default();

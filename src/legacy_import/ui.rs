@@ -357,6 +357,16 @@ impl Workspace {
                 summary.skipped_ssh
             ));
         }
+        if summary.skipped_wsl > 0 {
+            skipped.push(format!(
+                "{} {}",
+                self.t(
+                    "未找到默认发行版的 WSL 项目",
+                    "WSL projects without a default distribution"
+                ),
+                summary.skipped_wsl
+            ));
+        }
         if summary.skipped_invalid > 0 {
             skipped.push(format!(
                 "{} {}",
@@ -489,8 +499,8 @@ impl Workspace {
             panel = panel.child(
                 text(
                     self.t(
-                        "本机目录不存在、属于链接或网络路径，以及名称或记录无效的条目不会导入。",
-                        "Entries with missing local folders, links or network paths, invalid names or malformed records are not imported.",
+                        "本机目录不存在、属于链接或网络路径，以及名称或记录无效的条目不会导入。WSL 目录会保留并写明发行版，在打开终端时检查。",
+                        "Entries with missing local folders, links or network paths, invalid names or malformed records are not imported. WSL folders are kept with their distribution and checked when a terminal opens.",
                     ),
                     12.,
                     p.sub,

@@ -59,6 +59,32 @@ pub(crate) fn native_source(
     crate::model::cli_home::history_dir(tool, home).is_some_and(|p| same_directory(&p, root))
 }
 
+/// `place` 是 CLI 将要运行的发行版。记录与 CLI 不在同一环境时，同一 ID 找不到会话，直接拒绝。
+pub(crate) fn resumes_in(
+    tool: Tool,
+    root: &std::path::Path,
+    home: Option<&std::path::Path>,
+    place: Option<&crate::wsl::Place>,
+) -> bool {
+    match (place, crate::wsl::unc(root)) {
+        (None, None) => native_source(tool, root, home),
+        (Some(place), Some((distro, _))) => {
+            let suffix = match tool {
+                Tool::Codex => ".codex/sessions",
+                Tool::Claude => ".claude/projects",
+                _ => return false,
+            };
+            place
+                .distro
+                .as_deref()
+                .is_some_and(|own| own.eq_ignore_ascii_case(&distro))
+                && root.ends_with(suffix)
+                && home.is_none_or(|home| native_source(tool, root, Some(home)))
+        }
+        _ => false,
+    }
+}
+
 impl Entry {
     pub(super) fn can_resume(&self) -> bool {
         if self.adapter.is_some() {
@@ -80,8 +106,8 @@ impl Entry {
                 .is_some_and(|cwd| same_directory(cwd, &project.path))
             && prefs
                 .session_sources
-                .get(self.tool)
-                .is_some_and(|root| self.belongs_to(root))
+                .root_in(self.tool, crate::wsl::place(project, prefs.shell).as_ref())
+                .is_some_and(|root| self.belongs_to(&root))
     }
 }
 
@@ -105,6 +131,7 @@ impl Resume {
         tool: Tool,
         project_env: &str,
         home: Option<&std::path::Path>,
+        place: Option<&crate::wsl::Place>,
         lang: Language,
         provider: Option<&mut crate::provider::LaunchProvider>,
     ) -> anyhow::Result<String> {
@@ -125,7 +152,7 @@ impl Resume {
             tool,
             &self.entry.root,
             project_env,
-            home,
+            (home, place),
             lang,
             provider,
             header,
@@ -137,6 +164,7 @@ impl Resume {
         source: &crate::subagents::Source,
         project_env: &str,
         home: Option<&std::path::Path>,
+        place: Option<&crate::wsl::Place>,
         lang: Language,
         provider: Option<&mut crate::provider::LaunchProvider>,
     ) -> anyhow::Result<String> {
@@ -145,7 +173,10 @@ impl Resume {
         file.rewind()?;
         let mut head = Vec::new();
         file.take(256 * 1024).read_to_end(&mut head)?;
-        let header = super::parse::parse(source.tool, &head, || true);
+        let mut header = super::parse::parse(source.tool, &head, || true);
+        header.cwd = header
+            .cwd
+            .map(|dir| crate::wsl::record_dir(&source.file, dir));
         anyhow::ensure!(
             header.identity.value() == Some(source.parent.as_str())
                 && header.parent_id.is_none()
@@ -159,7 +190,7 @@ impl Resume {
             source.tool,
             &source.root,
             project_env,
-            home,
+            (home, place),
             lang,
             provider,
             header,
@@ -169,7 +200,7 @@ impl Resume {
         tool: Tool,
         root: &std::path::Path,
         project_env: &str,
-        home: Option<&std::path::Path>,
+        (home, place): (Option<&std::path::Path>, Option<&crate::wsl::Place>),
         lang: Language,
         provider: Option<&mut crate::provider::LaunchProvider>,
         header: super::parse::Conversation,
@@ -198,10 +229,10 @@ impl Resume {
             )
         );
         ensure!(
-            native_source(tool, root, home),
+            resumes_in(tool, root, home, place),
             lang.t(
-                "请选择 CLI 原生历史目录",
-                "Select the CLI's own history folder"
+                "记录不在此项目 CLI 使用的历史目录中",
+                "This record is outside the history folder used by the project's CLI"
             )
         );
         let id = header
@@ -682,11 +713,11 @@ fn verified_codex_resume_reuses_only_the_thread_id_and_provider_table_key() -> a
         assert!(entry.can_resume());
         let request = Resume { tool, entry };
         let build = |plan: Option<&mut LaunchProvider>| {
-            request.arguments(tool, "", Some(home), Language::English, plan)
+            request.arguments(tool, "", Some(home), None, Language::English, plan)
         };
         assert_eq!(build(None)?, format!("resume {sid}"));
         let source = request.agent_source().unwrap();
-        let restart = |s| Resume::restart(s, "", Some(home), Language::English, None);
+        let restart = |s| Resume::restart(s, "", Some(home), None, Language::English, None);
         assert_eq!(restart(&source)?, format!("resume {sid}"));
         let mut different = source.clone();
         different.cwd = home.join("other");
@@ -782,7 +813,8 @@ fn history_native_preview_and_resume_verify_home_and_project() -> anyhow::Result
         assert_eq!(entry.title, "preview-only");
         assert!(entry.matches_project(prefs.project(id).unwrap(), &prefs));
         let request = Resume { tool, entry };
-        let build = |env, home| request.arguments(tool, env, Some(home), Language::English, None);
+        let build =
+            |env, home| request.arguments(tool, env, Some(home), None, Language::English, None);
         assert_eq!(build("", &home)?, format!("{arg} {sid}"));
         assert!(build("HOME=/different", &home).is_err());
         assert!(build("", &cwd).is_err());
@@ -814,7 +846,7 @@ fn restart_claude_rechecks_native_root_and_rejects_sidechains() -> anyhow::Resul
         "message":{"role":"user","content":"never replay this"}
     });
     std::fs::write(&file, format!("{row}\n"))?;
-    let restart = |path| Resume::restart(&source, "", Some(path), Language::English, None);
+    let restart = |path| Resume::restart(&source, "", Some(path), None, Language::English, None);
     assert_eq!(restart(home)?, format!("--resume {sid}"));
     assert!(restart(&cwd).is_err());
     row["isSidechain"] = true.into();
@@ -849,12 +881,12 @@ fn scoped_resume_never_silently_switches_to_a_sibling_configuration() -> anyhow:
     };
     assert!(
         resume
-            .arguments(Tool::Claude, "", None, Language::English, None)
+            .arguments(Tool::Claude, "", None, None, Language::English, None)
             .is_err()
     );
     assert!(
         resume
-            .arguments(Tool::Codex, "", None, Language::English, None)
+            .arguments(Tool::Codex, "", None, None, Language::English, None)
             .is_err()
     );
     // 模拟原生来源，不改变进程环境，也不访问真实 CLI 目录。
@@ -886,4 +918,56 @@ fn scoped_resume_never_silently_switches_to_a_sibling_configuration() -> anyhow:
     std::fs::write(&file, b"changed")?;
     assert!(entry.verified_header(sid).is_none());
     Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn wsl_records_resume_only_in_their_own_distribution() {
+    use crate::wsl::{Place, to_unc};
+    let place = |name: &str| Place {
+        distro: Some(name.into()),
+        dir: "/home/test/app".into(),
+    };
+    let home = to_unc("Ubuntu", "/home/test").unwrap();
+    let mut sources = super::Sources::default();
+    assert!(sources.add_wsl(home.clone()));
+    let (ubuntu, debian) = (place("ubuntu"), place("Debian"));
+    let root = sources.root_in(Tool::Codex, Some(&ubuntu)).unwrap();
+    assert_eq!(root, home.join(".codex").join("sessions"));
+    // 未加入的发行版和本机都不能借用这份记录。
+    assert!(
+        sources
+            .root_in(Tool::Codex, Some(&place("Debian")))
+            .is_none()
+    );
+    assert!(sources.root_in(Tool::Codex, None).is_none());
+    let resumes = |home, place| resumes_in(Tool::Codex, &root, home, place);
+    assert!(resumes(None, Some(&ubuntu)));
+    assert!(resumes(Some(home.as_path()), Some(&ubuntu)));
+    assert!(!resumes(None, Some(&debian)));
+    assert!(!resumes(None, None));
+    let native = std::path::Path::new(r"C:\Users\test\.codex\sessions");
+    assert!(!resumes_in(Tool::Codex, native, None, Some(&ubuntu)));
+
+    // 指定了其他位置的 CLI Home 时，发行版的默认目录不再是该 CLI 使用的目录。
+    let other = to_unc("Ubuntu", "/srv/cli").unwrap();
+    sources.set_home(Tool::Codex, Some(other.clone()));
+    assert_eq!(
+        sources.root_in(Tool::Codex, Some(&ubuntu)),
+        Some(other.join(".codex").join("sessions"))
+    );
+    assert!(!resumes(Some(other.as_path()), Some(&ubuntu)));
+    sources.set_home(Tool::Codex, Some(r"D:\cli".into()));
+    assert!(sources.root_in(Tool::Codex, Some(&ubuntu)).is_none());
+
+    // 发行版内的路径区分大小写，发行版名称不区分。
+    let path = |text: &str| std::path::PathBuf::from(text);
+    assert!(same_directory(
+        &path(r"\\wsl$\ubuntu\home\test\App"),
+        &path(r"\\wsl.localhost\Ubuntu\home\test\App")
+    ));
+    assert!(!same_directory(
+        &path(r"\\wsl$\Ubuntu\home\test\app"),
+        &path(r"\\wsl.localhost\Ubuntu\home\test\App")
+    ));
 }

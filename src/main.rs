@@ -36,6 +36,7 @@ mod titlebar;
 mod tree;
 mod ui;
 mod workspace;
+mod wsl;
 
 use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
 use workspace::{Open, Workspace};

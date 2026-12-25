@@ -1083,7 +1083,7 @@ impl Workspace {
         }
         let stop = event.kind == Kind::SubagentStop;
         let parent = event.parent;
-        let Some(root) = self.prefs.session_sources.get(tool) else {
+        let Some(root) = self.agent_root(tab, tool) else {
             return;
         };
         let Some(project) = self
@@ -1099,7 +1099,7 @@ impl Workspace {
             }
             let source = Source {
                 tool,
-                root: root.to_owned(),
+                root,
                 cwd: project.path.clone(),
                 parent: parent.clone(),
                 file: PathBuf::new(),

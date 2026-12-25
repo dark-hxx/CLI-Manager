@@ -385,9 +385,9 @@ mod tests {
             json!({"type":"user","cwd":root,"sessionId":ID,
                 "message":{"role":"user","content":"x".repeat(300 * 1024)}}),
             json!({"type":"assistant","cwd":root,"sessionId":ID,
-                "message":{"role":"assistant","model":"unknown-rate","usage":{
-                    "input_tokens":123,"output_tokens":1
-                }}}),
+            "message":{"role":"assistant","model":"unknown-rate","usage":{
+                "input_tokens":123,"output_tokens":1
+            }}}),
         ] {
             writeln!(file, "{row}")?;
         }

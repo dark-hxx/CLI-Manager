@@ -1,6 +1,7 @@
 //! Match only the token under the pointer. Screen coordinates include scrollback;
 //! a hard newline never joins two independent pieces of terminal output.
 use super::*;
+use crate::wsl::Place;
 use alacritty_terminal::index::{Boundary, Column, Line, Point as CellPoint};
 use gpui::{CursorStyle, DispatchPhase, Entity, Hitbox};
 use std::path::{Path, PathBuf};
@@ -59,7 +60,12 @@ fn trim_end(text: &str) -> &str {
     end
 }
 
-fn resolve(term: &Term<impl EventListener>, mut at: CellPoint, cwd: &Path) -> Option<Link> {
+fn resolve(
+    term: &Term<impl EventListener>,
+    mut at: CellPoint,
+    cwd: &Path,
+    wsl: Option<&Place>,
+) -> Option<Link> {
     let cell = &term.grid()[at];
     if cell.flags.contains(Flags::WIDE_CHAR_SPACER) && at.column.0 > 0 {
         at.column.0 -= 1;
@@ -69,11 +75,16 @@ fn resolve(term: &Term<impl EventListener>, mut at: CellPoint, cwd: &Path) -> Op
         return None;
     }
     let explicit = cell.hyperlink().is_some();
-    web(term, at).or_else(|| (!explicit).then(|| file(term, at, cwd)).flatten())
+    web(term, at).or_else(|| (!explicit).then(|| file(term, at, cwd, wsl)).flatten())
 }
 
 /// 路径可以含空格，因此按软换行还原整行，再从指针处判断边界。
-fn file(term: &Term<impl EventListener>, at: CellPoint, cwd: &Path) -> Option<Link> {
+fn file(
+    term: &Term<impl EventListener>,
+    at: CellPoint,
+    cwd: &Path,
+    wsl: Option<&Place>,
+) -> Option<Link> {
     let grid = term.grid();
     let last = term.last_column();
     let wraps = |line: Line| grid[line][last].flags.contains(Flags::WRAPLINE);
@@ -115,7 +126,7 @@ fn file(term: &Term<impl EventListener>, at: CellPoint, cwd: &Path) -> Option<Li
         }
         line += 1;
     }
-    let found = path::find(&text, pointer?, cwd)?;
+    let found = path::find(&text, pointer?, cwd, wsl)?;
     let start = cells.iter().find(|(i, _)| *i == found.range.start)?.1;
     let end = cells.iter().rfind(|(i, _)| *i < found.range.end)?.1;
     Some(Link {
@@ -228,6 +239,7 @@ pub(super) fn at(
     geo: &Geometry,
     pos: Point<Pixels>,
     cwd: &Path,
+    wsl: Option<&Place>,
 ) -> Option<Link> {
     if !geo.bounds.contains(&pos) {
         return None;
@@ -244,6 +256,7 @@ pub(super) fn at(
             Column(col),
         ),
         cwd,
+        wsl,
     )
 }
 
@@ -256,6 +269,7 @@ impl Workspace {
             tab.geometry.as_ref()?,
             pos,
             &session.cwd,
+            session.wsl.as_ref(),
         )
     }
 
@@ -298,8 +312,9 @@ pub(super) fn highlight(
     geo: &Geometry,
     pos: Point<Pixels>,
     cwd: &Path,
+    wsl: Option<&Place>,
 ) -> Highlight {
-    let Some(link) = at(term, geo, pos, cwd) else {
+    let Some(link) = at(term, geo, pos, cwd, wsl) else {
         return Highlight::default();
     };
     let offset = term.grid().display_offset() as i32;

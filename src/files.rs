@@ -228,9 +228,16 @@ struct Listing {
 }
 
 fn list_folder(root: &Path, relative: &Path) -> Result<Listing, Issue> {
+    let dir = resolve(root, relative)?;
+    // 发行版没有 GNU find 时退回 UNC 枚举。
+    if crate::wsl::unc(&dir).is_some()
+        && let Ok(found) = crate::wsl::children(&dir)
+    {
+        return Ok(wsl_listing(relative, found));
+    }
     let mut entries = Vec::new();
     let mut limited = false;
-    for (i, item) in fs::read_dir(resolve(root, relative)?)?.enumerate() {
+    for (i, item) in fs::read_dir(dir)?.enumerate() {
         if i == MAX_CHILDREN {
             limited = true;
             break;
@@ -257,6 +264,24 @@ fn list_folder(root: &Path, relative: &Path) -> Result<Listing, Issue> {
     }
     entries.sort_by_cached_key(|e| (!e.folder, e.name.to_lowercase()));
     Ok(Listing { entries, limited })
+}
+
+fn wsl_listing(relative: &Path, (found, partial): (Vec<(bool, String)>, bool)) -> Listing {
+    let limited = partial || found.len() > MAX_CHILDREN;
+    let mut entries: Vec<_> = found
+        .into_iter()
+        .take(MAX_CHILDREN)
+        .filter(|(_, name)| allowed_name(name.as_ref()))
+        .map(|(folder, name)| Entry {
+            relative: relative.join(&name),
+            name,
+            depth: relative.components().count(),
+            folder,
+            expanded: false,
+        })
+        .collect();
+    entries.sort_by_cached_key(|e| (!e.folder, e.name.to_lowercase()));
+    Listing { entries, limited }
 }
 
 // Read a single-child chain as one expansion. Never fold the project root,

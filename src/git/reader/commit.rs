@@ -31,11 +31,8 @@ fn oid(command: &mut Command, stop: &AtomicBool) -> Result<String> {
 fn check_state(dir: &Path, stop: &AtomicBool) -> Result<()> {
     let out = checked(git(dir)?.args(["rev-parse", "--absolute-git-dir"]), stop)?;
     let path = std::str::from_utf8(&out.bytes).map_err(|_| Fault::InvalidPath)?;
-    let git_dir = Path::new(path.trim_end_matches(['\r', '\n']));
-    if !git_dir.is_absolute() || !git_dir.is_dir() {
-        return Err(Fault::InvalidPath);
-    }
-    for name in [
+    let path = path.trim_end_matches(['\r', '\n']);
+    let names = [
         "MERGE_HEAD",
         "CHERRY_PICK_HEAD",
         "REVERT_HEAD",
@@ -46,10 +43,21 @@ fn check_state(dir: &Path, stop: &AtomicBool) -> Result<()> {
         "sequencer",
         "index.lock",
         "HEAD.lock",
-    ] {
-        if !matches!(git_dir.join(name).symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
-        {
+    ];
+    if let Some(place) = wsl::place(dir) {
+        if wsl::busy(&place, path, &names)? {
             return Err(Fault::CommitState);
+        }
+    } else {
+        let git_dir = Path::new(path);
+        if !git_dir.is_absolute() || !git_dir.is_dir() {
+            return Err(Fault::InvalidPath);
+        }
+        for name in names {
+            if !matches!(git_dir.join(name).symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+            {
+                return Err(Fault::CommitState);
+            }
         }
     }
     let signing = run(

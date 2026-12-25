@@ -768,6 +768,14 @@ impl Workspace {
 #[cfg(windows)]
 fn external_terminal(dir: &Path) -> std::io::Result<()> {
     use std::os::windows::process::CommandExt;
+    if let Some((distro, dir)) = crate::wsl::unc(dir) {
+        // CMD 不支持 UNC 工作目录；直接在项目所在发行版打开。
+        std::process::Command::new(crate::terminal::system_program("wsl.exe").trim_matches('"'))
+            .args(["--distribution", &distro, "--cd", &dir])
+            .creation_flags(0x00000010)
+            .spawn()?;
+        return Ok(());
+    }
     let root = std::env::var_os("SystemRoot").ok_or(std::io::ErrorKind::NotFound)?;
     std::process::Command::new(Path::new(&root).join("System32/cmd.exe"))
         .arg("/D")

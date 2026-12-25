@@ -163,6 +163,11 @@ impl Connections {
         )
     }
 
+    // 在 WSL 内运行的 CLI 区分环境变量大小写，两种代理名称都要给出。
+    pub(crate) fn apply_wsl(&self, tool: Tool, env: &mut HashMap<String, String>) -> Result<()> {
+        self.apply_rule(tool, env, true)
+    }
+
     fn apply_rule(
         &self,
         tool: Tool,

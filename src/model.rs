@@ -460,6 +460,14 @@ pub fn folder_name(path: &Path) -> String {
         .into_owned()
 }
 
+/// 用户填写或选择的项目目录，也接受 WSL 发行版内的路径。
+pub(crate) fn project_input(path: &Path) -> Result<PathBuf> {
+    match crate::wsl::project_folder(path) {
+        Some(dir) => project_path(&dir?),
+        None => project_path(path),
+    }
+}
+
 pub fn project_path(path: &Path) -> Result<PathBuf> {
     let path = std::path::absolute(path)?;
     ensure!(fs::metadata(&path)?.is_dir(), "{}", path.display());

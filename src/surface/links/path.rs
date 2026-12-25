@@ -1,5 +1,6 @@
 //! 从终端文字中识别本地路径。仅做字符串判断，不在鼠标移动时访问磁盘。
 use super::{LIMIT, trim_end};
+use crate::wsl::Place;
 use std::{
     ops::Range,
     path::{Component, Path, PathBuf},
@@ -92,12 +93,24 @@ fn normalize(path: &Path) -> Option<PathBuf> {
         }
     }
     // 排除 UNC、设备路径和备用数据流，点击终端输出不能触发远端认证。
-    (result.file_name().is_some() && crate::local_fs::local_path(&result)).then_some(result)
+    // 发行版内的路径由本机提供，可以打开。
+    (result.file_name().is_some()
+        && (crate::local_fs::local_path(&result) || crate::wsl::unc(&result).is_some()))
+    .then_some(result)
 }
 
-fn target(text: &str, cwd: &Path) -> Option<PathBuf> {
+fn target(text: &str, cwd: &Path, wsl: Option<&Place>) -> Option<PathBuf> {
     if text.is_empty() || text.contains(['*', '?', '|', '<', '>', '"']) {
         return None;
+    }
+    if let Some(place) = wsl {
+        // Linux 用户目录未知时不猜测；其余绝对路径按会话所在发行版解析。
+        if text.starts_with('~') || text.starts_with("//") {
+            return None;
+        }
+        if text.starts_with('/') {
+            return normalize(&place.host_path(text)?);
+        }
     }
     if let Some(rest) = home(text) {
         return normalize(&dirs::home_dir()?.join(rest));
@@ -129,32 +142,32 @@ fn target(text: &str, cwd: &Path) -> Option<PathBuf> {
         .flatten()
 }
 
-fn parse(text: &str, start: usize, at: usize, cwd: &Path) -> Option<Found> {
+fn parse(text: &str, start: usize, at: usize, cwd: &Path, wsl: Option<&Place>) -> Option<Found> {
     let (path, end, line) = position(text);
     let range = start..start + end;
     (path <= LIMIT && range.contains(&at)).then_some(())?;
     Some(Found {
         range,
-        path: target(&text[..path], cwd)?,
+        path: target(&text[..path], cwd, wsl)?,
         line,
     })
 }
 
-fn quoted(text: &str, at: usize, cwd: &Path) -> Option<Found> {
+fn quoted(text: &str, at: usize, cwd: &Path, wsl: Option<&Place>) -> Option<Found> {
     ['"', '\'', '`'].into_iter().find_map(|quote| {
         let start = text[..at].rfind(quote)? + 1;
         let end = at + text[at..].find(quote)?;
         let inner = &text[start..end];
         // 带空格时只接受完整的绝对路径，引号内也可能是一整条命令。
-        if inner.trim() != inner || !absolute(inner) {
+        if inner.trim() != inner || !(absolute(inner) || wsl.is_some() && inner.starts_with('/')) {
             return None;
         }
-        parse(inner, start, at, cwd)
+        parse(inner, start, at, cwd, wsl)
     })
 }
 
-pub(super) fn find(text: &str, at: usize, cwd: &Path) -> Option<Found> {
-    if let Some(found) = quoted(text, at, cwd) {
+pub(super) fn find(text: &str, at: usize, cwd: &Path, wsl: Option<&Place>) -> Option<Found> {
+    if let Some(found) = quoted(text, at, cwd, wsl) {
         return Some(found);
     }
     if text[at..].chars().next().is_none_or(delimiter) {
@@ -190,7 +203,7 @@ pub(super) fn find(text: &str, at: usize, cwd: &Path) -> Option<Found> {
             start += 1;
         }
     }
-    parse(token, start, at, cwd)
+    parse(token, start, at, cwd, wsl)
 }
 
 /// OSC 8 的 `file://` 只接受本机路径。

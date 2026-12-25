@@ -97,6 +97,7 @@ fn fixture_child() -> anyhow::Result<()> {
         let prefs = Settings::load(&file)?;
         let source = prefs.provider(prefs.project(id).unwrap(), tool).unwrap();
         let runtime = Runtime {
+            wsl: false,
             lang: Language::English,
             cmd_init: false,
             agent_key: None,

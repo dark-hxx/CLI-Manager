@@ -434,7 +434,7 @@ fn scan_period<'a>(
                 continue;
             }
             let (id, path) = reader::usage_source(tool, &head, current);
-            cwd = path;
+            cwd = path.map(|dir| crate::wsl::record_dir(&source.path, dir));
             identity = id.map(|id| (tool.command(), id));
         }
         if identity.as_ref().is_some_and(|id| seen.contains(id)) {

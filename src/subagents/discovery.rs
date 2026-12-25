@@ -72,8 +72,15 @@ pub(super) fn valid_child(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
+fn metadata(path: &Path) -> Option<fs::Metadata> {
+    local_drive_metadata(path).or_else(|| crate::wsl::metadata(path))
+}
+
 // Windows 版 CLI 可能将规范化的工作目录写作 \\?\C:\...。仅供比较，不据此访问磁盘。
 fn project_path(path: &Path) -> Option<&Path> {
+    if crate::wsl::unc(path).is_some() {
+        return Some(path);
+    }
     #[cfg(windows)]
     let raw = path.to_str()?;
     #[cfg(windows)]
@@ -81,18 +88,19 @@ fn project_path(path: &Path) -> Option<&Path> {
     local_path(path).then_some(path)
 }
 
-fn same_cwd(raw: &str, expected: &Path) -> bool {
-    project_path(Path::new(raw))
+// `file` 是记录所在的文件；发行版内的记录写的是 Linux 路径，先换算再比较。
+fn same_cwd(raw: &str, file: &Path, expected: &Path) -> bool {
+    project_path(&crate::wsl::record_dir(file, raw.into()))
         .zip(project_path(expected))
         .is_some_and(|(a, b)| crate::session_history::same_directory(a, b))
 }
 
 fn folder(path: &Path) -> bool {
-    path.file_name().is_some() && local_drive_metadata(path).is_some_and(|m| m.is_dir())
+    path.file_name().is_some() && metadata(path).is_some_and(|m| m.is_dir())
 }
 
 fn open(root: &Path, path: &Path) -> io::Result<File> {
-    if !path.starts_with(root) || !local_drive_metadata(path).is_some_and(|m| m.is_file()) {
+    if !path.starts_with(root) || !metadata(path).is_some_and(|m| m.is_file()) {
         return Err(ErrorKind::PermissionDenied.into());
     }
     #[cfg(target_os = "macos")]
@@ -138,6 +146,18 @@ fn candidates(
     accept: impl Fn(&str) -> bool,
     current: &impl Fn() -> bool,
 ) -> io::Result<(Vec<PathBuf>, bool)> {
+    if crate::wsl::unc(start).is_some() {
+        let (found, mut limited) = crate::wsl::find_records(start, depth + 1)?;
+        check(current)?;
+        let mut paths: Vec<_> = found
+            .into_iter()
+            .map(|item| item.path)
+            .filter(|path| stem(path).is_some_and(&accept))
+            .collect();
+        limited |= paths.len() > MAX_FILES;
+        paths.truncate(MAX_FILES);
+        return Ok((paths, limited));
+    }
     let mut pending = vec![(start.to_owned(), depth)];
     let mut found = Vec::new();
     let mut visited = 0;
@@ -241,7 +261,8 @@ fn codex(row: &Value, path: &Path, cwd: &Path, parent_file: bool) -> io::Result<
         .ok_or(ErrorKind::InvalidData)?;
     require(stem(path).is_some_and(|s| parent_name(Tool::Codex, s, id)))?;
     require(
-        (!parent_file && p["cwd"].is_null()) || p["cwd"].as_str().is_some_and(|s| same_cwd(s, cwd)),
+        (!parent_file && p["cwd"].is_null())
+            || p["cwd"].as_str().is_some_and(|s| same_cwd(s, path, cwd)),
     )?;
     let spawn = &p["source"]["subagent"]["thread_spawn"];
     let mut parent = "";
@@ -291,7 +312,7 @@ fn claude_scope(row: &Value, source: &Source, child: Option<&str>) -> bool {
         || (!row["cwd"].is_null()
             && !row["cwd"]
                 .as_str()
-                .is_some_and(|s| same_cwd(s, &source.cwd)))
+                .is_some_and(|s| same_cwd(s, &source.file, &source.cwd)))
     {
         return false;
     }
@@ -661,7 +682,7 @@ pub(super) fn discover(source: &Source, current: impl Fn() -> bool) -> io::Resul
 
 // 活跃项追加时只重读这一项，而不是每次输出都遍历历史目录。read 仍复核整条父链。
 pub(super) fn refresh(source: &Source, child: &mut Child) -> io::Result<()> {
-    if local_drive_metadata(&child.file).is_some_and(|m| {
+    if metadata(&child.file).is_some_and(|m| {
         m.is_file() && m.len() == child.size && m.modified().ok() == Some(child.modified)
     }) {
         return Ok(());

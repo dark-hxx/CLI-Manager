@@ -289,7 +289,7 @@ impl Workspace {
         let path = PathBuf::from(editor.fields[1].query.trim());
         let args = editor.cli_args();
         let env = editor.environment.raw().trim();
-        let invalid = if !path.is_absolute() {
+        let invalid = if !path.is_absolute() && !crate::wsl::linux_input(&path) {
             Some((
                 1,
                 self.t(
@@ -339,7 +339,7 @@ impl Workspace {
         editor.error = None;
         self.editor = Some(editor);
         cx.notify();
-        let check = cx.background_spawn(async move { model::project_path(&path) });
+        let check = cx.background_spawn(async move { model::project_input(&path) });
         cx.spawn(async move |this, cx| {
             let result = check.await;
             let _ = this.update(cx, |ui, cx| {

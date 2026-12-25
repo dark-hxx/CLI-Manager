@@ -11,7 +11,7 @@ use alacritty_terminal::{
     tty,
     vte::ansi::{CursorShape, CursorStyle, Rgb},
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context as _, Result, ensure};
 use std::{
     borrow::Cow,
     collections::HashMap,
@@ -155,6 +155,8 @@ pub struct Session {
     edit: std::cell::RefCell<edit::Input>,
     pointer: mouse::Pointer,
     pub(crate) codex_profile: Option<std::path::PathBuf>,
+    /// 会话在发行版内运行时的位置，发行版已写明。
+    pub(crate) wsl: Option<crate::wsl::Place>,
     pub(crate) id: uuid::Uuid,
     pub(crate) started: std::time::Instant,
     pub(crate) cwd: std::path::PathBuf,
@@ -165,6 +167,8 @@ pub struct Session {
 }
 
 pub struct Runtime {
+    /// 项目在 WSL 中运行时，CLI 也在同一发行版内启动。
+    pub wsl: bool,
     pub cmd_init: bool,
     pub agent_key: Option<String>,
     pub home: Option<std::path::PathBuf>,
@@ -181,11 +185,19 @@ impl Runtime {
         tool: Tool,
         args: &mut Vec<String>,
         env: &mut HashMap<String, String>,
+        wsl_home: Option<Option<&str>>,
     ) -> Result<()> {
-        if let Some(home) = &self.home {
-            crate::model::cli_home::apply_home(tool, home, env, self.lang)?;
+        if let Some(home) = wsl_home {
+            if let Some(home) = home {
+                crate::model::cli_home::apply_wsl_home(tool, home, env, self.lang)?;
+            }
+            self.connections.apply_wsl(tool, env)?;
+        } else {
+            if let Some(home) = &self.home {
+                crate::model::cli_home::apply_home(tool, home, env, self.lang)?;
+            }
+            self.connections.apply(tool, env)?;
         }
-        self.connections.apply(tool, env)?;
         // Codex 的全屏界面自行消费滚轮，宿主没有可寻址的回滚行。
         // 只调整本次直启的 argv，不改 CLI Home、项目参数或用户输入。
         if tool == Tool::Codex
@@ -235,10 +247,7 @@ impl Session {
         env: &str,
         runtime: Runtime,
     ) -> Result<(Self, async_channel::Receiver<()>)> {
-        ensure!(
-            path.is_absolute() && path.is_dir(),
-            "Project directory unavailable"
-        );
+        let place = Self::wsl_place(path, tool, &runtime)?;
         let mut args = options::parse_args(args, runtime.lang).map_err(anyhow::Error::msg)?;
         let mut env = options::parse_env(env, runtime.lang).map_err(anyhow::Error::msg)?;
         // 先取出，免得经 WSLENV 覆盖 Linux PATH，或被 macOS 的程序搜索路径替换。
@@ -253,7 +262,7 @@ impl Session {
             };
             let shell = shell::custom_shell(path, program, runtime.lang, &mut env)?;
             apply_path(project_path, &mut env);
-            return Self::start_with_snapshot(path, shell, env, None, runtime.history);
+            return Self::start_with_snapshot(path, shell, env, None, runtime.history, false);
         }
         // Finder does not load the interactive PATH. Resolve before unlocking
         // credentials or publishing a profile for a CLI that isn't installed.
@@ -263,8 +272,15 @@ impl Session {
             .map(|p| p.prepare(tool, &args, &mut env))
             .transpose()?
             .unwrap_or_default();
-        runtime.configure(tool, &mut args, &mut env)?;
-        plan.materialize(runtime.home.as_deref(), path, runtime.lang)?;
+        if let Some(place) = &place {
+            let home =
+                crate::model::cli_home::wsl_home(runtime.home.as_deref(), place, runtime.lang)?;
+            runtime.configure(tool, &mut args, &mut env, Some(home.as_deref()))?;
+            plan.materialize_wsl(home.as_deref(), place, runtime.lang)?;
+        } else {
+            runtime.configure(tool, &mut args, &mut env, None)?;
+            plan.materialize(runtime.home.as_deref(), path, runtime.lang)?;
+        }
         if tool == Tool::Claude
             && let Some(layout) = runtime.status.as_deref()
         {
@@ -273,7 +289,17 @@ impl Session {
                 &args,
                 &mut plan.target,
                 &mut plan.snapshot,
+                place.is_some(),
             )?;
+        }
+        if let (Tool::Claude, Some(place), Some(target)) = (tool, &place, &mut plan.target) {
+            ensure!(
+                Path::new(target).is_file(),
+                "Claude Code settings file not found"
+            );
+            *target = place
+                .translate(Path::new(target))
+                .context("Claude Code settings are not visible in WSL")?;
         }
         if let Some(channel) = runtime.agent_key
             && Tool::CLIS.contains(&tool)
@@ -307,30 +333,76 @@ impl Session {
         }
         // 和原版一致，配置启动命令的 CMD 允许 AutoRun 初始化 Conda 等环境。
         // 空白终端继续用 /D；命令正文不拼到进程参数。
-        let program = shell::project_shell(
+        let program = match &place {
             #[cfg(not(target_os = "macos"))]
-            path,
-            #[cfg(target_os = "macos")]
-            &resolved,
-            tool,
-            plan.target.as_deref(),
-            &args,
-            &mut env,
-            runtime.cmd_init,
-        )?;
+            Some(place) if tool == Tool::Wsl => {
+                ensure!(args.is_empty(), "Unexpected shell arguments");
+                shell::wsl_shell(place, &mut env)
+            }
+            #[cfg(not(target_os = "macos"))]
+            Some(place) => shell::wsl_cli(place, tool, plan.target.as_deref(), &args, &mut env)?,
+            _ => shell::project_shell(
+                #[cfg(not(target_os = "macos"))]
+                path,
+                #[cfg(target_os = "macos")]
+                &resolved,
+                tool,
+                plan.target.as_deref(),
+                &args,
+                &mut env,
+                runtime.cmd_init,
+            )?,
+        };
         apply_path(project_path, &mut env);
         let profile = plan
             .target
             .as_ref()
-            .filter(|_| tool == Tool::Codex)
+            .filter(|_| tool == Tool::Codex && place.is_none())
             .and_then(|name| {
                 crate::model::cli_home::config_dir(tool, runtime.home.as_deref())
                     .map(|dir| dir.join(format!("{name}.config.toml")))
             });
-        let (mut session, notices) =
-            Self::start_with_snapshot(path, program, env, plan.snapshot, runtime.history)?;
+        let (mut session, notices) = Self::start_with_snapshot(
+            path,
+            program,
+            env,
+            plan.snapshot,
+            runtime.history,
+            place.as_ref().is_some_and(|p| p.distro.is_some()),
+        )?;
         session.codex_profile = profile;
+        session.wsl = place.map(|place| crate::wsl::Place {
+            distro: place.distro.or_else(crate::wsl::default_distro),
+            ..place
+        });
         Ok((session, notices))
+    }
+
+    // UNC 目录的元数据不可靠，在发行版内确认；其余路径沿用宿主检查。
+    fn wsl_place(path: &Path, tool: Tool, runtime: &Runtime) -> Result<Option<crate::wsl::Place>> {
+        let place = (cfg!(windows)
+            && (tool == Tool::Wsl || runtime.wsl && Tool::CLIS.contains(&tool)))
+        .then(|| crate::wsl::Place::of(path).context("Project directory unavailable in WSL"))
+        .transpose()?;
+        if let Some(place) = place.as_ref().filter(|p| p.distro.is_some()) {
+            let found = place.has_directory().context(runtime.lang.t(
+                "WSL 未响应或发行版不可用",
+                "WSL is not responding or the distribution is unavailable",
+            ))?;
+            ensure!(
+                found,
+                runtime.lang.t(
+                    "WSL 发行版内没有此项目目录",
+                    "Project directory not found in the WSL distribution"
+                )
+            );
+        } else {
+            ensure!(
+                path.is_absolute() && path.is_dir(),
+                "Project directory unavailable"
+            );
+        }
+        Ok(place)
     }
 
     #[cfg(all(test, windows))]
@@ -339,7 +411,7 @@ impl Session {
         program: tty::Shell,
         env: HashMap<String, String>,
     ) -> Result<(Self, async_channel::Receiver<()>)> {
-        Self::start_with_snapshot(path, program, env, None, 6000)
+        Self::start_with_snapshot(path, program, env, None, 6000, false)
     }
 
     fn start_with_snapshot(
@@ -348,6 +420,7 @@ impl Session {
         mut env: HashMap<String, String>,
         snapshot: Option<tempfile::NamedTempFile>,
         history: usize,
+        inside_wsl: bool,
     ) -> Result<(Self, async_channel::Receiver<()>)> {
         // 快照已写完。启动前关闭写句柄，否则 Windows 下 Hook 的只读检查会遇到共享冲突。
         // 仅把清理路径交给 PTY 退出线程，启动失败时也会自动清理。
@@ -364,7 +437,8 @@ impl Session {
         );
         let mut options = tty::Options {
             shell: Some(program),
-            working_directory: Some(path.to_path_buf()),
+            // 发行版目录由 wsl.exe --cd 指定，宿主进程不以 UNC 为工作目录。
+            working_directory: (!inside_wsl).then(|| path.to_path_buf()),
             env,
             drain_on_exit: true,
             ..Default::default()
@@ -415,6 +489,7 @@ impl Session {
                 pointer: Default::default(),
                 id: uuid::Uuid::new_v4(),
                 codex_profile: None,
+                wsl: None,
                 started: std::time::Instant::now(),
                 cwd: path.to_owned(),
                 term,
@@ -570,6 +645,7 @@ mod tests {
     #[test]
     fn codex_launch_preserves_scrollback_without_rewriting_explicit_options() -> Result<()> {
         let runtime = Runtime {
+            wsl: false,
             cmd_init: false,
             agent_key: None,
             home: None,
@@ -581,7 +657,7 @@ mod tests {
         };
         let configure = |tool, args: &[&str]| -> Result<Vec<String>> {
             let mut args = args.iter().map(|s| s.to_string()).collect();
-            runtime.configure(tool, &mut args, &mut HashMap::new())?;
+            runtime.configure(tool, &mut args, &mut HashMap::new(), None)?;
             Ok(args)
         };
         assert_eq!(configure(Tool::Codex, &[])?, ["--no-alt-screen"]);
@@ -607,6 +683,7 @@ mod tests {
         let dir = tmp.path().join("local 中文");
         std::fs::create_dir(&dir)?;
         let runtime = Runtime {
+            wsl: false,
             cmd_init: false,
             agent_key: None,
             home: None,
@@ -665,8 +742,14 @@ mod tests {
         let inspect = || crate::local_fs::inspect_cli_config(&path);
         assert_eq!(inspect(), Err(crate::local_fs::ConfigIssue::Busy));
         let shell = tty::Shell::new(system_program("cmd.exe"), vec!["/D".into(), "/Q".into()]);
-        let (session, _) =
-            Session::start_with_snapshot(dir.path(), shell, HashMap::new(), Some(file), 1000)?;
+        let (session, _) = Session::start_with_snapshot(
+            dir.path(),
+            shell,
+            HashMap::new(),
+            Some(file),
+            1000,
+            false,
+        )?;
         assert_eq!(inspect().unwrap().as_deref(), Some(data.as_slice()));
         assert!(session.input(b"exit\r".to_vec()));
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -817,6 +900,7 @@ mod tests {
                 args,
                 r#"{"FARDOCK_PREFERENCE_TEST":"custom-ok"}"#,
                 Runtime {
+                    wsl: false,
                     cmd_init: false,
                     agent_key: None,
                     home: None,
@@ -854,6 +938,7 @@ mod tests {
         )?;
         let open = |proxy: &ProjectProxy| {
             let runtime = Runtime {
+                wsl: false,
                 cmd_init: false,
                 agent_key: None,
                 home: None,
@@ -930,6 +1015,7 @@ mod tests {
             "",
             &env,
             Runtime {
+                wsl: false,
                 cmd_init: false,
                 agent_key: None,
                 home: None,
@@ -958,6 +1044,7 @@ mod tests {
     fn cmd_startup_runs_once_in_project_and_keeps_shell_open() -> Result<()> {
         let folder = tempfile::tempdir()?;
         let runtime = Runtime {
+            wsl: false,
             cmd_init: true,
             agent_key: None,
             home: None,
@@ -1007,6 +1094,7 @@ mod tests {
         let dir = tmp.path().join("local 中文");
         std::fs::create_dir(&dir)?;
         let runtime = || Runtime {
+            wsl: false,
             cmd_init: false,
             agent_key: None,
             home: None,

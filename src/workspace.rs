@@ -662,7 +662,7 @@ impl Workspace {
     pub fn open_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.request += 1;
         let seq = self.request;
-        let check = cx.background_spawn(async move { model::project_path(&path) });
+        let check = cx.background_spawn(async move { model::project_input(&path) });
         cx.spawn(async move |this, cx| {
             let checked = check.await;
             let _ = this.update(cx, |ui, cx| {
@@ -988,6 +988,8 @@ impl Workspace {
             return;
         };
         let path = item.path.clone();
+        let place = crate::wsl::place(item, self.prefs.shell);
+        let wsl = place.is_some();
         let profile = self.prefs.provider(item, tool);
         // Capture the target now, never retarget a running child when the binding changes.
         if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
@@ -1007,7 +1009,7 @@ impl Workspace {
         let lang = self.lang();
         let agent_source = self.tab(id).and_then(|tab| tab.source.clone());
         let restart = agent_source.clone();
-        let agent_root = self.prefs.session_sources.get(tool).map(ToOwned::to_owned);
+        let agent_root = self.prefs.session_sources.root_in(tool, place.as_ref());
         let home = self.prefs.session_sources.home(tool).map(ToOwned::to_owned);
         let launch_home = home.clone();
         let enable_hook = self.prefs.appearance.notifications.enabled(tool);
@@ -1050,7 +1052,7 @@ impl Workspace {
                 .then(crate::subagents::bridge::Bridge::new)
                 .and_then(Result::ok)
                 .map(|mut bridge| {
-                    if tool == Tool::Codex {
+                    if tool == Tool::Codex && !wsl {
                         bridge.goals = crate::subagents::bridge::GoalStore::for_launch(
                             home.as_deref(),
                             &env,
@@ -1058,12 +1060,15 @@ impl Workspace {
                         );
                     }
                     bridge.native_transcript = matches!(tool, Tool::Claude | Tool::Codex)
-                        && transcript_root.as_deref().is_some_and(|path| {
-                            crate::session_history::native_source(tool, path, home.as_deref())
-                        });
+                        // 发行版的历史目录可能在启动后才加入，收到事件时再确定。
+                        && (wsl
+                            || transcript_root.as_deref().is_some_and(|path| {
+                                crate::session_history::native_source(tool, path, home.as_deref())
+                            }));
                     bridge
                 });
             let runtime = crate::terminal::Runtime {
+                wsl,
                 cmd_init,
                 home,
                 agent_key: bridge.as_ref().and_then(|b| b.key()),
@@ -1086,6 +1091,7 @@ impl Workspace {
                         tool,
                         &env,
                         runtime.home.as_deref(),
+                        place.as_ref(),
                         lang,
                         provider.as_mut(),
                     )?
@@ -1095,6 +1101,7 @@ impl Workspace {
                         &source,
                         &env,
                         runtime.home.as_deref(),
+                        place.as_ref(),
                         lang,
                         provider.as_mut(),
                     )?,
@@ -1167,11 +1174,14 @@ impl Workspace {
                         tab.process = Process::Open(Box::new(session));
                         ui.prefs.record(tab.project, tool);
                         ui.save();
+                        if wsl {
+                            // 发行版此时已在运行，读取其主目录不会额外启动它。
+                            ui.adopt_wsl_history(cx);
+                        }
                         if reveal {
                             ui.reveal_focused_tab();
                         }
-                        let same_source = agent_root.as_deref()
-                            == ui.prefs.session_sources.get(tool)
+                        let same_source = agent_root == ui.agent_root(id, tool)
                             && launch_home.as_deref() == ui.prefs.session_sources.home(tool);
                         if let Some(mut channel) = bridge {
                             channel.native_transcript &= same_source;

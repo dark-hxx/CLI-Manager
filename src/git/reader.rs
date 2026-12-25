@@ -2,6 +2,7 @@
 
 mod commit;
 mod staging;
+mod wsl;
 pub(super) use commit::CommitPlan;
 pub(super) use staging::IndexEdit;
 
@@ -126,29 +127,35 @@ pub(super) struct Patch {
 }
 
 fn git(dir: &Path) -> Result<Command> {
-    let root = dir.canonicalize().map_err(|_| Fault::InvalidPath)?;
-    let mut cmd = crate::platform::git_command(&root).ok_or(Fault::MissingGit)?;
-    // A shell that launched FarDock may have inherited another repository's index/config.
-    for (key, _) in env::vars_os() {
-        if key
-            .to_string_lossy()
-            .to_ascii_uppercase()
-            .starts_with("GIT_")
-        {
-            cmd.env_remove(key);
+    let place = wsl::place(dir);
+    let (mut cmd, null) = if let Some(place) = &place {
+        (wsl::git(place)?, "/dev/null")
+    } else {
+        let root = dir.canonicalize().map_err(|_| Fault::InvalidPath)?;
+        let mut cmd = crate::platform::git_command(&root).ok_or(Fault::MissingGit)?;
+        // A shell that launched FarDock may have inherited another repository's index/config.
+        for (key, _) in env::vars_os() {
+            if key
+                .to_string_lossy()
+                .to_ascii_uppercase()
+                .starts_with("GIT_")
+            {
+                cmd.env_remove(key);
+            }
         }
-    }
-    let null = crate::platform::NULL_DEVICE;
-    cmd.env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", null)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_NO_LAZY_FETCH", "1")
-        .env("GIT_ALLOW_PROTOCOL", "")
-        .env("LC_ALL", "C")
-        .args(["--no-pager", "--no-optional-locks", "--literal-pathspecs"])
+        let null = crate::platform::NULL_DEVICE;
+        cmd.env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", null)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .env("GIT_ALLOW_PROTOCOL", "")
+            .env("LC_ALL", "C");
+        (cmd, null)
+    };
+    cmd.args(["--no-pager", "--no-optional-locks", "--literal-pathspecs"])
         .args(["-c", "core.fsmonitor=false", "-c", "core.quotePath=false"])
         .args(["-c", &format!("core.hooksPath={null}"), "-C"])
-        .arg(dir)
+        .arg(place.as_ref().map_or(dir, |place| Path::new(&place.dir)))
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .stdout(Stdio::piped());
@@ -212,10 +219,15 @@ fn run(command: &mut Command, stop: &AtomicBool) -> Result<Output> {
 }
 
 fn check_repo(dir: &Path, stop: &AtomicBool) -> Result<String> {
-    if !dir.is_absolute() || !dir.is_dir() {
+    let inside = wsl::place(dir).is_some();
+    if !dir.is_absolute() || !inside && !dir.is_dir() {
         return Err(Fault::InvalidPath);
     }
     let prefix = run(git(dir)?.args(["rev-parse", "--show-prefix"]), stop)?;
+    // env 找不到程序时的约定退出码。
+    if inside && prefix.code == Some(127) {
+        return Err(Fault::MissingGit);
+    }
     if prefix.code != Some(0) || prefix.clipped {
         return Err(Fault::NoRepository);
     }
@@ -537,7 +549,10 @@ pub(super) fn scan(dir: &Path, stop: &AtomicBool) -> Result<Snapshot> {
 }
 
 fn scan_path(dir: &Path, path: &Path, stop: &AtomicBool) -> Result<Snapshot> {
-    let checked_at = SystemTime::now();
+    let checked_at = match wsl::place(dir) {
+        Some(place) => wsl::now(&place)?,
+        None => SystemTime::now(),
+    };
     let prefix = check_repo(dir, stop)?;
     let output = run(
         git(dir)?
@@ -552,7 +567,7 @@ fn scan_path(dir: &Path, path: &Path, stop: &AtomicBool) -> Result<Snapshot> {
                 "--ignore-submodules=all",
                 "--",
             ])
-            .arg(path),
+            .arg(wsl::argument(dir, path)),
         stop,
     )?;
     if !output.clipped && output.code != Some(0) {
@@ -661,14 +676,18 @@ pub(super) fn diff(dir: &Path, item: &Change, stop: &AtomicBool) -> Result<Patch
         return Err(Fault::InvalidPath);
     }
     check_repo(dir, stop)?;
-    let mut absolute = dir.to_path_buf();
-    for part in item.path.components() {
-        absolute.push(part);
-        match fs::symlink_metadata(&absolute) {
-            Ok(meta) if crate::files::is_link(&meta) => return Err(Fault::InvalidPath),
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
-            Err(_) => return Err(Fault::InvalidPath),
+    if let Some(place) = wsl::place(dir) {
+        wsl::modified(&place, &item.path)?;
+    } else {
+        let mut absolute = dir.to_path_buf();
+        for part in item.path.components() {
+            absolute.push(part);
+            match fs::symlink_metadata(&absolute) {
+                Ok(meta) if crate::files::is_link(&meta) => return Err(Fault::InvalidPath),
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                Err(_) => return Err(Fault::InvalidPath),
+            }
         }
     }
     let mut cmd = git(dir)?;
@@ -685,7 +704,7 @@ pub(super) fn diff(dir: &Path, item: &Change, stop: &AtomicBool) -> Result<Patch
     if item.group == Group::Staged {
         cmd.arg("--cached");
     }
-    let out = run(cmd.arg("--").arg(&item.path), stop)?;
+    let out = run(cmd.arg("--").arg(wsl::argument(dir, &item.path)), stop)?;
     if !out.clipped && out.code != Some(0) {
         return Err(Fault::Failed);
     }
