@@ -19,9 +19,10 @@ use windows_sys::Win32::{
 };
 
 // Official pre-0.0.4 scripts/tap-code.ps1 (UTF-8, excluding BOM, LF).
-const MANAGEMENT_HASH: &str = "58254b56debfda4df32c8c58239e4ccd602df4107f983015625f20acf203976a";
+pub(super) const MANAGEMENT_HASH: &str =
+    "58254b56debfda4df32c8c58239e4ccd602df4107f983015625f20acf203976a";
 
-fn directory(path: &Path) -> Result<File> {
+pub(super) fn directory(path: &Path) -> Result<File> {
     let file = File::options()
         .read(true)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
@@ -35,7 +36,7 @@ fn directory(path: &Path) -> Result<File> {
     Ok(file)
 }
 
-fn regular(file: &File) -> Result<()> {
+pub(super) fn regular(file: &File) -> Result<()> {
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: the handle is borrowed for this call; info is the matching output type.
     let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) };
@@ -49,7 +50,7 @@ fn regular(file: &File) -> Result<()> {
     Ok(())
 }
 
-fn deploy_lock(root: &Path) -> Result<File> {
+pub(super) fn deploy_lock(root: &Path) -> Result<File> {
     let lock = File::options()
         .read(true)
         .write(true)

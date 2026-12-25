@@ -1,6 +1,6 @@
 //! The host supplies the consent text, never the plugin. A poll or control
 //! with the same id cannot exercise a button grant.
-use super::capabilities::{MANAGED, PROJECTS, SELECTION};
+use super::capabilities::{MANAGED, PACKAGE, PROJECTS, SELECTION};
 use crate::model::{Language, Settings, Tool};
 #[cfg(windows)]
 use anyhow::Context;
@@ -170,10 +170,10 @@ pub(super) fn notice(id: &str, lang: Language) -> Option<&'static str> {
             "复制此供应商配置和当前密钥到本机 Core？将持久保存为新 Profile，授权设备可能读取。",
             "Copy settings and active key to a new local Core profile? Paired devices may read saved credentials.",
         ),
-        "component.check" => lang.t("连接官方发布源检查内核更新？", "Check the official release source?"),
-        "component.install" => lang.t("下载并安装已核验的本机内核？不会自动启动。", "Download and install the verified local Core without starting it?"),
-        "component.update" => lang.t("升级已停止的本机内核？保留数据。", "Upgrade the stopped local Core, preserving data?"),
-        "component.uninstall" => lang.t("卸载本机内核、移除自启动和 PATH 入口？保留配置与数据。", "Remove Core, its startup task and PATH entry? Keep configuration and data."),
+        "component.check" => lang.t("允许插件通过 GitHub 检查组件更新？", "Allow the plugin to check GitHub for updates?"),
+        "component.install" => lang.t("允许插件从 GitHub 下载、核验并安装本机组件？", "Allow the plugin to download, verify and install the local component from GitHub?"),
+        "component.update" => lang.t("允许插件从 GitHub 更新已停止的本机组件？保留数据。", "Allow the plugin to update the stopped component from GitHub, keeping data?"),
+        "component.uninstall" => lang.t("允许插件卸载本机组件并移除相关启动项和 PATH 入口？保留配置与数据。", "Allow the plugin to remove the component, its startup and PATH entries, keeping configuration and data?"),
         "component.start" => lang.t(
             "启动本机服务？将沿用已有网络监听。",
             "Start local service with existing network access?",
@@ -333,6 +333,22 @@ pub(super) fn authorize(
         params["exchange"] = rows;
         return Ok(false);
     }
+    if matches!(
+        action,
+        "component.check" | "component.install" | "component.update" | "component.uninstall"
+    ) {
+        ensure!(
+            cfg!(windows) && m.requires.iter().any(|cap| cap == PACKAGE),
+            "请升级插件后管理组件 / Update the plugin to manage packages"
+        );
+        if action == "component.uninstall"
+            && let Some(tx) = &exchange.progress
+        {
+            let _ = tx.send("uninstall");
+        }
+        params["component"] = json!(true);
+        return Ok(true);
+    }
     ensure!(
         m.requests(MANAGED) && cfg!(windows) && m.id == "fardock.tap-code",
         "未批准此服务 / Component not approved"
@@ -403,6 +419,40 @@ pub(super) fn manage(
         let params = result.unwrap_or_else(|e| json!({"error":e.to_string()}));
         return process.invoke("profileResult", params, None);
     }
+    #[cfg(windows)]
+    if matches!(
+        action,
+        "component.check" | "component.install" | "component.update" | "component.uninstall"
+    ) {
+        // Never route package replies (including legacy Manage) to the service launcher.
+        if reply["service"] != "githubRelease" {
+            return Ok(reply);
+        }
+        ensure!(action != "component.uninstall", "Unexpected download");
+        let report = |stage| {
+            if let Some(tx) = &exchange.progress {
+                let _ = tx.send(stage);
+            }
+        };
+        let check = action == "component.check";
+        report(if check { "check_update" } else { "download" });
+        let download = crate::platform::github_release::fetch(&exchange.proxy, action, reply);
+        // Drop the host-owned file only after the synchronous callback finishes.
+        let params = match &download {
+            Ok(path) => {
+                if !check {
+                    report(if action == "component.install" {
+                        "install"
+                    } else {
+                        "update"
+                    });
+                }
+                json!({"path":path.to_str().context("Invalid temporary path")?})
+            }
+            Err(err) => json!({"error":err.to_string()}),
+        };
+        return process.invoke("releaseFile", params, None);
+    }
     let progress = exchange.progress;
     if reply != json!({"service":"managed"}) {
         return Ok(reply);
@@ -414,13 +464,7 @@ pub(super) fn manage(
                 let _ = tx.send(stage);
             }
         };
-        if action == "component.check" {
-            report("check_update");
-            let message = crate::platform::component::check_update(&exchange.proxy)
-                .unwrap_or_else(|e| format!("检查失败 / Check failed: {e}"));
-            return process.invoke("componentStatus", json!({"status":message}), None);
-        }
-        let result = crate::platform::component::execute(action, &report, &exchange.proxy);
+        let result = crate::platform::component::execute(action, &report);
         let failed = result.is_err();
         if matches!(
             action,
@@ -442,11 +486,7 @@ pub(super) fn manage(
         {
             reply = callback(
                 process,
-                crate::platform::component::execute(
-                    "component.start",
-                    &|_| report("recover"),
-                    &exchange.proxy,
-                ),
+                crate::platform::component::execute("component.start", &|_| report("recover")),
             )?;
         }
         Ok(reply)
@@ -502,6 +542,22 @@ fn reserved_actions_require_manifest_and_explicit_button_grant() {
         assert!(authorize(&trusted, id, false, &mut grants(), &mut request).is_err());
         #[cfg(windows)]
         {
+            if id.starts_with("component.") {
+                assert!(authorize(&trusted, id, true, &mut grants(), &mut request).is_err());
+                trusted.id = "test.independent".into();
+                trusted.requires.push(PACKAGE.into());
+                assert!(authorize(&trusted, id, false, &mut grants(), &mut request).is_err());
+                assert!(
+                    authorize(
+                        &trusted,
+                        "component.start",
+                        true,
+                        &mut grants(),
+                        &mut request
+                    )
+                    .is_err()
+                );
+            }
             assert!(authorize(&trusted, id, true, &mut grants(), &mut request).unwrap());
             if id.starts_with("workspace.import.") {
                 assert_eq!(request, json!({}));

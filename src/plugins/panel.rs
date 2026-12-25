@@ -346,14 +346,15 @@ impl Workspace {
                     }
                     let active = weak.update(cx, |ui, cx| {
                         let name = match stage {
-                            "check_update" => ui.t("检查官方版本", "Checking for updates"),
-                            "download" => ui.t("下载内核", "Downloading Core"),
-                            "verify_download" => ui.t("校验内核安装包", "Verifying Core archive"),
-                            "install" => ui.t("安装内核", "Installing Core"),
-                            "uninstall" => {
-                                ui.t("卸载内核 · 保留数据", "Removing Core · Keeping data")
+                            "check_update" => ui.t("检查组件版本", "Checking for updates"),
+                            "download" => ui.t("下载组件", "Downloading component"),
+                            "install" => {
+                                ui.t("校验并安装组件", "Verifying and installing component")
                             }
-                            "update" => ui.t("更新内核", "Updating Core"),
+                            "uninstall" => {
+                                ui.t("卸载组件 · 保留数据", "Removing component · Keeping data")
+                            }
+                            "update" => ui.t("校验并更新组件", "Verifying and updating component"),
                             "stop" => ui.t("停止旧服务", "Stopping service"),
                             "start" => ui.t("启动并检查监听", "Starting and checking listener"),
                             "verify" => ui.t("核对身份与会话", "Verifying identity and sessions"),

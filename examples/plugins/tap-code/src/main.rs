@@ -131,7 +131,8 @@ fn clean(s: &str, max: usize) -> String {
 struct App {
     english: bool,
     devices: devices::Devices,
-    maintenance: Option<String>,
+    #[cfg(windows)]
+    maintenance: Option<local::deployment::Pending>,
     importing: Option<imports::Pending>,
     history_tab: bool,
     last_board: Option<View>,
@@ -167,20 +168,6 @@ impl App {
         let saved = Client::load()
             .context("无法读取本机连接；请核对 Windows 账户，或清除记录后重新连接。")?;
         match id {
-            #[cfg(windows)]
-            "component.check"
-            | "component.install"
-            | "component.update"
-            | "component.uninstall" => {
-                if id != "component.check" {
-                    ensure!(
-                        local::discover().is_none(),
-                        "请先停止内核 / Stop Core first"
-                    );
-                }
-                self.maintenance = Some(id.to_owned());
-                return Ok(View::new("Core", ""));
-            }
             #[cfg(windows)]
             "component.start" => {
                 self.operation = Some(local::Operation::start(
@@ -338,7 +325,7 @@ impl App {
         self.choices.english = self.english;
         let result = self.handle(id, text);
         #[cfg(windows)]
-        if (self.operation.is_some() || self.maintenance.is_some()) && result.is_ok() {
+        if self.operation.is_some() && result.is_ok() {
             return Reply::Manage;
         }
         self.render(id, result)
@@ -417,28 +404,6 @@ impl Plugin for App {
     }
     #[cfg(windows)]
     fn component_result(&mut self, error: Option<String>) -> io::Result<Reply> {
-        if let Some(action) = self.maintenance.take() {
-            let result = if let Some(error) = error {
-                Err(anyhow::anyhow!("{error}"))
-            } else {
-                let message = match action.as_str() {
-                    "component.install" => self.t(
-                        "内核已安装，请核对监听后启动。",
-                        "Installed. Check the listener before starting.",
-                    ),
-                    "component.update" => self.t(
-                        "内核版本已核对，请手动启动。",
-                        "Version verified. Start Core when ready.",
-                    ),
-                    _ => self.t(
-                        "内核已卸载，数据和配置已保留。",
-                        "Removed Core. Data and configuration retained.",
-                    ),
-                };
-                self.notice(message)
-            };
-            return Ok(self.render("component.done", result));
-        }
         let result = self.component_finished(error);
         if matches!(result, Ok(None)) {
             return Ok(Reply::Recover);
@@ -448,11 +413,18 @@ impl Plugin for App {
             result.and_then(|r| r.context("Missing result")),
         ))
     }
-    fn component_status(&mut self, message: String) -> io::Result<Reply> {
-        if self.maintenance.take().as_deref() != Some("component.check") {
+    #[cfg(windows)]
+    fn release_file(
+        &mut self,
+        file: std::result::Result<std::path::PathBuf, String>,
+    ) -> io::Result<Reply> {
+        let Some(pending) = self.maintenance.take() else {
             return Ok("Stale operation".into());
-        }
-        let result = self.notice(&message);
+        };
+        let result = file
+            .map_err(anyhow::Error::msg)
+            .and_then(|path| pending.finish(Some(&path), self.english))
+            .and_then(|s| self.notice(&s));
         Ok(self.render("component.done", result))
     }
     fn profile_result(&mut self, reply: sdk::ProfileResult) -> io::Result<Reply> {
@@ -483,6 +455,26 @@ impl Plugin for App {
                 .any(|(id, paste)| id == action && *paste == text.is_some())
         {
             return Ok("操作已失效，请重新打开面板 / Reopen the panel".into());
+        }
+        #[cfg(windows)]
+        if matches!(
+            action,
+            "component.check" | "component.install" | "component.update" | "component.uninstall"
+        ) {
+            self.offered.clear();
+            let pending = match local::deployment::Pending::prepare(action) {
+                Ok(p) => p,
+                Err(e) => return Ok(self.render(action, Err(e))),
+            };
+            if action == "component.uninstall" {
+                let result = pending
+                    .finish(None, self.english)
+                    .and_then(|s| self.notice(&s));
+                return Ok(self.render("component.done", result));
+            }
+            let request = pending.request();
+            self.maintenance = Some(pending);
+            return Ok(request);
         }
         if let Some(tool) = action.strip_prefix("workspace.import.") {
             self.offered.clear();

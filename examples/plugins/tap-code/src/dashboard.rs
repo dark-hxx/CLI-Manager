@@ -127,6 +127,7 @@ impl App {
         });
         #[cfg(windows)]
         {
+            use crate::local::deployment::{CURRENT, PREVIOUS};
             let version = local::installation();
             let running = local::discover().is_some();
             if let Some(name) = &version {
@@ -145,11 +146,11 @@ impl App {
                 maintenance.confirm("component.check", self.t("检查更新", "Check updates"));
             if !running {
                 match version.as_deref() {
-                    Some("pre-0.0.3" | "pre-0.0.4") => {
-                        if version.as_deref() == Some("pre-0.0.3") {
+                    Some(PREVIOUS | CURRENT) => {
+                        if version.as_deref() == Some(PREVIOUS) {
                             maintenance = maintenance.confirm(
                                 "component.update",
-                                self.t("更新至 pre-0.0.4", "Update to pre-0.0.4"),
+                                format!("{} {CURRENT}", self.t("更新至", "Update to")),
                             );
                         }
                         maintenance = maintenance.confirm(
@@ -160,7 +161,7 @@ impl App {
                     None => {
                         maintenance = maintenance.confirm(
                             "component.install",
-                            self.t("安装内核 pre-0.0.4", "Install Core pre-0.0.4"),
+                            format!("{} {CURRENT}", self.t("安装内核", "Install Core")),
                         )
                     }
                     Some(_) => maintenance.0.body.push_str(self.t(

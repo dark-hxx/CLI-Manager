@@ -206,6 +206,11 @@ pub enum Reply {
     Copy(String),
     /// Continue the host-confirmed component action. No command or path is accepted.
     Manage,
+    /// component.package.v1: GitHub releases index, or one named release asset.
+    GithubRelease {
+        repository: String,
+        asset: Option<(String, String)>,
+    },
     /// Request one host-approved profile creation. Never send provider keys to the sidecar.
     ImportProfile {
         base: String,
@@ -245,6 +250,9 @@ impl Reply {
                 token,
             } => {
                 json!({"service":"importProfile","request":{"base":base,"backendId":backend_id,"token":token}})
+            }
+            Self::GithubRelease { repository, asset } => {
+                json!({"service":"githubRelease","repository":repository,"asset":asset})
             }
             Self::Manage => json!({"service":"managed"}),
             Self::Recover => json!({"service":"recover"}),
@@ -297,6 +305,10 @@ pub struct ProfileResult {
 
 pub trait Plugin {
     fn profile_result(&mut self, _: ProfileResult) -> io::Result<Reply> {
+        Err(invalid())
+    }
+    /// The host owns the temporary file. Consume it before returning.
+    fn release_file(&mut self, _: Result<std::path::PathBuf, String>) -> io::Result<Reply> {
         Err(invalid())
     }
     fn component_status(&mut self, _: String) -> io::Result<Reply> {
@@ -536,6 +548,16 @@ fn run_plugin(
                 if let Some(projects) = input.exchange {
                     plugin.exchange(projects)?;
                 }
+                if matches!(
+                    input.action.as_str(),
+                    "component.check"
+                        | "component.install"
+                        | "component.update"
+                        | "component.uninstall"
+                ) && input.component != Some(true)
+                {
+                    return Err(invalid());
+                }
                 if input.component.is_some()
                     && (input.component != Some(true) || !input.action.starts_with("component."))
                 {
@@ -548,6 +570,19 @@ fn run_plugin(
             "profileResult" if initialized => plugin
                 .profile_result(serde_json::from_value(request.params)?)?
                 .wire()?,
+            "releaseFile" if initialized => {
+                let file = match (
+                    request.params["path"].as_str(),
+                    request.params["error"].as_str(),
+                ) {
+                    (Some(path), None) if std::path::Path::new(path).is_absolute() => {
+                        Ok(path.into())
+                    }
+                    (None, Some(error)) => Err(error.to_owned()),
+                    _ => return Err(invalid()),
+                };
+                plugin.release_file(file)?.wire()?
+            }
             "componentStatus" if initialized => plugin
                 .component_status(
                     request.params["status"]
@@ -657,6 +692,61 @@ mod tests {
                 && replies.contains("ready")
                 && replies.contains("selected")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn package_callbacks_require_confirmation_and_one_result() -> io::Result<()> {
+        struct Packages;
+        impl Plugin for Packages {
+            fn command(&mut self, _: &str, _: &Fields) -> io::Result<Reply> {
+                Err(invalid())
+            }
+            fn panel_action(
+                &mut self,
+                _: &str,
+                _: Option<String>,
+                _: Option<u64>,
+            ) -> io::Result<Reply> {
+                Ok(Reply::GithubRelease {
+                    repository: "owner/demo".into(),
+                    asset: Some(("v1".into(), "demo.zip".into())),
+                })
+            }
+            fn release_file(
+                &mut self,
+                file: Result<std::path::PathBuf, String>,
+            ) -> io::Result<Reply> {
+                assert_eq!(file.unwrap_err(), "offline");
+                Ok("retry".into())
+            }
+        }
+        let run = |grant: Value, payload: Value| -> io::Result<String> {
+            let mut input = String::new();
+            let mut out = Vec::new();
+            for (id, (method, params)) in [init(), ("panelAction", grant), ("releaseFile", payload)]
+                .into_iter()
+                .enumerate()
+            {
+                input.push_str(&format!(
+                    "{}\n",
+                    json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
+                ));
+            }
+            run_plugin(input.as_bytes(), &mut out, "demo.test", "0.1.0", Packages)?;
+            Ok(String::from_utf8(out).unwrap())
+        };
+        let grant = json!({"action":"component.install","component":true});
+        let error = json!({"error":"offline"});
+        let output = run(grant.clone(), error.clone())?;
+        assert!(
+            output.contains("githubRelease")
+                && output.contains("demo.zip")
+                && output.contains("retry")
+        );
+        assert!(run(json!({"action":"component.install"}), error).is_err());
+        assert!(run(grant.clone(), json!({"path":"relative"})).is_err());
+        assert!(run(grant, json!({"error":"offline","path":"anything"})).is_err());
         Ok(())
     }
 

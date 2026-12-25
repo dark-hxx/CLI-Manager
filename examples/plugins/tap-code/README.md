@@ -2,9 +2,11 @@
 
 插件 0.5.0 配合 CLI-Manager GPUI 1.5.7，连接独立的官方 Core（协议 1，Core API level 1）。桌面使用 FarDock 原生 GPUI，手机直连同一 Core。不是官方产品，不附带 Tap Code 二进制、WebView、桌宠或 Flutter。**不接管已运行的本地 PTY**。
 
+**当前源码（第一轮解耦，未发版）**：需同时更新插件和支持 `component.package.v1` 的宿主，不是已发布的 1.5.7 / 0.5.0 原包。插件负责选择 GitHub 仓库、版本、校验、安装、停服升级和卸载；宿主只为这些操作提供确认和受限下载。服务管理及供应商交付仍有宿主独立核验。当前仅对官方 pre-0.0.3 → pre-0.0.4 提供升级；自编译版不会被自动覆盖，尚未接入个人 fork 的发行包。
+
 ## 使用
 
-1. 使用本次代码构建的宿主，按[本地安装与信任](../../../docs/本地插件.md)安装、启用、启动独立插件。旧宿主不支持本版的原地交互协议，不能单靠安装插件升级。未签名开发包仅用于可信本机验证。
+1. 使用本次代码构建的宿主，按[本地安装与信任](../../../docs/本地插件.md)安装、启用、启动独立插件。旧宿主不支持本版的组件包协议，不能单靠安装插件升级。未签名开发包仅用于可信本机验证。
 2. 从底栏 **Tap Code** 或插件详情打开「控制面板」。**不用先查本地端口**。Windows 默认受管安装会按当前系统账户的进程和实际监听地址检测运行中的 Core，不扫描端口。发现已核验构建（目前为 Windows x64 pre-0.0.4 / 656）后，选择「授权 FarDock 访问整个内核（7 天）」并再次确认。此操作调用已校验的官方程序为 FarDock 创建独立设备，可访问该内核全部项目和会话，不是单个项目授权。打开插件不会自动创建设备。若签发后连接失败，请在官方工具中检查并撤销多余授权。
    - 未安装时在「内核管理」确认安装。只支持 Windows x64 默认受管目录 `%LOCALAPPDATA%\tap-code`，下载走全局代理，核对官方包和关键文件的 SHA-256。新装默认只监听 127.0.0.1:3001，已有配置沿用；不注册开机启动，不自动运行。检查更新会访问 GitHub，发现新版本不代表已获准安装。
    - 已停服的 pre-0.0.3 可更新至 pre-0.0.4，旧版运行时先用官方工具停服。更新切换失败尝试还原原指针；旧版本目录保留。新版运行中请先停止，再选择卸载。卸载清理程序及相应 PATH 入口、登录任务，保留配置、数据、授权和 Profile；卸载插件本身不卸载 Core。其他版本或非默认目录请用官方工具。
@@ -32,6 +34,10 @@
 ```powershell
 python -B plugin-sdk/plugin.py check examples/plugins/tap-code
 cargo test --locked --manifest-path examples/plugins/tap-code/Cargo.toml
+# 可选：给出官方 Windows x64 ZIP 的本地路径，在临时目录测试安装、卸载保留数据及升级
+$env:TAP_QA_ARCHIVE = '<pre-0.0.4 ZIP>'
+$env:TAP_QA_PREVIOUS = '<pre-0.0.3 ZIP>'
+cargo test --locked --manifest-path examples/plugins/tap-code/Cargo.toml deployment::tests::isolated_ -- --ignored --test-threads=1
 # 可选：仅在指定已核验的服务端文件后，单独运行隔离授权测试
 $env:TAP_CODE_TEST_EXE = '<官方服务端EXE路径>'
 cargo test --locked --manifest-path examples/plugins/tap-code/Cargo.toml isolated_core_login -- --ignored --test-threads=1

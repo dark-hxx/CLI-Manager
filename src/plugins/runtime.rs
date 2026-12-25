@@ -367,7 +367,12 @@ impl Process {
         self.call(
             method,
             &params,
-            if slow {
+            if method == "releaseFile"
+                || (params["action"] == "component.uninstall" && params["component"] == true)
+            {
+                // Bounded offline extraction and the Windows uninstaller can exceed a normal panel RPC.
+                Duration::from_secs(100)
+            } else if slow {
                 Duration::from_secs(20)
             } else {
                 START_TIMEOUT

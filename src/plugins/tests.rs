@@ -152,6 +152,7 @@ fn tap_dashboard_package_roundtrip() -> Result<()> {
         anyhow::bail!("dashboard expected");
     };
     assert!(item.manifest.requests(super::capabilities::INLINE));
+    assert!(item.manifest.requests(super::capabilities::PACKAGE));
     assert!(item.manifest.requests(super::capabilities::SELECTION));
     assert_eq!(spec.live.unwrap().dashboard.unwrap().sections.len(), 2);
     assert!(
@@ -163,6 +164,19 @@ fn tap_dashboard_package_roundtrip() -> Result<()> {
         host.dispatch(panel("manual"), true, Some(2), Default::default())
             .is_err()
     );
+    if std::env::var_os("CLI_MANAGER_TAP_CHECK_RELEASE").is_some() {
+        host.dispatch(open(), true, Some(1), Default::default())?;
+        let Effect::Panel(result) =
+            host.dispatch(panel("component.check"), true, Some(1), Default::default())?
+        else {
+            anyhow::bail!("Expected package callback");
+        };
+        let board = result.live.unwrap().dashboard.unwrap();
+        assert!(
+            board.sections.iter().any(|s| s.body.contains("GitHub ")),
+            "plugin should display the remote version"
+        );
+    }
     host.dispatch(open(), true, Some(1), Default::default())?;
     let Effect::Panel(manual) =
         host.dispatch(panel("manual"), true, Some(1), Default::default())?

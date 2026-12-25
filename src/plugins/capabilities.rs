@@ -14,6 +14,7 @@ pub(super) const PANEL: &str = "ui.panel.v1";
 pub(super) const INLINE: &str = "ui.panel.inline.v1";
 pub(super) const DASHBOARD: &str = "ui.panel.dashboard.v1";
 pub(super) const IMPORT: &str = "provider.import.v1";
+pub(super) const PACKAGE: &str = "component.package.v1";
 pub(super) const MANAGED: &str = "runtime.component.v1";
 pub(super) const SELECTION: &str = "workspace.selection.v1";
 pub(super) const PROJECTS: &str = "workspace.projects.v1";
@@ -30,6 +31,7 @@ pub(crate) fn supports(name: &str) -> bool {
             | INLINE
             | IMPORT
             | MANAGED
+            | PACKAGE
             | SELECTION
             | PROJECTS
             | BINDING
@@ -115,6 +117,13 @@ impl Manifest {
         ensure!(
             !self.requests(PROJECTS) || (self.requests(BINDING) && self.requests(PANEL)),
             "Project exchange requires binding and panel"
+        );
+        ensure!(
+            !self.requests(PACKAGE)
+                || [PACKAGE, PANEL, super::services::CAPABILITY]
+                    .iter()
+                    .all(|key| self.requires.iter().any(|s| s == key)),
+            "Component packages require a panel and services"
         );
         ensure!(
             !self.requests(MANAGED) || self.requests(PANEL),

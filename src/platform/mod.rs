@@ -6,6 +6,9 @@ pub(crate) use curl as online;
 #[cfg(windows)]
 #[path = "windows/component.rs"]
 pub(crate) mod component;
+#[cfg(windows)]
+#[path = "windows/github_release.rs"]
+pub(crate) mod github_release;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(windows)]

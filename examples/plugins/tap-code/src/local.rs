@@ -17,7 +17,7 @@ pub struct LocalCore {
 #[cfg(windows)]
 pub use windows::discover;
 #[cfg(windows)]
-pub(crate) use windows::{Operation, installation, offline};
+pub(crate) use windows::{Operation, deployment, installation, offline};
 
 #[cfg(not(windows))]
 pub fn discover() -> Option<LocalCore> {

@@ -53,6 +53,17 @@ class PluginTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate_manifest({**m, **patch})
 
+    def test_package_transfer_must_be_required_with_panel(self):
+        src = self.root / "component"
+        init(src, "sample.packages", "native", True)
+        m, _ = prepare(src, "windows-x64")
+        panel = ["ui.panel.v1"]
+        package = ["component.package.v1"]
+        validate_manifest({**m, "requires": m["requires"] + panel + package})
+        for patch in ({"requires": m["requires"] + package}, {"optional": package}):
+            with self.assertRaises(ValueError):
+                validate_manifest({**m, **patch})
+
     def test_terminal_template_requires_explicit_confirmation_and_capability(self):
         src = self.root / "terminal"
         with self.assertRaises(ValueError):

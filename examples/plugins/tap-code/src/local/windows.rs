@@ -1,4 +1,5 @@
 mod configure;
+pub(crate) mod deployment;
 pub(crate) use configure::{Operation, offline};
 
 use super::{Client, LocalCore, Result};

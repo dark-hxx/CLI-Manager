@@ -1,13 +1,6 @@
 //! Windows user-installed component policy. No plugin-supplied scripts,
 //! arguments, environment, paths or task registration. Never relax the sidecar Job.
-#[path = "component/deployment.rs"]
-mod deployment;
-#[path = "component/release.rs"]
-mod release;
-
-use crate::connections::MarketProxy;
 use anyhow::{Context, Result, bail, ensure};
-pub(crate) use release::check_update;
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
@@ -32,6 +25,8 @@ use windows_sys::Win32::{
     System::Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, GetCurrentProcess},
 };
 
+// Service launch and credential delivery retain independent checks until their own migration.
+const TRUSTED_SERVICE: &str = "pre-0.0.4";
 const SCRIPT: &str = "58254b56debfda4df32c8c58239e4ccd602df4107f983015625f20acf203976a";
 pub(crate) const IMAGE: &str = "c1a83a933f39f16b0438f51d18123911983a1de12efa00cdb15a534403bfcc01";
 
@@ -61,7 +56,7 @@ fn directory(path: &Path) -> Result<()> {
 }
 
 pub(crate) fn verify_profile_root(root: &Path) -> Result<PathBuf> {
-    let release_dir = root.join("releases").join(release::CURRENT);
+    let release_dir = root.join("releases").join(TRUSTED_SERVICE);
     for dir in [
         root,
         &root.join("data"),
@@ -70,9 +65,17 @@ pub(crate) fn verify_profile_root(root: &Path) -> Result<PathBuf> {
     ] {
         directory(dir)?;
     }
-    deployment::validate_marker(root, "tap-code")?;
+    let record: serde_json::Value =
+        serde_json::from_reader(locked(&root.join(".tap-code-managed"), 4096)?)?;
+    let mut version = String::new();
+    locked(&root.join("current.txt"), 120)?.read_to_string(&mut version)?;
     ensure!(
-        deployment::version(root)? == Some(release::CURRENT),
+        record["managedBy"] == "tap-code"
+            && record["instance"] == "tap-code"
+            && record["installDir"]
+                .as_str()
+                .is_some_and(|s| s.eq_ignore_ascii_case(&root.to_string_lossy()))
+            && version.trim() == TRUSTED_SERVICE,
         "版本校验失败 / Unverified component version"
     );
     Ok(release_dir.join("tap-code-server.exe"))
@@ -115,19 +118,9 @@ fn manager_flags() -> Result<u32> {
     })
 }
 
-pub(crate) fn execute(
-    action: &str,
-    report: &dyn Fn(&'static str),
-    proxy: &MarketProxy,
-) -> Result<()> {
+pub(crate) fn execute(action: &str, report: &dyn Fn(&'static str)) -> Result<()> {
     let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").context("No LOCALAPPDATA")?);
     let roaming = PathBuf::from(std::env::var_os("APPDATA").context("No APPDATA")?);
-    if matches!(
-        action,
-        "component.install" | "component.update" | "component.uninstall"
-    ) {
-        return deployment::change(action, &local, &roaming, "tap-code", report, proxy);
-    }
     run(action, &local, &roaming, "tap-code", report)
 }
 
@@ -145,7 +138,7 @@ fn run(
         _ => bail!("Unsupported component operation"),
     };
     let root = local.join(instance);
-    let release = root.join("releases/pre-0.0.4");
+    let release = root.join("releases").join(TRUSTED_SERVICE);
     for dir in [
         &root,
         &root.join("releases"),
@@ -173,7 +166,7 @@ fn run(
     let mut sum = Sha256::new();
     std::io::copy(&mut image, &mut sum)?;
     ensure!(
-        version.trim() == "pre-0.0.4"
+        version.trim() == TRUSTED_SERVICE
             && format!("{digest:x}") == SCRIPT
             && format!("{:x}", sum.finalize()) == IMAGE,
         "版本校验失败 / Unverified component version"
