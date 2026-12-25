@@ -563,6 +563,7 @@ impl Workspace {
     }
     pub fn reset_input(&mut self) {
         self.tab_hover = Default::default();
+        self.preferences.app_memory.close();
         self.commands = None;
         self.preedit.clear();
         self.find = None;

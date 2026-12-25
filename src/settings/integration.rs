@@ -48,10 +48,7 @@ fn requested(
         match id {
             6 => want.cpu = true,
             7 => want.memory = true,
-            8 => {
-                want.app = true;
-                want.gpu = cfg!(windows);
-            }
+            8 => want.app = true,
             11 | 12 => want.network = true,
             13 | 14 => want.disk = true,
             22 | 23 => want.gpu = cfg!(windows),
@@ -77,48 +74,6 @@ fn requested(
 }
 
 impl Workspace {
-    pub(super) fn trim_memory(&mut self, cx: &mut Context<Self>) {
-        if self.preferences.trimming {
-            return;
-        }
-        self.preferences.trimming = true;
-        self.show(
-            self.t("正在优化应用内存…", "Trimming application memory…"),
-            cx,
-        );
-        cx.spawn(async move |this, cx| {
-            let (ok, before, after) = cx
-                .background_executor()
-                .spawn(async move {
-                    #[cfg(windows)]
-                    {
-                        crate::platform::resources::trim()
-                    }
-                    #[cfg(not(windows))]
-                    {
-                        (false, None::<usize>, None::<usize>)
-                    }
-                })
-                .await;
-            let _ = this.update(cx, |ui, cx| {
-                ui.preferences.trimming = false;
-                ui.preferences.stats.app_mib = after;
-                ui.preferences.trimmed_at = Some(std::time::Instant::now());
-                let message = match (ok, before, after) {
-                    (true, Some(a), Some(b)) => format!(
-                        "{} · {a} MB → {b} MB",
-                        ui.t("已修剪应用工作集", "Working set trimmed")
-                    ),
-                    (true, _, _) => ui.t("已修剪应用工作集", "Working set trimmed").to_owned(),
-                    _ => ui
-                        .t("无法优化应用内存", "Could not trim application memory")
-                        .to_owned(),
-                };
-                ui.show(message, cx);
-            });
-        })
-        .detach();
-    }
     fn stats_demand(&self, visible: bool) -> Demand {
         if !visible {
             return Demand::default();
@@ -199,8 +154,11 @@ impl Workspace {
                             }
                             let prefs = &mut ui.preferences;
                             // Never replace a just-trimmed value with an older five-second sample.
-                            if want.app && sample.app_at < prefs.trimmed_at {
-                                sample.stats.app_mib = prefs.stats.app_mib;
+                            if want.app
+                                && (prefs.app_memory.optimizing
+                                    || sample.app_at < prefs.app_memory.optimized_at())
+                            {
+                                sample.stats.app = prefs.stats.app;
                             }
                             if panel {
                                 if fresh {
@@ -370,7 +328,9 @@ impl Workspace {
             5 => self.branch.clone().unwrap_or_else(none),
             6 => stats.cpu.map_or_else(none, |v| format!("{v}%")),
             7 => stats.memory.map_or_else(none, |v| format!("{v}%")),
-            8 => stats.app_mib.map_or_else(none, |v| format!("{v} MiB")),
+            8 => stats
+                .app
+                .map_or_else(none, |v| super::app_memory::bytes(v.main.bytes)),
             9 => tab.map_or_else(none, |t| {
                 match &t.process {
                     crate::workspace::Process::Starting => self.t("启动中", "Starting"),
@@ -498,7 +458,6 @@ mod monitor_tests {
             demand(&[8], &[]),
             Demand {
                 app: true,
-                gpu: cfg!(windows),
                 ..Demand::default()
             }
         );

@@ -989,7 +989,7 @@ impl Render for Workspace {
             })
             .child(workspace)
             .when(self.bar_height() > 0., |el| {
-                el.child(self.info_bar(viewport - side - inset * 2., p, cx))
+                el.child(self.info_bar(viewport - side - inset * 2., cx))
             })
             .when(inset > 0., |well| well.child(well_corners(p.bg)));
         let right = col().min_w_0().flex_1().h_full().p(px(inset)).child(well);
@@ -1053,6 +1053,7 @@ impl Render for Workspace {
                 el.children(self.hook_toast(p, window.viewport_size(), cx))
             })
             .children(self.tab_hover_card(cx))
+            .children(self.app_memory_card(cx))
             .when_some(self.commands.as_ref(), |el, commands| {
                 el.child(self.command_view(commands, p, cx))
             })

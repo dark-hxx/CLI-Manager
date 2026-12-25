@@ -70,7 +70,7 @@ fn memory_only_skips_disk_process_list_and_cpu() {
         now,
     );
     assert!(result.stats.memory.is_some_and(|x| x <= 100));
-    assert!(result.stats.app_mib.is_none());
+    assert!(result.stats.app.is_none());
     assert!(worker.system.processes().is_empty() && worker.ranking.is_none());
     assert!(worker.cpu.last.is_none() && worker.gpu.last.is_none());
     assert!(worker.disks.list().is_empty() && worker.networks.list().is_empty());
@@ -85,7 +85,7 @@ fn real_snapshots_warm_up_reuse_and_stop() {
     assert!(worker.warming());
     assert!(sample.stats.cpu.is_none() && sample.top.is_empty());
     assert!(sample.stats.rates.iter().all(Option::is_none));
-    assert!(sample.stats.app_mib.is_some_and(|n| n > 0));
+    assert!(sample.stats.app.is_some_and(|n| n.main.bytes > 0));
     assert!(
         sample
             .stats
@@ -134,7 +134,7 @@ fn real_snapshots_warm_up_reuse_and_stop() {
     assert_eq!(worker.processes.last, Some(now));
     assert_eq!(worker.disk.last, Some(now));
     assert_eq!(cached.top, next.top);
-    assert_eq!(cached.stats.app_mib, next.stats.app_mib);
+    assert_eq!(cached.stats.app, next.stats.app);
     assert_eq!(cached.app_at, next.app_at);
     let renewed = worker.sample(all(), start + APP);
     assert_eq!(renewed.app_at, Some(start + APP));

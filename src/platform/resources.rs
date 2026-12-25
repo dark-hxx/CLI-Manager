@@ -13,23 +13,13 @@ mod tests;
 
 #[cfg(windows)]
 use super::windows::resources as win;
-#[cfg(windows)]
-pub(crate) use win::trim;
-
-#[derive(Default, Clone, Copy, PartialEq)]
-pub(crate) struct AppGpu {
-    pub(crate) busiest_percent: Option<f64>,
-    pub(crate) dedicated_bytes: Option<u64>,
-    pub(crate) shared_bytes: Option<u64>,
-}
 
 #[derive(Default, Clone, Copy, PartialEq)]
 pub(crate) struct Stats {
     pub(crate) physical: Option<(u64, u64)>,
     pub(crate) cpu: Option<u64>,
     pub(crate) memory: Option<u32>,
-    pub(crate) app_mib: Option<usize>,
-    pub(crate) app_gpu: AppGpu,
+    pub(crate) app: Option<super::app_memory::Usage>,
     pub(crate) gpu: Option<u64>,
     pub(crate) vram: Option<u64>,
     pub(crate) committed: Option<(u64, u64)>,
@@ -149,6 +139,7 @@ impl Throughput {
 pub(crate) struct Sampler {
     system: System,
     ranking: Option<System>,
+    own: Option<System>,
     networks: Networks,
     disks: Disks,
     traffic: Throughput,
@@ -223,23 +214,8 @@ impl Sampler {
     fn update_processes(&mut self, want: Demand, now: Instant) {
         let stats = &mut self.cached.stats;
         if self.app.due(want.app, now, APP, false) {
-            #[cfg(windows)]
-            {
-                stats.app_mib = win::app_mib();
-            }
-            #[cfg(not(windows))]
-            {
-                let pid = sysinfo::Pid::from_u32(std::process::id());
-                self.system.refresh_processes_specifics(
-                    ProcessesToUpdate::Some(&[pid]),
-                    true,
-                    ProcessRefreshKind::nothing().with_memory().without_tasks(),
-                );
-                stats.app_mib = self
-                    .system
-                    .process(pid)
-                    .map(|p| (p.memory() / 1_048_576) as usize);
-            }
+            let own = self.own.get_or_insert_with(System::new);
+            stats.app = super::app_memory::measure(own);
         }
         if self.processes.due(want.top, now, SLOW, true) {
             let ranking = self.ranking.get_or_insert_with(System::new);
@@ -258,7 +234,8 @@ impl Sampler {
             };
         }
         if !want.app {
-            stats.app_mib = None;
+            stats.app = None;
+            self.own = None;
         }
         if !want.top {
             self.cached.top.clear();
@@ -363,7 +340,6 @@ impl Sampler {
         if self.gpu.due(want.gpu, now, SLOW, true) {
             stats.gpu = None;
             stats.vram = None;
-            stats.app_gpu = AppGpu::default();
             if self.graphics.is_none() {
                 self.graphics = win::Graphics::new();
             }
@@ -372,7 +348,6 @@ impl Sampler {
             }
         } else if !want.gpu {
             self.graphics = None;
-            stats.app_gpu = AppGpu::default();
             stats.gpu = None;
             stats.vram = None;
         }

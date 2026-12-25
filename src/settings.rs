@@ -1,3 +1,4 @@
+mod app_memory;
 mod appearance;
 mod controls;
 mod general;
