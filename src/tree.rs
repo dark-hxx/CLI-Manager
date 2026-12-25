@@ -148,7 +148,7 @@ fn filtered_rows<'a>(
                 checked: usize::from(selected.contains(&p.id)),
                 profile: p
                     .default_app()
-                    .and_then(|t| p.provider(t).or_else(|| prefs.default_provider(t)))
+                    .and_then(|t| p.provider(t))
                     .and_then(|id| profiles.get(&id).copied()),
                 path: Some(&p.path),
             },
@@ -1226,6 +1226,12 @@ fn badge_matches_only_the_project_default_cli() {
     }
     assert!(prefs.set_default_provider(Tool::Claude, Some(provider_id)));
     assert!(prefs.bind(id, Tool::Claude, None));
+    assert_eq!(
+        rows(&prefs, &HashSet::new()).main[0].profile,
+        None,
+        "workspace default is not a project-level provider binding"
+    );
+    assert!(prefs.bind(id, Tool::Claude, Some(provider_id)));
     assert_eq!(
         rows(&prefs, &HashSet::new()).main[0].profile,
         Some("Claude-A")
