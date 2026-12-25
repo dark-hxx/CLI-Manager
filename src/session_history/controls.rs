@@ -284,9 +284,13 @@ impl Workspace {
             Field::Alias => &s.alias,
             Field::Tags => &s.tags,
             Field::Project => &s.filter,
+            Field::Resume => &s.resume_query,
         };
         let active = s.field == Some(field);
-        let search = matches!(field, Field::Global | Field::Project | Field::Local);
+        let search = matches!(
+            field,
+            Field::Global | Field::Project | Field::Local | Field::Resume
+        );
         let surface = crate::settings::mix(p.panel, p.text, 7);
         let frame = row()
             .flex_1()
@@ -349,6 +353,7 @@ impl Workspace {
         match field {
             Field::Global => self.refresh_history_results(cx),
             Field::Local => self.transcript_query(&self.sessions.local.query.clone(), cx),
+            Field::Resume => self.sessions.expand_resume_groups(),
             _ => {}
         }
         cx.notify();
@@ -359,8 +364,6 @@ impl Workspace {
             return false;
         }
         if let Some(field) = self.sessions.field
-            && !self.sessions.reporting
-            && self.sessions.review.is_none()
             && !self.agents.history_open()
         {
             self.sessions
@@ -372,7 +375,7 @@ impl Workspace {
     }
 
     pub(crate) fn focus_global_history(&mut self, cx: &mut Context<Self>) {
-        if self.sessions.review.is_some() || self.agents.history_open() {
+        if self.sessions.resume_choice.is_some() || self.agents.history_open() {
             return;
         }
         self.show_session_usage(false, cx);
@@ -392,12 +395,17 @@ impl Workspace {
         if self.agents.history_open() {
             return self.agent_history_key(name, cx);
         }
-        if self.sessions.review.is_some() {
+        if self.sessions.resume_choice.is_some() {
             if name == "escape" {
-                self.sessions.review = None;
-                cx.notify();
+                self.close_resume_choice(cx);
+                return true;
             }
-            return true;
+            let edited = self
+                .sessions
+                .field
+                .is_some_and(|field| self.history_field_key(field, name, ctrl, cx));
+            // 弹窗打开时不触发背后页面的导航和刷新，普通字符仍交给输入法。
+            return edited || ctrl || matches!(name, "enter" | "tab" | "up" | "down" | "f5");
         }
         if self.sessions.reporting {
             if name == "escape" {
@@ -458,7 +466,7 @@ impl Workspace {
                     self.link_agent_history(id, source, cx);
                 }
             }
-            "enter" => self.review_resume(cx),
+            "enter" => self.resume_selected(cx),
             "tab" if field.is_some() => {
                 self.sessions.field = Some(match field {
                     Some(Field::Alias) => Field::Tags,
@@ -487,32 +495,42 @@ impl Workspace {
                     self.select_history(id, cx);
                 }
             }
-            _ if field.is_some() => {
-                let field = field.unwrap();
-                let line = self.sessions.field_mut(field);
-                match name {
-                    "a" if ctrl => line.all = true,
-                    "v" if ctrl => {
-                        if let Some(value) = cx.read_from_clipboard().and_then(|v| v.text()) {
-                            self.history_insert(&value, cx);
-                        }
+            _ => {
+                return field.is_some_and(|field| self.history_field_key(field, name, ctrl, cx));
+            }
+        }
+        cx.notify();
+        true
+    }
+
+    fn history_field_key(
+        &mut self,
+        field: Field,
+        name: &str,
+        ctrl: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let line = self.sessions.field_mut(field);
+        match name {
+            "a" if ctrl => line.all = true,
+            "v" if ctrl => {
+                if let Some(value) = cx.read_from_clipboard().and_then(|v| v.text()) {
+                    self.history_insert(&value, cx);
+                }
+            }
+            "c" | "x" if ctrl => {
+                if !line.query.is_empty() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(line.query.clone()));
+                    if name == "x" && line.all {
+                        *line = Line::default();
+                        self.history_edited(field, cx);
                     }
-                    "c" | "x" if ctrl => {
-                        if !line.query.is_empty() {
-                            cx.write_to_clipboard(ClipboardItem::new_string(line.query.clone()));
-                            if name == "x" && line.all {
-                                *line = Line::default();
-                                self.history_edited(field, cx);
-                            }
-                        }
-                    }
-                    "backspace" | "delete" | "home" | "end" | "left" | "right" => {
-                        line.edit(name);
-                        if matches!(name, "backspace" | "delete") {
-                            self.history_edited(field, cx);
-                        }
-                    }
-                    _ => return false,
+                }
+            }
+            "backspace" | "delete" | "home" | "end" | "left" | "right" => {
+                line.edit(name);
+                if matches!(name, "backspace" | "delete") {
+                    self.history_edited(field, cx);
                 }
             }
             _ => return false,
@@ -681,6 +699,7 @@ impl Workspace {
                     .is_some_and(|n| n.favorite);
                 for (i, label, glyph) in [
                     (0, self.t("查看会话", "Open session"), HISTORY),
+                    (7, self.t("继续对话", "Resume"), TERMINAL),
                     (
                         1,
                         if star {
@@ -710,6 +729,7 @@ impl Workspace {
                     if i == 4 && !super::ARCHIVE_AVAILABLE
                         || i == 2 && e.native_id.is_none()
                         || i >= 4 && e.adapter.is_some()
+                        || i == 7 && (!e.can_resume() || self.sessions.linking.is_some())
                         || i == 6
                             && !self
                                 .prefs
@@ -732,6 +752,7 @@ impl Workspace {
                                     3 => ui.reveal_history_file(id, cx),
                                     5 => ui.generate_title(id, false, cx),
                                     6 => ui.clear_title(id, cx),
+                                    7 => ui.resume_history(id, cx),
                                     _ => ui.request_archive(HashSet::from([id]), cx),
                                 }
                                 cx.notify();

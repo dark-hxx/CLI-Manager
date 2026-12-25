@@ -61,6 +61,7 @@ enum Field {
     Alias,
     Tags,
     Local,
+    Resume,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -81,7 +82,7 @@ pub struct Sessions {
     linking: Option<u64>,
     index: Arc<reader::Index>,
     selected: Option<u64>,
-    review: Option<resume::Review>,
+    resume_choice: Option<resume::Choice>,
     reporting: bool,
     report: Option<usage::Report>,
     request: Option<Arc<()>>,
@@ -93,6 +94,7 @@ pub struct Sessions {
     global: Line,
     filter: Line,
     local: Line,
+    resume_query: Line,
     alias: Line,
     tags: Line,
     picker: Option<(Picker, Point<Pixels>)>,
@@ -163,12 +165,13 @@ impl Sessions {
             Field::Alias => &mut self.alias,
             Field::Tags => &mut self.tags,
             Field::Local => &mut self.local,
+            Field::Resume => &mut self.resume_query,
         }
     }
     fn reset_detail(&mut self) {
         self.selected = None;
         self.transcript = Default::default();
-        self.review = None;
+        self.close_resume_choice();
         self.local = Default::default();
         self.narrow_detail = false;
     }
@@ -462,7 +465,7 @@ impl Workspace {
             .unwrap_or_default();
         let s = &mut self.sessions;
         s.picker = None;
-        s.review = None;
+        s.close_resume_choice();
         s.selected = Some(id);
         s.alias = Line::from_text(note.alias);
         s.tags = Line::from_text(note.tags.join(", "));

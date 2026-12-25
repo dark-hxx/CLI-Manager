@@ -69,7 +69,7 @@ impl Workspace {
         if self.sessions.reporting == enabled {
             return;
         }
-        self.sessions.review = None;
+        self.sessions.close_resume_choice();
         self.agents.clear_history();
         self.sessions.blur_controls();
         self.sessions.reporting = enabled;

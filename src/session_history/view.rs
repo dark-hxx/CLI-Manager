@@ -105,11 +105,7 @@ impl Workspace {
             body = body.child(detail.child(if self.agents.history_open() {
                 self.agent_history(p, cx)
             } else if let Some(item) = s.selected() {
-                if let Some(review) = &s.review {
-                    self.resume_review(item, review, p, cx)
-                } else {
-                    self.history_detail(item, inner, narrow, p, cx)
-                }
+                self.history_detail(item, inner, narrow, p, cx)
             } else {
                 self.history_empty(p, cx)
             }));
@@ -420,8 +416,12 @@ impl Workspace {
                     .when(eligible, |b| {
                         b.on_click(cx.listener(|ui, _, _, cx| {
                             ui.sessions.blur_controls();
-                            ui.review_resume(cx)
+                            ui.resume_selected(cx)
                         }))
+                        .tooltip(p.tip(self.t(
+                            "在新标签继续，使用项目当前的供应商与环境",
+                            "Opens a new tab with the project's current provider and environment",
+                        )))
                     })
                     .when(!eligible, |b| {
                         b.opacity(0.48).cursor_default().tooltip(p.tip(self.t(
