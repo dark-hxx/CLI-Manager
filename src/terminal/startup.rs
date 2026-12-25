@@ -106,7 +106,6 @@ mod tests {
                 format!("{expected}\r").as_bytes()
             );
         }
-        assert!(input("echo x", Tool::Ssh).is_none());
         assert!(input("echo x", Tool::Codex).is_none());
         assert!(validate("echo \x1b", Language::English).is_err());
     }

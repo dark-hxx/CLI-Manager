@@ -20,24 +20,27 @@ fn saved_providers_reach_unix_pty() -> anyhow::Result<()> {
     }
     let script = r#"#!/bin/sh
 set -eu
-test "$#" = 4
-test "$3" = --tag
-test "$4" = '中 & $HOME 50%'
 test "$PWD" -ef "$FIXTURE_PROJECT"
-case "$1" in
---profile)
+case "${0##*/}:$1" in
+codex:--profile)
+    test "$3" = --no-alt-screen
     test "$DEMO_API_KEY" = synthetic-fixture
     config="$CODEX_HOME/$2.config.toml"
     /usr/bin/grep -q '127.0.0.1:40001/v1' "$config"
+    shift 3
     ;;
---settings)
+claude:--settings)
     test "$ANTHROPIC_API_KEY" = synthetic-fixture
     test "$ANTHROPIC_MODEL" = mapped-v1
     test -d "$CLAUDE_CONFIG_DIR"
     config="$2"
+    shift 2
     ;;
 *) exit 42 ;;
 esac
+test "$#" = 2
+test "$1" = --tag
+test "$2" = '中 & $HOME 50%'
 /usr/bin/grep -q mapped-v1 "$config"
 if /usr/bin/grep -q synthetic-fixture "$config"; then exit 43; fi
 printf '%s' "$config" > "$FIXTURE_PROJECT/consumed"
@@ -65,7 +68,8 @@ printf '%s' "$config" > "$FIXTURE_PROJECT/consumed"
         .env("FIXTURE_PROJECT", &project)
         .env("FIXTURE_HOME", &home)
         .status()?;
-    assert!(status.success() && project.join("completed").is_file());
+    assert!(status.success(), "provider fixture child failed: {status}");
+    assert!(project.join("completed").is_file());
     Ok(())
 }
 
@@ -114,7 +118,7 @@ fn fixture_child() -> anyhow::Result<()> {
         while !session.done() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert_eq!(session.code(), Some(0));
+        assert_eq!(session.code(), Some(0), "{} PTY fixture", tool.label());
         let path = fs::read_to_string(project.join("consumed"))?;
         // Event::Exit may precede the cleanup thread joining the PTY reader.
         while tool == Tool::Claude

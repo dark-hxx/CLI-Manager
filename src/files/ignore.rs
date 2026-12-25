@@ -81,6 +81,18 @@ const FALLBACK: &str = "
 #[derive(Default)]
 pub(super) struct Rules(Option<Gitignore>);
 
+pub(super) fn collapsed(name: &str) -> bool {
+    const EXCLUDED: &str = "
+        node_modules bower_components vendor pods carthage deps dist build out output
+        target bin obj debug release x64 x86 coverage htmlcov reports artifacts
+        storybook-static cache venv env __pycache__ site-packages packages nbproject
+        wheels egg-info tmp temp logs log generated deriveddata";
+    name.starts_with('.')
+        || EXCLUDED
+            .split_ascii_whitespace()
+            .any(|v| v.eq_ignore_ascii_case(name))
+}
+
 impl Rules {
     pub(super) fn load(root: &Path) -> Self {
         let mut builder = GitignoreBuilder::new("");
@@ -88,7 +100,7 @@ impl Rules {
         // 使用文件预览的路径检查和读取上限，不让匹配库自行扫描父目录或全局配置。
         match read_text(root, Path::new(".gitignore")) {
             Ok(document) => {
-                for line in document.source.raw.trim_start_matches('\u{feff}').lines() {
+                for line in document.raw.trim_start_matches('\u{feff}').lines() {
                     let _ = builder.add_line(None, line);
                 }
             }

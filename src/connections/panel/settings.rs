@@ -209,11 +209,11 @@ impl Workspace {
 
     fn proxy_global(&self, p: Theme, cx: &Context<Self>) -> Div {
         let priority = if cfg!(windows) {
-            self.t("优先级：项目级 > Agent > 全局；项目手写 env_vars 中的代理变量仍优先于代理配置。SSH 项目默认不继承本机全局/Agent 代理。当项目和 Agent 均未单独覆盖时生效。若启用 WSL2 NAT 模式，请使用宿主机局域网 IP 代替 127.0.0.1。","Priority: project > Agent > global. Explicit project environment variables take priority. SSH projects do not inherit local Agent or global proxies. For WSL2 NAT use the host LAN IP instead of 127.0.0.1.")
+            self.t("优先级：项目级 > Agent > 全局；项目手写 env_vars 中的代理变量仍优先于代理配置。当项目和 Agent 均未单独覆盖时生效。若启用 WSL2 NAT 模式，请使用宿主机局域网 IP 代替 127.0.0.1。","Priority: project > Agent > global. Explicit project environment variables take priority. For WSL2 NAT use the host LAN IP instead of 127.0.0.1.")
         } else {
             self.t(
-                "优先级：项目环境变量 > 项目代理 > Agent > 全局。内置终端同时设置大小写代理变量；SSH 默认不继承本机代理。",
-                "Priority: project environment > project proxy > Agent > global. Built-in terminals set both upper- and lowercase variables. SSH does not inherit local rules by default.",
+                "优先级：项目环境变量 > 项目代理 > Agent > 全局。内置终端同时设置大小写代理变量。",
+                "Priority: project environment > project proxy > Agent > global. Built-in terminals set both upper- and lowercase variables.",
             )
         };
         let draft = &self.proxy_panel.global;
@@ -294,7 +294,7 @@ impl Workspace {
             .when(expanded, |el| el.child(col().px(px(18.)).py(px(16.)).border_t_1().border_color(rgb(p.line)).gap(px(12.))
                 .child(row().gap(px(10.)).child(text(self.t("支持 HTTP / HTTPS / SOCKS5 / SOCKS5H；在服务器地址栏粘贴完整代理 URL 可自动拆分填充。","HTTP / HTTPS / SOCKS5 / SOCKS5H. Paste a full proxy URL into Server address to fill in the fields."),12.,p.sub).flex_1().min_w_0())
                     .child(self.proxy_copy(Scope::Global,p,cx)))
-                .child(self.proxy_fields(Scope::Global,draft,false,false,p,cx))))
+                .child(self.proxy_fields(Scope::Global,draft,false,p,cx))))
             .child(row().items_start().gap(px(8.)).px(px(18.)).py(px(10.)).border_t_1().border_color(rgb(p.line)).bg(rgb(mix(p.panel,p.rail,48)))
                 .child(icon(BRANCH,14.,p.muted).mt(px(2.)))
                 .child(text(priority,12.,p.sub).flex_1().min_w_0()))
@@ -493,7 +493,7 @@ impl Workspace {
             .child(header)
             .child(selector);
         if draft.mode == Mode::Custom {
-            return body.child(self.proxy_fields(scope, draft, compact, false, p, cx));
+            return body.child(self.proxy_fields(scope, draft, compact, p, cx));
         }
         let (hint, tone, shortcut) = if draft.mode == Mode::Direct {
             (self.t("覆盖全局代理，并在创建终端进程时清除宿主机继承的代理环境变量。","Override the global proxy and clear inherited proxy variables in new terminals.").into(),p.green,false)

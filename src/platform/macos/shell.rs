@@ -299,18 +299,6 @@ pub(crate) fn project_shell(
     Ok(tty::Shell::new(name, arguments(tool, target, args)?))
 }
 
-pub(crate) fn ssh(args: Vec<String>) -> Result<tty::Shell> {
-    ensure!(
-        executable(Path::new("/usr/bin/ssh"), None),
-        "System OpenSSH not found"
-    );
-    Ok(tty::Shell::new("/usr/bin/ssh".into(), args))
-}
-
-pub(crate) fn remote_command(command: String) -> String {
-    command
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -387,8 +375,6 @@ mod tests {
         );
         assert!(arguments(Tool::Codex, Some("work"), &["--profile=other".into()]).is_err());
         assert!(arguments(Tool::Cmd, None, &[]).is_err());
-        assert_eq!(remote_command("echo test".into()), "echo test");
-        assert!(ssh(vec!["example.invalid".into()]).is_ok());
         Ok(())
     }
 

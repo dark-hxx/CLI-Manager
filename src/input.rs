@@ -4,6 +4,7 @@ mod routing;
 pub(crate) use commands::Commands;
 use paste::PasteKind;
 pub(crate) use paste::PendingPaste;
+pub(crate) use paste::clipboard_image;
 pub(crate) use paste::images::load_image;
 pub(crate) use routing::HeldEnter;
 
@@ -103,9 +104,7 @@ impl Workspace {
     }
 
     fn copy_ai_path_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
-        if self.page != Page::Desk
-            || self.prefs.panel != Some(Panel::Files)
-            || self.prefs.workspace_layout.panel_hidden
+        if !(self.in_files() || self.file_pane_visible())
             || !self.files.editing()
             || self
                 .prefs
@@ -114,6 +113,12 @@ impl Workspace {
                 != Some("copy-ai")
         {
             return false;
+        }
+        if self.file_pane_visible() && self.files.typing {
+            if !event.is_held {
+                self.copy_document_reference(false, cx);
+            }
+            return true;
         }
         let Some((path, folder)) = self
             .project_id()
@@ -273,6 +278,12 @@ impl Workspace {
             cx.notify();
             return;
         }
+        if self.on_plugin_page() && self.commands.is_none() && self.menu.is_none() {
+            if self.market_key(event, cx) {
+                cx.stop_propagation();
+            }
+            return;
+        }
         if self.quick_target().is_some() {
             if self.quick_template_key(key, cx) {
                 cx.stop_propagation();
@@ -306,6 +317,12 @@ impl Workspace {
                 )
             {
                 self.command_key(event, cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
+        if self.files.naming() && self.in_files() {
+            if self.files_key(key, cx) {
                 cx.stop_propagation();
             }
             return;
@@ -391,8 +408,7 @@ impl Workspace {
             || self.pricing_key(key, cx)
             || self.history_source_key(key, cx)
             || self.sessions_key(key, cx)
-            || self.connection_key(key, cx)
-            || self.extension_key(key, cx)
+            || self.proxy_key(key, cx)
             || self.copy_ai_path_key(event, cx)
             || self.files_key(key, cx)
             || self.template_key(key, cx)
@@ -602,7 +618,9 @@ impl EntityInputHandler for Workspace {
         if self.menu.is_some() {
             return;
         }
-        if self.commands.is_some() {
+        if self.on_plugin_page() && self.commands.is_none() {
+            self.market_insert(text);
+        } else if self.commands.is_some() {
             self.command_insert(text);
         } else if let Some(draft) = &mut self.tree_edit {
             draft.line.insert(text, 80);
@@ -616,8 +634,7 @@ impl EntityInputHandler for Workspace {
             && !self.target_insert(text)
             && !self.preference_insert(text)
             && !self.pricing_insert(text)
-            && !self.connection_insert(text)
-            && !self.extension_insert(text)
+            && !self.proxy_insert(text)
             && !self.history_source_insert(text)
             && !self.history_insert(text, cx)
             && !self.files_insert(text)

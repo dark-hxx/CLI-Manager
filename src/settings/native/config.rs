@@ -2,7 +2,7 @@
 use super::*;
 use super::{HookModule as M, HookStatus as S, registration::Selection};
 use crate::{
-    extensions::{apply_cli_config, inspect_cli_config},
+    local_fs::{apply_cli_config, inspect_cli_config},
     subagents::setup::Fields,
 };
 use serde_json::{Value, json, value::to_raw_value};
@@ -10,6 +10,7 @@ use std::{path::Path, time::SystemTime};
 
 #[derive(Clone)]
 pub(super) struct Overview {
+    pub path: PathBuf,
     pub status: S,
     pub items: Vec<(M, S)>,
     pub isolated: bool,
@@ -27,6 +28,7 @@ use zeroize::Zeroizing;
 pub(crate) struct Review {
     pub(super) tool: Tool,
     pub(super) path: PathBuf,
+    pub(super) requested: PathBuf,
     pub(super) distro: Option<String>,
     pub(super) action: Action,
     pub(super) renamed: bool,
@@ -109,7 +111,8 @@ fn block(raw: &[u8], key: &str, wanted: Value, status: bool, remove: bool) -> Ch
 }
 fn codex(raw: &[u8], fields: &[(usize, bool)], remove: bool) -> Change {
     let mut doc = std::str::from_utf8(raw).ok()?.parse::<DocumentMut>().ok()?;
-    let marker = "# FarDock · tui.status_line";
+    let marker = "# CLI-Manager · tui.status_line";
+    let legacy_marker = "# FarDock · tui.status_line";
     let mut array = toml_edit::Array::new();
     for &(id, on) in fields {
         if on {
@@ -123,7 +126,8 @@ fn codex(raw: &[u8], fields: &[(usize, bool)], remove: bool) -> Change {
     let mut action = Action::Install;
     if let Some(old) = tui.get("status_line") {
         let arr = old.as_array()?;
-        if arr.decor().suffix()?.as_str()?.trim() != marker {
+        let suffix = arr.decor().suffix()?.as_str()?.trim();
+        if suffix != marker && suffix != legacy_marker {
             return None;
         }
         if remove {
@@ -184,24 +188,49 @@ fn local_snapshot(path: &Path, create_parent: bool) -> Result<Option<Vec<u8>>, S
     let parent = path.parent().ok_or(S::Missing)?;
     if create_parent {
         let root = parent.parent().ok_or(S::Missing)?;
-        let _held = crate::extensions::lock_cli_directory(root).map_err(|_| S::Missing)?;
+        let _held = crate::local_fs::lock_cli_directory(root).map_err(|_| S::Missing)?;
         if !parent.try_exists().map_err(|_| S::Error)? {
             return Ok(None);
         }
-    } else if crate::extensions::lock_cli_directory(parent).is_err() {
+    } else if crate::local_fs::lock_cli_directory(parent).is_err() {
         return Err(S::Missing);
     }
     inspect_cli_config(path).map_err(|_| S::Error)
 }
 
 fn managed_parent(tool: Tool, path: &Path) -> bool {
-    let relative = match tool {
-        Tool::Pi => "extensions/fardock.ts",
-        Tool::Grok => "hooks/fardock.json",
-        Tool::Agy => "config/hooks.json",
-        _ => return false,
-    };
-    path.ends_with(relative)
+    match tool {
+        Tool::Pi => {
+            path.ends_with("extensions/fardock.ts")
+                || path.ends_with("extensions/cli-manager-hook.ts")
+        }
+        Tool::Grok => {
+            path.ends_with("hooks/fardock.json") || path.ends_with("hooks/cli-manager.json")
+        }
+        Tool::Agy => path.ends_with("config/hooks.json"),
+        _ => false,
+    }
+}
+
+// Reuse the original file in place. Never leave two active extensions/sets of hooks.
+fn alternate(tool: Tool) -> Option<(&'static str, &'static str)> {
+    match tool {
+        Tool::Pi => Some((
+            "cli-manager-hook.ts",
+            ".pi/agent/extensions/cli-manager-hook.ts",
+        )),
+        Tool::Grok => Some(("cli-manager.json", ".grok/hooks/cli-manager.json")),
+        _ => None,
+    }
+}
+
+fn target_for(tool: Tool, path: &Path) -> Option<&'static str> {
+    if let Some((name, target)) = alternate(tool)
+        && path.ends_with(name)
+    {
+        return Some(target);
+    }
+    wsl::hook_target(tool)
 }
 
 fn write(path: &Path, original: Option<&[u8]>, after: &[u8]) -> bool {
@@ -255,6 +284,7 @@ impl Review {
         }
         Some(Self {
             tool,
+            requested: path.clone(),
             path,
             distro,
             action,
@@ -274,15 +304,43 @@ impl Review {
         selection: Selection,
     ) -> Result<(Overview, Self), S> {
         let binary = std::env::current_exe().map_err(|_| S::Error)?;
-        let (original, exe) = if let Some(name) = distro.as_deref() {
-            wsl::read(name, wsl::hook_target(tool).ok_or(S::Unsupported)?, &binary)
-                .ok_or(S::Error)?
-        } else {
-            (
-                local_snapshot(&path, managed_parent(tool, &path))?,
-                local_program(&binary).ok_or(S::Error)?,
-            )
+        let snapshot = |file: &Path| -> Result<_, S> {
+            if let Some(name) = distro.as_deref() {
+                wsl::read(name, target_for(tool, file).ok_or(S::Unsupported)?, &binary)
+                    .ok_or(S::Error)
+            } else {
+                Ok((
+                    local_snapshot(file, managed_parent(tool, file))?,
+                    local_program(&binary).ok_or(S::Error)?,
+                ))
+            }
         };
+        let requested = path.clone();
+        let mut path = path;
+        let (mut original, exe) = snapshot(&path)?;
+        if let Some((name, _)) = alternate(tool)
+            && !path.ends_with(name)
+        {
+            let other = path.with_file_name(name);
+            let (legacy, program) = snapshot(&other)?;
+            if program != exe {
+                return Err(S::Conflict);
+            }
+            let inactive = |bytes: &[u8]| {
+                matches!(
+                    (tool, bytes),
+                    (Tool::Pi, b"export default function () {}\n") | (Tool::Grok, b"{}")
+                )
+            };
+            if let Some(other_bytes) = legacy {
+                if original.as_deref().is_none_or(inactive) {
+                    path = other;
+                    original = Some(other_bytes);
+                } else if !inactive(&other_bytes) {
+                    return Err(S::Conflict);
+                }
+            }
+        }
         if !safe_exe(&exe) {
             return Err(S::Unsupported);
         }
@@ -290,10 +348,17 @@ impl Review {
             return Err(S::Conflict);
         }
         let before = original.map(Zeroizing::new);
-        let edit = registration::plan(tool, bytes(&before).unwrap_or_default(), &exe, selection)
-            .ok_or(S::Conflict)?;
+        let edit = registration::plan_for(
+            tool,
+            bytes(&before).unwrap_or_default(),
+            &exe,
+            selection,
+            distro.as_deref(),
+        )
+        .ok_or(S::Conflict)?;
         let summary = edit.summary();
         let mut overview = Overview {
+            path: path.clone(),
             status: summary,
             items: edit.items,
             isolated: false,
@@ -355,6 +420,7 @@ impl Review {
             overview,
             Self {
                 tool,
+                requested,
                 path,
                 distro,
                 action,
@@ -374,6 +440,34 @@ impl Review {
         }
         let original = bytes(&self.before);
         let hook = self.layout.is_none();
+        if hook {
+            let Ok(program) = std::env::current_exe() else {
+                return false;
+            };
+            if self.action != Action::Remove && crate::subagents::hook_compat::transient(&program) {
+                return false;
+            }
+            // A second registration or the old bundle could have appeared during confirmation.
+            let selection = Selection {
+                module: self.module,
+                remove: self.action == Action::Remove,
+            };
+            let Ok((_, fresh)) = Self::hook(
+                self.tool,
+                self.requested.clone(),
+                self.distro.clone(),
+                selection,
+            ) else {
+                return false;
+            };
+            if fresh.path != self.path
+                || fresh.before != self.before
+                || fresh.after != self.after
+                || fresh.action != self.action
+            {
+                return false;
+            }
+        }
         let mut _held = None;
         if hook && self.distro.is_none() && managed_parent(self.tool, &self.path) {
             let Some(parent) = self.path.parent() else {
@@ -382,7 +476,7 @@ impl Review {
             let Some(root) = parent.parent() else {
                 return false;
             };
-            let Ok(lock) = crate::extensions::lock_cli_directory(root) else {
+            let Ok(lock) = crate::local_fs::lock_cli_directory(root) else {
                 return false;
             };
             if original.is_none() && matches!(parent.try_exists(), Ok(false)) {
@@ -391,7 +485,7 @@ impl Review {
                     let (Some(dir), Some(name)) = (lock.last(), parent.file_name()) else {
                         return false;
                     };
-                    if crate::platform::extensions::create_directory_at(dir, name).is_err() {
+                    if crate::platform::safe_fs::create_directory_at(dir, name).is_err() {
                         return false;
                     }
                 }
@@ -412,9 +506,12 @@ impl Review {
                 Some(name) => wsl::read(name, target, &exe).map(|v| v.0),
                 None => inspect_cli_config(path).ok(),
             };
-            if read(".grok/hooks/fardock.json", &self.path)
-                .as_ref()
-                .map(|v| v.as_deref())
+            if read(
+                target_for(self.tool, &self.path).expect("Grok hook path"),
+                &self.path,
+            )
+            .as_ref()
+            .map(|v| v.as_deref())
                 != Some(original)
                 || read(GROK_CONFIG, &iso.path).as_ref().map(|v| v.as_deref())
                     != Some(bytes(&iso.before))
@@ -436,7 +533,7 @@ impl Review {
         }
         if let Some(name) = self.distro.as_deref() {
             let target = if hook {
-                wsl::hook_target(self.tool)
+                target_for(self.tool, &self.path)
             } else {
                 wsl::target(self.tool)
             };
@@ -625,11 +722,19 @@ mod tests {
                 plan(&removed.after, exe, None, false).unwrap().summary(),
                 S::Absent
             );
-            let modified = std::str::from_utf8(&old.after).unwrap().replacen(
-                "fardock.exe",
-                "different.exe",
-                1,
-            );
+            let modified = if tool == Tool::Agy {
+                // The special-path launcher encodes the executable rather than interpolating it.
+                std::str::from_utf8(&old.after).unwrap().replacen(
+                    "-EncodedCommand ",
+                    "-EncodedCommand X",
+                    1,
+                )
+            } else {
+                std::str::from_utf8(&old.after)
+                    .unwrap()
+                    .replacen("fardock.exe", "different.exe", 1)
+            };
+            assert_ne!(modified.as_bytes(), old.after);
             for remove in [false, true] {
                 assert!(plan(&old.after, "C:/Other/cli-manager.exe", None, remove).is_none());
                 assert!(plan(modified.as_bytes(), exe, None, remove).is_none());
@@ -696,6 +801,57 @@ timeout = 5
             }
         }
     }
+    #[test]
+    fn original_filenames_are_previewed_rechecked_and_backed_up_in_place() -> anyhow::Result<()> {
+        for (tool, name) in [
+            (Tool::Pi, "extensions/fardock.ts"),
+            (Tool::Grok, "hooks/fardock.json"),
+        ] {
+            let root = tempfile::tempdir()?;
+            let requested = root.path().join(name);
+            let file = requested.with_file_name(alternate(tool).unwrap().0);
+            std::fs::create_dir(file.parent().unwrap())?;
+            let exe = local_program(&std::env::current_exe()?).unwrap();
+            let content = if tool == Tool::Pi {
+                include_str!("pi_legacy.ts").replace("__BINARY__", &serde_json::to_string(&exe)?)
+            } else {
+                let cmd = crate::subagents::hook_compat::original_command(&exe, "grok", "Stop");
+                json!({"hooks":{"Stop":[{"matcher":"","hooks":[{"type":"command","command":cmd,"timeout":15}]}]}}).to_string()
+            };
+            std::fs::write(&file, &content)?;
+            let inspect = |remove| {
+                Review::hook(
+                    tool,
+                    requested.clone(),
+                    None,
+                    Selection {
+                        module: None,
+                        remove,
+                    },
+                )
+            };
+            let (info, stale) = inspect(false).unwrap();
+            assert!(info.renamed && info.path == file && !requested.exists());
+            assert_eq!(std::fs::read_to_string(&file)?, content);
+            std::fs::write(&requested, "foreign")?;
+            assert!(!stale.apply());
+            assert!(matches!(inspect(false), Err(S::Conflict)));
+            assert_eq!(std::fs::read_to_string(&requested)?, "foreign");
+            std::fs::remove_file(&requested)?;
+            assert!(inspect(false).unwrap().1.apply());
+            assert!(!requested.exists());
+            assert_eq!(inspect(false).unwrap().0.status, S::Installed);
+            let backup = std::fs::read_dir(file.parent().unwrap())?
+                .flatten()
+                .find(|e| e.path().extension().is_some_and(|s| s == "bak"))
+                .unwrap();
+            assert_eq!(std::fs::read_to_string(backup.path())?, content);
+            assert!(inspect(true).unwrap().1.apply());
+            assert_eq!(inspect(false).unwrap().0.status, S::Absent);
+        }
+        Ok(())
+    }
+
     #[test]
     fn grok_isolation_snapshot_and_preservation() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;

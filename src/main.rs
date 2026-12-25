@@ -5,22 +5,26 @@ mod backup;
 mod connections;
 mod dock;
 mod editor;
-mod extensions;
 mod files;
 mod find;
 mod git;
 mod input;
 mod keys;
 mod layout;
+mod legacy_import;
+mod local_fs;
+mod marketplace;
 mod model;
 mod online;
 mod platform;
+mod plugins;
 mod pricing;
 mod projects;
 mod provider;
 mod providers;
 mod session_history;
 mod settings;
+mod sqlite;
 mod style;
 mod subagents;
 mod surface;
@@ -38,6 +42,16 @@ use workspace::{Open, Workspace};
 
 fn main() {
     let initial = std::env::args_os().nth(1).map(std::path::PathBuf::from);
+    #[cfg(target_os = "macos")]
+    if initial.as_deref() == Some(std::path::Path::new("--check-text-rendering")) {
+        // MacPlatform must be created on the main thread. No window or workspace is opened.
+        let platform = gpui_platform::current_platform(false);
+        if let Err(error) = platform::text_check::verify(platform.text_system().as_ref()) {
+            eprintln!("GPUI text check failed: {error:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if initial.as_deref() == Some(std::path::Path::new("--claude-statusline")) {
         settings::statusline::handle();
         return;
@@ -46,8 +60,11 @@ fn main() {
         settings::statusline::agy::handle();
         return;
     }
-    if initial.as_deref() == Some(std::path::Path::new("--subagent-hook")) {
-        subagents::bridge::handle();
+    // Both protocols are headless, even for malformed or unsupported callbacks.
+    if let Some(mode @ ("--subagent-hook" | "__hook")) =
+        initial.as_deref().and_then(|arg| arg.to_str())
+    {
+        subagents::bridge::handle(mode == "__hook");
         return;
     }
     #[cfg(windows)]

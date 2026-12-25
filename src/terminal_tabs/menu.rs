@@ -36,7 +36,7 @@ enum Origin {
     Terminal,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 enum Action {
     Select(u64),
     Close,
@@ -64,6 +64,7 @@ enum Action {
     Empty,
     Existing(u64),
     Project(u64),
+    Plugin(crate::plugins::Shortcut),
     Back,
 }
 
@@ -436,6 +437,18 @@ impl Workspace {
         if let Some(label) = self.agent_action_label(tab.id) {
             entries.push(Entry::new(Agents, label, BRANCH));
         }
+        for (i, shortcut) in self
+            .plugins
+            .commands_at("terminal.context")
+            .into_iter()
+            .enumerate()
+        {
+            let label = shortcut.title.clone();
+            let entry = Entry::new(Plugin(shortcut), label, "Puzzle").enabled(
+                self.workspace_writable() && !self.plugins.busy && self.plugins.preview.is_none(),
+            );
+            entries.push(if i == 0 { entry.group() } else { entry });
+        }
         entries
     }
 
@@ -473,10 +486,9 @@ impl Workspace {
         } else {
             229.
         };
-        let list = col()
-            .id("tab-context")
+        let list = p
+            .floating_menu("tab-context")
             .w(px(if menu.list { 256. } else { width }))
-            .occlude()
             .max_h(px(if menu.list {
                 (height - 90.).clamp(150., 360.)
             } else {
@@ -484,59 +496,74 @@ impl Workspace {
             }))
             .track_scroll(&menu.scroll)
             .overflow_y_scroll()
-            .p(px(if content { 4. } else { 5. }))
-            .rounded_lg()
-            .shadow_lg()
-            .bg(rgb(p.rail))
-            .border_1()
-            .border_color(rgb(p.line))
             .on_mouse_down_out(cx.listener(|ui, _, _, cx| {
                 ui.menu = None;
                 cx.notify();
             }))
             .children(entries.into_iter().enumerate().map(|(i, entry)| {
                 let action = entry.action;
-                let ink = if !content && action == Action::Close {
-                    p.red
-                } else {
-                    p.text
+                let danger = !content && action == Action::Close;
+                let split = matches!(action, Action::Split(_));
+                let plugin = match &action {
+                    Action::Plugin(s) => Some((
+                        s.name.clone(),
+                        format!("{} · {}\n{}", s.name, s.plugin, s.title),
+                    )),
+                    _ => None,
                 };
+                let ink = if danger { p.red } else { p.sub };
                 col()
                     .flex_none()
                     .when(entry.separator, |el| {
-                        el.child(div().mx(px(5.)).my(px(4.)).h(px(1.)).bg(rgb(p.line)))
+                        el.child(div().mx(px(6.)).my(px(3.)).h(px(1.)).bg(p.menu_separator()))
                     })
                     .child(
                         row()
                             .id(("tab-action", i))
-                            .h(px(if content { 28. } else { 29. }))
-                            .rounded_md()
-                            .px(px(9.))
-                            .gap(px(9.))
+                            .h(px(26.))
+                            .rounded(px(6.))
+                            .px(px(8.))
+                            .gap(px(8.))
+                            .text_color(rgb(ink))
                             .when(!entry.enabled, |el| el.opacity(0.4))
-                            .when(menu.cursor == Some(i), |el| el.bg(rgb(p.active)))
+                            .when(menu.cursor == Some(i), |el| {
+                                el.bg(rgb(p.active)).text_color(rgb(if danger {
+                                    p.red
+                                } else {
+                                    p.text
+                                }))
+                            })
                             .when(entry.enabled, |el| {
                                 el.cursor_pointer()
-                                    .hover(move |s| s.bg(rgb(p.hover)))
+                                    .hover(move |s| {
+                                        s.bg(rgb(p.hover)).text_color(rgb(if danger {
+                                            p.red
+                                        } else {
+                                            p.text
+                                        }))
+                                    })
                                     .on_click(cx.listener(move |ui, _, _, cx| {
-                                        ui.run_tab_action(action, cx)
+                                        ui.run_tab_action(action.clone(), cx)
                                     }))
                             })
                             .when(!entry.glyph.is_empty(), |el| {
-                                el.child(p.home(
-                                    entry.glyph,
-                                    14.,
-                                    if !content && action == Action::Close {
-                                        p.red
-                                    } else {
-                                        p.sub
-                                    },
-                                ))
+                                el.child(
+                                    icon(entry.glyph, 14., ink).when(!danger, |g| g.opacity(0.75)),
+                                )
                             })
-                            .child(text(entry.label, 13., ink).flex_1().truncate())
-                            .when(matches!(action, Action::Split(_)), |el| {
-                                el.child(p.symbol(symbols::RIGHT_ARROW, 12.))
-                            }),
+                            .child(
+                                div()
+                                    .text_size(gpui::rems(12. / 16.))
+                                    .line_height(gpui::rems(1.))
+                                    .flex_1()
+                                    .truncate()
+                                    .child(entry.label),
+                            )
+                            .when_some(plugin, |el, (name, tip)| {
+                                el.tooltip(p.tip(tip))
+                                    .child(text(name, 11., p.muted).max_w(px(74.)).truncate())
+                            })
+                            .when(split, |el| el.child(icon(CHEVRON, 12., p.muted))),
                     )
             }));
         let anchor = if menu.list && menu.origin == Origin::Workspan {
@@ -584,7 +611,7 @@ impl Workspace {
                     && entry.enabled
                     && (key == "enter" || matches!(entry.action, Action::Split(_)))
                 {
-                    self.run_tab_action(entry.action, cx);
+                    self.run_tab_action(entry.action.clone(), cx);
                 }
             }
             "up" | "down" => {
@@ -651,9 +678,9 @@ impl Workspace {
         let tool = tab.tool;
         let title = self.tab_title(tab);
         let alias = tab.title.clone();
-        let host = tab.ssh.clone();
         let run_startup = tab.run_startup;
         match action {
+            Plugin(shortcut) => self.invoke_plugin(shortcut, cx),
             Select(target) => {
                 if self.tab(target).is_some_and(|tab| !tab.parked) {
                     self.select_tab(target, cx);
@@ -764,8 +791,6 @@ impl Workspace {
                         let before = self.tabs.len();
                         if action == New {
                             self.new_shell(cx);
-                        } else if let Some(host) = host {
-                            self.connect_host(host, cx)
                         } else if run_startup && tool == self.default_tool() {
                             self.launch_project(cx)
                         } else {

@@ -110,12 +110,6 @@ pub(super) struct Conversation {
 }
 
 impl Conversation {
-    pub(super) fn reading_earlier(&self) -> bool {
-        self.scroll
-            .get()
-            .is_some_and(|list| !list.is_following_tail())
-    }
-
     pub(super) fn park(&mut self) {
         self.appended();
         self.scroll.take();
@@ -784,7 +778,6 @@ mod tests {
     #[test]
     fn switching_tasks_keeps_each_anchor_and_does_not_move_another_reader() {
         use crate::subagents::{Pane, Source, Tool};
-        use std::time::{Duration, Instant};
 
         let source = Source {
             tool: Tool::Codex,
@@ -809,11 +802,7 @@ mod tests {
             item_ix: 1,
             offset_in_item: px(13.),
         });
-        let now = Instant::now();
         pane.open = true;
-        pane.closing = Some(now);
-        assert!(!pane.close_if_due(now + Duration::from_secs(5), Some(Duration::from_secs(1))));
-        assert!(pane.open && pane.closing.is_none());
 
         pane.switch(Some("b".into()));
         assert!(!pane.conversation.records && pane.conversation.expanded.is_empty());
@@ -832,7 +821,7 @@ mod tests {
         assert_eq!(restored.logical_scroll_top().item_ix, 0);
         assert_eq!(restored.logical_scroll_top().offset_in_item, px(13.));
         pane.hide();
-        assert!(pane.saved.is_empty() && !pane.conversation.reading_earlier());
+        assert!(pane.saved.is_empty() && pane.conversation.scroll.get().is_none());
     }
 
     #[test]

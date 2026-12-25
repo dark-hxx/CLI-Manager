@@ -242,7 +242,6 @@ impl Workspace {
         scope: Scope,
         draft: &ProxyDraft,
         compact: bool,
-        ssh: bool,
         p: Theme,
         cx: &Context<Self>,
     ) -> Div {
@@ -302,19 +301,7 @@ impl Workspace {
             .when_some(draft.error, |el, error| {
                 el.child(text(error.message(self.lang()), 12., p.red))
             })
-            .when(ssh, |el| {
-                el.child(text(
-                    self.t(
-                        "该代理地址将在远端 SSH 会话启动时注入，本机不做本地端口测试。",
-                        "Injected on the remote SSH host. Local port testing is disabled.",
-                    ),
-                    11.,
-                    p.muted,
-                ))
-            })
-            .when(!ssh, |el| {
-                el.child(self.proxy_footer(scope, draft, true, p, cx))
-            })
+            .child(self.proxy_footer(scope, draft, true, p, cx))
     }
 
     pub(super) fn proxy_footer(
@@ -408,7 +395,6 @@ impl Workspace {
         draft: &ProxyDraft,
         tool: Option<Tool>,
         startup: &str,
-        ssh: bool,
     ) -> String {
         let direct = self.t("直连（不使用代理）", "Direct (no proxy)");
         let none = self.t(
@@ -429,14 +415,6 @@ impl Workspace {
                         )
                         .into()
                     });
-            }
-            _ if ssh => {
-                return self
-                    .t(
-                        "SSH 默认不继承本机代理",
-                        "SSH does not inherit local proxies",
-                    )
-                    .into();
             }
             Mode::System => return none.into(),
             _ => {}
@@ -461,19 +439,37 @@ impl Workspace {
         draft: &ProxyDraft,
         picker: Div,
         summary: &str,
-        ssh: bool,
         p: Theme,
         cx: &Context<Self>,
     ) -> Div {
-        col().flex_none().border_t_1().border_color(rgb(mix(p.panel,p.text,10))).p(px(12.)).gap(px(12.))
-            .child(col().gap(px(4.)).child(text(self.t("代理模式","Proxy mode"),12.,p.sub).font_weight(FontWeight::MEDIUM)).child(picker))
+        col()
+            .flex_none()
+            .border_t_1()
+            .border_color(rgb(mix(p.panel, p.text, 10)))
+            .p(px(12.))
+            .gap(px(12.))
+            .child(
+                col()
+                    .gap(px(4.))
+                    .child(
+                        text(self.t("代理模式", "Proxy mode"), 12., p.sub)
+                            .font_weight(FontWeight::MEDIUM),
+                    )
+                    .child(picker),
+            )
             .child(if draft.mode == Mode::Custom {
-                self.proxy_fields(Scope::Project,draft,true,ssh,p,cx)
+                self.proxy_fields(Scope::Project, draft, true, p, cx)
             } else {
-                let hint = if draft.mode == Mode::Direct { self.t("覆盖 Agent、全局及宿主机系统代理变量，以直连方式启动终端。","Clear inherited proxy variables and start the terminal directly.").to_owned() }
-                else if ssh {self.t("SSH 远程项目默认不继承本机全局/Agent 代理；如需远端走代理，请选择“自定义项目代理”。","SSH does not inherit local proxies. Choose a custom project proxy for the remote session.").into()}
-                else {format!("{}{summary}",self.t("当前生效：","Effective: "))};
-                text(hint,11.,p.muted)
+                let hint = if draft.mode == Mode::Direct {
+                    self.t(
+                        "覆盖 Agent、全局及宿主机系统代理变量，以直连方式启动终端。",
+                        "Clear inherited proxy variables and start the terminal directly.",
+                    )
+                    .to_owned()
+                } else {
+                    format!("{}{summary}", self.t("当前生效：", "Effective: "))
+                };
+                text(hint, 11., p.muted)
             })
     }
 }

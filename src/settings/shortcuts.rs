@@ -1409,7 +1409,6 @@ mod tests {
         let kitty = TermMode::DISAMBIGUATE_ESC_CODES;
         assert_eq!(settings.composer_newline(&enter, Tool::Claude, kitty), None);
         assert_eq!(settings.composer_newline(&ctrl, Tool::Cmd, kitty), None);
-        assert_eq!(settings.composer_newline(&ctrl, Tool::Ssh, kitty), None);
         assert_eq!(
             settings.composer_newline(&ctrl, Tool::Codex, kitty),
             Some(&b"\x1b\r"[..])

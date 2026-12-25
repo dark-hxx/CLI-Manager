@@ -1,0 +1,388 @@
+use super::{
+    Action, Item, Kind, Shortcut, Status,
+    contributions::Operation,
+    registry::{Preview, Registry, Store},
+    runtime::Process,
+};
+use anyhow::{Context, Result, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use std::{collections::HashMap, path::Path};
+
+// Only a key pinned by the host build is trusted. Never read a key from the
+// plugin, its registry, the caller's runtime environment or a project directory.
+fn trusted_key() -> Result<Option<[u8; 32]>> {
+    let Some(value) = super::STORE_KEY.filter(|s| !s.trim().is_empty()) else {
+        return Ok(None);
+    };
+    let bytes = STANDARD
+        .decode(value.trim())
+        .context("Invalid plugin signing key")?;
+    Ok(Some(bytes.try_into().map_err(|_| {
+        anyhow::anyhow!("Invalid plugin public key length")
+    })?))
+}
+
+pub(super) struct Host {
+    pub(super) store: Store,
+    pub(super) policy: super::store::Policy,
+    registry: Registry,
+    running: HashMap<String, Process>,
+    failures: HashMap<String, String>,
+    logs: HashMap<String, Vec<String>>,
+    startup: HashMap<String, u64>,
+    sampler: Option<sysinfo::System>,
+    usage: HashMap<String, (u64, Option<f32>)>,
+}
+
+impl Host {
+    pub fn open() -> Result<Self> {
+        Self::load(Store::new(&crate::model::data_dir()?, trusted_key()?))
+    }
+    pub fn load(store: Store) -> Result<Self> {
+        Ok(Self {
+            registry: store.load()?,
+            policy: store.read_policy(),
+            store,
+            running: HashMap::new(),
+            failures: HashMap::new(),
+            logs: HashMap::new(),
+            startup: HashMap::new(),
+            sampler: None,
+            usage: HashMap::new(),
+        })
+    }
+    pub(super) fn apply_policy(&mut self, policy: super::store::Policy) {
+        self.policy = policy;
+        self.running.retain(|id, _| {
+            self.registry
+                .find(id)
+                .is_ok_and(|r| self.policy.allow(&r.manifest).is_ok())
+        });
+        self.sampler = None;
+        self.usage.clear();
+    }
+
+    pub fn scan(&self, directory: &Path) -> Result<super::catalog::Catalog> {
+        let mut catalog = self.store.scan(directory)?;
+        catalog.entries.retain(|candidate| {
+            if let Err(error) = self.policy.allow(&candidate.manifest) {
+                catalog
+                    .warnings
+                    .push(format!("{}: {error}", candidate.manifest.id));
+                return false;
+            }
+            true
+        });
+        Ok(catalog)
+    }
+
+    fn note(&mut self, id: &str, event: &str) {
+        let log = self.logs.entry(id.to_string()).or_default();
+        if log.len() >= 8 {
+            log.remove(0);
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        log.push(format!(
+            "{:02}:{:02}:{:02} UTC · {event}",
+            now / 3600 % 24,
+            now / 60 % 60,
+            now % 60
+        ));
+    }
+
+    pub fn sample(&mut self, visible: bool) -> bool {
+        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+        if !visible || self.running.is_empty() {
+            self.sampler = None;
+            return !std::mem::take(&mut self.usage).is_empty();
+        }
+        let pids: Vec<_> = self
+            .running
+            .values()
+            .map(|p| Pid::from_u32(p.pid()))
+            .collect();
+        let sys = self.sampler.get_or_insert_with(System::new);
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&pids),
+            true,
+            ProcessRefreshKind::nothing()
+                .with_cpu()
+                .with_memory()
+                .without_tasks(),
+        );
+        let old = std::mem::take(&mut self.usage);
+        for (id, process) in &self.running {
+            if let Some(stat) = sys.process(Pid::from_u32(process.pid())) {
+                self.usage.insert(
+                    id.clone(),
+                    (
+                        stat.memory(),
+                        old.contains_key(id).then(|| stat.cpu_usage()),
+                    ),
+                );
+            }
+        }
+        self.usage != old
+    }
+    pub fn inspect(&self, path: &Path) -> Result<Preview> {
+        let preview = self.store.inspect(&self.registry, path)?;
+        self.policy.allow(&preview)?;
+        Ok(preview)
+    }
+    pub fn items(&self) -> Vec<Item> {
+        self.registry
+            .records
+            .iter()
+            .map(|record| {
+                let id = &record.manifest.id;
+                let status = if let Err(e) = self.policy.allow(&record.manifest) {
+                    Status::Blocked(e.to_string())
+                } else if let Some(process) = self.running.get(id) {
+                    Status::Running(process.pid())
+                } else if let Some(error) = self.failures.get(id) {
+                    Status::Failed(error.clone())
+                } else if record.enabled {
+                    Status::Ready
+                } else {
+                    Status::Disabled
+                };
+                Item {
+                    manifest: record.manifest.clone(),
+                    enabled: record.enabled,
+                    values: record.settings(),
+                    previous: record.previous.clone(),
+                    startup_ms: self.startup.get(id).copied(),
+                    log: self.logs.get(id).cloned().unwrap_or_default(),
+                    usage: self
+                        .usage
+                        .get(id)
+                        .copied()
+                        .filter(|_| self.running.contains_key(id)),
+                    status,
+                }
+            })
+            .collect()
+    }
+    pub fn poll(&mut self) -> bool {
+        let mut exited = Vec::new();
+        self.running.retain(|id, process| {
+            if !process.exited() {
+                return true;
+            }
+            self.failures.insert(
+                id.clone(),
+                "插件意外退出或 IPC 断开 / Unexpected exit or IPC disconnect".into(),
+            );
+            exited.push(id.clone());
+            false
+        });
+        for id in &exited {
+            self.note(id, "意外退出 / Unexpected exit");
+            self.sampler = None; // Release cached process handles, also when the last plugin exits.
+            self.usage.clear();
+        }
+        !exited.is_empty()
+    }
+    fn stop(&mut self, id: &str) -> Result<()> {
+        if let Some(mut process) = self.running.remove(id) {
+            process.stop()?;
+            self.sampler = None; // Release cached process handles, also when the last plugin exits.
+            self.usage.clear();
+            self.note(id, "停止 / Stopped");
+        }
+        self.failures.remove(id);
+        Ok(())
+    }
+    fn start(&mut self, id: &str) -> Result<()> {
+        ensure!(
+            !self.running.contains_key(id),
+            "插件已在运行 / Already running"
+        );
+        ensure!(
+            self.running.len() < 16,
+            "最多同时运行 16 个原生插件 / Native process limit reached"
+        );
+        let record = self.registry.find(id)?;
+        ensure!(
+            record.enabled && record.manifest.kind == Kind::Native,
+            "仅可启动已启用的原生插件 / Enable the native plugin first"
+        );
+        ensure!(
+            self.store.load()? == self.registry,
+            "注册表已变更，请刷新 / Refresh the registry first"
+        );
+        let m = &record.manifest;
+        self.policy.allow(m)?;
+        let storage = self.store.storage(id)?;
+        let executable = self.store.checked(m)?;
+        let started = std::time::Instant::now();
+        let process = Process::start(&executable, &storage, id, &m.version)?;
+        self.startup
+            .insert(id.to_owned(), started.elapsed().as_millis() as u64);
+        self.note(id, &format!("启动 / Started · PID {}", process.pid()));
+        self.running.insert(id.to_owned(), process);
+        self.failures.remove(id);
+        Ok(())
+    }
+    pub fn invoke(&mut self, shortcut: Shortcut, writable: bool) -> Result<String> {
+        ensure!(writable, "工作区只读 / Read-only workspace");
+        self.poll();
+        let id = &shortcut.plugin;
+        let record = self.registry.find(id)?;
+        ensure!(
+            record.enabled
+                && record.manifest.version == shortcut.version
+                && !self.failures.contains_key(id)
+                && (record.manifest.kind != Kind::Native || self.running.contains_key(id)),
+            "插件不可用 / Plugin unavailable"
+        );
+        self.policy.allow(&record.manifest)?;
+        let command = record
+            .manifest
+            .contributes
+            .commands
+            .iter()
+            .find(|c| c.id == shortcut.command)
+            .context("命令已失效 / Command unavailable")?;
+        ensure!(
+            self.store.load()? == self.registry,
+            "请先刷新插件 / Refresh plugins first"
+        );
+        let settings = record.settings();
+        let name = record.manifest.name.clone();
+        let text = match &command.action {
+            Operation::Notify(text) => text.clone(),
+            Operation::Toggle(k) => {
+                let value = !settings[k];
+                let title = command.title.clone();
+                let key = k.clone();
+                self.store.configure(&mut self.registry, id, &key, value)?;
+                format!("{title} · {}", if value { "ON" } else { "OFF" })
+            }
+            Operation::Native => {
+                let process = self
+                    .running
+                    .get_mut(id)
+                    .context("请先启动 / Start plugin first")?;
+                match process.invoke(&command.id, settings) {
+                    Ok(text) => text,
+                    Err(e) => {
+                        self.running.remove(id);
+                        self.sampler = None;
+                        self.usage.clear();
+                        self.failures.insert(id.clone(), format!("{e:#}"));
+                        return Err(e);
+                    }
+                }
+            }
+        };
+        self.note(id, "命令完成 / Command completed");
+        Ok(format!("[{name}] {text}"))
+    }
+
+    pub fn apply(
+        &mut self,
+        action: Action,
+        preview: Option<Preview>,
+        writable: bool,
+    ) -> Result<()> {
+        ensure!(
+            writable || matches!(action, Action::Refresh),
+            "工作区只读 / Read-only workspace"
+        );
+        self.poll();
+        match action {
+            Action::Refresh => {
+                let registry = self.store.load()?;
+                // An external registry change must not silently retarget a running plugin.
+                for id in self.running.keys() {
+                    ensure!(
+                        registry.find(id)? == self.registry.find(id)?,
+                        "请先停止变更的插件 / Stop the modified plugin first"
+                    );
+                }
+                self.registry = registry;
+                self.failures.retain(|id, _| self.registry.find(id).is_ok());
+            }
+            Action::Install => {
+                let candidate = preview.context("请重新选择插件包 / Select a package first")?;
+                self.policy.allow(&candidate)?;
+                let id = candidate.id.clone();
+                ensure!(
+                    !self.running.contains_key(&id),
+                    "更新前请停止插件 / Stop before updating"
+                );
+                self.store.install(&mut self.registry, candidate)?;
+                self.startup.remove(&id);
+                self.note(&id, "安装 / Installed");
+                self.failures.remove(&id);
+            }
+            Action::Rollback(id) => {
+                ensure!(
+                    !self.running.contains_key(&id),
+                    "请先停止插件 / Stop before rollback"
+                );
+                if let Some(previous) = &self.registry.find(&id)?.previous {
+                    self.policy.allow(previous)?;
+                }
+                self.store.rollback(&mut self.registry, &id)?;
+                self.startup.remove(&id);
+                self.failures.remove(&id);
+                self.note(&id, "已回退 / Rolled back");
+            }
+            Action::Restart(id) => {
+                ensure!(self.running.contains_key(&id), "插件未运行 / Not running");
+                self.stop(&id)?;
+                return self.apply(Action::Start(id), None, writable);
+            }
+            Action::Configure(id, key, value) => {
+                self.policy.allow(&self.registry.find(&id)?.manifest)?;
+                self.store.configure(&mut self.registry, &id, &key, value)?
+            }
+            Action::Enable(id) => {
+                self.policy.allow(&self.registry.find(&id)?.manifest)?;
+                self.store.enable(&mut self.registry, &id, true)?;
+                self.failures.remove(&id);
+            }
+            Action::Disable(id) => {
+                self.stop(&id)?;
+                self.store.enable(&mut self.registry, &id, false)?;
+            }
+            Action::Uninstall(id) => {
+                self.stop(&id)?;
+                self.logs.remove(&id);
+                self.startup.remove(&id);
+                self.store.uninstall(&mut self.registry, &id)?;
+            }
+            Action::Start(id) => {
+                if let Err(error) = self.start(&id) {
+                    if !self.running.contains_key(&id) && self.registry.find(&id).is_ok() {
+                        self.note(&id, "启动失败 / Start failed");
+                        self.failures.insert(id, format!("{error:#}"));
+                    }
+                    return Err(error);
+                }
+            }
+            Action::Stop(id) => self.stop(&id)?,
+            Action::Ping(id) => {
+                let process = self
+                    .running
+                    .get_mut(&id)
+                    .context("插件未运行 / Not running")?;
+                if let Err(error) = process.ping() {
+                    self.note(&id, "IPC 检测失败 / IPC failed");
+                    self.running.remove(&id);
+                    self.sampler = None;
+                    self.usage.clear();
+                    self.failures.insert(id, format!("{error:#}"));
+                    return Err(error);
+                }
+                self.note(&id, "IPC 检测通过 / IPC passed");
+            }
+        }
+        Ok(())
+    }
+}

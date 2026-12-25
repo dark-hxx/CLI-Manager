@@ -221,6 +221,9 @@ impl Workspace {
                     && self.provider_writable(cx)
                 {
                     key.set(&mut self.prefs.appearance.notifications, n);
+                    if key == HookNumber::Seconds {
+                        self.reset_hook_timers(cx);
+                    }
                     self.save();
                 }
             }
@@ -736,6 +739,9 @@ impl Workspace {
                             v.saturating_sub(1)
                         },
                     );
+                    if key == HookNumber::Seconds {
+                        ui.reset_hook_timers(cx);
+                    }
                     ui.save();
                     cx.notify();
                 }))

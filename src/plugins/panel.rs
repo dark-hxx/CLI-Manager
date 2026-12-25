@@ -1,0 +1,465 @@
+use super::{Action, Item, Status, host::Host, registry::Preview};
+use crate::{
+    settings::Section,
+    workspace::{Page, Workspace},
+};
+use anyhow::{Result, ensure};
+use gpui::{AppContext, Context, PathPromptOptions, Task};
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+type SharedHost = Arc<Mutex<Host>>;
+
+#[derive(Default)]
+pub(crate) struct Panel {
+    pub items: Vec<Item>,
+    pub catalog: Option<super::catalog::Catalog>,
+    pub status_scroll: gpui::ScrollHandle,
+    pub preview: Option<Preview>,
+    pub busy: bool,
+    cancel: Option<Arc<AtomicBool>>,
+    pub error: Option<String>,
+    pub confirm: Option<String>,
+    host: Option<SharedHost>,
+    monitor: Option<Task<()>>,
+    epoch: u64,
+    last_sync: Option<std::time::Instant>,
+}
+
+enum Job {
+    Inspect(PathBuf),
+    Scan { directory: PathBuf, reveal: bool },
+    Online,
+    Picture(Box<super::catalog::Candidate>),
+    Candidate(Box<super::catalog::Candidate>),
+    Apply(Action),
+    Invoke(super::Shortcut),
+}
+
+impl Panel {
+    pub(crate) fn needs_sync(&self) -> bool {
+        match &self.catalog {
+            None => true,
+            Some(catalog) => {
+                catalog.serial.is_some()
+                    && self
+                        .last_sync
+                        .is_none_or(|last| last.elapsed() >= Duration::from_secs(300))
+            }
+        }
+    }
+
+    pub(crate) fn transferring(&self) -> bool {
+        self.cancel.is_some()
+    }
+
+    pub(crate) fn cancelling(&self) -> bool {
+        self.cancel
+            .as_ref()
+            .is_some_and(|c| c.load(Ordering::Acquire))
+    }
+
+    pub(crate) fn cancel_transfer(&self) {
+        if let Some(cancel) = &self.cancel {
+            cancel.store(true, Ordering::Release);
+        }
+    }
+
+    pub(crate) fn leave(&mut self, cx: &mut Context<Workspace>) {
+        self.cancel_transfer();
+        self.epoch += 1;
+        self.confirm = None;
+        self.discard_preview(cx);
+    }
+
+    fn discard_preview(&mut self, cx: &mut Context<Workspace>) {
+        if let Some(staged) = self.preview.take() {
+            cx.background_spawn(async move {
+                drop(staged);
+            })
+            .detach();
+        }
+    }
+}
+
+impl Workspace {
+    pub(crate) fn on_plugin_page(&self) -> bool {
+        self.page == Page::Settings && self.section == Section::Plugins && !self.restoring
+    }
+
+    pub(crate) fn plugin_cancel(&mut self, cx: &mut Context<Self>) {
+        self.plugins.discard_preview(cx);
+        self.plugins.error = None;
+        cx.notify();
+    }
+
+    pub(crate) fn plugin_online(&mut self, cx: &mut Context<Self>) {
+        self.run_plugin_job(Job::Online, cx);
+    }
+
+    pub(crate) fn plugin_picture(
+        &mut self,
+        candidate: super::catalog::Candidate,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_plugin_job(Job::Picture(Box::new(candidate)), cx);
+    }
+
+    pub(crate) fn plugin_refresh_market(&mut self, cx: &mut Context<Self>) {
+        match &self.plugins.catalog {
+            Some(cat) if cat.serial.is_none() => self.run_plugin_job(
+                Job::Scan {
+                    directory: cat.directory.clone(),
+                    reveal: false,
+                },
+                cx,
+            ),
+            _ if super::store_configured() => self.plugin_online(cx),
+            _ => self.plugin_action(Action::Refresh, cx),
+        }
+    }
+
+    pub(crate) fn plugin_candidate(
+        &mut self,
+        candidate: super::catalog::Candidate,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_plugin_job(Job::Candidate(Box::new(candidate)), cx);
+    }
+
+    pub(crate) fn plugin_directory(&mut self, cx: &mut Context<Self>) {
+        self.pick_plugin_path(true, cx);
+    }
+    pub(crate) fn plugin_import(&mut self, cx: &mut Context<Self>) {
+        self.pick_plugin_path(false, cx);
+    }
+    fn pick_plugin_path(&mut self, folder: bool, cx: &mut Context<Self>) {
+        if self.picking
+            || self.plugins.busy
+            || self.plugins.preview.is_some()
+            || !self.provider_writable(cx)
+        {
+            return;
+        }
+        self.picking = true;
+        self.plugins.confirm = None;
+        let epoch = self.plugins.epoch;
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: !folder,
+            directories: folder,
+            multiple: false,
+            prompt: Some(
+                (if folder {
+                    self.t("选择插件包目录", "Choose a package folder")
+                } else {
+                    self.t("选择 .fdplug 插件包", "Choose a .fdplug package")
+                })
+                .into(),
+            ),
+        });
+        cx.spawn(async move |view, cx| {
+            let selected = rx.await;
+            let _ = view.update(cx, |ui, cx| {
+                ui.picking = false;
+                cx.notify();
+                if !ui.on_plugin_page() || epoch != ui.plugins.epoch {
+                    return;
+                }
+                match selected {
+                    Ok(Ok(Some(paths))) => {
+                        if let Some(path) = paths.into_iter().next() {
+                            ui.run_plugin_job(
+                                if folder {
+                                    Job::Scan {
+                                        directory: path,
+                                        reveal: true,
+                                    }
+                                } else {
+                                    Job::Inspect(path)
+                                },
+                                cx,
+                            );
+                        }
+                    }
+                    Ok(Ok(None)) => {}
+                    _ => {
+                        ui.plugins.error =
+                            Some(ui.t("选择文件失败", "Could not select file").into())
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn invoke_plugin(&mut self, shortcut: super::Shortcut, cx: &mut Context<Self>) {
+        if self.plugins.busy || self.plugins.preview.is_some() {
+            self.show(
+                self.t("请先完成插件操作", "Finish the current plugin action first"),
+                cx,
+            );
+            return;
+        }
+        self.run_plugin_job(Job::Invoke(shortcut), cx);
+    }
+
+    pub(crate) fn plugin_action(&mut self, action: Action, cx: &mut Context<Self>) {
+        if let Action::Uninstall(id) = &action
+            && self.plugins.confirm.as_ref() != Some(id)
+        {
+            return;
+        }
+        self.run_plugin_job(Job::Apply(action), cx);
+    }
+
+    fn run_plugin_job(&mut self, job: Job, cx: &mut Context<Self>) {
+        if self.plugins.busy
+            || self.restoring
+            || self.plugins.preview.is_some() != matches!(job, Job::Apply(Action::Install))
+        {
+            return;
+        }
+        if !matches!(job, Job::Apply(Action::Refresh)) && !self.provider_writable(cx) {
+            return;
+        }
+        let invoking = matches!(job, Job::Invoke(_));
+        let installed = matches!(
+            job,
+            Job::Apply(Action::Install | Action::Rollback(_) | Action::Uninstall(_))
+        );
+        let rescan = matches!(job, Job::Scan { reveal: false, .. });
+        let read_cache = matches!(job, Job::Apply(Action::Refresh))
+            && self.on_plugin_page()
+            && self.plugins.catalog.is_none()
+            && self.workspace_writable()
+            && super::store_configured();
+        let syncing = matches!(job, Job::Online);
+        let network = syncing
+            || matches!(job, Job::Picture(_))
+            || matches!(&job,Job::Candidate(c) if c.online());
+        let cancel = network.then(|| Arc::new(AtomicBool::new(false)));
+        let reveal = matches!(job, Job::Scan { reveal: true, .. });
+        let success = match &job {
+            Job::Apply(Action::Rollback(_)) => Some(self.t(
+                "已回退，需重新启用",
+                "Rolled back. Enable the plugin to use it.",
+            )),
+            Job::Apply(Action::Install) => Some(self.t(
+                "插件已安装，需手动启用",
+                "Installed. Enable the plugin to use it.",
+            )),
+            Job::Apply(Action::Uninstall(_)) => Some(self.t(
+                "已卸载，插件数据已保留",
+                "Uninstalled. Plugin data retained.",
+            )),
+            Job::Apply(Action::Ping(_)) => {
+                Some(self.t("IPC 检测通过：pong", "IPC check passed: pong"))
+            }
+            _ => None,
+        };
+        let writable = self.workspace_writable();
+        let proxy = network.then(|| self.prefs.connections.market_proxy());
+        let state = &mut self.plugins;
+        state.busy = true;
+        state.cancel = cancel.clone();
+        state.error = None;
+        state.confirm = None;
+        state.monitor = None;
+        let epoch = state.epoch;
+        let existing = state.host.clone();
+        let preview = state.preview.take();
+        let request = cx.background_spawn(async move {
+            let host = match existing {
+                Some(h) => h,
+                None => Arc::new(Mutex::new(Host::open()?)),
+            };
+            let mut service = host
+                .lock()
+                .map_err(|_| anyhow::anyhow!("插件服务不可用 / Plugin service unavailable"))?;
+            let current = || {
+                cancel
+                    .as_ref()
+                    .is_none_or(|flag| !flag.load(Ordering::Acquire))
+            };
+            let get = |url: &str, limit: usize, active: &dyn Fn() -> bool| {
+                let proxy = proxy
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("Not a transfer"))?;
+                crate::online::plugin_get(proxy, url, limit, active)
+            };
+            let mut picture = None;
+            let mut message = None;
+            let mut catalog = None;
+            let result = match job {
+                Job::Invoke(shortcut) => service.invoke(shortcut, writable).map(|text| {
+                    message = Some(text);
+                    None
+                }),
+                Job::Online => {
+                    ensure!(writable, "工作区只读 / Read-only workspace");
+                    service
+                        .apply(Action::Refresh, None, writable)
+                        .and_then(|_| service.sync_market(&get, &current))
+                        .map(|result| {
+                            catalog = Some(result);
+                            None
+                        })
+                }
+                Job::Picture(c) => {
+                    ensure!(writable, "工作区只读 / Read-only workspace");
+                    service.download(&c, &get, &current).map(|_| {
+                        picture = Some(c.manifest);
+                        None
+                    })
+                }
+                Job::Scan {
+                    directory: path, ..
+                } => {
+                    ensure!(writable, "工作区只读 / Read-only workspace");
+                    service
+                        .apply(Action::Refresh, None, writable)
+                        .and_then(|_| service.scan(&path))
+                        .map(|result| {
+                            catalog = Some(result);
+                            None
+                        })
+                }
+                Job::Candidate(candidate) => {
+                    ensure!(writable, "工作区只读 / Read-only workspace");
+                    if candidate.online() {
+                        service.download(&candidate, &get, &current).map(Some)
+                    } else {
+                        service.inspect_candidate(&candidate).map(Some)
+                    }
+                }
+                Job::Inspect(path) => {
+                    ensure!(writable, "工作区只读 / Read-only workspace");
+                    service.inspect(&path).map(Some)
+                }
+                Job::Apply(action) => service.apply(action, preview, writable).and_then(|()| {
+                    if read_cache {
+                        catalog = service.cached_market()?;
+                    }
+                    Ok(None)
+                }),
+            };
+            let items = service.items();
+            drop(service);
+            Ok::<_, anyhow::Error>((host, items, result, message, catalog, picture))
+        });
+        cx.spawn(async move |view, cx| {
+            let response = request.await;
+            let _ = view.update(cx, |ui, cx| {
+                let cancelled = ui
+                    .plugins
+                    .cancel
+                    .take()
+                    .is_some_and(|flag| flag.load(Ordering::Acquire));
+                let current = !cancelled && ui.on_plugin_page() && epoch == ui.plugins.epoch;
+                ui.plugins.busy = false;
+                let result: Result<_> =
+                    response.and_then(|(host, items, result, message, catalog, picture)| {
+                        if current && let Some(m) = picture {
+                            ui.market_show_picture(m, cx);
+                        }
+                        if current && let Some(catalog) = catalog {
+                            ui.market.clear_media();
+                            if syncing {
+                                ui.plugins.last_sync = Some(std::time::Instant::now());
+                            }
+                            ui.plugins.catalog = Some(catalog);
+                            if reveal {
+                                ui.market.open_explore();
+                            }
+                        }
+                        if let Some(message) = message {
+                            ui.show(message, cx);
+                        }
+                        ui.plugins.host = Some(host);
+                        ui.plugins.items = items;
+                        result
+                    });
+                match result {
+                    Ok(candidate) => {
+                        if current && installed {
+                            ui.market.open_installed();
+                        }
+                        ui.plugins.preview = candidate;
+                        if !current {
+                            ui.plugins.discard_preview(cx);
+                        }
+                        if let Some(text) = success {
+                            ui.show(text, cx);
+                        }
+                    }
+                    Err(_) if cancelled => {}
+                    Err(error) => {
+                        if current && rescan {
+                            ui.plugins.catalog = None;
+                        }
+                        ui.plugins.error = Some(format!("{error:#}"));
+                        if invoking {
+                            ui.show(format!("{error:#}"), cx);
+                        } else if !current {
+                            ui.show(ui.t("插件操作失败", "Plugin operation failed"), cx);
+                        }
+                    }
+                }
+                ui.monitor_plugins(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn monitor_plugins(&mut self, cx: &mut Context<Self>) {
+        if !self
+            .plugins
+            .items
+            .iter()
+            .any(|i| matches!(i.status, Status::Running(_)))
+        {
+            return;
+        }
+        let Some(host) = self.plugins.host.clone() else {
+            return;
+        };
+        self.plugins.monitor = Some(cx.spawn(async move |view, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let Ok(visible) = view.read_with(cx, |ui, _| ui.on_plugin_page()) else {
+                    break;
+                };
+                let service = host.clone();
+                let changed = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let mut host = service.lock().ok()?;
+                        let exited = host.poll();
+                        (host.sample(visible) || exited).then(|| host.items())
+                    })
+                    .await;
+                if let Some(items) = changed {
+                    let running = items.iter().any(|i| matches!(i.status, Status::Running(_)));
+                    if view
+                        .update(cx, |ui, cx| {
+                            ui.plugins.items = items;
+                            cx.notify();
+                        })
+                        .is_err()
+                        || !running
+                    {
+                        break;
+                    }
+                }
+            }
+        }));
+    }
+}

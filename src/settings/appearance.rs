@@ -24,7 +24,7 @@ pub struct Preferences {
     pub(crate) controls: super::controls::Controls,
     pub recording: Option<usize>,
     pub(crate) external_listener: Option<gpui::Task<()>>,
-    pub(crate) hook_toast: Option<super::integration::HookToast>,
+    pub(crate) hook_toasts: super::integration::HookToasts,
     pub(crate) hook_window: Option<gpui::AnyWindowHandle>,
     pub(crate) project_filter: crate::tree::ProjectFilter,
     pub(crate) stats_beside_git: bool,
@@ -193,7 +193,7 @@ impl Appearance {
             && self.claude_status.valid()
             && self.agy.valid()
             && self.hook_sound.as_ref().is_none_or(|path| {
-                crate::extensions::local_path(path)
+                crate::local_fs::local_path(path)
                     && path
                         .extension()
                         .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
@@ -204,7 +204,7 @@ impl Appearance {
                 .bridge_dirs
                 .iter()
                 .flatten()
-                .all(|p| crate::extensions::local_path(p))
+                .all(|p| crate::local_fs::local_path(p))
             && self.notifications.valid()
             && self.sidebar.valid()
             && self.terminal.valid()

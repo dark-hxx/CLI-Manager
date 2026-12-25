@@ -110,7 +110,8 @@ impl Config {
 impl Target {
     fn seal(&mut self, config: &Config) -> Option<()> {
         let raw = Zeroizing::new(
-            serde_json::to_string(&("FarDock/Hook/v1", &self.id, self.provider, config)).ok()?,
+            serde_json::to_string(&("CLI-Manager/Hook/v1", &self.id, self.provider, config))
+                .ok()?,
         );
         if raw.len() > 32768 {
             return None;
@@ -123,7 +124,10 @@ impl Target {
         let raw = unprotect(&STANDARD.decode(&self.sealed).ok()?).ok()?;
         let (tag, id, provider, config): (String, String, Provider, Config) =
             serde_json::from_str(&raw).ok()?;
-        (tag == "FarDock/Hook/v1" && id == self.id && provider == self.provider).then_some(config)
+        ((tag == "CLI-Manager/Hook/v1" || tag == "FarDock/Hook/v1")
+            && id == self.id
+            && provider == self.provider)
+            .then_some(config)
     }
 }
 

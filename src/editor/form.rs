@@ -15,7 +15,6 @@ pub(super) enum Picker {
     Shell,
     Path,
     Args,
-    Connection,
     Proxy,
 }
 
@@ -26,7 +25,6 @@ pub(super) enum Value {
     Shell(Option<Tool>),
     Path(String),
     Args(String),
-    Connection(Option<String>),
     Proxy(Mode),
 }
 
@@ -60,7 +58,6 @@ pub(crate) fn sized_tool_icon(tool: Tool, brand_size: f32, p: Theme) -> Div {
         Tool::Zsh | Tool::Bash | Tool::Fish | Tool::Sh | Tool::CustomShell(_) => {
             return base.child(icon(TERMINAL, 16., p.sub));
         }
-        Tool::Ssh => return base.child(p.symbol(symbols::SSH, 16.)),
         Tool::Claude => "brand/Claude/Color",
         Tool::Codex => "brand/OpenAI/Mono",
         Tool::Pi | Tool::Omp => return base.child(icon("Pi", brand_size, p.text)),
@@ -100,10 +97,6 @@ impl Editor {
                 self.fields[2] = Line::from_text(args.clone());
                 self.index = 2;
             }
-            Value::Connection(ssh) => {
-                self.ssh = ssh.clone();
-                self.proxy.set_mode(self.proxy.mode);
-            }
             Value::Proxy(proxy) => self.proxy.set_mode(*proxy),
             Value::Path(path) => {
                 self.fields[1] = Line::from_text(path.clone());
@@ -125,7 +118,6 @@ impl Editor {
             Value::Shell(tool) => self.shell == *tool,
             Value::Path(path) => path.is_empty(),
             Value::Args(args) => self.fields[2].query == *args,
-            Value::Connection(ssh) => self.ssh == *ssh,
             Value::Proxy(proxy) => self.proxy.mode == *proxy,
         }
     }
@@ -154,24 +146,6 @@ impl Workspace {
                 }
                 options[1..].sort_by(|a, b| a.label.cmp(&b.label));
                 options
-            }
-            Picker::Connection => {
-                let mut items = vec![choice(
-                    Value::Connection(None),
-                    self.t("本地 · CLI 或 Shell", "Local · CLI or shell"),
-                )];
-                items.extend(self.prefs.connections.hosts.iter().map(|host| {
-                    let group = if host.group.is_empty() {
-                        String::new()
-                    } else {
-                        format!("{} / ", host.group)
-                    };
-                    choice(
-                        Value::Connection(Some(host.name.clone())),
-                        format!("SSH   ·   {group}{}", host.name),
-                    )
-                }));
-                items
             }
             Picker::Proxy => {
                 let mut choices = vec![
@@ -315,7 +289,6 @@ impl Workspace {
                 }
                 Value::Path(_) => {}
                 Value::Args(_) => label = label.child(icon(HISTORY, 14., p.muted)),
-                Value::Connection(_) => label = label.child(icon(TERMINAL, 14., p.blue)),
                 Value::Proxy(_) => label = label.child(icon(TRANSFER, 14., p.blue)),
             }
             label
@@ -438,9 +411,7 @@ impl Workspace {
             })
     }
     fn project_proxy_section(&self, editor: &Editor, p: Theme, cx: &Context<Self>) -> Div {
-        let ssh = editor.ssh.is_some();
-        let summary =
-            self.project_proxy_summary(&editor.proxy, editor.tool, editor.startup_cmd(), ssh);
+        let summary = self.project_proxy_summary(&editor.proxy, editor.tool, editor.startup_cmd());
         let expanded = editor.proxy.expanded;
         col()
             .flex_none()
@@ -493,7 +464,6 @@ impl Workspace {
                     &editor.proxy,
                     self.editor_pick(editor, Picker::Proxy, p, cx),
                     &summary,
-                    ssh,
                     p,
                     cx,
                 ))
@@ -748,11 +718,6 @@ impl Workspace {
                                 p.muted,
                             )),
                     )
-                    .child(section(self.t("默认连接","Default connection"),false)
-                        .child(self.editor_pick(e,Picker::Connection,p,cx))
-                        .child(text(if e.ssh.is_some(){
-                            self.t("SSH 只连接所选主机；文件、Git、CLI 与 Shell 仍在本地。","SSH only connects the selected host. Files, Git, CLI and shell stay local.")
-                        }else{self.t("可在设置 → SSH 主机中添加可选连接。","Add connections in Settings → SSH hosts.")},11.5,p.muted)))
                     .child(self.project_proxy_section(e, p, cx));
             }
             form = form.child(
@@ -762,11 +727,7 @@ impl Workspace {
         let submit = if e.pending.is_some() {
             self.t("请稍候…", "Working…")
         } else if matches!(e.draft, Draft::New) {
-            if e.ssh.is_some() {
-                self.t("创建并连接 SSH", "Create and connect SSH")
-            } else {
-                self.t("创建并启动", "Create and run")
-            }
+            self.t("创建并启动", "Create and run")
         } else {
             self.t("保存", "Save")
         };
@@ -798,17 +759,10 @@ impl Workspace {
             )
             .when(e.terminal(), |r| {
                 r.child(text(
-                    if e.ssh.is_some() {
-                        self.t(
-                            "默认连接使用 SSH，工作目录和 CLI 仍在本机。",
-                            "SSH is the default connection. The project and CLI stay local.",
-                        )
-                    } else {
-                        self.t(
-                            "配置本地项目。CLI 独立启动，Shell 用于普通终端。",
-                            "Local project. The CLI launches directly; Shell is for terminal sessions.",
-                        )
-                    },
+                    self.t(
+                        "配置本地项目。CLI 独立启动，Shell 用于普通终端。",
+                        "Local project. The CLI launches directly; Shell is for terminal sessions.",
+                    ),
                     12.,
                     p.muted,
                 ))
@@ -900,7 +854,7 @@ impl Workspace {
 mod tests {
     use super::*;
     #[test]
-    fn startup_is_multiline_and_exclusive_with_cli_or_ssh() {
+    fn startup_is_multiline_and_exclusive_with_cli() {
         let mut editor = Editor::new(Draft::New, String::new(), None, None);
         editor.focus(4);
         editor.insert("conda activate qa && ^\r\n python main.py");
@@ -916,8 +870,6 @@ mod tests {
         editor.select(&Value::Cli(None));
         assert!(editor.cli_args().is_empty());
         assert!(!editor.startup_cmd().is_empty());
-        editor.select(&Value::Connection(Some("remote".into())));
-        assert!(editor.startup_cmd().is_empty());
     }
     #[test]
     fn cli_changes_do_not_reuse_arguments_or_change_shell() {

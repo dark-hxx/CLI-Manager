@@ -368,8 +368,8 @@ impl Workspace {
             area = area.child(text(label, 12., p.muted));
         } else if !self.here().any(|tab| self.compatible_shell(tab)) {
             let message = self.t(
-                "请先在当前项目启动普通 Shell。CLI、SSH 和备用屏幕不支持填入。",
-                "Start a local shell in this project. CLI, SSH and alternate screens are excluded.",
+                "请先在当前项目启动普通 Shell。CLI 和备用屏幕不支持填入。",
+                "Start a local shell in this project. CLI and alternate screens are excluded.",
             );
             area = area.child(text(message, 12., p.muted));
         } else {

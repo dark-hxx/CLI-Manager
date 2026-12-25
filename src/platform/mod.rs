@@ -1,17 +1,45 @@
 //! Native capabilities used by the shared workspace and Git services.
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) mod curl;
+#[cfg(target_os = "macos")]
+pub(crate) use curl as online;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(windows)]
+#[path = "windows/plugin_process.rs"]
+pub(crate) mod plugin_process;
+#[cfg(unix)]
+#[path = "macos/plugin_process.rs"]
+pub(crate) mod plugin_process;
 pub(crate) mod resources;
+#[cfg(any(target_os = "macos", test))]
+pub(crate) mod text_check;
 #[cfg(windows)]
 mod windows;
 
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{
-    MONO_FONTS, UI_FONTS, bridge, cli_config, credentials, extensions, files, notifications,
-    online, paths, recovery, shell, system_language,
+    MONO_FONTS, UI_FONTS, bridge, cli_config, credentials, file_clipboard, files, notifications,
+    paths, recovery, safe_fs, shell, system_language,
 };
 #[cfg(windows)]
-pub(crate) use windows::{credentials, online, paths, shell, system_language};
+pub(crate) use windows::{credentials, file_clipboard, online, paths, shell, system_language};
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub(crate) mod file_clipboard {
+    use std::path::PathBuf;
+
+    pub(crate) fn revision() -> Option<u64> {
+        None
+    }
+    pub(crate) fn publish(_: &[PathBuf], _: bool) -> Result<u64, ()> {
+        Err(())
+    }
+    pub(crate) fn clear_cut(_: u64) {}
+    pub(crate) fn read_paths() -> Result<Vec<PathBuf>, ()> {
+        Ok(Vec::new())
+    }
+}
 
 #[cfg(not(target_os = "macos"))]
 pub(crate) const UI_FONTS: [&str; 3] = ["Segoe UI", "Microsoft YaHei UI", "Arial"];

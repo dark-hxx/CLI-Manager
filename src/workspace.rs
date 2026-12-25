@@ -11,6 +11,7 @@ use std::{
 
 use crate::{
     model::{self, Language, Panel, Project, Settings, Tool},
+    settings::Event,
     surface::Geometry,
     terminal::Session,
 };
@@ -35,8 +36,11 @@ pub enum Confirm {
         body: String,
     },
     Trash(crate::files::Selection),
+    ReplaceFiles(Box<crate::files::Replacements>),
+    CloseDocuments(crate::files::CloseDocuments),
     Quit,
     Reopen,
+    LegacyImport(PathBuf),
     DiscardTask(u64),
     Remove(u64),
     RemoveProvider(u64),
@@ -66,7 +70,6 @@ pub struct Tab {
     pub project: u64,
     pub provider: Option<String>,
     pub tool: Tool,
-    pub ssh: Option<crate::connections::Host>,
     pub(crate) resumed: bool,
     pub process: Process,
     pub geometry: Option<Geometry>,
@@ -91,12 +94,24 @@ impl Tab {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WriteKind {
+    Save,
+    Restore,
+    Import,
+}
+
+enum PendingWrite {
+    Restore(Settings),
+    Import(Settings, crate::legacy_import::Summary),
+}
+
 // 一个写线程按序保存最新快照，不让频繁的字号调整或延迟写入覆盖新配置。
 struct Writer {
-    queue: async_channel::Sender<(u64, Settings, bool)>,
+    queue: async_channel::Sender<(u64, Settings, WriteKind)>,
     revision: u64,
     completed: u64,
-    restoring: Option<Settings>,
+    pending: Option<PendingWrite>,
     provider_notice: Option<(u64, String)>,
     thread: Option<std::thread::JoinHandle<()>>,
     _lock: std::fs::File,
@@ -111,14 +126,14 @@ impl Drop for Writer {
 }
 impl Writer {
     fn new(file: PathBuf, lock: std::fs::File, cx: &mut Context<Workspace>) -> Self {
-        let (queue, reader) = async_channel::bounded::<(u64, Settings, bool)>(1);
+        let (queue, reader) = async_channel::bounded::<(u64, Settings, WriteKind)>(1);
         let (errors, results) = async_channel::bounded(1);
         let thread = std::thread::spawn(move || {
-            while let Ok((revision, snapshot, restore)) = reader.recv_blocking() {
-                let res = if restore {
-                    snapshot.restore_over(&file)
-                } else {
-                    snapshot.save(&file)
+            while let Ok((revision, snapshot, kind)) = reader.recv_blocking() {
+                let res = match kind {
+                    WriteKind::Save => snapshot.save(&file),
+                    WriteKind::Restore => snapshot.restore_over(&file),
+                    WriteKind::Import => snapshot.import_over(&file),
                 }
                 .err()
                 .map(|e| e.to_string());
@@ -131,8 +146,20 @@ impl Writer {
                     .update(cx, |ui, cx| {
                         if let Some(writer) = &mut ui.writer {
                             writer.completed = revision;
-                            if let Some(replacement) = writer.restoring.take() {
-                                ui.finish_restore(replacement, result.is_none(), cx);
+                            if let Some(pending) = writer.pending.take() {
+                                match pending {
+                                    PendingWrite::Restore(replacement) => {
+                                        ui.finish_restore(replacement, result.is_none(), cx);
+                                    }
+                                    PendingWrite::Import(replacement, summary) => {
+                                        ui.finish_cli_manager_import(
+                                            replacement,
+                                            summary,
+                                            result.is_none(),
+                                            cx,
+                                        );
+                                    }
+                                }
                                 return;
                             }
                         }
@@ -172,7 +199,7 @@ impl Writer {
             queue,
             revision: 0,
             completed: 0,
-            restoring: None,
+            pending: None,
             provider_notice: None,
             thread: Some(thread),
             _lock: lock,
@@ -187,8 +214,11 @@ pub(crate) enum Open {
 }
 
 pub struct Workspace {
+    pub(crate) plugins: crate::plugins::Panel,
+    pub(crate) market: crate::marketplace::Market,
     pub(crate) saving_tabs: bool,
     reopening: Option<reopen::Snapshot>,
+    recovery_checked: bool,
     initial_path: Option<PathBuf>,
     pub prefs: Settings,
     pub focus: FocusHandle,
@@ -203,7 +233,7 @@ pub struct Workspace {
     pub(crate) held_enter: Option<crate::input::HeldEnter>,
     pub find: Option<crate::find::Find>,
     pub cursor: Option<Bounds<Pixels>>,
-    pub selecting: Option<u64>,
+    pub(crate) selecting: Option<crate::surface::Gesture>,
     pub tab_scroll: ScrollHandle,
     pub(crate) tab_overflow: Option<crate::terminal_tabs::TabOverflow>,
     pub(crate) zoomed_pane: Option<u64>,
@@ -221,12 +251,10 @@ pub struct Workspace {
     pub(crate) agents: crate::subagents::Agents,
     pub prices: crate::pricing::PriceEditor,
     pub backups: crate::backup::Backups,
-    pub connection_editor: crate::connections::ConnectionEditor,
     pub proxy_panel: Box<crate::connections::ProxyPanel>,
     pub(crate) hook_editor: crate::settings::HookEditor,
     pub preferences: crate::settings::Preferences,
     pub restoring: bool,
-    pub extensions: crate::extensions::Extensions,
     pub catalog: crate::providers::Catalog,
     pub menu: Option<crate::projects::Menu>,
     pub editor: Option<crate::editor::Editor>,
@@ -247,9 +275,12 @@ impl Workspace {
     pub fn new(initial: Open, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        cx.observe_window_activation(window, |ui, window, _| {
+        cx.observe_window_activation(window, |ui, window, cx| {
             if !window.is_window_active() {
                 ui.release_enter();
+                if ui.selecting.take().is_some() {
+                    cx.notify();
+                }
             }
         })
         .detach();
@@ -268,14 +299,18 @@ impl Workspace {
             let prefs = Settings::load(&path)?;
             Ok((path, prefs, lock))
         });
-        let (prefs, writer, storage_error) = match loaded {
+        let (mut prefs, writer, storage_error) = match loaded {
             Ok((path, prefs, Ok(lock))) => (prefs, Some(Writer::new(path, lock, cx)), None),
             Ok((_, prefs, Err(e))) => (prefs, None, Some(format!("workspace.lock: {e}"))),
             Err(e) => (Settings::default(), None, Some(e.to_string())),
         };
+        prefs.session_sources.adopt_defaults();
         let mut ui = Self {
+            plugins: Default::default(),
+            market: Default::default(),
             saving_tabs: false,
             reopening: None,
+            recovery_checked: false,
             initial_path,
             prefs,
             focus,
@@ -298,12 +333,10 @@ impl Workspace {
             agents: Default::default(),
             prices: Default::default(),
             backups: Default::default(),
-            connection_editor: Default::default(),
             proxy_panel: Default::default(),
             hook_editor: Default::default(),
             preferences: Default::default(),
             restoring: false,
-            extensions: Default::default(),
             catalog: Default::default(),
             menu: None,
             selected: HashSet::new(),
@@ -342,8 +375,11 @@ impl Workspace {
         #[cfg(target_os = "macos")]
         crate::platform::notifications::attach(window.window_handle(), cx);
         ui.refresh_hook_status(cx);
+        ui.observe_project_files(window, cx);
         ui.start_stats(window, cx);
         ui.start_daily_usage(window, cx);
+        // Restore only declared actions, never start an executable on launch.
+        ui.plugin_action(crate::plugins::Action::Refresh, cx);
         ui.start_linked_estimates(window, cx);
         ui
     }
@@ -361,7 +397,7 @@ impl Workspace {
             writer.revision += 1;
             if writer
                 .queue
-                .force_send((writer.revision, self.prefs.clone(), false))
+                .force_send((writer.revision, self.prefs.clone(), WriteKind::Save))
                 .is_err()
             {
                 self.storage_error = Some(self.t("写入线程已停止", "Storage stopped").into());
@@ -439,10 +475,19 @@ impl Workspace {
     }
 
     pub(crate) fn reload_panel(&mut self, cx: &mut Context<Self>) {
+        if self.files.sidebar
+            && self.project_id().is_some()
+            && self.prefs.panel != Some(Panel::Files)
+        {
+            self.load_files(cx);
+            self.refresh_file_git(cx);
+            return;
+        }
+        self.files.sidebar = false;
         match self.prefs.panel {
             Some(Panel::Files) => {
                 self.load_files(cx);
-                self.load_git(cx);
+                self.refresh_file_git(cx);
             }
             Some(Panel::Git) => self.load_git(cx),
             Some(Panel::Providers | Panel::Stats) | None => self.git = Default::default(),
@@ -456,10 +501,19 @@ impl Workspace {
         self.tabs.iter().find(|t| t.id == id)
     }
     pub(crate) fn allow_window_close(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.plugins.busy {
+            self.show(
+                self.t(
+                    "请等待本地插件操作结束再退出",
+                    "Wait for the plugin operation before quitting",
+                ),
+                cx,
+            );
+            return false;
+        }
         if self.restoring
             || self.history_writing()
             || self.agents.setup_busy
-            || self.extensions.publishing()
             || !self.can_leave_provider_editor(cx)
         {
             false
@@ -480,8 +534,10 @@ impl Workspace {
             || self.editor.is_some()
             || (!self.prefs.workspace_layout.panel_hidden
                 && (self.git.log_open()
-                    || (self.prefs.panel == Some(Panel::Git) && self.git.reviewing())
-                    || (self.prefs.panel == Some(Panel::Files) && self.files.editing())))
+                    || (self.prefs.panel == Some(Panel::Git) && self.git.reviewing())))
+            || self.files.loading_document
+            || self.file_pane_visible()
+            || (self.in_files() && self.files.editing())
         {
             return None;
         }
@@ -499,6 +555,7 @@ impl Workspace {
         self.page == Page::Desk
             && self.confirm.is_none()
             && self.editor.is_none()
+            && !self.file_pane_visible()
             && self
                 .zoomed_pane
                 .is_none_or(|zoomed| self.desktop.leaf(id).is_some_and(|l| l.id == zoomed))
@@ -525,8 +582,6 @@ impl Workspace {
         self.agents.reading = false;
         self.agents.clear_history();
         self.backups.blur();
-        self.extensions.blur();
-        self.connection_editor = Default::default();
         *self.proxy_panel = Default::default();
         self.preferences.recording = None;
         self.preferences.searching_status = false;
@@ -548,6 +603,7 @@ impl Workspace {
         }
         self.reset_input();
         self.page = page;
+        self.files.typing = self.file_pane_visible();
         if page == Page::Settings {
             self.refresh_settings_section(cx);
         }
@@ -609,7 +665,7 @@ impl Workspace {
                     Ok(dir) => {
                         let id = ui.prefs.select(dir);
                         ui.choose(id, cx);
-                        if ui.active().is_none() && ui.default_tool() != Tool::Ssh {
+                        if ui.active().is_none() {
                             ui.launch(ui.default_tool(), false, cx);
                         }
                     }
@@ -630,6 +686,9 @@ impl Workspace {
             self.prefs.expand_ancestors(item.parent);
         }
         self.catalog.clear_target();
+        if self.project_id() != Some(project) {
+            self.files.leave_pane();
+        }
         self.prefs.last = Some(project);
         if self.current().is_none() {
             let target = self
@@ -697,6 +756,7 @@ impl Workspace {
             self.sessions.blur();
         }
         self.page = Page::Desk;
+        self.files.leave_pane();
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
             tab.parked = false;
             tab.unread = false;
@@ -710,6 +770,13 @@ impl Workspace {
             return;
         }
         let current = ids.iter().position(|&t| Some(t) == self.active());
+        if let Some(i) = current
+            && ((back && i == 0) || (!back && i + 1 == ids.len()))
+            && self.has_file_tabs()
+        {
+            self.resume_file_pane(cx);
+            return;
+        }
         let next = match (current, back) {
             (Some(i), true) => (i + ids.len() - 1) % ids.len(),
             (Some(i), false) => (i + 1) % ids.len(),
@@ -737,40 +804,26 @@ impl Workspace {
     pub(crate) fn launch_project(&mut self, cx: &mut Context<Self>) {
         let tool = self.default_tool();
         if tool.is_shell() && self.project().is_some_and(|p| !p.startup_cmd.is_empty()) {
-            self.launch_terminal(tool, false, None, None, true, cx);
+            self.launch_terminal(tool, false, None, true, cx);
         } else {
             self.launch(tool, false, cx);
         }
     }
 
     pub fn launch(&mut self, tool: Tool, split: bool, cx: &mut Context<Self>) {
-        let mut ssh = None;
-        if tool == Tool::Ssh {
-            ssh = self
-                .project()
-                .and_then(|item| item.ssh.as_deref())
-                .and_then(|name| self.prefs.connections.host(name))
-                .cloned();
-            if ssh.is_none() {
-                self.show(self.t("未选择 SSH 主机", "No SSH host selected"), cx);
-                return;
-            }
-        }
-        self.launch_terminal(tool, split, ssh, None, false, cx);
+        self.launch_terminal(tool, split, None, false, cx);
     }
 
-    pub(crate) fn connect_host(&mut self, host: crate::connections::Host, cx: &mut Context<Self>) {
-        if self.project_id().is_none() {
-            self.show(
-                self.t(
-                    "请先选择终端所属的本地项目",
-                    "Choose a local project for this tab first",
-                ),
-                cx,
-            );
-            return;
+    pub(crate) fn require_local_project(&mut self, id: u64, cx: &mut Context<Self>) -> bool {
+        if self
+            .prefs
+            .project(id)
+            .is_some_and(|item| item.ssh.is_some())
+        {
+            self.show(self.t("内置 SSH 已移除，旧项目配置已保留。请新建本地终端。", "Built-in SSH was removed. The old project is preserved. Create a local terminal instead."), cx);
+            return false;
         }
-        self.launch_terminal(Tool::Ssh, false, Some(host), None, false, cx);
+        true
     }
 
     pub(crate) fn launch_resume(
@@ -787,14 +840,13 @@ impl Workspace {
             return;
         }
         self.choose(project, cx);
-        self.launch_terminal(resume.tool, false, None, Some(resume), false, cx);
+        self.launch_terminal(resume.tool, false, Some(resume), false, cx);
     }
 
     fn launch_terminal(
         &mut self,
         tool: Tool,
         split: bool,
-        ssh: Option<crate::connections::Host>,
         resume: Option<crate::session_history::Resume>,
         run_startup: bool,
         cx: &mut Context<Self>,
@@ -823,13 +875,13 @@ impl Workspace {
             );
             return;
         }
-        if split && self.layout_locked(cx) {
+        if !self.require_local_project(project, cx) || (split && self.layout_locked(cx)) {
             return;
         }
         let origin = resume
             .as_ref()
             .and_then(crate::session_history::Resume::agent_source);
-        let id = self.insert_tab(project, tool, ssh, origin, resume.is_some(), run_startup);
+        let id = self.insert_tab(project, tool, origin, resume.is_some(), run_startup);
         self.reset_input();
         let anchor = self.desktop.focus();
         self.desktop.add(id, self.prefs.appearance.splits.workspans);
@@ -845,7 +897,6 @@ impl Workspace {
         &mut self,
         project: u64,
         tool: Tool,
-        ssh: Option<crate::connections::Host>,
         source: Option<crate::subagents::Source>,
         resumed: bool,
         run_startup: bool,
@@ -862,7 +913,6 @@ impl Workspace {
             title: None,
             project,
             provider: None,
-            ssh,
             resumed,
             tool,
             process: Process::Starting,
@@ -929,9 +979,9 @@ impl Workspace {
         let profile = self.prefs.provider(item, tool);
         // Capture the target now, never retarget a running child when the binding changes.
         if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
-            tab.signature = reopen::signature(&self.prefs, item, tool, tab.ssh.as_ref());
+            tab.signature = reopen::signature(&self.prefs, item, tool);
             tab.provider = None;
-            let shell = if tool.is_shell() || tool == Tool::Ssh {
+            let shell = if tool.is_shell() {
                 tool
             } else {
                 item.shell_or(self.prefs.shell)
@@ -957,7 +1007,7 @@ impl Workspace {
             String::new()
         };
         let env = item.env.clone();
-        // 仅由显式项目启动生成；空白 Shell、SSH 和历史续聊不继承命令。
+        // 仅由显式项目启动生成；空白 Shell 和历史续聊不继承命令。
         let startup = self
             .tab(id)
             .filter(|tab| {
@@ -968,17 +1018,12 @@ impl Workspace {
             })
             .and_then(|_| crate::terminal::startup::input(&item.startup_cmd, tool));
         let cmd_init = tool == Tool::Cmd && startup.is_some();
-        let ssh = self.tab(id).and_then(|tab| tab.ssh.clone());
         let history = self.prefs.appearance.scrollback();
         let connections = self.prefs.connections.for_launch(
             &item.proxy,
             tool,
             startup.as_ref().map(|_| item.startup_cmd.as_str()),
         );
-        let remote_proxy = ssh
-            .as_ref()
-            .filter(|host| item.ssh.as_ref() == Some(&host.name))
-            .map(|_| item.proxy.clone());
         let status = if tool == Tool::Claude {
             self.prefs.appearance.claude_status_line()
         } else {
@@ -989,14 +1034,17 @@ impl Workspace {
             .custom_shell(tool)
             .map(|shell| shell.path.clone());
         let launch = cx.background_spawn(async move {
-            if let Some(host) = ssh {
-                return Session::spawn_ssh(&path, host, history, remote_proxy.as_ref(), &env, lang)
-                    .map(|result| (result, None));
-            }
             let bridge = enable_hook
                 .then(crate::subagents::bridge::Bridge::new)
                 .and_then(Result::ok)
                 .map(|mut bridge| {
+                    if tool == Tool::Codex {
+                        bridge.goals = crate::subagents::bridge::GoalStore::for_launch(
+                            home.as_deref(),
+                            &env,
+                            lang,
+                        );
+                    }
                     bridge.native_transcript = matches!(tool, Tool::Claude | Tool::Codex)
                         && transcript_root.as_deref().is_some_and(|path| {
                             crate::session_history::native_source(tool, path, home.as_deref())
@@ -1046,86 +1094,85 @@ impl Workspace {
         });
         cx.spawn(async move |this, cx| {
             let result = launch.await;
-            let Ok(Some(rx)) =
-                this.update(cx, |ui, cx| {
-                    let index = ui.tabs.iter().position(|t| t.id == id)?;
-                    let focused = ui.active() == Some(id);
-                    let lang = ui.lang();
-                    let tab = &mut ui.tabs[index];
-                    cx.notify();
-                    match result {
-                        Err(err) => {
-                            let hint = if tab.resumed {
-                                lang.t("无法续聊", "Cannot resume")
-                            } else if provider_name.is_some() {
-                                lang.t(
-                                    "启动失败，请检查工具和供应商配置",
-                                    "Check CLI and provider configuration",
-                                )
-                            } else {
-                                lang.t("无法启动，请检查目录和程序", "Check folder and executable")
-                            };
-                            let message = format!("{hint}: {err}");
-                            if restoring {
-                                // 只有快照启动失败才摘除标签。手动启动保留失败界面供重试。
-                                let focused = ui.desktop.focus() == Some(id);
-                                ui.desktop.remove(id);
-                                ui.tabs.remove(index);
-                                if focused && let Some(next) = ui.desktop.focus() {
-                                    if ui.page == Page::Desk
-                                        && ui.confirm.is_none()
-                                        && ui.editor.is_none()
-                                    {
-                                        ui.select_tab(next, cx);
-                                    } else {
-                                        ui.prefs.last = ui.tab(next).map(|t| t.project);
-                                    }
+            let Ok(Some(rx)) = this.update(cx, |ui, cx| {
+                let index = ui.tabs.iter().position(|t| t.id == id)?;
+                let focused = ui.active() == Some(id);
+                let lang = ui.lang();
+                let tab = &mut ui.tabs[index];
+                cx.notify();
+                match result {
+                    Err(err) => {
+                        let hint = if tab.resumed {
+                            lang.t("无法续聊", "Cannot resume")
+                        } else if provider_name.is_some() {
+                            lang.t(
+                                "启动失败，请检查工具和供应商配置",
+                                "Check CLI and provider configuration",
+                            )
+                        } else {
+                            lang.t("无法启动，请检查目录和程序", "Check folder and executable")
+                        };
+                        let message = format!("{hint}: {err}");
+                        if restoring {
+                            // 只有快照启动失败才摘除标签。手动启动保留失败界面供重试。
+                            let focused = ui.desktop.focus() == Some(id);
+                            ui.desktop.remove(id);
+                            ui.tabs.remove(index);
+                            if focused && let Some(next) = ui.desktop.focus() {
+                                if ui.page == Page::Desk
+                                    && ui.confirm.is_none()
+                                    && ui.editor.is_none()
+                                {
+                                    ui.select_tab(next, cx);
+                                } else {
+                                    ui.prefs.last = ui.tab(next).map(|t| t.project);
                                 }
-                                ui.show(message, cx);
-                            } else {
-                                tab.process = Process::Failed(message);
                             }
-                            ui.hook_event(tool, crate::settings::Event::Failed, cx);
-                            None
+                            ui.show(message, cx);
+                        } else {
+                            tab.process = Process::Failed(message);
                         }
-                        Ok(((session, rx), bridge)) => {
-                            // 必须复核异步返回的标签仍存在，再向它自己的 PTY 提交一次。
-                            if let Some(bytes) = startup
-                                && !session.input(bytes)
-                            {
-                                tab.process = Process::Failed(lang.t(
-                                "终端已结束，未能发送启动命令",
-                                "The terminal exited before the startup command could be sent",
-                            ).into());
-                                ui.hook_event(tool, crate::settings::Event::Failed, cx);
-                                return None;
-                            }
-                            let reveal = focused && provider_name.is_some();
-                            tab.provider = provider_name;
-                            tab.process = Process::Open(Box::new(session));
-                            if tool != Tool::Ssh {
-                                ui.prefs.record(tab.project, tool);
-                                ui.save();
-                            }
-                            if reveal {
-                                ui.reveal_focused_tab();
-                            }
-                            let same_source = agent_root.as_deref()
-                                == ui.prefs.session_sources.get(tool)
-                                && launch_home.as_deref() == ui.prefs.session_sources.home(tool);
-                            if let Some(mut channel) = bridge {
-                                channel.native_transcript &= same_source;
-                                ui.listen_for_agents(id, tool, channel, cx);
-                            }
-                            if same_source && let Some(source) = agent_source {
-                                ui.watch_agents(id, source, false, cx);
-                            }
-                            ui.hook_event(tool, crate::settings::Event::Started, cx);
-                            Some(rx)
-                        }
+                        ui.receive_notice(tool, Event::Failed, Some(id), cx);
+                        None
                     }
-                })
-            else {
+                    Ok(((session, rx), bridge)) => {
+                        // 必须复核异步返回的标签仍存在，再向它自己的 PTY 提交一次。
+                        if let Some(bytes) = startup
+                            && !session.input(bytes)
+                        {
+                            tab.process = Process::Failed(
+                                lang.t(
+                                    "终端已结束，未能发送启动命令",
+                                    "The terminal exited before the startup command could be sent",
+                                )
+                                .into(),
+                            );
+                            ui.receive_notice(tool, Event::Failed, Some(id), cx);
+                            return None;
+                        }
+                        let reveal = focused && provider_name.is_some();
+                        tab.provider = provider_name;
+                        tab.process = Process::Open(Box::new(session));
+                        ui.prefs.record(tab.project, tool);
+                        ui.save();
+                        if reveal {
+                            ui.reveal_focused_tab();
+                        }
+                        let same_source = agent_root.as_deref()
+                            == ui.prefs.session_sources.get(tool)
+                            && launch_home.as_deref() == ui.prefs.session_sources.home(tool);
+                        if let Some(mut channel) = bridge {
+                            channel.native_transcript &= same_source;
+                            ui.listen_for_agents(id, tool, channel, cx);
+                        }
+                        if same_source && let Some(source) = agent_source {
+                            ui.watch_agents(id, source, false, cx);
+                        }
+                        ui.receive_notice(tool, Event::Started, Some(id), cx);
+                        Some(rx)
+                    }
+                }
+            }) else {
                 return;
             };
             while rx.recv().await.is_ok() {
@@ -1143,7 +1190,7 @@ impl Workspace {
                         let code = tab.session().and_then(Session::code);
                         ui.templates.drop_tab(id);
                         ui.agent_parent_exited(id);
-                        ui.hook_event(tool, crate::settings::Event::Exited(code), cx);
+                        ui.receive_notice(tool, Event::Exited(code), Some(id), cx);
                     }
                     !done
                 });
@@ -1200,12 +1247,21 @@ impl Workspace {
     }
     pub fn answer(&mut self, yes: bool, window: &mut Window, cx: &mut Context<Self>) {
         let action = self.confirm.take();
-        if matches!(action, Some(Confirm::Trash(_))) {
+        if matches!(action, Some(Confirm::CloseDocuments(_))) {
+            self.files.typing = self.file_pane_visible();
+        }
+        if matches!(action, Some(Confirm::Trash(_) | Confirm::ReplaceFiles(_))) {
             self.files.restore_tree_focus();
         }
         cx.notify();
         if matches!(action, Some(Confirm::Reopen)) {
             self.resolve_reopen(yes, cx);
+            return;
+        }
+        if let Some(Confirm::LegacyImport(path)) = action {
+            if yes {
+                self.import_default_cli_manager_path(cx, path);
+            }
             return;
         }
         if !yes {
@@ -1215,6 +1271,8 @@ impl Workspace {
             Some(Confirm::ArchiveSessions { targets, .. }) => {
                 self.confirm_session_archive(&targets, cx)
             }
+            Some(Confirm::CloseDocuments(request)) => self.finish_close_documents(request, cx),
+            Some(Confirm::ReplaceFiles(batch)) => self.start_batch(*batch, cx),
             Some(Confirm::Trash(selection)) => self.trash_files(selection, cx),
             Some(Confirm::Quit) => {
                 self.quit_with_snapshot(window, cx);
@@ -1314,6 +1372,11 @@ impl Workspace {
             cx.notify();
             return;
         }
+        if self.on_plugin_page() {
+            self.market_insert(&text);
+            cx.notify();
+            return;
+        }
         if let Some(editor) = &mut self.editor {
             editor.insert(&text);
             cx.notify();
@@ -1338,8 +1401,7 @@ impl Workspace {
             || self.target_insert(&text)
             || self.preference_insert(&text)
             || self.pricing_insert(&text)
-            || self.connection_insert(&text)
-            || self.extension_insert(&text)
+            || self.proxy_insert(&text)
             || self.history_source_insert(&text)
             || self.history_insert(&text, cx)
             || self.files_insert(&text)

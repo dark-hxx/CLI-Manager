@@ -1,9 +1,31 @@
+mod batch;
+mod clipboard;
+mod mutations;
+pub(crate) use batch::Replacements;
 mod commands;
 mod controls;
 mod menu;
 pub(crate) use commands::Selection;
 pub(crate) use menu::FileMenu;
+mod code_view;
+mod drag;
+pub(crate) use drag::FileDrag;
+mod editing;
 mod editor;
+mod encoding;
+mod layout;
+mod lexer;
+mod markdown;
+mod markdown_blocks;
+mod overview;
+mod pane;
+mod picture;
+mod residency;
+mod search;
+mod sync;
+mod tab_menu;
+mod watch;
+pub(crate) use tab_menu::{CloseDocuments, DocumentMenu};
 mod syntax;
 pub(crate) use syntax::code_text;
 mod icons;
@@ -28,20 +50,18 @@ use std::{
 };
 
 use gpui::{
-    AppContext, ClipboardItem, Context, Div, FontWeight, ListHorizontalSizingBehavior,
-    UniformListScrollHandle, prelude::*, px, rgb, uniform_list,
+    AppContext, ClipboardItem, Context, Div, FontWeight, UniformListScrollHandle, prelude::*, px,
+    rgb, uniform_list,
 };
 
 use crate::{
-    style::{
-        BACK, CHEVRON, COPY, DOWN, FILE, FOLDER, PEN, REFRESH, Theme, col, icon, row, symbols, text,
-    },
+    style::{CHEVRON, DOWN, FILE, FOLDER, REFRESH, Theme, col, icon, row, symbols, text},
     workspace::Workspace,
 };
 
 const MAX_CHILDREN: usize = 2_000;
 const MAX_ROWS: usize = 10_000;
-const MAX_BYTES: usize = 512 * 1024;
+const MAX_BYTES: usize = 1024 * 1024;
 const MAX_LINES: usize = 20_000;
 const MAX_LINE_BYTES: usize = 4096;
 
@@ -50,11 +70,17 @@ pub(crate) enum Issue {
     Unavailable,
     Outside,
     Unsupported,
+    Encoding,
+    ImageLarge,
     Large,
     LongLine,
     TooMany,
     InvalidName,
     Conflict,
+    Duplicate,
+    SamePath,
+    Clipboard,
+    ReplaceFailed,
     WriteFailed,
     Changed,
     Unsaved,
@@ -81,9 +107,22 @@ impl Issue {
                 "名称无效、已保留或包含路径",
                 "Invalid, reserved or non-local name",
             ),
+            Self::Duplicate => ui.t(
+                "本批有多个同名目标，已跳过",
+                "Multiple items would use the same name",
+            ),
+            Self::SamePath => ui.t("不能将文件复制到自身", "Cannot copy an item onto itself"),
+            Self::Clipboard => ui.t(
+                "剪贴板已变化或正忙，请重新粘贴",
+                "Clipboard changed or busy. Paste again.",
+            ),
             Self::Conflict => ui.t(
                 "同名项目已存在，不会覆盖",
                 "Already exists. Nothing was overwritten.",
+            ),
+            Self::ReplaceFailed => ui.t(
+                "替换失败，旧内容已移至回收站，可从中恢复",
+                "Replacement failed. Restore the previous item from Trash.",
             ),
             Self::WriteFailed => ui.t(
                 "无法更改，请检查权限及文件占用",
@@ -97,14 +136,25 @@ impl Issue {
                 "不访问链接或项目外路径",
                 "Links and paths outside the project are excluded",
             ),
-            Self::Unsupported => ui.t("仅预览 UTF-8 文本文件", "Only UTF-8 text can be previewed"),
+            Self::Unsupported => ui.t(
+                "无法识别编码或预览此文件",
+                "Unsupported encoding or file format",
+            ),
+            Self::Encoding => ui.t(
+                "原编码无法无损保存这些字符，未覆盖文件",
+                "The original encoding cannot represent this text. File unchanged.",
+            ),
+            Self::ImageLarge => ui.t(
+                "图片上限为 5 MiB、1200 万像素",
+                "Image limit: 5 MiB or 12 megapixels",
+            ),
             Self::Large => ui.t(
-                "预览上限为 512 KiB、2 万行",
-                "Preview limit: 512 KiB or 20,000 lines",
+                "编辑上限为 1 MiB、2 万行",
+                "Editor limit: 1 MiB or 20,000 lines",
             ),
             Self::LongLine => ui.t(
-                "单行超过 4 KiB，无法预览",
-                "Line exceeds the 4 KiB preview limit",
+                "单行超过 4 KiB，无法编辑",
+                "Line exceeds the 4 KiB editor limit",
             ),
             Self::TooMany => ui.t(
                 "已达文件树上限，请先折叠其他目录",
@@ -127,6 +177,12 @@ pub(crate) fn is_link(meta: &fs::Metadata) -> bool {
 
 // Git 变更项也可直接请求预览，不能假定相对路径来自已经枚举的目录。
 fn resolve(root: &Path, relative: &Path) -> Result<PathBuf, Issue> {
+    resolve_existing(root, relative)?.ok_or(Issue::Unavailable)
+}
+
+// A missing component is not equivalent to a permission error or a rejected link.
+// Only a confirmed deletion may close a clean tab during a background refresh.
+fn resolve_existing(root: &Path, relative: &Path) -> Result<Option<PathBuf>, Issue> {
     let root = operations::checked_root(root)?;
     let mut target = root.clone();
     for component in relative.components() {
@@ -137,8 +193,11 @@ fn resolve(root: &Path, relative: &Path) -> Result<PathBuf, Issue> {
             return Err(Issue::Outside);
         }
         target.push(name);
-        if is_link(&target.symlink_metadata()?) {
-            return Err(Issue::Outside);
+        match target.symlink_metadata() {
+            Ok(meta) if is_link(&meta) => return Err(Issue::Outside),
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
         }
     }
     let path = target.canonicalize()?;
@@ -150,12 +209,14 @@ fn resolve(root: &Path, relative: &Path) -> Result<PathBuf, Issue> {
     {
         return Err(Issue::Outside);
     }
-    Ok(path)
+    Ok(Some(path))
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
 struct Entry {
     relative: PathBuf,
     name: String,
+    depth: usize,
     folder: bool,
     expanded: bool,
 }
@@ -188,6 +249,7 @@ fn list_folder(root: &Path, relative: &Path) -> Result<Listing, Issue> {
         entries.push(Entry {
             relative: relative.join(&name),
             name: name.to_string_lossy().into_owned(),
+            depth: relative.components().count(),
             folder: meta.is_dir(),
             expanded: false,
         });
@@ -196,51 +258,33 @@ fn list_folder(root: &Path, relative: &Path) -> Result<Listing, Issue> {
     Ok(Listing { entries, limited })
 }
 
-struct Document {
-    lines: Vec<String>,
-    widest: Option<usize>,
-    source: text_buffer::Snapshot,
+// Read a single-child chain as one expansion. Never fold the project root,
+// a partial listing or a generated/vendor directory into its parent.
+fn read_branch(root: &Path, parent: &Path) -> Result<(PathBuf, Listing), Issue> {
+    let mut leaf = parent.to_owned();
+    let mut listing = list_folder(root, &leaf)?;
+    if !parent.as_os_str().is_empty() {
+        for _ in 0..64 {
+            let [child] = listing.entries.as_slice() else {
+                break;
+            };
+            if listing.limited || !child.folder || ignore::collapsed(&child.name) {
+                break;
+            }
+            let Ok(next) = list_folder(root, &child.relative) else {
+                break;
+            };
+            leaf.clone_from(&child.relative);
+            listing = next;
+        }
+    }
+    Ok((leaf, listing))
 }
 
-fn read_text(root: &Path, relative: &Path) -> Result<Document, Issue> {
-    let path = resolve(root, relative)?;
-    let source = text_buffer::Snapshot::read(&path)?;
-    let s = &source.raw;
-    if s.chars()
-        .any(|c| c.is_control() && !matches!(c, '\r' | '\n' | '\t'))
-    {
-        return Err(Issue::Unsupported);
-    }
-    let mut lines = Vec::new();
-    let mut widest = None;
-    let mut columns = 0;
-    let normalized = s
-        .trim_start_matches('\u{feff}')
-        .replace("\r\n", "\n")
-        .replace('\r', "\n");
-    for line in normalized.lines() {
-        if lines.len() == MAX_LINES {
-            return Err(Issue::Large);
-        }
-        if line.len() > MAX_LINE_BYTES {
-            return Err(Issue::LongLine);
-        }
-        let line = line.replace('\t', "    ");
-        let width = line
-            .chars()
-            .map(|c| if c.is_ascii() { 1 } else { 2 })
-            .sum::<usize>();
-        if width > columns {
-            widest = Some(lines.len());
-            columns = width;
-        }
-        lines.push(line);
-    }
-    Ok(Document {
-        lines,
-        widest,
-        source,
-    })
+fn read_text(root: &Path, relative: &Path) -> Result<text_buffer::Snapshot, Issue> {
+    let snapshot = text_buffer::Snapshot::read(&resolve(root, relative)?)?;
+    text_buffer::validate(&snapshot.raw)?;
+    Ok(snapshot)
 }
 
 struct Request {
@@ -248,7 +292,6 @@ struct Request {
     project: u64,
     root: PathBuf,
     relative: PathBuf,
-    preview: bool,
 }
 
 impl Request {
@@ -257,18 +300,20 @@ impl Request {
     }
 }
 
-enum Content {
-    Entries(Listing, Option<ignore::Rules>),
-    Text(Document),
-}
+type ListingResult = Result<(PathBuf, Listing, Option<ignore::Rules>), Issue>;
 
 #[derive(Default)]
 pub(crate) struct Files {
-    drafts: std::collections::BTreeMap<editor::Key, editor::Draft>,
+    pub(crate) sidebar: bool,
+    monitor: watch::Monitor,
+    zoom: Option<u8>,
+    drafts: std::collections::BTreeMap<editor::Key, pane::Document>,
+    preview: Option<markdown::Preview>,
     active_draft: Option<editor::Key>,
     focused: bool,
     editor: Option<FileEdit>,
     writing: bool,
+    batch_owner: std::sync::Arc<()>,
     project: Option<u64>,
     serial: u64,
     sender: Option<async_channel::Sender<Request>>,
@@ -279,24 +324,17 @@ pub(crate) struct Files {
     marked: std::collections::BTreeSet<PathBuf>,
     clipboard: Option<commands::FileClipboard>,
     selected: Option<PathBuf>,
-    preview: Option<PathBuf>,
-    document: Option<Document>,
+    pub(crate) typing: bool,
+    pub(crate) loading_document: bool,
+    open_serial: u64,
+    tab_scroll: gpui::ScrollHandle,
     tree_scroll: UniformListScrollHandle,
-    text_scroll: UniformListScrollHandle,
 }
 
 impl Files {
     pub(crate) fn shortcut_target(&self, project: u64) -> Option<(&Path, bool)> {
-        if self.project != Some(project)
-            || !self.focused
-            || self.editor.is_some()
-            || self.active_draft.is_some()
-            || self.writing
-        {
+        if self.project != Some(project) || !self.focused || self.editor.is_some() || self.writing {
             return None;
-        }
-        if let Some(path) = self.preview.as_deref() {
-            return Some((path, false));
         }
         let Some(path) = self.selected.as_deref() else {
             return Some((Path::new(""), true));
@@ -306,8 +344,26 @@ impl Files {
     }
 
     fn reset(&mut self, project: Option<u64>) {
-        self.leave_draft();
         *self = Self {
+            sidebar: self.sidebar,
+            monitor: std::mem::take(&mut self.monitor),
+            zoom: self.zoom,
+            preview: self.preview.take().filter(|_| {
+                self.active_draft
+                    .as_ref()
+                    .is_some_and(|k| Some(k.project) == project)
+            }),
+            typing: self.typing
+                && self
+                    .active_draft
+                    .as_ref()
+                    .is_some_and(|k| Some(k.project) == project),
+            active_draft: self
+                .active_draft
+                .take()
+                .filter(|key| Some(key.project) == project),
+            tab_scroll: self.tab_scroll.clone(),
+            open_serial: self.open_serial + 1,
             clipboard: self
                 .clipboard
                 .take()
@@ -318,6 +374,7 @@ impl Files {
             sender: self.sender.take(),
             ..Self::default()
         };
+        self.reclaim_documents();
     }
 
     fn collapse(&mut self, index: usize) {
@@ -331,14 +388,37 @@ impl Files {
         }
     }
 
-    fn add_entries(&mut self, parent: &Path, entries: Vec<Entry>) -> Result<(), Issue> {
+    fn add_entries(
+        &mut self,
+        parent: &Path,
+        leaf: &Path,
+        mut entries: Vec<Entry>,
+    ) -> Result<(), Issue> {
         if self.tree.len() + entries.len() > MAX_ROWS {
             return Err(Issue::TooMany);
         }
         if parent.as_os_str().is_empty() {
             self.tree = entries;
         } else if let Some(index) = self.tree.iter().position(|e| e.relative == parent) {
-            self.tree[index].expanded = !entries.is_empty();
+            let entry = &mut self.tree[index];
+            if leaf != parent {
+                let suffix = leaf.strip_prefix(parent).map_err(|_| Issue::Outside)?;
+                for part in suffix {
+                    entry.name.push('/');
+                    entry.name.push_str(&part.to_string_lossy());
+                }
+                entry.relative = leaf.to_owned();
+                if self.selected.as_deref() == Some(parent) {
+                    self.selected = Some(leaf.to_owned());
+                }
+                if self.marked.remove(parent) {
+                    self.marked.insert(leaf.to_owned());
+                }
+            }
+            for child in &mut entries {
+                child.depth = entry.depth + 1;
+            }
+            entry.expanded = !entries.is_empty();
             self.tree.splice(index + 1..index + 1, entries);
         }
         Ok(())
@@ -346,46 +426,42 @@ impl Files {
 }
 
 impl Workspace {
+    pub(crate) fn sidebar_files_visible(&self) -> bool {
+        let layout = self.prefs.workspace_layout;
+        self.files.sidebar
+            && self.page == crate::workspace::Page::Desk
+            && self.project_id().is_some()
+            && !layout.sidebar_hidden
+            && layout.sidebar_collapsed != Some(true)
+    }
+
+    pub(crate) fn open_sidebar_files(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.prefs.workspace_layout.sidebar_hidden = false;
+        self.prefs.workspace_layout.sidebar_collapsed = Some(false);
+        if self.prefs.panel == Some(crate::model::Panel::Files) {
+            self.prefs.panel = None;
+        }
+        self.files.sidebar = true;
+        self.choose(id, cx);
+    }
+
+    fn close_file_tree(&mut self, cx: &mut Context<Self>) {
+        if self.files.sidebar {
+            self.files.sidebar = false;
+            self.reset_input();
+            cx.notify();
+        } else {
+            self.toggle_panel(crate::model::Panel::Files, cx);
+        }
+        self.files.typing = self.file_pane_visible();
+    }
+
     pub(crate) fn load_files(&mut self, cx: &mut Context<Self>) {
         self.files.reset(self.project_id());
-        self.read_files(PathBuf::new(), false, cx);
+        self.read_files(PathBuf::new(), cx);
     }
 
-    pub(crate) fn open_preview(&mut self, relative: PathBuf, cx: &mut Context<Self>) {
-        self.files.leave_draft();
-        self.files.blur();
-        if self.files.project != self.project_id() || self.files.writing {
-            self.files.reset(self.project_id());
-        }
-        self.files.focused = true;
-        self.files.marked.clear();
-        self.files.selected = Some(relative.clone());
-        self.files.preview = Some(relative.clone());
-        self.files.document = None;
-        self.files.text_scroll = UniformListScrollHandle::new();
-        if self.resume_draft(&relative, cx) {
-            return;
-        }
-        self.read_files(relative, true, cx);
-    }
-
-    fn back_to_files(&mut self, cx: &mut Context<Self>) {
-        self.files.leave_draft();
-        self.files.blur();
-        if self.files.tree.is_empty() {
-            self.load_files(cx);
-            return;
-        }
-        self.files.focused = true;
-        self.files.serial += 1;
-        self.files.preview = None;
-        self.files.document = None;
-        self.files.error = None;
-        self.files.pending = None;
-        cx.notify();
-    }
-
-    fn read_files(&mut self, relative: PathBuf, preview: bool, cx: &mut Context<Self>) {
+    fn read_files(&mut self, relative: PathBuf, cx: &mut Context<Self>) {
         let (Some(project), Some(root)) =
             (self.project_id(), self.project_dir().map(Path::to_owned))
         else {
@@ -399,18 +475,15 @@ impl Workspace {
                 while let Ok(job) = receiver.recv().await {
                     let result = cx
                         .background_spawn(async move {
-                            let content = if job.preview {
-                                read_text(&job.root, &job.relative).map(Content::Text)
-                            } else {
-                                list_folder(&job.root, &job.relative).map(|listing| {
+                            let content =
+                                read_branch(&job.root, &job.relative).map(|(leaf, listing)| {
                                     let rules = job
                                         .relative
                                         .as_os_str()
                                         .is_empty()
                                         .then(|| ignore::Rules::load(&job.root));
-                                    Content::Entries(listing, rules)
-                                })
-                            };
+                                    (leaf, listing, rules)
+                                });
                             (job, content)
                         })
                         .await;
@@ -434,7 +507,6 @@ impl Workspace {
                 project,
                 root,
                 relative,
-                preview,
             })
             .is_err()
         {
@@ -445,24 +517,21 @@ impl Workspace {
         cx.notify();
     }
 
-    fn accept_files(
-        &mut self,
-        job: Request,
-        result: Result<Content, Issue>,
-        cx: &mut Context<Self>,
-    ) {
+    fn accept_files(&mut self, job: Request, result: ListingResult, cx: &mut Context<Self>) {
         if !job.matches(self.files.serial, self.project_id(), self.project_dir()) {
             return;
         }
         self.files.pending = None;
         match result {
-            Ok(Content::Text(doc)) => self.files.document = Some(doc),
-            Ok(Content::Entries(listing, rules)) => {
+            Ok((leaf, listing, rules)) => {
                 if let Some(rules) = rules {
                     self.files.rules = rules;
                 }
                 let empty = listing.entries.is_empty();
-                if let Err(issue) = self.files.add_entries(&job.relative, listing.entries) {
+                if let Err(issue) = self
+                    .files
+                    .add_entries(&job.relative, &leaf, listing.entries)
+                {
                     self.show(issue.message(self), cx);
                 } else if listing.limited {
                     self.show(
@@ -482,7 +551,7 @@ impl Workspace {
                     );
                 }
             }
-            Err(e) if !job.preview && !job.relative.as_os_str().is_empty() => {
+            Err(e) if !job.relative.as_os_str().is_empty() => {
                 self.show(e.message(self), cx);
             }
             Err(e) => self.files.error = Some(e),
@@ -503,40 +572,43 @@ impl Workspace {
         self.files.focused = true;
         let entry = &self.files.tree[index];
         if !entry.folder {
-            self.open_preview(relative.to_owned(), cx);
+            self.open_document(relative.to_owned(), cx);
         } else if entry.expanded {
             self.files.serial += 1;
             self.files.pending = None;
             self.files.collapse(index);
             cx.notify();
         } else {
-            self.read_files(relative.to_owned(), false, cx);
+            self.read_files(relative.to_owned(), cx);
         }
     }
 
-    fn copy_relative(&mut self, path: &Path, cx: &mut Context<Self>) {
-        self.copy_file_text(
-            paths::relative(path),
-            self.t("已复制相对路径", "Relative path copied"),
-            cx,
-        );
-    }
-
-    fn tree_row(&self, entry: &Entry, p: Theme, cx: &Context<Self>) -> Div {
+    fn tree_row(
+        &self,
+        entry: &Entry,
+        can_drag: bool,
+        group: Option<&FileDrag>,
+        p: Theme,
+        cx: &Context<Self>,
+    ) -> Div {
         let path = entry.relative.clone();
-        let copy = path.clone();
-        let rename = path.clone();
-        let depth = path.components().count().saturating_sub(1);
-        let mark = self.git.mark(&path);
+        let rename = self.inline_rename(&path, p, cx);
+        let renaming = rename.is_some();
+        let depth = entry.depth;
+        let mark = if self.files.unsaved_below(&path) {
+            Some("*")
+        } else {
+            self.git.mark(&path)
+        };
         let selected =
             self.files.selected.as_ref() == Some(&path) || self.files.marked.contains(&path);
         let context = path.clone();
+        let pressed = path.clone();
         let folder = entry.folder;
         let dim = self.dim_entry(entry);
-        let unsaved = self.files.unsaved_below(&path);
         let pending = self.files.pending.as_ref() == Some(&path);
         let item = row()
-            .id(format!("tree:{}", path.display()))
+            .id(format!("tree:{:?}:{}", self.files.project, path.display()))
             .group("entry")
             .w_full()
             .h(px(crate::dock::TREE_ROW))
@@ -553,7 +625,23 @@ impl Workspace {
                     .border_color(rgb(p.accent))
             })
             .when(dim, |d| d.opacity(if selected { 0.75 } else { 0.45 }))
-            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |ui, e: &gpui::MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    // Preserve selected groups until release: a drag moves the
+                    // group; a plain click alone eventually opens just this row.
+                    let m = e.modifiers;
+                    if can_drag && !selected && !m.control && !m.platform && !m.alt && !m.shift {
+                        window.focus(&ui.focus, cx);
+                        ui.reset_input();
+                        ui.files.selected = Some(pressed.clone());
+                        ui.files.marked.clear();
+                        ui.files.focused = true;
+                        cx.notify();
+                    }
+                }),
+            )
             .on_mouse_down(
                 gpui::MouseButton::Right,
                 cx.listener(move |ui, e: &gpui::MouseDownEvent, w, cx| {
@@ -573,42 +661,33 @@ impl Workspace {
                 d.child(icon(arrow, 12., p.muted))
             }))
             .child(icons::entry_icon(entry))
-            .when(unsaved, |el| el.child(crate::style::dot(p.accent)))
-            .child(
-                text(&entry.name, 12., p.text)
+            .when(!renaming, |el| {
+                el.child(
+                    text(
+                        &entry.name,
+                        12.,
+                        mark.map_or(p.text, |m| icons::git_color(m, p)),
+                    )
                     .flex_1()
                     .min_w_0()
                     .truncate()
                     .id("entry-label")
-                    .tooltip(p.tree_tip(path.display().to_string())),
-            )
+                    .when(
+                        self.menu.is_none() && !self.files.naming() && !cx.has_active_drag(),
+                        |label| label.tooltip(p.tree_tip(path.display().to_string())),
+                    ),
+                )
+            })
+            .children(rename)
             .when(pending, |d| d.child(text("…", 13., p.accent)))
-            .child(
-                p.icon_button("rename-entry", PEN)
-                    .size(px(22.))
-                    .invisible()
-                    .group_hover("entry", |d| d.visible())
-                    .tooltip(p.tip(self.t("重命名  F2", "Rename  F2")))
-                    .on_click(cx.listener(move |ui, _, window, cx| {
-                        cx.stop_propagation();
-                        window.focus(&ui.focus, cx);
-                        ui.begin_file_action(Action::Rename(rename.clone()), cx);
-                    })),
-            )
-            .child(
-                p.icon_button("copy-relative", COPY)
-                    .size(px(22.))
-                    .invisible()
-                    .group_hover("entry", |d| d.visible())
-                    .tooltip(p.tip(self.t("复制相对路径", "Copy relative path")))
-                    .on_click(cx.listener(move |ui, _, _, cx| {
-                        cx.stop_propagation();
-                        ui.copy_relative(&copy, cx);
-                    })),
-            )
-            .when_some(mark, |d, m| d.child(icons::git_badge(m, self, p)))
+            .when_some(mark.filter(|_| !renaming), |d, m| {
+                d.child(icons::git_badge(m, self, p))
+            })
             .on_click(cx.listener(move |ui, e: &gpui::ClickEvent, w, cx| {
                 w.focus(&ui.focus, cx);
+                if renaming {
+                    return;
+                }
                 let m = e.modifiers();
                 let toggle = m.control || (cfg!(target_os = "macos") && m.platform);
                 if toggle || m.shift {
@@ -617,75 +696,13 @@ impl Workspace {
                     ui.choose_entry(&path, cx);
                 }
             }));
-        row()
+        let item = item.when(can_drag, |el| self.file_drag_source(el, entry, group, p));
+        let line = row()
             .w_full()
             .h(px(crate::dock::TREE_ROW))
             .px(px(4.))
-            .child(item)
-    }
-
-    fn preview_lines(&self, doc: &Document, p: Theme, cx: &Context<Self>) -> Div {
-        if doc.lines.is_empty() {
-            return text(self.t("空文件", "Empty file"), 13., p.muted).p(px(14.));
-        }
-        col()
-            .flex_1()
-            .min_h_0()
-            .min_w_0()
-            .bg(rgb(p.bg))
-            .child(
-                uniform_list(
-                    "file-preview",
-                    doc.lines.len(),
-                    cx.processor(move |ui, range: Range<usize>, _, _| {
-                        range
-                            .filter_map(|i| {
-                                let line = ui.files.document.as_ref()?.lines.get(i)?;
-                                Some(
-                                    row()
-                                        .h(px(22.))
-                                        .font_family(crate::platform::CODE_FONT)
-                                        .child(
-                                            text((i + 1).to_string(), 11., p.muted)
-                                                .text_right()
-                                                .w(px(46.))
-                                                .pr(px(10.))
-                                                .flex_none(),
-                                        )
-                                        .child(
-                                            text(line, 13., p.text)
-                                                .whitespace_nowrap()
-                                                .flex_none()
-                                                .pr(px(16.)),
-                                        ),
-                                )
-                            })
-                            .collect()
-                    }),
-                )
-                .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
-                .with_width_from_item(doc.widest)
-                .track_scroll(&self.files.text_scroll)
-                .size_full(),
-            )
-            .child(
-                row()
-                    .h(px(29.))
-                    .px(px(12.))
-                    .bg(rgb(p.rail))
-                    .flex_none()
-                    .justify_between()
-                    .child(text(
-                        self.t("只读 · UTF-8", "Read only · UTF-8"),
-                        11.,
-                        p.sub,
-                    ))
-                    .child(text(
-                        format!("{} {}", doc.lines.len(), self.t("行", "lines")),
-                        11.,
-                        p.sub,
-                    )),
-            )
+            .child(item);
+        self.file_drop_zone(line, Some(entry), p, cx)
     }
 
     pub(crate) fn files_panel(&self, p: Theme, cx: &Context<Self>) -> Div {
@@ -697,39 +714,28 @@ impl Workspace {
                 p.muted,
             ));
         };
-        let preview = self.files.preview.clone();
-        let title = preview
-            .as_ref()
-            .map(|path| path.display().to_string())
-            .unwrap_or_else(|| {
-                root.file_name()
-                    .unwrap_or(root.as_os_str())
-                    .to_string_lossy()
-                    .into_owned()
-            });
-        let target = preview
-            .as_ref()
-            .map(|file| root.join(file))
-            .unwrap_or_else(|| root.to_owned());
+        let title = root
+            .file_name()
+            .unwrap_or(root.as_os_str())
+            .to_string_lossy()
+            .into_owned();
+        let target = root.to_owned();
+        let selected = self
+            .files
+            .marked
+            .len()
+            .max(usize::from(self.files.selected.is_some()));
+        let folder = root.to_owned();
+        let busy = self.files.writing || self.files.loading_document;
+        let subtitle = if busy {
+            self.t("正在处理文件…", "Working…")
+        } else {
+            &title
+        };
         let header = p
             .panel_header()
-            .when(preview.is_none(), |el| el.h(px(44.)))
-            .when(preview.is_some(), |d| {
-                d.child(
-                    p.icon_button("file-back", BACK)
-                        .tooltip(p.tip(self.t("返回文件树", "Back to files")))
-                        .on_click(cx.listener(|ui, _, _, cx| ui.back_to_files(cx))),
-                )
-            })
-            .when(preview.is_none(), |d| {
-                d.child(
-                    row()
-                        .w(px(25.))
-                        .justify_center()
-                        .flex_none()
-                        .child(p.symbol(symbols::FILES, 16.)),
-                )
-            })
+            .h(px(44.))
+            .child(row().flex_none().child(p.symbol(symbols::FILES, 16.)))
             .child(
                 col()
                     .id("file-target")
@@ -737,131 +743,105 @@ impl Workspace {
                     .min_w_0()
                     .child(
                         text(
-                            if preview.is_some() {
-                                &title
-                            } else {
-                                self.project()
-                                    .map_or(title.as_str(), |project| &project.name)
-                            },
+                            self.project()
+                                .map_or(title.as_str(), |project| &project.name),
                             12.,
                             p.text,
                         )
                         .font_weight(FontWeight::SEMIBOLD)
                         .truncate(),
                     )
-                    .when(preview.is_none(), |el| {
-                        el.child(text(&title, 10., p.muted).truncate())
-                    })
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |_, event: &gpui::ClickEvent, _, cx| {
+                        if event.click_count() == 2 {
+                            cx.open_with_system(&folder);
+                        }
+                    }))
+                    .child(
+                        row()
+                            .gap(px(5.))
+                            .min_w_0()
+                            .child(text(subtitle, 10., p.muted).min_w_0().truncate())
+                            .when(!busy && selected > 0, |r| {
+                                r.child(
+                                    text(
+                                        if matches!(self.lang(), crate::model::Language::Chinese) {
+                                            format!("已选中 {selected} 项")
+                                        } else {
+                                            format!("{selected} selected")
+                                        },
+                                        10.,
+                                        p.sub,
+                                    )
+                                    .flex_none(),
+                                )
+                            }),
+                    )
                     .tooltip(p.tip(target.display().to_string())),
             )
-            .when_some(preview, |d, path| {
-                d.child(
-                    p.icon_button("file-copy", COPY)
-                        .tooltip(p.tip(self.t("复制相对路径", "Copy relative path")))
-                        .on_click(cx.listener(move |ui, _, _, cx| ui.copy_relative(&path, cx))),
-                )
-            })
-            .when(
-                self.files.document.is_some() && self.files.active_draft.is_none(),
-                |el| {
-                    el.child(
-                        p.icon_button("edit-file-text", PEN)
-                            .tooltip(p.tip(if cfg!(target_os = "macos") {
-                                self.t("编辑文件  Cmd+E", "Edit file  Cmd+E")
-                            } else {
-                                self.t("编辑文件  Ctrl+E", "Edit file  Ctrl+E")
-                            }))
-                            .on_click(cx.listener(|ui, _, window, cx| {
-                                window.focus(&ui.focus, cx);
-                                ui.edit_file_text(cx);
-                            })),
-                    )
-                },
+            .child(self.file_search_button(p, cx))
+            .child(
+                p.icon_button("file-reload", REFRESH)
+                    .size(px(24.))
+                    .tooltip(p.tip(self.t("刷新", "Refresh")))
+                    .when(!self.files.writing, |button| {
+                        button.on_click(cx.listener(|ui, _, _, cx| {
+                            ui.refresh_files_now(cx);
+                        }))
+                    }),
             )
-            .when(
-                self.files.preview.is_none() || self.files.document.is_some(),
-                |d| {
-                    d.child(
-                        p.icon_button("file-reveal", FOLDER)
-                            .tooltip(p.tip(if cfg!(target_os = "macos") {
-                                self.t("在访达中显示", "Show in Finder")
-                            } else {
-                                self.t("在资源管理器中显示", "Show in Explorer")
-                            }))
-                            .on_click(cx.listener(move |_, _, _, cx| cx.reveal_path(&target))),
-                    )
-                },
-            )
-            .when(
-                !self.files.writing && self.files.active_draft.is_none(),
-                |d| {
-                    d.child(
-                        p.icon_button("file-reload", REFRESH)
-                            .tooltip(p.tip(self.t("刷新", "Refresh")))
-                            .on_click(cx.listener(|ui, _, _, cx| {
-                                ui.load_git(cx);
-                                if let Some(path) = ui.files.preview.clone() {
-                                    ui.open_preview(path, cx);
-                                } else {
-                                    ui.load_files(cx);
-                                }
-                            })),
-                    )
-                },
+            .child(
+                p.icon_button("file-panel-close", crate::style::CROSS)
+                    .size(px(24.))
+                    .tooltip(p.tip(if self.files.sidebar {
+                        self.t("返回项目树", "Back to projects")
+                    } else {
+                        self.t("关闭文件面板", "Close files panel")
+                    }))
+                    .on_click(cx.listener(|ui, _, _, cx| ui.close_file_tree(cx))),
             );
-        let panel = panel.child(header);
-        if let Some(draft) = self.files.current_draft() {
-            return panel.child(self.text_editor_panel(draft, p, cx));
-        }
-        let panel = if self.files.preview.is_none() {
-            panel
-                .child(self.file_toolbar(p, cx))
-                .children(self.draft_link(p, cx))
-        } else {
-            panel
-        };
-        let panel = if let Some(editor) = &self.files.editor {
-            let panel = panel.child(self.file_editor(editor, p, cx));
-            if matches!(editor.action, Action::Search) {
-                return panel.child(self.file_results(editor, p, cx));
+        let mut panel = panel.child(header);
+        if let Some(edit) = &self.files.editor {
+            if matches!(edit.action, Action::Search) {
+                return panel
+                    .child(self.file_search(edit, p, cx))
+                    .child(self.file_results(edit, p, cx));
             }
-            panel
-        } else {
-            panel
-        };
+            if matches!(edit.action, Action::Rename(_))
+                && let Some(issue) = edit.error
+            {
+                panel = panel.child(text(issue.message(self), 12., p.red).px(px(8.)));
+            }
+        }
         if let Some(e) = self.files.error {
             return panel.child(p.panel_message(FILE, e.message(self), p.red));
-        }
-        if let Some(doc) = self.files.document.as_ref() {
-            return panel.child(self.preview_lines(doc, p, cx));
         }
         let tree = col()
             .flex_1()
             .min_h_0()
-            .when(self.files.preview.is_none(), |tree| {
-                tree.on_mouse_down(
-                    gpui::MouseButton::Left,
-                    cx.listener(|ui, _, window, cx| {
-                        if !ui.files.writing {
-                            window.focus(&ui.focus, cx);
-                            ui.reset_input();
-                            ui.files.selected = None;
-                            ui.files.marked.clear();
-                            ui.files.focused = true;
-                            cx.notify();
-                        }
-                    }),
-                )
-                .on_mouse_down(
-                    gpui::MouseButton::Right,
-                    cx.listener(|ui, e: &gpui::MouseDownEvent, w, cx| {
-                        cx.stop_propagation();
-                        w.focus(&ui.focus, cx);
-                        ui.open_file_menu(None, true, e.position, cx);
-                    }),
-                )
-            });
-        if self.files.tree.is_empty() || self.files.preview.is_some() {
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|ui, _, window, cx| {
+                    if !ui.files.writing && !ui.files.naming() {
+                        window.focus(&ui.focus, cx);
+                        ui.reset_input();
+                        ui.files.selected = None;
+                        ui.files.marked.clear();
+                        ui.files.focused = true;
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(|ui, e: &gpui::MouseDownEvent, w, cx| {
+                    cx.stop_propagation();
+                    w.focus(&ui.focus, cx);
+                    ui.open_file_menu(None, true, e.position, cx);
+                }),
+            );
+        let tree = self.file_drop_zone(tree, None, p, cx);
+        if self.files.tree.is_empty() {
             let msg = if self.files.pending.is_some() {
                 self.t("正在读取…", "Loading…")
             } else {
@@ -879,9 +859,21 @@ impl Workspace {
                 uniform_list(
                     "file-tree",
                     self.files.tree.len(),
-                    cx.processor(move |ui, range: Range<usize>, _, cx| {
+                    cx.processor(move |ui, range: Range<usize>, window, cx| {
+                        let m = window.modifiers();
+                        let can_drag = ui.files_draggable()
+                            && !cx.has_active_drag()
+                            && !m.control
+                            && !m.platform
+                            && !m.alt;
+                        let group = can_drag.then(|| ui.file_drag_selection()).flatten();
                         range
-                            .filter_map(|i| ui.files.tree.get(i).map(|e| ui.tree_row(e, p, cx)))
+                            .filter_map(|i| {
+                                ui.files
+                                    .tree
+                                    .get(i)
+                                    .map(|e| ui.tree_row(e, can_drag, group.as_ref(), p, cx))
+                            })
                             .collect()
                     }),
                 )
@@ -898,6 +890,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn compact_branch_uses_the_leaf_for_actions_and_retains_real_depth_on_reopen() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let root = Path::new("");
+        let src = Path::new("src");
+        let leaf = src.join("nested").join("deep");
+        fs::create_dir_all(dir.join(&leaf).join("target")).unwrap();
+        fs::create_dir_all(dir.join(&leaf).join("target/private")).unwrap();
+        let mut tree = Files::default();
+        let (parent, list) = read_branch(dir, root).unwrap();
+        assert_eq!(parent, root);
+        tree.add_entries(root, &parent, list.entries).unwrap();
+        tree.selected = Some(src.to_owned());
+        let (expanded, list) = read_branch(dir, src).unwrap();
+        assert_eq!(expanded, leaf);
+        tree.add_entries(src, &expanded, list.entries).unwrap();
+        assert_eq!(tree.tree[0].name, "src/nested/deep");
+        assert_eq!(tree.selected_paths(), vec![leaf.clone()]);
+        assert_eq!(tree.tree[1].relative, leaf.join("target"));
+        assert_eq!(tree.tree[1].depth, 1);
+        tree.collapse(0);
+        let (expanded, list) = read_branch(dir, &leaf).unwrap();
+        tree.add_entries(&leaf, &expanded, list.entries).unwrap();
+        assert_eq!(tree.tree[0].name, "src/nested/deep");
+        assert_eq!(tree.tree[1].depth, 1);
+    }
+
+    #[test]
     fn folders_are_lazy_sorted_and_collapse_only_their_descendants() {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
@@ -909,7 +929,7 @@ mod tests {
         let root = Path::new("");
         let src = Path::new("src");
         let mut tree = Files::default();
-        tree.add_entries(root, list_folder(dir, root).unwrap().entries)
+        tree.add_entries(root, root, list_folder(dir, root).unwrap().entries)
             .unwrap();
         let names = tree
             .tree
@@ -917,7 +937,7 @@ mod tests {
             .map(|e| e.name.as_str())
             .collect::<Vec<_>>();
         assert_eq!(names, ["src", "README.md", "src.txt"]);
-        tree.add_entries(src, list_folder(dir, src).unwrap().entries)
+        tree.add_entries(src, src, list_folder(dir, src).unwrap().entries)
             .unwrap();
         assert!(tree.tree[0].expanded);
         assert_eq!(tree.tree[1].relative, src.join("main.rs"));
@@ -964,11 +984,10 @@ mod tests {
         let input = "\u{feff}一\r\n\t二\r三";
         fs::write(dir.join(file), input).unwrap();
         let doc = read_text(dir, file).unwrap();
-        assert_eq!(doc.lines, ["一", "    二", "三"]);
-        assert_eq!(doc.widest, Some(1));
+        assert_eq!(doc.raw, input);
         assert_eq!(fs::read_to_string(dir.join(file)).unwrap(), input);
         fs::write(dir.join(file), "").unwrap();
-        assert!(read_text(dir, file).unwrap().lines.is_empty());
+        assert!(read_text(dir, file).unwrap().raw.is_empty());
     }
 
     #[test]
@@ -995,7 +1014,6 @@ mod tests {
             project: 4,
             root: PathBuf::from("project"),
             relative: PathBuf::from("README.md"),
-            preview: true,
         };
         let root = Some(job.root.as_path());
         assert!(job.matches(3, Some(4), root));

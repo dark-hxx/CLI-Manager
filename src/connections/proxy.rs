@@ -30,6 +30,35 @@ pub(super) enum Proxy {
     Disabled(Endpoint),
 }
 
+// A marketplace job snapshots only the global rule, never SSH hosts or per-agent
+// overrides. Credentials remain sealed until an actual download on a worker.
+#[derive(Default)]
+pub(crate) struct MarketProxy(Proxy);
+
+impl Connections {
+    pub(crate) fn market_proxy(&self) -> MarketProxy {
+        MarketProxy(self.global.clone())
+    }
+}
+
+impl MarketProxy {
+    pub(crate) fn resolve(&self) -> Result<Option<(zeroize::Zeroizing<String>, String)>> {
+        let (address, bypass) = match &self.0 {
+            Proxy::Inherit | Proxy::Disabled(_) => return Ok(None),
+            Proxy::Direct => (String::new(), "*".into()),
+            Proxy::Custom(endpoint) => (
+                endpoint.full_url().map_err(|_| {
+                    anyhow::anyhow!(
+                        "无法读取全局代理，请检查代理配置 / Check the global proxy settings"
+                    )
+                })?,
+                merge(&endpoint.bypass),
+            ),
+        };
+        Ok(Some((zeroize::Zeroizing::new(address), bypass)))
+    }
+}
+
 impl Proxy {
     pub(super) fn valid(&self) -> bool {
         match self {
@@ -296,7 +325,10 @@ impl Endpoint {
             return Ok(self.url.clone());
         }
         let secret = platform::unprotect(&self.sealed)?;
-        if let Some(raw) = secret.strip_prefix("FarDock proxy v1\n") {
+        if let Some(raw) = secret
+            .strip_prefix("CLI-Manager proxy v1\n")
+            .or_else(|| secret.strip_prefix("FarDock proxy v1\n"))
+        {
             let (scheme, authority) = raw
                 .split_once("://")
                 .ok_or_else(|| anyhow::anyhow!("Invalid proxy credentials"))?;
@@ -455,7 +487,7 @@ mod tests {
         let raw = "http://sample:demo%20value@example.invalid:8080";
         let mut endpoint = Endpoint {
             url: "http://example.invalid:8080".into(),
-            sealed: platform::protect(&format!("FarDock proxy v1\n{raw}"))?,
+            sealed: platform::protect(&format!("CLI-Manager proxy v1\n{raw}"))?,
             ..Default::default()
         };
         assert_eq!(endpoint.full_url()?, raw);

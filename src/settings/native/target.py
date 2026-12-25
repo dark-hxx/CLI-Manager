@@ -9,6 +9,7 @@ import time
 relative, action = sys.argv[1:]
 if relative not in (".claude/settings.json", ".codex/config.toml", ".codex/hooks.json", ".gemini/antigravity-cli/settings.json",
                     ".kimi-code/config.toml", ".pi/agent/extensions/fardock.ts", ".grok/hooks/fardock.json",
+                    ".pi/agent/extensions/cli-manager-hook.ts", ".grok/hooks/cli-manager.json",
                     ".grok/config.toml", ".gemini/config/hooks.json"):
     sys.exit(1)
 folder, name = os.path.split(relative)

@@ -1,6 +1,6 @@
 //! 只处理用户选择的本机文件，不读 CLI 配置和项目目录，不写工作区原件。
 
-use crate::{extensions::local_drive_metadata, model::Settings, provider::platform};
+use crate::{local_fs::local_drive_metadata, model::Settings, provider::platform};
 use std::{
     fs::File,
     io::{Read, Write},
@@ -9,7 +9,8 @@ use std::{
 use zeroize::Zeroizing;
 
 const LIMIT: usize = 8 * 1024 * 1024;
-const HEADER: &str = "FarDock local backup v1\n";
+const HEADER: &str = "CLI-Manager local backup v1\n";
+const LEGACY_HEADER: &str = "FarDock local backup v1\n";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Issue {
@@ -88,12 +89,18 @@ pub(super) fn read(file: &Path) -> Result<Settings, Issue> {
     if bytes.len() > LIMIT {
         return Err(Issue::TooLarge);
     }
-    let encrypted = bytes
-        .strip_prefix(HEADER.as_bytes())
-        .filter(|v| !v.is_empty())
-        .ok_or(Issue::Format)?;
+    let (encrypted, header) = if let Some(encrypted) = bytes.strip_prefix(HEADER.as_bytes()) {
+        (encrypted, HEADER)
+    } else if let Some(encrypted) = bytes.strip_prefix(LEGACY_HEADER.as_bytes()) {
+        (encrypted, LEGACY_HEADER)
+    } else {
+        return Err(Issue::Format);
+    };
+    if encrypted.is_empty() {
+        return Err(Issue::Format);
+    }
     let plain = platform::unprotect(encrypted).map_err(|_| Issue::Protection)?;
-    let json = plain.strip_prefix(HEADER).ok_or(Issue::Format)?;
+    let json = plain.strip_prefix(header).ok_or(Issue::Format)?;
     decode(json.as_bytes())
 }
 
@@ -112,7 +119,6 @@ fn decode(bytes: &[u8]) -> Result<Settings, Issue> {
         ]
         .iter()
         .all(|&key| raw[key].is_array())
-        || !raw["extensions"].is_object()
     {
         return Err(Issue::Format);
     }
@@ -219,5 +225,18 @@ mod tests {
             create(root.path().to_owned(), &prefs).unwrap_err(),
             Issue::Format
         );
+    }
+
+    #[test]
+    fn decode_accepts_current_and_legacy_backups_with_removed_extensions() {
+        let root = tempfile::tempdir().unwrap();
+        let mut prefs = Settings::default();
+        let id = prefs.select(root.path().to_owned());
+        let current = serde_json::to_vec(&prefs).unwrap();
+        assert!(decode(&current).unwrap().project(id).is_some());
+        let mut legacy = serde_json::to_value(&prefs).unwrap();
+        legacy["extensions"] = serde_json::json!({"mcp": {"mcpServers": {}}, "skills": []});
+        let restored = decode(&serde_json::to_vec(&legacy).unwrap()).unwrap();
+        assert!(restored.project(id).is_some());
     }
 }

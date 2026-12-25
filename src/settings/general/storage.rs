@@ -28,11 +28,17 @@ impl Snapshot {
             .and_then(|p| p.parent().map(Path::to_owned));
         let default_dir = crate::model::default_data_dir().ok();
         let legacy = dirs::data_local_dir()
-            .map(|dir| dir.join("FarDock/workspace.json"))
-            .filter(|p| {
-                std::env::var_os("FARDOCK_HOME").is_none()
-                    && p.parent() != directory.as_deref()
-                    && crate::extensions::local_drive_metadata(p).is_some_and(|m| m.is_file())
+            .filter(|_| std::env::var_os("FARDOCK_HOME").is_none())
+            .and_then(|dir| {
+                [
+                    dir.join("CLI-Manager/workspace.json"),
+                    dir.join("FarDock/workspace.json"),
+                ]
+                .into_iter()
+                .find(|p| {
+                    p.parent() != directory.as_deref()
+                        && crate::local_fs::local_drive_metadata(p).is_some_and(|m| m.is_file())
+                })
             });
         let usage = directory
             .as_deref()
@@ -90,7 +96,7 @@ impl Usage {
 
     fn scan(dir: &Path, limit: usize) -> Option<Self> {
         if dir.file_name().is_none()
-            || !crate::extensions::local_drive_metadata(dir).is_some_and(|m| m.is_dir())
+            || !crate::local_fs::local_drive_metadata(dir).is_some_and(|m| m.is_dir())
         {
             return None;
         }
@@ -111,8 +117,7 @@ impl Usage {
             else {
                 continue;
             };
-            let Some(meta) =
-                crate::extensions::local_metadata(&entry.path()).filter(|m| m.is_file())
+            let Some(meta) = crate::local_fs::local_metadata(&entry.path()).filter(|m| m.is_file())
             else {
                 usage.partial = true;
                 continue;

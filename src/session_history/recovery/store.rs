@@ -6,8 +6,8 @@ use super::super::{
 #[cfg(target_os = "macos")]
 use crate::platform::recovery::{self as mac, Handle, create_directory, remove_empty};
 use crate::{
-    extensions::local_path,
     files::{allowed_name, is_link, text_buffer::identity},
+    local_fs::local_path,
     model::{Tool, cli_home},
 };
 use serde::{Deserialize, Serialize};

@@ -263,9 +263,10 @@ impl Workspace {
             .tree_edit
             .as_ref()
             .is_some_and(|edit| edit.tab.is_some());
-        let show_tabs = !self.desktop.groups.is_empty()
+        let show_tabs = (self.has_file_tabs() || !self.desktop.groups.is_empty())
             && (self.prefs.appearance.splits.workspans
                 || self.find.is_some()
+                || self.file_pane_visible()
                 || self.current().is_none())
             && (!placement.tabs_hidden || self.find.is_some() || renaming);
         let desk = col()
@@ -273,6 +274,9 @@ impl Workspace {
             .min_h_0()
             .when(self.tabs_bottom(), |el| el.flex_col_reverse())
             .when(show_tabs, |el| el.child(self.tabs_bar(hidden, width, cx)));
+        if let Some(pane) = self.file_pane(p, cx) {
+            return desk.child(pane);
+        }
         let Some(layout) = self.current() else {
             let welcome = self.welcome(p, hidden, cx);
             let terminal = self.terminal_theme();
@@ -421,11 +425,20 @@ impl Workspace {
                     self.t("上次退出时有", "Restore"),
                     self.reopen_count(),
                     self.t(
-                        "个终端标签未关闭，是否恢复？可验证的会话将尝试续聊，其余标签将按原配置重启，包括启动命令、参数和 SSH 连接。",
-                        "open terminal tabs? Verified sessions will try to resume. Others will restart with their startup commands, arguments and SSH connections.",
+                        "个终端标签未关闭，是否恢复？可验证的会话将尝试续聊，其余标签将按原配置重启，包括启动命令和参数。",
+                        "open terminal tabs? Verified sessions will try to resume. Others will restart with their startup commands and arguments.",
                     )
                 ),
                 self.t("恢复", "Restore"),
+            ),
+            Confirm::LegacyImport(_) => (
+                self.t("升级 CLI-Manager 架构", "Upgrade CLI-Manager architecture"),
+                self.t(
+                    "检测到本机旧版 CLI-Manager 数据目录，可直接进入导入预览以迁移项目、目录、图标颜色、命令模板与界面外观。",
+                    "A local legacy CLI-Manager data folder was found. Open the import preview to migrate projects, folders, icons and colors, command templates and appearance.",
+                )
+                .to_owned(),
+                self.t("进入预览", "Open preview"),
             ),
             Confirm::DiscardTask(id) if self.tab(*id).is_some_and(Tab::live)=>(
                 self.t("丢弃后台任务？","Discard background task?"),
@@ -441,6 +454,16 @@ impl Workspace {
                 self.t("删除历史会话","Delete session"),
                 body.clone(),
                 self.t("删除","Delete"),
+            ),
+            Confirm::CloseDocuments(request) => (
+                self.t("放弃未保存的修改？","Discard unsaved changes?"),
+                request.description(self),
+                self.t("放弃并关闭","Discard and close"),
+            ),
+            Confirm::ReplaceFiles(batch) => (
+                self.t("替换同名文件或目录？","Replace existing items?"),
+                batch.description(self),
+                self.t("移到回收站并替换","Trash and replace"),
             ),
             Confirm::Trash(selection) if cfg!(target_os = "macos") => (
                 self.t("移到废纸篓？","Move to Trash?"),
@@ -522,20 +545,165 @@ impl Workspace {
                 self.t("粘贴", "Paste"),
             ),
         };
-        let destructive = !matches!(
-            action,
-            Confirm::Reopen
-                | Confirm::Paste(..)
-                | Confirm::ProviderDefault(..)
-                | Confirm::AgentHooks(_)
-        );
-        let color = if destructive { p.red } else { p.accent };
+        let updating_hooks = matches!(action,Confirm::NativeHooks(plan) if !plan.removing());
+        let destructive = !updating_hooks
+            && !matches!(
+                action,
+                Confirm::Reopen
+                    | Confirm::LegacyImport(_)
+                    | Confirm::Paste(..)
+                    | Confirm::ProviderDefault(..)
+                    | Confirm::AgentHooks(_)
+            );
+        let light = p.light_surface();
+        let color = if destructive { p.red } else { p.primary };
         let glyph = match action {
             Confirm::Reopen => TERMINAL,
+            Confirm::LegacyImport(_) => FOLDER,
             Confirm::Paste(..) => PASTE,
             Confirm::Quit | Confirm::StopFolder(..) => STOP,
             Confirm::ProviderDefault(..) | Confirm::AgentHooks(_) => GEAR,
+            Confirm::NativeHooks(_) if updating_hooks => GEAR,
             _ => TRASH,
+        };
+        let legacy = matches!(action, Confirm::LegacyImport(_));
+        let scroll_body = legacy || body.chars().count() > 240 || body.contains('\n');
+        let badge_bg = mix(p.panel, color, if light { 10 } else { 18 });
+        let badge_border = mix(p.panel, color, if light { 22 } else { 30 });
+        let card_border = mix(p.panel, p.line, if light { 78 } else { 90 });
+        let header_title = match action {
+            Confirm::ArchiveSessions { count, .. } if *count > 0 => format!(
+                "{} {count} {}",
+                self.t("删除", "Delete"),
+                self.t("条历史会话", "sessions")
+            ),
+            _ => title.to_owned(),
+        };
+        let cancel_label = match action {
+            Confirm::Reopen => self.t("不恢复", "Don't restore"),
+            Confirm::LegacyImport(_) => self.t("稍后再说", "Not now"),
+            _ => self.t("取消", "Cancel"),
+        };
+        let header_icon = row()
+            .size(px(32.))
+            .flex_none()
+            .justify_center()
+            .rounded(px(9.))
+            .bg(rgb(badge_bg))
+            .border_1()
+            .border_color(rgb(badge_border))
+            .child(if legacy {
+                p.status(symbols::DATA, 16., color)
+            } else {
+                icon(glyph, 16., color)
+            });
+        let mut body_content = col()
+            .id("confirm-body")
+            .px(px(20.))
+            .pt(px(2.))
+            .pb(px(16.))
+            .gap(px(12.))
+            .when(scroll_body, |el| {
+                el.min_h_0().max_h(px(340.)).overflow_y_scroll()
+            })
+            .child(
+                text(body, 13., p.sub)
+                    .w_full()
+                    .min_w_0()
+                    .line_height(gpui::rems(20. / 16.))
+                    .flex_none(),
+            );
+        if let Confirm::LegacyImport(path) = action {
+            let path_text = path.display().to_string();
+            let path_bg = if light {
+                mix(p.panel, p.rail, 72)
+            } else {
+                mix(p.panel, p.bg, 56)
+            };
+            let path_border = mix(path_bg, p.line, if light { 75 } else { 85 });
+            body_content = body_content
+                .child(
+                    col()
+                        .flex_none()
+                        .gap(px(5.))
+                        .px(px(12.))
+                        .py(px(10.))
+                        .rounded(px(9.))
+                        .bg(rgb(path_bg))
+                        .border_1()
+                        .border_color(rgb(path_border))
+                        .id("legacy-confirm-path")
+                        .tooltip(p.tip(path_text.clone()))
+                        .child(
+                            row()
+                                .gap(px(5.))
+                                .child(icon(FOLDER, 12., p.muted))
+                                .child(
+                                    text(self.t("检测到的旧版数据目录", "Detected legacy data folder"), 11., p.muted)
+                                        .font_weight(FontWeight::MEDIUM),
+                                ),
+                        )
+                        .child(
+                            text(path_text, 12., p.text)
+                                .font_family(self.prefs.appearance.mono_font().to_owned())
+                                .truncate()
+                                .min_w_0(),
+                        ),
+                )
+                .child(
+                    row()
+                        .flex_none()
+                        .items_start()
+                        .gap(px(7.))
+                        .child(
+                            div()
+                                .mt(px(2.))
+                                .flex_none()
+                                .child(icon(CHECK, 13., p.green)),
+                        )
+                        .child(
+                            text(
+                                self.t(
+                                    "只读预览，不会修改旧数据库；需在预览中再次确认后才会写入当前工作区。",
+                                    "Read-only preview — the legacy database is never modified, and your workspace is updated only after confirmation.",
+                                ),
+                                12.,
+                                p.muted,
+                            )
+                            .flex_1()
+                            .min_w_0()
+                            .line_height(gpui::rems(18. / 16.)),
+                        ),
+                );
+        }
+        let confirm_button = if destructive {
+            let hover_red = mix(p.red, if light { 0 } else { 0xffffff }, 14);
+            let active_red = mix(p.red, 0, 22);
+            row()
+                .id("accept")
+                .h(px(32.))
+                .px(px(16.))
+                .justify_center()
+                .rounded(px(8.))
+                .flex_none()
+                .cursor_pointer()
+                .bg(rgb(p.red))
+                .text_color(rgb(0xffffff))
+                .text_size(gpui::rems(13. / 16.))
+                .font_weight(FontWeight::MEDIUM)
+                .hover(move |s| s.bg(rgb(hover_red)))
+                .active(move |s| s.bg(rgb(active_red)))
+                .child(verb)
+                .on_click(cx.listener(|ui, _, w, cx| ui.answer(true, w, cx)))
+        } else {
+            p.primary("accept")
+                .h(px(32.))
+                .px(px(16.))
+                .rounded(px(8.))
+                .text_size(gpui::rems(13. / 16.))
+                .font_weight(FontWeight::MEDIUM)
+                .child(verb)
+                .on_click(cx.listener(|ui, _, w, cx| ui.answer(true, w, cx)))
         };
         col()
             .absolute()
@@ -543,93 +711,88 @@ impl Workspace {
             .occlude()
             .items_center()
             .justify_center()
-            .bg(gpui::rgba(if p.light_surface() {
-                0x0b13206b
-            } else {
-                0x00000099
-            }))
+            .bg(gpui::rgba(if light { 0x0f172a70 } else { 0x0000009e }))
             .child(
                 col()
-                    .w(px(456.))
+                    .w(px(if legacy { 468. } else { 432. }))
+                    .max_w(gpui::relative(0.92))
                     .max_h(gpui::relative(0.86))
                     .min_h_0()
+                    .overflow_hidden()
                     .shadow_lg()
                     .bg(rgb(p.panel))
-                    .rounded_xl()
+                    .rounded(px(14.))
                     .border_1()
-                    .border_color(rgb(p.line))
+                    .border_color(rgb(card_border))
                     .child(
                         row()
                             .flex_none()
-                            .gap(px(10.))
+                            .when(legacy, |el| el.items_start())
+                            .gap(px(12.))
                             .px(px(20.))
                             .pt(px(18.))
+                            .pb(px(10.))
+                            .child(header_icon)
                             .child(
-                                row()
-                                    .size(px(32.))
-                                    .flex_none()
-                                    .justify_center()
-                                    .rounded_lg()
-                                    .bg(rgb(mix(p.panel, color, 10)))
-                                    .child(icon(glyph, 17., color)),
+                                col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(3.))
+                                    .child(
+                                        text(header_title, 15., p.text)
+                                            .min_w_0()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .line_height(gpui::rems(21. / 16.)),
+                                    )
+                                    .when(legacy, |el| {
+                                        el.child(
+                                            text(
+                                                self.t(
+                                                    "单向只读迁移引导",
+                                                    "One-way read-only migration",
+                                                ),
+                                                12.,
+                                                p.muted,
+                                            )
+                                            .line_height(gpui::rems(1.)),
+                                        )
+                                    }),
                             )
                             .child(
-                                text(
-                                    match action {
-                                        Confirm::ArchiveSessions { count, .. } if *count > 0 => {
-                                            format!(
-                                                "{} {count} {}",
-                                                self.t("删除", "Delete"),
-                                                self.t("条历史会话", "sessions")
-                                            )
-                                        }
-                                        _ => title.to_owned(),
-                                    },
-                                    16.,
-                                    p.text,
-                                )
-                                .flex_1()
-                                .min_w_0()
-                                .font_weight(FontWeight::SEMIBOLD),
+                                row()
+                                    .id("confirm-close")
+                                    .size(px(28.))
+                                    .flex_none()
+                                    .justify_center()
+                                    .rounded(px(8.))
+                                    .cursor_pointer()
+                                    .tooltip(p.tip(self.t("关闭 (Esc)", "Close (Esc)")))
+                                    .hover(move |s| s.bg(rgb(p.hover)))
+                                    .active(move |s| s.bg(rgb(p.pressed)))
+                                    .child(icon(CROSS, 14., p.muted))
+                                    .on_click(cx.listener(|ui, _, w, cx| ui.answer(false, w, cx))),
                             ),
                     )
-                    .child(
-                        col()
-                            .id("confirm-body")
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .px(px(20.))
-                            .py(px(16.))
-                            .child(
-                                text(body, 13., p.sub)
-                                    .line_height(gpui::rems(21. / 16.))
-                                    .flex_none(),
-                            ),
-                    )
+                    .child(body_content)
                     .child(
                         row()
                             .flex_none()
                             .flex_wrap()
                             .px(px(20.))
-                            .py(px(13.))
-                            .border_t_1()
-                            .border_color(rgb(p.line))
+                            .pt(px(4.))
+                            .pb(px(18.))
                             .justify_end()
-                            .gap(px(10.))
+                            .gap(px(8.))
                             .child(
-                                p.button(
-                                    "cancel",
-                                    if matches!(action, Confirm::Reopen) {
-                                        self.t("不恢复", "Don't restore")
-                                    } else {
-                                        self.t("取消  Esc", "Cancel  Esc")
-                                    },
-                                )
-                                .h(px(33.))
-                                .rounded_lg()
-                                .border_color(rgb(p.line))
-                                .bg(rgb(p.panel))
-                                .on_click(cx.listener(|ui, _, w, cx| ui.answer(false, w, cx))),
+                                p.button("cancel", cancel_label)
+                                    .h(px(32.))
+                                    .px(px(14.))
+                                    .rounded(px(8.))
+                                    .text_size(gpui::rems(13. / 16.))
+                                    .border_color(rgb(p.line))
+                                    .bg(rgb(p.panel))
+                                    .tooltip(p.tip("Esc"))
+                                    .on_click(cx.listener(|ui, _, w, cx| ui.answer(false, w, cx))),
                             )
                             .when(
                                 matches!(action, Confirm::Quit)
@@ -638,8 +801,12 @@ impl Workspace {
                                 |e| {
                                     e.child(
                                         p.button("keep-running", self.t("转入后台", "Background"))
-                                            .h(px(33.))
-                                            .rounded_lg()
+                                            .h(px(32.))
+                                            .px(px(14.))
+                                            .rounded(px(8.))
+                                            .text_size(gpui::rems(13. / 16.))
+                                            .border_color(rgb(p.line))
+                                            .bg(rgb(p.panel))
                                             .on_click(
                                                 cx.listener(|ui, _, w, cx| {
                                                     ui.background_all(w, cx)
@@ -648,16 +815,7 @@ impl Workspace {
                                     )
                                 },
                             )
-                            .child(
-                                p.button("accept", verb)
-                                    .h(px(33.))
-                                    .rounded_lg()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .bg(rgb(mix(p.panel, color, 10)))
-                                    .border_color(rgb(mix(p.panel, color, 28)))
-                                    .text_color(rgb(color))
-                                    .on_click(cx.listener(|ui, _, w, cx| ui.answer(true, w, cx))),
-                            ),
+                            .child(confirm_button),
                     ),
             )
     }
@@ -740,10 +898,11 @@ impl Render for Workspace {
         } else if let Some(editor) = &self.editor {
             Some(self.editor_view(editor, p, cx))
         } else {
-            self.provider_details(p, cx)
+            self.file_creation_dialog(p, cx)
+                .or_else(|| self.provider_details(p, cx))
         };
         let viewport = f32::from(window.viewport_size().width);
-        self.prepare_settings(viewport);
+        self.prepare_settings(viewport, cx);
         let p = if self.page == Page::Settings {
             p.settings_surface()
         } else {
@@ -753,6 +912,7 @@ impl Render for Workspace {
         let show_tools = self.show_workspace_tools();
         let inset = self.page.well_inset(window.is_fullscreen());
         let widths = self.workspace_widths(window);
+        self.prepare_document(widths.terminal, cx);
         let side = widths.sidebar;
         let dock = widths.dock;
         let panel = self.prefs.panel.filter(|_| dock > 0.);
@@ -889,7 +1049,9 @@ impl Render for Workspace {
                     ))
                 },
             )
-            .children(self.hook_toast(p, cx))
+            .when(overlay.is_none(), |el| {
+                el.children(self.hook_toast(p, window.viewport_size(), cx))
+            })
             .children(self.tab_hover_card(cx))
             .when_some(self.commands.as_ref(), |el, commands| {
                 el.child(self.command_view(commands, p, cx))
@@ -904,6 +1066,8 @@ impl Render for Workspace {
                     el.child(self.layout_menu(cursor, p, window, cx))
                 } else if let Some(tab) = &menu.tab {
                     el.child(self.tab_menu(tab, menu.position, p, window.viewport_size(), cx))
+                } else if let Some(documents) = &menu.documents {
+                    el.child(self.document_menu(documents, menu.position, p, cx))
                 } else if let Some(files) = &menu.files {
                     el.child(self.file_menu(files, menu.position, p, window.viewport_size(), cx))
                 } else {

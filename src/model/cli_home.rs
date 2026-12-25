@@ -1,6 +1,6 @@
 //! Home 保存父目录而非某个工具的配置文件。仅给新建的本机 CLI 进程覆盖专属变量。
 use super::{Language, Tool};
-use crate::extensions::{local_drive_metadata, local_path};
+use crate::local_fs::{local_drive_metadata, local_path};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},

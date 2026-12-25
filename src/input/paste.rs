@@ -1,4 +1,5 @@
 //! 终端粘贴必须先区分附件与文字。ClipboardItem::text 还会把多个文件路径直接拼接，不能拿它探测类型。
+mod file_drop;
 pub(super) mod images;
 #[cfg(test)]
 mod tests;
@@ -18,6 +19,10 @@ use tempfile::TempPath;
 // Windows ConPTY 将连续的粘贴帧解成字符流。Codex 的 PasteBurst 用 60 ms
 // 空闲判定一次输入结束，图像检测要求每次恰好一个路径，不能用空格拼接。
 const CODEX_IMAGE_INTERVAL: Duration = Duration::from_millis(180);
+
+pub(crate) fn clipboard_image(bytes: &[u8]) -> Option<image::DynamicImage> {
+    images::decode_image(bytes).ok()
+}
 
 #[derive(Default)]
 pub(crate) struct PendingPaste {
@@ -107,8 +112,8 @@ impl Issue {
                 "Cannot paste this path safely in this terminal",
             ),
             Self::Remote => lang.t(
-                "SSH 暂不支持附件上传，未发送本地路径",
-                "SSH attachment upload is unavailable. No local path was sent.",
+                "旧版远程项目不支持拖放，未发送本地路径",
+                "File drops are unavailable for legacy remote projects. No local path was sent.",
             ),
             Self::UnsupportedTool => lang.t(
                 "当前 CLI 不支持图片引用",
@@ -135,7 +140,6 @@ struct Destination {
 impl Destination {
     fn new(tool: Tool, image_only: bool) -> Result<Self, Issue> {
         let prefix = match (image_only, tool) {
-            (_, Tool::Ssh) => return Err(Issue::Remote),
             (true, Tool::Gemini | Tool::OpenCode | Tool::Kimi | Tool::Pi | Tool::Qwen) => "@",
             (
                 true,
@@ -269,11 +273,7 @@ impl Workspace {
             self.show(Issue::Closed.message(self.lang()), cx);
             return;
         }
-        let tool = if tab.ssh.is_some() {
-            Tool::Ssh
-        } else {
-            tab.tool
-        };
+        let tool = tab.tool;
         let image_only = kind == PasteKind::Image
             || matches!(content, Content::Image(_))
             || (tool == Tool::Codex

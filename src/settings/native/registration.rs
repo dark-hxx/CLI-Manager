@@ -1,4 +1,6 @@
 //! Inspect exact native registrations. Never infer ownership from an event name alone.
+use crate::subagents::hook_compat;
+mod compatibility;
 use super::{HookModule as M, HookStatus as S, Tool, previous_hook_program};
 use crate::subagents::setup::Fields;
 use serde_json::{Value, json, value::to_raw_value};
@@ -72,7 +74,18 @@ fn state(found: usize, expected: usize) -> S {
         S::Partial
     }
 }
+#[cfg(test)]
 pub(super) fn plan(tool: Tool, raw: &[u8], exe: &str, selection: Selection) -> Option<Edit> {
+    plan_for(tool, raw, exe, selection, None)
+}
+
+pub(super) fn plan_for(
+    tool: Tool,
+    raw: &[u8],
+    exe: &str,
+    selection: Selection,
+    distro: Option<&str>,
+) -> Option<Edit> {
     if selection
         .module
         .is_some_and(|v| !modules(tool).contains(&v))
@@ -81,7 +94,7 @@ pub(super) fn plan(tool: Tool, raw: &[u8], exe: &str, selection: Selection) -> O
     }
     match tool {
         Tool::Kimi => kimi(raw, exe, selection),
-        Tool::Agy => antigravity(raw, exe, selection),
+        Tool::Agy => antigravity(raw, exe, selection, distro),
         Tool::Grok => grok(raw, exe, selection),
         Tool::Pi => pi(raw, exe, selection),
         _ => None,
@@ -105,13 +118,14 @@ fn kimi(raw: &[u8], exe: &str, selection: Selection) -> Option<Edit> {
         doc["hooks"] = Item::ArrayOfTables(ArrayOfTables::new());
     }
     let list = doc["hooks"].as_array_of_tables_mut()?;
-    let previous = previous_hook_program(exe);
     let mut outdated = vec![];
     let mut owned = vec![];
     for (index, row) in list.iter_mut().enumerate() {
         let cmd = row.get("command")?.as_str()?;
         let event = row.get("event")?.as_str()?;
-        if !cmd.contains("--subagent-hook kimi ") {
+        if !cmd.contains("--subagent-hook kimi ")
+            && !(cmd.contains("__hook --source kimi ") && cmd.contains("--owner cli-manager-local"))
+        {
             continue;
         }
         let &(native, module) = KIMI.iter().find(|v| v.0 == event)?;
@@ -123,7 +137,15 @@ fn kimi(raw: &[u8], exe: &str, selection: Selection) -> Option<Edit> {
         }
         let wanted = command(exe, "kimi", native);
         if cmd != wanted {
-            if cmd != command(previous.as_deref()?, "kimi", native) {
+            let callback = if native == "TurnStarted" {
+                "UserPromptSubmit"
+            } else {
+                native
+            };
+            if !hook_compat::verified_command(exe, cmd, |program| {
+                cmd == command(program, "kimi", native)
+                    || cmd == hook_compat::original_command(program, "kimi", callback)
+            }) {
                 return None;
             }
             outdated.push(module);
@@ -175,7 +197,7 @@ fn kimi(raw: &[u8], exe: &str, selection: Selection) -> Option<Edit> {
     })
 }
 
-fn antigravity(raw: &[u8], exe: &str, selection: Selection) -> Option<Edit> {
+fn antigravity(raw: &[u8], exe: &str, selection: Selection, distro: Option<&str>) -> Option<Edit> {
     const OWNER: &str = "fardock-antigravity";
     let bytes = if raw.is_empty() {
         b"{}".as_slice()
@@ -186,22 +208,29 @@ fn antigravity(raw: &[u8], exe: &str, selection: Selection) -> Option<Edit> {
         serde_json::from_slice::<Fields>(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))
             .ok()?
             .0;
-    let mut group = if let Some(value) = root.get(OWNER) {
+    let legacy_owner = "cli-manager-antigravity";
+    let owner = if root.contains_key(legacy_owner) {
+        if root.contains_key(OWNER) {
+            return None;
+        }
+        legacy_owner
+    } else {
+        OWNER
+    };
+    let mut group = if let Some(value) = root.get(owner) {
         serde_json::from_str::<Fields>(value.get()).ok()?.0
     } else {
         Default::default()
     };
     let mut handlers = json!({});
     let mut items = Vec::new();
-    let previous = previous_hook_program(exe);
     let mut renamed = false;
     for (m, event) in [
         (M::Start, "SessionStart"),
         (M::Running, "PreInvocation"),
         (M::Stop, "Stop"),
     ] {
-        let handler = |program| json!([{"type":"command","command":command(program,"agy",event),"timeout":5}]);
-        let mut wanted = handler(exe);
+        let mut wanted = compatibility::agy_handler(exe, event, false, distro)?;
         let status = if let Some(line) = group.remove(event) {
             let [fields] = serde_json::from_str::<[Fields; 1]>(line.get()).ok()?;
             if fields.0.len() != 3 {
@@ -211,7 +240,16 @@ fn antigravity(raw: &[u8], exe: &str, selection: Selection) -> Option<Edit> {
             if existing == wanted {
                 S::Installed
             } else {
-                if existing != handler(previous.as_deref()?) {
+                let cmd = existing[0]["command"].as_str()?;
+                if !hook_compat::verified_command(exe, cmd, |program| {
+                    existing
+                        == json!([{"type":"command","command":command(program,"agy",event),"timeout":5}])
+                        || compatibility::agy_handler(program, event, false, distro).as_ref()
+                            == Some(&existing)
+                        || (owner == legacy_owner
+                            && compatibility::agy_handler(program, event, true, distro).as_ref()
+                                == Some(&existing))
+                }) {
                     return None;
                 }
                 if selection.includes(m) {
@@ -234,9 +272,9 @@ fn antigravity(raw: &[u8], exe: &str, selection: Selection) -> Option<Edit> {
     }
     let next = to_raw_value(&handlers).ok()?;
     if handlers.as_object()?.is_empty() {
-        root.remove(OWNER);
+        root.remove(owner);
     } else {
-        root.insert(OWNER.into(), &next);
+        root.insert(owner.into(), &next);
     }
     let mut after = vec![];
     if raw.starts_with(b"\xef\xbb\xbf") {
@@ -271,7 +309,7 @@ const GROK: &[(M, &str, &str, &str)] = &[
 
 fn grok_handler(exe: &str, event: &str, matcher: &str) -> Value {
     let mut handler =
-        json!({"hooks":[{"type":"command","command":command(exe,"grok",event),"timeout":5}]});
+        json!({"hooks":[{"type":"command","command":command(exe,"grok",event),"timeout":15}]});
     if !matcher.is_empty() {
         handler["matcher"] = json!(matcher);
     }
@@ -310,15 +348,15 @@ fn grok(raw: &[u8], exe: &str, selection: Selection) -> Option<Edit> {
                     entries.remove(idx);
                     found += 1;
                     present = true;
-                } else if let Some(prior) = &previous {
-                    let old = grok_handler(prior, event, matcher);
-                    if let Some(idx) = entries.iter().position(|v| v == &old) {
-                        entries.remove(idx);
-                        outdated = true;
-                        present = true;
-                        if !selection.includes(module) {
-                            wanted = old;
-                        }
+                } else if let Some(idx) = entries
+                    .iter()
+                    .position(|v| compatibility::grok_match(v, exe, event, matcher))
+                {
+                    let old = entries.remove(idx);
+                    outdated = true;
+                    present = true;
+                    if !selection.includes(module) {
+                        wanted = old;
                     }
                 }
             }
@@ -338,8 +376,13 @@ fn grok(raw: &[u8], exe: &str, selection: Selection) -> Option<Edit> {
             for legacy in ["PermissionRequest", "PostToolUse"] {
                 if let Some(entries) = hooks.get_mut(legacy) {
                     let list = entries.as_array_mut()?;
-                    let old = grok_handler(exe, legacy, "");
-                    let prior = previous.as_ref().map(|p| grok_handler(p, legacy, ""));
+                    let mut old = grok_handler(exe, legacy, "");
+                    old["hooks"][0]["timeout"] = json!(5);
+                    let prior = previous.as_ref().map(|p| {
+                        let mut old = grok_handler(p, legacy, "");
+                        old["hooks"][0]["timeout"] = json!(5);
+                        old
+                    });
                     if let Some(i) = list
                         .iter()
                         .position(|v| v == &old || Some(v) == prior.as_ref())
@@ -413,35 +456,30 @@ fn pi(raw: &[u8], exe: &str, selection: Selection) -> Option<Edit> {
                 .replace("__BINARY__", binary)
         }
     };
-    let inspect = |binary: &str| {
-        if raw
-            == include_str!("pi_legacy.ts")
-                .replace("__BINARY__", binary)
-                .as_bytes()
-        {
-            Some((7, true))
-        } else {
-            (0..8)
-                .find(|&m| source(m, binary).as_bytes() == raw)
-                .map(|m| (m, false))
-        }
-    };
-    // Pi stores all events in one generated extension with one executable.
     let mut prior = None;
-    let (mut mask, old) = if raw.is_empty() {
+    let (mut mask, old) = if raw.is_empty() || raw == EMPTY.as_bytes() {
         (0, false)
-    } else if let Some(current) = inspect(&literal) {
-        current
     } else {
-        prior = Some(serde_json::to_string(&previous_hook_program(exe)?).ok()?);
-        inspect(prior.as_deref()?)?
+        let normalized = std::str::from_utf8(raw).ok()?.replace("\r\n", "\n");
+        let (mask, program, old) = compatibility::pi_template(&normalized)?;
+        if let Some(program) = program
+            && program != exe
+        {
+            if previous_hook_program(exe).as_deref() != Some(&program)
+                && !hook_compat::missing_bundle(&program, exe)
+            {
+                return None;
+            }
+            prior = Some(serde_json::to_string(&program).ok()?);
+        }
+        (mask, old)
     };
     let mut items = vec![];
     for (index, &module) in PI.iter().enumerate() {
         let flag = 1 << index;
         items.push((
             module,
-            if (old && module == M::Stop) || (prior.is_some() && mask & flag != 0) {
+            if (old || prior.is_some()) && mask & flag != 0 {
                 S::Partial
             } else {
                 state(usize::from(mask & flag != 0), 1)
@@ -457,7 +495,7 @@ fn pi(raw: &[u8], exe: &str, selection: Selection) -> Option<Edit> {
     }
     Some(Edit {
         items,
-        renamed: prior.is_some(),
+        renamed: old || prior.is_some(),
         after: source(
             mask,
             if selection.remove {
@@ -469,3 +507,6 @@ fn pi(raw: &[u8], exe: &str, selection: Selection) -> Option<Edit> {
         .into_bytes(),
     })
 }
+
+#[cfg(test)]
+mod tests;

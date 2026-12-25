@@ -1,0 +1,70 @@
+"""Run with: python -B plugin-sdk/test_plugin.py"""
+import hashlib
+import tempfile
+import unittest
+from pathlib import Path
+from zipfile import ZipFile
+
+from plugin import SDK, encoded, init, pack, prepare
+from validation import loads, validate_manifest
+
+
+class PluginTest(unittest.TestCase):
+    def setUp(self):
+        scratch = SDK.parent / ".codex" if (SDK.parent / ".codex").is_dir() else None
+        tmp = tempfile.TemporaryDirectory(dir=scratch)
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def test_data_packages_reproducible_and_exclusive(self):
+        for kind in ("declarative", "resource"):
+            src = self.root / kind
+            init(src, "sample." + kind, kind)
+            one = Path(pack(src, self.root / "a", None, False))
+            two = Path(pack(src, self.root / "b", "universal", False))
+            self.assertEqual(one.read_bytes(), two.read_bytes())
+            with ZipFile(one) as package:
+                self.assertEqual(set(package.namelist()), {"manifest.json", "main.json"})
+                m = loads(package.read("manifest.json"))
+                validate_manifest(m)
+                self.assertEqual(m["files"]["main.json"], hashlib.sha256(package.read("main.json")).hexdigest())
+            with self.assertRaises(ValueError):
+                pack(src, one.parent, None, False)
+            with self.assertRaises(ValueError):
+                init(src, "sample.other", kind)
+
+    def test_generated_native_is_standalone(self):
+        src = self.root / "native"
+        init(src, "sample.tool", "native")
+        self.assertTrue((src / "sdk/src/lib.rs").is_file())
+        self.assertIn('"sample.tool"', (src / "src/main.rs").read_text("utf8"))
+        for target, suffix in [("windows-x64", ".exe"), ("darwin-arm64", ""), ("darwin-x64", "")]:
+            manifest, _ = prepare(src, target)
+            self.assertEqual(manifest["entry"], "bin/plugin" + suffix)
+
+    def test_refuses_ambiguous_or_unsafe_template(self):
+        with self.assertRaises(ValueError):
+            loads('{"id":1,"id":2}')
+        for pid in ("bad", "bad..id", "../path", "demo.aux", "Demo.upper"):
+            with self.assertRaises(ValueError):
+                init(self.root / "bad", pid, "resource")
+        src = self.root / "valid"
+        init(src, "sample.tool", "declarative")
+        m, _ = prepare(src, None)
+        for patch in [
+            {"files": {**m["files"], "MAIN.JSON": "0" * 64}},
+            {"files": {**m["files"], "../leak": "0" * 64}},
+            {"version": "1.0.0-00"}, {"permissions": ["read"]},
+            {"meta": {"issues": "https://example.org/a/b"}},
+            {"contributes": {"statusBar": {"command": "missing", "text": "oops"}}},
+            {"contributes": {"commands": [{"id": "test", "title": "test", "action": "native"}]}},
+        ]:
+            with self.assertRaises(ValueError):
+                validate_manifest({**m, **patch})
+        (src / "payload/main.json").write_bytes(encoded([]))
+        with self.assertRaises(ValueError):
+            prepare(src, None)
+
+
+if __name__ == "__main__":
+    unittest.main()

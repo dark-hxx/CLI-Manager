@@ -17,7 +17,7 @@ fn wsl() -> Option<Command> {
     #[cfg(not(windows))]
     None
 }
-fn valid(s: &str) -> bool {
+pub(crate) fn valid(s: &str) -> bool {
     s.len() <= 128
         && s.starts_with(|c: char| c.is_ascii_alphanumeric())
         && s.bytes()

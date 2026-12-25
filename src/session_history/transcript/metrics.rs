@@ -184,8 +184,8 @@ impl Workspace {
         } else {
             body = body.child(panel(self.t("上下文窗口", "Context window"), p).child(text(
                 self.t(
-                    "本记录没有可验证的用量，或超出 24 MiB 统计上限。",
-                    "No verified usage, or log exceeds the 24 MiB usage limit.",
+                    "本记录没有可验证的用量。",
+                    "No verified usage for this session.",
                 ),
                 12.,
                 p.sub,

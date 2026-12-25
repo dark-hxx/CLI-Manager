@@ -1,0 +1,173 @@
+"""Offline v1 manifest checks shared by the SDK and the release signer."""
+import json
+import re
+from pathlib import PurePosixPath
+from urllib.parse import urlsplit
+
+
+TARGETS = {
+    "windows-x64": "x86_64-pc-windows-msvc",
+    "darwin-arm64": "aarch64-apple-darwin",
+    "darwin-x64": "x86_64-apple-darwin",
+}
+NUMBER = r"(?:0|[1-9][0-9]*)"
+PRE = rf"(?:{NUMBER}|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)"
+VERSION = re.compile(
+    rf"({NUMBER})\.({NUMBER})\.({NUMBER})(?:-{PRE}(?:\.{PRE})*)?"
+    r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
+)
+CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]")
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def loads(raw):
+    def unique(pairs):
+        value = dict(pairs)
+        require(len(value) == len(pairs), "duplicate JSON key")
+        return value
+
+    def invalid(_):
+        raise ValueError("non-finite number")
+
+    return json.loads(raw.decode("utf8") if isinstance(raw, bytes) else raw,
+                      object_pairs_hook=unique, parse_constant=invalid)
+
+
+def fields(value, mandatory, optional=""):
+    require(isinstance(value, dict), "expected object")
+    require(set(mandatory.split()) <= value.keys() <= set((mandatory + " " + optional).split()),
+            f"expected fields {mandatory}; optional {optional}")
+
+
+def label(text, maximum):
+    return (isinstance(text, str) and text.strip() and len(text.encode()) <= maximum
+            and not CONTROL.search(text))
+
+
+def part(name):
+    return (re.fullmatch(r"[a-zA-Z0-9_.-]{1,64}", name) and not name.endswith(".")
+            and not re.fullmatch(r"AUX|CON|PRN|NUL|(?:COM|LPT)[0-9]", name.split(".")[0].upper()))
+
+
+def validate_id(name):
+    require(isinstance(name, str) and len(name) <= 96 and "." in name and name == name.lower()
+            and all(part(s) and s[0].isalnum() for s in name.split(".")), "invalid plugin id")
+
+
+def version(value):
+    match = isinstance(value, str) and len(value) <= 64 and VERSION.fullmatch(value)
+    require(match and all(int(s) < 2**64 for s in match.groups()), "invalid semantic version")
+
+
+def paths(files):
+    names = {"manifest.json": None, "signature.json": None}
+    require(isinstance(files, dict), "invalid files")
+    for path, digest in files.items():
+        require(isinstance(path, str) and len(path) <= 180 and path.count("/") < 12
+                and all(part(s) for s in path.split("/")), "invalid package path")
+        require(isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest), "invalid SHA-256")
+        for parent in PurePosixPath(path).parents:
+            if parent.parts:
+                require(names.setdefault(str(parent).lower(), parent) == parent, "directory collision")
+        require(path.lower() not in names, "file collision")
+        names[path.lower()] = None
+    require(len(names) <= 512, "too many package entries including directories and signature")
+
+
+def contributions(data, kind):
+    fields(data, "", "commands menus settings statusBar")
+    commands = data.get("commands", [])
+    settings = data.get("settings", [])
+    menus = data.get("menus", [])
+    status = data.get("statusBar")
+    require(all(isinstance(v, list) for v in (commands, settings, menus)), "invalid contributions")
+    require(kind != "resource" or not (commands or settings or menus or status),
+            "resource plugins cannot register actions")
+    require(len(commands) <= 24 and len(settings) <= 24 and len(menus) <= 8, "too many contributions")
+
+    def register(key, keys):
+        require(isinstance(key, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,48}", key)
+                and key not in keys, "invalid or duplicate contribution key")
+        keys.add(key)
+
+    keys, ids, locations = set(), set(), set()
+    for item in settings:
+        fields(item, "key title default")
+        register(item["key"], keys)
+        require(label(item["title"], 144) and type(item["default"]) is bool, "invalid setting")
+    for item in commands:
+        fields(item, "id title action")
+        register(item["id"], ids)
+        require(label(item["title"], 120), "invalid command title")
+        op = item["action"]
+        if op == "native":
+            require(kind == "native", "native action requires native plugin")
+        else:
+            require(isinstance(op, dict) and len(op) == 1
+                    and (label(op.get("notify"), 360)
+                         or (isinstance(op.get("toggle"), str) and op["toggle"] in keys)), "invalid action")
+    for item in menus:
+        fields(item, "location command")
+        pair = item["location"], item["command"]
+        require(pair[0] in ("terminal.context", "file.context") and isinstance(pair[1], str)
+                and pair[1] in ids and pair not in locations, "invalid menu")
+        locations.add(pair)
+    if status is not None:
+        fields(status, "text command", "setting offText")
+        setting, off = status.get("setting"), status.get("offText")
+        require(label(status["text"], 60) and isinstance(status["command"], str)
+                and status["command"] in ids and ((setting is None and off is None) or
+                (isinstance(setting, str) and setting in keys and label(off, 60))), "invalid status bar")
+
+
+def metadata(meta, files):
+    fields(meta, "", "author category keywords changelog license repository issues minHost screenshot")
+    for key, size in (("author", 120), ("license", 96)):
+        require(meta.get(key, "") == "" or label(meta[key], size), "invalid " + key)
+    require(meta.get("category", "") in ("", "development", "productivity", "appearance", "system",
+                                          "vcs", "ai", "other"), "invalid category")
+    words = meta.get("keywords", [])
+    require(isinstance(words, list) and len(words) <= 16 and all(label(w, 64) for w in words),
+            "invalid keywords")
+    notes = meta.get("changelog", "")
+    require(isinstance(notes, str) and len(notes.encode()) <= 4096
+            and all(not line or label(line, 4096) for line in notes.replace("\r\n", "\n").split("\n")),
+            "invalid changelog")
+    for field in ("repository", "issues"):
+        link = meta.get(field, "")
+        if link != "":
+            require(label(link, 320) and link.startswith("https://github.com/")
+                    and len([s for s in urlsplit(link).path.split("/") if s]) >= 2, "invalid GitHub link")
+    if meta.get("minHost", "") != "":
+        version(meta["minHost"])
+    shot = meta.get("screenshot", "")
+    require(isinstance(shot, str) and (not shot or (shot.endswith(".png") and shot in files)),
+            "invalid screenshot")
+
+
+def validate_manifest(m):
+    fields(m, "id name version type target apiVersion entry files",
+           "description permissions meta contributes")
+    validate_id(m["id"])
+    version(m["version"])
+    require(type(m["apiVersion"]) is int and m["apiVersion"] == 1 and m.get("permissions", []) == [],
+            "v1 requires apiVersion=1 and no permissions")
+    require(label(m["name"], 192) and (m.get("description", "") == "" or label(m["description"], 2048)),
+            "invalid name or description")
+    kind, entry, target = m["type"], m["entry"], m["target"]
+    require(kind in ("native", "resource", "declarative"), "invalid plugin type")
+    require(isinstance(target, str) and (target in TARGETS or (kind != "native" and target == "universal")),
+            "invalid target")
+    paths(m["files"])
+    require(isinstance(entry, str) and entry in m["files"], "missing entry")
+    if kind == "native":
+        require(entry.startswith("bin/") and (target != "windows-x64" or entry.endswith(".exe")),
+                "invalid native entry")
+    else:
+        require(entry.endswith(".json"), "expected JSON entry")
+    contributions(m.get("contributes", {}), kind)
+    metadata(m.get("meta", {}), m["files"])

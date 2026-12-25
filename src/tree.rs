@@ -232,6 +232,28 @@ fn badge_label(name: &str) -> String {
     label.chars().take(10).collect()
 }
 
+pub(crate) fn is_single_mark(value: &str) -> bool {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.len() > 32 || trimmed.chars().any(char::is_control) {
+        return false;
+    }
+    if trimmed.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
+        return false;
+    }
+    let mut chars = trimmed.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if chars.clone().next().is_none() {
+        return true;
+    }
+    !first.is_ascii()
+        && trimmed
+            .chars()
+            .all(|ch| !ch.is_ascii() || matches!(ch, '\u{200d}' | '\u{fe0e}' | '\u{fe0f}'))
+        && trimmed.chars().count() <= 8
+}
+
 pub(crate) fn node_icon(
     folder: bool,
     color: Option<u32>,
@@ -240,16 +262,25 @@ pub(crate) fn node_icon(
     theme: Theme,
 ) -> Div {
     let base = row().size(px(18.)).relative().flex_none().justify_center();
-    if let Some(asset) = mark.and_then(crate::artwork::node_asset) {
-        let size = if asset.starts_with("brand-") {
-            16.
-        } else {
-            12.
-        };
-        return base.child(crate::artwork::brand(asset, size, theme.text));
+    if let Some(mark) = mark.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(asset) = crate::artwork::node_asset(mark) {
+            let size = if asset.starts_with("brand-") {
+                16.
+            } else {
+                14.
+            };
+            return base.child(crate::artwork::brand(asset, size, theme.text));
+        }
+        if is_single_mark(mark) {
+            return base.child(
+                text(mark, 14., theme.text)
+                    .line_height(px(16.))
+                    .text_center(),
+            );
+        }
     }
     if let Some(tool) = tool {
-        return crate::editor::tool_icon(tool, theme);
+        return crate::editor::sized_tool_icon(tool, 14., theme);
     }
     if theme.classic {
         return base.child(icon(
@@ -464,7 +495,7 @@ impl Workspace {
             ))
             .child(
                 self.line_field(&draft.line, "", p, cx)
-                    .h(px(32.))
+                    .h(px(28.))
                     .rounded_lg(),
             )
             .on_mouse_down_out(cx.listener(|ui, _, _, cx| {
@@ -519,6 +550,9 @@ impl Workspace {
             theme: p,
         };
         let shortcut = item.pin == Pin::Shortcut;
+        let folder_open = folder && !item.collapsed;
+        let accent_bar_h = if selected { 16. } else { 12. };
+        let accent_bar_top = ((metrics.height - accent_bar_h) * 0.5).max(0.).floor();
         let workspace = cx.weak_entity();
         row()
             .id((if shortcut { "pinned-node" } else { "tree-node" }, id))
@@ -532,14 +566,41 @@ impl Workspace {
             .pr(px(metrics.end))
             .gap(px(metrics.gap))
             .rounded(px(8.))
+            .border_1()
+            .border_color(gpui::transparent_black())
             .cursor_pointer()
-            .when(folder && !light, |el| el.bg(rgb(mix(base, p.nav, 18))))
+            .when(folder_open && !highlight, |el| {
+                if light {
+                    el.bg(rgb(p.rail))
+                        .border_color(rgb(mix(p.rail, p.line, 18)))
+                } else {
+                    el.bg(rgb(mix(base, p.nav, 28)))
+                        .border_color(rgb(mix(base, p.line, 12)))
+                }
+            })
+            .when(folder && !folder_open && !light && !highlight, |el| {
+                el.bg(rgb(mix(base, p.nav, 18)))
+            })
             .when(highlight, |el| {
                 let tint = if light { p.primary } else { p.accent };
-                el.bg(rgb(mix(base, tint, 12)))
+                el.bg(rgb(mix(base, tint, if folder { 16 } else { 12 })))
+                    .when(folder, |el| el.border_color(rgb(mix(base, tint, 36))))
             })
             .hover(move |style| style.bg(rgb(hover)))
             .active(move |style| style.bg(rgb(p.pressed)))
+            .when_some(color, |e, accent| {
+                e.child(
+                    div()
+                        .absolute()
+                        .left(px(2.))
+                        .top(px(accent_bar_top))
+                        .w(px(2.))
+                        .h(px(accent_bar_h))
+                        .rounded_full()
+                        .bg(rgb(accent))
+                        .opacity(if selected { 1.0 } else { 0.55 }),
+                )
+            })
             .when_some(mark, |e, zone| match zone {
                 Zone::Inside => e.bg(rgb(p.active)).border_1().border_color(rgb(p.accent)),
                 other => e.child(insertion_line(p, other == Zone::After, layout.padding)),
@@ -770,6 +831,9 @@ impl Workspace {
             .bg(rgb(bottom))
             .border_t_1()
             .border_color(rgb(mix(bottom, p.line, 16)));
+        if !compact && self.sidebar_files_visible() {
+            return frame.child(self.files_panel(p, cx)).child(footer);
+        }
         if compact {
             return frame.child(self.compact_projects(p, top, cx)).child(footer);
         }
@@ -896,8 +960,8 @@ impl Workspace {
                         .px(px(if narrow { 6. } else { 10. }))
                         .gap(px(1.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(gpui::rems(11. / 16.))
-                        .child(p.tree_icon(ADD, 10., p.on_primary))
+                        .text_size(gpui::rems(12. / 16.))
+                        .child(p.tree_icon(ADD, 11., p.on_primary))
                         .child(self.t("新建", "New"))
                         .tooltip(p.tip(self.t("新建项目", "New project")))
                         .on_click(cx.listener(|ui, _, _, cx| ui.new_project(None, cx))),

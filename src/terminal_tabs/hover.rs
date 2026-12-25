@@ -216,15 +216,6 @@ impl Workspace {
                 false,
                 Some((self.t("复制路径", "Copy path"), path)),
             ))
-            .when_some(tab.ssh.as_ref(), |r, host| {
-                r.child(field(
-                    TERMINAL,
-                    self.t("SSH 主机", "SSH host"),
-                    host.name.clone(),
-                    false,
-                    None,
-                ))
-            })
             .when_some(tab.provider.as_ref(), |r, name| {
                 r.child(field(
                     BRANCH,

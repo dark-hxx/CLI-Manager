@@ -770,7 +770,6 @@ impl Workspace {
                 .scope
                 .tab()
                 .is_none_or(|id| id == tab.id && self.template_session() == Some(id))
-            && tab.ssh.is_none()
             && tab
                 .session()
                 .is_some_and(|s| !s.done() && !s.mode().contains(TermMode::ALT_SCREEN))
@@ -790,7 +789,6 @@ impl Workspace {
         let available = self.template_session() == Some(target)
             && self.tab(target).is_some_and(|tab| {
                 tab.tool.is_shell()
-                    && tab.ssh.is_none()
                     && tab
                         .session()
                         .is_some_and(|s| !s.mode().contains(TermMode::ALT_SCREEN))

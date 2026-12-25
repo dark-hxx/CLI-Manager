@@ -3,6 +3,7 @@ mod controls;
 mod general;
 mod info_settings;
 mod integration;
+mod local_plugins;
 pub(crate) mod native;
 mod palettes;
 mod sidebar;
@@ -87,9 +88,7 @@ pub enum Section {
     Shortcuts,
     Templates,
     Providers,
-    Extensions,
     Pricing,
-    Ssh,
     Proxy,
     Backup,
     Sessions,
@@ -97,21 +96,26 @@ pub enum Section {
     Statusline,
     Workspace,
     InfoBar,
+    Plugins,
     Developer,
     About,
 }
 
 impl Workspace {
-    pub(crate) fn prepare_settings(&mut self, width: f32) {
+    pub(crate) fn prepare_settings(&mut self, width: f32, cx: &mut Context<Self>) {
         let active = (self.page == Page::Settings).then_some(self.section);
         self.preferences.gutter = page_gutter(width);
         if active != self.preferences.active_section {
+            if self.preferences.active_section == Some(Section::Plugins) {
+                self.plugins.leave(cx);
+                self.market.open_installed();
+            }
             self.preferences.active_section = active;
             if let Some(section) = active {
                 let groups = [
                     Section::General,
                     Section::Providers,
-                    Section::Ssh,
+                    Section::Proxy,
                     Section::Hooks,
                     Section::Developer,
                 ];
@@ -133,20 +137,36 @@ impl Workspace {
         self.navigate(Page::Settings, cx);
     }
 
+    pub(crate) fn leave_settings_for(&mut self, section: Option<Section>, cx: &mut Context<Self>) {
+        if !self.can_leave_provider_editor(cx) {
+            return;
+        }
+        match section {
+            None => self.navigate(Page::Desk, cx),
+            Some(section) => {
+                self.reset_input();
+                self.section = section;
+                self.refresh_settings_section(cx);
+            }
+        }
+        cx.notify();
+    }
+
     pub(crate) fn refresh_settings_section(&mut self, cx: &mut Context<Self>) {
         match self.section {
             Section::Sessions => {
+                self.prefs.session_sources.adopt_defaults();
                 self.reset_naming_panel();
                 if crate::session_history::ARCHIVE_AVAILABLE {
                     self.refresh_history_backups(cx);
                 }
             }
             Section::General => self.refresh_data_storage(cx),
+            Section::Plugins => self.plugin_action(crate::plugins::Action::Refresh, cx),
             Section::Proxy => {
                 *self.proxy_panel = crate::connections::ProxyPanel::new(&self.prefs.connections)
             }
             Section::Hooks => self.refresh_hook_status(cx),
-            Section::Extensions => self.resolve_extension_homes(),
             Section::Terminal if self.prefs.appearance.terminal.expanded[1] => self.scan_shells(cx),
             _ => {}
         }
@@ -159,9 +179,7 @@ impl Workspace {
             Section::Shortcuts => self.t("快捷键", "Keyboard shortcuts"),
             Section::Templates => self.t("命令模板", "Command templates"),
             Section::Providers => self.t("供应商", "Providers"),
-            Section::Extensions => self.t("MCP 与 Skills", "MCP & Skills"),
             Section::Pricing => self.t("模型价格", "Model pricing"),
-            Section::Ssh => self.t("SSH 主机", "SSH hosts"),
             Section::Proxy => self.t("代理配置", "Proxy"),
             Section::Backup => self.t("同步与备份", "Sync & backup"),
             Section::Sessions => self.t("历史会话", "Session history"),
@@ -169,6 +187,7 @@ impl Workspace {
             Section::Statusline => self.t("状态栏", "CLI status line"),
             Section::Workspace => self.t("侧边栏", "Sidebar"),
             Section::InfoBar => self.t("终端信息栏", "Terminal info bar"),
+            Section::Plugins => self.t("插件", "Plugins"),
             Section::Developer => self.t("开发者", "Developer"),
             Section::About => self.t("关于", "About"),
         }
@@ -276,15 +295,13 @@ impl Workspace {
                     .child(item(Section::Terminal, symbols::TERMINAL))
                     .child(item(Section::Shortcuts, symbols::KEYS))
                     .child(item(Section::Templates, symbols::TEMPLATE))
-                    .child(group(self.t("AI 与扩展", "AI & extensions")))
+                    .child(group(self.t("AI 与模型", "AI & models")))
                     .child(item(
                         Section::Providers,
                         symbols::PROVIDERS.classic("Sparkles"),
                     ))
-                    .child(item(Section::Extensions, symbols::PUZZLE))
                     .child(item(Section::Pricing, symbols::COINS))
                     .child(group(self.t("连接与数据", "Connections & data")))
-                    .child(item(Section::Ssh, symbols::SSH))
                     .child(item(Section::Proxy, symbols::GLOBE))
                     .child(item(Section::Backup, symbols::SYNC))
                     .child(item(Section::Sessions, symbols::HISTORY.classic("History")))
@@ -293,6 +310,7 @@ impl Workspace {
                     .child(item(Section::Statusline, symbols::STATUS))
                     .child(item(Section::Workspace, symbols::LEFT))
                     .child(item(Section::InfoBar, symbols::TERM_INFO))
+                    .child(item(Section::Plugins, symbols::LAYERS))
                     .child(group(self.t("系统", "System")))
                     .child(item(Section::Developer, symbols::DEVELOPER))
                     .child(item(Section::About, symbols::ABOUT)),
@@ -500,6 +518,7 @@ impl Workspace {
         let area = width - px(NAVIGATION_WIDTH);
         let (description, body) = match self.section {
             Section::General => return self.general_settings(p, area, cx),
+            Section::Plugins => return self.plugin_settings(p, area.into(), cx),
             Section::Terminal => return self.terminal_settings(p, area.into(), cx),
             Section::Shortcuts => return self.shortcuts_page(p, cx),
             Section::Workspace => (
@@ -550,7 +569,6 @@ impl Workspace {
                     )),
             ),
             Section::Pricing => return self.pricing_page(p, area.into(), cx),
-            Section::Ssh => return self.connection_page(p, cx),
             Section::Proxy => {
                 return self.proxy_page(p, f32::from(area - self.settings_gutter() * 2.), cx);
             }
@@ -561,7 +579,6 @@ impl Workspace {
             }
             Section::Providers => return self.provider_catalog(p, area.into(), cx),
             Section::Templates => return self.templates_page(p, area, cx),
-            Section::Extensions => return self.extensions_page(p, area.into(), cx),
         };
         col()
             .flex_1()

@@ -59,9 +59,6 @@ pub enum Tool {
     Cline,
     Omp,
     ZCode,
-    // SSH lives only in an open tab, never as a persisted CLI or shell.
-    #[serde(skip)]
-    Ssh,
 }
 
 impl Tool {
@@ -93,7 +90,7 @@ impl Tool {
     ];
 
     pub fn is_shell(self) -> bool {
-        !Self::CLIS.contains(&self) && self != Self::Ssh
+        !Self::CLIS.contains(&self)
     }
 
     pub fn command(self) -> &'static str {
@@ -122,7 +119,6 @@ impl Tool {
             Self::Cline => "cline",
             Self::Omp => "omp",
             Self::ZCode => "zcode",
-            Self::Ssh => "ssh",
         }
     }
 
@@ -168,7 +164,6 @@ impl Tool {
             Self::Cline => "Cline CLI",
             Self::Omp => "Oh My Pi",
             Self::ZCode => "ZCode",
-            Self::Ssh => "SSH",
         }
     }
 }
@@ -203,6 +198,7 @@ pub struct Project {
     #[serde(default)]
     pub shell: Option<Tool>,
     #[serde(default)]
+    // 旧版绑定仍需随配置回写，不得把这类项目当成本地项目启动。
     pub ssh: Option<String>,
     #[serde(default)]
     pub proxy: crate::connections::ProjectProxy,
@@ -218,11 +214,8 @@ pub struct Project {
 
 impl Project {
     pub fn default_app(&self) -> Option<Tool> {
-        if self.ssh.is_some() {
-            Some(Tool::Ssh)
-        } else {
-            self.tool.filter(|tool| Tool::CLIS.contains(tool))
-        }
+        self.tool
+            .filter(|tool| self.ssh.is_none() && Tool::CLIS.contains(tool))
     }
 
     pub fn shell_or(&self, default: Tool) -> Tool {
@@ -258,6 +251,50 @@ pub enum Panel {
     Files,
     Git,
     Providers,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct PanelWidths {
+    pub files: u16,
+    pub git: u16,
+    pub stats: u16,
+    pub resources: u16,
+    pub timeline: u16,
+    pub providers: u16,
+}
+
+impl Default for PanelWidths {
+    fn default() -> Self {
+        Self {
+            files: 220,
+            git: 196,
+            stats: 203,
+            resources: 300,
+            timeline: 300,
+            providers: 320,
+        }
+    }
+}
+
+impl PanelWidths {
+    pub(crate) fn get(mut self, panel: Panel, view: crate::settings::SideView) -> u16 {
+        *self.slot(panel, view)
+    }
+
+    pub(crate) fn slot(&mut self, panel: Panel, view: crate::settings::SideView) -> &mut u16 {
+        use crate::settings::SideView;
+        match panel {
+            Panel::Files => &mut self.files,
+            Panel::Git => &mut self.git,
+            Panel::Providers => &mut self.providers,
+            Panel::Stats => match view {
+                SideView::Stats => &mut self.stats,
+                SideView::Resources => &mut self.resources,
+                SideView::Timeline => &mut self.timeline,
+            },
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -322,13 +359,14 @@ pub struct Settings {
     pub codex_common: String,
     pub claude_common: String,
     pub templates: Vec<crate::templates::Template>,
-    pub extensions: crate::extensions::Library,
     pub panel: Option<Panel>,
     pub(crate) workspace_layout: WorkspaceLayout,
     #[serde(skip_serializing_if = "crate::files::ignore::Ignored::is_empty")]
     pub(crate) file_ignored: crate::files::ignore::Ignored,
     pub left_width: u16,
+    // Keep the existing serialized key for the merged frame only.
     pub right_width: u16,
+    pub(crate) panel_widths: PanelWidths,
     sequence: u64,
     pub history: Vec<Launch>,
 }
@@ -363,12 +401,12 @@ impl Default for Settings {
             codex_common: String::new(),
             claude_common: String::new(),
             templates: vec![],
-            extensions: Default::default(),
             panel: None,
             workspace_layout: Default::default(),
             file_ignored: Default::default(),
             left_width: 248,
-            right_width: 330,
+            right_width: 300,
+            panel_widths: Default::default(),
             last: None,
             history: vec![],
         }
@@ -473,7 +511,12 @@ impl Settings {
         state.version = VERSION;
         state.font_size = state.font_size.clamp(8, 32);
         state.left_width = state.left_width.clamp(SIDEBAR_MIN, SIDEBAR_MAX);
-        state.right_width = state.right_width.clamp(272, 820);
+        // Old workspaces shared one width up to 820, often widened to read code.
+        // Do not carry an oversized preview into the new navigation pane.
+        if state.right_width > 500 {
+            state.right_width = 300;
+        }
+        state.right_width = state.right_width.max(300);
         state.history_width = state.history_width.clamp(240, 540);
         state.sequence = state.validate()?;
         state.initialize_prices();
@@ -501,7 +544,6 @@ impl Settings {
                     .map_err(anyhow::Error::msg)?;
             }
         }
-        ensure!(self.extensions.valid(), "invalid extension library");
         let mut ids = std::collections::HashSet::new();
         for profile in &self.providers {
             ensure!(
@@ -535,7 +577,7 @@ impl Settings {
                     && project
                         .ssh
                         .as_deref()
-                        .is_none_or(|name| self.connections.host(name).is_some())
+                        .is_none_or(|name| self.connections.has_legacy_host(name))
                     && !matches!(project.tool, Some(Tool::CustomShell(_)))
                     && self.shell_enabled(project.shell_or(self.shell))
                     && ids.insert(project.id)
@@ -725,8 +767,9 @@ impl Settings {
     // Folder picking reuses an existing project. Explicit clones keep distinct identities.
     pub fn select(&mut self, path: PathBuf) -> u64 {
         let matches = |p: &Project| {
-            p.path == path
-                || cfg!(windows) && p.path.as_os_str().eq_ignore_ascii_case(path.as_os_str())
+            p.ssh.is_none()
+                && (p.path == path
+                    || cfg!(windows) && p.path.as_os_str().eq_ignore_ascii_case(path.as_os_str()))
         };
         let existing = self
             .last
@@ -1126,6 +1169,19 @@ mod tests {
             assert!(Settings::load(&file).is_err());
             assert_eq!(fs::read_to_string(&file)?, bytes);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_workspace_ignores_removed_extensions_field() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let file = temp.path().join("workspace.json");
+        fs::write(
+            &file,
+            r#"{"version":11,"extensions":{"mcp":[{"id":"legacy","name":"legacy","transport":"stdio","command":"npx"}],"skills":[]}}"#,
+        )?;
+        let loaded = Settings::load(&file)?;
+        assert!(loaded.validate().is_ok());
         Ok(())
     }
 }

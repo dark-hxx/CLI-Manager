@@ -110,7 +110,6 @@ impl Settings {
         if Tool::SHELLS
             .into_iter()
             .chain(Tool::CLIS.into_iter().filter(|_| adding))
-            .chain([Tool::Ssh])
             .any(|t| {
                 t.label().to_lowercase() == label
                     || t.agent_label().to_lowercase() == label

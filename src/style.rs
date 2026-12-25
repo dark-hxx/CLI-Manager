@@ -47,16 +47,66 @@ pub struct Theme {
     pub blue: u32,
 }
 impl Theme {
+    pub(crate) fn menu_surface(self) -> u32 {
+        crate::settings::mix(self.bg, self.text, 4)
+    }
+
+    pub(crate) fn menu_border(self) -> gpui::Rgba {
+        gpui::rgba((self.line << 8) | if self.light_surface() { 0x94 } else { 0x42 })
+    }
+
+    pub(crate) fn menu_separator(self) -> gpui::Rgba {
+        gpui::rgba((self.line << 8) | 0x5c)
+    }
+
+    pub(crate) fn menu_shadows(self) -> Vec<gpui::BoxShadow> {
+        if self.light_surface() {
+            vec![
+                gpui::BoxShadow {
+                    color: gpui::rgba((self.text << 8) | 0x12).into(),
+                    offset: gpui::point(px(0.), px(6.)),
+                    blur_radius: px(16.),
+                    spread_radius: px(0.),
+                    inset: false,
+                },
+                gpui::BoxShadow {
+                    color: gpui::rgba((self.text << 8) | 0x0d).into(),
+                    offset: gpui::point(px(0.), px(1.)),
+                    blur_radius: px(3.),
+                    spread_radius: px(0.),
+                    inset: false,
+                },
+            ]
+        } else {
+            vec![
+                gpui::BoxShadow {
+                    color: gpui::rgba(0x00000057).into(),
+                    offset: gpui::point(px(0.), px(14.)),
+                    blur_radius: px(34.),
+                    spread_radius: px(0.),
+                    inset: false,
+                },
+                gpui::BoxShadow {
+                    color: gpui::rgba(0x00000033).into(),
+                    offset: gpui::point(px(0.), px(2.)),
+                    blur_radius: px(6.),
+                    spread_radius: px(0.),
+                    inset: false,
+                },
+            ]
+        }
+    }
+
     pub(crate) fn floating_menu(self, id: impl Into<ElementId>) -> Stateful<Div> {
         col()
             .id(id)
             .occlude()
-            .p(px(5.))
-            .rounded(px(9.))
+            .p(px(4.))
+            .rounded(px(10.))
             .border_1()
-            .border_color(rgb(self.line))
-            .bg(rgb(self.panel))
-            .shadow_lg()
+            .border_color(self.menu_border())
+            .bg(rgb(self.menu_surface()))
+            .shadow(self.menu_shadows())
     }
 
     pub fn light_surface(&self) -> bool {

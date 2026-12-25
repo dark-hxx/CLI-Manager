@@ -56,7 +56,7 @@ pub(crate) fn read_wav(path: &Path) -> Option<Vec<u8>> {
     if !path.is_absolute() || !path.extension()?.eq_ignore_ascii_case("wav") {
         return None;
     }
-    let file = super::extensions::open(path, false, false).ok()?;
+    let file = super::safe_fs::open(path, false, false).ok()?;
     let meta = file.metadata().ok()?;
     if !(12..=MAX_WAV).contains(&meta.len()) {
         return None;

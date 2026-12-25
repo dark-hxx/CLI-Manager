@@ -1,8 +1,12 @@
-# CLI-Manager → FarDock：哪些边界值得复用？
+# CLI-Manager → CLI-Manager（GPUI）：哪些边界值得复用？
 
 ## 当前结论
 
-**2026-12-17 · TEMP / 应用标识（用户纠正）**：GPUI 分支的名称、Logo、内置图标和可执行文件名均要对齐 `master`，不能只改窗口文案。`ef10c4a7` 的 `src-tauri/tauri.conf.json` 产品名为 `CLI-Manager`，`src-tauri/Cargo.toml` 和 `scripts/package-portable.ps1` 对应 `cli-manager.exe`。默认图标是 `f845583b` 引入的 V7 纯符号；标题栏 PNG 和 EXE 图标分别取自 `WindowTitleBar.tsx` 与 Tauri 打包配置。GPUI 的[内嵌资源](../../assets/README.md)不依赖 Tauri。历史记录仍用 FarDock 区分版本。保留工作区、安装身份和原生 Hook 配置文件名；已写入的旧程序绝对路径不自动改写，见[切换版本](../../README.md)。
+**2026-12-24 · SSH 范围调整**：此前截图清单里的 SSH 主机与连接属于历史实现，当前 GPUI 边界以[终端跨层约定](../spec/backend/terminal-contracts.md)为准。
+
+**2026-12-21 · 产品命名（用户纠正）**：GPUI 版本仍是 **CLI-Manager**，不是 FarDock。旧版与 GPUI 版应分别称为“旧版 CLI-Manager”和“GPUI 版 CLI-Manager”；导入、升级和界面提示不得使用 FarDock 作为产品名。
+
+**2026-12-17 · TEMP / 应用标识（用户纠正）**：GPUI 分支的名称、Logo、内置图标和可执行文件名均要对齐 `master`，不能只改窗口文案。`ef10c4a7` 的 `src-tauri/tauri.conf.json` 产品名为 `CLI-Manager`，`src-tauri/Cargo.toml` 和 `scripts/package-portable.ps1` 对应 `cli-manager.exe`。默认图标是 `f845583b` 引入的 V7 纯符号；标题栏 PNG 和 EXE 图标分别取自 `WindowTitleBar.tsx` 与 Tauri 打包配置。GPUI 的[内嵌资源](../../assets/README.md)不依赖 Tauri。保留工作区、安装身份和原生 Hook 配置文件名；已写入的旧程序绝对路径不自动改写，见[切换版本](../../README.md)。
 
 **2026-12-16 · TEMP / 历史会话（HistoryWorkspace）**：用户补图确认，项目右键「会话历史」进入工作台，不是设置页或启动记录。对照 CLI-Manager 的 `useSidebarController`、`TerminalTabsView`、`HistoryWorkspace`、`HistoryListPane`、`SessionDetailPane`、`HistorySourceSettingsPage`，以及 7171b51c、844dd83e、8898d6e0、169190a6、3a32e9fb。项目 ID 负责定位目标及续聊绑定；读取按工作目录与 CLI 过滤，同目录不同配置可以看到同一份记录。原版「打开文件」未传 `open_file`，Windows 实际在资源管理器中选中文件。
 
@@ -81,6 +85,10 @@ FileExplorerSidebar、PathCopyMenu 与 7acd79f4、c1163a2d、1b39e584：区分�
 **工具链条件**：本机 Rust 1.97 编译 GPUI 依赖时报 `trim_prefix` 不稳定；仓库固定 1.100.1 后构建通过。此结果并非最低支持版本判定，不要求更改全局默认工具链。
 
 **当前范围（2026-12-14 用户确认）**：FarDock 本阶段专注原生桌面端，暂不做内置浏览器、桌面宠物和 Web 端（Web/Tap）。不为这些功能引入 WebView2 等依赖或预留空模块，桌面构建和打包不包含 Web/Tap 资源或 Web 端专用服务。后续有明确需求时再评估。
+
+**本地插件边界（2026-12-23 用户确认）**：已批准先做插件计划第一、二轮，即本地插件协议与管理、原生进程及 IPC。安装、启用、运行是三个独立状态。不为插件引入 WebView，不自动启动原生程序。随后用户同意第三、四轮：宿主菜单、命令、设置与状态栏，独立市场前端的探索、详情、已安装及更新管理。第五至七轮用户确认：在个人仓库 `GAMPA228/FarDock` 内使用独立插件目录和插件专用 Releases，开发 GitHub 在线目录、审核签名发布流程及独立 SDK；市场访问 GitHub 要支持代理。Actions 只在个人仓库运行。本次只做本地实现与验证，不代表已部署、配置正式密钥或授权推送发布。桌宠继续暂缓。协议和验收边界见[本地插件](../../docs/本地插件.md)。
+
+**插件入口（2026-12-24 用户确认，已在本地实现）**：设置中的「本地插件」改为「插件」，默认展示「已安装」，通过同页「插件市场」标签切换，不再跳转到独立市场页面。移除右栏拼图入口与市场独立侧栏，分类和本地安装使用下拉菜单，可更新作为筛选。此布局取代上一轮独立市场页设计。见[使用说明](../../docs/本地插件.md)。
 
 ## 截图逐项复核
 

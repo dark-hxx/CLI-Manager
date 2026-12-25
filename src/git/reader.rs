@@ -54,7 +54,7 @@ pub(super) struct Change {
     pub mark: &'static str,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub(super) enum Item {
     Heading(Group, usize),
     File(Change),
@@ -71,6 +71,16 @@ pub(super) struct Snapshot {
     checked_at: Option<SystemTime>,
     records: HashMap<PathBuf, String>,
     subproject: bool,
+}
+
+impl Snapshot {
+    pub(super) fn branch_label(&self) -> Option<&str> {
+        match self.branch.as_str() {
+            "" => None,
+            "(detached)" => valid_hash(&self.head).then(|| &self.head[..8]),
+            name => Some(name),
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -1022,6 +1032,19 @@ mod tests {
             parse_commit_files(&status, &duplicate).unwrap_err(),
             Fault::Failed
         );
+    }
+
+    #[test]
+    fn branch_decoration_tracks_checkout_and_detached_head() {
+        let repo = repo();
+        let dir = repo.path();
+        let stop = AtomicBool::default();
+        setup(dir, &["commit", "--allow-empty", "-qm", "seed"]);
+        setup(dir, &["checkout", "-qb", "feature"]);
+        assert_eq!(scan(dir, &stop).unwrap().branch_label(), Some("feature"));
+        setup(dir, &["checkout", "-q", "--detach"]);
+        let detached = scan(dir, &stop).unwrap();
+        assert_eq!(detached.branch_label(), Some(&detached.head[..8]));
     }
 
     #[test]

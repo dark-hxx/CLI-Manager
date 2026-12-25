@@ -27,7 +27,6 @@ mod launcher;
 mod mouse;
 pub(crate) use mouse::Mouse;
 mod options;
-mod remote_proxy;
 pub(crate) mod startup;
 #[cfg(windows)]
 mod windows_pty;
@@ -100,7 +99,6 @@ pub fn indexed(n: usize) -> u32 {
 struct Signals {
     pulse: async_channel::Sender<()>,
     sender: OnceLock<EventLoopSender>,
-    remote_proxy: std::sync::Mutex<Option<remote_proxy::Bootstrap>>,
     size: std::sync::Mutex<WindowSize>,
     exited: AtomicBool,
     exit_code: AtomicI64,
@@ -125,16 +123,6 @@ impl EventListener for Bridge {
         let s = &self.0;
         match event {
             Event::PtyWrite(text) => s.reply(text),
-            Event::Title(title) => {
-                if let Ok(mut pending) = s.remote_proxy.lock()
-                    && pending
-                        .as_ref()
-                        .is_some_and(|request| request.ready == title)
-                    && let Some(request) = pending.take()
-                {
-                    s.reply(request.input);
-                }
-            }
             Event::TextAreaSizeRequest(format) => {
                 if let Ok(size) = s.size.lock() {
                     s.reply(format(*size));
@@ -198,6 +186,16 @@ impl Runtime {
             crate::model::cli_home::apply_home(tool, home, env, self.lang)?;
         }
         self.connections.apply(tool, env)?;
+        // Codex 的全屏界面自行消费滚轮，宿主没有可寻址的回滚行。
+        // 只调整本次直启的 argv，不改 CLI Home、项目参数或用户输入。
+        if tool == Tool::Codex
+            && !args
+                .iter()
+                .take_while(|s| *s != "--")
+                .any(|arg| arg == "--no-alt-screen" || arg.contains("tui.alternate_screen"))
+        {
+            args.insert(0, "--no-alt-screen".into());
+        }
         if tool == Tool::Codex
             && let Some(status) = &self.status
         {
@@ -215,24 +213,6 @@ impl Runtime {
 }
 
 impl Session {
-    pub fn spawn_ssh(
-        path: &Path,
-        host: crate::connections::Host,
-        history: usize,
-        proxy: Option<&crate::connections::ProjectProxy>,
-        env: &str,
-        lang: Language,
-    ) -> Result<(Self, async_channel::Receiver<()>)> {
-        ensure!(
-            path.is_absolute() && path.is_dir(),
-            "Project directory unavailable"
-        );
-        let mut args = host.args()?;
-        let bootstrap = remote_proxy::prepare(proxy, env, lang, &mut args)?;
-        let program = shell::ssh(args)?;
-        Self::start_pty(path, program, HashMap::new(), None, history, bootstrap)
-    }
-
     // 调用方在后台执行；项目、程序和供应商文件的磁盘检查都不能在渲染线程进行。
     pub fn spawn_project(
         path: &Path,
@@ -294,6 +274,15 @@ impl Session {
                     }
                     wsl.push_str(key);
                 }
+                if tool == Tool::Agy {
+                    // WSL supplies this value, never the Windows host.
+                    let mut entries = wsl
+                        .split(':')
+                        .filter(|entry| entry.split('/').next() != Some("WSL_DISTRO_NAME"))
+                        .collect::<Vec<_>>();
+                    entries.push("WSL_DISTRO_NAME/w");
+                    *wsl = entries.join(":");
+                }
             }
             env.insert(key.into(), channel);
         } else if Tool::CLIS.contains(&tool) {
@@ -339,20 +328,9 @@ impl Session {
     fn start_with_snapshot(
         path: &Path,
         program: tty::Shell,
-        env: HashMap<String, String>,
-        snapshot: Option<tempfile::NamedTempFile>,
-        history: usize,
-    ) -> Result<(Self, async_channel::Receiver<()>)> {
-        Self::start_pty(path, program, env, snapshot, history, None)
-    }
-
-    fn start_pty(
-        path: &Path,
-        program: tty::Shell,
         mut env: HashMap<String, String>,
         snapshot: Option<tempfile::NamedTempFile>,
         history: usize,
-        remote_proxy: Option<remote_proxy::Bootstrap>,
     ) -> Result<(Self, async_channel::Receiver<()>)> {
         // 快照已写完。启动前关闭写句柄，否则 Windows 下 Hook 的只读检查会遇到共享冲突。
         // 仅把清理路径交给 PTY 退出线程，启动失败时也会自动清理。
@@ -384,7 +362,6 @@ impl Session {
         let pty = windows_pty::WindowsPty::new(pty);
         let (pulse, notices) = async_channel::bounded(1);
         let signals = Arc::new(Signals {
-            remote_proxy: std::sync::Mutex::new(remote_proxy),
             pulse,
             sender: OnceLock::new(),
             size: std::sync::Mutex::new(size.window()),
@@ -573,6 +550,38 @@ mod tests {
     use super::*;
     use alacritty_terminal::{event::VoidListener, vte::ansi::Processor};
 
+    #[test]
+    fn codex_launch_preserves_scrollback_without_rewriting_explicit_options() -> Result<()> {
+        let runtime = Runtime {
+            cmd_init: false,
+            agent_key: None,
+            home: None,
+            lang: Language::English,
+            custom_shell: None,
+            connections: Default::default(),
+            history: 6000,
+            status: None,
+        };
+        let configure = |tool, args: &[&str]| -> Result<Vec<String>> {
+            let mut args = args.iter().map(|s| s.to_string()).collect();
+            runtime.configure(tool, &mut args, &mut HashMap::new())?;
+            Ok(args)
+        };
+        assert_eq!(configure(Tool::Codex, &[])?, ["--no-alt-screen"]);
+        assert_eq!(
+            configure(Tool::Codex, &["resume", "--last"])?,
+            ["--no-alt-screen", "resume", "--last"]
+        );
+        for args in [
+            ["resume", "--no-alt-screen", "--last"],
+            ["-c", "tui.alternate_screen=always", "resume"],
+        ] {
+            assert_eq!(configure(Tool::Codex, &args)?, args);
+        }
+        assert!(configure(Tool::Claude, &[])?.is_empty());
+        Ok(())
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn unix_pty_resizes_and_preserves_project_proxy_and_exit_status() -> Result<()> {
@@ -636,8 +645,8 @@ mod tests {
         let data = b"[features]\nhooks=true";
         file.write_all(data)?;
         file.flush()?;
-        let inspect = || crate::extensions::inspect_cli_config(&path);
-        assert_eq!(inspect(), Err(crate::extensions::ConfigIssue::Busy));
+        let inspect = || crate::local_fs::inspect_cli_config(&path);
+        assert_eq!(inspect(), Err(crate::local_fs::ConfigIssue::Busy));
         let shell = tty::Shell::new(system_program("cmd.exe"), vec!["/D".into(), "/Q".into()]);
         let (session, _) =
             Session::start_with_snapshot(dir.path(), shell, HashMap::new(), Some(file), 1000)?;

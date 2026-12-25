@@ -37,13 +37,6 @@ pub(crate) fn available_shells(project: Option<&Path>) -> Option<[bool; Tool::SH
     }))
 }
 
-pub(crate) fn ssh(args: Vec<String>) -> Result<tty::Shell> {
-    Ok(tty::Shell::new(system_program("OpenSSH\\ssh.exe"), args))
-}
-pub(crate) fn remote_command(command: String) -> String {
-    format!("\"{command}\"")
-}
-
 pub(crate) fn project_shell(
     path: &Path,
     tool: Tool,
@@ -249,7 +242,7 @@ pub(crate) fn check_shell_file(
 ) -> Result<()> {
     ensure!(
         valid_shell_path(program)
-            && crate::extensions::local_drive_metadata(program).is_some_and(|m| m.is_file()),
+            && crate::local_fs::local_drive_metadata(program).is_some_and(|m| m.is_file()),
         lang.t(
             "请选择存在的本地 .exe 文件，不支持链接",
             "Choose an existing local .exe, not a link"

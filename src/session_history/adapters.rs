@@ -2,6 +2,10 @@
 mod formats;
 #[cfg(any(windows, target_os = "macos"))]
 mod opencode;
+#[cfg(any(windows, target_os = "macos"))]
+mod sqlite;
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) use sqlite::codex_goal_row;
 #[cfg(test)]
 mod tests;
 
@@ -9,7 +13,7 @@ use super::{
     reader::{Candidate, Entry, Stats},
     transcript,
 };
-use crate::{extensions::local_drive_metadata, model::Tool};
+use crate::{local_fs::local_drive_metadata, model::Tool};
 use jiff::{Timestamp, tz::TimeZone};
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};

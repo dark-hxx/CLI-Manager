@@ -3,8 +3,8 @@ pub(super) use catalog::{catalog, search};
 
 use super::parse::{self, Conversation};
 use crate::{
-    extensions::{local_metadata, local_path},
     files::is_link,
+    local_fs::{local_metadata, local_path},
     model::Tool,
 };
 use serde::{Deserialize, Serialize};
@@ -17,7 +17,7 @@ use std::{
 
 pub(super) const TOOLS: [Tool; 2] = [Tool::Codex, Tool::Claude];
 const MAX_VISITS: usize = 8192;
-const HEAD: u64 = 192 * 1024;
+pub(super) const HEAD: u64 = 192 * 1024;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -35,6 +35,15 @@ pub struct Sources {
     codex_home: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     claude_home: Option<PathBuf>,
+    // 用户保存、停用或清除过该来源后不再自动探测默认目录。
+    #[serde(skip_serializing_if = "is_false")]
+    codex_explicit: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    claude_explicit: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,8 +108,14 @@ impl Sources {
     }
     pub(super) fn disable(&mut self, tool: Tool) {
         match tool {
-            Tool::Codex if self.codex.is_some() => self.disabled_codex = self.codex.take(),
-            Tool::Claude if self.claude.is_some() => self.disabled_claude = self.claude.take(),
+            Tool::Codex if self.codex.is_some() => {
+                self.disabled_codex = self.codex.take();
+                self.codex_explicit = true;
+            }
+            Tool::Claude if self.claude.is_some() => {
+                self.disabled_claude = self.claude.take();
+                self.claude_explicit = true;
+            }
             _ => {}
         }
     }
@@ -109,13 +124,38 @@ impl Sources {
             Tool::Codex => {
                 self.codex = path;
                 self.disabled_codex = None;
+                self.codex_explicit = true;
             }
             Tool::Claude => {
                 self.claude = path;
                 self.disabled_claude = None;
+                self.claude_explicit = true;
             }
             _ => {}
         }
+    }
+    pub(super) fn can_adopt(&self, tool: Tool) -> bool {
+        match tool {
+            Tool::Codex => {
+                !self.codex_explicit && self.codex.is_none() && self.disabled_codex.is_none()
+            }
+            Tool::Claude => {
+                !self.claude_explicit && self.claude.is_none() && self.disabled_claude.is_none()
+            }
+            _ => false,
+        }
+    }
+    // 自动探测只补空位，不视为用户保存；用户之后清除时仍可被记录为显式决定。
+    pub(super) fn adopt(&mut self, tool: Tool, path: PathBuf) -> bool {
+        if !self.can_adopt(tool) {
+            return false;
+        }
+        match tool {
+            Tool::Codex => self.codex = Some(path),
+            Tool::Claude => self.claude = Some(path),
+            _ => return false,
+        }
+        true
     }
     pub(crate) fn empty(&self) -> bool {
         self.codex.is_none() && self.claude.is_none() && !self.extra.values().any(|v| v.enabled)
@@ -294,7 +334,7 @@ fn collect(root: &Path, stats: &mut Stats, current: &impl Fn() -> bool) -> Vec<C
     found
 }
 
-// 价格识别不建标题、预览或父子树；按两个来源合并后的新旧顺序共用用量读取预算。
+// 价格识别和今日统计共用来源枚举，不建标题、预览或父子树。
 pub(super) fn price_files(
     sources: &Sources,
     current: &impl Fn() -> bool,

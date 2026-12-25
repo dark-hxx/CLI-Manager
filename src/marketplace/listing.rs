@@ -1,0 +1,421 @@
+use super::*;
+
+const PAGE_SIZE: usize = 18;
+
+pub(super) fn matches_search(m: &Manifest, query: &str) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    let haystack = format!(
+        "{} {} {} {} {}",
+        m.name,
+        m.id,
+        m.description,
+        m.meta.author,
+        m.meta.keywords.join(" ")
+    )
+    .to_lowercase();
+    query.split_whitespace().all(|word| haystack.contains(word))
+}
+
+fn emblem(m: &Manifest, p: Theme) -> Div {
+    let category = category(m);
+    let glyph = CATEGORIES
+        .iter()
+        .find(|c| c.0 == category)
+        .map_or("Package", |c| c.1);
+    let color = match category {
+        "appearance" | "productivity" => p.accent,
+        "ai" | "development" => p.blue,
+        "vcs" | "system" => p.green,
+        _ => p.sub,
+    };
+    row()
+        .size(px(38.))
+        .flex_none()
+        .rounded(px(10.))
+        .justify_center()
+        .bg(sheen(mix(p.panel, color, 20), mix(p.panel, color, 8)))
+        .child(icon(glyph, 20., color))
+}
+
+impl Workspace {
+    fn market_results(&self) -> Vec<&Manifest> {
+        let query = self.market.search.query.trim().to_lowercase();
+        let cat = self.plugins.catalog.as_ref();
+        let mut list: Vec<&Manifest> = match self.market.tab {
+            Tab::Explore => cat
+                .into_iter()
+                .flat_map(|c| c.latest())
+                .map(|it| &it.manifest)
+                .collect(),
+            Tab::Installed => self
+                .plugins
+                .items
+                .iter()
+                .filter(|it| {
+                    !self.market.updates_only
+                        || cat.is_some_and(|c| c.update(&it.manifest).is_some())
+                })
+                .map(|it| &it.manifest)
+                .collect(),
+        };
+        list.retain(|m| {
+            (self.market.category.is_empty() || category(m) == self.market.category)
+                && matches_search(m, &query)
+        });
+        list
+    }
+
+    pub(crate) fn market_open_first(&mut self, cx: &mut Context<Self>) {
+        if self.market.detail.is_some() || self.plugins.preview.is_some() {
+            return;
+        }
+        let list = self.market_results();
+        let offset = self
+            .market
+            .page
+            .min(list.len().saturating_sub(1) / PAGE_SIZE)
+            * PAGE_SIZE;
+        if let Some(id) = list.get(offset).map(|m| m.id.clone()) {
+            self.market.select(&id);
+            self.preedit.clear();
+            cx.notify();
+        }
+    }
+
+    pub(super) fn market_listing(&self, p: Theme, width: f32, cx: &Context<Self>) -> Div {
+        let list = self.market_results();
+        let cat = self.plugins.catalog.as_ref();
+        let mut view = col().flex_none().min_w_0().gap(px(12.));
+        let installed = self.market.tab == Tab::Installed;
+        if !installed && let Some(cat) = cat {
+            let online = cat.serial.is_some();
+            let source = cat.serial.map_or_else(
+                || cat.directory.display().to_string(),
+                |serial| format!("GAMPA228/FarDock · #{serial}"),
+            );
+            view = view.child(
+                row()
+                    .min_w_0()
+                    .gap(px(8.))
+                    .child(icon(if online { "Globe" } else { FOLDER }, 14., p.muted))
+                    .child(
+                        text(&source, 12., p.muted)
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .id("market-path")
+                            .tooltip(p.tip(source)),
+                    )
+                    .when(!online && crate::plugins::store_configured(), |d| {
+                        d.child(button(
+                            p.button(
+                                "market-online",
+                                self.t("切换到在线目录", "Use online catalog"),
+                            ),
+                            self.workspace_writable() && !self.plugins.busy,
+                            cx,
+                            |ui, cx| ui.plugin_online(cx),
+                        ))
+                    }),
+            );
+        }
+        if self.market.tab != Tab::Installed
+            && let Some(cat) = cat
+            && !cat.warnings.is_empty()
+        {
+            view = view.child(
+                col()
+                    .id("market-warnings")
+                    .max_h(px(96.))
+                    .overflow_y_scroll()
+                    .gap(px(4.))
+                    .children(
+                        cat.warnings
+                            .iter()
+                            .map(|warning| message(warning, p.accent, p)),
+                    ),
+            );
+        }
+        if list.is_empty() {
+            let filtered = !self.market.search.query.trim().is_empty()
+                || !self.market.category.is_empty()
+                || self.market.updates_only;
+            let waiting = self.plugins.busy;
+            let missing = !installed && cat.is_none();
+            let (glyph, label, hint) = if waiting {
+                (REFRESH, self.t("正在读取插件…", "Reading plugins…"), "")
+            } else if missing && !crate::plugins::store_configured() {
+                (
+                    "FolderOpen",
+                    self.t("从本地目录浏览插件", "Browse a local catalog"),
+                    self.t(
+                        "此版本暂未接入在线市场。请选择包含 .fdplug 插件包的目录。",
+                        "The online store isn't available in this build. Choose a folder of .fdplug files.",
+                    ),
+                )
+            } else if missing {
+                (
+                    "Globe",
+                    self.t("尚未加载在线目录", "Catalog not loaded"),
+                    self.t(
+                        "可刷新重试，或从本地安装菜单选择目录。",
+                        "Refresh to retry or choose a folder under Install locally.",
+                    ),
+                )
+            } else if filtered {
+                (
+                    SEARCH,
+                    self.t("没有匹配的插件", "No matching plugins"),
+                    self.t(
+                        "换个关键词，或清除筛选条件。",
+                        "Try another keyword or clear your filters.",
+                    ),
+                )
+            } else if installed {
+                (
+                    "Puzzle",
+                    self.t("尚未安装插件", "No plugins installed"),
+                    self.t(
+                        "浏览插件市场，或从本地安装。",
+                        "Browse the marketplace or install a local package.",
+                    ),
+                )
+            } else {
+                (
+                    "Package",
+                    self.t("目录中没有可用插件", "No compatible packages"),
+                    self.t(
+                        "尝试刷新，或切换插件来源。",
+                        "Try refreshing or changing the catalog source.",
+                    ),
+                )
+            };
+            let mut empty = col()
+                .items_center()
+                .gap(px(10.))
+                .py(px(42.))
+                .px(px(12.))
+                .child(
+                    row()
+                        .size(px(56.))
+                        .rounded_full()
+                        .justify_center()
+                        .bg(rgb(mix(p.bg, p.accent, 10)))
+                        .child(icon(glyph, 27., p.accent)),
+                )
+                .child(text(label, 15., p.text).font_weight(FontWeight::SEMIBOLD))
+                .when(!hint.is_empty(), |d| {
+                    d.child(text(hint, 13., p.sub).text_center())
+                });
+            if !waiting {
+                if filtered && !missing {
+                    empty = empty.child(button(
+                        p.button("market-reset", self.t("清除筛选", "Clear filters")),
+                        true,
+                        cx,
+                        |ui, _| {
+                            ui.market.search = Line::default();
+                            ui.market.category = "";
+                            ui.market.updates_only = false;
+                            ui.market.search_changed();
+                        },
+                    ));
+                } else if installed {
+                    empty = empty.child(button(
+                        p.primary("market-browse")
+                            .mt(px(6.))
+                            .h(px(32.))
+                            .child(self.t("浏览插件市场", "Browse marketplace")),
+                        !self.picking,
+                        cx,
+                        |ui, cx| ui.switch_plugin_tab(Tab::Explore, cx),
+                    ));
+                } else if self.workspace_writable() {
+                    let online = missing && crate::plugins::store_configured();
+                    empty = empty.child(button(
+                        p.button(
+                            "market-source",
+                            if online {
+                                self.t("重新加载", "Retry")
+                            } else {
+                                self.t("选择本地目录", "Choose local folder")
+                            },
+                        ),
+                        !self.picking,
+                        cx,
+                        move |ui, cx| {
+                            if online {
+                                ui.plugin_online(cx)
+                            } else {
+                                ui.plugin_directory(cx)
+                            }
+                        },
+                    ));
+                }
+            }
+            return view.child(empty);
+        }
+        let page = self.market.page.min((list.len() - 1) / PAGE_SIZE);
+        let pages = list.len().div_ceil(PAGE_SIZE);
+        let columns = (width / 314.).floor().clamp(1., 6.) as usize;
+        let start = page * PAGE_SIZE;
+        for chunk in list[start..list.len().min(start + PAGE_SIZE)].chunks(columns) {
+            let mut line = row().gap(px(12.)).items_stretch().flex_none().min_w_0();
+            for m in chunk {
+                line = line.child(self.market_tile(m, p, cx).flex_1());
+            }
+            for _ in chunk.len()..columns {
+                line = line.child(div().flex_1());
+            }
+            view = view.child(line);
+        }
+        view.when(pages > 1, |d| {
+            d.child(
+                row()
+                    .gap(px(12.))
+                    .justify_center()
+                    .child(button(
+                        p.icon_button("market-prev", "ChevronLeft"),
+                        page > 0,
+                        cx,
+                        move |ui, _| {
+                            ui.market.page = page.saturating_sub(1);
+                            ui.market.list_scroll = ScrollHandle::default();
+                        },
+                    ))
+                    .child(text(format!("{} / {pages}", page + 1), 12., p.sub))
+                    .child(button(
+                        p.icon_button("market-next", CHEVRON),
+                        page + 1 < pages,
+                        cx,
+                        move |ui, _| {
+                            ui.market.page = page + 1;
+                            ui.market.list_scroll = ScrollHandle::default();
+                        },
+                    )),
+            )
+        })
+    }
+
+    fn market_tile(&self, m: &Manifest, p: Theme, cx: &Context<Self>) -> Div {
+        let installed = self.plugins.items.iter().find(|it| it.manifest.id == m.id);
+        let cat = self.plugins.catalog.as_ref();
+        let candidate = if let Some(item) = installed {
+            cat.and_then(|c| c.update(&item.manifest))
+        } else {
+            cat.and_then(|c| c.versions(&m.id).next())
+        };
+        let id = m.id.clone();
+        let mut actions = row().gap(px(6.)).flex_wrap();
+        if installed.is_none() {
+            actions = actions.child(p.badge(self.local_plugin_kind(m.kind)));
+        }
+        if let Some(item) = installed {
+            let (label, color) = match item.status {
+                Status::Disabled => (self.t("已禁用", "Disabled"), p.muted),
+                Status::Ready => (self.t("已启用", "Enabled"), p.blue),
+                Status::Running(_) => (self.t("运行中", "Running"), p.green),
+                Status::Blocked(_) => (self.t("已阻止", "Blocked"), p.red),
+                Status::Failed(_) => (self.t("异常", "Error"), p.red),
+            };
+            if self.market.tab == Tab::Installed {
+                actions = actions.child(self.plugin_toggle(item, p, cx));
+            } else {
+                actions = actions.child(dot(color));
+            }
+            actions = actions.child(text(label, 11., color));
+        }
+        let author = if m.meta.author.is_empty() {
+            &m.id
+        } else {
+            &m.meta.author
+        };
+        let version = match (installed, candidate) {
+            (Some(it), Some(new)) => {
+                format!("v{} → v{}", it.manifest.version, new.manifest.version)
+            }
+            _ => format!("v{}", m.version),
+        };
+        actions = actions.child(row().flex_1());
+        let focus = id.clone();
+        actions = actions.child(button(
+            p.button(
+                format!("market-info-{id}"),
+                if installed.is_some() {
+                    self.t("管理", "Manage")
+                } else {
+                    self.t("详情", "Details")
+                },
+            ),
+            true,
+            cx,
+            move |ui, _| ui.market.select(&focus),
+        ));
+        if let Some(candidate) = candidate {
+            actions = actions.child(self.market_install_button(candidate, installed, p, cx));
+        }
+        let heading = button(
+            col()
+                .id(format!("market-tile-{id}"))
+                .cursor_pointer()
+                .gap(px(10.))
+                .min_h(px(86.))
+                .flex_1()
+                .tooltip(p.tip(self.t("查看详情", "View details")))
+                .child(
+                    row().gap(px(10.)).child(emblem(m, p)).child(
+                        col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(4.))
+                            .child(
+                                text(&m.name, 14., p.text)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .truncate(),
+                            )
+                            .child(
+                                row()
+                                    .min_w_0()
+                                    .gap(px(6.))
+                                    .child(text(author, 12., p.muted).min_w_0().truncate())
+                                    .child(
+                                        text(
+                                            version,
+                                            12.,
+                                            if installed.is_some() && candidate.is_some() {
+                                                p.accent
+                                            } else {
+                                                p.muted
+                                            },
+                                        )
+                                        .flex_none(),
+                                    ),
+                            ),
+                    ),
+                )
+                .child(
+                    text(
+                        if m.description.is_empty() {
+                            &m.id
+                        } else {
+                            &m.description
+                        },
+                        12.,
+                        p.sub,
+                    )
+                    .line_clamp(2),
+                ),
+            true,
+            cx,
+            move |ui, _| ui.market.select(&id),
+        );
+        card(p)
+            .p(px(14.))
+            .gap(px(12.))
+            .hover(move |s| s.border_color(rgb(mix(p.line, p.accent, 44))))
+            .child(heading)
+            .child(actions)
+    }
+}

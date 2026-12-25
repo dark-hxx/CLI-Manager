@@ -1,5 +1,7 @@
 //! 会话工作台与来源设置分离；正文仅按需读取，不随偏好保存。
 mod adapters;
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) use adapters::codex_goal_row;
 mod cache;
 pub(crate) mod naming;
 mod parse;
@@ -10,7 +12,7 @@ mod resume;
 mod usage;
 pub(crate) use reader::same_directory;
 pub(crate) use resume::{Resume, native_source, valid_id};
-pub(crate) use usage::{FILE_LIMIT as USAGE_FILE_LIMIT, linked_usage};
+pub(crate) use usage::{LinkedSample, linked_sample};
 pub(crate) use usage::{Report as DailyReport, today_tokens};
 mod controls;
 mod recovery;
@@ -178,6 +180,7 @@ impl Workspace {
     }
 
     pub fn open_sessions(&mut self, project: Option<u64>, cx: &mut Context<Self>) {
+        self.prefs.session_sources.adopt_defaults();
         self.navigate(Page::Sessions, cx);
         self.sessions.project = project;
         self.sessions.scoped = project.is_some();

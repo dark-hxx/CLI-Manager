@@ -436,7 +436,6 @@ impl Workspace {
                 }))
             }
             _ => {
-                let (mcp, skills) = self.prefs.extensions.local_counts();
                 let mut tools: Vec<_> = report.into_iter().flat_map(|r| r.tools.iter()).collect();
                 tools.sort_by_key(|(_, n)| std::cmp::Reverse(**n));
                 body.when(tools.is_empty(), |el| {
@@ -448,22 +447,6 @@ impl Workspace {
                         .take(8)
                         .map(|(name, n)| pair(name, n.to_string(), p.text, p)),
                 )
-                .when(mcp > 0, |el| {
-                    el.child(pair(
-                        self.t("本地 MCP", "Local MCP"),
-                        mcp.to_string(),
-                        p.text,
-                        p,
-                    ))
-                })
-                .when(skills > 0, |el| {
-                    el.child(pair(
-                        self.t("本地 Skills", "Local Skills"),
-                        skills.to_string(),
-                        p.text,
-                        p,
-                    ))
-                })
             }
         }
     }

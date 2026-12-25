@@ -8,6 +8,7 @@ mod panes;
 use crate::layout::{Edge, PaneLeaf, PaneNode, Workspan};
 pub(crate) use menu::TabMenu;
 pub(crate) use movement::DropTarget;
+pub(crate) use panes::SplitGrip;
 
 use crate::{
     settings::{Event, mix},
@@ -151,11 +152,12 @@ impl Workspace {
         } else {
             self.tab_title(tab)
         };
-        let active = if top {
-            self.desktop.focus() == Some(id)
-        } else {
-            self.desktop.leaf(id).is_some_and(|l| l.active == id)
-        };
+        let active = !self.file_pane_visible()
+            && if top {
+                self.desktop.focus() == Some(id)
+            } else {
+                self.desktop.leaf(id).is_some_and(|l| l.active == id)
+            };
         let group_title = title.clone();
         let (fill, border, hover) = tab_colors(p, active);
         let bg = p.bg;
@@ -330,7 +332,8 @@ impl Workspace {
         let overflow = self.tab_overflow;
         let workspace = cx.weak_entity();
         let scroll = self.tab_scroll.clone();
-        let last_index = self.desktop.groups.len().saturating_sub(1);
+        let last_index =
+            (self.desktop.groups.len() + usize::from(self.has_file_tabs())).saturating_sub(1);
         let bar = row()
             .id("tabs")
             .h_full()
@@ -384,7 +387,8 @@ impl Workspace {
                     .iter()
                     .filter_map(|w| self.tab(w.focus?))
                     .map(|t| self.tab_chip(t, true, p, cx)),
-            );
+            )
+            .children(self.file_session_tab(p, cx));
         let page = |back: bool, enabled: bool| {
             let (id, glyph, tip) = if back {
                 (
@@ -475,6 +479,10 @@ impl Workspace {
     }
 
     pub(crate) fn reveal_focused_tab(&self) {
+        if self.file_pane_visible() {
+            self.tab_scroll.scroll_to_item(self.desktop.groups.len());
+            return;
+        }
         if let Some(idx) = self
             .desktop
             .groups

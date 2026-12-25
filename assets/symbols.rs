@@ -60,7 +60,6 @@ pub const LINK: Symbol = Symbol("Link2", "v7/link", 0x4cc6ff, 0x0080d4);
 pub const GENERAL: Symbol = Symbol("Settings2", "v7/general", 0xc0c6d2, 0x626a76);
 pub const KEYS: Symbol = Symbol("Keyboard", "v7/keys", 0x998aff, 0x5d50eb);
 pub const COINS: Symbol = Symbol("Coins", "v7/coins", 0xffc041, 0xda7900);
-pub const SSH: Symbol = Symbol("Server", "v7/ssh", 0xf5f5f7, 0x27272b);
 pub const GLOBE: Symbol = Symbol("Globe", "v7/globe", 0x4cc6ff, 0x0080d4);
 pub const HOOKS: Symbol = Symbol("Webhook", "v7/hooks", 0xff884d, 0xf45718);
 pub const DEVELOPER: Symbol = Symbol("Code2", "v7/developer", 0x998aff, 0x5d50eb);

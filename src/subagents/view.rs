@@ -1,5 +1,5 @@
 use super::{HISTORY, Pane, Workspace};
-use crate::{model::Tool, style::*};
+use crate::{model::Tool, style::*, terminal_tabs::SplitGrip};
 use gpui::{Context, Div, FontWeight, MouseButton, Stateful, div, prelude::*, px, rgb};
 
 impl Workspace {
@@ -75,7 +75,6 @@ impl Workspace {
             if pane.open {
                 // 保留最后一次有证据的内容，不把父进程退出误标成每个子任务完成。
                 pane.refresh();
-                pane.pin();
             } else {
                 self.agents.remove(id);
             }
@@ -105,7 +104,6 @@ impl Workspace {
             if pane.open {
                 self.hide_agents(id, cx);
             } else {
-                pane.pin();
                 pane.open = true;
                 pane.refresh();
                 cx.notify();
@@ -137,17 +135,16 @@ impl Workspace {
             return terminal;
         };
         let narrow = width < 780.;
-        row()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .overflow_hidden()
-            .items_stretch()
-            .when(narrow || pane.vertical, |el| el.flex_col())
-            .bg(rgb(p.line))
-            .gap(px(2.))
-            .child(terminal)
-            .child(self.agent_panel(id, pane, narrow, p, cx))
+        let vertical = narrow || pane.vertical;
+        let percent = pane.terminal_percent[usize::from(vertical)];
+        self.split_group(
+            SplitGrip::Agent(id, vertical),
+            terminal.flex_grow(percent),
+            self.agent_panel(id, pane, narrow, p, cx)
+                .flex_grow(100. - percent),
+            p,
+            cx,
+        )
     }
 
     pub(crate) fn agent_history(&self, p: Theme, cx: &Context<Self>) -> Div {
@@ -314,10 +311,12 @@ impl Workspace {
                     )
                     .tooltip(p.tip(self.t("切换分屏方向", "Toggle split direction")))
                     .on_click(cx.listener(move |ui, _, _, cx| {
-                        if let Some(pane) = ui.agents.panes.get_mut(&id) {
+                        if !ui.layout_locked(cx)
+                            && let Some(pane) = ui.agents.panes.get_mut(&id)
+                        {
                             pane.vertical = !pane.vertical;
+                            cx.notify();
                         }
-                        cx.notify();
                     })),
                 )
             })

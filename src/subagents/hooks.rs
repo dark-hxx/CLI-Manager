@@ -1,7 +1,10 @@
 //! 对照原生命令和 matcher 检查；只合并/移除精确归属当前程序的组。
+pub(crate) mod legacy;
+#[cfg(test)]
+mod migration_tests;
 use super::setup::Fields;
 use crate::{
-    extensions::ConfigIssue as Issue,
+    local_fs::ConfigIssue as Issue,
     model::Tool,
     settings::{HookModule as M, HookStatus as S},
 };
@@ -23,6 +26,7 @@ pub(super) fn modules(tool: Tool) -> [M; 6] {
 }
 
 pub(super) struct Analysis {
+    pub state_keys: Vec<String>,
     pub items: [(M, S); 6],
     pub managed: bool,
     pub trusted: bool,
@@ -34,14 +38,15 @@ struct Rule {
     module: M,
     event: &'static str,
     group: Value,
-    previous: Option<Value>,
+    source: &'static str,
     count: usize,
 }
 fn group(exe: &Path, source: &str) -> Result<Value, Issue> {
     let path = exe.to_str().ok_or(Issue::Unsafe)?;
+    let timeout = if source.is_empty() { 5 } else { 15 };
     if path.starts_with('/') && !path.chars().any(char::is_control) {
         let command = format!("'{}' --subagent-hook{source}", path.replace('\'', "'\\''"));
-        return Ok(json!({"hooks":[{"type":"command","command":command,"timeout":5}]}));
+        return Ok(json!({"hooks":[{"type":"command","command":command,"timeout":timeout}]}));
     }
     if !exe.is_absolute() || !crate::terminal::safe_argument(path) || path.contains(['$', '\u{60}'])
     {
@@ -51,51 +56,51 @@ fn group(exe: &Path, source: &str) -> Result<Value, Issue> {
     let command = format!(
         "powershell.exe -NoLogo -NoProfile -NonInteractive -Command \"& '{exe}' --subagent-hook{source}\""
     );
-    Ok(json!({"hooks":[{"type":"command","command":command,"timeout":5}]}))
+    Ok(json!({"hooks":[{"type":"command","command":command,"timeout":timeout}]}))
 }
 
-fn rules(tool: Tool, exe: &Path, previous: Option<&Path>) -> Result<Vec<Rule>, Issue> {
+fn rules(tool: Tool, exe: &Path) -> Result<Vec<Rule>, Issue> {
     use M::*;
-    let claude = tool == Tool::Claude;
-    let source = if claude { " claude" } else { " codex" };
-    let template = group(exe, source)?;
-    let prior = previous.map(|path| group(path, source)).transpose()?;
-    let mut out = vec![];
-    let mut add = |module, event, matcher: &str| {
-        let with_matcher = |mut value: Value| {
-            if !matcher.is_empty() {
-                value["matcher"] = json!(matcher);
-            }
-            value
+    let definitions = if tool == Tool::Claude {
+        legacy::CLAUDE
+    } else {
+        legacy::CALLBACKS
+    };
+    let mut out = Vec::new();
+    for &(event, matcher, callback) in definitions {
+        let module = match callback {
+            "SessionStart" => Start,
+            "UserPromptSubmit" => Running,
+            "Notification" | "PermissionRequest" => Attention,
+            "Stop" => Stop,
+            "StopFailure" => Failure,
+            _ => Subagent,
         };
+        let source = match (tool, callback) {
+            (Tool::Claude, "AgentToolStart") => " claude AgentToolStart",
+            (Tool::Claude, "AgentToolStop") => " claude AgentToolStop",
+            (Tool::Claude, "ToolStart") => " claude ToolStart",
+            (Tool::Claude, "ToolStop") => " claude ToolStop",
+            (Tool::Claude, _) => " claude",
+            _ => " codex",
+        };
+        let mut template = group(exe, source)?;
+        if !matcher.is_empty() {
+            template["matcher"] = json!(matcher);
+        }
         out.push(Rule {
             module,
             event,
-            group: with_matcher(template.clone()),
-            previous: prior.clone().map(with_matcher),
+            group: template,
+            source,
             count: 0,
         });
-    };
-    add(Start, "SessionStart", "");
-    add(Running, "UserPromptSubmit", "");
-    add(Stop, "Stop", "");
-    if claude {
-        add(Attention, "Notification", "permission_prompt|idle_prompt");
-        add(Attention, "PreToolUse", "AskUserQuestion");
-        add(Failure, "StopFailure", "");
-    } else {
-        add(Attention, "PermissionRequest", "");
-        add(Attention, "PreToolUse", "^request_user_input(_async)?$");
     }
-    add(Subagent, "SubagentStart", "");
-    add(Subagent, "SubagentStop", "");
-    add(Subagent, "PreToolUse", "");
-    add(Subagent, "PostToolUse", "");
     Ok(out)
 }
 
 // 只对精确匹配过的命令计算信任值。键序和默认值遵循 Codex 的规范化格式。
-fn trust_hash(event: &str, group: &Value) -> String {
+pub(super) fn trust_hash(event: &str, group: &Value) -> String {
     let hook = &group["hooks"][0];
     let fields = BTreeMap::from([
         ("type", json!("command")),
@@ -113,7 +118,12 @@ fn trust_hash(event: &str, group: &Value) -> String {
     )
 }
 
+#[cfg(test)]
 fn trusted(config: &toml::Table, path: &Path, event: &str, idx: usize, entry: &Value) -> bool {
+    let (name, key) = state_key(path, event, idx);
+    trusted_key(config, &name, &key, entry)
+}
+pub(super) fn state_key(path: &Path, event: &str, idx: usize) -> (String, String) {
     let mut name = String::new();
     for c in event.chars() {
         if c.is_ascii_uppercase() && !name.is_empty() {
@@ -122,10 +132,13 @@ fn trusted(config: &toml::Table, path: &Path, event: &str, idx: usize, entry: &V
         name.push(c.to_ascii_lowercase());
     }
     let key = format!("{}:{name}:{idx}:0", path.display());
+    (name, key)
+}
+fn trusted_key(config: &toml::Table, name: &str, key: &str, entry: &Value) -> bool {
     let Some(state) = config
         .get("hooks")
         .and_then(|v| v.get("state"))
-        .and_then(|v| v.get(&key))
+        .and_then(|v| v.get(key))
     else {
         return false;
     };
@@ -133,7 +146,7 @@ fn trusted(config: &toml::Table, path: &Path, event: &str, idx: usize, entry: &V
         .get("enabled")
         .is_none_or(|e| e.as_bool() == Some(true))
         && state.get("trusted_hash").and_then(|h| h.as_str())
-            == Some(trust_hash(&name, entry).as_str())
+            == Some(trust_hash(name, entry).as_str())
 }
 
 pub(super) fn analyze(
@@ -149,7 +162,7 @@ pub(super) fn analyze(
         .to_str()
         .and_then(crate::settings::native::previous_hook_program);
     let prior = prior.as_deref().map(Path::new);
-    let mut rules = rules(tool, exe, prior)?;
+    let mut rules = rules(tool, exe)?;
     let old = group(exe, "")?;
     let prior_old = prior.map(|path| group(path, "")).transpose()?;
     let mut renamed = false;
@@ -166,7 +179,8 @@ pub(super) fn analyze(
         .0;
     let mut edits = Vec::new();
     let mut managed = false;
-    let mut all_trusted = true;
+    let mut state_keys = Vec::new();
+    let mut all_trusted = tool == Tool::Codex;
     let mut outdated = Vec::new();
     let selected = |module| only.is_none_or(|m| m == module);
     for event in [
@@ -192,7 +206,17 @@ pub(super) fn analyze(
         for (idx, raw) in existing.into_iter().enumerate() {
             let entry: Value = serde_json::from_str(raw.get()).map_err(|_| Issue::Format)?;
             let commands = entry["hooks"].as_array().ok_or(Issue::Format)?;
-            if !entry.to_string().contains("--subagent-hook") {
+            let gpui = commands.iter().any(|cmd| {
+                cmd["command"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("--subagent-hook"))
+            });
+            let original = commands.iter().any(|cmd| {
+                cmd["command"].as_str().is_some_and(|s| {
+                    s.contains(&format!("__hook --source {} --event ", tool.command()))
+                })
+            });
+            if !gpui && !original {
                 keep.push(raw.to_owned());
                 continue;
             }
@@ -200,11 +224,10 @@ pub(super) fn analyze(
             let parsed: Fields = serde_json::from_str(raw.get()).map_err(|_| Issue::Format)?;
             serde_json::from_str::<Vec<Fields>>(parsed.0["hooks"].get())
                 .map_err(|_| Issue::Format)?;
-            if commands.len() != 1 {
-                return Err(Issue::Changed);
-            }
             if let Some(rule) = rules.iter_mut().find(|r| {
-                r.event == event && (r.group == entry || r.previous.as_ref() == Some(&entry))
+                commands.len() == 1
+                    && r.event == event
+                    && (r.group == entry || legacy::matches(tool, r, &entry, exe))
             }) {
                 managed = true;
                 rule.count += 1;
@@ -213,7 +236,11 @@ pub(super) fn analyze(
                     renamed |= selected(rule.module);
                     outdated.push(rule.module);
                 }
-                all_trusted &= !legacy && trusted(config, path, event, idx, &entry);
+                if tool == Tool::Codex {
+                    let (name, key) = state_key(path, event, idx);
+                    all_trusted &= !legacy && trusted_key(config, &name, &key, &entry);
+                    state_keys.push(key);
+                }
                 if selected(rule.module) && (remove || rule.count > 1) {
                     changed = true;
                 } else if selected(rule.module) && legacy {
@@ -223,6 +250,9 @@ pub(super) fn analyze(
                 } else {
                     keep.push(raw.to_owned())
                 }
+            } else if !gpui {
+                // A third-party or mixed group is never ours based on a marker alone.
+                keep.push(raw.to_owned());
             } else if entry == old || prior_old.as_ref() == Some(&entry) {
                 let module = match event {
                     "SessionStart" => M::Start,
@@ -298,6 +328,7 @@ pub(super) fn analyze(
     serde_json::to_writer_pretty(&mut *after, &doc).map_err(|_| Issue::Format)?;
     after.push(b'\n');
     Ok(Analysis {
+        state_keys,
         items,
         managed,
         renamed,

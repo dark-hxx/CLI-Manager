@@ -457,7 +457,7 @@ impl Workspace {
                 self.t("今日项目用量", "Project usage today"),
                 self.t("Token 趋势", "Token trend"),
                 self.t("模型与上下文", "Model and context"),
-                self.t("工具与扩展", "Tools and extensions"),
+                self.t("工具调用", "Tool calls"),
                 self.t("Agent 能力", "Agent capabilities"),
                 self.t("最新变更", "Latest changes"),
             ][id],

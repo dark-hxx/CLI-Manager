@@ -8,10 +8,19 @@ use std::{
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
+pub(crate) mod diagnostic;
+use diagnostic::Outcome;
+mod antigravity;
+#[cfg(test)]
+mod codex_tests;
 mod external;
+mod goal;
+#[cfg(test)]
+mod native_tests;
+pub(crate) use goal::Store as GoalStore;
 
 pub(crate) const KEY: &str = "FARDOCK_AGENT_CHANNEL";
 const PREFIX: &str = "fardock-agent-";
@@ -23,7 +32,8 @@ enum Kind {
     SubagentStart,
     SubagentStop,
     UserPromptSubmit,
-    #[serde(alias = "Notification")]
+    Notification,
+    Question,
     PermissionRequest,
     PreToolUse,
     StopFailure,
@@ -40,7 +50,7 @@ pub(crate) enum TaskPhase {
 #[derive(Deserialize)]
 struct Payload {
     #[serde(alias = "hookEventName", alias = "event")]
-    hook_event_name: Kind,
+    hook_event_name: Option<Kind>,
     #[serde(alias = "sessionId", alias = "thread_id")]
     session_id: String,
     #[serde(default, alias = "toolName")]
@@ -51,12 +61,16 @@ struct Payload {
     prompt: Option<String>,
     #[serde(default, alias = "agentId")]
     agent_id: Option<String>,
+    #[serde(default, alias = "toolUseId")]
+    tool_use_id: Option<String>,
     #[serde(default, alias = "agentType")]
     agent_type: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
 struct Signal {
+    #[serde(skip)]
+    goal: Option<goal::Goal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source: Option<Tool>,
     kind: Kind,
@@ -93,19 +107,58 @@ impl Signal {
     }
 
     fn primary(source: Option<Tool>, input: &[u8]) -> Option<Self> {
+        Self::primary_callback(source, input, None).ok()
+    }
+
+    fn primary_callback(
+        source: Option<Tool>,
+        input: &[u8],
+        legacy: Option<&str>,
+    ) -> Result<Self, Outcome> {
         if input.len() > MAX_BYTES {
-            return None;
+            return Err(Outcome::TooLarge);
         }
         let raw: Payload =
-            serde_json::from_slice(input.strip_prefix(b"\xef\xbb\xbf").unwrap_or(input)).ok()?;
-        let kind = match raw.hook_event_name {
-            Kind::PreToolUse
+            serde_json::from_slice(input.strip_prefix(b"\xef\xbb\xbf").unwrap_or(input))
+                .map_err(|_| Outcome::Invalid)?;
+        let native = if let Some(callback) = legacy {
+            let definitions = match source {
+                Some(Tool::Codex) => super::hook_compat::CALLBACKS,
+                Some(Tool::Claude) => super::hook_compat::CLAUDE,
+                _ => return Err(Outcome::Invalid),
+            };
+            let expected = definitions
+                .iter()
+                .filter(|&&(_, _, name)| name == callback)
+                .filter_map(|&(event, _, _)| {
+                    serde_json::from_value::<Kind>(serde_json::Value::from(event)).ok()
+                })
+                .find(|expected| raw.hook_event_name.is_none_or(|actual| actual == *expected))
+                .ok_or(Outcome::Invalid)?;
+            if matches!(callback, "AgentToolStart" | "AgentToolStop")
+                && !matches!(raw.tool_name.as_deref(), Some("Agent" | "Task"))
+            {
+                return Err(Outcome::Invalid);
+            }
+            expected
+        } else {
+            raw.hook_event_name.ok_or(Outcome::Invalid)?
+        };
+        let agent_tool = source == Some(Tool::Claude)
+            && matches!(raw.tool_name.as_deref(), Some("Agent" | "Task"))
+            && matches!(native, Kind::PreToolUse | Kind::PostToolUse)
+            && (matches!(legacy, Some("AgentToolStart" | "AgentToolStop"))
+                || (legacy.is_none() && raw.tool_use_id.is_some()));
+        let kind = match native {
+            Kind::PreToolUse if agent_tool => Kind::SubagentStart,
+            Kind::PostToolUse if agent_tool => Kind::SubagentStop,
+            Kind::PreToolUse | Kind::Notification
                 if matches!(
                     raw.tool_name.as_deref(),
                     Some("request_user_input" | "request_user_input_async" | "AskUserQuestion")
                 ) =>
             {
-                Kind::PermissionRequest
+                Kind::Question
             }
             Kind::UserPromptSubmit
                 if raw
@@ -113,33 +166,43 @@ impl Signal {
                     .as_deref()
                     .is_some_and(|p| local_command(source, p)) =>
             {
-                return None;
+                return Err(Outcome::Filtered);
             }
             k => k,
         };
-        if kind == Kind::PermissionRequest
-            && source == Some(Tool::Codex)
+        if legacy == Some("Notification") && !matches!(kind, Kind::Question | Kind::Notification) {
+            return Err(Outcome::Filtered);
+        }
+        if matches!(
+            kind,
+            Kind::PermissionRequest | Kind::Question | Kind::Notification
+        ) && source == Some(Tool::Codex)
             && matches!(
                 raw.permission_mode.as_deref(),
                 Some("dontAsk" | "bypassPermissions")
             )
         {
-            return None;
+            return Err(Outcome::Filtered);
         }
         let signal = Self {
+            goal: None,
             source,
             kind,
             sent: SystemTime::now()
                 .duration_since(SystemTime::UNIX_EPOCH)
-                .ok()?
+                .map_err(|_| Outcome::Invalid)?
                 .as_micros()
                 .try_into()
-                .ok()?,
+                .map_err(|_| Outcome::Invalid)?,
             parent: raw.session_id,
-            agent: raw.agent_id,
+            agent: if agent_tool {
+                raw.tool_use_id.or(raw.agent_id)
+            } else {
+                raw.agent_id
+            },
             role: raw.agent_type.filter(|s| safe_role(s)),
         };
-        signal.valid().then_some(signal)
+        signal.valid().then_some(signal).ok_or(Outcome::Invalid)
     }
 }
 
@@ -168,6 +231,7 @@ fn local_command(source: Option<Tool>, prompt: &str) -> bool {
 
 #[derive(Default)]
 struct Task {
+    seen_goals: Vec<(goal::Goal, u64)>,
     sent: u64,
     children: std::collections::HashSet<String>,
     parent: Option<String>,
@@ -204,7 +268,12 @@ impl Task {
             }
             return None;
         }
-        if event.kind == Kind::PreToolUse && self.phase == Some(Kind::PermissionRequest) {
+        if event.kind == Kind::PreToolUse
+            && matches!(
+                self.phase,
+                Some(Kind::PermissionRequest | Kind::Question | Kind::Notification)
+            )
+        {
             return None;
         }
         if matches!(
@@ -213,6 +282,13 @@ impl Task {
         ) && matches!(event.kind, Kind::PostToolUse | Kind::PreToolUse)
         {
             return None;
+        }
+        if event.kind == Kind::UserPromptSubmit {
+            self.seen_goals.clear();
+        } else if event.kind == Kind::Stop
+            && let Some(goal) = event.goal.as_ref()
+        {
+            return self.goal_stop(goal, event.sent);
         }
         // A user may install just Stop or just approvals; the next turn then has
         // no intermediate running event. Suppress duplicates only within a burst.
@@ -227,6 +303,8 @@ impl Task {
             Kind::SessionStart => Some(Event::SessionStart),
             Kind::UserPromptSubmit => Some(Event::Running),
             Kind::PermissionRequest => Some(Event::Waiting),
+            Kind::Question => Some(Event::Question),
+            Kind::Notification => Some(Event::Reminder),
             Kind::Stop | Kind::StopFailure | Kind::Interrupt => {
                 self.children.clear();
                 Some(match event.kind {
@@ -241,6 +319,7 @@ impl Task {
 }
 
 pub(crate) struct Bridge {
+    pub(crate) goals: Option<GoalStore>,
     pub(crate) native_transcript: bool,
     dir: tempfile::TempDir,
     task: Task,
@@ -271,6 +350,7 @@ fn open_regular(path: &Path) -> std::io::Result<fs::File> {
 impl Bridge {
     pub(crate) fn new() -> std::io::Result<Self> {
         channel(PREFIX).map(|dir| Self {
+            goals: None,
             dir,
             task: Task::default(),
             native_transcript: false,
@@ -294,7 +374,7 @@ impl Bridge {
         for entry in files.take(64).flatten() {
             let path = entry.path();
             if path.extension().is_none_or(|ext| ext != "event")
-                || !crate::extensions::local_drive_metadata(&path)
+                || !crate::local_fs::local_drive_metadata(&path)
                     .is_some_and(|m| m.is_file() && m.len() < 512)
             {
                 continue;
@@ -316,9 +396,24 @@ impl Bridge {
 fn inbox(key: &str) -> Option<PathBuf> {
     scoped_inbox(key, PREFIX)
 }
+fn valid_channel(key: &str, prefix: &str) -> bool {
+    key.strip_prefix(prefix).is_some_and(|suffix| {
+        suffix.len() == 24 && suffix.bytes().all(|b| b.is_ascii_alphanumeric())
+    })
+}
+
+fn managed_inbox(key: &str, tool: Option<Tool>) -> Option<PathBuf> {
+    let path = inbox(key);
+    if path.is_none()
+        && valid_channel(key, PREFIX)
+        && let Some(tool) = tool
+    {
+        diagnostic::record(tool, None, Outcome::Expired);
+    }
+    path
+}
 fn scoped_inbox(key: &str, prefix: &str) -> Option<PathBuf> {
-    let suffix = key.strip_prefix(prefix)?;
-    if suffix.len() != 24 || !suffix.bytes().all(|b| b.is_ascii_alphanumeric()) {
+    if !valid_channel(key, prefix) {
         return None;
     }
     #[cfg(target_os = "macos")]
@@ -329,18 +424,18 @@ fn scoped_inbox(key: &str, prefix: &str) -> Option<PathBuf> {
     #[cfg(not(target_os = "macos"))]
     {
         let path = std::env::temp_dir().join(key);
-        crate::extensions::local_drive_metadata(&path)
+        crate::local_fs::local_drive_metadata(&path)
             .filter(|m| m.is_dir())
             .map(|_| path)
     }
 }
 
-fn send(path: &Path, event: Signal) -> std::io::Result<()> {
+fn send(path: &Path, event: &Signal) -> std::io::Result<()> {
     if fs::read_dir(path)?.take(128).count() >= 128 {
-        return Ok(());
+        return Err(std::io::ErrorKind::WouldBlock.into());
     }
     let mut output = tempfile::NamedTempFile::new_in(path)?;
-    serde_json::to_writer(&mut output, &event)?;
+    serde_json::to_writer(&mut output, event)?;
     output.flush()?;
     let final_path = output.path().with_extension("event");
     output.persist_noclobber(final_path)?;
@@ -348,22 +443,54 @@ fn send(path: &Path, event: Signal) -> std::io::Result<()> {
 }
 
 // 已失效、禁用或伪造的托管通道不可降级为外部事件。
-pub(crate) fn handle() {
+pub(crate) fn handle(original: bool) {
     let args: Vec<_> = std::env::args_os().skip(2).collect();
-    let adapter = args.first().and_then(|s| s.to_str());
-    let event = args.get(1).and_then(|s| s.to_str());
-    if adapter == Some("agy") {
-        let response = if event == Some("Stop") {
-            r#"{"decision":"stop"}"#
-        } else if event == Some("PreToolUse") {
-            r#"{"decision":"ask"}"#
-        } else {
-            "{}"
+    let (adapter, event, legacy) = if original {
+        let [source_flag, source, event_flag, name, extra @ ..] = args.as_slice() else {
+            return;
         };
-        let _ = writeln!(std::io::stdout(), "{response}");
+        if source_flag != "--source" || event_flag != "--event" {
+            return;
+        }
+        let Some(callback) = name.to_str() else {
+            return;
+        };
+        match source.to_str() {
+            Some("codex" | "claude") if extra.is_empty() => (source.to_str(), None, Some(callback)),
+            Some("grok") if extra.is_empty() => (Some("grok"), Some(callback), None),
+            Some("kimi") if matches!(extra,[owner,value] if owner=="--owner" && value=="cli-manager-local") =>
+            {
+                let native = if callback == "UserPromptSubmit" {
+                    "TurnStarted"
+                } else {
+                    callback
+                };
+                (Some("kimi"), Some(native), None)
+            }
+            Some("antigravity") => return antigravity::handle(callback, extra),
+            _ => return,
+        }
+    } else {
+        (
+            args.first().and_then(|s| s.to_str()),
+            args.get(1).and_then(|s| s.to_str()),
+            None,
+        )
+    };
+    if adapter == Some("agy") {
+        return antigravity::handle(event.unwrap_or_default(), args.get(2..).unwrap_or_default());
     }
+    let tool = match (adapter, event) {
+        (Some("claude"), _) => Some(Tool::Claude),
+        (Some("codex"), None) => Some(Tool::Codex),
+        (Some("kimi"), Some(_)) => Some(Tool::Kimi),
+        (Some("pi"), Some(_)) => Some(Tool::Pi),
+        (Some("grok"), Some(_)) => Some(Tool::Grok),
+        (None, None) if args.is_empty() => None,
+        _ => return,
+    };
     let path = match std::env::var(KEY) {
-        Ok(key) => inbox(&key),
+        Ok(key) => managed_inbox(&key, tool),
         Err(std::env::VarError::NotPresent) => crate::model::data_dir()
             .ok()
             .and_then(|d| external::destination(&d, adapter?)),
@@ -372,35 +499,46 @@ pub(crate) fn handle() {
     let Some(path) = path else {
         return;
     };
-    let mut data = Vec::new();
-    if std::io::stdin()
-        .take((MAX_BYTES + 1) as u64)
-        .read_to_end(&mut data)
-        .is_ok()
-        && let Some(signal) = match (adapter, event) {
-            (Some(source), Some(name)) => adapt(source, name, &data),
-            (Some("claude"), None) => Signal::primary(Some(Tool::Claude), &data),
-            (Some("codex"), None) => Signal::primary(Some(Tool::Codex), &data),
-            (None, None) => Signal::decode(&data),
-            _ => None,
+    let data = read_input(MAX_BYTES);
+    // Older untagged callbacks cannot be attributed to a specific CLI.
+    let Some(tool) = tool else {
+        if let Ok(data) = data
+            && let Some(signal) = Signal::decode(&data)
+        {
+            let _ = send(&path, &signal);
         }
-    {
-        let _ = send(&path, signal);
-    }
+        return;
+    };
+    let result = data.and_then(|data| match tool {
+        Tool::Claude | Tool::Codex => Signal::primary_callback(Some(tool), &data, legacy.or(event)),
+        _ => adapt(tool, event.ok_or(Outcome::Invalid)?, &data),
+    });
+    diagnostic::dispatch(tool, &path, result);
 }
 
-fn adapt(source: &str, name: &str, bytes: &[u8]) -> Option<Signal> {
-    if bytes.len() > MAX_BYTES {
-        return None;
+fn read_input(limit: usize) -> Result<Vec<u8>, Outcome> {
+    let mut data = Vec::new();
+    std::io::stdin()
+        .take((limit + 1) as u64)
+        .read_to_end(&mut data)
+        .map_err(|_| Outcome::Input)?;
+    if data.len() > limit {
+        return Err(Outcome::TooLarge);
     }
-    let input: serde_json::Value = serde_json::from_slice(bytes).ok()?;
-    let tool = crate::settings::native::EXTRA
-        .into_iter()
-        .find(|tool| tool.command() == source)?;
+    Ok(data)
+}
+
+fn adapt(tool: Tool, name: &str, bytes: &[u8]) -> Result<Signal, Outcome> {
+    if tool == Tool::Agy {
+        return antigravity::observe(name, bytes);
+    }
+    if bytes.len() > MAX_BYTES {
+        return Err(Outcome::TooLarge);
+    }
+    let input: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| Outcome::Invalid)?;
+    let source = tool.command();
     let kind = match (source, name) {
-        ("agy", "PreInvocation")
-        | ("kimi", "TurnStarted")
-        | ("grok" | "pi", "UserPromptSubmit") => Kind::UserPromptSubmit,
+        ("kimi", "TurnStarted") | ("grok" | "pi", "UserPromptSubmit") => Kind::UserPromptSubmit,
         ("kimi", "PermissionResult") | ("grok", "PostToolUse" | "ToolStop") => Kind::PostToolUse,
         ("grok", "ToolStart") => Kind::PreToolUse,
         ("grok" | "kimi", "PermissionRequest") => Kind::PermissionRequest,
@@ -409,34 +547,8 @@ fn adapt(source: &str, name: &str, bytes: &[u8]) -> Option<Signal> {
         ("kimi" | "pi" | "grok", "StopFailure") => Kind::StopFailure,
         ("kimi" | "pi", "Interrupt") => Kind::Interrupt,
         (_, "SessionStart") => Kind::SessionStart,
-        ("agy", "Stop") => {
-            if input["fullyIdle"] != true {
-                return None;
-            }
-            if input["error"]
-                .as_str()
-                .is_some_and(|e| !e.trim().is_empty())
-            {
-                Kind::StopFailure
-            } else {
-                match input["terminationReason"].as_str()? {
-                    "NO_TOOL_CALL" | "TERMINAL_STEP_TYPE" | "INJECTED_RESPONSE" | "model_stop" => {
-                        Kind::Stop
-                    }
-                    "USER_CANCELED" => Kind::Interrupt,
-                    "ERROR"
-                    | "MAX_INVOCATIONS"
-                    | "MAX_FORCED_INVOCATIONS"
-                    | "MAX_TOKEN_BUDGET_EXCEEDED"
-                    | "TERMINAL_CUSTOM_HOOK"
-                    | "error"
-                    | "max_steps_exceeded" => Kind::StopFailure,
-                    _ => return None,
-                }
-            }
-        }
         (_, "Stop") => Kind::Stop,
-        _ => return None,
+        _ => return Err(Outcome::Invalid),
     };
     let field = |keys: &[&str]| keys.iter().find_map(|k| input[*k].as_str());
     let native = match (source, name) {
@@ -445,38 +557,15 @@ fn adapt(source: &str, name: &str, bytes: &[u8]) -> Option<Signal> {
         _ => name,
     };
     if field(&["hookEventName", "hook_event_name"]).is_some_and(|e| e != name && e != native) {
-        return None;
+        return Err(Outcome::Invalid);
     }
     if tool == Tool::Grok
         && kind == Kind::PermissionRequest
         && field(&["permissionMode", "permission_mode"]) == Some("bypassPermissions")
     {
-        return None;
+        return Err(Outcome::Filtered);
     }
-    let id = if tool == Tool::Agy {
-        field(&["conversationId"])
-    } else {
-        field(&["sessionId", "session_id"])
-    }?;
-    if tool == Tool::Agy {
-        if !crate::session_history::valid_id(id) {
-            return None;
-        }
-        if let Some(path) = field(&["transcriptPath"]).filter(|s| !s.trim().is_empty()) {
-            let path = path.replace('\\', "/").to_ascii_lowercase();
-            let parent = path
-                .strip_suffix("transcript.jsonl")
-                .or_else(|| path.strip_suffix("transcript_full.jsonl"))?;
-            if parent.split('/').any(|s| s == "..")
-                || !parent.ends_with(&format!(
-                    "/antigravity-cli/brain/{}/.system_generated/logs/",
-                    id.to_ascii_lowercase()
-                ))
-            {
-                return None;
-            }
-        }
-    }
+    let id = field(&["sessionId", "session_id"]).ok_or(Outcome::Invalid)?;
     let agent = if matches!(kind, Kind::SubagentStart | Kind::SubagentStop) {
         Some(
             field(&[
@@ -486,30 +575,28 @@ fn adapt(source: &str, name: &str, bytes: &[u8]) -> Option<Signal> {
                 "subagentId",
                 "tool_use_id",
                 "toolUseId",
-            ])?
+            ])
+            .ok_or(Outcome::Invalid)?
             .to_owned(),
         )
     } else {
         None
     };
     let signal = Signal {
+        goal: None,
         source: Some(tool),
         kind,
         sent: SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
-            .ok()?
+            .map_err(|_| Outcome::Invalid)?
             .as_micros()
             .try_into()
-            .ok()?,
-        parent: if tool == Tool::Agy {
-            id.to_ascii_lowercase()
-        } else {
-            id.to_owned()
-        },
+            .map_err(|_| Outcome::Invalid)?,
+        parent: id.to_owned(),
         agent,
         role: None,
     };
-    signal.valid().then_some(signal)
+    signal.valid().then_some(signal).ok_or(Outcome::Invalid)
 }
 
 impl Workspace {
@@ -664,17 +751,34 @@ impl Workspace {
         let fallback = super::hooks::modules(tool).map(|module| (module, status));
         let items = report.map_or(&fallback, |r| &r.items);
         let mut body = col().gap(px(12.)).flex_none();
-        let renamed = report.is_some_and(|r| r.renamed);
-        if renamed {
+        let duplicates = report.is_some_and(|r| r.duplicates);
+        if duplicates {
             body = body.child(text(
                 self.t(
-                    "检测到同目录旧版 fardock.exe 的 Hook。确认修复后将改用 cli-manager.exe。",
-                    "Hooks still point to fardock.exe in this folder. Confirm repair to use cli-manager.exe.",
+                    "config.toml 中有重复审核记录。请先修复，再管理事件。",
+                    "Duplicate reviews in config.toml. Repair them before managing events.",
                 ),
                 12.,
                 p.accent,
             ));
         }
+        let renamed = report.is_some_and(|r| r.renamed);
+        if renamed {
+            body = body.child(text(
+                self.t(
+                    "检测到旧版 Hook 或失效路径。请确认当前安装位置再修复，修复后需在 CLI 中核对授权。",
+                    "Legacy hooks or outdated paths detected. Check this installation before repairing, then review trust in the CLI.",
+                ),
+                12.,
+                p.accent,
+            ));
+        }
+        body = body.child(diagnostic::status(
+            self,
+            p,
+            tool,
+            self.agents.primary_callbacks[i].as_ref(),
+        ));
         if codex {
             let scope = report
                 .and_then(|r| r.scope.as_ref())
@@ -691,7 +795,7 @@ impl Workspace {
                     .tooltip(p.tip(label)),
             );
             if let Some(report) = report {
-                if report.managed && !renamed {
+                if report.managed && !renamed && !duplicates {
                     let trust = if report.trusted {
                         self.t("已信任", "Trusted")
                     } else {
@@ -747,7 +851,9 @@ impl Workspace {
             body = body.child(text(error, 12., p.red));
         }
         body = body
-            .child(self.hook_grid(tool, items, p, cx))
+            .when(!duplicates, |body| {
+                body.child(self.hook_grid(tool, items, p, cx))
+            })
             .child(
                 col()
                     .gap(px(5.))
@@ -846,7 +952,7 @@ impl Workspace {
                 .child(text(self.t("点击事件卡片可单独安装或移除；仅管理本程序命令。配置目录不会修改 CLI Home 或历史来源，清空恢复自动选择。","Click a card to install/remove just that module. Other apps’ commands are kept. The folder does not change CLI Home or history. Clear it to reset."),12.,p.sub)));
         }
         let install = ready && !matches!(status, S::Installed | S::Pending);
-        let remove = ready && report.is_some_and(|r| r.managed);
+        let remove = ready && !duplicates && report.is_some_and(|r| r.managed);
         card.child(
             body.child(
                 row()
@@ -855,7 +961,9 @@ impl Workspace {
                         p.primary(("primary-hook-install", i))
                             .h(px(32.))
                             .text_size(px(13.))
-                            .child(if renamed {
+                            .child(if duplicates {
+                                self.t("修复重复审核记录", "Repair duplicate reviews")
+                            } else if renamed {
                                 self.t("修复旧版 Hook", "Repair legacy hooks")
                             } else {
                                 self.t("安装 / 补全", "Install / repair")
@@ -898,7 +1006,7 @@ impl Workspace {
         use crate::settings::Event;
         let (_, bridge) = self.agents.channels.get(&id)?;
         match bridge.task.phase? {
-            Kind::PermissionRequest => Some(Event::Waiting),
+            Kind::Question | Kind::Notification | Kind::PermissionRequest => Some(Event::Waiting),
             Kind::UserPromptSubmit | Kind::PostToolUse | Kind::PreToolUse => Some(Event::Running),
             Kind::Stop => Some(Event::Finished),
             Kind::StopFailure => Some(Event::Failure),
@@ -958,7 +1066,7 @@ impl Workspace {
                 .as_ref()
                 .is_none_or(|p| p == &event.parent);
         if let Some(notice) = notice {
-            self.hook_event(tool, notice, cx);
+            self.receive_notice(tool, notice, Some(tab), cx);
         }
         if !transcript
             || !matches!(tool, Tool::Claude | Tool::Codex)
@@ -1004,6 +1112,11 @@ impl Workspace {
         }
         if let Some(id) = event.agent {
             pane.signal(&id, stop);
+            pane.schedule_close(
+                Instant::now(),
+                self.prefs.appearance.notifications.close_delay(),
+            );
+            pane.arm_close_timer(tab, cx);
             if let Some(role) = event.role
                 && pane.roles.len() < 128
             {
@@ -1017,17 +1130,25 @@ impl Workspace {
         &mut self,
         tab: u64,
         tool: Tool,
-        bridge: Bridge,
+        mut bridge: Bridge,
         cx: &mut Context<Self>,
     ) {
+        let goals = bridge.goals.take().map(std::sync::Arc::new);
         let path = bridge.dir.path().to_owned();
         self.agents.channels.insert(tab, (tool, bridge));
         cx.spawn(async move |view, cx| {
             loop {
                 let inbox = path.clone();
+                let goals = goals.clone();
                 let events = cx
                     .background_executor()
-                    .spawn(async move { Bridge::drain(&inbox) })
+                    .spawn(async move {
+                        let mut events = Bridge::drain(&inbox);
+                        if let Some(store) = goals {
+                            store.enrich(&mut events);
+                        }
+                        events
+                    })
                     .await;
                 let alive = view.update(cx, |ui, cx| {
                     if !ui.agents.channels.contains_key(&tab)
@@ -1068,7 +1189,7 @@ mod tests {
         let data = br#"{"session_id":"018f0012-aaaa-4000-8181-0123456789ab","hook_event_name":"SubagentStart","agent_id":"test-123","agent_type":"Explore","transcript_path":"D:\\secret","prompt":"private"}"#;
         let signal = Signal::decode(data).unwrap();
         assert!(!serde_json::to_string(&signal)?.contains("private"));
-        send(&path, signal)?;
+        send(&path, &signal)?;
         assert!(Bridge::drain(second.dir.path()).is_empty());
         let events = Bridge::drain(first.dir.path());
         assert_eq!(events.len(), 1);
@@ -1112,13 +1233,54 @@ mod tests {
         ));
     }
     #[test]
+    fn claude_agent_tool_fallback_pairs_only_matching_callbacks() {
+        let parse = |name: &str, tool: &str, callback: Option<&str>| {
+            let input = serde_json::json!({"hook_event_name":name,"session_id":"018f0012-aaaa-4000-8181-0123456789ab","tool_name":tool,"tool_use_id":"tool-01","tool_input":{"prompt":"private"}});
+            Signal::primary_callback(Some(Tool::Claude), input.to_string().as_bytes(), callback)
+        };
+        for (name, callback, kind) in [
+            ("PreToolUse", "AgentToolStart", Kind::SubagentStart),
+            ("PostToolUse", "AgentToolStop", Kind::SubagentStop),
+        ] {
+            for tool in ["Task", "Agent"] {
+                for arg in [None, Some(callback)] {
+                    let event = parse(name, tool, arg).unwrap();
+                    assert_eq!(event.kind, kind);
+                    assert_eq!(event.agent.as_deref(), Some("tool-01"));
+                    assert!(!serde_json::to_string(&event).unwrap().contains("private"));
+                }
+            }
+            assert!(parse(name, "Read", Some(callback)).is_err());
+        }
+        assert_eq!(
+            parse("PreToolUse", "Agent", Some("ToolStart"))
+                .unwrap()
+                .kind,
+            Kind::PreToolUse
+        );
+        assert!(parse("PostToolUse", "Task", Some("AgentToolStart")).is_err());
+        assert_eq!(
+            parse("PreToolUse", "AskUserQuestion", Some("Notification"))
+                .unwrap()
+                .kind,
+            Kind::Question
+        );
+        assert_eq!(
+            parse("Notification", "", Some("Notification"))
+                .unwrap()
+                .kind,
+            Kind::Notification
+        );
+    }
+
+    #[test]
     fn adapter_events_do_not_forward_content() {
         let id = "018f0012-aaaa-4000-8181-0123456789ab";
         for (source, start, key) in [
-            ("pi", "UserPromptSubmit", "sessionId"),
-            ("kimi", "TurnStarted", "session_id"),
-            ("grok", "UserPromptSubmit", "session_id"),
-            ("agy", "PreInvocation", "conversationId"),
+            (Tool::Pi, "UserPromptSubmit", "sessionId"),
+            (Tool::Kimi, "TurnStarted", "session_id"),
+            (Tool::Grok, "UserPromptSubmit", "session_id"),
+            (Tool::Agy, "PreInvocation", "conversationId"),
         ] {
             let data = serde_json::to_vec(&serde_json::json!({(key):id,"prompt":"do-not-forward","fullyIdle":true,"terminationReason":"NO_TOOL_CALL"}))
                 .unwrap();
@@ -1134,7 +1296,7 @@ mod tests {
                 task.transition(&adapt(source, "Stop", &data).unwrap()),
                 Some(crate::settings::Event::Finished)
             ));
-            assert!(adapt(source, "PreToolUse", &data).is_none());
+            assert!(adapt(source, "PreToolUse", &data).is_err());
         }
     }
 
@@ -1159,9 +1321,25 @@ mod tests {
                     .unwrap()
                     .contains("exported")
             );
-            assert!(matches!(task.transition(&question), Some(Event::Waiting)));
+            assert!(matches!(task.transition(&question), Some(Event::Question)));
             assert!(task.transition(&question).is_none());
             task.transition(&read(Tool::Codex, "PostToolUse", name, "", "").unwrap());
+        }
+        for (name, kind) in [
+            ("AskUserQuestion", Kind::Question),
+            ("", Kind::Notification),
+        ] {
+            let notice = read(Tool::Claude, "Notification", name, "", "").unwrap();
+            assert_eq!(notice.kind, kind);
+            assert!(matches!(
+                task.transition(&notice),
+                Some(Event::Question | Event::Reminder)
+            ));
+            assert!(
+                task.transition(&read(Tool::Claude, "PreToolUse", "edit", "", "").unwrap())
+                    .is_none()
+            );
+            assert_eq!(task.phase, Some(kind));
         }
         assert!(matches!(
             task.transition(&read(Tool::Claude, "StopFailure", "", "", "").unwrap()),
@@ -1185,22 +1363,30 @@ mod tests {
             "PermissionResult",
             "SubagentStart",
         ] {
-            task.transition(&adapt("kimi", name, kimi).unwrap());
+            task.transition(&adapt(Tool::Kimi, name, kimi).unwrap());
         }
         assert_eq!(task.children.len(), 1);
         assert!(matches!(
-            task.transition(&adapt("kimi", "StopFailure", kimi).unwrap()),
+            task.transition(&adapt(Tool::Kimi, "StopFailure", kimi).unwrap()),
             Some(Event::Failure)
         ));
         assert!(task.children.is_empty());
         let grok = br#"{"sessionId":"001","hookEventName":"PreToolUse"}"#;
+        assert!(matches!(
+            adapt(
+                Tool::Grok,
+                "PermissionRequest",
+                br#"{"sessionId":"001","permissionMode":"bypassPermissions"}"#
+            ),
+            Err(Outcome::Filtered)
+        ));
         assert_eq!(
-            adapt("grok", "PermissionRequest", grok).unwrap().kind,
+            adapt(Tool::Grok, "PermissionRequest", grok).unwrap().kind,
             Kind::PermissionRequest
         );
-        assert!(adapt("grok", "Stop", grok).is_none());
+        assert!(adapt(Tool::Grok, "Stop", grok).is_err());
         let mut agy = serde_json::json!({"conversationId":"018f0012-aaaa-4000-8181-0123456789ab","fullyIdle":true});
-        assert!(adapt("agy", "Stop", agy.to_string().as_bytes()).is_none());
+        assert!(adapt(Tool::Agy, "Stop", agy.to_string().as_bytes()).is_err());
         for (reason, expected) in [
             ("ERROR", Kind::StopFailure),
             ("USER_CANCELED", Kind::Interrupt),
@@ -1208,21 +1394,21 @@ mod tests {
         ] {
             agy["terminationReason"] = reason.into();
             assert_eq!(
-                adapt("agy", "Stop", agy.to_string().as_bytes())
+                adapt(Tool::Agy, "Stop", agy.to_string().as_bytes())
                     .unwrap()
                     .kind,
                 expected
             );
         }
         agy["transcriptPath"] = "/another/project/transcript.jsonl".into();
-        assert!(adapt("agy", "Stop", agy.to_string().as_bytes()).is_none());
+        assert!(adapt(Tool::Agy, "Stop", agy.to_string().as_bytes()).is_err());
     }
 
     #[test]
     fn installing_only_stop_still_receives_later_turns() {
         let mut task = Task::default();
         let mut e = adapt(
-            "kimi",
+            Tool::Kimi,
             "Stop",
             br#"{"session_id":"01KIMISESSIONID0000000001"}"#,
         )
