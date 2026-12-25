@@ -272,31 +272,12 @@ impl Ticket {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Frame {
-    action: String,
-    request: Ticket,
-}
-
-fn dispatch(input: impl Read, resolve: impl FnOnce() -> Result<(PathBuf, PathBuf)>) -> Result<()> {
-    let mut data = Vec::new();
-    input.take(1025).read_to_end(&mut data)?;
-    ensure!(data.len() <= 1024, "Invalid service request");
-    let Frame { action, request } =
-        serde_json::from_slice(&data).context("Invalid component ticket")?;
-    let (root, path) = resolve()?;
-    request.execute(&action, root, path)
-}
-
-pub(crate) fn run_service() -> Result<()> {
-    let result = dispatch(std::io::stdin().lock(), paths);
-    let error = result.err().map(|e| crate::clean(&e.to_string(), 400));
-    serde_json::to_writer(
-        std::io::stdout().lock(),
-        &serde_json::json!({"error":error}),
-    )?;
-    Ok(())
+pub(crate) fn run_service() -> Result<bool> {
+    Ok(crate::sdk::component::serve::<Ticket>(|frame| {
+        paths()
+            .and_then(|(root, path)| frame.request.execute(&frame.action, root, path))
+            .map_err(|e| crate::clean(&e.to_string(), 400))
+    })?)
 }
 
 #[cfg(test)]

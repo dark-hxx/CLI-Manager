@@ -110,6 +110,7 @@ python -B plugin-sdk/plugin.py pack demo-console --output local-test
 - 从 1.5.7 起，`workspace.selection.v1`、`workspace.projects.v1` 和 `ui.panel.inline.v1` 同列为必需能力时，`workspace.all` 仅交付用户在宿主勾选的子集。`live.boundProjects` 为已绑定的项目 ID（最多 8192 个），仅作显示提示，不预选也不授权；`live.profileNames` 按 codex / claude 给出 Core 已有的配置名，不传密钥。旧插件未声明时，`workspace.all` 仍要求确认全部范围。
 - `runtime.component.v2`（Windows，开发版）：与 `ui.panel.v1`、`host.services.v1` 一起列入 `requires`。`component.start`、`component.restart`、`component.listen`、`component.stop` 都须使用显式确认按钮，宿主只在本次授权后附带 `component:true`。停止由普通插件直接完成，不能申请独立进程。旧版 v1 声明仍可识别，但宿主不再执行 `Manage` / `Recover`。
 - 启动、重启及监听切换可返回 `Reply::Component(request)`。宿主重新核验插件包，仅以固定参数 `--clim-component-v2` 调用该包自身的 EXE，在插件存储目录运行。标准输入为 `{"action":"component.restart","request":{...}}`，操作由宿主绑定，插件自定义对象只传必要的非敏感状态，不能传密钥。标准输出只能写 `{"error":null}` 或 `{"error":"简短错误"}`（单行错误 ≤512 字节），进程须正常退出。两帧各 ≤1024 字节，最多 155 秒；宿主将结果经 `componentResult` 回调面板，不递归授权。旧宿主不支持 v2。
+- Rust 插件在终端 / 面板分派前调用 `component::serve::<Ticket>(|frame| …)`；返回 true 时直接退出。Ticket 用 `deny_unknown_fields` 限定字段；SDK 检查动作、长度、标准输入输出和错误格式。插件仍须核对实例、票据与真实状态。SDK 只分派与上次动作请求匹配的一次 `componentResult`、`releaseFile` 或 `profileResult`；迟到的回执返回 Stale operation，不再次执行。
 - **只授权可信原生插件**：独立入口以当前用户身份运行，不随面板 Job 回收，可留下后台服务。不能指定另一可执行程序、命令行或环境；不提供代理凭据或 CLI 密钥。若桌面所在 Job 不允许独立启动，在停服前拒绝。插件负责实例识别、停服影响、监听、版本与脚本校验、就绪复核、回退和清理；退出面板与停止服务必须区分。
 
 - `component.package.v1`（Windows，开发版）必须与 `host.services.v1`、`ui.panel.v1` 一并声明在 `requires`。与 `runtime.component.v2` 的启停权限独立。1.5.5 以来由宿主安装的旧入口已停用，旧插件须升级，宿主不会回退到内置安装脚本。

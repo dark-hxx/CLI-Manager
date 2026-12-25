@@ -3,6 +3,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Read, Write};
 
+pub mod component;
 pub mod terminal;
 
 /// Aggregate agent state only. No terminal text, project identifiers or credentials.
@@ -483,6 +484,7 @@ fn run_plugin(
 ) -> io::Result<()> {
     let identity = json!({"apiVersion":1,"id":id,"version":version});
     let mut initialized = false;
+    let mut pending = None;
     let mut frame = Vec::new();
     loop {
         frame.clear();
@@ -501,110 +503,114 @@ fn run_plugin(
         if request.jsonrpc != "2.0" {
             return Err(invalid());
         }
-        let result = match request.method.as_str() {
-            "initialize" if !initialized && request.params == identity => {
-                initialized = true;
-                identity.clone()
+        let method = request.method.as_str();
+        let stale = initialized
+            && matches!(method, "releaseFile" | "componentResult" | "profileResult")
+            && pending != Some(method);
+        let result = if stale {
+            json!("Stale operation")
+        } else {
+            if matches!(
+                method,
+                "releaseFile"
+                    | "componentResult"
+                    | "profileResult"
+                    | "executeCommand"
+                    | "panelAction"
+            ) {
+                pending = None;
             }
-            "ping" if initialized && request.params == json!({}) => json!("pong"),
-            "hostContext" if initialized => {
-                let payload: HostContext = serde_json::from_value(request.params)?;
-                if payload.api_version != 1 {
-                    return Err(invalid());
+            match method {
+                "initialize" if !initialized && request.params == identity => {
+                    initialized = true;
+                    identity.clone()
                 }
-                plugin.context(payload)?;
-                Value::Null
-            }
-            "agentEvents" if initialized => {
-                let batch: AgentEvents = serde_json::from_value(request.params)?;
-                if batch.events.is_empty() || batch.events.len() > 32 {
-                    return Err(invalid());
-                }
-                plugin.events(batch)?;
-                Value::Null
-            }
-            "agentActivity" if initialized => {
-                let params: ActivityParams = serde_json::from_value(request.params)?;
-                plugin.activity(params.state)?;
-                Value::Null
-            }
-            "executeCommand" if initialized => {
-                let cmd: Command = serde_json::from_value(request.params)?;
-                match cmd.binding {
-                    Some(key) => plugin.bound_command(&cmd.command, &cmd.settings, key)?,
-                    None => plugin.command(&cmd.command, &cmd.settings)?,
-                }
-                .wire()?
-            }
-            "panelAction" if initialized => {
-                let input: PanelInput = serde_json::from_value(request.params)?;
-                if !(1..=64).contains(&input.action.len())
-                    || !input
-                        .action
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-                    || input
-                        .text
-                        .as_ref()
-                        .is_some_and(|v| v.len() > 4096 || v.chars().any(char::is_control))
-                {
-                    return Err(invalid());
-                }
-                if let Some(projects) = input.exchange {
-                    plugin.exchange(projects)?;
-                }
-                if matches!(
-                    input.action.as_str(),
-                    "component.start"
-                        | "component.stop"
-                        | "component.restart"
-                        | "component.listen"
-                        | "component.check"
-                        | "component.install"
-                        | "component.update"
-                        | "component.uninstall"
-                ) && input.component != Some(true)
-                {
-                    return Err(invalid());
-                }
-                if input.component.is_some()
-                    && (input.component != Some(true) || !input.action.starts_with("component."))
-                {
-                    return Err(invalid());
-                }
-                plugin
-                    .panel_action(&input.action, input.text, input.binding)?
-                    .wire()?
-            }
-            "profileResult" if initialized => plugin
-                .profile_result(serde_json::from_value(request.params)?)?
-                .wire()?,
-            "releaseFile" if initialized => {
-                let file = match (
-                    request.params["path"].as_str(),
-                    request.params["error"].as_str(),
-                ) {
-                    (Some(path), None) if std::path::Path::new(path).is_absolute() => {
-                        Ok(path.into())
+                "ping" if initialized && request.params == json!({}) => json!("pong"),
+                "hostContext" if initialized => {
+                    let payload: HostContext = serde_json::from_value(request.params)?;
+                    if payload.api_version != 1 {
+                        return Err(invalid());
                     }
-                    (None, Some(error)) => Err(error.to_owned()),
-                    _ => return Err(invalid()),
-                };
-                plugin.release_file(file)?.wire()?
+                    plugin.context(payload)?;
+                    Value::Null
+                }
+                "agentEvents" if initialized => {
+                    let batch: AgentEvents = serde_json::from_value(request.params)?;
+                    if batch.events.is_empty() || batch.events.len() > 32 {
+                        return Err(invalid());
+                    }
+                    plugin.events(batch)?;
+                    Value::Null
+                }
+                "agentActivity" if initialized => {
+                    let params: ActivityParams = serde_json::from_value(request.params)?;
+                    plugin.activity(params.state)?;
+                    Value::Null
+                }
+                "executeCommand" if initialized => {
+                    let cmd: Command = serde_json::from_value(request.params)?;
+                    match cmd.binding {
+                        Some(key) => plugin.bound_command(&cmd.command, &cmd.settings, key)?,
+                        None => plugin.command(&cmd.command, &cmd.settings)?,
+                    }
+                    .wire()?
+                }
+                "panelAction" if initialized => {
+                    let input: PanelInput = serde_json::from_value(request.params)?;
+                    if !(1..=64).contains(&input.action.len())
+                        || !input
+                            .action
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+                        || input
+                            .text
+                            .as_ref()
+                            .is_some_and(|v| v.len() > 4096 || v.chars().any(char::is_control))
+                    {
+                        return Err(invalid());
+                    }
+                    component::grant(&input.action, input.component)?;
+                    if let Some(projects) = input.exchange {
+                        plugin.exchange(projects)?;
+                    }
+                    let reply = plugin
+                        .panel_action(&input.action, input.text, input.binding)?
+                        .wire()?;
+                    pending = component::callback(&input.action, &reply)?;
+                    reply
+                }
+                "profileResult" if initialized => plugin
+                    .profile_result(serde_json::from_value(request.params)?)?
+                    .wire()?,
+                "releaseFile" if initialized => {
+                    let file = match (
+                        request.params["path"].as_str(),
+                        request.params["error"].as_str(),
+                    ) {
+                        (Some(path), None) if std::path::Path::new(path).is_absolute() => {
+                            Ok(path.into())
+                        }
+                        (None, Some(error)) => Err(error.to_owned()),
+                        _ => return Err(invalid()),
+                    };
+                    plugin.release_file(file)?.wire()?
+                }
+                "componentStatus" if initialized => plugin
+                    .component_status(
+                        request.params["status"]
+                            .as_str()
+                            .ok_or_else(invalid)?
+                            .to_owned(),
+                    )?
+                    .wire()?,
+                "componentResult" if initialized => plugin
+                    .component_result(
+                        serde_json::from_value::<ComponentResult>(request.params)?.error,
+                    )?
+                    .wire()?,
+                "shutdown" if initialized && request.params == json!({}) => Value::Null,
+                _ => return Err(invalid()),
             }
-            "componentStatus" if initialized => plugin
-                .component_status(
-                    request.params["status"]
-                        .as_str()
-                        .ok_or_else(invalid)?
-                        .to_owned(),
-                )?
-                .wire()?,
-            "componentResult" if initialized => plugin
-                .component_result(serde_json::from_value::<ComponentResult>(request.params)?.error)?
-                .wire()?,
-            "shutdown" if initialized && request.params == json!({}) => Value::Null,
-            _ => return Err(invalid()),
         };
         let reply = json!({"jsonrpc":"2.0","id":request.id,"result":result});
         let mut bytes = serde_json::to_vec(&reply)?;

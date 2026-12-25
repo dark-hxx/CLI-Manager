@@ -138,9 +138,10 @@ fn service_launch_child() -> Result<()> {
     let root = dir.join("local").join("tap-code");
     let mut data = Vec::new();
     std::io::stdin().take(1025).read_to_end(&mut data)?;
-    let frame: Frame = serde_json::from_slice(&data)?;
+    let frame: crate::sdk::component::Request<Ticket> = serde_json::from_slice(&data)?;
     if frame.action != "fixture.rollback" {
-        return dispatch(&data[..], || Ok((root, path)));
+        let approved = crate::sdk::component::read::<Ticket>(&data[..])?;
+        return approved.request.execute(&approved.action, root, path);
     }
     let c = Client::load()?.context("Missing test client")?;
     let rows = c.get("/sessions")?;
@@ -184,11 +185,6 @@ fn malformed_tickets_cannot_reach_installation() {
         json!({"action":"component.start","request":{"expected":"127.0.0.1:3001","path":"test"}}),
         json!({"overflow":"a".repeat(1100)}),
     ] {
-        assert!(
-            dispatch(data.to_string().as_bytes(), || panic!(
-                "unexpected filesystem access"
-            ))
-            .is_err()
-        );
+        assert!(crate::sdk::component::read::<Ticket>(data.to_string().as_bytes()).is_err());
     }
 }

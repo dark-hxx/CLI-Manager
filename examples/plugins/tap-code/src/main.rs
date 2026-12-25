@@ -479,12 +479,11 @@ impl Plugin for App {
 }
 
 fn run() -> Result<()> {
-    #[cfg(windows)]
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--clim-component-v2")) {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        return local::run_service();
-    }
     let _ = rustls::crypto::ring::default_provider().install_default();
+    #[cfg(windows)]
+    if local::run_service()? {
+        return Ok(());
+    }
     if let Some(launch) = sdk::terminal::launch()? {
         let id = std::env::var("CLIM_PROJECT_BINDING")?.parse()?;
         let c = match Client::load() {
