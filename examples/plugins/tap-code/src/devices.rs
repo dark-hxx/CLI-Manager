@@ -1,6 +1,6 @@
 //! Official Tap Code pairing: the phone, never this plugin, claims and collects.
 use crate::{Client, View};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use url::{Host, Url};
@@ -40,6 +40,8 @@ struct Device {
     id: String,
     name: String,
     current: bool,
+    #[serde(default, rename = "seenAt")]
+    seen_at: Option<u64>,
 }
 
 impl Devices {
@@ -55,6 +57,31 @@ impl Devices {
 
     pub(super) fn poll(&self) -> Option<String> {
         self.pending.as_ref().map(|p| p.key("poll"))
+    }
+
+    pub(super) fn ensure_destination(&self, address: &str) -> Result<()> {
+        ensure!(
+            self.address().is_none_or(|pending| pending == address),
+            "请先完成或取消当前配对，再切换地址 / Finish or cancel this pairing before switching addresses"
+        );
+        Ok(())
+    }
+
+    pub(super) fn disconnected(&mut self, english: bool) -> View {
+        self.pending = None;
+        View::new(
+            if english {
+                "Address changed"
+            } else {
+                "手机连接地址已变化"
+            },
+            if english {
+                "Start a new pairing. Previously issued access must be revoked separately."
+            } else {
+                "旧二维码已隐藏，请重新发起配对。已发出的授权需在设备列表中单独撤销。"
+            },
+        )
+        .action("device.list", if english { "Devices" } else { "查看设备" })
     }
 
     pub(super) fn address(&self) -> Option<&str> {
@@ -75,7 +102,10 @@ pub(super) fn command(
             ..Default::default()
         };
     }
-    let request = command.strip_prefix("device.").context("未知设备操作")?;
+    let t = |zh: &'static str, en: &'static str| if english { en } else { zh };
+    let request = command
+        .strip_prefix("device.")
+        .context(t("未知设备操作", "Unknown device action"))?;
     if request == "list" {
         return devices(client, state, 0, english);
     }
@@ -83,7 +113,8 @@ pub(super) fn command(
         return devices(
             client,
             state,
-            page.parse().context("设备页码无效")?,
+            page.parse()
+                .context(t("设备页码无效", "Invalid device page"))?,
             english,
         );
     }
@@ -92,26 +123,39 @@ pub(super) fn command(
             .displayed
             .iter()
             .find(|d| d.id == id && !d.current)
-            .context("请重新查看设备列表")?;
+            .context(t("请刷新设备列表", "Refresh the device list"))?;
         ensure!(
             shown.can_revoke(&fetch(client)?),
-            "设备已变更，请重新查看列表"
+            t(
+                "设备已变更，未撤销授权，请刷新列表。",
+                "Device changed. Nothing revoked; refresh the list."
+            )
         );
         let reply = client.delete(&format!("/devices/{id}"))?;
         state.displayed.clear();
-        ensure!(reply["revoked"] == true, "设备不存在或已撤销，请刷新列表");
-        return Ok(
-            View::new("设备已撤销", "该设备的凭据已失效。").action("device.list", "查看设备")
+        ensure!(
+            reply["revoked"] == true,
+            t(
+                "设备不存在或已撤销，请刷新列表",
+                "Device missing or already revoked; refresh the list"
+            )
         );
+        return Ok(View::new(
+            t("设备已撤销", "Access revoked"),
+            t(
+                "该设备的凭据已失效。",
+                "Device credentials have been revoked.",
+            ),
+        )
+        .action("device.list", t("查看设备", "Devices")));
     }
 
     // Only the network page can supply a validated QR destination. Requests
     // for pairing status still go to the authenticated desktop origin.
     if request == "pair" {
-        let address = target.context("请先选择手机连接方式")?;
-        if let Some(pair) = state.pending.as_mut() {
-            pair.address = address;
-        } else {
+        let address = target.context(t("请先选择手机连接方式", "Select a connection method"))?;
+        state.ensure_destination(&address)?;
+        if state.pending.is_none() {
             let response = client.post("/pairings", json!({"by":"FarDock"}))?;
             let mut pair = pairing(response, address)?;
             pair.english = english;
@@ -120,21 +164,43 @@ pub(super) fn command(
             return Ok(view);
         }
     }
+    let again = |zh, en| {
+        View::new(t("配对已结束", "Pairing ended"), t(zh, en))
+            .action("device.pair", t("重新配对", "Pair again"))
+    };
+    let expired_note = || {
+        again(
+            "配对码已过期。如已批准，请到设备列表确认授权。",
+            "Pairing expired. If already approved, check the device list.",
+        )
+    };
     let Some(pair) = state.pending.as_mut() else {
-        return Ok(again("配对已失效，请重新开始。"));
+        return Ok(again(
+            "配对已失效，请重新开始。",
+            "Pairing is no longer valid. Start again.",
+        ));
     };
     pair.english = english;
     let action = if request == "pair" {
         "refresh"
     } else {
-        let (action, id) = request.split_once('.').context("无效配对操作")?;
-        ensure!(id == pair.id, "已切换配对，请重新核对");
+        let (action, id) = request
+            .split_once('.')
+            .context(t("无效配对操作", "Invalid pairing action"))?;
+        ensure!(
+            id == pair.id,
+            t(
+                "已切换配对，请重新核对",
+                "Pairing changed. Verify it again."
+            )
+        );
         action
     };
     if action == "forget" {
         state.pending = None;
         return Ok(again(
             "已停止查询。未使用的配对码将自动过期；已发出的凭据须单独撤销。",
+            "Stopped checking. Unused codes expire automatically. Revoke issued access separately.",
         ));
     }
     let path = format!("/pairings/{}", pair.id);
@@ -142,33 +208,41 @@ pub(super) fn command(
         Ok(status) => status,
         Err(_) if expired(pair.expires_at) => {
             state.pending = None;
-            return Ok(again("配对码已过期。如已批准，请到设备列表确认授权。"));
+            return Ok(expired_note());
         }
         Err(_) => {
-            return Ok(View::new("暂时无法查询配对", "可能已过期或连接中断。如果已批准，请先查看设备列表。重新开始不会撤销已发出的凭据。")
-                .action(pair.key("refresh"), "重试")
-                .action("device.list", "查看设备")
-                .action(pair.key("forget"), "放弃查询"));
+            return Ok(View::new(
+                t("暂时无法查询配对", "Pairing status unavailable"),
+                t(
+                    "请检查连接后重试。若已批准，请先查看设备列表，停止查询不会撤销授权。",
+                    "Check the connection and retry. If approved, verify devices first. Stopping checks does not revoke access.",
+                ),
+            )
+                .action(pair.key("refresh"), t("重试","Retry"))
+                .action(pair.key("forget"), t("停止查询","Stop checking")));
         }
     };
     let view = match status["state"].as_str() {
         Some("waiting") if action == "cancel" => {
             client.delete(&path)?;
-            again("配对已取消。")
+            again("配对已取消。","Pairing cancelled.")
         }
         Some("waiting" | "claimed") if expired(pair.expires_at) => {
-            again("配对码已过期，请重新配对。")
+            expired_note()
         }
-        Some("waiting") => return Ok(pair.waiting()),
+        Some("waiting") => {
+            pair.reviewed=None;
+            return Ok(pair.waiting());
+        }
         Some("claimed") => {
             let claim = claim(&status)?;
             if action == "reject" && pair.reviewed.as_ref() == Some(&claim) {
                 client.post(&format!("{path}/reject"), json!({}))?;
-                again("已拒绝该设备。")
+                again("已拒绝该设备。","Device rejected.")
             } else if let Some((_, days)) = GRANTS.iter().find(|(key, _)| *key == action) {
                 ensure!(
                     pair.reviewed.as_ref() == Some(&claim),
-                    "请重新核对设备及数字"
+                    t("请重新核对设备及数字","Check the device and digits again")
                 );
                 client.post(&format!("{path}/approve"), json!({"validDays":days}))?;
                 pair.reviewed = None;
@@ -179,20 +253,37 @@ pub(super) fn command(
                 return Ok(view);
             }
         }
-        Some("approved") => return Ok(pair.approved()),
-        Some("collected") => {
-            View::new("配对完成", "手机已使用独立设备凭据连接。").action("device.list", "管理设备")
+        Some("approved") => {
+            pair.reviewed=None;
+            return Ok(pair.approved());
         }
-        Some("rejected") => again("配对已被拒绝。"),
-        Some("expired") => again("配对码已过期。如已批准，请到设备列表确认授权。"),
-        _ => bail!("内核返回未知配对状态"),
+        Some("collected") => {
+            View::new(
+                t("配对完成", "Phone paired"),
+                t(
+                    "手机已领取独立凭据。退出 FarDock 后，请保持电脑联网和内核运行。",
+                    "Your phone received its own credentials. Keep your computer online and Core running after closing FarDock.",
+                ),
+            )
+                .action("device.pair",t("配对其他手机","Pair another phone"))
+        }
+        Some("rejected") => again("配对已被拒绝。","Pairing was rejected."),
+        Some("expired") => expired_note(),
+        _ => {
+            return Ok(View::new(
+                t("无法核对配对", "Cannot verify pairing"),
+                t("内核返回未知状态，未授权设备。请刷新或停止查询。", "Unexpected Core state. Refresh or stop checking."),
+            )
+            .action(pair.key("refresh"), t("重试", "Retry"))
+            .action(pair.key("forget"), t("停止查询", "Stop checking")));
+        }
     };
     state.pending = None;
     Ok(view)
 }
 
 pub(crate) fn mobile_address(raw: &str) -> Result<String> {
-    let url = Url::parse(raw).context("手机连接地址无效")?;
+    let url = Url::parse(raw).context("手机连接地址无效 / Invalid phone URL")?;
     let remote = match url.host() {
         Some(Host::Domain(d)) => {
             let name = d.trim_end_matches('.');
@@ -217,7 +308,7 @@ pub(crate) fn mobile_address(raw: &str) -> Result<String> {
             && url.query().is_none()
             && url.fragment().is_none()
             && url.as_str().len() <= 360,
-        "请先设置手机可达、指向同一内核的 HTTPS 根地址，不含路径或凭据。手机无法通过电脑的回环地址连接。"
+        "请先设置手机可达、指向同一内核的 HTTPS 根地址，不含路径或凭据。手机无法通过电脑的回环地址连接。 / Use a reachable HTTPS origin for the same Core, without path or credentials."
     );
     Ok(url.origin().ascii_serialization())
 }
@@ -326,7 +417,7 @@ impl Pairing {
         .action(self.key("reject"), self.t("拒绝配对", "Reject"));
         for (id, days) in GRANTS {
             let label = if self.english {
-                format!("Digits match · Grant access for {days} day(s)")
+                format!("Grant {days} {}", if days == 1 { "day" } else { "days" })
             } else {
                 format!("数字一致，允许 {days} 天")
             };
@@ -352,12 +443,6 @@ impl Pairing {
     }
 }
 
-fn again(message: &str) -> View {
-    View::new("配对已结束", message)
-        .action("device.pair", "重新配对")
-        .action("device.list", "管理设备")
-}
-
 fn display_name(raw: &str) -> String {
     raw.chars().filter(|c| !c.is_control() &&
         !matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
@@ -374,35 +459,76 @@ impl Device {
 }
 
 fn fetch(client: &Client) -> Result<Vec<Device>> {
-    let rows: Vec<Device> =
-        serde_json::from_value(client.get("/devices")?).context("无效设备列表")?;
+    let rows: Vec<Device> = serde_json::from_value(client.get("/devices")?)
+        .context("无效设备列表 / Invalid device list")?;
     ensure!(
         rows.iter()
             .all(|d| d.id.len() == 36 && d.id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')),
-        "无效设备标识"
+        "无效设备标识 / Invalid device ID"
     );
     Ok(rows)
 }
 
 fn devices(client: &Client, state: &mut Devices, page: usize, en: bool) -> Result<View> {
+    state.displayed.clear();
+    let rows = fetch(client)?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    Ok(device_list(rows, state, page, en, now))
+}
+
+fn activity(seen: Option<u64>, now: u64, en: bool) -> String {
+    let Some(seen) = seen.filter(|&time| time != 0 && time <= now) else {
+        return if en { "Unknown" } else { "未知" }.into();
+    };
+    let minutes = (now - seen) / 60_000;
+    match (minutes, en) {
+        (0, true) => "Just now".into(),
+        (0, false) => "刚刚".into(),
+        (1..60, true) => format!("{minutes}m ago"),
+        (1..60, false) => format!("{minutes} 分钟前"),
+        (60..1440, true) => format!("{}h ago", minutes / 60),
+        (60..1440, false) => format!("{} 小时前", minutes / 60),
+        (_, true) => format!("{}d ago", minutes / 1440),
+        (_, false) => format!("{} 天前", minutes / 1440),
+    }
+}
+
+fn device_list(
+    mut rows: Vec<Device>,
+    state: &mut Devices,
+    page: usize,
+    en: bool,
+    now: u64,
+) -> View {
     const SIZE: usize = 5;
-    let mut rows = fetch(client)?;
-    rows.sort_by(|a, b| a.id.cmp(&b.id));
+    rows.sort_by(|a, b| b.seen_at.cmp(&a.seen_at).then(a.id.cmp(&b.id)));
     let count = rows.len();
     let pages = count.div_ceil(SIZE).max(1);
     let page = page.min(pages - 1);
     state.displayed = rows.into_iter().skip(page * SIZE).take(SIZE).collect();
-    let mut body = if en {
-        format!("{count} devices · Page {}/{pages}", page + 1)
-    } else {
-        format!("共 {count} 台 · 第 {}/{pages} 页", page + 1)
+    let mut body = match (count, en) {
+        (0, true) => "No paired devices yet.".into(),
+        (0, false) => "暂无已授权设备。".into(),
+        (_, true) => format!("{count} devices · Last seen"),
+        (_, false) => format!("共 {count} 台 · 最近活动"),
     };
-    for d in state.displayed.iter().filter(|d| d.current) {
+    if pages > 1 {
+        body.push_str(&format!(" · {}/{pages}", page + 1));
+    }
+    for d in &state.displayed {
+        let current = match (d.current, en) {
+            (true, true) => " (this device)",
+            (true, false) => "（本机）",
+            _ => "",
+        };
         body.push_str(&format!(
-            "\n{} · {} · {}",
-            if en { "This device" } else { "当前设备" },
+            "\n{}{current} · {} · {}",
             display_name(&d.name),
-            &d.id[..8]
+            &d.id[..8],
+            activity(d.seen_at, now, en)
         ));
     }
     let mut view = View::new(if en { "Devices" } else { "已授权设备" }, body);
@@ -429,12 +555,10 @@ fn devices(client: &Client, state: &mut Devices, page: usize, en: bool) -> Resul
             if en { "Next" } else { "下一页" },
         );
     }
-    Ok(view
-        .action(
-            format!("device.page.{page}"),
-            if en { "Refresh" } else { "刷新设备" },
-        )
-        .action("phone", "手机配对与设备"))
+    view.action(
+        format!("device.page.{page}"),
+        if en { "Refresh" } else { "刷新设备" },
+    )
 }
 
 #[cfg(test)]
@@ -470,6 +594,15 @@ mod tests {
             bad[key] = invalid;
             assert!(pairing(bad, address.clone()).is_err());
         }
+        let mut state = Devices {
+            pending: Some(pending),
+            ..Default::default()
+        };
+        assert!(state.ensure_destination(&address).is_ok());
+        assert!(state.ensure_destination("https://other.invalid").is_err());
+        let warning = state.disconnected(true);
+        assert!(warning.0.qr.is_none());
+        assert!(state.poll().is_none());
         response["code"] = json!("?query");
         assert!(pairing(response, address).is_err());
         Ok(())
@@ -504,11 +637,48 @@ mod tests {
     }
 
     #[test]
+    fn device_list_shows_last_seen_without_exposing_any_tokens() -> Result<()> {
+        let mut state = Devices::default();
+        let rows = serde_json::from_value(json!([
+            {"id":"aabbccdd","name":"Other","current":false,"seenAt":10,"tokenLabel":"not shown"},
+            {"id":"aabbccde","name":"Local","current":true,"seenAt":60000}
+        ]))?;
+        let view = device_list(rows, &mut state, 12, true, 60011);
+        assert!(
+            view.0
+                .body
+                .contains("Local (this device) · aabbccde · Just now")
+        );
+        assert!(view.0.body.contains("Other · aabbccdd · 1m ago"));
+        assert!(!view.0.body.contains("not shown"));
+        assert_eq!(state.displayed[0].id, "aabbccde");
+        assert!(
+            view.0
+                .actions
+                .iter()
+                .any(|a| a.id == "device.revoke.aabbccdd" && a.confirm)
+        );
+        assert!(
+            !view
+                .0
+                .actions
+                .iter()
+                .any(|a| a.id == "device.revoke.aabbccde")
+        );
+        assert_eq!(activity(Some(8), 7, false), "未知");
+        let empty = device_list(vec![], &mut state, 0, false, 0);
+        assert!(empty.0.body.contains("暂无"));
+        assert!(state.displayed.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn revoke_is_bound_to_the_exact_non_current_device() {
         let row = |id: &str, name: &str, current| Device {
             id: id.into(),
             name: name.into(),
             current,
+            seen_at: None,
         };
         let shown = row("a", "phone", false);
         assert!(!shown.can_revoke(&[row("a", "phone", true)]));

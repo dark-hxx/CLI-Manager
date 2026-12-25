@@ -59,15 +59,6 @@ pub struct Binding {
     pub follow: BTreeSet<String>,
 }
 
-impl Binding {
-    pub(crate) fn has_legacy_routes(&self) -> bool {
-        !self.profiles.is_empty()
-            || !self.sources.is_empty()
-            || !self.follow.is_empty()
-            || !self.mappings.is_empty()
-    }
-}
-
 fn http() -> Option<Http> {
     Http::builder()
         .no_proxy()

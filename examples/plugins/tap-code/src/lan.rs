@@ -70,17 +70,7 @@ fn local_network(c: &Client) -> Result<Option<Local>> {
 }
 
 fn describe(core: LocalCore, info: &Value) -> Local {
-    let mut adapters = interfaces();
-    let reported = info["lanAddresses"].as_array();
-    adapters.sort_by_key(|(ip, _)| {
-        let addr = ip.to_string();
-        (
-            Some(*ip) != core.lan,
-            shared_range(*ip),
-            !reported.is_some_and(|rows| rows.iter().any(|row| row == &addr)),
-        )
-    });
-    adapters.truncate(24);
+    let adapters = ordered_adapters(interfaces(), core.lan, info);
     let active = core
         .lan
         .and_then(|ip| verified_endpoint(&core.base, ip, &adapters, info));
@@ -89,6 +79,35 @@ fn describe(core: LocalCore, info: &Value) -> Local {
         adapters,
         active,
     }
+}
+
+fn ordered_adapters(
+    mut adapters: Vec<(Ipv4Addr, String)>,
+    active: Option<Ipv4Addr>,
+    info: &Value,
+) -> Vec<(Ipv4Addr, String)> {
+    let reported = info["lanAddresses"].as_array();
+    adapters.sort_by_key(|(ip, _)| {
+        let addr = ip.to_string();
+        (
+            Some(*ip) != active,
+            shared_range(*ip),
+            !reported.is_some_and(|rows| rows.iter().any(|row| row == &addr)),
+            *ip,
+        )
+    });
+    // The host choice control accepts 24 options. Keep the active/default IP
+    // first but don't let a large set of VM adapters hide a VPN interface.
+    if let Some((_, rest)) = adapters.split_first_mut() {
+        rest.sort_by_key(|(ip, name)| {
+            !(shared_range(*ip)
+                || ["netbird", "tailscale", "wireguard"]
+                    .iter()
+                    .any(|brand| name.to_ascii_lowercase().contains(brand)))
+        });
+    }
+    adapters.truncate(24);
+    adapters
 }
 
 fn https(c: &Client) -> Option<String> {
@@ -145,34 +164,59 @@ impl Network {
             self.review = None;
         }
         match id {
-            "phone" | "device.pair" => self.open(c, devices),
+            "phone" | "device.pair" => self.open(c, devices, self.use_https),
             "mobile" => {
                 let addr = devices::mobile_address(
-                    text.as_deref().context("请填写手机可访问的 HTTPS 地址")?,
+                    text.as_deref()
+                        .context(self.t(
+                            "请填写手机可访问的 HTTPS 地址",
+                            "Enter the HTTPS URL accessible to your phone",
+                        ))?
+                        .trim(),
                 )?;
+                devices.ensure_destination(&addr)?;
                 c.mobile = Some(addr.clone());
                 c.save()?;
                 self.use_https = true;
                 devices::command(c, "device.pair", devices, Some(addr), english)
             }
             "lan.https" | "lan.direct" => {
-                self.use_https = id == "lan.https";
-                self.open(c, devices)
+                let use_https = id == "lan.https";
+                let view = self.open(c, devices, use_https)?;
+                self.use_https = use_https;
+                Ok(view)
             }
             "lan.forget" => {
+                ensure!(
+                    devices.address().is_none(),
+                    self.t("请先完成或取消当前配对", "Finish or cancel pairing first")
+                );
                 c.mobile = None;
                 c.save()?;
                 self.use_https = false;
                 self.settings(c, local_network(c)?)
             }
-            "lan.access" => self.settings(c, local_network(c)?),
+            "lan.access" | "lan.refresh" => {
+                if id == "lan.access" {
+                    self.selected = None;
+                }
+                self.settings(c, local_network(c)?)
+            }
             "lan.adapter" | "lan.enable" | "lan.disable" => {
-                let local = local_network(c)?.context("本机内核不可用，请重新检测")?;
+                let local = local_network(c)?.context(self.t(
+                    "本机内核不可用，请重新检测",
+                    "Local Core unavailable; check again",
+                ))?;
                 if id == "lan.adapter" {
-                    let ip = text.context("请选择网卡")?.parse::<Ipv4Addr>()?;
+                    let ip = text
+                        .context(self.t("请选择网卡", "Select an adapter"))?
+                        .parse::<Ipv4Addr>()?;
                     ensure!(
                         local.adapters.iter().any(|(found, _)| *found == ip),
-                        "网卡已变化，请重新选择"
+                        self.t(
+                            "网卡已变化，请重新选择",
+                            "Adapter changed. Select it again."
+                        )
                     );
                     self.selected = Some(ip);
                     if local.core.lan.is_none() || local.core.lan == Some(ip) {
@@ -181,68 +225,89 @@ impl Network {
                 } else {
                     ensure!(
                         (id == "lan.enable") == local.core.lan.is_none(),
-                        "监听状态已改变，请刷新"
+                        self.t("监听状态已改变，请刷新", "Listener changed. Refresh first.")
                     );
                 }
                 let target = if id == "lan.disable" {
                     None
                 } else {
-                    let ip = self.selected.context("请选择网卡")?;
+                    let ip = self
+                        .selected
+                        .context(self.t("请选择网卡", "Select an adapter"))?;
                     ensure!(
                         local.adapters.iter().any(|(found, _)| *found == ip),
-                        "网卡已变化，请重新选择"
+                        self.t(
+                            "网卡已变化，请重新选择",
+                            "Adapter changed. Select it again."
+                        )
                     );
                     Some(ip)
                 };
+                ensure!(
+                    devices.address().is_none(),
+                    self.t(
+                        "请先完成或取消当前配对，再更改监听地址。",
+                        "Finish or cancel pairing before changing the listener."
+                    )
+                );
                 self.confirm(c, local.core, target)
             }
             _ if id.starts_with("device.") => {
-                if (id.starts_with("device.poll.") || id.starts_with("device.refresh."))
-                    && let Some(uri) = devices.address().filter(|url| url.starts_with("http://"))
+                if !id.starts_with("device.revoke.")
+                    && !id.starts_with("device.forget.")
+                    && let Some(uri) = devices.address()
                 {
-                    let still_active = local::discover().is_some_and(|core| {
-                        core.base == c.base
-                            && core.lan.is_some_and(|ip| {
-                                Url::parse(&core.base)
-                                    .ok()
-                                    .and_then(|u| u.port_or_known_default())
-                                    .is_some_and(|port| format!("http://{ip}:{port}") == uri)
-                                    && interfaces().iter().any(|(actual, _)| ip == *actual)
-                            })
-                    });
-                    ensure!(still_active, "局域网地址已变化，请重新选择连接方式");
+                    let still_active = if uri.starts_with("http://") {
+                        local_network(c)?.and_then(|v| v.active).as_deref() == Some(uri)
+                    } else {
+                        https(c).as_deref() == Some(uri)
+                    };
+                    if !still_active {
+                        return Ok(devices.disconnected(english));
+                    }
                 }
                 devices::command(c, id, devices, None, english)
             }
-            _ => bail!("请重新打开手机配对"),
+            _ => bail!("{}", self.t("请重新打开手机配对", "Reopen phone pairing")),
         }
     }
 
-    fn open(&mut self, c: &Client, devices: &mut Devices) -> Result<View> {
-        let local = local_network(c)?;
-        let lan = local.as_ref().and_then(|l| l.active.clone());
-        let remote = https(c);
-        let endpoint = if self.use_https {
-            remote.or(lan)
+    fn open(&self, c: &Client, devices: &mut Devices, use_https: bool) -> Result<View> {
+        // Never switch from HTTPS to clear-text LAN if an endpoint
+        // disappeared between rendering the button and acting on it.
+        let uri = if use_https {
+            https(c).context(self.t(
+                "HTTPS 地址已失效，请重新填写。",
+                "HTTPS URL unavailable. Enter it again.",
+            ))?
         } else {
-            lan.or(remote)
+            local_network(c)?.and_then(|v| v.active).context(self.t(
+                "局域网地址已变化，请刷新后重新选择网卡。",
+                "LAN address changed. Refresh and choose your adapter again.",
+            ))?
         };
-        if let Some(uri) = endpoint {
-            return devices::command(c, "device.pair", devices, Some(uri), self.english);
-        }
-        self.settings(c, local)
+        devices::command(c, "device.pair", devices, Some(uri), self.english)
     }
 
     fn settings(&mut self, c: &Client, local: Option<Local>) -> Result<View> {
         let title = self.t("网络与访问地址", "Network & access");
         let mut view = if let Some(local) = local {
             let active = local.core.lan;
-            let selected = active
+            let proposed = self.review.as_ref().and_then(|(_, target, _)| *target);
+            if proposed.is_some_and(|ip| !local.adapters.iter().any(|(address, _)| ip == *address))
+            {
+                self.review = None;
+            }
+            let selected = self
+                .review
+                .as_ref()
+                .and_then(|(_, target, _)| *target)
+                .or(active)
                 .or(self.selected)
                 .filter(|ip| local.adapters.iter().any(|(addr, _)| addr == ip))
                 .or_else(|| local.adapters.first().map(|(ip, _)| *ip));
             self.selected = selected;
-            let hint = if let Some(url) = &local.active {
+            let mut hint = if let Some(url) = &local.active {
                 format!(
                     "{}\n{}",
                     url,
@@ -252,9 +317,16 @@ impl Network {
                     )
                 )
             } else if active.is_some() {
-                self.t("原网卡不可用，请切换网卡或恢复仅本机访问。","The configured adapter is unavailable. Switch adapter or return to local-only.").into()
+                self.t(
+                    "监听地址与可用网卡不匹配，请切换网卡或恢复仅本机访问。",
+                    "Listener mismatch. Switch adapters or return to local-only access.",
+                )
+                .into()
             } else if selected.is_some() {
-                self.t("手机与电脑连同一可信网络。选择网卡，开启局域网访问后扫码。","Use the same trusted network on both devices. Choose an adapter and enable LAN access.").into()
+                self.t(
+                    "仅本机访问。选择手机可达的网卡，开启访问后扫码。使用 NetBird 等虚拟网络时，手机也需接入。",
+                    "Local only. Choose a reachable adapter and enable access to pair. For NetBird or similar, connect the phone to the same network.",
+                ).into()
             } else {
                 self.t(
                     "未找到可用的私网网卡。请检查网络后刷新。",
@@ -262,7 +334,14 @@ impl Network {
                 )
                 .into()
             };
-            let mut v = View::new(title, hint);
+            if self.review.is_some() {
+                hint.push_str(self.t(
+                    "\n待确认，当前监听地址尚未改变。",
+                    "\nAwaiting confirmation. The listener has not changed.",
+                ));
+            }
+            let mut v = View::new(title, hint)
+                .action("lan.refresh", self.t("刷新网卡", "Refresh adapters"));
             if active.is_some() || selected.is_some() {
                 v = v.section(self.t("本机内核", "Local Core")).toggle(
                     if active.is_some() {
@@ -287,7 +366,7 @@ impl Network {
                     options,
                 );
             }
-            if local.active.is_some() {
+            if local.active.is_some() && self.review.is_none() {
                 v = v.action("lan.direct", self.t("局域网扫码配对", "Pair over LAN"));
             }
             v
@@ -296,7 +375,10 @@ impl Network {
         };
         view = view.section(self.t("跨网络连接", "Remote access")).input(
             "mobile",
-            self.t("手机访问地址", "Phone URL"),
+            self.t(
+                "手机 HTTPS 地址 · 保存并配对",
+                "Phone HTTPS URL · Save and pair",
+            ),
             "https://",
         );
         if let Some(remote) = https(c) {
@@ -400,6 +482,20 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn adapters_keep_active_and_overlay_destinations_visible() {
+        let mut items: Vec<_> = (1..=30)
+            .map(|i| (Ipv4Addr::new(192, 168, 1, i), format!("vm{i}")))
+            .collect();
+        let overlay = Ipv4Addr::new(100, 90, 1, 9);
+        let active = Ipv4Addr::new(192, 168, 1, 29);
+        items.push((overlay, "NetBird".into()));
+        let sorted = ordered_adapters(items, Some(active), &json!({}));
+        assert_eq!(sorted.len(), 24);
+        assert_eq!(sorted[0].0, active);
+        assert_eq!(sorted[1].0, overlay);
     }
 
     #[test]

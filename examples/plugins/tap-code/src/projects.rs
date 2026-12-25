@@ -115,6 +115,7 @@ pub fn start(client: &Client, binding: u64, launch: Launch) -> Result<()> {
 pub struct Choices {
     pub(super) english: bool,
     project_page: usize,
+    project_query: String,
     projects: Vec<overview::Project>,
     pending: Option<overview::Project>,
     displayed_project: Option<String>,
@@ -220,7 +221,6 @@ fn legacy_bindings_roundtrip_but_new_sessions_use_core_defaults() -> Result<()> 
         "core_choices":["codex"],"follow":["claude"],"mappings":{"claude":{"25":"missing"}}
     });
     let binding: Binding = serde_json::from_value(legacy.clone())?;
-    assert!(binding.has_legacy_routes());
     let size = clim_plugin_sdk::terminal::Size {
         cols: 120,
         rows: 40,
@@ -232,7 +232,6 @@ fn legacy_bindings_roundtrip_but_new_sessions_use_core_defaults() -> Result<()> 
         );
     }
     assert_eq!(serde_json::to_value(binding)?, legacy);
-    assert!(!Binding::default().has_legacy_routes());
     Ok(())
 }
 

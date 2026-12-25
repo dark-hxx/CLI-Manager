@@ -39,6 +39,8 @@ impl Choices {
         let active = c.bindings.get(&local).map(|b| b.project.clone());
         if active != self.displayed_project {
             self.pending = None;
+            self.project_page = 0;
+            self.project_query.clear();
             self.displayed_project = active;
             self.invalidate_history();
             self.query.clear();
@@ -66,17 +68,70 @@ impl Choices {
         v
     }
 
-    fn project_options(&mut self, projects: Vec<Project>, mut v: View) -> View {
-        let count = projects.len();
-        if count == 0 {
+    fn project_options(&mut self, mut projects: Vec<Project>, mut v: View) -> View {
+        // Keep the active project visible on the first page, even when its Core
+        // sort order changes. A filtered-out binding remains in the summary.
+        if let Some(active) = &self.displayed_project {
+            if let Some(at) = projects.iter().position(|p| &p.id == active) {
+                projects[..=at].rotate_right(1);
+                let bound = &projects[0];
+                v.0.body = format!(
+                    "{} · {}\n{}",
+                    self.t("已绑定", "Bound"),
+                    clean(&bound.name, 54),
+                    clean(&bound.path, 136)
+                );
+            } else {
+                v.0.body.push_str(self.t(
+                    "\n绑定的项目已不在内核中，请改选项目，或解除绑定后重新同步。",
+                    "\nCore project missing. Choose another project or unbind and sync again.",
+                ));
+            }
+        }
+        if projects.is_empty() {
             self.projects.clear();
             self.pending = None;
-            v.0.body.push_str(self.t(
-                "\n内核暂无项目，请先同步或添加目录。",
-                "\nNo Core projects yet. Sync or add a directory.",
-            ));
+            self.project_query.clear();
+            if self.displayed_project.is_none() {
+                v.0.body.push_str(self.t(
+                    "\n内核暂无项目，请先同步或添加目录。",
+                    "\nNo Core projects yet. Sync or add a directory.",
+                ));
+            }
             return v;
         }
+        let total = projects.len();
+        if total > PAGE || !self.project_query.is_empty() {
+            let hint = clean(&self.project_query, 96);
+            v = v.input(
+                "bind.search",
+                self.t("查找内核项目", "Find Core projects"),
+                if hint.is_empty() {
+                    self.t("项目名称或目录", "Project name or path")
+                } else {
+                    &hint
+                },
+            );
+            if !self.project_query.is_empty() {
+                let query = self.project_query.to_lowercase();
+                projects.retain(|p| {
+                    p.name.to_lowercase().contains(&query) || p.path.to_lowercase().contains(&query)
+                });
+                v = v.action("bind.clear", self.t("清空项目筛选", "Clear project filter"));
+                v.0.body.push_str(&format!(
+                    "\n{} {}/{}",
+                    self.t("匹配项目", "Matches"),
+                    projects.len(),
+                    total
+                ));
+                if projects.is_empty() {
+                    self.projects.clear();
+                    self.pending = None;
+                    return v;
+                }
+            }
+        }
+        let count = projects.len();
         let pages = count.div_ceil(PAGE);
         self.project_page = self.project_page.min(pages - 1);
         self.projects = projects
@@ -125,8 +180,8 @@ impl Choices {
             v.0.body.push_str(&format!(
                 "\n{}: {}\n{}",
                 self.t("待绑定", "Pending"),
-                clean(&p.name, 80),
-                clean(&p.path, 310)
+                clean(&p.name, 60),
+                clean(&p.path, 220)
             ));
             let label = if self.displayed_project.is_some() {
                 self.t("切换项目绑定", "Change project binding")
@@ -159,6 +214,21 @@ impl Choices {
             return Ok(None);
         }
         match id {
+            "bind.search" | "bind.clear" => {
+                let query = if id == "bind.clear" {
+                    ""
+                } else {
+                    value.context("Missing search")?.trim()
+                };
+                ensure!(
+                    query.len() <= 96 && !query.chars().any(char::is_control),
+                    "搜索词不能超过 96 字节或包含控制符 / Invalid search (96 bytes max)"
+                );
+                self.project_query = query.to_owned();
+                self.project_page = 0;
+                self.pending = None;
+                Ok(None)
+            }
             "bind.project" | "bind.cancel" => {
                 self.pending = match value {
                     None | Some("unset") => None,
@@ -167,10 +237,12 @@ impl Choices {
                             .strip_prefix("p.")
                             .context("Invalid project")?
                             .parse::<usize>()?;
-                        self.projects
+                        let project = self
+                            .projects
                             .get(index)
-                            .filter(|p| Some(&p.id) != self.displayed_project.as_ref())
-                            .cloned()
+                            .context("项目已变化，请重新选择 / Project changed; select again")?;
+                        (Some(&project.id) != self.displayed_project.as_ref())
+                            .then(|| project.clone())
                     }
                 };
                 Ok(None)
@@ -200,8 +272,8 @@ impl Choices {
                 c.save()?;
                 Ok(Some(
                     self.t(
-                        "项目已绑定。可从插件终端新建会话。",
-                        "Project bound. Start a session via plugin terminals.",
+                        "项目已绑定，可查看会话历史。手机端请刷新项目列表。",
+                        "Project bound. History is available. Refresh projects on your phone.",
                     )
                     .into(),
                 ))
@@ -209,6 +281,41 @@ impl Choices {
             _ => bail!("Unknown project action"),
         }
     }
+}
+
+#[test]
+fn bound_project_is_visible_and_search_does_not_retarget_a_binding() {
+    let items = (0..=PAGE)
+        .map(|n| Project {
+            id: n.to_string(),
+            name: format!("Repo {n}"),
+            path: format!("F:/Code/项目{n}"),
+        })
+        .collect::<Vec<_>>();
+    let mut state = Choices {
+        displayed_project: Some(PAGE.to_string()),
+        ..Choices::default()
+    };
+    let panel = || View::new("Projects", "old name");
+    let view = state.project_options(items.clone(), panel());
+    let bound = format!("已绑定 · Repo {PAGE}");
+    assert!(view.0.body.contains(&bound));
+    assert_eq!(state.projects[0].id, PAGE.to_string());
+    state.project_query = "code/项目7".into();
+    let view = state.project_options(items.clone(), panel());
+    assert_eq!(state.projects.len(), 1);
+    assert_eq!(state.projects[0].name, "Repo 7");
+    assert!(view.0.body.contains(&bound));
+    assert!(view.0.actions.iter().any(|a| a.id == "bind.clear"));
+    state.pending = Some(state.projects[0].clone());
+    state.project_query = "nothing-here".into();
+    let view = state.project_options(items, panel());
+    assert!(state.pending.is_none() && state.projects.is_empty());
+    assert!(view.0.actions.iter().any(|a| a.id == "bind.clear"));
+    assert!(!view.0.actions.iter().any(|a| a.id == "bind.apply"));
+    let expired = state.project_options(vec![], panel());
+    assert!(expired.0.body.contains("解除绑定后重新同步"));
+    assert!(state.project_query.is_empty());
 }
 
 #[test]

@@ -79,7 +79,11 @@ impl App {
                     .iter_mut()
                     .find(|s| s.items.iter().any(|k| k == "workspace.all"))
             }) {
-                section.body = format!("{}\n{}", section.body, progress.0.body);
+                section.body = format!(
+                    "{}\n{}",
+                    clean(&section.body, 420),
+                    clean(&progress.0.body, 450)
+                );
             }
             return Ok(board);
         }
@@ -196,20 +200,6 @@ impl App {
                 "\nExternal service managed by its host.",
             ));
         }
-        board.append(
-            Left,
-            service.confirm(
-                "logout",
-                self.t(
-                    "清除本机连接与项目绑定",
-                    "Forget local connection and bindings",
-                ),
-            ),
-        );
-        #[cfg(windows)]
-        if core.is_some() && self.sources.editing {
-            board.append(Left, self.source_editor());
-        }
         let bound = self
             .project
             .and_then(|id| c.bindings.get(&id).map(|b| (id, b)));
@@ -240,7 +230,10 @@ impl App {
             // Keep room for the rest of the dashboard within the IPC frame.
             if bound_ids.len() <= 8192 && serde_json::to_vec(&bound_ids)?.len() <= 24 * 1024 {
                 board.1.bound_projects = bound_ids;
-                project = project.confirm("workspace.all", self.t("批量同步", "Select projects"));
+                project = project.confirm(
+                    "workspace.all",
+                    self.t("选择项目批量同步", "Select projects to sync"),
+                );
             } else {
                 project.0.body.push_str(self.t(
                     "\n绑定过多，请单独同步。",
@@ -248,11 +241,13 @@ impl App {
                 ));
             }
         }
-        if bound.is_some_and(|(_, b)| b.has_legacy_routes()) {
-            project.0.body.push_str(self.t(
-                "\n旧供应商关联已保留但不再生效；新建使用 Core 默认配置，续聊由 Core 选择。",
-                "\nLegacy mappings are retained but inactive. New sessions use Core defaults; Core handles resumes.",
-            ));
+        if self.project.is_none() {
+            project.0.body = self
+                .t(
+                    "先选中本地项目查看绑定和历史，也可批量同步。",
+                    "Select a local project to see its binding and history.",
+                )
+                .into();
         }
         board.append(Left, project);
         if let Some((_, b)) = bound {
@@ -286,6 +281,20 @@ impl App {
                     )
                 });
             board.append(Left, recent);
+        }
+        board.append(
+            Left,
+            service.confirm(
+                "logout",
+                self.t(
+                    "清除本机连接与项目绑定",
+                    "Forget local connection and bindings",
+                ),
+            ),
+        );
+        #[cfg(windows)]
+        if core.is_some() && self.sources.editing {
+            board.append(Left, self.source_editor());
         }
         let pair = match pair {
             Some(v) => v,
@@ -324,6 +333,17 @@ impl App {
             .actions
             .retain(|a| !matches!(a.id.as_str(), "lan.access" | "device.list"));
         let mut pair = pair;
+        if self.devices.poll().is_some() {
+            network
+                .0
+                .actions
+                .retain(|a| !matches!(a.id.as_str(), "lan.direct" | "lan.https" | "lan.forget"));
+            network.1.controls.clear();
+            network.0.body.push_str(self.t(
+                "\n完成或取消配对后可修改连接方式。",
+                "\nFinish or cancel pairing to edit the connection.",
+            ));
+        }
         if pair.0.actions.is_empty() && self.devices.poll().is_none() {
             let (pairing, rest) = network
                 .0
@@ -357,6 +377,7 @@ impl App {
                     self.t("设备暂不可用", "Devices unavailable"),
                     clean(&e.to_string(), 180),
                 )
+                .action("device.list", self.t("重试", "Retry"))
             });
         devices.0.actions.retain(|a| a.id != "phone");
         board.append(Right, devices);
