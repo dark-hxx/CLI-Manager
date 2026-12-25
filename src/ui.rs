@@ -920,6 +920,8 @@ impl Render for Workspace {
         let panel = self.prefs.panel.filter(|_| dock > 0.);
 
         self.sync_agent_owner();
+        self.wake_linked_estimate();
+        self.wake_daily_usage();
         let body = match self.page {
             Page::Desk => self.desk(p, hidden, widths.terminal, cx).into_any_element(),
             Page::History => self.recent(p, cx).into_any_element(),

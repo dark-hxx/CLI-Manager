@@ -20,6 +20,25 @@ pub(super) struct Estimate {
     usage: Arc<session_history::LinkedSample>,
 }
 
+/// 已唤醒过采样的目标：主会话，以及是否需要上下文构成。
+pub(super) struct Target {
+    owner: Weak<()>,
+    composition: bool,
+}
+
+// 目标首次出现或变化时返回 true。目标消失只清除记录，不唤醒采样。
+fn retarget(last: &mut Option<Target>, now: Option<Target>) -> bool {
+    let changed = match (&*last, &now) {
+        (Some(old), Some(new)) => {
+            !old.owner.ptr_eq(&new.owner) || old.composition != new.composition
+        }
+        (None, Some(_)) => true,
+        (_, None) => false,
+    };
+    *last = now;
+    changed
+}
+
 /// 上下文构成与用量统计各自解析：任一失败都不影响另一项。
 pub(super) struct Breakdown {
     owner: Weak<()>,
@@ -65,6 +84,17 @@ impl Workspace {
     pub(crate) fn refresh_linked_estimate(&self) {
         if let Some(sender) = &self.agents.refresh {
             let _ = sender.try_send(());
+        }
+    }
+
+    // 每次绘制时调用，只比较标识。切换标签、打开面板或刚关联会话时立即采样，不等下一轮定时。
+    pub(crate) fn wake_linked_estimate(&mut self) {
+        let now = self.estimate_pane().map(|pane| Target {
+            owner: Arc::downgrade(&pane.lifetime),
+            composition: self.composition_pane().is_some(),
+        });
+        if retarget(&mut self.agents.sampled, now) {
+            self.refresh_linked_estimate();
         }
     }
 
@@ -145,6 +175,8 @@ impl Workspace {
                 .await;
                 let Ok(job) = view.update_in(cx, |ui, window, cx| {
                     let Some(pane) = ui.estimate_pane().filter(|_| window.is_visible()) else {
+                        // 窗口恢复显示后重新唤醒。
+                        ui.agents.sampled = None;
                         if ui.agents.estimate.take().is_some() {
                             cx.notify();
                         }
@@ -182,6 +214,9 @@ impl Workspace {
                                 .estimate_pane()
                                 .is_none_or(|pane| owner.as_ptr() != Arc::as_ptr(&pane.lifetime))
                         {
+                            if !window.is_visible() {
+                                ui.agents.sampled = None;
+                            }
                             if ui.agents.estimate.take().is_some() {
                                 cx.notify();
                             }
@@ -273,6 +308,25 @@ mod tests {
     use std::{fs::File, io::Write};
 
     const ID: &str = "018f0012-aaaa-4000-8181-0123456789ab";
+
+    #[test]
+    fn sampling_wakes_once_per_target_change() {
+        let (first, second) = (Arc::new(()), Arc::new(()));
+        let target = |owner: &Arc<()>, composition| {
+            Some(Target {
+                owner: Arc::downgrade(owner),
+                composition,
+            })
+        };
+        let mut last = None;
+        assert!(!retarget(&mut last, None));
+        assert!(retarget(&mut last, target(&first, false)));
+        assert!(!retarget(&mut last, target(&first, false)));
+        assert!(retarget(&mut last, target(&first, true)));
+        assert!(retarget(&mut last, target(&second, true)));
+        assert!(!retarget(&mut last, None));
+        assert!(retarget(&mut last, target(&second, true)));
+    }
 
     #[test]
     fn linked_codex_reuses_unchanged_totals_and_only_counts_complete_lines() -> anyhow::Result<()> {

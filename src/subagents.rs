@@ -49,6 +49,7 @@ pub(crate) struct Agents {
     pub(crate) reading: bool,
     estimate: Option<estimate::Estimate>,
     breakdown: Option<estimate::Breakdown>,
+    sampled: Option<estimate::Target>,
     refresh: Option<async_channel::Sender<()>>,
 }
 

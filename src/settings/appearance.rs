@@ -53,6 +53,8 @@ pub struct Preferences {
     pub(crate) side_view: super::SideView,
     pub(super) composition: super::CompositionFocus,
     pub(super) daily: Option<super::status_bar::Daily>,
+    pub(super) daily_refresh: Option<async_channel::Sender<()>>,
+    pub(super) daily_wanted: bool,
     pub(super) events: Vec<Notice>,
 }
 

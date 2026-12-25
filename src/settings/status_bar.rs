@@ -177,7 +177,21 @@ impl Workspace {
             && !self.prefs.session_sources.empty()
     }
 
-    pub(crate) fn start_daily_usage(&self, window: &Window, cx: &mut Context<Self>) {
+    // 每次绘制时调用。刚需要当日用量时立即汇总，不等下一次轮询。
+    pub(crate) fn wake_daily_usage(&mut self) {
+        let wanted = self.wants_daily();
+        if wanted
+            && !self.preferences.daily_wanted
+            && let Some(sender) = &self.preferences.daily_refresh
+        {
+            let _ = sender.try_send(());
+        }
+        self.preferences.daily_wanted = wanted;
+    }
+
+    pub(crate) fn start_daily_usage(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let (sender, refresh) = async_channel::bounded(1);
+        self.preferences.daily_refresh = Some(sender);
         cx.spawn_in(window, async move |view, cx| {
             loop {
                 let now = jiff::Zoned::now();
@@ -228,7 +242,11 @@ impl Workspace {
                         break;
                     }
                 }
-                cx.background_executor().timer(Duration::from_secs(2)).await;
+                Self::wait_for_sample(
+                    cx.background_executor().timer(Duration::from_secs(2)),
+                    &refresh,
+                )
+                .await;
             }
         })
         .detach();
