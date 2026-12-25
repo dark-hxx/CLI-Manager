@@ -1,3 +1,4 @@
+mod glyphs;
 mod links;
 pub(crate) use links::Gesture;
 pub(crate) mod scrollbar;
@@ -17,10 +18,62 @@ use alacritty_terminal::{
     vte::ansi::{Color, CursorShape, Rgb},
 };
 use gpui::{
-    App, Bounds, ContentMask, ElementInputHandler, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, TextAlign, TextRun, UnderlineStyle,
-    Window, canvas, div, fill, font, point, prelude::*, px, rgb, size,
+    App, Bounds, ContentMask, ElementInputHandler, Font, FontFallbacks, FontFeatures, Modifiers,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta,
+    ScrollEvent, SharedString, TextAlign, TextRun, UnderlineStyle, Window, canvas, div, fill, font,
+    point, prelude::*, px, rgb, size,
 };
+use std::sync::{Arc, OnceLock};
+
+fn terminal_font_fallbacks() -> &'static FontFallbacks {
+    static FALLBACKS: OnceLock<FontFallbacks> = OnceLock::new();
+    FALLBACKS.get_or_init(|| {
+        let mut fonts: Vec<String> = vec![
+            "Symbols Nerd Font Mono".into(),
+            "CaskaydiaCove Nerd Font Mono".into(),
+            "CaskaydiaCove Nerd Font".into(),
+            "Cascadia Code PL".into(),
+            "Cascadia Mono PL".into(),
+            "MesloLGS NF".into(),
+            "Meslo LG S for Powerline".into(),
+            "FiraCode Nerd Font".into(),
+            "Fira Code Nerd Font".into(),
+            "JetBrainsMono Nerd Font".into(),
+            "DejaVu Sans Mono for Powerline".into(),
+        ];
+        if cfg!(target_os = "macos") {
+            fonts.extend(
+                ["SF Mono", "Menlo", "Apple Symbols", "Apple Color Emoji"]
+                    .into_iter()
+                    .map(String::from),
+            );
+        } else {
+            fonts.extend(
+                ["Segoe UI Symbol", "Segoe UI Emoji"]
+                    .into_iter()
+                    .map(String::from),
+            );
+        }
+        FontFallbacks::from_fonts(fonts)
+    })
+}
+
+fn terminal_font_features() -> &'static FontFeatures {
+    static FEATURES: OnceLock<FontFeatures> = OnceLock::new();
+    FEATURES.get_or_init(|| {
+        FontFeatures(Arc::new(vec![
+            ("calt".into(), 0),
+            ("liga".into(), 0),
+        ]))
+    })
+}
+
+fn terminal_font(face: SharedString) -> Font {
+    let mut font = font(face);
+    font.fallbacks = Some(terminal_font_fallbacks().clone());
+    font.features = terminal_font_features().clone();
+    font
+}
 
 // 按逻辑像素取整。14 px 正文对应 15 px 行距，网格、PTY 和设置预览共用。
 pub(crate) fn terminal_line_height(size: f32) -> f32 {
@@ -46,8 +99,10 @@ impl Geometry {
         window: &Window,
     ) -> Self {
         let f = font_size as f32;
-        let face = gpui::SharedString::from(appearance.mono_font().to_owned());
-        let font_id = window.text_system().resolve_font(&font(face.clone()));
+        let face = SharedString::from(appearance.mono_font().to_owned());
+        let font_id = window
+            .text_system()
+            .resolve_font(&terminal_font(face.clone()));
         let cw = window
             .text_system()
             .em_advance(font_id, px(f))
@@ -95,6 +150,25 @@ impl Geometry {
         Bounds::new(
             self.pos(col, row),
             size(px(width as f32 * self.cw), px(self.ch)),
+        )
+    }
+    fn snap(value: f32, scale: f32) -> f32 {
+        (value * scale).round() / scale
+    }
+    fn snapped_cells(&self, col: usize, row: usize, width: usize, scale: f32) -> Bounds<Pixels> {
+        let scale = scale.max(1.);
+        let ox = f32::from(self.bounds.origin.x);
+        let oy = f32::from(self.bounds.origin.y);
+        let x0 = Self::snap(ox + col as f32 * self.cw, scale);
+        let x1 = Self::snap(ox + (col + width) as f32 * self.cw, scale);
+        let y0 = Self::snap(oy + row as f32 * self.ch, scale);
+        let y1 = Self::snap(oy + (row + 1) as f32 * self.ch, scale);
+        Bounds::new(
+            point(px(x0), px(y0)),
+            size(
+                px((x1 - x0).max(1. / scale)),
+                px((y1 - y0).max(1. / scale)),
+            ),
         )
     }
     fn hit(&self, pos: Point<Pixels>) -> (usize, usize, Side) {
@@ -241,6 +315,31 @@ fn cell_width(flags: Flags) -> usize {
     }
 }
 
+fn single_char(text: &str) -> Option<char> {
+    let mut chars = text.chars();
+    let ch = chars.next()?;
+    chars.next().is_none().then_some(ch)
+}
+
+fn merge_background_runs(spans: &[Span], default_bg: u32) -> Vec<(usize, usize, usize, u32)> {
+    let mut runs: Vec<(usize, usize, usize, u32)> = Vec::new();
+    for span in spans {
+        if span.bg == default_bg {
+            continue;
+        }
+        if let Some(last) = runs.last_mut()
+            && last.0 == span.row
+            && last.1 + last.2 == span.col
+            && last.3 == span.bg
+        {
+            last.2 += span.width;
+        } else {
+            runs.push((span.row, span.col, span.width, span.bg));
+        }
+    }
+    runs
+}
+
 impl Frame {
     // 只快照可见行。离开网格锁后再交给 GPUI 排字，以免大输出卡住 PTY 线程。
     fn capture(term: &Term<impl EventListener>, geo: &Geometry) -> Self {
@@ -333,19 +432,27 @@ impl Frame {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let scale = window.scale_factor().max(1.);
         let h = px(geo.ch);
-        let face = font(geo.face.clone());
-        // 紧凑行距下，先画全部底色，避免后一行的选区或 ANSI 背景盖住字形下沿。
-        for span in &self.spans {
-            if span.bg != geo.palette.background {
-                window.paint_quad(fill(
-                    geo.cells(span.col, span.row, span.width),
-                    rgb(span.bg),
-                ));
-            }
+        let face = terminal_font(geo.face.clone());
+        // 紧凑行距下先合并绘制整段对齐底色，避免分数列宽在相邻格间露出背景缝隙。
+        for (row, col, width, bg) in merge_background_runs(&self.spans, geo.palette.background) {
+            window.paint_quad(fill(geo.snapped_cells(col, row, width, scale), rgb(bg)));
         }
         for span in self.spans {
-            let origin = geo.pos(span.col, span.row);
+            let rect = geo.snapped_cells(span.col, span.row, span.width, scale);
+            if let Some(ch) = single_char(&span.text).filter(|&c| glyphs::is_custom(c)) {
+                glyphs::paint(
+                    ch,
+                    rect,
+                    span.fg,
+                    geo.font,
+                    scale,
+                    span.flags.intersects(Flags::ALL_UNDERLINES),
+                    window,
+                );
+                continue;
+            }
             let mut face = face.clone();
             if span.flags.contains(Flags::BOLD) {
                 face = face.bold();
@@ -374,6 +481,13 @@ impl Frame {
                 window
                     .text_system()
                     .shape_line(span.text.into(), px(geo.font), &[run], force);
+            let mut origin = rect.origin;
+            if force.is_none() {
+                let extra = f32::from(rect.size.width) - f32::from(line.width);
+                if extra > 0.5 / scale {
+                    origin.x += px(Geometry::snap(extra * 0.5, scale));
+                }
+            }
             let _ = window.with_content_mask(mask, |window| {
                 line.paint(origin, h, TextAlign::Left, None, window, cx)
             });
@@ -461,6 +575,126 @@ fn wide_cursor_and_combining_marks_follow_the_same_grid_as_clicks() {
     let tail = cursor.bottom_right() - point(px(1.), px(1.));
     assert_eq!(geo.hit(tail), (2, 0, Side::Right));
     assert_eq!(geo.hit(cursor.bottom_right()), (3, 1, Side::Left));
+}
+
+fn resolve_scroll_lines(delta: ScrollDelta, height: f32, remainder: &mut f32) -> i32 {
+    let height = height.max(1.);
+    match delta {
+        ScrollDelta::Lines(p) => {
+            *remainder = 0.;
+            if p.y == 0. {
+                0
+            } else {
+                let rounded = p.y.round();
+                let lines = if rounded == 0. { p.y.signum() } else { rounded };
+                lines.clamp(-48., 48.) as i32
+            }
+        }
+        ScrollDelta::Pixels(p) => {
+            let dy = f32::from(p.y);
+            if dy == 0. {
+                return 0;
+            }
+            if *remainder != 0. && remainder.signum() != dy.signum() {
+                *remainder = 0.;
+            }
+            *remainder += dy;
+            let whole = (*remainder / height).trunc();
+            *remainder -= whole * height;
+            (whole as i32).clamp(-48, 48)
+        }
+    }
+}
+
+#[test]
+fn snapped_cells_share_exact_edges_across_fractional_widths_and_scales() {
+    let palette = crate::settings::Appearance::default().terminal_palette(false);
+    let bounds = Bounds::new(point(px(318.3), px(132.4)), size(px(600.), px(440.)));
+    let geo = Geometry::from_cell(bounds, 7.83, 14., "Consolas".into(), palette);
+    for scale in [1., 1.25, 1.5, 2.] {
+        let mut prev_right = None;
+        for col in 0..30 {
+            let cell = geo.snapped_cells(col, 2, 1, scale);
+            if let Some(right) = prev_right {
+                assert_eq!(cell.left(), right);
+            }
+            prev_right = Some(cell.right());
+        }
+    }
+}
+
+#[test]
+fn merge_background_runs_coalesces_adjacent_same_color_cells() {
+    let spans = vec![
+        Span {
+            row: 0,
+            col: 0,
+            width: 1,
+            text: "A".into(),
+            fg: 0xffffff,
+            bg: 0x112233,
+            flags: Flags::empty(),
+        },
+        Span {
+            row: 0,
+            col: 1,
+            width: 2,
+            text: "中".into(),
+            fg: 0xffffff,
+            bg: 0x112233,
+            flags: Flags::empty(),
+        },
+        Span {
+            row: 0,
+            col: 3,
+            width: 1,
+            text: " ".into(),
+            fg: 0xffffff,
+            bg: 0x000000,
+            flags: Flags::empty(),
+        },
+        Span {
+            row: 0,
+            col: 4,
+            width: 1,
+            text: "B".into(),
+            fg: 0xffffff,
+            bg: 0x445566,
+            flags: Flags::empty(),
+        },
+    ];
+    assert_eq!(
+        merge_background_runs(&spans, 0x000000),
+        vec![(0, 0, 3, 0x112233), (0, 4, 1, 0x445566)]
+    );
+}
+
+#[test]
+fn pixel_scroll_accumulates_smoothly_and_resets_on_direction_flip() {
+    let mut rem = 0.;
+    assert_eq!(
+        resolve_scroll_lines(ScrollDelta::Pixels(point(px(0.), px(6.))), 15., &mut rem),
+        0
+    );
+    assert_eq!(
+        resolve_scroll_lines(ScrollDelta::Pixels(point(px(0.), px(6.))), 15., &mut rem),
+        0
+    );
+    assert_eq!(
+        resolve_scroll_lines(ScrollDelta::Pixels(point(px(0.), px(6.))), 15., &mut rem),
+        1
+    );
+    assert!((rem - 3.).abs() < 1e-4);
+    assert_eq!(
+        resolve_scroll_lines(ScrollDelta::Pixels(point(px(0.), px(-6.))), 15., &mut rem),
+        0
+    );
+    assert!((rem + 6.).abs() < 1e-4);
+    assert_eq!(
+        resolve_scroll_lines(ScrollDelta::Lines(point(0., 3.)), 15., &mut rem),
+        3
+    );
+    assert_eq!(rem, 0.);
 }
 
 impl Workspace {
@@ -617,18 +851,21 @@ impl Workspace {
             )
             .on_scroll(cx.listener(move |ui, e: &ScrollEvent, _, cx| {
                 let height = terminal_line_height(f32::from(ui.prefs.font_size));
-                let dy = f32::from(e.delta.pixel_delta(px(height)).y);
-                if dy == 0. {
+                if e.modifiers.control {
+                    let dy = f32::from(e.delta.pixel_delta(px(height)).y);
+                    if dy != 0. {
+                        ui.zoom(dy.signum() as i8, cx);
+                    }
+                    cx.stop_propagation();
                     return;
                 }
-                if e.modifiers.control {
-                    ui.zoom(dy.signum() as i8, cx);
-                } else {
-                    let lines = (dy.abs() / height).round().clamp(1., 48.);
-                    let delta = (lines * dy.signum()) as i32;
-                    if !ui.terminal_mouse(id, Mouse::Wheel(delta), e.position, e.modifiers) {
-                        ui.scroll(id, delta, cx);
-                    }
+                let Some(tab) = ui.tabs.iter_mut().find(|t| t.id == id) else {
+                    return;
+                };
+                let delta = resolve_scroll_lines(e.delta, height, &mut tab.scroll_remainder);
+                if delta != 0 && !ui.terminal_mouse(id, Mouse::Wheel(delta), e.position, e.modifiers)
+                {
+                    ui.scroll(id, delta, cx);
                 }
                 cx.stop_propagation();
             }))

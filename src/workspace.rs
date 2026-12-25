@@ -77,6 +77,7 @@ pub struct Tab {
     pub(crate) resumed: bool,
     pub process: Process,
     pub geometry: Option<Geometry>,
+    pub(crate) scroll_remainder: f32,
     pub unread: bool,
     pub(crate) paste: crate::input::PendingPaste,
     pub(crate) preview: crate::terminal_view::Preview,
@@ -966,6 +967,7 @@ impl Workspace {
             tool,
             process: Process::Starting,
             geometry: None,
+            scroll_remainder: 0.,
             unread: false,
             paste: Default::default(),
             preview: Default::default(),
@@ -1235,10 +1237,11 @@ impl Workspace {
                 return;
             };
             while rx.recv().await.is_ok() {
+                while rx.try_recv().is_ok() {}
                 let follow = this.update(cx, |ui, cx| {
                     let visible = ui.visible(id);
                     let Some(tab) = ui.tabs.iter_mut().find(|t| t.id == id) else {
-                        return false;
+                        return None;
                     };
                     let done = !tab.live();
                     if visible || done || !tab.unread {
@@ -1250,14 +1253,15 @@ impl Workspace {
                         ui.templates.drop_tab(id);
                         ui.agent_parent_exited(id);
                         ui.receive_notice(tool, Event::Exited(code), Some(id), cx);
+                        return None;
                     }
-                    !done
+                    Some(ui.prefs.appearance.low_memory)
                 });
-                if !matches!(follow, Ok(true)) {
+                let Ok(Some(low_memory)) = follow else {
                     break;
-                }
+                };
                 cx.background_executor()
-                    .timer(Duration::from_millis(16))
+                    .timer(Duration::from_millis(if low_memory { 16 } else { 8 }))
                     .await;
             }
         })

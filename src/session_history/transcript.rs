@@ -1,6 +1,7 @@
 //! 详情保留轻量位置索引。当前视图驻留至多三页正文，排序、搜索及跳转共用事件坐标。
 mod decode;
 mod document;
+mod markdown;
 mod metrics;
 mod render;
 #[cfg(test)]
@@ -9,10 +10,22 @@ mod tests;
 use super::{reader, usage};
 use crate::workspace::Workspace;
 use decode::Kind;
-pub(super) use decode::{dialogue, read_lines};
+pub(super) use decode::{dialogue, dialogue_ex, inspect_line, read_lines};
 use document::{Document, Filter, PAGE, Page};
-use gpui::{ClipboardItem, Context, ListAlignment, ListOffset, ListState, Task, prelude::*, px};
-use std::{sync::Arc, time::Duration};
+#[cfg(test)]
+pub(super) use document::{Document as TestDocument, Filter as TestFilter};
+use gpui::{
+    ClipboardItem, Context, ListAlignment, ListOffset, ListState, MouseMoveEvent, Pixels,
+    Point, Task, TextLayout, prelude::*, px,
+};
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    ops::Range,
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
 
 pub(super) const LINE_LIMIT: usize = 8 * 1024 * 1024;
 
@@ -61,6 +74,234 @@ impl View {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct SelectionPos {
+    pub pos: usize,
+    pub block: usize,
+    pub byte: usize,
+}
+
+#[derive(Clone)]
+pub(super) struct SelectablePiece {
+    pub text: String,
+    pub layout: TextLayout,
+}
+
+#[derive(Default)]
+pub(super) struct TextSelection {
+    pub anchor: Option<SelectionPos>,
+    pub head: Option<SelectionPos>,
+    pub dragging: bool,
+    pub cached_text: String,
+    pub pieces: Rc<RefCell<BTreeMap<(usize, usize), SelectablePiece>>>,
+}
+
+impl TextSelection {
+    pub(super) fn clear(&mut self) {
+        self.anchor = None;
+        self.head = None;
+        self.dragging = false;
+        self.cached_text.clear();
+    }
+
+    pub(super) fn has_selection(&self) -> bool {
+        !self.cached_text.is_empty()
+    }
+
+    pub(super) fn ordered(&self) -> Option<(SelectionPos, SelectionPos)> {
+        let a = self.anchor?;
+        let b = self.head?;
+        Some(if a <= b { (a, b) } else { (b, a) })
+    }
+
+    pub(super) fn range_for(&self, pos: usize, block: usize, len: usize) -> Option<Range<usize>> {
+        let (lo, hi) = self.ordered()?;
+        if lo == hi {
+            return None;
+        }
+        let key = (pos, block);
+        if key < (lo.pos, lo.block) || key > (hi.pos, hi.block) {
+            return None;
+        }
+        let start = if key == (lo.pos, lo.block) {
+            lo.byte.min(len)
+        } else {
+            0
+        };
+        let end = if key == (hi.pos, hi.block) {
+            hi.byte.min(len)
+        } else {
+            len
+        };
+        (start < end).then_some(start..end)
+    }
+
+    pub(super) fn refresh_cached_text(&mut self) {
+        self.cached_text.clear();
+        let Some((lo, hi)) = self.ordered() else {
+            return;
+        };
+        if lo == hi {
+            return;
+        }
+        let pieces = self.pieces.borrow();
+        let mut out = String::new();
+        for (&(pos, block), piece) in pieces.range((lo.pos, lo.block)..=(hi.pos, hi.block)) {
+            let len = piece.text.len();
+            let start = if (pos, block) == (lo.pos, lo.block) {
+                piece.text.floor_char_boundary(lo.byte.min(len))
+            } else {
+                0
+            };
+            let end = if (pos, block) == (hi.pos, hi.block) {
+                piece.text.floor_char_boundary(hi.byte.min(len))
+            } else {
+                len
+            };
+            if start <= end {
+                if !out.is_empty() && !out.ends_with('\n') {
+                    out.push('\n');
+                }
+                out.push_str(&piece.text[start..end]);
+            }
+        }
+        self.cached_text = out;
+    }
+
+    pub(super) fn word_bounds(text: &str, byte: usize) -> (usize, usize) {
+        if text.is_empty() {
+            return (0, 0);
+        }
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Class {
+            Word,
+            Cjk,
+            Space,
+            Punct,
+        }
+        let classify = |c: char| -> Class {
+            if c.is_whitespace() {
+                Class::Space
+            } else if c.is_ascii_alphanumeric() || c == '_' {
+                Class::Word
+            } else if !c.is_ascii() && c.is_alphanumeric() {
+                Class::Cjk
+            } else {
+                Class::Punct
+            }
+        };
+        let clamped = text.floor_char_boundary(byte.min(text.len()));
+        let probe = if clamped < text.len() {
+            clamped
+        } else {
+            text.char_indices().last().map_or(0, |(i, _)| i)
+        };
+        let target_char = text[probe..].chars().next().unwrap_or(' ');
+        let target = classify(target_char);
+        let start = text[..probe]
+            .char_indices()
+            .rfind(|(_, c)| classify(*c) != target)
+            .map_or(0, |(i, c)| i + c.len_utf8());
+        let end = text[probe..]
+            .char_indices()
+            .find(|(_, c)| classify(*c) != target)
+            .map_or(text.len(), |(i, _)| probe + i);
+        (start, end)
+    }
+
+    fn resolve_point(&self, point: Point<Pixels>) -> Option<SelectionPos> {
+        let pieces = self.pieces.borrow();
+        if pieces.is_empty() {
+            return None;
+        }
+        let x = f32::from(point.x);
+        let y = f32::from(point.y);
+        let mut inside_match: Option<(f32, SelectionPos)> = None;
+        let mut first_key: Option<(usize, usize)> = None;
+        let mut first_top = f32::INFINITY;
+        let mut prev_above: Option<((usize, usize), f32, usize)> = None;
+        let mut next_below: Option<((usize, usize), f32)> = None;
+        let mut last_piece: Option<((usize, usize), usize)> = None;
+
+        for (&key, piece) in pieces.iter() {
+            let b = piece.layout.bounds();
+            let top = f32::from(b.top());
+            let bottom = f32::from(b.bottom());
+            let left = f32::from(b.left());
+            let right = f32::from(b.right());
+            if top < first_top {
+                first_top = top;
+                first_key = Some(key);
+            }
+            last_piece = Some((key, piece.text.len()));
+            if y >= top && y <= bottom {
+                let dx = if x < left {
+                    left - x
+                } else if x > right {
+                    x - right
+                } else {
+                    0.0
+                };
+                if inside_match.is_none_or(|(best_dx, _)| dx < best_dx) {
+                    let raw = match piece.layout.index_for_position(point) {
+                        Ok(i) | Err(i) => i,
+                    };
+                    let byte = piece.text.floor_char_boundary(raw.min(piece.text.len()));
+                    inside_match = Some((
+                        dx,
+                        SelectionPos {
+                            pos: key.0,
+                            block: key.1,
+                            byte,
+                        },
+                    ));
+                }
+            } else if bottom < y {
+                let dist = y - bottom;
+                if prev_above.is_none_or(|(_, best, _)| dist < best) {
+                    prev_above = Some((key, dist, piece.text.len()));
+                }
+            } else if top > y {
+                let dist = top - y;
+                if next_below.is_none_or(|(_, best)| dist < best) {
+                    next_below = Some((key, dist));
+                }
+            }
+        }
+        if let Some((_, found)) = inside_match {
+            return Some(found);
+        }
+        match (prev_above, next_below) {
+            (Some((pk, pd, plen)), Some((nk, nd))) => {
+                if pd <= nd {
+                    Some(SelectionPos {
+                        pos: pk.0,
+                        block: pk.1,
+                        byte: plen,
+                    })
+                } else {
+                    Some(SelectionPos {
+                        pos: nk.0,
+                        block: nk.1,
+                        byte: 0,
+                    })
+                }
+            }
+            (None, Some(_)) => first_key.map(|k| SelectionPos {
+                pos: k.0,
+                block: k.1,
+                byte: 0,
+            }),
+            (Some(_), None) => last_piece.map(|(k, len)| SelectionPos {
+                pos: k.0,
+                block: k.1,
+                byte: len,
+            }),
+            (None, None) => None,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Transcript {
     doc: Option<Arc<Document>>,
@@ -84,6 +325,7 @@ pub(super) struct Transcript {
     part: usize,
     copy: Option<Task<()>>,
     report: Option<usage::Report>,
+    pub(super) selection: TextSelection,
 }
 
 impl Transcript {
@@ -96,6 +338,12 @@ impl Transcript {
     pub(super) fn descending(&self) -> bool {
         self.descending
     }
+    pub(super) fn has_selection(&self) -> bool {
+        self.selection.has_selection()
+    }
+    pub(super) fn clear_selection(&mut self) {
+        self.selection.clear();
+    }
     pub(super) fn matches(&self) -> (usize, usize) {
         if self.hits.is_empty() {
             (0, 0)
@@ -106,6 +354,7 @@ impl Transcript {
 
     fn begin(&mut self) -> std::sync::Weak<()> {
         self.copy = None;
+        self.selection.clear();
         self.loading = true;
         self.prefetching = false;
         self.expanded = None;
@@ -398,6 +647,7 @@ impl Workspace {
         let state = &mut self.sessions.transcript;
         state.copy = None;
         if !copy {
+            state.selection.clear();
             state.full = None;
             state.part = 0;
             if state.expanded.take() == Some(index) {
@@ -447,5 +697,51 @@ impl Workspace {
                 cx.notify();
             });
         }));
+    }
+
+    pub(crate) fn transcript_drag_select(
+        &mut self,
+        e: &MouseMoveEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if self.page != crate::workspace::Page::Sessions
+            || e.pressed_button != Some(gpui::MouseButton::Left)
+            || !self.sessions.transcript.selection.dragging
+        {
+            return;
+        }
+        let sel = &mut self.sessions.transcript.selection;
+        let Some(pos) = sel.resolve_point(e.position) else {
+            return;
+        };
+        if sel.head != Some(pos) {
+            sel.head = Some(pos);
+            sel.refresh_cached_text();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn finish_transcript_selection(&mut self, cx: &mut Context<Self>) {
+        let sel = &mut self.sessions.transcript.selection;
+        if !sel.dragging {
+            return;
+        }
+        sel.dragging = false;
+        if sel.anchor == sel.head {
+            sel.clear();
+        } else {
+            sel.refresh_cached_text();
+        }
+        cx.notify();
+    }
+
+    pub(super) fn copy_transcript_selection(&mut self, cx: &mut Context<Self>) -> bool {
+        let text = self.sessions.transcript.selection.cached_text.clone();
+        if text.is_empty() {
+            return false;
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.show(self.t("已复制选区", "Selection copied"), cx);
+        true
     }
 }

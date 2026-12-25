@@ -45,6 +45,9 @@ impl Workspace {
                     .unwrap_or_else(|| "—".into()),
                 p,
             ))
+            .when_some(doc.item.branch.as_deref(), |d, branch| {
+                d.child(metric(self.t("分支", "Branch"), branch, p))
+            })
             .child(metric(
                 self.t("工作轮次", "Turns"),
                 doc.turns.to_string(),

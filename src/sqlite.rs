@@ -68,17 +68,38 @@ impl Connection {
     }
 
     pub(crate) fn open_usage_cache(dir: &Path) -> io::Result<Self> {
+        Self::open_cache_db(dir, "usage-v1.sqlite", c"PRAGMA max_page_count=8192", 1024 * 1024)
+    }
+
+    pub(crate) fn open_catalog_cache(dir: &Path) -> io::Result<Self> {
+        Self::open_cache_db(
+            dir,
+            "catalog-v2.sqlite",
+            c"PRAGMA max_page_count=16384",
+            4 * 1024 * 1024,
+        )
+    }
+
+    pub(crate) fn open_catalog_cache_readonly(dir: &Path) -> io::Result<Self> {
+        let path = Self::verified_cache_path(dir, "catalog-v2.sqlite", false)?;
+        let db = Self::open_readonly(&path, 4 * 1024 * 1024)?;
+        db.query(c"PRAGMA busy_timeout=100", None, &|| true, |_| Ok(true))?;
+        Ok(db)
+    }
+
+    fn verified_cache_path(
+        dir: &Path,
+        file_name: &str,
+        create_if_missing: bool,
+    ) -> io::Result<std::path::PathBuf> {
         use crate::{files::text_buffer::identity, local_fs::local_drive_metadata};
         if !local_drive_metadata(dir).is_some_and(|m| m.is_dir()) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        let path = dir.join("usage-v1.sqlite");
-        for name in [
-            "usage-v1.sqlite-journal",
-            "usage-v1.sqlite-wal",
-            "usage-v1.sqlite-shm",
-        ] {
-            if dir.join(name).try_exists()? || dir.join(name).is_symlink() {
+        let path = dir.join(file_name);
+        for suffix in ["-journal", "-wal", "-shm"] {
+            let sidecar = dir.join(format!("{file_name}{suffix}"));
+            if sidecar.try_exists()? || sidecar.is_symlink() {
                 return Err(io::ErrorKind::PermissionDenied.into());
             }
         }
@@ -88,15 +109,30 @@ impl Connection {
                     && !crate::files::is_link(&m)
                     && !identity(&std::fs::File::open(&path)?)?.1 => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                std::fs::File::create_new(&path)?;
+                if create_if_missing {
+                    std::fs::File::create_new(&path)?;
+                } else {
+                    return Err(io::ErrorKind::NotFound.into());
+                }
             }
+            Err(e) if !create_if_missing => return Err(e),
             _ => return Err(io::ErrorKind::PermissionDenied.into()),
         }
+        Ok(path)
+    }
+
+    fn open_cache_db(
+        dir: &Path,
+        file_name: &str,
+        max_pages: &CStr,
+        max_length: c_int,
+    ) -> io::Result<Self> {
+        let path = Self::verified_cache_path(dir, file_name, true)?;
         // READWRITE，不对用户配置的 CLI 数据库开放写模式。
-        let db = Self::open(&path, 1024 * 1024, 2)?;
+        let db = Self::open(&path, max_length, 2)?;
         for sql in [
             c"PRAGMA journal_mode=MEMORY",
-            c"PRAGMA max_page_count=8192",
+            max_pages,
             c"PRAGMA busy_timeout=100",
         ] {
             db.query(sql, None, &|| true, |_| Ok(true))?;

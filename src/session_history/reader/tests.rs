@@ -155,3 +155,145 @@ fn cancellation_discards_partial_catalog_and_hits() -> io::Result<()> {
     assert!(hit.hits.is_empty());
     Ok(())
 }
+
+#[test]
+fn record_count_and_updated_ms_override_disk_mtime() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut sources = Sources::default();
+    sources.set(Tool::Codex, Some(tmp.path().to_owned()));
+    let older_mtime_file = tmp.path().join("a.jsonl");
+    let newer_mtime_file = tmp.path().join("b.jsonl");
+    let rows_a = [
+        json!({"timestamp":"2026-12-25T10:00:00Z","type":"response_item","payload":{"type":"message","role":"user","content":"新内部时间"}}),
+        json!({"timestamp":"2026-12-25T10:01:00Z","type":"response_item","payload":{"type":"function_call","name":"Read","arguments":"{}"}}),
+        json!({"timestamp":"2026-12-25T10:02:00Z","type":"response_item","payload":{"type":"function_call_output","output":"ok"}}),
+        json!({"timestamp":"2026-12-25T10:03:00Z","type":"response_item","payload":{"type":"message","role":"assistant","content":"完成"}}),
+    ];
+    fs::write(&older_mtime_file, rows_a.map(|r| r.to_string()).join("\n") + "\n")?;
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&older_mtime_file)?
+        .set_times(FileTimes::new().set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000)))?;
+
+    let rows_b = [
+        json!({"timestamp":"2026-12-24T10:00:00Z","type":"response_item","payload":{"type":"message","role":"user","content":"旧内部时间"}}),
+        json!({"timestamp":"2026-12-24T10:01:00Z","type":"response_item","payload":{"type":"message","role":"assistant","content":"旧回复"}}),
+    ];
+    fs::write(&newer_mtime_file, rows_b.map(|r| r.to_string()).join("\n") + "\n")?;
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&newer_mtime_file)?
+        .set_times(FileTimes::new().set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(2_000_000)))?;
+
+    let idx = catalog_with_mode(
+        &sources,
+        None,
+        Index::default(),
+        ScanMode::Fast,
+        || true,
+        |_, _, _| {},
+    );
+    assert_eq!(idx.entries.len(), 2);
+    assert_eq!(idx.entries[0].path(), older_mtime_file);
+    assert_eq!(idx.entries[0].message_count, 2);
+    assert_eq!(idx.entries[0].record_count, 4);
+    assert_eq!(idx.entries[0].display_count(), 4);
+    assert!(idx.entries[0].when.starts_with("2026-12-25"));
+    assert_eq!(idx.entries[1].path(), newer_mtime_file);
+    Ok(())
+}
+
+#[test]
+fn tail_append_updates_counts_without_codex_event_duplicates() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut sources = Sources::default();
+    sources.set(Tool::Codex, Some(tmp.path().to_owned()));
+    let path = tmp.path().join("rollout.jsonl");
+    let initial = [
+        json!({"timestamp":"2026-12-25T08:00:00Z","type":"response_item","payload":{"type":"message","role":"user","content":"首问"}}),
+        json!({"timestamp":"2026-12-25T08:00:10Z","type":"event_msg","payload":{"type":"user_message","message":"首问"}}),
+        json!({"timestamp":"2026-12-25T08:00:20Z","type":"response_item","payload":{"type":"message","role":"assistant","content":"首答"}}),
+    ];
+    fs::write(&path, initial.map(|r| r.to_string()).join("\n") + "\n")?;
+    let first = catalog_with_mode(
+        &sources,
+        None,
+        Index::default(),
+        ScanMode::Fast,
+        || true,
+        |_, _, _| {},
+    );
+    let e0 = first.entries[0].clone();
+    assert_eq!((e0.message_count, e0.record_count), (2, 2));
+    assert!(!e0.fallback_events);
+    assert!(e0.inspected_offset > 0 && e0.tail_stamp.is_some());
+
+    {
+        let mut out = fs::OpenOptions::new().append(true).open(&path)?;
+        writeln!(out, "{}", json!({"timestamp":"2026-12-25T09:00:00Z","type":"response_item","payload":{"type":"function_call","name":"Edit","arguments":"{}"}}))?;
+        writeln!(out, "{}", json!({"timestamp":"2026-12-25T09:00:10Z","type":"event_msg","payload":{"type":"agent_message","message":"追加回复"}}))?;
+        writeln!(out, "{}", json!({"timestamp":"2026-12-25T09:00:20Z","type":"response_item","payload":{"type":"message","role":"assistant","content":"追加回复"}}))?;
+    }
+    let next = catalog_with_mode(
+        &sources,
+        None,
+        first,
+        ScanMode::Fast,
+        || true,
+        |_, _, _| {},
+    );
+    let e1 = &next.entries[0];
+    assert_eq!(e1.message_count, 3);
+    assert_eq!(e1.record_count, 4);
+    assert!(e1.updated_ms > e0.updated_ms);
+    assert_eq!(search(&next.entries, "追加回复", || true).hits[&e1.id], "追加回复");
+
+    let verify = catalog_with_mode(
+        &sources,
+        None,
+        next,
+        ScanMode::Verify,
+        || true,
+        |_, _, _| {},
+    );
+    assert_eq!(verify.entries[0].record_count, 4);
+    Ok(())
+}
+
+#[test]
+fn parallel_chunk_scan_matches_deterministic_order_above_threshold() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut sources = Sources::default();
+    sources.set(Tool::Codex, Some(tmp.path().to_owned()));
+    for i in 0..25u32 {
+        let ts = format!("2026-12-25T10:00:{i:02}Z");
+        let rows = [
+            json!({"timestamp":ts,"type":"response_item","payload":{"type":"message","role":"user","content":format!("p{i}")}}),
+            json!({"timestamp":ts,"type":"response_item","payload":{"type":"message","role":"assistant","content":format!("r{i}")}}),
+        ];
+        fs::write(
+            tmp.path().join(format!("f{i:02}.jsonl")),
+            rows.map(|r| r.to_string()).join("\n") + "\n",
+        )?;
+    }
+    let idx = catalog_with_mode(
+        &sources,
+        None,
+        Index::default(),
+        ScanMode::Fast,
+        || true,
+        |_, _, _| {},
+    );
+    assert_eq!(idx.entries.len(), 25);
+    assert_eq!(idx.entries[0].title, "p24");
+    assert_eq!(idx.entries[24].title, "p0");
+    assert!(idx.entries.iter().all(|e| e.record_count == 2 && !e.partial));
+
+    let cached_ptrs: Vec<_> = idx.entries.iter().map(|e| e.spans.clone()).collect();
+    let again = catalog_with_mode(&sources, None, idx, ScanMode::Fast, || true, |_, _, _| {});
+    assert_eq!(again.entries.len(), 25);
+    for (i, entry) in again.entries.iter().enumerate() {
+        assert!(Arc::ptr_eq(&cached_ptrs[i], &entry.spans));
+    }
+    Ok(())
+}

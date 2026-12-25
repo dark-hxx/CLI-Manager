@@ -117,6 +117,14 @@ pub(crate) struct Resume {
 }
 
 impl Resume {
+    #[cfg(test)]
+    pub(super) fn for_test(entry: Entry) -> Self {
+        Self {
+            tool: entry.tool,
+            entry,
+        }
+    }
+
     pub(crate) fn agent_source(&self) -> Option<crate::subagents::Source> {
         self.entry.agent_source()
     }
@@ -168,7 +176,6 @@ impl Resume {
         lang: Language,
         provider: Option<&mut crate::provider::LaunchProvider>,
     ) -> anyhow::Result<String> {
-        use std::io::{Read, Seek};
         let mut file = crate::subagents::verified_parent(source)?;
         file.rewind()?;
         let mut head = Vec::new();

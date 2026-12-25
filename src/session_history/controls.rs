@@ -7,6 +7,195 @@ use crate::{editor::tool_icon, style::*};
 use gpui::{
     ClipboardItem, Div, Keystroke, MouseButton, MouseMoveEvent, anchored, deferred, px, rgb,
 };
+use gpui::{
+    ClipboardItem, Div, FontWeight, Keystroke, MouseButton, MouseMoveEvent, anchored, deferred,
+    div, px, rgb,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ProjectRow {
+    pub id: u64,
+    pub folder: bool,
+    pub level: usize,
+    pub count: usize,
+    pub collapsed: bool,
+}
+
+pub(super) fn expand_project_ancestors(
+    prefs: &Settings,
+    project: Option<u64>,
+    collapsed: &mut HashSet<u64>,
+) {
+    collapsed.retain(|id| prefs.folder(*id).is_some());
+    let mut parent = project
+        .and_then(|id| prefs.project(id))
+        .and_then(|p| p.parent);
+    for _ in 0..prefs.folders.len() {
+        let Some(id) = parent else {
+            break;
+        };
+        collapsed.remove(&id);
+        parent = prefs.folder(id).and_then(|f| f.parent);
+    }
+}
+
+pub(super) fn project_tree_rows(
+    prefs: &Settings,
+    collapsed: &HashSet<u64>,
+    query: &str,
+) -> Vec<ProjectRow> {
+    let query = query.trim().to_lowercase();
+    let searching = !query.is_empty();
+    let folders: HashMap<u64, &crate::model::Folder> =
+        prefs.folders.iter().map(|f| (f.id, f)).collect();
+    let projects: HashMap<u64, &crate::model::Project> =
+        prefs.projects.iter().map(|p| (p.id, p)).collect();
+    let normalize_parent = |parent: Option<u64>| parent.filter(|id| folders.contains_key(id));
+
+    let mut children: HashMap<Option<u64>, Vec<u64>> = HashMap::new();
+    let mut placed = HashSet::new();
+    for &id in &prefs.order {
+        if let Some(f) = folders.get(&id) {
+            if placed.insert(id) {
+                children
+                    .entry(normalize_parent(f.parent))
+                    .or_default()
+                    .push(id);
+            }
+        } else if let Some(pr) = projects.get(&id)
+            && placed.insert(id)
+        {
+            children
+                .entry(normalize_parent(pr.parent))
+                .or_default()
+                .push(id);
+        }
+    }
+    for f in &prefs.folders {
+        if placed.insert(f.id) {
+            children
+                .entry(normalize_parent(f.parent))
+                .or_default()
+                .push(f.id);
+        }
+    }
+    for pr in &prefs.projects {
+        if placed.insert(pr.id) {
+            children
+                .entry(normalize_parent(pr.parent))
+                .or_default()
+                .push(pr.id);
+        }
+    }
+
+    struct Node {
+        id: u64,
+        parent: Option<u64>,
+        folder: bool,
+        level: usize,
+        visible: bool,
+        matched: bool,
+        collapsed: bool,
+        count: usize,
+    }
+
+    let mut stack: Vec<(u64, Option<u64>, usize, bool, bool)> = children
+        .remove(&None)
+        .unwrap_or_default()
+        .into_iter()
+        .rev()
+        .map(|id| (id, None, 0, true, false))
+        .collect();
+    let mut visited = HashSet::new();
+    let mut nodes = Vec::new();
+    let mut index_by_id = HashMap::new();
+
+    while let Some((id, parent, level, visible, inherited_match)) = stack.pop() {
+        if !visited.insert(id) {
+            continue;
+        }
+        if let Some(f) = folders.get(&id) {
+            let folder_matches =
+                inherited_match || (searching && f.name.to_lowercase().contains(&query));
+            let is_collapsed = !searching && collapsed.contains(&id);
+            let idx = nodes.len();
+            index_by_id.insert(id, idx);
+            nodes.push(Node {
+                id,
+                parent,
+                folder: true,
+                level,
+                visible,
+                matched: folder_matches,
+                collapsed: is_collapsed,
+                count: 0,
+            });
+            if let Some(items) = children.remove(&Some(id)) {
+                stack.extend(items.into_iter().rev().map(|child| {
+                    (
+                        child,
+                        Some(id),
+                        level + 1,
+                        visible && !is_collapsed,
+                        folder_matches,
+                    )
+                }));
+            }
+        } else if let Some(pr) = projects.get(&id) {
+            let tool_label = pr.default_app().map(|t| t.label()).unwrap_or("");
+            let tool_cmd = pr.default_app().map(|t| t.command()).unwrap_or("");
+            let matched = !searching
+                || inherited_match
+                || pr.name.to_lowercase().contains(&query)
+                || pr.path.display().to_string().to_lowercase().contains(&query)
+                || tool_label.to_lowercase().contains(&query)
+                || tool_cmd.to_lowercase().contains(&query);
+            let idx = nodes.len();
+            index_by_id.insert(id, idx);
+            nodes.push(Node {
+                id,
+                parent,
+                folder: false,
+                level,
+                visible,
+                matched,
+                collapsed: false,
+                count: usize::from(matched),
+            });
+        }
+    }
+
+    for i in (0..nodes.len()).rev() {
+        let count = nodes[i].count;
+        if let Some(parent_id) = nodes[i].parent
+            && let Some(&parent_idx) = index_by_id.get(&parent_id)
+        {
+            nodes[parent_idx].count += count;
+        }
+    }
+
+    nodes
+        .into_iter()
+        .filter(|node| {
+            if searching {
+                if node.folder {
+                    node.count > 0
+                } else {
+                    node.matched
+                }
+            } else {
+                node.visible
+            }
+        })
+        .map(|node| ProjectRow {
+            id: node.id,
+            folder: node.folder,
+            level: node.level,
+            count: node.count,
+            collapsed: node.collapsed,
+        })
+        .collect()
+}
 
 impl Sessions {
     // 只沿已校验的同根父链向下走，不从子项回溯到父项或兄弟项。
@@ -32,7 +221,7 @@ impl Sessions {
                     continue;
                 }
                 let entry = entries.get(&id)?;
-                if entry.adapter.is_some() {
+                if !entry.deletable() {
                     return None;
                 }
                 stack.push((id, true));
@@ -59,7 +248,7 @@ impl Workspace {
 
     pub(super) fn select_history(&mut self, id: u64, cx: &mut Context<Self>) {
         if self.sessions.batch {
-            if self.sessions.entry(id).is_none_or(|e| e.adapter.is_some()) {
+            if self.sessions.entry(id).is_none_or(|e| !e.deletable()) {
                 return;
             }
             if !self.sessions.checked.remove(&id) {
@@ -81,7 +270,7 @@ impl Workspace {
         let writable: HashSet<_> = self
             .sessions
             .all()
-            .filter(|e| e.adapter.is_none())
+            .filter(|e| e.deletable())
             .map(|e| e.id)
             .collect();
         let all: HashSet<_> = self
@@ -434,6 +623,12 @@ impl Workspace {
             "escape" if matches!(field, Some(Field::Alias | Field::Tags)) => {
                 self.sessions.field = None
             }
+            "c" if ctrl && field.is_none() && self.sessions.transcript.has_selection() => {
+                self.copy_transcript_selection(cx);
+            }
+            "escape" if field.is_none() && self.sessions.transcript.has_selection() => {
+                self.sessions.transcript.clear_selection();
+            }
             "escape" => self.navigate(Page::Desk, cx),
             "f5" => self.refresh_sessions(cx),
             "f" if ctrl => {
@@ -552,14 +747,25 @@ impl Workspace {
         true
     }
 
-    pub(super) fn pick_history(
-        &mut self,
-        picker: Picker,
-        at: Point<Pixels>,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn sync_history_project_tree(&mut self) {
+        let mut collapsed = self
+            .prefs
+            .folders
+            .iter()
+            .filter(|f| f.collapsed)
+            .map(|f| f.id)
+            .collect();
+        expand_project_ancestors(
+            &self.prefs,
+            self.sessions.project.filter(|_| self.sessions.scoped),
+            &mut collapsed,
+        );
+        self.sessions.project_collapsed = collapsed;
+    }
+
+    pub(super) fn pick_history(&mut self, picker: Picker, cx: &mut Context<Self>) {
         self.preedit.clear();
-        self.sessions.picker = Some((picker, at));
+        self.sessions.picker = Some(picker);
         self.sessions.field = (picker == Picker::Project).then_some(Field::Project);
         self.sessions.filter = Default::default();
         if picker == Picker::Project {
@@ -898,7 +1104,70 @@ impl Workspace {
                             })),
                     );
                 }
+            }));
+        let star = self
+            .prefs
+            .history_notes
+            .get(&id)
+            .is_some_and(|n| n.favorite);
+        for (i, label, glyph) in [
+            (0, self.t("查看会话", "Open session"), HISTORY),
+            (
+                1,
+                if star {
+                    self.t("取消收藏", "Unfavorite")
+                } else {
+                    self.t("收藏", "Favorite")
+                },
+                FAVORITE,
+            ),
+            (2, self.t("复制会话 ID", "Copy session ID"), COPY),
+            (
+                3,
+                self.t(
+                    "打开所在文件夹",
+                    if cfg!(target_os = "macos") {
+                        "Show in Finder"
+                    } else {
+                        "Show in Explorer"
+                    },
+                ),
+                FOLDER,
+            ),
+            (5, self.t("生成智能标题", "Generate title"), REFRESH),
+            (6, self.t("清除智能标题", "Clear generated title"), CROSS),
+            (4, self.t("删除会话", "Delete session"), TRASH),
+        ] {
+            if i == 4 && !super::ARCHIVE_AVAILABLE
+                || i == 2 && e.native_id.is_none()
+                || i >= 4 && !e.deletable()
+                || i == 6
+                    && !self
+                        .prefs
+                        .history_notes
+                        .get(&id)
+                        .is_some_and(|n| !n.generated.title.is_empty())
+            {
+                continue;
             }
+            menu = menu.child(
+                Self::history_menu_row(i, false, p)
+                    .child(icon(glyph, 14., p.sub))
+                    .child(text(label, 13., p.text))
+                    .on_click(cx.listener(move |ui, _, _, cx| {
+                        ui.sessions.picker = None;
+                        match i {
+                            0 => ui.select_history(id, cx),
+                            1 => ui.favorite_session(id, cx),
+                            2 => ui.copy_history_id(id, cx),
+                            3 => ui.reveal_history_file(id, cx),
+                            5 => ui.generate_title(id, false, cx),
+                            6 => ui.clear_title(id, cx),
+                            _ => ui.request_archive(HashSet::from([id]), cx),
+                        }
+                        cx.notify();
+                    })),
+            );
         }
         Some(
             deferred(
@@ -930,5 +1199,317 @@ impl Workspace {
             self.save();
             cx.notify();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Folder, Project};
+    use std::path::PathBuf;
+
+    #[test]
+    fn project_tree_preserves_order_nesting_and_counts() {
+        let mut prefs = Settings::default();
+        let root_a = prefs.create_folder("前端".into(), None).unwrap();
+        let sub_a = prefs.create_folder("管理端".into(), Some(root_a)).unwrap();
+        let empty = prefs.create_folder("空目录".into(), None).unwrap();
+        let root_b = prefs.create_folder("后端".into(), None).unwrap();
+        let p_root = prefs.select(PathBuf::from(r"F:\work\root-app"));
+        let p_sub = prefs.select(PathBuf::from(r"F:\work\fe\admin"));
+        let p_a = prefs.select(PathBuf::from(r"F:\work\fe\portal"));
+        let p_b = prefs.select(PathBuf::from(r"F:\work\be\api"));
+        prefs.move_node(p_sub, Some(sub_a), None).unwrap();
+        prefs.move_node(p_a, Some(root_a), Some(sub_a)).unwrap();
+        prefs.move_node(p_b, Some(root_b), None).unwrap();
+
+        let rows = project_tree_rows(&prefs, &HashSet::new(), "");
+        assert_eq!(
+            rows,
+            vec![
+                ProjectRow {
+                    id: root_a,
+                    folder: true,
+                    level: 0,
+                    count: 2,
+                    collapsed: false,
+                },
+                ProjectRow {
+                    id: p_a,
+                    folder: false,
+                    level: 1,
+                    count: 1,
+                    collapsed: false,
+                },
+                ProjectRow {
+                    id: sub_a,
+                    folder: true,
+                    level: 1,
+                    count: 1,
+                    collapsed: false,
+                },
+                ProjectRow {
+                    id: p_sub,
+                    folder: false,
+                    level: 2,
+                    count: 1,
+                    collapsed: false,
+                },
+                ProjectRow {
+                    id: empty,
+                    folder: true,
+                    level: 0,
+                    count: 0,
+                    collapsed: false,
+                },
+                ProjectRow {
+                    id: root_b,
+                    folder: true,
+                    level: 0,
+                    count: 1,
+                    collapsed: false,
+                },
+                ProjectRow {
+                    id: p_b,
+                    folder: false,
+                    level: 1,
+                    count: 1,
+                    collapsed: false,
+                },
+                ProjectRow {
+                    id: p_root,
+                    folder: false,
+                    level: 0,
+                    count: 1,
+                    collapsed: false,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn collapse_and_expand_ancestors_handle_nested_selection_and_stale_ids() {
+        let mut prefs = Settings::default();
+        let root = prefs.create_folder("工作区".into(), None).unwrap();
+        let nested = prefs.create_folder("子目录".into(), Some(root)).unwrap();
+        let sibling = prefs.create_folder("其他".into(), None).unwrap();
+        let project = prefs.select(PathBuf::from(r"F:\work\nested"));
+        let other = prefs.select(PathBuf::from(r"F:\work\other"));
+        prefs.move_node(project, Some(nested), None).unwrap();
+        prefs.move_node(other, Some(sibling), None).unwrap();
+
+        let mut collapsed = HashSet::from([root, nested, sibling, 99999]);
+        let hidden = project_tree_rows(&prefs, &collapsed, "");
+        assert_eq!(
+            hidden,
+            vec![
+                ProjectRow {
+                    id: root,
+                    folder: true,
+                    level: 0,
+                    count: 1,
+                    collapsed: true,
+                },
+                ProjectRow {
+                    id: sibling,
+                    folder: true,
+                    level: 0,
+                    count: 1,
+                    collapsed: true,
+                },
+            ]
+        );
+
+        expand_project_ancestors(&prefs, Some(project), &mut collapsed);
+        assert!(!collapsed.contains(&root));
+        assert!(!collapsed.contains(&nested));
+        assert!(collapsed.contains(&sibling));
+        assert!(!collapsed.contains(&99999));
+
+        let revealed = project_tree_rows(&prefs, &collapsed, "");
+        assert_eq!(
+            revealed,
+            vec![
+                ProjectRow {
+                    id: root,
+                    folder: true,
+                    level: 0,
+                    count: 1,
+                    collapsed: false,
+                },
+                ProjectRow {
+                    id: nested,
+                    folder: true,
+                    level: 1,
+                    count: 1,
+                    collapsed: false,
+                },
+                ProjectRow {
+                    id: project,
+                    folder: false,
+                    level: 2,
+                    count: 1,
+                    collapsed: false,
+                },
+                ProjectRow {
+                    id: sibling,
+                    folder: true,
+                    level: 0,
+                    count: 1,
+                    collapsed: true,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn search_filters_by_name_path_cli_and_folder_while_auto_expanding() {
+        let mut prefs = Settings::default();
+        let fe = prefs.create_folder("前端".into(), None).unwrap();
+        let sub = prefs.create_folder("子包".into(), Some(fe)).unwrap();
+        let be = prefs.create_folder("后端".into(), None).unwrap();
+        let empty = prefs.create_folder("空前端".into(), None).unwrap();
+        let p_fe = prefs.select(PathBuf::from(r"F:\code\web-app"));
+        let p_sub = prefs.select(PathBuf::from(r"F:\code\sub-ui"));
+        let p_be = prefs.select(PathBuf::from(r"F:\code\rust-api"));
+        prefs.move_node(p_fe, Some(fe), Some(sub)).unwrap();
+        prefs.move_node(p_sub, Some(sub), None).unwrap();
+        prefs.move_node(p_be, Some(be), None).unwrap();
+        prefs.project_mut(p_fe).unwrap().tool = Some(Tool::Claude);
+        prefs.project_mut(p_sub).unwrap().tool = Some(Tool::Codex);
+        prefs.project_mut(p_be).unwrap().tool = Some(Tool::Codex);
+
+        let collapsed = HashSet::from([fe, sub, be, empty]);
+
+        // 按项目名搜索，命中Collapsed祖先自动展开且只计命中项数量
+        let by_name = project_tree_rows(&prefs, &collapsed, "sub-ui");
+        assert_eq!(
+            by_name,
+            vec![
+                ProjectRow {
+                    id: fe,
+                    folder: true,
+                    level: 0,
+                    count: 1,
+                    collapsed: false,
+                },
+                ProjectRow {
+                    id: sub,
+                    folder: true,
+                    level: 1,
+                    count: 1,
+                    collapsed: false,
+                },
+                ProjectRow {
+                    id: p_sub,
+                    folder: false,
+                    level: 2,
+                    count: 1,
+                    collapsed: false,
+                },
+            ]
+        );
+
+        // 按路径搜索
+        let by_path = project_tree_rows(&prefs, &collapsed, "rust-api");
+        assert_eq!(
+            by_path.iter().map(|r| r.id).collect::<Vec<_>>(),
+            vec![be, p_be]
+        );
+
+        // 按 CLI 搜索
+        let by_cli = project_tree_rows(&prefs, &collapsed, "codex");
+        assert_eq!(
+            by_cli.iter().map(|r| (r.id, r.count)).collect::<Vec<_>>(),
+            vec![(fe, 1), (sub, 1), (p_sub, 1), (be, 1), (p_be, 1)]
+        );
+
+        // 按祖先目录名搜索，自动展开整棵子树，不含空目录
+        let by_folder = project_tree_rows(&prefs, &collapsed, "前端");
+        assert_eq!(
+            by_folder.iter().map(|r| r.id).collect::<Vec<_>>(),
+            vec![fe, p_fe, sub, p_sub]
+        );
+
+        // 无匹配
+        assert!(project_tree_rows(&prefs, &collapsed, "nonexistent-xyz").is_empty());
+    }
+
+    #[test]
+    fn corrupt_cycles_and_dangling_parents_do_not_hang() {
+        let mut prefs = Settings::default();
+        prefs.folders = vec![
+            Folder {
+                id: 1,
+                name: "A".into(),
+                parent: Some(2),
+                collapsed: false,
+                icon: None,
+                color: None,
+            },
+            Folder {
+                id: 2,
+                name: "B".into(),
+                parent: Some(1),
+                collapsed: false,
+                icon: None,
+                color: None,
+            },
+        ];
+        prefs.projects = vec![
+            Project {
+                id: 3,
+                name: "InCycle".into(),
+                path: PathBuf::from(r"F:\cycle"),
+                parent: Some(1),
+                icon: None,
+                color: None,
+                pinned: false,
+                tool: Some(Tool::Claude),
+                shell: None,
+                ssh: None,
+                proxy: Default::default(),
+                args: String::new(),
+                startup_cmd: String::new(),
+                env: String::new(),
+                codex: None,
+                claude: None,
+            },
+            Project {
+                id: 4,
+                name: "Dangling".into(),
+                path: PathBuf::from(r"F:\dangling"),
+                parent: Some(999),
+                icon: None,
+                color: None,
+                pinned: false,
+                tool: Some(Tool::Codex),
+                shell: None,
+                ssh: None,
+                proxy: Default::default(),
+                args: String::new(),
+                startup_cmd: String::new(),
+                env: String::new(),
+                codex: None,
+                claude: None,
+            },
+        ];
+        prefs.order = vec![1, 2, 3, 4];
+
+        let mut collapsed = HashSet::from([1, 2]);
+        expand_project_ancestors(&prefs, Some(3), &mut collapsed);
+        assert!(collapsed.is_empty());
+
+        let rows = project_tree_rows(&prefs, &collapsed, "");
+        assert_eq!(
+            rows,
+            vec![ProjectRow {
+                id: 4,
+                folder: false,
+                level: 0,
+                count: 1,
+                collapsed: false,
+            }]
+        );
     }
 }

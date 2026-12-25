@@ -1,4 +1,5 @@
 use super::*;
+use crate::session_history::reader::ScanMode;
 
 fn write(dir: &Path, name: &str, body: &str) {
     let path = dir.join(name);
@@ -95,7 +96,7 @@ fn read_only_sources_index_and_search_conversation_text() {
         if kind == Kind::Grok {
             write(root, "x/summary.json", r#"{"info":{"id":"x"}}"#);
         }
-        let (entries, stats) = scan(kind, root, vec![], &|| true);
+        let (entries, stats) = scan(kind, root, vec![], ScanMode::Fast, &|| true);
         assert_eq!(stats.shown, 1, "{kind:?}");
         let entry = &entries[0];
         assert_eq!(entry.title, "你好", "{kind:?}");
@@ -109,7 +110,7 @@ fn read_only_sources_index_and_search_conversation_text() {
         assert!(search(entry, "secret", &|| true).unwrap().is_none());
         assert_eq!(fs::read_to_string(entry.path()).unwrap(), content);
         let id = entry.id;
-        let (entries, _) = scan(kind, root, entries, &|| true);
+        let (entries, _) = scan(kind, root, entries, ScanMode::Fast, &|| true);
         assert_eq!(entries[0].id, id);
         if kind == Kind::Kimi {
             write(
@@ -117,7 +118,7 @@ fn read_only_sources_index_and_search_conversation_text() {
                 "session_index.jsonl",
                 r#"{"sessionId":"x","deleted":true}"#,
             );
-            assert!(scan(kind, root, entries, &|| true).0.is_empty());
+            assert!(scan(kind, root, entries, ScanMode::Fast, &|| true).0.is_empty());
         }
     }
 }
@@ -137,14 +138,14 @@ fn truncated_antigravity_requires_matching_record_in_full_log() {
         "transcript_full.jsonl",
         r#"{"source":"MODEL","type":"PLANNER_RESPONSE","step_index":1,"status":"DONE","content":"full answer"}"#,
     );
-    let (entries, _) = scan(Kind::Antigravity, root, vec![], &|| true);
+    let (entries, _) = scan(Kind::Antigravity, root, vec![], ScanMode::Fast, &|| true);
     assert_eq!(entries[0].title, "full answer");
     write(
         &logs,
         "transcript_full.jsonl",
         r#"{"source":"MODEL","type":"PLANNER_RESPONSE","step_index":2,"status":"DONE","content":"wrong step"}"#,
     );
-    let (entries, _) = scan(Kind::Antigravity, root, entries, &|| true);
+    let (entries, _) = scan(Kind::Antigravity, root, entries, ScanMode::Fast, &|| true);
     assert_eq!(entries[0].title, "<truncated 50 bytes>");
     assert!(entries[0].partial);
 }
@@ -158,7 +159,7 @@ fn changed_source_invalidates_detail_snapshot() {
         "x/events.jsonl",
         r#"{"type":"user.message","data":{"content":"first"}}"#,
     );
-    let (entries, _) = scan(Kind::Copilot, root, vec![], &|| true);
+    let (entries, _) = scan(Kind::Copilot, root, vec![], ScanMode::Fast, &|| true);
     write(
         root,
         "x/events.jsonl",
@@ -166,7 +167,86 @@ fn changed_source_invalidates_detail_snapshot() {
     );
     assert!(search(&entries[0], "first", &|| true).is_err());
     assert_eq!(
-        scan(Kind::Copilot, root, entries, &|| true).0[0].title,
+        scan(Kind::Copilot, root, entries, ScanMode::Fast, &|| true).0[0].title,
         "second"
     );
+}
+
+#[test]
+fn sidecar_stamp_caches_and_invalidates_grok_cline_and_opencode() {
+    let grok_tmp = tempfile::tempdir().unwrap();
+    let grok_root = grok_tmp.path();
+    write(
+        grok_root,
+        "x/updates.jsonl",
+        r#"{"params":{"update":{"sessionUpdate":"user_message_chunk","content":{"text":"u"}}}}
+{"update":{"sessionUpdate":"agent_message_chunk","content":"a"}}"#,
+    );
+    write(
+        grok_root,
+        "x/summary.json",
+        r#"{"info":{"id":"x","title":"initial grok"}}"#,
+    );
+    let (entries, _) = scan(Kind::Grok, grok_root, vec![], ScanMode::Fast, &|| true);
+    assert_eq!(entries[0].title, "initial grok");
+    assert!(entries[0].sidecar_stamp.is_some());
+    let (reused, _) = scan(Kind::Grok, grok_root, entries, ScanMode::Fast, &|| true);
+    assert_eq!(reused[0].title, "initial grok");
+    write(
+        grok_root,
+        "x/summary.json",
+        r#"{"info":{"id":"x","title":"updated grok summary"}}"#,
+    );
+    let (refreshed, _) = scan(Kind::Grok, grok_root, reused, ScanMode::Fast, &|| true);
+    assert_eq!(refreshed[0].title, "updated grok summary");
+
+    let cline_tmp = tempfile::tempdir().unwrap();
+    let cline_root = cline_tmp.path();
+    write(
+        cline_root,
+        "t1/api_conversation_history.json",
+        r#"[{"role":"user","content":"hello"}]"#,
+    );
+    write(
+        cline_root,
+        "t1/task_metadata.json",
+        r#"{"task":"cline one"}"#,
+    );
+    let (entries, _) = scan(Kind::Cline, cline_root, vec![], ScanMode::Fast, &|| true);
+    assert_eq!(entries[0].title, "cline one");
+    assert!(entries[0].sidecar_stamp.is_some());
+    write(
+        cline_root,
+        "t1/task_metadata.json",
+        r#"{"task":"cline two updated"}"#,
+    );
+    let (updated, _) = scan(Kind::Cline, cline_root, entries, ScanMode::Fast, &|| true);
+    assert_eq!(updated[0].title, "cline two updated");
+
+    let oc_tmp = tempfile::tempdir().unwrap();
+    let db = oc_tmp.path().join("opencode.db");
+    crate::sqlite::execute_batch_for_test(
+        &db,
+        "CREATE TABLE session(id,directory,title,time_updated);
+         CREATE TABLE message(id,session_id,time_created,data);
+         CREATE TABLE part(id,session_id,message_id,time_created,data);
+         INSERT INTO session VALUES ('ses_One','demo','first title',100);
+         INSERT INTO message VALUES ('m1','ses_One',100,'{\"role\":\"user\"}');
+         INSERT INTO part VALUES ('p1','ses_One','m1',100,'{\"type\":\"text\",\"text\":\"hi\"}');",
+    )
+    .unwrap();
+    let (rows, _) = scan(Kind::OpenCode, &db, vec![], ScanMode::Fast, &|| true);
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].sidecar_stamp.is_some());
+    let (cached, _) = scan(Kind::OpenCode, &db, rows, ScanMode::Fast, &|| true);
+    assert_eq!(cached.len(), 1);
+    crate::sqlite::execute_batch_for_test(
+        &db,
+        "INSERT INTO session VALUES ('ses_Two','demo','second title',200);
+         INSERT INTO message VALUES ('m2','ses_Two',200,'{\"role\":\"user\"}');
+         INSERT INTO part VALUES ('p2','ses_Two','m2',200,'{\"type\":\"text\",\"text\":\"yo\"}');",
+    )
+    .unwrap();
+    let (reloaded, _) = scan(Kind::OpenCode, &db, cached, ScanMode::Verify, &|| true);
+    assert_eq!(reloaded.len(), 2);
 }

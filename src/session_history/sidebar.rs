@@ -1,7 +1,8 @@
 use super::*;
 use crate::{editor::tool_icon, style::*};
 use gpui::{
-    ClickEvent, Div, FontWeight, ListAlignment, MouseButton, MouseDownEvent, div, list, px, rgb,
+    Anchor, AnchoredPositionMode, Bounds, Div, FontWeight, ListAlignment, MouseButton,
+    MouseDownEvent, Pixels, anchored, deferred, div, list, point, px, rgb, size,
 };
 
 #[derive(Clone, Copy)]
@@ -52,6 +53,33 @@ impl Calendar {
     }
 }
 
+pub(super) fn format_history_title(raw: &str, lang: crate::model::Language) -> String {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| {
+        regex::Regex::new(r"(?i)\[Image\s*#(\d+)\]|<image>").expect("valid image regex")
+    });
+    let count = re.find_iter(raw).count();
+    if count == 0 {
+        return raw.to_owned();
+    }
+    if count == 1 {
+        return re.replace(raw, lang.t("[图片]", "[Image]")).into_owned();
+    }
+    let mut seq = 0usize;
+    re.replace_all(raw, |caps: &regex::Captures| {
+        seq += 1;
+        let label = caps
+            .get(1)
+            .map(|m| m.as_str().to_owned())
+            .unwrap_or_else(|| seq.to_string());
+        match lang {
+            crate::model::Language::Chinese => format!("[图片{label}]"),
+            crate::model::Language::English => format!("[Image {label}]"),
+        }
+    })
+    .into_owned()
+}
+
 impl Workspace {
     pub(super) fn history_title(&self, e: &Entry) -> String {
         self.prefs
@@ -70,7 +98,7 @@ impl Workspace {
                 if e.title.is_empty() {
                     self.t("本地会话", "Local session").into()
                 } else {
-                    e.title.clone()
+                    format_history_title(&e.title, self.prefs.lang)
                 }
             })
     }
@@ -150,8 +178,18 @@ impl Workspace {
         s.rows = rows;
     }
 
-    pub(super) fn history_sidebar(&self, width: f32, p: Theme, cx: &Context<Self>) -> Div {
+    pub(super) fn history_sidebar(
+        &self,
+        width: f32,
+        height: Pixels,
+        p: Theme,
+        cx: &Context<Self>,
+    ) -> Div {
         let s = &self.sessions;
+        let inner_width = (width - 24.).max(180.);
+        let cli_width = (inner_width - 111.).max(110.);
+        let tool_open = s.picker == Some(Picker::Tool);
+        let project_open = s.picker == Some(Picker::Project);
         let control = |id: &'static str, glyph, color, background| {
             row()
                 .id(id)
@@ -178,38 +216,82 @@ impl Workspace {
                 row()
                     .gap(px(7.))
                     .child(
-                        row()
-                            .id("history-cli")
+                        div()
+                            .relative()
                             .flex_1()
                             .min_w_0()
-                            .h(px(38.))
-                            .px(px(12.))
-                            .gap(px(9.))
-                            .rounded(px(11.))
-                            .bg(rgb(p.panel))
-                            .border_1()
-                            .border_color(rgb(p.line))
-                            .cursor_pointer()
-                            .hover(move |d| d.bg(rgb(p.hover)))
-                            .when_some(s.tool, |r, tool| r.child(tool_icon(tool, p)))
-                            .when_some(s.adapter, |r, kind| r.child(kind.icon(p)))
                             .child(
-                                text(
-                                    s.adapter.map_or_else(
-                                        || self.history_tool_name(s.tool),
-                                        |k| k.label(),
+                                row()
+                                    .id("history-cli")
+                                    .w_full()
+                                    .h(px(38.))
+                                    .px(px(12.))
+                                    .gap(px(9.))
+                                    .rounded(px(11.))
+                                    .bg(rgb(p.panel))
+                                    .border_1()
+                                    .border_color(rgb(if tool_open { p.accent } else { p.line }))
+                                    .cursor_pointer()
+                                    .hover(move |d| d.bg(rgb(p.hover)))
+                                    .when_some(s.tool, |r, tool| r.child(tool_icon(tool, p)))
+                                    .when_some(s.adapter, |r, kind| r.child(kind.icon(p)))
+                                    .child(
+                                        text(
+                                            s.adapter.map_or_else(
+                                                || self.history_tool_name(s.tool),
+                                                |k| k.label(),
+                                            ),
+                                            13.,
+                                            p.text,
+                                        )
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate(),
+                                    )
+                                    .child(icon(
+                                        if tool_open { "ChevronUp" } else { DOWN },
+                                        13.,
+                                        p.sub,
+                                    ))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |ui, _, _, cx| {
+                                            cx.stop_propagation();
+                                            if tool_open {
+                                                ui.sessions.blur_controls();
+                                                cx.notify();
+                                            } else {
+                                                ui.pick_history(Picker::Tool, cx);
+                                            }
+                                        }),
                                     ),
-                                    13.,
-                                    p.text,
-                                )
-                                .flex_1()
-                                .min_w_0()
-                                .truncate(),
                             )
-                            .child(icon(DOWN, 13., p.sub))
-                            .on_click(cx.listener(|ui, e: &ClickEvent, _, cx| {
-                                ui.pick_history(Picker::Tool, e.position(), cx)
-                            })),
+                            .when(tool_open, |el| {
+                                el.child(
+                                    div().absolute().left_0().top_0().child(
+                                        deferred(
+                                            anchored()
+                                                .position_mode(AnchoredPositionMode::Local)
+                                                .attach(
+                                                    Bounds::new(
+                                                        Default::default(),
+                                                        size(px(cli_width), px(38.)),
+                                                    ),
+                                                    Anchor::BottomLeft,
+                                                )
+                                                .offset(point(px(0.), px(4.)))
+                                                .snap_to_window_with_margin(px(8.))
+                                                .child(self.history_tool_menu(
+                                                    cli_width.max(204.),
+                                                    height,
+                                                    p,
+                                                    cx,
+                                                )),
+                                        )
+                                        .with_priority(3),
+                                    ),
+                                )
+                            }),
                     )
                     .child(
                         control("history-refresh", REFRESH, p.accent, p.active)
@@ -249,6 +331,13 @@ impl Workspace {
                     ))
                 },
             )
+            .when(s.progress.is_some() && s.indexed.is_some(), |el| {
+                el.child(text(
+                    self.t("正在后台更新索引…", "Updating index in background…"),
+                    11.,
+                    p.sub,
+                ))
+            })
             .when(s.searching.is_some(), |el| {
                 el.child(text(
                     self.t("正在搜索消息…", "Searching messages…"),
@@ -480,13 +569,13 @@ impl Workspace {
                 MouseButton::Right,
                 cx.listener(move |ui, e: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
-                    ui.pick_history(Picker::Menu(id), e.position, cx)
+                    ui.pick_history(Picker::Menu(id, e.position), cx)
                 }),
             );
         let heading = row()
             .gap(px(6.))
             .w_full()
-            .when(s.batch && e.adapter.is_none(), |r| {
+            .when(s.batch && e.deletable(), |r| {
                 r.child(icon(
                     if checked { CHECK } else { GRID },
                     14.,
@@ -531,7 +620,7 @@ impl Workspace {
                 )))
             })
             .when(
-                super::ARCHIVE_AVAILABLE && !s.batch && e.adapter.is_none(),
+                super::ARCHIVE_AVAILABLE && !s.batch && e.deletable(),
                 |r| {
                     r.child(
                         p.icon_button(("archive", id), CROSS)
@@ -559,7 +648,7 @@ impl Workspace {
                     text(
                         format!(
                             "{}{} {}",
-                            e.message_count,
+                            e.display_count(),
                             if e.partial { "+" } else { "" },
                             self.t("条消息", "messages")
                         ),
@@ -615,4 +704,22 @@ fn calendar_groups_cross_month_and_year() {
     assert_eq!(days.group("2026-01-01 13:00"), 1);
     assert_eq!(days.group("2025-12-31 09:45"), 2);
     assert_eq!(days.group("2025-12-25 18:12"), 4);
+}
+
+#[test]
+fn image_title_normalization_matches_single_and_multi() {
+    use crate::model::Language::{Chinese, English};
+    assert_eq!(format_history_title("[Image #1] 1. gpui", Chinese), "[图片] 1. gpui");
+    assert_eq!(format_history_title("[Image #1] 1. gpui", English), "[Image] 1. gpui");
+    assert_eq!(
+        format_history_title("[Image #1][Image #2] 导入", Chinese),
+        "[图片1][图片2] 导入"
+    );
+    assert_eq!(
+        format_history_title("[Image #1][Image #2] Import", English),
+        "[Image 1][Image 2] Import"
+    );
+    assert_eq!(format_history_title("<image> 问题", Chinese), "[图片] 问题");
+    assert_eq!(format_history_title("<image> <image> two", Chinese), "[图片1] [图片2] two");
+    assert_eq!(format_history_title("plain title", Chinese), "plain title");
 }

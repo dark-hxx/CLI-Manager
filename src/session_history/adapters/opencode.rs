@@ -194,7 +194,7 @@ fn sqlite_reads_two_sessions_without_cross_contamination() {
     )
     .unwrap();
     let before = fs::read(&path).unwrap();
-    let (rows, stats) = super::scan(Kind::OpenCode, &path, vec![], &|| true);
+    let (rows, stats) = super::scan(Kind::OpenCode, &path, vec![], ScanMode::Fast, &|| true);
     assert_eq!(stats.shown, 2);
     assert_ne!(rows[0].id, rows[1].id);
     assert_eq!(
@@ -218,7 +218,7 @@ fn sqlite_reads_two_sessions_without_cross_contamination() {
         std::os::unix::fs::symlink(&path, path.with_file_name("opencode.db-wal")).unwrap();
         assert!(super::read(&rows[0], &|| true).is_err());
         assert!(
-            super::scan(Kind::OpenCode, &path, vec![], &|| true)
+            super::scan(Kind::OpenCode, &path, vec![], ScanMode::Fast, &|| true)
                 .1
                 .unavailable
         );

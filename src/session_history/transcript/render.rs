@@ -1,9 +1,14 @@
 use super::{
-    Document, Filter, Kind, PAGE, Transcript, View,
+    Document, Filter, Kind, PAGE, SelectionPos, SelectablePiece, TextSelection, Transcript, View,
     document::{self, Card},
+    markdown::MdBlock,
 };
 use crate::{style::*, workspace::Workspace};
-use gpui::{Context, Div, FontWeight, HighlightStyle, StyledText, div, list, prelude::*, px, rgb};
+use gpui::{
+    Context, Div, FontWeight, HighlightStyle, MouseButton, MouseDownEvent, SharedString, Stateful,
+    StyledText, div, list, prelude::*, px, rgb,
+};
+use std::ops::Range;
 
 const PART: usize = 16 * 1024;
 
@@ -22,7 +27,7 @@ impl Kind {
     }
 }
 
-fn marks(body: &str, needle: &str, p: Theme) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
+fn marks(body: &str, needle: &str, p: Theme) -> Vec<(Range<usize>, HighlightStyle)> {
     document::ranges(body, needle, 512)
         .into_iter()
         .map(|range| {
@@ -38,19 +43,132 @@ fn marks(body: &str, needle: &str, p: Theme) -> Vec<(std::ops::Range<usize>, Hig
         .collect()
 }
 
-fn highlighted(body: &str, needle: &str, p: Theme, ink: u32, size: f32) -> Div {
-    div()
+#[allow(clippy::too_many_arguments)]
+fn selectable_text(
+    position: usize,
+    block_id: usize,
+    body: &str,
+    base_highlights: Vec<(Range<usize>, HighlightStyle)>,
+    font_overrides: Vec<(Range<usize>, SharedString)>,
+    mono_font: Option<String>,
+    ink: u32,
+    size: f32,
+    line_height: f32,
+    state: &Transcript,
+    p: Theme,
+    cx: &Context<Workspace>,
+) -> Stateful<Div> {
+    let search = marks(body, &state.query, p);
+    let mut highlights: Vec<(Range<usize>, HighlightStyle)> = if !search.is_empty() {
+        gpui::combine_highlights(base_highlights, search).collect()
+    } else {
+        base_highlights
+    };
+    if let Some(sel_range) = state.selection.range_for(position, block_id, body.len()) {
+        let sel_style = HighlightStyle {
+            background_color: Some(rgb(crate::settings::mix(p.panel, p.accent, 36)).into()),
+            ..Default::default()
+        };
+        highlights = gpui::combine_highlights(highlights, [(sel_range, sel_style)]).collect();
+    }
+
+    let owned = body.to_owned();
+    let mut styled = StyledText::new(owned.clone()).with_highlights(highlights);
+    if !font_overrides.is_empty() {
+        styled = styled.with_font_family_overrides(font_overrides);
+    }
+    let layout = styled.layout().clone();
+    state.selection.pieces.borrow_mut().insert(
+        (position, block_id),
+        SelectablePiece {
+            text: owned.clone(),
+            layout: layout.clone(),
+        },
+    );
+
+    let el_id = (position << 16).wrapping_add(block_id);
+    let mut el = div()
+        .id(("tx-piece", el_id))
         .w_full()
         .min_w_0()
         .text_color(rgb(ink))
         .text_size(px(size))
-        .line_height(px(size * 1.55))
-        .child(StyledText::new(body.to_owned()).with_highlights(marks(body, needle, p)))
+        .line_height(px(line_height))
+        .cursor_text()
+        .child(styled)
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |ui, e: &MouseDownEvent, w, cx| {
+                cx.stop_propagation();
+                w.focus(&ui.focus, cx);
+                ui.sessions.field = None;
+                ui.preedit.clear();
+                let raw = match layout.index_for_position(e.position) {
+                    Ok(i) | Err(i) => i,
+                };
+                let byte = owned.floor_char_boundary(raw.min(owned.len()));
+                let pos_now = SelectionPos {
+                    pos: position,
+                    block: block_id,
+                    byte,
+                };
+                let sel = &mut ui.sessions.transcript.selection;
+                if e.modifiers.shift && sel.anchor.is_some() {
+                    sel.head = Some(pos_now);
+                    sel.dragging = true;
+                } else if e.click_count >= 3 {
+                    sel.anchor = Some(SelectionPos {
+                        pos: position,
+                        block: block_id,
+                        byte: 0,
+                    });
+                    sel.head = Some(SelectionPos {
+                        pos: position,
+                        block: block_id,
+                        byte: owned.len(),
+                    });
+                    sel.dragging = false;
+                } else if e.click_count == 2 {
+                    let (start, end) = TextSelection::word_bounds(&owned, byte);
+                    sel.anchor = Some(SelectionPos {
+                        pos: position,
+                        block: block_id,
+                        byte: start,
+                    });
+                    sel.head = Some(SelectionPos {
+                        pos: position,
+                        block: block_id,
+                        byte: end,
+                    });
+                    sel.dragging = false;
+                } else {
+                    sel.anchor = Some(pos_now);
+                    sel.head = Some(pos_now);
+                    sel.dragging = true;
+                }
+                sel.refresh_cached_text();
+                cx.notify();
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(|ui, _, _, cx| {
+                if ui.sessions.transcript.has_selection() {
+                    cx.stop_propagation();
+                    ui.copy_transcript_selection(cx);
+                }
+            }),
+        );
+    if let Some(mono) = mono_font {
+        el = el.font_family(mono);
+    }
+    el
 }
 
 impl Workspace {
     pub(in crate::session_history) fn transcript_body(&self, p: Theme, cx: &Context<Self>) -> Div {
         let state = &self.sessions.transcript;
+        state.selection.pieces.borrow_mut().clear();
         let mut body = col().flex_1().min_h_0().min_w_0().overflow_hidden();
         let notice = |msg| text(msg, 13., p.sub).p(px(16.));
         if state.error {
@@ -119,12 +237,29 @@ impl Workspace {
         .min_h_0()
         .min_w_0()
         .py(px(6.));
-        body = body.child(crate::session_history::scroll::pane(
-            "transcript-scroll",
-            scroll,
-            events,
-            p,
-        ));
+        body = body.child(
+            col()
+                .id("transcript-select-area")
+                .flex_1()
+                .w_full()
+                .min_h_0()
+                .min_w_0()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|ui, _, _, cx| {
+                        if ui.sessions.transcript.has_selection() {
+                            ui.sessions.transcript.clear_selection();
+                            cx.notify();
+                        }
+                    }),
+                )
+                .child(crate::session_history::scroll::pane(
+                    "transcript-scroll",
+                    scroll,
+                    events,
+                    p,
+                )),
+        );
         let start = state.page.start;
         let end = start + state.page.cards.len();
         let total = state.indices.len();
@@ -317,7 +452,33 @@ impl Workspace {
             .when(!chat, |line| {
                 line.child(text(&card.label, 12., p.text).flex_1().min_w_0().truncate())
             })
-            .child(text(&event.time, 11., p.muted))
+            .child(text(&event.time, 11., p.muted));
+        if chat
+            && !user
+            && let Some([in_t, out_t, cache_t]) = event.usage
+        {
+            let mut summary = format!(
+                "in {} / out {}",
+                super::super::report::format_thousands(u128::from(in_t)),
+                super::super::report::format_thousands(u128::from(out_t)),
+            );
+            if cache_t > 0 {
+                summary.push_str(&format!(
+                    " / cache {}",
+                    super::super::report::format_thousands(u128::from(cache_t))
+                ));
+            }
+            if let Some(model) = event.model.as_deref() {
+                header = header.child(
+                    text(summary, 11., p.muted)
+                        .id(("turn-usage", index))
+                        .tooltip(p.tip(model.to_owned())),
+                );
+            } else {
+                header = header.child(text(summary, 11., p.muted));
+            }
+        }
+        header = header
             .when(jump, |line| {
                 line.child(
                     p.icon_button(("jump-event", index), EXTERNAL)
@@ -381,39 +542,240 @@ impl Workspace {
         } else {
             13.
         };
+        let mut block_seq = 0usize;
+        let mut next_block = || {
+            let id = block_seq;
+            block_seq += 1;
+            id
+        };
         if chat {
-            bubble = bubble.children(crate::subagents::markdown_with_search(
-                content,
-                self.prefs.appearance.mono_font(),
-                p,
-                size,
-                &|plain| marks(plain, &state.query, p),
-            ));
+            let normalized = (chat && user)
+                .then(|| super::super::sidebar::format_history_title(content, self.prefs.lang));
+            let display = normalized.as_deref().unwrap_or(content);
+            let mono = self.prefs.appearance.mono_font();
+            for block in super::markdown::parse(display, p) {
+                match block {
+                    MdBlock::Heading { level, content: run } => {
+                        let block_id = next_block();
+                        let h_size = size
+                            * match level {
+                                1 => 1.38,
+                                2 => 1.24,
+                                3 => 1.12,
+                                _ => 1.05,
+                            };
+                        let (highlights, fonts) = run.highlight_ranges(mono, p);
+                        bubble = bubble.child(
+                            selectable_text(
+                                position,
+                                block_id,
+                                &run.text,
+                                highlights,
+                                fonts,
+                                None,
+                                p.text,
+                                h_size,
+                                h_size * 1.45,
+                                state,
+                                p,
+                                cx,
+                            )
+                            .font_weight(FontWeight::SEMIBOLD),
+                        );
+                    }
+                    MdBlock::Paragraph {
+                        content: run,
+                        quote,
+                        indent,
+                    } => {
+                        let block_id = next_block();
+                        let (highlights, fonts) = run.highlight_ranges(mono, p);
+                        let piece = selectable_text(
+                            position,
+                            block_id,
+                            &run.text,
+                            highlights,
+                            fonts,
+                            None,
+                            if quote { p.sub } else { p.text },
+                            size,
+                            size * 1.62,
+                            state,
+                            p,
+                            cx,
+                        );
+                        if quote || indent > 0 {
+                            bubble = bubble.child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .when(indent > 0, |el| {
+                                        el.pl(px((indent.min(6) as f32) * 14.))
+                                    })
+                                    .when(quote, |el| {
+                                        el.border_l_2()
+                                            .border_color(rgb(p.accent))
+                                            .pl(px(10.))
+                                    })
+                                    .child(piece),
+                            );
+                        } else {
+                            bubble = bubble.child(piece);
+                        }
+                    }
+                    MdBlock::Code {
+                        language,
+                        content: run,
+                    } => {
+                        let block_id = next_block();
+                        let (highlights, fonts) = run.highlight_ranges(mono, p);
+                        let code_size = (size - 1.).max(11.);
+                        bubble = bubble.child(
+                            col()
+                                .w_full()
+                                .min_w_0()
+                                .p(px(9.))
+                                .my(px(2.))
+                                .bg(rgb(p.bg))
+                                .border_1()
+                                .border_color(rgb(p.line))
+                                .rounded_md()
+                                .gap(px(5.))
+                                .when(!language.is_empty(), |el| {
+                                    el.child(text(language, 10.5, p.muted).truncate())
+                                })
+                                .child(selectable_text(
+                                    position,
+                                    block_id,
+                                    &run.text,
+                                    highlights,
+                                    fonts,
+                                    Some(mono.to_owned()),
+                                    p.text,
+                                    code_size,
+                                    code_size * 1.5,
+                                    state,
+                                    p,
+                                    cx,
+                                )),
+                        );
+                    }
+                    MdBlock::TableRow { header, cells } => {
+                        let cell_size = (size - 0.5).max(11.5);
+                        bubble = bubble.child(
+                            row()
+                                .w_full()
+                                .min_w_0()
+                                .items_start()
+                                .border_b_1()
+                                .border_color(rgb(p.line))
+                                .when(header, |el| {
+                                    el.bg(rgb(p.rail)).font_weight(FontWeight::SEMIBOLD)
+                                })
+                                .children(cells.into_iter().map(|cell_run| {
+                                    let block_id = next_block();
+                                    let (highlights, fonts) = cell_run.highlight_ranges(mono, p);
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .px(px(7.))
+                                        .py(px(4.))
+                                        .child(selectable_text(
+                                            position,
+                                            block_id,
+                                            &cell_run.text,
+                                            highlights,
+                                            fonts,
+                                            None,
+                                            p.text,
+                                            cell_size,
+                                            cell_size * 1.5,
+                                            state,
+                                            p,
+                                            cx,
+                                        ))
+                                })),
+                        );
+                    }
+                    MdBlock::Rule => {
+                        bubble =
+                            bubble.child(div().w_full().h(px(1.)).my(px(4.)).bg(rgb(p.line)));
+                    }
+                }
+            }
         } else if event.kind == Kind::Change && content.lines().take(241).count() <= 240 {
+            let block_id = next_block();
             let mono = self.prefs.appearance.mono_font().to_owned();
+            let mut diff_text = String::with_capacity(content.len());
+            let mut diff_highlights = Vec::new();
+            for (idx, line) in content.lines().enumerate() {
+                if idx > 0 {
+                    diff_text.push('\n');
+                }
+                let start = diff_text.len();
+                diff_text.push_str(line);
+                let color = match line.as_bytes().first() {
+                    Some(b'+') => p.green,
+                    Some(b'-') => p.red,
+                    Some(b'@') => p.blue,
+                    _ => p.sub,
+                };
+                if start < diff_text.len() {
+                    diff_highlights.push((
+                        start..diff_text.len(),
+                        HighlightStyle {
+                            color: Some(rgb(color).into()),
+                            ..Default::default()
+                        },
+                    ));
+                }
+            }
             bubble = bubble.child(
                 col()
+                    .w_full()
+                    .min_w_0()
                     .rounded_md()
                     .bg(rgb(p.bg))
                     .p(px(8.))
-                    .font_family(mono)
-                    .children(content.lines().map(|line| {
-                        let color = match line.as_bytes().first() {
-                            Some(b'+') => p.green,
-                            Some(b'-') => p.red,
-                            Some(b'@') => p.blue,
-                            _ => p.sub,
-                        };
-                        highlighted(line, &state.query, p, color, 12.)
-                    })),
+                    .child(selectable_text(
+                        position,
+                        block_id,
+                        &diff_text,
+                        diff_highlights,
+                        Vec::new(),
+                        Some(mono),
+                        p.sub,
+                        12.,
+                        18.,
+                        state,
+                        p,
+                        cx,
+                    )),
             );
         } else {
-            bubble = bubble.child(
-                highlighted(content, &state.query, p, p.text, size)
-                    .when(!event.kind.message() && !compact, |s| {
-                        s.font_family(self.prefs.appearance.mono_font().to_owned())
-                    }),
-            );
+            let block_id = next_block();
+            let formatted = if matches!(event.kind, Kind::Call | Kind::Task) {
+                super::markdown::format_tool_body(content)
+            } else {
+                std::borrow::Cow::Borrowed(content)
+            };
+            let mono = (!event.kind.message() && !compact)
+                .then(|| self.prefs.appearance.mono_font().to_owned());
+            bubble = bubble.child(selectable_text(
+                position,
+                block_id,
+                formatted.as_ref(),
+                Vec::new(),
+                Vec::new(),
+                mono,
+                p.text,
+                size,
+                size * 1.55,
+                state,
+                p,
+                cx,
+            ));
         }
         if open || truncated {
             let mut actions = row().gap(px(6.)).justify_end();

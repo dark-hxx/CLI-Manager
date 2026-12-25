@@ -40,6 +40,7 @@ impl Workspace {
                 } else {
                     list_width
                 },
+                height,
                 p,
                 cx,
             ));
@@ -86,7 +87,7 @@ impl Workspace {
     }
 
     fn history_empty(&self, p: Theme, cx: &Context<Self>) -> Div {
-        let indexing = self.sessions.progress.is_some();
+        let indexing = self.sessions.progress.is_some() && self.sessions.indexed.is_none();
         let searching = self.sessions.searching.is_some();
         let empty = self.prefs.session_sources.empty();
         let no_results = self.sessions.rows.is_empty();
@@ -200,12 +201,22 @@ impl Workspace {
                             )
                             .child(
                                 text(
-                                    format!(
-                                        "{} · {folder} · {} {}",
-                                        e.adapter.map_or_else(|| e.tool.command(), |k| k.id()),
-                                        self.t("更新于", "Updated"),
-                                        e.when
-                                    ),
+                                    {
+                                        let mut meta = format!(
+                                            "{} · {folder}",
+                                            e.adapter
+                                                .map_or_else(|| e.tool.command(), |k| k.id()),
+                                        );
+                                        if let Some(branch) = e.branch.as_deref() {
+                                            meta.push_str(&format!(" · {branch}"));
+                                        }
+                                        meta.push_str(&format!(
+                                            " · {} {}",
+                                            self.t("更新于", "Updated"),
+                                            e.when
+                                        ));
+                                        meta
+                                    },
                                     12.,
                                     p.sub,
                                 )
@@ -348,7 +359,7 @@ impl Workspace {
         let eligible = e.can_resume()
             && ready
             && s.linking.is_none()
-            && s.progress.is_none()
+            && (s.progress.is_none() || s.indexed.is_some())
             && !self.history_writing();
         let star = self
             .prefs

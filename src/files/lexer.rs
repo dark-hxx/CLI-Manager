@@ -4,7 +4,7 @@ use super::Theme;
 use std::{ops::Range, path::Path};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum Language {
+pub(crate) enum Language {
     #[default]
     Plain,
     Rust,
@@ -22,7 +22,7 @@ pub(super) enum Language {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Token {
+pub(crate) enum Token {
     Keyword,
     Type,
     Name,
@@ -34,7 +34,7 @@ pub(super) enum Token {
 }
 
 impl Token {
-    pub(super) fn color(self, p: Theme) -> u32 {
+    pub(crate) fn color(self, p: Theme) -> u32 {
         use Token::*;
         let (light, dark) = match self {
             Keyword => (0x8022b0, 0xc586c0),
@@ -51,10 +51,10 @@ impl Token {
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
-pub(super) struct State(Option<(&'static str, Token)>);
+pub(crate) struct State(Option<(&'static str, Token)>);
 
 impl Language {
-    pub(super) fn for_path(path: &Path) -> Self {
+    pub(crate) fn for_path(path: &Path) -> Self {
         let name = path
             .file_name()
             .unwrap_or_default()
@@ -275,7 +275,7 @@ impl Language {
         None
     }
 
-    pub(super) fn scan(
+    pub(crate) fn scan(
         self,
         line: &str,
         mut state: State,

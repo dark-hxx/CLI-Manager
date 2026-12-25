@@ -14,9 +14,10 @@ use std::{
 };
 
 const MAX_ENTRIES: usize = 8192;
-const MAX_FILES: usize = 96;
+pub(crate) const MAX_FILES: usize = 96;
 pub(crate) const MAX_GENERATIONS: usize = 8;
 const HEADER: u64 = 256 * 1024;
+const PARENT_HEADER: u64 = 8 * 1024 * 1024;
 const PROBE: u64 = 64 * 1024;
 const PREVIEW: u64 = 1024 * 1024;
 
@@ -64,7 +65,7 @@ fn check(current: &impl Fn() -> bool) -> io::Result<()> {
     }
 }
 
-pub(super) fn valid_child(id: &str) -> bool {
+pub(crate) fn valid_child(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
         && id
@@ -335,7 +336,8 @@ fn identity(
     source: &Source,
     parent_file: bool,
 ) -> io::Result<Identity> {
-    let mut input = BufReader::new(file.take(HEADER));
+    let cap = if parent_file { PARENT_HEADER } else { HEADER };
+    let mut input = BufReader::new(file.take(cap));
     let mut buf = Vec::new();
     for _ in 0..256 {
         buf.clear();
