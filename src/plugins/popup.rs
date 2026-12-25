@@ -2,6 +2,7 @@
 mod dashboard;
 mod live;
 mod panel;
+mod paths;
 mod projects;
 use super::services::Control;
 
@@ -142,6 +143,10 @@ impl Popup {
                 Pick::Field(Control::Choice { id: b, .. }),
             )
             | (
+                Pick::Field(Control::Path { id: a, .. }),
+                Pick::Field(Control::Path { id: b, .. }),
+            )
+            | (
                 Pick::Field(Control::Input { id: a, .. }),
                 Pick::Field(Control::Input { id: b, .. }),
             )
@@ -159,6 +164,9 @@ impl Popup {
         if let Some(cursor) = self.rows.iter().position(same) {
             self.cursor = cursor;
             self.scroll = old.scroll;
+            if matches!(self.rows[cursor].pick, Pick::Field(Control::Path { .. })) {
+                self.reveal_cursor();
+            }
             if cursor != old.cursor && self.dashboard.is_none() {
                 self.scroll.scroll_to_item(cursor);
             }
@@ -186,6 +194,18 @@ impl Popup {
 }
 
 impl Panel {
+    // File dialogs and Alt+Tab both deactivate the owner. Keep the same
+    // panel (including a pending reply, editor or nested consent dialog).
+    pub(crate) fn window_deactivated(&mut self) -> bool {
+        if let Some(p) = &mut self.popup
+            && (p.panel.is_some() || p.previous.as_ref().is_some_and(|old| old.panel.is_some()))
+        {
+            return p.dismiss_dropdown();
+        }
+        self.surface_epoch += 1;
+        self.popup.take().is_some()
+    }
+
     pub(super) fn check_popup(&mut self) {
         if self
             .popup
@@ -487,7 +507,7 @@ impl Workspace {
         let Some(p) = &mut self.plugins.popup else {
             return;
         };
-        if (p.live.busy || p.progress.is_some()) && key != "escape" {
+        if p.live.picking || ((p.live.busy || p.progress.is_some()) && key != "escape") {
             return;
         }
         if key == "escape" && !p.is_project_picker() && p.collapse_fields() {
@@ -502,9 +522,10 @@ impl Workspace {
             .is_some_and(|prev| prev.dashboard.is_some());
         match key {
             "tab" | "left" | "right" if consent => p.select((p.cursor + 1) % n, false),
-            "tab" if p.dashboard.is_some() => {
-                p.live.editor = None;
-                self.preedit.clear();
+            "tab" if p.panel.is_some() => {
+                if p.live.editor.is_some() {
+                    return;
+                }
                 p.select((p.cursor + 1) % n, false);
             }
             "left" | "right" if p.dashboard.is_some() => p.switch_column(key == "right"),
@@ -527,6 +548,9 @@ impl Workspace {
     }
     fn pick_plugin_row(&mut self, index: usize, cx: &mut Context<Self>) {
         self.plugins.check_popup();
+        if self.plugins.popup.as_ref().is_some_and(|p| p.live.picking) {
+            return;
+        }
         if self.plugins.busy || self.plugins.popup.as_ref().is_some_and(|p| p.live.busy) {
             if self
                 .plugins
@@ -700,6 +724,15 @@ impl Workspace {
             .w((size.width - px(20.)).min(px(width)))
             .max_h(size.height - px(20.))
             .on_mouse_down_out(cx.listener(|ui, _, _, cx| {
+                if let Some(p) = &mut ui.plugins.popup
+                    && p.panel.is_some()
+                {
+                    if p.dismiss_dropdown() {
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
                 ui.preedit.clear();
                 ui.plugins.popup = ui
                     .plugins

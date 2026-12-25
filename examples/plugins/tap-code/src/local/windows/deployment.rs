@@ -1,4 +1,5 @@
 //! Windows package policy. Never run the new service inside the plugin Job.
+mod preview;
 mod receipt;
 mod release;
 mod source;
@@ -94,19 +95,7 @@ impl Pending {
 
     pub(crate) fn direct(self, english: bool) -> Result<String> {
         if let Some(path) = self.source.local_zip()?.map(Path::to_owned) {
-            use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
-            let root = [self.source.url.as_bytes()[0] as u16, 58, 92, 0];
-            // SAFETY: NUL-terminated drive root, valid through the call.
-            ensure!(
-                matches!(unsafe { GetDriveTypeW(root.as_ptr()) }, 2 | 3),
-                "请将 ZIP 复制到本机磁盘 / Use a local disk"
-            );
-            let _parents = path
-                .ancestors()
-                .skip(1)
-                .filter(|p| p.parent().is_some())
-                .map(directory)
-                .collect::<Result<Vec<_>>>()?;
+            let _parents = preview::guard_parents(&path)?;
             return self.finish(Some(&path), english);
         }
         let tmp = self.source.download()?.into_temp_path();

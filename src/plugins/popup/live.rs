@@ -14,6 +14,7 @@ pub(super) struct State {
     pub(super) busy: bool,
     pub(super) has_fields: bool,
     pub(super) editor: Option<(usize, Line)>,
+    pub(super) picking: bool,
     poll: Option<String>,
     expires: Option<u64>,
     timer: Option<Task<()>>,
@@ -67,13 +68,17 @@ impl Popup {
             .map(|i| i.saturating_sub(1))
     }
 
-    pub(super) fn collapse_fields(&mut self) -> bool {
+    pub(super) fn dismiss_dropdown(&mut self) -> bool {
         if let Some(i) = self.dropdown() {
             self.rows.retain(|r| !matches!(r.pick, Pick::Option { .. }));
             self.cursor = i;
             return true;
         }
-        self.live.editor.take().is_some()
+        false
+    }
+
+    pub(super) fn collapse_fields(&mut self) -> bool {
+        self.dismiss_dropdown() || self.live.editor.take().is_some()
     }
 
     fn toggle_choice(&mut self, index: usize) {
@@ -144,7 +149,11 @@ impl Workspace {
                     if remaining.is_some() {
                         cx.notify();
                     }
-                    if ui.plugins.busy || p.live.editor.is_some() || p.dropdown().is_some() {
+                    if ui.plugins.busy
+                        || p.live.picking
+                        || p.live.editor.is_some()
+                        || p.dropdown().is_some()
+                    {
                         return true;
                     }
                     let Some(id) = p.live.poll.clone() else {
@@ -198,6 +207,10 @@ impl Workspace {
                 return;
             }
             Control::Choice { .. } => popup.toggle_choice(index),
+            Control::Path { .. } => {
+                self.choose_panel_path(popup, index, cx);
+                return;
+            }
             Control::Input { id, label, .. } => {
                 if let Some((i, line)) = &popup.live.editor
                     && *i == index
@@ -222,9 +235,7 @@ impl Workspace {
                                 text: line.query.clone(),
                             },
                         );
-                        if popup.dashboard.is_some() {
-                            confirm.previous = Some(Box::new(popup));
-                        }
+                        confirm.previous = Some(Box::new(popup));
                         self.plugins.popup = Some(confirm);
                         return;
                     }
@@ -381,6 +392,25 @@ impl Workspace {
                             .child(icon(DOWN, 14., p.sub)),
                     )
                     .tooltip(p.tip(value))
+                    .into_any_element()
+            }
+            Control::Path {
+                label,
+                directory,
+                extension,
+                ..
+            } => {
+                let browse = if *directory {
+                    self.t("选择文件夹…", "Choose folder…").to_string()
+                } else if extension.is_empty() {
+                    self.t("选择文件…", "Choose file…").to_string()
+                } else {
+                    format!("{} .{}…", self.t("选择", "Choose"), extension)
+                };
+                clickable
+                    .child(title(label))
+                    .child(row().flex_1())
+                    .child(text(browse, 13., p.accent).flex_none())
                     .into_any_element()
             }
             Control::Input {

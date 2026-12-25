@@ -98,6 +98,12 @@ impl Dashboard {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, tag = "type", rename_all = "camelCase")]
 pub(super) enum Control {
+    Path {
+        id: String,
+        label: String,
+        directory: bool,
+        extension: String,
+    },
     Section {
         label: String,
     },
@@ -163,6 +169,18 @@ impl PanelSpec {
             && live.expires_at.is_none_or(|t| t <= 9_999_999_999_999)
             && live.controls.iter().all(|c| match c {
                 Control::Section { label: s } => layout.is_none() && label(s, 120),
+                Control::Path {
+                    id,
+                    label: s,
+                    directory,
+                    extension,
+                } => {
+                    allow(id)
+                        && label(s, 120)
+                        && extension.len() <= 16
+                        && (!directory || extension.is_empty())
+                        && extension.bytes().all(|c| c.is_ascii_alphanumeric())
+                }
                 Control::Toggle { id, label: s, .. } => allow(id) && label(s, 120),
                 Control::Input {
                     id,
@@ -196,6 +214,26 @@ impl PanelSpec {
                 layout.valid(ids, self.qr.is_some())
             })
     }
+}
+
+#[test]
+fn path_controls_reject_filters_on_directories_and_invalid_extensions() {
+    let valid = |directory: bool, extension: &str| {
+        let panel: PanelSpec = serde_json::from_value(serde_json::json!({
+            "title": "Project", "body": "", "actions": [],
+            "live": { "controls": [{
+                "type":"path", "id":"pick", "label":"Path",
+                "directory":directory, "extension":extension
+            }]}
+        }))
+        .unwrap();
+        panel.valid()
+    };
+    assert!(valid(true, ""));
+    assert!(valid(false, "zip"));
+    assert!(!valid(true, "zip"));
+    assert!(!valid(false, "zip;*.exe"));
+    assert!(!valid(false, "/path"));
 }
 
 pub(super) enum Effect {

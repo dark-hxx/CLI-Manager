@@ -529,6 +529,14 @@ impl Host {
                         let inline = record.manifest.requests(super::capabilities::INLINE);
                         if let Some(live) = &spec.live {
                             ensure!(
+                                !live
+                                    .controls
+                                    .iter()
+                                    .any(|c| matches!(c, super::services::Control::Path { .. }))
+                                    || record.manifest.requests(super::capabilities::PATH_PICKER),
+                                "Path picker not declared"
+                            );
+                            ensure!(
                                 live.bound_projects.is_empty()
                                     || record.manifest.requests(super::capabilities::SELECTION),
                                 "Workspace selection not declared"

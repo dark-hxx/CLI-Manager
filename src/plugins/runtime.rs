@@ -292,7 +292,9 @@ impl Process {
                 match c {
                     Control::Section { .. } => {}
                     Control::Toggle { id, .. } => grant.choices.push((id.clone(), false)),
-                    Control::Input { id, .. } => grant.choices.push((id.clone(), true)),
+                    Control::Input { id, .. } | Control::Path { id, .. } => {
+                        grant.choices.push((id.clone(), true))
+                    }
                     Control::Choice { id, options, .. } => {
                         grant.choices.push((id.clone(), true));
                         grant.options.insert(

@@ -64,6 +64,15 @@ impl View {
         });
         self
     }
+    fn path(mut self, id: &str, label: &str, extension: Option<&str>) -> Self {
+        self.1.controls.push(sdk::Control::Path {
+            id: id.into(),
+            label: label.into(),
+            directory: extension.is_none(),
+            extension: extension.unwrap_or_default().into(),
+        });
+        self
+    }
     fn input(mut self, id: &str, label: &str, placeholder: &str) -> Self {
         self.1.controls.push(sdk::Control::Input {
             id: id.into(),
@@ -146,6 +155,7 @@ struct App {
     #[cfg(windows)]
     start_address: Option<std::net::SocketAddrV4>,
     project: Option<u64>,
+    folder_preview: Option<(String, String)>,
     choices: projects::Choices,
     base: Option<String>,
     detected: Option<local::LocalCore>,
@@ -289,8 +299,36 @@ impl App {
                 Ok(info) => self.online(&c, info, None),
                 Err(err) => Ok(self.connection_problem(&c, err)),
             },
-            "add" => {
-                let path = text.context("请复制目标目录")?;
+            "add.local" => {
+                let path = text.context("Missing folder")?;
+                ensure!(
+                    c.base.starts_with("http://127.0.0.1:")
+                        && path.len() <= 512
+                        && std::path::Path::new(&path).is_absolute(),
+                    "请选择本机项目目录（路径不超过 512 字节） / Choose a local project folder (512 bytes max)"
+                );
+                self.folder_preview = Some((c.base.clone(), path));
+                self.dashboard(&c, None)
+            }
+            "add.cancel" => {
+                self.folder_preview = None;
+                self.dashboard(&c, None)
+            }
+            "add" | "add.confirm" => {
+                ensure!(
+                    (id == "add.confirm") == c.base.starts_with("http://127.0.0.1:"),
+                    "连接已变更，请刷新 / Connection changed. Refresh first."
+                );
+                let path = if id == "add.confirm" {
+                    let (_, path) = self
+                        .folder_preview
+                        .take()
+                        .filter(|(base, _)| *base == c.base)
+                        .context("请重新选择目录 / Choose the folder again")?;
+                    path
+                } else {
+                    text.context("请复制目标目录")?
+                };
                 let name = path
                     .trim_end_matches(['/', '\\'])
                     .rsplit(['/', '\\'])
@@ -363,9 +401,9 @@ impl App {
             match control {
                 Control::Section { .. } => {}
                 Control::Toggle { id, .. } => self.offered.push((id.clone(), false)),
-                Control::Choice { id, .. } | Control::Input { id, .. } => {
-                    self.offered.push((id.clone(), true))
-                }
+                Control::Choice { id, .. }
+                | Control::Input { id, .. }
+                | Control::Path { id, .. } => self.offered.push((id.clone(), true)),
             }
         }
         if let Some(id) = &view.1.poll {
@@ -379,6 +417,7 @@ impl App {
     }
 
     fn open(&mut self, binding: Option<u64>) -> io::Result<Reply> {
+        self.folder_preview = None;
         self.project = binding;
         #[cfg(windows)]
         {

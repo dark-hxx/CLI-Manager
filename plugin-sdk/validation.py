@@ -264,6 +264,7 @@ def capabilities(m):
     require("runtime.component.v2" not in seen or {"runtime.component.v2","ui.panel.v1","host.services.v1"} <= set(required), "local services require a panel and services")
     require("runtime.component.v1" not in seen or "ui.panel.v1" in seen, "components require a panel")
     require("ui.panel.dashboard.v1" not in seen or "ui.panel.live.v1" in seen, "dashboard requires live panels")
+    require("ui.panel.path.v1" not in seen or "ui.panel.live.v1" in seen, "path picker requires live panels")
     require("ui.panel.inline.v1" not in seen or {"ui.panel.inline.v1", "ui.panel.dashboard.v1"} <= set(required),
             "inline interactions require a mandatory dashboard")
     require("workspace.selection.v1" not in seen or {"workspace.selection.v1", "workspace.projects.v1",

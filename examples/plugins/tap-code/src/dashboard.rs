@@ -9,12 +9,13 @@ use sdk::{
 use serde_json::Value;
 
 impl View {
-    fn append(&mut self, side: Side, mut part: View) {
+    pub(super) fn append(&mut self, side: Side, mut part: View) {
         let mut items = vec![];
         for control in part.1.controls {
             let id = match &control {
                 Control::Section { .. } => continue,
                 Control::Choice { id, .. }
+                | Control::Path { id, .. }
                 | Control::Input { id, .. }
                 | Control::Toggle { id, .. } => id,
             };
@@ -217,12 +218,34 @@ impl App {
             ),
         );
         if let Some(local) = self.project {
-            project = self
-                .choices
-                .project_card(c, local, project)
-                .paste("add", self.t("粘贴目录并添加", "Paste directory to add"));
+            project = self.choices.project_card(c, local, project);
             if c.base.starts_with("http://127.0.0.1:") {
+                project = project.path(
+                    "add.local",
+                    self.t("添加项目目录", "Add project folder"),
+                    None,
+                );
+                if let Some((base, path)) = &self.folder_preview
+                    && *base == c.base
+                {
+                    project.0.body = format!(
+                        "{}\n{}",
+                        self.t(
+                            "待添加 · 已配对设备将可访问此目录",
+                            "Paired devices will have access to this folder"
+                        ),
+                        path
+                    );
+                    project = project
+                        .action("add.confirm", self.t("确认添加目录", "Confirm folder"))
+                        .action("add.cancel", self.t("取消添加", "Cancel"));
+                }
                 project = project.confirm("workspace.sync", self.t("同步当前项目", "Sync current"));
+            } else {
+                project = project.paste(
+                    "add",
+                    self.t("粘贴远程目录并添加", "Paste remote path to add"),
+                );
             }
         }
         if c.base.starts_with("http://127.0.0.1:") {

@@ -20,6 +20,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import zipfile
 import threading
 import time
 import uuid
@@ -455,6 +456,36 @@ def mobile_return(core, mobile, root, reader, env):
     print("Plugin offline: mobile token resumed desktop ID; desktop reader found the latest reply and same ID OK")
 
 
+def preview_archive(rpc, cwd):
+    package = cwd / "本机 测试.zip"
+    with zipfile.ZipFile(package, "w") as z:
+        z.writestr("tap-code/release.json", json.dumps(dict(version="qa.7", platform="windows-x64")))
+        z.writestr("tap-code/tap-code-server.exe", b"preview only")
+    digest = hashlib.sha256(package.read_bytes()).hexdigest()
+    side = package.with_suffix(".zip.sha256")
+    side.write_text(digest + "  " + package.name, encoding="utf8")
+    settings = cwd / "core-source.json"
+    previous = settings.read_bytes() if settings.exists() else None
+    preview = rpc.panel("source.zip", text=str(package))
+    check(any(a["id"] == "source.save" and a["confirm"] for a in preview["actions"]), "save requires acknowledgement")
+    check("qa.7" in str(preview) and digest in str(preview), "automatic version and digest")
+    rpc.panel("source.cancel")
+    check((settings.read_bytes() if settings.exists() else None) == previous, "cancel keeps previous source")
+    rpc.panel("source.edit")
+    select = rpc.panel("source.mode", text="local")
+    check(any(c["type"]=="path" and c["extension"]=="zip" for c in select["live"]["controls"]), "ZIP picker")
+    rpc.panel("source.zip", text=str(package))
+    side.write_text("0" * 64, encoding="utf8")
+    refused = rpc.panel("source.save")
+    check("checksum mismatch" in str(refused) and (settings.read_bytes() if settings.exists() else None) == previous, "changed checksum blocks save")
+    side.write_text(digest, encoding="utf8")
+    rpc.panel("source.zip", text=str(package))
+    rpc.panel("source.save")
+    saved = json.loads(settings.read_text(encoding="utf8"))
+    check(saved["digest"]==digest and saved["version"]=="qa.7" and saved["url"]==str(package), "local source saved")
+    print("Native path RPC: preview, cancel, sidecar mismatch, save OK")
+
+
 def exercise(core, plugin, job, cwd, env, relay, reader):
     def open_bridge(command=None):
         return Bridge(job, plugin, cwd, env, command)
@@ -491,7 +522,6 @@ def exercise(core, plugin, job, cwd, env, relay, reader):
     check(not any(a["id"] in ("component.install", "component.update") for a in edit["actions"]), "draft blocks install")
     rpc.panel("source.repo", text="GAMPA228/tapcode")
     rpc.panel("source.version", text="pre-0.0.4-gpui.1")
-    rpc.panel("source.url", text="https://github.com/GAMPA228/tapcode/releases/download/test/core.zip")
     rejected = rpc.panel("source.save")
     check("SHA-256" in str(rejected) and not (cwd / "core-source.json").exists(), "unverified source rejected")
     rpc.panel("source.sha", text="a"*64)
@@ -501,11 +531,13 @@ def exercise(core, plugin, job, cwd, env, relay, reader):
     check(request["repository"]=="GAMPA228/tapcode" and request["asset"] is None, "saved repository")
     rpc.rpc("releaseFile", path=str(index.resolve()))
     rpc.panel("source.edit")
-    rpc.panel("source.url", text=r'"F:\QA 核心\core.zip"')
+    rpc.panel("source.mode", text="https")
+    rpc.panel("source.url", text="https://example.org/test/core.zip")
     rpc.panel("source.sha", text="b"*64)
     rpc.panel("source.save")
     saved = json.loads((cwd / "core-source.json").read_text())
-    check(saved["url"] == r"F:\QA 核心\core.zip" and saved["digest"] == "b"*64, "quoted local ZIP path")
+    check(saved["url"] == "https://example.org/test/core.zip" and saved["digest"] == "b"*64, "HTTPS source")
+    preview_archive(rpc, cwd)
     rpc.panel("source.edit")
     rpc.panel("source.reset")
     rpc.panel("source.save")
@@ -526,6 +558,14 @@ def exercise(core, plugin, job, cwd, env, relay, reader):
     bound = rpc.panel("bind.apply")
     check(bound["live"]["boundProjects"] == [1], "binding visible to host picker")
     history = rpc.panel("home")
+    check(any(c["type"]=="path" and c["directory"] and c["id"]=="add.local" for c in history["live"]["controls"]), "local folder picker")
+    candidate = cwd.parent / "测试 project"
+    candidate.mkdir()
+    before = core.api("projects")
+    draft = rpc.panel("add.local", text=str(candidate))
+    check(any(a["id"]=="add.confirm" for a in draft["actions"]) and core.api("projects")==before, "folder selection only previews")
+    rpc.panel("add.cancel")
+    check(core.api("projects")==before, "folder cancellation preserves projects")
     titles = [s["title"] for s in history["live"]["dashboard"]["sections"]]
     check(titles[:3] == ["项目同步", "会话历史", "内核状态"], "project handoff before service management")
     rpc.panel("board.active")
@@ -628,6 +668,11 @@ def exercise(core, plugin, job, cwd, env, relay, reader):
     fresh.expect(b"PROFILE_READY_second", "fresh CLI profile")
     fresh.finish(b"T")
     core.exited("sessions/" + live[0]["id"])
+    rpc.panel("home")
+    rpc.panel("add.local", text=str(candidate))
+    rpc.panel("add.confirm")
+    check(any(proj["path"]==str(candidate) for proj in core.api("projects")), "confirmed folder reaches isolated Core")
+    print("Native folder RPC: preview, cancel and confirmed add OK")
     print("Fresh terminal uses Core's new default without provider exchange OK")
     rpc.panel("home")
     mobile = pairing(core, rpc, keep=True) if reader else None

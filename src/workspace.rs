@@ -284,8 +284,7 @@ impl Workspace {
         cx.observe_window_activation(window, |ui, window, cx| {
             if !window.is_window_active() {
                 ui.release_enter();
-                ui.plugins.surface_epoch += 1;
-                let dismissed = ui.plugins.popup.take().is_some();
+                let dismissed = ui.plugins.window_deactivated();
                 if ui.selecting.take().is_some() || dismissed {
                     cx.notify();
                 }

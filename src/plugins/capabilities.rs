@@ -10,6 +10,7 @@ pub(super) const PRESENTATION: &str = "ui.presentation.v1";
 const SHARE: &str = "agent.activity";
 pub(super) const TERMINAL: &str = "terminal.provider.v1";
 pub(super) const LIVE: &str = "ui.panel.live.v1";
+pub(super) const PATH_PICKER: &str = "ui.panel.path.v1";
 pub(super) const PANEL: &str = "ui.panel.v1";
 pub(super) const INLINE: &str = "ui.panel.inline.v1";
 pub(super) const DASHBOARD: &str = "ui.panel.dashboard.v1";
@@ -26,6 +27,7 @@ pub(crate) fn supports(name: &str) -> bool {
         ACTIVITY
             | TERMINAL
             | LIVE
+            | PATH_PICKER
             | PANEL
             | DASHBOARD
             | INLINE
@@ -109,6 +111,10 @@ impl Manifest {
             !self.requests(super::events::AGENT)
                 || (self.requests(CONTEXT) && self.requests(ACTIVITY)),
             "事件需声明 host.context.v1 和 agent.activity.v1 / Missing event dependencies"
+        );
+        ensure!(
+            !self.requests(PATH_PICKER) || self.requests(LIVE),
+            "Path controls require live panels"
         );
         ensure!(
             !self.requests(LIVE) || self.requests(PANEL),

@@ -22,7 +22,10 @@ impl Row {
             Pick::Panel(a) => Some(&a.id),
             Pick::Option { id, .. }
             | Pick::Field(
-                Control::Choice { id, .. } | Control::Toggle { id, .. } | Control::Input { id, .. },
+                Control::Choice { id, .. }
+                | Control::Toggle { id, .. }
+                | Control::Input { id, .. }
+                | Control::Path { id, .. },
             ) => Some(id),
             _ => None,
         }
@@ -219,8 +222,9 @@ impl Workspace {
             .child(scroll_hint(&model.scroll, p))
             .when(confirmation.is_none(), |dialog| {
                 dialog.on_mouse_down_out(cx.listener(|ui, _, _, cx| {
-                    ui.preedit.clear();
-                    ui.plugins.popup = None;
+                    if let Some(p) = &mut ui.plugins.popup {
+                        p.dismiss_dropdown();
+                    }
                     cx.stop_propagation();
                     cx.notify();
                 }))

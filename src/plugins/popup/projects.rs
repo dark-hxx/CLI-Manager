@@ -371,11 +371,7 @@ impl Workspace {
             .child(tools)
             .child(list)
             .child(scroll_hint(&prompt.scroll, p))
-            .child(footer)
-            .on_mouse_down_out(cx.listener(|ui, _, _, cx| {
-                cx.stop_propagation();
-                ui.pick_plugin_row(0, cx);
-            }));
+            .child(footer);
         Some(
             div()
                 .absolute()

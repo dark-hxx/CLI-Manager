@@ -126,6 +126,7 @@ python -B plugin-sdk/plugin.py pack demo-console --output local-test
 {"live":{"controls":[{"type":"section","label":"连接"},{"type":"toggle","id":"enable","label":"开启","on":false},{"type":"choice","id":"net","label":"网卡","selected":"wifi","options":[{"value":"wifi","label":"Wi-Fi"}]},{"type":"input","id":"url","label":"地址","placeholder":"https://"}],"poll":"status","expiresAt":1800000000000}}
 ```
 
+- 路径控件需在 `requires` 声明 `ui.panel.path.v1` 和 live 面板能力。例如 `{"type":"path","id":"archive","label":"本地安装包","directory":false,"extension":"zip"}`；目录用 `directory:true` 和空扩展名。扩展名限 16 位 ASCII 字母数字，不含点，留空不限类型。只在用户点击或按键触发时打开系统单选对话框，选定后校验扩展名，再经 `panelAction.text` 交付绝对路径。取消、面板已过期或目标项目变化时不发送。插件负责校验内容与用途，选文件不等于授权安装。
 - 声明 `ui.panel.dashboard.v1`（依赖 live）可加 `dashboard: {"sections":[{"side":"left","title":"内核","body":"在线","items":["refresh"],"qr":false}]}`。1–12 张卡片，左右列 left/right，窄窗转为单列。所有按钮及控件（合计 ≤56，不用 section 控件）须恰好引用一次；禁止引用轮询；有二维码则仅一张卡片声明 qr。布局不授权操作。
 - `ui.panel.inline.v1` 和 `ui.panel.dashboard.v1` 都要放入 `requires` 才能启用原地交互。此时所有 panel 响应须包含完整仪表盘，包括错误和进度，不返回二级菜单。`live.busy: true` 必须配合 `poll`，此时只授予只读轮询，不接受按钮或输入。未声明 inline 的旧插件不要发送 `busy`。
 - 同时使用 inline、项目交换和受管组件时，`workspace.sync` / `workspace.all` 的确认范围包括本机 Core 登记、绑定和授权设备访问。宿主展示实际目录，提交时再次检查快照；插件仅处理此次授权的目录，跳过冲突，不再分步请求相同授权。

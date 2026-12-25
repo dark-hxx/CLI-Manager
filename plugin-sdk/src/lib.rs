@@ -151,6 +151,13 @@ pub struct Live {
 #[derive(Clone, serde::Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Control {
+    /// ui.panel.path.v1: one user-selected path, delivered as panelAction.text.
+    Path {
+        id: String,
+        label: String,
+        directory: bool,
+        extension: String,
+    },
     Section {
         label: String,
     },

@@ -332,6 +332,53 @@ fn demo_item() -> Item {
 }
 
 #[test]
+fn focus_loss_preserves_panel_draft_picker_and_pending_reply_not_transient_menus() {
+    let item = demo_item();
+    let mut state = crate::plugins::Panel::default();
+    let spec = serde_json::from_value(serde_json::json!({
+        "title":"Demo","body":"","actions":[],
+        "live":{"controls":[
+            {"id":"entry","type":"input","label":"Draft","placeholder":"Value"},
+            {"id":"file","type":"path","label":"Archive","directory":false,"extension":"zip"}
+        ],"dashboard":{"sections":[{"side":"left","title":"Source","items":["entry","file"]}]}}
+    }))
+    .unwrap();
+    let mut p = Popup::panel(&item, Some(9), spec, "Close").unwrap();
+    let mut line = crate::find::Line::default();
+    line.insert("unfinished", 1024);
+    p.live.editor = Some((0, line));
+    state.popup = Some(p);
+    state.window_deactivated();
+    let p = state.popup.as_mut().unwrap();
+    assert_eq!(p.live.editor.as_ref().unwrap().1.query, "unfinished");
+    p.live.picking = true;
+    state.window_deactivated();
+    let p = state.popup.as_mut().unwrap();
+    assert!(p.live.picking);
+    p.live.picking = false;
+    p.pending = true;
+    state.window_deactivated();
+    assert!(state.popup.as_ref().unwrap().pending);
+    assert_eq!(state.surface_epoch, 0);
+    let mut consent = Popup::confirm(
+        &item,
+        Some(9),
+        "Confirm",
+        "Question".into(),
+        "Yes",
+        CHECK,
+        Pick::Close,
+    );
+    consent.previous = state.popup.take().map(Box::new);
+    state.popup = Some(consent);
+    state.window_deactivated();
+    assert!(state.popup.as_mut().unwrap().previous.take().is_some());
+    assert!(state.window_deactivated());
+    assert!(state.popup.is_none());
+    assert_eq!(state.surface_epoch, 1);
+}
+
+#[test]
 fn dashboard_navigation_follows_visible_columns_and_never_retargets_an_approval() {
     let item = demo_item();
     let make = |label: &str| {

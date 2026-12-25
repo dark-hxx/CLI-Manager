@@ -152,6 +152,7 @@ fn tap_dashboard_package_roundtrip() -> Result<()> {
         anyhow::bail!("dashboard expected");
     };
     assert!(item.manifest.requests(super::capabilities::INLINE));
+    assert!(item.manifest.requests(super::capabilities::PATH_PICKER));
     assert!(item.manifest.requests(super::capabilities::PACKAGE));
     assert!(item.manifest.requests(super::capabilities::MANAGED));
     #[cfg(windows)]
@@ -168,6 +169,41 @@ fn tap_dashboard_package_roundtrip() -> Result<()> {
     }
     assert!(item.manifest.requests(super::capabilities::SELECTION));
     assert_eq!(spec.live.unwrap().dashboard.unwrap().sections.len(), 2);
+    if let Ok(path) = std::env::var("CLI_MANAGER_TAP_PREVIEW_ZIP") {
+        let choice = Invocation::Panel {
+            plugin: id.into(),
+            version: item.manifest.version.clone(),
+            action: "source.zip".into(),
+            text: Some(path),
+        };
+        let Effect::Panel(preview) = host.dispatch(choice, true, Some(1), Default::default())?
+        else {
+            anyhow::bail!("Expected archive preview")
+        };
+        assert!(
+            preview
+                .actions
+                .iter()
+                .any(|a| a.id == "source.save" && a.confirm)
+        );
+        assert!(
+            !preview
+                .actions
+                .iter()
+                .any(|a| a.id == "component.update" || a.id == "component.install")
+        );
+        assert!(
+            preview
+                .live
+                .unwrap()
+                .dashboard
+                .unwrap()
+                .sections
+                .iter()
+                .any(|s| s.body.contains("SHA-256"))
+        );
+        host.dispatch(panel("source.cancel"), true, Some(1), Default::default())?;
+    }
     assert!(
         spec.actions
             .iter()

@@ -13,6 +13,16 @@ pub(super) struct Sources {
     draft: Source,
     pub editing: bool,
     invalid: bool,
+    mode: Mode,
+    matched: bool,
+}
+
+#[derive(Default, PartialEq, Clone, Copy)]
+enum Mode {
+    #[default]
+    GitHub,
+    Local,
+    Https,
 }
 
 impl Sources {
@@ -35,13 +45,23 @@ impl Sources {
         action: &str,
         text: Option<&str>,
     ) -> Result<(&'static str, &'static str)> {
-        if action == "source.edit" {
+        if action == "source.edit" || (action == "source.zip" && !self.editing) {
             self.draft = self.active.clone();
+            self.mode = if self.draft.url.is_empty() {
+                Mode::GitHub
+            } else if self.draft.local_zip()?.is_some() {
+                Mode::Local
+            } else {
+                Mode::Https
+            };
+            self.matched = false;
             self.editing = true;
-            return Ok((
-                "修改后保存，不会自动安装。",
-                "Save changes before installing.",
-            ));
+            if action == "source.edit" {
+                return Ok((
+                    "修改后保存，不会自动安装。",
+                    "Save changes before installing.",
+                ));
+            }
         }
         ensure!(self.editing, "请重新展开来源 / Edit the source again");
         match action {
@@ -51,6 +71,25 @@ impl Sources {
                 return Ok(("未更改下载来源", "Source unchanged"));
             }
             "source.save" => {
+                match self.mode {
+                    Mode::Local => {
+                        ensure!(
+                            !self.draft.digest.is_empty(),
+                            "请先选择 ZIP / Choose a ZIP first"
+                        );
+                        let mut check = self.draft.clone();
+                        let matched = check.preview_zip()?;
+                        ensure!(
+                            check == self.draft && (!self.matched || matched),
+                            "安装包信息已变化，请重新选择 / Archive changed. Select it again."
+                        );
+                    }
+                    Mode::Https => ensure!(
+                        self.draft.url.starts_with("https://"),
+                        "请填写 HTTPS 直链 / Enter an HTTPS URL"
+                    ),
+                    Mode::GitHub => ensure!(self.draft.url.is_empty(), "Invalid GitHub source"),
+                }
                 self.draft.save(&Path::new(".").join(SETTINGS))?;
                 self.active = self.draft.clone();
                 self.invalid = false;
@@ -60,10 +99,49 @@ impl Sources {
                     "Source saved. Nothing downloaded or installed.",
                 ));
             }
-            "source.reset" => self.draft = Source::default(),
-            "source.auto" => {
-                self.draft.url.clear();
-                self.draft.digest.clear();
+            "source.reset" => {
+                self.mode = Mode::GitHub;
+                self.draft = Source::default();
+            }
+            "source.mode" => {
+                let mode = match text {
+                    Some("github") => Mode::GitHub,
+                    Some("local") => Mode::Local,
+                    Some("https") => Mode::Https,
+                    _ => bail!("Unknown source"),
+                };
+                if self.mode != mode {
+                    self.mode = mode;
+                    self.draft.url.clear();
+                    self.draft.digest.clear();
+                    self.matched = false;
+                }
+            }
+            "source.zip" => {
+                let mut candidate = self.draft.clone();
+                candidate.url = text.context("Missing path")?.to_owned();
+                candidate.digest = if candidate.url == self.active.url {
+                    self.active.digest.clone()
+                } else {
+                    String::new()
+                };
+                self.matched = match candidate.preview_zip() {
+                    Ok(matched) => matched,
+                    Err(error) => {
+                        // A rejected selection must not leave a Save button for
+                        // a different package under the same preview.
+                        self.mode = Mode::Local;
+                        self.draft.url.clear();
+                        self.draft.digest.clear();
+                        return Err(error);
+                    }
+                };
+                self.mode = Mode::Local;
+                self.draft = candidate;
+                return Ok((
+                    "已读取内核包，请核对来源和摘要后保存。",
+                    "Review the archive source and hash before saving.",
+                ));
             }
             _ => {
                 let s = text.context("Missing input")?.trim();
@@ -96,11 +174,14 @@ impl Sources {
                         );
                         if draft.version != s {
                             draft.version = s.into();
-                            draft.url.clear();
                             draft.digest.clear();
                         }
                     }
                     "source.url" => {
+                        ensure!(
+                            s.starts_with("https://"),
+                            "请输入 HTTPS 直链 / Enter an HTTPS URL"
+                        );
                         let mut candidate = draft.clone();
                         candidate.url = s.trim_matches('"').into();
                         candidate.github_asset()?;
@@ -121,8 +202,8 @@ impl Sources {
             }
         }
         Ok((
-            "草稿未保存 · 更换仓库或版本会清空路径和校验值。",
-            "Unsaved · Changing repository or version resets URL and checksum.",
+            "草稿未保存 · 取消可恢复原来的来源。",
+            "Unsaved · Cancel to restore the saved source.",
         ))
     }
 }
@@ -147,7 +228,11 @@ impl App {
             "\n{} {} · {}\n{}",
             self.t("目标", "Target"),
             source.version,
-            source.repository,
+            if source.local_zip().ok().flatten().is_some() {
+                self.t("本机 ZIP", "Local ZIP")
+            } else {
+                &source.repository
+            },
             if source.url.is_empty() {
                 "GitHub Releases"
             } else {
@@ -158,14 +243,21 @@ impl App {
             v.0.body.push_str(&format!("\nSHA-256 {}", source.digest));
         }
         v = v
+            .path(
+                "source.zip",
+                self.t("本地安装包", "Local archive"),
+                Some("zip"),
+            )
             .action(
                 "source.edit",
                 self.t("版本与下载来源", "Version & download source"),
-            )
-            .confirm(
+            );
+        if source.local_zip().ok().flatten().is_none() {
+            v = v.confirm(
                 "component.check",
                 self.t("检查仓库更新", "Check GitHub releases"),
             );
+        }
         if !running && installed != Some(source.version.as_str()) {
             let (id, label) = if installed.is_some() {
                 ("component.update", self.t("切换至", "Switch to"))
@@ -181,95 +273,146 @@ impl App {
     // rehashing the server and refetching projects/devices on every submission.
     pub fn source_feedback(&self, message: &str) -> Option<View> {
         let mut board = self.last_board.clone()?;
-        let section = board
-            .1
-            .dashboard
-            .as_mut()?
-            .sections
-            .iter_mut()
-            .find(|s| s.items.iter().any(|k| k == "source.save"))?;
-        let editor = self.source_editor();
-        section.body = editor.0.body;
-        for new in editor.1.controls {
-            if let crate::sdk::Control::Input {
-                id, placeholder, ..
-            } = new
-                && let Some(crate::sdk::Control::Input {
-                    placeholder: old, ..
-                }) = board
-                    .1
-                    .controls
-                    .iter_mut()
-                    .find(|c| matches!(c,crate::sdk::Control::Input{id:k,..} if *k==id))
-            {
-                *old = placeholder;
-            }
-        }
+        let sections = &mut board.1.dashboard.as_mut()?.sections;
+        let at = sections
+            .iter()
+            .position(|s| s.items.iter().any(|k| k == "source.cancel"))?;
+        let old = sections.remove(at);
+        board.0.actions.retain(|a| !old.items.contains(&a.id));
+        board.1.controls.retain(|c| match c {
+            crate::sdk::Control::Input { id, .. }
+            | crate::sdk::Control::Path { id, .. }
+            | crate::sdk::Control::Choice { id, .. } => !old.items.contains(id),
+            _ => true,
+        });
+        board.append(old.side, self.source_editor());
+        board.1.dashboard.as_mut()?.sections[at..].rotate_right(1);
         board.0.body = clean(message, 280);
         Some(board)
     }
 
     pub fn source_editor(&self) -> View {
         let s = &self.sources.draft;
-        let help = if self.sources.invalid {
-            self.t(
-                "来源文件异常，重新保存前不允许下载。",
-                "Invalid source file. Save again to allow downloads.",
-            )
-        } else {
-            self.t("按顺序提交各字段。来源留空使用仓库。自编译请用独立版本及可信 ZIP 校验值。非 GitHub 直链不走宿主代理。","Submit in order. Omit the URL to use the repository. Forks require a distinct version and trusted ZIP digest. Non-GitHub links bypass host proxy.")
-        };
-        let body = format!(
-            "{help}\n{} · {}\n{}\nSHA-256 {}",
-            s.repository,
-            s.version,
-            if s.url.is_empty() {
-                "GitHub Releases"
-            } else {
-                &s.url
+        let mode = self.sources.mode;
+        let mut view = View::new(self.t("版本与下载来源", "Version & download source"), "").choice(
+            "source.mode",
+            self.t("安装来源", "Source"),
+            match mode {
+                Mode::GitHub => "github",
+                Mode::Local => "local",
+                Mode::Https => "https",
             },
-            if s.digest.is_empty() && s.version != crate::local::deployment::CURRENT {
-                "—"
-            } else {
-                s.hash()
-            }
+            vec![
+                ("github".into(), "GitHub Releases".into()),
+                ("local".into(), self.t("本地安装", "Local ZIP").into()),
+                ("https".into(), self.t("自定义地址", "HTTPS URL").into()),
+            ],
         );
-        let url = clean(&s.url, 110);
-        View::new(self.t("版本与下载来源", "Version & download source"), body)
-            .input(
-                "source.repo",
-                self.t("GitHub 仓库", "GitHub repository"),
-                &s.repository,
-            )
-            .input(
+        if mode == Mode::Local {
+            view = view.path(
+                "source.zip",
+                self.t("本地安装包", "Local archive"),
+                Some("zip"),
+            );
+            if s.url.is_empty() || s.digest.is_empty() {
+                view.0.body = self
+                    .t(
+                        "选择 Windows x64 内核 ZIP，自动读取版本并计算摘要。",
+                        "Choose a Windows x64 Core ZIP to read the version and checksum.",
+                    )
+                    .into();
+            } else {
+                let status = if self.sources.matched {
+                    self.t(
+                        "同名 .sha256 匹配，不代表发布者身份。",
+                        "Companion .sha256 matches; publisher not verified.",
+                    )
+                } else {
+                    self.t(
+                        "已计算摘要，未验证发布者。",
+                        "Checksum computed; publisher not verified.",
+                    )
+                };
+                view.0.body = format!(
+                    "{} {}\n{}\n{}\nSHA-256 {}\n{}",
+                    self.t("目标版本", "Target"),
+                    s.version,
+                    s.url,
+                    status,
+                    s.digest,
+                    self.t(
+                        "请与可信来源核对摘要，保存不会安装。",
+                        "Compare with a trusted digest. Saving does not install."
+                    )
+                );
+                view = view.confirm(
+                    "source.save",
+                    self.t(
+                        "已核对 SHA-256，保存来源",
+                        "I verified the SHA-256 · Save source",
+                    ),
+                );
+            }
+        } else {
+            if mode == Mode::GitHub {
+                view = view.input(
+                    "source.repo",
+                    self.t("GitHub 仓库", "Repository"),
+                    &s.repository,
+                );
+            }
+            view = view.input(
                 "source.version",
                 self.t("目标版本", "Target version"),
                 &s.version,
-            )
-            .input(
-                "source.url",
-                self.t("本机 ZIP 路径或 HTTPS 直链", "Local ZIP path or HTTPS link"),
-                if s.url.is_empty() {
-                    "https://…/core.zip"
-                } else {
-                    &url
-                },
-            )
-            .input(
-                "source.sha",
-                "ZIP SHA-256",
-                if s.digest.is_empty() {
-                    "SHA-256"
-                } else {
-                    &s.digest
-                },
-            )
-            .action(
-                "source.auto",
-                self.t("清除路径和校验值", "Clear path & digest"),
-            )
-            .action("source.reset", self.t("恢复官方默认", "Reset to official"))
-            .action("source.save", self.t("保存来源", "Save source"))
+            );
+            if mode == Mode::Https {
+                let url = clean(&s.url, 110);
+                view = view.input(
+                    "source.url",
+                    self.t("HTTPS 直链", "HTTPS URL"),
+                    if s.url.is_empty() {
+                        "https://…/core.zip"
+                    } else {
+                        &url
+                    },
+                );
+            }
+            view.0.body = self.t("自编译包请使用独立版本和可信摘要。更改版本后需重新核对摘要。","Forks need a distinct version and trusted digest. Verify again after changing version.").into();
+            if mode == Mode::Https {
+                view.0.body.push_str(self.t(
+                    "\n非 GitHub 直链不走宿主代理。",
+                    "\nNon-GitHub links bypass the host proxy.",
+                ));
+            }
+            if s.version == crate::local::deployment::CURRENT {
+                view.0.body.push_str(self.t(
+                    "\n官方版本使用内置摘要。",
+                    "\nOfficial release uses its pinned hash.",
+                ));
+            } else {
+                view = view.input(
+                    "source.sha",
+                    "ZIP SHA-256",
+                    if s.digest.is_empty() {
+                        "SHA-256"
+                    } else {
+                        &s.digest
+                    },
+                );
+            }
+            view = view.action("source.save", self.t("保存来源", "Save source"));
+        }
+        if self.sources.invalid {
+            view.0.body.insert_str(
+                0,
+                self.t(
+                    "原来源无效，请重新保存。\n",
+                    "Invalid saved source. Save again.\n",
+                ),
+            );
+        }
+        view.action("source.reset", self.t("恢复官方默认", "Reset to official"))
             .action("source.cancel", self.t("取消", "Cancel"))
     }
 }
