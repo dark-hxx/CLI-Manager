@@ -441,3 +441,27 @@ fn hidden_parent_discovers_signaled_children_without_polling_the_body_forever()
     assert!(pane.wants_scan(Instant::now(), true, true));
     Ok(())
 }
+
+#[test]
+fn a_late_first_prompt_retries_an_expired_lookup() -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut pane = fixture(dir.path())?;
+    let log = dir.path().join(format!("rollout-{PARENT}.jsonl"));
+    let data = fs::read(&log)?;
+    fs::remove_file(&log)?;
+    scan(&mut pane);
+    assert!(pane.source.file.as_os_str().is_empty());
+    let expired = Instant::now();
+    pane.until = expired;
+    assert!(!pane.wants_scan(expired, true, true));
+    fs::write(&log, data)?;
+    pane.relink();
+    assert!(pane.wants_scan(Instant::now(), true, true));
+    scan(&mut pane);
+    assert_eq!(pane.source.file, log);
+    // 已关联后再提问不重置扫描。
+    let revision = pane.revision;
+    pane.relink();
+    assert_eq!(pane.revision, revision);
+    Ok(())
+}

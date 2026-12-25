@@ -110,6 +110,8 @@ impl Snapshot {
                 let source = ui
                     .agents
                     .live_source(tab.id)
+                    // 续聊校验会拒绝这类会话，保留来源只会让标签无法重开。
+                    .filter(|source| !crate::subagents::oversized_parent(source))
                     .cloned()
                     .or_else(|| tab.source.clone());
                 // 不能将无法核实的续聊降级为执行项目的另一条启动命令。

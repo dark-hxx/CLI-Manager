@@ -413,12 +413,12 @@ impl Workspace {
                                 .px(px(8.))
                                 .gap(px(8.))
                                 .cursor_pointer()
-                                .rounded_md()
-                                .when(tool == option, |r| r.bg(rgb(p.hover)))
-                                .hover(move |r| r.bg(rgb(p.active)))
+                                .rounded(px(6.))
+                                .when(tool == option, |r| r.bg(rgb(p.active)))
+                                .when(tool != option, |r| r.hover(move |r| r.bg(rgb(p.hover))))
                                 .child(crate::editor::tool_icon(option, p))
                                 .child(
-                                    text(self.prefs.tool_label(option).to_owned(), 13., p.text)
+                                    text(self.prefs.tool_label(option).to_owned(), 12., p.text)
                                         .flex_1()
                                         .truncate(),
                                 )
@@ -542,6 +542,12 @@ impl Workspace {
         height: f32,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
+        // 新建终端菜单从右侧工具栏弹出，跟随侧栏配色而不是窗口主题。
+        let p = if menu.launch.is_some() {
+            self.side_theme()
+        } else {
+            p
+        };
         let id = menu.target;
         let folder = self.prefs.folder(id).is_some();
         let pinned = self.prefs.project(id).is_some_and(|p| p.pinned);

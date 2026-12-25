@@ -242,3 +242,33 @@ fn candidate_scan_is_bounded() -> io::Result<()> {
     assert!(listing.items.is_empty() && listing.limited);
     Ok(())
 }
+
+#[test]
+fn oversized_first_message_links_by_attachments_but_stays_unresumable() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let source = fixture(dir.path(), Tool::Claude);
+    let locate_here = || locate(Tool::Claude, dir.path(), &source.cwd, ROOT, || true);
+    let mode = json!({"type":"mode","sessionId":ROOT});
+    let note = |id: &str, cwd: &Path| json!({"type":"attachment","sessionId":id,"cwd":cwd});
+    let good = note(ROOT, &source.cwd);
+    let large = json!({"type":"user","sessionId":ROOT,"cwd":source.cwd,
+        "message":{"content":"x".repeat(HEADER as usize)}});
+    write_rows(&source.file, &[mode.clone(), good.clone(), large.clone()])?;
+    assert_eq!(locate_here()?, source);
+    assert!(discover(&source, || true)?.items.is_empty());
+    assert!(verified_parent(&source).is_err() && oversized_parent(&source));
+    for rows in [
+        vec![mode, large.clone()],
+        vec![note("other", &source.cwd), large.clone()],
+        vec![note(ROOT, dir.path()), large.clone()],
+        vec![good.clone(), note("other", &source.cwd), large],
+    ] {
+        write_rows(&source.file, &rows)?;
+        assert!(locate_here().is_err());
+    }
+    // 首条消息正常时仍以消息为准，附件不能替它担保。
+    let wrong = json!({"type":"user","sessionId":"other","cwd":source.cwd});
+    write_rows(&source.file, &[good, wrong])?;
+    assert!(locate_here().is_err() && !oversized_parent(&source));
+    Ok(())
+}

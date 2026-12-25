@@ -18,7 +18,9 @@ use crate::{
 use conversation::Conversation;
 pub(crate) use conversation::{markdown, markdown_with_search};
 use discovery::{Child, Listing};
-pub(crate) use discovery::{MAX_GENERATIONS, Source, native_filename, verified_parent};
+pub(crate) use discovery::{
+    MAX_GENERATIONS, Source, native_filename, oversized_parent, verified_parent,
+};
 use gpui::{Context, ScrollHandle};
 use parse::Transcript;
 use std::{
@@ -159,6 +161,13 @@ impl Pane {
         self.check = Instant::now();
         self.until = self.check + PENDING;
         self.loading = true;
+    }
+
+    // CLI 可能在首次提问后才创建日志，此时启动时的查找窗口或已过期。
+    fn relink(&mut self) {
+        if !self.linked_manually && self.source.file.as_os_str().is_empty() {
+            self.refresh();
+        }
     }
 
     fn signal(&mut self, id: &str, stop: bool) {

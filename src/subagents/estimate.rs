@@ -44,7 +44,7 @@ fn compose(
     if !current() || !session_history::valid_id(&source.parent) {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    let mut file = discovery::verified_parent(source)?;
+    let mut file = discovery::linked_parent(source)?;
     let mut log = log.lock().unwrap_or_else(|error| error.into_inner());
     log.read(&mut file, &current)
 }
@@ -57,7 +57,7 @@ fn sample(
     if !current() || !session_history::valid_id(&source.parent) {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    let mut file = discovery::verified_parent(source)?;
+    let mut file = discovery::linked_parent(source)?;
     session_history::linked_sample(source.tool, &source.parent, &mut file, cached, &current)
 }
 
@@ -318,6 +318,28 @@ mod tests {
             json!({"type":"session_meta","payload":{"id":"other"}})
         )?;
         assert!(sample(&source, None, || true).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn linked_claude_counts_usage_after_an_oversized_first_message() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let mut file = File::create(root.join(format!("{ID}.jsonl")))?;
+        for row in [
+            json!({"type":"attachment","cwd":root,"sessionId":ID}),
+            json!({"type":"user","cwd":root,"sessionId":ID,
+                "message":{"role":"user","content":"x".repeat(300 * 1024)}}),
+            json!({"type":"assistant","cwd":root,"sessionId":ID,
+                "message":{"role":"assistant","model":"unknown-rate","usage":{
+                    "input_tokens":123,"output_tokens":1
+                }}}),
+        ] {
+            writeln!(file, "{row}")?;
+        }
+        let source = discovery::locate(Tool::Claude, root, root, ID, || true)?;
+        let linked = sample(&source, None, || true)?.unwrap();
+        assert_eq!(linked.report().rows.len(), 1);
         Ok(())
     }
 

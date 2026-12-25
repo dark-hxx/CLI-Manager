@@ -1072,7 +1072,10 @@ impl Workspace {
             || !matches!(tool, Tool::Claude | Tool::Codex)
             || !matches!(
                 event.kind,
-                Kind::SubagentStart | Kind::SubagentStop | Kind::SessionStart
+                Kind::SubagentStart
+                    | Kind::SubagentStop
+                    | Kind::SessionStart
+                    | Kind::UserPromptSubmit
             )
         {
             cx.notify();
@@ -1109,6 +1112,9 @@ impl Workspace {
         // 主线程不接受继承了环境的子线程把自己重新绑定成父线程。
         if pane.source.parent != parent || pane.source.tool != tool {
             return;
+        }
+        if event.kind == Kind::UserPromptSubmit {
+            pane.relink();
         }
         if let Some(id) = event.agent {
             pane.signal(&id, stop);

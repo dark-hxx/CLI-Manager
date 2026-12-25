@@ -210,7 +210,7 @@ pub(super) fn locate(
         file: paths.pop().ok_or(ErrorKind::NotFound)?,
     };
     check(&current)?;
-    verified_parent(&source)?;
+    linked_parent(&source)?;
     Ok(source)
 }
 
@@ -370,6 +370,44 @@ pub(crate) fn verified_parent(source: &Source) -> io::Result<File> {
     Ok(file)
 }
 
+// 首条消息过大（如贴图）时，用它之前的附件记录核对会话 ID 和目录。
+fn claude_attachments(file: &mut File, source: &Source) -> io::Result<()> {
+    file.seek(SeekFrom::Start(0))?;
+    let mut input = BufReader::new(file.take(HEADER));
+    let mut buf = Vec::new();
+    let mut found = false;
+    loop {
+        buf.clear();
+        input.read_until(b'\n', &mut buf)?;
+        if buf.last() != Some(&b'\n') {
+            return require(found);
+        }
+        let line = buf.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&buf);
+        let row: Value = serde_json::from_slice(line).map_err(|_| ErrorKind::InvalidData)?;
+        if row["type"] == "attachment" {
+            require(claude_scope(&row, source, None))?;
+            found = true;
+        }
+    }
+}
+
+/// 只用于读取统计和子代理。续聊仍须通过 `verified_parent`。
+pub(super) fn linked_parent(source: &Source) -> io::Result<File> {
+    match verified_parent(source) {
+        Err(error) if source.tool == Tool::Claude && error.kind() == ErrorKind::FileTooLarge => {
+            let mut file = open(&source.root, &source.file)?;
+            claude_attachments(&mut file, source)?;
+            Ok(file)
+        }
+        result => result,
+    }
+}
+
+/// 首条消息超出文件头的会话可以统计，但过不了续聊校验。
+pub(crate) fn oversized_parent(source: &Source) -> bool {
+    verified_parent(source).is_err_and(|error| error.kind() == ErrorKind::FileTooLarge)
+}
+
 // 取打开时长度的快照。追加留给下次；截断后不沿用旧偏移。额外读一字节识别恰好在行首的窗口。
 fn tail(file: &mut File, size: u64, max: u64) -> io::Result<(String, bool)> {
     let offset = size.saturating_sub(max);
@@ -406,7 +444,7 @@ impl Source {
         &self,
         previous: Option<(u64, SystemTime)>,
     ) -> io::Result<Option<AnswerTail>> {
-        let mut file = verified_parent(self)?;
+        let mut file = linked_parent(self)?;
         let meta = file.metadata()?;
         let stamp = (meta.len(), meta.modified()?);
         if previous == Some(stamp) {
@@ -538,7 +576,7 @@ impl Candidate {
 
 pub(super) fn discover(source: &Source, current: impl Fn() -> bool) -> io::Result<Listing> {
     check(&current)?;
-    verified_parent(source)?;
+    linked_parent(source)?;
     let (paths, limited) = if source.tool == Tool::Claude {
         let dir = claude_directory(source);
         // 尚未出现子代理很正常。存在同名链接时不能将它误报成空目录，也不能穿过链接探测。
@@ -637,7 +675,7 @@ pub(super) fn refresh(source: &Source, child: &mut Child) -> io::Result<()> {
 }
 
 pub(super) fn read(source: &Source, child: &Child) -> io::Result<(String, String, bool)> {
-    verified_parent(source)?;
+    linked_parent(source)?;
     require(child.ancestors.len() < MAX_GENERATIONS)?;
     let mut parent = source.parent.clone();
     for path in &child.ancestors {
