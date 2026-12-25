@@ -259,6 +259,26 @@ pub fn text(label: impl Into<String>, sz: f32, color: u32) -> Div {
         .text_color(rgb(color))
         .child(label.into())
 }
+/// 侧栏标题栏操作统一图标尺寸和颜色，点击区域仍为 20px。
+pub(crate) const HEADER_ICON: f32 = 12.;
+
+pub(crate) fn header_button(
+    id: impl Into<ElementId>,
+    glyph: impl IntoElement,
+    theme: Theme,
+) -> Stateful<Div> {
+    row()
+        .id(id)
+        .size(px(20.))
+        .flex_none()
+        .justify_center()
+        .rounded(px(6.))
+        .cursor_pointer()
+        .hover(move |style| style.bg(rgb(theme.hover)))
+        .active(move |style| style.bg(rgb(theme.pressed)))
+        .child(glyph)
+}
+
 pub fn dot(color: u32) -> Div {
     div().size(px(7.)).rounded_full().flex_none().bg(rgb(color))
 }

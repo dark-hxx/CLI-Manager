@@ -1061,7 +1061,7 @@ impl Render for Workspace {
                 if menu.quick.is_some() {
                     el.child(self.quick_templates(window.viewport_size(), cx))
                 } else if menu.tasks {
-                    el.child(self.tasks_popover(menu.position, p, window.viewport_size(), cx))
+                    el.child(self.tasks_popover(menu.position, window.viewport_size(), cx))
                 } else if let Some(cursor) = menu.layout {
                     el.child(self.layout_menu(cursor, p, window, cx))
                 } else if let Some(tab) = &menu.tab {

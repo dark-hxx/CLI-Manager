@@ -70,7 +70,7 @@ impl Workspace {
                 scale: window.scale_factor(),
             }));
         });
-        let button = super::metrics::header_button("stats-screenshot", camera(theme.sub), theme)
+        let button = header_button("stats-screenshot", camera(theme.sub), theme)
             .tooltip(
                 theme.tip(self.t("复制统计面板可见区域截图", "Copy visible stats as an image")),
             )

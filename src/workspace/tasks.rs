@@ -72,32 +72,27 @@ impl Workspace {
             .map(|v| v.path.display().to_string())
             .unwrap_or_default();
         let label_tool = self.prefs.tool_label(tab.tool);
-        col()
-            .flex_none()
-            .p(px(11.))
+        p.panel_card(false)
+            .p(px(10.))
             .gap(px(6.))
-            .border_1()
-            .rounded_lg()
-            .border_color(rgb(p.line))
-            .bg(rgb(p.panel))
             .child(
                 row()
                     .gap(px(7.))
                     .child(gpui::div().size(px(7.)).rounded_full().bg(rgb(ink)))
                     .child(
-                        text(self.tab_title(tab), 14., p.text)
+                        text(self.tab_title(tab), 12., p.text)
                             .font_weight(FontWeight::SEMIBOLD)
                             .min_w_0()
                             .flex_1()
                             .truncate(),
                     )
-                    .child(text(label, 12., ink)),
+                    .child(text(label, 11., ink)),
             )
-            .child(text(location, 12., p.sub).truncate())
+            .child(text(location, 11., p.sub).truncate())
             .child(
                 row()
                     .gap(px(7.))
-                    .child(text(label_tool, 12., p.muted).flex_1().truncate())
+                    .child(text(label_tool, 11., p.muted).flex_1().truncate())
                     .child(
                         p.button(
                             ("restore-task", id),
@@ -107,7 +102,8 @@ impl Workspace {
                                 self.t("定位", "Focus")
                             },
                         )
-                        .h(px(26.))
+                        .h(px(24.))
+                        .rounded(px(6.))
                         .on_click(cx.listener(move |ui, _, _, cx| {
                             ui.menu = None;
                             ui.select_tab(id, cx);
@@ -133,10 +129,11 @@ impl Workspace {
     pub(crate) fn tasks_popover(
         &self,
         at: Point<Pixels>,
-        p: Theme,
         viewport: Size<Pixels>,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
+        // 从右侧工具栏弹出，跟随侧栏配色而不是窗口主题。
+        let p = self.side_theme();
         let count = self.background_tasks().count();
         let x = if self.prefs.workspace_layout.panel_left {
             44.
@@ -148,33 +145,37 @@ impl Workspace {
             .occlude()
             .w(px(360.))
             .max_h(viewport.height - px(64.))
-            .p(px(12.))
-            .gap(px(10.))
-            .rounded_xl()
-            .shadow_lg()
+            .rounded(px(12.))
+            .shadow(p.menu_shadows())
             .border_1()
             .border_color(rgb(p.line))
-            .bg(rgb(p.rail))
+            .bg(rgb(p.bg))
             .on_mouse_down_out(cx.listener(|ui, _, _, cx| {
                 ui.menu = None;
                 cx.notify();
             }))
             .child(
                 row()
-                    .gap(px(8.))
                     .flex_none()
-                    .child(icon(LAYERS, 18., p.accent))
+                    .h(px(36.))
+                    .px(px(10.))
+                    .gap(px(6.))
+                    .rounded_t(px(11.))
+                    .border_b_1()
+                    .border_color(rgb(p.line))
+                    .bg(sheen(p.raised, p.bg))
+                    .child(icon(LAYERS, 14., p.accent))
                     .child(
                         text(
                             format!("{}  {count}", self.t("后台任务", "Background tasks")),
-                            15.,
+                            12.,
                             p.text,
                         )
                         .flex_1()
-                        .font_weight(FontWeight::SEMIBOLD),
+                        .font_weight(FontWeight::BOLD),
                     )
                     .child(
-                        p.icon_button("refresh-tasks", REFRESH)
+                        header_button("refresh-tasks", icon(REFRESH, HEADER_ICON, p.sub), p)
                             .tooltip(p.tip(self.t("刷新", "Refresh")))
                             .on_click(cx.listener(|ui, _, _, cx| {
                                 // 状态直接来自 PTY 和 Hook，不另存一份可能过期的清单。
@@ -185,12 +186,14 @@ impl Workspace {
                                 );
                             })),
                     )
-                    .child(p.icon_button("close-tasks", CROSS).on_click(cx.listener(
-                        |ui, _, _, cx| {
-                            ui.menu = None;
-                            cx.notify();
-                        },
-                    ))),
+                    .child(
+                        header_button("close-tasks", icon(CROSS, HEADER_ICON, p.sub), p)
+                            .tooltip(p.tip(self.t("关闭", "Close")))
+                            .on_click(cx.listener(|ui, _, _, cx| {
+                                ui.menu = None;
+                                cx.notify();
+                            })),
+                    ),
             )
             .when(count == 0, |e| {
                 e.child(
@@ -198,10 +201,10 @@ impl Workspace {
                         .gap(px(8.))
                         .items_center()
                         .py(px(24.))
-                        .child(icon(LAYERS, 28., p.muted))
+                        .child(icon(LAYERS, 24., p.muted))
                         .child(text(
                             self.t("当前没有后台任务", "No background tasks"),
-                            14.,
+                            12.,
                             p.text,
                         ))
                         .child(text(
@@ -209,7 +212,7 @@ impl Workspace {
                                 "右键终端标签转入后台，可在这里恢复。",
                                 "Move tabs to the background to restore them here.",
                             ),
-                            12.,
+                            11.,
                             p.sub,
                         )),
                 )
@@ -220,6 +223,7 @@ impl Workspace {
                         .id("tasks-scroll")
                         .min_h_0()
                         .overflow_y_scroll()
+                        .p(px(8.))
                         .gap(px(8.))
                         .children(self.background_tasks().map(|t| self.task_row(t, p, cx))),
                 )
