@@ -52,6 +52,11 @@ pub struct Binding {
     // Absent on old bindings: retain the source check until the user chooses.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub core_choices: BTreeSet<String>,
+    // Explicit associations are scoped to this binding and CLI. No keys or URLs.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub mappings: BTreeMap<String, BTreeMap<u64, String>>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub follow: BTreeSet<String>,
 }
 
 fn http() -> Option<Http> {

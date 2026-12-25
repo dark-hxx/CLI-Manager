@@ -165,7 +165,11 @@ impl Choices {
             );
         }
         if matches!(tool, "codex" | "claude") && key(&item["agentSessionId"]).is_ok() {
-            let profile = profile_name(info, tool, b.profiles.get(tool).map(String::as_str));
+            let profile = if b.follow.contains(tool) {
+                self.t("跟随本地供应商", "Follow local provider").into()
+            } else {
+                profile_name(info, tool, b.profiles.get(tool).map(String::as_str))
+            };
             v = v.confirm(
                 "workspace.resume",
                 format!("{} · {profile}", self.t("继续会话", "Resume session")),

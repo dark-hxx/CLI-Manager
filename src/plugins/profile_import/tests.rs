@@ -91,12 +91,14 @@ fn projects_one_active_key_without_credentials_in_arguments() -> Result<()> {
 
 #[test]
 fn non_core_listener_receives_no_bytes() -> Result<()> {
+    assert!(approved("other.service").is_none());
+    let target = approved("fardock.tap-code").unwrap();
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     let root = tempfile::tempdir()?;
     let request = json!({"base":format!("http://{}",listener.local_addr()?),"backendId":"not-core","token":"not-sent"});
     assert!(
         sample(Tool::Claude)?
-            .execute_at(request, root.path())
+            .execute_at(request, root.path(), target)
             .is_err()
     );
     let (mut socket, _) = listener.accept()?;
@@ -108,6 +110,7 @@ fn non_core_listener_receives_no_bytes() -> Result<()> {
 #[test]
 #[ignore = "requires TAP_CODE_TEST_EXE (pre-0.0.4)"]
 fn official_core_accepts_isolated_profiles() -> Result<()> {
+    let target = approved("fardock.tap-code").unwrap();
     use std::{
         fs,
         os::windows::process::CommandExt,
@@ -131,7 +134,7 @@ fn official_core_accepts_isolated_profiles() -> Result<()> {
     use sha2::{Digest, Sha256};
     assert_eq!(
         format!("{:x}", Sha256::digest(fs::read(&image)?)),
-        crate::platform::component::IMAGE
+        target.sha256
     );
     fs::write(
         root.join(".tap-code-managed"),
@@ -184,21 +187,31 @@ fn official_core_accepts_isolated_profiles() -> Result<()> {
     let until = Instant::now() + Duration::from_secs(10);
     let base = format!("http://{address}");
     let mut socket = loop {
-        match local::connect(&base, root) {
+        match local::connect(&base, root, target) {
             Ok(s) => break s,
             Err(_) if Instant::now() < until => std::thread::sleep(Duration::from_millis(120)),
             Err(e) => return Err(e),
         }
     };
     let info = local::request(&mut socket, token.trim(), "/api/v1/info", None)?;
+    let extra =
+        json!({"base":base,"token":token.trim(),"backendId":info["backendId"],"path":"/override"});
+    assert!(
+        sample(Tool::Codex)?
+            .execute_at(extra, root, target)
+            .is_err()
+    );
+    fs::write(root.join("current.txt"), "unreviewed")?;
+    assert!(local::connect(&base, root, target).is_err());
+    fs::write(root.join("current.txt"), "pre-0.0.4\r\n")?;
     for tool in [Tool::Codex, Tool::Claude] {
         let stale = json!({"base":base,"token":token.trim(),"backendId":"old-backend"});
-        assert!(sample(tool)?.execute_at(stale, root).is_err());
+        assert!(sample(tool)?.execute_at(stale, root, target).is_err());
         let request = json!({"base":base,"token":token.trim(),"backendId":info["backendId"]});
-        let id = sample(tool)?.execute_at(request.clone(), root)?;
+        let id = sample(tool)?.execute_at(request.clone(), root, target)?;
         assert!(!id.is_empty());
-        assert!(sample(tool)?.execute_at(request, root).is_err());
-        let mut socket = local::connect(&base, root)?;
+        assert!(sample(tool)?.execute_at(request, root, target).is_err());
+        let mut socket = local::connect(&base, root, target)?;
         let fresh = local::request(&mut socket, token.trim(), "/api/v1/info", None)?;
         let agent = fresh["agents"]
             .as_array()

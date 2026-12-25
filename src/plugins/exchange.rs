@@ -158,6 +158,10 @@ pub(super) fn notice(id: &str, lang: Language) -> Option<&'static str> {
             "分享当前项目的编号、名称和目录？不含文件内容。",
             "Share this project ID, name and path? No file contents.",
         ),
+        "workspace.route.codex" | "workspace.route.claude" => lang.t(
+            "分享此工具当前的本地供应商编号和名称，关联所选配置并启用跟随？同一供应商的旧关联将被替换，不传密钥。",
+            "Share this tool’s local provider ID and name, replace its mapping and follow it? No keys are shared.",
+        ),
         "workspace.route" => lang.t(
             "分享当前项目供应商编号和名称？不含密钥。",
             "Share this project's provider IDs and names? No keys.",
@@ -198,6 +202,8 @@ pub(super) struct Exchange {
     pub import: Option<Result<super::profile_import::Import>>,
     #[cfg(windows)]
     imports: Vec<super::profile_import::Import>,
+    #[cfg(windows)]
+    target: Option<&'static super::profile_import::Target>,
     selected_projects: bool,
     pub projects: Option<Value>,
     pub routes: Option<[Option<u64>; 2]>,
@@ -262,11 +268,30 @@ impl Exchange {
         for p in prefs.projects.iter().filter(|p| {
             p.ssh.is_none() && (Some(p.id) == project || action == Some("workspace.all"))
         }) {
-            let route = |tool| p.provider(tool).or_else(|| prefs.default_provider(tool));
+            let route = |tool| {
+                p.provider(tool)
+                    .or_else(|| prefs.default_provider(tool))
+                    .filter(|id| prefs.provider_enabled(*id))
+            };
             if Some(p.id) == project {
                 result.routes = Some([route(Tool::Codex), route(Tool::Claude)]);
             }
-            if matches!(action, Some("workspace.route" | "workspace.resume")) {
+            if let Some(id @ ("workspace.route.codex" | "workspace.route.claude")) = action {
+                let tool = if id.ends_with(".codex") {
+                    Tool::Codex
+                } else {
+                    Tool::Claude
+                };
+                let Some(provider) = prefs
+                    .provider(p, tool)
+                    .filter(|v| prefs.can_route(tool, v.id))
+                else {
+                    continue;
+                };
+                let mut row = json!({"id":p.id});
+                row[tool.command()] = json!({"id":provider.id,"name":provider.name});
+                rows.push(row);
+            } else if matches!(action, Some("workspace.route" | "workspace.resume")) {
                 let reference = |tool| {
                     route(tool).map(|id| {
                         let mut value = json!({"id":id});
@@ -304,18 +329,30 @@ pub(super) fn authorize(
     ensure!(confirmed, "必须确认操作 / Confirm the action first");
     if action.starts_with("workspace.import.") {
         ensure!(
-            cfg!(windows) && m.id == "fardock.tap-code" && m.requests(super::capabilities::IMPORT),
+            cfg!(windows) && m.requests(super::capabilities::IMPORT),
             "未批准配置导入 / Profile import not approved"
         );
         #[cfg(windows)]
-        ensure!(
-            m.requests(SELECTION) != exchange.imports.is_empty(),
-            "请逐项授权供应商 / Confirm each provider"
-        );
+        {
+            exchange.target = Some(
+                super::profile_import::approved(&m.id)
+                    .context("未批准的交付目标 / Unapproved provider target")?,
+            );
+            ensure!(
+                m.requests(SELECTION) != exchange.imports.is_empty(),
+                "请逐项授权供应商 / Confirm each provider"
+            );
+        }
         return Ok(true);
     }
     if action.starts_with("workspace.") {
         ensure!(m.requests(PROJECTS), "Missing workspace.projects.v1");
+        if action.starts_with("workspace.route.") {
+            ensure!(
+                exchange.projects.is_some(),
+                "项目未配置可用的本地供应商 / No usable local provider for this project"
+            );
+        }
         let rows = exchange
             .projects
             .take()
@@ -412,9 +449,12 @@ pub(super) fn manage(
         if reply["service"] != "importProfile" {
             return Ok(reply);
         }
+        let target = exchange.target.context("Missing approved target")?;
         if !exchange.imports.is_empty() {
             let request = reply["request"].take();
-            let params = import_results(exchange.imports, |import| import.execute(request.clone()));
+            let params = import_results(exchange.imports, |import| {
+                import.execute(request.clone(), target)
+            });
             return process.invoke("profileResult", params, None);
         }
         let result = exchange
@@ -423,7 +463,7 @@ pub(super) fn manage(
             .flatten()
             .and_then(|import| {
                 let provider = import.provider_id();
-                let profile = import.execute(reply["request"].take())?;
+                let profile = import.execute(reply["request"].take(), target)?;
                 Ok(json!({"profile":profile,"provider":provider}))
             });
         let params = result.unwrap_or_else(|e| json!({"error":e.to_string()}));

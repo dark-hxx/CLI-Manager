@@ -1,0 +1,11 @@
+[
+  {
+    "plugin": "fardock.tap-code",
+    "protocol": "agent-profiles-v1",
+    "instance": "tap-code",
+    "marker": ".tap-code-managed",
+    "version": "pre-0.0.4",
+    "image": "tap-code-server.exe",
+    "sha256": "c1a83a933f39f16b0438f51d18123911983a1de12efa00cdb15a534403bfcc01"
+  }
+]

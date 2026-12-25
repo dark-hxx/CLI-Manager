@@ -441,6 +441,31 @@ mod tests {
     }
 
     #[test]
+    fn provider_association_shares_only_the_selected_tool_and_resolves_again() -> Result<()> {
+        use crate::plugins::exchange::Exchange;
+        let mut prefs = settings();
+        prefs.projects = vec![serde_json::from_value(
+            serde_json::json!({"id":14,"name":"sample","path":"private","claude":4}),
+        )?];
+        assert!(prefs.set_default_provider(Tool::Codex, Some(1)));
+        let capture = |s: &Settings| Exchange::capture(s, Some(14), Some("workspace.route.codex"));
+        assert_eq!(
+            capture(&prefs).projects,
+            Some(serde_json::json!([{"id":14,"codex":{"id":1,"name":"Test 1"}}]))
+        );
+        assert!(prefs.bind(14, Tool::Codex, Some(3)));
+        assert_eq!(
+            capture(&prefs).projects,
+            Some(serde_json::json!([{"id":14,"codex":{"id":3,"name":"Test 3"}}]))
+        );
+        assert_eq!(
+            Exchange::capture(&prefs, Some(14), None).routes,
+            Some([Some(3), Some(4)])
+        );
+        Ok(())
+    }
+
+    #[test]
     fn skip_duplicate_names_unavailable_and_full_profiles() {
         let mut prefs = settings();
         let names = vec![profile_name("Test 1"); PROFILE_LIMIT - 1];

@@ -231,6 +231,14 @@ impl App {
                     .start(&c, self.project, id == "workspace.all", self.english)?;
             return self.sync_feedback(progress);
         }
+        if let Some(tool) = id.strip_prefix("workspace.route.") {
+            let [p] = self.sync.shared.as_slice() else {
+                anyhow::bail!("请重新核对供应商 / Check provider")
+            };
+            ensure!(Some(p.id) == self.project, "项目已切换 / Project changed");
+            let note = self.choices.follow_provider(&mut c, p, tool)?;
+            return self.notice(&note);
+        }
         if id == "workspace.resume" {
             let [project] = self.sync.shared.as_slice() else {
                 anyhow::bail!("请重新核对项目 / Check project")

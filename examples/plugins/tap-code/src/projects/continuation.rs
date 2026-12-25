@@ -1,21 +1,28 @@
 use super::*;
 use clim_plugin_sdk::{ProjectRef, terminal::Size};
 
-pub(super) fn check_route(b: &Binding, tool: &str, ids: Option<[Option<u64>; 2]>) -> Result<()> {
+// Resolve afresh for a new launch only. Do not write this transient choice
+// back into the binding, or override a live session during a reconnect.
+pub(super) fn resolve(b: &Binding, tool: &str, ids: Option<[Option<u64>; 2]>) -> Result<Binding> {
     let index = match tool {
         "codex" => 0,
         "claude" => 1,
-        _ => return Ok(()),
+        _ => return Ok(b.clone()),
     };
-    if b.core_choices.contains(tool) {
-        return Ok(());
+    let provider = ids.and_then(|r| r[index]);
+    let mut resolved = b.clone();
+    if b.follow.contains(tool) {
+        let source = provider
+            .context("当前项目没有可用的本地供应商 / No local provider for this project")?;
+        let profile=b.mappings.get(tool).and_then(|m|m.get(&source)).context("此供应商尚未关联。请在「当前项目配置」选择配置并关联，未使用其他账号。/ Map this provider in Project settings first.")?;
+        resolved.profiles.insert(tool.into(), profile.clone());
+    } else if !b.core_choices.contains(tool) {
+        ensure!(
+            provider == b.sources.get(tool).copied(),
+            "本地供应商已变化或未绑定。请在「当前项目配置」选择内核配置或跟随 Core 默认。/ Select a Core profile or Core default under Project settings."
+        );
     }
-    let expected = b.sources.get(tool).copied();
-    ensure!(
-        ids.and_then(|r| r[index]) == expected,
-        "本地供应商已变化或未绑定。请在「当前项目配置」选择内核配置或跟随 Core 默认。/ Select a Core profile or Core default under Project settings."
-    );
-    Ok(())
+    Ok(resolved)
 }
 
 fn resume_body(info: &Value, b: &Binding, h: &Value, rows: &[Value]) -> Result<Value> {
@@ -45,7 +52,9 @@ fn resume_body(info: &Value, b: &Binding, h: &Value, rows: &[Value]) -> Result<V
     {
         checked(old, &b.project, Some(previous))?;
         ensure!(
-            old["agent"] == agent && old["agentSessionId"] == native && old["status"] == "exited",
+            old["agent"] == agent
+                && old["agentSessionId"] == native
+                && matches!(old["status"].as_str(), Some("exited" | "interrupted")),
             "旧会话不匹配 / Previous session mismatch"
         );
         payload["replaces"] = json!(previous);
@@ -92,7 +101,7 @@ impl Choices {
                     && v["cwd"] == h["cwd"]),
                 "历史已变化 / History changed"
             );
-            check_route(
+            let resolved = resolve(
                 b,
                 agent,
                 Some([
@@ -100,7 +109,7 @@ impl Choices {
                     p.claude.as_ref().map(|r| r.id),
                 ]),
             )?;
-            let payload = resume_body(&c.info()?, b, &h, rows)?;
+            let payload = resume_body(&c.info()?, &resolved, &h, rows)?;
             c.post("/sessions", payload)?
         };
         let sid = checked(&selected, project, None)?.to_owned();
@@ -144,9 +153,9 @@ fn resume_is_scoped_to_agent_history_and_provider() {
         assert_eq!(body["args"], json!([flag, "native"]));
         assert_eq!(body["profile"], "x");
         assert_eq!(body["replaces"], "old");
-        assert!(check_route(&b, tool, Some([Some(9), Some(9)])).is_ok());
-        assert!(check_route(&b, tool, Some([Some(8), Some(7)])).is_err());
-        assert!(check_route(&b, tool, None).is_err());
+        assert!(resolve(&b, tool, Some([Some(9), Some(9)])).is_ok());
+        assert!(resolve(&b, tool, Some([Some(8), Some(7)])).is_err());
+        assert!(resolve(&b, tool, None).is_err());
         old["projectId"] = json!("other");
         assert!(resume_body(&info, &b, &h, &[old]).is_err());
         h["agentSessionId"] = json!("--last");

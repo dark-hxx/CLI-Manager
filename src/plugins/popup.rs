@@ -687,7 +687,7 @@ impl Workspace {
                     }
                     return;
                 }
-                if provider != self.import_provider(&id) {
+                if provider != self.action_provider(&id) {
                     self.show(
                         self.t(
                             "供应商已变更，请重新确认",

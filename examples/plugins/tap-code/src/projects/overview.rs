@@ -12,7 +12,7 @@ pub(super) fn profile_name(info: &Value, tool: &str, id: Option<&str>) -> String
     clean(name.or(id).unwrap_or("Core default"), 45)
 }
 
-const PAGE: usize = 22;
+const PAGE: usize = 21;
 
 #[derive(Clone, PartialEq)]
 pub(super) struct Project {
@@ -211,8 +211,8 @@ impl Choices {
         let mut v = View::new(
             self.t("当前项目配置", "Project settings"),
             self.t(
-                "仅用于新建和续聊，不修改本地供应商或运行中的会话。",
-                "New sessions and resumes only. Local providers and live sessions are unchanged.",
+                "选定配置后可关联本地供应商。跟随只影响从这里新建和续聊的会话。",
+                "Select a profile to map a local provider. Following applies only to desktop launches and resumes.",
             ),
         );
         for (slot, (tool, label)) in [("codex", "Codex"), ("claude", "Claude")]
@@ -221,11 +221,22 @@ impl Choices {
         {
             let selected = b.profiles.get(tool).map(String::as_str);
             let explicit = b.core_choices.contains(tool);
+            let following = b.follow.contains(tool);
+            let count = b.mappings.get(tool).map_or(0, |items| items.len());
             let mut options = vec![(
                 "auto".into(),
                 self.t("跟随 Core 默认", "Core default").into(),
             )];
             let mut current = "auto".to_owned();
+            if count > 0 || following {
+                options.push((
+                    "follow".into(),
+                    format!(
+                        "{} · {count}",
+                        self.t("跟随本地供应商", "Follow local provider")
+                    ),
+                ));
+            }
             self.profile_options[slot].clear();
             let Some(profiles) = agent(info, tool)
                 .ok()
@@ -256,7 +267,9 @@ impl Choices {
                     format!("{} · {}", clean(text(&item["name"]), 50), clean(id, 54)),
                 ));
             }
-            if !explicit || (selected.is_some() && current == "auto") {
+            if following {
+                current = "follow".into();
+            } else if !explicit || (selected.is_some() && current == "auto") {
                 let name = if selected.is_some()
                     && !profiles.iter().any(|p| p["id"].as_str() == selected)
                 {
@@ -277,9 +290,77 @@ impl Choices {
                 options.push((current.clone(), name));
             }
             v = v.choice(&format!("route.{tool}"), label, &current, options);
+            if explicit
+                && !following
+                && selected.is_some()
+                && profiles.iter().any(|p| p["id"].as_str() == selected)
+            {
+                let profile = profile_name(info, tool, selected);
+                v = v.confirm(
+                    format!("workspace.route.{tool}"),
+                    if self.english {
+                        format!("Map local {label} to {profile} and follow")
+                    } else {
+                        format!("关联本地 {label} → {profile} 并跟随")
+                    },
+                );
+            }
             v = self.paging(v, &format!("profiles.{tool}"), label, page, pages);
         }
         v
+    }
+
+    pub(crate) fn follow_provider(
+        &self,
+        c: &mut Client,
+        p: &clim_plugin_sdk::ProjectRef,
+        tool: &str,
+    ) -> Result<String> {
+        let source = match tool {
+            "codex" => p.codex.as_ref(),
+            "claude" => p.claude.as_ref(),
+            _ => None,
+        }
+        .filter(|v| v.id != 0)
+        .context("未选择本地供应商 / Missing provider")?;
+        let info = c.info()?;
+        let b = c
+            .bindings
+            .get_mut(&p.id)
+            .context("项目未绑定 / Project not bound")?;
+        let name = self.associate(b, &info, tool, source.id)?;
+        c.save()?;
+        Ok(format!(
+            "{} · {} → {name}",
+            self.t("已启用跟随", "Following"),
+            clean(&source.name, 65)
+        ))
+    }
+
+    fn associate(&self, b: &mut Binding, info: &Value, tool: &str, source: u64) -> Result<String> {
+        ensure!(
+            Some(&b.project) == self.displayed_project.as_ref()
+                && b.core_choices.contains(tool)
+                && !b.follow.contains(tool),
+            "配置已变化 / Project settings changed"
+        );
+        let id = b
+            .profiles
+            .get(tool)
+            .context("请选择具体配置 / Select a profile")?;
+        ensure!(
+            list(&agent(info, tool)?["profiles"])?
+                .iter()
+                .any(|p| p["id"] == *id),
+            "配置已失效 / Profile removed"
+        );
+        let name = profile_name(info, tool, Some(id));
+        b.mappings
+            .entry(tool.into())
+            .or_default()
+            .insert(source, id.clone());
+        b.follow.insert(tool.into());
+        Ok(name)
     }
 
     pub(crate) fn select_profile(
@@ -308,6 +389,14 @@ impl Choices {
             "绑定已变更 / Binding changed"
         );
         let profiles = list(&agent(info, tool)?["profiles"])?;
+        if value == "follow" {
+            ensure!(
+                b.mappings.get(tool).is_some_and(|items| !items.is_empty()),
+                "请先关联本地供应商 / Map a provider first"
+            );
+            b.follow.insert(tool.into());
+            return Ok(());
+        }
         if value == "auto" {
             b.profiles.remove(tool);
         } else {
@@ -328,6 +417,7 @@ impl Choices {
             );
             b.profiles.insert(tool.into(), id.into());
         }
+        b.follow.remove(tool);
         b.sources.remove(tool);
         b.core_choices.insert(tool.to_owned());
         Ok(())
@@ -392,7 +482,7 @@ fn profiles_fit_large_choices_and_long_identifiers() {
     let Control::Choice { selected, .. } = &v.1.controls[0] else {
         panic!("dropdown expected")
     };
-    assert_eq!(selected, "index.7");
+    assert_eq!(selected, &format!("index.{}", 29 - PAGE));
 }
 
 #[test]
@@ -412,7 +502,7 @@ fn choices_are_independent_per_tool_and_checked_against_the_visible_project() ->
     assert_eq!(v.1.controls.len(), 2);
     assert!(v.0.actions.is_empty());
     let ids = Some([Some(42), Some(43)]);
-    assert!(continuation::check_route(&b, "codex", ids).is_err());
+    assert!(continuation::resolve(&b, "codex", ids).is_err());
     assert!(
         state
             .update_profile(&info, &mut b, "codex", "p.hidden")
@@ -423,10 +513,10 @@ fn choices_are_independent_per_tool_and_checked_against_the_visible_project() ->
     assert_eq!(b.profiles["codex"], "new");
     assert!(!b.sources.contains_key("codex"));
     let mut b: Binding = serde_json::from_value(serde_json::to_value(&b)?)?;
-    continuation::check_route(&b, "codex", ids)?;
-    assert!(continuation::check_route(&b, "claude", ids).is_err());
+    continuation::resolve(&b, "codex", ids)?;
+    assert!(continuation::resolve(&b, "claude", ids).is_err());
     state.update_profile(&info, &mut b, "codex", "auto")?;
-    continuation::check_route(&b, "codex", ids)?;
+    continuation::resolve(&b, "codex", ids)?;
     assert!(!b.profiles.contains_key("codex"));
     b.project = "other".into();
     assert!(
@@ -435,5 +525,51 @@ fn choices_are_independent_per_tool_and_checked_against_the_visible_project() ->
             .is_err()
     );
     assert!(!b.profiles.contains_key("codex"));
+    Ok(())
+}
+
+#[test]
+fn follow_is_explicit_and_resolves_again_without_a_fallback() -> Result<()> {
+    let info =
+        json!({"agents":[{"id":"codex","available":true,"profiles":[{"id":"a"},{"id":"b"}]}]});
+    let mut state = Choices {
+        displayed_project: Some("one".into()),
+        ..Default::default()
+    };
+    let mut b = Binding {
+        project: "one".into(),
+        ..Default::default()
+    };
+    for (source, value) in [(9, "p.a"), (10, "p.b")] {
+        state.providers(&info, &b);
+        state.update_profile(&info, &mut b, "codex", value)?;
+        let v = state.providers(&info, &b);
+        assert!(
+            v.0.actions
+                .iter()
+                .any(|a| a.id == "workspace.route.codex" && a.confirm)
+        );
+        state.associate(&mut b, &info, "codex", source)?;
+    }
+    let mut b: Binding = serde_json::from_value(serde_json::to_value(b)?)?;
+    let route = |b: &Binding, id| continuation::resolve(b, "codex", Some([Some(id), None]));
+    assert_eq!(route(&b, 9)?.profiles["codex"], "a");
+    assert_eq!(route(&b, 10)?.profiles["codex"], "b");
+    assert!(route(&b, 11).is_err());
+    assert!(continuation::resolve(&b, "codex", Some([None, Some(9)])).is_err());
+    let missing = json!({"agents":[{"id":"codex","available":true,"profiles":[]}]});
+    assert!(
+        launch_body(
+            &missing,
+            &route(&b, 9)?,
+            "codex",
+            clim_plugin_sdk::terminal::Size { cols: 80, rows: 24 }
+        )
+        .is_err()
+    );
+    state.update_profile(&info, &mut b, "codex", "auto")?;
+    assert!(!route(&b, 9)?.profiles.contains_key("codex"));
+    state.update_profile(&info, &mut b, "codex", "follow")?;
+    assert_eq!(route(&b, 9)?.profiles["codex"], "a");
     Ok(())
 }

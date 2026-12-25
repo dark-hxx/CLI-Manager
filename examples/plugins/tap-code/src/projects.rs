@@ -96,9 +96,11 @@ pub fn start(client: &Client, binding: u64, launch: Launch) -> Result<()> {
                     .ok()
                     .map(|v| serde_json::from_str::<[Option<u64>; 2]>(&v))
                     .transpose()?;
-                continuation::check_route(b, name, routes)?;
-                let session =
-                    client.post("/sessions", launch_body(&info, b, name, launch.size)?)?;
+                let resolved = continuation::resolve(b, name, routes)?;
+                let session = client.post(
+                    "/sessions",
+                    launch_body(&info, &resolved, name, launch.size)?,
+                )?;
                 ensure!(
                     session["agent"] == name,
                     "内核工具类型与请求不符，请检查会话列表"

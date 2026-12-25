@@ -43,15 +43,19 @@ fn address(base: &str) -> Result<SocketAddrV4> {
     Ok(addr)
 }
 
-pub(super) fn connect(base: &str, root: &Path) -> Result<BufReader<TcpStream>> {
+pub(super) fn connect(
+    base: &str,
+    root: &Path,
+    target: &super::Target,
+) -> Result<BufReader<TcpStream>> {
     let addr = address(base)?;
     let socket = TcpStream::connect_timeout(&addr.into(), TIMEOUT)?;
     socket.set_read_timeout(Some(TIMEOUT))?;
     socket.set_write_timeout(Some(TIMEOUT))?;
     let pid = peer(&snapshot()?, addr.port(), socket.local_addr()?.port()).context(UNTRUSTED)?;
     let record_path = root.join("data/server.pid");
-    let expected = crate::platform::component::verify_profile_root(root)
-        .map_err(|_| anyhow::anyhow!(UNTRUSTED))?;
+    let expected =
+        super::target::verify_profile_root(target, root).map_err(|_| anyhow::anyhow!(UNTRUSTED))?;
     ensure!(
         record_path.symlink_metadata()?.is_file() && expected.symlink_metadata()?.is_file(),
         UNTRUSTED
@@ -71,7 +75,7 @@ pub(super) fn connect(base: &str, root: &Path) -> Result<BufReader<TcpStream>> {
             && image == root.canonicalize()?.join(expected.strip_prefix(root)?)
             && (reported == image
                 || reported == expected
-                || (reported == root.join("current/tap-code-server.exe")
+                || (reported == root.join("current").join(&target.image)
                     && reported.canonicalize()? == image)),
         UNTRUSTED
     );
@@ -79,10 +83,7 @@ pub(super) fn connect(base: &str, root: &Path) -> Result<BufReader<TcpStream>> {
     ensure!(file.metadata()?.len() <= 128 << 20, UNTRUSTED);
     let mut sha = Sha256::new();
     std::io::copy(&mut file, &mut sha)?;
-    ensure!(
-        format!("{:x}", sha.finalize()) == crate::platform::component::IMAGE,
-        UNTRUSTED
-    );
+    ensure!(format!("{:x}", sha.finalize()) == target.sha256, UNTRUSTED);
     Ok(BufReader::new(socket))
 }
 
