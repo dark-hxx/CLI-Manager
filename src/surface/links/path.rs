@@ -22,6 +22,15 @@ fn drive(text: &str) -> bool {
     matches!(text.as_bytes(), [letter, b':', b'\\' | b'/', ..] if letter.is_ascii_alphabetic())
 }
 
+/// Git Bash / MSYS2 的盘符写法 `/f/work/a.rs`，返回盘符与其后的路径。
+fn msys(text: &str) -> Option<(char, &str)> {
+    let (letter, rest) = text.strip_prefix('/')?.split_once('/')?;
+    let mut chars = letter.chars();
+    let letter = chars.next().filter(char::is_ascii_alphabetic)?;
+    (cfg!(windows) && chars.next().is_none() && !rest.is_empty())
+        .then_some((letter.to_ascii_uppercase(), rest))
+}
+
 fn home(text: &str) -> Option<&str> {
     text.strip_prefix("~/")
         .or_else(|| text.strip_prefix("~\\").filter(|_| cfg!(windows)))
@@ -30,7 +39,7 @@ fn home(text: &str) -> Option<&str> {
 fn absolute(text: &str) -> bool {
     home(text).is_some()
         || if cfg!(windows) {
-            drive(text)
+            drive(text) || msys(text).is_some()
         } else {
             text.starts_with('/')
         }
@@ -92,6 +101,9 @@ fn target(text: &str, cwd: &Path) -> Option<PathBuf> {
     }
     if let Some(rest) = home(text) {
         return normalize(&dirs::home_dir()?.join(rest));
+    }
+    if let Some((letter, rest)) = msys(text) {
+        return normalize(Path::new(&format!("{letter}:/{rest}")));
     }
     if absolute(text) {
         return normalize(Path::new(text));

@@ -159,6 +159,14 @@ fn local_paths_from_command_output_keep_their_target_and_line() {
             None,
         ),
         ("F:/x/说明.md#L4", "说明", r"F:\x\说明.md", Some(4)),
+        (
+            "/f/work/code/rust/CLI-Manager",
+            "work",
+            r"F:\work\code\rust\CLI-Manager",
+            None,
+        ),
+        ("(/c/x/a.rs:12:5)", "a.rs", r"C:\x\a.rs", Some(12)),
+        ("cat '/f/my dir/a.rs'", "dir", r"F:\my dir\a.rs", None),
     ] {
         let found =
             path::find(text, text.find(pick).unwrap(), cwd).unwrap_or_else(|| panic!("{text}"));
@@ -176,6 +184,9 @@ fn local_paths_from_command_output_keep_their_target_and_line() {
         (r"\\?\C:\a.rs", "?"),
         (r"C:\a.txt:stream", "stream"),
         ("src/*.rs", "rs"),
+        ("/usr/bin/a.rs", "a.rs"),
+        ("//f/share/a.rs", "a.rs"),
+        ("/f/", "f"),
         ("cargo test src/a.rs", "test"),
         ("\"cargo run src/a.rs\"", "run"),
     ] {
