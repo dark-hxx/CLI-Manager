@@ -514,6 +514,8 @@ pub(super) struct RawUsageEvent {
     pub timestamp_ms: i64,
     pub model: String,
     pub tokens: [u64; 4],
+    /// 整条消息的耗时；没有起止时间时为 0。
+    pub latency_ms: i64,
 }
 
 pub(super) fn read_opencode_usage(

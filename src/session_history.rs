@@ -86,6 +86,7 @@ pub struct Sessions {
     resume_choice: Option<resume::Choice>,
     reporting: bool,
     report: Option<usage::Report>,
+    usage: report::UsageState,
     request: Option<Arc<()>>,
     progress: Option<(usize, usize)>,
     transcript: transcript::Transcript,
@@ -124,11 +125,13 @@ impl Sessions {
         self.index = Default::default();
     }
     pub fn blur(&mut self) {
-        // 仅保留条目元数据用于下一次增量扫描，查询、正文、后台请求均失效。
+        // 仅保留条目元数据与已扫描统计缓存用于快速切回，查询、正文、返回目标与进行中请求均失效。
         let index = std::mem::take(&mut self.index);
+        let usage = self.usage.on_blur();
         *self = Self {
             index,
             indexed: self.indexed.take(),
+            usage,
             recovery: self.recovery.on_blur(),
             ..Self::default()
         };
@@ -137,6 +140,7 @@ impl Sessions {
         self.picker = None;
         self.field = None;
         self.resize = None;
+        self.usage.blur_controls();
     }
     fn begin(&mut self) -> Weak<()> {
         let request = Arc::new(());
@@ -264,6 +268,9 @@ impl Workspace {
             .map(|_| s.index.clone());
         if previous.is_none() {
             s.invalidate_index();
+            s.usage.reset_cache();
+        } else if !background {
+            s.usage.reset_cache();
         }
         if !background {
             s.reset_detail();
@@ -363,7 +370,13 @@ impl Workspace {
                         .selected()
                         .map(|e| (e.file.modified, e.file.size, e.file.file_id));
                 if ui.sessions.reporting {
-                    ui.calculate_usage(cx);
+                    if !ui
+                        .sessions
+                        .usage
+                        .matches_index(&ui.prefs.session_sources, &ui.sessions.index)
+                    {
+                        ui.calculate_usage(cx);
+                    }
                 } else {
                     ui.refresh_history_results(cx);
                     let next = ui

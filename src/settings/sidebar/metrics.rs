@@ -125,8 +125,7 @@ impl Workspace {
                     header_button("stats-usage", icon("Coins", HEADER_ICON, theme.sub), theme)
                         .tooltip(theme.tip(self.t("查看会话用量与费用", "Session usage and costs")))
                         .on_click(cx.listener(|ui, _, _, cx| {
-                            ui.open_sessions(ui.project_id(), cx);
-                            ui.show_session_usage(true, cx);
+                            ui.open_session_usage(ui.project_id(), cx);
                         })),
                 )
             });

@@ -363,6 +363,9 @@ impl Workspace {
         if self.page != Page::Sessions {
             return false;
         }
+        if self.sessions.reporting {
+            return self.usage_report_insert(value, cx);
+        }
         if let Some(field) = self.sessions.field
             && !self.agents.history_open()
         {
@@ -378,6 +381,7 @@ impl Workspace {
         if self.sessions.resume_choice.is_some() || self.agents.history_open() {
             return;
         }
+        self.sessions.usage.return_page = None;
         self.show_session_usage(false, cx);
         self.sessions.narrow_detail = false;
         self.sessions.picker = None;
@@ -408,10 +412,7 @@ impl Workspace {
             return edited || ctrl || matches!(name, "enter" | "tab" | "up" | "down" | "f5");
         }
         if self.sessions.reporting {
-            if name == "escape" {
-                self.show_session_usage(false, cx);
-            }
-            return matches!(name, "escape" | "enter");
+            return self.usage_report_key(key, cx);
         }
         let field = self.sessions.field;
         match name {

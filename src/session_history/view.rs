@@ -23,36 +23,7 @@ impl Workspace {
             .min_w_0()
             .min_h_0();
         if s.reporting {
-            return panel.child(
-                col()
-                    .size_full()
-                    .rounded_xl()
-                    .bg(rgb(p.panel))
-                    .gap(px(14.))
-                    .p(px(16.))
-                    .child(
-                        row()
-                            .gap(px(10.))
-                            .child(p.icon_button("back-history", BACK).on_click(
-                                cx.listener(|ui, _, _, cx| ui.show_session_usage(false, cx)),
-                            ))
-                            .child(
-                                text(self.t("用量与费用", "Usage and costs"), 16., p.text)
-                                    .font_weight(FontWeight::SEMIBOLD),
-                            ),
-                    )
-                    .child(if s.progress.is_some() {
-                        text(
-                            self.t("正在建立历史索引…", "Indexing sessions…"),
-                            13.,
-                            p.sub,
-                        )
-                    } else if s.index.entries.is_empty() {
-                        self.history_empty(p, cx)
-                    } else {
-                        self.usage_report(p, cx)
-                    }),
-            );
+            return self.usage_report_page(p, width, height, cx);
         }
         let mut body = row()
             .size_full()

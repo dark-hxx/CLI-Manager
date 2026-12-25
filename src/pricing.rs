@@ -168,6 +168,7 @@ impl Pricing {
         }
         ((priced > 0).then(|| decimal(cost, 14)), rows.len() - priced)
     }
+    #[allow(dead_code)]
     pub(crate) fn model_cost(&self, model: &str, tokens: [u64; 4]) -> Option<String> {
         self.0.get(model).map(|rates| rates.estimate(tokens))
     }

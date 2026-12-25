@@ -46,7 +46,9 @@ pub(super) struct TimeWindow {
 impl Default for TimeWindow {
     fn default() -> Self {
         let today = jiff::Zoned::now().date();
-        let start = today.checked_sub(jiff::Span::new().days(6)).unwrap_or(today);
+        let start = today
+            .checked_sub(jiff::Span::new().days(6))
+            .unwrap_or(today);
         Self {
             mode: WindowMode::Week,
             day: today,
@@ -111,7 +113,9 @@ impl TimeWindow {
             WindowMode::Day => (self.day, self.day, Granularity::Hour),
             WindowMode::Week => {
                 let today = jiff::Zoned::now().date();
-                let start = today.checked_sub(jiff::Span::new().days(6)).unwrap_or(today);
+                let start = today
+                    .checked_sub(jiff::Span::new().days(6))
+                    .unwrap_or(today);
                 (start, today, Granularity::Day)
             }
             WindowMode::Month => {
@@ -133,18 +137,37 @@ impl TimeWindow {
                 if self.custom_start.trim().is_empty() || self.custom_end.trim().is_empty() {
                     return Err(lang.t("请选择开始日期和结束日期", "Enter start and end dates"));
                 }
-                let s = parse_date(&self.custom_start)
-                    .ok_or_else(|| lang.t("日期格式无效（YYYY-MM-DD）", "Invalid date format (YYYY-MM-DD)"))?;
-                let e = parse_date(&self.custom_end)
-                    .ok_or_else(|| lang.t("日期格式无效（YYYY-MM-DD）", "Invalid date format (YYYY-MM-DD)"))?;
+                let s = parse_date(&self.custom_start).ok_or_else(|| {
+                    lang.t(
+                        "日期格式无效（YYYY-MM-DD）",
+                        "Invalid date format (YYYY-MM-DD)",
+                    )
+                })?;
+                let e = parse_date(&self.custom_end).ok_or_else(|| {
+                    lang.t(
+                        "日期格式无效（YYYY-MM-DD）",
+                        "Invalid date format (YYYY-MM-DD)",
+                    )
+                })?;
                 if e < s {
-                    return Err(lang.t("结束日期不能早于开始日期", "End date cannot precede start date"));
+                    return Err(lang.t(
+                        "结束日期不能早于开始日期",
+                        "End date cannot precede start date",
+                    ));
                 }
-                (s, e, if s == e { Granularity::Hour } else { Granularity::Day })
+                (
+                    s,
+                    e,
+                    if s == e {
+                        Granularity::Hour
+                    } else {
+                        Granularity::Day
+                    },
+                )
             }
         };
-        let (start_ms, end_ms) =
-            date_bounds_ms(start, end).ok_or_else(|| lang.t("日期范围超出限制", "Date out of range"))?;
+        let (start_ms, end_ms) = date_bounds_ms(start, end)
+            .ok_or_else(|| lang.t("日期范围超出限制", "Date out of range"))?;
         Ok(DateBounds {
             start_ms,
             end_ms,
@@ -165,7 +188,12 @@ impl TimeWindow {
             ),
             WindowMode::Month => format!("{}-{:02}", self.month.0, self.month.1),
             WindowMode::Year => format!("{}", self.year),
-            WindowMode::Custom => format!("{} 至 {}", bounds.start_date, bounds.end_date),
+            WindowMode::Custom => format!(
+                "{} {} {}",
+                bounds.start_date,
+                lang.t("至", "to"),
+                bounds.end_date
+            ),
         }
     }
 }
@@ -176,10 +204,55 @@ pub(super) fn short_md(date: Date) -> String {
 
 pub(super) fn weekday_short(date: Date, lang: Language) -> &'static str {
     let idx = date.weekday().to_monday_zero_offset();
-    if lang == Language::Zh {
+    if lang == Language::Chinese {
         ["周一", "周二", "周三", "周四", "周五", "周六", "周日"][idx as usize]
     } else {
         ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][idx as usize]
+    }
+}
+
+fn month_short(date: Date, lang: Language) -> String {
+    if lang == Language::Chinese {
+        return format!("{}月", date.month());
+    }
+    [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ][date.month() as usize - 1]
+        .into()
+}
+
+/// 汇总费用。有用量、存在未定价模型且金额为 0 时显示「—」，避免误读成免费。
+pub(super) fn cost_label(cost_e14: u128, tokens: u64, unpriced_tokens: u64) -> String {
+    if cost_e14 == 0 && tokens > 0 && unpriced_tokens > 0 {
+        "—".into()
+    } else {
+        Pricing::format_usd_e14(cost_e14)
+    }
+}
+
+/// 项目键的显示名，只翻译「未知项目」这个占位键。
+pub(super) fn project_name(key: &str, lang: Language) -> &str {
+    if key == super::extract::UNKNOWN_PROJECT {
+        lang.t("未知项目", "Unknown project")
+    } else {
+        key
+    }
+}
+
+/// 中转路由写法 `路由--模型` 拆为（模型，路由）；其它名称原样返回。
+pub(super) fn split_model(model: &str) -> (&str, Option<&str>) {
+    match model.split_once("--") {
+        Some((route, name)) if !route.is_empty() && !name.is_empty() => (name, Some(route)),
+        _ => (model, None),
+    }
+}
+
+/// 占比标签：非零但不足 1% 时不四舍五入成 0%。
+pub(super) fn share_label(pct: f64) -> String {
+    if pct > 0. && pct < 1. {
+        "<1%".into()
+    } else {
+        format!("{pct:.0}%")
     }
 }
 
@@ -192,6 +265,24 @@ pub(super) fn compact_count(value: u64) -> String {
         format!("{:.1}K", value as f64 / 1_000.0)
     } else {
         value.to_string()
+    }
+}
+
+/// 表格用：一万以内写全，以上压到最多三位有效数字。
+pub(super) fn table_count(value: u64) -> String {
+    if value < 10_000 {
+        return comma_count(u128::from(value));
+    }
+    let (unit, suffix) = match value {
+        ..999_500 => (1e3, "K"),
+        ..999_500_000 => (1e6, "M"),
+        _ => (1e9, "B"),
+    };
+    let scaled = value as f64 / unit;
+    if scaled < 99.95 {
+        format!("{scaled:.1}{suffix}")
+    } else {
+        format!("{scaled:.0}{suffix}")
     }
 }
 
@@ -265,19 +356,6 @@ pub(super) fn calc_heat_level(value: u64, max: u64) -> u8 {
     }
 }
 
-pub(super) fn outlier_threshold(values: &[f64]) -> f64 {
-    let positives: Vec<f64> = values
-        .iter()
-        .copied()
-        .filter(|v| v.is_finite() && *v > 0.0)
-        .collect();
-    if positives.len() < 4 {
-        return f64::INFINITY;
-    }
-    let avg = positives.iter().sum::<f64>() / positives.len() as f64;
-    avg * 2.0
-}
-
 pub(super) struct OverviewFilter {
     pub source: Option<SourceId>,
     pub project_path: Option<PathBuf>,
@@ -311,7 +389,6 @@ pub(super) struct ProjectRank {
 #[derive(Clone, Debug)]
 pub(super) struct ModelRank {
     pub model: String,
-    pub tokens: [u64; 4],
     pub total_tokens: u64,
     pub cost_e14: Option<u128>,
     pub ratio: f64,
@@ -367,6 +444,7 @@ pub(super) struct OverviewSnapshot {
     pub unpriced_models: Vec<String>,
     pub priced_coverage_pct: f64,
     pub total_sessions: usize,
+    #[cfg(test)]
     pub measured_sessions: usize,
     pub unmeasured_sessions: usize,
     pub total_messages: usize,
@@ -607,7 +685,10 @@ pub(super) fn build_overview(
         if all_session_ids.insert(sess.entry_id) {
             total_messages = total_messages.saturating_add(sess.message_count);
             let (bms, _d, h) = bucket_start_ms(sess.updated_ms, bounds.granularity, &tz);
-            bucket_sessions.entry(bms).or_default().insert(sess.entry_id);
+            bucket_sessions
+                .entry(bms)
+                .or_default()
+                .insert(sess.entry_id);
             *bucket_msgs.entry(bms).or_default() += sess.message_count;
             let h_idx = h.clamp(0, 23) as usize;
             hourly[h_idx].messages = hourly[h_idx].messages.saturating_add(sess.message_count);
@@ -656,7 +737,8 @@ pub(super) fn build_overview(
     let total_sessions = all_session_ids.len();
     let measured_sessions = measured_session_ids.len();
     let unmeasured_sessions = total_sessions.saturating_sub(measured_sessions);
-    let only_unmeasured = total_sessions > 0 && unmeasured_sessions == total_sessions && total_tokens == 0;
+    let only_unmeasured =
+        total_sessions > 0 && unmeasured_sessions == total_sessions && total_tokens == 0;
     let priced_tokens = total_tokens.saturating_sub(unpriced_tokens);
     let priced_coverage_pct = if total_tokens > 0 {
         priced_tokens as f64 / total_tokens as f64 * 100.0
@@ -668,7 +750,12 @@ pub(super) fn build_overview(
     } else {
         0
     };
-    let day_span = (bounds.end_date.to_epoch_day() - bounds.start_date.to_epoch_day() + 1).max(1) as u64;
+    let day_span = bounds
+        .start_date
+        .until(bounds.end_date)
+        .ok()
+        .map(|s| s.get_days().max(0) as u64 + 1)
+        .unwrap_or(1);
     let avg_daily_tokens = total_tokens / day_span;
     let cache_hit_pct = cache_hit_rate(tokens_by_part) * 100.0;
 
@@ -687,15 +774,27 @@ pub(super) fn build_overview(
         if only_unmeasured {
             b.sessions.cmp(&a.sessions)
         } else {
-            b.tokens.cmp(&a.tokens).then_with(|| b.sessions.cmp(&a.sessions))
+            b.tokens
+                .cmp(&a.tokens)
+                .then_with(|| b.sessions.cmp(&a.sessions))
         }
     });
     let max_proj = projects
         .first()
-        .map(|p| if only_unmeasured { p.sessions as f64 } else { p.tokens as f64 })
+        .map(|p| {
+            if only_unmeasured {
+                p.sessions as f64
+            } else {
+                p.tokens as f64
+            }
+        })
         .unwrap_or(0.0);
     for p in &mut projects {
-        let v = if only_unmeasured { p.sessions as f64 } else { p.tokens as f64 };
+        let v = if only_unmeasured {
+            p.sessions as f64
+        } else {
+            p.tokens as f64
+        };
         p.ratio = if max_proj > 0.0 { v / max_proj } else { 0.0 };
     }
     projects.truncate(8);
@@ -707,7 +806,6 @@ pub(super) fn build_overview(
             let cost_e14 = pricing.model_cost_e14(&model, tokens);
             ModelRank {
                 model,
-                tokens,
                 total_tokens: total,
                 cost_e14,
                 ratio: 0.0,
@@ -740,7 +838,13 @@ pub(super) fn build_overview(
     // 热力图（按时间分桶）
     let max_heat = trend
         .iter()
-        .map(|b| if only_unmeasured { b.sessions as u64 } else { b.total_tokens.max(b.sessions as u64) })
+        .map(|b| {
+            if only_unmeasured {
+                b.sessions as u64
+            } else {
+                b.total_tokens.max(b.sessions as u64)
+            }
+        })
         .max()
         .unwrap_or(0);
     let mut last_month: Option<i8> = None;
@@ -750,12 +854,13 @@ pub(super) fn build_overview(
             let ts = Timestamp::from_millisecond(b.start_ms).unwrap_or(Timestamp::UNIX_EPOCH);
             let z = ts.to_zoned(tz.clone());
             let d = z.date();
-            let month_label = if bounds.granularity == Granularity::Day && last_month != Some(d.month()) {
-                last_month = Some(d.month());
-                Some(format!("{:02}月", d.month()))
-            } else {
-                None
-            };
+            let month_label =
+                if bounds.granularity == Granularity::Day && last_month != Some(d.month()) {
+                    last_month = Some(d.month());
+                    Some(month_short(d, lang))
+                } else {
+                    None
+                };
             let metric = if only_unmeasured {
                 b.sessions as u64
             } else if b.total_tokens > 0 {
@@ -786,33 +891,32 @@ pub(super) fn build_overview(
         .filter(|ms| heatmap.iter().any(|c| c.start_ms == *ms))
         .or_else(|| peak_index.and_then(|i| heatmap.get(i).map(|c| c.start_ms)));
 
-    let (selected_bucket_title, mut drilldown_sessions) = match effective_selected
-        .and_then(|ms| heatmap.iter().find(|c| c.start_ms == ms))
-    {
-        Some(cell) => {
-            let mut list = Vec::new();
-            for &sid in &cell.session_ids {
-                if let Some(sess) = session_map.get(&sid) {
-                    let (tokens, cost_e14) = bucket_session_tokens
-                        .get(&(cell.start_ms, sid))
-                        .map(|&(t, c, has)| (t, has.then_some(c)))
-                        .or_else(|| session_tokens.get(&sid).copied())
-                        .unwrap_or((0, None));
-                    list.push(DrilldownSession {
-                        entry_id: sid,
-                        source: sess.source,
-                        title: sess.title.clone(),
-                        project_key: sess.project_key.clone(),
-                        messages: sess.message_count,
-                        tokens,
-                        cost_e14,
-                    });
+    let (selected_bucket_title, mut drilldown_sessions) =
+        match effective_selected.and_then(|ms| heatmap.iter().find(|c| c.start_ms == ms)) {
+            Some(cell) => {
+                let mut list = Vec::new();
+                for &sid in &cell.session_ids {
+                    if let Some(sess) = session_map.get(&sid) {
+                        let (tokens, cost_e14) = bucket_session_tokens
+                            .get(&(cell.start_ms, sid))
+                            .map(|&(t, c, has)| (t, has.then_some(c)))
+                            .or_else(|| session_tokens.get(&sid).copied())
+                            .unwrap_or((0, None));
+                        list.push(DrilldownSession {
+                            entry_id: sid,
+                            source: sess.source,
+                            title: sess.title.clone(),
+                            project_key: sess.project_key.clone(),
+                            messages: sess.message_count,
+                            tokens,
+                            cost_e14,
+                        });
+                    }
                 }
+                (cell.title.clone(), list)
             }
-            (cell.title.clone(), list)
-        }
-        None => (String::new(), Vec::new()),
-    };
+            None => (String::new(), Vec::new()),
+        };
     drilldown_sessions.sort_unstable_by(|a, b| {
         b.tokens
             .cmp(&a.tokens)
@@ -828,6 +932,7 @@ pub(super) fn build_overview(
         unpriced_models: unpriced_set.into_keys().collect(),
         priced_coverage_pct,
         total_sessions,
+        #[cfg(test)]
         measured_sessions,
         unmeasured_sessions,
         total_messages,
@@ -864,8 +969,6 @@ pub(super) struct RequestLogFilter {
 pub(super) struct RequestLogRow {
     pub event: UsageEvent,
     pub cost_e14: Option<u128>,
-    pub token_outlier: bool,
-    pub cost_outlier: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -949,21 +1052,11 @@ pub(super) fn build_request_logs(
     let end = (start + REQUEST_PAGE_SIZE).min(total_records);
 
     let slice = &matched[start..end];
-    let token_vals: Vec<f64> = slice.iter().map(|(e, _)| e.total_tokens() as f64).collect();
-    let cost_vals: Vec<f64> = slice
-        .iter()
-        .map(|(_, c)| c.unwrap_or(0) as f64)
-        .collect();
-    let t_thresh = outlier_threshold(&token_vals);
-    let c_thresh = outlier_threshold(&cost_vals);
-
     let rows = slice
         .iter()
         .map(|(ev, cost)| RequestLogRow {
             event: (*ev).clone(),
             cost_e14: *cost,
-            token_outlier: (ev.total_tokens() as f64) > t_thresh,
-            cost_outlier: cost.is_some_and(|c| (c as f64) > c_thresh),
         })
         .collect();
 
@@ -984,11 +1077,44 @@ mod tests {
     use super::super::extract::SessionFact;
     use super::*;
 
+    #[test]
+    fn labels_split_routes_and_hide_misleading_zero_cost() {
+        assert_eq!(
+            project_name(super::super::extract::UNKNOWN_PROJECT, Language::English),
+            "Unknown project"
+        );
+        assert_eq!(project_name("demo", Language::English), "demo");
+        assert_eq!(
+            split_model("ccs-claude-claude--claude-opus-5-5"),
+            ("claude-opus-5-5", Some("ccs-claude-claude"))
+        );
+        assert_eq!(split_model("gpt-5"), ("gpt-5", None));
+        assert_eq!(split_model("--x"), ("--x", None));
+        assert_eq!(cost_label(0, 10, 10), "—");
+        assert_eq!(cost_label(0, 10, 0), "$0.00");
+        assert_eq!(cost_label(0, 0, 10), "$0.00");
+        assert_eq!(share_label(0.2), "<1%");
+        assert_eq!(share_label(0.), "0%");
+        let day = Date::new(2026, 5, 1).unwrap();
+        assert_eq!(month_short(day, Language::Chinese), "5月");
+        assert_eq!(month_short(day, Language::English), "May");
+    }
+
     fn sample_dataset() -> AnalyticsDataset {
         let d1 = Date::new(2026, 12, 20).unwrap();
         let d2 = Date::new(2026, 12, 23).unwrap();
-        let t1 = d1.at(10, 0, 0, 0).to_zoned(TimeZone::system()).unwrap().timestamp().as_millisecond();
-        let t2 = d2.at(15, 0, 0, 0).to_zoned(TimeZone::system()).unwrap().timestamp().as_millisecond();
+        let t1 = d1
+            .at(10, 0, 0, 0)
+            .to_zoned(TimeZone::system())
+            .unwrap()
+            .timestamp()
+            .as_millisecond();
+        let t2 = d2
+            .at(15, 0, 0, 0)
+            .to_zoned(TimeZone::system())
+            .unwrap()
+            .timestamp()
+            .as_millisecond();
         AnalyticsDataset {
             events: vec![
                 UsageEvent {
@@ -1002,6 +1128,7 @@ mod tests {
                     model: "claude-opus-4-6".into(),
                     tokens: [1000, 500, 3000, 200],
                     usage_complete: true,
+                    timing: None,
                 },
                 UsageEvent {
                     timestamp_ms: t1,
@@ -1014,6 +1141,7 @@ mod tests {
                     model: "unknown-custom-model".into(),
                     tokens: [200, 100, 0, 0],
                     usage_complete: true,
+                    timing: None,
                 },
             ],
             sessions: vec![
@@ -1085,7 +1213,7 @@ mod tests {
             },
             &pricing,
             None,
-            Language::Zh,
+            Language::Chinese,
         );
         assert_eq!(ov.total_tokens, 5000);
         assert_eq!(ov.total_sessions, 3);
@@ -1116,25 +1244,31 @@ mod tests {
     }
 
     #[test]
-    fn date_validation_heat_level_and_outliers() {
+    fn date_validation_and_heat_level() {
         let mut tw = TimeWindow {
             mode: WindowMode::Custom,
             custom_start: "2026-12-25".into(),
             custom_end: "2026-12-19".into(),
             ..Default::default()
         };
-        assert!(tw.bounds(Language::Zh).is_err());
+        assert!(tw.bounds(Language::Chinese).is_err());
         tw.custom_end = "2026-12-26".into();
-        assert!(tw.bounds(Language::Zh).is_ok());
+        assert!(tw.bounds(Language::Chinese).is_ok());
+
+        for (value, label) in [
+            (9_999, "9,999"),
+            (11_700, "11.7K"),
+            (99_960, "100K"),
+            (281_400, "281K"),
+            (999_600, "1.0M"),
+        ] {
+            assert_eq!(table_count(value), label);
+        }
 
         assert_eq!(calc_heat_level(0, 100), 0);
         assert_eq!(calc_heat_level(10, 100), 1);
         assert_eq!(calc_heat_level(35, 100), 2);
         assert_eq!(calc_heat_level(60, 100), 3);
         assert_eq!(calc_heat_level(90, 100), 4);
-
-        let th = outlier_threshold(&[10.0, 10.0, 10.0, 10.0]);
-        assert!((th - 20.0).abs() < 1e-6);
-        assert!(outlier_threshold(&[10.0, 20.0, 30.0]).is_infinite());
     }
 }

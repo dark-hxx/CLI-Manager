@@ -1,7 +1,10 @@
 //! 后台扫描各来源历史记录并产出事件级用量与会话事实（不阻塞 UI，不估算未知用量）。
-use super::super::{
-    adapters::{self, Kind},
-    reader::{self, Entry},
+use super::{
+    super::{
+        adapters::{self, Kind},
+        reader::{self, Entry},
+    },
+    timing::{self, ClaudeTimer, CodexTimer, Timing},
 };
 use crate::{
     model::{Language, Tool},
@@ -47,14 +50,6 @@ impl SourceId {
         }
     }
 
-    pub(super) fn id(self) -> &'static str {
-        match self {
-            Self::Codex => "codex",
-            Self::Claude => "claude",
-            Self::Adapter(kind) => kind.id(),
-        }
-    }
-
     pub(super) fn label(self, _lang: Language) -> &'static str {
         match self {
             Self::Codex => "Codex",
@@ -68,27 +63,6 @@ impl SourceId {
             Self::Codex => Some(Tool::Codex),
             Self::Claude => Some(Tool::Claude),
             Self::Adapter(_) => None,
-        }
-    }
-
-    pub(super) fn is_request_log_source(self) -> bool {
-        matches!(
-            self,
-            Self::Claude
-                | Self::Codex
-                | Self::Adapter(Kind::Gemini | Kind::OpenCode | Kind::Grok | Kind::Antigravity)
-        )
-    }
-
-    pub(super) fn matches_tool_and_adapter(
-        self,
-        tool: Option<Tool>,
-        adapter: Option<Kind>,
-    ) -> bool {
-        match (tool, adapter) {
-            (Some(t), _) => self.tool() == Some(t),
-            (None, Some(k)) => self == Self::Adapter(k),
-            (None, None) => true,
         }
     }
 }
@@ -106,6 +80,8 @@ pub(super) struct UsageEvent {
     /// `[uncached_input, output, cache_read, cache_creation]`
     pub tokens: [u64; 4],
     pub usage_complete: bool,
+    /// 按日志时间戳估算；来源没有可用时间时为空。
+    pub timing: Option<Timing>,
 }
 
 impl UsageEvent {
@@ -187,6 +163,7 @@ struct NativeEvent {
 #[derive(Deserialize)]
 struct NativeInfo {
     total_token_usage: Option<NativeCounts>,
+    last_token_usage: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -213,7 +190,10 @@ fn clean_model(value: Option<&str>) -> String {
 fn parse_ts_ms(value: Option<&Value>) -> Option<i64> {
     let val = value?;
     if let Some(s) = val.as_str() {
-        return s.parse::<jiff::Timestamp>().ok().map(|t| t.as_millisecond());
+        return s
+            .parse::<jiff::Timestamp>()
+            .ok()
+            .map(|t| t.as_millisecond());
     }
     let n = val.as_i64()?;
     if n <= 0 {
@@ -240,9 +220,12 @@ fn modified_ms(entry: &Entry) -> i64 {
         .unwrap_or(0)
 }
 
+/// 没有记录工作目录的会话归到此键；界面按语言显示。
+pub(super) const UNKNOWN_PROJECT: &str = "未知项目";
+
 fn project_label(cwd: Option<&Path>, projects: &[(PathBuf, String)]) -> String {
     let Some(path) = cwd else {
-        return "未知项目".into();
+        return UNKNOWN_PROJECT.into();
     };
     if let Some((_, name)) = projects
         .iter()
@@ -316,6 +299,7 @@ fn extract_codex(
     let mut active_model = String::new();
     let mut last = [0u64; 3];
     let mut high = 0u64;
+    let mut timer = CodexTimer::default();
     let mut partial = entry.partial;
     let mut measured = false;
     let mut total_tokens = 0u64;
@@ -354,6 +338,7 @@ fn extract_codex(
         if line.iter().all(u8::is_ascii_whitespace) {
             continue;
         }
+        timer.observe(line);
         if !line.windows(12).any(|w| w == b"turn_context")
             && !line.windows(11).any(|w| w == b"token_count")
         {
@@ -368,7 +353,8 @@ fn extract_codex(
         }
         match record.kind.as_str() {
             "turn_context" => {
-                active_model = clean_model(record.payload.as_ref().and_then(|p| p.model.as_deref()));
+                active_model =
+                    clean_model(record.payload.as_ref().and_then(|p| p.model.as_deref()));
             }
             "event_msg" => {
                 let Some(event) = record
@@ -377,7 +363,14 @@ fn extract_codex(
                 else {
                     continue;
                 };
-                let Some(count) = event.info.and_then(|i| i.total_token_usage) else {
+                let Some(info) = event.info else {
+                    continue;
+                };
+                let last_request = info
+                    .last_token_usage
+                    .as_ref()
+                    .and_then(timing::codex_counts);
+                let Some(count) = info.total_token_usage else {
                     continue;
                 };
                 let now = [
@@ -414,6 +407,7 @@ fn extract_codex(
                         (fallback_ms, false)
                     }
                 };
+                let timing = timer.finish(complete.then_some(ts_ms), last_request);
                 measured = true;
                 total_tokens = total_tokens.saturating_add(delta.into_iter().sum::<u64>());
                 push_event(
@@ -429,6 +423,7 @@ fn extract_codex(
                         model: active_model.clone(),
                         tokens: delta,
                         usage_complete: complete,
+                        timing,
                     },
                     &mut partial,
                 );
@@ -453,6 +448,7 @@ fn extract_claude(
     let mut messages = HashMap::<(String, Option<String>), (i64, String, [u64; 4], bool)>::new();
     let mut partial = entry.partial;
     let mut line_idx = 0usize;
+    let mut timer = ClaudeTimer::default();
     let native_id = entry.native_id.clone().unwrap_or_default();
 
     loop {
@@ -484,10 +480,11 @@ fn extract_claude(
             &buf
         };
         line_idx += 1;
-        if line.iter().all(u8::is_ascii_whitespace)
-            || !line.windows(9).any(|w| w == b"assistant")
-            || !line.windows(5).any(|w| w == b"usage")
-        {
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        timer.observe(line);
+        if !line.windows(9).any(|w| w == b"assistant") || !line.windows(5).any(|w| w == b"usage") {
             continue;
         }
         let Ok(record) = serde_json::from_slice::<NativeLine>(line) else {
@@ -547,6 +544,7 @@ fn extract_claude(
                     model: label,
                     tokens: counts,
                     usage_complete: complete,
+                    timing: None,
                 },
                 &mut partial,
             );
@@ -555,7 +553,7 @@ fn extract_claude(
 
     let mut measured = !out.is_empty() && out.last().is_some_and(|e| e.entry_id == entry.id);
     let mut total_tokens = 0u64;
-    for (_, (ts_ms, model, tokens, complete)) in messages {
+    for ((id, _), (ts_ms, model, tokens, complete)) in messages {
         measured = true;
         total_tokens = total_tokens.saturating_add(tokens.into_iter().sum::<u64>());
         push_event(
@@ -571,6 +569,7 @@ fn extract_claude(
                 model,
                 tokens,
                 usage_complete: complete,
+                timing: timer.timing(&id),
             },
             &mut partial,
         );
@@ -588,16 +587,16 @@ fn extract_gemini(
     if entry.file.size > MAX_JSON_BYTES {
         return (true, false, 0);
     }
-    let Ok(mut file) = entry.file.open() else {
+    let Ok(file) = entry.file.open() else {
         return (true, false, 0);
     };
     let mut bytes = Vec::new();
     if file.take(MAX_JSON_BYTES).read_to_end(&mut bytes).is_err() {
         return (true, false, 0);
     }
-    let Ok(root) = serde_json::from_slice::<Value>(
-        bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes),
-    ) else {
+    let Ok(root) =
+        serde_json::from_slice::<Value>(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))
+    else {
         return (true, false, 0);
     };
     let Some(messages) = root["messages"].as_array() else {
@@ -643,6 +642,7 @@ fn extract_gemini(
                 model,
                 tokens: counts,
                 usage_complete: complete,
+                timing: None,
             },
             &mut partial,
         );
@@ -692,15 +692,13 @@ fn extract_antigravity(
         if !buf.windows(16).any(|w| w == b"PLANNER_RESPONSE") {
             continue;
         }
-        let Ok(row) = serde_json::from_slice::<Value>(
-            buf.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&buf),
-        ) else {
+        let Ok(row) =
+            serde_json::from_slice::<Value>(buf.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&buf))
+        else {
             partial = true;
             continue;
         };
-        if row["status"] != "DONE"
-            || row["type"] != "PLANNER_RESPONSE"
-            || row["source"] != "MODEL"
+        if row["status"] != "DONE" || row["type"] != "PLANNER_RESPONSE" || row["source"] != "MODEL"
         {
             continue;
         }
@@ -759,6 +757,7 @@ fn extract_antigravity(
                 model,
                 tokens,
                 usage_complete: complete,
+                timing: None,
             },
             &mut partial,
         );
@@ -809,9 +808,9 @@ fn extract_grok(
         if !buf.windows(5).any(|w| w == b"usage") {
             continue;
         }
-        let Ok(row) = serde_json::from_slice::<Value>(
-            buf.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&buf),
-        ) else {
+        let Ok(row) =
+            serde_json::from_slice::<Value>(buf.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&buf))
+        else {
             continue;
         };
         let usage = row
@@ -869,6 +868,7 @@ fn extract_grok(
                 model,
                 tokens: counts,
                 usage_complete: complete,
+                timing: None,
             },
             &mut partial,
         );
@@ -1068,6 +1068,7 @@ pub(super) fn scan_dataset(
                     model: raw.model,
                     tokens: raw.tokens,
                     usage_complete: raw.timestamp_ms > 0,
+                    timing: Timing::total(raw.latency_ms),
                 },
                 &mut dataset.partial,
             );
