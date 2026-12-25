@@ -723,17 +723,17 @@ impl Workspace {
                                 symbols::FULL
                             },
                         )
-                        .tooltip(p.tip(
-                            self.shortcut_tip(
-                                "fullscreen",
-                                if fullscreen {
-                                    self.t("退出终端全屏", "Exit terminal fullscreen")
-                                } else {
-                                    self.t("终端全屏", "Terminal fullscreen")
-                                },
-                            ),
-                        ))
-                        .on_click(cx.listener(|ui, _, window, cx| ui.toggle_fullscreen(window, cx))),
+                        .tooltip(p.tip(self.shortcut_tip(
+                            "fullscreen",
+                            if fullscreen {
+                                self.t("退出终端全屏", "Exit terminal fullscreen")
+                            } else {
+                                self.t("终端全屏", "Terminal fullscreen")
+                            },
+                        )))
+                        .on_click(
+                            cx.listener(|ui, _, window, cx| ui.toggle_fullscreen(window, cx)),
+                        ),
                     )
                 })
                 .when(shortcuts[2], |e| {

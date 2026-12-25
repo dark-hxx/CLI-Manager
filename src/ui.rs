@@ -921,9 +921,7 @@ impl Render for Workspace {
 
         self.sync_agent_owner();
         let body = match self.page {
-            Page::Desk => self
-                .desk(p, hidden, widths.terminal, cx)
-                .into_any_element(),
+            Page::Desk => self.desk(p, hidden, widths.terminal, cx).into_any_element(),
             Page::History => self.recent(p, cx).into_any_element(),
             Page::Sessions => self
                 .history_workspace(p, widths.terminal, window.viewport_size().height, cx)
