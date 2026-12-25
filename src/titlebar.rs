@@ -101,7 +101,6 @@ impl Workspace {
             .rounded(px(5.))
             .border_1()
             .border_color(gpui::transparent_black())
-            .bg(rgba(p.raised << 8 | 0x6b))
             .when(open && enabled, |button| {
                 button.bg(highlight).border_color(outline)
             })

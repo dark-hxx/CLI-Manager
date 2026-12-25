@@ -6,6 +6,10 @@ mod tasks;
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -271,6 +275,10 @@ pub struct Workspace {
     next: u64,
     pub(crate) request: u64,
     notice: u64,
+    #[cfg(windows)]
+    maintenance_exit: Arc<AtomicBool>,
+    #[cfg(windows)]
+    maintenance_close_approved: Arc<AtomicBool>,
 }
 
 impl Workspace {
@@ -295,8 +303,16 @@ impl Workspace {
         })
         .detach();
         let view = cx.weak_entity();
-        window.on_window_should_close(cx, move |_, cx| {
-            view.update(cx, |ui, cx| ui.allow_window_close(cx))
+        let maintenance_exit = Arc::new(AtomicBool::new(false));
+        let maintenance_close_approved = Arc::new(AtomicBool::new(false));
+        let close_signal = Arc::clone(&maintenance_exit);
+        let approved_signal = Arc::clone(&maintenance_close_approved);
+        window.on_window_should_close(cx, move |window, cx| {
+            if approved_signal.swap(false, Ordering::AcqRel) {
+                return true;
+            }
+            let maintenance = close_signal.swap(false, Ordering::AcqRel);
+            view.update(cx, |ui, cx| ui.allow_window_close(window, maintenance, cx))
                 .unwrap_or(true)
         });
         let (initial_path, explorer_dir, reserved) = match initial {
@@ -358,6 +374,10 @@ impl Workspace {
             next: 1,
             request: 0,
             notice: 0,
+            #[cfg(windows)]
+            maintenance_exit: Arc::clone(&maintenance_exit),
+            #[cfg(windows)]
+            maintenance_close_approved: Arc::clone(&maintenance_close_approved),
             confirm: None,
             message: None,
             cursor: None,
@@ -379,7 +399,7 @@ impl Workspace {
         ui.begin_reopen(cx);
         #[cfg(windows)]
         if ui.workspace_writable() {
-            explorer::listen(explorer_dir, window, cx);
+            explorer::listen(explorer_dir, Arc::clone(&ui.maintenance_exit), window, cx);
         }
         #[cfg(not(windows))]
         let _ = explorer_dir;
@@ -517,7 +537,12 @@ impl Workspace {
     pub fn tab(&self, id: u64) -> Option<&Tab> {
         self.tabs.iter().find(|t| t.id == id)
     }
-    pub(crate) fn allow_window_close(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn allow_window_close(
+        &mut self,
+        window: &mut Window,
+        maintenance: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.plugins.busy {
             self.show(
                 self.t(
@@ -534,7 +559,13 @@ impl Workspace {
             || !self.can_leave_provider_editor(cx)
         {
             false
-        } else if self.tabs.iter().any(Tab::live) || self.files.has_unsaved(None) {
+        } else if self.files.has_unsaved(None) {
+            self.ask(Confirm::Quit, cx);
+            false
+        } else if maintenance {
+            self.quit_with_snapshot(window, true, cx);
+            false
+        } else if self.tabs.iter().any(Tab::live) {
             self.ask(Confirm::Quit, cx);
             false
         } else {
@@ -1303,7 +1334,7 @@ impl Workspace {
             Some(Confirm::ReplaceFiles(batch)) => self.start_batch(*batch, cx),
             Some(Confirm::Trash(selection)) => self.trash_files(selection, cx),
             Some(Confirm::Quit) => {
-                self.quit_with_snapshot(window, cx);
+                self.quit_with_snapshot(window, false, cx);
             }
             Some(Confirm::DiscardTask(id)) => {
                 if self.tab(id).is_some_and(|t| t.parked) {
