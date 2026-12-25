@@ -106,17 +106,17 @@ python -B plugin-sdk/plugin.py pack demo-console --output local-test
 
 下列保留 ID 只能由当前面板的 `confirm:true` 非粘贴按钮触发。宿主显示授权范围，按项目和面板一次性消费，不接受定时轮询或输入控件冒充按钮。
 
-- `workspace.projects.v1` 依赖面板和 `workspace.binding.v1`。SDK 在 `panel_action` 前调用 `exchange(Vec<ProjectRef>)`。`workspace.sync` / `workspace.all` 只交付当前 / 用户确认范围内非 SSH 项目的 id、name、path（60 KiB 内）；`workspace.route` 交付当前项目 id 和 Codex、Claude 供应商 id、name；`workspace.resume` 只交付编号。独立终端确认时环境 `CLIM_PROVIDER_IDS` 是按上述工具顺序排列的可空编号 JSON 数组。无密钥、启动脚本或其他环境。仅项目绑定能力不含此扩展。
+- `workspace.projects.v1` 依赖面板和 `workspace.binding.v1`。SDK 在 `panel_action` 前调用 `exchange(Vec<ProjectRef>)`。`workspace.sync` / `workspace.all` 只交付当前 / 用户确认范围内非 SSH 项目的 id、name、path（60 KiB 内）；`workspace.route` 交付当前项目 id 和 Codex、Claude 供应商 id、name；`workspace.route.codex` / `workspace.route.claude` 仅交付项目 id 和指定工具的可用供应商 id、name，确认时复核；`workspace.resume` 只交付编号。独立终端确认时环境 `CLIM_PROVIDER_IDS` 是按上述工具顺序排列的可空编号 JSON 数组。无密钥、启动脚本或其他环境。仅项目绑定能力不含此扩展。
 - 从 1.5.7 起，`workspace.selection.v1`、`workspace.projects.v1` 和 `ui.panel.inline.v1` 同列为必需能力时，`workspace.all` 仅交付用户在宿主勾选的子集。`live.boundProjects` 为已绑定的项目 ID（最多 8192 个），仅作显示提示，不预选也不授权；`live.profileNames` 按 codex / claude 给出 Core 已有的配置名，不传密钥。旧插件未声明时，`workspace.all` 仍要求确认全部范围。
-- `runtime.component.v2`（Windows，开发版）：与 `ui.panel.v1`、`host.services.v1` 一起列入 `requires`。`component.start`、`component.restart`、`component.listen`、`component.stop` 都须使用显式确认按钮，宿主只在本次授权后附带 `component:true`。停止由普通插件直接完成，不能申请独立进程。旧版 v1 声明仍可识别，但宿主不再执行 `Manage` / `Recover`。
+- `runtime.component.v2`（Windows，1.5.7 同版重打）：与 `ui.panel.v1`、`host.services.v1` 一起列入 `requires`。`component.start`、`component.restart`、`component.listen`、`component.stop` 都须使用显式确认按钮，宿主只在本次授权后附带 `component:true`。停止由普通插件直接完成，不能申请独立进程。旧版 v1 声明仍可识别，但宿主不再执行 `Manage` / `Recover`。
 - 启动、重启及监听切换可返回 `Reply::Component(request)`。宿主重新核验插件包，仅以固定参数 `--clim-component-v2` 调用该包自身的 EXE，在插件存储目录运行。标准输入为 `{"action":"component.restart","request":{...}}`，操作由宿主绑定，插件自定义对象只传必要的非敏感状态，不能传密钥。标准输出只能写 `{"error":null}` 或 `{"error":"简短错误"}`（单行错误 ≤512 字节），进程须正常退出。两帧各 ≤1024 字节，最多 155 秒；宿主将结果经 `componentResult` 回调面板，不递归授权。旧宿主不支持 v2。
 - Rust 插件在终端 / 面板分派前调用 `component::serve::<Ticket>(|frame| …)`；返回 true 时直接退出。Ticket 用 `deny_unknown_fields` 限定字段；SDK 检查动作、长度、标准输入输出和错误格式。插件仍须核对实例、票据与真实状态。SDK 只分派与上次动作请求匹配的一次 `componentResult`、`releaseFile` 或 `profileResult`；迟到的回执返回 Stale operation，不再次执行。
 - **只授权可信原生插件**：独立入口以当前用户身份运行，不随面板 Job 回收，可留下后台服务。不能指定另一可执行程序、命令行或环境；不提供代理凭据或 CLI 密钥。若桌面所在 Job 不允许独立启动，在停服前拒绝。插件负责实例识别、停服影响、监听、版本与脚本校验、就绪复核、回退和清理；退出面板与停止服务必须区分。
 
-- `component.package.v1`（Windows，开发版）必须与 `host.services.v1`、`ui.panel.v1` 一并声明在 `requires`。与 `runtime.component.v2` 的启停权限独立。1.5.5 以来由宿主安装的旧入口已停用，旧插件须升级，宿主不会回退到内置安装脚本。
+- `component.package.v1`（Windows，1.5.7 同版重打）必须与 `host.services.v1`、`ui.panel.v1` 一并声明在 `requires`。与 `runtime.component.v2` 的启停权限独立。1.5.5 以来由宿主安装的旧入口已停用，旧插件须升级，宿主不会回退到内置安装脚本。
 - 确认 `component.check` 后返回 `Reply::GithubRelease { repository: "owner/repo".into(), asset: None }`；确认 `component.install` 或 `component.update` 后设置 `asset: Some((tag, file_name))`。可提前返回面板拒绝操作。宿主只构造 GitHub Releases 列表（前 20 条，4 MiB）或单个资源请求（128 MiB），沿用市场代理，不接受任意 URL、命令、路径或请求头。代理凭据不发给插件。
 - 成功回调 `releaseFile {path}`，失败为 `releaseFile {error}`。Rust 的 `Plugin::release_file` 接收结果。路径仅本次回调有效（最长 100 秒），插件应核验可信散列或签名、检查安装状态、部署并直接返回面板或消息。不可把下载成功当作核验通过。确认 `component.uninstall` 后插件本地处理，禁止申请下载。以上操作均不启动常驻服务，宿主不解释插件发布版本或执行下载的文件。只安装可信原生插件。
-- `provider.import.v1` 依赖项目交换，限 Windows 的 fardock.tap-code。逐次确认 `workspace.import.codex` 或 `workspace.import.claude` 后，插件用 `Reply::ImportProfile` 提供 Core 连接凭据。宿主验证同一回环连接的进程、账户、安装、散列及后端身份，直接新建 Profile。`profileResult` 在选择模式返回 profiles（新建的 Core ID 列表）及可选 error；首项失败即停止，保留已成功项，不能自动重试。仅旧版使用 profile / provider 回执。供应商密钥不在 RPC 中，Core 会留存副本。
+- `provider.import.v1` 依赖项目交换，仅限 Windows [宿主审核目录](../packaging/provider-targets.json)中的插件和目标，当前只允许官方 Core 656。`agent-profiles-v1` 固定传输协议由宿主实现，新增目标需审核并重新构建宿主；插件或市场不能指定信任散列、任意写入地址或模板。逐次确认 `workspace.import.codex` 或 `workspace.import.claude` 后，插件用 `Reply::ImportProfile` 提供 Core 连接凭据。宿主验证同一回环连接的进程、账户、安装、散列及后端身份，直接新建 Profile。`profileResult` 在选择模式返回 profiles（新建的 Core ID 列表）及可选 error；首项失败即停止，保留已成功项，不能自动重试。仅旧版使用 profile / provider 回执。供应商密钥不在 RPC 中，Core 会留存副本。
 
 ### 动态面板
 

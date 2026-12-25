@@ -155,8 +155,8 @@ class Core:
 
     def exited(self, path):
         until = time.monotonic() + 5
-        while self.api(path)["status"] != "exited":
-            check(time.monotonic() < until, "shell did not terminate")
+        while (status := self.api(path)["status"]) != "exited":
+            check(time.monotonic() < until, "session did not exit: " + status)
             time.sleep(.1)
 
 
@@ -341,7 +341,8 @@ def stub_codex(root, env):
     (stub / "codex.cmd").write_text(
         '@echo off\nif "%1"=="--version" (echo codex-cli 0.179.0 & exit /b)\n'
         'if "%FD_TEST_PROFILE%"=="example" echo matched>"%USERPROFILE%\\matched"\n'
-        'set /p dummy=\n')
+        'if "%FD_TEST_PROFILE%"=="second" echo switched>"%USERPROFILE%\\switched"\n'
+        'echo PROFILE_READY_%FD_TEST_PROFILE%\nset /p dummy=\n')
 
 
 def exercise_resume(core, rpc, root, path):
@@ -356,23 +357,38 @@ def exercise_resume(core, rpc, root, path):
     (rollout / f"rollout-2026-12-25T10-00-00-{native}.jsonl").write_text(
         "".join(json.dumps(dict(timestamp=date, type=k, payload=v)) + "\n" for k, v in entries))
     profile = core.api("agents/codex/profiles", dict(name="QA", env=[dict(name="FD_TEST_PROFILE", value="example")]))
+    second = core.api("agents/codex/profiles", dict(name="QA2", env=[dict(name="FD_TEST_PROFILE", value="second")]))
     rpc.panel("home")
-    rpc.panel("route.codex", text="p." + profile["id"])
-    for _ in range(2):
+    for provider, choice in [(72, profile), (84, second)]:
+        board = rpc.panel("route.codex", text="p." + choice["id"])
+        check(any(a["id"] == "workspace.route.codex" and a["confirm"] for a in board["actions"]), "map consent")
+        board = rpc.panel("workspace.route.codex", exchange=[dict(id=1, codex=dict(id=provider, name="Fixture"))])
+        check(any(a["id"] == "route.codex" and a["selected"] == "follow" for a in board["live"]["controls"]), "follow selected")
+
+    def resume(provider):
         board = rpc.panel("home")
         if any(a["id"] == "board.history" for a in board["actions"]):
             board = rpc.panel("board.history")
         check(any(a["id"] == "history.0" for a in board["actions"]), "history card")
         rpc.panel("history.0")
-        rpc.panel("workspace.resume", exchange=[dict(id=1, codex=dict(id=72))])
-        until = time.monotonic() + 5
-        while not (root / "matched").exists():
-            check(time.monotonic() < until, "profile missing in CLI")
+        rpc.panel("workspace.resume", exchange=[dict(id=1, codex=dict(id=provider))])
+        return [s for s in core.api("sessions") if s.get("agentSessionId") == native and s["status"] == "running"]
+
+    check(not resume(13), "unmapped provider must not launch")
+    for provider, choice, marker in [(72, profile, "matched"), (84, second, "switched")]:
+        current = resume(provider)
+        until = time.monotonic() + 6
+        while not (root / marker).exists():
+            check(time.monotonic() < until, "profile missing in CLI: " + marker)
             time.sleep(.1)
-        current = [s for s in core.api("sessions") if s.get("agentSessionId") == native]
-        check(len(current) == 1 and current[0]["profile"] == profile["id"], "resume must reuse the session")
-    core.api("sessions/" + current[0]["id"] + "/terminate", {})
-    print("Native rollout, provider to Core Profile to CLI stub, repeat resume OK")
+        check(len(current) == 1 and current[0]["profile"] == choice["id"], "provider route mismatch")
+        repeated = resume(84 if provider == 72 else 72)
+        check(len(repeated)==1 and repeated[0]["id"]==current[0]["id"], "running session was restarted")
+        session = "sessions/" + current[0]["id"]
+        core.api(session + "/terminate", {})
+        core.exited(session)
+    print("Native history: blocked missing mapping, followed two CLI profiles and reused live sessions OK")
+    return profile["id"], second["id"]
 
 
 def exercise(core, plugin, job, cwd, env, relay):
@@ -521,7 +537,18 @@ def exercise(core, plugin, job, cwd, env, relay):
     profiles = rpc.panel("home")
     check(any(a["id"]=="route.codex" and a["selected"]=="auto" for a in profiles["live"]["controls"]), "existing project choice preserved")
     print("Selective project sync, same-directory isolation and independent Core choice OK")
-    exercise_resume(core, rpc, cwd.parent, path)
+    for provider, expected in zip((72, 84), exercise_resume(core, rpc, cwd.parent, path)):
+        ids = json.dumps([provider, None])
+        fresh = Bridge(job, plugin, cwd, dict(env, CLIM_PROVIDER_IDS=ids), "codex")
+        fresh.ready()
+        live = [s for s in core.api("sessions") if s["status"] == "running" and s["agent"] == "codex"]
+        check(len(live) == 1 and live[0]["profile"] == expected, "new terminal used stale profile")
+        # A control grant can precede CLI startup. Verify the actual command environment
+        # before issuing terminate rather than racing process initialization.
+        fresh.expect(b"PROFILE_READY_" + (b"example" if provider == 72 else b"second"), "fresh CLI profile")
+        fresh.finish(b"T")
+        core.exited("sessions/" + live[0]["id"])
+    print("Two fresh terminal children followed different local providers OK")
     rpc.panel("home")
     rpc.panel("logout")
     check(not (cwd / "connection.dpapi").exists(), "local logout")

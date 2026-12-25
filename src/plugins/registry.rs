@@ -150,6 +150,10 @@ fn upgrade(old: &Manifest, new: &Manifest) -> Result<()> {
         "不能更改插件身份或类型 / Plugin identity or type changed"
     );
     ensure!(
+        old.version != new.version,
+        "同版替换请先停止并卸载插件（保留插件数据），再安装本地包 / For the same version, stop and uninstall the plugin first. Plugin data is retained."
+    );
+    ensure!(
         Version::parse(&new.version)?
             .cmp_precedence(&Version::parse(&old.version)?)
             .is_gt(),
