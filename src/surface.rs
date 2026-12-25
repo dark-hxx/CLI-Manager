@@ -523,9 +523,9 @@ impl Workspace {
                         && ui.confirm.is_none()
                         && !cx.has_active_drag()
                         && !ui.session(id).is_some_and(Session::has_selection)
-                        && ui.web_link(id, e.position).as_ref() == Some(&link)
+                        && ui.terminal_link(id, e.position).as_ref() == Some(&link)
                     {
-                        cx.open_url(link.url.as_str());
+                        ui.open_terminal_link(id, link, cx);
                     }
                     cx.notify();
                 } else {
@@ -554,7 +554,7 @@ impl Workspace {
                     window.focus(&ui.focus, cx);
                     ui.focus_tab(id, cx);
                     let link = (event.click_count == 1 && links::shortcut(event.modifiers))
-                        .then(|| ui.web_link(id, event.position))
+                        .then(|| ui.terminal_link(id, event.position))
                         .flatten()
                         .map(|link| (event.position, link));
                     if link.is_none()
@@ -656,7 +656,8 @@ impl Workspace {
                                 (ui.selecting.is_none() && !cx.has_active_drag()).then(|| {
                                     let hit =
                                         window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal);
-                                    (hit, links::highlight(&term, &geo, window.mouse_position()))
+                                    let pos = window.mouse_position();
+                                    (hit, links::highlight(&term, &geo, pos, &session.cwd))
                                 });
                             drop(term);
                             if active {

@@ -34,9 +34,20 @@ impl Preview {
     }
 }
 
+#[derive(Default)]
 pub(super) struct Destination {
     preview: bool,
     fragment: String,
+    line: Option<usize>,
+}
+
+impl Destination {
+    pub(super) fn line(line: usize) -> Self {
+        Self {
+            line: Some(line),
+            ..Default::default()
+        }
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -133,7 +144,7 @@ impl Workspace {
                             ui.apply_destination(
                                 Some(Destination {
                                     preview: on,
-                                    fragment: String::new(),
+                                    ..Default::default()
                                 }),
                                 cx,
                             );
@@ -233,7 +244,15 @@ impl Workspace {
         match resolve_link(&key.path, href) {
             Some(Target::External(url)) => cx.open_url(url.as_str()),
             Some(Target::Local(path, fragment)) => {
-                self.open_target(path, Some(Destination { preview, fragment }), cx);
+                self.open_target(
+                    path,
+                    Some(Destination {
+                        preview,
+                        fragment,
+                        line: None,
+                    }),
+                    cx,
+                );
             }
             None => self.show(
                 self.t(
@@ -253,7 +272,31 @@ impl Workspace {
         let Some(destination) = target else {
             return;
         };
-        let Destination { preview, fragment } = destination;
+        let Destination {
+            preview,
+            fragment,
+            line,
+        } = destination;
+        if let Some(line) = line {
+            self.files.preview = None;
+            if let Some(d) = self.files.draft_mut() {
+                let row = line.clamp(1, d.buffer.lines.len()) - 1;
+                let at = d.buffer.lines[row].start;
+                d.search.blur();
+                d.preferred_column = None;
+                d.buffer.jump(at, false);
+                if d.layout.stale(d.buffer.revision) {
+                    // 首次打开时折行布局尚未生成，交给下一次布局定位。
+                    d.restore_top = Some(at);
+                } else {
+                    d.restore_top = None;
+                    d.scroll
+                        .scroll_to_item_strict(d.layout.at(at), ScrollStrategy::Center);
+                }
+            }
+            cx.notify();
+            return;
+        }
         let markdown = self
             .files
             .active_draft

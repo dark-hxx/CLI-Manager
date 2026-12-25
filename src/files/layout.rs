@@ -32,6 +32,9 @@ impl Layout {
     pub(super) fn height(&self) -> f32 {
         (f32::from(self.size) * 1.55).round()
     }
+    pub(super) fn stale(&self, revision: u64) -> bool {
+        self.rows.is_empty() || self.revision != revision
+    }
     pub(super) fn at(&self, byte: usize) -> usize {
         self.rows
             .partition_point(|row| row.bytes.start <= byte)

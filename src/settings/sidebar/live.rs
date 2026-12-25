@@ -39,37 +39,6 @@ fn context_meter_and_badge_share_thresholds_and_ignore_unknown_limits() {
 
 impl Workspace {
     fn session_metrics(&self, body: Div, theme: Theme, cx: &Context<Self>) -> Div {
-        let body = body.when(self.tabs.len() > 1, |body| {
-            body.child(
-                row()
-                    .flex_wrap()
-                    .gap(px(4.))
-                    .children(self.tabs.iter().map(|tab| {
-                        let (id, project) = (tab.id, tab.project);
-                        let title = self
-                            .prefs
-                            .project(project)
-                            .map_or("—", |project| &project.name);
-                        row()
-                            .id(("stats-session", id))
-                            .cursor_pointer()
-                            .rounded_md()
-                            .gap(px(4.))
-                            .px(px(6.))
-                            .h(px(24.))
-                            .when(self.active() == Some(id), |button| {
-                                button.bg(rgb(theme.active))
-                            })
-                            .hover(move |style| style.bg(rgb(theme.hover)))
-                            .child(crate::editor::tool_icon(tab.tool, theme))
-                            .child(text(title, 11., theme.sub).max_w(px(80.)).truncate())
-                            .on_click(cx.listener(move |ui, _, _, cx| {
-                                ui.choose(project, cx);
-                                ui.focus_tab(id, cx);
-                            }))
-                    })),
-            )
-        });
         let Some(tab) = self.active().and_then(|id| self.tab(id)) else {
             return body.child(text(
                 self.t("暂无活动终端", "No active terminal"),

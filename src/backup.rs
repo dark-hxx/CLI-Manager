@@ -35,10 +35,6 @@ enum Update {
 }
 
 impl Backups {
-    pub(crate) fn directory_selected(&self) -> bool {
-        self.directory.is_some()
-    }
-
     pub(crate) fn blur(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.preview = None;

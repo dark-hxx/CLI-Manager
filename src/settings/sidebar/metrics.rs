@@ -27,6 +27,26 @@ fn storage(used: u64, total: u64, color: u32, theme: Theme, labels: [&str; 3]) -
         )
 }
 
+/// 标题栏操作统一图标尺寸和颜色，点击区域仍为 20px。
+const HEADER_ICON: f32 = 12.;
+
+pub(super) fn header_button(
+    id: impl Into<gpui::ElementId>,
+    glyph: impl IntoElement,
+    theme: Theme,
+) -> gpui::Stateful<Div> {
+    row()
+        .id(id)
+        .size(px(20.))
+        .flex_none()
+        .justify_center()
+        .rounded(px(6.))
+        .cursor_pointer()
+        .hover(move |style| style.bg(rgb(theme.hover)))
+        .active(move |style| style.bg(rgb(theme.pressed)))
+        .child(glyph)
+}
+
 impl Workspace {
     pub(super) fn with_metrics_header(&self, body: Div, theme: Theme, cx: &Context<Self>) -> Div {
         let stats = self.preferences.side_view == SideView::Stats;
@@ -122,9 +142,7 @@ impl Workspace {
             )
             .when(stats, |header| {
                 header.child(
-                    theme
-                        .icon_button("stats-usage", "Coins")
-                        .size(px(20.))
+                    header_button("stats-usage", icon("Coins", HEADER_ICON, theme.sub), theme)
                         .tooltip(theme.tip(self.t("查看会话用量与费用", "Session usage and costs")))
                         .on_click(cx.listener(|ui, _, _, cx| {
                             ui.open_sessions(ui.project_id(), cx);
@@ -141,27 +159,29 @@ impl Workspace {
         body.child(
             header
                 .child(
-                    theme
-                        .icon_button("stats-refresh", REFRESH)
-                        .size(px(20.))
-                        .tooltip(theme.tip(self.t("刷新采样", "Refresh samples")))
-                        .on_click(cx.listener(move |ui, _, _, cx| {
-                            if stats {
-                                ui.refresh_linked_estimate();
-                            }
-                            ui.refresh_stats();
-                            cx.notify();
-                        })),
+                    header_button(
+                        "stats-refresh",
+                        icon(REFRESH, HEADER_ICON, theme.sub),
+                        theme,
+                    )
+                    .tooltip(theme.tip(self.t("刷新采样", "Refresh samples")))
+                    .on_click(cx.listener(move |ui, _, _, cx| {
+                        if stats {
+                            ui.refresh_linked_estimate();
+                        }
+                        ui.refresh_stats();
+                        cx.notify();
+                    })),
                 )
                 .when(standalone, |header| {
                     header.child(
-                        theme
-                            .icon_button(("close-dock", Panel::Stats as usize), CROSS)
-                            .size(px(20.))
-                            .tooltip(theme.tip(self.t("关闭", "Close")))
-                            .on_click(
-                                cx.listener(|ui, _, _, cx| ui.toggle_panel(Panel::Stats, cx)),
-                            ),
+                        header_button(
+                            ("close-dock", Panel::Stats as usize),
+                            icon(CROSS, HEADER_ICON, theme.sub),
+                            theme,
+                        )
+                        .tooltip(theme.tip(self.t("关闭", "Close")))
+                        .on_click(cx.listener(|ui, _, _, cx| ui.toggle_panel(Panel::Stats, cx))),
                     )
                 }),
         )

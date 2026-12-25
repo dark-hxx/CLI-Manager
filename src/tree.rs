@@ -1116,12 +1116,6 @@ impl Workspace {
         use crate::settings::Section;
         let compact = width == crate::dock::COMPACT_SIDEBAR;
         let narrow = width < 210.;
-        let configured = self.backups.directory_selected();
-        let label = if configured {
-            self.t("本地备份", "Local backup")
-        } else {
-            self.t("未配置", "Not set")
-        };
         let hook_tip = self.sidebar_hook_tip();
         let action = |id: &'static str, tip: &'static str, tint: u32| {
             row()
@@ -1142,32 +1136,8 @@ impl Workspace {
             .py(px(if compact { 8. } else { 10. }))
             .gap(px(if narrow { 2. } else { 8. }))
             .px(px(if narrow { 6. } else { 10. }))
+            .justify_end()
             .when(compact, |el| el.flex_col().gap(px(6.)))
-            .child(
-                row()
-                    .id("sidebar-backup")
-                    .when(!compact, |el| el.flex_1())
-                    .when(compact, |el| el.w(px(28.)).justify_center())
-                    .when(!narrow, |el| el.px(px(6.)))
-                    .min_w_0()
-                    .h(px(28.))
-                    .gap(px(if narrow { 2. } else { 5. }))
-                    .rounded(px(9.))
-                    .hover(move |style| style.bg(rgb(p.hover)))
-                    .cursor_pointer()
-                    .tooltip(p.tip(self.t(
-                        "同步与备份 · 本地备份目录",
-                        "Sync & backup · Local backup folder",
-                    )))
-                    .child(p.status(symbols::CLOUD, 15., p.muted))
-                    .when(!compact, |el| {
-                        el.child(text(label, 12., p.muted).min_w_0().truncate())
-                    })
-                    .on_click(cx.listener(|ui, _, _, cx| {
-                        ui.section = Section::Backup;
-                        ui.navigate(Page::Settings, cx)
-                    })),
-            )
             .child(
                 action(
                     "sidebar-usage",

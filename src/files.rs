@@ -27,6 +27,7 @@ mod tab_menu;
 mod watch;
 pub(crate) use tab_menu::{CloseDocuments, DocumentMenu};
 mod syntax;
+mod terminal_link;
 pub(crate) use syntax::code_text;
 mod icons;
 pub(crate) use icons::git_badge;

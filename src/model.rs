@@ -474,12 +474,11 @@ impl Settings {
         let bytes = match fs::read(file) {
             Ok(data) => data,
             Err(e) if e.kind() == ErrorKind::NotFound => {
-                let mut initial = Self::default();
-                initial.appearance.general.auto_language = true;
-                #[cfg(windows)]
-                {
-                    initial.appearance.general.mono_face = crate::platform::initial_terminal_font();
-                }
+                let mut initial = Self {
+                    light: true,
+                    ..Self::default()
+                };
+                initial.appearance.apply_initial_style();
                 initial.initialize_prices();
                 return Ok(initial);
             }

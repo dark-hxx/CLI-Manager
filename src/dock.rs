@@ -372,10 +372,9 @@ impl Workspace {
             })
             .when(
                 self.dragging.is_some_and(|drag| drag.sidebar == sidebar),
-                |grip| grip.bg(rgb(p.accent)),
+                |grip| grip.bg(rgb(p.line)),
             )
             .cursor(CursorStyle::ResizeLeftRight)
-            .hover(move |s| s.bg(rgb(p.accent)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |ui, e: &MouseDownEvent, _, cx| {

@@ -70,16 +70,7 @@ impl Workspace {
                 scale: window.scale_factor(),
             }));
         });
-        let button = row()
-            .id("stats-screenshot")
-            .size(px(20.))
-            .flex_none()
-            .justify_center()
-            .rounded(px(9.))
-            .cursor_pointer()
-            .hover(move |s| s.bg(rgb(theme.hover)))
-            .active(move |s| s.bg(rgb(theme.pressed)))
-            .child(camera(theme.accent))
+        let button = super::metrics::header_button("stats-screenshot", camera(theme.sub), theme)
             .tooltip(
                 theme.tip(self.t("复制统计面板可见区域截图", "Copy visible stats as an image")),
             )
@@ -115,10 +106,10 @@ fn camera(color: u32) -> Div {
     let outline = |shape: Div| shape.border_1().border_color(rgb(color));
     col()
         .items_center()
-        .child(outline(gpui::div().w(px(6.)).h(px(2.)).rounded_t_sm()).border_b_0())
+        .child(outline(gpui::div().w(px(5.)).h(px(2.)).rounded_t_sm()).border_b_0())
         .child(
-            outline(row().w(px(14.)).h(px(10.)).justify_center().rounded(px(2.)))
-                .child(outline(gpui::div().size(px(6.)).rounded_full())),
+            outline(row().w(px(12.)).h(px(9.)).justify_center().rounded(px(2.)))
+                .child(outline(gpui::div().size(px(5.)).rounded_full())),
         )
 }
 

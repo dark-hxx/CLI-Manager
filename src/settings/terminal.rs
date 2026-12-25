@@ -61,6 +61,9 @@ impl Default for TerminalStyle {
 }
 
 impl TerminalStyle {
+    pub(super) fn use_initial_preset(&mut self) {
+        self.preset = Some("Windows Terminal Campbell".into());
+    }
     pub(super) fn valid(&self) -> bool {
         (1000..=50000).contains(&self.scrollback)
             && self.backdrop.valid()

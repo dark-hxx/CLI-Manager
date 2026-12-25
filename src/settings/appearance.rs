@@ -176,6 +176,18 @@ impl Default for Appearance {
     }
 }
 impl Appearance {
+    /// 仅用于首次创建的工作区。`Default` 还负责补全旧配置缺少的字段，不能随新默认值变化。
+    pub(crate) fn apply_initial_style(&mut self) {
+        self.general.auto_language = true;
+        // Apple Mist / Code 深空
+        self.general.set_palettes(Some(9), Some(0));
+        self.terminal.use_initial_preset();
+        #[cfg(windows)]
+        {
+            self.general.face = Some(crate::platform::CODE_FONT.to_owned());
+            self.general.mono_face = crate::platform::initial_terminal_font();
+        }
+    }
     pub fn valid(&self) -> bool {
         let valid_order = |list: &[(usize, bool)], n: usize| {
             list.len() == n
@@ -381,5 +393,29 @@ fn custom_terminal_info_upgrades_without_changing_selected_metrics() -> anyhow::
     }
     let reloaded: Appearance = serde_json::from_slice(&serde_json::to_vec(&settings)?)?;
     assert!(reloaded.valid() && reloaded.info_items().next().is_none());
+    Ok(())
+}
+
+#[test]
+fn initial_style_applies_only_to_new_workspaces() -> anyhow::Result<()> {
+    use crate::model::Settings;
+    let dir = tempfile::tempdir()?;
+    let fresh = Settings::load(&dir.path().join("workspace.json"))?;
+    let a = &fresh.appearance;
+    assert!(fresh.light && a.valid());
+    assert_eq!(a.general.palettes(), (9, 0));
+    let terminal = a.terminal_palette(fresh.light);
+    assert_eq!(
+        (terminal.background, terminal.ansi[2]),
+        (0x0c0c0c, 0x16c60c)
+    );
+    #[cfg(windows)]
+    assert_eq!(a.ui_font(), "Consolas");
+
+    let old = Settings::from_bytes(br#"{"version":8,"appearance":{}}"#)?;
+    assert!(!old.light);
+    assert_eq!(old.appearance.general.palettes(), (0, 5));
+    assert_eq!(old.appearance.ui_font(), UI_FONTS[0]);
+    assert_eq!(old.appearance.background(false), crate::terminal::BG);
     Ok(())
 }
