@@ -180,7 +180,7 @@ pub(super) const LIGHT: [Palette; 12] = [
         ["Apple Mist", "Apple Mist"],
         ["雾灰衬底，浅蓝强调", "Pearl gray with cool blue"],
         [0xfcfcfd, 0xf2f4f7, 0xe8ebef], [0x1c1f23, 0x40454c, 0x6b7179],
-        [0x0a84ff, 0x1f8eff], [0xdbdfe5, 0xe5484d, 0x2db573],
+        [0x0672e7, 0x0563ce], [0xdbdfe5, 0xe5484d, 0x2db573],
         Layers::Flat { low: 0xf1f4f8, intensity: [12, 14, 30] },
     ),
     palette(
@@ -387,6 +387,15 @@ fn code_daylight_chrome_and_midnight_use_paired_surfaces() {
     assert_eq!(midnight.rail, 0x252526);
     assert_eq!(midnight.raised, 0x303033);
     assert_eq!(midnight.on_primary, 0x142438);
+}
+
+#[test]
+fn apple_mist_keeps_white_button_labels_in_both_states() {
+    let p = LIGHT[9].theme(true);
+    assert_eq!(p.on_primary, 0xffffff);
+    for fill in [p.primary, p.primary_hover] {
+        assert!(ratio(fill, p.on_primary) >= 4.5);
+    }
 }
 
 #[test]

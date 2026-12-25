@@ -14,13 +14,20 @@ const MAX_MODELS: usize = 512;
 const MAX_COUNT: u64 = 1_000_000_000_000;
 
 #[derive(Default)]
+pub(crate) struct ProjectTotals {
+    pub sessions: usize,
+    pub rows: BTreeMap<String, [u64; 4]>,
+}
+
+#[derive(Default)]
 pub(crate) struct Report {
     pub activity: [u64; 3],
     pub tools: BTreeMap<String, u64>,
-    pub projects: HashMap<std::path::PathBuf, BTreeMap<String, [u64; 4]>>,
+    pub projects: HashMap<std::path::PathBuf, ProjectTotals>,
     pub changes: Vec<String>,
     pub trend: Vec<u64>,
     pub active_model: String,
+    pub effort: Option<String>,
     pub context: Option<(u64, u64)>,
     pub by_tool: [u64; 2],
     pub rows: BTreeMap<String, [u64; 4]>,
@@ -59,6 +66,7 @@ struct Event {
     kind: Option<String>,
     name: Option<String>,
     model: Option<String>,
+    effort: Option<serde_json::Value>,
     info: Option<Info>,
 }
 #[derive(Deserialize)]
@@ -311,7 +319,22 @@ fn parse_counts(
         }
         match (tool, record.kind.as_str()) {
             (Tool::Codex, "turn_context") => {
+                if linked.is_some() {
+                    result.effort = record
+                        .payload
+                        .as_ref()
+                        .and_then(|p| p.effort.as_ref()?.as_str())
+                        .filter(|s| {
+                            !s.is_empty()
+                                && s.len() <= 32
+                                && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+                        })
+                        .map(str::to_owned);
+                }
                 active = model(record.payload.and_then(|p| p.model));
+                if linked.is_some() {
+                    result.active_model.clone_from(&active);
+                }
             }
             (Tool::Codex, "event_msg") => {
                 let Some(event) = record
@@ -513,18 +536,22 @@ fn scan_period<'a>(
             seen.insert(id);
         }
         total.counted += 1;
+        // 同一会话可跨模型。完成来源去重后只计一次，不按模型行数累加。
+        let mut project = cwd
+            .filter(|p| day.is_some() && p.is_absolute() && p.as_os_str().len() <= 4096)
+            .map(|path| {
+                let project = total.projects.entry(path).or_default();
+                project.sessions += 1;
+                project
+            });
         for (name, counts) in usage.rows {
             if total.rows.len() >= MAX_MODELS && !total.rows.contains_key(&name) {
                 total.partial = true;
                 continue;
             }
             if day.is_some() {
-                if let Some(path) = cwd
-                    .as_ref()
-                    .filter(|p| p.is_absolute() && p.as_os_str().len() <= 4096)
-                {
-                    let rows = total.projects.entry(path.clone()).or_default();
-                    total.partial |= !add(rows.entry(name.clone()).or_default(), counts);
+                if let Some(project) = project.as_mut() {
+                    total.partial |= !add(project.rows.entry(name.clone()).or_default(), counts);
                 }
                 let i = usize::from(tool == Tool::Claude);
                 total.by_tool[i] = total.by_tool[i].saturating_add(counts.into_iter().sum::<u64>());
@@ -547,6 +574,55 @@ mod tests {
                 "output_tokens":output, "reasoning_output_tokens":3}
         }}})
         .to_string()
+    }
+
+    #[test]
+    fn project_session_count_deduplicates_files_and_multiple_models() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("session.jsonl");
+        let day = "2026-12-15T00:00:00Z".parse()?.."2026-12-16T00:00:00Z".parse()?;
+        let header = json!({"type":"session_meta","payload":{
+            "id":"1189ca0c-0b11-42c9-8870-789abcde0001","cwd":dir.path()
+        }});
+        let mut lines = vec![header.to_string()];
+        for (model, count) in [("first", 20), ("second", 40)] {
+            lines.push(json!({"type":"turn_context","payload":{"model":model}}).to_string());
+            let mut usage: serde_json::Value = serde_json::from_str(&snapshot(count, 2, 5))?;
+            usage["timestamp"] = "2026-12-15T08:00:00Z".into();
+            lines.push(usage.to_string());
+        }
+        std::fs::write(&path, lines.join("\n") + "\n")?;
+        let metadata = path.metadata()?;
+        let file = Candidate {
+            path,
+            file_id: None,
+            modified: metadata.modified()?,
+            size: metadata.len(),
+        };
+        let report = scan_period(
+            [(Tool::Codex, &file, None); 2].into_iter(),
+            || true,
+            Some(&day),
+        );
+        assert_eq!(report.counted, 1);
+        let project = &report.projects[dir.path()];
+        assert_eq!(project.sessions, 1);
+        assert_eq!(project.rows.len(), 2);
+        assert_eq!(report.totals(), [38, 5, 2, 0]);
+        Ok(())
+    }
+
+    #[test]
+    fn linked_turn_reports_effort_without_usage_and_drops_stale_values() {
+        let first = json!({"type":"turn_context","payload":{"model":"gpt-5","effort":"high"}});
+        let input = format!("{first}\n");
+        let report = linked_usage(Tool::Codex, "parent", input.as_bytes(), &|| true).unwrap();
+        assert_eq!(report.active_model, "gpt-5");
+        assert_eq!(report.effort.as_deref(), Some("high"));
+        let next = json!({"type":"turn_context","payload":{"model":"gpt-5","effort":false}});
+        let input = format!("{input}{next}\n");
+        let report = linked_usage(Tool::Codex, "parent", input.as_bytes(), &|| true).unwrap();
+        assert!(report.effort.is_none());
     }
 
     #[test]

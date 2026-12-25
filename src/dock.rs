@@ -527,53 +527,60 @@ impl Workspace {
                 Panel::Providers => self.providers_panel(p, cx),
             }
         };
-        col()
+        let dock = col()
             .w(px(width))
             .h_full()
             .flex_none()
             .overflow_hidden()
-            .bg(rgb(p.bg))
-            .child(
-                p.panel_header()
-                    .gap(px(3.))
-                    .bg(sheen(crate::settings::mix(p.bg, p.text, 5), p.bg))
-                    .when(self.prefs.appearance.sidebar.merged, |e| {
-                        e.children(
-                            self.prefs
-                                .appearance
-                                .panels()
-                                .chain(
-                                    (!self.prefs.appearance.panels().any(|v| v == panel))
-                                        .then_some(panel),
-                                )
-                                .map(|panel| self.panel_button(panel, false, width >= 332., p, cx)),
-                        )
-                    })
-                    .when(!self.prefs.appearance.sidebar.merged, |e| {
-                        e.child(
-                            text(
-                                match panel {
-                                    Panel::Git => self.t("Git 变更", "Git changes"),
-                                    Panel::Stats => self.side_name(),
-                                    Panel::Files => self.t("文件", "Files"),
-                                    Panel::Providers => self.t("供应商", "Providers"),
-                                },
-                                13.,
-                                p.text,
+            .bg(rgb(p.bg));
+        // 独立统计和资源面板已有带操作区的标题栏。合并模式仍需要面板切换入口。
+        if panel == Panel::Stats
+            && !self.prefs.appearance.sidebar.merged
+            && self.preferences.side_view != SideView::Timeline
+        {
+            return dock.child(body);
+        }
+        dock.child(
+            p.panel_header()
+                .gap(px(3.))
+                .bg(sheen(crate::settings::mix(p.bg, p.text, 5), p.bg))
+                .when(self.prefs.appearance.sidebar.merged, |e| {
+                    e.children(
+                        self.prefs
+                            .appearance
+                            .panels()
+                            .chain(
+                                (!self.prefs.appearance.panels().any(|v| v == panel))
+                                    .then_some(panel),
                             )
-                            .ml(px(4.))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .min_w_0()
-                            .flex_1()
-                            .truncate(),
+                            .map(|panel| self.panel_button(panel, false, width >= 332., p, cx)),
+                    )
+                })
+                .when(!self.prefs.appearance.sidebar.merged, |e| {
+                    e.child(
+                        text(
+                            match panel {
+                                Panel::Git => self.t("Git 变更", "Git changes"),
+                                Panel::Stats => self.side_name(),
+                                Panel::Files => self.t("文件", "Files"),
+                                Panel::Providers => self.t("供应商", "Providers"),
+                            },
+                            13.,
+                            p.text,
                         )
-                    })
-                    .child(
-                        p.icon_button(("close-dock", panel as usize), CROSS)
-                            .on_click(cx.listener(move |ui, _, _, cx| ui.toggle_panel(panel, cx))),
-                    ),
-            )
-            .child(body)
+                        .ml(px(4.))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .min_w_0()
+                        .flex_1()
+                        .truncate(),
+                    )
+                })
+                .child(
+                    p.icon_button(("close-dock", panel as usize), CROSS)
+                        .on_click(cx.listener(move |ui, _, _, cx| ui.toggle_panel(panel, cx))),
+                ),
+        )
+        .child(body)
     }
 
     pub fn tool_rail(&self, hidden: bool, fullscreen: bool, cx: &Context<Self>) -> Div {

@@ -46,7 +46,7 @@ pub struct Preferences {
     pub(super) stats: Stats,
     pub(super) samples: std::collections::VecDeque<Stats>,
     pub(super) machine: Option<Machine>,
-    pub(super) sampled_at: String,
+    pub(super) sampled_at: Option<(std::time::Instant, String)>,
     pub(super) stats_refresh: Option<async_channel::Sender<()>>,
     pub(super) trimming: bool,
     pub(super) trimmed_at: Option<std::time::Instant>,

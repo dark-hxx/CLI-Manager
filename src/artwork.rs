@@ -6,6 +6,21 @@ include!("../assets/material.rs");
 
 pub struct Artwork;
 
+const STAT_ICONS: &[(&str, &str)] = &[
+    (
+        "StatCalendar",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M10 20H5q-2 0-2-2V6q0-2 2-2h13q2 0 2 2v4M3 9h17M7 2v4m9-4v4"/><circle cx="17" cy="17" r="5"/><path d="M17 14v3l2 1"/></svg>"#,
+    ),
+    (
+        "StatProject",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M7 20H4q-2 0-2-2V6q0-2 2-2h5l3 3h8q2 0 2 2v5M11 15v7m0-6q0 4 5 4"/><circle cx="11" cy="13" r="2"/><circle cx="18" cy="20" r="2"/></svg>"#,
+    ),
+    (
+        "StatTools",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M11 10A6 6 0 0 1 18 3l-4 4 3 3 4-4a6 6 0 0 1-7 7l-8 8a2 2 0 0 1-3-3Z"/></svg>"#,
+    ),
+];
+
 fn lookup(table: &[(&str, &'static str)], key: &str) -> Option<&'static str> {
     let index = table.binary_search_by(|item| item.0.cmp(key)).ok()?;
     Some(table[index].1)
@@ -16,7 +31,10 @@ impl AssetSource for Artwork {
         let bytes: &[u8] = match path {
             "app-32.png" => include_bytes!("../assets/app-32.png"),
             "app-128.png" => include_bytes!("../assets/app-128.png"),
-            _ => match lookup(ARTWORK, path).or_else(|| lookup(MATERIAL, path)) {
+            _ => match lookup(ARTWORK, path)
+                .or_else(|| lookup(MATERIAL, path))
+                .or_else(|| lookup(STAT_ICONS, path))
+            {
                 Some(svg) => svg.as_bytes(),
                 None => return Ok(None),
             },
@@ -28,6 +46,7 @@ impl AssetSource for Artwork {
         Ok(ARTWORK
             .iter()
             .chain(MATERIAL)
+            .chain(STAT_ICONS)
             .map(|item| item.0)
             .chain(["app-32.png", "app-128.png"])
             .filter(|name| name.starts_with(prefix))
@@ -123,7 +142,7 @@ mod tests {
     fn artwork_renders_with_gpui() {
         let renderer = gpui::SvgRenderer::new(std::sync::Arc::new(Artwork));
         let mut failed = Vec::new();
-        for &(key, svg) in ARTWORK.iter().chain(MATERIAL) {
+        for &(key, svg) in ARTWORK.iter().chain(MATERIAL).chain(STAT_ICONS) {
             assert_eq!(Artwork.load(key).unwrap().unwrap().as_ref(), svg.as_bytes());
             if !renderer
                 .render_single_frame(svg.as_bytes(), 1.)

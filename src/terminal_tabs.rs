@@ -19,9 +19,9 @@ use gpui::{
     ScrollEvent, Window, anchored, div, point, prelude::*, px, rgb,
 };
 
-pub(crate) const BAR_HEIGHT: f32 = 42.;
-const TAB_GAP: f32 = 10.;
-const BAR_PADDING: f32 = 10.;
+pub(crate) const BAR_HEIGHT: f32 = 36.;
+const TAB_GAP: f32 = 8.;
+const BAR_PADDING: f32 = 8.;
 const BUTTON_WIDTH: f32 = 28.;
 const BUTTON_GAP: f32 = 4.;
 
@@ -178,12 +178,12 @@ impl Workspace {
             }
         };
         let indicator = row()
-            .size(px(13.))
+            .size(px(14.))
             .rounded_full()
             .justify_center()
             .flex_none()
             .bg(rgb(mix(fill, mark, 18)))
-            .child(dot(mark).size(px(7.)));
+            .child(dot(mark).size(px(8.)));
         let indicator = if matches!(hook, Some(Event::Waiting | Event::Running)) {
             indicator
                 .with_animation(
@@ -221,8 +221,8 @@ impl Workspace {
             .h(px(28.))
             .min_w(px(92.))
             .max_w(px(180.))
-            .px(px(11.))
-            .gap(px(6.))
+            .px(px(9.))
+            .gap(px(5.))
             .rounded(px(8.))
             .cursor_pointer()
             .border_1()
@@ -450,8 +450,8 @@ impl Workspace {
             } else {
                 sheen(mix(bg, fg, 12), mix(bg, 0, 12))
             })
-            .when(self.tabs_bottom(), |el| el.border_t_1())
-            .when(!self.tabs_bottom(), |el| el.border_b_1())
+            .when(self.tabs_bottom(), |el| el.border_t_1().pb(px(1.)))
+            .when(!self.tabs_bottom(), |el| el.border_b_1().pt(px(1.)))
             .border_color(rgb(if light { p.line } else { mix(bg, 0, 28) }))
             .when(hidden, |el| el.child(self.reveal_sidebar(p, cx)))
             .when_some(overflow, |el, state| el.child(page(true, state.back)))
@@ -495,12 +495,12 @@ impl Workspace {
 
 #[test]
 fn overflow_uses_the_unobstructed_strip_width() {
-    assert!(TabOverflow::measure(400., 420., false, 0., 96.).is_none());
-    assert!(TabOverflow::measure(368., 420., true, 0., 0.).is_none());
-    assert!(TabOverflow::measure(400., 420., true, 0., 32.).is_some());
-    let start = TabOverflow::measure(401., 420., false, 0., 96.).unwrap();
+    assert!(TabOverflow::measure(404., 420., false, 0., 96.).is_none());
+    assert!(TabOverflow::measure(372., 420., true, 0., 0.).is_none());
+    assert!(TabOverflow::measure(373., 420., true, 0., 32.).is_some());
+    let start = TabOverflow::measure(405., 420., false, 0., 96.).unwrap();
     assert!(!start.back && start.forward);
-    let end = TabOverflow::measure(401., 420., false, -96., 96.).unwrap();
+    let end = TabOverflow::measure(405., 420., false, -96., 96.).unwrap();
     assert!(end.back && !end.forward);
 }
 

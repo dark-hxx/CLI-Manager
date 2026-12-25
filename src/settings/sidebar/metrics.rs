@@ -1,9 +1,6 @@
 use super::{charts::*, *};
 use crate::model::Tool;
-use crate::settings::{
-    mix,
-    status_bar::{compact_tokens, rate},
-};
+use crate::settings::{mix, status_bar::rate};
 
 fn capacity(bytes: u64) -> String {
     format!("{:.1} GiB", bytes as f64 / 1_073_741_824.)
@@ -39,21 +36,32 @@ impl Workspace {
             .filter(|_| stats)
             .map(|tab| self.agents.live_source(tab.id).map_or(tab.tool, |s| s.tool))
             .filter(|tool| Tool::CLIS.contains(tool));
+        let standalone = !self.prefs.appearance.sidebar.merged;
+        let sampled = self.preferences.sampled_at.as_ref();
+        let freshness = match sampled {
+            Some((at, _)) if at.elapsed().as_secs() < 60 => self.t("刚刚", "Just now"),
+            Some((_, time)) => time.as_str(),
+            None => "—",
+        };
         let live = !stats || tab.is_some_and(|tab| tab.live());
         let indicator = if live { theme.green } else { theme.muted };
         let header = row()
             .flex_none()
-            .h(px(37.))
-            .px(px(9.))
+            .h(px(36.))
+            .px(px(8.))
             .gap(px(if stats { 3. } else { 6. }))
             .border_b_1()
             .border_color(rgb(theme.line))
-            .bg(sheen(theme.panel, theme.bg))
+            .bg(sheen(theme.raised, theme.bg))
             .child(
                 row()
                     .size(px(24.))
                     .flex_none()
                     .justify_center()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(rgb(mix(theme.bg, theme.accent, 35)))
+                    .bg(rgb(mix(theme.bg, theme.accent, 6)))
                     .child(dot(indicator).size(px(8.))),
             )
             .child(
@@ -104,11 +112,13 @@ impl Workspace {
                 )
             })
             .child(
-                text(&self.preferences.sampled_at, 10., theme.muted)
-                    .min_w_0()
+                text(freshness, 10., theme.muted)
+                    .id("stats-time")
                     .flex_1()
                     .text_right()
-                    .truncate(),
+                    .min_w_0()
+                    .truncate()
+                    .when_some(sampled, |el, (_, time)| el.tooltip(theme.tip(time.clone()))),
             )
             .when(stats, |header| {
                 header.child(
@@ -129,276 +139,32 @@ impl Workspace {
             (body, header)
         };
         body.child(
-            header.child(
-                theme
-                    .icon_button("stats-refresh", REFRESH)
-                    .size(px(20.))
-                    .tooltip(theme.tip(self.t("刷新采样", "Refresh samples")))
-                    .on_click(cx.listener(move |ui, _, _, cx| {
-                        if stats {
-                            ui.refresh_linked_estimate();
-                        }
-                        ui.refresh_stats();
-                        cx.notify();
-                    })),
-            ),
-        )
-    }
-
-    pub(super) fn session_metrics(&self, body: Div, theme: Theme, cx: &Context<Self>) -> Div {
-        let body = body.when(self.tabs.len() > 1, |body| {
-            body.child(
-                row()
-                    .flex_wrap()
-                    .gap(px(4.))
-                    .children(self.tabs.iter().map(|tab| {
-                        let (id, project) = (tab.id, tab.project);
-                        let title = self
-                            .prefs
-                            .project(project)
-                            .map_or("—", |project| &project.name);
-                        row()
-                            .id(("stats-session", id))
-                            .cursor_pointer()
-                            .rounded_md()
-                            .gap(px(4.))
-                            .px(px(6.))
-                            .h(px(24.))
-                            .when(self.active() == Some(id), |button| {
-                                button.bg(rgb(theme.active))
-                            })
-                            .hover(move |style| style.bg(rgb(theme.hover)))
-                            .child(crate::editor::tool_icon(tab.tool, theme))
-                            .child(text(title, 11., theme.sub).max_w(px(80.)).truncate())
-                            .on_click(cx.listener(move |ui, _, _, cx| {
-                                ui.choose(project, cx);
-                                ui.focus_tab(id, cx);
-                            }))
-                    })),
-            )
-        });
-        let Some(tab) = self.active().and_then(|id| self.tab(id)) else {
-            return body.child(text(
-                self.t("暂无活动终端", "No active terminal"),
-                12.,
-                theme.muted,
-            ));
-        };
-        let project = self.prefs.project(tab.project);
-        let session = tab.session();
-        let path = session
-            .map(|session| &session.cwd)
-            .or_else(|| project.map(|project| &project.path))
-            .map(|path| path.display().to_string())
-            .unwrap_or_default();
-        let native = self.agents.live_source(tab.id);
-        let identity = native
-            .map(|source| source.parent.clone())
-            .or_else(|| session.map(|session| session.id.to_string()));
-        let elapsed = session
-            .filter(|session| !session.done())
-            .map(|session| session.started.elapsed().as_secs());
-        let duration = elapsed.map_or_else(
-            || "—".into(),
-            |seconds| {
-                if seconds >= 3600 {
-                    format!("{}h {}m", seconds / 3600, seconds / 60 % 60)
-                } else {
-                    format!("{}m {}s", seconds / 60, seconds % 60)
-                }
-            },
-        );
-        let report = self.linked_report();
-        let counts = report.map(|report| report.activity);
-        let colors = [theme.accent, theme.blue, 0xe9bd4e];
-        let labels = [
-            self.t("用户", "User"),
-            self.t("助手", "AI"),
-            self.t("工具", "Tool"),
-        ];
-        body.child(field(
-            self.t("项目", "Project"),
-            project.map_or("—", |project| &project.name).to_string(),
-            theme.text,
-            theme,
-        ))
-        .child(
-            field(self.t("路径", "Path"), path.clone(), theme.sub, theme)
-                .id("metric-path")
-                .tooltip(theme.tip(path)),
-        )
-        .child(field("Shell", tab.shell_label.clone(), theme.accent, theme))
-        .when_some(identity, |body, identity| {
-            body.child(
-                row()
-                    .gap(px(4.))
-                    .child(
-                        field(
-                            if native.is_some() {
-                                "sessionId"
-                            } else {
-                                self.t("终端 ID", "Terminal ID")
-                            },
-                            identity.clone(),
-                            theme.text,
-                            theme,
-                        )
-                        .flex_1()
-                        .id("metric-id")
-                        .tooltip(theme.tip(identity.clone())),
-                    )
-                    .child(
-                        theme
-                            .icon_button("metric-copy", COPY)
-                            .size(px(18.))
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                    identity.clone(),
-                                ));
-                            })),
-                    ),
-            )
-        })
-        .child(field(
-            self.labels()[5],
-            self.info_value(5),
-            theme.text,
-            theme,
-        ))
-        .child(
-            row()
-                .gap(px(6.))
-                .child(tile(
-                    self.t("消息与调用", "Messages + calls"),
-                    counts.map_or_else(
-                        || "—".into(),
-                        |values| values.iter().sum::<u64>().to_string(),
-                    ),
-                    theme.accent,
-                    theme,
-                ))
-                .child(tile(
-                    self.t("终端时长", "Terminal age"),
-                    duration,
-                    theme.green,
-                    theme,
-                )),
-        )
-        .when_some(counts, |body, counts| {
-            let total = counts.iter().sum::<u64>().max(1);
-            body.child(row().h(px(6.)).rounded_full().overflow_hidden().children(
-                counts.into_iter().enumerate().map(|(index, count)| {
-                    gpui::div()
-                        .h_full()
-                        .bg(rgb(colors[index]))
-                        .w(gpui::relative(count as f32 / total as f32))
-                }),
-            ))
-            .child(row().justify_between().children(
-                counts.into_iter().enumerate().map(|(index, count)| {
-                    row().gap(px(4.)).child(dot(colors[index])).child(text(
-                        format!("{} {count}", labels[index]),
-                        10.5,
-                        theme.sub,
-                    ))
-                }),
-            ))
-        })
-        .when(
-            self.agents.linked_source(tab.id).is_some() && native.is_none(),
-            |body| {
-                body.child(text(
-                    self.t(
-                        "用量来自手动关联的历史",
-                        "Usage from manually linked history",
-                    ),
-                    11.,
-                    theme.muted,
-                ))
-            },
-        )
-    }
-
-    pub(super) fn tokens_card(&self, body: Div, theme: Theme, cx: &Context<Self>) -> Div {
-        let Some(report) = self.linked_usage() else {
-            let target = self.active().filter(|&id| {
-                self.agents.linked_source(id).is_none() && self.agent_action_label(id).is_some()
-            });
-            return body
-                .child(text(
-                    self.t("暂无关联主会话的用量数据", "No linked usage data"),
-                    12.,
-                    theme.muted,
-                ))
-                .when_some(target, |body, id| {
-                    body.child(
-                        theme
-                            .button("stats-link", self.t("关联主会话", "Link parent session"))
-                            .on_click(cx.listener(move |ui, _, _, cx| {
-                                if ui.active() == Some(id) {
-                                    ui.pick_agent_parent(id, cx);
-                                }
-                            })),
-                    )
-                });
-        };
-        let totals = report.totals();
-        let total = totals.iter().sum();
-        let colors = [theme.green, 0xe9bd4e, theme.blue, 0xc679bc];
-        let labels = [
-            self.t("输入", "Input"),
-            self.t("输出", "Output"),
-            self.t("缓存命中", "Cache read"),
-            self.t("缓存写入", "Cache write"),
-        ];
-        let token_tile = |index: usize| {
-            tile(
-                labels[index],
-                compact_tokens(totals[index]),
-                colors[index],
-                theme,
-            )
-        };
-        let (cost, missing) = self.prefs.pricing.usage_cost(&report.rows);
-        let estimate = cost.map_or_else(
-            || self.t("未配置单价", "No prices").into(),
-            |cost| format!("${cost}"),
-        );
-        body.child(
-            row()
-                .gap(px(8.))
-                .child(ring(
-                    totals.into_iter().zip(colors).collect(),
-                    compact_tokens(total),
-                    theme,
-                ))
+            header
                 .child(
-                    col()
-                        .flex_1()
-                        .min_w_0()
-                        .gap(px(5.))
-                        .child(row().gap(px(5.)).child(token_tile(0)).child(token_tile(1)))
-                        .child(row().gap(px(5.)).child(token_tile(2)).child(token_tile(3))),
-                ),
+                    theme
+                        .icon_button("stats-refresh", REFRESH)
+                        .size(px(20.))
+                        .tooltip(theme.tip(self.t("刷新采样", "Refresh samples")))
+                        .on_click(cx.listener(move |ui, _, _, cx| {
+                            if stats {
+                                ui.refresh_linked_estimate();
+                            }
+                            ui.refresh_stats();
+                            cx.notify();
+                        })),
+                )
+                .when(standalone, |header| {
+                    header.child(
+                        theme
+                            .icon_button(("close-dock", Panel::Stats as usize), CROSS)
+                            .size(px(20.))
+                            .tooltip(theme.tip(self.t("关闭", "Close")))
+                            .on_click(
+                                cx.listener(|ui, _, _, cx| ui.toggle_panel(Panel::Stats, cx)),
+                            ),
+                    )
+                }),
         )
-        .child(
-            field(
-                self.t("估算费用", "Estimated cost"),
-                estimate,
-                theme.green,
-                theme,
-            )
-            .pt(px(7.))
-            .border_t_1()
-            .border_color(rgb(theme.line)),
-        )
-        .when(report.partial || missing > 0, |body| {
-            body.child(text(
-                self.t("部分记录或定价缺失", "Partial usage or prices"),
-                11.,
-                theme.muted,
-            ))
-        })
     }
 
     pub(super) fn resource_metrics(&self, body: Div, id: usize, theme: Theme) -> Div {
@@ -488,6 +254,7 @@ impl Workspace {
                 )],
                 100,
                 theme,
+                PlotStyle::Resource,
             )),
             2 => body
                 .when_some(stats.physical, |body, (used, total)| {
@@ -499,6 +266,7 @@ impl Workspace {
                     vec![(series(0), theme.green), (series(1), theme.blue)],
                     1,
                     theme,
+                    PlotStyle::Resource,
                 ))
                 .child(speed(0, theme.green))
                 .child(speed(1, theme.blue)),

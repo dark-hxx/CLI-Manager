@@ -217,8 +217,10 @@ impl Workspace {
                                 || prefs.stats != sample.stats
                                 || prefs.top_processes != sample.top
                             {
-                                prefs.sampled_at =
-                                    jiff::Zoned::now().strftime("%H:%M:%S").to_string();
+                                prefs.sampled_at = Some((
+                                    std::time::Instant::now(),
+                                    jiff::Zoned::now().strftime("%H:%M:%S").to_string(),
+                                ));
                                 prefs.stats = sample.stats;
                                 prefs.top_processes = sample.top;
                                 cx.notify();

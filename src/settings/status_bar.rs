@@ -158,6 +158,12 @@ pub(super) struct Daily {
     counts: Option<DailyReport>,
 }
 
+pub(super) struct ProjectUsage {
+    pub sessions: usize,
+    pub tokens: [u64; 4],
+    pub cost: String,
+}
+
 fn short_cost(usd: &str) -> String {
     match usd.parse::<f64>() {
         Ok(n) if n > 0. && n < 1. => format!("${n:.4}"),
@@ -318,7 +324,7 @@ impl Workspace {
         .detach();
     }
 
-    pub(super) fn project_usage(&self) -> Option<(String, String)> {
+    pub(super) fn project_usage(&self) -> Option<ProjectUsage> {
         let report = self
             .preferences
             .daily
@@ -328,12 +334,14 @@ impl Workspace {
             .as_ref()?;
         let project = self.project()?;
         let mut rows = std::collections::BTreeMap::new();
-        for (_, models) in report
+        let mut sessions = 0;
+        for (_, usage) in report
             .projects
             .iter()
             .filter(|(cwd, _)| crate::session_history::same_directory(cwd, &project.path))
         {
-            for (name, counts) in models {
+            sessions += usage.sessions;
+            for (name, counts) in &usage.rows {
                 let row = rows.entry(name.clone()).or_insert([0u64; 4]);
                 for (slot, n) in row.iter_mut().zip(counts) {
                     *slot = slot.saturating_add(*n);
@@ -343,24 +351,26 @@ impl Workspace {
         if rows.is_empty() {
             return None;
         }
-        let total = rows
-            .values()
-            .flatten()
-            .copied()
-            .fold(0u64, u64::saturating_add);
+        let mut tokens = [0u64; 4];
+        for counts in rows.values() {
+            for (slot, n) in tokens.iter_mut().zip(counts) {
+                *slot = slot.saturating_add(*n);
+            }
+        }
         let (cost, missing) = self.prefs.pricing.usage_cost(&rows);
         let marker = if report.partial || missing > 0 {
             "*"
         } else {
             ""
         };
-        Some((
-            compact_tokens(total),
-            format!(
+        Some(ProjectUsage {
+            sessions,
+            tokens,
+            cost: format!(
                 "{}{marker}",
                 cost.as_deref().map_or_else(|| "—".into(), short_cost)
             ),
-        ))
+        })
     }
     fn daily_metric(&self, id: usize) -> (String, String) {
         let daily = self

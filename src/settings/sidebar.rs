@@ -1,6 +1,7 @@
 //! Keep the order and visibility of the two card lists independent of the rail.
 mod cards;
 mod charts;
+mod live;
 mod metrics;
 #[cfg(windows)]
 mod screenshot;
@@ -46,9 +47,9 @@ impl Default for Sidebar {
             shortcuts: [true; 3],
             extra: [true; 3],
             cpu_cat: false,
-            stats: [0, 1, 3, 4, 5, 6, 7, 2]
+            stats: [0, 1, 3, 4, 2, 5, 6, 7]
                 .into_iter()
-                .map(|i| (i, true))
+                .map(|i| (i, i < 6))
                 .collect(),
             resources: (0..7).map(|i| (i, true)).collect(),
         }
@@ -819,6 +820,23 @@ fn toolbar_order_preserves_saved_visibility_and_custom_panel_order() {
 }
 
 #[test]
+fn default_live_cards_match_desktop_without_resetting_saved_choices() {
+    let sidebar = Sidebar::default();
+    let visible = sidebar
+        .stats
+        .iter()
+        .filter(|(_, on)| *on)
+        .map(|(id, _)| *id)
+        .collect::<Vec<_>>();
+    assert_eq!(visible, [0, 1, 3, 4, 2, 5]);
+    let mut custom = sidebar;
+    custom.stats.reverse();
+    custom.stats[0].1 = true;
+    let loaded: Sidebar = serde_json::from_str(&serde_json::to_string(&custom).unwrap()).unwrap();
+    assert_eq!(loaded.stats, custom.stats);
+}
+
+#[test]
 fn sidebar_card_visibility_follows_the_dragged_key() {
     let mut a = Appearance::default();
     a.sidebar.resources[3].1 = false;
@@ -850,6 +868,6 @@ fn old_card_layout_keeps_hidden_keys_and_order() {
             .iter()
             .map(|v| v.0)
             .collect::<Vec<_>>(),
-        [0, 1, 3, 4, 5, 6, 7, 2]
+        [0, 1, 3, 4, 2, 5, 6, 7]
     );
 }
