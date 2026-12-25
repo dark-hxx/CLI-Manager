@@ -465,12 +465,21 @@ impl Workspace {
             )
             .child(row().gap(px(6.)).child(item(0)).child(item(1)))
             .child(row().gap(px(6.)).child(item(2)).child(item(3)));
-        body.child(grid.id("today-project").when(usage.is_none(), |el| {
-            el.tooltip(p.tip(self.t(
+        let tip = match &usage {
+            None => Some(self.t(
                 "所选历史中暂无当前目录的今日记录",
                 "No usage for this directory today in selected sources",
-            )))
-        }))
+            )),
+            Some(data) if data.partial => Some(self.t(
+                "统计不完整：部分记录未读取或模型缺价",
+                "Partial: some records were not read or models are unpriced",
+            )),
+            Some(_) => None,
+        };
+        body.child(
+            grid.id("today-project")
+                .when_some(tip, |el, tip| el.tooltip(p.tip(tip))),
+        )
     }
 
     fn tokens_card(&self, body: Div, p: Theme) -> Div {

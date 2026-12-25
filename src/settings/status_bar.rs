@@ -55,6 +55,7 @@ pub(super) struct ProjectUsage {
     pub sessions: usize,
     pub tokens: [u64; 4],
     pub cost: String,
+    pub partial: bool,
 }
 
 fn short_cost(usd: &str) -> String {
@@ -267,18 +268,11 @@ impl Workspace {
             }
         }
         let (cost, missing) = self.prefs.pricing.usage_cost(&rows);
-        let marker = if report.partial || missing > 0 {
-            "*"
-        } else {
-            ""
-        };
         Some(ProjectUsage {
             sessions,
             tokens,
-            cost: format!(
-                "{}{marker}",
-                cost.as_deref().map_or_else(|| "—".into(), short_cost)
-            ),
+            cost: cost.as_deref().map_or_else(|| "—".into(), short_cost),
+            partial: report.partial || missing > 0,
         })
     }
     fn daily_metric(&self, id: usize) -> (String, String) {
@@ -312,6 +306,11 @@ impl Workspace {
         } else {
             ""
         };
+        let warning = if report.partial {
+            self.t("（部分统计）", " (partial)")
+        } else {
+            ""
+        };
         if id == 16 {
             let (cost, missing) = self.prefs.pricing.usage_cost(&report.rows);
             let amount = match cost {
@@ -319,16 +318,12 @@ impl Workspace {
                 None if report.rows.is_empty() => "$0.000".into(),
                 None => self.t("缺价", "Unpriced").into(),
             };
-            let partial = missing > 0 || report.partial;
-            let marker = if partial { "*" } else { "" };
             let note = self.t(
                 "按本地价格估算，非账单。缺价模型",
                 "Local estimate, not a bill. Unpriced models",
             );
-            return (
-                format!("{amount}{marker}"),
-                format!("{label} · {amount}{marker}{stale}\n{note}: {missing}"),
-            );
+            let tip = format!("{label} · {amount}{warning}{stale}\n{note}: {missing}");
+            return (amount, tip);
         }
         let total = if matches!(id, 17 | 18) {
             let tool = if id == 17 { Tool::Claude } else { Tool::Codex };
@@ -346,19 +341,12 @@ impl Workspace {
         } else {
             report.totals().into_iter().sum()
         };
-        let partial = report.partial;
         let note = self.t(
             "仅所选本机历史，按本地日期统计，含缓存。约每分钟更新。",
             "Selected local history only. Includes cached tokens. Updated about once a minute.",
         );
-        let marker = if partial { "*" } else { "" };
-        let warning = if partial {
-            self.t("（部分统计）", " (partial)")
-        } else {
-            ""
-        };
         (
-            format!("{}{marker}", compact_tokens(total)),
+            compact_tokens(total),
             format!("{label} · {total}{warning}{stale}\n{note}"),
         )
     }
@@ -643,16 +631,17 @@ impl Workspace {
             && let Some(usage) = self.linked_usage()
         {
             let (cost, missing) = self.prefs.pricing.usage_cost(&usage.rows);
-            let partial = usage.partial || missing != 0;
-            let mut value = cost.map_or_else(
+            let value = cost.map_or_else(
                 || self.t("缺价", "Unpriced").to_owned(),
                 |usd| bar_cost(&usd),
             );
-            if partial && missing < usage.rows.len() {
-                value.push('*');
-            }
+            let warning = if usage.partial {
+                self.t("（部分统计）", " (partial)")
+            } else {
+                ""
+            };
             let mut tip = format!(
-                "{} · {value}\n{}",
+                "{} · {value}{warning}\n{}",
                 self.t("会话费用", "Session cost"),
                 self.t(
                     "累计估算，不含子代理",

@@ -1145,7 +1145,7 @@ impl Workspace {
                     mix(p.green, p.text, 18),
                 )
                 .hover(move |el| el.bg(gpui::rgba(p.green << 8 | 0x29)))
-                .child(p.symbol(symbols::STATS, 17.))
+                .child(p.symbol(symbols::USAGE, 17.))
                 .on_click(cx.listener(|ui, _, _, cx| {
                     ui.open_sessions(None, cx);
                     ui.show_session_usage(true, cx);
