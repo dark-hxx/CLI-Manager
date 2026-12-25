@@ -75,3 +75,4 @@ pub const EYE_OFF: Symbol = Symbol("EyeOff", "v7/eyeOff", 0xc0c6d2, 0x626a76);
 pub const KEY: Symbol = Symbol("KeyRound", "v7/key", 0xffc041, 0xda7900);
 pub const VOLUME: Symbol = Symbol("Volume2", "v7/volume", 0x51acff, 0x0672ec);
 pub const DATA: Symbol = Symbol("Database", "v7/data", 0x998aff, 0x5d50eb);
+pub const BOOK: Symbol = Symbol("BookOpen", "v7/book", 0xffc041, 0xda7900);

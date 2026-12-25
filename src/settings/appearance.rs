@@ -40,6 +40,7 @@ pub struct Preferences {
     pub(super) status_selected: Option<usize>,
     pub(super) info_scroll: gpui::ScrollHandle,
     pub(super) sidebar_scroll: gpui::ScrollHandle,
+    pub(super) about: super::about::AboutState,
     pub searching_key: bool,
     pub shortcut_search: crate::find::Line,
     pub dropdown: Option<&'static str>,
