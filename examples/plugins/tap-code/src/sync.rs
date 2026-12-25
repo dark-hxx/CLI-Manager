@@ -2,9 +2,8 @@
 use crate::{
     Client, View, clean,
     core::{Binding, key},
-    projects::Choices,
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use clim_plugin_sdk::ProjectRef;
 use serde_json::{Value, json};
 use std::{
@@ -19,7 +18,6 @@ use std::{
 #[derive(Default)]
 pub struct Sync {
     pub shared: Vec<ProjectRef>,
-    pub pending: Vec<ProjectRef>,
     work: Option<JoinHandle<Result<View>>>,
     done: Arc<AtomicUsize>,
     total: usize,
@@ -140,87 +138,26 @@ impl Sync {
         )
         .poll("sync.progress"))
     }
-    pub fn handle(
-        &mut self,
-        c: &mut Client,
-        id: &str,
-        project: Option<u64>,
-        choices: &mut Choices,
-        en: bool,
-    ) -> Result<View> {
-        let mut rows = std::mem::take(&mut self.shared);
-        if id.starts_with("workspace.") && id != "workspace.all" {
-            ensure!(
-                rows.len() == 1 && Some(rows[0].id) == project,
-                "项目已变更 / Project changed"
-            )
-        }
-        match id {
-            "workspace.resume" => {
-                let p = rows.pop().context("Missing project")?;
-                c.info()?;
-                choices.resume(c, &p)
-            }
-            "workspace.sync" | "workspace.all" => {
-                ensure!(
-                    c.base.starts_with("http://127.0.0.1:") && !rows.is_empty(),
-                    "仅限本机内核 / Local Core only"
-                );
-                let n = rows.len();
-                let preview = clean(
-                    &rows
-                        .iter()
-                        .map(|p| p.path.as_str())
-                        .collect::<Vec<_>>()
-                        .join(" · "),
-                    285,
-                );
-                self.pending = rows;
-                let msg = if en {
-                    format!(
-                        "Register {n} local projects on this Core. Paired devices can access these directories. Conflicts are skipped.\n{preview}"
-                    )
-                } else {
-                    format!(
-                        "在本机内核登记 {n} 个项目。已授权设备可访问这些目录及历史；冲突绑定不会覆盖。\n{preview}"
-                    )
-                };
-                Ok(View::new(
-                    if en {
-                        "Review project access"
-                    } else {
-                        "确认项目访问范围"
-                    },
-                    msg,
-                )
-                .confirm(
-                    "sync.apply",
-                    if en {
-                        "Register and bind"
-                    } else {
-                        "登记目录并绑定"
-                    },
-                ))
-            }
-            "sync.apply" => {
-                let pending = std::mem::take(&mut self.pending);
-                ensure!(
-                    !pending.is_empty() && c.base.starts_with("http://127.0.0.1:"),
-                    "请重新确认 / Confirm again"
-                );
-                self.total = pending.len();
-                self.done = Default::default();
-                let done = self.done.clone();
-                let client = c.clone();
-                self.work = Some(
-                    std::thread::Builder::new()
-                        .name("register-projects".into())
-                        .spawn(move || apply(client, pending, done, en))?,
-                );
-                self.progress(en)
-            }
-            _ => bail!("请重新同步 / Retry project sync"),
-        }
+    pub fn start(&mut self, c: &Client, project: Option<u64>, all: bool, en: bool) -> Result<View> {
+        let pending = std::mem::take(&mut self.shared);
+        ensure!(
+            !self.busy() && !pending.is_empty() && c.base.starts_with("http://127.0.0.1:"),
+            "仅限本机内核 / Local Core only"
+        );
+        ensure!(
+            all || (pending.len() == 1 && Some(pending[0].id) == project),
+            "项目已变更 / Project changed"
+        );
+        self.total = pending.len();
+        self.done = Default::default();
+        let done = self.done.clone();
+        let client = c.clone();
+        self.work = Some(
+            std::thread::Builder::new()
+                .name("register-projects".into())
+                .spawn(move || apply(client, pending, done, en))?,
+        );
+        self.progress(en)
     }
 }
 

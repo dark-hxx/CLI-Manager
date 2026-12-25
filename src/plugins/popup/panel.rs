@@ -2,7 +2,9 @@
 use super::{Item, Pick, Popup, Row, Status, Workspace};
 use crate::{
     plugins::{
+        capabilities::INLINE,
         contributions::label,
+        exchange::SyncScope,
         services::{PanelAction, PanelSpec},
     },
     style::*,
@@ -215,7 +217,31 @@ impl Workspace {
         }) else {
             return;
         };
-        let (title, accept) = if action.paste {
+        let scope = if item.manifest.requests(INLINE)
+            && item
+                .manifest
+                .requests(crate::plugins::capabilities::MANAGED)
+            && matches!(action.id.as_str(), "workspace.sync" | "workspace.all")
+        {
+            if action.paste || !action.confirm {
+                return;
+            }
+            match SyncScope::capture(&self.prefs, self.project_id(), &action.id) {
+                Ok(scope) => Some(scope),
+                Err(error) => {
+                    self.show(error.to_string(), cx);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let (title, accept) = if scope.is_some() {
+            (
+                self.t("确认同步项目？", "Sync these projects?"),
+                self.t("同步并绑定", "Sync and bind"),
+            )
+        } else if action.paste {
             (
                 self.t(
                     "将当前剪贴板文字发送给以下插件？",
@@ -230,7 +256,9 @@ impl Workspace {
             )
         };
         let notice = crate::plugins::exchange::notice(&action.id, self.lang()).unwrap_or("");
-        let subtitle = if let Some(provider) = &provider {
+        let subtitle = if let Some(scope) = &scope {
+            scope.describe(&owner.0, self.lang())
+        } else if let Some(provider) = &provider {
             format!(
                 "{} · {}\n{}  ·  {}  (#{})\n\n{notice}",
                 owner.0,
@@ -253,6 +281,7 @@ impl Workspace {
                 id: action.id,
                 paste: action.paste,
                 provider,
+                scope,
             },
         ));
     }
@@ -283,7 +312,8 @@ impl Workspace {
         } else {
             None
         };
-        if crate::plugins::exchange::notice(&id, self.lang()).is_some()
+        if self.plugins.popup.is_none()
+            && crate::plugins::exchange::notice(&id, self.lang()).is_some()
             && let Some(item) = self
                 .plugins
                 .items
@@ -323,8 +353,6 @@ fn demo_item() -> Item {
         status: Status::Running(23),
         values: Default::default(),
         previous: None,
-        startup_ms: None,
-        log: Vec::new(),
         usage: None,
     }
 }

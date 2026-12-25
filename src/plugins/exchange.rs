@@ -7,6 +7,66 @@ use anyhow::Context;
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 
+const MAX_EXCHANGE_BYTES: usize = 60 * 1024;
+
+/// The exact, non-secret rows approved by the user. Never take paths from plugin text.
+pub(super) struct SyncScope(Vec<Value>);
+
+impl SyncScope {
+    pub(super) fn capture(prefs: &Settings, project: Option<u64>, action: &str) -> Result<Self> {
+        ensure!(
+            matches!(action, "workspace.sync" | "workspace.all"),
+            "Invalid sync action"
+        );
+        let rows = Exchange::capture(prefs, project, Some(action))
+            .projects
+            .ok_or_else(|| anyhow::anyhow!("没有可同步的本地项目 / No eligible local projects"))?;
+        ensure!(
+            serde_json::to_vec(&rows)?.len() <= MAX_EXCHANGE_BYTES,
+            "项目过多，请单独同步 / Too many projects; sync individually"
+        );
+        let Value::Array(rows) = rows else {
+            anyhow::bail!("Invalid project list")
+        };
+        ensure!(
+            rows.iter().all(|row| {
+                row["path"]
+                    .as_str()
+                    .is_some_and(|path| super::contributions::label(path, MAX_EXCHANGE_BYTES))
+            }),
+            "目录无法安全显示，请检查项目路径 / Check project paths"
+        );
+        Ok(Self(rows))
+    }
+
+    pub(super) fn describe(&self, plugin: &str, lang: Language) -> String {
+        let rows = &self.0;
+        let paths = rows
+            .iter()
+            .filter_map(|row| row["path"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let count = rows.len();
+        if lang == Language::Chinese {
+            format!(
+                "向 {plugin} 分享以下 {count} 个项目的编号、名称和目录，并在本机 Core 登记和绑定。\n已授权设备可访问这些目录及历史；不会覆盖冲突绑定。\n\n{paths}"
+            )
+        } else {
+            format!(
+                "Share {count} project IDs, names and paths with {plugin} and bind them on this local Core.\nAuthorized devices can access these folders and their history. Conflicting bindings will be skipped.\n\n{paths}"
+            )
+        }
+    }
+
+    pub(super) fn matches(&self, prefs: &Settings, project: Option<u64>, action: &str) -> bool {
+        Exchange::capture(prefs, project, Some(action))
+            .projects
+            .as_ref()
+            .and_then(Value::as_array)
+            == Some(&self.0)
+    }
+}
+
 pub(super) fn notice(id: &str, lang: Language) -> Option<&'static str> {
     Some(match id {
         "workspace.all" => lang.t(
@@ -26,7 +86,6 @@ pub(super) fn notice(id: &str, lang: Language) -> Option<&'static str> {
             "Check provider IDs and resume? An inactive session will launch its CLI.",
         ),
         "workspace.import.codex" | "workspace.import.claude" => lang.t(
-
             "复制此供应商配置和当前密钥到本机 Core？将持久保存为新 Profile，授权设备可能读取。",
             "Copy settings and active key to a new local Core profile? Paired devices may read saved credentials.",
         ),
@@ -142,7 +201,7 @@ pub(super) fn authorize(
             .take()
             .ok_or_else(|| anyhow::anyhow!("请选择本地项目 / Select a local project"))?;
         ensure!(
-            serde_json::to_vec(&rows)?.len() <= 60 * 1024,
+            serde_json::to_vec(&rows)?.len() <= MAX_EXCHANGE_BYTES,
             "项目过多，请单独同步 / Too many projects; sync individually"
         );
         params["exchange"] = rows;
@@ -314,4 +373,17 @@ fn project_exchange_never_serializes_launch_secrets() {
         2
     );
     assert!(Exchange::capture(&prefs, Some(12), None).projects.is_none());
+    let scope = SyncScope::capture(&prefs, Some(13), "workspace.all").unwrap();
+    let warning = scope.describe("demo", Language::Chinese);
+    assert!(
+        warning.contains("2 个项目") && warning.contains("local") && !warning.contains("SECRET")
+    );
+    assert!(scope.matches(&prefs, Some(13), "workspace.all"));
+    assert!(!scope.matches(&prefs, Some(13), "workspace.sync"));
+    prefs.projects[0].path = "other".into();
+    assert!(!scope.matches(&prefs, Some(13), "workspace.all"));
+    prefs.projects[0].path = "hidden\nother".into();
+    assert!(SyncScope::capture(&prefs, Some(13), "workspace.all").is_err());
+    prefs.projects[0].path = "x".repeat(MAX_EXCHANGE_BYTES).into();
+    assert!(SyncScope::capture(&prefs, Some(13), "workspace.all").is_err());
 }

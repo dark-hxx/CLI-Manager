@@ -32,6 +32,7 @@ enum Pick {
         id: String,
         paste: bool,
         provider: Option<panel::ProviderStamp>,
+        scope: Option<super::exchange::SyncScope>,
     },
     Close,
     Cancel,
@@ -56,6 +57,7 @@ pub(crate) struct Popup {
     previous: Option<Box<Self>>,
     live: live::State,
     pub(super) pending: bool,
+    pub(super) progress: Option<String>,
 }
 
 impl Popup {
@@ -114,6 +116,7 @@ impl Popup {
             previous: None,
             live: Default::default(),
             pending: false,
+            progress: None,
         }
     }
     fn matches(&self, i: &Item) -> bool {
@@ -124,7 +127,7 @@ impl Popup {
     pub(super) fn resume_refresh(&mut self, old: Self) {
         if self.owner != old.owner
             || self.project != old.project
-            || self.title != old.title
+            || (self.dashboard.is_none() && self.title != old.title)
             || self.dashboard.is_some() != old.dashboard.is_some()
         {
             return;
@@ -176,7 +179,7 @@ impl Popup {
     fn reveal_cursor(&self) {
         if let Some(board) = &self.dashboard {
             board.reveal(self.cursor)
-        } else {
+        } else if self.previous.is_none() {
             self.scroll.scroll_to_item(self.cursor)
         }
     }
@@ -488,13 +491,21 @@ impl Workspace {
         let Some(p) = &mut self.plugins.popup else {
             return;
         };
+        if (p.live.busy || p.progress.is_some()) && key != "escape" {
+            return;
+        }
         if key == "escape" && p.collapse_fields() {
             self.preedit.clear();
             cx.notify();
             return;
         }
         let n = p.rows.len();
+        let consent = p
+            .previous
+            .as_ref()
+            .is_some_and(|prev| prev.dashboard.is_some());
         match key {
+            "tab" | "left" | "right" if consent => p.select((p.cursor + 1) % n, false),
             "tab" if p.dashboard.is_some() => {
                 p.live.editor = None;
                 self.preedit.clear();
@@ -520,7 +531,7 @@ impl Workspace {
     }
     fn pick_plugin_row(&mut self, index: usize, cx: &mut Context<Self>) {
         self.plugins.check_popup();
-        if self.plugins.busy {
+        if self.plugins.busy || self.plugins.popup.as_ref().is_some_and(|p| p.live.busy) {
             if self
                 .plugins
                 .popup
@@ -600,6 +611,10 @@ impl Workspace {
             ),
             Pick::Field(_) => unreachable!(),
             Pick::Input { id, text } | Pick::Option { id, value: text } => {
+                if let Some(mut previous) = popup.previous.take() {
+                    previous.collapse_fields();
+                    self.plugins.popup = Some(*previous);
+                }
                 self.invoke_panel_action(popup.owner.0, popup.owner.1, id, Some(text), cx)
             }
             Pick::Cancel | Pick::Close => {
@@ -611,7 +626,22 @@ impl Workspace {
                 id,
                 paste,
                 provider,
+                scope,
             } => {
+                self.plugins.popup = popup.previous.take().map(|p| *p);
+                self.start_panel_timer(cx);
+                // Compare the same projection immediately before dispatch; both
+                // captures happen on the same UI turn, without an await.
+                if scope.is_some_and(|s| !s.matches(&self.prefs, self.project_id(), &id)) {
+                    self.show(
+                        self.t(
+                            "项目目录已变更，请重新确认",
+                            "Projects changed. Confirm again.",
+                        ),
+                        cx,
+                    );
+                    return;
+                }
                 if provider != self.import_provider(&id) {
                     self.show(
                         self.t(
@@ -642,7 +672,12 @@ impl Workspace {
     ) -> Option<AnyElement> {
         let model = self.plugins.popup.as_ref()?;
         if let Some(board) = &model.dashboard {
-            return Some(self.plugin_dashboard(model, board, p, size, cx));
+            return Some(self.plugin_dashboard(model, board, None, p, size, cx));
+        }
+        if let Some(previous) = model.previous.as_deref()
+            && let Some(board) = &previous.dashboard
+        {
+            return Some(self.plugin_dashboard(previous, board, Some(model), p, size, cx));
         }
         let dialog = model.position.is_none();
         let panel = model.panel.is_some();
@@ -670,7 +705,12 @@ impl Workspace {
             .max_h(size.height - px(20.))
             .on_mouse_down_out(cx.listener(|ui, _, _, cx| {
                 ui.preedit.clear();
-                ui.plugins.popup = None;
+                ui.plugins.popup = ui
+                    .plugins
+                    .popup
+                    .take()
+                    .and_then(|p| p.previous.map(|prev| *prev));
+                ui.start_panel_timer(cx);
                 cx.stop_propagation();
                 cx.notify();
             }))
@@ -682,9 +722,13 @@ impl Workspace {
                     .flex_none()
                     .when(panel, |d| d.pt(px(10.)))
                     .child(
-                        text(&model.title, if panel { 16. } else { 13. }, p.text)
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .truncate(),
+                        text(
+                            model.progress.as_deref().unwrap_or(&model.title),
+                            if panel { 16. } else { 13. },
+                            p.text,
+                        )
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .truncate(),
                     )
                     .child(
                         if model

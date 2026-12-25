@@ -5,6 +5,43 @@ impl App {
         if self.english { en } else { zh }
     }
 
+    pub(super) fn connection_problem(&mut self, c: &Client, err: anyhow::Error) -> View {
+        use crate::core::ConnectionIssue;
+        self.detected = None;
+        self.base = Some(c.base.clone());
+        let issue = err.downcast_ref::<ConnectionIssue>();
+        let title = match issue {
+            Some(ConnectionIssue::Unauthorized) => self.t("需要重新授权", "Authorization required"),
+            Some(ConnectionIssue::Timeout) => self.t("内核响应超时", "Core timed out"),
+            Some(ConnectionIssue::Refused)
+                if c.base.starts_with("http://127.0.0.1:") && local::discover().is_none() =>
+            {
+                self.t("本机内核未在此端口运行", "No local Core on this port")
+            }
+            _ => self.t("无法连接 Tap Code", "Cannot connect to Tap Code"),
+        };
+        let body = format!(
+            "{}\n{}\n{}",
+            c.base,
+            clean(&err.to_string(), 162),
+            self.t(
+                "已保留项目绑定，无需清除配置。",
+                "Bindings retained. No reset needed."
+            )
+        );
+        View::new(title, body)
+            .action("home", self.t("重试连接", "Retry"))
+            .action("detect", self.t("重新检测", "Detect Core"))
+            .action("manual", self.t("使用设备令牌连接", "Use a device token"))
+            .confirm(
+                "logout",
+                self.t(
+                    "清除本机连接与项目绑定",
+                    "Forget local connection and bindings",
+                ),
+            )
+    }
+
     pub(super) fn detect(&mut self) -> View {
         self.detected = local::discover();
         let Some(core) = &self.detected else {
@@ -98,39 +135,5 @@ impl App {
             .paste("base", self.t("粘贴内核地址", "Paste Core URL"))
         };
         view.action("detect", self.t("检测本机内核", "Find local Core"))
-    }
-
-    pub(super) fn project_settings(&self, c: &Client) -> View {
-        let name = self
-            .project
-            .and_then(|id| c.bindings.get(&id))
-            .map_or("未绑定", |b| b.name.as_str());
-        View::new(
-            self.t("项目设置", "Project settings"),
-            format!(
-                "{}\n{}",
-                clean(name, 100),
-                self.t(
-                    "新建终端使用内核的账号、配置和 Hook。",
-                    "New terminals use the Core account, profiles and hooks."
-                )
-            ),
-        )
-        .confirm(
-            "workspace.route",
-            self.t("供应商与启动配置", "Providers and profiles"),
-        )
-        .action("projects", self.t("切换绑定项目", "Change project"))
-        .paste(
-            "add",
-            self.t(
-                "粘贴内核上的目录并添加项目",
-                "Paste a directory on the Core host to add a project",
-            ),
-        )
-        .confirm(
-            "unbind",
-            self.t("解除当前项目绑定", "Unbind current project"),
-        )
     }
 }

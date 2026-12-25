@@ -304,6 +304,14 @@ impl Process {
                 }
             }
         }
+        // An in-flight inline operation only grants its read-only status poll.
+        if spec.live.as_ref().is_some_and(|live| live.busy) {
+            grant.confirmed.clear();
+            grant.options.clear();
+            grant
+                .choices
+                .retain(|(id, _)| Some(id) == grant.poll.as_ref());
+        }
         self.panel = Some(grant);
     }
 

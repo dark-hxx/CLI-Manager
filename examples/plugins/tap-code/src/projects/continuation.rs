@@ -84,6 +84,7 @@ impl Choices {
             "项目已变化 / Project changed"
         );
         self.mapping = items.pop();
+        self.profile_pages = [0; 2];
         Ok(())
     }
 
@@ -156,8 +157,7 @@ impl Choices {
         Ok(View::new(
             self.t("已选中会话", "Session selected"),
             format!("{agent} · {profile}\n{hint}"),
-        )
-        .action("sessions", self.t("查看会话", "Sessions")))
+        ))
     }
 }
 

@@ -10,7 +10,7 @@ pub(crate) use contributions::{AGENT_ACTIVITY, Contributions, Setting, Shortcut}
 pub(crate) mod events;
 mod host;
 mod package;
-pub(crate) use package::details::{screenshot, storage_size};
+pub(crate) use package::details::screenshot;
 mod panel;
 mod popup;
 mod presentation;
@@ -153,23 +153,6 @@ pub(crate) enum Status {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct LogEntry {
-    pub time: String,
-    pub zh: &'static str,
-    pub en: &'static str,
-    pub pid: Option<u32>,
-}
-impl LogEntry {
-    pub(crate) fn display(&self, lang: crate::model::Language) -> String {
-        let suffix = self
-            .pid
-            .map(|pid| format!(" · PID {pid}"))
-            .unwrap_or_default();
-        format!("{} · {}{suffix}", self.time, lang.t(self.zh, self.en))
-    }
-}
-
-#[derive(Debug, Clone)]
 pub(crate) struct Item {
     pub origin: trust::Origin,
     pub manifest: Manifest,
@@ -177,8 +160,6 @@ pub(crate) struct Item {
     pub status: Status,
     pub values: BTreeMap<String, serde_json::Value>,
     pub previous: Option<Manifest>,
-    pub startup_ms: Option<u64>,
-    pub log: Vec<LogEntry>,
     pub usage: Option<(u64, Option<f32>)>,
 }
 

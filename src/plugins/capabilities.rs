@@ -11,6 +11,7 @@ const SHARE: &str = "agent.activity";
 pub(super) const TERMINAL: &str = "terminal.provider.v1";
 pub(super) const LIVE: &str = "ui.panel.live.v1";
 pub(super) const PANEL: &str = "ui.panel.v1";
+pub(super) const INLINE: &str = "ui.panel.inline.v1";
 pub(super) const DASHBOARD: &str = "ui.panel.dashboard.v1";
 pub(super) const IMPORT: &str = "provider.import.v1";
 pub(super) const MANAGED: &str = "runtime.component.v1";
@@ -25,6 +26,7 @@ pub(crate) fn supports(name: &str) -> bool {
             | LIVE
             | PANEL
             | DASHBOARD
+            | INLINE
             | IMPORT
             | MANAGED
             | PROJECTS
@@ -123,6 +125,12 @@ impl Manifest {
         ensure!(
             !self.requests(IMPORT) || self.requests(PROJECTS),
             "Profile import requires project exchange"
+        );
+        ensure!(
+            !self.requests(INLINE)
+                || (self.requires.iter().any(|key| key == INLINE)
+                    && self.requires.iter().any(|key| key == DASHBOARD)),
+            "Inline interactions require a mandatory dashboard"
         );
         let native = self.kind == Kind::Native;
         ensure!(

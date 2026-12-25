@@ -109,12 +109,12 @@ pub struct AgentEvents {
     pub dropped: u64,
 }
 
-#[derive(Default, serde::Serialize)]
+#[derive(Default, Clone, serde::Serialize)]
 pub struct Dashboard {
     pub sections: Vec<DashboardSection>,
 }
 
-#[derive(serde::Serialize)]
+#[derive(Clone, serde::Serialize)]
 pub struct DashboardSection {
     pub side: Side,
     pub title: String,
@@ -131,9 +131,12 @@ pub enum Side {
 
 /// Optional data for ui.panel.live.v1. Poll is a read-only action that the
 /// host invokes only while this panel is visible. Expiry uses Unix milliseconds.
-#[derive(Default, serde::Serialize)]
+#[derive(Default, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Live {
+    /// ui.panel.inline.v1: keep the dashboard visible, granting only the status poll.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub busy: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dashboard: Option<Dashboard>,
     pub controls: Vec<Control>,
@@ -141,7 +144,7 @@ pub struct Live {
     pub expires_at: Option<u64>,
 }
 
-#[derive(serde::Serialize)]
+#[derive(Clone, serde::Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Control {
     Section {
@@ -165,13 +168,13 @@ pub enum Control {
     },
 }
 
-#[derive(serde::Serialize)]
+#[derive(Clone, serde::Serialize)]
 pub struct Choice {
     pub value: String,
     pub label: String,
 }
 
-#[derive(serde::Serialize)]
+#[derive(Clone, serde::Serialize)]
 pub struct Panel {
     pub title: String,
     pub body: String,
@@ -179,7 +182,7 @@ pub struct Panel {
     pub actions: Vec<PanelAction>,
 }
 
-#[derive(serde::Serialize)]
+#[derive(Clone, serde::Serialize)]
 pub struct PanelAction {
     pub id: String,
     pub label: String,
@@ -824,6 +827,7 @@ fn live_wire_extends_legacy_panel_without_altering_it() {
         actions: vec![],
     };
     let live = Live {
+        busy: false,
         dashboard: None,
         poll: Some("tick".into()),
         expires_at: Some(1000),

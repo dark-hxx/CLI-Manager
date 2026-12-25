@@ -151,6 +151,7 @@ fn tap_dashboard_package_roundtrip() -> Result<()> {
     let Effect::Panel(spec) = host.dispatch(open(), true, Some(1), Default::default())? else {
         anyhow::bail!("dashboard expected");
     };
+    assert!(item.manifest.requests(super::capabilities::INLINE));
     assert_eq!(spec.live.unwrap().dashboard.unwrap().sections.len(), 2);
     assert!(
         spec.actions
@@ -167,6 +168,7 @@ fn tap_dashboard_package_roundtrip() -> Result<()> {
     else {
         anyhow::bail!("manual connection expected");
     };
+    assert!(manual.live.is_some_and(|l| l.dashboard.is_some()));
     assert!(
         manual
             .actions
@@ -526,18 +528,7 @@ fn signed_package_to_real_child_and_back_across_restarts() -> Result<()> {
     assert!(matches!(host.items()[0].status, Status::Running(_)));
     assert!(host.apply(Action::Start(id.into()), None, true).is_err());
     host.apply(Action::Ping(id.into()), None, true)?;
-    assert!(host.items()[0].startup_ms.is_some());
-    let item = host.items().remove(0);
-    assert!(
-        item.log
-            .iter()
-            .any(|e| e.display(Chinese).contains("启动 · PID"))
-    );
-    assert!(
-        item.log
-            .iter()
-            .any(|e| e.display(English).contains("Started · PID"))
-    );
+    assert!(matches!(host.items()[0].status, Status::Running(pid) if pid != 0));
     host.apply(Action::Restart(id.into()), None, true)?;
     host.sample(true);
     host.sample(false);

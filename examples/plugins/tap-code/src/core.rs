@@ -10,6 +10,23 @@ use std::{
 };
 use url::{Host, Url};
 
+#[derive(Debug)]
+pub enum ConnectionIssue {
+    Refused,
+    Timeout,
+    Unauthorized,
+}
+impl std::fmt::Display for ConnectionIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Refused => "内核拒绝连接，请检查服务和端口 / Connection refused",
+            Self::Timeout => "内核响应超时，请刷新确认状态 / Core timeout",
+            Self::Unauthorized => "设备令牌无效、已撤销或权限不足 / Device authorization failed",
+        })
+    }
+}
+impl std::error::Error for ConnectionIssue {}
+
 const CONFIG: &str = "connection.dpapi";
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -154,12 +171,24 @@ impl Client {
         if let Some(body) = body {
             req = req.json(&body);
         }
-        let response = req
-            .send()
-            .map_err(|_| anyhow!("无法连接 Core 或响应超时，请刷新确认状态"))?;
+        let response = req.send().map_err(|err| {
+            if err.is_timeout() {
+                return anyhow!(ConnectionIssue::Timeout);
+            }
+            let mut cause = std::error::Error::source(&err);
+            while let Some(e) = cause {
+                if e.downcast_ref::<std::io::Error>()
+                    .is_some_and(|io| io.kind() == std::io::ErrorKind::ConnectionRefused)
+                {
+                    return anyhow!(ConnectionIssue::Refused);
+                }
+                cause = e.source();
+            }
+            anyhow!("无法连接，请检查网络、地址或证书 / Check network, address or certificate")
+        })?;
         match response.status().as_u16() {
             200..=299 => (),
-            401 | 403 => bail!("令牌无效、已撤销或权限不足"),
+            401 | 403 => bail!(ConnectionIssue::Unauthorized),
             409 => bail!("状态或控制权已改变，请刷新"),
             code => bail!("Core 请求失败 · HTTP {code}"),
         }

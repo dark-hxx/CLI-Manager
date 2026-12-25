@@ -43,6 +43,8 @@ pub(super) struct PanelAction {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct Live {
     #[serde(default)]
+    pub busy: bool,
+    #[serde(default)]
     pub controls: Vec<Control>,
     pub poll: Option<String>,
     pub expires_at: Option<u64>,
@@ -133,7 +135,7 @@ impl PanelSpec {
     fn valid(&self) -> bool {
         let layout = self.live.as_ref().and_then(|live| live.dashboard.as_ref());
         let (max_items, max_label) = if layout.is_some() {
-            (48, 180)
+            (56, 180)
         } else {
             (16, 120)
         };
@@ -151,7 +153,8 @@ impl PanelSpec {
             return false;
         }
         let Some(live) = &self.live else { return true };
-        (layout.is_some() || live.controls.len() <= 8)
+        (!live.busy || (layout.is_some() && live.poll.is_some()))
+            && (layout.is_some() || live.controls.len() <= 8)
             && self.actions.len() + live.controls.len() <= max_items
             && live.poll.as_deref().is_none_or(&mut allow)
             && live.expires_at.is_none_or(|t| t <= 9_999_999_999_999)
@@ -242,6 +245,14 @@ fn dashboard_layout_can_only_reorder_visible_rows() {
       "dashboard":{"sections":[{"side":"left","title":"Local","items":["run"]},{"side":"right","title":"Pair","items":["feature"],"qr":true}]}}});
     let parse = |p| decode(p, true, || unreachable!());
     assert!(parse(panel.clone()).is_ok());
+    let mut busy = panel.clone();
+    busy["live"]["busy"] = json!(true);
+    assert!(parse(busy.clone()).is_ok());
+    for field in ["poll", "dashboard"] {
+        let mut invalid = busy.clone();
+        invalid["live"].as_object_mut().unwrap().remove(field);
+        assert!(parse(invalid).is_err(), "busy without {field}");
+    }
     for (path, value) in [
         ("/live/dashboard/sections/0/items", json!([])),
         ("/live/dashboard/sections/0/items", json!(["run", "tick"])),

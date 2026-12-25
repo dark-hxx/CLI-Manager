@@ -52,6 +52,48 @@ impl View {
 }
 
 impl App {
+    fn impact(&self, sessions: Option<&Value>) -> String {
+        let Some(rows) = sessions.and_then(Value::as_array) else {
+            return self
+                .t(
+                    "无法核对重启影响，请刷新。",
+                    "Cannot verify restart impact. Refresh to retry.",
+                )
+                .into();
+        };
+        let live = rows.iter().filter(|s| s["status"] == "running");
+        let risk = live.clone().filter(|s| s["restartEnds"] == true).count();
+        let count = live.count();
+        if self.english {
+            format!("All projects · {count} running · {risk} end on restart")
+        } else {
+            format!("全部项目 · 运行中：{count} · 重启即结束：{risk}")
+        }
+    }
+
+    pub(super) fn sync_feedback(&mut self, progress: View) -> Result<View> {
+        if !self.sync.busy() {
+            let mut board = self.notice(&progress.0.body)?;
+            if let Some(section) = board.1.dashboard.as_mut().and_then(|d| {
+                d.sections
+                    .iter_mut()
+                    .find(|s| s.items.iter().any(|k| k == "workspace.all"))
+            }) {
+                section.body = format!("{}\n{}", section.body, progress.0.body);
+            }
+            return Ok(board);
+        }
+        let mut board = self.last_board.clone().unwrap_or_else(|| {
+            let mut board = View::new("Tap Code", "");
+            board.append(Left, View::new(&progress.0.title, &progress.0.body));
+            board
+        });
+        board.0.body = format!("{} · {}", progress.0.title, progress.0.body);
+        board.1.busy = true;
+        board.1.poll = progress.1.poll;
+        Ok(board)
+    }
+
     pub fn notice(&mut self, message: &str) -> Result<View> {
         let mut v = self.handle("home", None)?;
         v.0.body = format!("{}\n{}", clean(message, 260), clean(&v.0.body, 310));
@@ -71,7 +113,7 @@ impl App {
             ),
         );
         view.0.actions.retain(|a| {
-            if a.id.starts_with("component.") && a.id != "component.start" {
+            if a.id.starts_with("component.") {
                 maintenance.0.actions.push(sdk::PanelAction {
                     id: a.id.clone(),
                     label: a.label.clone(),
@@ -136,7 +178,7 @@ Use the official tool for this version.",
             .iter()
             .any(|a| matches!(a.id.as_str(), "detect" | "home"))
         {
-            view = view.action("home", self.t("返回首页", "Back to home"));
+            view = view.action("home", self.t("刷新", "Refresh"));
         }
         board.append(Left, view);
         board.append(Right, maintenance);
@@ -171,31 +213,34 @@ Use the official tool for this version.",
                 self.core_version(&info, core.is_some())
             ),
         );
-        let mut service = View::new(
-            self.t("内核状态", "Core"),
-            if core.is_some() {
-                self.t(
-                    "运行中 · 更新、卸载前请先停止内核。",
-                    "Running · Stop Core before updating or removing it.",
-                )
-            } else {
-                self.t(
-                    "已连接外部服务 · 由其所在主机管理。",
-                    "Connected · Managed by its host.",
-                )
-            },
-        );
+        let sessions = c.get("/sessions").ok().filter(Value::is_array);
+        let impact = self.impact(sessions.as_ref());
+        let mut service =
+            View::new(self.t("内核状态", "Core"), impact).action("home", self.t("刷新", "Refresh"));
         if core.is_some() {
+            service.0.body.push_str(self.t(
+                "\n更新或卸载前请先停止内核。",
+                "\nStop Core before updating or removing it.",
+            ));
             service = service
-                .confirm("component.restart", self.t("重启", "Restart"))
-                .confirm("component.stop", self.t("停止", "Stop"))
-                .confirm("component.check", self.t("检查更新", "Updates"));
+                .confirm("component.check", self.t("检查更新", "Check updates"))
+                .confirm("component.restart", self.t("重启内核", "Restart Core"))
+                .confirm("component.stop", self.t("停止内核", "Stop Core"));
+        } else {
+            service.0.body.push_str(self.t(
+                "\n外部服务由所在主机管理。",
+                "\nExternal service managed by its host.",
+            ));
         }
         board.append(
             Left,
-            service
-                .action("status", self.t("连接详情", "Details"))
-                .action("home", self.t("刷新", "Refresh")),
+            service.confirm(
+                "logout",
+                self.t(
+                    "清除本机连接与项目绑定",
+                    "Forget local connection and bindings",
+                ),
+            ),
         );
         let bound = self
             .project
@@ -213,14 +258,11 @@ Use the official tool for this version.",
                 |(_, b)| clean(&b.name, 140),
             ),
         );
-        if self.project.is_some() {
-            project = if bound.is_some() {
-                project.action("project", self.t("更改绑定", "Change binding"))
-            } else {
-                project
-                    .action("projects", self.t("绑定已有项目", "Bind project"))
-                    .paste("add", self.t("粘贴目录", "Paste directory"))
-            };
+        if let Some(local) = self.project {
+            project = self
+                .choices
+                .project_card(c, local, project)
+                .paste("add", self.t("粘贴目录并添加", "Paste directory to add"));
             if c.base.starts_with("http://127.0.0.1:") {
                 project = project.confirm("workspace.sync", self.t("同步当前项目", "Sync current"));
             }
@@ -233,7 +275,7 @@ Use the official tool for this version.",
             board.append(Left, self.choices.providers(&info, id, b, core.is_some()));
             let recent = self
                 .choices
-                .recent(c, b, &info, self.history_tab)
+                .recent(c, b, &info, self.history_tab, sessions.as_ref())
                 .unwrap_or_else(|e| {
                     View::new(
                         self.t("会话暂不可用", "Sessions unavailable"),
@@ -266,6 +308,14 @@ Use the official tool for this version.",
                 }
             }
         };
+        if self
+            .network
+            .review
+            .as_ref()
+            .is_some_and(|(prior, _, _)| Some(prior) != core.as_ref())
+        {
+            self.network.review = None;
+        }
         let mut network = self.network.overview(c, &info, core, self.english)?;
         network
             .0
@@ -294,6 +344,9 @@ Use the official tool for this version.",
             .retain(|a| !matches!(a.id.as_str(), "lan.access" | "device.list"));
         board.append(Right, pair);
         board.append(Right, network);
+        if let Some((_, _, review)) = &self.network.review {
+            board.append(Right, review.clone());
+        }
         let mut devices = self
             .devices
             .overview(c, self.device_page, self.english)

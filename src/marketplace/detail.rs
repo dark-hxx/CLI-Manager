@@ -135,11 +135,12 @@ impl Workspace {
         if installed && !self.market.management && self.market.rollback.is_none() {
             return view;
         }
-        view = view
-            .child(self.market_metadata(m, installed, p, cx))
-            .child(card(p).p(px(14.)).child(self.plugin_compatibility(m, p)));
-        if item.is_some() || !m.meta.screenshot.is_empty() {
-            view = view.child(self.market_media(m, item.is_some(), p, cx));
+        view = view.child(self.market_metadata(m, installed, p, cx));
+        if let Some(info) = self.plugin_notices(m, p) {
+            view = view.child(card(p).p(px(14.)).child(info));
+        }
+        if !m.meta.screenshot.is_empty() {
+            view = view.child(self.market_media(m, p, cx));
         }
         if !m.meta.changelog.is_empty()
             && cat.is_none_or(|c| c.versions(id).all(|v| &v.manifest != m))
@@ -159,37 +160,10 @@ impl Workspace {
                     .child(text(&m.meta.changelog, 12., p.sub)),
             );
         }
-        if let Some(it) = item {
-            if let Some(prev) = &it.previous {
-                view = view.child(self.market_previous(it, prev, p, cx));
-            }
-            if !it.log.is_empty() || it.startup_ms.is_some() {
-                view = view.child(
-                    card(p)
-                        .p(px(14.))
-                        .gap(px(6.))
-                        .child(
-                            row()
-                                .flex_wrap()
-                                .gap(px(8.))
-                                .child(
-                                    text(self.t("运行记录", "Activity"), 13., p.text)
-                                        .font_weight(FontWeight::MEDIUM),
-                                )
-                                .when_some(it.startup_ms, |d, ms| {
-                                    d.child(
-                                        p.badge(format!("{} {ms} ms", self.t("启动", "Startup"))),
-                                    )
-                                }),
-                        )
-                        .children(
-                            it.log
-                                .iter()
-                                .rev()
-                                .map(|s| text(s.display(self.lang()), 12., p.sub)),
-                        ),
-                );
-            }
+        if let Some(it) = item
+            && let Some(prev) = &it.previous
+        {
+            view = view.child(self.market_previous(it, prev, p, cx));
         }
         if let Some(cat) = cat
             && latest.is_some()

@@ -110,6 +110,7 @@ impl Workspace {
         &self,
         model: &Popup,
         board: &Board,
+        confirmation: Option<&Popup>,
         p: Theme,
         size: Size<Pixels>,
         cx: &Context<Self>,
@@ -140,9 +141,13 @@ impl Workspace {
                     .min_w_0()
                     .gap(px(2.))
                     .child(
-                        text(&model.title, 16., p.text)
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .truncate(),
+                        text(
+                            model.progress.as_deref().unwrap_or(&model.title),
+                            16.,
+                            p.text,
+                        )
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .truncate(),
                     )
                     .when_some(
                         model.panel.as_ref().filter(|info| !info.body.is_empty()),
@@ -184,6 +189,9 @@ impl Workspace {
             .min_h_0()
             .max_h((size.height - px(129.)).max(px(54.)).min(px(720.)))
             .track_scroll(&model.scroll)
+            .when(model.live.busy || model.progress.is_some(), |d| {
+                d.opacity(0.68)
+            })
             .overflow_y_scroll()
             .child(
                 content
@@ -209,12 +217,14 @@ impl Workspace {
             .child(header)
             .child(scroll)
             .child(scroll_hint(&model.scroll, p))
-            .on_mouse_down_out(cx.listener(|ui, _, _, cx| {
-                ui.preedit.clear();
-                ui.plugins.popup = None;
-                cx.stop_propagation();
-                cx.notify();
-            }));
+            .when(confirmation.is_none(), |dialog| {
+                dialog.on_mouse_down_out(cx.listener(|ui, _, _, cx| {
+                    ui.preedit.clear();
+                    ui.plugins.popup = None;
+                    cx.stop_propagation();
+                    cx.notify();
+                }))
+            });
         deferred(
             div()
                 .absolute()
@@ -224,10 +234,78 @@ impl Workspace {
                 .items_center()
                 .justify_center()
                 .bg(rgba(0x00000060))
-                .child(dialog),
+                .child(dialog)
+                .when_some(confirmation, |d, prompt| {
+                    d.child(self.inline_confirmation(prompt, p, size, cx))
+                }),
         )
         .with_priority(4)
         .into_any_element()
+    }
+
+    // Consent is a short modal over the same surface, never a replacement menu.
+    fn inline_confirmation(
+        &self,
+        prompt: &Popup,
+        p: Theme,
+        size: Size<Pixels>,
+        cx: &Context<Self>,
+    ) -> Div {
+        let buttons = row().flex_none().justify_end().gap(px(10.)).children(
+            prompt.rows.iter().enumerate().map(|(index, action)| {
+                let cancel = matches!(action.pick, Pick::Cancel);
+                let label = if cancel {
+                    self.t("取消", "Cancel")
+                } else {
+                    &action.label
+                };
+                p.button(("inline-confirm", index), "")
+                    .px(px(15.))
+                    .h(px(32.))
+                    .rounded(px(7.))
+                    .when(!cancel, |d| d.bg(rgb(p.active)))
+                    .when(prompt.cursor == index, |d| d.border_color(rgb(p.accent)))
+                    .child(text(label, 13., if cancel { p.text } else { p.accent }))
+                    .on_click(cx.listener(move |ui, _, _, cx| {
+                        cx.stop_propagation();
+                        ui.pick_plugin_row(index, cx);
+                    }))
+            }),
+        );
+        let modal = p
+            .floating_menu("inline-consent")
+            .w((size.width - px(48.)).min(px(510.)))
+            .rounded(px(14.))
+            .p(px(18.))
+            .gap(px(14.))
+            .child(text(&prompt.title, 16., p.text).font_weight(gpui::FontWeight::SEMIBOLD))
+            .child(
+                div()
+                    .id("inline-consent-detail")
+                    .track_scroll(&prompt.scroll)
+                    .max_h((size.height - px(195.)).min(px(340.)).max(px(60.)))
+                    .overflow_y_scroll()
+                    .child(
+                        text(&prompt.subtitle, 13., p.text)
+                            .line_height(px(21.))
+                            .whitespace_normal(),
+                    ),
+            )
+            .child(scroll_hint(&prompt.scroll, p))
+            .child(buttons)
+            .on_mouse_down_out(cx.listener(|ui, _, _, cx| {
+                cx.stop_propagation();
+                ui.pick_plugin_row(0, cx);
+            }));
+        div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgba(0x00000080))
+            .child(modal)
     }
 
     fn dashboard_section(

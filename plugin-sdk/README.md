@@ -120,7 +120,9 @@ python -B plugin-sdk/plugin.py pack demo-console --output local-test
 {"live":{"controls":[{"type":"section","label":"连接"},{"type":"toggle","id":"enable","label":"开启","on":false},{"type":"choice","id":"net","label":"网卡","selected":"wifi","options":[{"value":"wifi","label":"Wi-Fi"}]},{"type":"input","id":"url","label":"地址","placeholder":"https://"}],"poll":"status","expiresAt":1800000000000}}
 ```
 
-- 声明 `ui.panel.dashboard.v1`（依赖 live）可加 `dashboard: {"sections":[{"side":"left","title":"内核","body":"在线","items":["refresh"],"qr":false}]}`。1–12 张卡片，左右列 left/right，窄窗转为单列。所有按钮及控件（合计 ≤48，不用 section 控件）须恰好引用一次；禁止引用轮询；有二维码则仅一张卡片声明 qr。布局不授权操作。
+- 声明 `ui.panel.dashboard.v1`（依赖 live）可加 `dashboard: {"sections":[{"side":"left","title":"内核","body":"在线","items":["refresh"],"qr":false}]}`。1–12 张卡片，左右列 left/right，窄窗转为单列。所有按钮及控件（合计 ≤56，不用 section 控件）须恰好引用一次；禁止引用轮询；有二维码则仅一张卡片声明 qr。布局不授权操作。
+- `ui.panel.inline.v1` 和 `ui.panel.dashboard.v1` 都要放入 `requires` 才能启用原地交互。此时所有 panel 响应须包含完整仪表盘，包括错误和进度，不返回二级菜单。`live.busy: true` 必须配合 `poll`，此时只授予只读轮询，不接受按钮或输入。未声明 inline 的旧插件不要发送 `busy`。
+- 同时使用 inline、项目交换和受管组件时，`workspace.sync` / `workspace.all` 的确认范围包括本机 Core 登记、绑定和授权设备访问。宿主展示实际目录，提交时再次检查快照；插件仅处理此次授权的目录，跳过冲突，不再分步请求相同授权。
 - 普通面板最多 8 个控件，与按钮合计不超过 16。控件、按钮、轮询共用唯一 ID；选项 1–24 个，值使用同一 ID 格式且不可重复，selected 必须在其中。选项回传其 value；输入框由用户编辑并确认后才发送单行 text，开关不带文本，插件根据原状态处理。敏感变更请另行展示影响并请求确认。
 - `expiresAt` 为 Unix 毫秒，过期隐藏二维码；服务端仍须检查有效期。`poll` 约每两秒发一次无文本回调，编辑或展开选项时暂停，面板关闭即停止。轮询仅可查询状态，不能申请授权或执行变更。每次回调消耗一次授权，需继续刷新时在返回的面板重新声明。
 

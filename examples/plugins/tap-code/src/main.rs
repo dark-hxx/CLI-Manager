@@ -16,6 +16,7 @@ use core::{Client, address};
 use serde_json::json;
 use std::io;
 
+#[derive(Clone)]
 struct View(Panel, sdk::Live);
 
 impl View {
@@ -133,6 +134,7 @@ struct App {
     maintenance: Option<String>,
     importing: Option<imports::Pending>,
     history_tab: bool,
+    last_board: Option<View>,
     device_page: usize,
     network: lan::Network,
     sync: sync::Sync,
@@ -150,7 +152,8 @@ struct App {
 impl App {
     fn handle(&mut self, id: &str, text: Option<String>) -> Result<View> {
         if self.sync.busy() {
-            return self.sync.progress(self.english);
+            let progress = self.sync.progress(self.english)?;
+            return self.sync_feedback(progress);
         }
         if id == "logout" {
             Client::forget()?;
@@ -223,7 +226,7 @@ impl App {
             "component.stop" | "component.restart" | "component.listen"
         ) {
             let (core, change) = if id == "component.listen" {
-                let (core, ip) = self
+                let (core, ip, _) = self
                     .network
                     .review
                     .take()
@@ -261,10 +264,23 @@ impl App {
                 .set_mapping(self.project, std::mem::take(&mut self.sync.shared))?;
             return self.dashboard(&c, None);
         }
-        if id.starts_with("workspace.") || id == "sync.apply" {
-            return self
-                .sync
-                .handle(&mut c, id, self.project, &mut self.choices, self.english);
+        if matches!(id, "workspace.sync" | "workspace.all") {
+            let progress =
+                self.sync
+                    .start(&c, self.project, id == "workspace.all", self.english)?;
+            return self.sync_feedback(progress);
+        }
+        if id == "workspace.resume" {
+            let [project] = self.sync.shared.as_slice() else {
+                anyhow::bail!("请重新核对项目 / Check project")
+            };
+            ensure!(
+                Some(project.id) == self.project,
+                "项目已切换 / Project changed"
+            );
+            c.info()?;
+            let result = self.choices.resume(&mut c, project)?;
+            return self.notice(&format!("{} · {}", result.0.title, result.0.body));
         }
         if matches!(id, "phone" | "mobile") || id.starts_with("lan.") || id.starts_with("device.") {
             if id == "device.list" || id.starts_with("device.page.") {
@@ -280,8 +296,8 @@ impl App {
             if id.starts_with("device.revoke.") {
                 return self.notice(self.t("已撤销该设备的访问权限。", "Device access revoked."));
             }
-            if self.network.review.is_some() {
-                return Ok(next);
+            if id.starts_with("lan.") && self.network.review.is_some() {
+                return self.dashboard(&c, None);
             }
             let pairing = if next.1.controls.is_empty() {
                 Some(next)
@@ -293,77 +309,8 @@ impl App {
         match id {
             "home" => match c.info() {
                 Ok(info) => self.online(&c, info, None),
-                Err(err) => {
-                    self.base = Some(c.base.clone());
-                    Ok(View::new(
-                        self.t("无法连接 Tap Code", "Cannot connect to Tap Code"),
-                        format!(
-                            "{}\n{}\n已保留项目绑定。请检查内核是否运行，授权过期可重新连接。",
-                            c.base,
-                            clean(&err.to_string(), 180)
-                        ),
-                    )
-                    .action("home", self.t("重试连接", "Retry"))
-                    .action(
-                        "detect",
-                        self.t("重新检测本机内核", "Check local Core again"),
-                    )
-                    .action(
-                        "manual",
-                        self.t("使用设备令牌重新连接", "Reconnect with a device token"),
-                    )
-                    .confirm(
-                        "logout",
-                        self.t(
-                            "清除本机连接和项目绑定",
-                            "Forget this connection and all project bindings",
-                        ),
-                    ))
-                }
+                Err(err) => Ok(self.connection_problem(&c, err)),
             },
-            "project" => Ok(self.project_settings(&c)),
-            "status" => {
-                let info = c.info()?;
-                Ok(View::new(
-                    self.t("连接详情", "Connection details"),
-                    format!(
-                        "{}\nCore  {}\n{}",
-                        c.base,
-                        self.core_version(&info, self.detected.as_ref().is_some_and(|v| v.base==c.base)),
-                        self.t(
-                            "退出桌面不会停止内核。清除本机连接不会撤销设备或结束会话。",
-                            "Closing the desktop does not stop Core. Forgetting this connection will not revoke devices or end sessions.",
-                        ),
-                    ),
-                )
-                .action("impact", self.t("检查重启影响", "Check restart impact"))
-                .confirm(
-                    "logout",
-                    self.t(
-                        "清除本机连接和项目绑定",
-                        "Forget this connection and all project bindings",
-                    ),
-                ))
-            }
-            "impact" => {
-                let sessions = c.get("/sessions")?;
-                let mut live = 0;
-                let mut risk = 0;
-                for session in sessions.as_array().context("内核未返回会话列表")? {
-                    if session["status"] == "running" {
-                        live += 1;
-                        if session["restartEnds"] == true {
-                            risk += 1
-                        }
-                    }
-                }
-                Ok(View::new(
-                    "外部 Core · 重启影响",
-                    format!(
-                        "全内核运行中：{live}\n内核明确标记重启即结束：{risk}\n其余会话未标记风险，不代表一定能恢复。更改监听设置可能重启内核。"
-                    ),
-                ))
-            }
             "add" => {
                 let path = text.context("请复制目标目录")?;
                 let name = path
@@ -373,12 +320,22 @@ impl App {
                     .unwrap_or("");
                 ensure!(!name.is_empty(), "请输入完整目录");
                 c.post("/projects", json!({"path":path,"name":name}))?;
-                self.choices
-                    .show(&mut c, self.project.context("请选择项目")?, "projects")
+                self.notice(self.t(
+                    "目录已添加，请在项目下拉框选择绑定。",
+                    "Directory added. Select it in the project dropdown.",
+                ))
             }
-            _ => self
-                .choices
-                .show(&mut c, self.project.context("请先选择本地项目")?, id),
+            _ => {
+                let local = self
+                    .project
+                    .context("请选择本地项目 / Select a local project")?;
+                let message = self.choices.act(&mut c, local, id, text.as_deref())?;
+                if let Some(message) = message {
+                    self.notice(&message)
+                } else {
+                    self.dashboard(&c, None)
+                }
+            }
         }
     }
 
@@ -393,41 +350,33 @@ impl App {
     }
 
     fn render(&mut self, id: &str, result: Result<View>) -> Reply {
-        let mut view = match result {
-            Ok(v) => v,
-            Err(err) => {
-                let mut v = View::new(
-                    self.t("Tap Code · 操作未完成", "Tap Code · Action failed"),
-                    clean(&err.to_string(), 300),
-                );
-                if id == "home" {
-                    v = v.confirm("logout", "清除本机连接与项目绑定")
-                }
-                v
+        let mut view = result.unwrap_or_else(|err| {
+            let message = clean(&err.to_string(), 290);
+            if id != "home"
+                && !matches!(id, "base" | "token" | "authorize")
+                && let Ok(board) = self.notice(&message)
+            {
+                return board;
             }
-        };
-        if view.1.dashboard.is_none()
-            && matches!(
-                id,
-                "home" | "detect" | "logout" | "status" | "component.done" | "authorize" | "token"
-            )
-            && !self.sync.busy()
-        {
+            let mut v = match id {
+                "base" | "token" => self.manual(),
+                "authorize" => self.detect(),
+                _ => View::new(self.t("无法读取连接", "Connection unavailable"), "")
+                    .action("home", self.t("重试", "Retry"))
+                    .confirm(
+                        "logout",
+                        self.t("清除本机连接与项目绑定", "Forget connection and bindings"),
+                    ),
+            };
+            v.0.body = format!("{message}\n{}", clean(&v.0.body, 480));
+            v
+        });
+        if view.1.dashboard.is_none() {
             self.management(&mut view);
-            if id != "status" {
-                view = self.disconnected_board(view);
-            }
+            view = self.disconnected_board(view);
         }
-        if id != "home"
-            && view.1.dashboard.is_none()
-            && !self.sync.busy()
-            && !view
-                .0
-                .actions
-                .iter()
-                .any(|a| matches!(a.id.as_str(), "home" | "status" | "detect"))
-        {
-            view = view.action("home", self.t("返回首页", "Back to home"))
+        if !view.1.busy {
+            self.last_board = Some(view.clone());
         }
         self.offered = view
             .0
@@ -448,15 +397,11 @@ impl App {
         if let Some(id) = &view.1.poll {
             self.offered.push((id.clone(), false));
         }
-        if view.1.dashboard.is_none()
-            && view.1.controls.is_empty()
-            && view.1.poll.is_none()
-            && view.1.expires_at.is_none()
-        {
-            Reply::Panel(view.0)
-        } else {
-            Reply::LivePanel(view.0, view.1)
+        if view.1.busy {
+            self.offered
+                .retain(|(id, _)| Some(id) == view.1.poll.as_ref());
         }
+        Reply::LivePanel(view.0, view.1)
     }
 
     fn open(&mut self, binding: Option<u64>) -> io::Result<Reply> {
@@ -464,7 +409,8 @@ impl App {
         self.history_tab = false;
         self.device_page = 0;
         self.choices = Default::default();
-        self.sync.pending.clear();
+        self.last_board = None;
+        self.network.review = None;
         Ok(self.reply("home", None))
     }
 }

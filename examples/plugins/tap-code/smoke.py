@@ -210,10 +210,13 @@ class Bridge:
         result = self.rpc("panelAction", action=action, binding=1, **fields)
         check(isinstance(result, dict) and result.get("service") == "panel", "panel " + action)
         board = result.get("live", {}).get("dashboard")
+        check(board and result["title"]=="Tap Code", "unexpected submenu after " + action)
         if board:
             sections = board["sections"]
             items = [item for section in sections for item in section["items"]]
             expected = [a["id"] for a in result["actions"] + result["live"]["controls"]]
+            check(not set(items).intersection({"status","impact","project","projects","sync.apply","sessions","history"}), "legacy navigation")
+            check(len(items) <= 56, "dashboard capacity")
             check(len(items) == len(set(items)) and sorted(items) == sorted(expected), "complete dashboard")
             check(sum(bool(s.get("qr")) for s in sections) == bool(result.get("qr")), "one QR slot")
             check(result["live"].get("poll") not in items, "poll is not a button")
@@ -378,9 +381,9 @@ def exercise(core, plugin, job, cwd, env, relay):
         return Bridge(job, plugin, cwd, env, command)
 
     rpc = open_bridge()
-    rpc.rpc("initialize", apiVersion=1, id="fardock.tap-code", version="0.4.0")
+    rpc.rpc("initialize", apiVersion=1, id="fardock.tap-code", version="0.4.1")
     def language(locale):
-        rpc.rpc("hostContext", apiVersion=1, hostVersion="1.5.5", platform="windows",
+        rpc.rpc("hostContext", apiVersion=1, hostVersion="1.5.6", platform="windows",
                 available=[], unavailable=[], granted=[],
                 presentation=dict(locale=locale, light=False, iconStyle="modern", fontFamily="default",
                                   fontSize=13, buttonHeight=28, buttonRadius=8, buttonGap=6, colors={}))
@@ -403,33 +406,31 @@ def exercise(core, plugin, job, cwd, env, relay):
     rpc.panel("base", text=f"http://127.0.0.1:{relay.server_address[1]}")
     bad = rpc.panel("token", text="invalid-device-token")
     check(not (cwd / "connection.dpapi").exists() and "invalid-device-token" not in str(bad), "invalid login")
-    rpc.panel("home")
+    check("令牌" in str(bad), "bad token feedback")
     rpc.panel("token", text=core.token)
     protected = (cwd / "connection.dpapi").read_bytes()
     check(protected and core.token.encode() not in protected, "protected token")
-    rpc.panel("projects")
-    rpc.panel("project.0")
+    selected = rpc.panel("bind.project",text="p.0")
+    check(any(a["id"]=="bind.apply" and a["confirm"] for a in selected["actions"]), "explicit binding")
+    rpc.panel("bind.apply")
     for agent in ("codex", "claude"):
         rpc.panel("home")
-        rpc.panel("project")
         profiles = rpc.panel("workspace.route", exchange=[dict(id=1)])
         check(any(a["id"]=="route."+agent for a in profiles["live"]["controls"]), "profile dropdown")
         check(not any(a["id"].startswith("workspace.import.") for a in profiles["actions"]), "no import into relay")
         rpc.panel("route."+agent, text="auto")
     rpc.panel("home")
-    rpc.panel("sessions")
-    history = rpc.panel("history")
-    check("History" in history["title"] or "历史" in history["title"], "project history")
-    rpc.panel("home")
+    history = rpc.panel("board.history")
+    check(any("历史" in section["title"] for section in history["live"]["dashboard"]["sections"]), "inline project history")
+    rpc.panel("board.active")
     unrelated = Bridge(job, plugin, cwd, env, "shell", binding=2)
     unrelated.wait_for((b"C", b"\0"), "unbound project must be read-only")
     check(unrelated.proc.wait(5) == 0 and core.api("sessions") == [], "cross-project isolation")
     shell = open_bridge("shell")
     shell.ready()
     path, restart = core.current()
-    rpc.panel("status")
-    impact = rpc.panel("impact")
-    check(f"重启即结束：{int(bool(restart))}" in impact["body"], "restart impact")
+    impact = rpc.panel("home")
+    check(f"重启即结束：{int(bool(restart))}" in impact["live"]["dashboard"]["sections"][0]["body"], "restart impact")
     rpc.panel("home")
     pids = job.pids("cmd.exe")
     check(len(pids) == 1, "one cmd process")
@@ -449,7 +450,7 @@ def exercise(core, plugin, job, cwd, env, relay):
     check(re.search(rb"\b39\b\D+\b137\b", grid), "mode con grid")
     shell.finish(b"D")
     check(core.current()[0] == path and job.pids("cmd.exe") == pids, "detach without restart")
-    rpc.panel("sessions")
+    rpc.panel("home")
     rpc.panel("session.0")
     # With no current owner even an explicit T from a viewer must only detach.
     observer = open_bridge("attach")
@@ -499,12 +500,12 @@ def exercise(core, plugin, job, cwd, env, relay):
         dict(id=5, name="Missing", path=str(other / "does_not_exist")),
     ]
     for added in (1, 0):
-        review = rpc.panel("workspace.all", exchange=shared)
-        check(any(a["id"] == "sync.apply" and a["confirm"] for a in review["actions"]), "confirm sync")
-        result = rpc.panel("sync.apply")
+        current = rpc.panel("home")
+        check(any(a["id"]=="workspace.all" and a["confirm"] for a in current["actions"]), "one host confirmation")
+        result = rpc.panel("workspace.all", exchange=shared)
         until = time.monotonic() + 10
         while result.get("live", {}).get("poll"):
-            check(time.monotonic() < until, "sync timed out")
+            check(result["live"]["busy"] and time.monotonic() < until, "sync timed out")
             time.sleep(.1)
             result = rpc.panel("sync.progress")
         check(f"绑定 3 · 新增目录 {added} · 跳过 1" in result["body"], "sync summary")
@@ -519,7 +520,6 @@ def exercise(core, plugin, job, cwd, env, relay):
     print("Project sync, same-directory isolation and provider change OK")
     exercise_resume(core, rpc, cwd.parent, path)
     rpc.panel("home")
-    rpc.panel("status")
     rpc.panel("logout")
     check(not (cwd / "connection.dpapi").exists(), "local logout")
     rpc.rpc("shutdown")

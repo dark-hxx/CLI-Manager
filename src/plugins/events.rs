@@ -165,8 +165,6 @@ mod tests {
             status: Status::Running(1),
             values: Default::default(),
             previous: None,
-            startup_ms: None,
-            log: vec![],
             usage: None,
         });
         panel.events.sync(&panel.items);

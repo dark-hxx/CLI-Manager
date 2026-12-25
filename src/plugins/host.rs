@@ -39,8 +39,6 @@ pub(super) struct Host {
     registry: Registry,
     running: HashMap<String, Process>,
     failures: HashMap<String, String>,
-    logs: HashMap<String, Vec<super::LogEntry>>,
-    startup: HashMap<String, u64>,
     sampler: Option<sysinfo::System>,
     usage: HashMap<String, (u64, Option<f32>)>,
 }
@@ -58,8 +56,6 @@ impl Host {
             store,
             running: HashMap::new(),
             failures: HashMap::new(),
-            logs: HashMap::new(),
-            startup: HashMap::new(),
             sampler: None,
             usage: HashMap::new(),
         })
@@ -99,28 +95,6 @@ impl Host {
             true
         });
         Ok(catalog)
-    }
-
-    fn note(&mut self, id: &str, zh: &'static str, en: &'static str, pid: Option<u32>) {
-        let log = self.logs.entry(id.to_string()).or_default();
-        if log.len() >= 8 {
-            log.remove(0);
-        }
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        log.push(super::LogEntry {
-            zh,
-            en,
-            pid,
-            time: format!(
-                "{:02}:{:02}:{:02} UTC",
-                now / 3600 % 24,
-                now / 60 % 60,
-                now % 60
-            ),
-        });
     }
 
     pub fn sample(&mut self, visible: bool) -> bool {
@@ -191,8 +165,6 @@ impl Host {
                     enabled: record.enabled,
                     values: record.settings(),
                     previous: record.previous.clone(),
-                    startup_ms: self.startup.get(id).copied(),
-                    log: self.logs.get(id).cloned().unwrap_or_default(),
                     usage: self
                         .usage
                         .get(id)
@@ -270,7 +242,7 @@ impl Host {
     }
 
     pub fn poll(&mut self) -> bool {
-        let mut exited = Vec::new();
+        let before = self.running.len();
         self.running.retain(|id, process| {
             if !process.exited() {
                 return true;
@@ -279,15 +251,14 @@ impl Host {
                 id.clone(),
                 "插件意外退出或 IPC 断开 / Unexpected exit or IPC disconnect".into(),
             );
-            exited.push(id.clone());
             false
         });
-        for id in &exited {
-            self.note(id, "意外退出", "Unexpected exit", None);
+        let exited = self.running.len() != before;
+        if exited {
             self.sampler = None; // Release cached process handles, also when the last plugin exits.
             self.usage.clear();
         }
-        !exited.is_empty()
+        exited
     }
     fn stop(&mut self, id: &str) -> Result<()> {
         if let Some(mut process) = self.running.remove(id) {
@@ -295,7 +266,6 @@ impl Host {
             self.sampler = None; // Release cached process handles, also when the last plugin exits.
             self.usage.clear();
             stopped?;
-            self.note(id, "停止", "Stopped", None);
         }
         self.failures.remove(id);
         Ok(())
@@ -326,15 +296,11 @@ impl Host {
         );
         let storage = self.store.storage(id)?;
         let executable = self.store.checked(m, record.origin)?;
-        let started = std::time::Instant::now();
         let mut process = Process::start(&executable, &storage, id, &m.version)?;
         if m.requests(super::capabilities::CONTEXT) {
             process
                 .sync_context(&m.context(record.activity_granted(), self.presentation.as_ref())?)?;
         }
-        self.startup
-            .insert(id.to_owned(), started.elapsed().as_millis() as u64);
-        self.note(id, "启动", "Started", Some(process.pid()));
         self.running.insert(id.to_owned(), process);
         self.failures.remove(id);
         Ok(())
@@ -489,7 +455,6 @@ impl Host {
                             )
                         }),
                     )?;
-                self.note(id, "打开插件终端", "Opened plugin terminal", None);
                 return Ok(super::services::Effect::Terminal(stream));
             }
             Operation::Native => {
@@ -545,16 +510,28 @@ impl Host {
                             || matches!(effect, Effect::Panel(_) | Effect::Message(_)),
                         "无效面板响应 / Invalid panel response"
                     );
-                    ensure!(!matches!(&effect,Effect::Panel(spec) if spec.live.as_ref().is_some_and(|v|v.dashboard.is_some()))||record.manifest.requests(super::capabilities::DASHBOARD),"Dashboard not declared");
+                    if let Effect::Panel(spec) = &effect {
+                        let dashboard = spec.live.as_ref().is_some_and(|v| v.dashboard.is_some());
+                        let inline = record.manifest.requests(super::capabilities::INLINE);
+                        ensure!(
+                            !dashboard || record.manifest.requests(super::capabilities::DASHBOARD),
+                            "Dashboard not declared"
+                        );
+                        ensure!(
+                            !inline || dashboard,
+                            "Inline panels cannot switch to a nested menu"
+                        );
+                        ensure!(
+                            inline || !spec.live.as_ref().is_some_and(|v| v.busy),
+                            "Inline progress not declared"
+                        );
+                    }
                     Ok(effect)
                 }) {
                     Ok(super::services::Effect::Message(text)) => text,
                     Ok(service) => {
                         if let Effect::Panel(ref spec) = service {
                             process.show_panel(project, spec);
-                        }
-                        if !polling {
-                            self.note(id, "服务请求", "Service request", None);
                         }
                         return Ok(service);
                     }
@@ -568,7 +545,6 @@ impl Host {
                 }
             }
         };
-        self.note(id, "命令完成", "Command completed", None);
         Ok(super::services::Effect::Message(format!("[{name}] {text}")))
     }
 
@@ -622,8 +598,6 @@ impl Host {
                     "更新前请停止插件 / Stop before updating"
                 );
                 self.store.install(&mut self.registry, candidate)?;
-                self.startup.remove(&id);
-                self.note(&id, "安装", "Installed", None);
                 self.failures.remove(&id);
             }
             Action::Rollback(id) => {
@@ -635,9 +609,7 @@ impl Host {
                     self.policy.allow(previous)?;
                 }
                 self.store.rollback(&mut self.registry, &id)?;
-                self.startup.remove(&id);
                 self.failures.remove(&id);
-                self.note(&id, "已回退", "Rolled back", None);
             }
             Action::Restart(id) => {
                 ensure!(self.running.contains_key(&id), "插件未运行 / Not running");
@@ -691,14 +663,11 @@ impl Host {
             }
             Action::Uninstall(id) => {
                 self.stop(&id)?;
-                self.logs.remove(&id);
-                self.startup.remove(&id);
                 self.store.uninstall(&mut self.registry, &id)?;
             }
             Action::Start(id) => {
                 if let Err(error) = self.start(&id) {
                     if !self.running.contains_key(&id) && self.registry.find(&id).is_ok() {
-                        self.note(&id, "启动失败", "Start failed", None);
                         self.failures.insert(id, format!("{error:#}"));
                     }
                     return Err(error);
@@ -711,14 +680,12 @@ impl Host {
                     .get_mut(&id)
                     .context("插件未运行 / Not running")?;
                 if let Err(error) = process.ping() {
-                    self.note(&id, "IPC 检测失败", "IPC failed", None);
                     self.running.remove(&id);
                     self.sampler = None;
                     self.usage.clear();
                     self.failures.insert(id, format!("{error:#}"));
                     return Err(error);
                 }
-                self.note(&id, "IPC 检测通过", "IPC passed", None);
             }
         }
         Ok(())

@@ -8,6 +8,7 @@ use clim_plugin_sdk::terminal::Launch;
 use serde_json::{Value, json};
 mod continuation;
 mod overview;
+mod sessions;
 
 fn text(v: &Value) -> &str {
     v.as_str().unwrap_or("—")
@@ -126,11 +127,19 @@ pub fn start(client: &Client, binding: u64, launch: Launch) -> Result<()> {
 #[derive(Default)]
 pub struct Choices {
     pub(super) english: bool,
-    items: Vec<Value>,
-    approval: Option<(String, Value)>,
-    kind: String,
     pub(super) mapping: Option<clim_plugin_sdk::ProjectRef>,
+    project_page: usize,
+    projects: Vec<overview::Project>,
+    pending: Option<overview::Project>,
+    displayed_project: Option<String>,
+    profile_pages: [usize; 2],
+    profile_options: [Vec<String>; 2],
+    history_tab: bool,
+    session_page: usize,
+    items: Vec<Value>,
+    selected: Option<String>,
     history: Option<Value>,
+    approval: Option<(String, Value)>,
 }
 
 impl Choices {
@@ -138,329 +147,45 @@ impl Choices {
         if self.english { en } else { zh }
     }
 
-    fn page(&self, page: usize) -> Result<View> {
-        let kind = self.kind.as_str();
-        let (title, help) = match kind {
-            "project" => (
-                "Core 项目",
-                "选中的远程项目将绑定到当前本地项目。不会上传本地文件。",
-            ),
-            "session" => (
-                "Core 会话",
-                "选中运行中的会话后，从插件终端连接或接管；不会重启 CLI。",
-            ),
-            "history" => ("Core · 原生历史", "仅选定项目，历史不是运行中的终端。"),
-            _ => (
-                "Core · Profile",
-                "Core 按所选 Profile 启动，不复制 FarDock 密钥。",
-            ),
-        };
-        let mut v = View::new(
-            title,
-            format!("{help}\n{} 项 · 第 {} 页", self.items.len(), page + 1),
-        );
-        if kind == "session" {
-            v = v.action("history", self.t("查看原生历史", "Session history"))
-        }
-        if matches!(kind, "codex" | "claude") {
-            v = v.action("default", self.t("跟随 Core 默认", "Use Core default"))
-        }
-        for (i, item) in self.items.iter().enumerate().skip(page * 9).take(9) {
-            let label = match kind {
-                "project" => format!(
-                    "{} · {}",
-                    clean(text(&item["name"]), 36),
-                    text(&item["path"])
-                ),
-                "session" => format!(
-                    "{} · {} · {} · {}",
-                    text(&item["status"]),
-                    text(&item["agent"]),
-                    clean(text(&item["title"]), 43),
-                    text(&item["id"])
-                ),
-                "history" => format!(
-                    "{} · {}",
-                    text(&item["agent"]),
-                    item["title"]
-                        .as_str()
-                        .unwrap_or_else(|| text(&item["prompt"]))
-                ),
-                _ => format!(
-                    "{} · {} · {}",
-                    kind,
-                    clean(text(&item["name"]), 52),
-                    text(&item["id"])
-                ),
-            };
-            let id = format!("{kind}.{i}");
-            let label = clean(&label, 120);
-            v = if kind == "project" {
-                v.confirm(id, label)
-            } else {
-                v.action(id, label)
-            };
-        }
+    fn paging(&self, mut v: View, id: &str, label: &str, page: usize, pages: usize) -> View {
+        let button = |n: usize| format!("{id}.{n}");
         if page > 0 {
-            v = v.action(format!("page.{}", page - 1), self.t("上一页", "Previous"))
+            v = v.action(button(page - 1), format!("‹ {label} {}/{}", page, pages));
         }
-        if (page + 1) * 9 < self.items.len() {
-            v = v.action(format!("page.{}", page + 1), self.t("下一页", "Next"))
+        if page + 1 < pages {
+            v = v.action(
+                button(page + 1),
+                format!("{label} {}/{} ›", page + 2, pages),
+            );
         }
-        Ok(v)
+        v
     }
 
-    fn display(&mut self, kind: &str, items: Vec<Value>) -> Result<View> {
-        self.kind = kind.to_owned();
-        self.items = items;
-        self.page(0)
-    }
-
-    pub fn show(&mut self, c: &mut Client, local: u64, action: &str) -> Result<View> {
-        if action == "projects" {
-            return self.display("project", list(&c.get("/projects")?)?.to_vec());
+    pub(crate) fn act(
+        &mut self,
+        c: &mut Client,
+        local: u64,
+        action: &str,
+        value: Option<&str>,
+    ) -> Result<Option<String>> {
+        ensure!(
+            c.bindings.get(&local).map(|b| &b.project) == self.displayed_project.as_ref(),
+            "绑定已变更，请刷新 / Binding changed; refresh first"
+        );
+        if action == "unbind" || action.starts_with("bind.") {
+            return self.bind(c, local, action, value);
         }
-        if let Some(n) = action.strip_prefix("page.") {
-            return self.page(n.parse()?);
+        if let Some(rest) = action.strip_prefix("profiles.") {
+            let (tool, n) = rest.split_once('.').context("Invalid page")?;
+            let slot = match tool {
+                "codex" => 0,
+                "claude" => 1,
+                _ => bail!("Unknown CLI"),
+            };
+            self.profile_pages[slot] = n.parse()?;
+            return Ok(None);
         }
-        if action == "unbind" {
-            c.bindings.remove(&local);
-            c.save()?;
-            return Ok(View::new("已解除绑定", "不会终止或删除 Core 上的会话。"));
-        }
-        if let Some(n) = action.strip_prefix("linked.") {
-            ensure!(self.kind == "history", "请重新选择历史记录");
-            let history = self.items.get(n.parse::<usize>()?).context("选择已过期")?;
-            let sid = key(&history["tapSessionId"])?;
-            let s = c.get(&format!("/sessions/{sid}"))?;
-            let b = c.bindings.get_mut(&local).context("请重新绑定")?;
-            b.session = Some(linked_session(history, &s, &b.project)?);
-            c.save()?;
-            return Ok(View::new(
-                "已选中运行中的会话",
-                format!("{sid}\n通过插件终端只读查看或接管。"),
-            )
-            .action("review", self.t("检查待审批", "Check approval")));
-        }
-        if let Some((kind, index)) = action.split_once('.') {
-            ensure!(kind == self.kind, "选择已过期");
-            let item = self
-                .items
-                .get(index.parse::<usize>()?)
-                .context("请重新选择")?;
-            if kind == "project" {
-                let id = key(&item["id"])?;
-                let name = clean(text(&item["name"]), 68);
-                if !c.bindings.get(&local).is_some_and(|b| b.project == id) {
-                    c.bindings.insert(
-                        local,
-                        Binding {
-                            project: id.to_owned(),
-                            name: name.clone(),
-                            ..Default::default()
-                        },
-                    );
-                    c.save()?;
-                }
-                return Ok(View::new(
-                    "项目已绑定",
-                    format!(
-                        "{}\n右键新建终端 → 插件终端，选择 Shell / Codex / Claude。",
-                        name
-                    ),
-                )
-                .action("sessions", self.t("选择已有会话", "Select a session")));
-            }
-            let b = c.bindings.get_mut(&local).context("请重新绑定")?;
-            match kind {
-                "session" => {
-                    let id = checked(item, &b.project, None)?;
-                    let running = item["status"] == "running";
-                    let mut view = View::new(
-                        "Core · 会话详情",
-                        format!(
-                            "{} · {}\n{} · {}\n{}\n{}",
-                            clean(text(&item["agent"]), 32),
-                            clean(text(&item["status"]), 32),
-                            id,
-                            clean(text(&item["profile"]), 64),
-                            if item["restartEnds"] == true {
-                                "内核重启将结束此会话"
-                            } else {
-                                ""
-                            },
-                            if running {
-                                "已选中。用插件终端连接或接管控制权。"
-                            } else {
-                                "已结束，不能实时连接。"
-                            }
-                        ),
-                    );
-                    b.session = running.then(|| id.to_owned());
-                    c.save()?;
-                    if running {
-                        view = view.action("review", self.t("检查待审批", "Check approval"))
-                    }
-                    return Ok(view
-                        .action("history", self.t("查看原生历史", "Session history"))
-                        .action("sessions", self.t("返回会话", "Back to sessions")));
-                }
-                "history" => {
-                    self.history = Some(item.clone());
-                    let mut view = View::new(
-                        "Core · 原生会话",
-                        format!(
-                            "{} · {}\nTap Code: {}\n{}",
-                            clean(text(&item["agent"]), 30),
-                            clean(text(&item["agentSessionId"]), 98),
-                            clean(text(&item["tapSessionId"]), 98),
-                            clean(text(&item["prompt"]), 304)
-                        ),
-                    );
-                    if key(&item["tapSessionId"]).is_ok() {
-                        view = view.action(
-                            format!("linked.{index}"),
-                            self.t("核对并选择关联会话", "Review linked session"),
-                        );
-                    }
-                    let tool = text(&item["agent"]);
-                    if matches!(tool, "codex" | "claude") && key(&item["agentSessionId"]).is_ok() {
-                        let profile = b.profiles.get(tool).map_or("Core default", String::as_str);
-                        view = view.confirm(
-                            "workspace.resume",
-                            format!(
-                                "{} · {}",
-                                self.t("继续会话", "Resume session"),
-                                clean(profile, 65)
-                            ),
-                        );
-                    }
-                    return Ok(view.action("history", self.t("返回历史", "Back to history")));
-                }
-                "codex" | "claude" => {
-                    continuation::remember_source(
-                        b,
-                        kind,
-                        self.mapping.as_ref().filter(|p| p.id == local),
-                    );
-                    b.profiles.insert(kind.into(), key(&item["id"])?.into());
-                    c.save()?;
-                    return Ok(View::new(
-                        "Profile 已绑定",
-                        format!(
-                            "{kind} · {}\n仅新建时生效。",
-                            clean(text(&item["name"]), 128)
-                        ),
-                    ));
-                }
-                _ => bail!("无效选择"),
-            }
-        }
-        let b = c.bindings.get_mut(&local).context("请先绑定项目")?;
-        let project = b.project.clone();
-        match action {
-            "sessions" => self.display(
-                "session",
-                list(&c.get("/sessions")?)?
-                    .iter()
-                    .filter(|s| s["projectId"] == project)
-                    .cloned()
-                    .collect(),
-            ),
-            "history" => {
-                let response = c.get(&format!("/history?projectId={project}"))?;
-                let mut v = self.display(
-                    "history",
-                    list(&response["items"])?
-                        .iter()
-                        .filter(|s| s["projectId"] == project)
-                        .cloned()
-                        .collect(),
-                )?;
-                if response["truncated"] == true {
-                    v.0.body.push_str(
-                        self.t("\n内核仅返回部分历史。", "\nCore returned partial history."),
-                    );
-                }
-                Ok(v)
-            }
-            "claude" | "codex" => {
-                let info = c.info()?;
-                let a = agent(&info, action)?;
-                let mut v = self.display(
-                    action,
-                    a["profiles"].as_array().cloned().unwrap_or_default(),
-                )?;
-                let selected = c.bindings[&local]
-                    .profiles
-                    .get(action)
-                    .map_or("默认", String::as_str);
-                v.0.body.push_str(&format!("\n{action} · 当前：{selected}"));
-                if let Some(p) = self.mapping.as_ref().filter(|p| p.id == local) {
-                    v.0.body.push_str(&format!(
-                        "\nFarDock: {}",
-                        continuation::provider_name(p, action)
-                    ));
-                }
-                if self.items.is_empty() {
-                    v.0.body.push_str(self.t(
-                        "\n暂无 Profile，请先在 Core 配置。",
-                        "\nNo profiles. Configure one in Core first.",
-                    ));
-                }
-                Ok(v)
-            }
-            "default" => {
-                continuation::remember_source(
-                    b,
-                    &self.kind,
-                    self.mapping.as_ref().filter(|p| p.id == local),
-                );
-                b.profiles.remove(&self.kind);
-                c.save()?;
-                Ok(View::new("已恢复默认", "仅新建时生效。"))
-            }
-            "review" | "allow" | "deny" => {
-                let sid = b.session.clone().context("请先选择会话")?;
-                let all = c.get("/sessions")?;
-                let current = list(&all)?
-                    .iter()
-                    .find(|s| {
-                        s["id"] == sid && s["projectId"] == project && s["status"] == "running"
-                    })
-                    .context("会话已变化")?;
-                let approval = &current["approval"];
-                if approval.is_null() {
-                    return Ok(
-                        View::new("没有待审批操作", "").action("review", self.t("刷新", "Refresh"))
-                    );
-                }
-                let aid = key(&approval["id"])?;
-                if action == "review" {
-                    let Some(message) = reviewable(approval) else {
-                        return Ok(View::new(
-                            "请在原终端中核对",
-                            "此请求包含交互选项、警告、复杂字段或过长内容，面板不会代按。",
-                        ));
-                    };
-                    self.approval = Some((sid, approval.clone()));
-                    return Ok(View::new("Core · 单次审批", message)
-                        .confirm("allow", self.t("仅允许一次", "Allow once"))
-                        .confirm("deny", self.t("拒绝", "Deny")));
-                }
-                ensure!(
-                    self.approval.take() == Some((sid.clone(), approval.clone())),
-                    "审批已变化，请重新核对"
-                );
-                let result = c.post(
-                    &format!("/sessions/{sid}/approvals/{aid}"),
-                    json!({"decision":action}),
-                )?;
-                ensure!(result["ok"] == true, "审批结果未确认，请刷新");
-                Ok(View::new("已提交审批", action).action("review", self.t("刷新", "Refresh")))
-            }
-            _ => bail!("未知操作"),
-        }
+        self.session_action(c, local, action)
     }
 }
 

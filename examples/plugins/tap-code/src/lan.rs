@@ -27,7 +27,7 @@ fn shared_range(ip: Ipv4Addr) -> bool {
 #[derive(Default)]
 pub struct Network {
     selected: Option<Ipv4Addr>,
-    pub(crate) review: Option<(LocalCore, Option<Ipv4Addr>)>,
+    pub(crate) review: Option<(LocalCore, Option<Ipv4Addr>, View)>,
     use_https: bool,
     english: bool,
 }
@@ -106,7 +106,7 @@ pub(crate) fn check_impact(rows: &Value) -> Result<usize> {
                     session["restartEnds"] == false
                         || (session.get("restartEnds").is_none()
                             && crate::core::key(&session["id"]).is_ok()),
-                    "为避免中止会话，未停止内核。请在「连接详情」检查重启影响。/ Operation blocked to protect active sessions."
+                    "为避免中止会话，未停止内核。请查看「内核状态」中的重启影响。/ Operation blocked to protect active sessions."
                 );
                 running += 1;
             }
@@ -141,7 +141,9 @@ impl Network {
         text: Option<String>,
     ) -> Result<View> {
         self.english = english;
-        self.review = None;
+        if id.starts_with("lan.") || id == "mobile" {
+            self.review = None;
+        }
         match id {
             "phone" | "device.pair" => self.open(c, devices),
             "mobile" => {
@@ -342,18 +344,17 @@ impl Network {
         } else {
             format!("目标：{next}\n将重启内核，{live} 个运行中会话可能暂时断开。\n{warning}")
         };
-        self.review = Some((core, target));
-        Ok(
-            View::new(self.t("确认监听变更", "Review access change"), body)
-                .confirm(
-                    "component.listen",
-                    format!(
-                        "{} {next}",
-                        self.t("重启内核并监听", "Restart Core and listen on")
-                    ),
-                )
-                .action("lan.access", self.t("取消", "Cancel")),
-        )
+        let view = View::new(self.t("确认监听变更", "Review access change"), body)
+            .confirm(
+                "component.listen",
+                format!(
+                    "{} {next}",
+                    self.t("重启内核并监听", "Restart Core and listen on")
+                ),
+            )
+            .action("lan.access", self.t("取消", "Cancel"));
+        self.review = Some((core, target, view.clone()));
+        Ok(view)
     }
 }
 

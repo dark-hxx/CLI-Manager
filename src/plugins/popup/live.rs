@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Default)]
 pub(super) struct State {
+    pub(super) busy: bool,
     pub(super) has_fields: bool,
     pub(super) editor: Option<(usize, Line)>,
     poll: Option<String>,
@@ -33,6 +34,7 @@ impl State {
 
 impl Popup {
     pub(super) fn add_controls(&mut self, live: Live) {
+        self.live.busy = live.busy;
         self.live.poll = live.poll;
         self.live.expires = live.expires_at;
         self.live.has_fields = !live.controls.is_empty();

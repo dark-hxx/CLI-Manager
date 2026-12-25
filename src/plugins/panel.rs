@@ -264,12 +264,24 @@ impl Workspace {
         if !matches!(job, Job::Apply(Action::Refresh)) && !self.provider_writable(cx) {
             return;
         }
-        // Keep a visible panel during a read-only refresh, without letting a
+        // Keep the dashboard mounted during a command or refresh, without letting a
         // late response reopen it if the user closed it during the request.
         let refreshing = matches!(job, Job::PanelAction { .. }) && self.plugins.popup.is_some();
         if refreshing {
+            let lang = self.lang();
             if let Some(popup) = &mut self.plugins.popup {
                 popup.pending = true;
+                if let Job::PanelAction { action, .. } = &job
+                    && super::exchange::notice(action, lang).is_some()
+                {
+                    popup.progress = Some(
+                        lang.t(
+                            "正在处理 · 关闭不会取消操作",
+                            "Working · Closing will not cancel",
+                        )
+                        .into(),
+                    );
+                }
             }
         } else {
             self.plugins.popup = None;
@@ -329,7 +341,7 @@ impl Workspace {
                         let Some(p) = ui.plugins.popup.as_mut().filter(|p| p.pending) else {
                             return false;
                         };
-                        p.title = format!("{name} · {} s", started.elapsed().as_secs());
+                        p.progress = Some(format!("{name} · {} s", started.elapsed().as_secs()));
                         cx.notify();
                         true
                     });

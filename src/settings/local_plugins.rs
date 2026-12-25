@@ -41,50 +41,15 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn plugin_compatibility(&self, m: &crate::plugins::Manifest, p: Theme) -> Div {
-        use crate::plugins::capabilities::{ACTIVITY, supports};
-        let mut body = col().gap(px(6.)).flex_none().min_w_0();
-        let version = match (m.meta.min_host.as_str(), m.meta.max_host.as_str()) {
-            ("", "") => String::new(),
-            (min, "") => format!(" ≥ {min}"),
-            ("", max) => format!(" ≤ {max}"),
-            (min, max) => format!(" {min} – {max}"),
-        };
-        let compatible = m.compatible();
-        let label = format!(
-            "{} {}  ·  API {}{}",
-            self.t("当前宿主", "Host"),
-            env!("CARGO_PKG_VERSION"),
-            m.api_version,
-            if version.is_empty() {
-                String::new()
-            } else {
-                format!("  ·  {}{version}", self.t("版本要求", "Requires"))
-            }
-        );
-        body = body.child(text(label, 12., p.sub));
-        if let Err(e) = compatible {
-            body = body.child(notice(p, "CircleAlert", p.red, &e.to_string()));
+    pub(crate) fn plugin_notices(&self, m: &crate::plugins::Manifest, p: Theme) -> Option<Div> {
+        use crate::plugins::capabilities::ACTIVITY;
+        let issue = m.compatible().err();
+        if issue.is_none() && !m.shares_activity() {
+            return None;
         }
-        for (keys, label) in [
-            (&m.requires, self.t("必需", "Required")),
-            (&m.optional, self.t("可选", "Optional")),
-        ] {
-            for name in keys {
-                let (state, color) = if supports(name) {
-                    (self.t("支持", "Supported"), p.green)
-                } else {
-                    (self.t("当前构建不可用", "Unavailable in this build"), p.red)
-                };
-                body = body.child(
-                    row()
-                        .flex_wrap()
-                        .gap(px(6.))
-                        .child(text(label, 12., p.sub))
-                        .child(text(name, 12., p.text))
-                        .child(text(state, 12., color)),
-                );
-            }
+        let mut body = col().gap(px(6.)).flex_none().min_w_0();
+        if let Some(e) = issue {
+            body = body.child(notice(p, "CircleAlert", p.red, &e.to_string()));
         }
         if m.shares_activity() {
             let info = if m.requests(ACTIVITY) && m.needs_grant(false) {
@@ -110,7 +75,7 @@ impl Workspace {
                 ));
             }
         }
-        body
+        Some(body)
     }
 
     pub(crate) fn local_plugin_preview(&self, m: &Preview, p: Theme, cx: &Context<Self>) -> Div {
@@ -189,7 +154,7 @@ impl Workspace {
                     .child(text(version, 12., p.sub)),
             )
             .child(text(detail, 12., p.sub))
-            .child(self.plugin_compatibility(m, p))
+            .when_some(self.plugin_notices(m, p), |d, info| d.child(info))
             .when(previous.is_some() && m.shares_activity(), |d| {
                 d.child(text(
                     self.t(
