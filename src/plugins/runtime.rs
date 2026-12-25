@@ -363,7 +363,15 @@ impl Process {
         self.call(
             method,
             &params,
-            if method == "releaseFile"
+            if params["component"] == true
+                && matches!(
+                    params["action"].as_str(),
+                    Some("component.install" | "component.update")
+                )
+            {
+                // A native plugin may download its own HTTPS artifact before staging it.
+                Duration::from_secs(320)
+            } else if method == "releaseFile"
                 || (matches!(
                     params["action"].as_str(),
                     Some("component.uninstall" | "component.stop")

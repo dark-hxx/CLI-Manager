@@ -66,11 +66,7 @@ pub(crate) fn installation() -> Option<String> {
         .read_to_string(&mut value)
         .ok()?;
     let version = value.trim();
-    (version.starts_with("pre-")
-        && version
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b)))
-    .then(|| version.to_owned())
+    deployment::valid_version(version).then(|| version.to_owned())
 }
 
 pub fn discover() -> Option<LocalCore> {

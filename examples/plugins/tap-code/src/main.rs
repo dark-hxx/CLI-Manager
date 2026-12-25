@@ -6,6 +6,8 @@ mod local;
 mod management;
 mod panel;
 mod projects;
+#[cfg(windows)]
+mod sources;
 mod stream;
 mod sync;
 
@@ -133,6 +135,8 @@ struct App {
     #[cfg(windows)]
     maintenance: Option<local::deployment::Pending>,
     #[cfg(windows)]
+    sources: sources::Sources,
+    #[cfg(windows)]
     service_pending: Option<bool>,
     history_tab: bool,
     last_board: Option<View>,
@@ -154,11 +158,26 @@ impl App {
             let progress = self.sync.progress(self.english)?;
             return self.sync_feedback(progress);
         }
+        #[cfg(windows)]
+        if id.starts_with("source.") {
+            let message = match self.sources.edit(id, text.as_deref()) {
+                Ok((zh, en)) => self.t(zh, en).to_owned(),
+                Err(e) => e.to_string(),
+            };
+            if self.sources.editing
+                && let Some(board) = self.source_feedback(&message)
+            {
+                return Ok(board);
+            }
+            return self.notice(&message);
+        }
         if id == "logout" {
             Client::forget()?;
             *self = Self {
                 english: self.english,
                 project: self.project,
+                #[cfg(windows)]
+                sources: std::mem::take(&mut self.sources),
                 ..Default::default()
             };
             return Ok(self.detect());
@@ -361,6 +380,10 @@ impl App {
 
     fn open(&mut self, binding: Option<u64>) -> io::Result<Reply> {
         self.project = binding;
+        #[cfg(windows)]
+        {
+            self.sources = sources::Sources::load();
+        }
         self.history_tab = true;
         self.device_page = 0;
         self.choices = Default::default();
@@ -434,19 +457,28 @@ impl Plugin for App {
             "component.check" | "component.install" | "component.update" | "component.uninstall"
         ) {
             self.offered.clear();
-            let pending = match local::deployment::Pending::prepare(action) {
-                Ok(p) => p,
-                Err(e) => return Ok(self.render(action, Err(e))),
-            };
+            let pending =
+                match local::deployment::Pending::prepare(action, self.sources.active.clone()) {
+                    Ok(p) => p,
+                    Err(e) => return Ok(self.render(action, Err(e))),
+                };
             if action == "component.uninstall" {
                 let result = pending
                     .finish(None, self.english)
                     .and_then(|s| self.notice(&s));
                 return Ok(self.render("component.done", result));
             }
-            let request = pending.request();
-            self.maintenance = Some(pending);
-            return Ok(request);
+            return Ok(match pending.request() {
+                Ok(Some(request)) => {
+                    self.maintenance = Some(pending);
+                    request
+                }
+                Ok(None) => {
+                    let result = pending.direct(self.english).and_then(|s| self.notice(&s));
+                    self.render("component.done", result)
+                }
+                Err(err) => self.render(action, Err(err)),
+            });
         }
         #[cfg(windows)]
         if matches!(

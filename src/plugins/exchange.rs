@@ -163,8 +163,8 @@ pub(super) fn notice(id: &str, lang: Language) -> Option<&'static str> {
             "Share the current project ID and resume? An inactive session will launch its CLI.",
         ),
         "component.check" => lang.t("允许插件通过 GitHub 检查组件更新？", "Allow the plugin to check GitHub for updates?"),
-        "component.install" => lang.t("允许插件从 GitHub 下载、核验并安装本机组件？", "Allow the plugin to download, verify and install the local component from GitHub?"),
-        "component.update" => lang.t("允许插件从 GitHub 更新已停止的本机组件？保留数据。", "Allow the plugin to update the stopped component from GitHub, keeping data?"),
+        "component.install" => lang.t("允许插件从所选来源下载、核验并安装本机组件？仅使用可信来源。", "Download, verify and install from the selected source? Trusted sources only."),
+        "component.update" => lang.t("允许插件从所选来源更新已停止的本机组件？保留数据。仅使用可信来源。", "Update the stopped component from the selected source and keep data? Trusted sources only."),
         "component.uninstall" => lang.t("允许插件卸载本机组件并移除相关启动项和 PATH 入口？保留配置与数据。", "Allow the plugin to remove the component, its startup and PATH entries, keeping configuration and data?"),
         "component.start" => lang.t(
             "允许插件以当前账户独立启动服务？沿用已有监听，退出应用后仍运行。仅允许可信插件。",

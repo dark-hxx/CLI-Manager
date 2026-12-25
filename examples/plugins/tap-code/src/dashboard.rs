@@ -127,51 +127,9 @@ impl App {
         });
         #[cfg(windows)]
         {
-            use crate::local::deployment::{CURRENT, PREVIOUS};
             let version = local::installation();
             let running = local::discover().is_some();
-            if let Some(name) = &version {
-                maintenance.0.body = format!(
-                    "{} · {}\n{}",
-                    name,
-                    if running {
-                        self.t("运行中", "Online")
-                    } else {
-                        self.t("未连接", "Disconnected")
-                    },
-                    maintenance.0.body
-                );
-            }
-            maintenance =
-                maintenance.confirm("component.check", self.t("检查更新", "Check updates"));
-            if !running {
-                match version.as_deref() {
-                    Some(PREVIOUS | CURRENT) => {
-                        if version.as_deref() == Some(PREVIOUS) {
-                            maintenance = maintenance.confirm(
-                                "component.update",
-                                format!("{} {CURRENT}", self.t("更新至", "Update to")),
-                            );
-                        }
-                        maintenance = maintenance.confirm(
-                            "component.uninstall",
-                            self.t("卸载内核 · 保留数据", "Remove Core · keep data"),
-                        );
-                    }
-                    None => {
-                        maintenance = maintenance.confirm(
-                            "component.install",
-                            format!("{} {CURRENT}", self.t("安装内核", "Install Core")),
-                        )
-                    }
-                    Some(_) => maintenance.0.body.push_str(self.t(
-                        "
-此版本的更新与卸载请使用原安装工具。",
-                        "
-Use the original installer to update or remove this version.",
-                    )),
-                }
-            }
+            maintenance = self.package_controls(maintenance, version.as_deref(), running);
         }
         if !view
             .0
@@ -183,6 +141,10 @@ Use the original installer to update or remove this version.",
         }
         board.append(Left, view);
         board.append(Right, maintenance);
+        #[cfg(windows)]
+        if self.sources.editing {
+            board.append(Right, self.source_editor());
+        }
         board
     }
 
@@ -221,8 +183,11 @@ Use the original installer to update or remove this version.",
                 "\n更新或卸载前请先停止内核。",
                 "\nStop Core before updating or removing it.",
             ));
+            #[cfg(windows)]
+            {
+                service = self.package_controls(service, local::installation().as_deref(), true);
+            }
             service = service
-                .confirm("component.check", self.t("检查更新", "Check updates"))
                 .confirm("component.restart", self.t("重启内核", "Restart Core"))
                 .confirm("component.stop", self.t("停止内核", "Stop Core"));
         } else {
@@ -241,6 +206,10 @@ Use the original installer to update or remove this version.",
                 ),
             ),
         );
+        #[cfg(windows)]
+        if core.is_some() && self.sources.editing {
+            board.append(Left, self.source_editor());
+        }
         let bound = self
             .project
             .and_then(|id| c.bindings.get(&id).map(|b| (id, b)));

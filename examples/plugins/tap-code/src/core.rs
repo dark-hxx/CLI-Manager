@@ -237,7 +237,7 @@ impl Client {
 }
 
 #[cfg(windows)]
-fn crypt(mut bytes: Vec<u8>, protect: bool) -> Result<Vec<u8>> {
+pub(crate) fn crypt(mut bytes: Vec<u8>, protect: bool) -> Result<Vec<u8>> {
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::{Foundation::LocalFree, Security::Cryptography::*};
     let src = CRYPT_INTEGER_BLOB {

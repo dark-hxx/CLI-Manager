@@ -5,22 +5,12 @@ use super::super::deployment::{
 };
 use super::*;
 
-// This exact local build was verified alongside 656. Allow service operations
-// only; it is NOT added to the device-token allowlist.
-const LOCAL_BUILD: &str = "pre-0.0.4-fardock.308cf6c";
-const LOCAL_IMAGE: &str = "2a7865265d1a7fde92a579e11f5325974dabeec860fa694655e73fe0207b27b9";
-
 pub(super) fn image(path: &Path) -> Result<File> {
     let version = path
         .parent()
         .and_then(Path::file_name)
         .and_then(|s| s.to_str());
-    let file = match version {
-        Some(deployment::CURRENT) => tested_image(path),
-        Some(LOCAL_BUILD) => verified_image(path, &[LOCAL_IMAGE]),
-        _ => None,
-    }
-    .context("内核版本未经核验 / Unverified local Core")?;
+    let file = deployment::checked_image(path, version.context("Missing version")?)?;
     regular(&file)?;
     Ok(file)
 }
@@ -84,7 +74,7 @@ impl Operation {
         let mut pointer = frozen(&root.join("current.txt"), 120)?;
         pointer.read_to_string(&mut version)?;
         ensure!(
-            matches!(version.trim(), deployment::CURRENT | LOCAL_BUILD),
+            deployment::valid_version(version.trim()),
             "不支持的内核版本 / Unsupported version"
         );
         let release = root.join("releases").join(version.trim());

@@ -114,7 +114,7 @@ python -B plugin-sdk/plugin.py pack demo-console --output local-test
 - **只授权可信原生插件**：独立入口以当前用户身份运行，不随面板 Job 回收，可留下后台服务。不能指定另一可执行程序、命令行或环境；不提供代理凭据或 CLI 密钥。若桌面所在 Job 不允许独立启动，在停服前拒绝。插件负责实例识别、停服影响、监听、版本与脚本校验、就绪复核、回退和清理；退出面板与停止服务必须区分。
 
 - `component.package.v1`（Windows，1.5.7 同版重打）必须与 `host.services.v1`、`ui.panel.v1` 一并声明在 `requires`。与 `runtime.component.v2` 的启停权限独立。1.5.5 以来由宿主安装的旧入口已停用，旧插件须升级，宿主不会回退到内置安装脚本。
-- 确认 `component.check` 后返回 `Reply::GithubRelease { repository: "owner/repo".into(), asset: None }`；确认 `component.install` 或 `component.update` 后设置 `asset: Some((tag, file_name))`。可提前返回面板拒绝操作。宿主只构造 GitHub Releases 列表（前 20 条，4 MiB）或单个资源请求（128 MiB），沿用市场代理，不接受任意 URL、命令、路径或请求头。代理凭据不发给插件。
+- 确认 `component.check` 后返回 `Reply::GithubRelease { repository: "owner/repo".into(), asset: None }`；确认 `component.install` 或 `component.update` 后设置 `asset: Some((tag, file_name))`。可提前返回面板拒绝操作。宿主只构造 GitHub Releases 列表（前 20 条，4 MiB）或单个资源请求（128 MiB），沿用市场代理，不接受任意 URL、命令、路径或请求头。代理凭据不发给插件。原生插件自行传输时可直接返回面板，已授权的安装和更新请求最长等待 320 秒；宿主不会代为访问插件给出的任意 URL。
 - 成功回调 `releaseFile {path}`，失败为 `releaseFile {error}`。Rust 的 `Plugin::release_file` 接收结果。路径仅本次回调有效（最长 100 秒），插件应核验可信散列或签名、检查安装状态、部署并直接返回面板或消息。不可把下载成功当作核验通过。确认 `component.uninstall` 后插件本地处理，禁止申请下载。以上操作均不启动常驻服务，宿主不解释插件发布版本或执行下载的文件。只安装可信原生插件。
 - 当前源码已撤下 `provider.import.v1`、供应商映射和凭据交付。旧包如果必需该能力，须更新插件；不可仅从旧清单删声明。请同步构建 SDK、宿主及插件，原生终端不再收到供应商环境。
 

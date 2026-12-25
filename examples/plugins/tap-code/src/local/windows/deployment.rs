@@ -1,5 +1,8 @@
 //! Windows package policy. Never run the new service inside the plugin Job.
+mod receipt;
 mod release;
+mod source;
+pub(crate) use source::{SETTINGS, Source, valid_version};
 pub(super) mod tools;
 use super::{
     TESTED_SHA256,
@@ -40,47 +43,82 @@ const REPOSITORY: &str = "tapaixx/tapcode";
 
 pub(crate) struct Pending {
     action: String,
+    source: Source,
+    previous: Option<String>,
     local: PathBuf,
     roaming: PathBuf,
 }
 
 impl Pending {
-    pub(crate) fn prepare(action: &str) -> Result<Self> {
+    pub(crate) fn prepare(action: &str, source: Source) -> Result<Self> {
+        source.validate()?;
         let local = known_folder(&FOLDERID_LocalAppData).context("Missing LocalAppData")?;
         let roaming = known_folder(&FOLDERID_RoamingAppData).context("Missing RoamingAppData")?;
+        let mut previous = None;
         if action != "component.check" {
             ensure!(
                 super::discover().is_none(),
                 "请先停止内核 / Stop Core first"
             );
-            preflight(action, &local, &roaming, INSTANCE)?;
+            previous = preflight(action, &local, &roaming, INSTANCE)?;
+            if action == "component.update" {
+                ensure!(
+                    previous.as_deref() != Some(&source.version),
+                    "已安装此版本 / Already installed"
+                );
+            }
         }
         Ok(Self {
             action: action.to_owned(),
+            source,
+            previous,
             local,
             roaming,
         })
     }
 
-    pub(crate) fn request(&self) -> clim_plugin_sdk::Reply {
-        clim_plugin_sdk::Reply::GithubRelease {
-            repository: REPOSITORY.into(),
-            asset: (self.action != "component.check").then(|| {
-                (
-                    format!("core-{CURRENT}"),
-                    format!("tap-code-core-{CURRENT}-windows-x64.zip"),
-                )
-            }),
-        }
+    pub(crate) fn request(&self) -> Result<Option<clim_plugin_sdk::Reply>> {
+        let asset = if self.action == "component.check" {
+            None
+        } else {
+            let Some(asset) = self.source.github_asset()? else {
+                return Ok(None);
+            };
+            Some(asset)
+        };
+        Ok(Some(clim_plugin_sdk::Reply::GithubRelease {
+            repository: self.source.repository.clone(),
+            asset,
+        }))
+    }
+
+    pub(crate) fn direct(self, english: bool) -> Result<String> {
+        let tmp = self.source.download()?.into_temp_path();
+        self.finish(Some(&tmp), english)
     }
 
     pub(crate) fn finish(self, path: Option<&Path>, english: bool) -> Result<String> {
         // Hold the same read-only handle through verification and extraction.
         let file = path.map(|p| locked(p, 128 << 20)).transpose()?;
         if self.action == "component.check" {
-            return release::check_update(file.context("Missing release index")?, &self.local);
+            return release::check_update(
+                file.context("Missing release index")?,
+                &self.local,
+                &self.source,
+            );
         }
-        change(&self.action, &self.local, &self.roaming, INSTANCE, file)?;
+        ensure!(
+            version(&self.local.join(INSTANCE))? == self.previous,
+            "下载期间安装状态已变化 / Installation changed during download"
+        );
+        deploy(
+            &self.action,
+            &self.local,
+            &self.roaming,
+            INSTANCE,
+            file,
+            &self.source,
+        )?;
         let (zh, en) = match self.action.as_str() {
             "component.install" => (
                 "内核已安装，请核对监听后启动。",
@@ -100,6 +138,11 @@ impl Pending {
     }
 }
 
+// This exact local build was verified alongside 656. Allow service operations
+// only; it is NOT added to the device-token allowlist.
+const LOCAL_BUILD: &str = "pre-0.0.4-fardock.308cf6c";
+const LOCAL_IMAGE: &str = "2a7865265d1a7fde92a579e11f5325974dabeec860fa694655e73fe0207b27b9";
+
 const OLD_IMAGE: &str = "60ab3fb8086057c4c6030712a3fd97d63d92de309f1fc3bd1f6958c9d0a4e8cf";
 const OLD_SCRIPT: &str = "3e7a98de0d6d6a55248f00ae9a11d2adb80f94e08bfc8341a0e8bed54b207fca";
 const UNINSTALL: &str = "6cf2c0848719d46b4cee01d818ed3d139780648b7e1d3252d601ce74f41872fc";
@@ -114,18 +157,32 @@ fn exists(path: &Path) -> Result<bool> {
     }
 }
 
-fn version(root: &Path) -> Result<Option<&'static str>> {
+fn version(root: &Path) -> Result<Option<String>> {
     let pointer = root.join("current.txt");
     if !exists(&pointer)? {
         return Ok(None);
     }
     let mut text = String::new();
     locked(&pointer, 120)?.read_to_string(&mut text)?;
-    match text.trim() {
-        CURRENT => Ok(Some(CURRENT)),
-        PREVIOUS => Ok(Some(PREVIOUS)),
-        _ => bail!(UNVERIFIED),
+    let name = text.trim();
+    ensure!(valid_version(name), UNVERIFIED);
+    if !matches!(name, CURRENT | PREVIOUS | LOCAL_BUILD) {
+        receipt::load(&root.join("releases").join(name), name)?;
     }
+    Ok(Some(name.to_owned()))
+}
+
+pub(super) fn checked_image(path: &Path, version: &str) -> Result<File> {
+    let dynamic;
+    let hash = match version {
+        CURRENT => TESTED_SHA256[0],
+        LOCAL_BUILD => LOCAL_IMAGE,
+        _ => {
+            dynamic = receipt::load(path.parent().context(UNVERIFIED)?, version)?;
+            &dynamic
+        }
+    };
+    super::verified_image(path, &[hash]).context(UNVERIFIED)
 }
 
 fn create(path: &Path) -> Result<()> {
@@ -175,10 +232,15 @@ fn initialize(path: &Path, data: &[u8]) -> Result<()> {
 
 fn verified(folder: &Path, version: &str) -> Result<()> {
     directory(folder)?;
+    let dynamic;
     let (expected_image, expected_script) = match version {
         CURRENT => (TESTED_SHA256[0], SCRIPT),
         PREVIOUS => (OLD_IMAGE, OLD_SCRIPT),
-        _ => bail!(UNVERIFIED),
+        LOCAL_BUILD => (LOCAL_IMAGE, SCRIPT),
+        _ => {
+            dynamic = receipt::load(folder, version)?;
+            (dynamic.as_str(), SCRIPT)
+        }
     };
     let mut image = locked(&folder.join("tap-code-server.exe"), 128 << 20)?;
     let mut hash = Sha256::new();
@@ -198,20 +260,36 @@ fn verified(folder: &Path, version: &str) -> Result<()> {
     Ok(())
 }
 
-fn publish(local: &Path, roaming: &Path, root: &Path, temp: &Path, upgrade: bool) -> Result<()> {
-    let target = root.join("releases").join(CURRENT);
-    ensure!(
-        !exists(&target)?,
-        "目标版本已存在，未覆盖 / Target release exists"
-    );
+fn publish(
+    local: &Path,
+    roaming: &Path,
+    root: &Path,
+    temp: &Path,
+    upgrade: bool,
+    target_version: &str,
+) -> Result<()> {
+    ensure!(valid_version(target_version), UNVERIFIED);
+    let target = root.join("releases").join(target_version);
+    let reuse = exists(&target)?;
+    if reuse {
+        // Re-select a retained, verified release; never merge or overwrite a directory.
+        ensure!(upgrade, "目标版本已存在，未覆盖 / Target release exists");
+        no_links(&target)?;
+        verified(&target, target_version)?;
+        if target_version != CURRENT {
+            receipt::same_package(&target, &temp.join("tap-code"), target_version)?;
+        }
+    }
     let current = root.join("current");
     let prepared = temp.join("next");
     let old = temp.join("previous");
     let source = temp.join("tap-code");
     let mut next = tempfile::NamedTempFile::new_in(root)?;
-    write!(next, "{CURRENT}\r\n")?;
+    write!(next, "{target_version}\r\n")?;
     next.as_file().sync_all()?;
-    fs::rename(&source, &target)?;
+    if !reuse {
+        fs::rename(&source, &target)?;
+    }
     let switch = || -> Result<()> {
         let mut cmd = powershell(local, roaming)?;
         cmd.current_dir(temp).env("CLIM_RELEASE",&target).env("CLIM_LINK",&prepared)
@@ -246,7 +324,7 @@ fn publish(local: &Path, roaming: &Path, root: &Path, temp: &Path, upgrade: bool
             fs::remove_dir(link)?;
         }
     }
-    if result.is_err() {
+    if !reuse && result.is_err() {
         fs::rename(target, source)?;
     }
     result
@@ -319,12 +397,7 @@ fn remove(local: &Path, roaming: &Path, name: &str, temp: &Path, active: &Path) 
     Ok(())
 }
 
-fn preflight(
-    action: &str,
-    local: &Path,
-    roaming: &Path,
-    name: &str,
-) -> Result<Option<&'static str>> {
+fn preflight(action: &str, local: &Path, roaming: &Path, name: &str) -> Result<Option<String>> {
     directory(local)?;
     directory(roaming)?;
     let root = local.join(name);
@@ -343,7 +416,7 @@ fn preflight(
     match action {
         "component.install" => ensure!(previous.is_none(), "已安装 / Already installed"),
         "component.update" => ensure!(
-            previous == Some(PREVIOUS),
+            previous.is_some(),
             "没有可用的已核验更新 / No supported update"
         ),
         "component.uninstall" => ensure!(previous.is_some(), "尚未安装 / Not installed"),
@@ -357,6 +430,7 @@ pub(super) fn service_fixture(local: &Path, roaming: &Path, archive: File) -> Re
     change("component.install", local, roaming, INSTANCE, Some(archive))
 }
 
+#[cfg(test)]
 fn change(
     action: &str,
     local: &Path,
@@ -364,6 +438,18 @@ fn change(
     name: &str,
     archive: Option<File>,
 ) -> Result<()> {
+    deploy(action, local, roaming, name, archive, &Source::default())
+}
+
+fn deploy(
+    action: &str,
+    local: &Path,
+    roaming: &Path,
+    name: &str,
+    archive: Option<File>,
+    source: &Source,
+) -> Result<()> {
+    source.validate()?;
     let previous = preflight(action, local, roaming, name)?;
     let install = action == "component.install";
     let root = local.join(name);
@@ -371,8 +457,20 @@ fn change(
     let marker = root.join(".tap-code-managed");
     let temp = tempfile::tempdir_in(local)?;
     if action != "component.uninstall" {
-        release::extract(archive.context("Missing release file")?, temp.path())?;
-        verified(&temp.path().join("tap-code"), CURRENT)?;
+        ensure!(
+            previous.as_deref() != Some(&source.version),
+            "已安装此版本 / Already installed"
+        );
+        release::extract(
+            archive.context("Missing release file")?,
+            temp.path(),
+            source.hash(),
+        )?;
+        let extracted = temp.path().join("tap-code");
+        if source.version != CURRENT {
+            receipt::register(&extracted, source)?;
+        }
+        verified(&extracted, &source.version)?;
     }
     if install {
         create(&root)?;
@@ -397,7 +495,7 @@ fn change(
         previous == version(&root)?,
         "安装状态已变化 / Installation changed"
     );
-    if let Some(previous) = previous {
+    if let Some(previous) = previous.as_deref() {
         let active = root.join("releases").join(previous);
         verified(&active, previous)?;
         let current = root.join("current");
@@ -417,7 +515,14 @@ fn change(
         )?;
         initialize(&root.join("data/update-channel"), b"preview\r\n")?;
     }
-    publish(local, roaming, &root, temp.path(), previous.is_some())
+    publish(
+        local,
+        roaming,
+        &root,
+        temp.path(),
+        previous.is_some(),
+        &source.version,
+    )
 }
 
 #[cfg(test)]
@@ -434,6 +539,8 @@ mod tests {
         let archive = temp.path().join("untrusted.zip");
         fs::write(&archive, b"not a release")?;
         let pending = || Pending {
+            previous: None,
+            source: Source::default(),
             local: local.clone(),
             roaming: roaming.clone(),
             action: "component.install".into(),
@@ -441,7 +548,7 @@ mod tests {
         let clim_plugin_sdk::Reply::GithubRelease {
             asset: Some((tag, name)),
             repository,
-        } = pending().request()
+        } = pending().request()?.unwrap()
         else {
             bail!("asset request required")
         };
@@ -498,7 +605,7 @@ mod tests {
         let error =
             change("component.update", temp.path(), temp.path(), "tapqa", None).unwrap_err();
         assert!(error.to_string().contains("Stop Core"));
-        assert_eq!(version(&root)?, Some(PREVIOUS));
+        assert_eq!(version(&root)?.as_deref(), Some(PREVIOUS));
         Ok(())
     }
 
@@ -509,7 +616,7 @@ mod tests {
         let staging = temp.path().join("staging");
         fs::create_dir_all(root.join("releases"))?;
         fs::create_dir_all(staging.join("tap-code"))?;
-        publish(temp.path(), temp.path(), &root, &staging, false)?;
+        publish(temp.path(), temp.path(), &root, &staging, false, CURRENT)?;
         let old = root.join("releases").join(PREVIOUS);
         fs::remove_dir(root.join("current"))?;
         fs::rename(root.join("releases").join(CURRENT), &old)?;
@@ -519,11 +626,11 @@ mod tests {
         fs::write(root.join("current.txt"), PREVIOUS)?;
         fs::create_dir(staging.join("tap-code"))?;
         let lock = locked(&root.join("current.txt"), 120)?;
-        assert!(publish(temp.path(), temp.path(), &root, &staging, true).is_err());
+        assert!(publish(temp.path(), temp.path(), &root, &staging, true, CURRENT).is_err());
         assert_eq!(root.join("current").canonicalize()?, old.canonicalize()?);
         drop(lock);
-        publish(temp.path(), temp.path(), &root, &staging, true)?;
-        assert_eq!(version(&root)?, Some(CURRENT));
+        publish(temp.path(), temp.path(), &root, &staging, true, CURRENT)?;
+        assert_eq!(version(&root)?.as_deref(), Some(CURRENT));
         assert!(old.is_dir());
         fs::remove_dir(root.join("current"))?;
         Ok(())
@@ -570,12 +677,14 @@ mod tests {
         checked_command(cmd, "fixture")?;
         let archive = std::env::var_os("TAP_QA_ARCHIVE").context("TAP_QA_ARCHIVE")?;
         let pending = Pending {
+            previous: Some(PREVIOUS.into()),
+            source: Source::default(),
             action: "component.update".into(),
             local,
             roaming,
         };
         pending.finish(Some(Path::new(&archive)), true)?;
-        assert_eq!(version(&root)?, Some(CURRENT));
+        assert_eq!(version(&root)?.as_deref(), Some(CURRENT));
         assert_eq!(
             root.join("current").canonicalize()?,
             root.join("releases").join(CURRENT).canonicalize()?
@@ -605,7 +714,7 @@ mod tests {
         change("component.install", &local, &roaming, &name, Some(zip))?;
         let root = local.join(&name);
         validate_marker(&root, &name)?;
-        assert_eq!(version(&root)?, Some(CURRENT));
+        assert_eq!(version(&root)?.as_deref(), Some(CURRENT));
         assert!(root.join("current/tap-code-server.exe").is_file());
         assert!(!root.join("data/server.pid").exists());
         let env = roaming.join(&name).join("server.env");
