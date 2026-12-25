@@ -2,6 +2,8 @@
 //! with the same id cannot exercise a button grant.
 use super::capabilities::{MANAGED, PROJECTS};
 use crate::model::{Language, Settings, Tool};
+#[cfg(windows)]
+use anyhow::Context;
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 
@@ -23,6 +25,15 @@ pub(super) fn notice(id: &str, lang: Language) -> Option<&'static str> {
             "核对项目供应商编号并续聊？未运行的会话将启动 CLI。",
             "Check provider IDs and resume? An inactive session will launch its CLI.",
         ),
+        "workspace.import.codex" | "workspace.import.claude" => lang.t(
+
+            "复制此供应商配置和当前密钥到本机 Core？将持久保存为新 Profile，授权设备可能读取。",
+            "Copy settings and active key to a new local Core profile? Paired devices may read saved credentials.",
+        ),
+        "component.check" => lang.t("连接官方发布源检查内核更新？", "Check the official release source?"),
+        "component.install" => lang.t("下载并安装已核验的本机内核？不会自动启动。", "Download and install the verified local Core without starting it?"),
+        "component.update" => lang.t("升级已停止的本机内核？保留数据。", "Upgrade the stopped local Core, preserving data?"),
+        "component.uninstall" => lang.t("卸载本机内核、移除自启动和 PATH 入口？保留配置与数据。", "Remove Core, its startup task and PATH entry? Keep configuration and data."),
         "component.start" => lang.t(
             "启动本机服务？将沿用已有网络监听。",
             "Start local service with existing network access?",
@@ -41,12 +52,38 @@ pub(super) fn notice(id: &str, lang: Language) -> Option<&'static str> {
 #[derive(Default)]
 pub(super) struct Exchange {
     pub progress: Option<std::sync::mpsc::Sender<&'static str>>,
+    #[cfg(windows)]
+    pub proxy: crate::connections::MarketProxy,
+    #[cfg(windows)]
+    pub import: Option<Result<super::profile_import::Import>>,
     pub projects: Option<Value>,
     pub routes: Option<[Option<u64>; 2]>,
 }
 impl Exchange {
     pub fn capture(prefs: &Settings, project: Option<u64>, action: Option<&str>) -> Self {
-        let mut result = Self::default();
+        let mut result = Self {
+            #[cfg(windows)]
+            proxy: if matches!(
+                action,
+                Some("component.install" | "component.update" | "component.check")
+            ) {
+                prefs.connections.market_proxy()
+            } else {
+                Default::default()
+            },
+            ..Default::default()
+        };
+        #[cfg(windows)]
+        if let Some(id) = project
+            && let Some(kind) = action.and_then(|s| s.strip_prefix("workspace.import."))
+        {
+            let tool = match kind {
+                "codex" => crate::model::Tool::Codex,
+                "claude" => crate::model::Tool::Claude,
+                _ => return result,
+            };
+            result.import = Some(super::profile_import::Import::capture(prefs, id, tool));
+        }
         let mut rows = vec![];
         for p in prefs.projects.iter().filter(|p| {
             p.ssh.is_none() && (Some(p.id) == project || action == Some("workspace.all"))
@@ -84,17 +121,25 @@ pub(super) fn authorize(
     m: &super::Manifest,
     action: &str,
     confirmed: bool,
-    exchange: Exchange,
+    exchange: &mut Exchange,
     params: &mut Value,
 ) -> Result<bool> {
     if notice(action, Language::Chinese).is_none() {
         return Ok(false);
     }
     ensure!(confirmed, "必须确认操作 / Confirm the action first");
+    if action.starts_with("workspace.import.") {
+        ensure!(
+            cfg!(windows) && m.id == "fardock.tap-code" && m.requests(super::capabilities::IMPORT),
+            "未批准配置导入 / Profile import not approved"
+        );
+        return Ok(true);
+    }
     if action.starts_with("workspace.") {
         ensure!(m.requests(PROJECTS), "Missing workspace.projects.v1");
         let rows = exchange
             .projects
+            .take()
             .ok_or_else(|| anyhow::anyhow!("请选择本地项目 / Select a local project"))?;
         ensure!(
             serde_json::to_vec(&rows)?.len() <= 60 * 1024,
@@ -114,9 +159,27 @@ pub(super) fn authorize(
 pub(super) fn manage(
     process: &mut super::runtime::Process,
     action: &str,
-    progress: Option<std::sync::mpsc::Sender<&'static str>>,
+    exchange: Exchange,
     mut reply: Value,
 ) -> Result<Value> {
+    #[cfg(windows)]
+    if action.starts_with("workspace.import.") {
+        if reply["service"] != "importProfile" {
+            return Ok(reply);
+        }
+        let result = exchange
+            .import
+            .context("请选择本地项目 / Select a local project")
+            .flatten()
+            .and_then(|import| {
+                let provider = import.provider_id();
+                let profile = import.execute(reply["request"].take())?;
+                Ok(json!({"profile":profile,"provider":provider}))
+            });
+        let params = result.unwrap_or_else(|e| json!({"error":e.to_string()}));
+        return process.invoke("profileResult", params, None);
+    }
+    let progress = exchange.progress;
     if reply != json!({"service":"managed"}) {
         return Ok(reply);
     }
@@ -127,9 +190,20 @@ pub(super) fn manage(
                 let _ = tx.send(stage);
             }
         };
-        let result = crate::platform::component::execute(action, &report);
+        if action == "component.check" {
+            report("check_update");
+            let message = crate::platform::component::check_update(&exchange.proxy)
+                .unwrap_or_else(|e| format!("检查失败 / Check failed: {e}"));
+            return process.invoke("componentStatus", json!({"status":message}), None);
+        }
+        let result = crate::platform::component::execute(action, &report, &exchange.proxy);
         let failed = result.is_err();
-        report(if failed { "recover" } else { "verify" });
+        if matches!(
+            action,
+            "component.start" | "component.stop" | "component.restart" | "component.listen"
+        ) {
+            report(if failed { "recover" } else { "verify" });
+        }
         let callback = |p: &mut super::runtime::Process, r: Result<()>| {
             p.invoke(
                 "componentResult",
@@ -144,7 +218,11 @@ pub(super) fn manage(
         {
             reply = callback(
                 process,
-                crate::platform::component::execute("component.start", &|_| report("recover")),
+                crate::platform::component::execute(
+                    "component.start",
+                    &|_| report("recover"),
+                    &exchange.proxy,
+                ),
             )?;
         }
         Ok(reply)
@@ -169,13 +247,37 @@ fn reserved_actions_require_manifest_and_explicit_button_grant() {
         projects: Some(json!([{"id":1}])),
         ..Default::default()
     };
-    assert!(authorize(&m, "workspace.sync", true, grants(), &mut params).is_err());
+    assert!(authorize(&m, "workspace.sync", true, &mut grants(), &mut params).is_err());
     m.requires = vec![PROJECTS.into(), MANAGED.into()];
-    assert!(authorize(&m, "workspace.sync", false, grants(), &mut params).is_err());
-    assert!(authorize(&m, "component.restart", true, grants(), &mut params).is_err());
+    assert!(authorize(&m, "workspace.sync", false, &mut grants(), &mut params).is_err());
+    assert!(authorize(&m, "component.restart", true, &mut grants(), &mut params).is_err());
     assert_eq!(params, json!({}));
-    assert!(!authorize(&m, "workspace.sync", true, grants(), &mut params).unwrap());
+    assert!(!authorize(&m, "workspace.sync", true, &mut grants(), &mut params).unwrap());
     assert_eq!(params, json!({"exchange":[{"id":1}]}));
+    m.requires.push(super::capabilities::IMPORT.into());
+    for id in [
+        "workspace.import.codex",
+        "workspace.import.claude",
+        "component.install",
+        "component.update",
+        "component.uninstall",
+        "component.check",
+    ] {
+        let mut request = json!({});
+        assert!(authorize(&m, id, true, &mut grants(), &mut request).is_err());
+        let mut trusted = m.clone();
+        trusted.id = "fardock.tap-code".into();
+        assert!(authorize(&trusted, id, false, &mut grants(), &mut request).is_err());
+        #[cfg(windows)]
+        {
+            assert!(authorize(&trusted, id, true, &mut grants(), &mut request).unwrap());
+            if id.starts_with("workspace.import.") {
+                assert_eq!(request, json!({}));
+            } else {
+                assert_eq!(request, json!({"component":true}));
+            }
+        }
+    }
 }
 
 #[test]

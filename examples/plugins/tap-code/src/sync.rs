@@ -156,14 +156,10 @@ impl Sync {
             )
         }
         match id {
-            "workspace.route" | "workspace.resume" => {
+            "workspace.resume" => {
                 let p = rows.pop().context("Missing project")?;
                 c.info()?;
-                if id == "workspace.route" {
-                    choices.mapping(c, p)
-                } else {
-                    choices.resume(c, &p)
-                }
+                choices.resume(c, &p)
             }
             "workspace.sync" | "workspace.all" => {
                 ensure!(

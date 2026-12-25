@@ -209,6 +209,14 @@ class Bridge:
     def panel(self, action, **fields):
         result = self.rpc("panelAction", action=action, binding=1, **fields)
         check(isinstance(result, dict) and result.get("service") == "panel", "panel " + action)
+        board = result.get("live", {}).get("dashboard")
+        if board:
+            sections = board["sections"]
+            items = [item for section in sections for item in section["items"]]
+            expected = [a["id"] for a in result["actions"] + result["live"]["controls"]]
+            check(len(items) == len(set(items)) and sorted(items) == sorted(expected), "complete dashboard")
+            check(sum(bool(s.get("qr")) for s in sections) == bool(result.get("qr")), "one QR slot")
+            check(result["live"].get("poll") not in items, "poll is not a button")
         return result
 
     def frame(self, tag, data=b""):
@@ -286,13 +294,11 @@ def reconnect(shell, relay, marker):
 def pairing(core, rpc):
     # Simulate the mobile wire protocol only. The QR host is a placeholder;
     # the HTTP client always connects to the isolated loopback Core.
-    rpc.panel("home")
-    settings = rpc.panel("phone")
+    settings = rpc.panel("home")
     check(not any(a["id"] == "device.pair" for a in settings["actions"]), "no QR from loopback")
     invalid = rpc.panel("mobile", text="https://127.0.0.1")
     check(not invalid.get("qr") and "HTTPS" in invalid["body"], "reject local mobile address")
     rpc.panel("home")
-    rpc.panel("phone")
     panel = rpc.panel("mobile", text="https://qa.invalid")
     match = re.fullmatch(r"https://qa\.invalid/#/pair/([a-f0-9]{32})", panel.get("qr") or "")
     check(match, "pair QR")
@@ -306,7 +312,7 @@ def pairing(core, rpc):
     poll = panel["live"]["poll"]
     check(poll.startswith("device.poll.") and panel["live"]["expiresAt"] > time.time()*1000, "live pairing")
     review = rpc.panel(poll)
-    check(digits in review["body"] and name in review["body"], "pairing confirmation")
+    check(any(digits in s["body"] and name in s["body"] for s in review["live"]["dashboard"]["sections"]), "pairing confirmation")
     approve = next(a for a in review["actions"] if a["id"].startswith("device.day."))
     check(approve["confirm"], "device grant requires confirmation")
     rpc.panel(approve["id"])
@@ -314,8 +320,7 @@ def pairing(core, rpc):
     check(issued["state"] == "approved" and issued["token"] != core.token, "device grant")
     mobile = issued["token"]
     check(core.api("projects", token=mobile)[0]["id"] == core.project, "device access")
-    rpc.panel(refresh)
-    devices = rpc.panel("device.list")
+    devices = rpc.panel(refresh)
     revoke = next(a for a in devices["actions"] if a["id"].startswith("device.revoke.") and name in a["label"])
     check(revoke["confirm"], "revocation requires confirmation")
     rpc.panel(revoke["id"])
@@ -350,11 +355,12 @@ def exercise_resume(core, rpc, root, path):
     profile = core.api("agents/codex/profiles", dict(name="QA", env=[dict(name="FD_TEST_PROFILE", value="example")]))
     rpc.panel("home")
     rpc.panel("workspace.route", exchange=[dict(id=1, codex=dict(id=72, name="Provider A"))])
-    choices = rpc.panel("codex")
-    rpc.panel(next(a["id"] for a in choices["actions"] if profile["id"] in a["label"]))
+    rpc.panel("route.codex", text="p." + profile["id"])
     for _ in range(2):
-        rpc.panel("home")
-        rpc.panel("history")
+        board = rpc.panel("home")
+        if any(a["id"] == "board.history" for a in board["actions"]):
+            board = rpc.panel("board.history")
+        check(any(a["id"] == "history.0" for a in board["actions"]), "history card")
         rpc.panel("history.0")
         rpc.panel("workspace.resume", exchange=[dict(id=1, codex=dict(id=72))])
         until = time.monotonic() + 5
@@ -372,20 +378,25 @@ def exercise(core, plugin, job, cwd, env, relay):
         return Bridge(job, plugin, cwd, env, command)
 
     rpc = open_bridge()
-    rpc.rpc("initialize", apiVersion=1, id="fardock.tap-code", version="0.3.0")
+    rpc.rpc("initialize", apiVersion=1, id="fardock.tap-code", version="0.4.0")
     def language(locale):
-        rpc.rpc("hostContext", apiVersion=1, hostVersion="1.5.4", platform="windows",
+        rpc.rpc("hostContext", apiVersion=1, hostVersion="1.5.5", platform="windows",
                 available=[], unavailable=[], granted=[],
                 presentation=dict(locale=locale, light=False, iconStyle="modern", fontFamily="default",
                                   fontSize=13, buttonHeight=28, buttonRadius=8, buttonGap=6, colors={}))
     language("en-US")
     english = rpc.rpc("executeCommand", command="manage", settings={}, binding=1)
-    check(english["title"] in ("Connect to Tap Code", "Local Core detected"), "localized discovery")
+    check(english["live"]["dashboard"]["sections"][0]["title"] in ("Connect to Tap Code", "Local Core detected"), "localized discovery")
     language("zh-CN")
     initial = rpc.rpc("executeCommand", command="manage", settings={}, binding=1)
     check(not (cwd / "connection.dpapi").exists(), "discovery must not log in")
     check(any(a["id"] == "manual" for a in initial["actions"]), "manual fallback")
     check(all(a["confirm"] for a in initial["actions"] if a["id"] == "authorize"), "explicit grant")
+    check(any(a["id"] == "component.check" and a["confirm"] for a in initial["actions"]), "update entry")
+    response = rpc.rpc("panelAction", action="component.check", binding=1, component=True)
+    check(response == {"service": "managed"}, "host-only version check")
+    result = rpc.rpc("componentStatus", status="Test version")
+    check("Test version" in result["live"]["dashboard"]["sections"][0]["body"], "check update callback")
     manual = rpc.panel("manual")
     check(not any(a["id"] == "authorize" for a in manual["actions"]), "manual must not offer a local grant")
     check(not (cwd / "connection.dpapi").exists(), "manual navigation has no side effects")
@@ -401,10 +412,10 @@ def exercise(core, plugin, job, cwd, env, relay):
     for agent in ("codex", "claude"):
         rpc.panel("home")
         rpc.panel("project")
-        rpc.panel("workspace.route", exchange=[dict(id=1)])
-        profiles = rpc.panel(agent)
-        check(any(a["id"]=="default" for a in profiles["actions"]), "profile defaults")
-        rpc.panel("default")
+        profiles = rpc.panel("workspace.route", exchange=[dict(id=1)])
+        check(any(a["id"]=="route."+agent for a in profiles["live"]["controls"]), "profile dropdown")
+        check(not any(a["id"].startswith("workspace.import.") for a in profiles["actions"]), "no import into relay")
+        rpc.panel("route."+agent, text="auto")
     rpc.panel("home")
     rpc.panel("sessions")
     history = rpc.panel("history")
@@ -501,8 +512,7 @@ def exercise(core, plugin, job, cwd, env, relay):
         rpc.panel("home")
     mapping = rpc.panel("workspace.route", exchange=[dict(id=1, codex=dict(id=72, name="Provider A"))])
     check("Provider A" in str(mapping) and "Provider B" not in str(mapping), "project-scoped mapping")
-    rpc.panel("codex")
-    rpc.panel("default")
+    rpc.panel("route.codex", text="auto")
     rpc.panel("home")
     mapping = rpc.panel("workspace.route", exchange=[dict(id=1, codex=dict(id=73, name="Provider B"))])
     check("未映射" in str(mapping), "do not reuse stale provider mapping")

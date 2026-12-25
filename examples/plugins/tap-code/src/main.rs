@@ -1,5 +1,7 @@
 mod core;
+mod dashboard;
 mod devices;
+mod imports;
 mod lan;
 mod local;
 mod management;
@@ -128,6 +130,10 @@ fn clean(s: &str, max: usize) -> String {
 struct App {
     english: bool,
     devices: devices::Devices,
+    maintenance: Option<String>,
+    importing: Option<imports::Pending>,
+    history_tab: bool,
+    device_page: usize,
     network: lan::Network,
     sync: sync::Sync,
     #[cfg(windows)]
@@ -159,6 +165,20 @@ impl App {
             .context("无法读取本机连接；请核对 Windows 账户，或清除记录后重新连接。")?;
         match id {
             #[cfg(windows)]
+            "component.check"
+            | "component.install"
+            | "component.update"
+            | "component.uninstall" => {
+                if id != "component.check" {
+                    ensure!(
+                        local::discover().is_none(),
+                        "请先停止内核 / Stop Core first"
+                    );
+                }
+                self.maintenance = Some(id.to_owned());
+                return Ok(View::new("Core", ""));
+            }
+            #[cfg(windows)]
             "component.start" => {
                 self.operation = Some(local::Operation::start(
                     self.start_address
@@ -179,14 +199,14 @@ impl App {
                     self.base.clone().context("请先选择地址")?,
                     text.context("请复制令牌")?,
                 )?;
-                return Ok(self.connected(&c));
+                return self.dashboard(&c, None);
             }
             "authorize" => {
                 let core = self.detected.take().context("请重新检测本机内核")?;
                 let c = core.connect().map_err(|e| {
                     anyhow::anyhow!("{e}。请到内核设备列表核对并撤销多余的 FarDock 授权。")
                 })?;
-                return Ok(self.connected(&c));
+                return self.dashboard(&c, None);
             }
             _ => {}
         }
@@ -223,19 +243,56 @@ impl App {
             )?);
             return Ok(View::new("Core", ""));
         }
+        if matches!(id, "board.history" | "board.active") {
+            self.history_tab = id == "board.history";
+            return self.dashboard(&c, None);
+        }
+        if let Some(tool) = id.strip_prefix("route.") {
+            self.choices.select_profile(
+                &mut c,
+                self.project.context("Missing project")?,
+                tool,
+                &text.context("Missing profile")?,
+            )?;
+            return self.dashboard(&c, None);
+        }
+        if id == "workspace.route" {
+            self.choices
+                .set_mapping(self.project, std::mem::take(&mut self.sync.shared))?;
+            return self.dashboard(&c, None);
+        }
         if id.starts_with("workspace.") || id == "sync.apply" {
             return self
                 .sync
                 .handle(&mut c, id, self.project, &mut self.choices, self.english);
         }
         if matches!(id, "phone" | "mobile") || id.starts_with("lan.") || id.starts_with("device.") {
-            return self
+            if id == "device.list" || id.starts_with("device.page.") {
+                self.device_page = id
+                    .strip_prefix("device.page.")
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(0);
+                return self.dashboard(&c, None);
+            }
+            let next = self
                 .network
-                .show(&mut c, &mut self.devices, self.english, id, text);
+                .show(&mut c, &mut self.devices, self.english, id, text)?;
+            if id.starts_with("device.revoke.") {
+                return self.notice(self.t("已撤销该设备的访问权限。", "Device access revoked."));
+            }
+            if self.network.review.is_some() {
+                return Ok(next);
+            }
+            let pairing = if next.1.controls.is_empty() {
+                Some(next)
+            } else {
+                None
+            };
+            return self.dashboard(&c, pairing);
         }
         match id {
             "home" => match c.info() {
-                Ok(_) => Ok(self.connected(&c)),
+                Ok(info) => self.online(&c, info, None),
                 Err(err) => {
                     self.base = Some(c.base.clone());
                     Ok(View::new(
@@ -270,9 +327,9 @@ impl App {
                 Ok(View::new(
                     self.t("连接详情", "Connection details"),
                     format!(
-                        "{}\nCore  {}   /   API 1\n{}",
+                        "{}\nCore  {}\n{}",
                         c.base,
-                        clean(info["version"].as_str().unwrap_or("—"), 32),
+                        self.core_version(&info, self.detected.as_ref().is_some_and(|v| v.base==c.base)),
                         self.t(
                             "退出桌面不会停止内核。清除本机连接不会撤销设备或结束会话。",
                             "Closing the desktop does not stop Core. Forgetting this connection will not revoke devices or end sessions.",
@@ -329,7 +386,7 @@ impl App {
         self.choices.english = self.english;
         let result = self.handle(id, text);
         #[cfg(windows)]
-        if self.operation.is_some() && result.is_ok() {
+        if (self.operation.is_some() || self.maintenance.is_some()) && result.is_ok() {
             return Reply::Manage;
         }
         self.render(id, result)
@@ -349,14 +406,20 @@ impl App {
                 v
             }
         };
-        if matches!(
-            id,
-            "home" | "detect" | "logout" | "status" | "component.done" | "authorize" | "token"
-        ) && !self.sync.busy()
+        if view.1.dashboard.is_none()
+            && matches!(
+                id,
+                "home" | "detect" | "logout" | "status" | "component.done" | "authorize" | "token"
+            )
+            && !self.sync.busy()
         {
             self.management(&mut view);
+            if id != "status" {
+                view = self.disconnected_board(view);
+            }
         }
         if id != "home"
+            && view.1.dashboard.is_none()
             && !self.sync.busy()
             && !view
                 .0
@@ -385,7 +448,11 @@ impl App {
         if let Some(id) = &view.1.poll {
             self.offered.push((id.clone(), false));
         }
-        if view.1.controls.is_empty() && view.1.poll.is_none() && view.1.expires_at.is_none() {
+        if view.1.dashboard.is_none()
+            && view.1.controls.is_empty()
+            && view.1.poll.is_none()
+            && view.1.expires_at.is_none()
+        {
             Reply::Panel(view.0)
         } else {
             Reply::LivePanel(view.0, view.1)
@@ -394,6 +461,8 @@ impl App {
 
     fn open(&mut self, binding: Option<u64>) -> io::Result<Reply> {
         self.project = binding;
+        self.history_tab = false;
+        self.device_page = 0;
         self.choices = Default::default();
         self.sync.pending.clear();
         Ok(self.reply("home", None))
@@ -407,6 +476,28 @@ impl Plugin for App {
     }
     #[cfg(windows)]
     fn component_result(&mut self, error: Option<String>) -> io::Result<Reply> {
+        if let Some(action) = self.maintenance.take() {
+            let result = if let Some(error) = error {
+                Err(anyhow::anyhow!("{error}"))
+            } else {
+                let message = match action.as_str() {
+                    "component.install" => self.t(
+                        "内核已安装，请核对监听后启动。",
+                        "Installed. Check the listener before starting.",
+                    ),
+                    "component.update" => self.t(
+                        "内核版本已核对，请手动启动。",
+                        "Version verified. Start Core when ready.",
+                    ),
+                    _ => self.t(
+                        "内核已卸载，数据和配置已保留。",
+                        "Removed Core. Data and configuration retained.",
+                    ),
+                };
+                self.notice(message)
+            };
+            return Ok(self.render("component.done", result));
+        }
         let result = self.component_finished(error);
         if matches!(result, Ok(None)) {
             return Ok(Reply::Recover);
@@ -415,6 +506,17 @@ impl Plugin for App {
             "component.done",
             result.and_then(|r| r.context("Missing result")),
         ))
+    }
+    fn component_status(&mut self, message: String) -> io::Result<Reply> {
+        if self.maintenance.take().as_deref() != Some("component.check") {
+            return Ok("Stale operation".into());
+        }
+        let result = self.notice(&message);
+        Ok(self.render("component.done", result))
+    }
+    fn profile_result(&mut self, reply: sdk::ProfileResult) -> io::Result<Reply> {
+        let result = self.finish_import(reply);
+        Ok(self.render("profile.done", result))
     }
     fn context(&mut self, ctx: sdk::HostContext) -> io::Result<()> {
         self.english = ctx.presentation.is_some_and(|p| p.locale == "en-US");
@@ -440,6 +542,13 @@ impl Plugin for App {
                 .any(|(id, paste)| id == action && *paste == text.is_some())
         {
             return Ok("操作已失效，请重新打开面板 / Reopen the panel".into());
+        }
+        if let Some(tool) = action.strip_prefix("workspace.import.") {
+            self.offered.clear();
+            return Ok(match self.begin_import(tool) {
+                Ok(request) => request,
+                Err(err) => self.render(action, Err(err)),
+            });
         }
         let reply = self.reply(action, text);
         self.sync.shared.clear();

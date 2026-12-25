@@ -6,7 +6,7 @@ use std::net::Ipv4Addr;
 #[cfg(windows)]
 mod windows;
 
-#[derive(PartialEq)]
+#[derive(PartialEq, Clone)]
 pub struct LocalCore {
     pub base: String,
     pub lan: Option<Ipv4Addr>,
@@ -17,7 +17,7 @@ pub struct LocalCore {
 #[cfg(windows)]
 pub use windows::discover;
 #[cfg(windows)]
-pub(crate) use windows::{Operation, offline};
+pub(crate) use windows::{Operation, installation, offline};
 
 #[cfg(not(windows))]
 pub fn discover() -> Option<LocalCore> {

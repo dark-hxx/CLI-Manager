@@ -43,6 +43,20 @@ struct Device {
 }
 
 impl Devices {
+    pub(super) fn overview(&mut self, c: &Client, page: usize, en: bool) -> Result<View> {
+        if self.base != c.base {
+            *self = Self {
+                base: c.base.clone(),
+                ..Default::default()
+            };
+        }
+        devices(c, self, page, en)
+    }
+
+    pub(super) fn poll(&self) -> Option<String> {
+        self.pending.as_ref().map(|p| p.key("poll"))
+    }
+
     pub(super) fn address(&self) -> Option<&str> {
         self.pending.as_ref().map(|pair| pair.address.as_str())
     }
@@ -63,10 +77,15 @@ pub(super) fn command(
     }
     let request = command.strip_prefix("device.").context("未知设备操作")?;
     if request == "list" {
-        return devices(client, state, 0);
+        return devices(client, state, 0, english);
     }
     if let Some(page) = request.strip_prefix("page.") {
-        return devices(client, state, page.parse().context("设备页码无效")?);
+        return devices(
+            client,
+            state,
+            page.parse().context("设备页码无效")?,
+            english,
+        );
     }
     if let Some(id) = request.strip_prefix("revoke.") {
         let shown = state
@@ -365,7 +384,7 @@ fn fetch(client: &Client) -> Result<Vec<Device>> {
     Ok(rows)
 }
 
-fn devices(client: &Client, state: &mut Devices, page: usize) -> Result<View> {
+fn devices(client: &Client, state: &mut Devices, page: usize, en: bool) -> Result<View> {
     const SIZE: usize = 5;
     let mut rows = fetch(client)?;
     rows.sort_by(|a, b| a.id.cmp(&b.id));
@@ -373,36 +392,48 @@ fn devices(client: &Client, state: &mut Devices, page: usize) -> Result<View> {
     let pages = count.div_ceil(SIZE).max(1);
     let page = page.min(pages - 1);
     state.displayed = rows.into_iter().skip(page * SIZE).take(SIZE).collect();
-    let mut body = if count == 0 {
-        "还没有已登录的设备。".to_owned()
+    let mut body = if en {
+        format!("{count} devices · Page {}/{pages}", page + 1)
     } else {
-        format!(
-            "内核全部设备 · 第 {}/{pages} 页 · 共 {count} 台\n撤销将使该设备退出。按名称和编号核对，当前设备不可撤销。",
-            page + 1
-        )
+        format!("共 {count} 台 · 第 {}/{pages} 页", page + 1)
     };
     for d in state.displayed.iter().filter(|d| d.current) {
         body.push_str(&format!(
-            "\n当前：{} · {}",
+            "\n{} · {} · {}",
+            if en { "This device" } else { "当前设备" },
             display_name(&d.name),
             &d.id[..8]
         ));
     }
-    let mut view = View::new("设备管理", body);
+    let mut view = View::new(if en { "Devices" } else { "已授权设备" }, body);
     for d in state.displayed.iter().filter(|d| !d.current) {
         view = view.confirm(
             format!("device.revoke.{}", d.id),
-            format!("撤销 {} · {}", display_name(&d.name), &d.id[..8]),
+            format!(
+                "{} {} · {}",
+                if en { "Revoke" } else { "撤销" },
+                display_name(&d.name),
+                &d.id[..8]
+            ),
         );
     }
     if page > 0 {
-        view = view.action(format!("device.page.{}", page - 1), "上一页");
+        view = view.action(
+            format!("device.page.{}", page - 1),
+            if en { "Previous" } else { "上一页" },
+        );
     }
     if page + 1 < pages {
-        view = view.action(format!("device.page.{}", page + 1), "下一页");
+        view = view.action(
+            format!("device.page.{}", page + 1),
+            if en { "Next" } else { "下一页" },
+        );
     }
     Ok(view
-        .action(format!("device.page.{page}"), "刷新设备")
+        .action(
+            format!("device.page.{page}"),
+            if en { "Refresh" } else { "刷新设备" },
+        )
         .action("phone", "手机配对与设备"))
 }
 

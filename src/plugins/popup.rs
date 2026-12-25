@@ -1,4 +1,5 @@
 //! All transient plugin surfaces live in the owning workspace. No nested event loops.
+mod dashboard;
 mod live;
 mod panel;
 use super::services::Control;
@@ -19,9 +20,19 @@ enum Pick {
     Choice(String, String),
     Panel(super::services::PanelAction),
     Field(Control),
-    Option { id: String, value: String },
-    Input { id: String, text: String },
-    Submit { id: String, paste: bool },
+    Option {
+        id: String,
+        value: String,
+    },
+    Input {
+        id: String,
+        text: String,
+    },
+    Submit {
+        id: String,
+        paste: bool,
+        provider: Option<panel::ProviderStamp>,
+    },
     Close,
     Cancel,
 }
@@ -41,6 +52,8 @@ pub(crate) struct Popup {
     cursor: usize,
     scroll: ScrollHandle,
     panel: Option<panel::Content>,
+    dashboard: Option<dashboard::Board>,
+    previous: Option<Box<Self>>,
     live: live::State,
     pub(super) pending: bool,
 }
@@ -97,6 +110,8 @@ impl Popup {
             cursor: 0,
             scroll: ScrollHandle::default(),
             panel: None,
+            dashboard: None,
+            previous: None,
             live: Default::default(),
             pending: false,
         }
@@ -107,7 +122,11 @@ impl Popup {
             && i.status == self.owner.2
     }
     pub(super) fn resume_refresh(&mut self, old: Self) {
-        if self.owner != old.owner || self.project != old.project || self.title != old.title {
+        if self.owner != old.owner
+            || self.project != old.project
+            || self.title != old.title
+            || self.dashboard.is_some() != old.dashboard.is_some()
+        {
             return;
         }
         let same = |r: &Row| match (&old.rows[old.cursor].pick, &r.pick) {
@@ -129,10 +148,15 @@ impl Popup {
             ) => a == b,
             _ => false,
         };
+        if self.dashboard.is_some() {
+            // Card indices are not direct children of the scroll viewport.
+            // Preserve its pixel offset even when a live session disappears.
+            self.scroll = old.scroll.clone();
+        }
         if let Some(cursor) = self.rows.iter().position(same) {
             self.cursor = cursor;
             self.scroll = old.scroll;
-            if cursor != old.cursor {
+            if cursor != old.cursor && self.dashboard.is_none() {
                 self.scroll.scroll_to_item(cursor);
             }
         } else {
@@ -145,7 +169,15 @@ impl Popup {
         if n < self.rows.len() && self.cursor != n {
             self.cursor = n;
             self.skip_headers(reverse);
-            self.scroll.scroll_to_item(self.cursor);
+            self.reveal_cursor();
+        }
+    }
+
+    fn reveal_cursor(&self) {
+        if let Some(board) = &self.dashboard {
+            board.reveal(self.cursor)
+        } else {
+            self.scroll.scroll_to_item(self.cursor)
         }
     }
 }
@@ -463,8 +495,15 @@ impl Workspace {
         }
         let n = p.rows.len();
         match key {
+            "tab" if p.dashboard.is_some() => {
+                p.live.editor = None;
+                self.preedit.clear();
+                p.select((p.cursor + 1) % n, false);
+            }
+            "left" | "right" if p.dashboard.is_some() => p.switch_column(key == "right"),
             "escape" | "tab" => {
-                self.plugins.popup = None;
+                self.plugins.popup = p.previous.take().map(|p| *p);
+                self.start_panel_timer(cx);
                 self.preedit.clear();
             }
             "down" => p.select((p.cursor + 1) % n, false),
@@ -518,6 +557,36 @@ impl Workspace {
         if index >= popup.rows.len() {
             return;
         }
+        if popup.dashboard.is_some() {
+            let owner = popup.owner.clone();
+            match &popup.rows[index].pick {
+                Pick::Panel(action) => {
+                    let action = action.clone();
+                    self.preedit.clear();
+                    popup.collapse_fields();
+                    if action.confirm || action.paste {
+                        self.pick_panel_action(owner, action, cx);
+                        if let Some(dialog) = &mut self.plugins.popup {
+                            dialog.previous = Some(Box::new(popup));
+                        } else {
+                            self.plugins.popup = Some(popup);
+                        }
+                    } else {
+                        self.plugins.popup = Some(popup);
+                        self.pick_panel_action(owner, action, cx);
+                    }
+                    return;
+                }
+                Pick::Option { id, value } => {
+                    let (id, value) = (id.clone(), value.clone());
+                    popup.collapse_fields();
+                    self.plugins.popup = Some(popup);
+                    self.invoke_panel_action(owner.0, owner.1, id, Some(value), cx);
+                    return;
+                }
+                _ => {}
+            }
+        }
         if matches!(popup.rows[index].pick, Pick::Field(_)) {
             self.pick_live_control(popup, index, cx);
             return;
@@ -533,9 +602,28 @@ impl Workspace {
             Pick::Input { id, text } | Pick::Option { id, value: text } => {
                 self.invoke_panel_action(popup.owner.0, popup.owner.1, id, Some(text), cx)
             }
-            Pick::Cancel | Pick::Close => {}
+            Pick::Cancel | Pick::Close => {
+                self.plugins.popup = popup.previous.take().map(|p| *p);
+                self.start_panel_timer(cx);
+            }
             Pick::Panel(action) => self.pick_panel_action(popup.owner, action, cx),
-            Pick::Submit { id, paste } => self.submit_panel_action(popup.owner, id, paste, cx),
+            Pick::Submit {
+                id,
+                paste,
+                provider,
+            } => {
+                if provider != self.import_provider(&id) {
+                    self.show(
+                        self.t(
+                            "供应商已变更，请重新确认",
+                            "Provider changed. Confirm again.",
+                        ),
+                        cx,
+                    );
+                    return;
+                }
+                self.submit_panel_action(popup.owner, id, paste, cx)
+            }
             Pick::Command(cmd) => self.invoke_plugin(cmd, cx),
             Pick::Manage => self.manage_plugin(&popup.owner.0, cx),
             Pick::Copy(value) => {
@@ -553,14 +641,16 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let model = self.plugins.popup.as_ref()?;
+        if let Some(board) = &model.dashboard {
+            return Some(self.plugin_dashboard(model, board, p, size, cx));
+        }
         let dialog = model.position.is_none();
         let panel = model.panel.is_some();
         let width = if model.panel.is_some()
-            || model
-                .rows
-                .iter()
-                .any(|r| matches!(&r.pick, Pick::Command(c) if c.confirmed))
-        {
+            || model.rows.iter().any(|r| {
+                matches!(&r.pick, Pick::Submit { .. })
+                    || matches!(&r.pick, Pick::Command(c) if c.confirmed)
+            }) {
             560.
         } else if dialog {
             380.
@@ -596,11 +686,28 @@ impl Workspace {
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .truncate(),
                     )
-                    .child(text(&model.subtitle, 11.5, p.sub).line_clamp(if dialog {
-                        4
-                    } else {
-                        1
-                    })),
+                    .child(
+                        if model
+                            .rows
+                            .iter()
+                            .any(|r| matches!(r.pick, Pick::Submit { .. }))
+                        {
+                            div()
+                                .id("plugin-confirm-details")
+                                .max_h((size.height - px(175.)).max(px(40.)))
+                                .overflow_y_scroll()
+                                .child(
+                                    text(&model.subtitle, 13., p.text)
+                                        .line_height(px(21.))
+                                        .whitespace_normal(),
+                                )
+                                .into_any_element()
+                        } else {
+                            text(&model.subtitle, 11.5, p.sub)
+                                .line_clamp(if dialog { 4 } else { 1 })
+                                .into_any_element()
+                        },
+                    ),
             )
             .when_some(model.panel.as_ref(), |menu, panel| {
                 menu.child(panel.view(p, model.live.remaining(), self.t("已过期", "Expired"), size))

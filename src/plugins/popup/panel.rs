@@ -12,8 +12,8 @@ use qrcodegen::{QrCode, QrCodeEcc};
 use std::sync::Arc;
 
 pub(super) struct Content {
-    body: String,
-    code: Option<Arc<QrCode>>,
+    pub(super) body: String,
+    pub(super) code: Option<Arc<QrCode>>,
     scroll: ScrollHandle,
 }
 
@@ -51,8 +51,12 @@ impl Popup {
             pick: Pick::Close,
         });
         let mut popup = Self::new(item, project, spec.title, None, rows);
-        if let Some(live) = live {
+        if let Some(mut live) = live {
+            let dashboard = live.dashboard.take();
             popup.add_controls(live);
+            if let Some(layout) = dashboard {
+                popup.set_dashboard(layout)?;
+            }
         }
         popup.panel = Some(Content {
             body: spec.body,
@@ -126,7 +130,7 @@ impl Content {
 }
 
 // Four-module quiet zone, integral device-pixel modules and no persistent image cache.
-fn qr_view(code: Arc<QrCode>, side: f32) -> impl IntoElement {
+pub(super) fn qr_view(code: Arc<QrCode>, side: f32) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
@@ -163,13 +167,45 @@ fn qr_view(code: Arc<QrCode>, side: f32) -> impl IntoElement {
     .flex_none()
 }
 
+#[derive(PartialEq, Eq)]
+pub(super) struct ProviderStamp {
+    id: u64,
+    name: String,
+    tool: &'static str,
+}
+
 impl Workspace {
+    pub(super) fn import_provider(&self, action: &str) -> Option<ProviderStamp> {
+        use crate::model::Tool;
+        let (tool, title) = match action {
+            "workspace.import.codex" => (Tool::Codex, "Codex"),
+            "workspace.import.claude" => (Tool::Claude, "Claude"),
+            _ => return None,
+        };
+        let project = self.project().filter(|p| p.ssh.is_none())?;
+        let provider = self.prefs.provider(project, tool)?;
+        label(&provider.name, 256).then(|| ProviderStamp {
+            id: provider.id,
+            name: provider.name.clone(),
+            tool: title,
+        })
+    }
+
     pub(super) fn pick_panel_action(
         &mut self,
         owner: (String, String, Status),
         action: PanelAction,
         cx: &mut Context<Self>,
     ) {
+        let import = action.id.starts_with("workspace.import.");
+        let provider = self.import_provider(&action.id);
+        if import && (provider.is_none() || action.paste || !action.confirm) {
+            self.show(
+                self.t("没有可导入的项目供应商", "No eligible project provider"),
+                cx,
+            );
+            return;
+        }
         if !action.paste && !action.confirm {
             self.submit_panel_action(owner, action.id, false, cx);
             return;
@@ -194,16 +230,29 @@ impl Workspace {
             )
         };
         let notice = crate::plugins::exchange::notice(&action.id, self.lang()).unwrap_or("");
+        let subtitle = if let Some(provider) = &provider {
+            format!(
+                "{} · {}\n{}  ·  {}  (#{})\n\n{notice}",
+                owner.0,
+                self.t("本机授权", "Local access"),
+                provider.tool,
+                provider.name,
+                provider.id
+            )
+        } else {
+            format!("{}\n{}\n{}", owner.0, notice, action.label)
+        };
         self.plugins.popup = Some(Popup::confirm(
             item,
             self.project_id(),
             title,
-            format!("{}\n{}\n{}", owner.0, notice, action.label),
+            subtitle,
             accept,
             PLAY,
             Pick::Submit {
                 id: action.id,
                 paste: action.paste,
+                provider,
             },
         ));
     }
@@ -260,9 +309,9 @@ impl Workspace {
     }
 }
 
-#[test]
-fn qr_only_panel_is_dismissible_and_tied_to_project_and_running_process() {
-    let mut item = Item {
+#[cfg(test)]
+fn demo_item() -> Item {
+    Item {
         origin: Default::default(),
         manifest: serde_json::from_value(serde_json::json!({
             "id":"demo.panel","name":"Demo","type":"native","version":"1.0.0",
@@ -277,7 +326,43 @@ fn qr_only_panel_is_dismissible_and_tied_to_project_and_running_process() {
         startup_ms: None,
         log: Vec::new(),
         usage: None,
+    }
+}
+
+#[test]
+fn dashboard_navigation_follows_visible_columns_and_never_retargets_an_approval() {
+    let item = demo_item();
+    let make = |label: &str| {
+        let spec = serde_json::from_value(serde_json::json!({
+            "title":"Demo","body":"",
+            "actions":[{"id":"approve","label":label,"confirm":true},{"id":"start","label":"Start"}],
+            "live":{"controls":[{"id":"mode","type":"toggle","label":"Enable","on":true}],
+              "dashboard":{"sections":[
+                {"side":"right","title":"Remote","items":["approve"]},
+                {"side":"left","title":"Local","items":["start","mode"]}
+              ]}
+            }
+        })).unwrap();
+        Popup::panel(&item, Some(9), spec, "Close").unwrap()
     };
+    let mut p = make("A");
+    assert_eq!(p.rows[p.cursor].label, "Start");
+    p.switch_column(true);
+    assert_eq!(p.rows[p.cursor].label, "A");
+    p.switch_column(false);
+    assert_eq!(p.cursor, 0);
+    p.switch_column(true);
+    let mut refreshed = make("A");
+    refreshed.resume_refresh(p);
+    assert_eq!(refreshed.cursor, 2);
+    let mut changed = make("B");
+    changed.resume_refresh(refreshed);
+    assert!(matches!(changed.rows[changed.cursor].pick, Pick::Close));
+}
+
+#[test]
+fn qr_only_panel_is_dismissible_and_tied_to_project_and_running_process() {
+    let mut item = demo_item();
     let spec = PanelSpec {
         title: "Pair".into(),
         body: String::new(),

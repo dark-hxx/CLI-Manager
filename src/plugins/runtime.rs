@@ -52,6 +52,7 @@ pub(super) struct Process {
     last_activity: Option<&'static str>,
     terminals: Vec<std::sync::Weak<terminal::Writer>>,
     panel: Option<PanelGrant>,
+    dashboard: bool,
 }
 
 struct PanelGrant {
@@ -165,6 +166,7 @@ impl Process {
             event_cursor: 0,
             terminals: Vec::new(),
             panel: None,
+            dashboard: false,
         };
         let mut input = process
             .child
@@ -346,7 +348,12 @@ impl Process {
         if let Some(binding) = binding {
             params["binding"] = json!(binding);
         }
-        let slow = method == "componentResult"
+        // One dashboard response can aggregate several independently timed requests.
+        let slow = self.dashboard
+            || matches!(
+                method,
+                "componentResult" | "componentStatus" | "profileResult"
+            )
             || params.get("exchange").is_some()
             || params.get("component").is_some();
         self.call(
@@ -362,6 +369,9 @@ impl Process {
 
     pub(super) fn sync_context(&mut self, context: &Value) -> Result<()> {
         let result = self.call("hostContext", context, PING_TIMEOUT)?;
+        self.dashboard = context["available"]
+            .as_array()
+            .is_some_and(|caps| caps.iter().any(|c| c == super::capabilities::DASHBOARD));
         ensure!(
             result.is_null(),
             "宿主能力协商失败 / Host context not acknowledged"

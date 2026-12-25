@@ -1,6 +1,13 @@
 //! Windows user-installed component policy. No plugin-supplied scripts,
 //! arguments, environment, paths or task registration. Never relax the sidecar Job.
+#[path = "component/deployment.rs"]
+mod deployment;
+#[path = "component/release.rs"]
+mod release;
+
+use crate::connections::MarketProxy;
 use anyhow::{Context, Result, bail, ensure};
+pub(crate) use release::check_update;
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
@@ -26,7 +33,7 @@ use windows_sys::Win32::{
 };
 
 const SCRIPT: &str = "58254b56debfda4df32c8c58239e4ccd602df4107f983015625f20acf203976a";
-const IMAGE: &str = "c1a83a933f39f16b0438f51d18123911983a1de12efa00cdb15a534403bfcc01";
+pub(crate) const IMAGE: &str = "c1a83a933f39f16b0438f51d18123911983a1de12efa00cdb15a534403bfcc01";
 
 fn locked(path: &Path, max: u64) -> Result<File> {
     let file = File::options()
@@ -51,6 +58,24 @@ fn directory(path: &Path) -> Result<()> {
         "Invalid component directory"
     );
     Ok(())
+}
+
+pub(crate) fn verify_profile_root(root: &Path) -> Result<PathBuf> {
+    let release_dir = root.join("releases").join(release::CURRENT);
+    for dir in [
+        root,
+        &root.join("data"),
+        &root.join("releases"),
+        &release_dir,
+    ] {
+        directory(dir)?;
+    }
+    deployment::validate_marker(root, "tap-code")?;
+    ensure!(
+        deployment::version(root)? == Some(release::CURRENT),
+        "版本校验失败 / Unverified component version"
+    );
+    Ok(release_dir.join("tap-code-server.exe"))
 }
 
 fn manager_flags() -> Result<u32> {
@@ -90,9 +115,19 @@ fn manager_flags() -> Result<u32> {
     })
 }
 
-pub(crate) fn execute(action: &str, report: &dyn Fn(&'static str)) -> Result<()> {
+pub(crate) fn execute(
+    action: &str,
+    report: &dyn Fn(&'static str),
+    proxy: &MarketProxy,
+) -> Result<()> {
     let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").context("No LOCALAPPDATA")?);
     let roaming = PathBuf::from(std::env::var_os("APPDATA").context("No APPDATA")?);
+    if matches!(
+        action,
+        "component.install" | "component.update" | "component.uninstall"
+    ) {
+        return deployment::change(action, &local, &roaming, "tap-code", report, proxy);
+    }
     run(action, &local, &roaming, "tap-code", report)
 }
 
@@ -143,78 +178,88 @@ fn run(
             && format!("{:x}", sum.finalize()) == IMAGE,
         "版本校验失败 / Unverified component version"
     );
-    let system =
-        PathBuf::from(std::env::var_os("SystemRoot").context("No SystemRoot")?).join("System32");
-    let ps = system.join("WindowsPowerShell/v1.0/powershell.exe");
     for step in steps {
         report(step);
-        let mut cmd = Command::new(&ps);
-        cmd.env_clear();
-        for key in [
-            "SystemRoot",
-            "WINDIR",
-            "SystemDrive",
-            "USERNAME",
-            "USERDOMAIN",
-            "USERPROFILE",
-            "HOMEDRIVE",
-            "HOMEPATH",
-            "TEMP",
-            "TMP",
-            "ProgramFiles",
-            "ProgramFiles(x86)",
-            "ProgramW6432",
-            "ProgramData",
-            "ALLUSERSPROFILE",
-            "OS",
-            "PROCESSOR_ARCHITECTURE",
-            "NUMBER_OF_PROCESSORS",
-            "PATH",
-            "PATHEXT",
-            "COMPUTERNAME",
-            "ComSpec",
-            "PUBLIC",
-        ] {
-            if let Some(value) = std::env::var_os(key) {
-                cmd.env(key, value);
-            }
-        }
-        cmd.env("LOCALAPPDATA", local)
-            .env("APPDATA", roaming)
-            .args([
-                "-NoLogo",
-                "-NonInteractive",
-                "-NoProfile",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-            ])
+        let mut cmd = powershell(local, roaming)?;
+        cmd.arg("-File")
             .arg(&script)
             .args(["--name", instance, *step])
             .current_dir(root.join("data"))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
             .creation_flags(manager_flags()?);
-        let mut child = cmd
-            .spawn()
-            .context("无法运行已核验的管理脚本 / Cannot run component manager")?;
-        let deadline = Instant::now() + Duration::from_secs(40);
-        loop {
-            if let Some(status) = child.try_wait()? {
-                ensure!(
-                    status.success(),
-                    "管理脚本失败 / Component {step}: {status}"
-                );
-                break;
-            }
-            if Instant::now() > deadline {
-                let _ = child.kill();
-                let _ = child.wait();
-                bail!("管理脚本超时 / Component {step} timed out")
-            }
-            std::thread::sleep(Duration::from_millis(100));
+        checked_command(cmd, step)?;
+    }
+    Ok(())
+}
+
+fn powershell(local: &Path, roaming: &Path) -> Result<Command> {
+    let system =
+        PathBuf::from(std::env::var_os("SystemRoot").context("No SystemRoot")?).join("System32");
+    let mut cmd = Command::new(system.join("WindowsPowerShell/v1.0/powershell.exe"));
+    cmd.env_clear();
+    for key in [
+        "SystemRoot",
+        "WINDIR",
+        "SystemDrive",
+        "USERNAME",
+        "USERDOMAIN",
+        "USERPROFILE",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "TEMP",
+        "TMP",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramW6432",
+        "ProgramData",
+        "ALLUSERSPROFILE",
+        "OS",
+        "PROCESSOR_ARCHITECTURE",
+        "NUMBER_OF_PROCESSORS",
+        "PATH",
+        "PATHEXT",
+        "COMPUTERNAME",
+        "ComSpec",
+        "PUBLIC",
+    ] {
+        if let Some(value) = std::env::var_os(key) {
+            cmd.env(key, value);
         }
+    }
+    cmd.env("LOCALAPPDATA", local)
+        .env("APPDATA", roaming)
+        .args([
+            "-NoLogo",
+            "-NonInteractive",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+    Ok(cmd)
+}
+
+fn checked_command(mut cmd: Command, step: &str) -> Result<()> {
+    let mut child = cmd
+        .spawn()
+        .context("无法运行已核验的管理脚本 / Cannot run component manager")?;
+    let deadline = Instant::now() + Duration::from_secs(40);
+    loop {
+        if let Some(status) = child.try_wait()? {
+            ensure!(
+                status.success(),
+                "管理脚本失败 / Component {step}: {status}"
+            );
+            break;
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("管理脚本超时 / Component {step} timed out")
+        }
+        std::thread::sleep(Duration::from_millis(100));
     }
     Ok(())
 }

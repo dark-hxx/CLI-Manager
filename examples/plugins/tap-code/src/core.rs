@@ -17,7 +17,7 @@ pub struct Client {
     pub base: String,
     pub token: String,
     pub mobile: Option<String>,
-    backend: String,
+    pub(crate) backend: String,
     #[serde(skip, default = "http")]
     http: Option<Http>,
     pub bindings: BTreeMap<u64, Binding>,

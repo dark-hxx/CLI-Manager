@@ -74,33 +74,17 @@ fn resume_body(info: &Value, b: &Binding, h: &Value, rows: &[Value]) -> Result<V
 }
 
 impl Choices {
-    pub(crate) fn mapping(&mut self, c: &Client, p: ProjectRef) -> Result<View> {
-        let b = c
-            .bindings
-            .get(&p.id)
-            .context("请先绑定 / Bind project first")?;
-        let mut v=View::new(
-            self.t("供应商映射","Provider mapping"),
-            self.t(
-                "项目供应商 → Core Profile。仅用于新建和续聊，不传密钥，不修改全局设置。",
-                "Project provider → Core profile for new and resumed sessions. No keys or global changes.",
-            ),
+    pub(crate) fn set_mapping(
+        &mut self,
+        id: Option<u64>,
+        mut items: Vec<ProjectRef>,
+    ) -> Result<()> {
+        ensure!(
+            items.len() == 1 && Some(items[0].id) == id,
+            "项目已变化 / Project changed"
         );
-        for tool in ["codex", "claude"] {
-            let mapped = if b.sources.get(tool).copied() == provider(&p, tool).map(|p| p.id) {
-                b.profiles.get(tool).map_or("Core default", String::as_str)
-            } else {
-                self.t("未映射", "Not mapped")
-            };
-            let label = format!(
-                "{tool} · {} → {}",
-                provider_name(&p, tool),
-                clean(mapped, 24)
-            );
-            v = v.action(tool, clean(&label, 120));
-        }
-        self.mapping = Some(p);
-        Ok(v)
+        self.mapping = items.pop();
+        Ok(())
     }
 
     pub(crate) fn resume(&mut self, c: &mut Client, p: &ProjectRef) -> Result<View> {

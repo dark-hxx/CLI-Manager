@@ -107,17 +107,21 @@ python -B plugin-sdk/plugin.py pack demo-console --output local-test
 下列保留 ID 只能由当前面板的 `confirm:true` 非粘贴按钮触发。宿主显示授权范围，按项目和面板一次性消费，不接受定时轮询或输入控件冒充按钮。
 
 - `workspace.projects.v1` 依赖面板和 `workspace.binding.v1`。SDK 在 `panel_action` 前调用 `exchange(Vec<ProjectRef>)`。`workspace.sync` / `workspace.all` 只交付当前 / 全部非 SSH 项目的 id、name、path（60 KiB 内）；`workspace.route` 交付当前项目 id 和 Codex、Claude 供应商 id、name；`workspace.resume` 只交付编号。独立终端确认时环境 `CLIM_PROVIDER_IDS` 是按上述工具顺序排列的可空编号 JSON 数组。无密钥、启动脚本或其他环境。仅项目绑定能力不含此扩展。
-- `runtime.component.v1` 不是任意命令执行器。限宿主 Windows 白名单（目前仅默认受管 Tap Code pre-0.0.4）。`component.start/stop/restart/listen`（各使用完整前缀）确认后插件先预检，以 `Reply::Manage` 请求当前操作，宿主复核固定目录、版本和文件散列。主程序后台执行后以 `componentResult`（`{error: null|string}`）回调。重启失败且插件已安全还原配置时最多响应一次 `Reply::Recover` 申请启动原服务，最终必须回面板或消息。不得在锁内等待外部服务。不能以脚本返回值替代就绪验证。
+- `runtime.component.v1` 不是任意命令执行器。限宿主 Windows 白名单（启停仅限默认受管 Tap Code pre-0.0.4）。`component.start/stop/restart/listen`（各使用完整前缀）确认后插件先预检，以 `Reply::Manage` 请求当前操作，宿主复核固定目录、版本和文件散列。主程序后台执行后以 `componentResult`（`{error: null|string}`）回调。重启失败且插件已安全还原配置时最多响应一次 `Reply::Recover` 申请启动原服务，最终必须回面板或消息。不得在锁内等待外部服务。不能以脚本返回值替代就绪验证。
+
+- 1.5.5 增加 `component.check`（经 `componentStatus` 返回 status）、`component.install/update/uninstall`（经 `componentResult` 返回 error）；只用官方固定下载地址与宿主内置散列。升级从停服的 pre-0.0.3 到 pre-0.0.4。卸载不执行 Purge。
+- `provider.import.v1` 依赖项目交换，限 Windows 的 fardock.tap-code。逐次确认 `workspace.import.codex` 或 `workspace.import.claude` 后，插件用 `Reply::ImportProfile` 提供 Core 连接凭据。宿主验证同一回环连接的进程、账户、安装、散列及后端身份，直接新建 Profile。`profileResult` 仅返回 profile / provider 编号或 error。供应商密钥不在 RPC 中，Core 会留存副本。
 
 ### 动态面板
 
-附加声明 `ui.panel.live.v1`（依赖上述面板和宿主服务）后，可返回 `Reply::LivePanel(panel, Live { controls, poll, expires_at })`，旧版 `Reply::Panel` 不变。示例为面板响应中额外的字段：
+附加声明 `ui.panel.live.v1`（依赖上述面板和宿主服务）后，可返回 `Reply::LivePanel(panel, Live { controls, poll, expires_at, ..Default::default() })`，旧版 `Reply::Panel` 不变。示例为面板响应中额外的字段：
 
 ```json
 {"live":{"controls":[{"type":"section","label":"连接"},{"type":"toggle","id":"enable","label":"开启","on":false},{"type":"choice","id":"net","label":"网卡","selected":"wifi","options":[{"value":"wifi","label":"Wi-Fi"}]},{"type":"input","id":"url","label":"地址","placeholder":"https://"}],"poll":"status","expiresAt":1800000000000}}
 ```
 
-- 最多 8 个控件，与按钮合计不超过 16。控件、按钮、轮询共用唯一 ID；选项 1–24 个，值使用同一 ID 格式且不可重复，selected 必须在其中。选项回传其 value；输入框由用户编辑并确认后才发送单行 text，开关不带文本，插件根据原状态处理。敏感变更请另行展示影响并请求确认。
+- 声明 `ui.panel.dashboard.v1`（依赖 live）可加 `dashboard: {"sections":[{"side":"left","title":"内核","body":"在线","items":["refresh"],"qr":false}]}`。1–12 张卡片，左右列 left/right，窄窗转为单列。所有按钮及控件（合计 ≤48，不用 section 控件）须恰好引用一次；禁止引用轮询；有二维码则仅一张卡片声明 qr。布局不授权操作。
+- 普通面板最多 8 个控件，与按钮合计不超过 16。控件、按钮、轮询共用唯一 ID；选项 1–24 个，值使用同一 ID 格式且不可重复，selected 必须在其中。选项回传其 value；输入框由用户编辑并确认后才发送单行 text，开关不带文本，插件根据原状态处理。敏感变更请另行展示影响并请求确认。
 - `expiresAt` 为 Unix 毫秒，过期隐藏二维码；服务端仍须检查有效期。`poll` 约每两秒发一次无文本回调，编辑或展开选项时暂停，面板关闭即停止。轮询仅可查询状态，不能申请授权或执行变更。每次回调消耗一次授权，需继续刷新时在返回的面板重新声明。
 
 ## 插件菜单和确认

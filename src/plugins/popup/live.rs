@@ -111,7 +111,7 @@ impl Popup {
             .collect();
         self.rows.splice(index + 1..index + 1, rows);
         self.cursor = index + 1 + selected_index;
-        self.scroll.scroll_to_item(self.cursor);
+        self.reveal_cursor();
     }
 }
 
@@ -185,7 +185,12 @@ impl Workspace {
                     confirm: false,
                     paste: false,
                 };
-                self.pick_panel_action(popup.owner, action, cx);
+                let owner = popup.owner.clone();
+                if popup.dashboard.is_some() {
+                    popup.collapse_fields();
+                    self.plugins.popup = Some(popup);
+                }
+                self.pick_panel_action(owner, action, cx);
                 return;
             }
             Control::Choice { .. } => popup.toggle_choice(index),
@@ -201,7 +206,7 @@ impl Workspace {
                             .iter()
                             .find(|it| popup.matches(it) && it.active())
                     {
-                        self.plugins.popup = Some(Popup::confirm(
+                        let mut confirm = Popup::confirm(
                             item,
                             popup.project,
                             self.t("发送输入内容给插件？", "Send input to plugin?"),
@@ -212,7 +217,11 @@ impl Workspace {
                                 id: id.clone(),
                                 text: line.query.clone(),
                             },
-                        ));
+                        );
+                        if popup.dashboard.is_some() {
+                            confirm.previous = Some(Box::new(popup));
+                        }
+                        self.plugins.popup = Some(confirm);
                         return;
                     }
                 } else {
@@ -226,7 +235,7 @@ impl Workspace {
                     popup.collapse_fields();
                     popup.cursor = i;
                     popup.live.editor = Some((i, Line::default()));
-                    popup.scroll.scroll_to_item(i);
+                    popup.reveal_cursor();
                 }
             }
         }

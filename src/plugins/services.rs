@@ -28,7 +28,7 @@ pub(super) struct PanelSpec {
     pub live: Option<Live>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct PanelAction {
     pub id: String,
@@ -46,6 +46,49 @@ pub(super) struct Live {
     pub controls: Vec<Control>,
     pub poll: Option<String>,
     pub expires_at: Option<u64>,
+    pub dashboard: Option<Dashboard>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Dashboard {
+    pub sections: Vec<Section>,
+}
+
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Side {
+    Left,
+    Right,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Section {
+    pub side: Side,
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub items: Vec<String>,
+    #[serde(default)]
+    pub qr: bool,
+}
+
+impl Dashboard {
+    // Layout may only arrange the controls that the host already validated.
+    // Never allow a hidden action, a duplicate target, or a poll presented as a button.
+    fn valid(&self, mut ids: std::collections::HashSet<String>, qr: bool) -> bool {
+        (1..=12).contains(&self.sections.len())
+            && self.sections.iter().filter(|s| s.qr).count() == usize::from(qr)
+            && self.sections.iter().all(|s| {
+                label(&s.title, 100)
+                    && (s.body.is_empty() || label(&s.body.replace('\n', " "), 900))
+                    && (!s.items.is_empty() || !s.body.is_empty() || s.qr)
+                    && s.items.iter().all(|id| ids.remove(id))
+            })
+            && ids.is_empty()
+    }
 }
 
 #[derive(Deserialize)]
@@ -88,26 +131,32 @@ fn key(id: &str) -> bool {
 
 impl PanelSpec {
     fn valid(&self) -> bool {
+        let layout = self.live.as_ref().and_then(|live| live.dashboard.as_ref());
+        let (max_items, max_label) = if layout.is_some() {
+            (48, 180)
+        } else {
+            (16, 120)
+        };
         let mut ids = std::collections::HashSet::new();
         let mut allow = |id: &str| key(id) && ids.insert(id.to_owned());
         if !label(&self.title, 100)
             || !(self.body.is_empty() || label(&self.body.replace('\n', " "), 600))
             || self.qr.as_ref().is_some_and(|qr| !label(qr, 512))
-            || self.actions.len() > 16
+            || self.actions.len() > max_items
             || !self
                 .actions
                 .iter()
-                .all(|a| allow(&a.id) && label(&a.label, 120))
+                .all(|a| allow(&a.id) && label(&a.label, max_label))
         {
             return false;
         }
         let Some(live) = &self.live else { return true };
-        live.controls.len() <= 8
-            && self.actions.len() + live.controls.len() <= 16
+        (layout.is_some() || live.controls.len() <= 8)
+            && self.actions.len() + live.controls.len() <= max_items
             && live.poll.as_deref().is_none_or(&mut allow)
             && live.expires_at.is_none_or(|t| t <= 9_999_999_999_999)
             && live.controls.iter().all(|c| match c {
-                Control::Section { label: s } => label(s, 120),
+                Control::Section { label: s } => layout.is_none() && label(s, 120),
                 Control::Toggle { id, label: s, .. } => allow(id) && label(s, 120),
                 Control::Input {
                     id,
@@ -133,6 +182,12 @@ impl PanelSpec {
                         })
                         && values.contains(selected)
                 }
+            })
+            && layout.is_none_or(|layout| {
+                if let Some(poll) = &live.poll {
+                    ids.remove(poll);
+                }
+                layout.valid(ids, self.qr.is_some())
             })
     }
 }
@@ -176,6 +231,33 @@ pub(super) fn decode(
             Effect::Copy(text)
         }
     })
+}
+
+#[test]
+fn dashboard_layout_can_only_reorder_visible_rows() {
+    use serde_json::json;
+    let panel = json!({"service":"panel","title":"Demo","body":"Connected",
+      "qr":"demo", "actions":[{"id":"run","label":"Start"}],
+      "live":{"poll":"tick","controls":[{"type":"toggle","id":"feature","label":"Enable","on":false}],
+      "dashboard":{"sections":[{"side":"left","title":"Local","items":["run"]},{"side":"right","title":"Pair","items":["feature"],"qr":true}]}}});
+    let parse = |p| decode(p, true, || unreachable!());
+    assert!(parse(panel.clone()).is_ok());
+    for (path, value) in [
+        ("/live/dashboard/sections/0/items", json!([])),
+        ("/live/dashboard/sections/0/items", json!(["run", "tick"])),
+        (
+            "/live/dashboard/sections/0/items",
+            json!(["run", "feature"]),
+        ),
+        ("/live/dashboard/sections/0/items", json!(["run", "other"])),
+        ("/live/dashboard/sections/1/qr", json!(false)),
+        ("/live/dashboard/sections/1/side", json!("hidden")),
+        ("/live/dashboard/sections/1/title", json!("\u{202e}bad")),
+    ] {
+        let mut p = panel.clone();
+        *p.pointer_mut(path).unwrap() = value;
+        assert!(parse(p).is_err(), "{path}");
+    }
 }
 
 #[test]

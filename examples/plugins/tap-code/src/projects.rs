@@ -7,6 +7,7 @@ use anyhow::{Context, Result, bail, ensure};
 use clim_plugin_sdk::terminal::Launch;
 use serde_json::{Value, json};
 mod continuation;
+mod overview;
 
 fn text(v: &Value) -> &str {
     v.as_str().unwrap_or("—")
@@ -128,7 +129,7 @@ pub struct Choices {
     items: Vec<Value>,
     approval: Option<(String, Value)>,
     kind: String,
-    mapping: Option<clim_plugin_sdk::ProjectRef>,
+    pub(super) mapping: Option<clim_plugin_sdk::ProjectRef>,
     history: Option<Value>,
 }
 

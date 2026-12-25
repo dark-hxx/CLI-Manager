@@ -1,0 +1,457 @@
+//! Offline publication only. The vendor's "update" implicitly starts the
+//! service; instead publish a pinned release and require a separate start.
+use super::{
+    release::{self, CURRENT, PREVIOUS},
+    *,
+};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{ErrorKind, Write},
+};
+
+const OLD_IMAGE: &str = "60ab3fb8086057c4c6030712a3fd97d63d92de309f1fc3bd1f6958c9d0a4e8cf";
+const OLD_SCRIPT: &str = "3e7a98de0d6d6a55248f00ae9a11d2adb80f94e08bfc8341a0e8bed54b207fca";
+const UNINSTALL: &str = "6cf2c0848719d46b4cee01d818ed3d139780648b7e1d3252d601ce74f41872fc";
+const UNVERIFIED: &str =
+    "安装目录或版本未核验，请用官方工具 / Unverified installation; use official tools";
+
+fn exists(path: &Path) -> Result<bool> {
+    match path.symlink_metadata() {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+pub(super) fn version(root: &Path) -> Result<Option<&'static str>> {
+    let pointer = root.join("current.txt");
+    if !exists(&pointer)? {
+        return Ok(None);
+    }
+    let mut text = String::new();
+    locked(&pointer, 120)?.read_to_string(&mut text)?;
+    match text.trim() {
+        CURRENT => Ok(Some(CURRENT)),
+        PREVIOUS => Ok(Some(PREVIOUS)),
+        _ => bail!(UNVERIFIED),
+    }
+}
+
+fn create(path: &Path) -> Result<()> {
+    if !exists(path)? {
+        fs::create_dir(path)?;
+    }
+    directory(path)
+}
+
+pub(super) fn validate_marker(root: &Path, name: &str) -> Result<()> {
+    let marker = locked(&root.join(".tap-code-managed"), 4096).context(UNVERIFIED)?;
+    let record: Value = serde_json::from_reader(marker).context(UNVERIFIED)?;
+    ensure!(
+        record["managedBy"] == "tap-code"
+            && record["instance"] == name
+            && record["installDir"]
+                .as_str()
+                .is_some_and(|path| path.eq_ignore_ascii_case(&root.to_string_lossy())),
+        UNVERIFIED
+    );
+    Ok(())
+}
+
+fn require_stopped(root: &Path) -> Result<()> {
+    let data = root.join("data");
+    if exists(&data)? {
+        directory(&data)?;
+        ensure!(
+            !exists(&data.join("server.pid"))?,
+            "请先停止服务 / Stop Core first"
+        );
+    }
+    Ok(())
+}
+
+fn initialize(path: &Path, data: &[u8]) -> Result<()> {
+    if exists(path)? {
+        locked(path, 1 << 20)?;
+        return Ok(());
+    }
+    let mut tmp = tempfile::NamedTempFile::new_in(path.parent().context(UNVERIFIED)?)?;
+    tmp.write_all(data)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist_noclobber(path)?;
+    Ok(())
+}
+
+fn verified(folder: &Path, version: &str) -> Result<()> {
+    directory(folder)?;
+    let (expected_image, expected_script) = match version {
+        CURRENT => (IMAGE, SCRIPT),
+        PREVIOUS => (OLD_IMAGE, OLD_SCRIPT),
+        _ => bail!(UNVERIFIED),
+    };
+    let mut image = locked(&folder.join("tap-code-server.exe"), 128 << 20)?;
+    let mut hash = Sha256::new();
+    std::io::copy(&mut image, &mut hash)?;
+    let mut text = String::new();
+    locked(&folder.join("tap-code.ps1"), 256 << 10)?.read_to_string(&mut text)?;
+    let digest = Sha256::digest(
+        text.trim_start_matches('\u{feff}')
+            .replace("\r\n", "\n")
+            .as_bytes(),
+    );
+    ensure!(
+        format!("{:x}", hash.finalize()) == expected_image
+            && format!("{digest:x}") == expected_script,
+        UNVERIFIED
+    );
+    Ok(())
+}
+
+fn publish(local: &Path, roaming: &Path, root: &Path, temp: &Path, upgrade: bool) -> Result<()> {
+    let target = root.join("releases").join(CURRENT);
+    ensure!(
+        !exists(&target)?,
+        "目标版本已存在，未覆盖 / Target release exists"
+    );
+    let current = root.join("current");
+    let prepared = temp.join("next");
+    let old = temp.join("previous");
+    let source = temp.join("tap-code");
+    let mut next = tempfile::NamedTempFile::new_in(root)?;
+    write!(next, "{CURRENT}\r\n")?;
+    next.as_file().sync_all()?;
+    fs::rename(&source, &target)?;
+    let switch = || -> Result<()> {
+        let mut cmd = powershell(local, roaming)?;
+        cmd.current_dir(temp).env("CLIM_RELEASE",&target).env("CLIM_LINK",&prepared)
+            .args(["-Command","$ErrorActionPreference='Stop'; New-Item -ItemType Junction -Path $env:CLIM_LINK -Target $env:CLIM_RELEASE | Out-Null"]);
+        checked_command(cmd, "junction")?;
+        ensure!(
+            prepared.canonicalize()? == target.canonicalize()?,
+            UNVERIFIED
+        );
+        if upgrade {
+            fs::rename(&current, &old)?;
+        }
+        if let Err(e) = fs::rename(&prepared, &current) {
+            if upgrade {
+                fs::rename(&old, &current)?;
+            }
+            return Err(e.into());
+        }
+        if let Err(e) = next.persist(root.join("current.txt")) {
+            fs::rename(&current, &prepared)?;
+            if upgrade {
+                fs::rename(&old, &current)?;
+            }
+            return Err(e.into());
+        }
+        Ok(())
+    };
+    let result = switch();
+    // Remove only junctions themselves before dropping the staging directory.
+    for link in [&prepared, &old] {
+        if exists(link)? {
+            fs::remove_dir(link)?;
+        }
+    }
+    if result.is_err() {
+        fs::rename(target, source)?;
+    }
+    result
+}
+
+fn no_links(path: &Path) -> Result<()> {
+    if !exists(path)? {
+        return Ok(());
+    }
+    let mut dirs = vec![path.to_owned()];
+    while let Some(parent) = dirs.pop() {
+        directory(&parent)?;
+        for entry in fs::read_dir(parent)? {
+            let entry = entry?;
+            let meta = entry.metadata()?;
+            ensure!(
+                meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+                UNVERIFIED
+            );
+            if meta.is_dir() {
+                dirs.push(entry.path());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn remove(local: &Path, roaming: &Path, name: &str, temp: &Path, active: &Path) -> Result<()> {
+    let root = local.join(name);
+    for dir in ["bin", "pending", "releases", ".pending-delete"] {
+        no_links(&root.join(dir))?;
+    }
+    let mut script = Vec::new();
+    locked(&active.join("uninstall.ps1"), 128 << 10)?.read_to_end(&mut script)?;
+    ensure!(
+        format!("{:x}", Sha256::digest(&script)) == UNINSTALL,
+        UNVERIFIED
+    );
+    // The verified vendor script unregisters its own shim and logon task.
+    // Its default also removes server.env. Deny delete sharing for this
+    // configuration throughout uninstall; never request -Purge.
+    let env = roaming.join(name).join("server.env");
+    let _guard = if exists(&env)? {
+        Some(locked(&env, 1 << 20)?)
+    } else {
+        None
+    };
+    let path = temp.join("uninstall.ps1");
+    initialize(&path, &script)?;
+    let mut copy = locked(&path, 128 << 10)?;
+    let mut verified = Vec::new();
+    copy.read_to_end(&mut verified)?;
+    ensure!(verified == script, UNVERIFIED);
+    let mut cmd = powershell(local, roaming)?;
+    cmd.current_dir(temp).arg("-File").arg(&path).args([
+        "-Name",
+        name,
+        "-Yes",
+        "-ConfirmName",
+        name,
+    ]);
+    checked_command(cmd, "uninstall")?;
+    for target in ["current", "current.txt", "releases", "bin", "pending"] {
+        ensure!(
+            !exists(&root.join(target))?,
+            "卸载未完成 / Removal incomplete"
+        );
+    }
+    directory(&root.join("data"))?;
+    Ok(())
+}
+
+pub(super) fn change(
+    action: &str,
+    local: &Path,
+    roaming: &Path,
+    name: &str,
+    report: &dyn Fn(&'static str),
+    proxy: &MarketProxy,
+) -> Result<()> {
+    directory(local)?;
+    directory(roaming)?;
+    let root = local.join(name);
+    let config = roaming.join(name);
+    let marker = root.join(".tap-code-managed");
+    let install = action == "component.install";
+    if exists(&root)? {
+        directory(&root)?;
+        if fs::read_dir(&root)?.next().is_some() {
+            validate_marker(&root, name)?;
+        }
+        require_stopped(&root)?;
+    }
+    if exists(&config)? {
+        directory(&config)?;
+    }
+    let previous = version(&root)?;
+    match action {
+        "component.install" => ensure!(previous.is_none(), "已安装 / Already installed"),
+        "component.update" => ensure!(
+            previous == Some(PREVIOUS),
+            "没有可用的已核验更新 / No supported update"
+        ),
+        "component.uninstall" => ensure!(previous.is_some(), "尚未安装 / Not installed"),
+        _ => bail!(UNVERIFIED),
+    }
+    let temp = tempfile::tempdir_in(local)?;
+    if action != "component.uninstall" {
+        release::extract(proxy, temp.path(), report)?;
+        verified(&temp.path().join("tap-code"), CURRENT)?;
+    }
+    if install {
+        create(&root)?;
+        create(&config)?;
+        initialize(
+            &marker,
+            &serde_json::to_vec(&json!({
+                "managedBy":"tap-code","version":1,"instance":name,"installDir":root,
+                "configDir":config,"dataDir":root.join("data"),"taskName":format!("Tap-Code-{name}")
+            }))?,
+        )?;
+        create(&root.join("data"))?;
+        create(&root.join("releases"))?;
+    }
+    validate_marker(&root, name)?;
+    for dir in [&config, &root.join("data"), &root.join("releases")] {
+        directory(dir)?;
+    }
+    let _lock = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(root.join(".deploy.lock"))
+        .context("部署锁被占用 / Deployment lock busy")?;
+    require_stopped(&root)?;
+    ensure!(
+        previous == version(&root)?,
+        "安装状态已变化 / Installation changed"
+    );
+    if let Some(previous) = previous {
+        let active = root.join("releases").join(previous);
+        verified(&active, previous)?;
+        let current = root.join("current");
+        ensure!(
+            current.symlink_metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+                && current.canonicalize()? == active.canonicalize()?,
+            UNVERIFIED
+        );
+        if action == "component.uninstall" {
+            report("uninstall");
+            return remove(local, roaming, name, temp.path(), &active);
+        }
+    } else {
+        ensure!(!exists(&root.join("current"))?, UNVERIFIED);
+        initialize(
+            &config.join("server.env"),
+            b"TAP_CODE_LISTEN=127.0.0.1:3001\r\n",
+        )?;
+        initialize(&root.join("data/update-channel"), b"preview\r\n")?;
+    }
+    report(if install { "install" } else { "update" });
+    publish(local, roaming, &root, temp.path(), previous.is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reject_unmanaged_and_unknown_versions_before_network() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("tapqa");
+        fs::create_dir(&root)?;
+        let sentinel = root.join("keep");
+        fs::write(&sentinel, b"private")?;
+        for action in [
+            "component.install",
+            "component.update",
+            "component.uninstall",
+        ] {
+            assert!(
+                change(
+                    action,
+                    temp.path(),
+                    temp.path(),
+                    "tapqa",
+                    &|_| panic!(),
+                    &MarketProxy::default()
+                )
+                .is_err()
+            );
+        }
+        fs::write(root.join("current.txt"), "../elsewhere")?;
+        assert!(version(&root).is_err());
+        assert_eq!(fs::read(&sentinel)?, b"private");
+        Ok(())
+    }
+
+    #[test]
+    fn reject_running_upgrade_before_network() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("tapqa");
+        fs::create_dir_all(root.join("data"))?;
+        fs::write(
+            root.join(".tap-code-managed"),
+            json!({
+                "managedBy":"tap-code", "instance":"tapqa", "installDir":root
+            })
+            .to_string(),
+        )?;
+        fs::write(root.join("current.txt"), PREVIOUS)?;
+        fs::write(root.join("data/server.pid"), "not-a-live-process")?;
+        let error = change(
+            "component.update",
+            temp.path(),
+            temp.path(),
+            "tapqa",
+            &|_| panic!(),
+            &MarketProxy::default(),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("Stop Core"));
+        assert_eq!(version(&root)?, Some(PREVIOUS));
+        Ok(())
+    }
+
+    #[test]
+    fn publication_rolls_back_locked_pointer_and_preserves_previous() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("test tap-code");
+        let staging = temp.path().join("staging");
+        fs::create_dir_all(root.join("releases"))?;
+        fs::create_dir_all(staging.join("tap-code"))?;
+        publish(temp.path(), temp.path(), &root, &staging, false)?;
+        let old = root.join("releases").join(PREVIOUS);
+        fs::remove_dir(root.join("current"))?;
+        fs::rename(root.join("releases").join(CURRENT), &old)?;
+        let mut cmd = powershell(temp.path(), temp.path())?;
+        cmd.env("CLIM_LINK",root.join("current")).env("CLIM_RELEASE",&old).args(["-Command","New-Item -ItemType Junction -Path $env:CLIM_LINK -Target $env:CLIM_RELEASE | Out-Null"]);
+        checked_command(cmd, "test junction")?;
+        fs::write(root.join("current.txt"), PREVIOUS)?;
+        fs::create_dir(staging.join("tap-code"))?;
+        let lock = locked(&root.join("current.txt"), 120)?;
+        assert!(publish(temp.path(), temp.path(), &root, &staging, true).is_err());
+        assert_eq!(root.join("current").canonicalize()?, old.canonicalize()?);
+        drop(lock);
+        publish(temp.path(), temp.path(), &root, &staging, true)?;
+        assert_eq!(version(&root)?, Some(CURRENT));
+        assert!(old.is_dir());
+        fs::remove_dir(root.join("current"))?;
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "downloads pinned official archive into a fresh test-only directory"]
+    fn isolated_install() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let local = temp.path().join("local");
+        let roaming = temp.path().join("roaming");
+        create(&local)?;
+        create(&roaming)?;
+        let proxy = MarketProxy::default();
+        // Even the vendor task lookup must never name the user's instance.
+        let name = format!("tapqa-{:x}", std::time::UNIX_EPOCH.elapsed()?.as_nanos());
+        change(
+            "component.install",
+            &local,
+            &roaming,
+            &name,
+            &|_| {},
+            &proxy,
+        )?;
+        let root = local.join(&name);
+        validate_marker(&root, &name)?;
+        assert_eq!(version(&root)?, Some(CURRENT));
+        assert!(root.join("current/tap-code-server.exe").is_file());
+        assert!(!root.join("data/server.pid").exists());
+        let env = roaming.join(&name).join("server.env");
+        let saved = fs::read(&env)?;
+        let data = root.join("data/keep");
+        fs::write(&data, b"private")?;
+        change(
+            "component.uninstall",
+            &local,
+            &roaming,
+            &name,
+            &|_| {},
+            &proxy,
+        )?;
+        assert_eq!(version(&root)?, None);
+        assert_eq!(fs::read(&env)?, saved);
+        assert_eq!(fs::read(&data)?, b"private");
+        Ok(())
+    }
+}

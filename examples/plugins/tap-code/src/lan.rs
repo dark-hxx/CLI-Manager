@@ -66,7 +66,10 @@ fn local_network(c: &Client) -> Result<Option<Local>> {
     else {
         return Ok(None);
     };
-    let info = c.info()?;
+    Ok(Some(describe(core, &c.info()?)))
+}
+
+fn describe(core: LocalCore, info: &Value) -> Local {
     let mut adapters = interfaces();
     let reported = info["lanAddresses"].as_array();
     adapters.sort_by_key(|(ip, _)| {
@@ -80,12 +83,12 @@ fn local_network(c: &Client) -> Result<Option<Local>> {
     adapters.truncate(24);
     let active = core
         .lan
-        .and_then(|ip| verified_endpoint(&c.base, ip, &adapters, &info));
-    Ok(Some(Local {
+        .and_then(|ip| verified_endpoint(&core.base, ip, &adapters, info));
+    Local {
         core,
         adapters,
         active,
-    }))
+    }
 }
 
 fn https(c: &Client) -> Option<String> {
@@ -116,6 +119,17 @@ pub(crate) fn check_impact(rows: &Value) -> Result<usize> {
 impl Network {
     fn t(&self, zh: &'static str, en: &'static str) -> &'static str {
         if self.english { en } else { zh }
+    }
+
+    pub fn overview(
+        &mut self,
+        c: &Client,
+        info: &Value,
+        core: Option<LocalCore>,
+        english: bool,
+    ) -> Result<View> {
+        self.english = english;
+        self.settings(c, core.map(|v| describe(v, info)))
     }
 
     pub fn show(
@@ -218,7 +232,7 @@ impl Network {
     }
 
     fn settings(&mut self, c: &Client, local: Option<Local>) -> Result<View> {
-        let title = self.t("手机配对与设备", "Phone pairing & devices");
+        let title = self.t("网络与访问地址", "Network & access");
         let mut view = if let Some(local) = local {
             let active = local.core.lan;
             let selected = active

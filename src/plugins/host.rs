@@ -507,13 +507,13 @@ impl Host {
                         serde_json::json!({"action":action,"text":text}),
                     ),
                 };
-                let progress = exchange.progress.clone();
+                let mut exchange = exchange;
                 let component = if let Invocation::Panel { action, .. } = &invocation
                     && super::exchange::authorize(
                         &record.manifest,
                         action,
                         confirmed && !polling,
-                        exchange,
+                        &mut exchange,
                         &mut params,
                     )? {
                     Some(action)
@@ -522,7 +522,7 @@ impl Host {
                 };
                 match process.invoke(method, params, binding).and_then(|reply| {
                     let reply = if let Some(action) = component {
-                        super::exchange::manage(process, action, progress, reply)?
+                        super::exchange::manage(process, action, exchange, reply)?
                     } else {
                         reply
                     };
@@ -545,6 +545,7 @@ impl Host {
                             || matches!(effect, Effect::Panel(_) | Effect::Message(_)),
                         "无效面板响应 / Invalid panel response"
                     );
+                    ensure!(!matches!(&effect,Effect::Panel(spec) if spec.live.as_ref().is_some_and(|v|v.dashboard.is_some()))||record.manifest.requests(super::capabilities::DASHBOARD),"Dashboard not declared");
                     Ok(effect)
                 }) {
                     Ok(super::services::Effect::Message(text)) => text,

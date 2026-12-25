@@ -37,7 +37,7 @@ const SERVER: &str = "tap-code-server.exe";
 const TESTED_SHA256: &[&str] =
     &["c1a83a933f39f16b0438f51d18123911983a1de12efa00cdb15a534403bfcc01"];
 
-#[derive(PartialEq)]
+#[derive(PartialEq, Clone)]
 pub(super) struct Instance {
     root: PathBuf,
     image: PathBuf,
@@ -53,6 +53,25 @@ struct Record {
 
 // The host deliberately redirects plugin home variables. Do not follow an
 // inherited environment variable, PATH lookup, .cmd shim or PowerShell script.
+pub(crate) fn installation() -> Option<String> {
+    let root = known_folder(&FOLDERID_LocalAppData)?.join("tap-code");
+    if !root.join(".tap-code-managed").is_file() {
+        return None;
+    }
+    let mut value = String::new();
+    File::open(root.join("current.txt"))
+        .ok()?
+        .take(80)
+        .read_to_string(&mut value)
+        .ok()?;
+    let version = value.trim();
+    (version.starts_with("pre-")
+        && version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b)))
+    .then(|| version.to_owned())
+}
+
 pub fn discover() -> Option<LocalCore> {
     discover_at(&known_folder(&FOLDERID_LocalAppData)?.join("tap-code"))
 }

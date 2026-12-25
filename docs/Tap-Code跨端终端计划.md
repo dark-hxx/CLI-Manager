@@ -12,6 +12,8 @@
 
 **0.3.0 · P0（2026-12-25）**：本机受管 Windows 版先由插件复核身份、监听、运行会话，释放部署锁，再由宿主按固定白名单调用官方管理脚本。重启以实例更替、地址、身份及运行会话为准，不以接口接受请求为准。Core 656 [仅在没有 Holder 时标记 restartEnds](https://github.com/tapaixx/tapcode/blob/85b9c6c025aec001721b8183e96c70c6f9f150d3/server/src/sessions.rs#L5461)。已验证隔离服务重启与 Shell 变量保留、目录登记、按项目和工具映射 Profile、原生历史恢复和运行中复用。待验实际 GPUI 操作、网卡切换、真实账号和手机；本轮不打宿主包。
 
+**1.5.5 / 0.4.0 · P1（2026-12-25）**：原生控制面板按内核、项目、供应商、会话与历史、手机配对、网络、设备分区，宽窗两列、窄窗一列。Windows 默认受管版支持确认后安装、检查版本、停服升级和保留数据卸载；不随插件装卸。映射已有 Profile 不复制密钥；新增独立的单项导入，遵循[供应商授权边界](../.trellis/spec/backend/terminal-contracts.md)。隔离构建、脚本启停、模拟手机、合成凭据与实窗布局见[验收报告](../verification.md#tap-code-独立插件)。下一步用测试账号和手机检查 API 请求、Hook 和实际网卡切换。
+
 **接续规则：** 每次开工、跨会话或上下文压缩后，先读本页和[终端约定](../.trellis/spec/backend/terminal-contracts.md)，对照 Git、现有实现和上一轮证据。每轮收尾在本页更新状态、实际验证、未通过项和下一步，详细记录链接到[验收报告](../verification.md)。核心验收未通过就记录阻塞，不能只凭编译、模拟消息或菜单出现标为完成。需要改变架构方向或放宽权限时先说明差异。
 
 ## 职责与不可混淆的行为
@@ -20,7 +22,7 @@
 - **插件**负责连接、版本协商、项目和 Profile 映射、流协议转换、配对与内核管理。专属协议只留在插件。设置、菜单、二维码、确认和进度复用宿主 GPUI，验收主题、中英、焦点、Esc、点外关闭和返回终端。沿用[插件协议](本地插件.md)和[SDK](../plugin-sdk/README.md)的兼容与信任规则。
 - **独立 Core / Holder** 持有跨端会话。桌面经插件、手机直接连接同一 Core，手机不依赖 GPUI 转发。只对从创建时选择跨端后端的会话承诺接力；不把历史续聊、重启 CLI、截图或镜像冒充接管正在运行的本地 PTY。
 - **生命周期**：区分断开标签、结束会话、退出宿主并保留后台、停止内核。区分插件自管、本机已有和远程内核；停用或卸载时明确提示自管任务和数据的处理方式，不擅停或卸载外部内核，不静默注册登录任务。插件进程照常回收，不放松普通插件的进程隔离。
-- **授权**：按项目、会话和操作限定范围。插件后端不因此获得任意本地终端读写权；不导出供应商库、密钥或全局 Hook。优先映射内核 Profile，确保一个会话只有一方负责启动和审批。手机授权不能等同于单会话只读权限。默认仅回环，外部访问需明确授权、安全传输和可撤销设备凭据。
+- **授权**：按项目、会话和操作限定范围。插件后端不因此获得任意本地终端读写权；不向插件导出供应商库、密钥或全局 Hook。优先映射内核 Profile，确保一个会话只有一方负责启动和审批。手机授权不能等同于单会话只读权限。默认仅回环，外部访问需明确授权、安全传输和可撤销设备凭据。
 
 ## 八轮计划与验收
 
@@ -31,16 +33,16 @@
 | 3 通用插件接口 | 独立示例插件在真实宿主中注册并打开交互终端；验证授权、撤销、流量过载、插件崩溃、旧插件兼容。 | Windows v1 已实现并联调；非真实跨端服务 |
 | 4 Tap Code 适配 | 从现有创建终端入口选后端，绑定项目和 Core，GPUI 实时操作；校验跨项目隔离、重连补发、断开与结束的区别。 | Windows Shell 通过；按宿主网格回放，未按远端每次历史尺寸重排 |
 | 5 移动接力 | 官方手机客户端真机扫码、双端核对、过期和撤销、只看与主动接管、取回控制、断网重连不重复输入。Android、iOS 分列结果。 | 真实 Core + 模拟手机授权及撤销、双连接控制和断网丢 ACK 通过。Android 未验，iOS 未验，过期未实等 |
-| 6 业务融合 | 真实 Codex / Claude 核对供应商来源、Hook 去重、批准与拒绝、历史绑定；普通本地会话不受影响。 | 已接 Core Profile、历史双 ID、简单 Hook 单次审批。真实账号、CLI 启动与审批闭环未验，复杂提示回原终端 |
-| 7 部署与生命周期 | 支持连接已有内核及选装自管内核，验证代理下载、可信校验、取消、版本不兼容、更新回退、退出后手机续用、卸载保留数据。 | 已有内核：本机发现、确认授权、协议检查、DPAPI、受管版启停、重启及保活、退出连接。自管下载与进程托管、更新回退未实现，不放宽插件 Job 限制 |
+| 6 业务融合 | 真实 Codex / Claude 核对供应商来源、Hook 去重、批准与拒绝、历史绑定；普通本地会话不受影响。 | 已接 Core Profile 逐项导入与映射、历史双 ID、简单 Hook 单次审批。真实账号、CLI 启动与审批闭环未验，复杂提示回原终端 |
+| 7 部署与生命周期 | 支持连接已有内核及选装自管内核，验证代理下载、可信校验、取消、版本不兼容、更新回退、退出后手机续用、卸载保留数据。 | 已有内核：本机发现、确认授权、协议检查、DPAPI、受管版启停、重启及保活、退出连接。宿主按固定散列下载并部署官方受管版，升级切换失败回退，卸载保留配置和数据。未做任意版本切换、取消下载或常驻监管，不放宽插件 Job 限制 |
 | 8 发布验收 | 用正式构建走完整桌面与手机链路；记录平台和版本、启动/编译耗时、包体、空闲与多会话资源、崩溃恢复、残留进程及未覆盖项。 | Windows release 插件与隔离 GPUI 开发版通过部分验收；不是正式发行，真机、外部 TLS、崩溃恢复待验 |
 
 ## 接口草案与待验证风险
 
-已落地[通用终端后端](../plugin-sdk/README.md#通用终端后端)、`ui.panel.v1`（含二维码、确认、一次性单行粘贴）和 `workspace.binding.v1`（只交付项目编号）。0.3.0 另有按操作确认的 `workspace.projects.v1` 和限受审组件的 `runtime.component.v1`。下方其余名字仍是候选。
+已落地[通用终端后端](../plugin-sdk/README.md#通用终端后端)、`ui.panel.v1`（含二维码、确认、一次性单行粘贴）和 `workspace.binding.v1`（只交付项目编号）。0.3.0 另有按操作确认的 `workspace.projects.v1` 和限受审组件的 `runtime.component.v1`。0.4.0 增加原生卡片布局 `ui.panel.dashboard.v1` 和宿主代办的 `provider.import.v1`。下方其余名字仍是候选。
 
 - 终端：`terminal.provider.v1` 统一协商本轮必需的字节流、只读控制与生命周期，不再为不可单独使用的部分声明三个独立能力。逐次确认后新建独立通道，不复用单请求 JSON-RPC。入口有插件命令、当前项目右键和新建终端菜单。远端回放、输入回执与控制仲裁由插件和 Core 负责。
 - 业务：`agent.session.v1`、`agent.approvals.v1`、`provider.profiles.v1`。已有脱敏 Hook 事件不是审批通道。
-- 服务：`credentials.v1`、`ui.qrcode.v1`、`network.download.v1`。首选轻量适配器与独立 Core，不把完整官方包塞进市场。自管数据优先放在宿主数据目录下，具体目录、可信分发和进程管理方案待验证。
+- 服务：`credentials.v1`、`ui.qrcode.v1`、`network.download.v1`。首选轻量适配器与独立 Core，不把完整官方包塞进市场。Windows 官方受管实例沿用其 AppData 目录；FarDock 插件自己的连接数据仍在宿主数据目录中。
 
 **静态审查依据**（不是运行通过）：[独立构建](https://github.com/tapaixx/tapcode/blob/e26ecf6/.github/workflows/release-core.yml#L192-L220)、[无网页资源时的服务端](https://github.com/tapaixx/tapcode/blob/e26ecf6/server/src/main.rs#L1274-L1349)、[Windows Job 降级](https://github.com/tapaixx/tapcode/blob/e26ecf6/server/src/main.rs#L1375-L1398)与[宿主插件回收](../src/platform/windows/plugin_process.rs)、[会话重接](https://github.com/tapaixx/tapcode/blob/e26ecf6/server/src/sessions.rs#L3999-L4020)、[移动端流协议](https://github.com/tapaixx/tapcode/blob/e26ecf6/app/lib/api/stream.dart)、[配对](https://github.com/tapaixx/tapcode/blob/e26ecf6/server/src/pairing.rs)。上游仍处预览期，联调需记录内核和客户端版本；再分发前复核 LICENSE、NOTICE 及第三方素材。

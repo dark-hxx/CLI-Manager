@@ -109,6 +109,75 @@ fn sdk_terminal_fixture_roundtrip() -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
+#[test]
+#[ignore = "Set CLI_MANAGER_TAP_FIXTURE to a locally built Tap Code control-panel package"]
+fn tap_dashboard_package_roundtrip() -> Result<()> {
+    use super::{host::Invocation, services::Effect};
+    let root = tempfile::tempdir()?;
+    let mut host = Host::load(Store::new(root.path(), None))?;
+    host.present(super::presentation::Presentation {
+        lang: English,
+        theme: crate::style::Theme::new(false),
+        font: "Test".into(),
+        size: 14,
+    });
+    host.apply(
+        Action::Trust(super::trust::Change::Developer(true)),
+        None,
+        true,
+    )?;
+    let preview = host.inspect(Path::new(&std::env::var("CLI_MANAGER_TAP_FIXTURE")?))?;
+    let id = "fardock.tap-code";
+    assert_eq!(preview.id, id);
+    host.apply(Action::Install, Some(preview), true)?;
+    host.apply(Action::Enable(id.into()), None, true)?;
+    host.apply(Action::Start(id.into()), None, true)?;
+    let item = host.items().remove(0);
+    let cmd = item
+        .manifest
+        .contributes
+        .commands
+        .iter()
+        .find(|c| c.id == "manage")
+        .unwrap();
+    let open = || Invocation::Command(item.shortcut(cmd, English));
+    let panel = |action: &str| Invocation::Panel {
+        plugin: id.into(),
+        version: item.manifest.version.clone(),
+        action: action.into(),
+        text: None,
+    };
+    let Effect::Panel(spec) = host.dispatch(open(), true, Some(1), Default::default())? else {
+        anyhow::bail!("dashboard expected");
+    };
+    assert_eq!(spec.live.unwrap().dashboard.unwrap().sections.len(), 2);
+    assert!(
+        spec.actions
+            .iter()
+            .any(|a| a.id == "component.check" && a.confirm && !a.paste)
+    );
+    assert!(
+        host.dispatch(panel("manual"), true, Some(2), Default::default())
+            .is_err()
+    );
+    host.dispatch(open(), true, Some(1), Default::default())?;
+    let Effect::Panel(manual) =
+        host.dispatch(panel("manual"), true, Some(1), Default::default())?
+    else {
+        anyhow::bail!("manual connection expected");
+    };
+    assert!(
+        manual
+            .actions
+            .iter()
+            .any(|a| a.id == "base" && a.confirm && a.paste)
+    );
+    assert!(!host.store.storage(id)?.join("connection.dpapi").exists());
+    host.apply(Action::Stop(id.into()), None, true)?;
+    Ok(())
+}
+
 impl Host {
     fn invoke(&mut self, shortcut: super::Shortcut, writable: bool) -> Result<String> {
         match self.execute(shortcut, writable)? {

@@ -109,11 +109,33 @@ pub struct AgentEvents {
     pub dropped: u64,
 }
 
+#[derive(Default, serde::Serialize)]
+pub struct Dashboard {
+    pub sections: Vec<DashboardSection>,
+}
+
+#[derive(serde::Serialize)]
+pub struct DashboardSection {
+    pub side: Side,
+    pub title: String,
+    pub body: String,
+    pub items: Vec<String>,
+    pub qr: bool,
+}
+#[derive(serde::Serialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+pub enum Side {
+    Left,
+    Right,
+}
+
 /// Optional data for ui.panel.live.v1. Poll is a read-only action that the
 /// host invokes only while this panel is visible. Expiry uses Unix milliseconds.
 #[derive(Default, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Live {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dashboard: Option<Dashboard>,
     pub controls: Vec<Control>,
     pub poll: Option<String>,
     pub expires_at: Option<u64>,
@@ -176,6 +198,12 @@ pub enum Reply {
     Copy(String),
     /// Continue the host-confirmed component action. No command or path is accepted.
     Manage,
+    /// Request one host-approved profile creation. Never send provider keys to the sidecar.
+    ImportProfile {
+        base: String,
+        backend_id: String,
+        token: String,
+    },
     /// Only after a failed restart: start with the restored configuration once.
     Recover,
 }
@@ -203,6 +231,13 @@ impl Reply {
                 result
             }
             Self::Message(text) if valid_result(&text) => Value::String(text),
+            Self::ImportProfile {
+                base,
+                backend_id,
+                token,
+            } => {
+                json!({"service":"importProfile","request":{"base":base,"backendId":backend_id,"token":token}})
+            }
             Self::Manage => json!({"service":"managed"}),
             Self::Recover => json!({"service":"recover"}),
             Self::Menu => json!({"service":"menu"}),
@@ -241,7 +276,21 @@ struct ComponentResult {
     error: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ProfileResult {
+    pub profile: Option<String>,
+    pub provider: Option<u64>,
+    pub error: Option<String>,
+}
+
 pub trait Plugin {
+    fn profile_result(&mut self, _: ProfileResult) -> io::Result<Reply> {
+        Err(invalid())
+    }
+    fn component_status(&mut self, _: String) -> io::Result<Reply> {
+        Err(invalid())
+    }
     fn exchange(&mut self, _: Vec<ProjectRef>) -> io::Result<()> {
         Err(invalid())
     }
@@ -485,6 +534,17 @@ fn run_plugin(
                     .panel_action(&input.action, input.text, input.binding)?
                     .wire()?
             }
+            "profileResult" if initialized => plugin
+                .profile_result(serde_json::from_value(request.params)?)?
+                .wire()?,
+            "componentStatus" if initialized => plugin
+                .component_status(
+                    request.params["status"]
+                        .as_str()
+                        .ok_or_else(invalid)?
+                        .to_owned(),
+                )?
+                .wire()?,
             "componentResult" if initialized => plugin
                 .component_result(serde_json::from_value::<ComponentResult>(request.params)?.error)?
                 .wire()?,
@@ -764,6 +824,7 @@ fn live_wire_extends_legacy_panel_without_altering_it() {
         actions: vec![],
     };
     let live = Live {
+        dashboard: None,
         poll: Some("tick".into()),
         expires_at: Some(1000),
         controls: vec![Control::Toggle {
