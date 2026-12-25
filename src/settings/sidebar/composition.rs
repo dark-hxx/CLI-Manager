@@ -183,7 +183,8 @@ impl Workspace {
                     .h_full()
                     .flex_grow((segment.tokens as f64 / data.total.max(1) as f64) as f32)
                     .flex_basis(px(0.))
-                    .min_w(px(2.))
+                    // 首尾至少 6px，否则圆角会被压小。
+                    .min_w(px(if i == 0 || i == last { 6. } else { 2. }))
                     .cursor_pointer()
                     .child(
                         gpui::div()

@@ -70,6 +70,8 @@ impl Workspace {
             );
         let counts = self.linked_report().map_or([0; 3], |r| r.activity);
         let total = counts.iter().sum::<u64>();
+        let first = counts.iter().position(|n| *n > 0);
+        let last = counts.iter().rposition(|n| *n > 0);
         let colors = [theme.green, theme.blue, yellow(theme)];
         let labels = [
             self.t("用户", "User"),
@@ -151,11 +153,14 @@ impl Workspace {
                 )),
         )
         .child(
+            // `overflow_hidden` 只按矩形裁剪，首尾两段须自带圆角。
             track(theme).children(counts.into_iter().enumerate().map(|(i, count)| {
                 gpui::div()
                     .h_full()
                     .bg(rgb(colors[i]))
                     .w(gpui::relative(count as f32 / total.max(1) as f32))
+                    .when(Some(i) == first, |el| el.min_w(px(6.)).rounded_l(px(3.)))
+                    .when(Some(i) == last, |el| el.min_w(px(6.)).rounded_r(px(3.)))
             })),
         )
         .child(
@@ -407,6 +412,8 @@ impl Workspace {
                         gpui::div()
                             .h_full()
                             .w(gpui::relative(fraction))
+                            .when(fraction > 0., |el| el.min_w(px(6.)))
+                            .rounded_full()
                             .bg(rgb(color)),
                     )
                 }))
