@@ -507,3 +507,26 @@ pub(super) fn search(
     }
     Ok(None)
 }
+
+#[allow(dead_code)]
+pub(super) struct RawUsageEvent {
+    pub session_id: String,
+    pub timestamp_ms: i64,
+    pub model: String,
+    pub tokens: [u64; 4],
+}
+
+pub(super) fn read_opencode_usage(
+    file: &Candidate,
+    current: &impl Fn() -> bool,
+) -> io::Result<Vec<RawUsageEvent>> {
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        opencode::read_usage(file, current)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = (file, current);
+        Ok(Vec::new())
+    }
+}

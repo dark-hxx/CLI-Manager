@@ -109,6 +109,61 @@ pub(super) fn read(item: &Entry, current: &impl Fn() -> bool) -> io::Result<Conv
     Ok(data)
 }
 
+pub(super) fn read_usage(
+    file: &Candidate,
+    current: &impl Fn() -> bool,
+) -> io::Result<Vec<RawUsageEvent>> {
+    let db = sqlite::open(file)?;
+    let mut events = Vec::new();
+    let sql = c"SELECT session_id,time_created,data FROM message ORDER BY time_created DESC LIMIT 200000";
+    db.query(sql, None, current, |row| {
+        let session_id = row.text(0);
+        if !valid_id(&session_id) {
+            return Ok(true);
+        }
+        let Ok(msg) = serde_json::from_str::<Value>(&row.text(2)) else {
+            return Ok(true);
+        };
+        if formats::string(&msg, &["role"]) != "assistant" {
+            return Ok(true);
+        }
+        let tokens_val = &msg["tokens"];
+        if tokens_val.is_null() {
+            return Ok(true);
+        }
+        let input = tokens_val["input"].as_u64().unwrap_or(0);
+        let output = tokens_val["output"].as_u64().unwrap_or(0);
+        let cache_read = tokens_val["cache"]["read"].as_u64().unwrap_or(0);
+        let cache_write = tokens_val["cache"]["write"].as_u64().unwrap_or(0);
+        let counts = [input, output, cache_read, cache_write];
+        if counts == [0; 4] || counts.iter().any(|&n| n > 1_000_000_000_000) {
+            return Ok(true);
+        }
+        let raw_model = formats::string(&msg, &["modelID", "model_id", "model"]);
+        let model = if crate::provider::model_name(raw_model) {
+            raw_model.to_owned()
+        } else {
+            String::new()
+        };
+        let ts_ms = row
+            .text(1)
+            .parse::<i64>()
+            .ok()
+            .and_then(formats::epoch)
+            .map(|t| t.as_millisecond())
+            .unwrap_or(0);
+        events.push(RawUsageEvent {
+            session_id,
+            timestamp_ms: ts_ms,
+            model,
+            tokens: counts,
+        });
+        Ok(true)
+    })?;
+    file.open()?;
+    Ok(events)
+}
+
 #[test]
 fn sqlite_reads_two_sessions_without_cross_contamination() {
     let dir = tempfile::tempdir().unwrap();

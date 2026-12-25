@@ -172,6 +172,26 @@ impl Pricing {
         self.0.get(model).map(|rates| rates.estimate(tokens))
     }
 
+    pub(crate) fn model_cost_e14(&self, model: &str, tokens: [u64; 4]) -> Option<u128> {
+        self.0.get(model).map(|rates| rates.cost(tokens))
+    }
+
+    pub(crate) fn format_usd_e14(value: u128) -> String {
+        const E14: u128 = 100_000_000_000_000;
+        const E12: u128 = 1_000_000_000_000;
+        const E10: u128 = 10_000_000_000;
+        if value == 0 {
+            return "$0.00".into();
+        }
+        if value < E14 {
+            let scaled = (value + E10 / 2) / E10;
+            format!("${}.{:04}", scaled / 10_000, scaled % 10_000)
+        } else {
+            let scaled = (value + E12 / 2) / E12;
+            format!("${}.{:02}", scaled / 100, scaled % 100)
+        }
+    }
+
     pub(crate) fn valid(&self) -> bool {
         self.0.len() <= MAX_MODELS
             && self
