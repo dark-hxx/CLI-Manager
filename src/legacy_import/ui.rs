@@ -262,6 +262,15 @@ impl Workspace {
             self.t("模板", "templates"),
             added.templates_added
         );
+        let message = if added.paths_restored > 0 {
+            format!(
+                "{message} · {} {}",
+                self.t("补回 PATH", "PATH restored"),
+                added.paths_restored
+            )
+        } else {
+            message
+        };
         self.backups.legacy.complete(summary);
         self.show(message, cx);
         cx.notify();
@@ -410,6 +419,23 @@ impl Workspace {
                 summary.templates_added,
                 summary.templates_existing,
             ));
+        if summary.paths_restored > 0 {
+            panel = panel.child(
+                text(
+                    format!(
+                        "{} {}",
+                        self.t(
+                            "补回已有项目丢失的 PATH 环境变量：",
+                            "Existing projects whose missing PATH will be restored:",
+                        ),
+                        summary.paths_restored
+                    ),
+                    12.,
+                    p.green,
+                )
+                .line_height(px(18.)),
+            );
+        }
         if summary.appearance_imported {
             panel = panel.child(
                 row()

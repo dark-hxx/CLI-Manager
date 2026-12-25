@@ -72,6 +72,7 @@ fn default_directory_for_home(home: &Path) -> PathBuf {
 pub(crate) struct Summary {
     pub projects_added: usize,
     pub projects_existing: usize,
+    pub paths_restored: usize,
     pub folders_added: usize,
     pub folders_existing: usize,
     pub templates_added: usize,
@@ -264,12 +265,30 @@ impl Plan {
 
         let mut projects = HashMap::new();
         let mut project_ids = vec![None; self.projects.len()];
+        let before = settings.projects.len();
+        let mut claimed = HashSet::new();
         for (index, project) in self.projects.iter().enumerate() {
-            if let Some(existing) = settings
-                .projects
-                .iter()
-                .find(|item| same_path(&item.path, &project.path))
-            {
+            // 旧版允许多个项目共用目录。只和导入前的项目比较，同名的逐一对应。
+            let current = &settings.projects[..before];
+            let exact = current.iter().position(|item| {
+                !claimed.contains(&item.id)
+                    && item.ssh.is_none()
+                    && item.name == project.name
+                    && same_path(&item.path, &project.path)
+            });
+            if let Some(found) = exact.or_else(|| {
+                current
+                    .iter()
+                    .position(|item| same_path(&item.path, &project.path))
+            }) {
+                let existing = &mut settings.projects[found];
+                if exact.is_some() {
+                    claimed.insert(existing.id);
+                    if let Some(env) = restore_path(&existing.env, &project.env) {
+                        existing.env = env;
+                        summary.paths_restored += 1;
+                    }
+                }
                 if let Some(old_id) = project.old_id.as_ref() {
                     projects.insert(old_id.clone(), existing.id);
                 }
@@ -1101,6 +1120,27 @@ fn strip_windows_verbatim(path: PathBuf) -> Option<PathBuf> {
     }
 }
 
+/// 早期导入会丢弃 PATH。只补缺失的这一项，不覆盖用户现有的值。
+fn restore_path(current: &str, legacy: &str) -> Option<String> {
+    let parse = |raw: &str| -> Option<serde_json::Map<String, serde_json::Value>> {
+        if raw.trim().is_empty() {
+            return Some(Default::default());
+        }
+        serde_json::from_str(raw).ok()
+    };
+    let (key, value) = parse(legacy)?
+        .into_iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case("PATH"))?;
+    let mut env = parse(current)?;
+    if env.keys().any(|key| key.eq_ignore_ascii_case("PATH")) {
+        return None;
+    }
+    env.insert(key, value);
+    let env = serde_json::to_string(&env).ok()?;
+    crate::terminal::parse_env(&env, Language::English).ok()?;
+    Some(env)
+}
+
 fn same_path(left: &Path, right: &Path) -> bool {
     left == right || cfg!(windows) && left.as_os_str().eq_ignore_ascii_case(right.as_os_str())
 }
@@ -1430,7 +1470,7 @@ mod tests {
             "{}
              INSERT INTO groups VALUES ('root','工作','',0,'{}'),('child','子组','root',0,'');
              INSERT INTO projects VALUES
-               ('p1','继承项目','ignored','inherit','child','',0,'claude','--safe','','{{\"SAFE\":\"yes\",\"OPENAI_API_KEY\":\"no\"}}','pwsh','local','',''),
+               ('p1','继承项目','ignored','inherit','child','',0,'claude','--safe','','{{\"SAFE\":\"yes\",\"PATH\":\"tools;${{env:PATH}}\",\"OPENAI_API_KEY\":\"no\"}}','pwsh','local','',''),
                ('p2','已有项目','{}','custom','', '',0,'codex','--api-key=secret','echo no','{{}}','cmd','local','',''),
                ('p3','远端','','custom','', '',0,'codex','','','{{}}','','ssh','host','/remote');
              INSERT INTO command_templates VALUES
@@ -1485,6 +1525,7 @@ mod tests {
         assert_eq!(imported.shell, Some(Tool::Pwsh));
         assert_eq!(imported.args, "--safe");
         assert!(imported.env.contains("SAFE"));
+        assert!(imported.env.contains("tools;${env:PATH}"));
         assert!(!imported.env.contains("OPENAI"));
         let parent = merged.folder(imported.parent.unwrap()).unwrap();
         assert_eq!(parent.name, "子组");
@@ -1501,6 +1542,44 @@ mod tests {
         assert_eq!(again.projects.len(), merged.projects.len());
         assert_eq!(again.templates.len(), merged.templates.len());
         assert_eq!(merged.history.len(), current.history.len());
+    }
+
+    #[test]
+    fn shared_directory_projects_stay_separate_and_recover_missing_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("shared");
+        fs::create_dir_all(&project).unwrap();
+        let dir = project.to_string_lossy().replace('\'', "''");
+        let sql = format!(
+            "{}
+             INSERT INTO projects VALUES
+               ('a','energy','{dir}','custom','','',0,'','','','{{\"DEMO\":\"1\",\"PATH\":\"energy-bin\"}}','','local','',''),
+               ('b','message','{dir}','custom','','',1,'','','','{{\"PATH\":\"message-bin\"}}','','local','',''),
+               ('c','plain','{dir}','custom','','',2,'','','','{{}}','','local','','');",
+            full_schema()
+        );
+        let plan = load_plan(&create_fixture(temp.path(), &sql)).unwrap();
+        let (mut merged, first) = plan.apply(&Settings::default()).unwrap();
+        assert_eq!((first.projects_added, first.paths_restored), (3, 0));
+
+        // 模拟早期导入结果：PATH 已丢失，其中一项又被用户改过。
+        merged.projects[0].env = r#"{"DEMO":"edited"}"#.into();
+        merged.projects[1].env = r#"{"Path":"mine"}"#.into();
+        let (fixed, second) = plan.apply(&merged).unwrap();
+        assert_eq!((second.projects_added, second.projects_existing), (0, 3));
+        assert_eq!(second.paths_restored, 1);
+        let env: serde_json::Value = serde_json::from_str(&fixed.projects[0].env).unwrap();
+        assert_eq!(
+            env,
+            serde_json::json!({"DEMO": "edited", "PATH": "energy-bin"})
+        );
+        assert_eq!(fixed.projects[1].env, r#"{"Path":"mine"}"#);
+        assert_eq!(fixed.projects[2].env, merged.projects[2].env);
+        assert_eq!(plan.apply(&fixed).unwrap().1.paths_restored, 0);
+
+        // 改过名的同目录项目不猜测对应关系。
+        merged.projects[0].name = "renamed".into();
+        assert_eq!(plan.apply(&merged).unwrap().1.paths_restored, 0);
     }
 
     #[test]

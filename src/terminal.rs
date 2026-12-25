@@ -212,6 +212,19 @@ impl Runtime {
     }
 }
 
+fn apply_path(project: Option<String>, env: &mut HashMap<String, String>) {
+    let Some(project) = project else {
+        return;
+    };
+    let host = env.remove("PATH").unwrap_or_else(|| {
+        std::env::var_os("PATH")
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    });
+    env.insert("PATH".into(), options::merge_path(&project, &host));
+}
+
 impl Session {
     // 调用方在后台执行；项目、程序和供应商文件的磁盘检查都不能在渲染线程进行。
     pub fn spawn_project(
@@ -228,6 +241,8 @@ impl Session {
         );
         let mut args = options::parse_args(args, runtime.lang).map_err(anyhow::Error::msg)?;
         let mut env = options::parse_env(env, runtime.lang).map_err(anyhow::Error::msg)?;
+        // 先取出，免得经 WSLENV 覆盖 Linux PATH，或被 macOS 的程序搜索路径替换。
+        let project_path = options::take_path(&mut env);
         if matches!(tool, Tool::CustomShell(_)) {
             ensure!(
                 provider.is_none() && args.is_empty(),
@@ -237,6 +252,7 @@ impl Session {
                 anyhow::bail!(runtime.lang.t("未找到 Shell 配置", "Missing shell profile"))
             };
             let shell = shell::custom_shell(path, program, runtime.lang, &mut env)?;
+            apply_path(project_path, &mut env);
             return Self::start_with_snapshot(path, shell, env, None, runtime.history);
         }
         // Finder does not load the interactive PATH. Resolve before unlocking
@@ -302,6 +318,7 @@ impl Session {
             &mut env,
             runtime.cmd_init,
         )?;
+        apply_path(project_path, &mut env);
         let profile = plan
             .target
             .as_ref()
@@ -888,6 +905,50 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(40));
             }
             assert_eq!(std::fs::read_to_string(file)?.trim(), expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn project_path_finds_tools_and_keeps_system_commands() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let bin = folder.path().join("工具 bin");
+        std::fs::create_dir(&bin)?;
+        std::fs::write(
+            bin.join("fd-path-probe.cmd"),
+            "@where.exe cmd.exe >nul && echo found>\"%~dp0ok.txt\"\r\n",
+        )?;
+        let env = serde_json::json!({
+            "PATH": format!("{};${{env:PATH}}", bin.display())
+        })
+        .to_string();
+        let (session, _) = Session::spawn_project(
+            folder.path(),
+            Tool::PowerShell,
+            None,
+            "",
+            &env,
+            Runtime {
+                cmd_init: false,
+                agent_key: None,
+                home: None,
+                lang: Language::English,
+                custom_shell: None,
+                connections: Default::default(),
+                history: 100,
+                status: None,
+            },
+        )?;
+        assert!(session.input(b"fd-path-probe\r".to_vec()));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !bin.join("ok.txt").exists() {
+            assert!(
+                !session.done() && std::time::Instant::now() < deadline,
+                "{}",
+                session.text()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(40));
         }
         Ok(())
     }
