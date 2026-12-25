@@ -26,7 +26,9 @@ fn wordmark(p: Theme, active: bool) -> Div {
 
 impl Workspace {
     pub fn title_bar(&self, window: &Window, p: Theme, cx: &Context<Self>) -> Div {
-        if !cfg!(target_os = "macos") && (!cfg!(windows) || window.is_fullscreen()) {
+        if self.immersive && self.page != crate::workspace::Page::Settings
+            || !cfg!(target_os = "macos") && (!cfg!(windows) || window.is_fullscreen())
+        {
             return div();
         }
 

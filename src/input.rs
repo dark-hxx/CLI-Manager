@@ -162,7 +162,7 @@ impl Workspace {
             return true;
         }
         match action {
-            "fullscreen" => window.toggle_fullscreen(),
+            "fullscreen" => self.toggle_fullscreen(window, cx),
             "prev" | "next" if self.page == Page::Desk => {
                 // 原有 Alt + 方向键分屏焦点优先，不在一次按键中同时切换标签。
                 if key.modifiers.alt
@@ -424,7 +424,7 @@ impl Workspace {
             } else if self.prefs.appearance.shortcut_action(key, false) == Some("fullscreen")
                 && !event.is_held
             {
-                window.toggle_fullscreen();
+                self.toggle_fullscreen(window, cx);
             } else if !m.control && !m.alt && !matches!(name, "escape" | "tab" | "enter") {
                 return;
             }

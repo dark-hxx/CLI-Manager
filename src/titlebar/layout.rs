@@ -68,8 +68,20 @@ impl Workspace {
         self.apply_layout(Action::ToggleSidebar, window, cx);
     }
 
+    pub(crate) fn toggle_fullscreen(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.immersive = !window.is_fullscreen();
+        self.zoomed_pane = None;
+        window.toggle_fullscreen();
+        cx.notify();
+    }
+
     fn apply_layout(&mut self, action: Action, window: &Window, cx: &mut Context<Self>) {
         self.menu = None;
+        if self.immersive && matches!(action, Action::ToggleSidebar) {
+            // 与原版一致：全屏中切换侧栏即退出全屏，不改写侧栏偏好。
+            self.toggle_fullscreen(window, cx);
+            return;
+        }
         if action.enabled(self.tabs.iter().any(|t| !t.parked)) {
             let reveal = matches!(action, Action::ToggleSidebar)
                 && self.workspace_widths(window).sidebar == 0.;

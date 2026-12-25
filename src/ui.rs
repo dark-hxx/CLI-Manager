@@ -914,13 +914,15 @@ impl Render for Workspace {
         let widths = self.workspace_widths(window);
         self.prepare_document(widths.terminal, cx);
         let side = widths.sidebar;
+        // 终端全屏是临时隐藏，不显示侧栏的唤回按钮和替代入口。
+        let hidden = side == 0. && !self.immersive;
         let dock = widths.dock;
         let panel = self.prefs.panel.filter(|_| dock > 0.);
 
         self.sync_agent_owner();
         let body = match self.page {
             Page::Desk => self
-                .desk(p, side == 0., widths.terminal, cx)
+                .desk(p, hidden, widths.terminal, cx)
                 .into_any_element(),
             Page::History => self.recent(p, cx).into_any_element(),
             Page::Sessions => self
@@ -941,7 +943,7 @@ impl Render for Workspace {
             .flex_1()
             .h_full()
             .when(self.page == Page::History, |el| {
-                el.child(self.recent_header(p, side == 0., cx))
+                el.child(self.recent_header(p, hidden, cx))
             })
             .when_some(self.storage_error.as_ref(), |el, err| {
                 el.child(
@@ -976,7 +978,7 @@ impl Render for Workspace {
                     .child(self.dock(tab, dock, cx))
             })
             .when(show_tools, |el| {
-                el.child(self.tool_rail(side == 0., window.is_fullscreen(), cx))
+                el.child(self.tool_rail(hidden, window.is_fullscreen(), cx))
             });
         let well = col()
             .relative()

@@ -228,6 +228,7 @@ impl Workspace {
         let inset = self.page.well_inset(window.is_fullscreen());
         let panel = self.prefs.panel.filter(|_| self.page == Page::Desk);
         let mut layout = self.prefs.workspace_layout;
+        layout.sidebar_hidden |= self.immersive;
         layout
             .sidebar_collapsed
             .get_or_insert(viewport < 900. && !self.sidebar_files_visible());
@@ -725,10 +726,14 @@ impl Workspace {
                         .tooltip(p.tip(
                             self.shortcut_tip(
                                 "fullscreen",
-                                self.t("切换全屏", "Toggle fullscreen"),
+                                if fullscreen {
+                                    self.t("退出终端全屏", "Exit terminal fullscreen")
+                                } else {
+                                    self.t("终端全屏", "Terminal fullscreen")
+                                },
                             ),
                         ))
-                        .on_click(cx.listener(|_, _, window, _| window.toggle_fullscreen())),
+                        .on_click(cx.listener(|ui, _, window, cx| ui.toggle_fullscreen(window, cx))),
                     )
                 })
                 .when(shortcuts[2], |e| {

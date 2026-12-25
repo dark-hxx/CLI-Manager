@@ -237,6 +237,8 @@ pub struct Workspace {
     pub tab_scroll: ScrollHandle,
     pub(crate) tab_overflow: Option<crate::terminal_tabs::TabOverflow>,
     pub(crate) zoomed_pane: Option<u64>,
+    /// 终端全屏：临时隐藏项目栏，不改动保存的布局。
+    pub(crate) immersive: bool,
     pub(crate) tab_hover: crate::terminal_tabs::Hover,
     pub project_scroll: ScrollHandle,
     pub branch: Option<String>,
@@ -281,6 +283,14 @@ impl Workspace {
                 if ui.selecting.take().is_some() {
                     cx.notify();
                 }
+            }
+        })
+        .detach();
+        cx.observe_window_bounds(window, |ui, window, cx| {
+            // 系统手势等外部方式退出全屏时，同步恢复项目栏。
+            if ui.immersive && !window.is_fullscreen() {
+                ui.immersive = false;
+                cx.notify();
             }
         })
         .detach();
@@ -357,6 +367,7 @@ impl Workspace {
             tab_scroll: ScrollHandle::new(),
             tab_overflow: None,
             zoomed_pane: None,
+            immersive: false,
             tab_hover: Default::default(),
             project_scroll: ScrollHandle::new(),
             branch: None,

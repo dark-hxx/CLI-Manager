@@ -432,6 +432,7 @@ impl Workspace {
         self.files.sidebar
             && self.page == crate::workspace::Page::Desk
             && self.project_id().is_some()
+            && !self.immersive
             && !layout.sidebar_hidden
             && layout.sidebar_collapsed != Some(true)
     }
