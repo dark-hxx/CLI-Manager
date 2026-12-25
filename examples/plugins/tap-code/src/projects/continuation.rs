@@ -1,30 +1,6 @@
 use super::*;
 use clim_plugin_sdk::{ProjectRef, terminal::Size};
 
-// Resolve afresh for a new launch only. Do not write this transient choice
-// back into the binding, or override a live session during a reconnect.
-pub(super) fn resolve(b: &Binding, tool: &str, ids: Option<[Option<u64>; 2]>) -> Result<Binding> {
-    let index = match tool {
-        "codex" => 0,
-        "claude" => 1,
-        _ => return Ok(b.clone()),
-    };
-    let provider = ids.and_then(|r| r[index]);
-    let mut resolved = b.clone();
-    if b.follow.contains(tool) {
-        let source = provider
-            .context("当前项目没有可用的本地供应商 / No local provider for this project")?;
-        let profile=b.mappings.get(tool).and_then(|m|m.get(&source)).context("此供应商尚未关联。请在「当前项目配置」选择配置并关联，未使用其他账号。/ Map this provider in Project settings first.")?;
-        resolved.profiles.insert(tool.into(), profile.clone());
-    } else if !b.core_choices.contains(tool) {
-        ensure!(
-            provider == b.sources.get(tool).copied(),
-            "本地供应商已变化或未绑定。请在「当前项目配置」选择内核配置或跟随 Core 默认。/ Select a Core profile or Core default under Project settings."
-        );
-    }
-    Ok(resolved)
-}
-
 fn resume_body(info: &Value, b: &Binding, h: &Value, rows: &[Value]) -> Result<Value> {
     let agent = text(&h["agent"]);
     let native = key(&h["agentSessionId"])?;
@@ -101,15 +77,7 @@ impl Choices {
                     && v["cwd"] == h["cwd"]),
                 "历史已变化 / History changed"
             );
-            let resolved = resolve(
-                b,
-                agent,
-                Some([
-                    p.codex.as_ref().map(|r| r.id),
-                    p.claude.as_ref().map(|r| r.id),
-                ]),
-            )?;
-            let payload = resume_body(&c.info()?, &resolved, &h, rows)?;
+            let payload = resume_body(&c.info()?, b, &h, rows)?;
             c.post("/sessions", payload)?
         };
         let sid = checked(&selected, project, None)?.to_owned();
@@ -137,7 +105,7 @@ impl Choices {
 }
 
 #[test]
-fn resume_is_scoped_to_agent_history_and_provider() {
+fn resume_delegates_profile_to_core_and_checks_history_identity() {
     for (tool, flag) in [("claude", "--resume"), ("codex", "resume")] {
         let info = json!({"agents":[{"id":tool,"available":true,"profiles":[{"id":"x"}]}]});
         let mut b = Binding {
@@ -151,11 +119,8 @@ fn resume_is_scoped_to_agent_history_and_provider() {
         let mut old = json!({"agent":tool,"agentSessionId":"native","id":"old","projectId":"abc","status":"exited"});
         let body = resume_body(&info, &b, &h, &[old.clone()]).unwrap();
         assert_eq!(body["args"], json!([flag, "native"]));
-        assert_eq!(body["profile"], "x");
+        assert!(body.get("profile").is_none());
         assert_eq!(body["replaces"], "old");
-        assert!(resolve(&b, tool, Some([Some(9), Some(9)])).is_ok());
-        assert!(resolve(&b, tool, Some([Some(8), Some(7)])).is_err());
-        assert!(resolve(&b, tool, None).is_err());
         old["projectId"] = json!("other");
         assert!(resume_body(&info, &b, &h, &[old]).is_err());
         h["agentSessionId"] = json!("--last");

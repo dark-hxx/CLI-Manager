@@ -88,12 +88,7 @@ pub(super) fn callback(action: &str, reply: &Value) -> io::Result<Option<&'stati
         {
             Some("releaseFile")
         }
-        Some("importProfile")
-            if matches!(action, "workspace.import.codex" | "workspace.import.claude") =>
-        {
-            Some("profileResult")
-        }
-        Some("componentV2" | "githubRelease" | "importProfile") => return Err(invalid()),
+        Some("componentV2" | "githubRelease") => return Err(invalid()),
         _ => None,
     })
 }
@@ -118,6 +113,6 @@ mod tests {
         }
         assert!(grant("component.unknown", Some(true)).is_err());
         assert!(callback("component.stop", &json!({"service":"componentV2"})).is_err());
-        assert!(callback("workspace.sync", &json!({"service":"importProfile"})).is_err());
+        assert!(callback("workspace.sync", &json!({"service":"githubRelease"})).is_err());
     }
 }

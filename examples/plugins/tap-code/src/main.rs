@@ -1,7 +1,6 @@
 mod core;
 mod dashboard;
 mod devices;
-mod imports;
 mod lan;
 mod local;
 mod management;
@@ -135,7 +134,6 @@ struct App {
     maintenance: Option<local::deployment::Pending>,
     #[cfg(windows)]
     service_pending: Option<bool>,
-    importing: Option<imports::Pending>,
     history_tab: bool,
     last_board: Option<View>,
     device_page: usize,
@@ -216,28 +214,11 @@ impl App {
             self.history_tab = id == "board.history";
             return self.dashboard(&c, None);
         }
-        if let Some(tool) = id.strip_prefix("route.") {
-            self.choices.select_profile(
-                &mut c,
-                self.project.context("Missing project")?,
-                tool,
-                &text.context("Missing profile")?,
-            )?;
-            return self.dashboard(&c, None);
-        }
         if matches!(id, "workspace.sync" | "workspace.all") {
             let progress =
                 self.sync
                     .start(&c, self.project, id == "workspace.all", self.english)?;
             return self.sync_feedback(progress);
-        }
-        if let Some(tool) = id.strip_prefix("workspace.route.") {
-            let [p] = self.sync.shared.as_slice() else {
-                anyhow::bail!("请重新核对供应商 / Check provider")
-            };
-            ensure!(Some(p.id) == self.project, "项目已切换 / Project changed");
-            let note = self.choices.follow_provider(&mut c, p, tool)?;
-            return self.notice(&note);
         }
         if id == "workspace.resume" {
             let [project] = self.sync.shared.as_slice() else {
@@ -399,10 +380,6 @@ impl Plugin for App {
             .and_then(|s| self.notice(&s));
         Ok(self.render("component.done", result))
     }
-    fn profile_result(&mut self, reply: sdk::ProfileResult) -> io::Result<Reply> {
-        let result = self.finish_import(reply);
-        Ok(self.render("profile.done", result))
-    }
     fn context(&mut self, ctx: sdk::HostContext) -> io::Result<()> {
         self.english = ctx.presentation.is_some_and(|p| p.locale == "en-US");
         Ok(())
@@ -471,13 +448,6 @@ impl Plugin for App {
             return Ok(match self.service_request(action) {
                 Ok(request) => request,
                 Err(e) => self.render(action, Err(e)),
-            });
-        }
-        if let Some(tool) = action.strip_prefix("workspace.import.") {
-            self.offered.clear();
-            return Ok(match self.begin_import(tool, local::discover()) {
-                Ok(request) => request,
-                Err(err) => self.render(action, Err(err)),
             });
         }
         let reply = self.reply(action, text);

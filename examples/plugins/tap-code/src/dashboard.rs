@@ -279,13 +279,14 @@ Use the original installer to update or remove this version.",
                 ));
             }
         }
-        board.append(Left, project);
-        if core.as_ref().is_some_and(|v| v.can_authorize()) {
-            let imports = self.import_card(&info, &mut board.1);
-            board.append(Left, imports);
+        if bound.is_some_and(|(_, b)| b.has_legacy_routes()) {
+            project.0.body.push_str(self.t(
+                "\n旧供应商关联已保留但不再生效；新建使用 Core 默认配置，续聊由 Core 选择。",
+                "\nLegacy mappings are retained but inactive. New sessions use Core defaults; Core handles resumes.",
+            ));
         }
+        board.append(Left, project);
         if let Some((_, b)) = bound {
-            board.append(Left, self.choices.providers(&info, b));
             let recent = self
                 .choices
                 .recent(c, b, &info, self.history_tab, sessions.as_ref())

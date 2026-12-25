@@ -125,14 +125,14 @@ class Core:
         self.project = self.api("projects", {"name": "QA", "path": str(project)})["id"]
         print("Core v1: fresh data, loopback authentication and project OK")
 
-    def api(self, path, body=None, *, token=None, revoked=False):
+    def api(self, path, body=None, *, token=None, revoked=False, method=None):
         check(self.proc.poll() is None, "isolated Core not running")
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=4)
         try:
             headers = {"Content-Type": "application/json"}
             if not path.startswith("pair/"):
                 headers["Authorization"] = "Bearer " + (self.token if token is None else token)
-            conn.request("GET" if body is None else "POST", "/api/v1/" + path,
+            conn.request(method or ("GET" if body is None else "POST"), "/api/v1/" + path,
                          None if body is None else json.dumps(body), headers)
             response = conn.getresponse()
             if revoked:
@@ -216,6 +216,8 @@ class Bridge:
             items = [item for section in sections for item in section["items"]]
             expected = [a["id"] for a in result["actions"] + result["live"]["controls"]]
             check(not set(items).intersection({"status","impact","project","projects","sync.apply","sessions","history","workspace.route"}), "legacy navigation")
+            check(not any(i.startswith(("workspace.import.", "workspace.route.", "route.", "profiles.")) for i in items),
+                  "dashboard must not import, map or override providers")
             check(len(items) <= 56, "dashboard capacity")
             check(len(items) == len(set(items)) and sorted(items) == sorted(expected), "complete dashboard")
             check(sum(bool(s.get("qr")) for s in sections) == bool(result.get("qr")), "one QR slot")
@@ -341,7 +343,6 @@ def stub_codex(root, env):
     (stub / "codex.cmd").write_text(
         '@echo off\nif "%1"=="--version" (echo codex-cli 0.179.0 & exit /b)\n'
         'if "%FD_TEST_PROFILE%"=="example" echo matched>"%USERPROFILE%\\matched"\n'
-        'if "%FD_TEST_PROFILE%"=="second" echo switched>"%USERPROFILE%\\switched"\n'
         'echo PROFILE_READY_%FD_TEST_PROFILE%\nset /p dummy=\n')
 
 
@@ -358,37 +359,41 @@ def exercise_resume(core, rpc, root, path):
         "".join(json.dumps(dict(timestamp=date, type=k, payload=v)) + "\n" for k, v in entries))
     profile = core.api("agents/codex/profiles", dict(name="QA", env=[dict(name="FD_TEST_PROFILE", value="example")]))
     second = core.api("agents/codex/profiles", dict(name="QA2", env=[dict(name="FD_TEST_PROFILE", value="second")]))
-    rpc.panel("home")
-    for provider, choice in [(72, profile), (84, second)]:
-        board = rpc.panel("route.codex", text="p." + choice["id"])
-        check(any(a["id"] == "workspace.route.codex" and a["confirm"] for a in board["actions"]), "map consent")
-        board = rpc.panel("workspace.route.codex", exchange=[dict(id=1, codex=dict(id=provider, name="Fixture"))])
-        check(any(a["id"] == "route.codex" and a["selected"] == "follow" for a in board["live"]["controls"]), "follow selected")
+    # Simulate settings changed directly in Core. The plugin receives a project ID only.
+    core.api("agents/codex/profiles/" + profile["id"] + "/default", method="PUT")
 
-    def resume(provider):
+    def resume():
         board = rpc.panel("home")
         if any(a["id"] == "board.history" for a in board["actions"]):
             board = rpc.panel("board.history")
         check(any(a["id"] == "history.0" for a in board["actions"]), "history card")
-        rpc.panel("history.0")
-        rpc.panel("workspace.resume", exchange=[dict(id=1, codex=dict(id=provider))])
+        detail = rpc.panel("history.0")
+        check(any(a["id"] == "workspace.resume" and a["confirm"] for a in detail["actions"]), "confirm resume")
+        rpc.panel("workspace.resume", exchange=[dict(id=1)])
         return [s for s in core.api("sessions") if s.get("agentSessionId") == native and s["status"] == "running"]
 
-    check(not resume(13), "unmapped provider must not launch")
-    for provider, choice, marker in [(72, profile, "matched"), (84, second, "switched")]:
-        current = resume(provider)
+    previous = None
+    for _ in range(2):
+        marker = root / "matched"
+        marker.unlink(missing_ok=True)
+        current = resume()
         until = time.monotonic() + 6
-        while not (root / marker).exists():
-            check(time.monotonic() < until, "profile missing in CLI: " + marker)
+        while not marker.exists():
+            check(time.monotonic() < until, "Core history did not launch the expected CLI profile")
             time.sleep(.1)
-        check(len(current) == 1 and current[0]["profile"] == choice["id"], "provider route mismatch")
-        repeated = resume(84 if provider == 72 else 72)
-        check(len(repeated)==1 and repeated[0]["id"]==current[0]["id"], "running session was restarted")
-        session = "sessions/" + current[0]["id"]
+        check(len(current) == 1 and current[0]["profile"] == profile["id"], "wrong Core profile")
+        if previous:
+            check(current[0].get("replaces") == previous, "missing history lineage")
+        previous = current[0]["id"]
+        repeated = resume()
+        check(len(repeated) == 1 and repeated[0]["id"] == previous, "running session was restarted")
+        session = "sessions/" + previous
         core.api(session + "/terminate", {})
         core.exited(session)
-    print("Native history: blocked missing mapping, followed two CLI profiles and reused live sessions OK")
-    return profile["id"], second["id"]
+        # Changing Core's default affects new sessions, not a continuation with replaces.
+        core.api("agents/codex/profiles/" + second["id"] + "/default", method="PUT")
+    print("Native history: resumed, preserved Core profile and reused live sessions OK")
+    return second["id"]
 
 
 def exercise(core, plugin, job, cwd, env, relay):
@@ -435,13 +440,8 @@ def exercise(core, plugin, job, cwd, env, relay):
     check(protected and core.token.encode() not in protected, "protected token")
     selected = rpc.panel("bind.project",text="p.0")
     check(any(a["id"]=="bind.apply" and a["confirm"] for a in selected["actions"]), "explicit binding")
-    profiles = rpc.panel("bind.apply")
-    check(profiles["live"]["boundProjects"] == [1], "binding visible to host picker")
-    for agent in ("codex", "claude"):
-        check(any(a["id"]=="route."+agent for a in profiles["live"]["controls"]), "profile dropdown")
-        check(not any(a["id"].startswith("workspace.import.") for a in profiles["actions"]), "no import into relay")
-        profiles = rpc.panel("route."+agent, text="auto")
-        check(any(a["id"]=="route."+agent and a["selected"]=="auto" for a in profiles["live"]["controls"]), "explicit default applied")
+    bound = rpc.panel("bind.apply")
+    check(bound["live"]["boundProjects"] == [1], "binding visible to host picker")
     rpc.panel("home")
     history = rpc.panel("board.history")
     check(any("历史" in section["title"] for section in history["live"]["dashboard"]["sections"]), "inline project history")
@@ -534,21 +534,16 @@ def exercise(core, plugin, job, cwd, env, relay):
         check(f"绑定 3 · 新增目录 {added} · 跳过 1" in result["body"], "sync summary")
         check(len(core.api("projects")) == 2, "idempotent project sync")
         check(result["live"]["boundProjects"] == [1, 3, 4], "only successfully synced bindings")
-    profiles = rpc.panel("home")
-    check(any(a["id"]=="route.codex" and a["selected"]=="auto" for a in profiles["live"]["controls"]), "existing project choice preserved")
-    print("Selective project sync, same-directory isolation and independent Core choice OK")
-    for provider, expected in zip((72, 84), exercise_resume(core, rpc, cwd.parent, path)):
-        ids = json.dumps([provider, None])
-        fresh = Bridge(job, plugin, cwd, dict(env, CLIM_PROVIDER_IDS=ids), "codex")
-        fresh.ready()
-        live = [s for s in core.api("sessions") if s["status"] == "running" and s["agent"] == "codex"]
-        check(len(live) == 1 and live[0]["profile"] == expected, "new terminal used stale profile")
-        # A control grant can precede CLI startup. Verify the actual command environment
-        # before issuing terminate rather than racing process initialization.
-        fresh.expect(b"PROFILE_READY_" + (b"example" if provider == 72 else b"second"), "fresh CLI profile")
-        fresh.finish(b"T")
-        core.exited("sessions/" + live[0]["id"])
-    print("Two fresh terminal children followed different local providers OK")
+    print("Selective project sync and same-directory isolation OK")
+    expected = exercise_resume(core, rpc, cwd.parent, path)
+    fresh = open_bridge("codex")
+    fresh.ready()
+    live = [s for s in core.api("sessions") if s["status"] == "running" and s["agent"] == "codex"]
+    check(len(live) == 1 and live[0]["profile"] == expected, "new terminal ignored Core default")
+    fresh.expect(b"PROFILE_READY_second", "fresh CLI profile")
+    fresh.finish(b"T")
+    core.exited("sessions/" + live[0]["id"])
+    print("Fresh terminal uses Core's new default without provider exchange OK")
     rpc.panel("home")
     rpc.panel("logout")
     check(not (cwd / "connection.dpapi").exists(), "local logout")

@@ -143,13 +143,13 @@ impl Choices {
             return Ok(v);
         };
         if history {
-            Ok(self.history_details(v, b, info, &item))
+            Ok(self.history_details(v, &item))
         } else {
             self.session_details(v, b, &item)
         }
     }
 
-    fn history_details(&self, mut v: View, b: &Binding, info: &Value, item: &Value) -> View {
+    fn history_details(&self, mut v: View, item: &Value) -> View {
         let tool = text(&item["agent"]);
         v.0.body.push_str(&format!(
             "\n{} · {}\nTap Code: {}\n{}",
@@ -165,14 +165,9 @@ impl Choices {
             );
         }
         if matches!(tool, "codex" | "claude") && key(&item["agentSessionId"]).is_ok() {
-            let profile = if b.follow.contains(tool) {
-                self.t("跟随本地供应商", "Follow local provider").into()
-            } else {
-                profile_name(info, tool, b.profiles.get(tool).map(String::as_str))
-            };
             v = v.confirm(
                 "workspace.resume",
-                format!("{} · {profile}", self.t("继续会话", "Resume session")),
+                self.t("继续会话 · 使用 Core 配置", "Resume with Core settings"),
             );
         }
         v

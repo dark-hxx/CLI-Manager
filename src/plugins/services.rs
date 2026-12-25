@@ -45,8 +45,6 @@ pub(super) struct Live {
     #[serde(default)]
     pub bound_projects: Vec<u64>,
     #[serde(default)]
-    pub profile_names: std::collections::BTreeMap<String, Vec<String>>,
-    #[serde(default)]
     pub busy: bool,
     #[serde(default)]
     pub controls: Vec<Control>,
@@ -158,11 +156,6 @@ impl PanelSpec {
         }
         let Some(live) = &self.live else { return true };
         live.bound_projects.len() <= 8192
-            && live.profile_names.iter().all(|(tool, names)| {
-                matches!(tool.as_str(), "codex" | "claude")
-                    && names.len() <= 128
-                    && names.iter().all(|name| label(name, 256))
-            })
             && (!live.busy || (layout.is_some() && live.poll.is_some()))
             && (layout.is_some() || live.controls.len() <= 8)
             && self.actions.len() + live.controls.len() <= max_items
@@ -257,16 +250,17 @@ fn dashboard_layout_can_only_reorder_visible_rows() {
     assert!(parse(panel.clone()).is_ok());
     let mut hints = panel.clone();
     hints["live"]["boundProjects"] = json!([1, 2]);
-    hints["live"]["profileNames"] = json!({"codex":["A"],"claude":[]});
     assert!(parse(hints.clone()).is_ok());
-    for malformed in [
-        json!({"cmd":[]}),
-        json!({"codex":["bad\nname"]}),
-        json!({"codex":vec!["a";129]}),
-    ] {
-        hints["live"]["profileNames"] = malformed;
-        assert!(parse(hints.clone()).is_err());
-    }
+    hints["live"]["profileNames"] = json!({"codex":["A"],"claude":[]});
+    assert!(parse(hints).is_err());
+    assert!(
+        decode(
+            json!({"service":"importProfile","request":{}}),
+            true,
+            || unreachable!()
+        )
+        .is_err()
+    );
     let mut busy = panel.clone();
     busy["live"]["busy"] = json!(true);
     assert!(parse(busy.clone()).is_ok());

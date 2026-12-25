@@ -6,7 +6,7 @@ use super::super::deployment::{
 use super::*;
 
 // This exact local build was verified alongside 656. Allow service operations
-// only; it is NOT added to the device-token or provider-import allowlist.
+// only; it is NOT added to the device-token allowlist.
 const LOCAL_BUILD: &str = "pre-0.0.4-fardock.308cf6c";
 const LOCAL_IMAGE: &str = "2a7865265d1a7fde92a579e11f5325974dabeec860fa694655e73fe0207b27b9";
 

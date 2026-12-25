@@ -4,8 +4,6 @@ pub(crate) mod capabilities;
 pub(crate) mod catalog;
 mod contributions;
 mod exchange;
-#[cfg(windows)]
-mod profile_import;
 pub(crate) use contributions::{AGENT_ACTIVITY, Contributions, Setting, Shortcut};
 pub(crate) mod events;
 mod host;

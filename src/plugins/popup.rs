@@ -3,8 +3,6 @@ mod dashboard;
 mod live;
 mod panel;
 mod projects;
-#[cfg(windows)]
-mod providers;
 use super::services::Control;
 
 use super::services::Effect;
@@ -34,7 +32,6 @@ enum Pick {
     Submit {
         id: String,
         paste: bool,
-        provider: Option<panel::ProviderStamp>,
         scope: Option<super::exchange::SyncScope>,
     },
     Close,
@@ -59,8 +56,6 @@ pub(crate) struct Popup {
     dashboard: Option<dashboard::Board>,
     previous: Option<Box<Self>>,
     live: live::State,
-    #[cfg(windows)]
-    providers: Option<providers::Picker>,
     pub(super) pending: bool,
     pub(super) progress: Option<String>,
 }
@@ -120,8 +115,6 @@ impl Popup {
             dashboard: None,
             previous: None,
             live: Default::default(),
-            #[cfg(windows)]
-            providers: None,
             pending: false,
             progress: None,
         }
@@ -370,14 +363,10 @@ impl Workspace {
                 );
                 return true;
             }
-            let scope = if item.manifest.requests(super::capabilities::PROJECTS) {
-                self.t(
-                    "分享本标签输入和当前项目供应商编号，不含密钥。",
-                    "Share tab input and project provider IDs, not keys.",
-                )
-            } else {
-                self.t("此标签的输入和粘贴内容将发给插件，不共享其他终端。","Typed and pasted text in this tab goes to the plugin. Other tabs are not shared.")
-            };
+            let scope = self.t(
+                "此标签的输入和粘贴内容将发给插件，不共享其他终端。",
+                "Typed and pasted text in this tab goes to the plugin. Other tabs are not shared.",
+            );
             format!(
                 "{} · {}\n{}\n{}",
                 action.plugin,
@@ -501,10 +490,6 @@ impl Workspace {
         if (p.live.busy || p.progress.is_some()) && key != "escape" {
             return;
         }
-        #[cfg(windows)]
-        if p.providers.is_some() && key != "escape" {
-            return;
-        }
         if key == "escape" && !p.is_project_picker() && p.collapse_fields() {
             self.preedit.clear();
             cx.notify();
@@ -557,17 +542,9 @@ impl Workspace {
         }
         if index == 1
             && let Some(d) = self.plugins.popup.as_ref()
+            && !d.can_submit_projects()
         {
-            if !d.can_submit_projects() {
-                return;
-            }
-            #[cfg(windows)]
-            if d.providers
-                .as_ref()
-                .is_some_and(|picker| !picker.can_submit())
-            {
-                return;
-            }
+            return;
         }
         let Some(mut popup) = self.plugins.popup.take() else {
             return;
@@ -647,12 +624,7 @@ impl Workspace {
                 self.start_panel_timer(cx);
             }
             Pick::Panel(action) => self.pick_panel_action(popup.owner, action, None, cx),
-            Pick::Submit {
-                id,
-                paste,
-                provider,
-                scope,
-            } => {
+            Pick::Submit { id, paste, scope } => {
                 self.plugins.popup = popup.previous.take().map(|p| *p);
                 self.start_panel_timer(cx);
                 // Compare the same projection immediately before dispatch; both
@@ -674,27 +646,6 @@ impl Workspace {
                     let exchange =
                         super::exchange::Exchange::approved_projects(scope.into_projects());
                     self.invoke_selection(popup.owner, id, exchange, cx);
-                    return;
-                }
-                #[cfg(windows)]
-                if let Some(mut picker) = popup.providers {
-                    let exchange = picker.take_confirmed(&self.prefs).and_then(|ids| {
-                        super::exchange::Exchange::approved_imports(&self.prefs, &id, ids)
-                    });
-                    match exchange {
-                        Ok(data) => self.invoke_selection(popup.owner, id, data, cx),
-                        Err(e) => self.show(e.to_string(), cx),
-                    }
-                    return;
-                }
-                if provider != self.action_provider(&id) {
-                    self.show(
-                        self.t(
-                            "供应商已变更，请重新确认",
-                            "Provider changed. Confirm again.",
-                        ),
-                        cx,
-                    );
                     return;
                 }
                 self.submit_panel_action(popup.owner, id, paste, cx)

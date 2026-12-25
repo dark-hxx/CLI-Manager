@@ -11,7 +11,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 #[derive(Default)]
 pub(super) struct State {
     pub(super) bound_projects: Vec<u64>,
-    pub(super) profile_names: std::collections::BTreeMap<String, Vec<String>>,
     pub(super) busy: bool,
     pub(super) has_fields: bool,
     pub(super) editor: Option<(usize, Line)>,
@@ -37,7 +36,6 @@ impl State {
 impl Popup {
     pub(super) fn add_controls(&mut self, live: Live) {
         self.live.bound_projects = live.bound_projects;
-        self.live.profile_names = live.profile_names;
         self.live.busy = live.busy;
         self.live.poll = live.poll;
         self.live.expires = live.expires_at;

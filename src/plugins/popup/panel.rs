@@ -169,33 +169,7 @@ pub(super) fn qr_view(code: Arc<QrCode>, side: f32) -> impl IntoElement {
     .flex_none()
 }
 
-#[derive(PartialEq, Eq)]
-pub(super) struct ProviderStamp {
-    id: u64,
-    name: String,
-    tool: &'static str,
-}
-
 impl Workspace {
-    pub(super) fn action_provider(&self, action: &str) -> Option<ProviderStamp> {
-        use crate::model::Tool;
-        let (tool, title) = match action {
-            "workspace.import.codex" | "workspace.route.codex" => (Tool::Codex, "Codex"),
-            "workspace.import.claude" | "workspace.route.claude" => (Tool::Claude, "Claude"),
-            _ => return None,
-        };
-        let project = self.project().filter(|p| p.ssh.is_none())?;
-        let provider = self.prefs.provider(project, tool)?;
-        if action.starts_with("workspace.route.") && !self.prefs.can_route(tool, provider.id) {
-            return None;
-        }
-        label(&provider.name, 256).then(|| ProviderStamp {
-            id: provider.id,
-            name: provider.name.clone(),
-            tool: title,
-        })
-    }
-
     pub(super) fn pick_panel_action(
         &mut self,
         owner: (String, String, Status),
@@ -203,10 +177,6 @@ impl Workspace {
         live: Option<&super::live::State>,
         cx: &mut Context<Self>,
     ) {
-        let import = action.id.starts_with("workspace.import.");
-        if import && (action.paste || !action.confirm) {
-            return;
-        }
         if !action.paste && !action.confirm {
             self.submit_panel_action(owner, action.id, false, cx);
             return;
@@ -217,68 +187,6 @@ impl Workspace {
             return;
         };
         let selection = item.manifest.requests(SELECTION);
-        #[cfg(windows)]
-        if selection && import {
-            use crate::model::Tool;
-            let (tool, key) = match action.id.as_str() {
-                "workspace.import.codex" => (Tool::Codex, "codex"),
-                "workspace.import.claude" => (Tool::Claude, "claude"),
-                _ => return,
-            };
-            let Some(names) = live.and_then(|v| v.profile_names.get(key)).filter(|_| {
-                crate::plugins::profile_import::approved(&owner.0).is_some()
-                    && item.manifest.requests(crate::plugins::capabilities::IMPORT)
-            }) else {
-                self.show(
-                    self.t(
-                        "无法核对内核配置，请刷新",
-                        "Cannot verify Core profiles. Refresh.",
-                    ),
-                    cx,
-                );
-                return;
-            };
-            let mut dialog = Popup::confirm(
-                item,
-                self.project_id(),
-                self.t("选择供应商", "Select providers"),
-                String::new(),
-                self.t("确认导入", "Import"),
-                PLAY,
-                Pick::Submit {
-                    id: action.id,
-                    paste: false,
-                    provider: None,
-                    scope: None,
-                },
-            );
-            dialog.providers = Some(super::providers::Picker::new(
-                &self.prefs,
-                tool,
-                names,
-                self.lang(),
-            ));
-            self.plugins.popup = Some(dialog);
-            return;
-        }
-        let provider = self.action_provider(&action.id);
-        if action.id.starts_with("workspace.route.") && provider.is_none() {
-            self.show(
-                self.t(
-                    "请先为当前项目选择可用的本地供应商",
-                    "Choose a usable local provider first",
-                ),
-                cx,
-            );
-            return;
-        }
-        if import && (selection || provider.is_none()) {
-            self.show(
-                self.t("没有可导入的项目供应商", "No eligible project provider"),
-                cx,
-            );
-            return;
-        }
         let scope = if item.manifest.requests(INLINE)
             && (selection
                 || item
@@ -332,20 +240,6 @@ impl Workspace {
         let notice = crate::plugins::exchange::notice(&action.id, self.lang()).unwrap_or("");
         let subtitle = if let Some(scope) = &scope {
             scope.describe(&owner.0, self.lang())
-        } else if let Some(provider) = &provider {
-            let notice = if action.id.starts_with("workspace.route.") {
-                format!("{}\n{notice}", action.label)
-            } else {
-                notice.to_owned()
-            };
-            format!(
-                "{} · {}\n{}  ·  {}  (#{})\n\n{notice}",
-                owner.0,
-                self.t("本机授权", "Local access"),
-                provider.tool,
-                provider.name,
-                provider.id
-            )
         } else {
             format!("{}\n{}\n{}", owner.0, notice, action.label)
         };
@@ -359,7 +253,6 @@ impl Workspace {
             Pick::Submit {
                 id: action.id,
                 paste: action.paste,
-                provider,
                 scope,
             },
         );

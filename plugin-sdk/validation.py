@@ -268,7 +268,6 @@ def capabilities(m):
             "inline interactions require a mandatory dashboard")
     require("workspace.selection.v1" not in seen or {"workspace.selection.v1", "workspace.projects.v1",
             "ui.panel.inline.v1"} <= set(required), "workspace selection requires mandatory projects and inline panels")
-    require("provider.import.v1" not in seen or "workspace.projects.v1" in seen, "provider import requires project exchange")
     require("terminal.provider.v1" not in optional and ("terminal.provider.v1" in required) == provider,
             "terminal commands and required terminal.provider.v1 must be declared together")
     require(m["type"] == "native" or not seen.intersection({"agent.activity.v1", "host.context.v1", "host.services.v1"}),

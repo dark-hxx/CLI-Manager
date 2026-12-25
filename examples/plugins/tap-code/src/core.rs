@@ -45,18 +45,27 @@ pub struct Binding {
     pub project: String,
     pub name: String,
     pub session: Option<String>,
+    // Compatibility only: preserve old connection.dpapi fields when saving a
+    // session selection or renewing authorization. Never use them for launch.
+    #[serde(default)]
     pub profiles: BTreeMap<String, String>,
     #[serde(default)]
     pub sources: BTreeMap<String, u64>,
-    // Explicit Core choices are independent of local provider changes.
-    // Absent on old bindings: retain the source check until the user chooses.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub core_choices: BTreeSet<String>,
-    // Explicit associations are scoped to this binding and CLI. No keys or URLs.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub mappings: BTreeMap<String, BTreeMap<u64, String>>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub follow: BTreeSet<String>,
+}
+
+impl Binding {
+    pub(crate) fn has_legacy_routes(&self) -> bool {
+        !self.profiles.is_empty()
+            || !self.sources.is_empty()
+            || !self.follow.is_empty()
+            || !self.mappings.is_empty()
+    }
 }
 
 fn http() -> Option<Http> {

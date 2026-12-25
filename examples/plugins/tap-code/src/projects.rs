@@ -60,17 +60,9 @@ fn launch_body(
 ) -> Result<Value> {
     let agent = agent(info, name)?;
     ensure!(agent["available"] == true, "Core 端工具不可用");
-    let profile = b.profiles.get(name);
-    if let Some(id) = profile {
-        ensure!(
-            list(&agent["profiles"])?.iter().any(|p| p["id"] == *id),
-            "Profile 已失效，请重新选择"
-        );
-    }
     Ok(json!({
         "projectId": b.project,
         "agent": name,
-        "profile": profile,
         "cols": size.cols.min(500),
         "rows": size.rows.min(300)
     }))
@@ -92,15 +84,8 @@ pub fn start(client: &Client, binding: u64, launch: Launch) -> Result<()> {
                 Ok(id.to_owned())
             }
             name @ ("codex" | "claude" | "shell") => {
-                let routes = std::env::var("CLIM_PROVIDER_IDS")
-                    .ok()
-                    .map(|v| serde_json::from_str::<[Option<u64>; 2]>(&v))
-                    .transpose()?;
-                let resolved = continuation::resolve(b, name, routes)?;
-                let session = client.post(
-                    "/sessions",
-                    launch_body(&info, &resolved, name, launch.size)?,
-                )?;
+                let session =
+                    client.post("/sessions", launch_body(&info, b, name, launch.size)?)?;
                 ensure!(
                     session["agent"] == name,
                     "内核工具类型与请求不符，请检查会话列表"
@@ -133,8 +118,6 @@ pub struct Choices {
     projects: Vec<overview::Project>,
     pending: Option<overview::Project>,
     displayed_project: Option<String>,
-    profile_pages: [usize; 2],
-    profile_options: [Vec<String>; 2],
     history_tab: bool,
     session_page: usize,
     items: Vec<Value>,
@@ -175,16 +158,6 @@ impl Choices {
         );
         if action == "unbind" || action.starts_with("bind.") {
             return self.bind(c, local, action, value);
-        }
-        if let Some(rest) = action.strip_prefix("profiles.") {
-            let (tool, n) = rest.split_once('.').context("Invalid page")?;
-            let slot = match tool {
-                "codex" => 0,
-                "claude" => 1,
-                _ => bail!("Unknown CLI"),
-            };
-            self.profile_pages[slot] = n.parse()?;
-            return Ok(None);
         }
         self.session_action(c, local, action)
     }
@@ -232,25 +205,28 @@ fn history_requires_both_identities_and_a_live_project_match() {
 }
 
 #[test]
-fn only_selected_agent_profile_id_reaches_core() {
-    let info = json!({"agents":[{"id":"codex","available":true,"profiles":[{"id":"one","vars":["redacted"]}]},{"id":"claude","available":true,"profiles":[{"id":"two"}]}]});
-    let mut binding = Binding {
-        project: "remote".into(),
-        ..Default::default()
-    };
+fn legacy_bindings_roundtrip_but_new_sessions_use_core_defaults() -> Result<()> {
+    let info = json!({"agents":[{"id":"codex","available":true},{"id":"claude","available":true}]});
+    let legacy = json!({
+        "project":"remote","name":"demo","session":"current",
+        "profiles":{"codex":"old"},"sources":{"codex":24},
+        "core_choices":["codex"],"follow":["claude"],"mappings":{"claude":{"25":"missing"}}
+    });
+    let binding: Binding = serde_json::from_value(legacy.clone())?;
+    assert!(binding.has_legacy_routes());
     let size = clim_plugin_sdk::terminal::Size {
         cols: 120,
         rows: 40,
     };
-    for (name, id) in [("codex", "one"), ("claude", "two")] {
-        binding.profiles.insert(name.into(), id.into());
+    for name in ["codex", "claude"] {
         assert_eq!(
-            launch_body(&info, &binding, name, size).unwrap(),
-            json!({"agent":name,"profile":id,"projectId":"remote","cols":120,"rows":40})
+            launch_body(&info, &binding, name, size)?,
+            json!({"agent":name,"projectId":"remote","cols":120,"rows":40})
         );
     }
-    binding.profiles.insert("codex".into(), "two".into());
-    assert!(launch_body(&info, &binding, "codex", size).is_err());
+    assert_eq!(serde_json::to_value(binding)?, legacy);
+    assert!(!Binding::default().has_legacy_routes());
+    Ok(())
 }
 
 #[test]

@@ -13,7 +13,6 @@ pub(super) const LIVE: &str = "ui.panel.live.v1";
 pub(super) const PANEL: &str = "ui.panel.v1";
 pub(super) const INLINE: &str = "ui.panel.inline.v1";
 pub(super) const DASHBOARD: &str = "ui.panel.dashboard.v1";
-pub(super) const IMPORT: &str = "provider.import.v1";
 pub(super) const PACKAGE: &str = "component.package.v1";
 pub(super) const MANAGED: &str = "runtime.component.v2";
 pub(super) const LEGACY_MANAGED: &str = "runtime.component.v1";
@@ -30,7 +29,6 @@ pub(crate) fn supports(name: &str) -> bool {
             | PANEL
             | DASHBOARD
             | INLINE
-            | IMPORT
             | MANAGED
             | LEGACY_MANAGED
             | PACKAGE
@@ -141,10 +139,6 @@ impl Manifest {
         ensure!(
             !self.requests(DASHBOARD) || self.requests(LIVE),
             "Dashboard requires live panel"
-        );
-        ensure!(
-            !self.requests(IMPORT) || self.requests(PROJECTS),
-            "Profile import requires project exchange"
         );
         ensure!(
             !self.requests(INLINE)

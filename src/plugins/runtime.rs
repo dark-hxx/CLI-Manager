@@ -113,7 +113,7 @@ impl Process {
         command: &str,
         cols: u16,
         rows: u16,
-        binding: Option<(u64, Option<[Option<u64>; 2]>)>,
+        binding: Option<u64>,
     ) -> Result<terminal::Stream> {
         ensure!(!self.exited(), "插件已停止 / Plugin stopped");
         self.terminals.retain(|lease| lease.strong_count() != 0);
@@ -123,10 +123,7 @@ impl Process {
         );
         ensure!(cols > 0 && rows > 0, "Invalid terminal dimensions");
         let mut cmd = Self::command(executable, storage)?;
-        if let Some((binding, routes)) = binding {
-            if let Some(routes) = routes {
-                cmd.env("CLIM_PROVIDER_IDS", json!(routes).to_string());
-            }
+        if let Some(binding) = binding {
             cmd.env("CLIM_PROJECT_BINDING", binding.to_string());
         }
         cmd.args(["--clim-terminal-v1", command])
@@ -360,7 +357,7 @@ impl Process {
         }
         // One dashboard response can aggregate several independently timed requests.
         let slow = self.dashboard
-            || matches!(method, "componentResult" | "profileResult")
+            || method == "componentResult"
             || params.get("exchange").is_some()
             || params.get("component").is_some();
         self.call(

@@ -446,14 +446,7 @@ impl Host {
                         &command.id,
                         size.cols,
                         size.rows,
-                        binding.map(|id| {
-                            (
-                                id,
-                                exchange.routes.filter(|_| {
-                                    record.manifest.requests(super::capabilities::PROJECTS)
-                                }),
-                            )
-                        }),
+                        binding,
                     )?;
                 return Ok(super::services::Effect::Terminal(stream));
             }
@@ -536,7 +529,7 @@ impl Host {
                         let inline = record.manifest.requests(super::capabilities::INLINE);
                         if let Some(live) = &spec.live {
                             ensure!(
-                                (live.bound_projects.is_empty() && live.profile_names.is_empty())
+                                live.bound_projects.is_empty()
                                     || record.manifest.requests(super::capabilities::SELECTION),
                                 "Workspace selection not declared"
                             );

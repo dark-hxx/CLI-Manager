@@ -1,7 +1,7 @@
 //! The host supplies the consent text, never the plugin. A poll or control
 //! with the same id cannot exercise a button grant.
 use super::capabilities::{MANAGED, PACKAGE, PROJECTS, SELECTION};
-use crate::model::{Language, Settings, Tool};
+use crate::model::{Language, Settings};
 #[cfg(windows)]
 use anyhow::Context;
 use anyhow::{Result, ensure};
@@ -30,7 +30,7 @@ impl SyncScope {
             matches!(action, "workspace.sync" | "workspace.all"),
             "Invalid sync action"
         );
-        let rows = Exchange::capture(prefs, project, Some(action))
+        let rows = Exchange::capture(prefs, project, action)
             .projects
             .ok_or_else(|| anyhow::anyhow!("没有可同步的本地项目 / No eligible local projects"))?;
         let Value::Array(rows) = rows else {
@@ -140,7 +140,7 @@ impl SyncScope {
 
     pub(super) fn matches(&self, prefs: &Settings, project: Option<u64>, action: &str) -> bool {
         self.valid_selection()
-            && Exchange::capture(prefs, project, Some(action))
+            && Exchange::capture(prefs, project, action)
                 .projects
                 .as_ref()
                 .and_then(Value::as_array)
@@ -158,21 +158,9 @@ pub(super) fn notice(id: &str, lang: Language) -> Option<&'static str> {
             "分享当前项目的编号、名称和目录？不含文件内容。",
             "Share this project ID, name and path? No file contents.",
         ),
-        "workspace.route.codex" | "workspace.route.claude" => lang.t(
-            "分享此工具当前的本地供应商编号和名称，关联所选配置并启用跟随？同一供应商的旧关联将被替换，不传密钥。",
-            "Share this tool’s local provider ID and name, replace its mapping and follow it? No keys are shared.",
-        ),
-        "workspace.route" => lang.t(
-            "分享当前项目供应商编号和名称？不含密钥。",
-            "Share this project's provider IDs and names? No keys.",
-        ),
         "workspace.resume" => lang.t(
-            "核对项目供应商编号并续聊？未运行的会话将启动 CLI。",
-            "Check provider IDs and resume? An inactive session will launch its CLI.",
-        ),
-        "workspace.import.codex" | "workspace.import.claude" => lang.t(
-            "复制此供应商配置和当前密钥到本机 Core？将持久保存为新 Profile，授权设备可能读取。",
-            "Copy settings and active key to a new local Core profile? Paired devices may read saved credentials.",
+            "分享当前项目编号并续聊？未运行的会话将启动 CLI。",
+            "Share the current project ID and resume? An inactive session will launch its CLI.",
         ),
         "component.check" => lang.t("允许插件通过 GitHub 检查组件更新？", "Allow the plugin to check GitHub for updates?"),
         "component.install" => lang.t("允许插件从 GitHub 下载、核验并安装本机组件？", "Allow the plugin to download, verify and install the local component from GitHub?"),
@@ -198,15 +186,8 @@ pub(super) struct Exchange {
     pub progress: Option<std::sync::mpsc::Sender<&'static str>>,
     #[cfg(windows)]
     pub proxy: crate::connections::MarketProxy,
-    #[cfg(windows)]
-    pub import: Option<Result<super::profile_import::Import>>,
-    #[cfg(windows)]
-    imports: Vec<super::profile_import::Import>,
-    #[cfg(windows)]
-    target: Option<&'static super::profile_import::Target>,
     selected_projects: bool,
     pub projects: Option<Value>,
-    pub routes: Option<[Option<u64>; 2]>,
 }
 impl Exchange {
     pub(super) fn approved_projects(rows: Value) -> Self {
@@ -217,35 +198,12 @@ impl Exchange {
         }
     }
 
-    #[cfg(windows)]
-    pub(super) fn approved_imports(prefs: &Settings, action: &str, ids: Vec<u64>) -> Result<Self> {
-        use super::profile_import::{Import, PROFILE_LIMIT};
-        let tool = match action {
-            "workspace.import.codex" => Tool::Codex,
-            "workspace.import.claude" => Tool::Claude,
-            _ => anyhow::bail!("Invalid import action"),
-        };
-        ensure!(
-            (1..=PROFILE_LIMIT).contains(&ids.len())
-                && ids.iter().collect::<std::collections::HashSet<_>>().len() == ids.len(),
-            "Invalid provider selection"
-        );
-        let imports = ids
-            .into_iter()
-            .map(|id| Import::capture_selected(prefs, tool, id))
-            .collect::<Result<Vec<_>>>()?;
-        Ok(Self {
-            imports,
-            ..Self::default()
-        })
-    }
-
-    pub fn capture(prefs: &Settings, project: Option<u64>, action: Option<&str>) -> Self {
+    pub fn capture(prefs: &Settings, project: Option<u64>, action: &str) -> Self {
         let mut result = Self {
             #[cfg(windows)]
             proxy: if matches!(
                 action,
-                Some("component.install" | "component.update" | "component.check")
+                "component.install" | "component.update" | "component.check"
             ) {
                 prefs.connections.market_proxy()
             } else {
@@ -253,57 +211,15 @@ impl Exchange {
             },
             ..Default::default()
         };
-        #[cfg(windows)]
-        if let Some(id) = project
-            && let Some(kind) = action.and_then(|s| s.strip_prefix("workspace.import."))
-        {
-            let tool = match kind {
-                "codex" => crate::model::Tool::Codex,
-                "claude" => crate::model::Tool::Claude,
-                _ => return result,
-            };
-            result.import = Some(super::profile_import::Import::capture(prefs, id, tool));
-        }
         let mut rows = vec![];
-        for p in prefs.projects.iter().filter(|p| {
-            p.ssh.is_none() && (Some(p.id) == project || action == Some("workspace.all"))
-        }) {
-            let route = |tool| {
-                p.provider(tool)
-                    .or_else(|| prefs.default_provider(tool))
-                    .filter(|id| prefs.provider_enabled(*id))
-            };
-            if Some(p.id) == project {
-                result.routes = Some([route(Tool::Codex), route(Tool::Claude)]);
-            }
-            if let Some(id @ ("workspace.route.codex" | "workspace.route.claude")) = action {
-                let tool = if id.ends_with(".codex") {
-                    Tool::Codex
-                } else {
-                    Tool::Claude
-                };
-                let Some(provider) = prefs
-                    .provider(p, tool)
-                    .filter(|v| prefs.can_route(tool, v.id))
-                else {
-                    continue;
-                };
-                let mut row = json!({"id":p.id});
-                row[tool.command()] = json!({"id":provider.id,"name":provider.name});
-                rows.push(row);
-            } else if matches!(action, Some("workspace.route" | "workspace.resume")) {
-                let reference = |tool| {
-                    route(tool).map(|id| {
-                        let mut value = json!({"id":id});
-                        if action == Some("workspace.route") {
-                            value["name"] =
-                                json!(prefs.provider(p, tool).map_or("—", |r| r.name.as_str()));
-                        }
-                        value
-                    })
-                };
-                rows.push(json!({"id":p.id,"codex":reference(Tool::Codex),"claude":reference(Tool::Claude)}));
-            } else if matches!(action, Some("workspace.sync" | "workspace.all"))
+        for p in prefs
+            .projects
+            .iter()
+            .filter(|p| p.ssh.is_none() && (Some(p.id) == project || action == "workspace.all"))
+        {
+            if action == "workspace.resume" {
+                rows.push(json!({"id":p.id}));
+            } else if matches!(action, "workspace.sync" | "workspace.all")
                 && let Some(path) = p.path.to_str()
             {
                 rows.push(json!({"id":p.id,"path":path,"name":p.name}));
@@ -327,32 +243,8 @@ pub(super) fn authorize(
         return Ok(false);
     }
     ensure!(confirmed, "必须确认操作 / Confirm the action first");
-    if action.starts_with("workspace.import.") {
-        ensure!(
-            cfg!(windows) && m.requests(super::capabilities::IMPORT),
-            "未批准配置导入 / Profile import not approved"
-        );
-        #[cfg(windows)]
-        {
-            exchange.target = Some(
-                super::profile_import::approved(&m.id)
-                    .context("未批准的交付目标 / Unapproved provider target")?,
-            );
-            ensure!(
-                m.requests(SELECTION) != exchange.imports.is_empty(),
-                "请逐项授权供应商 / Confirm each provider"
-            );
-        }
-        return Ok(true);
-    }
     if action.starts_with("workspace.") {
         ensure!(m.requests(PROJECTS), "Missing workspace.projects.v1");
-        if action.starts_with("workspace.route.") {
-            ensure!(
-                exchange.projects.is_some(),
-                "项目未配置可用的本地供应商 / No usable local provider for this project"
-            );
-        }
         let rows = exchange
             .projects
             .take()
@@ -404,71 +296,12 @@ pub(super) fn authorize(
     Ok(action != "component.stop")
 }
 
-// Each item has its own consent. Stop on the first failure; an ambiguous
-// write must not be retried or hide the IDs that were already created.
-#[cfg(windows)]
-fn import_results<T>(items: Vec<T>, mut create: impl FnMut(T) -> Result<String>) -> Value {
-    let mut profiles = vec![];
-    let total = items.len();
-    for item in items {
-        match create(item) {
-            Ok(id) => profiles.push(id),
-            Err(e) => {
-                let message = format!("{} / {total} · {e}", profiles.len());
-                return json!({"profiles": profiles,"error":message});
-            }
-        }
-    }
-    json!({"profiles": profiles})
-}
-
-#[cfg(windows)]
-#[test]
-fn selected_import_stops_on_uncertain_write_and_does_not_share_sources() {
-    let mut calls = vec![];
-    let result = import_results(vec![22, 33, 44], |provider| {
-        calls.push(provider);
-        ensure!(provider == 22, "ambiguous");
-        Ok("new-core-id".into())
-    });
-    assert_eq!(calls, [22, 33]);
-    assert_eq!(
-        result,
-        json!({"profiles":["new-core-id"],"error":"1 / 3 · ambiguous"})
-    );
-}
-
 pub(super) fn manage(
     process: &mut super::runtime::Process,
     action: &str,
     exchange: Exchange,
-    mut reply: Value,
+    reply: Value,
 ) -> Result<Value> {
-    #[cfg(windows)]
-    if action.starts_with("workspace.import.") {
-        if reply["service"] != "importProfile" {
-            return Ok(reply);
-        }
-        let target = exchange.target.context("Missing approved target")?;
-        if !exchange.imports.is_empty() {
-            let request = reply["request"].take();
-            let params = import_results(exchange.imports, |import| {
-                import.execute(request.clone(), target)
-            });
-            return process.invoke("profileResult", params, None);
-        }
-        let result = exchange
-            .import
-            .context("请选择本地项目 / Select a local project")
-            .flatten()
-            .and_then(|import| {
-                let provider = import.provider_id();
-                let profile = import.execute(reply["request"].take(), target)?;
-                Ok(json!({"profile":profile,"provider":provider}))
-            });
-        let params = result.unwrap_or_else(|e| json!({"error":e.to_string()}));
-        return process.invoke("profileResult", params, None);
-    }
     #[cfg(windows)]
     if matches!(
         action,
@@ -504,7 +337,7 @@ pub(super) fn manage(
         return process.invoke("releaseFile", params, None);
     }
     #[cfg(not(windows))]
-    let _ = (process, action, exchange, &mut reply);
+    let _ = (process, action, exchange, &reply);
     Ok(reply)
 }
 
@@ -570,10 +403,17 @@ fn reserved_actions_require_manifest_and_explicit_button_grant() {
     assert_eq!(request, json!({"exchange":[{"id":13}]}));
     assert!(authorize(&m, "workspace.all", true, &mut approved, &mut request).is_err());
     m.requires.pop();
-    m.requires.push(super::capabilities::IMPORT.into());
+    assert!(!super::capabilities::supports("provider.import.v1"));
     for id in [
         "workspace.import.codex",
-        "workspace.import.claude",
+        "workspace.route",
+        "workspace.route.claude",
+    ] {
+        let mut request = json!({});
+        assert!(!authorize(&m, id, true, &mut grants(), &mut request).unwrap());
+        assert_eq!(request, json!({}));
+    }
+    for id in [
         "component.install",
         "component.update",
         "component.uninstall",
@@ -581,33 +421,23 @@ fn reserved_actions_require_manifest_and_explicit_button_grant() {
     ] {
         let mut request = json!({});
         assert!(authorize(&m, id, true, &mut grants(), &mut request).is_err());
-        let mut trusted = m.clone();
-        trusted.id = "fardock.tap-code".into();
-        assert!(authorize(&trusted, id, false, &mut grants(), &mut request).is_err());
         #[cfg(windows)]
         {
-            if id.starts_with("component.") {
-                assert!(authorize(&trusted, id, true, &mut grants(), &mut request).is_err());
-                trusted.id = "test.independent".into();
-                trusted.requires.push(PACKAGE.into());
-                assert!(authorize(&trusted, id, false, &mut grants(), &mut request).is_err());
-                assert!(
-                    authorize(
-                        &trusted,
-                        "component.start",
-                        true,
-                        &mut grants(),
-                        &mut request
-                    )
-                    .is_err()
-                );
-            }
+            let mut trusted = m.clone();
+            trusted.requires.push(PACKAGE.into());
+            assert!(authorize(&trusted, id, false, &mut grants(), &mut request).is_err());
+            assert!(
+                authorize(
+                    &trusted,
+                    "component.start",
+                    true,
+                    &mut grants(),
+                    &mut request
+                )
+                .is_err()
+            );
             assert!(authorize(&trusted, id, true, &mut grants(), &mut request).unwrap());
-            if id.starts_with("workspace.import.") {
-                assert_eq!(request, json!({}));
-            } else {
-                assert_eq!(request, json!({"component":true}));
-            }
+            assert_eq!(request, json!({"component":true}));
         }
     }
 }
@@ -626,18 +456,17 @@ fn project_exchange_never_serializes_launch_secrets() {
     project.id = 14;
     project.ssh = Some("hidden".into());
     prefs.projects.push(project);
-    let snapshot = Exchange::capture(&prefs, Some(13), Some("workspace.sync"));
-    assert_eq!(snapshot.routes, Some([Some(23), None]));
+    let snapshot = Exchange::capture(&prefs, Some(13), "workspace.sync");
     let rows = snapshot.projects.unwrap();
     assert_eq!(rows.as_array().unwrap().len(), 1);
     assert!(!rows.to_string().contains("SECRET"));
     assert!(rows[0].get("codex").is_none());
-    let route = Exchange::capture(&prefs, Some(13), Some("workspace.resume"))
+    let route = Exchange::capture(&prefs, Some(13), "workspace.resume")
         .projects
         .unwrap();
-    assert_eq!(route, json!([{"id":13,"codex":{"id":23},"claude":null}]));
+    assert_eq!(route, json!([{"id":13}]));
     assert_eq!(
-        Exchange::capture(&prefs, None, Some("workspace.all"))
+        Exchange::capture(&prefs, None, "workspace.all")
             .projects
             .unwrap()
             .as_array()
@@ -645,7 +474,11 @@ fn project_exchange_never_serializes_launch_secrets() {
             .len(),
         2
     );
-    assert!(Exchange::capture(&prefs, Some(12), None).projects.is_none());
+    assert!(
+        Exchange::capture(&prefs, Some(12), "workspace.route")
+            .projects
+            .is_none()
+    );
     let scope = SyncScope::capture(&prefs, Some(13), "workspace.all").unwrap();
     let warning = scope.describe("demo", Language::Chinese);
     assert!(

@@ -138,8 +138,6 @@ pub struct Live {
     /// workspace.selection.v1: display hints for native pickers, not grants.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub bound_projects: Vec<u64>,
-    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub profile_names: std::collections::BTreeMap<String, Vec<String>>,
     /// ui.panel.inline.v1: keep the dashboard visible, granting only the status poll.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub busy: bool,
@@ -214,12 +212,6 @@ pub enum Reply {
         repository: String,
         asset: Option<(String, String)>,
     },
-    /// Request one host-approved profile creation. Never send provider keys to the sidecar.
-    ImportProfile {
-        base: String,
-        backend_id: String,
-        token: String,
-    },
     /// Legacy runtime.component.v1 only. In v2, recovery belongs to the worker.
     Recover,
 }
@@ -247,13 +239,6 @@ impl Reply {
                 result
             }
             Self::Message(text) if valid_result(&text) => Value::String(text),
-            Self::ImportProfile {
-                base,
-                backend_id,
-                token,
-            } => {
-                json!({"service":"importProfile","request":{"base":base,"backendId":backend_id,"token":token}})
-            }
             Self::GithubRelease { repository, asset } => {
                 json!({"service":"githubRelease","repository":repository,"asset":asset})
             }
@@ -281,38 +266,14 @@ pub struct ProjectRef {
     pub name: String,
     #[serde(default)]
     pub path: String,
-    pub codex: Option<ProviderRef>,
-    pub claude: Option<ProviderRef>,
 }
-#[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct ProviderRef {
-    pub id: u64,
-    #[serde(default)]
-    pub name: String,
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ComponentResult {
     error: Option<String>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct ProfileResult {
-    /// Newly created Core IDs only; the host never forwards the local selection.
-    #[serde(default)]
-    pub profiles: Vec<String>,
-    pub profile: Option<String>,
-    pub provider: Option<u64>,
-    pub error: Option<String>,
-}
-
 pub trait Plugin {
-    fn profile_result(&mut self, _: ProfileResult) -> io::Result<Reply> {
-        Err(invalid())
-    }
     /// The host owns the temporary file. Consume it before returning.
     fn release_file(&mut self, _: Result<std::path::PathBuf, String>) -> io::Result<Reply> {
         Err(invalid())
@@ -505,18 +466,14 @@ fn run_plugin(
         }
         let method = request.method.as_str();
         let stale = initialized
-            && matches!(method, "releaseFile" | "componentResult" | "profileResult")
+            && matches!(method, "releaseFile" | "componentResult")
             && pending != Some(method);
         let result = if stale {
             json!("Stale operation")
         } else {
             if matches!(
                 method,
-                "releaseFile"
-                    | "componentResult"
-                    | "profileResult"
-                    | "executeCommand"
-                    | "panelAction"
+                "releaseFile" | "componentResult" | "executeCommand" | "panelAction"
             ) {
                 pending = None;
             }
@@ -579,9 +536,6 @@ fn run_plugin(
                     pending = component::callback(&input.action, &reply)?;
                     reply
                 }
-                "profileResult" if initialized => plugin
-                    .profile_result(serde_json::from_value(request.params)?)?
-                    .wire()?,
                 "releaseFile" if initialized => {
                     let file = match (
                         request.params["path"].as_str(),
@@ -674,7 +628,7 @@ mod tests {
             }
             fn exchange(&mut self, rows: Vec<ProjectRef>) -> io::Result<()> {
                 assert_eq!(rows.len(), 1);
-                assert_eq!(rows[0].codex.as_ref().unwrap().id, 8);
+                assert_eq!(rows[0].id, 2);
                 assert!(rows[0].path.is_empty());
                 Ok(())
             }
@@ -697,8 +651,25 @@ mod tests {
         }
         let mut out = vec![];
         let mut input = String::new();
-        for (id,(method,params)) in [init(),("panelAction",json!({"action":"component.restart","component":true})),("componentResult",json!({"error":null})),("panelAction",json!({"action":"workspace.resume","binding":2,"exchange":[{"id":2,"codex":{"id":8}}]}))].into_iter().enumerate(){
-            input.push_str(&format!("{}\n",json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})));
+        for (id, (method, params)) in [
+            init(),
+            (
+                "panelAction",
+                json!({"action":"component.restart","component":true}),
+            ),
+            ("componentResult", json!({"error":null})),
+            (
+                "panelAction",
+                json!({"action":"workspace.resume","binding":2,"exchange":[{"id":2}]}),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            input.push_str(&format!(
+                "{}\n",
+                json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
+            ));
         }
         run_plugin(input.as_bytes(), &mut out, "demo.test", "0.1.0", Bridge)?;
         let replies = String::from_utf8(out).unwrap();
@@ -951,7 +922,6 @@ fn live_wire_extends_legacy_panel_without_altering_it() {
     };
     let live = Live {
         bound_projects: vec![],
-        profile_names: Default::default(),
         busy: false,
         dashboard: None,
         poll: Some("tick".into()),

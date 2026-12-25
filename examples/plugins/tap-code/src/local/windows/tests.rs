@@ -167,30 +167,6 @@ fn isolated_core_login() {
     assert_eq!(client.base, core.base);
     assert_eq!(client.info().unwrap()["listenAddress"], address.to_string());
     assert_eq!(Client::load().unwrap().unwrap().base, core.base);
-    // Exercise a host-confirmed import without a current project. This writes
-    // only a synthetic profile into the temporary Core, never user credentials.
-    let mut app = crate::App {
-        detected: Some(core.clone()),
-        ..Default::default()
-    };
-    assert!(app.project.is_none());
-    assert!(app.begin_import("codex", None).is_err());
-    assert!(matches!(
-        app.begin_import("codex", Some(core.clone())).unwrap(),
-        crate::sdk::Reply::ImportProfile { .. }
-    ));
-    let before = fs::read("connection.dpapi").unwrap();
-    let profile = renewed.post(
-        "/agents/codex/profiles",
-        serde_json::json!({"name":"FarDock · QA", "env":[{"name":"QA_TEST", "value":"fixture"}]}),
-    ).unwrap();
-    let result = serde_json::from_value(serde_json::json!({"profiles":[profile["id"]]})).unwrap();
-    let message = app.finish_import(result).unwrap();
-    assert!(message.0.body.contains("已导入 1 个"));
-    assert!(
-        before == fs::read("connection.dpapi").unwrap(),
-        "import modified bindings"
-    );
     fs::remove_file(data.join("server.pid")).unwrap();
     assert!(core.check_running().is_err());
 }

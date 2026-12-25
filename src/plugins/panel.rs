@@ -322,11 +322,10 @@ impl Workspace {
                 action, approved, ..
             } if super::exchange::notice(action, self.lang()).is_some() => {
                 approved.take().map_or_else(
-                    || super::exchange::Exchange::capture(&self.prefs, project, Some(action)),
+                    || super::exchange::Exchange::capture(&self.prefs, project, action),
                     |data| *data,
                 )
             }
-            Job::Invoke(_) => super::exchange::Exchange::capture(&self.prefs, project, None),
             _ => Default::default(),
         };
         if matches!(&job,Job::PanelAction{action,..} if action.starts_with("component.")) {
