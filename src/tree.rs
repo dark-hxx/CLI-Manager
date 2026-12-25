@@ -749,7 +749,7 @@ impl Workspace {
                                     .tooltip(p.tree_tip(if folder {
                                         self.t("启动本目录", "Start folder")
                                     } else {
-                                        self.t("打开终端", "Open terminal")
+                                        self.t("新开终端", "New terminal")
                                     }))
                                     .child(p.tree_icon(PLAY, 14., 0x34c759))
                                     .on_click(cx.listener(move |ui, _, _, cx| {
@@ -757,7 +757,7 @@ impl Workspace {
                                         if folder {
                                             ui.start_folder(id, cx);
                                         } else {
-                                            ui.open_terminal(id, cx);
+                                            ui.new_terminal(id, cx);
                                         }
                                     })),
                             )
@@ -800,7 +800,7 @@ impl Workspace {
                     ui.save();
                     cx.notify();
                 } else if e.click_count() == 2 {
-                    ui.open_terminal(id, cx);
+                    ui.new_terminal(id, cx);
                 } else {
                     ui.choose(id, cx);
                 }
@@ -1107,7 +1107,7 @@ impl Workspace {
                         )
                     })
                     .child(tree)
-                    .child(scroll_hint(&self.project_scroll, p)),
+                    .child(scroll_flash("project-scrollbar", &self.project_scroll, p)),
             )
             .child(footer)
     }

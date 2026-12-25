@@ -165,6 +165,12 @@ impl Workspace {
         }
         true
     }
+    /// 始终新开终端，允许同一项目同时运行多个会话。
+    pub fn new_terminal(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.choose(id, cx);
+        self.launch_project(cx);
+    }
+    /// 有运行中的终端时切换过去，否则新开。
     pub fn open_terminal(&mut self, id: u64, cx: &mut Context<Self>) {
         self.choose(id, cx);
         if self
@@ -288,10 +294,7 @@ impl Workspace {
             }
 
             Action::Open => self.open_terminal(id, cx),
-            Action::New => {
-                self.choose(id, cx);
-                self.launch_project(cx);
-            }
+            Action::New => self.new_terminal(id, cx),
             Action::Down | Action::Right => {
                 if self.layout_locked(cx) {
                     return;

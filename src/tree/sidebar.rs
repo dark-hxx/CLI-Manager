@@ -448,7 +448,7 @@ impl Workspace {
                                 ui.project_scroll.scroll_to_item(index);
                             }
                         } else if event.click_count() == 2 {
-                            ui.open_terminal(id, cx);
+                            ui.new_terminal(id, cx);
                         } else {
                             ui.choose(id, cx);
                         }

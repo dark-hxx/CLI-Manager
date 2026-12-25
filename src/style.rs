@@ -357,28 +357,79 @@ pub fn scroll_hint(handle: &gpui::ScrollHandle, p: Theme) -> impl IntoElement + 
     let handle = handle.clone();
     gpui::canvas(
         |_, _, _| (),
-        move |_, _, window, _| {
-            let bounds = handle.bounds();
-            let max = f32::from(handle.max_offset().y);
-            let track = f32::from(bounds.size.height) - 8.;
-            if max < 1. || track <= 12. {
-                return;
+        move |_, _, window, _| paint_scroll_hint(&handle, p, window),
+    )
+    .absolute()
+    .inset_0()
+}
+
+/// 与 `scroll_hint` 外观相同，但只在滚动时短暂显示。
+pub fn scroll_flash(
+    id: &'static str,
+    handle: &gpui::ScrollHandle,
+    p: Theme,
+) -> impl IntoElement + use<> {
+    let handle = handle.clone();
+    gpui::canvas(
+        move |_, window, cx| window.use_keyed_state(id, cx, |_, _| ScrollReveal::default()),
+        move |_, reveal, window, cx| {
+            let top = -f32::from(handle.offset().y);
+            if reveal.update(cx, |state, cx| state.track(top, cx)) {
+                paint_scroll_hint(&handle, p, window);
             }
-            let height = (track * track / (track + max)).max(12.);
-            let location = (-f32::from(handle.offset().y) / max).clamp(0., 1.);
-            let y = 4. + (track - height) * location;
-            window.paint_quad(
-                gpui::fill(
-                    gpui::Bounds::new(
-                        gpui::point(bounds.right() - px(6.), bounds.top() + px(y)),
-                        gpui::size(px(4.), px(height)),
-                    ),
-                    gpui::rgba((p.muted << 8) | 0x72),
-                )
-                .corner_radii(px(2.)),
-            );
         },
     )
     .absolute()
     .inset_0()
+}
+
+/// 记录上次滚动位置；位置变化后保持可见一小段时间，再通知所属视图重绘。
+#[derive(Default)]
+pub(crate) struct ScrollReveal {
+    position: Option<f32>,
+    hide: Option<gpui::Task<()>>,
+}
+
+impl ScrollReveal {
+    const VISIBLE: std::time::Duration = std::time::Duration::from_millis(900);
+
+    /// 在绘制时调用，返回当前是否应显示。首次出现只记录位置，不算滚动。
+    pub(crate) fn track(&mut self, position: f32, cx: &mut gpui::Context<Self>) -> bool {
+        if self
+            .position
+            .replace(position)
+            .is_some_and(|last| (last - position).abs() >= 0.5)
+        {
+            self.hide = Some(cx.spawn(async move |state, cx| {
+                cx.background_executor().timer(Self::VISIBLE).await;
+                let _ = state.update(cx, |state, cx| {
+                    state.hide = None;
+                    cx.notify();
+                });
+            }));
+        }
+        self.hide.is_some()
+    }
+}
+
+fn paint_scroll_hint(handle: &gpui::ScrollHandle, p: Theme, window: &mut gpui::Window) {
+    let bounds = handle.bounds();
+    let max = f32::from(handle.max_offset().y);
+    let track = f32::from(bounds.size.height) - 8.;
+    if max < 1. || track <= 12. {
+        return;
+    }
+    let height = (track * track / (track + max)).max(12.);
+    let location = (-f32::from(handle.offset().y) / max).clamp(0., 1.);
+    let y = 4. + (track - height) * location;
+    window.paint_quad(
+        gpui::fill(
+            gpui::Bounds::new(
+                gpui::point(bounds.right() - px(6.), bounds.top() + px(y)),
+                gpui::size(px(4.), px(height)),
+            ),
+            gpui::rgba((p.muted << 8) | 0x72),
+        )
+        .corner_radii(px(2.)),
+    );
 }
