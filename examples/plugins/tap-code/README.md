@@ -10,8 +10,9 @@
 
 1. 使用本次代码构建的宿主，按[本地安装与信任](../../../docs/本地插件.md)安装、启用、启动独立插件。旧宿主不支持本版的组件包协议，不能单靠安装插件升级。未签名开发包仅用于可信本机验证。
 2. 从底栏 **Tap Code** 或插件详情打开「控制面板」。**不用先查本地端口**。Windows 默认受管安装会按当前系统账户的进程和实际监听地址检测运行中的 Core，不扫描端口。发现已核验构建（目前为 Windows x64 pre-0.0.4 / 656）后，选择「授权 FarDock 访问整个内核（7 天）」并再次确认。此操作调用已校验的官方程序为 FarDock 创建独立设备，可访问该内核全部项目和会话，不是单个项目授权。打开插件不会自动创建设备。若签发后连接失败，请在官方工具中检查并撤销多余授权。
-   - 打开「内核管理」或本机「内核状态」的 **版本与下载来源**，逐项提交仓库（如 `GAMPA228/tapcode`）、独立版本号、可选的公开 HTTPS ZIP 地址和 ZIP 的 SHA-256，最后「保存来源」。更换仓库或版本会清空自填地址和摘要。取消丢弃草稿，「恢复官方默认」后也要保存。只在插件目录保存 `core-source.json`，禁止填写账号、令牌、带参数或临时签名链接。
-   - 不填直链即请求 GitHub Release `core-<版本>` 下的 `tap-code-core-<版本>-windows-x64.zip`。可填写同仓库的 GitHub Release 地址覆盖标签和文件名，仍走宿主的市场代理。其他 HTTPS ZIP **由插件直连，不跟随重定向，也不使用宿主代理**。检查更新只列仓库最近 20 次发布中的标准 Windows 包，不改变目标版本，不检测自定义直链。
+   - 打开「内核管理」或本机「内核状态」的 **版本与下载来源**，逐项提交仓库（如 `GAMPA228/tapcode`）、独立版本号、可选的本机 ZIP 绝对路径或公开 HTTPS ZIP 地址、ZIP 的 SHA-256，最后「保存来源」。更换仓库或版本会清空自填地址和摘要。取消丢弃草稿，「恢复官方默认」后也要保存。只在插件目录保存 `core-source.json`，禁止填写账号、令牌、带参数或临时签名链接。
+   - **离线安装**：不需要发布到 GitHub。先提交版本号，再将本机磁盘上的完整 ZIP 路径（可含空格和中文）粘贴到「本机 ZIP 路径或 HTTPS 直链」，最后提交校验值并保存来源，停止旧内核后确认切换。本机 ZIP 不经过网络或代理；不支持网络共享、目录联结、符号链接和裸 EXE。检查仓库更新仍然访问 GitHub，不是本地安装的必要步骤。
+   - 不填路径或直链即请求 GitHub Release `core-<版本>` 下的 `tap-code-core-<版本>-windows-x64.zip`。可填写同仓库的 GitHub Release 地址覆盖标签和文件名，仍走宿主的市场代理。其他 HTTPS ZIP **由插件直连，不跟随重定向，也不使用宿主代理**。检查更新只列仓库最近 20 次发布中的标准 Windows 包，不改变目标版本，不检测自定义直链。
    - 官方 pre-0.0.4 使用内置摘要。自编译版使用单独版本号，必须从可信渠道核对 ZIP 摘要，不能只相信下载站。ZIP 不超过 128 MiB，解压不超过 200 MiB、1024 项；`tap-code/` 下必须包含 x64 的 `tap-code-server.exe`、与官方 656 兼容且校验通过的 `tap-code.ps1` 和 `uninstall.ps1`。不接受裸 EXE。安装生成受当前用户 DPAPI 保护的版本和程序校验记录，启停再次核验。此记录不能防御同一用户下的恶意程序，也不是发布者签名。
    - 只管理 Windows x64 默认目录 `%LOCALAPPDATA%\tap-code`。确认安装或先停服再确认切换版本。新装默认监听 127.0.0.1:3001，已有配置沿用；不注册开机启动，不自动运行。保留旧版本目录；切换失败尝试还原版本指针。回切仍需提供原包，已存在的版本必须通过复核，不覆盖同名目录。旧版 pre-0.0.3 仅作为升级来源。未知安装请用原安装工具。停服后卸载会清理程序及相应 PATH 入口、登录任务，保留配置、数据、授权和 Profile；卸载插件本身不卸载 Core。
    - 默认受管安装离线时可确认「启动本机内核」，先核对上次保存的监听地址，非回环地址会恢复网络访问。未显示启动入口时请在官方工具中核对运行状态、版本和监听网卡，再点「重新检测」。自定义路径、其他版本、远程内核可用「手动连接」：核对内核的根地址，在对应主机的官方管理工具中为 FarDock 生成有限期设备令牌，再粘贴令牌本身。**不要使用供应商密钥**。建议关闭剪贴板历史和跨设备同步，用后立即清空。
@@ -41,6 +42,21 @@
 ```powershell
 python -B plugin-sdk/plugin.py check examples/plugins/tap-code
 cargo test --locked --manifest-path examples/plugins/tap-code/Cargo.toml
+# 可选：成品验收；仅在本机隔离目录使用已核验的测试 ZIP，勿指定生产目录
+# TAP_QA_PIN 填独立核对过的 ZIP SHA-256；不要把来源不明的包当成已核验。
+$env:TAP_QA_ARCHIVE = '<本机 ZIP 的绝对路径>'
+$env:TAP_QA_PIN = '<可信的 SHA-256 小写十六进制>'
+$env:TAP_QA_VERSION = '<自编译内核版本>'
+$test = cargo test --locked --manifest-path examples/plugins/tap-code/Cargo.toml --no-run --message-format=json |
+    ForEach-Object { $x = $_ | ConvertFrom-Json; if ($x.executable -and $x.profile.test) { $x.executable } } |
+    Select-Object -Last 1
+if (!$test) { throw "Missing test binary" }
+& $test isolated_service_cycle --ignored --test-threads=1
+# 若环境明确报告 restartEnds=true，默认严格保活测试仍会失败。
+# 可另设 $env:TAP_QA_VERIFY_GUARD='1' 后重跑，验证阻止误停、结束测试会话后的空闲重启与回退。
+$env:TAP_QA_VERIFY_GUARD = $null
+$env:TAP_QA_PIN = $null
+$env:TAP_QA_VERSION = $null
 # 可选：以可信 fork 的 debug EXE 与配套脚本在临时目录验证安装、升级、回切和篡改拒绝
 $env:TAP_QA_FORK_ROOT = (Resolve-Path ../tapcode).Path
 cargo test --locked --manifest-path examples/plugins/tap-code/Cargo.toml isolated_custom_release -- --ignored --test-threads=1

@@ -136,6 +136,28 @@ impl Source {
         }
     }
 
+    // Only accept an explicit drive path, never UNC/device paths or streams.
+    // Opening the ZIP requires a separately confirmed install/update.
+    pub fn local_zip(&self) -> Result<Option<&Path>> {
+        let path = Path::new(&self.url);
+        let bytes = self.url.as_bytes();
+        if !path.has_root() && bytes.get(1) != Some(&b':') {
+            return Ok(None);
+        }
+        ensure!(
+            bytes.len() <= 320
+                && path.is_absolute()
+                && bytes[0].is_ascii_alphabetic()
+                && bytes[1] == b':'
+                && !self.url[2..].contains([':', '*', '?', '"', '<', '>', '|'])
+                && !self.url.split(['\\', '/']).any(|s| s.ends_with(['.', ' ']))
+                && self.url.to_ascii_lowercase().ends_with(".zip")
+                && crate::clean(&self.url, 324) == self.url,
+            "请使用本机 ZIP 的绝对路径 / Expected a local ZIP path"
+        );
+        Ok(Some(path))
+    }
+
     // A pasted GitHub asset remains on the proxy-aware host path. Other HTTPS
     // endpoints are fetched by the plugin, without forwarding host credentials.
     pub fn github_asset(&self) -> Result<Option<(String, String)>> {
@@ -144,6 +166,9 @@ impl Source {
                 format!("core-{}", self.version),
                 format!("tap-code-core-{}-windows-x64.zip", self.version),
             )));
+        }
+        if self.local_zip()?.is_some() {
+            return Ok(None);
         }
         let invalid = "需公开 HTTPS ZIP 直链，不含凭据、查询或片段 / Public HTTPS ZIP URL only";
         ensure!(
@@ -176,7 +201,10 @@ impl Source {
 
     pub(super) fn download(&self) -> Result<tempfile::NamedTempFile> {
         self.validate()?;
-        ensure!(self.github_asset()?.is_none(), "Use GitHub transport");
+        ensure!(
+            self.local_zip()?.is_none() && self.github_asset()?.is_none(),
+            "Use GitHub transport"
+        );
         let client = reqwest::blocking::Client::builder()
             .no_proxy()
             .https_only(true)
@@ -236,5 +264,27 @@ fn release_source_is_explicit_bounded_and_persistent() -> Result<()> {
         assert!(src.save(&file).is_err());
     }
     assert_eq!(Source::read(&file)?.version, src.version);
+    Ok(())
+}
+
+#[test]
+fn offline_source_is_not_a_download() -> Result<()> {
+    let mut s = Source {
+        url: r"F:\本机 包\core.zip".into(),
+        ..Source::default()
+    };
+    s.validate()?;
+    assert!(s.local_zip()?.is_some() && s.github_asset()?.is_none());
+    for bad in [
+        r"\\server\share\x.zip",
+        r"\\?\C:\temp\x.zip",
+        r"C:\dir\..\x.zip",
+        r"C:x.zip",
+        r"C:\x:ads.zip",
+        r"C:\core.exe",
+    ] {
+        s.url = bad.into();
+        assert!(s.validate().is_err(), "{bad}");
+    }
     Ok(())
 }

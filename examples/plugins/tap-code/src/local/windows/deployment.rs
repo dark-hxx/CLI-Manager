@@ -93,6 +93,22 @@ impl Pending {
     }
 
     pub(crate) fn direct(self, english: bool) -> Result<String> {
+        if let Some(path) = self.source.local_zip()?.map(Path::to_owned) {
+            use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+            let root = [self.source.url.as_bytes()[0] as u16, 58, 92, 0];
+            // SAFETY: NUL-terminated drive root, valid through the call.
+            ensure!(
+                matches!(unsafe { GetDriveTypeW(root.as_ptr()) }, 2 | 3),
+                "请将 ZIP 复制到本机磁盘 / Use a local disk"
+            );
+            let _parents = path
+                .ancestors()
+                .skip(1)
+                .filter(|p| p.parent().is_some())
+                .map(directory)
+                .collect::<Result<Vec<_>>>()?;
+            return self.finish(Some(&path), english);
+        }
         let tmp = self.source.download()?.into_temp_path();
         self.finish(Some(&tmp), english)
     }
@@ -426,8 +442,35 @@ fn preflight(action: &str, local: &Path, roaming: &Path, name: &str) -> Result<O
 }
 
 #[cfg(test)]
-pub(super) fn service_fixture(local: &Path, roaming: &Path, archive: File) -> Result<()> {
-    change("component.install", local, roaming, INSTANCE, Some(archive))
+pub(super) fn service_fixture(local: &Path, roaming: &Path, archive: &Path) -> Result<String> {
+    let source = match std::env::var("TAP_QA_PIN") {
+        Ok(hash) => Source {
+            version: std::env::var("TAP_QA_VERSION")?,
+            digest: hash,
+            url: archive.to_str().context("Expected local ZIP path")?.into(),
+            ..Source::default()
+        },
+        Err(_) => Source {
+            url: archive.to_str().context("Expected local ZIP path")?.into(),
+            ..Source::default()
+        },
+    };
+    source.validate()?;
+    ensure!(source.local_zip()?.is_some(), "Expected local test archive");
+    let version = source.version.clone();
+    let pending = Pending {
+        source,
+        previous: None,
+        local: local.into(),
+        roaming: roaming.into(),
+        action: "component.install".into(),
+    };
+    ensure!(
+        pending.request()?.is_none(),
+        "Offline install must not use host download"
+    );
+    pending.direct(true)?;
+    Ok(version)
 }
 
 #[cfg(test)]

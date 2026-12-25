@@ -102,7 +102,7 @@ impl Sources {
                     }
                     "source.url" => {
                         let mut candidate = draft.clone();
-                        candidate.url = s.into();
+                        candidate.url = s.trim_matches('"').into();
                         candidate.github_asset()?;
                         if candidate.url != draft.url {
                             candidate.digest.clear();
@@ -121,7 +121,7 @@ impl Sources {
             }
         }
         Ok((
-            "草稿未保存 · 更换仓库或版本会清空直链和校验值。",
+            "草稿未保存 · 更换仓库或版本会清空路径和校验值。",
             "Unsaved · Changing repository or version resets URL and checksum.",
         ))
     }
@@ -217,7 +217,7 @@ impl App {
                 "Invalid source file. Save again to allow downloads.",
             )
         } else {
-            self.t("按顺序提交各字段。留空直链按仓库与版本拼接。自编译请用独立版本及可信 ZIP 校验值。非 GitHub 直链不走宿主代理。","Submit in order. Omit the URL to use the repository. Forks require a distinct version and trusted ZIP digest. Non-GitHub links bypass host proxy.")
+            self.t("按顺序提交各字段。来源留空使用仓库。自编译请用独立版本及可信 ZIP 校验值。非 GitHub 直链不走宿主代理。","Submit in order. Omit the URL to use the repository. Forks require a distinct version and trusted ZIP digest. Non-GitHub links bypass host proxy.")
         };
         let body = format!(
             "{help}\n{} · {}\n{}\nSHA-256 {}",
@@ -248,7 +248,7 @@ impl App {
             )
             .input(
                 "source.url",
-                self.t("可选 · HTTPS ZIP 直链", "Optional HTTPS ZIP URL"),
+                self.t("本机 ZIP 路径或 HTTPS 直链", "Local ZIP path or HTTPS link"),
                 if s.url.is_empty() {
                     "https://…/core.zip"
                 } else {
@@ -266,7 +266,7 @@ impl App {
             )
             .action(
                 "source.auto",
-                self.t("清除直链和校验值", "Clear URL & digest"),
+                self.t("清除路径和校验值", "Clear path & digest"),
             )
             .action("source.reset", self.t("恢复官方默认", "Reset to official"))
             .action("source.save", self.t("保存来源", "Save source"))

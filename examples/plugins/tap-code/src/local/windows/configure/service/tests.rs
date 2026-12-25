@@ -2,6 +2,7 @@ use super::*;
 use serde_json::json;
 
 struct Fixture {
+    version: String,
     cwd: PathBuf,
     root: PathBuf,
 }
@@ -13,11 +14,7 @@ impl Drop for Fixture {
         let roaming = local.parent().unwrap().join("roaming");
         // Even on a failed assertion, only reap processes launched from the temp copy.
         if let Ok(mut ps) = powershell(local, &roaming) {
-            let image = self
-                .root
-                .join("releases")
-                .join(deployment::CURRENT)
-                .join(SERVER);
+            let image = self.root.join("releases").join(&self.version).join(SERVER);
             let cleanup = "Get-Process tap-code-server -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $env:QA_IMAGE } | ForEach-Object { $_.Kill(); $_.WaitForExit(3000) }";
             let _ = ps
                 .env("QA_IMAGE", image)
@@ -32,15 +29,17 @@ impl Drop for Fixture {
 #[test]
 #[ignore = "requires TAP_QA_ARCHIVE; starts only a temporary loopback Core"]
 fn isolated_service_cycle() -> Result<()> {
-    let archive = File::open(std::env::var_os("TAP_QA_ARCHIVE").context("Missing test archive")?)?;
+    let archive =
+        PathBuf::from(std::env::var_os("TAP_QA_ARCHIVE").context("Missing test archive")?);
     let tmp = tempfile::Builder::new().prefix("tap-service-").tempdir()?;
     let local = tmp.path().join("local");
     let roaming = tmp.path().join("roaming");
     fs::create_dir(&local)?;
     fs::create_dir(&roaming)?;
-    deployment::service_fixture(&local, &roaming, archive)?;
+    let version = deployment::service_fixture(&local, &roaming, &archive)?;
     let root = local.join("tap-code");
     let _guard = Fixture {
+        version: version.clone(),
         cwd: std::env::current_dir()?,
         root: root.clone(),
     };
@@ -82,7 +81,36 @@ fn isolated_service_cycle() -> Result<()> {
         "Wrong service"
     );
     std::env::set_current_dir(tmp.path())?;
-    let c = core.connect()?;
+    let c = if version == deployment::CURRENT {
+        core.connect()?
+    } else {
+        ensure!(
+            !core.can_authorize() && core.can_manage(),
+            "Unexpected fork permissions"
+        );
+        // Issue a synthetic device only in this fixture's fresh database. The
+        // ordinary plugin must not gain the ability to mint tokens on forks.
+        let out = Command::new(root.join("releases").join(&version).join(SERVER))
+            .env_clear()
+            .env(
+                "SystemRoot",
+                std::env::var_os("SystemRoot").context("No Windows")?,
+            )
+            .env("USERPROFILE", tmp.path())
+            .arg("--data-dir")
+            .arg(root.join("data"))
+            .args(["token", "create", "--days", "1", "--label", "QA", "--plain"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()?;
+        ensure!(
+            out.status.success(),
+            "Unable to create isolated test device"
+        );
+        Client::login(
+            core.base.clone(),
+            String::from_utf8(out.stdout)?.trim().to_owned(),
+        )?
+    };
     let project = tmp.path().join("sample");
     fs::create_dir(&project)?;
     let p = c.post("/projects", json!({"name":"QA","path":project}))?;
@@ -92,10 +120,36 @@ fn isolated_service_cycle() -> Result<()> {
     )?;
     let id = crate::core::key(&launch["id"])?;
     let before = core.instance.pid;
-    ensure!(
-        check_impact(&c.get("/sessions")?)? == 1,
-        "Missing held session"
-    );
+    let initial = c.get("/sessions")?;
+    let guarded = initial[0]["restartEnds"] == true;
+    if guarded {
+        let log = fs::read(root.join("data/logs/tap-code.log")).unwrap_or_default();
+        let job_blocked = String::from_utf8_lossy(&log).contains("Job 不允许子程序脱离");
+        eprintln!("Isolated Core: restartEnds=true, restricted Windows Job reported={job_blocked}");
+        ensure!(
+            std::env::var_os("TAP_QA_VERIFY_GUARD").is_some(),
+            "Expected a held session, got restartEnds=true"
+        );
+        ensure!(
+            initial[0]["id"] == id && check_impact(&initial).is_err(),
+            "Missing restart guard"
+        );
+        let denied = Ticket::online(core.clone(), None)?
+            .execute("component.restart", root.clone(), path.clone())
+            .expect_err("cannot restart non-held sessions");
+        ensure!(
+            denied.to_string().contains("protect active sessions") && healthy(&core),
+            "Unexpected denial: {denied}"
+        );
+        c.terminate(id)?;
+        let until = std::time::Instant::now() + Duration::from_secs(8);
+        while check_impact(&c.get("/sessions")?).is_err() {
+            ensure!(std::time::Instant::now() < until, "Test shell did not exit");
+            sleep(Duration::from_millis(100));
+        }
+    } else {
+        ensure!(check_impact(&initial)? == 1, "Missing held session");
+    }
     let mut stale = Ticket::online(core.clone(), None)?;
     stale.previous = Some((before, 0));
     ensure!(
@@ -110,12 +164,14 @@ fn isolated_service_cycle() -> Result<()> {
     ensure!(before != new.instance.pid && healthy(&new), "Old PID");
     let rows = c.get("/sessions")?;
     ensure!(
-        rows[0]["id"] == id && check_impact(&rows)? == 1,
-        "Missing original session"
+        rows[0]["id"] == id && check_impact(&rows)? == usize::from(!guarded),
+        "Unexpected session state after restart"
     );
     run("fixture.rollback", Ticket::online(new, None)?)?;
     let restored = discover_at(&root).context("Missing restored Core")?;
-    c.terminate(id)?;
+    if !guarded {
+        c.terminate(id)?;
+    }
     Operation::prepare_at(root.clone(), path, restored, &c, None, true)?.execute(Some(&c))?;
     ensure!(discover_at(&root).is_none(), "Service not stopped");
     Ok(())
@@ -172,7 +228,8 @@ fn service_launch_child() -> Result<()> {
     ensure!(
         restored.instance.pid != new.instance.pid
             && healthy(&restored)
-            && c.get("/sessions")?[0]["id"] == id,
+            && c.get("/sessions")?[0]["id"] == id
+            && check_impact(&c.get("/sessions")?)? == check_impact(&rows)?,
         "Session lost after rollback"
     );
     Ok(())
