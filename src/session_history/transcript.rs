@@ -9,7 +9,7 @@ mod tests;
 use super::{reader, usage};
 use crate::workspace::Workspace;
 use decode::Kind;
-pub(super) use decode::{dialogue, read_lines};
+pub(super) use decode::{EventPair, dialogue, read_lines};
 use document::{Document, Filter, PAGE, Page};
 use gpui::{ClipboardItem, Context, ListAlignment, ListOffset, ListState, Task, prelude::*, px};
 use std::{sync::Arc, time::Duration};

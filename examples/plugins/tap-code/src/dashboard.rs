@@ -295,7 +295,26 @@ Use the original installer to update or remove this version.",
                         self.t("会话暂不可用", "Sessions unavailable"),
                         clean(&e.to_string(), 190),
                     )
-                    .action("board.active", self.t("重新加载", "Reload"))
+                    .action(
+                        if self.history_tab {
+                            "board.history"
+                        } else {
+                            "board.active"
+                        },
+                        self.t("重试", "Retry"),
+                    )
+                    .action(
+                        if self.history_tab {
+                            "board.active"
+                        } else {
+                            "board.history"
+                        },
+                        if self.history_tab {
+                            self.t("项目会话", "Sessions")
+                        } else {
+                            self.t("会话历史", "History")
+                        },
+                    )
                 });
             board.append(Left, recent);
         }

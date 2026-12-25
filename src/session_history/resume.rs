@@ -626,6 +626,104 @@ fn history_native_preview_and_resume_verify_home_and_project() -> anyhow::Result
 }
 
 #[test]
+#[ignore = "Only run by the isolated Tap Code smoke test with a synthetic rollout"]
+fn handoff_external_fixture() -> anyhow::Result<()> {
+    use super::reader;
+    let home = std::env::current_dir()?;
+    let sid = std::env::var("FARDOCK_HANDOFF_FIXTURE")?;
+    let tool = Tool::Codex;
+    let mut sources = reader::Sources::default();
+    sources.set_home(tool, Some(home.clone()));
+    sources.set(tool, Some(home.join(".codex/sessions")));
+    let scan = reader::scan(&sources, Some(&home.join("sync-new")), || true);
+    assert_eq!(scan.entries.len(), 1);
+    let entry = scan.entries[0].clone();
+    assert_eq!(entry.title, "Desktop fixture");
+    assert_eq!(entry.message_count, 2);
+    assert!(
+        reader::search(&scan.entries, "Mobile fixture", || true)
+            .hits
+            .contains_key(&entry.id)
+    );
+    let resume = Resume { tool, entry };
+    assert_eq!(
+        resume.arguments(tool, "", Some(&home), Language::English, None)?,
+        format!("resume {sid}")
+    );
+    Ok(())
+}
+
+#[test]
+fn handoff_from_large_native_logs_refreshes_project_and_resumes_same_thread() -> anyhow::Result<()>
+{
+    use super::reader;
+    use serde_json::json;
+    use std::io::Write;
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path().join("隔离 Home");
+    let cwd = home.join("项目");
+    std::fs::create_dir_all(&cwd)?;
+    let sid = "12345678-9abc-1234-8abc-112233445566";
+    for (tool, arg) in [(Tool::Claude, "--resume"), (Tool::Codex, "resume")] {
+        let mut sources = reader::Sources::default();
+        let root = crate::model::cli_home::history_dir(tool, Some(&home)).unwrap();
+        let dir = root.join("logs");
+        std::fs::create_dir_all(&dir)?;
+        let file = dir.join(format!("{sid}.jsonl"));
+        let message = |role, text| match tool {
+            Tool::Claude => {
+                json!({"type":role,"sessionId":sid,"cwd":cwd,"message":{"role":role,"content":text}})
+            }
+            _ => {
+                json!({"type":"response_item","payload":{"type":"message","role":role,"content":text}})
+            }
+        };
+        let long = "x".repeat(300 * 1024);
+        let header = if tool == Tool::Claude {
+            json!({"type":"file-history-snapshot","snapshot":{"large":long}})
+        } else {
+            json!({"type":"session_meta","payload":{"id":sid,"cwd":cwd,"base_instructions":{"text":long}}})
+        };
+        let title = message("user", "桌面首问");
+        std::fs::write(&file, format!("{header}\n{title}\n"))?;
+        sources.set_home(tool, Some(home.clone()));
+        sources.set(tool, Some(root));
+        let initial = reader::scan(&sources, Some(&cwd), || true);
+        assert_eq!(initial.entries.len(), 1, "{}", tool.command());
+        let old = initial.entries[0].clone();
+        assert!(old.can_resume());
+        let reply = message("assistant", "手机端最后一条回复");
+        writeln!(
+            std::fs::OpenOptions::new().append(true).open(&file)?,
+            "{reply}"
+        )?;
+        assert!(old.verified_header(sid).is_none());
+        let refreshed = reader::catalog(&sources, Some(&cwd), initial, || true, |_, _, _| {});
+        assert_eq!(refreshed.entries.len(), 1);
+        let entry = refreshed.entries[0].clone();
+        assert_eq!(entry.id, old.id);
+        assert_eq!(entry.title, "桌面首问");
+        assert_eq!(entry.message_count, 2);
+        assert!(
+            reader::search(&refreshed.entries, "手机端", || true)
+                .hits
+                .contains_key(&entry.id)
+        );
+        let resume = Resume { tool, entry };
+        assert_eq!(
+            resume.arguments(tool, "", Some(&home), Language::English, None)?,
+            format!("{arg} {sid}")
+        );
+        assert!(
+            reader::scan(&sources, Some(&home), || true)
+                .entries
+                .is_empty()
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn restart_claude_rechecks_native_root_and_rejects_sidechains() -> anyhow::Result<()> {
     let tmp = tempfile::tempdir()?;
     let home = tmp.path();

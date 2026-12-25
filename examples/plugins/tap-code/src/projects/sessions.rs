@@ -3,6 +3,30 @@ use super::*;
 
 const PAGE: usize = 4;
 
+// Keep one bounded response for paging, filters and pairing polls, never for a launch.
+pub(super) struct HistoryCache {
+    backend: String,
+    project: String,
+    response: Value,
+}
+
+fn last_update(item: &Value) -> Option<i64> {
+    item["updatedAt"]
+        .as_i64()
+        .or_else(|| item["createdAt"].as_i64())
+}
+
+fn local_update(item: &Value, zone: &jiff::tz::TimeZone) -> String {
+    last_update(item)
+        .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
+        .map(|time| {
+            time.to_zoned(zone.clone())
+                .strftime("%Y-%m-%d %H:%M · ")
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
 fn same_history(a: &Value, b: &Value) -> bool {
     [
         "projectId",
@@ -22,6 +46,39 @@ impl Choices {
         self.history = None;
     }
 
+    pub(crate) fn invalidate_history(&mut self) {
+        self.history_cache = None;
+    }
+
+    pub(super) fn filter_history(&mut self, action: &str, value: Option<&str>) -> Result<()> {
+        match action {
+            "recent.search" => {
+                let text = value.context("Missing search")?.trim();
+                ensure!(
+                    text.len() <= 100 && !text.chars().any(char::is_control),
+                    "搜索内容过长或包含控制符 / Invalid search (100 bytes max)"
+                );
+                self.query = text.to_owned();
+            }
+            "recent.agent" => {
+                self.agent_filter = match value {
+                    Some("all") => None,
+                    Some("codex") => Some("codex"),
+                    Some("claude") => Some("claude"),
+                    _ => bail!("Unknown history filter"),
+                }
+            }
+            "recent.clear" => {
+                self.query.clear();
+                self.agent_filter = None;
+            }
+            _ => bail!("Unknown filter action"),
+        }
+        self.session_page = 0;
+        self.clear_details();
+        Ok(())
+    }
+
     pub(crate) fn recent(
         &mut self,
         c: &Client,
@@ -30,17 +87,29 @@ impl Choices {
         history: bool,
         sessions: Option<&Value>,
     ) -> Result<View> {
-        let response;
-        let (items, truncated) = if history {
-            response = c.get(&format!("/history?projectId={}", b.project))?;
-            (list(&response["items"])?, response["truncated"] == true)
-        } else {
-            (
-                list(sessions.context("无法读取会话 / Sessions unavailable")?)?,
-                false,
-            )
+        if !history {
+            let items = list(sessions.context("无法读取会话 / Sessions unavailable")?)?;
+            return self.session_card(b, info, false, items, false, sessions);
+        }
+        let cache = match self.history_cache.take() {
+            Some(cache) if cache.backend == c.backend && cache.project == b.project => cache,
+            _ => HistoryCache {
+                backend: c.backend.clone(),
+                project: b.project.clone(),
+                response: c.get(&format!("/history?projectId={}", b.project))?,
+            },
         };
-        self.session_card(b, info, history, items, truncated)
+        let items = list(&cache.response["items"])?;
+        let view = self.session_card(
+            b,
+            info,
+            true,
+            items,
+            cache.response["truncated"] == true,
+            sessions,
+        )?;
+        self.history_cache = Some(cache);
+        Ok(view)
     }
 
     fn session_card(
@@ -50,6 +119,7 @@ impl Choices {
         history: bool,
         items: &[Value],
         truncated: bool,
+        sessions: Option<&Value>,
     ) -> Result<View> {
         if self.history_tab != history {
             self.history_tab = history;
@@ -60,7 +130,28 @@ impl Choices {
             .iter()
             .filter(|r| r["projectId"] == b.project)
             .collect();
-        if !history {
+        if history {
+            rows.sort_by_key(|r| std::cmp::Reverse(last_update(r)));
+            let mut seen = std::collections::HashSet::new();
+            let query = self.query.to_lowercase();
+            rows.retain(|r| {
+                let Some(agent) = r["agent"].as_str() else {
+                    return false;
+                };
+                let Ok(id) = key(&r["agentSessionId"]) else {
+                    return false;
+                };
+                !id.starts_with('-')
+                    && seen.insert((agent, id))
+                    && self.agent_filter.is_none_or(|filter| agent == filter)
+                    && (query.is_empty()
+                        || ["title", "prompt", "agentSessionId"].iter().any(|k| {
+                            r[*k]
+                                .as_str()
+                                .is_some_and(|s| s.to_lowercase().contains(&query))
+                        }))
+            });
+        } else {
             rows.sort_by_key(|s| s["status"] != "running");
         }
         let count = rows.len();
@@ -73,11 +164,14 @@ impl Choices {
             .cloned()
             .collect();
         let title = if history {
-            self.t("原生历史", "Native history")
+            self.t("会话历史", "Session history")
         } else {
             self.t("项目会话", "Project sessions")
         };
-        let body = if count == 0 {
+        let filtered = history && (!self.query.is_empty() || self.agent_filter.is_some());
+        let mut body = if count == 0 && filtered {
+            self.t("没有匹配的历史", "No matching history").to_owned()
+        } else if count == 0 {
             self.t(
                 "暂无记录 · 同步项目后刷新",
                 "No entries · sync a project and refresh",
@@ -86,12 +180,46 @@ impl Choices {
         } else {
             format!(
                 "{count}{} · {}/{}",
-                if truncated { "+" } else { "" },
+                if truncated && !filtered { "+" } else { "" },
                 self.session_page + 1,
                 pages
             )
         };
+        if truncated {
+            body.push_str(self.t(
+                "\n仅显示和搜索内核返回的最近记录",
+                "\nLimited to recent history returned by Core",
+            ));
+        }
         let mut v = View::new(title, body);
+        if history {
+            let query = clean(&self.query, 96);
+            v = v
+                .input(
+                    "recent.search",
+                    self.t("搜索历史", "Search"),
+                    if self.query.is_empty() {
+                        self.t("标题、首条消息或 ID", "Title, first prompt or ID")
+                    } else {
+                        &query
+                    },
+                )
+                .choice(
+                    "recent.agent",
+                    self.t("工具", "Tool"),
+                    self.agent_filter.unwrap_or("all"),
+                    vec![
+                        ("all".into(), self.t("全部", "All").into()),
+                        ("codex".into(), "Codex".into()),
+                        ("claude".into(), "Claude Code".into()),
+                    ],
+                );
+            if filtered {
+                v = v.action("recent.clear", self.t("清空筛选", "Clear filters"));
+            }
+            v = v.action("history.refresh", self.t("刷新历史", "Refresh history"));
+        }
+        let zone = jiff::tz::TimeZone::system();
         let kind = if history { "history" } else { "session" };
         let mut selected = None;
         for (i, s) in self.items.iter().enumerate() {
@@ -111,7 +239,11 @@ impl Choices {
                 selected = Some(s.clone());
             }
             let label = if history {
-                format!("{marker}{tool} · {}", clean(title, 118))
+                format!(
+                    "{marker}{}{tool} · {}",
+                    local_update(s, &zone),
+                    clean(title, 118)
+                )
             } else {
                 let state = if s["status"] == "running" {
                     self.t("进行中", "Live")
@@ -136,20 +268,25 @@ impl Choices {
         v = if history {
             v.action("board.active", self.t("项目会话", "Sessions"))
         } else {
-            v.action("board.history", self.t("历史续聊", "Resume history"))
+            v.action("board.history", self.t("会话历史", "History"))
         };
         let Some(item) = selected else {
             self.clear_details();
             return Ok(v);
         };
         if history {
-            Ok(self.history_details(v, &item))
+            let live = sessions.and_then(Value::as_array).is_some_and(|rows| {
+                rows.iter().any(|s| {
+                    s["id"] == item["tapSessionId"] && linked_session(&item, s, &b.project).is_ok()
+                })
+            });
+            Ok(self.history_details(v, &item, live))
         } else {
             self.session_details(v, b, &item)
         }
     }
 
-    fn history_details(&self, mut v: View, item: &Value) -> View {
+    fn history_details(&self, mut v: View, item: &Value, live: bool) -> View {
         let tool = text(&item["agent"]);
         v.0.body.push_str(&format!(
             "\n{} · {}\nTap Code: {}\n{}",
@@ -158,7 +295,7 @@ impl Choices {
             clean(text(&item["tapSessionId"]), 98),
             clean(text(&item["prompt"]), 340)
         ));
-        if key(&item["tapSessionId"]).is_ok() {
+        if live && !matches!(tool, "codex" | "claude") {
             v = v.action(
                 "linked",
                 self.t("核对并选择关联会话", "Select linked session"),
@@ -167,7 +304,14 @@ impl Choices {
         if matches!(tool, "codex" | "claude") && key(&item["agentSessionId"]).is_ok() {
             v = v.confirm(
                 "workspace.resume",
-                self.t("继续会话 · 使用 Core 配置", "Resume with Core settings"),
+                if live {
+                    self.t(
+                        "选择运行中会话 · 不会重启",
+                        "Select live session without restarting",
+                    )
+                } else {
+                    self.t("继续会话 · 使用 Core 配置", "Resume with Core settings")
+                },
             );
         }
         v
@@ -354,12 +498,12 @@ fn selected_session_survives_reorder_but_not_replaced_approval() -> Result<()> {
         ..Default::default()
     };
     rows.swap(0, 1);
-    let card = state.session_card(&b, &Value::Null, false, &rows, false)?;
+    let card = state.session_card(&b, &Value::Null, false, &rows, false, None)?;
     assert!(card.0.actions.iter().any(|a| a.id == "allow" && a.confirm));
     assert_eq!(state.items.len(), 2);
     assert!(card.0.body.contains("echo test"));
     rows[1]["approval"]["detail"] = json!("other");
-    let card = state.session_card(&b, &Value::Null, false, &rows, false)?;
+    let card = state.session_card(&b, &Value::Null, false, &rows, false, None)?;
     assert!(
         !card
             .0
@@ -383,20 +527,69 @@ fn history_confirmation_is_scoped_to_identity_and_current_page() -> Result<()> {
         history: Some(items[0].clone()),
         ..Default::default()
     };
-    let v = state.session_card(&b, &Value::Null, true, &items, true)?;
+    let v = state.session_card(&b, &Value::Null, true, &items, true, None)?;
     assert!(v.0.actions.iter().any(|a| a.id == "recent.page.1"));
     assert!(
         v.0.actions
             .iter()
             .any(|a| a.id == "workspace.resume" && a.confirm)
     );
+    assert!(!v.0.actions.iter().any(|a| a.id == "linked"));
+    let sessions = json!([{"projectId":"p","agent":"codex","id":"s0","agentSessionId":"native0","status":"running"}]);
+    let live = state.session_card(&b, &Value::Null, true, &items, true, Some(&sessions))?;
+    assert!(live.0.actions.iter().any(|a| a.id == "workspace.resume"
+        && (a.label.contains("不会重启") || a.label.contains("without restarting"))));
+    assert!(!live.0.actions.iter().any(|a| a.id == "linked"));
     state.session_page = 1;
-    let v = state.session_card(&b, &Value::Null, true, &items, true)?;
+    let v = state.session_card(&b, &Value::Null, true, &items, true, None)?;
     assert!(
         !v.0.actions
             .iter()
             .any(|a| a.id == "workspace.resume" || a.id == "linked")
     );
     assert!(state.history.is_none());
+    Ok(())
+}
+
+#[test]
+fn history_filters_sort_and_deduplicate_without_crossing_projects() -> Result<()> {
+    let mut state = Choices::default();
+    let b = Binding {
+        project: "p".into(),
+        ..Default::default()
+    };
+    let entries = vec![
+        json!({"projectId":"p","agent":"codex","agentSessionId":"abc","title":"Old copy","updatedAt":1000}),
+        json!({"projectId":"other","agent":"codex","agentSessionId":"abc","title":"Private","updatedAt":6000}),
+        json!({"projectId":"p","agent":"claude","agentSessionId":"abc","title":"Claude","createdAt":3000}),
+        json!({"projectId":"p","agent":"codex","agentSessionId":"abc","title":"Fresh","prompt":"继续开发","updatedAt":4000}),
+        json!({"projectId":"p","agent":"codex","agentSessionId":"--last","title":"Bad ID","updatedAt":5000}),
+    ];
+    let card = state.session_card(&b, &Value::Null, true, &entries, false, None)?;
+    assert_eq!(state.items.len(), 2);
+    assert!(
+        card.0
+            .actions
+            .iter()
+            .any(|a| a.id == "history.0" && a.label.contains("Fresh"))
+    );
+    state.history = Some(state.items[0].clone());
+    state.filter_history("recent.search", Some("继续"))?;
+    assert!(state.history.is_none());
+    state.session_card(&b, &Value::Null, true, &entries, false, None)?;
+    assert_eq!(state.items, [entries[3].clone()]);
+    state.filter_history("recent.agent", Some("claude"))?;
+    let card = state.session_card(&b, &Value::Null, true, &entries, true, None)?;
+    assert!(state.items.is_empty());
+    assert!(card.0.actions.iter().any(|a| a.id == "recent.clear"));
+    state.filter_history("recent.clear", None)?;
+    state.filter_history("recent.agent", Some("claude"))?;
+    state.session_card(&b, &Value::Null, true, &entries, false, None)?;
+    assert_eq!(state.items, [entries[2].clone()]);
+    assert!(
+        state
+            .filter_history("recent.agent", Some("invalid"))
+            .is_err()
+    );
     Ok(())
 }

@@ -18,6 +18,7 @@ import socket
 import socketserver
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -296,7 +297,7 @@ def reconnect(shell, relay, marker):
     print("Interrupted WebSocket: cursor recovery, one execution despite lost ACK OK")
 
 
-def pairing(core, rpc):
+def pairing(core, rpc, *, keep=False):
     # Simulate the mobile wire protocol only. The QR host is a placeholder;
     # the HTTP client always connects to the isolated loopback Core.
     settings = rpc.panel("home")
@@ -324,7 +325,9 @@ def pairing(core, rpc):
     issued = core.api("pair/collect", dict(code=code, secret=secret))
     check(issued["state"] == "approved" and issued["token"] != core.token, "device grant")
     mobile = issued["token"]
-    check(core.api("projects", token=mobile)[0]["id"] == core.project, "device access")
+    check(any(p["id"] == core.project for p in core.api("projects", token=mobile)), "device access")
+    if keep:
+        return mobile
     devices = rpc.panel(refresh)
     revoke = next(a for a in devices["actions"] if a["id"].startswith("device.revoke.") and name in a["label"])
     check(revoke["confirm"], "revocation requires confirmation")
@@ -343,7 +346,8 @@ def stub_codex(root, env):
     (stub / "codex.cmd").write_text(
         '@echo off\nif "%1"=="--version" (echo codex-cli 0.179.0 & exit /b)\n'
         'if "%FD_TEST_PROFILE%"=="example" echo matched>"%USERPROFILE%\\matched"\n'
-        'echo PROFILE_READY_%FD_TEST_PROFILE%\nset /p dummy=\n')
+        f'if exist "%USERPROFILE%\\mobile.py" "{sys.executable}" -I -B "%USERPROFILE%\\mobile.py" %*\n'
+        'echo PROFILE_READY_%FD_TEST_PROFILE%\nset /p dummy=\n', encoding="mbcs")
 
 
 def exercise_resume(core, rpc, root, path):
@@ -367,6 +371,15 @@ def exercise_resume(core, rpc, root, path):
         if any(a["id"] == "board.history" for a in board["actions"]):
             board = rpc.panel("board.history")
         check(any(a["id"] == "history.0" for a in board["actions"]), "history card")
+        empty = rpc.panel("recent.agent", text="claude")
+        check(not any(a["id"]=="history.0" for a in empty["actions"]), "filter by tool")
+        rpc.panel("recent.clear")
+        empty = rpc.panel("recent.search", text="absent")
+        check(not any(a["id"]=="history.0" for a in empty["actions"]), "no false search results")
+        found = rpc.panel("recent.search", text=native.upper())
+        check(any(a["id"]=="history.0" for a in found["actions"]), "find history by ID")
+        rpc.panel("recent.clear")
+        rpc.panel("history.refresh")
         detail = rpc.panel("history.0")
         check(any(a["id"] == "workspace.resume" and a["confirm"] for a in detail["actions"]), "confirm resume")
         rpc.panel("workspace.resume", exchange=[dict(id=1)])
@@ -396,7 +409,49 @@ def exercise_resume(core, rpc, root, path):
     return second["id"]
 
 
-def exercise(core, plugin, job, cwd, env, relay):
+def mobile_return(core, mobile, root, reader, env):
+    """A paired device resumes the same native ID while the desktop plugin is stopped."""
+    project = next(p for p in core.api("projects", token=mobile) if p["id"] != core.project)
+    native = str(uuid.uuid4())
+    date = "2026-12-25T11:00:00Z"
+    folder = root / ".codex/sessions/2026/12/25"
+    log = folder / f"rollout-2026-12-25T11-00-00-{native}.jsonl"
+    meta = dict(id=native, cwd=project["path"], timestamp=date, source="cli",
+                originator="codex_cli_rs", base_instructions=dict(text="x" * 320000))
+    def event(kind, body):
+        return json.dumps(dict(timestamp=date, type=kind, payload=body)) + "\n"
+    log.write_text(event("session_meta", meta) +
+                   event("event_msg", dict(type="user_message", message="Desktop fixture")))
+    # Only the isolated Codex stub writes the mobile response, and only on correct CLI arguments.
+    (root / "answer.jsonl").write_text(event("event_msg", dict(type="agent_message", message="Mobile fixture")))
+    # Core prepends its own CLI flags and Hook configuration before the subcommand.
+    (root / "mobile.py").write_text(
+        'import sys\nfrom pathlib import Path\n'
+        f'if ("resume", "{native}") not in zip(sys.argv, sys.argv[1:]): raise SystemExit(1)\n'
+        'root = Path(__file__).parent\n'
+        f'with (root / {str(log.relative_to(root))!r}).open("ab") as out:\n'
+        '    out.write((root / "answer.jsonl").read_bytes())\n')
+    items = core.api("history?projectId=" + project["id"], token=mobile)["items"]
+    check(len(items) == 1 and items[0]["agentSessionId"] == native, "phone sees only its project")
+    session = core.api("sessions", dict(projectId=project["id"], agent="codex",
+                                        args=["resume", native], cols=96, rows=28), token=mobile)
+    check(session["agentSessionId"] == native, "phone resumed wrong ID")
+    until = time.monotonic() + 8
+    while b"Mobile fixture" not in log.read_bytes()[-256:]:
+        check(time.monotonic() < until, "stub failed to append to the original history")
+        time.sleep(.1)
+    endpoint = "sessions/" + session["id"]
+    core.api(endpoint + "/terminate", {}, token=mobile)
+    core.exited(endpoint)
+    result = subprocess.run([reader, "session_history::resume::handoff_external_fixture",
+                             "--ignored", "--exact"], env=dict(env, FARDOCK_HANDOFF_FIXTURE=native),
+                            cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30,
+                            creationflags=subprocess.CREATE_NO_WINDOW)
+    check(result.returncode == 0 and b"1 passed" in result.stdout, result.stdout.decode("utf8", "replace"))
+    print("Plugin offline: mobile token resumed desktop ID; desktop reader found the latest reply and same ID OK")
+
+
+def exercise(core, plugin, job, cwd, env, relay, reader):
     def open_bridge(command=None):
         return Bridge(job, plugin, cwd, env, command)
 
@@ -442,8 +497,7 @@ def exercise(core, plugin, job, cwd, env, relay):
     check(any(a["id"]=="bind.apply" and a["confirm"] for a in selected["actions"]), "explicit binding")
     bound = rpc.panel("bind.apply")
     check(bound["live"]["boundProjects"] == [1], "binding visible to host picker")
-    rpc.panel("home")
-    history = rpc.panel("board.history")
+    history = rpc.panel("home")
     check(any("历史" in section["title"] for section in history["live"]["dashboard"]["sections"]), "inline project history")
     rpc.panel("board.active")
     unrelated = Bridge(job, plugin, cwd, env, "shell", binding=2)
@@ -545,15 +599,20 @@ def exercise(core, plugin, job, cwd, env, relay):
     core.exited("sessions/" + live[0]["id"])
     print("Fresh terminal uses Core's new default without provider exchange OK")
     rpc.panel("home")
+    mobile = pairing(core, rpc, keep=True) if reader else None
     rpc.panel("logout")
     check(not (cwd / "connection.dpapi").exists(), "local logout")
     rpc.rpc("shutdown")
+    if reader:
+        check(rpc.proc.wait(5) == 0, "desktop plugin must be offline")
+        mobile_return(core, mobile, cwd.parent, reader, env)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("server", type=Path)
     parser.add_argument("plugin", type=Path, nargs="?")
+    parser.add_argument("--desktop-test", type=Path, help="Optional trusted cli-manager Rust test binary")
     args = parser.parse_args()
     check(os.name == "nt", "Windows only")
     with tempfile.TemporaryDirectory(prefix="fardock-tap-qa-") as tmp:
@@ -573,7 +632,8 @@ def main():
                     relay.interrupt = None
                     threading.Thread(target=relay.serve_forever, daemon=True).start()
                     try:
-                        exercise(core, args.plugin.resolve(strict=True), job, storage, env, relay)
+                        exercise(core, args.plugin.resolve(strict=True), job, storage, env, relay,
+                                 args.desktop_test.resolve(strict=True) if args.desktop_test else None)
                     finally:
                         relay.shutdown()
             else:

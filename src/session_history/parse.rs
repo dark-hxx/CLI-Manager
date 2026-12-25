@@ -99,12 +99,20 @@ impl<'de> Deserialize<'de> for Text {
     }
 }
 
-fn displayed(body: &str) -> bool {
+pub(super) fn displayed(body: &str) -> bool {
     let body = body.trim_start();
     !body.is_empty()
         && ![
             "# AGENTS.md instructions",
             "<environment_context>",
+            "<user_instructions>",
+            "<codex_internal_context>",
+            "<goal_context>",
+            "<skill>",
+            "<subagent_notification>",
+            "<turn_aborted>",
+            "<user_action>",
+            "<user_shell_command>",
             "<permissions instructions>",
             "<local-command-",
             "<command-name>",
@@ -145,7 +153,22 @@ fn append(
 }
 
 pub(super) fn parse(tool: Tool, bytes: &[u8], current: impl Fn() -> bool) -> Conversation {
-    parse_with_limit(tool, bytes, current, MAX_TEXT)
+    parse_with_limit(tool, bytes, current, MAX_TEXT, MAX_LINE)
+}
+
+// 只用于普通头部缺少身份的慢路径；允许大型 session_meta，正文仍按原预算截断。
+pub(super) fn extended_header(
+    tool: Tool,
+    bytes: &[u8],
+    current: impl Fn() -> bool,
+) -> Conversation {
+    parse_with_limit(
+        tool,
+        bytes,
+        current,
+        MAX_TEXT,
+        super::transcript::LINE_LIMIT,
+    )
 }
 
 pub(crate) fn assistant_answers(
@@ -154,7 +177,7 @@ pub(crate) fn assistant_answers(
     bytes: &[u8],
     current: impl Fn() -> bool,
 ) -> Option<(Vec<String>, bool)> {
-    let mut data = parse_with_limit(tool, bytes, current, 64 * 1024);
+    let mut data = parse_with_limit(tool, bytes, current, 64 * 1024, MAX_LINE);
     // 尾部切片可能不含头部；完整记录中的任何身份冲突均不可忽略。
     data.identity.observe(Some(session));
     if data.identity.value() != Some(session) || data.parent_id.is_some() {
@@ -174,6 +197,7 @@ fn parse_with_limit(
     bytes: &[u8],
     current: impl Fn() -> bool,
     max_text: usize,
+    max_line: usize,
 ) -> Conversation {
     let mut data = Conversation::default();
     let mut events = VecDeque::new();
@@ -187,7 +211,7 @@ fn parse_with_limit(
             data.limited = true;
             break;
         }
-        if line.len() > MAX_LINE {
+        if line.len() > max_line {
             data.limited = true;
             continue;
         }

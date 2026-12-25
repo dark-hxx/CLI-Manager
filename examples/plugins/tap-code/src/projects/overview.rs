@@ -40,6 +40,9 @@ impl Choices {
         if active != self.displayed_project {
             self.pending = None;
             self.displayed_project = active;
+            self.invalidate_history();
+            self.query.clear();
+            self.agent_filter = None;
             self.clear_details();
             self.session_page = 0;
         }
@@ -126,7 +129,7 @@ impl Choices {
                 clean(&p.path, 310)
             ));
             let label = if self.displayed_project.is_some() {
-                self.t("切换绑定并重置映射", "Change binding and reset mappings")
+                self.t("切换项目绑定", "Change project binding")
             } else {
                 self.t("绑定此项目", "Bind project")
             };

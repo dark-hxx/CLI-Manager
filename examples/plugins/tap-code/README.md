@@ -17,7 +17,10 @@
 3. 在本机回环连接下可选「同步当前项目」或「批量同步」。批量默认不勾选，按名称或路径搜索后可选中或反选匹配项；清空选择会清除全部，包括搜索隐藏项。核对项目数量、目录和访问范围，选「同步并绑定」后直接向本机 Core 登记。取消不分享；执行时关闭面板不会取消同步。**已配对设备可以访问登记的目录和相关历史**。只增加、复用并绑定，不删除，不覆盖冲突绑定；同一目录复用 Core 项目，不合并不同 FarDock 项目的配置。SSH、无效路径不参与。刷新手机项目列表；这不会把本地 PTY 变成正在运行的跨端会话。
    - 也可在「项目同步」的「内核项目」下拉框选择并确认绑定，或粘贴 **Core 主机上** 已存在的目录，添加后选中绑定。不会上传本地项目文件，不向 Core 注入宿主 Hook、启动命令、项目环境或供应商。
    - **供应商由两端独立管理**。在 Tap Code 设置中选择配置。新建使用 Core 默认；历史如有关联记录，Core 优先复用原配置；运行中的会话保持不变。旧映射仅保留用于兼容回写，不再参与启动。此前导入的 Core 配置不会被自动删除。
-4. 右键当前项目 → 插件终端，或右键新建终端按钮，在插件分组选新建 Shell / Codex / Claude。启动需要 Core 主机上相应工具可用。新建超时先查会话列表，不要直接重试。通过「项目会话」选择运行中的会话，然后从同一入口**只读查看**或**明确接管**；接管会使上一控制端变只读。在同一卡片切换到「历史续聊」，按 Core 返回的原生历史选择 Codex / Claude。确认后先核对项目、工具和原生 ID：已运行则选中，不重复启动；否则重查历史后交给 Core 续聊。Core 656 每项目最多返回 200 条历史，Core 无法读取的独立 CLI 目录不会自动导入。审批仅接受可完整展示的简单 Hook 请求，必须再次确认，复杂操作在持有输入权的终端处理。
+4. **接续同一段对话**：先结束桌面本地 CLI，保持电脑和 Core 在线，FarDock 可以退出。手机在同一项目的历史里续聊；结束手机上的 CLI 后，回到 FarDock 本机历史页刷新，在原项目里继续。只关闭手机应用不等于结束会话。
+   - **会话历史**：插件打开已绑定项目时默认显示，按最近更新时间倒序，时间为本地时间。可选 Codex / Claude Code，搜索标题、首条消息或原生会话 ID，清空筛选、分页或「刷新历史」。这里只搜索 Core 返回的摘要，全文搜索请用桌面历史页。确认续聊时重新核对项目、工具和原生 ID；已在运行则选中，不重复启动。
+   - **范围**：两端要能读取同一份原生日志。Core 使用自己启动时的 `CODEX_HOME` / `CLAUDE_CONFIG_DIR` 或默认目录，不会自动导入 FarDock 的额外来源。开发版 Core `82a5e71` 每工具每项目至多 200 条、全局 300 条；旧内核可能遗漏长日志等记录。同步项目不会复制对话文件。
+   - **项目会话**：查看仍由 Core 托管的会话。选中后右键当前项目 → 插件终端，或右键新建终端按钮，在插件分组选择只读查看或明确接管，接管会使上一控制端变只读。也可从同一入口新建 Shell / Codex / Claude。Core 主机需要有相应工具。新建超时先查会话列表，不要直接重试。审批仅接受可完整展示的简单 Hook 请求，必须再次确认，复杂操作在持有输入权的终端处理。
 5. 在控制面板右列（窄窗向下滚动）查看「手机配对」「网络与访问地址」和「已授权设备」。已有地址时选择局域网或 HTTPS 配对生成二维码，打开面板本身不会申请新授权。
    - 同一可信网络：选手机可达的 Wi-Fi / 有线网卡或双方已接入的 NetBird / Tailscale 网卡（Windows 仅报告通用驱动时显示为 `WireGuard · 网卡名`，如 `WireGuard · wt0`），开启「允许局域网访问」。确认目标 IP、原端口和重启影响，再确认执行。仅支持上述服务管理范围内的默认受管 Windows Core 与配套脚本；只绑定指定私网 IPv4 并保留回环。**HTTP 为明文，局域网设置会保留**；不建议在公共网络使用。插件不改防火墙、不启用中继。必要时只在专用网络放行。完成后可关闭访问恢复仅本机，关闭访问不等于撤销授权。
    - 更改会更新当前用户的官方配置 `%APPDATA%\tap-code\server.env` 中的 `TAP_CODE_LISTEN`，由插件经单次确认的独立入口调用已核验的管理脚本先停再启，不依赖内核自身的 HTTP 重启任务或登录计划任务。会断开连接；发现重启可能结束会话则拒绝。确认时显示目标地址，执行中显示阶段和耗时，不需要点刷新。只关闭面板不会取消切换；应用期间不要停用插件或退出。失败时尽可能恢复原配置；若被中断、配置已被他人改动或服务没有恢复，请用官方工具核对监听范围、恢复仅本机并启动服务。
@@ -44,6 +47,13 @@ $env:TAP_CODE_TEST_EXE = '<官方服务端EXE路径>'
 cargo test --locked --manifest-path examples/plugins/tap-code/Cargo.toml isolated_core_login -- --ignored --test-threads=1
 python -B plugin-sdk/plugin.py pack examples/plugins/tap-code --output target/tap-local
 python -B -X utf8 examples/plugins/tap-code/smoke.py <官方服务端EXE路径> examples/plugins/tap-code/target/x86_64-pc-windows-msvc/release/tap-code-bridge.exe
+# 可选：用配套开发版 Core、插件及桌面 Rust 测试程序做隔离往返；不传正式应用 EXE
+cargo build --locked --manifest-path examples/plugins/tap-code/Cargo.toml
+$reader = cargo test --locked --bin cli-manager --no-run --message-format=json |
+    ForEach-Object { $x = $_ | ConvertFrom-Json; if ($x.executable -and $x.profile.test) { $x.executable } } |
+    Select-Object -Last 1
+if (!$reader) { throw "Missing test binary" }
+python -B -X utf8 examples/plugins/tap-code/smoke.py ../tapcode/server/target/debug/tap-code-server.exe examples/plugins/tap-code/target/debug/tap-code-bridge.exe --desktop-test $reader
 ```
 
 只用可信服务端文件。脚本复制单个 EXE、使用隔离目录和随机回环端口，创建临时令牌、测试项目和 CMD，测试断网、交接、结束、退出码、模拟手机配对、项目同步及通过临时 Codex 替身验证 Profile 与续聊。不会读取现有服务的数据或用真实账号启动 AI。实测边界见[验收记录](../../../verification.md)。

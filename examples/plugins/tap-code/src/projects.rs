@@ -119,6 +119,9 @@ pub struct Choices {
     pending: Option<overview::Project>,
     displayed_project: Option<String>,
     history_tab: bool,
+    history_cache: Option<sessions::HistoryCache>,
+    query: String,
+    agent_filter: Option<&'static str>,
     session_page: usize,
     items: Vec<Value>,
     selected: Option<String>,
@@ -158,6 +161,10 @@ impl Choices {
         );
         if action == "unbind" || action.starts_with("bind.") {
             return self.bind(c, local, action, value);
+        }
+        if self.history_tab && matches!(action, "recent.search" | "recent.clear" | "recent.agent") {
+            self.filter_history(action, value)?;
+            return Ok(None);
         }
         self.session_action(c, local, action)
     }

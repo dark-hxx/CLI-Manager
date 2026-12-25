@@ -66,14 +66,40 @@ fn body(content: &Value) -> String {
         .into_iter()
         .flatten()
         .filter_map(|b| match string(&b["type"]) {
-            "text" | "input_text" | "output_text" => b["text"].as_str(),
+            "text" | "Text" | "input_text" | "output_text" => b["text"].as_str(),
             _ => None,
         })
         .collect::<Vec<_>>()
         .join("\n")
 }
 
-/// (用户消息、正文、是否为旧版 Codex 的事件回退)。目录和阅读器共享过滤规则。
+// 同一条 Codex 消息可能先落 user_message / agent_message，再写 item_completed。
+// 仅合并相邻的异格式副本，连续发送相同内容仍保留两次。
+#[derive(Default)]
+pub(in crate::session_history) struct EventPair(Option<(bool, bool, String)>);
+
+impl EventPair {
+    pub(in crate::session_history) fn duplicate(
+        &mut self,
+        row: &Value,
+        user: bool,
+        text: &str,
+    ) -> bool {
+        let completed = row["payload"]["type"] == "item_completed";
+        if let Some((prev, role, body)) = &self.0
+            && *prev != completed
+            && *role == user
+            && body == text
+        {
+            self.0 = None;
+            return true;
+        }
+        self.0 = Some((completed, user, text.to_owned()));
+        false
+    }
+}
+
+/// (用户消息、正文、是否为 Codex 的事件回退)。目录和阅读器共享过滤规则。
 pub(in crate::session_history) fn dialogue(
     tool: Tool,
     record: &Value,
@@ -92,12 +118,22 @@ pub(in crate::session_history) fn dialogue(
             (string(&payload["role"]), body(&payload["content"]), false)
         }
         (Tool::Codex, "event_msg") => {
-            let role = match string(&payload["type"]) {
-                "user_message" => "user",
-                "agent_message" => "assistant",
+            let item = &payload["item"];
+            match string(&payload["type"]) {
+                "user_message" if payload["kind"].as_str().is_none_or(|v| v == "plain") => {
+                    ("user", string(&payload["message"]).to_owned(), true)
+                }
+                "agent_message" => ("assistant", string(&payload["message"]).to_owned(), true),
+                "item_completed" => {
+                    let role = match string(&item["type"]) {
+                        "UserMessage" => "user",
+                        "AgentMessage" => "assistant",
+                        _ => return None,
+                    };
+                    (role, body(&item["content"]), true)
+                }
                 _ => return None,
-            };
-            (role, string(&payload["message"]).to_owned(), true)
+            }
         }
         _ => return None,
     };
@@ -107,20 +143,7 @@ pub(in crate::session_history) fn dialogue(
         _ => return None,
     };
     let text = text.trim();
-    if text.is_empty()
-        || user
-            && [
-                "# AGENTS.md instructions",
-                "<environment_context>",
-                "<permissions instructions>",
-                "<local-command-",
-                "<command-name>",
-                "<system-reminder>",
-                "<tool_result>",
-            ]
-            .iter()
-            .any(|prefix| text.starts_with(prefix))
-    {
+    if text.is_empty() || user && !super::super::parse::displayed(text) {
         return None;
     }
     Some((

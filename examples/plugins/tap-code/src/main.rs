@@ -210,6 +210,15 @@ impl App {
                 ),
             ));
         }
+        if matches!(
+            id,
+            "home" | "board.history" | "history.refresh" | "workspace.resume"
+        ) {
+            self.choices.invalidate_history();
+        }
+        if id == "history.refresh" {
+            return self.dashboard(&c, None);
+        }
         if matches!(id, "board.history" | "board.active") {
             self.history_tab = id == "board.history";
             return self.dashboard(&c, None);
@@ -352,7 +361,7 @@ impl App {
 
     fn open(&mut self, binding: Option<u64>) -> io::Result<Reply> {
         self.project = binding;
-        self.history_tab = false;
+        self.history_tab = true;
         self.device_page = 0;
         self.choices = Default::default();
         self.last_board = None;
