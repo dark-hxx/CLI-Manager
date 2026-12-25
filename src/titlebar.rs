@@ -11,6 +11,19 @@ use gpui::{
 const HEIGHT: f32 = if cfg!(target_os = "macos") { 32. } else { 26. };
 const WINDOW_BUTTON_WIDTH: f32 = 40.;
 
+/// 标题栏字标：强调色粗体「CLI」配常规字重「Manager」，窗口失焦时整体转为弱化色。
+fn wordmark(p: Theme, active: bool) -> Div {
+    let ink = |color| if active { color } else { p.muted };
+    row()
+        .flex_none()
+        .whitespace_nowrap()
+        // 字标不随界面字体变化，避免等宽字体拉散字距。
+        .when(cfg!(windows), |el| el.font_family("Segoe UI"))
+        .child(text("CLI", 13., ink(p.accent)).font_weight(FontWeight::BOLD))
+        .child(text("-", 13., p.muted).px(px(0.5)))
+        .child(text("Manager", 13., ink(p.text)).font_weight(FontWeight::NORMAL))
+}
+
 impl Workspace {
     pub fn title_bar(&self, window: &Window, p: Theme, cx: &Context<Self>) -> Div {
         if !cfg!(target_os = "macos") && (!cfg!(windows) || window.is_fullscreen()) {
@@ -132,7 +145,7 @@ impl Workspace {
                         })
                         .justify_center()
                         .pl(px(30.))
-                        .child(text("CLI-Manager", 13., ink).font_weight(FontWeight::SEMIBOLD)),
+                        .child(wordmark(p, window.is_window_active())),
                 )
                 .child(layout);
         }
@@ -163,11 +176,7 @@ impl Workspace {
                     .px(px(10.))
                     .gap(px(8.))
                     .child(logo(16.).rounded(px(3.)))
-                    .child(
-                        text("CLI-Manager", 13., p.text)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .truncate(),
-                    ),
+                    .child(wordmark(p, window.is_window_active())),
             )
             .child(layout)
             .child(control(

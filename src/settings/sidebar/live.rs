@@ -190,7 +190,7 @@ impl Workspace {
         let tokens = || report.map_or([0; 4], DailyReport::totals);
         let context = report
             .and_then(|r| r.context)
-            .and_then(|(n, m)| context_gauge(n, m, p));
+            .and_then(|(n, m)| context_gauge(n, m?, p));
         let (symbol, tint, badge, ink) = match id {
             0 => ("StatProject", p.accent, self.info_value(0), p.accent),
             1 => (
@@ -381,13 +381,13 @@ impl Workspace {
                         ))
                         .child(pair(
                             self.t("上下文上限", "Context limit"),
-                            value(window.map(|v| v.1)),
+                            value(window.and_then(|v| v.1)),
                             p.muted,
                             p,
                         ))
                         .child(pair(
                             self.t("剩余空间", "Remaining"),
-                            value(window.map(|(n, m)| m.saturating_sub(n))),
+                            value(window.and_then(|(n, m)| Some(m?.saturating_sub(n)))),
                             ink,
                             p,
                         ))

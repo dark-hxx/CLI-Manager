@@ -121,7 +121,7 @@ fn codex_deduplicates_events_and_projects_tool_patch_and_context() -> anyhow::Re
     assert!(doc.full(changed[0])?.contains("+new"));
     let report = doc.usage(&|| true)?.unwrap();
     assert_eq!(report.totals(), [280, 40, 20, 0]);
-    assert_eq!(report.context, Some((200, 1024)));
+    assert_eq!(report.context, Some((200, Some(1024))));
     Ok(())
 }
 

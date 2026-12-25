@@ -32,7 +32,8 @@ pub(crate) struct Report {
     pub trend: Vec<u64>,
     pub active_model: String,
     pub effort: Option<String>,
-    pub context: Option<(u64, u64)>,
+    /// 当前上下文与窗口上限；日志和内置表都没有上限时为 None。
+    pub context: Option<(u64, Option<u64>)>,
     pub by_tool: [u64; 2],
     pub rows: BTreeMap<String, [u64; 4]>,
     pub counted: usize,
@@ -54,6 +55,7 @@ struct Line {
     request_id: Option<String>,
     #[serde(rename = "sessionId")]
     session_id: Option<String>,
+    effort: Option<serde_json::Value>,
     message: Option<Message>,
     payload: Option<Event>,
 }
@@ -105,6 +107,12 @@ fn add(total: &mut [u64; 4], more: [u64; 4]) -> bool {
 }
 
 impl Report {
+    fn set_context(&mut self, used: u64, limit: Option<u64>) {
+        if used > 0 && used <= MAX_COUNT {
+            self.context = Some((used, limit.filter(|&n| n >= used)));
+        }
+    }
+
     fn tool_call(&mut self, name: &str) {
         self.activity[2] += 1;
         if !name.is_empty()
@@ -178,6 +186,50 @@ fn model(value: Option<String>) -> String {
     value
         .filter(|s| crate::provider::model_name(s))
         .unwrap_or_default()
+}
+
+fn effort(value: Option<&serde_json::Value>) -> Option<String> {
+    value?
+        .as_str()
+        .filter(|s| {
+            !s.is_empty()
+                && s.len() <= 32
+                && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        })
+        .map(str::to_owned)
+}
+
+// 标称窗口，长前缀在前。Claude 日志不写窗口大小，只能按模型推断。
+const CLAUDE_WINDOWS: [(&str, u64); 13] = [
+    ("claude-sonnet-4-6", 1_000_000),
+    ("claude-opus-4-8", 1_000_000),
+    ("claude-opus-4-7", 1_000_000),
+    ("claude-opus-4-6", 1_000_000),
+    ("claude-mythos-5", 1_000_000),
+    ("claude-sonnet-5", 1_000_000),
+    ("claude-fable-5", 1_000_000),
+    ("claude-haiku-5", 1_000_000),
+    ("claude-opus-5", 1_000_000),
+    ("claude-sonnet-4", 200_000),
+    ("claude-haiku-4", 200_000),
+    ("claude-opus-4", 200_000),
+    ("claude-3", 200_000),
+];
+
+fn claude_window(model: &str) -> Option<u64> {
+    let name = model.to_ascii_lowercase().replace(['.', '@'], "-");
+    if name.ends_with("[1m]") {
+        return Some(1_000_000);
+    }
+    // 中转会加自己的前缀，例如 ccs-claude-claude--claude-opus-5-6。
+    let name = &name[name.rfind("claude-")?..];
+    CLAUDE_WINDOWS
+        .iter()
+        .find(|(key, _)| {
+            name.strip_prefix(key)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(['-', ':']))
+        })
+        .map(|&(_, limit)| limit)
 }
 
 #[cfg(test)]
@@ -492,6 +544,91 @@ mod tests {
         let input = format!("{input}{next}\n");
         let report = linked_usage(Tool::Codex, "parent", input.as_bytes(), &|| true).unwrap();
         assert!(report.effort.is_none());
+    }
+
+    #[test]
+    fn claude_reports_effort_and_context_with_an_inferred_window() {
+        let row = |model: &str, read: u64, effort: &str| {
+            json!({"type":"assistant","sessionId":"parent","effort":effort,"message":{
+                "role":"assistant","model":model,"usage":{"input_tokens":2,"output_tokens":9,
+                "cache_read_input_tokens":read,"cache_creation_input_tokens":30}}})
+            .to_string()
+        };
+        let report = |rows: &[String]| {
+            linked_usage(Tool::Claude, "parent", rows.join("\n").as_bytes(), &|| true).unwrap()
+        };
+        let name = "ccs-claude-claude--claude-opus-5-6";
+        // 接口报错写入的全零占位回复不能清空上一次的数值。
+        let blank = json!({"type":"assistant","sessionId":"parent","message":{"role":"assistant",
+            "model":"<synthetic>","usage":{"input_tokens":0,"output_tokens":0}}});
+        let data = report(&[
+            row(name, 100, "high"),
+            row(name, 256_000, "medium"),
+            blank.to_string() + "\n",
+        ]);
+        assert_eq!(data.active_model, name);
+        assert_eq!(data.effort.as_deref(), Some("medium"));
+        assert_eq!(data.context, Some((256_032, Some(1_000_000))));
+        let data = report(&[row("MiniMax-M4", 100, "bad value") + "\n"]);
+        assert_eq!(data.context, Some((132, None)));
+        assert!(data.effort.is_none());
+        // 用量已超过推断值时，推断必然不对，不显示错误的上限。
+        let data = report(&[row("claude-opus-4-5", 256_000, "low") + "\n"]);
+        assert_eq!(data.context, Some((256_032, None)));
+        for (model, limit) in [
+            ("claude-opus-4-1-20250805", Some(200_000)),
+            ("claude-sonnet-4-5[1m]", Some(1_000_000)),
+            ("anthropic/claude-opus-5.5", Some(1_000_000)),
+            ("claude-opus-50", None),
+            ("gpt-5", None),
+        ] {
+            assert_eq!(claude_window(model), limit, "{model}");
+        }
+    }
+
+    #[test]
+    fn oversized_first_message_does_not_drop_the_project() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("session.jsonl");
+        let day = "2026-12-15T00:00:00Z".parse()?.."2026-12-16T00:00:00Z".parse()?;
+        let id = "1189ca0c-0b11-42c9-8870-789abcde0002";
+        let record = |kind: &str, message: serde_json::Value| {
+            json!({"type":kind,"sessionId":id,"cwd":dir.path(),"message":message,
+                "timestamp":"2026-12-15T08:00:00Z"})
+            .to_string()
+        };
+        let lines = [
+            json!({"type":"mode","sessionId":id}).to_string(),
+            json!({"type":"attachment","sessionId":id,"cwd":dir.path()}).to_string(),
+            record(
+                "user",
+                json!({"role":"user","content":"x".repeat(reader::HEAD as usize)}),
+            ),
+            record(
+                "assistant",
+                json!({"role":"assistant","model":"m",
+                    "usage":{"input_tokens":3,"output_tokens":4}}),
+            ),
+        ];
+        std::fs::write(&path, lines.join("\n") + "\n")?;
+        let metadata = path.metadata()?;
+        let file = Candidate {
+            path,
+            file_id: None,
+            modified: metadata.modified()?,
+            size: metadata.len(),
+        };
+        let report = scan_period(
+            [(Tool::Claude, &file, None); 2].into_iter(),
+            &|| true,
+            &day,
+            true,
+            None,
+        );
+        assert_eq!(report.counted, 1);
+        assert_eq!(report.projects[dir.path()].sessions, 1);
+        assert_eq!(report.projects[dir.path()].rows["m"], [3, 4, 0, 0]);
+        Ok(())
     }
 
     #[test]

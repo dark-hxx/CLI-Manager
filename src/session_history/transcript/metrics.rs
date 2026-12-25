@@ -75,7 +75,7 @@ impl Workspace {
             if !report.active_model.is_empty() {
                 window = window.child(metric(self.t("模型", "Model"), &report.active_model, p));
             }
-            if let Some((used, limit)) = report.context {
+            if let Some((used, Some(limit))) = report.context {
                 let ratio = used as f32 / limit as f32;
                 window = window
                     .child(metric(
@@ -103,6 +103,9 @@ impl Workspace {
                         p,
                     ));
             } else {
+                if let Some((used, None)) = report.context {
+                    window = window.child(metric(self.t("已用", "Used"), used.to_string(), p));
+                }
                 window = window.child(text(
                     self.t(
                         "历史中没有上下文窗口数据",

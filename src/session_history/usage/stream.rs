@@ -210,16 +210,8 @@ impl Stream {
             match (tool, record.kind.as_str()) {
                 (Tool::Codex, "turn_context") => {
                     if linked.is_some() {
-                        result.effort = record
-                            .payload
-                            .as_ref()
-                            .and_then(|p| p.effort.as_ref()?.as_str())
-                            .filter(|s| {
-                                !s.is_empty()
-                                    && s.len() <= 32
-                                    && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
-                            })
-                            .map(str::to_owned);
+                        result.effort =
+                            effort(record.payload.as_ref().and_then(|p| p.effort.as_ref()));
                     }
                     active = model(record.payload.and_then(|p| p.model));
                     if linked.is_some() {
@@ -236,13 +228,16 @@ impl Stream {
                     let Some(info) = event.info else {
                         continue;
                     };
-                    if linked.is_some() {
-                        result.context = info
-                            .last_token_usage
-                            .as_ref()
-                            .and_then(|v| v.get("input_tokens")?.as_u64())
-                            .zip(info.model_context_window.as_ref().and_then(|v| v.as_u64()))
-                            .filter(|&(n, m)| n <= m && m > 0);
+                    if linked.is_some()
+                        && let Some(last) = &info.last_token_usage
+                    {
+                        let count = |key| last.get(key).and_then(|v| v.as_u64()).unwrap_or(0);
+                        let used = match count("total_tokens") {
+                            0 => count("input_tokens").saturating_add(count("output_tokens")),
+                            n => n,
+                        };
+                        let limit = info.model_context_window.as_ref().and_then(|v| v.as_u64());
+                        result.set_context(used, limit);
                     }
                     let Some(count) = info.total_token_usage else {
                         continue;
@@ -300,8 +295,13 @@ impl Stream {
                         c.cache_creation_input_tokens,
                     ];
                     let label = model(message.model);
-                    if linked.is_some() {
+                    if linked.is_some() && counts != [0; 4] {
                         result.active_model.clone_from(&label);
+                        result.effort = effort(record.effort.as_ref());
+                        let used = counts[0]
+                            .saturating_add(counts[2])
+                            .saturating_add(counts[3]);
+                        result.set_context(used, claude_window(&label));
                     }
                     let included = state.in_day(day, record.timestamp.as_ref());
                     if let Some(id) = message.id.filter(|s| !s.is_empty()) {

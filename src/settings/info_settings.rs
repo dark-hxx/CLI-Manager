@@ -125,7 +125,7 @@ impl Workspace {
             ),
             16 => (
                 "Database",
-                "$3.42",
+                "$3.420",
                 self.t(
                     "按模型价格估算的今日花费（USD）。",
                     "Estimated cost today using local model prices (USD).",

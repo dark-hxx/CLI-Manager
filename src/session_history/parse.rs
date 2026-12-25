@@ -148,6 +148,20 @@ pub(super) fn parse(tool: Tool, bytes: &[u8], current: impl Fn() -> bool) -> Con
     parse_with_limit(tool, bytes, current, MAX_TEXT)
 }
 
+/// 首条消息过大、落在文件头之外时，附件等记录仍写有会话 ID 和目录。
+/// 仅供用量归属使用，不能据此判定会话可续聊。
+pub(super) fn claude_origin(bytes: &[u8]) -> Option<(String, PathBuf)> {
+    bytes
+        .split(|&b| b == b'\n')
+        .filter(|line| line.len() <= MAX_LINE)
+        .filter_map(|line| serde_json::from_slice::<Record>(line).ok())
+        .filter(|record| !record.side)
+        .find_map(|record| {
+            let id = record.session_id.filter(|id| super::valid_id(id))?;
+            Some((id, record.cwd.map(PathBuf::from)?))
+        })
+}
+
 pub(crate) fn assistant_answers(
     tool: Tool,
     session: &str,

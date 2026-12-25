@@ -65,6 +65,15 @@ fn short_cost(usd: &str) -> String {
     }
 }
 
+/// 信息栏金额固定三位小数；不足一厘的非零金额不显示成零。
+fn bar_cost(usd: &str) -> String {
+    match usd.parse::<f64>() {
+        Ok(n) if n > 0. && n < 0.001 => "<$0.001".into(),
+        Ok(n) => format!("${n:.3}"),
+        Err(_) => format!("${usd}"),
+    }
+}
+
 pub(super) fn compact_tokens(n: u64) -> String {
     for (unit, label) in [(1_000_000_000, "B"), (1_000_000, "M"), (1_000, "K")] {
         if n >= unit {
@@ -306,8 +315,8 @@ impl Workspace {
         if id == 16 {
             let (cost, missing) = self.prefs.pricing.usage_cost(&report.rows);
             let amount = match cost {
-                Some(cost) => short_cost(&cost),
-                None if report.rows.is_empty() => "$0.00".into(),
+                Some(cost) => bar_cost(&cost),
+                None if report.rows.is_empty() => "$0.000".into(),
                 None => self.t("缺价", "Unpriced").into(),
             };
             let partial = missing > 0 || report.partial;
@@ -483,7 +492,15 @@ impl Workspace {
                     } else {
                         t.tool.label().to_owned()
                     },
-                    self.info_meta(id).2.to_owned(),
+                    if count > 0 {
+                        format!(
+                            "{} · {} {count}",
+                            t.tool.label(),
+                            self.t("子代理", "Subagents")
+                        )
+                    } else {
+                        t.tool.label().to_owned()
+                    },
                 )
             }
             _ => {
@@ -629,21 +646,34 @@ impl Workspace {
             let partial = usage.partial || missing != 0;
             let mut value = cost.map_or_else(
                 || self.t("缺价", "Unpriced").to_owned(),
-                |usd| format!("${usd}"),
+                |usd| bar_cost(&usd),
             );
             if partial && missing < usage.rows.len() {
                 value.push('*');
             }
-            let note=self.t("关联主会话累计估算，含续聊前记录，不含子会话。非今日费用或账单。","Linked parent estimate including previous turns. Excludes subagents. Not today's cost or a bill.");
-            let label = self.t("主会话估算", "Parent estimate");
+            let mut tip = format!(
+                "{} · {value}\n{}",
+                self.t("会话费用", "Session cost"),
+                self.t(
+                    "累计估算，不含子代理",
+                    "Running estimate, excludes subagents"
+                )
+            );
+            if missing > 0 {
+                tip.push_str(&format!(
+                    "\n{}: {missing}",
+                    self.t("缺价模型", "Unpriced models")
+                ));
+            }
             left = left.child(
-                text(format!("{label} {value}"), 11.5, colors.value)
+                row()
                     .id("linked-parent-cost")
                     .flex_none()
-                    .tooltip(p.tip(format!(
-                        "{label} {value} · {} {missing}\n{note}",
-                        self.t("缺价模型", "Unpriced models")
-                    ))),
+                    .h(px(20.))
+                    .gap(px(6.))
+                    .tooltip(p.tip(tip))
+                    .child(icon("CircleDollarSign", 13., colors.icon))
+                    .child(text(value, 11.5, colors.value).whitespace_nowrap()),
             );
         }
         // Keep the token count visible even at minimum width with a wide project tree.
@@ -738,6 +768,10 @@ fn resource_alerts_follow_terminal_background_and_usage_thresholds() {
 fn bytes_per_second_and_tokens_do_not_turn_missing_values_into_zero() {
     assert_eq!(short_cost("3.445625125"), "$3.45");
     assert_eq!(short_cost("0.018061"), "$0.0181");
+    assert_eq!(bar_cost("11.2483646"), "$11.248");
+    assert_eq!(bar_cost("40.36"), "$40.360");
+    assert_eq!(bar_cost("0"), "$0.000");
+    assert_eq!(bar_cost("0.0004"), "<$0.001");
     assert_eq!(rate(0), "0 B/s");
     assert_eq!(rate(3 * 1024), "3.0 KB/s");
     assert_eq!(rate(1536 * 1024), "1.5 MB/s");

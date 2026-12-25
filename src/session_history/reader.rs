@@ -376,6 +376,12 @@ pub(super) fn usage_source(
         bytes
     };
     let parsed = parse::parse(tool, head, current);
+    if tool == Tool::Claude
+        && parsed.cwd.is_none()
+        && let Some((id, cwd)) = parse::claude_origin(head)
+    {
+        return (Some(id), Some(cwd));
+    }
     (parsed.identity.value().map(str::to_owned), parsed.cwd)
 }
 
