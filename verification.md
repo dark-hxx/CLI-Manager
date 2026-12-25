@@ -1,5 +1,11 @@
 # 1.5.4 · 2026-12-17 · GPUI 开发版 S6
 
+## 文件编辑器跟随终端配色 · 2026-12-26
+
+- Windows x64：格式检查和开发构建通过。测试 679 通过、1 失败、9 忽略，失败的 `conpty_forwards_each_target_as_one_argument_to_local_test_shims` 改动前已存在。严格 Clippy 未通过，报错都在尚未完成的 `src/session_history/report*`，本次改动的文件无告警。
+- 隔离数据目录启动两个调试版并截图核对：浅色应用配 Campbell、深色应用配 Solarized Light。标签条、正文、选区、当前行、缩略图、查找栏和 Markdown 预览均跟随终端配色，代码高亮随终端底色深浅切换。鼠标由窗口消息模拟。
+- 图片预览、跟随应用配色的终端、自定义终端底色与文字色、macOS 未验证。
+
 ## 取消时间轴、上下文构成、滚动条显隐与项目多开 · 2026-12-25
 
 - Windows x64：开发构建通过；严格 Clippy 仅剩已放行的 `manual-checked-ops`。测试 638 通过、2 失败、9 忽略。`conpty_forwards_each_target_as_one_argument_to_local_test_shims` 改动前已失败；`running_pty_keeps_snapshot_readable_until_exit` 为原有竞态，交替单独运行时改动前 4 次失败 2 次，改动后 4 次失败 1 次。

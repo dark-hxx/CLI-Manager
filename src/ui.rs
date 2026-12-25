@@ -274,7 +274,7 @@ impl Workspace {
             .min_h_0()
             .when(self.tabs_bottom(), |el| el.flex_col_reverse())
             .when(show_tabs, |el| el.child(self.tabs_bar(hidden, width, cx)));
-        if let Some(pane) = self.file_pane(p, cx) {
+        if let Some(pane) = self.file_pane(cx) {
             return desk.child(pane);
         }
         let Some(layout) = self.current() else {

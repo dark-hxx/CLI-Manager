@@ -4,6 +4,35 @@ use crate::{
     workspace::Page,
 };
 
+// 终端配色的 rail 与底色相同，编辑器的当前行、标签条和代码块要用它分层。
+// 编辑器只用 primary 画文字选区，这里换成终端的选区色。
+fn document_colors(mut p: Theme, selection: u32) -> Theme {
+    p.rail = p.raised;
+    p.primary = selection;
+    p.on_primary = if ratio(selection, p.text) >= 3. {
+        p.text
+    } else if ratio(selection, 0) > ratio(selection, 0xffffff) {
+        0
+    } else {
+        0xffffff
+    };
+    p
+}
+
+#[test]
+fn document_selection_stays_readable_on_every_terminal_preset() {
+    for (name, palette) in crate::settings::terminal::preview_presets() {
+        let (bg, fg) = (palette.background, palette.foreground);
+        let mut base = Theme::new(ratio(bg, 0) > ratio(bg, 0xffffff));
+        (base.bg, base.rail, base.text) = (bg, bg, fg);
+        base.raised = mix(bg, fg, 8);
+        let p = document_colors(base, palette.selection);
+        assert_ne!(p.rail, p.bg, "{name}");
+        assert_eq!(p.primary, palette.selection, "{name}");
+        assert!(ratio(p.primary, p.on_primary) >= 3., "{name}");
+    }
+}
+
 impl Workspace {
     pub(super) fn skin_colors(&self, id: usize) -> [u32; 3] {
         match id {
@@ -25,6 +54,11 @@ impl Workspace {
 
     pub(crate) fn terminal_theme(&self) -> Theme {
         self.surface_theme(self.skin_colors(0))
+    }
+
+    pub(crate) fn document_theme(&self) -> Theme {
+        let palette = self.prefs.appearance.terminal_palette(self.prefs.light);
+        document_colors(self.terminal_theme(), palette.selection)
     }
 
     fn surface_theme(&self, [bg, fg, accent]: [u32; 3]) -> Theme {
