@@ -58,11 +58,12 @@ class PluginTest(unittest.TestCase):
         init(src, "sample.packages", "native", True)
         m, _ = prepare(src, "windows-x64")
         panel = ["ui.panel.v1"]
-        package = ["component.package.v1"]
-        validate_manifest({**m, "requires": m["requires"] + panel + package})
-        for patch in ({"requires": m["requires"] + package}, {"optional": package}):
-            with self.assertRaises(ValueError):
-                validate_manifest({**m, **patch})
+        for cap in ("component.package.v1", "runtime.component.v2"):
+            validate_manifest({**m, "requires": m["requires"] + panel + [cap]})
+            for patch in ({"requires": m["requires"] + [cap]}, {"optional": [cap]},
+                          {"requires": panel + [cap]}):
+                with self.assertRaises(ValueError):
+                    validate_manifest({**m, **patch})
 
     def test_terminal_template_requires_explicit_confirmation_and_capability(self):
         src = self.root / "terminal"

@@ -270,7 +270,10 @@ impl Workspace {
             && (selection
                 || item
                     .manifest
-                    .requests(crate::plugins::capabilities::MANAGED))
+                    .requests(crate::plugins::capabilities::MANAGED)
+                || item
+                    .manifest
+                    .requests(crate::plugins::capabilities::LEGACY_MANAGED))
             && matches!(action.id.as_str(), "workspace.sync" | "workspace.all")
         {
             if action.paste || !action.confirm {

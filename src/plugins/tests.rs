@@ -153,6 +153,19 @@ fn tap_dashboard_package_roundtrip() -> Result<()> {
     };
     assert!(item.manifest.requests(super::capabilities::INLINE));
     assert!(item.manifest.requests(super::capabilities::PACKAGE));
+    assert!(item.manifest.requests(super::capabilities::MANAGED));
+    #[cfg(windows)]
+    if std::env::var_os("CLI_MANAGER_TAP_CHECK_ENTRY").is_some() {
+        // The package must reject this ticket before resolving any installation.
+        let exe = host.store.checked(&item.manifest, item.origin)?;
+        let result = super::runtime::component::run(
+            &exe,
+            &host.store.storage(id)?,
+            "component.start",
+            serde_json::json!({"service":"componentV2","request":{"invalid":true}}),
+        );
+        assert_eq!(result.unwrap_err().to_string(), "Invalid component ticket");
+    }
     assert!(item.manifest.requests(super::capabilities::SELECTION));
     assert_eq!(spec.live.unwrap().dashboard.unwrap().sections.len(), 2);
     assert!(

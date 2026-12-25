@@ -4,7 +4,9 @@
 
 **Core 仓库（2026-12-25 用户确认）**：Tap Code 内核在独立仓库开发，后续获准推送时使用个人 fork [GAMPA228/tapcode](https://github.com/GAMPA228/tapcode)（`origin`），[tapaixx/tapcode](https://github.com/tapaixx/tapcode)（`upstream`）只作上游参照。与 FarDock 宿主和插件的推送目标区分；不代表已发布或已切换安装来源。
 
-**解耦第 1 轮（2026-12-25，源码已实现，未发布）**：安装决策归插件。Tap Code 插件管理版本目录、发布源与散列，处理安装、停服升级、切换失败回退与保留数据卸载。为保留代理且不交付代理密码，提前实现最小 [GitHub 发布文件传输](../plugin-sdk/README.md#确认式项目交换与受管组件)。宿主不再下载指定版本或部署 Core；官方 pre-0.0.4 仍是本轮插件核验目标。后续依次处理服务生命周期、通用 SDK、供应商授权、清理回归；动态继承供应商不在本轮。[验证](../verification.md#tap-code-独立插件)
+**解耦第 2 轮（2026-12-25，Windows 源码，未发布）**：插件负责启停、重启、网卡切换、校验与失败回退。宿主只在逐次确认后调用同一已核验包的[独立服务入口](../plugin-sdk/README.md#确认式项目交换与受管组件)，不为启停识别 Core 版本、路径或脚本。临时计划任务会让 Core 禁用会话保管，未采用。隔离官方 656 验证工作进程退出后内核存活、重启续接原会话、占用端口时恢复原配置与服务；未切换真实网卡或实测手机。[验证与限制](../verification.md#tap-code-独立插件)。下一轮整理通用 SDK，再处理供应商授权和最终回归；本轮不改变供应商继承或密钥信任边界。
+
+**解耦第 1 轮（2026-12-25，源码已实现，未发布）**：安装决策归插件。Tap Code 插件管理版本目录、发布源与散列，处理安装、停服升级、切换失败回退与保留数据卸载。为保留代理且不交付代理密码，提前实现最小 [GitHub 发布文件传输](../plugin-sdk/README.md#确认式项目交换与受管组件)。宿主不再下载指定版本或部署 Core；官方 pre-0.0.4 仍是本轮插件核验目标。当时规划后续依次处理服务生命周期、通用 SDK、供应商授权、清理回归；动态继承供应商不在本轮。[验证](../verification.md#tap-code-独立插件)
 
 **2026-12-24 用户认可方向，通用接口已开始实施。** 桌面只用 FarDock 的 GPUI；主程序补通用、按需授权的终端接口；独立插件适配 Tap Code Core；移动端复用官方 Android / iOS 客户端。不是再装一套 Windows 桌面端，不引入 Flutter 桌面运行时或 WebView，不自研手机 App。Web 客户端不在首版范围。
 
@@ -47,7 +49,7 @@
 
 ## 接口草案与待验证风险
 
-已落地[通用终端后端](../plugin-sdk/README.md#通用终端后端)、`ui.panel.v1`（含二维码、确认、一次性单行粘贴）和 `workspace.binding.v1`（只交付项目编号）。0.3.0 另有按操作确认的 `workspace.projects.v1` 和限受审组件的 `runtime.component.v1`。0.4.0 增加原生卡片布局 `ui.panel.dashboard.v1` 和宿主代办的 `provider.import.v1`。下方其余名字仍是候选。
+已落地[通用终端后端](../plugin-sdk/README.md#通用终端后端)、`ui.panel.v1`（含二维码、确认、一次性单行粘贴）和 `workspace.binding.v1`（只交付项目编号）。0.3.0 另有按操作确认的 `workspace.projects.v1` 和限受审组件的 `runtime.component.v1`（开发版已停用旧执行路径，改用 `runtime.component.v2`）。0.4.0 增加原生卡片布局 `ui.panel.dashboard.v1` 和宿主代办的 `provider.import.v1`。下方其余名字仍是候选。
 
 - 终端：`terminal.provider.v1` 统一协商本轮必需的字节流、只读控制与生命周期，不再为不可单独使用的部分声明三个独立能力。逐次确认后新建独立通道，不复用单请求 JSON-RPC。入口有插件命令、当前项目右键和新建终端菜单。远端回放、输入回执与控制仲裁由插件和 Core 负责。
 - 业务：`agent.session.v1`、`agent.approvals.v1`、`provider.profiles.v1`。已有脱敏 Hook 事件不是审批通道。

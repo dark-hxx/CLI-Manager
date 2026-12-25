@@ -175,16 +175,16 @@ pub(super) fn notice(id: &str, lang: Language) -> Option<&'static str> {
         "component.update" => lang.t("允许插件从 GitHub 更新已停止的本机组件？保留数据。", "Allow the plugin to update the stopped component from GitHub, keeping data?"),
         "component.uninstall" => lang.t("允许插件卸载本机组件并移除相关启动项和 PATH 入口？保留配置与数据。", "Allow the plugin to remove the component, its startup and PATH entries, keeping configuration and data?"),
         "component.start" => lang.t(
-            "启动本机服务？将沿用已有网络监听。",
-            "Start local service with existing network access?",
+            "允许插件以当前账户独立启动服务？沿用已有监听，退出应用后仍运行。仅允许可信插件。",
+            "Run this plugin independently as you? Service stays online after exit. Only allow trusted plugins.",
         ),
         "component.stop" => lang.t(
             "停止本机服务并断开设备？",
             "Stop local service and disconnect devices?",
         ),
         "component.restart" | "component.listen" => lang.t(
-            "重启本机服务？所有设备将短暂断开。",
-            "Restart local service? All devices will disconnect.",
+            "允许插件以当前账户独立重启服务？设备将短暂断开，退出应用后仍运行。仅允许可信插件。",
+            "Restart independently as you? Devices briefly disconnect. Service stays online after exit. Trusted plugins only.",
         ),
         _ => return None,
     })
@@ -350,11 +350,21 @@ pub(super) fn authorize(
         return Ok(true);
     }
     ensure!(
-        m.requests(MANAGED) && cfg!(windows) && m.id == "fardock.tap-code",
-        "未批准此服务 / Component not approved"
+        cfg!(windows) && m.requires.iter().any(|cap| cap == MANAGED),
+        "请升级插件后管理服务 / Update the plugin to manage services"
     );
+    let stage = match action {
+        "component.start" => "start",
+        "component.stop" => "stop",
+        "component.restart" | "component.listen" => "restart",
+        _ => anyhow::bail!("Unknown service action"),
+    };
+    if let Some(tx) = &exchange.progress {
+        let _ = tx.send(stage);
+    }
     params["component"] = json!(true);
-    Ok(true)
+    // Stopping needs no independent worker.
+    Ok(action != "component.stop")
 }
 
 // Each item has its own consent. Stop on the first failure; an ambiguous
@@ -453,49 +463,9 @@ pub(super) fn manage(
         };
         return process.invoke("releaseFile", params, None);
     }
-    let progress = exchange.progress;
-    if reply != json!({"service":"managed"}) {
-        return Ok(reply);
-    }
-    #[cfg(windows)]
-    {
-        let report = |stage| {
-            if let Some(tx) = &progress {
-                let _ = tx.send(stage);
-            }
-        };
-        let result = crate::platform::component::execute(action, &report);
-        let failed = result.is_err();
-        if matches!(
-            action,
-            "component.start" | "component.stop" | "component.restart" | "component.listen"
-        ) {
-            report(if failed { "recover" } else { "verify" });
-        }
-        let callback = |p: &mut super::runtime::Process, r: Result<()>| {
-            p.invoke(
-                "componentResult",
-                json!({"error":r.err().map(|e| e.to_string())}),
-                None,
-            )
-        };
-        reply = callback(process, result)?;
-        if failed
-            && matches!(action, "component.listen" | "component.restart")
-            && reply == json!({"service":"recover"})
-        {
-            reply = callback(
-                process,
-                crate::platform::component::execute("component.start", &|_| report("recover")),
-            )?;
-        }
-        Ok(reply)
-    }
     #[cfg(not(windows))]
-    {
-        let _ = (process, action, progress, &mut reply);
-        anyhow::bail!("Component unavailable")
-    }
+    let _ = (process, action, exchange, &mut reply);
+    Ok(reply)
 }
 
 #[test]
@@ -512,9 +482,43 @@ fn reserved_actions_require_manifest_and_explicit_button_grant() {
         ..Default::default()
     };
     assert!(authorize(&m, "workspace.sync", true, &mut grants(), &mut params).is_err());
-    m.requires = vec![PROJECTS.into(), MANAGED.into()];
+    m.requires = vec![PROJECTS.into(), "runtime.component.v1".into()];
     assert!(authorize(&m, "workspace.sync", false, &mut grants(), &mut params).is_err());
     assert!(authorize(&m, "component.restart", true, &mut grants(), &mut params).is_err());
+    #[cfg(windows)]
+    {
+        let mut service = m.clone();
+        service.requires = vec![
+            MANAGED.into(),
+            super::capabilities::PANEL.into(),
+            super::services::CAPABILITY.into(),
+        ];
+        service.validate_declarations().unwrap();
+        for id in [
+            "component.start",
+            "component.stop",
+            "component.restart",
+            "component.listen",
+        ] {
+            let mut frame = json!({});
+            assert!(authorize(&service, id, false, &mut grants(), &mut frame).is_err());
+            assert_eq!(
+                authorize(&service, id, true, &mut grants(), &mut frame).unwrap(),
+                id != "component.stop"
+            );
+            assert_eq!(frame, json!({"component":true}));
+        }
+        assert!(
+            authorize(
+                &service,
+                "component.install",
+                true,
+                &mut grants(),
+                &mut json!({})
+            )
+            .is_err()
+        );
+    }
     assert_eq!(params, json!({}));
     assert!(!authorize(&m, "workspace.sync", true, &mut grants(), &mut params).unwrap());
     assert_eq!(params, json!({"exchange":[{"id":1}]}));

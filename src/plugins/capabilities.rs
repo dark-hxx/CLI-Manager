@@ -15,7 +15,8 @@ pub(super) const INLINE: &str = "ui.panel.inline.v1";
 pub(super) const DASHBOARD: &str = "ui.panel.dashboard.v1";
 pub(super) const IMPORT: &str = "provider.import.v1";
 pub(super) const PACKAGE: &str = "component.package.v1";
-pub(super) const MANAGED: &str = "runtime.component.v1";
+pub(super) const MANAGED: &str = "runtime.component.v2";
+pub(super) const LEGACY_MANAGED: &str = "runtime.component.v1";
 pub(super) const SELECTION: &str = "workspace.selection.v1";
 pub(super) const PROJECTS: &str = "workspace.projects.v1";
 pub(super) const BINDING: &str = "workspace.binding.v1";
@@ -31,6 +32,7 @@ pub(crate) fn supports(name: &str) -> bool {
             | INLINE
             | IMPORT
             | MANAGED
+            | LEGACY_MANAGED
             | PACKAGE
             | SELECTION
             | PROJECTS
@@ -126,7 +128,14 @@ impl Manifest {
             "Component packages require a panel and services"
         );
         ensure!(
-            !self.requests(MANAGED) || self.requests(PANEL),
+            !self.requests(MANAGED)
+                || [MANAGED, PANEL, super::services::CAPABILITY]
+                    .iter()
+                    .all(|key| self.requires.iter().any(|s| s == key)),
+            "Local service operations require a panel and services"
+        );
+        ensure!(
+            !self.requests(LEGACY_MANAGED) || self.requests(PANEL),
             "Component management requires a panel"
         );
         ensure!(

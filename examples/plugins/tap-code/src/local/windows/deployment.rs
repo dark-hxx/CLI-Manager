@@ -1,6 +1,6 @@
 //! Windows package policy. Never run the new service inside the plugin Job.
 mod release;
-mod tools;
+pub(super) mod tools;
 use super::{
     TESTED_SHA256,
     configure::{MANAGEMENT_HASH as SCRIPT, deploy_lock, directory, regular},
@@ -135,7 +135,7 @@ fn create(path: &Path) -> Result<()> {
     directory(path).map(drop)
 }
 
-fn validate_marker(root: &Path, name: &str) -> Result<()> {
+pub(super) fn validate_marker(root: &Path, name: &str) -> Result<()> {
     let marker = locked(&root.join(".tap-code-managed"), 4096).context(UNVERIFIED)?;
     let record: Value = serde_json::from_reader(marker).context(UNVERIFIED)?;
     ensure!(
@@ -350,6 +350,11 @@ fn preflight(
         _ => bail!(UNVERIFIED),
     }
     Ok(previous)
+}
+
+#[cfg(test)]
+pub(super) fn service_fixture(local: &Path, roaming: &Path, archive: File) -> Result<()> {
+    change("component.install", local, roaming, INSTANCE, Some(archive))
 }
 
 fn change(

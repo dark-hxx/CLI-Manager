@@ -13,6 +13,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(windows)]
+pub(super) mod component;
 pub(crate) mod terminal;
 #[cfg(test)]
 mod tests;
@@ -358,19 +360,19 @@ impl Process {
         }
         // One dashboard response can aggregate several independently timed requests.
         let slow = self.dashboard
-            || matches!(
-                method,
-                "componentResult" | "componentStatus" | "profileResult"
-            )
+            || matches!(method, "componentResult" | "profileResult")
             || params.get("exchange").is_some()
             || params.get("component").is_some();
         self.call(
             method,
             &params,
             if method == "releaseFile"
-                || (params["action"] == "component.uninstall" && params["component"] == true)
+                || (matches!(
+                    params["action"].as_str(),
+                    Some("component.uninstall" | "component.stop")
+                ) && params["component"] == true)
             {
-                // Bounded offline extraction and the Windows uninstaller can exceed a normal panel RPC.
+                // Bounded extraction, stopping and Windows uninstall can exceed a normal panel RPC.
                 Duration::from_secs(100)
             } else if slow {
                 Duration::from_secs(20)

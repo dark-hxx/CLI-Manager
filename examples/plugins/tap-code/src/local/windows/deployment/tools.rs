@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
-pub(super) fn powershell(local: &Path, roaming: &Path) -> Result<Command> {
+pub(crate) fn powershell(local: &Path, roaming: &Path) -> Result<Command> {
     let system =
         PathBuf::from(std::env::var_os("SystemRoot").context("No SystemRoot")?).join("System32");
     let mut cmd = Command::new(system.join("WindowsPowerShell/v1.0/powershell.exe"));
@@ -33,7 +33,7 @@ pub(super) fn powershell(local: &Path, roaming: &Path) -> Result<Command> {
     Ok(cmd)
 }
 
-pub(super) fn checked_command(mut cmd: Command, step: &str) -> Result<()> {
+pub(crate) fn checked_command(mut cmd: Command, step: &str) -> Result<()> {
     let mut child = cmd
         .spawn()
         .context("无法运行已核验的管理脚本 / Cannot run component manager")?;

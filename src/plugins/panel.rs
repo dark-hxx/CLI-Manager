@@ -355,11 +355,10 @@ impl Workspace {
                                 ui.t("卸载组件 · 保留数据", "Removing component · Keeping data")
                             }
                             "update" => ui.t("校验并更新组件", "Verifying and updating component"),
-                            "stop" => ui.t("停止旧服务", "Stopping service"),
+                            "stop" => ui.t("停止服务", "Stopping service"),
                             "start" => ui.t("启动并检查监听", "Starting and checking listener"),
-                            "verify" => ui.t("核对身份与会话", "Verifying identity and sessions"),
-                            "recover" => {
-                                ui.t("检查并恢复原配置", "Checking and restoring settings")
+                            "restart" => {
+                                ui.t("重启服务并核对会话", "Restarting and checking sessions")
                             }
                             _ => ui.t("核对配置与会话", "Checking settings and sessions"),
                         };

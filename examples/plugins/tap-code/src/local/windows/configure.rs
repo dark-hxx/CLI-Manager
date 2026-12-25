@@ -1,7 +1,8 @@
-//! A confirmed host operation controls only the verified local service.
-//! The plugin never launches a replacement server or touches firewall rules.
+//! Local service identity, listener changes and bounded recovery.
+mod service;
 use super::*;
 use crate::lan::check_impact;
+pub(crate) use service::{Ticket, run_service};
 use std::{
     fs,
     io::{ErrorKind, Write},
@@ -234,19 +235,20 @@ impl LocalCore {
 }
 
 struct Backup {
-    path: PathBuf,
     old: Option<String>,
     next: String,
 }
 
 pub(crate) struct Operation {
     root: PathBuf,
+    env_path: PathBuf,
     before: Option<LocalCore>,
     expected: SocketAddrV4,
     backup: Option<Backup>,
     live: Vec<String>,
     stop: bool,
     recovering: bool,
+    applied: bool,
 }
 
 fn paths() -> Result<(PathBuf, PathBuf)> {
@@ -302,46 +304,32 @@ pub(crate) fn offline() -> Result<SocketAddrV4> {
     );
     let image = managed_image(&root, &root.join("current").join(SERVER))
         .context("未发现受管内核 / Managed Core not found")?;
-    tested_image(&image).context("未验证版本 / Unverified version")?;
+    service::image(&image)?;
     validate_listener(configured(&read_env(&path)?.unwrap_or_default())?)
 }
 
 impl Operation {
-    pub fn start(expected: SocketAddrV4) -> Result<Self> {
-        let (root, _) = paths()?;
-        ensure!(offline()? == expected, "配置已变化 / Listener changed");
-        Ok(Self {
-            root,
-            before: None,
-            expected,
-            backup: None,
-            live: vec![],
-            stop: false,
-            recovering: false,
-        })
+    pub fn stop(core: LocalCore, c: &Client) -> Result<()> {
+        let (root, path) = paths()?;
+        Self::prepare_at(root, path, core, c, None, true)?.execute(Some(c))
     }
-    pub fn prepare(
+
+    fn prepare_at(
+        root: PathBuf,
+        path: PathBuf,
         core: LocalCore,
         c: &Client,
         change: Option<Option<Ipv4Addr>>,
         stop: bool,
     ) -> Result<Self> {
-        let (root, path) = paths()?;
-        let _script = management_script(&core.instance)?;
-        ensure!(core.can_authorize(), "内核未验证 / Unverified Core");
-        core.verified(c)?;
-        let rows = c.get("/sessions")?;
-        check_impact(&rows)?;
-        let live = rows
-            .as_array()
-            .context("Missing sessions")?
-            .iter()
-            .filter(|s| s["status"] == "running")
-            .map(|s| crate::core::key(&s["id"]).map(str::to_owned))
-            .collect::<Result<Vec<_>>>()?;
+        ensure!(
+            core.instance.root == root && core.base == c.base,
+            "Wrong instance"
+        );
+        // No side effects here. invoke() verifies the pinned release, client
+        // and current sessions under the deployment lock before any write.
         let before = core.address(core.lan)?;
         let expected = core.address(change.unwrap_or(core.lan))?;
-        let _lock = deploy_lock(&root)?;
         core.check_running()?;
         let old = read_env(&path)?;
         if !stop {
@@ -371,28 +359,37 @@ impl Operation {
                 );
             }
             let next = updated(old.as_deref().unwrap_or_default(), before, expected)?;
-            replace(&path, old.as_deref(), Some(&next))?;
-            Some(Backup { path, old, next })
+            Some(Backup { old, next })
         } else {
             None
         };
-        // The official manager takes .deploy.lock itself. Never hold it across RPC.
         Ok(Self {
             root,
+            env_path: path,
             before: Some(core),
             expected,
             backup,
-            live,
+            live: vec![],
             stop,
             recovering: false,
+            applied: false,
         })
     }
 
-    pub fn pair_after(&self) -> bool {
-        self.backup.is_some() && !self.expected.ip().is_loopback()
+    fn execute(&mut self, c: Option<&Client>) -> Result<()> {
+        let result = self.invoke(c);
+        if result.is_err() && !self.applied {
+            return result;
+        }
+        if !self.complete(c, result.err().map(|e| e.to_string()))? {
+            // Only a confirmed, failed listener change may retry with the original configuration.
+            let retry = self.invoke(c);
+            self.complete(c, retry.err().map(|e| e.to_string()))?;
+        }
+        Ok(())
     }
 
-    pub fn complete(&mut self, c: Option<&Client>, error: Option<String>) -> Result<bool> {
+    fn complete(&mut self, c: Option<&Client>, error: Option<String>) -> Result<bool> {
         let current = discover_at(&self.root);
         let failed = error.is_some();
         let detail = error
@@ -411,7 +408,8 @@ impl Operation {
             && self.before.as_ref().is_none_or(|b| {
                 new.instance != b.instance && new.instance.image == b.instance.image
             })
-            && new.can_authorize()
+            && new.can_manage()
+            && service::healthy(new)
         {
             if self.before.is_some() {
                 let c = c.context("连接已失效 / Connection expired")?;
@@ -437,16 +435,32 @@ impl Operation {
                 }
             }
             ensure!(
+                !failed,
+                "服务已启动，但管理操作未完成 / Check service operation: {detail}"
+            );
+            ensure!(
                 !self.recovering,
                 "切换失败，已恢复原配置与服务 / Change failed; original service restored"
             );
             return Ok(true);
         }
-        if let Some(backup) = self.backup.take() {
+        if self.applied
+            && let Some(backup) = self.backup.take()
+        {
             let _lock = deploy_lock(&self.root)?;
-            replace(&backup.path, Some(&backup.next), backup.old.as_deref())
-                .context("配置有并发修改，未覆盖 / Cannot safely roll back")?;
-            if failed && !self.recovering && current.is_none() {
+            let now = read_env(&self.env_path)?;
+            if now.as_deref() != backup.old.as_deref() {
+                replace(&self.env_path, Some(&backup.next), backup.old.as_deref())
+                    .context("配置有并发修改，未覆盖 / Cannot safely roll back")?;
+            }
+            if failed
+                && !self.recovering
+                && current.is_none()
+                && self
+                    .before
+                    .as_ref()
+                    .is_some_and(|b| process_image(b.instance.pid).is_none())
+            {
                 self.recovering = true;
                 let before = self.before.as_ref().context("Missing original instance")?;
                 self.expected = before.address(before.lan)?;
@@ -527,7 +541,7 @@ mod tests {
     #[test]
     fn cannot_restart_if_running_session_might_be_lost() {
         assert!(
-            check_impact(&json!([{"status":"running","restartEnds":false},{"status":"exited"}]))
+            check_impact(&json!([{"status":"running","restartEnds":false},{"status":"exited"},{"status":"interrupted"}]))
                 .is_ok()
         );
         for item in [

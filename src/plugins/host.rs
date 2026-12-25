@@ -487,6 +487,27 @@ impl Host {
                 };
                 match process.invoke(method, params, binding).and_then(|reply| {
                     let reply = if let Some(action) = component {
+                        #[cfg(windows)]
+                        if reply["service"] == "componentV2"
+                            && matches!(
+                                action.as_str(),
+                                "component.start" | "component.restart" | "component.listen"
+                            )
+                        {
+                            let outcome = (|| -> Result<()> {
+                                let exe = self.store.checked(&record.manifest, record.origin)?;
+                                let storage = self.store.storage(id)?;
+                                super::runtime::component::run(&exe, &storage, action, reply)
+                            })();
+                            process.invoke(
+                                "componentResult",
+                                serde_json::json!({"error":outcome.err().map(|e|e.to_string())}),
+                                None,
+                            )?
+                        } else {
+                            super::exchange::manage(process, action, exchange, reply)?
+                        }
+                        #[cfg(not(windows))]
                         super::exchange::manage(process, action, exchange, reply)?
                     } else {
                         reply

@@ -17,7 +17,7 @@ pub struct LocalCore {
 #[cfg(windows)]
 pub use windows::discover;
 #[cfg(windows)]
-pub(crate) use windows::{Operation, deployment, installation, offline};
+pub(crate) use windows::{Operation, Ticket, deployment, installation, offline, run_service};
 
 #[cfg(not(windows))]
 pub fn discover() -> Option<LocalCore> {
@@ -26,6 +26,10 @@ pub fn discover() -> Option<LocalCore> {
 
 #[cfg(not(windows))]
 impl LocalCore {
+    pub fn can_manage(&self) -> bool {
+        false
+    }
+
     pub fn can_authorize(&self) -> bool {
         false
     }

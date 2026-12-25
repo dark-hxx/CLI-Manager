@@ -2,7 +2,7 @@ use crate::{App, View};
 #[cfg(windows)]
 use crate::{Client, local};
 #[cfg(windows)]
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 
 impl App {
     #[cfg(not(windows))]
@@ -44,30 +44,35 @@ impl App {
     }
 
     #[cfg(windows)]
-    pub fn component_finished(&mut self, error: Option<String>) -> Result<Option<View>> {
-        let mut op = self
-            .operation
-            .take()
-            .context("操作已失效 / Operation expired")?;
-        let saved = Client::load()?;
-        if !op.complete(saved.as_ref(), error)? {
-            self.operation = Some(op);
-            return Ok(None);
-        }
-        self.devices = Default::default();
-        self.network = Default::default();
-        if local::discover().is_none() {
-            return Ok(Some(View::new(
-                self.t("内核已停止", "Core stopped"),
-                self.t(
-                    "保留授权、绑定和历史。",
-                    "Authorizations, bindings and history retained.",
-                ),
-            )));
-        }
-        if op.pair_after() {
-            return self.handle("lan.direct", None).map(Some);
-        }
-        self.handle("home", None).map(Some)
+    pub fn service_request(&mut self, action: &str) -> Result<crate::Reply> {
+        ensure!(
+            self.service_pending.is_none() && !self.sync.busy(),
+            "操作进行中 / Busy"
+        );
+        let mut pair = false;
+        let ticket = match action {
+            "component.start" => local::Ticket::start(
+                self.start_address
+                    .take()
+                    .context("请重新检查监听 / Check listener again")?,
+            ),
+            "component.restart" => local::Ticket::online(
+                self.detected.take().context("请重新检测 / Check again")?,
+                None,
+            )?,
+            "component.listen" => {
+                let (core, ip, _) = self
+                    .network
+                    .review
+                    .take()
+                    .context("请重新选择网卡 / Select adapter again")?;
+                pair = ip.is_some();
+                local::Ticket::online(core, Some(ip))?
+            }
+            _ => anyhow::bail!("Unexpected operation"),
+        };
+        let request = serde_json::to_value(ticket)?;
+        self.service_pending = Some(pair);
+        Ok(crate::Reply::Component(request))
     }
 }

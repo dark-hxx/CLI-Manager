@@ -6,7 +6,7 @@
   "type":"native",
   "permissions":[],
   "optional":["host.context.v1","ui.presentation.v1"],
-  "requires":["host.services.v1","ui.panel.v1","ui.panel.live.v1","ui.panel.dashboard.v1","ui.panel.inline.v1","terminal.provider.v1","workspace.binding.v1","workspace.projects.v1","workspace.selection.v1","runtime.component.v1","component.package.v1","provider.import.v1"],
+  "requires":["host.services.v1","ui.panel.v1","ui.panel.live.v1","ui.panel.dashboard.v1","ui.panel.inline.v1","terminal.provider.v1","workspace.binding.v1","workspace.projects.v1","workspace.selection.v1","runtime.component.v2","component.package.v1","provider.import.v1"],
   "description":"在电脑和手机之间接续终端会话。",
   "meta":{
     "author":"FarDock",

@@ -166,9 +166,9 @@ impl App {
                     }
                     Some(_) => maintenance.0.body.push_str(self.t(
                         "
-此版本请使用官方工具。",
+此版本的更新与卸载请使用原安装工具。",
                         "
-Use the official tool for this version.",
+Use the original installer to update or remove this version.",
                     )),
                 }
             }
@@ -201,9 +201,7 @@ Use the official tool for this version.",
 
     pub fn online(&mut self, c: &Client, info: Value, pair: Option<View>) -> Result<View> {
         self.base = None;
-        let core = local::discover().filter(|v| {
-            v.base == c.base && (self.detected.as_ref() == Some(v) || v.can_authorize())
-        });
+        let core = local::discover().filter(|v| v.base == c.base && v.can_manage());
         self.detected = core.clone();
         let mut board = View::new(
             "Tap Code",
@@ -282,7 +280,7 @@ Use the official tool for this version.",
             }
         }
         board.append(Left, project);
-        if core.is_some() {
+        if core.as_ref().is_some_and(|v| v.can_authorize()) {
             let imports = self.import_card(&info, &mut board.1);
             board.append(Left, imports);
         }

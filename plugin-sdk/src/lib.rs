@@ -204,8 +204,10 @@ pub enum Reply {
     Settings,
     Storage,
     Copy(String),
-    /// Continue the host-confirmed component action. No command or path is accepted.
+    /// Legacy runtime.component.v1 only. Current hosts do not launch components this way.
     Manage,
+    /// Run this verified package’s independent entry after explicit v2 consent.
+    Component(Value),
     /// component.package.v1: GitHub releases index, or one named release asset.
     GithubRelease {
         repository: String,
@@ -217,7 +219,7 @@ pub enum Reply {
         backend_id: String,
         token: String,
     },
-    /// Only after a failed restart: start with the restored configuration once.
+    /// Legacy runtime.component.v1 only. In v2, recovery belongs to the worker.
     Recover,
 }
 impl From<String> for Reply {
@@ -253,6 +255,9 @@ impl Reply {
             }
             Self::GithubRelease { repository, asset } => {
                 json!({"service":"githubRelease","repository":repository,"asset":asset})
+            }
+            Self::Component(request) if request.is_object() => {
+                json!({"service":"componentV2","request":request})
             }
             Self::Manage => json!({"service":"managed"}),
             Self::Recover => json!({"service":"recover"}),
@@ -550,7 +555,11 @@ fn run_plugin(
                 }
                 if matches!(
                     input.action.as_str(),
-                    "component.check"
+                    "component.start"
+                        | "component.stop"
+                        | "component.restart"
+                        | "component.listen"
+                        | "component.check"
                         | "component.install"
                         | "component.update"
                         | "component.uninstall"
@@ -670,7 +679,7 @@ mod tests {
                 _: Option<u64>,
             ) -> io::Result<Reply> {
                 match action {
-                    "component.restart" => Ok(Reply::Manage),
+                    "component.restart" => Ok(Reply::Component(json!({"port":42}))),
                     "workspace.resume" => Ok("selected".into()),
                     _ => Err(invalid()),
                 }
@@ -688,7 +697,7 @@ mod tests {
         run_plugin(input.as_bytes(), &mut out, "demo.test", "0.1.0", Bridge)?;
         let replies = String::from_utf8(out).unwrap();
         assert!(
-            replies.contains("\"service\":\"managed\"")
+            replies.contains("\"service\":\"componentV2\"")
                 && replies.contains("ready")
                 && replies.contains("selected")
         );
@@ -736,6 +745,16 @@ mod tests {
             run_plugin(input.as_bytes(), &mut out, "demo.test", "0.1.0", Packages)?;
             Ok(String::from_utf8(out).unwrap())
         };
+        for id in [
+            "component.start",
+            "component.stop",
+            "component.restart",
+            "component.listen",
+        ] {
+            for params in [json!({"action":id}), json!({"action":id,"component":false})] {
+                assert!(run(params, json!({"error":"offline"})).is_err());
+            }
+        }
         let grant = json!({"action":"component.install","component":true});
         let error = json!({"error":"offline"});
         let output = run(grant.clone(), error.clone())?;

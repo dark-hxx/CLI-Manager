@@ -62,7 +62,7 @@ fn verified_endpoint(
 }
 
 fn local_network(c: &Client) -> Result<Option<Local>> {
-    let Some(core) = local::discover().filter(|core| core.base == c.base && core.can_authorize())
+    let Some(core) = local::discover().filter(|core| core.base == c.base && core.can_manage())
     else {
         return Ok(None);
     };
@@ -99,7 +99,7 @@ pub(crate) fn check_impact(rows: &Value) -> Result<usize> {
     let mut running = 0;
     for session in rows.as_array().context("内核未返回会话状态")? {
         match session["status"].as_str() {
-            Some("exited") => continue,
+            Some("exited" | "interrupted") => continue,
             Some("running") => {
                 ensure!(
                     // Core 656 only serializes restartEnds when true (sessions.rs snapshot).

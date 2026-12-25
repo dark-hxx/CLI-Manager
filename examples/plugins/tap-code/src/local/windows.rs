@@ -1,6 +1,6 @@
 mod configure;
 pub(crate) mod deployment;
-pub(crate) use configure::{Operation, offline};
+pub(crate) use configure::{Operation, Ticket, offline, run_service};
 
 use super::{Client, LocalCore, Result};
 use anyhow::{Context, bail, ensure};
@@ -299,6 +299,10 @@ fn shared_range(ip: Ipv4Addr) -> bool {
 }
 
 fn tested_image(image: &Path) -> Option<File> {
+    verified_image(image, TESTED_SHA256)
+}
+
+fn verified_image(image: &Path, allowed: &[&str]) -> Option<File> {
     // Keep this read-only share open through launch; block writes/deletion.
     let mut file = File::options().read(true).share_mode(1).open(image).ok()?;
     if file.metadata().ok()?.len() > 128 << 20 {
@@ -307,7 +311,7 @@ fn tested_image(image: &Path) -> Option<File> {
     let mut sha = Sha256::new();
     std::io::copy(&mut file, &mut sha).ok()?;
     let digest = format!("{:x}", sha.finalize());
-    TESTED_SHA256.contains(&digest.as_str()).then_some(file)
+    allowed.contains(&digest.as_str()).then_some(file)
 }
 
 impl LocalCore {

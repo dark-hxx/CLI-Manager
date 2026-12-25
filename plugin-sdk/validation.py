@@ -261,6 +261,7 @@ def capabilities(m):
     require("workspace.binding.v1" not in seen or provider, "binding requires a terminal provider")
     require("workspace.projects.v1" not in seen or {"workspace.binding.v1", "ui.panel.v1"} <= seen, "projects require binding and panel")
     require("component.package.v1" not in seen or {"component.package.v1", "ui.panel.v1", "host.services.v1"} <= set(required), "component packages require a panel and services")
+    require("runtime.component.v2" not in seen or {"runtime.component.v2","ui.panel.v1","host.services.v1"} <= set(required), "local services require a panel and services")
     require("runtime.component.v1" not in seen or "ui.panel.v1" in seen, "components require a panel")
     require("ui.panel.dashboard.v1" not in seen or "ui.panel.live.v1" in seen, "dashboard requires live panels")
     require("ui.panel.inline.v1" not in seen or {"ui.panel.inline.v1", "ui.panel.dashboard.v1"} <= set(required),

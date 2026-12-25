@@ -133,14 +133,14 @@ struct App {
     devices: devices::Devices,
     #[cfg(windows)]
     maintenance: Option<local::deployment::Pending>,
+    #[cfg(windows)]
+    service_pending: Option<bool>,
     importing: Option<imports::Pending>,
     history_tab: bool,
     last_board: Option<View>,
     device_page: usize,
     network: lan::Network,
     sync: sync::Sync,
-    #[cfg(windows)]
-    operation: Option<local::Operation>,
     #[cfg(windows)]
     start_address: Option<std::net::SocketAddrV4>,
     project: Option<u64>,
@@ -168,15 +168,6 @@ impl App {
         let saved = Client::load()
             .context("无法读取本机连接；请核对 Windows 账户，或清除记录后重新连接。")?;
         match id {
-            #[cfg(windows)]
-            "component.start" => {
-                self.operation = Some(local::Operation::start(
-                    self.start_address
-                        .take()
-                        .context("请重新检查监听 / Check listener again")?,
-                )?);
-                return Ok(View::new("Core", ""));
-            }
             "detect" => return Ok(self.detect()),
             "manual" => return Ok(self.manual()),
             "base" => {
@@ -208,30 +199,18 @@ impl App {
             });
         };
         #[cfg(windows)]
-        if matches!(
-            id,
-            "component.stop" | "component.restart" | "component.listen"
-        ) {
-            let (core, change) = if id == "component.listen" {
-                let (core, ip, _) = self
-                    .network
-                    .review
-                    .take()
-                    .context("请重新选择网卡 / Select adapter again")?;
-                (core, Some(ip))
-            } else {
-                (
-                    self.detected.take().context("请重新检测 / Check again")?,
-                    None,
-                )
-            };
-            self.operation = Some(local::Operation::prepare(
-                core,
-                &c,
-                change,
-                id == "component.stop",
-            )?);
-            return Ok(View::new("Core", ""));
+        if id == "component.stop" {
+            let core = self.detected.take().context("请重新检测 / Check again")?;
+            local::Operation::stop(core, &c)?;
+            self.devices = Default::default();
+            self.network = Default::default();
+            return Ok(View::new(
+                self.t("内核已停止", "Core stopped"),
+                self.t(
+                    "保留授权、绑定和历史。",
+                    "Authorizations, bindings and history retained.",
+                ),
+            ));
         }
         if matches!(id, "board.history" | "board.active") {
             self.history_tab = id == "board.history";
@@ -324,10 +303,6 @@ impl App {
     fn reply(&mut self, id: &str, text: Option<String>) -> Reply {
         self.choices.english = self.english;
         let result = self.handle(id, text);
-        #[cfg(windows)]
-        if self.operation.is_some() && result.is_ok() {
-            return Reply::Manage;
-        }
         self.render(id, result)
     }
 
@@ -403,17 +378,6 @@ impl Plugin for App {
         Ok(())
     }
     #[cfg(windows)]
-    fn component_result(&mut self, error: Option<String>) -> io::Result<Reply> {
-        let result = self.component_finished(error);
-        if matches!(result, Ok(None)) {
-            return Ok(Reply::Recover);
-        }
-        Ok(self.render(
-            "component.done",
-            result.and_then(|r| r.context("Missing result")),
-        ))
-    }
-    #[cfg(windows)]
     fn release_file(
         &mut self,
         file: std::result::Result<std::path::PathBuf, String>,
@@ -441,6 +405,20 @@ impl Plugin for App {
     }
     fn bound_command(&mut self, _: &str, _: &sdk::Fields, id: u64) -> io::Result<Reply> {
         self.open(Some(id))
+    }
+    #[cfg(windows)]
+    fn component_result(&mut self, error: Option<String>) -> io::Result<Reply> {
+        let pair = self
+            .service_pending
+            .take()
+            .ok_or(io::ErrorKind::InvalidData)?;
+        self.devices = Default::default();
+        self.network = Default::default();
+        let result = match error {
+            Some(e) => Err(anyhow::anyhow!("{e}")),
+            None => self.handle(if pair { "lan.direct" } else { "home" }, None),
+        };
+        Ok(self.render("component.done", result))
     }
     fn panel_action(
         &mut self,
@@ -476,6 +454,17 @@ impl Plugin for App {
             self.maintenance = Some(pending);
             return Ok(request);
         }
+        #[cfg(windows)]
+        if matches!(
+            action,
+            "component.start" | "component.restart" | "component.listen"
+        ) {
+            self.offered.clear();
+            return Ok(match self.service_request(action) {
+                Ok(request) => request,
+                Err(e) => self.render(action, Err(e)),
+            });
+        }
         if let Some(tool) = action.strip_prefix("workspace.import.") {
             self.offered.clear();
             return Ok(match self.begin_import(tool, local::discover()) {
@@ -490,6 +479,11 @@ impl Plugin for App {
 }
 
 fn run() -> Result<()> {
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--clim-component-v2")) {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        return local::run_service();
+    }
     let _ = rustls::crypto::ring::default_provider().install_default();
     if let Some(launch) = sdk::terminal::launch()? {
         let id = std::env::var("CLIM_PROJECT_BINDING")?.parse()?;
