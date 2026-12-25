@@ -259,11 +259,6 @@ impl App {
             )?;
             return self.dashboard(&c, None);
         }
-        if id == "workspace.route" {
-            self.choices
-                .set_mapping(self.project, std::mem::take(&mut self.sync.shared))?;
-            return self.dashboard(&c, None);
-        }
         if matches!(id, "workspace.sync" | "workspace.all") {
             let progress =
                 self.sync
@@ -491,7 +486,7 @@ impl Plugin for App {
         }
         if let Some(tool) = action.strip_prefix("workspace.import.") {
             self.offered.clear();
-            return Ok(match self.begin_import(tool) {
+            return Ok(match self.begin_import(tool, local::discover()) {
                 Ok(request) => request,
                 Err(err) => self.render(action, Err(err)),
             });

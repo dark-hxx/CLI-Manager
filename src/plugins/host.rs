@@ -513,6 +513,13 @@ impl Host {
                     if let Effect::Panel(spec) = &effect {
                         let dashboard = spec.live.as_ref().is_some_and(|v| v.dashboard.is_some());
                         let inline = record.manifest.requests(super::capabilities::INLINE);
+                        if let Some(live) = &spec.live {
+                            ensure!(
+                                (live.bound_projects.is_empty() && live.profile_names.is_empty())
+                                    || record.manifest.requests(super::capabilities::SELECTION),
+                                "Workspace selection not declared"
+                            );
+                        }
                         ensure!(
                             !dashboard || record.manifest.requests(super::capabilities::DASHBOARD),
                             "Dashboard not declared"

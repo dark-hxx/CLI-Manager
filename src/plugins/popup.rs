@@ -2,6 +2,9 @@
 mod dashboard;
 mod live;
 mod panel;
+mod projects;
+#[cfg(windows)]
+mod providers;
 use super::services::Control;
 
 use super::services::Effect;
@@ -56,6 +59,8 @@ pub(crate) struct Popup {
     dashboard: Option<dashboard::Board>,
     previous: Option<Box<Self>>,
     live: live::State,
+    #[cfg(windows)]
+    providers: Option<providers::Picker>,
     pub(super) pending: bool,
     pub(super) progress: Option<String>,
 }
@@ -115,6 +120,8 @@ impl Popup {
             dashboard: None,
             previous: None,
             live: Default::default(),
+            #[cfg(windows)]
+            providers: None,
             pending: false,
             progress: None,
         }
@@ -494,7 +501,11 @@ impl Workspace {
         if (p.live.busy || p.progress.is_some()) && key != "escape" {
             return;
         }
-        if key == "escape" && p.collapse_fields() {
+        #[cfg(windows)]
+        if p.providers.is_some() && key != "escape" {
+            return;
+        }
+        if key == "escape" && !p.is_project_picker() && p.collapse_fields() {
             self.preedit.clear();
             cx.notify();
             return;
@@ -544,6 +555,20 @@ impl Workspace {
             }
             return;
         }
+        if index == 1
+            && let Some(d) = self.plugins.popup.as_ref()
+        {
+            if !d.can_submit_projects() {
+                return;
+            }
+            #[cfg(windows)]
+            if d.providers
+                .as_ref()
+                .is_some_and(|picker| !picker.can_submit())
+            {
+                return;
+            }
+        }
         let Some(mut popup) = self.plugins.popup.take() else {
             return;
         };
@@ -576,7 +601,7 @@ impl Workspace {
                     self.preedit.clear();
                     popup.collapse_fields();
                     if action.confirm || action.paste {
-                        self.pick_panel_action(owner, action, cx);
+                        self.pick_panel_action(owner, action, Some(&popup.live), cx);
                         if let Some(dialog) = &mut self.plugins.popup {
                             dialog.previous = Some(Box::new(popup));
                         } else {
@@ -584,7 +609,7 @@ impl Workspace {
                         }
                     } else {
                         self.plugins.popup = Some(popup);
-                        self.pick_panel_action(owner, action, cx);
+                        self.pick_panel_action(owner, action, None, cx);
                     }
                     return;
                 }
@@ -621,7 +646,7 @@ impl Workspace {
                 self.plugins.popup = popup.previous.take().map(|p| *p);
                 self.start_panel_timer(cx);
             }
-            Pick::Panel(action) => self.pick_panel_action(popup.owner, action, cx),
+            Pick::Panel(action) => self.pick_panel_action(popup.owner, action, None, cx),
             Pick::Submit {
                 id,
                 paste,
@@ -632,7 +657,10 @@ impl Workspace {
                 self.start_panel_timer(cx);
                 // Compare the same projection immediately before dispatch; both
                 // captures happen on the same UI turn, without an await.
-                if scope.is_some_and(|s| !s.matches(&self.prefs, self.project_id(), &id)) {
+                if scope
+                    .as_ref()
+                    .is_some_and(|s| !s.matches(&self.prefs, self.project_id(), &id))
+                {
                     self.show(
                         self.t(
                             "项目目录已变更，请重新确认",
@@ -640,6 +668,23 @@ impl Workspace {
                         ),
                         cx,
                     );
+                    return;
+                }
+                if let Some(scope) = scope {
+                    let exchange =
+                        super::exchange::Exchange::approved_projects(scope.into_projects());
+                    self.invoke_selection(popup.owner, id, exchange, cx);
+                    return;
+                }
+                #[cfg(windows)]
+                if let Some(mut picker) = popup.providers {
+                    let exchange = picker.take_confirmed(&self.prefs).and_then(|ids| {
+                        super::exchange::Exchange::approved_imports(&self.prefs, &id, ids)
+                    });
+                    match exchange {
+                        Ok(data) => self.invoke_selection(popup.owner, id, data, cx),
+                        Err(e) => self.show(e.to_string(), cx),
+                    }
                     return;
                 }
                 if provider != self.import_provider(&id) {

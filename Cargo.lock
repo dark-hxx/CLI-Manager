@@ -725,7 +725,7 @@ dependencies = [
 
 [[package]]
 name = "cli-manager"
-version = "1.5.6"
+version = "1.5.7"
 dependencies = [
  "aes-gcm",
  "alacritty_terminal",

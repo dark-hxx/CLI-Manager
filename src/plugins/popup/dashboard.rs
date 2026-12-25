@@ -251,6 +251,13 @@ impl Workspace {
         size: Size<Pixels>,
         cx: &Context<Self>,
     ) -> Div {
+        if let Some(picker) = self.project_picker(prompt, p, size, cx) {
+            return picker;
+        }
+        #[cfg(windows)]
+        if prompt.providers.is_some() {
+            return self.provider_picker(prompt, p, size, cx);
+        }
         let buttons = row().flex_none().justify_end().gap(px(10.)).children(
             prompt.rows.iter().enumerate().map(|(index, action)| {
                 let cancel = matches!(action.pick, Pick::Cancel);

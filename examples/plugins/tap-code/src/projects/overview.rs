@@ -1,5 +1,4 @@
 use super::*;
-use crate::projects::continuation::{provider_name, remember_source};
 
 pub(super) fn profile_name(info: &Value, tool: &str, id: Option<&str>) -> String {
     let Ok(a) = agent(info, tool) else {
@@ -208,84 +207,81 @@ impl Choices {
         }
     }
 
-    pub(crate) fn providers(
-        &mut self,
-        info: &Value,
-        local: u64,
-        b: &Binding,
-        managed: bool,
-    ) -> View {
-        let mapping = self.mapping.as_ref().filter(|p| p.id == local);
-        let mut lines = Vec::new();
-        let mut v = View::new(self.t("供应商与启动配置", "Providers and profiles"), "");
-        for (slot, tool) in ["codex", "claude"].into_iter().enumerate() {
+    pub(crate) fn providers(&mut self, info: &Value, b: &Binding) -> View {
+        let mut v = View::new(
+            self.t("当前项目配置", "Project settings"),
+            self.t(
+                "仅用于新建和续聊，不修改本地供应商或运行中的会话。",
+                "New sessions and resumes only. Local providers and live sessions are unchanged.",
+            ),
+        );
+        for (slot, (tool, label)) in [("codex", "Codex"), ("claude", "Claude")]
+            .into_iter()
+            .enumerate()
+        {
             let selected = b.profiles.get(tool).map(String::as_str);
-            let source = b.sources.get(tool).copied();
-            let from = mapping.map(|p| provider_name(p, tool)).unwrap_or_else(|| {
-                source
-                    .map(|id| format!("#{id}"))
-                    .unwrap_or_else(|| "—".into())
-            });
-            let mut name = profile_name(info, tool, selected);
-            if let Some(p) = mapping {
-                let id = if tool == "codex" { &p.codex } else { &p.claude };
-                let mismatch = id.as_ref().map(|v| v.id) != source;
-                let mut options = vec![(
-                    "auto".into(),
-                    self.t("跟随 Core 默认", "Core default").into(),
-                )];
-                let mut current = "auto".to_owned();
-                let profiles = agent(info, tool)
-                    .ok()
-                    .and_then(|a| a["profiles"].as_array())
-                    .map_or(&[][..], Vec::as_slice);
-                let pages = profiles.len().div_ceil(PAGE).max(1);
-                let page = self.profile_pages[slot].min(pages - 1);
-                self.profile_pages[slot] = page;
-                self.profile_options[slot].clear();
-                for item in profiles.iter().skip(page * PAGE).take(PAGE) {
-                    let Ok(id) = key(&item["id"]) else { continue };
-                    let value = if id.len() <= 62 {
-                        format!("p.{id}")
-                    } else {
-                        format!("index.{}", self.profile_options[slot].len())
-                    };
-                    self.profile_options[slot].push(id.to_owned());
-                    if Some(id) == selected {
-                        current = value.clone();
-                    }
-                    options.push((
-                        value,
-                        format!("{} · {}", clean(text(&item["name"]), 50), clean(id, 54)),
-                    ));
+            let explicit = b.core_choices.contains(tool);
+            let mut options = vec![(
+                "auto".into(),
+                self.t("跟随 Core 默认", "Core default").into(),
+            )];
+            let mut current = "auto".to_owned();
+            self.profile_options[slot].clear();
+            let Some(profiles) = agent(info, tool)
+                .ok()
+                .and_then(|a| a["profiles"].as_array())
+            else {
+                v.0.body.push_str(&format!(
+                    "\n{label} · {}",
+                    self.t("配置不可用", "Profiles unavailable")
+                ));
+                continue;
+            };
+            let pages = profiles.len().div_ceil(PAGE).max(1);
+            let page = self.profile_pages[slot].min(pages - 1);
+            self.profile_pages[slot] = page;
+            for item in profiles.iter().skip(page * PAGE).take(PAGE) {
+                let Ok(id) = key(&item["id"]) else { continue };
+                let value = if id.len() <= 62 {
+                    format!("p.{id}")
+                } else {
+                    format!("index.{}", self.profile_options[slot].len())
+                };
+                self.profile_options[slot].push(id.to_owned());
+                if Some(id) == selected {
+                    current = value.clone();
                 }
-                if mismatch || (selected.is_some() && current == "auto") {
-                    current = "unset".into();
-                    if mismatch || !profiles.iter().any(|p| p["id"].as_str() == selected) {
-                        name = self.t("未映射", "Not mapped").into();
-                    }
-                    options.push((current.clone(), name.clone()));
-                }
-                v = v.choice(&format!("route.{tool}"), tool, &current, options);
-                v = self.paging(v, &format!("profiles.{tool}"), tool, page, pages);
+                options.push((
+                    value,
+                    format!("{} · {}", clean(text(&item["name"]), 50), clean(id, 54)),
+                ));
             }
-            lines.push(format!("{tool} · {from} → {name}"));
-        }
-        v.0.body = lines.join("\n");
-        v = v.confirm("workspace.route", self.t("映射供应商", "Map providers"));
-        if managed {
-            v = v
-                .confirm(
-                    "workspace.import.codex",
-                    self.t("导入 Codex", "Import Codex"),
-                )
-                .confirm(
-                    "workspace.import.claude",
-                    self.t("导入 Claude", "Import Claude"),
-                );
+            if !explicit || (selected.is_some() && current == "auto") {
+                let name = if selected.is_some()
+                    && !profiles.iter().any(|p| p["id"].as_str() == selected)
+                {
+                    self.t("配置已失效，请重新选择", "Profile removed; select again")
+                        .into()
+                } else if !explicit && (selected.is_some() || b.sources.contains_key(tool)) {
+                    format!(
+                        "{} · {}",
+                        self.t("旧映射", "Legacy mapping"),
+                        profile_name(info, tool, selected)
+                    )
+                } else if !explicit {
+                    self.t("请选择启动配置", "Select a profile").into()
+                } else {
+                    profile_name(info, tool, selected)
+                };
+                current = "unset".into();
+                options.push((current.clone(), name));
+            }
+            v = v.choice(&format!("route.{tool}"), label, &current, options);
+            v = self.paging(v, &format!("profiles.{tool}"), label, page, pages);
         }
         v
     }
+
     pub(crate) fn select_profile(
         &self,
         c: &mut Client,
@@ -293,11 +289,6 @@ impl Choices {
         tool: &str,
         value: &str,
     ) -> Result<()> {
-        let p = self
-            .mapping
-            .as_ref()
-            .filter(|v| v.id == local)
-            .context("请重新映射 / Refresh bindings")?;
         ensure!(matches!(tool, "codex" | "claude"), "Unsupported CLI");
         if value == "unset" {
             return Ok(());
@@ -307,6 +298,16 @@ impl Choices {
             .bindings
             .get_mut(&local)
             .context("请先绑定项目 / Bind project first")?;
+        self.update_profile(&info, b, tool, value)?;
+        c.save()
+    }
+
+    fn update_profile(&self, info: &Value, b: &mut Binding, tool: &str, value: &str) -> Result<()> {
+        ensure!(
+            Some(&b.project) == self.displayed_project.as_ref(),
+            "绑定已变更 / Binding changed"
+        );
+        let profiles = list(&agent(info, tool)?["profiles"])?;
         if value == "auto" {
             b.profiles.remove(tool);
         } else {
@@ -322,15 +323,14 @@ impl Choices {
                 id
             };
             ensure!(
-                list(&agent(&info, tool)?["profiles"])?
-                    .iter()
-                    .any(|v| v["id"] == id),
+                profiles.iter().any(|v| v["id"] == id),
                 "配置已变化 / Profile changed"
             );
             b.profiles.insert(tool.into(), id.into());
         }
-        remember_source(b, tool, Some(p));
-        c.save()
+        b.sources.remove(tool);
+        b.core_choices.insert(tool.to_owned());
+        Ok(())
     }
 }
 
@@ -371,15 +371,13 @@ fn profiles_fit_large_choices_and_long_identifiers() {
         .map(|i| json!({"id":format!("{}_{i}","a".repeat(70)),"name":"Profile"}))
         .collect();
     let info = json!({"agents":[{"id":"codex","profiles":profiles}]});
-    let mut state = Choices {
-        mapping: Some(serde_json::from_value(json!({"id":1})).unwrap()),
-        ..Default::default()
-    };
+    let mut state = Choices::default();
     let mut binding = Binding::default();
+    binding.core_choices.insert("codex".into());
     binding
         .profiles
         .insert("codex".into(), text(&profiles[29]["id"]).into());
-    let v = state.providers(&info, 1, &binding, true);
+    let v = state.providers(&info, &binding);
     assert!(v.0.actions.iter().any(|a| a.id == "profiles.codex.1"));
     let Control::Choice {
         selected, options, ..
@@ -390,9 +388,52 @@ fn profiles_fit_large_choices_and_long_identifiers() {
     assert_eq!(selected, "unset");
     assert!(options.len() <= 24 && options.iter().all(|x| x.value.len() <= 64));
     state.profile_pages[0] = 1;
-    let v = state.providers(&info, 1, &binding, true);
+    let v = state.providers(&info, &binding);
     let Control::Choice { selected, .. } = &v.1.controls[0] else {
         panic!("dropdown expected")
     };
     assert_eq!(selected, "index.7");
+}
+
+#[test]
+fn choices_are_independent_per_tool_and_checked_against_the_visible_project() -> Result<()> {
+    let info = json!({"agents":[
+        {"id":"codex","profiles":[{"id":"new","name":"QA"}]},
+        {"id":"claude","profiles":[]}
+    ]});
+    let mut b: Binding = serde_json::from_value(json!({
+        "project":"app","name":"app","profiles":{"codex":"old"},"sources":{"codex":72,"claude":73}
+    }))?;
+    let mut state = Choices {
+        displayed_project: Some("app".into()),
+        ..Default::default()
+    };
+    let v = state.providers(&info, &b);
+    assert_eq!(v.1.controls.len(), 2);
+    assert!(v.0.actions.is_empty());
+    let ids = Some([Some(42), Some(43)]);
+    assert!(continuation::check_route(&b, "codex", ids).is_err());
+    assert!(
+        state
+            .update_profile(&info, &mut b, "codex", "p.hidden")
+            .is_err()
+    );
+    assert_eq!(b.profiles["codex"], "old");
+    state.update_profile(&info, &mut b, "codex", "p.new")?;
+    assert_eq!(b.profiles["codex"], "new");
+    assert!(!b.sources.contains_key("codex"));
+    let mut b: Binding = serde_json::from_value(serde_json::to_value(&b)?)?;
+    continuation::check_route(&b, "codex", ids)?;
+    assert!(continuation::check_route(&b, "claude", ids).is_err());
+    state.update_profile(&info, &mut b, "codex", "auto")?;
+    continuation::check_route(&b, "codex", ids)?;
+    assert!(!b.profiles.contains_key("codex"));
+    b.project = "other".into();
+    assert!(
+        state
+            .update_profile(&info, &mut b, "codex", "p.new")
+            .is_err()
+    );
+    assert!(!b.profiles.contains_key("codex"));
+    Ok(())
 }

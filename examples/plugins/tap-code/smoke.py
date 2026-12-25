@@ -215,7 +215,7 @@ class Bridge:
             sections = board["sections"]
             items = [item for section in sections for item in section["items"]]
             expected = [a["id"] for a in result["actions"] + result["live"]["controls"]]
-            check(not set(items).intersection({"status","impact","project","projects","sync.apply","sessions","history"}), "legacy navigation")
+            check(not set(items).intersection({"status","impact","project","projects","sync.apply","sessions","history","workspace.route"}), "legacy navigation")
             check(len(items) <= 56, "dashboard capacity")
             check(len(items) == len(set(items)) and sorted(items) == sorted(expected), "complete dashboard")
             check(sum(bool(s.get("qr")) for s in sections) == bool(result.get("qr")), "one QR slot")
@@ -357,7 +357,6 @@ def exercise_resume(core, rpc, root, path):
         "".join(json.dumps(dict(timestamp=date, type=k, payload=v)) + "\n" for k, v in entries))
     profile = core.api("agents/codex/profiles", dict(name="QA", env=[dict(name="FD_TEST_PROFILE", value="example")]))
     rpc.panel("home")
-    rpc.panel("workspace.route", exchange=[dict(id=1, codex=dict(id=72, name="Provider A"))])
     rpc.panel("route.codex", text="p." + profile["id"])
     for _ in range(2):
         board = rpc.panel("home")
@@ -381,9 +380,10 @@ def exercise(core, plugin, job, cwd, env, relay):
         return Bridge(job, plugin, cwd, env, command)
 
     rpc = open_bridge()
-    rpc.rpc("initialize", apiVersion=1, id="fardock.tap-code", version="0.4.1")
+    manifest = json.loads(Path(__file__).with_name("plugin.json").read_text(encoding="utf8"))
+    rpc.rpc("initialize", apiVersion=1, id="fardock.tap-code", version=manifest["version"])
     def language(locale):
-        rpc.rpc("hostContext", apiVersion=1, hostVersion="1.5.6", platform="windows",
+        rpc.rpc("hostContext", apiVersion=1, hostVersion="1.5.7", platform="windows",
                 available=[], unavailable=[], granted=[],
                 presentation=dict(locale=locale, light=False, iconStyle="modern", fontFamily="default",
                                   fontSize=13, buttonHeight=28, buttonRadius=8, buttonGap=6, colors={}))
@@ -412,13 +412,13 @@ def exercise(core, plugin, job, cwd, env, relay):
     check(protected and core.token.encode() not in protected, "protected token")
     selected = rpc.panel("bind.project",text="p.0")
     check(any(a["id"]=="bind.apply" and a["confirm"] for a in selected["actions"]), "explicit binding")
-    rpc.panel("bind.apply")
+    profiles = rpc.panel("bind.apply")
+    check(profiles["live"]["boundProjects"] == [1], "binding visible to host picker")
     for agent in ("codex", "claude"):
-        rpc.panel("home")
-        profiles = rpc.panel("workspace.route", exchange=[dict(id=1)])
         check(any(a["id"]=="route."+agent for a in profiles["live"]["controls"]), "profile dropdown")
         check(not any(a["id"].startswith("workspace.import.") for a in profiles["actions"]), "no import into relay")
-        rpc.panel("route."+agent, text="auto")
+        profiles = rpc.panel("route."+agent, text="auto")
+        check(any(a["id"]=="route."+agent and a["selected"]=="auto" for a in profiles["live"]["controls"]), "explicit default applied")
     rpc.panel("home")
     history = rpc.panel("board.history")
     check(any("历史" in section["title"] for section in history["live"]["dashboard"]["sections"]), "inline project history")
@@ -510,14 +510,10 @@ def exercise(core, plugin, job, cwd, env, relay):
             result = rpc.panel("sync.progress")
         check(f"绑定 3 · 新增目录 {added} · 跳过 1" in result["body"], "sync summary")
         check(len(core.api("projects")) == 2, "idempotent project sync")
-        rpc.panel("home")
-    mapping = rpc.panel("workspace.route", exchange=[dict(id=1, codex=dict(id=72, name="Provider A"))])
-    check("Provider A" in str(mapping) and "Provider B" not in str(mapping), "project-scoped mapping")
-    rpc.panel("route.codex", text="auto")
-    rpc.panel("home")
-    mapping = rpc.panel("workspace.route", exchange=[dict(id=1, codex=dict(id=73, name="Provider B"))])
-    check("未映射" in str(mapping), "do not reuse stale provider mapping")
-    print("Project sync, same-directory isolation and provider change OK")
+        check(result["live"]["boundProjects"] == [1, 3, 4], "only successfully synced bindings")
+    profiles = rpc.panel("home")
+    check(any(a["id"]=="route.codex" and a["selected"]=="auto" for a in profiles["live"]["controls"]), "existing project choice preserved")
+    print("Selective project sync, same-directory isolation and independent Core choice OK")
     exercise_resume(core, rpc, cwd.parent, path)
     rpc.panel("home")
     rpc.panel("logout")

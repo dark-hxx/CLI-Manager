@@ -127,7 +127,6 @@ pub fn start(client: &Client, binding: u64, launch: Launch) -> Result<()> {
 #[derive(Default)]
 pub struct Choices {
     pub(super) english: bool,
-    pub(super) mapping: Option<clim_plugin_sdk::ProjectRef>,
     project_page: usize,
     projects: Vec<overview::Project>,
     pending: Option<overview::Project>,

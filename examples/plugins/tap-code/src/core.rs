@@ -3,7 +3,7 @@ use reqwest::{Method, blocking::Client as Http};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{Read, Write},
     time::Duration,
@@ -48,6 +48,10 @@ pub struct Binding {
     pub profiles: BTreeMap<String, String>,
     #[serde(default)]
     pub sources: BTreeMap<String, u64>,
+    // Explicit Core choices are independent of local provider changes.
+    // Absent on old bindings: retain the source check until the user chooses.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub core_choices: BTreeSet<String>,
 }
 
 fn http() -> Option<Http> {

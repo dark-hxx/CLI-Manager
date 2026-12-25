@@ -106,11 +106,12 @@ python -B plugin-sdk/plugin.py pack demo-console --output local-test
 
 下列保留 ID 只能由当前面板的 `confirm:true` 非粘贴按钮触发。宿主显示授权范围，按项目和面板一次性消费，不接受定时轮询或输入控件冒充按钮。
 
-- `workspace.projects.v1` 依赖面板和 `workspace.binding.v1`。SDK 在 `panel_action` 前调用 `exchange(Vec<ProjectRef>)`。`workspace.sync` / `workspace.all` 只交付当前 / 全部非 SSH 项目的 id、name、path（60 KiB 内）；`workspace.route` 交付当前项目 id 和 Codex、Claude 供应商 id、name；`workspace.resume` 只交付编号。独立终端确认时环境 `CLIM_PROVIDER_IDS` 是按上述工具顺序排列的可空编号 JSON 数组。无密钥、启动脚本或其他环境。仅项目绑定能力不含此扩展。
+- `workspace.projects.v1` 依赖面板和 `workspace.binding.v1`。SDK 在 `panel_action` 前调用 `exchange(Vec<ProjectRef>)`。`workspace.sync` / `workspace.all` 只交付当前 / 用户确认范围内非 SSH 项目的 id、name、path（60 KiB 内）；`workspace.route` 交付当前项目 id 和 Codex、Claude 供应商 id、name；`workspace.resume` 只交付编号。独立终端确认时环境 `CLIM_PROVIDER_IDS` 是按上述工具顺序排列的可空编号 JSON 数组。无密钥、启动脚本或其他环境。仅项目绑定能力不含此扩展。
+- 从 1.5.7 起，`workspace.selection.v1`、`workspace.projects.v1` 和 `ui.panel.inline.v1` 同列为必需能力时，`workspace.all` 仅交付用户在宿主勾选的子集。`live.boundProjects` 为已绑定的项目 ID（最多 8192 个），仅作显示提示，不预选也不授权；`live.profileNames` 按 codex / claude 给出 Core 已有的配置名，不传密钥。旧插件未声明时，`workspace.all` 仍要求确认全部范围。
 - `runtime.component.v1` 不是任意命令执行器。限宿主 Windows 白名单（启停仅限默认受管 Tap Code pre-0.0.4）。`component.start/stop/restart/listen`（各使用完整前缀）确认后插件先预检，以 `Reply::Manage` 请求当前操作，宿主复核固定目录、版本和文件散列。主程序后台执行后以 `componentResult`（`{error: null|string}`）回调。重启失败且插件已安全还原配置时最多响应一次 `Reply::Recover` 申请启动原服务，最终必须回面板或消息。不得在锁内等待外部服务。不能以脚本返回值替代就绪验证。
 
 - 1.5.5 增加 `component.check`（经 `componentStatus` 返回 status）、`component.install/update/uninstall`（经 `componentResult` 返回 error）；只用官方固定下载地址与宿主内置散列。升级从停服的 pre-0.0.3 到 pre-0.0.4。卸载不执行 Purge。
-- `provider.import.v1` 依赖项目交换，限 Windows 的 fardock.tap-code。逐次确认 `workspace.import.codex` 或 `workspace.import.claude` 后，插件用 `Reply::ImportProfile` 提供 Core 连接凭据。宿主验证同一回环连接的进程、账户、安装、散列及后端身份，直接新建 Profile。`profileResult` 仅返回 profile / provider 编号或 error。供应商密钥不在 RPC 中，Core 会留存副本。
+- `provider.import.v1` 依赖项目交换，限 Windows 的 fardock.tap-code。逐次确认 `workspace.import.codex` 或 `workspace.import.claude` 后，插件用 `Reply::ImportProfile` 提供 Core 连接凭据。宿主验证同一回环连接的进程、账户、安装、散列及后端身份，直接新建 Profile。`profileResult` 在选择模式返回 profiles（新建的 Core ID 列表）及可选 error；首项失败即停止，保留已成功项，不能自动重试。仅旧版使用 profile / provider 回执。供应商密钥不在 RPC 中，Core 会留存副本。
 
 ### 动态面板
 

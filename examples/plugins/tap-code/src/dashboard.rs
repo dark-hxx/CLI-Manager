@@ -268,11 +268,25 @@ Use the official tool for this version.",
             }
         }
         if c.base.starts_with("http://127.0.0.1:") {
-            project = project.confirm("workspace.all", self.t("批量同步", "Sync all"));
+            let bound_ids: Vec<_> = c.bindings.keys().copied().collect();
+            // Keep room for the rest of the dashboard within the IPC frame.
+            if bound_ids.len() <= 8192 && serde_json::to_vec(&bound_ids)?.len() <= 24 * 1024 {
+                board.1.bound_projects = bound_ids;
+                project = project.confirm("workspace.all", self.t("批量同步", "Select projects"));
+            } else {
+                project.0.body.push_str(self.t(
+                    "\n绑定过多，请单独同步。",
+                    "\nToo many bindings; sync individually.",
+                ));
+            }
         }
         board.append(Left, project);
-        if let Some((id, b)) = bound {
-            board.append(Left, self.choices.providers(&info, id, b, core.is_some()));
+        if core.is_some() {
+            let imports = self.import_card(&info, &mut board.1);
+            board.append(Left, imports);
+        }
+        if let Some((_, b)) = bound {
+            board.append(Left, self.choices.providers(&info, b));
             let recent = self
                 .choices
                 .recent(c, b, &info, self.history_tab, sessions.as_ref())

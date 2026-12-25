@@ -10,6 +10,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Default)]
 pub(super) struct State {
+    pub(super) bound_projects: Vec<u64>,
+    pub(super) profile_names: std::collections::BTreeMap<String, Vec<String>>,
     pub(super) busy: bool,
     pub(super) has_fields: bool,
     pub(super) editor: Option<(usize, Line)>,
@@ -34,6 +36,8 @@ impl State {
 
 impl Popup {
     pub(super) fn add_controls(&mut self, live: Live) {
+        self.live.bound_projects = live.bound_projects;
+        self.live.profile_names = live.profile_names;
         self.live.busy = live.busy;
         self.live.poll = live.poll;
         self.live.expires = live.expires_at;
@@ -192,7 +196,7 @@ impl Workspace {
                     popup.collapse_fields();
                     self.plugins.popup = Some(popup);
                 }
-                self.pick_panel_action(owner, action, cx);
+                self.pick_panel_action(owner, action, None, cx);
                 return;
             }
             Control::Choice { .. } => popup.toggle_choice(index),
@@ -253,12 +257,18 @@ impl Workspace {
     }
 
     pub(crate) fn insert_live_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        let project_space = text == " "
+            && self
+                .plugins
+                .popup
+                .as_ref()
+                .is_some_and(Popup::is_project_picker);
         if let Some((_, line)) = self
             .plugins
             .popup
             .as_mut()
             .and_then(|p| p.live.editor.as_mut())
-            && crate::plugins::contributions::label(text, 4096)
+            && (project_space || crate::plugins::contributions::label(text, 4096))
         {
             line.insert(text, 1024);
             cx.notify();

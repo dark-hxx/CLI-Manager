@@ -1,28 +1,5 @@
 use super::*;
-use clim_plugin_sdk::{ProjectRef, ProviderRef, terminal::Size};
-
-fn provider<'a>(p: &'a ProjectRef, tool: &str) -> Option<&'a ProviderRef> {
-    match tool {
-        "codex" => p.codex.as_ref(),
-        "claude" => p.claude.as_ref(),
-        _ => None,
-    }
-}
-
-pub(super) fn provider_name(p: &ProjectRef, tool: &str) -> String {
-    provider(p, tool).map_or_else(
-        || "—".into(),
-        |r| format!("{} #{}", clean(&r.name, 60), r.id),
-    )
-}
-
-pub(super) fn remember_source(b: &mut Binding, tool: &str, p: Option<&ProjectRef>) {
-    if let Some(r) = p.and_then(|p| provider(p, tool)) {
-        b.sources.insert(tool.to_owned(), r.id);
-    } else {
-        b.sources.remove(tool);
-    }
-}
+use clim_plugin_sdk::{ProjectRef, terminal::Size};
 
 pub(super) fn check_route(b: &Binding, tool: &str, ids: Option<[Option<u64>; 2]>) -> Result<()> {
     let index = match tool {
@@ -30,10 +7,13 @@ pub(super) fn check_route(b: &Binding, tool: &str, ids: Option<[Option<u64>; 2]>
         "claude" => 1,
         _ => return Ok(()),
     };
+    if b.core_choices.contains(tool) {
+        return Ok(());
+    }
     let expected = b.sources.get(tool).copied();
     ensure!(
         ids.and_then(|r| r[index]) == expected,
-        "当前供应商未映射或已变化。请在首页「映射供应商」选择 Core Profile 或明确使用默认。/ Map this provider before launch."
+        "本地供应商已变化或未绑定。请在「当前项目配置」选择内核配置或跟随 Core 默认。/ Select a Core profile or Core default under Project settings."
     );
     Ok(())
 }
@@ -74,20 +54,6 @@ fn resume_body(info: &Value, b: &Binding, h: &Value, rows: &[Value]) -> Result<V
 }
 
 impl Choices {
-    pub(crate) fn set_mapping(
-        &mut self,
-        id: Option<u64>,
-        mut items: Vec<ProjectRef>,
-    ) -> Result<()> {
-        ensure!(
-            items.len() == 1 && Some(items[0].id) == id,
-            "项目已变化 / Project changed"
-        );
-        self.mapping = items.pop();
-        self.profile_pages = [0; 2];
-        Ok(())
-    }
-
     pub(crate) fn resume(&mut self, c: &mut Client, p: &ProjectRef) -> Result<View> {
         let h = self
             .history

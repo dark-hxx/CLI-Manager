@@ -2,7 +2,7 @@
 use super::{Item, Pick, Popup, Row, Status, Workspace};
 use crate::{
     plugins::{
-        capabilities::INLINE,
+        capabilities::{INLINE, SELECTION},
         contributions::label,
         exchange::SyncScope,
         services::{PanelAction, PanelSpec},
@@ -197,15 +197,11 @@ impl Workspace {
         &mut self,
         owner: (String, String, Status),
         action: PanelAction,
+        live: Option<&super::live::State>,
         cx: &mut Context<Self>,
     ) {
         let import = action.id.starts_with("workspace.import.");
-        let provider = self.import_provider(&action.id);
-        if import && (provider.is_none() || action.paste || !action.confirm) {
-            self.show(
-                self.t("没有可导入的项目供应商", "No eligible project provider"),
-                cx,
-            );
+        if import && (action.paste || !action.confirm) {
             return;
         }
         if !action.paste && !action.confirm {
@@ -217,17 +213,79 @@ impl Workspace {
         }) else {
             return;
         };
+        let selection = item.manifest.requests(SELECTION);
+        #[cfg(windows)]
+        if selection && import {
+            use crate::model::Tool;
+            let (tool, key) = match action.id.as_str() {
+                "workspace.import.codex" => (Tool::Codex, "codex"),
+                "workspace.import.claude" => (Tool::Claude, "claude"),
+                _ => return,
+            };
+            let Some(names) = live.and_then(|v| v.profile_names.get(key)).filter(|_| {
+                owner.0 == "fardock.tap-code"
+                    && item.manifest.requests(crate::plugins::capabilities::IMPORT)
+            }) else {
+                self.show(
+                    self.t(
+                        "无法核对内核配置，请刷新",
+                        "Cannot verify Core profiles. Refresh.",
+                    ),
+                    cx,
+                );
+                return;
+            };
+            let mut dialog = Popup::confirm(
+                item,
+                self.project_id(),
+                self.t("选择供应商", "Select providers"),
+                String::new(),
+                self.t("确认导入", "Import"),
+                PLAY,
+                Pick::Submit {
+                    id: action.id,
+                    paste: false,
+                    provider: None,
+                    scope: None,
+                },
+            );
+            dialog.providers = Some(super::providers::Picker::new(
+                &self.prefs,
+                tool,
+                names,
+                self.lang(),
+            ));
+            self.plugins.popup = Some(dialog);
+            return;
+        }
+        let provider = self.import_provider(&action.id);
+        if import && (selection || provider.is_none()) {
+            self.show(
+                self.t("没有可导入的项目供应商", "No eligible project provider"),
+                cx,
+            );
+            return;
+        }
         let scope = if item.manifest.requests(INLINE)
-            && item
-                .manifest
-                .requests(crate::plugins::capabilities::MANAGED)
+            && (selection
+                || item
+                    .manifest
+                    .requests(crate::plugins::capabilities::MANAGED))
             && matches!(action.id.as_str(), "workspace.sync" | "workspace.all")
         {
             if action.paste || !action.confirm {
                 return;
             }
             match SyncScope::capture(&self.prefs, self.project_id(), &action.id) {
-                Ok(scope) => Some(scope),
+                Ok(mut scope) => {
+                    if selection && action.id == "workspace.all" {
+                        let Some(hints) = live else {
+                            return;
+                        };
+                        scope.prepare_picker(&hints.bound_projects);
+                    }
+                    Some(scope)
+                }
                 Err(error) => {
                     self.show(error.to_string(), cx);
                     return;
@@ -270,7 +328,7 @@ impl Workspace {
         } else {
             format!("{}\n{}\n{}", owner.0, notice, action.label)
         };
-        self.plugins.popup = Some(Popup::confirm(
+        let mut dialog = Popup::confirm(
             item,
             self.project_id(),
             title,
@@ -283,7 +341,9 @@ impl Workspace {
                 provider,
                 scope,
             },
-        ));
+        );
+        dialog.init_project_search(cx);
+        self.plugins.popup = Some(dialog);
     }
 
     pub(super) fn submit_panel_action(

@@ -134,6 +134,11 @@ pub enum Side {
 #[derive(Default, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Live {
+    /// workspace.selection.v1: display hints for native pickers, not grants.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub bound_projects: Vec<u64>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub profile_names: std::collections::BTreeMap<String, Vec<String>>,
     /// ui.panel.inline.v1: keep the dashboard visible, granting only the status poll.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub busy: bool,
@@ -282,6 +287,9 @@ struct ComponentResult {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ProfileResult {
+    /// Newly created Core IDs only; the host never forwards the local selection.
+    #[serde(default)]
+    pub profiles: Vec<String>,
     pub profile: Option<String>,
     pub provider: Option<u64>,
     pub error: Option<String>,
@@ -827,6 +835,8 @@ fn live_wire_extends_legacy_panel_without_altering_it() {
         actions: vec![],
     };
     let live = Live {
+        bound_projects: vec![],
+        profile_names: Default::default(),
         busy: false,
         dashboard: None,
         poll: Some("tick".into()),

@@ -135,7 +135,9 @@ impl Workspace {
         if installed && !self.market.management && self.market.rollback.is_none() {
             return view;
         }
-        view = view.child(self.market_metadata(m, installed, p, cx));
+        if self.market.tab != Tab::Installed || !installed {
+            view = view.child(self.market_metadata(m, installed, p, cx));
+        }
         if let Some(info) = self.plugin_notices(m, p) {
             view = view.child(card(p).p(px(14.)).child(info));
         }

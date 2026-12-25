@@ -19,6 +19,14 @@ const UNSUPPORTED: &str =
     "Core 不支持此配置，请使用手动映射 / Unsupported profile; map it manually";
 const UNKNOWN: &str =
     "无法确认新建结果，请先核对 Core 配置，勿重复创建 / Verify Core profiles before retrying";
+pub(super) const PROFILE_LIMIT: usize = 12;
+
+pub(super) fn profile_name(name: &str) -> String {
+    format!("FarDock · {}", name.trim())
+        .chars()
+        .take(30)
+        .collect()
+}
 
 pub(super) struct Import {
     tool: Tool,
@@ -58,14 +66,25 @@ impl Import {
             .filter(|p| p.ssh.is_none())
             .context(INVALID)?;
         let p = prefs.provider(project, tool).context(INVALID)?;
+        Self::capture_selected(prefs, tool, p.id)
+    }
+
+    pub(super) fn capture_selected(prefs: &Settings, tool: Tool, id: u64) -> Result<Self> {
+        ensure!(
+            matches!(tool, Tool::Claude | Tool::Codex) && prefs.provider_enabled(id),
+            INVALID
+        );
+        let p = prefs
+            .providers
+            .iter()
+            .find(|p| p.id == id && p.tool == tool)
+            .context(INVALID)?;
+        ensure!(super::contributions::label(&p.name, 256), INVALID);
         ensure!(p.ready(prefs.common(tool)) && p.target.is_empty(), INVALID);
         let mut managed = p.managed.clone().context(INVALID)?;
         managed.keys.retain(|k| k.active && k.enabled);
         ensure!(managed.keys.len() == 1, INVALID);
-        let name = format!("FarDock · {}", p.name.trim())
-            .chars()
-            .take(30)
-            .collect();
+        let name = profile_name(&p.name);
         let preview = p.preview(prefs).map_err(|_| anyhow::anyhow!(INVALID))?;
         Ok(Self {
             tool,
@@ -74,6 +93,15 @@ impl Import {
             managed,
             preview,
         })
+    }
+
+    // Recheck the exact local configuration and sealed key at consent time.
+    // No decrypted secret or provider settings are retained by the picker.
+    pub(super) fn stamp(&self) -> Result<[u8; 32]> {
+        use sha2::{Digest, Sha256};
+        let cfg = self.config()?;
+        self.profile(&cfg)?;
+        Ok(Sha256::digest(serde_json::to_vec(&(&self.managed, &self.preview))?).into())
     }
 
     pub(super) fn provider_id(&self) -> u64 {
@@ -114,7 +142,7 @@ impl Import {
             .context(UNSUPPORTED)?;
         let profiles = agent_info["profiles"].as_array().context(UNSUPPORTED)?;
         ensure!(
-            profiles.len() < 12,
+            profiles.len() < PROFILE_LIMIT,
             "Core 配置已满 / Core profile limit reached"
         );
         ensure!(
@@ -142,12 +170,15 @@ impl Import {
         Ok(id.to_owned())
     }
 
-    fn body(&self) -> Result<Zeroizing<Vec<u8>>> {
-        let cfg: Value = if self.tool == Tool::Codex {
-            toml::from_str(&self.preview).map_err(|_| anyhow::anyhow!(INVALID))?
+    fn config(&self) -> Result<Value> {
+        if self.tool == Tool::Codex {
+            toml::from_str(&self.preview).map_err(|_| anyhow::anyhow!(INVALID))
         } else {
-            serde_json::from_str(&self.preview).map_err(|_| anyhow::anyhow!(INVALID))?
-        };
+            serde_json::from_str(&self.preview).map_err(|_| anyhow::anyhow!(INVALID))
+        }
+    }
+
+    fn profile<'a>(&'a self, cfg: &'a Value) -> Result<(Profile<'a>, &'a str)> {
         let model = cfg["model"].as_str().context(INVALID)?;
         ensure!(
             (1..=100).contains(&model.len())
@@ -164,10 +195,16 @@ impl Import {
             env: vec![],
         };
         let key_name = match self.tool {
-            Tool::Codex => profile.codex(&cfg)?,
-            Tool::Claude => profile.claude(&cfg, self.managed.claude_token)?,
+            Tool::Codex => profile.codex(cfg)?,
+            Tool::Claude => profile.claude(cfg, self.managed.claude_token)?,
             _ => bail!(INVALID),
         };
+        Ok((profile, key_name))
+    }
+
+    fn body(&self) -> Result<Zeroizing<Vec<u8>>> {
+        let cfg = self.config()?;
+        let (mut profile, key_name) = self.profile(&cfg)?;
         // Decrypt only after the caller has proved the peer and checked availability.
         let key = self
             .managed

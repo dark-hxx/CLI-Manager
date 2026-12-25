@@ -52,6 +52,7 @@ enum Job {
         version: String,
         action: String,
         text: Option<String>,
+        approved: Option<Box<super::exchange::Exchange>>,
     },
 }
 
@@ -240,6 +241,26 @@ impl Workspace {
                 version,
                 action,
                 text,
+                approved: None,
+            },
+            cx,
+        );
+    }
+
+    pub(super) fn invoke_selection(
+        &mut self,
+        (plugin, version, _): (String, String, Status),
+        action: String,
+        approved: super::exchange::Exchange,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_plugin_job(
+            Job::PanelAction {
+                plugin,
+                version,
+                action,
+                text: None,
+                approved: Some(Box::new(approved)),
             },
             cx,
         );
@@ -254,7 +275,7 @@ impl Workspace {
         self.run_plugin_job(Job::Apply(action), cx);
     }
 
-    fn run_plugin_job(&mut self, job: Job, cx: &mut Context<Self>) {
+    fn run_plugin_job(&mut self, mut job: Job, cx: &mut Context<Self>) {
         if self.plugins.busy
             || self.restoring
             || self.plugins.preview.is_some() != matches!(job, Job::Apply(Action::Install))
@@ -296,11 +317,14 @@ impl Workspace {
         let invoking = owner.is_some();
         let surface_epoch = self.plugins.surface_epoch;
         let project = self.project_id();
-        let mut exchange = match &job {
-            Job::PanelAction { action, .. }
-                if super::exchange::notice(action, self.lang()).is_some() =>
-            {
-                super::exchange::Exchange::capture(&self.prefs, project, Some(action))
+        let mut exchange = match &mut job {
+            Job::PanelAction {
+                action, approved, ..
+            } if super::exchange::notice(action, self.lang()).is_some() => {
+                approved.take().map_or_else(
+                    || super::exchange::Exchange::capture(&self.prefs, project, Some(action)),
+                    |data| *data,
+                )
             }
             Job::Invoke(_) => super::exchange::Exchange::capture(&self.prefs, project, None),
             _ => Default::default(),
@@ -430,6 +454,7 @@ impl Workspace {
                     version,
                     action,
                     text,
+                    ..
                 } => service
                     .dispatch(
                         super::host::Invocation::Panel {

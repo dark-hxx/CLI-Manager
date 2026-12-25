@@ -1,6 +1,6 @@
 //! The host supplies the consent text, never the plugin. A poll or control
 //! with the same id cannot exercise a button grant.
-use super::capabilities::{MANAGED, PROJECTS};
+use super::capabilities::{MANAGED, PROJECTS, SELECTION};
 use crate::model::{Language, Settings, Tool};
 #[cfg(windows)]
 use anyhow::Context;
@@ -9,8 +9,20 @@ use serde_json::{Value, json};
 
 const MAX_EXCHANGE_BYTES: usize = 60 * 1024;
 
-/// The exact, non-secret rows approved by the user. Never take paths from plugin text.
-pub(super) struct SyncScope(Vec<Value>);
+/// Keep the captured rows local until approval. A plugin may report binding
+/// status for a project ID but cannot supply paths or preselect anything.
+pub(super) struct SyncScope {
+    pub rows: std::sync::Arc<[Value]>,
+    pub choices: Option<Vec<ProjectChoice>>,
+}
+
+pub(super) struct ProjectChoice {
+    pub bound: bool,
+    pub available: Option<bool>,
+    pub selected: bool,
+    pub search: String,
+    bytes: usize,
+}
 
 impl SyncScope {
     pub(super) fn capture(prefs: &Settings, project: Option<u64>, action: &str) -> Result<Self> {
@@ -21,10 +33,6 @@ impl SyncScope {
         let rows = Exchange::capture(prefs, project, Some(action))
             .projects
             .ok_or_else(|| anyhow::anyhow!("没有可同步的本地项目 / No eligible local projects"))?;
-        ensure!(
-            serde_json::to_vec(&rows)?.len() <= MAX_EXCHANGE_BYTES,
-            "项目过多，请单独同步 / Too many projects; sync individually"
-        );
         let Value::Array(rows) = rows else {
             anyhow::bail!("Invalid project list")
         };
@@ -33,14 +41,86 @@ impl SyncScope {
                 row["path"]
                     .as_str()
                     .is_some_and(|path| super::contributions::label(path, MAX_EXCHANGE_BYTES))
+                    && serde_json::to_vec(row)
+                        .is_ok_and(|bytes| bytes.len() + 2 <= MAX_EXCHANGE_BYTES)
             }),
             "目录无法安全显示，请检查项目路径 / Check project paths"
         );
-        Ok(Self(rows))
+        Ok(Self {
+            rows: rows.into(),
+            choices: None,
+        })
+    }
+
+    pub(super) fn prepare_picker(&mut self, bound: &[u64]) {
+        let bound = bound
+            .iter()
+            .copied()
+            .collect::<std::collections::HashSet<_>>();
+        self.choices = Some(
+            self.rows
+                .iter()
+                .map(|row| {
+                    let name = row["name"].as_str().unwrap_or_default();
+                    let path = row["path"].as_str().unwrap_or_default();
+                    ProjectChoice {
+                        bound: row["id"].as_u64().is_some_and(|id| bound.contains(&id)),
+                        available: None,
+                        selected: false,
+                        search: format!("{name}\n{path}").to_lowercase(),
+                        bytes: serde_json::to_vec(row).map_or(MAX_EXCHANGE_BYTES, |v| v.len()),
+                    }
+                })
+                .collect(),
+        );
+    }
+
+    pub(super) fn valid_selection(&self) -> bool {
+        let Some(choices) = &self.choices else {
+            return true;
+        };
+        // Brackets + comma-separated objects. The protocol limit applies to
+        // what the user shares, not to all projects in a large workspace.
+        let mut bytes = 1;
+        for c in choices.iter().filter(|c| c.selected) {
+            bytes += c.bytes + 1;
+            if c.available != Some(true) || bytes > MAX_EXCHANGE_BYTES {
+                return false;
+            }
+        }
+        bytes > 1
+    }
+
+    pub(super) fn into_projects(self) -> Value {
+        Value::Array(
+            self.rows
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| {
+                    self.choices.as_ref().is_none_or(|choices| {
+                        choices
+                            .get(*i)
+                            .is_some_and(|c| c.selected && c.available == Some(true))
+                    })
+                })
+                .map(|(_, row)| row.clone())
+                .collect(),
+        )
     }
 
     pub(super) fn describe(&self, plugin: &str, lang: Language) -> String {
-        let rows = &self.0;
+        if self.choices.is_some() {
+            return if lang == Language::Chinese {
+                format!(
+                    "仅向 {plugin} 分享勾选项目的编号、名称和目录，并在本机 Core 登记和绑定。已授权设备可访问这些目录和历史；跳过已有冲突。"
+                )
+            } else {
+                format!(
+                    "Share only selected IDs, names and paths with {plugin} and bind them on this Core. Authorized devices can access these folders and history. Conflicts are skipped."
+                )
+            };
+        }
+        let rows = &self.rows;
         let paths = rows
             .iter()
             .filter_map(|row| row["path"].as_str())
@@ -59,11 +139,12 @@ impl SyncScope {
     }
 
     pub(super) fn matches(&self, prefs: &Settings, project: Option<u64>, action: &str) -> bool {
-        Exchange::capture(prefs, project, Some(action))
-            .projects
-            .as_ref()
-            .and_then(Value::as_array)
-            == Some(&self.0)
+        self.valid_selection()
+            && Exchange::capture(prefs, project, Some(action))
+                .projects
+                .as_ref()
+                .and_then(Value::as_array)
+                .is_some_and(|rows| rows.as_slice() == self.rows.as_ref())
     }
 }
 
@@ -115,10 +196,44 @@ pub(super) struct Exchange {
     pub proxy: crate::connections::MarketProxy,
     #[cfg(windows)]
     pub import: Option<Result<super::profile_import::Import>>,
+    #[cfg(windows)]
+    imports: Vec<super::profile_import::Import>,
+    selected_projects: bool,
     pub projects: Option<Value>,
     pub routes: Option<[Option<u64>; 2]>,
 }
 impl Exchange {
+    pub(super) fn approved_projects(rows: Value) -> Self {
+        Self {
+            projects: Some(rows),
+            selected_projects: true,
+            ..Self::default()
+        }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn approved_imports(prefs: &Settings, action: &str, ids: Vec<u64>) -> Result<Self> {
+        use super::profile_import::{Import, PROFILE_LIMIT};
+        let tool = match action {
+            "workspace.import.codex" => Tool::Codex,
+            "workspace.import.claude" => Tool::Claude,
+            _ => anyhow::bail!("Invalid import action"),
+        };
+        ensure!(
+            (1..=PROFILE_LIMIT).contains(&ids.len())
+                && ids.iter().collect::<std::collections::HashSet<_>>().len() == ids.len(),
+            "Invalid provider selection"
+        );
+        let imports = ids
+            .into_iter()
+            .map(|id| Import::capture_selected(prefs, tool, id))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Self {
+            imports,
+            ..Self::default()
+        })
+    }
+
     pub fn capture(prefs: &Settings, project: Option<u64>, action: Option<&str>) -> Self {
         let mut result = Self {
             #[cfg(windows)]
@@ -192,6 +307,11 @@ pub(super) fn authorize(
             cfg!(windows) && m.id == "fardock.tap-code" && m.requests(super::capabilities::IMPORT),
             "未批准配置导入 / Profile import not approved"
         );
+        #[cfg(windows)]
+        ensure!(
+            m.requests(SELECTION) != exchange.imports.is_empty(),
+            "请逐项授权供应商 / Confirm each provider"
+        );
         return Ok(true);
     }
     if action.starts_with("workspace.") {
@@ -200,6 +320,12 @@ pub(super) fn authorize(
             .projects
             .take()
             .ok_or_else(|| anyhow::anyhow!("请选择本地项目 / Select a local project"))?;
+        if action == "workspace.all" && m.requests(SELECTION) {
+            ensure!(
+                exchange.selected_projects && rows.as_array().is_some_and(|v| !v.is_empty()),
+                "请勾选同步项目 / Select projects to sync"
+            );
+        }
         ensure!(
             serde_json::to_vec(&rows)?.len() <= MAX_EXCHANGE_BYTES,
             "项目过多，请单独同步 / Too many projects; sync individually"
@@ -215,6 +341,40 @@ pub(super) fn authorize(
     Ok(true)
 }
 
+// Each item has its own consent. Stop on the first failure; an ambiguous
+// write must not be retried or hide the IDs that were already created.
+#[cfg(windows)]
+fn import_results<T>(items: Vec<T>, mut create: impl FnMut(T) -> Result<String>) -> Value {
+    let mut profiles = vec![];
+    let total = items.len();
+    for item in items {
+        match create(item) {
+            Ok(id) => profiles.push(id),
+            Err(e) => {
+                let message = format!("{} / {total} · {e}", profiles.len());
+                return json!({"profiles": profiles,"error":message});
+            }
+        }
+    }
+    json!({"profiles": profiles})
+}
+
+#[cfg(windows)]
+#[test]
+fn selected_import_stops_on_uncertain_write_and_does_not_share_sources() {
+    let mut calls = vec![];
+    let result = import_results(vec![22, 33, 44], |provider| {
+        calls.push(provider);
+        ensure!(provider == 22, "ambiguous");
+        Ok("new-core-id".into())
+    });
+    assert_eq!(calls, [22, 33]);
+    assert_eq!(
+        result,
+        json!({"profiles":["new-core-id"],"error":"1 / 3 · ambiguous"})
+    );
+}
+
 pub(super) fn manage(
     process: &mut super::runtime::Process,
     action: &str,
@@ -225,6 +385,11 @@ pub(super) fn manage(
     if action.starts_with("workspace.import.") {
         if reply["service"] != "importProfile" {
             return Ok(reply);
+        }
+        if !exchange.imports.is_empty() {
+            let request = reply["request"].take();
+            let params = import_results(exchange.imports, |import| import.execute(request.clone()));
+            return process.invoke("profileResult", params, None);
         }
         let result = exchange
             .import
@@ -313,6 +478,14 @@ fn reserved_actions_require_manifest_and_explicit_button_grant() {
     assert_eq!(params, json!({}));
     assert!(!authorize(&m, "workspace.sync", true, &mut grants(), &mut params).unwrap());
     assert_eq!(params, json!({"exchange":[{"id":1}]}));
+    m.requires.push(SELECTION.into());
+    let mut request = json!({});
+    assert!(authorize(&m, "workspace.all", true, &mut grants(), &mut request).is_err());
+    let mut approved = Exchange::approved_projects(json!([{"id":13}]));
+    assert!(authorize(&m, "workspace.all", true, &mut approved, &mut request).is_ok());
+    assert_eq!(request, json!({"exchange":[{"id":13}]}));
+    assert!(authorize(&m, "workspace.all", true, &mut approved, &mut request).is_err());
+    m.requires.pop();
     m.requires.push(super::capabilities::IMPORT.into());
     for id in [
         "workspace.import.codex",

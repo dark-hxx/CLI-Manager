@@ -152,6 +152,7 @@ fn tap_dashboard_package_roundtrip() -> Result<()> {
         anyhow::bail!("dashboard expected");
     };
     assert!(item.manifest.requests(super::capabilities::INLINE));
+    assert!(item.manifest.requests(super::capabilities::SELECTION));
     assert_eq!(spec.live.unwrap().dashboard.unwrap().sections.len(), 2);
     assert!(
         spec.actions

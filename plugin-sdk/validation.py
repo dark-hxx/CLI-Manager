@@ -264,6 +264,8 @@ def capabilities(m):
     require("ui.panel.dashboard.v1" not in seen or "ui.panel.live.v1" in seen, "dashboard requires live panels")
     require("ui.panel.inline.v1" not in seen or {"ui.panel.inline.v1", "ui.panel.dashboard.v1"} <= set(required),
             "inline interactions require a mandatory dashboard")
+    require("workspace.selection.v1" not in seen or {"workspace.selection.v1", "workspace.projects.v1",
+            "ui.panel.inline.v1"} <= set(required), "workspace selection requires mandatory projects and inline panels")
     require("provider.import.v1" not in seen or "workspace.projects.v1" in seen, "provider import requires project exchange")
     require("terminal.provider.v1" not in optional and ("terminal.provider.v1" in required) == provider,
             "terminal commands and required terminal.provider.v1 must be declared together")
