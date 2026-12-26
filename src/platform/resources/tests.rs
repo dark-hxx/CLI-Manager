@@ -111,6 +111,17 @@ fn real_snapshots_warm_up_reuse_and_stop() {
     let next = worker.sample(all(), now);
     assert!(!worker.warming());
     assert!(next.stats.cpu.is_some_and(|p| p <= 100));
+    assert_eq!(
+        next.machine.threads.len(),
+        next.machine.processors.unwrap().1
+    );
+    assert!(next.machine.threads.iter().all(|n| *n <= 100));
+    assert!(next.machine.available <= next.stats.physical.unwrap().1);
+    assert!(
+        next.top
+            .iter()
+            .all(|item| item.pid > 0 && item.memory.is_some_and(|n| (0.0..=100.0).contains(&n)))
+    );
     assert!(!next.top.is_empty() && next.top.len() <= 5);
     assert!(next.top.windows(2).all(|w| w[0].cpu >= w[1].cpu));
     assert!(
@@ -145,4 +156,16 @@ fn real_snapshots_warm_up_reuse_and_stop() {
     let resumed = worker.sample(all(), now + Duration::from_secs(10));
     assert!(resumed.stats.cpu.is_none() && resumed.top.is_empty());
     assert!(resumed.stats.rates.iter().all(Option::is_none));
+}
+
+#[test]
+fn daily_traffic_resets_on_midnight_or_counter_reset() {
+    let mut traffic = DailyTraffic::default();
+    let day = jiff::civil::date(2026, 12, 26);
+    assert_eq!(traffic.record(day, [100, 200]), [0, 0]);
+    let mut traffic = Sampler::resume(traffic).pause();
+    assert_eq!(traffic.record(day, [140, 270]), [40, 70]);
+    assert_eq!(traffic.record(day, [90, 280]), [0, 0]);
+    assert_eq!(traffic.record(day, [95, 285]), [5, 5]);
+    assert_eq!(traffic.record(day.tomorrow().unwrap(), [120, 300]), [0, 0]);
 }

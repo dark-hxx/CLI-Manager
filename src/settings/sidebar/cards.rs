@@ -127,8 +127,12 @@ impl Workspace {
         };
         let glyph = p.status(symbol, 14., tint);
         let summary = match (group, id) {
+            (Group::Resources, 5) => self.preferences.stats.gpu.map(|n| format!("{n}%")),
             (Group::Resources, 1) => Some(self.info_value(6)),
-            (Group::Resources, 2) => Some(self.info_value(7)),
+            (Group::Resources, 2) => self.preferences.stats.physical.map(|(used, total)| {
+                let gib = 1_073_741_824.;
+                format!("{:.1} / {:.1} GiB", used as f64 / gib, total as f64 / gib)
+            }),
             _ => None,
         };
         let body = p
@@ -191,8 +195,6 @@ impl Workspace {
                         .truncate(),
                 )
         };
-        let s = self.preferences.stats;
-        let labels = self.labels();
         match (group, id) {
             (Group::Stats, 6) => {
                 let count = self
@@ -237,42 +239,7 @@ impl Workspace {
                         .tooltip(p.tip(path.clone()))
                 }))
             }
-            (Group::Resources, 6) => body
-                .child(text(
-                    self.t(
-                        "CPU 排行 · 前 5 名（单核 100%）",
-                        "Top 5 by CPU (100% per core)",
-                    ),
-                    12.,
-                    p.muted,
-                ))
-                .when(self.preferences.top_processes.is_empty(), |e| {
-                    e.child(text("—", 12., p.muted))
-                })
-                .children(
-                    self.preferences.top_processes.iter().map(|item| {
-                        line(&item.name, format!("{:.1}% · {} MiB", item.cpu, item.mib))
-                    }),
-                ),
-            (Group::Resources, 0..=4) => self.resource_metrics(body, id, p),
-            (Group::Resources, 5) if !cfg!(windows) => body.child(text(
-                self.t(
-                    "当前系统未提供 GPU 使用率和独立显存数据。",
-                    "GPU usage and dedicated memory are unavailable on this system.",
-                ),
-                12.,
-                p.muted,
-            )),
-            (Group::Resources, 5) => body
-                .child(line(
-                    self.t("引擎占用率", "Engine usage"),
-                    s.gpu.map_or_else(|| "—".into(), |v| format!("{v}%")),
-                ))
-                .child(line(
-                    labels[23],
-                    s.vram
-                        .map_or_else(|| "—".into(), |v| format!("{} MiB", v / 1_048_576)),
-                )),
+            (Group::Resources, _) => self.resource_metrics(body, id, p, cx),
             _ => body,
         }
     }

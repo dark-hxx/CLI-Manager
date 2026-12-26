@@ -112,7 +112,8 @@ impl Workspace {
         let (sender, refresh) = async_channel::bounded(1);
         self.preferences.stats_refresh = Some(sender);
         cx.spawn_in(window, async move |view, cx| {
-            let mut sampler = None;
+            let mut sampler: Option<Sampler> = None;
+            let mut daily = crate::platform::resources::DailyTraffic::default();
             loop {
                 let Ok((want, panel, bar)) = view.update_in(cx, |ui, window, _| {
                     (
@@ -129,13 +130,15 @@ impl Workspace {
                     Duration::from_secs(2)
                 };
                 if want == Demand::default() {
-                    sampler = None;
+                    if let Some(worker) = sampler.take() {
+                        daily = worker.pause();
+                    }
                 } else {
-                    let fresh = sampler.is_none();
+                    let baseline = std::mem::take(&mut daily);
                     let (worker, mut sample) = cx
                         .background_executor()
                         .spawn(async move {
-                            let mut worker = sampler.unwrap_or_else(Sampler::default);
+                            let mut worker = sampler.unwrap_or_else(|| Sampler::resume(baseline));
                             let sample = worker.sample(want, std::time::Instant::now());
                             (worker, sample)
                         })
@@ -161,16 +164,12 @@ impl Workspace {
                                 sample.stats.app = prefs.stats.app;
                             }
                             if panel {
-                                if fresh {
-                                    prefs.samples.clear();
-                                }
-                                if prefs.samples.len() >= 60 {
+                                if prefs.samples.len() >= 48 {
                                     prefs.samples.pop_front();
                                 }
                                 prefs.samples.push_back(sample.stats);
                                 prefs.machine = Some(sample.machine);
                             } else {
-                                prefs.samples.clear();
                                 prefs.machine = None;
                             }
                             if panel

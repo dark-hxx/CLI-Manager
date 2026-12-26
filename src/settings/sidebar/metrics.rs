@@ -1,5 +1,7 @@
 use super::{charts::*, *};
 use crate::model::Tool;
+use crate::settings::app_memory::bytes;
+mod details;
 use crate::settings::{mix, status_bar::rate};
 
 fn capacity(bytes: u64) -> String {
@@ -39,6 +41,7 @@ impl Workspace {
             .filter(|tool| Tool::CLIS.contains(tool));
         let sampled = self.preferences.sampled_at.as_ref();
         let freshness = match sampled {
+            Some((_, time)) if !stats => time.as_str(),
             Some((at, _)) if at.elapsed().as_secs() < 60 => self.t("刚刚", "Just now"),
             Some((_, time)) => time.as_str(),
             None => "—",
@@ -69,7 +72,7 @@ impl Workspace {
                     if stats {
                         self.t("实时统计", "Live stats")
                     } else {
-                        self.t("系统资源", "System")
+                        self.t("系统资源 · 本机", "Local resources")
                     },
                     12.,
                     theme.text,
@@ -172,7 +175,13 @@ impl Workspace {
         )
     }
 
-    pub(super) fn resource_metrics(&self, body: Div, id: usize, theme: Theme) -> Div {
+    pub(super) fn resource_metrics(
+        &self,
+        body: Div,
+        id: usize,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Div {
         let prefs = &self.preferences;
         let stats = prefs.stats;
         let machine = prefs.machine.as_ref();
@@ -210,12 +219,25 @@ impl Workspace {
         match id {
             0 => body
                 .when_some(machine, |body, snapshot| {
-                    body.child(field(
-                        "IPv4",
-                        snapshot.ip.clone().unwrap_or_else(|| "—".into()),
-                        theme.text,
-                        theme,
-                    ))
+                    body.child(
+                        field(
+                            "IPv4",
+                            snapshot.ip.clone().unwrap_or_else(|| "—".into()),
+                            theme.accent,
+                            theme,
+                        )
+                        .id("resource-ip")
+                        .when_some(snapshot.ip.clone(), |el, ip| {
+                            el.cursor_pointer()
+                                .hover(|e| e.bg(rgb(theme.hover)))
+                                .tooltip(theme.tip(self.t("复制 IP 地址", "Copy IP address")))
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                        ip.clone(),
+                                    ))
+                                })
+                        }),
+                    )
                     .child(field(
                         self.t("操作系统", "OS"),
                         snapshot.os.clone(),
@@ -224,26 +246,26 @@ impl Workspace {
                     ))
                     .child(field("CPU", processors, theme.text, theme))
                     .child(
-                        row()
-                            .gap(px(6.))
-                            .child(tile(
-                                self.t("主机", "Host"),
-                                snapshot.host.clone(),
-                                theme.accent,
-                                theme,
-                            ))
-                            .child(tile(
-                                self.t("运行时间", "Uptime"),
-                                format!(
-                                    "{}d {}h {}m",
-                                    snapshot.uptime / 86400,
-                                    snapshot.uptime / 3600 % 24,
-                                    snapshot.uptime / 60 % 60
-                                ),
-                                theme.green,
-                                theme,
-                            )),
+                        field(
+                            self.t("主机", "Host"),
+                            snapshot.host.clone(),
+                            theme.text,
+                            theme,
+                        )
+                        .id("resource-host")
+                        .tooltip(theme.tip(snapshot.host.clone())),
                     )
+                    .child(field(
+                        self.t("运行时间", "Uptime"),
+                        format!(
+                            "{}d {}h {}m",
+                            snapshot.uptime / 86400,
+                            snapshot.uptime / 3600 % 24,
+                            snapshot.uptime / 60 % 60
+                        ),
+                        theme.green,
+                        theme,
+                    ))
                 })
                 .when(machine.is_none(), |body| {
                     body.child(text(
@@ -252,18 +274,67 @@ impl Workspace {
                         theme.muted,
                     ))
                 }),
-            1 => body.child(plot(
-                vec![(
-                    prefs.samples.iter().map(|sample| sample.cpu).collect(),
-                    theme.green,
-                )],
-                100,
-                theme,
-                PlotStyle::Resource,
-            )),
+            1 => body
+                .child(plot(
+                    vec![(
+                        prefs.samples.iter().map(|sample| sample.cpu).collect(),
+                        theme.green,
+                    )],
+                    100,
+                    theme,
+                    PlotStyle::Resource,
+                ))
+                .when_some(machine, |body, m| {
+                    self.thread_details(body, &m.threads, theme, cx)
+                }),
             2 => body
                 .when_some(stats.physical, |body, (used, total)| {
-                    body.child(storage(used, total, theme.red, theme, storage_labels))
+                    body.when_some(machine, |body, m| {
+                        let yellow = mix(
+                            0xffbf32,
+                            theme.text,
+                            if theme.light_surface() { 45 } else { 15 },
+                        );
+                        let rows = [
+                            (self.t("已用", "Used"), Some(used), theme.red),
+                            (self.t("缓存", "Cache"), m.cache, yellow),
+                            (self.t("空闲", "Free"), Some(m.free), theme.green),
+                            (self.t("可用", "Available"), Some(m.available), theme.muted),
+                        ];
+                        body.child(
+                            row()
+                                .gap(px(10.))
+                                .child(ring(
+                                    // Available includes free pages. Draw only the unassigned remainder.
+                                    memory_segments(
+                                        used,
+                                        total,
+                                        m.free,
+                                        m.cache.unwrap_or(0),
+                                        yellow,
+                                        theme,
+                                    ),
+                                    format!("{}%", stats.memory.unwrap_or_default()),
+                                    theme,
+                                ))
+                                .child(col().flex_1().min_w_0().gap(px(4.)).children(rows.map(
+                                    |(label, value, color)| {
+                                        field(
+                                            label,
+                                            value.map(bytes).unwrap_or_else(|| "—".into()),
+                                            color,
+                                            theme,
+                                        )
+                                    },
+                                ))),
+                        )
+                        .child(field(
+                            storage_labels[2],
+                            capacity(total),
+                            theme.text,
+                            theme,
+                        ))
+                    })
                 })
                 .child(field(labels[8], self.info_value(8), theme.text, theme)),
             3 => body
@@ -273,30 +344,97 @@ impl Workspace {
                     theme,
                     PlotStyle::Resource,
                 ))
-                .child(speed(0, theme.green))
-                .child(speed(1, theme.blue)),
+                .child(field(
+                    self.t("实时速率", "Current rate"),
+                    self.t("今日累计", "Today").into(),
+                    theme.muted,
+                    theme,
+                ))
+                .children(
+                    [theme.green, theme.blue]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, color)| {
+                            row().gap(px(6.)).child(speed(i, color).flex_1()).child(
+                                text(
+                                    machine
+                                        .map(|m| bytes(m.today[i]))
+                                        .unwrap_or_else(|| "—".into()),
+                                    11.,
+                                    theme.text,
+                                )
+                                .w(px(62.))
+                                .text_right(),
+                            )
+                        }),
+                ),
             4 => body
                 .when_some(
                     machine.and_then(|machine| machine.disk.as_ref()),
                     |body, (drive, used, total)| {
                         body.child(field(
-                            self.t("系统盘", "System drive"),
-                            drive.clone(),
+                            self.t("文件系统", "File system"),
+                            if drive.is_empty() {
+                                "—".into()
+                            } else {
+                                drive.clone()
+                            },
                             theme.text,
                             theme,
                         ))
                         .child(storage(
                             *used,
                             *total,
-                            mix(theme.panel, 0xffcf49, 90),
+                            match *used as f64 / *total as f64 {
+                                n if n >= 0.94 => theme.red,
+                                n if n >= 0.86 => mix(theme.panel, 0xffcf49, 90),
+                                _ => theme.accent,
+                            },
                             theme,
                             storage_labels,
                         ))
                     },
                 )
+                .when(machine.is_some_and(|m| m.disk.is_none()), |el| {
+                    el.child(text(
+                        self.t("磁盘信息不可用", "Disk data unavailable"),
+                        11.,
+                        theme.muted,
+                    ))
+                })
                 .child(speed(2, theme.sub))
                 .child(speed(3, theme.sub)),
+            5 => self.gpu_details(body, theme),
+            6 => self.process_details(body, theme),
             _ => body,
         }
+    }
+}
+
+fn memory_segments(
+    used: u64,
+    total: u64,
+    free: u64,
+    cache: u64,
+    yellow: u32,
+    p: Theme,
+) -> Vec<(u64, u32)> {
+    let remaining = total.saturating_sub(used);
+    let free = free.min(remaining);
+    let cache = cache.min(remaining - free);
+    vec![
+        (used, p.red),
+        (cache, yellow),
+        (free, p.green),
+        (remaining - free - cache, p.muted),
+    ]
+}
+
+#[test]
+fn memory_chart_never_counts_available_pages_twice() {
+    for (free, cache) in [(12, 9), (48, 50), (0, 0)] {
+        let parts = memory_segments(42, 100, free, cache, 0, Theme::new(false));
+        assert_eq!(parts.iter().map(|(amount, _)| amount).sum::<u64>(), 100);
+        assert_eq!(parts[0].0, 42);
     }
 }

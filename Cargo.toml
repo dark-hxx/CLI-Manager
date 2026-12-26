@@ -71,6 +71,7 @@ windows-core = "0.62.2"
 raw-window-handle = "0.6"
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_Globalization",
     "Win32_Networking_WinHttp",
     "Win32_NetworkManagement_IpHelper",

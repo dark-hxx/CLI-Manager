@@ -45,6 +45,7 @@ pub struct Preferences {
     pub dropdown: Option<&'static str>,
     pub(super) stats: Stats,
     pub(super) samples: std::collections::VecDeque<Stats>,
+    pub(super) threads_expanded: bool,
     pub(super) machine: Option<Machine>,
     pub(super) sampled_at: Option<(std::time::Instant, String)>,
     pub(super) stats_refresh: Option<async_channel::Sender<()>>,

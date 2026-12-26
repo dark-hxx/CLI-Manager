@@ -49,10 +49,12 @@ impl Drop for Graphics {
 
 impl Graphics {
     pub(crate) fn new() -> Option<Self> {
-        let paths = [
+        Self::open([
             r"\GPU Engine(*)\Utilization Percentage",
             r"\GPU Adapter Memory(*)\Dedicated Usage",
-        ];
+        ])
+    }
+    fn open(paths: [&str; 2]) -> Option<Self> {
         let mut handle = null_mut();
         // SAFETY: null data source selects local real-time counters.
         if unsafe { PdhOpenQueryW(null(), 0, &mut handle) } != 0 {
@@ -162,4 +164,39 @@ fn video_memory_sums_adapters_and_rejects_invalid_samples() {
     assert_eq!(sum_bytes(&[]), None);
     rows[1].FmtValue.CStatus = PDH_CSTATUS_INVALID_DATA;
     assert_eq!(sum_bytes(&rows), None);
+}
+
+mod presentation;
+pub(crate) use presentation::{windows_file_display_name, windows_file_icon_bmp};
+
+pub(crate) struct Memory(Graphics);
+
+impl Memory {
+    pub(crate) fn new() -> Option<Self> {
+        Graphics::open([
+            r"\Memory\Cache Bytes",
+            r"\Memory\Free & Zero Page List Bytes",
+        ])
+        .map(Self)
+    }
+
+    pub(crate) fn sample(&mut self) -> Option<[u64; 2]> {
+        // SAFETY: the sequential sampler owns the query and both counters.
+        if unsafe { PdhCollectQueryData(self.0.handle) } != 0 {
+            return None;
+        }
+        let [cached, free] = self.0.counters.map(|counter| {
+            let mut value = PDH_FMT_COUNTERVALUE::default();
+            // SAFETY: value is writable and bytes() checks the sample status.
+            if counter.is_null()
+                || unsafe {
+                    PdhGetFormattedCounterValue(counter, PDH_FMT_LARGE, null_mut(), &mut value)
+                } != 0
+            {
+                return None;
+            }
+            bytes(&value)
+        });
+        Some([cached?, free?])
+    }
 }
