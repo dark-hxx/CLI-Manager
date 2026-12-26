@@ -380,19 +380,14 @@ impl Host {
             self.store.load()? == self.registry,
             "请先刷新插件 / Refresh plugins first"
         );
-        // Only an explicit click on the declared dashboard entry can start a process.
-        // A stale menu command, panel refresh or terminal action must never restart it.
-        if let Invocation::Command(cmd) = &invocation
-            && cmd.open_panel
-        {
+        // Validate the actual mount and confirmation before launching any process.
+        if let Invocation::Command(shortcut) = &invocation {
+            let (cmd, lazy) = record.manifest.resolve(shortcut)?;
             ensure!(
-                record
-                    .manifest
-                    .panel_command()
-                    .is_some_and(|c| c.id == cmd.command),
-                "面板入口已变更 / Control panel entry changed"
+                !cmd.confirm || shortcut.confirmed,
+                "需确认插件命令 / Plugin command requires confirmation"
             );
-            if !self.running.contains_key(id) {
+            if lazy && !self.running.contains_key(id) {
                 self.apply(Action::Start(id.clone()), None, writable)?;
             }
         }
@@ -407,17 +402,7 @@ impl Host {
         let mut confirmed = false;
         let command = match &invocation {
             Invocation::Command(shortcut) => {
-                let cmd = record
-                    .manifest
-                    .contributes
-                    .commands
-                    .iter()
-                    .find(|c| c.id == shortcut.command)
-                    .context("命令已失效 / Command unavailable")?;
-                ensure!(
-                    !cmd.confirm || shortcut.confirmed,
-                    "需确认插件命令 / Plugin command requires confirmation"
-                );
+                let (cmd, _) = record.manifest.resolve(shortcut)?;
                 Some(cmd)
             }
             Invocation::Panel { action, text, .. } => {
@@ -500,7 +485,7 @@ impl Host {
                     )?;
                 return Ok(super::services::Effect::Terminal(stream));
             }
-            Operation::Native => {
+            Operation::OpenPanel(_) | Operation::Native => {
                 let process = self
                     .running
                     .get_mut(id)
@@ -573,6 +558,11 @@ impl Host {
                         command.is_some()
                             || matches!(effect, Effect::Panel(_) | Effect::Message(_)),
                         "无效面板响应 / Invalid panel response"
+                    );
+                    ensure!(
+                        !command.is_some_and(|c| matches!(c.action, Operation::OpenPanel(_)))
+                            || matches!(effect, Effect::Panel(_)),
+                        "面板命令未返回面板 / Panel command did not return a panel"
                     );
                     if let Effect::Panel(spec) = &effect {
                         let dashboard = spec.live.as_ref().is_some_and(|v| v.dashboard.is_some());

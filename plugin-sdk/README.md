@@ -93,6 +93,31 @@ python -B plugin-sdk/plugin.py pack demo-console --output local-test
 
 独立终端提供者须自己检查实际输入权，不能仅依赖 `set_writable` 阻断已在途的输入。收到断开或干净 EOF 时释放本次连接并退出，不据此结束持久远程会话；只有明确终止或后端实际退出才报告结束。不要记录按键、正文或凭据。
 
+## 声明式面板入口（commands.v2）
+
+生成不依赖状态栏的[运行环境面板](examples/panel.rs)，从卡片和命令面板打开：
+
+```powershell
+python -B plugin-sdk/plugin.py init demo-panel --id demo.panel --kind native --panel
+python -B plugin-sdk/plugin.py check demo-panel
+python -B plugin-sdk/plugin.py smoke demo-panel --command open
+python -B plugin-sdk/plugin.py pack demo-panel --output local-test
+```
+
+核心声明如下。显示文字和图标属于命令，位置、显隐和顺序属于挂载。调整它们后只需更新插件，无须为单个插件重编已支持该能力的宿主。
+
+```json
+{"requires":["commands.v2","host.services.v1","ui.panel.v1"],"contributes":{
+  "commands":[{"id":"open","title":"View runtime","icon":"server",
+    "action":{"type":"open-panel","panel":"runtime","presentation":"panel",
+      "reuse":"singleton","activation":"onDemand"}}],
+  "menus":[{"location":"plugin-card","command":"open","order":10},
+           {"location":"palette","command":"open"}]
+}}
+```
+
+仍通过 executeCommand 按命令 ID 分派，返回 Reply::Panel 或符合能力声明的 LivePanel。宿主校验面板、操作与权限；smoke 只检查基本响应。完整位置、兼容和启动规则见[声明式命令入口](../docs/本地插件.md#声明式命令入口)。
+
 ## 交互面板与项目绑定
 
 原生清单声明 `host.services.v1` 和 `ui.panel.v1` 后，使用 `Reply::Panel(Panel { title, body, qr, actions })`。按钮为 `PanelAction { id, label, confirm, paste }`，后两个布尔值在 JSON 中默认 false。宿主独立绘制，二维码只编码字符串，不执行或打开它。

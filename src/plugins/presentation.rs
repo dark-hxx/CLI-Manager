@@ -36,9 +36,10 @@ impl Locales {
     }
 }
 
-fn glyph(key: &str) -> Option<&'static str> {
+pub(super) fn glyph(key: &str) -> Option<&'static str> {
     Some(match key {
         "package" => "Package",
+        "settings" => style::GEAR,
         "terminal" => style::TERMINAL,
         "folder" => style::FOLDER,
         "code" => style::CODE,

@@ -46,6 +46,17 @@ class ReleaseTests(unittest.TestCase):
     def sign(self):
         store.sign(self.inputs, self.outputs, self.key, self.tag, 1001)
 
+    def test_extended_commands_cannot_replace_the_legacy_index(self):
+        self.sign()
+        index = self.outputs / "index.json"
+        payload = store.loads(base64.b64decode(store.loads(index.read_bytes())["payload"]))
+        payload["entries"][0]["manifest"]["requires"] = ["commands.v2"]
+        data = store.encode(payload)
+        index.write_bytes(store.encode({"payload": store.b64(data), "signature": store.b64(self.key.sign(data))}))
+        with patch.object(publish, "gh") as gh, self.assertRaisesRegex(ValueError, "commands.v2"):
+            publish.publish(self.outputs, "local", self.tag, 1001, False, self.public)
+        gh.assert_not_called()
+
     def test_only_declared_platforms_and_plugins_can_be_signed(self):
         native = self.root / "plugins" / "demo.native"
         native.mkdir()

@@ -139,7 +139,7 @@ impl Workspace {
                     .plugins
                     .items
                     .iter()
-                    .any(|item| item.active() && item.manifest.contributes.status_bar.is_some()))
+                    .any(|item| item.has_shortcuts("statusBar")))
         {
             HEIGHT
         } else {

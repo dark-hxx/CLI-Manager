@@ -79,6 +79,11 @@ def paths(files):
     require(len(names) <= 512, "too many package entries including directories and signature")
 
 
+ICONS = ("package", "terminal", "folder", "code", "branch", "palette", "layers",
+         "bot", "zap", "server", "activity", "settings")
+MOUNTS = ("plugin-card", "plugin-menu", "palette")
+
+
 def contributions(data, kind):
     fields(data, "", "commands menus settings statusBar")
     commands = data.get("commands", [])
@@ -129,7 +134,8 @@ def contributions(data, kind):
                     require("." not in option["value"] and label(option["title"], 120), "invalid option")
                 require(value in seen, "enum default not among options")
     for item in commands:
-        fields(item, "id title action", "confirm")
+        fields(item, "id title action", "confirm icon")
+        require("icon" not in item or item["icon"] in ICONS, "unknown command icon")
         require(type(item.get("confirm", False)) is bool, "invalid command confirmation")
         register(item["id"], ids)
         require(label(item["title"], 120), "invalid command title")
@@ -137,6 +143,12 @@ def contributions(data, kind):
         if op == "terminal":
             require(kind == "native" and item.get("confirm") is True,
                     "terminal commands require a native plugin and confirm=true")
+        elif isinstance(op, dict) and op.get("type") == "open-panel":
+            fields(op, "type panel presentation reuse activation")
+            require(kind == "native" and isinstance(op["panel"], str)
+                    and re.fullmatch(r"[A-Za-z0-9._-]{1,48}", op["panel"])
+                    and op["presentation"] == "panel" and op["reuse"] in ("singleton", "new")
+                    and op["activation"] in ("manual", "onDemand"), "invalid panel action")
         elif op == "native":
             require(kind == "native", "native action requires native plugin")
         else:
@@ -144,9 +156,12 @@ def contributions(data, kind):
                     and (label(op.get("notify"), 360)
                          or (isinstance(op.get("toggle"), str) and op["toggle"] in switches and op["toggle"] != "host.agentActivity")), "invalid action")
     for item in menus:
-        fields(item, "location command")
+        fields(item, "location command", "defaultVisible order")
+        order = item.get("order", 0)
+        require(type(order) is int and -(2**31) <= order < 2**31
+                and type(item.get("defaultVisible", True)) is bool, "invalid menu options")
         pair = item["location"], item["command"]
-        require(pair[0] in ("terminal.context", "file.context") and isinstance(pair[1], str)
+        require(pair[0] in ("terminal.context", "file.context", *MOUNTS) and isinstance(pair[1], str)
                 and pair[1] in ids and pair not in locations, "invalid menu")
         locations.add(pair)
     if status is not None:
@@ -183,8 +198,7 @@ def merge_locales(root, m):
 
 
 def presentation(meta, c):
-    require(meta.get("icon", "") in ("", "package", "terminal", "folder", "code", "branch", "palette",
-                                      "layers", "bot", "zap", "server", "activity"), "unknown plugin icon")
+    require(meta.get("icon", "") in ("", *ICONS), "unknown plugin icon")
     translations = meta.get("locales", {})
     fields(translations, "", "zh-CN en-US")
     limits = {"name": 192, "description": 2048}
@@ -255,7 +269,17 @@ def capabilities(m):
                 re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*\.v[1-9][0-9]*", item)
                 and int(item.rsplit(".v", 1)[1]) <= 65535, "invalid or duplicate capability")
         seen.add(item)
-    provider = any(c["action"] == "terminal" for c in m.get("contributes", {}).get("commands", []))
+    data = m.get("contributes", {})
+    commands = data.get("commands", [])
+    panels = any(isinstance(c["action"], dict) and c["action"].get("type") == "open-panel"
+                 for c in commands)
+    extended = panels or any("icon" in c for c in commands) or any(
+        x["location"] in MOUNTS or "order" in x or "defaultVisible" in x for x in data.get("menus", []))
+    require("commands.v2" not in optional and (not extended or "commands.v2" in required),
+            "extended commands require commands.v2")
+    require(not panels or {"host.services.v1", "ui.panel.v1"} <= set(required),
+            "panel actions require panel and host services")
+    provider = any(c["action"] == "terminal" for c in commands)
     require("ui.panel.live.v1" not in seen or "ui.panel.v1" in seen, "live panels require ui.panel.v1")
     require("ui.panel.v1" not in seen or "host.services.v1" in seen, "panel requires host services")
     require("workspace.binding.v1" not in seen or

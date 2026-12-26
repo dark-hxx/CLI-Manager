@@ -24,9 +24,9 @@ def encoded(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
 
 
-def init(root, name, kind, with_host=False, terminal=False):
-    require(not (with_host and terminal), "choose --host or --terminal")
-    require(not (with_host or terminal) or kind == "native", "--host and --terminal need a native template")
+def init(root, name, kind, with_host=False, terminal=False, panel=False):
+    require(sum((with_host, terminal, panel)) <= 1, "select only one template")
+    require(not (with_host or terminal or panel) or kind == "native", "this template needs a native plugin")
     validate_id(name)
     require(not root.exists(), "choose a new directory")
     root.mkdir(parents=True)
@@ -92,7 +92,19 @@ def init(root, name, kind, with_host=False, terminal=False):
                 "menus": [{"location": "terminal.context", "command": "console"}],
                 "statusBar": {"text": "Console", "command": "console"},
             }
+        if panel:
+            manifest.update(requires=["commands.v2", "host.services.v1", "ui.panel.v1"],
+                            meta={"locales": {"zh-CN": {"command.open": "查看运行环境"}}})
+            manifest["contributes"] = {
+                "commands": [{"id": "open", "title": "View runtime", "icon": "server",
+                              "action": {"type": "open-panel", "panel": "runtime", "presentation": "panel",
+                                         "reuse": "singleton", "activation": "onDemand"}}],
+                "menus": [{"location": "plugin-card", "command": "open", "order": 10},
+                          {"location": "palette", "command": "open"}],
+            }
         template = "terminal.rs" if terminal else "host.rs" if with_host else "hello.rs"
+        if panel:
+            template = "panel.rs"
         example = (SDK / "examples" / template).read_text("utf8")
         (root / "src/main.rs").write_text(example.replace("demo.hello", name), encoding="utf8")
         (root / "Cargo.toml").write_text(
@@ -251,7 +263,8 @@ def smoke(root, command):
     require(m["type"] == "native", "smoke requires a native plugin")
     actions = m.get("contributes", {})
     operation = next((c["action"] for c in actions.get("commands", []) if c["id"] == command), None)
-    require(operation in ("native", "terminal"), "select a declared native or terminal command")
+    opens_panel = isinstance(operation, dict) and operation.get("type") == "open-panel"
+    require(opens_panel or operation in ("native", "terminal"), "select a native, panel or terminal command")
     exe = compile_native(root, m)
     if operation == "terminal":
         # Never inject keystrokes into an arbitrary external provider.
@@ -286,7 +299,10 @@ def smoke(root, command):
         method = sequence[index - 1][0]
         if method == "executeCommand":
             from validation import label
-            if isinstance(message, dict):
+            if opens_panel:
+                require(isinstance(message, dict) and message.get("service") == "panel"
+                        and label(message.get("title"), 100), "panel command did not return a panel")
+            elif isinstance(message, dict):
                 require("host.services.v1" in requested and
                         (message in ({"service":"menu"}, {"service":"settings"}, {"service":"storage"}) or
                          (set(message) == {"service", "text"} and message["service"] == "copy" and label(message["text"], 120))),
@@ -307,6 +323,7 @@ def main():
         if action == "init":
             sub.add_argument("--id", required=True)
             template = sub.add_mutually_exclusive_group()
+            template.add_argument("--panel", action="store_true", help="on-demand native panel without a status bar")
             template.add_argument("--host", action="store_true", help="native host context and permission example")
             template.add_argument("--terminal", action="store_true", help="native interactive terminal example")
             sub.add_argument("--kind", required=True, choices=["resource", "declarative", "native"])
@@ -320,7 +337,7 @@ def main():
     args = parser.parse_args()
     root = args.dir.absolute()
     if args.action == "init":
-        init(root, args.id, args.kind, args.host, args.terminal)
+        init(root, args.id, args.kind, args.host, args.terminal, args.panel)
         print(root)
     elif args.action == "check":
         manifest, _ = prepare(root, args.target)

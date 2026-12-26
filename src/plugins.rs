@@ -4,7 +4,7 @@ pub(crate) mod capabilities;
 pub(crate) mod catalog;
 mod contributions;
 mod exchange;
-pub(crate) use contributions::{AGENT_ACTIVITY, Contributions, Setting, Shortcut};
+pub(crate) use contributions::{AGENT_ACTIVITY, CARD, Contributions, Setting, Shortcut};
 pub(crate) mod events;
 mod host;
 mod package;

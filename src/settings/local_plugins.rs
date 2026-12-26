@@ -312,7 +312,7 @@ impl Workspace {
     pub(crate) fn plugin_status_label(&self, item: &Item, p: Theme) -> (&'static str, u32) {
         match item.status {
             Status::Disabled => (self.t("已禁用", "Disabled"), p.muted),
-            Status::Ready | Status::Running(_) if item.manifest.panel_command().is_some() => {
+            Status::Ready | Status::Running(_) if item.manifest.has_lazy_card() => {
                 (self.t("已启用", "Enabled"), p.green)
             }
             Status::Ready if item.manifest.kind == Kind::Native => {
@@ -326,39 +326,50 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn plugin_panel_button(
+    pub(crate) fn plugin_card_buttons(
         &self,
         item: &Item,
         p: Theme,
         cx: &Context<Self>,
-    ) -> Option<Stateful<Div>> {
-        if !item.enabled || matches!(item.status, Status::Blocked(_) | Status::Disabled) {
-            return None;
-        }
-        let shortcut = item.panel_shortcut(self.lang())?;
+    ) -> Vec<Stateful<Div>> {
         let ready = self.workspace_writable()
             && !self.plugins.busy
             && self.plugins.preview.is_none()
             && self.plugins.confirm.is_none()
             && !item.needs_activity_grant();
         let retry = matches!(item.status, Status::Failed(_) | Status::Unresponsive);
-        let label = if retry {
-            self.t("重试打开", "Retry opening")
-        } else {
-            self.t("打开控制面板", "Open control panel")
-        };
-        Some(control(
-            p.primary(format!("plugin-open-{}", item.manifest.id))
-                .child(icon(GEAR, 14., p.on_primary))
-                .child(label)
-                .tooltip(p.tip(self.t(
-                    "按需加载插件，不启停外部服务",
-                    "Loads the plugin on demand without starting or stopping external services",
-                ))),
-            ready,
-            cx,
-            move |ui, cx| ui.invoke_plugin(shortcut.clone(), cx),
-        ))
+        item.shortcuts_at(crate::plugins::CARD, self.lang())
+            .into_iter()
+            .enumerate()
+            .map(|(index, shortcut)| {
+                let key = format!("plugin-card-{}-{}", item.manifest.id, shortcut.command);
+                let (button, color) = if index == 0 {
+                    (p.primary(key), p.on_primary)
+                } else {
+                    (p.button(key, ""), p.sub)
+                };
+                let hint = if retry {
+                    format!("{} · {}", self.t("重试", "Retry"), shortcut.title)
+                } else {
+                    shortcut.title.clone()
+                };
+                control(
+                    button
+                        .max_w(px(190.))
+                        .child(icon(shortcut.glyph, 14., color))
+                        .child(
+                            gpui::div()
+                                .min_w_0()
+                                .truncate()
+                                .child(shortcut.title.clone()),
+                        )
+                        .tooltip(p.tip(hint)),
+                    ready,
+                    cx,
+                    move |ui, cx| ui.invoke_plugin(shortcut.clone(), cx),
+                )
+            })
+            .collect()
     }
 
     pub(crate) fn local_plugin_card(
@@ -374,7 +385,7 @@ impl Workspace {
             self.workspace_writable() && !self.plugins.busy && self.plugins.preview.is_none();
         let removing = self.plugins.confirm.as_ref() == Some(id);
         let (label, color) = self.plugin_status_label(item, p);
-        let panel = m.panel_command();
+        let lazy_card = m.has_lazy_card();
         let blocked = matches!(item.status, Status::Blocked(_));
         let enabled = item.enabled;
         let status = row()
@@ -451,8 +462,7 @@ impl Workspace {
         {
             card = card.child(self.plugin_form(item, editable, width, p, cx));
         }
-        if item.active() && !removing && m.contributes.commands.len() > usize::from(panel.is_some())
-        {
+        if item.active() && !removing && m.detail_commands().next().is_some() {
             card = card.child(self.local_plugin_commands(item, p, width, editable, cx));
         }
         card = card.child(
@@ -483,10 +493,10 @@ impl Workspace {
                 })
                 .child(row().flex_1())
                 .when(!removing, |d| {
-                    d.children(self.plugin_panel_button(item, p, cx))
+                    d.children(self.plugin_card_buttons(item, p, cx))
                 })
                 .when(
-                    enabled && !blocked && !item.active() && !removing && panel.is_none(),
+                    enabled && !blocked && !item.active() && !removing && !lazy_card,
                     |d| {
                         let key = id.clone();
                         let grant = item.needs_activity_grant();
@@ -532,7 +542,7 @@ impl Workspace {
         }
         if managing {
             let mut details = row().flex_wrap().gap(px(12.));
-            if panel.is_some() {
+            if lazy_card {
                 let state = match item.status {
                     Status::Running(_) => self.t("插件进程运行中", "Plugin process running"),
                     Status::Ready => self.t(
@@ -562,7 +572,7 @@ impl Workspace {
             card = card
                 .when(
                     matches!(item.status, Status::Running(_))
-                        || (panel.is_some() && item.status == Status::Ready),
+                        || (lazy_card && item.status == Status::Ready),
                     |d| d.child(details),
                 )
                 .child(self.local_plugin_actions(item, p, editable, cx));
@@ -582,35 +592,17 @@ impl Workspace {
         let id = &m.id;
         let mut actions = row().gap(px(8.)).flex_wrap();
         let mut terminals = false;
-        let panel = m.panel_command();
-        for command in &m.contributes.commands {
-            if panel == Some(command) {
-                continue;
-            }
+        for command in m.detail_commands() {
             if command.terminal() {
                 terminals = true;
                 continue;
             }
             let shortcut = item.shortcut(command, self.lang());
             let key = format!("plugin-command-{id}-{}", command.id);
-            let primary = m.requests("ui.panel.v1")
-                && m.contributes
-                    .status_bar
-                    .as_ref()
-                    .is_some_and(|bar| bar.command == command.id);
-            let button = if primary {
-                p.primary(key)
-            } else {
-                p.button(key, "")
-            };
             actions = actions.child(control(
-                button
+                p.button(key, "")
                     .max_w(px((width - 56.).max(140.)))
-                    .child(icon(
-                        if primary { GEAR } else { COMMAND },
-                        14.,
-                        if primary { p.on_primary } else { p.sub },
-                    ))
+                    .child(icon(COMMAND, 14., p.sub))
                     .child(
                         gpui::div()
                             .min_w_0()

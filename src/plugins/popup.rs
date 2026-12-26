@@ -46,6 +46,7 @@ struct Row {
 
 pub(crate) struct Popup {
     owner: (String, String, Status),
+    pub(super) singleton: Option<String>,
     project: Option<u64>,
     pub(super) title: String,
     subtitle: String,
@@ -100,6 +101,7 @@ impl Popup {
         rows: Vec<Row>,
     ) -> Self {
         Self {
+            singleton: None,
             owner: (
                 item.manifest.id.clone(),
                 item.manifest.version.clone(),
@@ -120,15 +122,23 @@ impl Popup {
             progress: None,
         }
     }
+    pub(super) fn reuses(&self, item: &Item, project: Option<u64>, key: &str) -> bool {
+        self.matches(item)
+            && item.active()
+            && self.project == project
+            && self.singleton.as_deref() == Some(key)
+    }
     fn matches(&self, i: &Item) -> bool {
         i.manifest.id == self.owner.0
             && i.manifest.version == self.owner.1
             && i.status == self.owner.2
     }
     pub(super) fn resume_refresh(&mut self, old: Self) {
-        if self.owner != old.owner
-            || self.project != old.project
-            || (self.dashboard.is_none() && self.title != old.title)
+        if self.owner != old.owner || self.project != old.project {
+            return;
+        }
+        self.singleton = old.singleton;
+        if (self.dashboard.is_none() && self.title != old.title)
             || self.dashboard.is_some() != old.dashboard.is_some()
         {
             return;
@@ -306,23 +316,30 @@ impl Workspace {
         {
             return;
         }
-        let Some(item) = self
-            .plugins
-            .items
-            .iter()
-            .find(|i| i.active() && i.manifest.id == id)
-        else {
+        let Some(item) = self.plugins.items.iter().find(|i| {
+            i.manifest.id == id
+                && (i.active()
+                    || (!terminals
+                        && (i.has_shortcuts("plugin-menu") || i.has_shortcuts("statusBar"))))
+        }) else {
             return;
         };
         let mut rows = Vec::new();
-        for c in &item.manifest.contributes.commands {
-            if terminals && !c.terminal() {
-                continue;
-            }
-            let cmd = item.shortcut(c, self.lang());
+        let entries = if terminals {
+            item.manifest
+                .contributes
+                .commands
+                .iter()
+                .filter(|c| c.terminal())
+                .map(|c| item.shortcut(c, self.lang()))
+                .collect()
+        } else {
+            item.shortcuts_at("plugin-menu", self.lang())
+        };
+        for cmd in entries {
             rows.push(Row {
                 label: cmd.title.clone(),
-                glyph: if c.terminal() { TERMINAL } else { cmd.glyph },
+                glyph: if terminals { TERMINAL } else { cmd.glyph },
                 pick: Pick::Command(cmd),
             });
         }
@@ -355,9 +372,7 @@ impl Workspace {
         if cmd.confirmed {
             return false;
         }
-        let Some(item) = self.plugins.items.iter().find(|i| {
-            i.manifest.id == cmd.plugin && i.manifest.version == cmd.version && i.active()
-        }) else {
+        let Some(item) = self.plugins.items.iter().find(|i| i.accepts(cmd)) else {
             return false;
         };
         let Some(c) = item
@@ -369,7 +384,8 @@ impl Workspace {
         else {
             return false;
         };
-        let mut action = item.shortcut(c, self.lang());
+        let mut action = cmd.clone();
+        action.title = item.shortcut(c, self.lang()).title;
         action.confirmed = true;
         let terminal = c.terminal();
         let subtitle = if terminal {
@@ -423,6 +439,7 @@ impl Workspace {
         id: &str,
         version: &str,
         effect: Effect,
+        singleton: Option<String>,
         cx: &mut Context<Self>,
     ) {
         if let Effect::Message(message) = effect {
@@ -458,6 +475,9 @@ impl Workspace {
                 if self.plugins.popup.is_none() {
                     self.show(self.t("无法生成二维码", "Could not encode QR code"), cx);
                 } else {
+                    if let Some(popup) = self.plugins.popup.as_mut() {
+                        popup.singleton = singleton;
+                    }
                     self.start_panel_timer(cx);
                 }
             }

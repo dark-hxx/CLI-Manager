@@ -8,6 +8,7 @@ pub(crate) const ACTIVITY: &str = "agent.activity.v1";
 pub(super) const CONTEXT: &str = "host.context.v1";
 pub(super) const PRESENTATION: &str = "ui.presentation.v1";
 const SHARE: &str = "agent.activity";
+pub(super) const COMMANDS: &str = "commands.v2";
 pub(super) const TERMINAL: &str = "terminal.provider.v1";
 pub(super) const LIVE: &str = "ui.panel.live.v1";
 pub(super) const PATH_PICKER: &str = "ui.panel.path.v1";
@@ -46,6 +47,7 @@ pub(crate) fn supports(name: &str) -> bool {
             | "ui.confirm.v1"
             | CONTEXT
             | "commands.v1"
+            | COMMANDS
             | "settings.form.v1"
             | "settings.boolean.v1"
             | "menus.context.v1"
@@ -160,6 +162,21 @@ impl Manifest {
             "Workspace selection requires mandatory projects and inline panels"
         );
         let native = self.kind == Kind::Native;
+        let required = |name| self.requires.iter().any(|k| k == name);
+        ensure!(
+            !self.optional.iter().any(|k| k == COMMANDS)
+                && (!self.contributes.extended() || required(COMMANDS)),
+            "扩展命令需声明必需能力 commands.v2 / Missing commands.v2"
+        );
+        ensure!(
+            !self
+                .contributes
+                .commands
+                .iter()
+                .any(|c| matches!(c.action, super::contributions::Operation::OpenPanel(_)))
+                || (native && required(PANEL) && required(super::services::CAPABILITY)),
+            "打开面板需声明面板和宿主服务 / Panel actions require panel and host services"
+        );
         ensure!(
             !self.requests(PANEL) || self.requests(super::services::CAPABILITY),
             "插件面板需声明 host.services.v1 / Missing host services"

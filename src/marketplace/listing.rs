@@ -390,7 +390,7 @@ impl Workspace {
             _ => format!("v{}", m.version),
         };
         actions = actions.child(row().flex_1());
-        let show_actions = installed.is_some_and(Item::active)
+        let show_actions = installed.is_some_and(|item| item.has_shortcuts("plugin-menu"))
             && self.market.tab == Tab::Installed
             && self.workspace_writable()
             && self.plugins.confirm.is_none()
@@ -410,7 +410,7 @@ impl Workspace {
             && let Some(item) = installed
         {
             controls = controls
-                .children(self.plugin_panel_button(item, p, cx))
+                .children(self.plugin_card_buttons(item, p, cx))
                 .child(self.market_update_action(item, candidate, p, cx));
         }
         let focus = id.clone();

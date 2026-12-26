@@ -21,15 +21,15 @@ fn dashboard_entry_uses_only_the_declared_native_primary_command() -> Result<()>
             "statusBar":{"text":"Console","command":"display"}
         }
     }))?;
-    assert_eq!(m.panel_command().unwrap().id, "display");
+    assert_eq!(m.legacy_panel().unwrap().id, "display");
     m.contributes.commands[1].confirm = true;
-    assert!(m.panel_command().is_none());
+    assert!(m.legacy_panel().is_none());
     m.contributes.commands[1].confirm = false;
     m.contributes.commands[1].action = super::contributions::Operation::Terminal;
-    assert!(m.panel_command().is_none());
+    assert!(m.legacy_panel().is_none());
     m.contributes.commands[1].action = super::contributions::Operation::Native;
     m.requires.clear();
-    assert!(m.panel_command().is_none());
+    assert!(m.legacy_panel().is_none());
     Ok(())
 }
 
@@ -187,7 +187,7 @@ fn tap_dashboard_package_roundtrip() -> Result<()> {
         .iter()
         .find(|c| c.id == "manage")
         .unwrap();
-    let open = || Invocation::Command(item.panel_shortcut(English).unwrap());
+    let open = || Invocation::Command(item.shortcuts_at(super::CARD, English).remove(0));
     if older.is_none() {
         // Ordinary commands and stale UI events must not implicitly start code.
         assert!(host.execute(item.shortcut(cmd, English), true).is_err());
@@ -195,10 +195,10 @@ fn tap_dashboard_package_roundtrip() -> Result<()> {
             host.dispatch(open(), false, Some(1), Default::default())
                 .is_err()
         );
-        let mut stale = item.panel_shortcut(English).unwrap();
+        let mut stale = item.shortcuts_at(super::CARD, English).remove(0);
         stale.version.push_str("-stale");
         assert!(host.execute(stale, true).is_err());
-        let mut wrong = item.panel_shortcut(English).unwrap();
+        let mut wrong = item.shortcuts_at(super::CARD, English).remove(0);
         wrong.command = "not-the-panel".into();
         assert!(host.execute(wrong, true).is_err());
         assert_eq!(host.items()[0].status, Status::Ready);

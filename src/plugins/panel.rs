@@ -280,6 +280,20 @@ impl Workspace {
             );
             return;
         }
+        let Some(item) = self.plugins.items.iter().find(|i| i.accepts(&shortcut)) else {
+            self.show(self.t("插件入口已失效", "Plugin entry unavailable"), cx);
+            return;
+        };
+        if let Ok((cmd, _)) = item.manifest.resolve(&shortcut)
+            && let Some(key) = cmd.singleton()
+            && self
+                .plugins
+                .popup
+                .as_ref()
+                .is_some_and(|popup| popup.reuses(item, self.project_id(), key))
+        {
+            return;
+        }
         if !self.confirm_plugin_command(&shortcut, cx) {
             self.run_plugin_job(Job::Invoke(shortcut), cx);
         }
@@ -365,6 +379,16 @@ impl Workspace {
         } else {
             self.plugins.popup = None;
         }
+        let singleton = if let Job::Invoke(cmd) = &job {
+            self.plugins
+                .items
+                .iter()
+                .find(|i| i.accepts(cmd))
+                .and_then(|i| i.manifest.resolve(cmd).ok()?.0.singleton())
+                .map(str::to_owned)
+        } else {
+            None
+        };
         let owner = match &job {
             Job::Invoke(cmd) => Some((cmd.plugin.clone(), cmd.version.clone())),
             Job::PanelAction {
@@ -708,7 +732,7 @@ impl Workspace {
                                     | super::services::Effect::Panel(_)
                             ) || project == ui.project_id())
                         {
-                            ui.plugin_effect(&id, &version, effect, cx);
+                            ui.plugin_effect(&id, &version, effect, singleton, cx);
                             if let (Some(popup), Some(old)) = (&mut ui.plugins.popup, previous) {
                                 popup.resume_refresh(old);
                             }

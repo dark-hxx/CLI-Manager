@@ -54,6 +54,11 @@ def publish(directory, sha, tag, serial, bootstrap, public):
     # Inputs include neither user-selected URL nor paths from unverified archives.
     raw = (directory / "index.json").read_bytes()
     new = verify(raw, public)
+    # Older clients deserialize every manifest before checking capabilities.
+    # Even a single commands.v2 package would invalidate their entire catalog.
+    require(not any("commands.v2" in entry["manifest"].get("requires", [])
+                    for entry in new["entries"]),
+            "commands.v2 requires a separate catalog; refusing to break plugin-store-v1")
     expected = sources()
     require(new["serial"] == serial and len(new["entries"]) == len(expected)
             and {e["asset"] for e in new["entries"]} == set(expected), "wrong snapshot or serial")

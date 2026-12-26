@@ -401,8 +401,16 @@ fn dashboard_navigation_follows_visible_columns_and_never_retargets_an_approval(
     p.switch_column(false);
     assert_eq!(p.cursor, 0);
     p.switch_column(true);
+    p.singleton = Some("main".into());
+    assert!(p.reuses(&item, Some(9), "main"));
+    assert!(!p.reuses(&item, Some(10), "main"));
+    assert!(!p.reuses(&item, Some(9), "other"));
+    let mut restarted = item.clone();
+    restarted.status = Status::Running(24);
+    assert!(!p.reuses(&restarted, Some(9), "main"));
     let mut refreshed = make("A");
     refreshed.resume_refresh(p);
+    assert!(refreshed.reuses(&item, Some(9), "main"));
     assert_eq!(refreshed.cursor, 2);
     let mut changed = make("B");
     changed.resume_refresh(refreshed);

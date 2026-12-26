@@ -43,6 +43,29 @@ class PluginTest(unittest.TestCase):
             manifest, _ = prepare(src, target)
             self.assertEqual(manifest["entry"], "bin/plugin" + suffix)
 
+    def test_panel_mounts_without_status_bar(self):
+        src = self.root / "panel"
+        init(src, "sample.panel", "native", panel=True)
+        m, _ = prepare(src, "windows-x64")
+        c = m["contributes"]
+        self.assertNotIn("statusBar", c)
+        cmd, menu = c["commands"][0], c["menus"][0]
+        for key in m["requires"]:
+            with self.assertRaises(ValueError):
+                validate_manifest({**m, "requires": [k for k in m["requires"] if k != key]})
+        for change in ({"type": "shell"}, {"panel": "../path"}, {"activation": "always"},
+                       {"presentation": "webview"}, {"reuse": "multiple"}, {"args": []}):
+            with self.assertRaises(ValueError):
+                invalid = {**cmd, "action": {**cmd["action"], **change}}
+                validate_manifest({**m, "contributes": {**c, "commands": [invalid]}})
+        for patch in ({"command": "missing"}, {"order": True}, {"order": 2**31},
+                      {"location": "toolbar"}, {"defaultVisible": 0}):
+            with self.assertRaises(ValueError):
+                validate_manifest({**m, "contributes": {**c, "menus": [{**menu, **patch}]}})
+        for patch in ({"commands": [{**cmd, "icon": "invalid"}]}, {"menus": [menu, menu]}):
+            with self.assertRaises(ValueError):
+                validate_manifest({**m, "contributes": {**c, **patch}})
+
     def test_capability_and_permission_declarations(self):
         src = self.root / "host"
         init(src, "sample.context", "native", True)
