@@ -37,6 +37,7 @@ class PluginTest(unittest.TestCase):
         src = self.root / "native"
         init(src, "sample.tool", "native")
         self.assertTrue((src / "sdk/src/lib.rs").is_file())
+        self.assertTrue((src / "sdk/src/component.rs").is_file())
         self.assertIn('"sample.tool"', (src / "src/main.rs").read_text("utf8"))
         for target, suffix in [("windows-x64", ".exe"), ("darwin-arm64", ""), ("darwin-x64", "")]:
             manifest, _ = prepare(src, target)

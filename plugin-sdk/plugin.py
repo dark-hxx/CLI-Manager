@@ -49,7 +49,7 @@ def init(root, name, kind, with_host=False, terminal=False):
         ]
         (root / "sdk/src").mkdir(parents=True)
         (root / "src").mkdir()
-        for module in ("lib.rs", "terminal.rs"):
+        for module in ("lib.rs", "terminal.rs", "component.rs"):
             shutil.copyfile(SDK / "src" / module, root / "sdk/src" / module)
         package = (SDK / "Cargo.toml").read_text("utf8").split("[package]", 1)[1]
         (root / "sdk/Cargo.toml").write_text("[package]" + package, encoding="utf8")
