@@ -57,6 +57,10 @@ pub(super) fn same_package(previous: &Path, staged: &Path, version: &str) -> Res
     Ok(())
 }
 
+pub(super) fn archive(folder: &Path, version: &str) -> Result<String> {
+    Ok(read(folder, version)?.archive_sha256)
+}
+
 pub(super) fn load(folder: &Path, version: &str) -> Result<String> {
     Ok(read(folder, version)?.server_sha256)
 }

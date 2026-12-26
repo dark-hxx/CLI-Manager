@@ -1,4 +1,7 @@
 //! Windows package policy. Never run the new service inside the plugin Job.
+pub(crate) mod catalog;
+mod prepared;
+pub(crate) use prepared::Switch;
 mod preview;
 mod receipt;
 mod release;
@@ -28,7 +31,7 @@ use windows_sys::Win32::{
     UI::Shell::{FOLDERID_LocalAppData, FOLDERID_RoamingAppData},
 };
 
-fn locked(path: &Path, max: u64) -> Result<File> {
+pub(crate) fn locked(path: &Path, max: u64) -> Result<File> {
     let file = File::options()
         .read(true)
         .share_mode(FILE_SHARE_READ)
@@ -56,7 +59,19 @@ impl Pending {
         let local = known_folder(&FOLDERID_LocalAppData).context("Missing LocalAppData")?;
         let roaming = known_folder(&FOLDERID_RoamingAppData).context("Missing RoamingAppData")?;
         let mut previous = None;
-        if action != "component.check" {
+        if action == "stage" {
+            ensure!(
+                super::discover().is_some(),
+                "服务状态已变化，请刷新 / Refresh before staging"
+            );
+            let root = local.join(INSTANCE);
+            validate_marker(&root, INSTANCE)?;
+            previous = version(&root)?;
+            ensure!(
+                previous.is_some() && previous.as_ref() != Some(&source.version),
+                "安装已变更 / Installation changed"
+            );
+        } else if action != "component.check" {
             ensure!(
                 super::discover().is_none(),
                 "请先停止内核 / Stop Core first"
@@ -76,6 +91,18 @@ impl Pending {
             local,
             roaming,
         })
+    }
+
+    pub(crate) fn index(&self, path: &Path) -> Result<Vec<catalog::Offer>> {
+        ensure!(self.action == "component.check", "Unexpected release index");
+        catalog::parse(
+            &serde_json::from_reader(locked(path, 4 << 20)?)?,
+            &self.source.repository,
+        )
+    }
+
+    pub(crate) fn checking(&self) -> bool {
+        self.action == "component.check"
     }
 
     pub(crate) fn request(&self) -> Result<Option<clim_plugin_sdk::Reply>> {
@@ -105,17 +132,25 @@ impl Pending {
     pub(crate) fn finish(self, path: Option<&Path>, english: bool) -> Result<String> {
         // Hold the same read-only handle through verification and extraction.
         let file = path.map(|p| locked(p, 128 << 20)).transpose()?;
-        if self.action == "component.check" {
-            return release::check_update(
-                file.context("Missing release index")?,
-                &self.local,
-                &self.source,
-            );
-        }
+        ensure!(!self.checking(), "Unexpected package callback");
         ensure!(
             version(&self.local.join(INSTANCE))? == self.previous,
             "下载期间安装状态已变化 / Installation changed during download"
         );
+        if self.action == "stage" {
+            prepared::stage(
+                &self.local,
+                self.previous.as_deref().context(UNVERIFIED)?,
+                file.context("Missing file")?,
+                &self.source,
+            )?;
+            return Ok(if english {
+                "Verified. Confirm the switch to restart."
+            } else {
+                "已校验并暂存，正在运行的内核未变。确认切换后重启。"
+            }
+            .into());
+        }
         deploy(
             &self.action,
             &self.local,
@@ -124,6 +159,14 @@ impl Pending {
             file,
             &self.source,
         )?;
+        if self.action == "component.update"
+            && let Some(previous) = &self.previous
+            && let Ok(back) = Switch::new(previous, &self.source.version, self.source.hash())
+                .reverse(&self.local.join(INSTANCE))
+        {
+            back.remember()
+                .context("已切换，但回退记录未保存 / Switched; rollback record failed")?;
+        }
         let (zh, en) = match self.action.as_str() {
             "component.install" => (
                 "内核已安装，请核对监听后启动。",
@@ -235,6 +278,18 @@ fn initialize(path: &Path, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
+fn verify_metadata(folder: &Path, v: &str) -> Result<()> {
+    let meta = folder.join("release.json");
+    if exists(&meta)? {
+        let info: Value = serde_json::from_reader(locked(&meta, 256 << 10)?)?;
+        ensure!(
+            info["version"] == v && info.get("platform").is_none_or(|p| p == "windows-x64"),
+            "版本号或平台不匹配 / Archive release mismatch"
+        );
+    }
+    Ok(())
+}
+
 fn verified(folder: &Path, version: &str) -> Result<()> {
     directory(folder)?;
     let dynamic;
@@ -285,16 +340,31 @@ fn publish(
             receipt::same_package(&target, &temp.join("tap-code"), target_version)?;
         }
     }
+    if !reuse {
+        fs::rename(temp.join("tap-code"), &target)?;
+    }
+    let result = switch_pointer(local, roaming, root, temp, upgrade, target_version);
+    if !reuse && result.is_err() {
+        fs::rename(target, temp.join("tap-code"))?;
+    }
+    result
+}
+
+fn switch_pointer(
+    local: &Path,
+    roaming: &Path,
+    root: &Path,
+    temp: &Path,
+    upgrade: bool,
+    target_version: &str,
+) -> Result<()> {
+    let target = root.join("releases").join(target_version);
     let current = root.join("current");
     let prepared = temp.join("next");
     let old = temp.join("previous");
-    let source = temp.join("tap-code");
     let mut next = tempfile::NamedTempFile::new_in(root)?;
     write!(next, "{target_version}\r\n")?;
     next.as_file().sync_all()?;
-    if !reuse {
-        fs::rename(&source, &target)?;
-    }
     let switch = || -> Result<()> {
         let mut cmd = powershell(local, roaming)?;
         cmd.current_dir(temp).env("CLIM_RELEASE",&target).env("CLIM_LINK",&prepared)
@@ -323,14 +393,12 @@ fn publish(
         Ok(())
     };
     let result = switch();
+    // The pointer is already committed. Cleanup must not move the active version away.
     // Remove only junctions themselves before dropping the staging directory.
     for link in [&prepared, &old] {
-        if exists(link)? {
-            fs::remove_dir(link)?;
+        if link.symlink_metadata().is_ok() {
+            let _ = fs::remove_dir(link);
         }
-    }
-    if !reuse && result.is_err() {
-        fs::rename(target, source)?;
     }
     result
 }
@@ -431,6 +499,46 @@ fn preflight(action: &str, local: &Path, roaming: &Path, name: &str) -> Result<O
 }
 
 #[cfg(test)]
+pub(super) fn stage_fixture(local: &Path, archive: &Path, from: &str) -> Result<Switch> {
+    use std::io::{Seek, SeekFrom};
+    let mut zip = zip::ZipArchive::new(locked(archive, 128 << 20)?)?;
+    let mut writer = zip::ZipWriter::new(tempfile::tempfile()?);
+    let target = "pre-0.0.4-fardock.build.9001";
+    for n in 0..zip.len() {
+        let entry = zip.by_index(n)?;
+        if entry.name() != "tap-code/release.json" {
+            writer.raw_copy_file(entry)?;
+        }
+    }
+    writer.start_file(
+        "tap-code/release.json",
+        zip::write::SimpleFileOptions::default(),
+    )?;
+    writer.write_all(
+        json!({"version":target,"platform":"windows-x64"})
+            .to_string()
+            .as_bytes(),
+    )?;
+    let mut file = writer.finish()?;
+    file.seek(SeekFrom::Start(0))?;
+    let mut sha = Sha256::new();
+    std::io::copy(&mut file, &mut sha)?;
+    file.rewind()?;
+    let mut source = Source {
+        version: target.into(),
+        digest: "0".repeat(64),
+        ..Source::default()
+    };
+    assert!(prepared::stage(local, from, file.try_clone()?, &source).is_err());
+    file.rewind()?;
+    source.digest = format!("{:x}", sha.finalize());
+    prepared::stage(local, from, file, &source)?;
+    let plan = Switch::new(from, target, &source.digest);
+    plan.validate(&local.join(INSTANCE))?;
+    Ok(plan)
+}
+
+#[cfg(test)]
 pub(super) fn service_fixture(local: &Path, roaming: &Path, archive: &Path) -> Result<String> {
     let source = match std::env::var("TAP_QA_PIN") {
         Ok(hash) => Source {
@@ -499,6 +607,7 @@ fn deploy(
             source.hash(),
         )?;
         let extracted = temp.path().join("tap-code");
+        verify_metadata(&extracted, &source.version)?;
         if source.version != CURRENT {
             receipt::register(&extracted, source)?;
         }

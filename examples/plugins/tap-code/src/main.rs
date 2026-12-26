@@ -10,6 +10,8 @@ mod projects;
 mod sources;
 mod stream;
 mod sync;
+#[cfg(windows)]
+mod updates;
 
 use anyhow::{Context, Result, ensure};
 use clim_plugin_sdk::{self as sdk, Panel, PanelAction, Plugin, Reply};
@@ -146,6 +148,8 @@ struct App {
     #[cfg(windows)]
     sources: sources::Sources,
     #[cfg(windows)]
+    updates: updates::Updates,
+    #[cfg(windows)]
     service_pending: Option<bool>,
     history_tab: bool,
     last_board: Option<View>,
@@ -169,9 +173,21 @@ impl App {
             return self.sync_feedback(progress);
         }
         #[cfg(windows)]
+        if id.starts_with("feed.") {
+            return self.update_action(id, text.as_deref());
+        }
+        #[cfg(windows)]
         if id.starts_with("source.") {
+            if matches!(id, "source.edit" | "source.zip") {
+                self.updates.target = None;
+            }
             let message = match self.sources.edit(id, text.as_deref()) {
-                Ok((zh, en)) => self.t(zh, en).to_owned(),
+                Ok((zh, en)) => {
+                    if id == "source.save" {
+                        self.updates = updates::Updates::load(&self.sources.active);
+                    }
+                    self.t(zh, en).to_owned()
+                }
                 Err(e) => e.to_string(),
             };
             if self.sources.editing
@@ -188,6 +204,8 @@ impl App {
                 project: self.project,
                 #[cfg(windows)]
                 sources: std::mem::take(&mut self.sources),
+                #[cfg(windows)]
+                updates: std::mem::take(&mut self.updates),
                 ..Default::default()
             };
             return Ok(self.detect());
@@ -422,6 +440,7 @@ impl App {
         #[cfg(windows)]
         {
             self.sources = sources::Sources::load();
+            self.updates = updates::Updates::load(&self.sources.active);
         }
         self.history_tab = true;
         self.device_page = 0;
@@ -445,10 +464,16 @@ impl Plugin for App {
         let Some(pending) = self.maintenance.take() else {
             return Ok("Stale operation".into());
         };
-        let result = file
-            .map_err(anyhow::Error::msg)
-            .and_then(|path| pending.finish(Some(&path), self.english))
-            .and_then(|s| self.notice(&s));
+        let file = file.map_err(anyhow::Error::msg);
+        let result = if pending.checking() {
+            let message = self
+                .updates
+                .finish_check(file.and_then(|path| pending.index(&path)));
+            self.notice(&message)
+        } else {
+            let done = file.and_then(|path| pending.finish(Some(&path), self.english));
+            self.package_done(done)
+        };
         Ok(self.render("component.done", result))
     }
     fn context(&mut self, ctx: sdk::HostContext) -> io::Result<()> {
@@ -470,7 +495,19 @@ impl Plugin for App {
             .ok_or(io::ErrorKind::InvalidData)?;
         self.devices = Default::default();
         self.network = Default::default();
+        let switch = self.updates.switch.take();
+        if error.is_none() && switch.is_some() {
+            local::deployment::Switch::forget_stage();
+            self.updates.staged = None;
+            self.updates.target = None;
+        }
+        self.updates.previous = local::deployment::Switch::previous();
+        self.updates.rollback = false;
         let result = match error {
+            None if switch.is_some() => self.notice(self.t(
+                "已切换版本，内核健康检查通过。",
+                "Switched and verified Core health.",
+            )),
             Some(e) => Err(anyhow::anyhow!("{e}")),
             None => self.handle(if pair { "lan.direct" } else { "home" }, None),
         };
@@ -496,15 +533,37 @@ impl Plugin for App {
             "component.check" | "component.install" | "component.update" | "component.uninstall"
         ) {
             self.offered.clear();
-            let pending =
-                match local::deployment::Pending::prepare(action, self.sources.active.clone()) {
-                    Ok(p) => p,
-                    Err(e) => return Ok(self.render(action, Err(e))),
+            if action == "component.update"
+                && let Some(plan) = self.updates.switch.take()
+            {
+                let result = self.package_done(plan.apply_offline().map(|_| {
+                    self.t("已切换，请启动内核。", "Switched. Start Core.")
+                        .to_owned()
+                }));
+                return Ok(self.render("component.done", result));
+            }
+            let mut source = self
+                .updates
+                .target
+                .clone()
+                .unwrap_or_else(|| self.sources.active.clone());
+            if action == "component.check" {
+                source = local::deployment::Source {
+                    repository: self.updates.repo().into(),
+                    ..Default::default()
                 };
+            }
+            let operation = if action == "component.install" && self.updates.stage {
+                "stage"
+            } else {
+                action
+            };
+            let pending = match local::deployment::Pending::prepare(operation, source) {
+                Ok(p) => p,
+                Err(e) => return Ok(self.render(action, Err(e))),
+            };
             if action == "component.uninstall" {
-                let result = pending
-                    .finish(None, self.english)
-                    .and_then(|s| self.notice(&s));
+                let result = self.package_done(pending.finish(None, self.english));
                 return Ok(self.render("component.done", result));
             }
             return Ok(match pending.request() {
@@ -513,7 +572,7 @@ impl Plugin for App {
                     request
                 }
                 Ok(None) => {
-                    let result = pending.direct(self.english).and_then(|s| self.notice(&s));
+                    let result = self.package_done(pending.direct(self.english));
                     self.render("component.done", result)
                 }
                 Err(err) => self.render(action, Err(err)),

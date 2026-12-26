@@ -54,6 +54,10 @@ fn frozen(path: &Path, max: u64) -> Result<File> {
 
 impl Operation {
     pub(super) fn invoke(&mut self, client: Option<&Client>) -> Result<()> {
+        self.invoke_version(client, None)
+    }
+
+    fn invoke_version(&mut self, client: Option<&Client>, required: Option<&str>) -> Result<()> {
         let root = &self.root;
         let local = root.parent().context("Missing installation")?;
         let config = self.env_path.parent().context("Missing settings")?;
@@ -74,7 +78,8 @@ impl Operation {
         let mut pointer = frozen(&root.join("current.txt"), 120)?;
         pointer.read_to_string(&mut version)?;
         ensure!(
-            deployment::valid_version(version.trim()),
+            deployment::valid_version(version.trim())
+                && required.is_none_or(|v| v == version.trim()),
             "不支持的内核版本 / Unsupported version"
         );
         let release = root.join("releases").join(version.trim());
@@ -197,6 +202,8 @@ impl Operation {
 pub(crate) struct Ticket {
     expected: SocketAddrV4,
     previous: Option<(u32, u64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) switch: Option<deployment::Switch>,
 }
 
 impl Ticket {
@@ -204,12 +211,14 @@ impl Ticket {
         Self {
             expected,
             previous: None,
+            switch: None,
         }
     }
     pub(crate) fn online(core: LocalCore, change: Option<Option<Ipv4Addr>>) -> Result<Self> {
         Ok(Self {
             expected: core.address(change.unwrap_or(core.lan))?,
             previous: Some((core.instance.pid, core.instance.created)),
+            switch: None,
         })
     }
 
@@ -258,9 +267,18 @@ impl Ticket {
             op.expected == self.expected,
             "监听设置已变化 / Listener changed"
         );
+        if let Some(plan) = self.switch {
+            ensure!(
+                action == "component.restart",
+                "Switch requires an approved restart"
+            );
+            return op.switch_release(client.as_ref().context("Missing connection")?, plan);
+        }
         op.execute(client.as_ref())
     }
 }
+
+mod upgrade;
 
 pub(crate) fn run_service() -> Result<bool> {
     Ok(crate::sdk::component::serve::<Ticket>(|frame| {

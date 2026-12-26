@@ -211,36 +211,12 @@ impl Sources {
 impl App {
     pub fn package_controls(&self, mut v: View, installed: Option<&str>, running: bool) -> View {
         let source = &self.sources.active;
-        if let Some(name) = installed.filter(|_| !running) {
+        if let Some(version) = installed {
             v.0.body
-                .push_str(&format!("\n{} {name}", self.t("已安装", "Installed")));
+                .push_str(&format!("\n{} {version}", self.t("当前版本", "Current")));
         }
-        if !running && !self.sources.editing && installed.is_some() {
-            v = v.confirm(
-                "component.uninstall",
-                self.t("卸载内核 · 保留数据", "Remove Core · keep data"),
-            );
-        }
-        if self.sources.editing {
+        if self.sources.editing || self.updates.switch.is_some() {
             return v;
-        }
-        v.0.body.push_str(&format!(
-            "\n{} {} · {}\n{}",
-            self.t("目标", "Target"),
-            source.version,
-            if source.local_zip().ok().flatten().is_some() {
-                self.t("本机 ZIP", "Local ZIP")
-            } else {
-                &source.repository
-            },
-            if source.url.is_empty() {
-                "GitHub Releases"
-            } else {
-                &source.url
-            }
-        ));
-        if !source.digest.is_empty() {
-            v.0.body.push_str(&format!("\nSHA-256 {}", source.digest));
         }
         v = v
             .path(
@@ -252,21 +228,64 @@ impl App {
                 "source.edit",
                 self.t("版本与下载来源", "Version & download source"),
             );
-        if source.local_zip().ok().flatten().is_none() {
+        let pending = self
+            .updates
+            .staged
+            .as_ref()
+            .is_some_and(|p| p.to == source.version);
+        let previous = self
+            .updates
+            .previous
+            .as_ref()
+            .is_some_and(|s| Some(s.from.as_str()) == installed && s.to == source.version);
+        let default_on_fork =
+            *source == Source::default() && installed.is_some_and(|v| v.contains("-fardock."));
+        if self.updates.target.is_none()
+            && !pending
+            && !previous
+            && !default_on_fork
+            && installed != Some(source.version.as_str())
+        {
+            let name = if source.local_zip().ok().flatten().is_some() {
+                self.t("本机 ZIP", "Local ZIP")
+            } else if source.url.is_empty() || source.url.starts_with("https://github.com/") {
+                &source.repository
+            } else {
+                "HTTPS"
+            };
+            v.0.body.push_str(&format!(
+                "\n{} {} · {name}",
+                self.t("目标", "Target"),
+                source.version
+            ));
+            v = self.install_action(v, installed, running, source);
+        }
+        if !running && installed.is_some() {
             v = v.confirm(
-                "component.check",
-                self.t("检查仓库更新", "Check GitHub releases"),
+                "component.uninstall",
+                self.t("卸载内核 · 保留数据", "Remove Core · keep data"),
             );
         }
-        if !running && installed != Some(source.version.as_str()) {
-            let (id, label) = if installed.is_some() {
-                ("component.update", self.t("切换至", "Switch to"))
-            } else {
-                ("component.install", self.t("安装内核", "Install Core"))
-            };
-            v = v.confirm(id, format!("{label} {}", source.version));
-        }
         v
+    }
+
+    pub fn install_action(
+        &self,
+        v: View,
+        installed: Option<&str>,
+        running: bool,
+        source: &Source,
+    ) -> View {
+        let (id, label) = match (installed, running) {
+            (None, false) => ("component.install", self.t("安装内核", "Install Core")),
+            (Some(_), false) => ("component.update", self.t("切换至", "Switch to")),
+            (Some(_), true) => (
+                "component.install",
+                self.t("校验并暂存 · 不重启", "Stage · no restart"),
+            ),
+            _ => return v,
+        };
+        v.confirm(id, format!("{label} {}", source.version))
     }
 
     // A field edit changes only the draft. Reuse the live board instead of

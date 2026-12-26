@@ -49,8 +49,11 @@ impl App {
             self.service_pending.is_none() && !self.sync.busy(),
             "操作进行中 / Busy"
         );
+        if action != "component.restart" {
+            self.updates.switch = None;
+        }
         let mut pair = false;
-        let ticket = match action {
+        let mut ticket = match action {
             "component.start" => local::Ticket::start(
                 self.start_address
                     .take()
@@ -71,6 +74,15 @@ impl App {
             }
             _ => anyhow::bail!("Unexpected operation"),
         };
+        if action == "component.restart"
+            && let Some(plan) = &self.updates.switch
+        {
+            ensure!(
+                plan.ready(),
+                "待切换版本已变化，请刷新 / Staged release changed"
+            );
+            ticket.switch = Some(plan.clone());
+        }
         let request = serde_json::to_value(ticket)?;
         self.service_pending = Some(pair);
         Ok(crate::Reply::Component(request))

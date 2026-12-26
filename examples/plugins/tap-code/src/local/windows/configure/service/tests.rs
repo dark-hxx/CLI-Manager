@@ -15,9 +15,14 @@ impl Drop for Fixture {
         // Even on a failed assertion, only reap processes launched from the temp copy.
         if let Ok(mut ps) = powershell(local, &roaming) {
             let image = self.root.join("releases").join(&self.version).join(SERVER);
-            let cleanup = "Get-Process tap-code-server -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $env:QA_IMAGE } | ForEach-Object { $_.Kill(); $_.WaitForExit(3000) }";
+            let staged = self
+                .root
+                .join("releases/pre-0.0.4-fardock.build.9001")
+                .join(SERVER);
+            let cleanup = "Get-Process tap-code-server -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $env:QA_IMAGE -or $_.Path -eq $env:QA_STAGED_IMAGE } | ForEach-Object { $_.Kill(); $_.WaitForExit(3000) }";
             let _ = ps
                 .env("QA_IMAGE", image)
+                .env("QA_STAGED_IMAGE", staged)
                 .args(["-Command", cleanup])
                 .status();
         }
@@ -36,7 +41,8 @@ fn isolated_service_cycle() -> Result<()> {
     let roaming = tmp.path().join("roaming");
     fs::create_dir(&local)?;
     fs::create_dir(&roaming)?;
-    let version = deployment::service_fixture(&local, &roaming, &archive)?;
+    let version = deployment::service_fixture(&local, &roaming, &archive)
+        .context("isolated base archive install")?;
     let root = local.join("tap-code");
     let _guard = Fixture {
         version: version.clone(),
@@ -50,7 +56,8 @@ fn isolated_service_cycle() -> Result<()> {
     let run = |action: &str, ticket: Ticket| -> Result<()> {
         let system = std::env::var_os("SystemRoot").context("No Windows")?;
         // The host's separately consented service entry, not the panel Job.
-        let mut proc = Command::new(std::env::current_exe()?)
+        let mut worker = Command::new(std::env::current_exe()?);
+        worker
             .args([
                 "service_launch_child",
                 "--ignored",
@@ -64,8 +71,13 @@ fn isolated_service_cycle() -> Result<()> {
             .envs(["USERPROFILE", "TMP", "TEMP"].map(|k| (k, tmp.path())))
             .current_dir(tmp.path())
             .creation_flags(CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB)
-            .stdin(Stdio::piped())
-            .spawn()?;
+            .stdin(Stdio::piped());
+        if action == "fixture.activation.failure" {
+            worker.env("TAP_QA_FAIL_STAGED_START", "1");
+        }
+        let mut proc = worker
+            .spawn()
+            .context("Isolated service test requires a Job allowing independent service launch")?;
         serde_json::to_writer(
             proc.stdin.take().unwrap(),
             &json!({"action":action,"request":ticket}),
@@ -110,6 +122,61 @@ fn isolated_service_cycle() -> Result<()> {
             core.base.clone(),
             String::from_utf8(out.stdout)?.trim().to_owned(),
         )?
+    };
+    let core = if std::env::var_os("TAP_QA_SWITCH").is_some() {
+        let plan =
+            deployment::stage_fixture(&local, &archive, &version).context("isolated staging")?;
+        let back = plan.reverse(&root)?;
+        ensure!(healthy(&core), "stage affected service");
+        let mut failure = Ticket::online(core, None)?;
+        failure.switch = Some(plan.clone());
+        run("fixture.activation.failure", failure)?;
+        let core = discover_at(&root).context("Failed activation did not recover")?;
+        ensure!(
+            healthy(&core)
+                && core.instance.image
+                    == root
+                        .join("releases")
+                        .join(&version)
+                        .join(SERVER)
+                        .canonicalize()?,
+            "Failed activation did not restore old version"
+        );
+        eprintln!("Isolated Core: failed activation restored original version and health");
+        let mut upgrade = Ticket::online(core, None)?;
+        upgrade.switch = Some(plan.clone());
+        run("component.restart", upgrade)?;
+        let upgraded = discover_at(&root).context("Switch failed")?;
+        ensure!(
+            healthy(&upgraded)
+                && upgraded.instance.image
+                    == root
+                        .join("releases")
+                        .join(&plan.to)
+                        .join(SERVER)
+                        .canonicalize()?,
+            "Incorrect switch target"
+        );
+        let mut revert = Ticket::online(upgraded, None)?;
+        revert.switch = Some(back);
+        run("component.restart", revert)?;
+        let restored = discover_at(&root).context("Revert failed")?;
+        ensure!(
+            healthy(&restored)
+                && restored.instance.image
+                    == root
+                        .join("releases")
+                        .join(&version)
+                        .join(SERVER)
+                        .canonicalize()?,
+            "Incorrect rollback"
+        );
+        eprintln!(
+            "Isolated Core: stage while online, digest rejection, switch and rollback verified"
+        );
+        restored
+    } else {
+        core
     };
     let project = tmp.path().join("sample");
     fs::create_dir(&project)?;
@@ -195,6 +262,17 @@ fn service_launch_child() -> Result<()> {
     let mut data = Vec::new();
     std::io::stdin().take(1025).read_to_end(&mut data)?;
     let frame: crate::sdk::component::Request<Ticket> = serde_json::from_slice(&data)?;
+    if frame.action == "fixture.activation.failure" {
+        let err = frame
+            .request
+            .execute("component.restart", root, path)
+            .expect_err("should fail before boot");
+        ensure!(
+            err.to_string().contains("Previous Core restored"),
+            "Expected rollback: {err}"
+        );
+        return Ok(());
+    }
     if frame.action != "fixture.rollback" {
         let approved = crate::sdk::component::read::<Ticket>(&data[..])?;
         return approved.request.execute(&approved.action, root, path);

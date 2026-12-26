@@ -389,6 +389,30 @@ impl Operation {
         Ok(())
     }
 
+    fn verify_sessions(&self, new: &LocalCore, c: &Client) -> Result<()> {
+        new.verified(c)?;
+        if !self.live.is_empty() {
+            let deadline = Instant::now() + Duration::from_secs(4);
+            loop {
+                let rows = c.get("/sessions")?;
+                if rows.as_array().is_some_and(|rows| {
+                    self.live.iter().all(|id| {
+                        rows.iter()
+                            .any(|s| s["id"] == *id && s["status"] == "running")
+                    })
+                }) {
+                    break;
+                }
+                ensure!(
+                    Instant::now() < deadline,
+                    "已重启，但部分会话未恢复 / Some sessions did not reconnect"
+                );
+                sleep(Duration::from_millis(250));
+            }
+        }
+        Ok(())
+    }
+
     fn complete(&mut self, c: Option<&Client>, error: Option<String>) -> Result<bool> {
         let current = discover_at(&self.root);
         let failed = error.is_some();
@@ -413,26 +437,7 @@ impl Operation {
         {
             if self.before.is_some() {
                 let c = c.context("连接已失效 / Connection expired")?;
-                new.verified(c)?;
-                if !self.live.is_empty() {
-                    let deadline = Instant::now() + Duration::from_secs(4);
-                    loop {
-                        let rows = c.get("/sessions")?;
-                        if rows.as_array().is_some_and(|rows| {
-                            self.live.iter().all(|id| {
-                                rows.iter()
-                                    .any(|s| s["id"] == *id && s["status"] == "running")
-                            })
-                        }) {
-                            break;
-                        }
-                        ensure!(
-                            Instant::now() < deadline,
-                            "已重启，但部分会话未恢复 / Some sessions did not reconnect"
-                        );
-                        sleep(Duration::from_millis(250));
-                    }
-                }
+                self.verify_sessions(new, c)?;
             }
             ensure!(
                 !failed,

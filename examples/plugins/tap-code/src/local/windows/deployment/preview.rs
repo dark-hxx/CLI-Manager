@@ -58,7 +58,10 @@ impl Source {
         let named = path
             .file_name()
             .and_then(|v| v.to_str())
-            .and_then(|n| n.strip_prefix("tap-code-core-"))
+            .and_then(|n| {
+                n.strip_prefix("tap-code-core-")
+                    .or_else(|| n.strip_prefix("tap-code-kernel-"))
+            })
             .and_then(|n| n.strip_suffix("-windows-x64.zip"));
         let version = if zip.index_for_name("tap-code/release.json").is_some() {
             let meta: Value =

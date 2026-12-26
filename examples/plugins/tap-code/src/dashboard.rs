@@ -105,7 +105,7 @@ impl App {
         Ok(v)
     }
 
-    pub fn disconnected_board(&self, mut view: View) -> View {
+    pub fn disconnected_board(&mut self, mut view: View) -> View {
         let mut board = View::new(
             "Tap Code",
             self.t("本机内核与连接", "Local Core & connection"),
@@ -134,7 +134,21 @@ impl App {
         {
             let version = local::installation();
             let running = local::discover().is_some();
+            self.updates.stage = running && version.is_some();
             maintenance = self.package_controls(maintenance, version.as_deref(), running);
+            if !self.sources.editing {
+                let updates = self.update_card(version.as_deref(), running, false);
+                if self.updates.short() {
+                    maintenance
+                        .0
+                        .body
+                        .push_str(&format!("\n{}", updates.0.body));
+                    maintenance.0.actions.extend(updates.0.actions);
+                    maintenance.1.controls.extend(updates.1.controls);
+                } else {
+                    board.append(Right, updates);
+                }
+            }
         }
         if !view
             .0
@@ -184,17 +198,18 @@ impl App {
         let mut service =
             View::new(self.t("内核状态", "Core"), impact).action("home", self.t("刷新", "Refresh"));
         if core.is_some() {
-            service.0.body.push_str(self.t(
-                "\n更新或卸载前请先停止内核。",
-                "\nStop Core before updating or removing it.",
-            ));
             #[cfg(windows)]
             {
-                service = self.package_controls(service, local::installation().as_deref(), true);
+                let version = local::installation();
+                self.updates.stage = version.is_some();
+                self.updates.summary(c);
+                service = self.package_controls(service, version.as_deref(), true);
+                if self.updates.switch.is_none() {
+                    service =
+                        service.confirm("component.restart", self.t("重启内核", "Restart Core"));
+                }
             }
-            service = service
-                .confirm("component.restart", self.t("重启内核", "Restart Core"))
-                .confirm("component.stop", self.t("停止内核", "Stop Core"));
+            service = service.confirm("component.stop", self.t("停止内核", "Stop Core"));
         } else {
             service.0.body.push_str(self.t(
                 "\n外部服务由所在主机管理。",
@@ -318,6 +333,13 @@ impl App {
         #[cfg(windows)]
         if core.is_some() && self.sources.editing {
             board.append(Left, self.source_editor());
+        }
+        #[cfg(windows)]
+        if core.is_some() && !self.sources.editing {
+            board.append(
+                Left,
+                self.update_card(local::installation().as_deref(), true, true),
+            );
         }
         let pair = match pair {
             Some(v) => v,
