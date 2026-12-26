@@ -20,9 +20,17 @@ const MAX_ENTRIES: usize = 4096;
 const MAX_PACKAGES: usize = 64;
 const SCAN_BUDGET: Duration = Duration::from_secs(15);
 
+fn newer(candidate: &str, installed: &str) -> bool {
+    match (Version::parse(candidate), Version::parse(installed)) {
+        (Ok(candidate), Ok(installed)) => candidate.cmp_precedence(&installed).is_gt(),
+        _ => false,
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Candidate {
     pub manifest: Manifest,
+    pub(super) origin: super::trust::Origin,
     pub path: PathBuf,
     pub(super) release: Option<super::store::Release>,
 }
@@ -37,6 +45,10 @@ pub(crate) struct Catalog {
 }
 
 impl Candidate {
+    pub(crate) fn same_source(&self, item: &super::Item) -> bool {
+        item.origin.matches(self.origin)
+    }
+
     pub(crate) fn online(&self) -> bool {
         self.release.is_some()
     }
@@ -56,6 +68,16 @@ impl Candidate {
 }
 
 impl Catalog {
+    pub(crate) fn update_for(&self, item: &super::Item) -> Option<&Candidate> {
+        self.entries.iter().find(move |candidate| {
+            candidate.manifest.id == item.manifest.id
+                && candidate.same_source(item)
+                && candidate.manifest.kind == item.manifest.kind
+                && candidate.manifest.compatible().is_ok()
+                && newer(&candidate.manifest.version, &item.manifest.version)
+        })
+    }
+
     pub(crate) fn latest(&self) -> impl Iterator<Item = &Candidate> {
         self.entries
             .chunk_by(|a, b| a.manifest.id == b.manifest.id)
@@ -64,16 +86,6 @@ impl Catalog {
 
     pub(crate) fn versions<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a Candidate> {
         self.entries.iter().filter(move |c| c.manifest.id == id)
-    }
-
-    pub(crate) fn update(&self, installed: &Manifest) -> Option<&Candidate> {
-        let latest = self.latest().find(|c| c.manifest.id == installed.id)?;
-        (latest.manifest.kind == installed.kind
-            && Version::parse(&latest.manifest.version)
-                .ok()?
-                .cmp_precedence(&Version::parse(&installed.version).ok()?)
-                .is_gt())
-        .then_some(latest)
     }
 
     pub(super) fn group_releases(&mut self, mut releases: Vec<(Version, Candidate)>) {
@@ -98,7 +110,7 @@ impl Catalog {
                 let candidate = &versions[0].1;
                 if versions
                     .iter()
-                    .any(|(_, c)| c.manifest != candidate.manifest)
+                    .any(|(_, c)| c.manifest != candidate.manifest || c.origin != candidate.origin)
                 {
                     self.warnings.push(format!(
                         "{} v{}: 版本内容冲突，已忽略 / Conflicting releases",
@@ -160,6 +172,7 @@ impl Store {
                         version,
                         Candidate {
                             manifest: (*preview).clone(),
+                            origin: preview.origin,
                             path,
                             release: None,
                         },
@@ -180,7 +193,7 @@ impl Host {
     pub(super) fn inspect_candidate(&self, candidate: &Candidate) -> Result<Preview> {
         let preview = self.inspect(&candidate.path)?;
         ensure!(
-            *preview == candidate.manifest,
+            *preview == candidate.manifest && preview.origin == candidate.origin,
             "目录中的插件已变化，请刷新 / Catalog package changed; refresh first"
         );
         Ok(preview)

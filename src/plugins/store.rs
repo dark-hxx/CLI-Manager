@@ -222,6 +222,7 @@ impl Store {
             let path = catalog.directory.join(format!("{sha256}.fdplug"));
             let candidate = Candidate {
                 manifest: m,
+                origin: super::trust::Origin::Official,
                 path,
                 release: Some(Release {
                     tag,

@@ -58,8 +58,7 @@ impl Workspace {
                 .items
                 .iter()
                 .filter(|it| {
-                    !self.market.updates_only
-                        || cat.is_some_and(|c| c.update(&it.manifest).is_some())
+                    !self.market.updates_only || cat.is_some_and(|c| c.update_for(it).is_some())
                 })
                 .map(|it| &it.manifest)
                 .collect(),
@@ -307,7 +306,7 @@ impl Workspace {
         let installed = self.plugins.items.iter().find(|it| it.manifest.id == m.id);
         let cat = self.plugins.catalog.as_ref();
         let candidate = if let Some(item) = installed {
-            cat.and_then(|c| c.update(&item.manifest))
+            cat.and_then(|c| c.update_for(item))
         } else {
             cat.and_then(|c| c.versions(&m.id).next())
         };
@@ -321,6 +320,7 @@ impl Workspace {
                 Status::Disabled => (self.t("已禁用", "Disabled"), p.muted),
                 Status::Ready => (self.t("已启用", "Enabled"), p.blue),
                 Status::Running(_) => (self.t("运行中", "Running"), p.green),
+                Status::Unresponsive => (self.t("插件无响应", "Unresponsive"), p.red),
                 Status::Blocked(_) => (self.t("已阻止", "Blocked"), p.red),
                 Status::Failed(_) => (self.t("异常", "Error"), p.red),
             };

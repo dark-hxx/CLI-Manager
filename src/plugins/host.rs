@@ -40,7 +40,7 @@ pub(super) struct Host {
     pub(super) policy: super::store::Policy,
     registry: Registry,
     running: HashMap<String, Process>,
-    failures: HashMap<String, String>,
+    failures: HashMap<String, Status>,
     sampler: Option<sysinfo::System>,
     usage: HashMap<String, (u64, Option<f32>)>,
 }
@@ -155,7 +155,7 @@ impl Host {
                 } else if let Some(process) = self.running.get(id) {
                     Status::Running(process.pid())
                 } else if let Some(error) = self.failures.get(id) {
-                    Status::Failed(error.clone())
+                    error.clone()
                 } else if record.enabled {
                     Status::Ready
                 } else {
@@ -193,7 +193,7 @@ impl Host {
                 Ok(())
             });
             if let Err(e) = result {
-                self.failures.insert(id.clone(), format!("{e:#}"));
+                self.failures.insert(id.clone(), failure(&e));
                 return false;
             }
             true
@@ -230,7 +230,7 @@ impl Host {
                 Ok(())
             });
             if let Err(e) = delivery {
-                self.failures.insert(id.clone(), format!("{e:#}"));
+                self.failures.insert(id.clone(), failure(&e));
                 return false;
             }
             true
@@ -251,7 +251,7 @@ impl Host {
             }
             self.failures.insert(
                 id.clone(),
-                "插件意外退出或 IPC 断开 / Unexpected exit or IPC disconnect".into(),
+                Status::Failed("插件意外退出或连接中断 / Plugin exited or disconnected".into()),
             );
             false
         });
@@ -261,6 +261,34 @@ impl Host {
             self.usage.clear();
         }
         exited
+    }
+
+    // Bound each monitor tick to one timeout, even if several plugins hang.
+    pub(super) fn check_health(&mut self) -> bool {
+        let Some((id, _)) = self
+            .running
+            .iter()
+            .filter_map(|(id, p)| Some((id, p.probe_due()?)))
+            .min_by_key(|(_, last)| *last)
+        else {
+            return false;
+        };
+        self.probe(&id.clone()).is_err()
+    }
+
+    pub(super) fn probe(&mut self, id: &str) -> Result<()> {
+        let process = self
+            .running
+            .get_mut(id)
+            .context("插件未运行 / Not running")?;
+        if let Err(error) = process.ping() {
+            self.running.remove(id);
+            self.sampler = None;
+            self.usage.clear();
+            self.failures.insert(id.into(), failure(&error));
+            return Err(error);
+        }
+        Ok(())
     }
     fn stop(&mut self, id: &str) -> Result<()> {
         if let Some(mut process) = self.running.remove(id) {
@@ -303,6 +331,7 @@ impl Host {
             process
                 .sync_context(&m.context(record.activity_granted(), self.presentation.as_ref())?)?;
         }
+        process.ping()?;
         self.running.insert(id.to_owned(), process);
         self.failures.remove(id);
         Ok(())
@@ -570,7 +599,7 @@ impl Host {
                         self.running.remove(id);
                         self.sampler = None;
                         self.usage.clear();
-                        self.failures.insert(id.clone(), format!("{e:#}"));
+                        self.failures.insert(id.clone(), failure(&e));
                         return Err(e);
                     }
                 }
@@ -636,7 +665,10 @@ impl Host {
                 self.failures.remove(&id);
             }
             Action::Restart(id) => {
-                ensure!(self.running.contains_key(&id), "插件未运行 / Not running");
+                ensure!(
+                    self.running.contains_key(&id) || self.failures.contains_key(&id),
+                    "插件未运行 / Not running"
+                );
                 self.stop(&id)?;
                 return self.apply(Action::Start(id), None, writable);
             }
@@ -670,7 +702,7 @@ impl Host {
                             self.running.remove(&id);
                             self.sampler = None;
                             self.usage.clear();
-                            self.failures.insert(id.clone(), format!("{err:#}"));
+                            self.failures.insert(id.clone(), failure(&err));
                             return Err(err);
                         }
                     }
@@ -692,26 +724,21 @@ impl Host {
             Action::Start(id) => {
                 if let Err(error) = self.start(&id) {
                     if !self.running.contains_key(&id) && self.registry.find(&id).is_ok() {
-                        self.failures.insert(id, format!("{error:#}"));
+                        self.failures.insert(id, failure(&error));
                     }
                     return Err(error);
                 }
             }
             Action::Stop(id) => self.stop(&id)?,
-            Action::Ping(id) => {
-                let process = self
-                    .running
-                    .get_mut(&id)
-                    .context("插件未运行 / Not running")?;
-                if let Err(error) = process.ping() {
-                    self.running.remove(&id);
-                    self.sampler = None;
-                    self.usage.clear();
-                    self.failures.insert(id, format!("{error:#}"));
-                    return Err(error);
-                }
-            }
         }
         Ok(())
+    }
+}
+
+fn failure(error: &anyhow::Error) -> Status {
+    if error.is::<super::runtime::Unresponsive>() {
+        Status::Unresponsive
+    } else {
+        Status::Failed(format!("{error:#}"))
     }
 }

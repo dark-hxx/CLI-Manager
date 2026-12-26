@@ -320,6 +320,7 @@ impl Workspace {
             ),
             Status::Ready => (self.t("已启用", "Enabled").to_owned(), p.green),
             Status::Running(_) => (self.t("插件运行中", "Plugin running").into(), p.green),
+            Status::Unresponsive => (self.t("插件无响应", "Plugin unresponsive").into(), p.red),
             Status::Blocked(_) => (self.t("已阻止", "Blocked").to_owned(), p.red),
             Status::Failed(_) => (self.t("异常", "Error").to_owned(), p.red),
         };
@@ -437,13 +438,27 @@ impl Workspace {
                             .and_then(serde_json::Value::as_bool)
                             == Some(true),
                     );
+                    let retry = matches!(item.status, Status::Failed(_) | Status::Unresponsive);
                     d.child(control(
                         p.primary(format!("plugin-run-{id}"))
                             .child(icon(PLAY, 14., p.on_primary))
-                            .child(self.t("启动插件", "Start plugin")),
+                            .child(if retry {
+                                self.t("重启插件", "Restart plugin")
+                            } else {
+                                self.t("启动插件", "Start plugin")
+                            }),
                         editable && !grant,
                         cx,
-                        move |ui, cx| ui.plugin_action(Action::Start(key.clone()), cx),
+                        move |ui, cx| {
+                            ui.plugin_action(
+                                if retry {
+                                    Action::Restart(key.clone())
+                                } else {
+                                    Action::Start(key.clone())
+                                },
+                                cx,
+                            )
+                        },
                     ))
                 })
                 .when(!removing, |d| {
@@ -585,15 +600,6 @@ impl Workspace {
                     editable,
                     cx,
                     move |ui, cx| ui.plugin_action(Action::Restart(key.clone()), cx),
-                ))
-            })
-            .when(running, |d| {
-                let key = id.clone();
-                d.child(control(
-                    p.button(format!("plugin-ping-{id}"), self.t("检测 IPC", "Test IPC")),
-                    editable,
-                    cx,
-                    move |ui, cx| ui.plugin_action(Action::Ping(key.clone()), cx),
                 ))
             })
             .child(row().flex_1())

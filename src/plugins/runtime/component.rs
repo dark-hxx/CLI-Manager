@@ -1,6 +1,7 @@
 //! Per-click independent entry of the *same* verified package. No shell, target
 //! path, CLI arguments, environment overrides or callbacks supplied by the plugin.
 use super::*;
+use anyhow::bail;
 use std::os::windows::process::CommandExt;
 use windows_sys::Win32::System::{
     JobObjects::{

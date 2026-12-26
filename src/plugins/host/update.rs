@@ -43,31 +43,23 @@ impl Host {
             }
         };
         self.failures.remove(&id);
-        if restart && let Some(snapshot) = before {
-            let activation = self.start(&id).and_then(|()| {
-                self.running
-                    .get_mut(&id)
-                    .context("Missing plugin process")?
-                    .ping()
-            });
-            if let Err(err) = activation {
-                self.stop(&id)
-                    .context("新版未能停止，请检查插件状态 / Could not stop new plugin")?;
-                let rejected = self.registry.find(&id)?.manifest.clone();
-                self.store
-                    .commit(&mut self.registry, snapshot)
-                    .with_context(|| {
-                        format!("新版启动失败，自动回退失败 / Rollback failed: {err:#}")
-                    })?;
-                let restored = self.resume_previous(&id);
-                let cleanup = self.store.retire(&rejected, origin);
-                restored.with_context(|| format!("新版启动失败 / Activation failed: {err:#}"))?;
-                cleanup
-                    .context("已恢复旧版，未能清理失败版本 / Restored; failed package retained")?;
-                return Err(
-                    err.context("新版启动失败，已恢复并启动旧版 / Previous plugin restored")
-                );
-            }
+        if restart
+            && let Some(snapshot) = before
+            && let Err(err) = self.start(&id)
+        {
+            self.stop(&id)
+                .context("新版未能停止，请检查插件状态 / Could not stop new plugin")?;
+            let rejected = self.registry.find(&id)?.manifest.clone();
+            self.store
+                .commit(&mut self.registry, snapshot)
+                .with_context(|| {
+                    format!("新版启动失败，自动回退失败 / Rollback failed: {err:#}")
+                })?;
+            let restored = self.resume_previous(&id);
+            let cleanup = self.store.retire(&rejected, origin);
+            restored.with_context(|| format!("新版启动失败 / Activation failed: {err:#}"))?;
+            cleanup.context("已恢复旧版，未能清理失败版本 / Restored; failed package retained")?;
+            return Err(err.context("新版启动失败，已恢复并启动旧版 / Previous plugin restored"));
         }
         if let Some(old) = retired {
             self.store

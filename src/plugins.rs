@@ -146,6 +146,7 @@ pub(crate) enum Status {
     Disabled,
     Ready,
     Running(u32),
+    Unresponsive,
     Failed(String),
     Blocked(String),
 }
@@ -173,7 +174,6 @@ pub(crate) enum Action {
     Stop(String),
     Restart(String),
     Rollback(String),
-    Ping(String),
     Configure(String, String, bool),
     SetField(String, String, serde_json::Value),
     ResetFields(String),

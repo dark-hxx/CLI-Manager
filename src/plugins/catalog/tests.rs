@@ -79,14 +79,17 @@ fn scan_is_shallow_verifies_legacy_releases_and_preserves_semver_history() -> Re
     );
     assert!(store.load()?.records.is_empty());
     assert!(fs::read_dir(dir.join("plugins/staging"))?.next().is_none());
-    let mut installed = catalog.entries[2].manifest.clone();
+    let mut host = Host::load(store)?;
+    let preview = host.inspect_candidate(&catalog.entries[2])?;
+    host.apply(Action::Install, Some(preview), true)?;
+    let mut installed = host.items().remove(0);
     assert_eq!(
-        catalog.update(&installed).unwrap().manifest.version,
+        catalog.update_for(&installed).unwrap().manifest.version,
         "1.10.0"
     );
     for version in ["1.10.0", "1.10.0+rebuild", "2.0.0"] {
-        installed.version = version.into();
-        assert!(catalog.update(&installed).is_none());
+        installed.manifest.version = version.into();
+        assert!(catalog.update_for(&installed).is_none());
     }
     Ok(())
 }
@@ -146,17 +149,20 @@ fn recheck_the_selected_package_and_installed_version_before_updating() -> Resul
     let preview = host.inspect(&old)?;
     host.apply(Action::Install, Some(preview), true)?;
     let catalog = store.scan(dir)?;
-    let candidate = catalog.update(&host.items()[0].manifest).unwrap();
+    let mut other = host.items().remove(0);
+    other.origin = crate::plugins::trust::Origin::Official;
+    assert!(catalog.update_for(&other).is_none());
+    let candidate = catalog.update_for(&host.items()[0]).unwrap();
     assert!(host.inspect_candidate(&catalog.entries[1]).is_err());
     write(&path, "demo.colors", "1.1.0", "resource", "changed")?;
     assert!(host.inspect_candidate(candidate).is_err());
     let rescanned = store.scan(dir)?;
-    let selected = rescanned.update(&host.items()[0].manifest).unwrap();
+    let selected = rescanned.update_for(&host.items()[0]).unwrap();
     let preview = host.inspect_candidate(selected)?;
     host.apply(Action::Install, Some(preview), true)?;
     assert_eq!(host.items()[0].manifest, selected.manifest);
     assert!(host.inspect_candidate(selected).is_err());
-    assert!(rescanned.update(&host.items()[0].manifest).is_none());
+    assert!(rescanned.update_for(&host.items()[0]).is_none());
     Ok(())
 }
 

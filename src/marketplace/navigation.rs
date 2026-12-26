@@ -131,15 +131,42 @@ impl Workspace {
             && self.market.detail.is_none()
             && self.plugins.preview.is_none()
         {
+            let checking = self.market.tab == Tab::Installed
+                && self.workspace_writable()
+                && !self.plugins.items.is_empty();
+            let label = if !checking {
+                self.t("刷新插件和当前目录", "Refresh plugins and catalog")
+            } else if self
+                .plugins
+                .catalog
+                .as_ref()
+                .is_some_and(|c| c.serial.is_none())
+            {
+                self.t("检查目录更新", "Check folder for updates")
+            } else if crate::plugins::store_configured() {
+                self.t("检查插件更新", "Check plugin updates")
+            } else {
+                self.t("从目录检查更新", "Check a local folder")
+            };
+            let refresh = if checking && width >= 540. {
+                p.button("market-refresh", "")
+                    .child(icon(REFRESH, 14., p.sub))
+                    .child(label)
+            } else {
+                p.icon_button("market-refresh", REFRESH)
+            };
             actions = actions
                 .child(button(
-                    p.icon_button("market-refresh", REFRESH).tooltip(
-                        p.tip(self.t("刷新插件和当前目录", "Refresh plugins and catalog")),
-                    ),
+                    refresh.tooltip(p.tip(label)),
                     idle,
                     cx,
-                    |ui, cx| {
-                        if ui.workspace_writable() {
+                    move |ui, cx| {
+                        if checking
+                            && ui.plugins.catalog.is_none()
+                            && !crate::plugins::store_configured()
+                        {
+                            ui.plugin_check_folder(cx)
+                        } else if ui.workspace_writable() {
                             ui.plugin_refresh_market(cx)
                         } else {
                             ui.plugin_action(Action::Refresh, cx)
@@ -174,7 +201,7 @@ impl Workspace {
                 self.plugins
                     .catalog
                     .as_ref()
-                    .is_some_and(|cat| cat.update(&item.manifest).is_some())
+                    .is_some_and(|cat| cat.update_for(item).is_some())
             })
             .count();
         let mut tools = row().flex_none().gap(px(8.));

@@ -16,6 +16,13 @@ use std::{
 
 type SharedHost = Arc<Mutex<Host>>;
 
+#[derive(Clone, Copy)]
+enum Pick {
+    Package,
+    Browse,
+    Updates,
+}
+
 #[derive(Default)]
 pub(crate) struct Panel {
     pub(crate) surface_epoch: u64,
@@ -150,12 +157,16 @@ impl Workspace {
     }
 
     pub(crate) fn plugin_directory(&mut self, cx: &mut Context<Self>) {
-        self.pick_plugin_path(true, cx);
+        self.pick_plugin_path(Pick::Browse, cx);
+    }
+    pub(crate) fn plugin_check_folder(&mut self, cx: &mut Context<Self>) {
+        self.pick_plugin_path(Pick::Updates, cx);
     }
     pub(crate) fn plugin_import(&mut self, cx: &mut Context<Self>) {
-        self.pick_plugin_path(false, cx);
+        self.pick_plugin_path(Pick::Package, cx);
     }
-    fn pick_plugin_path(&mut self, folder: bool, cx: &mut Context<Self>) {
+    fn pick_plugin_path(&mut self, pick: Pick, cx: &mut Context<Self>) {
+        let folder = !matches!(pick, Pick::Package);
         if self.picking
             || self.plugins.busy
             || self.plugins.preview.is_some()
@@ -194,7 +205,7 @@ impl Workspace {
                                 if folder {
                                     Job::Scan {
                                         directory: path,
-                                        reveal: true,
+                                        reveal: matches!(pick, Pick::Browse),
                                     }
                                 } else {
                                     Job::Inspect(path)
@@ -437,9 +448,6 @@ impl Workspace {
                 "已卸载，插件数据已保留",
                 "Uninstalled. Plugin data retained.",
             )),
-            Job::Apply(Action::Ping(_)) => {
-                Some(self.t("IPC 检测通过：pong", "IPC check passed: pong"))
-            }
             _ => None,
         };
         let writable = self.workspace_writable();
@@ -595,6 +603,26 @@ impl Workspace {
                         }
                         if current && let Some(catalog) = catalog {
                             ui.market.clear_media();
+                            if rescan || syncing {
+                                let n = items
+                                    .iter()
+                                    .filter(|it| catalog.update_for(it).is_some())
+                                    .count();
+                                let notice = if !catalog.warnings.is_empty() {
+                                    ui.t(
+                                        "部分插件包已跳过，请在插件市场查看详情",
+                                        "Some packages were skipped. See Marketplace.",
+                                    )
+                                } else if n == 0 {
+                                    ui.t(
+                                        "当前目录未找到可直接更新的插件",
+                                        "No eligible updates in this catalog",
+                                    )
+                                } else {
+                                    ui.t("有可用的插件更新", "Plugin updates available")
+                                };
+                                ui.show(notice, cx);
+                            }
                             if syncing {
                                 ui.plugins.last_sync = Some(std::time::Instant::now());
                             }
@@ -723,9 +751,11 @@ impl Workspace {
                     .spawn(async move {
                         let mut host = service.lock().ok()?;
                         let exited = host.poll();
+                        let heartbeat = host.check_health();
                         let failed = presentation.is_some_and(|p| host.present(p));
                         let failed = host.send_activity(state, &events) || failed;
-                        (host.sample(visible) || exited || failed).then(|| host.items())
+                        (host.sample(visible) || exited || heartbeat || failed)
+                            .then(|| host.items())
                     })
                     .await;
                 if let Some(items) = changed {

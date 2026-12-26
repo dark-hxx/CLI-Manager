@@ -95,7 +95,7 @@ fn sdk_terminal_fixture_roundtrip() -> Result<()> {
     assert!(!second.text().contains("你好"));
     assert!(second.input(b"size\r".to_vec()));
     wait(|| second.text().contains("96x28"));
-    host.apply(Action::Ping(id.into()), None, true)?;
+    host.probe(id)?;
     first.terminate_plugin();
     wait(|| first.done());
     assert_eq!(first.code(), Some(0));
@@ -150,7 +150,7 @@ fn tap_dashboard_package_roundtrip() -> Result<()> {
             fs::read_to_string(host.store.storage(id)?.join("fixture-data"))?,
             "retained"
         );
-        host.apply(Action::Ping(id.into()), None, true)?;
+        host.probe(id)?;
     }
     let item = host.items().remove(0);
     assert_eq!(item.manifest.contributes.commands.len(), 1);
@@ -533,7 +533,7 @@ fn signed_package_to_real_child_and_back_across_restarts() -> Result<()> {
     assert!(
         compiler
             .arg("--edition=2024")
-            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/plugins/hello/main.rs"))
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/plugins/runtime/fixture.rs"))
             .arg("-o")
             .arg(dir.join(&entry))
             .status()?
@@ -609,11 +609,21 @@ fn signed_package_to_real_child_and_back_across_restarts() -> Result<()> {
     assert!(matches!(host.items()[0].status, Status::Failed(_)));
     fs::rename(&binary, dir.join("changed")).context("remove invalid executable")?;
     fs::rename(&intact, &binary).context("restore original signed image")?;
-    host.apply(Action::Start(id.into()), None, true)
+    let mode = host.store.storage(id)?.join("mode");
+    fs::write(&mode, "bad-pong")?;
+    assert!(host.apply(Action::Start(id.into()), None, true).is_err());
+    assert_eq!(host.items()[0].status, Status::Unresponsive);
+    fs::write(&mode, "hang-after-start")?;
+    host.apply(Action::Restart(id.into()), None, true)?;
+    assert!(!host.check_health(), "no probe immediately after startup");
+    assert!(host.probe(id).is_err());
+    assert_eq!(host.items()[0].status, Status::Unresponsive);
+    fs::write(&mode, "hello")?;
+    host.apply(Action::Restart(id.into()), None, true)
         .context("retry verified plugin")?;
     assert!(matches!(host.items()[0].status, Status::Running(_)));
     assert!(host.apply(Action::Start(id.into()), None, true).is_err());
-    host.apply(Action::Ping(id.into()), None, true)?;
+    host.probe(id)?;
     assert!(matches!(host.items()[0].status, Status::Running(pid) if pid != 0));
     host.apply(Action::Restart(id.into()), None, true)?;
     host.sample(true);
@@ -665,10 +675,10 @@ fn signed_package_to_real_child_and_back_across_restarts() -> Result<()> {
     fs::write(staged.join(&entry), b"corrupt")?;
     assert!(host.apply(Action::Install, Some(invalid), true).is_err());
     assert_eq!(host.items()[0].status, original);
-    host.apply(Action::Ping(id.into()), None, true)?;
+    host.probe(id)?;
     let upgrade = host.inspect(&good)?;
     host.apply(Action::Install, Some(upgrade), true)?;
-    host.apply(Action::Ping(id.into()), None, true)?;
+    host.probe(id)?;
     let active = host.items().remove(0);
     assert_eq!(active.manifest.version, "1.2.4");
     assert!(active.enabled && active.values["compact"] == true);
@@ -682,7 +692,7 @@ fn signed_package_to_real_child_and_back_across_restarts() -> Result<()> {
         format!("{reason:#}").contains("Previous plugin restored"),
         "{reason:#}"
     );
-    host.apply(Action::Ping(id.into()), None, true)?;
+    host.probe(id)?;
     let restored = host.items().remove(0);
     assert_eq!(restored.manifest, active.manifest);
     assert_eq!(restored.previous, active.previous);
@@ -726,7 +736,7 @@ fn signed_package_to_real_child_and_back_across_restarts() -> Result<()> {
     h.apply(Action::Trust(Change::Remove(public)), None, true)?;
     assert!(matches!(h.items()[0].status, Status::Blocked(_)));
     assert!(h.invoke(cmd, true).is_err());
-    assert!(h.apply(Action::Ping(id.into()), None, true).is_err());
+    assert!(h.probe(id).is_err());
     assert!(h.apply(Action::Start(id.into()), None, true).is_err());
     let mut h = local()?;
     h.apply(add, None, true)?;
@@ -806,7 +816,7 @@ fn codex_pet_plugin_end_to_end() -> Result<()> {
     for state in ["working", "waiting", "success", "error", "idle"] {
         assert!(!host.send_activity(state, &Default::default()));
         std::thread::sleep(std::time::Duration::from_millis(400));
-        host.apply(Action::Ping(id.into()), None, true)?;
+        host.probe(id)?;
     }
     let item = host.items().remove(0);
     for command in ["pet", "feed", "nap", "toggle", "toggle", "size"] {
@@ -830,7 +840,7 @@ fn codex_pet_plugin_end_to_end() -> Result<()> {
         true,
     )?;
     assert!(!host.send_activity("waiting", &Default::default()));
-    host.apply(Action::Ping(id.into()), None, true)?;
+    host.probe(id)?;
     host.apply(Action::Disable(id.into()), None, true)?;
     host.apply(Action::Uninstall(id.into()), None, true)?;
     assert!(folder.join("pets/qa.zip").is_file());

@@ -89,13 +89,24 @@ fn main() -> io::Result<()> {
         return terminal();
     }
     fs::write("started", "ok")?;
-    let mode = fs::read_to_string("mode")?;
+    let mode = fs::read_to_string("mode").unwrap_or_else(|_| "hello".into());
     if mode == "hello" {
         return hello::main();
     }
     frame()?;
     let id = r#"{"apiVersion":1,"id":"example.hello","version":"1.0.0"}"#;
     match mode.as_str() {
+        "bad-pong" | "hang-after-start" => {
+            response(1, &id.replace("1.0.0", "1.2.3"))?;
+            frame()?;
+            if mode == "hang-after-start" {
+                response(2, r#""pong""#)?;
+                frame()?;
+            } else {
+                response(2, "null")?;
+            }
+            thread::sleep(Duration::from_secs(30));
+        }
         "wrong-sequence" => return response(2, id),
         "too-large" => {
             println!("{}", "x".repeat(70000));

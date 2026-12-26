@@ -49,7 +49,7 @@ impl Workspace {
         let cat = self.plugins.catalog.as_ref();
         let latest = cat.and_then(|c| c.versions(id).next());
         let selectable = match item {
-            Some(it) => cat.and_then(|c| c.update(&it.manifest)),
+            Some(it) => cat.and_then(|c| c.update_for(it)),
             None => latest,
         };
         let current = item.map(|it| &it.manifest);
@@ -118,6 +118,14 @@ impl Workspace {
                 ));
             }
             view = view.child(hero);
+        } else if let (Some(candidate), Some(it)) = (latest, item)
+            && !candidate.same_source(it)
+        {
+            view = view.child(message(
+                self.t("签名来源不同，不能直接更新。如需切换来源，请先卸载旧插件（保留数据），再核对来源并安装。","Different signer. To switch sources, uninstall the plugin (data retained), then review and install the new package."),
+                p.accent,
+                p,
+            ));
         } else if let Some(candidate) = latest
             && let Some(current) = current
             && candidate.manifest.kind != current.kind
@@ -194,6 +202,7 @@ impl Workspace {
                         p.red,
                     ));
                 } else if can_choose(current, manifest)
+                    && item.is_none_or(|it| entry.same_source(it))
                     && selectable.is_none_or(|c| c.manifest != *manifest)
                 {
                     head = head

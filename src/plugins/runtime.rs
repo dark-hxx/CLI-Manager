@@ -1,7 +1,7 @@
 //! One supervised native plugin. All blocking calls run on the plugin worker,
 //! never the GPUI thread. v1 allows one in-flight request and no notifications.
 use crate::platform::plugin_process::Group;
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -23,6 +23,15 @@ const START_TIMEOUT: Duration = Duration::from_secs(5);
 const PING_TIMEOUT: Duration = Duration::from_secs(2);
 const STOP_TIMEOUT: Duration = Duration::from_secs(1);
 const MAX_FRAME: usize = 64 * 1024;
+
+#[derive(Debug)]
+pub(super) struct Unresponsive;
+
+impl std::fmt::Display for Unresponsive {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("插件无响应 / Plugin unresponsive")
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -50,6 +59,7 @@ pub(super) struct Process {
     requests: Option<SyncSender<Vec<u8>>>,
     responses: Receiver<Response>,
     serial: u64,
+    last_response: Instant,
     event_cursor: u64,
     last_activity: Option<&'static str>,
     terminals: Vec<std::sync::Weak<terminal::Writer>>,
@@ -162,6 +172,7 @@ impl Process {
             requests: Some(requests),
             responses,
             serial: 0,
+            last_response: Instant::now(),
             last_activity: None,
             event_cursor: 0,
             terminals: Vec::new(),
@@ -253,17 +264,12 @@ impl Process {
             .context("插件已停止 / Plugin stopped")?
             .try_send(frame)
             .map_err(|_| anyhow::anyhow!("无法发送插件请求 / Plugin request failed"))?;
-        let reply = match self.responses.recv_timeout(timeout) {
-            Ok(value) => value,
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                bail!("插件响应超时 / Plugin timeout: {method}")
-            }
-            Err(_) => bail!("插件通信中断或响应格式无效 / Invalid or missing response: {method}"),
-        };
+        let reply = self.responses.recv_timeout(timeout).context(Unresponsive)?;
         ensure!(
             reply.jsonrpc == "2.0" && reply.id == self.serial,
             "插件响应序号或协议错误 / Invalid RPC version or sequence"
         );
+        self.last_response = Instant::now();
         Ok(reply.result)
     }
 
@@ -447,7 +453,15 @@ impl Process {
         if result.is_err() {
             let _ = self.terminate();
         }
-        result
+        result.map_err(|_| anyhow::Error::msg(Unresponsive))
+    }
+
+    pub(super) fn probe_due(&self) -> Option<Instant> {
+        // Never interrupt a busy panel or detach a terminal for a background probe.
+        (!self.in_progress()
+            && !self.has_terminals()
+            && self.last_response.elapsed() >= Duration::from_secs(10))
+        .then_some(self.last_response)
     }
 
     pub(super) fn in_progress(&self) -> bool {
