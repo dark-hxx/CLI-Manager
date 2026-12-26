@@ -61,7 +61,7 @@ impl View {
 
 impl App {
     fn impact(&self, sessions: Option<&Value>) -> String {
-        let Some(rows) = sessions.and_then(Value::as_array) else {
+        let Some((count, risk)) = sessions.and_then(|v| crate::lan::restart_impact(v).ok()) else {
             return self
                 .t(
                     "无法核对重启影响，请刷新。",
@@ -69,9 +69,6 @@ impl App {
                 )
                 .into();
         };
-        let live = rows.iter().filter(|s| s["status"] == "running");
-        let risk = live.clone().filter(|s| s["restartEnds"] == true).count();
-        let count = live.count();
         if self.english {
             format!("All projects · {count} running · {risk} end on restart")
         } else {
@@ -195,8 +192,7 @@ impl App {
                 self.core_version(&info, core.is_some())
             ),
         );
-        let sessions = c.get("/sessions").ok().filter(Value::is_array);
-        let impact = self.impact(sessions.as_ref());
+        let impact = self.impact(c.get("/sessions").ok().as_ref());
         let mut service =
             View::new(self.t("内核状态", "Core"), impact).action("home", self.t("刷新", "Refresh"));
         if core.is_some() {
@@ -223,20 +219,15 @@ impl App {
                 "\nExternal service managed by its host.",
             ));
         }
-        let bound = self
-            .project
-            .and_then(|id| c.bindings.get(&id).map(|b| (id, b)));
+        let bound = self.project.and_then(|id| c.bindings.get(&id));
         let mut project = View::new(
-            self.t("项目同步", "Projects"),
+            self.t("项目与访问权限", "Projects & access"),
             bound.map_or_else(
                 || {
-                    self.t(
-                        "尚未绑定 · 不转移本地终端",
-                        "Not bound · Local terminals stay local",
-                    )
-                    .into()
+                    self.t("当前项目尚未绑定", "Current project not bound")
+                        .into()
                 },
-                |(_, b)| clean(&b.name, 140),
+                |b| clean(&b.name, 140),
             ),
         );
         if let Some(local) = self.project {
@@ -263,13 +254,23 @@ impl App {
                         .action("add.confirm", self.t("确认添加目录", "Confirm folder"))
                         .action("add.cancel", self.t("取消添加", "Cancel"));
                 }
-                project = project.confirm("workspace.sync", self.t("同步当前项目", "Sync current"));
+                project = project.confirm(
+                    "workspace.sync",
+                    self.t("登记当前项目", "Register current project"),
+                );
             } else if !compact {
                 project = project.paste(
                     "add",
                     self.t("粘贴远程目录并添加", "Paste remote path to add"),
                 );
             }
+        } else {
+            project.0.body = self
+                .t(
+                    "选中本地项目后可查看或更改绑定。",
+                    "Select a local project to view or change its binding.",
+                )
+                .into();
         }
         if c.base.starts_with("http://127.0.0.1:") {
             let bound_ids: Vec<_> = c.bindings.keys().copied().collect();
@@ -278,55 +279,14 @@ impl App {
                 board.1.bound_projects = bound_ids;
                 project = project.confirm(
                     "workspace.all",
-                    self.t("选择项目批量同步", "Select projects to sync"),
+                    self.t("选择项目批量登记", "Select projects to register"),
                 );
             } else {
                 project.0.body.push_str(self.t(
-                    "\n绑定过多，请单独同步。",
-                    "\nToo many bindings; sync individually.",
+                    "\n绑定过多，请单独登记。",
+                    "\nToo many bindings; register individually.",
                 ));
             }
-        }
-        if self.project.is_none() {
-            project.0.body = self
-                .t(
-                    "先选中本地项目查看绑定和历史，也可批量同步。",
-                    "Select a local project to see its binding and history.",
-                )
-                .into();
-        }
-        board.append(Left, project);
-        if let Some((_, b)) = bound {
-            let recent = self
-                .choices
-                .recent(c, b, &info, self.history_tab, sessions.as_ref())
-                .unwrap_or_else(|e| {
-                    View::new(
-                        self.t("会话暂不可用", "Sessions unavailable"),
-                        clean(&e.to_string(), 190),
-                    )
-                    .action(
-                        if self.history_tab {
-                            "board.history"
-                        } else {
-                            "board.active"
-                        },
-                        self.t("重试", "Retry"),
-                    )
-                    .action(
-                        if self.history_tab {
-                            "board.active"
-                        } else {
-                            "board.history"
-                        },
-                        if self.history_tab {
-                            self.t("运行中", "Running")
-                        } else {
-                            self.t("会话历史", "History")
-                        },
-                    )
-                });
-            board.append(Left, recent);
         }
         if self.advanced {
             service = service.confirm(
@@ -363,6 +323,11 @@ impl App {
                 self.update_card(local::installation().as_deref(), true, true),
             );
         }
+        project.0.body.push_str(self.t(
+            "\n仅登记目录，不复制历史。已授权设备可访问内核中的所有项目。",
+            "\nRegisters folders without copying history. Authorized devices can access all Core projects.",
+        ));
+        board.append(Left, project);
         let pairing_result = pair.is_some();
         let pair = match pair {
             Some(v) => v,
@@ -468,5 +433,34 @@ impl App {
         }
         board.1.dashboard.as_ref().context("Missing dashboard")?;
         Ok(board)
+    }
+}
+
+#[test]
+fn restart_summary_never_exposes_session_details_or_reports_unknown_as_safe() {
+    use crate::lan::check_impact;
+    use serde_json::json;
+    let app = App::default();
+    let rows = json!([
+        {"id":"held","status":"running","title":"hidden"},
+        {"id":"busy","status":"running","restartEnds":true,"approval":{"detail":"hidden"}},
+        {"status":"exited","restartEnds":true},
+        {"status":"interrupted"}
+    ]);
+    assert_eq!(
+        app.impact(Some(&rows)),
+        "全部项目 · 运行中：2 · 重启即结束：1"
+    );
+    assert!(check_impact(&rows).is_err());
+    assert_eq!(check_impact(&json!([rows[0]])).unwrap(), 1);
+    assert_eq!(check_impact(&json!([])).unwrap(), 0);
+    for invalid in [
+        json!(null),
+        json!([{"status":"starting"}]),
+        json!([{"status":"running"}]),
+        json!([{"status":"running","id":"x","restartEnds":"false"}]),
+    ] {
+        assert_eq!(app.impact(Some(&invalid)), "无法核对重启影响，请刷新。");
+        assert!(check_impact(&invalid).is_err());
     }
 }

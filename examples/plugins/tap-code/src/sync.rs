@@ -150,7 +150,7 @@ fn apply(
     }
     if ok > unchanged {
         c.save()
-            .context("Core 项目已登记，本地保存失败，请重新同步 / Retry to save bindings")?;
+            .context("Core 项目已登记，本地保存失败，请重试 / Retry to save bindings")?;
     }
     let skipped = failed.len();
     let details = if skipped == 0 {
@@ -160,17 +160,17 @@ fn apply(
     };
     Ok(View::new(
         if en {
-            "Project sync"
+            "Project registration"
         } else {
-            "项目同步结果"
+            "项目登记结果"
         },
         if en {
             format!(
-                "Bound {ok} · added {added} · skipped {skipped} · already bound {unchanged}{details}\nRefresh projects on your phone. Local terminals stay local."
+                "Bound {ok} · added {added} · skipped {skipped} · already bound {unchanged}{details}\nRefresh projects on your phone."
             )
         } else {
             format!(
-                "绑定 {ok} · 新增目录 {added} · 跳过 {skipped} · 已绑定 {unchanged}{details}\n请在手机刷新项目。本地终端未转移，可在历史中续聊。"
+                "绑定 {ok} · 新增目录 {added} · 跳过 {skipped} · 已绑定 {unchanged}{details}\n请在手机端刷新项目列表。"
             )
         },
     ))
@@ -187,13 +187,13 @@ impl Sync {
                 .take()
                 .context("Missing sync job")?
                 .join()
-                .unwrap_or_else(|_| Err(anyhow::anyhow!("Sync stopped")));
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("Registration stopped")));
         }
         Ok(View::new(
             if en {
-                "Syncing projects"
+                "Registering projects"
             } else {
-                "正在同步项目"
+                "正在登记项目"
             },
             format!("{} / {}", self.done.load(Ordering::Relaxed), self.total),
         )
@@ -201,7 +201,7 @@ impl Sync {
     }
     pub fn start(&mut self, c: &Client, project: Option<u64>, all: bool, en: bool) -> Result<View> {
         let pending = std::mem::take(&mut self.shared);
-        ensure!(!self.busy(), "正在同步，请稍候 / Sync in progress");
+        ensure!(!self.busy(), "正在登记，请稍候 / Registration in progress");
         ensure!(
             c.base.starts_with("http://127.0.0.1:"),
             "仅限本机内核 / Local Core only"

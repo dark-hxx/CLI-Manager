@@ -184,6 +184,9 @@ class Bridge:
             check(not set(items).intersection({"status","impact","project","projects","sync.apply","sessions","history","workspace.route"}), "legacy navigation")
             check(not any(i.startswith(("workspace.import.", "workspace.route.", "route.", "profiles.")) for i in items),
                   "dashboard must not import, map or override providers")
+            check(not set(items).intersection({"board.history", "board.active", "workspace.resume", "review", "allow", "deny"})
+                  and not any(i.startswith(("recent.", "session.", "history.")) for i in items),
+                  "plugin must not offer history, session or approval controls")
             check(len(items) <= 56 and len(sections) <= 12, "dashboard capacity")
             check(all(len(s["body"].encode()) <= 900 for s in sections), "dashboard body budget")
             check(all(len(a["label"].encode()) <= 180 for a in result["actions"]), "dashboard action budget")
@@ -241,92 +244,56 @@ def pairing(core, rpc, *, keep=False):
 
 
 def stub_codex(root, env):
-    """Never launch the user's CLI. The stub proves the selected Profile reaches the child."""
+    """Never launch the user's CLI. Only a synthetic resume appends to the fixture log."""
     stub = root / "bin"
     stub.mkdir()
     env["PATH"] = str(stub) + os.pathsep + env["PATH"]
     env["CODEX_HOME"] = str(root / ".codex")
     (stub / "codex.cmd").write_text(
         '@echo off\nif "%1"=="--version" (echo codex-cli 0.179.0 & exit /b)\n'
-        'if "%FD_TEST_PROFILE%"=="example" echo matched>"%USERPROFILE%\\matched"\n'
         f'if exist "%USERPROFILE%\\mobile.py" "{sys.executable}" -I -B "%USERPROFILE%\\mobile.py" %*\n'
-        'echo PROFILE_READY_%FD_TEST_PROFILE%\nset /p dummy=\n', encoding="mbcs")
+        'echo READY\nset /p dummy=\n', encoding="mbcs")
 
 
-def exercise_resume(core, rpc, root, path):
+def exercise_summary(core, rpc):
+    core.api("sessions", dict(projectId=core.project, agent="shell", cols=96, rows=28))
+    path, ends = core.current()
+    board = rpc.panel("home")
+    summary = board["live"]["dashboard"]["sections"][0]
+    check(summary["title"] == "内核状态" and
+          f"运行中：1 · 重启即结束：{int(bool(ends))}" in summary["body"], "live restart impact")
+    check(path.split("/")[1] not in str(board), "no session identities in the panel")
+    for action in ("board.history", "history.refresh", "board.active", "workspace.resume", "review", "allow", "deny"):
+        rejected = rpc.rpc("panelAction", action=action, binding=1)
+        check(isinstance(rejected, str) and "失效" in rejected, "stale action rejected")
+    check(core.current()[0] == path, "panel must not replace a running session")
+    core.api(path + "/terminate", {})
+    core.exited(path)
+    check("运行中：0" in rpc.panel("home")["live"]["dashboard"]["sections"][0]["body"], "ended session")
+    print("Only aggregate restart risk shown; obsolete session actions rejected OK")
+
+
+def mobile_return(core, mobile, root, reader, env, registered):
+    """A paired device resumes the same native ID while the desktop plugin is stopped."""
     codex = next(a for a in core.api("info")["agents"] if a["id"] == "codex")
     check(Path(codex["executable"]).resolve() == (root / "bin/codex.cmd").resolve(), "isolated stub")
-    native = str(uuid.uuid4())
-    date = "2026-12-25T10:00:00Z"
-    rollout = root / ".codex/sessions/2026/12/25"
-    rollout.mkdir(parents=True, exist_ok=True)
-    entries = [("session_meta", dict(id=native, cwd=path, timestamp=date, source="cli", originator="codex_cli_rs")),
-               ("event_msg", dict(type="user_message", message="QA"))]
-    (rollout / f"rollout-2026-12-25T10-00-00-{native}.jsonl").write_text(
-        "".join(json.dumps(dict(timestamp=date, type=k, payload=v)) + "\n" for k, v in entries))
-    profile = core.api("agents/codex/profiles", dict(name="QA", env=[dict(name="FD_TEST_PROFILE", value="example")]))
-    second = core.api("agents/codex/profiles", dict(name="QA2", env=[dict(name="FD_TEST_PROFILE", value="second")]))
-    # Simulate settings changed directly in Core. The plugin receives a project ID only.
-    core.api("agents/codex/profiles/" + profile["id"] + "/default", method="PUT")
-
-    def resume():
-        board = rpc.panel("home")
-        if any(a["id"] == "board.history" for a in board["actions"]):
-            board = rpc.panel("board.history")
-        check(any(a["id"] == "history.0" for a in board["actions"]), "history card")
-        empty = rpc.panel("recent.agent", text="claude")
-        check(not any(a["id"]=="history.0" for a in empty["actions"]), "filter by tool")
-        rpc.panel("recent.clear")
-        empty = rpc.panel("recent.search", text="absent")
-        check(not any(a["id"]=="history.0" for a in empty["actions"]), "no false search results")
-        found = rpc.panel("recent.search", text=native.upper())
-        check(any(a["id"]=="history.0" for a in found["actions"]), "find history by ID")
-        rpc.panel("recent.clear")
-        rpc.panel("history.refresh")
-        detail = rpc.panel("history.0")
-        if any(a["id"] == "workspace.resume" and a["confirm"] for a in detail["actions"]):
-            rpc.panel("workspace.resume", exchange=[dict(id=1)])
-        else:
-            check("已在运行" in str(detail), "live session must not offer a duplicate resume")
-            rpc.panel("history.0")
-        return [s for s in core.api("sessions") if s.get("agentSessionId") == native and s["status"] == "running"]
-
-    previous = None
-    for _ in range(2):
-        marker = root / "matched"
-        marker.unlink(missing_ok=True)
-        current = resume()
-        until = time.monotonic() + 6
-        while not marker.exists():
-            check(time.monotonic() < until, "Core history did not launch the expected CLI profile")
-            time.sleep(.1)
-        check(len(current) == 1 and current[0]["profile"] == profile["id"], "wrong Core profile")
-        if previous:
-            check(current[0].get("replaces") == previous, "missing history lineage")
-        previous = current[0]["id"]
-        repeated = resume()
-        check(len(repeated) == 1 and repeated[0]["id"] == previous, "running session was restarted")
-        session = "sessions/" + previous
-        core.api(session + "/terminate", {})
-        core.exited(session)
-        # Changing Core's default affects new sessions, not a continuation with replaces.
-        core.api("agents/codex/profiles/" + second["id"] + "/default", method="PUT")
-    print("Native history: resumed, preserved Core profile and reused live sessions OK")
-
-
-def mobile_return(core, mobile, root, reader, env):
-    """A paired device resumes the same native ID while the desktop plugin is stopped."""
-    project = next(p for p in core.api("projects", token=mobile) if p["id"] != core.project)
+    project = next(p for p in core.api("projects", token=mobile) if p["path"] == str(registered))
     native = str(uuid.uuid4())
     date = "2026-12-25T11:00:00Z"
     folder = root / ".codex/sessions/2026/12/25"
+    folder.mkdir(parents=True, exist_ok=True)
     log = folder / f"rollout-2026-12-25T11-00-00-{native}.jsonl"
     meta = dict(id=native, cwd=project["path"], timestamp=date, source="cli",
-                originator="codex_cli_rs", base_instructions=dict(text="x" * 320000))
+                originator="codex_cli_rs", base_instructions=dict(text="x" * (320000 if reader else 64)))
     def event(kind, body):
         return json.dumps(dict(timestamp=date, type=kind, payload=body)) + "\n"
     log.write_text(event("session_meta", meta) +
                    event("event_msg", dict(type="user_message", message="Desktop fixture")))
+    other = str(uuid.uuid4())
+    other_path = next(p["path"] for p in core.api("projects", token=mobile) if p["id"] == core.project)
+    (folder / f"rollout-2026-12-25T11-00-00-{other}.jsonl").write_text(
+        event("session_meta", dict(meta, id=other, cwd=other_path)) +
+        event("event_msg", dict(type="user_message", message="Other project")))
     # Only the isolated Codex stub writes the mobile response, and only on correct CLI arguments.
     (root / "answer.jsonl").write_text(event("event_msg", dict(type="agent_message", message="Mobile fixture")))
     # Core prepends its own CLI flags and Hook configuration before the subcommand.
@@ -338,6 +305,9 @@ def mobile_return(core, mobile, root, reader, env):
         '    out.write((root / "answer.jsonl").read_bytes())\n')
     items = core.api("history?projectId=" + project["id"], token=mobile)["items"]
     check(len(items) == 1 and items[0]["agentSessionId"] == native, "phone sees only its project")
+    other_items = core.api("history?projectId=" + core.project, token=mobile)["items"]
+    check(any(item["agentSessionId"] == other for item in other_items),
+          "phone can still see the original Core project after unbinding")
     session = core.api("sessions", dict(projectId=project["id"], agent="codex",
                                         args=["resume", native], cols=96, rows=28), token=mobile)
     check(session["agentSessionId"] == native, "phone resumed wrong ID")
@@ -348,6 +318,9 @@ def mobile_return(core, mobile, root, reader, env):
     endpoint = "sessions/" + session["id"]
     core.api(endpoint + "/terminate", {}, token=mobile)
     core.exited(endpoint)
+    print("Plugin offline: paired phone read the registered project and resumed its native history OK")
+    if not reader:
+        return
     result = subprocess.run([reader, "session_history::resume::handoff_external_fixture",
                              "--ignored", "--exact"], env=dict(env, FARDOCK_HANDOFF_FIXTURE=native),
                             cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30,
@@ -491,10 +464,20 @@ def exercise(core, plugin, job, cwd, env, reader):
     check(any(a["id"]=="bind.apply" and a["confirm"] for a in selected["actions"]), "explicit binding")
     bound = rpc.panel("bind.apply")
     check(bound["live"]["boundProjects"] == [1], "binding visible to host picker")
-    history = rpc.panel("home")
-    check(not any(a["id"] in ("add.local","bind.project","logout","unbind") for a in history["actions"]+history["live"]["controls"]), "compact binding")
-    history=rpc.panel("bind.edit")
-    check(any(c["type"]=="path" and c["directory"] and c["id"]=="add.local" for c in history["live"]["controls"]), "local folder picker")
+    compact = rpc.panel("home")
+    sections = compact["live"]["dashboard"]["sections"]
+    check([section["title"] for section in sections] ==
+          ["内核状态", "项目与访问权限", "手机配对", "已授权设备", "网络与访问地址"], "management layout")
+    check("不复制历史" in sections[1]["body"] and "所有项目" in sections[1]["body"], "access scope")
+    check(not any(a["id"] in ("add.local","bind.project","logout","unbind")
+                  for a in compact["actions"]+compact["live"]["controls"]), "compact binding")
+    language("en-US")
+    english = rpc.panel("home")
+    check([section["title"] for section in english["live"]["dashboard"]["sections"]][:2] ==
+          ["Core", "Projects & access"], "English management layout")
+    language("zh-CN")
+    edit = rpc.panel("bind.edit")
+    check(any(c["type"]=="path" and c["directory"] and c["id"]=="add.local" for c in edit["live"]["controls"]), "local folder picker")
     candidate = cwd.parent / "测试 project"
     candidate.mkdir()
     before = core.api("projects")
@@ -502,11 +485,6 @@ def exercise(core, plugin, job, cwd, env, reader):
     check(any(a["id"]=="add.confirm" for a in draft["actions"]) and core.api("projects")==before, "folder selection only previews")
     rpc.panel("add.cancel")
     check(core.api("projects")==before, "folder cancellation preserves projects")
-    titles = [s["title"] for s in history["live"]["dashboard"]["sections"]]
-    check(titles[:3] == ["项目同步", "会话历史", "内核状态"], "project handoff before service management")
-    rpc.panel("board.active")
-    active = rpc.panel("home")
-    check(not any(a["id"] == "review" for a in active["actions"]), "no pending approval")
     check(core.api("sessions")==[], "opening panel must not create sessions")
     rpc.panel("bind.edit")
     pairing(core, rpc)
@@ -535,21 +513,24 @@ def exercise(core, plugin, job, cwd, env, reader):
             check("已绑定 3" in result["body"], "unchanged bindings reported")
         check(result["live"]["boundProjects"] == [1, 3, 4], "only successfully synced bindings")
     print("Selective project sync and same-directory isolation OK")
-    exercise_resume(core, rpc, cwd.parent, path)
+    exercise_summary(core, rpc)
     rpc.panel("bind.edit")
     rpc.panel("add.local", text=str(candidate))
     rpc.panel("add.confirm")
     check(any(proj["path"]==str(candidate) for proj in core.api("projects")), "confirmed folder reaches isolated Core")
     print("Native folder RPC: preview, cancel and confirmed add OK")
     rpc.panel("home")
-    mobile = pairing(core, rpc, keep=True) if reader else None
+    mobile = pairing(core, rpc, keep=True)
+    unbound = rpc.panel("unbind")
+    check(unbound["live"]["boundProjects"] == [3, 4], "remove only this binding")
+    check(any(row["id"] == core.project for row in core.api("projects", token=mobile)),
+          "unbinding is not device revocation")
     rpc.panel("board.advanced")
     rpc.panel("logout")
     check(not (cwd / "connection.dpapi").exists(), "local logout")
     rpc.rpc("shutdown")
-    if reader:
-        check(rpc.proc.wait(5) == 0, "desktop plugin must be offline")
-        mobile_return(core, mobile, cwd.parent, reader, env)
+    check(rpc.proc.wait(5) == 0, "desktop plugin must be offline")
+    mobile_return(core, mobile, cwd.parent, reader, env, other)
 
 
 def main():

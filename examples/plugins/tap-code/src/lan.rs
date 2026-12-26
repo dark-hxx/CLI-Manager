@@ -115,24 +115,35 @@ fn https(c: &Client) -> Option<String> {
     devices::mobile_address(c.mobile.as_deref().unwrap_or(&c.base)).ok()
 }
 
-pub(crate) fn check_impact(rows: &Value) -> Result<usize> {
+// Both the dashboard and the final service check must treat unknown states as unsafe.
+pub(crate) fn restart_impact(rows: &Value) -> Result<(usize, usize)> {
     let mut running = 0;
+    let mut at_risk = 0;
     for session in rows.as_array().context("内核未返回会话状态")? {
         match session["status"].as_str() {
             Some("exited" | "interrupted") => continue,
             Some("running") => {
-                ensure!(
-                    // Core 656 only serializes restartEnds when true (sessions.rs snapshot).
-                    session["restartEnds"] == false
-                        || (session.get("restartEnds").is_none()
-                            && crate::core::key(&session["id"]).is_ok()),
-                    "为避免中止会话，未停止内核。请查看「内核状态」中的重启影响。/ Operation blocked to protect active sessions."
-                );
                 running += 1;
+                // Core 656 omits restartEnds when false.
+                match session.get("restartEnds") {
+                    Some(Value::Bool(true)) => at_risk += 1,
+                    Some(Value::Bool(false)) => {}
+                    None if crate::core::key(&session["id"]).is_ok() => {}
+                    _ => bail!("无法核对重启影响 / Unknown restart impact"),
+                }
             }
             _ => bail!("无法核对会话状态 / Unknown session state"),
         }
     }
+    Ok((running, at_risk))
+}
+
+pub(crate) fn check_impact(rows: &Value) -> Result<usize> {
+    let (running, at_risk) = restart_impact(rows)?;
+    ensure!(
+        at_risk == 0,
+        "为避免中止会话，未停止内核。请查看「内核状态」中的重启影响。/ Operation blocked to protect active sessions."
+    );
     Ok(running)
 }
 

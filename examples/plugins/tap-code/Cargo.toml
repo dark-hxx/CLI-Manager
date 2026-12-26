@@ -3,7 +3,7 @@ resolver = "3"
 
 [package]
 name = "tap-code-bridge"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 publish = false
 
@@ -20,7 +20,6 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation","Win32_Security
 sha2 = "0.10"
 zip = { version = "=4.6.1", default-features = false, features = ["deflate-flate2"] }
 flate2 = "1"
-jiff = "0.2"
 
 [profile.release]
 strip = true

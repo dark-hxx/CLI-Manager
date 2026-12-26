@@ -34,7 +34,7 @@ pub struct Client {
     pub base: String,
     pub token: String,
     pub mobile: Option<String>,
-    pub(crate) backend: String,
+    backend: String,
     #[serde(skip, default = "http")]
     http: Option<Http>,
     pub bindings: BTreeMap<u64, Binding>,
@@ -44,9 +44,8 @@ pub struct Client {
 pub struct Binding {
     pub project: String,
     pub name: String,
+    // Compatibility only: round-trip legacy fields on reauthorization and binding saves.
     pub session: Option<String>,
-    // Compatibility only: preserve old connection.dpapi fields when saving a
-    // session selection or renewing authorization. Never use them for launch.
     #[serde(default)]
     pub profiles: BTreeMap<String, String>,
     #[serde(default)]

@@ -150,7 +150,6 @@ struct App {
     updates: updates::Updates,
     #[cfg(windows)]
     service_pending: Option<bool>,
-    history_tab: bool,
     advanced: bool,
     show_pairing: bool,
     last_board: Option<View>,
@@ -258,19 +257,6 @@ impl App {
                 ),
             ));
         }
-        if matches!(
-            id,
-            "home" | "board.history" | "history.refresh" | "workspace.resume"
-        ) {
-            self.choices.invalidate_history();
-        }
-        if id == "history.refresh" {
-            return self.dashboard(&c, None);
-        }
-        if matches!(id, "board.history" | "board.active") {
-            self.history_tab = id == "board.history";
-            return self.dashboard(&c, None);
-        }
         if matches!(id, "workspace.sync" | "workspace.all") {
             let progress =
                 self.sync
@@ -287,18 +273,6 @@ impl App {
         }
         if matches!(id, "bind.edit" | "unbind" | "bind.apply") {
             self.folder_preview = None;
-        }
-        if id == "workspace.resume" {
-            let [project] = self.sync.shared.as_slice() else {
-                anyhow::bail!("请重新核对项目 / Check project")
-            };
-            ensure!(
-                Some(project.id) == self.project,
-                "项目已切换 / Project changed"
-            );
-            c.info()?;
-            let result = self.choices.resume(&c, project)?;
-            return self.notice(&format!("{} · {}", result.0.title, result.0.body));
         }
         if matches!(id, "phone" | "mobile") || id.starts_with("lan.") || id.starts_with("device.") {
             if id == "device.list" || id.starts_with("device.page.") {
@@ -375,7 +349,7 @@ impl App {
                 let local = self
                     .project
                     .context("请选择本地项目 / Select a local project")?;
-                let message = self.choices.act(&mut c, local, id, text.as_deref())?;
+                let message = self.choices.bind(&mut c, local, id, text.as_deref())?;
                 if let Some(message) = message {
                     self.notice(&message)
                 } else {
@@ -454,7 +428,6 @@ impl App {
             self.sources = sources::Sources::load();
             self.updates = updates::Updates::load(&self.sources.active);
         }
-        self.history_tab = true;
         self.advanced = false;
         self.show_pairing = false;
         self.network.editing = false;

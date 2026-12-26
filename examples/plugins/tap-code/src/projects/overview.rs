@@ -1,17 +1,5 @@
 use super::*;
 
-pub(super) fn profile_name(info: &Value, tool: &str, id: Option<&str>) -> String {
-    let Ok(a) = agent(info, tool) else {
-        return "—".into();
-    };
-    let id = id.or_else(|| a["defaultProfile"].as_str());
-    let name = a["profiles"]
-        .as_array()
-        .and_then(|items| items.iter().find(|v| v["id"].as_str() == id))
-        .and_then(|p| p["name"].as_str());
-    clean(name.or(id).unwrap_or("Core default"), 45)
-}
-
 const PAGE: usize = 21;
 
 #[derive(Clone, PartialEq)]
@@ -43,11 +31,6 @@ impl Choices {
             self.project_page = 0;
             self.project_query.clear();
             self.displayed_project = active;
-            self.invalidate_history();
-            self.query.clear();
-            self.agent_filter = None;
-            self.clear_details();
-            self.session_page = 0;
         }
         match available(c) {
             Ok(projects) => {
@@ -75,10 +58,7 @@ impl Choices {
                 "bind.edit",
                 self.t("收起绑定设置", "Close binding settings"),
             );
-            v = v.confirm(
-                "unbind",
-                self.t("解除绑定 · 不停止会话", "Unbind · keep sessions"),
-            );
+            v = v.confirm("unbind", self.t("解除本地绑定", "Remove local binding"));
         }
         v
     }
@@ -101,8 +81,8 @@ impl Choices {
                 }
             } else {
                 v.0.body.push_str(self.t(
-                    "\n绑定的项目已不在内核中，请改选项目，或解除绑定后重新同步。",
-                    "\nCore project missing. Choose another project or unbind and sync again.",
+                    "\n绑定的项目已不在内核中，请改选项目，或解除绑定后重新登记。",
+                    "\nCore project missing. Choose another project or unbind and register again.",
                 ));
             }
         }
@@ -112,8 +92,8 @@ impl Choices {
             self.project_query.clear();
             if self.displayed_project.is_none() {
                 v.0.body.push_str(self.t(
-                    "\n内核暂无项目，请先同步或添加目录。",
-                    "\nNo Core projects yet. Sync or add a directory.",
+                    "\n内核暂无项目，请先登记项目或添加目录。",
+                    "\nNo Core projects yet. Register a project or add a directory.",
                 ));
             }
             return v;
@@ -219,13 +199,17 @@ impl Choices {
         )
     }
 
-    pub(super) fn bind(
+    pub(crate) fn bind(
         &mut self,
         c: &mut Client,
         local: u64,
         id: &str,
         value: Option<&str>,
     ) -> Result<Option<String>> {
+        ensure!(
+            c.bindings.get(&local).map(|b| &b.project) == self.displayed_project.as_ref(),
+            "绑定已变更，请刷新 / Binding changed; refresh first"
+        );
         if let Some(n) = id.strip_prefix("bind.page.") {
             self.project_page = n.parse()?;
             self.pending = None;
@@ -276,8 +260,11 @@ impl Choices {
                 c.bindings.remove(&local);
                 c.save()?;
                 Ok(Some(
-                    self.t("已解除绑定，未停止或删除会话。", "Unbound. Sessions kept.")
-                        .into(),
+                    self.t(
+                        "已解除本地绑定，未撤销设备对内核项目的访问权限。",
+                        "Local binding removed. Device access to Core projects is unchanged.",
+                    )
+                    .into(),
                 ))
             }
             "bind.apply" => {
@@ -298,8 +285,8 @@ impl Choices {
                 c.save()?;
                 Ok(Some(
                     self.t(
-                        "项目已绑定，可查看会话历史。手机端请刷新项目列表。",
-                        "Project bound. History is available. Refresh projects on your phone.",
+                        "项目已绑定，请在手机端刷新项目列表。",
+                        "Project bound. Refresh projects on your phone.",
                     )
                     .into(),
                 ))
@@ -344,7 +331,7 @@ fn bound_project_is_visible_and_search_does_not_retarget_a_binding() {
     assert!(view.0.actions.iter().any(|a| a.id == "bind.clear"));
     assert!(!view.0.actions.iter().any(|a| a.id == "bind.apply"));
     let expired = state.project_options(vec![], panel());
-    assert!(expired.0.body.contains("解除绑定后重新同步"));
+    assert!(expired.0.body.contains("解除绑定后重新登记"));
     assert!(state.project_query.is_empty());
 }
 
