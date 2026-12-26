@@ -1091,8 +1091,8 @@ mod tests {
         assert_eq!(split_model("gpt-5"), ("gpt-5", None));
         assert_eq!(split_model("--x"), ("--x", None));
         assert_eq!(cost_label(0, 10, 10), "—");
-        assert_eq!(cost_label(0, 10, 0), "$0.00");
-        assert_eq!(cost_label(0, 0, 10), "$0.00");
+        assert_eq!(cost_label(0, 10, 0), "$0.000");
+        assert_eq!(cost_label(0, 0, 10), "$0.000");
         assert_eq!(share_label(0.2), "<1%");
         assert_eq!(share_label(0.), "0%");
         let day = Date::new(2026, 5, 1).unwrap();

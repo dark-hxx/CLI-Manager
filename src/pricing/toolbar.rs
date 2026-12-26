@@ -234,7 +234,7 @@ impl Workspace {
         }
         if let Some(history) = &state.history {
             let (cost, unpriced) = self.prefs.pricing.usage_cost(&history.rows);
-            let amount = cost.map(|s| format!("$ {s}")).unwrap_or_else(|| "—".into());
+            let amount = cost.map_or_else(|| "—".into(), Pricing::format_usd_e14);
             let scope = if history.partial {
                 self.t("部分用量", "Partial usage")
             } else {

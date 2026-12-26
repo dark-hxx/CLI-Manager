@@ -18,7 +18,7 @@ pub(super) const WIDGETS:&[Field]=&[
     ("cache-read","缓存读取","Cache read","12K cache",6),
     ("cache-write","缓存写入","Cache write","234 write",14),
     ("context-window-size","上下文窗口","Context window","200K max",5),
-    ("session-cost","会话费用","Session cost","$1.42",10),
+    ("session-cost","会话费用","Session cost","$1.420",10),
     ("session-duration","会话时长","Session duration","4m 26s",12),
     ("usage-5h","5 小时用量","5h usage","5h 32%",14),
     ("usage-7d","周用量","7d usage","7d 57%",6),
@@ -151,7 +151,7 @@ fn sample(id: usize, event: &Value) -> Option<String> {
             count("/context_window/current_usage/cache_creation_input_tokens")?
         ),
         8 => format!("{} max", count("/context_window/context_window_size")?),
-        9 => format!("${:.2}", number("/cost/total_cost_usd")?),
+        9 => format!("${:.3}", number("/cost/total_cost_usd")?),
         10 => {
             let t = count("/cost/total_duration_ms")? / 1000;
             format!("{}m {}s", t / 60, t % 60)
@@ -525,7 +525,7 @@ mod tests {
         };
         let output = cfg
             .render(&json!({"model":{"display_name":"Opus\n\x1b"},"cost":{"total_cost_usd":1.2}}));
-        assert_eq!(output, "\x1b[36mOpus\x1b[0m\n\x1b[92m$1.20\x1b[0m");
+        assert_eq!(output, "\x1b[36mOpus\x1b[0m\n\x1b[92m$1.200\x1b[0m");
         assert!(
             !ClaudeStatus {
                 lines: [vec![0, 0], vec![], vec![]],

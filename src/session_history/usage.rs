@@ -688,7 +688,7 @@ mod tests {
         let rates: Pricing = serde_json::from_value(json!({
             "demo-model":{"usd_e8":[300000000,700000000,10000000,200000000]}
         }))?;
-        assert_eq!(rates.usage_cost(&report.rows), (Some("0.022".into()), 1));
+        assert_eq!(rates.usage_cost(&report.rows), (Some(2_200_000_000_000), 1));
         Ok(())
     }
 

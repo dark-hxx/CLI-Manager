@@ -1,4 +1,5 @@
 use super::*;
+use crate::pricing::Pricing;
 use crate::session_history::DailyReport;
 use crate::settings::{
     mix,
@@ -507,13 +508,13 @@ impl Workspace {
                 chip(labels[i], value, colors[i], p.text, p)
             }
         };
-        let (cost, missing) = report.map_or((None, 0), |r| self.prefs.pricing.usage_cost(&r.rows));
+        let cost = report.and_then(|r| self.prefs.pricing.usage_cost(&r.rows).0);
         let estimate = if total == 0 {
-            "$0.00".to_string()
+            Pricing::format_usd_e14(0)
         } else {
             cost.map_or_else(
                 || self.t("未配置单价", "No prices").into(),
-                |cost| format!("${cost}"),
+                Pricing::format_usd_e14,
             )
         };
         body.child(
@@ -551,13 +552,6 @@ impl Workspace {
                         .truncate(),
                 ),
         )
-        .when(missing > 0 || report.is_some_and(|r| r.partial), |el| {
-            el.child(text(
-                self.t("部分记录或定价缺失", "Partial usage or prices"),
-                11.,
-                p.muted,
-            ))
-        })
     }
 }
 

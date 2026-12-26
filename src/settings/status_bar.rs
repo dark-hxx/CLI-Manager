@@ -2,6 +2,7 @@
 use super::palettes::{mix, ratio};
 use crate::model::Tool;
 use crate::{
+    pricing::Pricing,
     session_history::{DailyReport, Sources, today_tokens},
     style::*,
     workspace::{Page, Workspace},
@@ -56,23 +57,6 @@ pub(super) struct ProjectUsage {
     pub tokens: [u64; 4],
     pub cost: String,
     pub partial: bool,
-}
-
-fn short_cost(usd: &str) -> String {
-    match usd.parse::<f64>() {
-        Ok(n) if n > 0. && n < 1. => format!("${n:.4}"),
-        Ok(n) => format!("${n:.2}"),
-        Err(_) => format!("${usd}"),
-    }
-}
-
-/// 信息栏金额固定三位小数；不足一厘的非零金额不显示成零。
-fn bar_cost(usd: &str) -> String {
-    match usd.parse::<f64>() {
-        Ok(n) if n > 0. && n < 0.001 => "<$0.001".into(),
-        Ok(n) => format!("${n:.3}"),
-        Err(_) => format!("${usd}"),
-    }
 }
 
 pub(super) fn compact_tokens(n: u64) -> String {
@@ -289,7 +273,7 @@ impl Workspace {
         Some(ProjectUsage {
             sessions,
             tokens,
-            cost: cost.as_deref().map_or_else(|| "—".into(), short_cost),
+            cost: cost.map_or_else(|| "—".into(), Pricing::format_usd_e14),
             partial: report.partial || missing > 0,
         })
     }
@@ -332,8 +316,8 @@ impl Workspace {
         if id == 16 {
             let (cost, missing) = self.prefs.pricing.usage_cost(&report.rows);
             let amount = match cost {
-                Some(cost) => bar_cost(&cost),
-                None if report.rows.is_empty() => "$0.000".into(),
+                Some(cost) => Pricing::format_usd_e14(cost),
+                None if report.rows.is_empty() => Pricing::format_usd_e14(0),
                 None => self.t("缺价", "Unpriced").into(),
             };
             let note = self.t(
@@ -651,7 +635,7 @@ impl Workspace {
             let (cost, missing) = self.prefs.pricing.usage_cost(&usage.rows);
             let value = cost.map_or_else(
                 || self.t("缺价", "Unpriced").to_owned(),
-                |usd| bar_cost(&usd),
+                Pricing::format_usd_e14,
             );
             let warning = if usage.partial {
                 self.t("（部分统计）", " (partial)")
@@ -773,12 +757,6 @@ fn resource_alerts_follow_terminal_background_and_usage_thresholds() {
 
 #[test]
 fn bytes_per_second_and_tokens_do_not_turn_missing_values_into_zero() {
-    assert_eq!(short_cost("3.445625125"), "$3.45");
-    assert_eq!(short_cost("0.018061"), "$0.0181");
-    assert_eq!(bar_cost("11.2483646"), "$11.248");
-    assert_eq!(bar_cost("40.36"), "$40.360");
-    assert_eq!(bar_cost("0"), "$0.000");
-    assert_eq!(bar_cost("0.0004"), "<$0.001");
     assert_eq!(rate(0), "0 B/s");
     assert_eq!(rate(3 * 1024), "3.0 KB/s");
     assert_eq!(rate(1536 * 1024), "1.5 MB/s");

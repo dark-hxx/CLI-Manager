@@ -157,7 +157,8 @@ impl Pricing {
         self.0.keys().map(String::as_str)
     }
 
-    pub(crate) fn usage_cost(&self, rows: &BTreeMap<String, [u64; 4]>) -> (Option<String>, usize) {
+    /// 已定价模型的合计费用（USD × 10^14）与缺价模型数，显示用 `format_usd_e14`。
+    pub(crate) fn usage_cost(&self, rows: &BTreeMap<String, [u64; 4]>) -> (Option<u128>, usize) {
         let mut cost = 0u128;
         let mut priced = 0;
         for (model, &tokens) in rows {
@@ -166,7 +167,7 @@ impl Pricing {
                 priced += 1;
             }
         }
-        ((priced > 0).then(|| decimal(cost, 14)), rows.len() - priced)
+        ((priced > 0).then_some(cost), rows.len() - priced)
     }
     #[allow(dead_code)]
     pub(crate) fn model_cost(&self, model: &str, tokens: [u64; 4]) -> Option<String> {
@@ -177,20 +178,14 @@ impl Pricing {
         self.0.get(model).map(|rates| rates.cost(tokens))
     }
 
+    /// 金额统一三位小数；不足一厘的非零金额不显示成零。每百万 Token 的单价不走这里。
     pub(crate) fn format_usd_e14(value: u128) -> String {
-        const E14: u128 = 100_000_000_000_000;
-        const E12: u128 = 1_000_000_000_000;
-        const E10: u128 = 10_000_000_000;
-        if value == 0 {
-            return "$0.00".into();
+        const E11: u128 = 100_000_000_000;
+        if value > 0 && value < E11 {
+            return "<$0.001".into();
         }
-        if value < E14 {
-            let scaled = (value + E10 / 2) / E10;
-            format!("${}.{:04}", scaled / 10_000, scaled % 10_000)
-        } else {
-            let scaled = (value + E12 / 2) / E12;
-            format!("${}.{:02}", scaled / 100, scaled % 100)
-        }
+        let scaled = value / E11 + u128::from(value % E11 >= E11 / 2);
+        format!("${}.{:03}", scaled / 1000, scaled % 1000)
     }
 
     pub(crate) fn valid(&self) -> bool {
@@ -313,7 +308,7 @@ impl Draft {
         )
     }
 
-    fn estimate(&self) -> Option<String> {
+    fn estimate(&self) -> Option<u128> {
         let mut counts = [0; 4];
         for (value, field) in counts.iter_mut().zip(&self.tokens) {
             let s = field.query.trim();
@@ -324,7 +319,7 @@ impl Draft {
                 *value = s.parse().ok()?;
             }
         }
-        Some(self.rates()?.estimate(counts))
+        Some(self.rates()?.cost(counts))
     }
 
     fn validate(&self, saved: &Pricing, lang: Language) -> Result<(String, Rates), &'static str> {
