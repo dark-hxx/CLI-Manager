@@ -42,6 +42,18 @@ pub(crate) struct Catalog {
     /// One row per unambiguous release, ordered by plugin ID and descending SemVer.
     pub entries: Vec<Candidate>,
     pub warnings: Vec<String>,
+    pub offline: bool,
+    /// Releases removed by platform/host checks, never installation candidates.
+    pub(super) incompatible: Vec<(String, String)>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum UpdateStatus {
+    Current,
+    Missing,
+    DifferentSource,
+    Incompatible,
+    Incomplete,
 }
 
 impl Candidate {
@@ -68,6 +80,39 @@ impl Candidate {
 }
 
 impl Catalog {
+    // No eligible upgrade does not by itself mean that this version is current.
+    pub(crate) fn no_update_reason(&self, item: &super::Item) -> UpdateStatus {
+        let m = &item.manifest;
+        if self.offline {
+            return UpdateStatus::Incomplete;
+        }
+        let mut matching = self.versions(&m.id).filter(|c| c.same_source(item));
+        if let Some(first) = matching.next() {
+            if first.manifest.kind != m.kind
+                || first.manifest.compatible().is_err()
+                || self
+                    .incompatible
+                    .iter()
+                    .any(|(id, v)| id == &m.id && newer(v, &m.version))
+            {
+                return UpdateStatus::Incompatible;
+            }
+            if self.warnings.is_empty() {
+                return UpdateStatus::Current;
+            }
+            return UpdateStatus::Incomplete;
+        }
+        if self.versions(&m.id).next().is_some() {
+            UpdateStatus::DifferentSource
+        } else if self.incompatible.iter().any(|(id, _)| id == &m.id) {
+            UpdateStatus::Incompatible
+        } else if !self.warnings.is_empty() {
+            UpdateStatus::Incomplete
+        } else {
+            UpdateStatus::Missing
+        }
+    }
+
     pub(crate) fn update_for(&self, item: &super::Item) -> Option<&Candidate> {
         self.entries.iter().find(move |candidate| {
             candidate.manifest.id == item.manifest.id

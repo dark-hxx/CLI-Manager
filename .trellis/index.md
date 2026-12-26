@@ -11,3 +11,4 @@
 - .trellis/research/gpui-migration.md — 评估 CLI-Manager 迁移边界、首版选型与后续兼容性时读
 - docs/GPUI界面迁移与验收.md — 对照 Tauri 正式版、分阶段还原 GPUI 界面或用 Mica 截图验收时读
 - docs/功能清单.md — 核对 GPUI 当前版本的功能入口、主要模块和不支持的范围时读
+- docs/本地插件.md — 插件安装、签名来源、市场同步、卡片检查更新及回退时读

@@ -142,9 +142,9 @@ impl Workspace {
                 .as_ref()
                 .is_some_and(|c| c.serial.is_none())
             {
-                self.t("检查目录更新", "Check folder for updates")
+                self.t("检查全部更新（本地）", "Check all (local)")
             } else if crate::plugins::store_configured() {
-                self.t("检查插件更新", "Check plugin updates")
+                self.t("检查全部更新", "Check all for updates")
             } else {
                 self.t("从目录检查更新", "Check a local folder")
             };
@@ -162,12 +162,11 @@ impl Workspace {
                     cx,
                     move |ui, cx| {
                         if checking
-                            && ui.plugins.catalog.is_none()
-                            && !crate::plugins::store_configured()
+                            || (ui.workspace_writable()
+                                && (ui.plugins.catalog.is_some()
+                                    || crate::plugins::store_configured()))
                         {
-                            ui.plugin_check_folder(cx)
-                        } else if ui.workspace_writable() {
-                            ui.plugin_refresh_market(cx)
+                            ui.plugin_check_updates(None, cx)
                         } else {
                             ui.plugin_action(Action::Refresh, cx)
                         }

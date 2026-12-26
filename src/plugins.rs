@@ -21,7 +21,7 @@ mod store;
 mod tests;
 pub(crate) mod trust;
 
-pub(crate) use panel::Panel;
+pub(crate) use panel::{CheckPhase, Panel};
 
 const STORE_KEY: Option<&str> = option_env!("CLI_MANAGER_PLUGIN_PUBLIC_KEY");
 

@@ -210,13 +210,18 @@ impl Store {
                     && (42..=PACKAGE_LIMIT).contains(&size),
                 "无效的发布信息 / Invalid store release"
             );
-            if (m.target != "universal" && m.target != package::target())
-                || policy.allow(&m).is_err()
-            {
+            if policy.allow(&m).is_err() {
+                continue;
+            }
+            if m.target != "universal" && m.target != package::target() {
+                catalog.incompatible.push((m.id, m.version));
                 continue;
             }
             if let Err(e) = package::validate(&m) {
                 catalog.warnings.push(format!("{}: {e}", m.id));
+                if m.compatible().is_err() {
+                    catalog.incompatible.push((m.id, m.version));
+                }
                 continue;
             }
             let path = catalog.directory.join(format!("{sha256}.fdplug"));
@@ -277,6 +282,7 @@ impl Host {
         if let Ok(bytes) = raw {
             cache::save(&catalog.directory.join("index.json"), &bytes)?;
         } else {
+            catalog.offline = true;
             catalog.warnings.insert(
                 0,
                 "网络不可用，正在使用已验签的缓存目录；更新及撤销信息可能过期 / Offline: verified cached catalog, updates and withdrawals may be stale.".into(),

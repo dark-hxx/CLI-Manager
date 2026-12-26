@@ -222,9 +222,18 @@ impl Workspace {
                 .id("plugins-preview-entry")
                 .tooltip(p.tip(m.entry.clone())),
             )
-            .when(!m.description(self.lang()).is_empty(), |d| {
-                d.child(text(m.description(self.lang()), 12., p.sub).line_clamp(3))
-            })
+            .when(
+                previous.is_some() && !m.meta.changelog.trim().is_empty(),
+                |d| {
+                    d.child(text(self.t("本次更新", "Release notes"), 12., p.text))
+                        .child(text(&m.meta.changelog, 12., p.sub))
+                },
+            )
+            .when(
+                !m.description(self.lang()).is_empty()
+                    && (previous.is_none() || m.meta.changelog.trim().is_empty()),
+                |d| d.child(text(m.description(self.lang()), 12., p.sub).line_clamp(3)),
+            )
             .when(m.kind == Kind::Native, |d| {
                 d.child(notice(
                     p,

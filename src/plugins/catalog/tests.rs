@@ -95,6 +95,45 @@ fn scan_is_shallow_verifies_legacy_releases_and_preserves_semver_history() -> Re
 }
 
 #[test]
+fn update_feedback_requires_matching_source_and_a_complete_current_catalog() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let store = Store::new(root.path(), None);
+    write(
+        &root.path().join("card.fdplug"),
+        "example.card",
+        "1.9.0",
+        "resource",
+        "red",
+    )?;
+    let mut catalog = store.scan(root.path())?;
+    let mut host = Host::load(store)?;
+    let preview = host.inspect_candidate(&catalog.entries[0])?;
+    host.apply(Action::Install, Some(preview), true)?;
+    let item = host.items().remove(0);
+    assert_eq!(catalog.no_update_reason(&item), UpdateStatus::Current);
+    catalog.entries[0].manifest.version = "1.10.0".into();
+    assert_eq!(
+        catalog.update_for(&item).unwrap().manifest.version,
+        "1.10.0"
+    );
+    catalog.entries[0].origin = crate::plugins::trust::Origin::Official;
+    assert!(catalog.update_for(&item).is_none());
+    assert_eq!(
+        catalog.no_update_reason(&item),
+        UpdateStatus::DifferentSource
+    );
+    catalog.entries.clear();
+    assert_eq!(catalog.no_update_reason(&item), UpdateStatus::Missing);
+    catalog
+        .incompatible
+        .push((item.manifest.id.clone(), "1.11.0".into()));
+    assert_eq!(catalog.no_update_reason(&item), UpdateStatus::Incompatible);
+    catalog.offline = true;
+    assert_eq!(catalog.no_update_reason(&item), UpdateStatus::Incomplete);
+    Ok(())
+}
+
+#[test]
 fn collapse_identical_copies_and_exclude_ambiguous_versions_and_types() -> Result<()> {
     let root = tempfile::tempdir()?;
     let dir = root.path();

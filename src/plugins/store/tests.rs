@@ -92,6 +92,7 @@ fn github_snapshot_download_offline_repair_and_withdrawal() -> Result<()> {
     assert_eq!(restored.serial, Some(1));
     assert_eq!(restored.entries[0].manifest, c.manifest);
     let cached = h.sync_market(&offline, &|| true)?;
+    assert!(!catalog.offline && cached.offline);
     assert_eq!(cached.warnings.len(), 1);
     let preview = h.download(&cached.entries[0], &offline, &|| true)?;
     assert_eq!(preview.source, c.source());

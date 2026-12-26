@@ -16,11 +16,22 @@ use std::{
 
 type SharedHost = Arc<Mutex<Host>>;
 
-#[derive(Clone, Copy)]
 enum Pick {
     Package,
     Browse,
-    Updates,
+    Updates(Option<String>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CheckPhase {
+    Checking,
+    Checked,
+    Retry,
+}
+
+struct UpdateCheck {
+    target: Option<String>,
+    phase: CheckPhase,
 }
 
 #[derive(Default)]
@@ -31,6 +42,7 @@ pub(crate) struct Panel {
     pub(super) events: super::events::Journal,
     pub trust: super::trust::LocalTrust,
     pub catalog: Option<super::catalog::Catalog>,
+    check: Option<UpdateCheck>,
     pub status_scroll: gpui::ScrollHandle,
     pub preview: Option<Preview>,
     pub busy: bool,
@@ -64,6 +76,25 @@ enum Job {
 }
 
 impl Panel {
+    pub(crate) fn check_phase(&self, id: &str) -> Option<CheckPhase> {
+        self.check
+            .as_ref()
+            .filter(|check| check.target.as_deref().is_none_or(|target| target == id))
+            .map(|check| check.phase)
+    }
+
+    fn finish_check(&mut self, current: bool, succeeded: bool) {
+        if !current {
+            self.check = None;
+        } else if let Some(check) = &mut self.check {
+            check.phase = if succeeded && self.catalog.as_ref().is_some_and(|cat| !cat.offline) {
+                CheckPhase::Checked
+            } else {
+                CheckPhase::Retry
+            };
+        }
+    }
+
     pub(crate) fn needs_sync(&self) -> bool {
         match &self.catalog {
             None => true,
@@ -97,6 +128,7 @@ impl Panel {
         self.surface_epoch += 1;
         self.cancel_transfer();
         self.epoch += 1;
+        self.check = None;
         self.confirm = None;
         self.discard_preview(cx);
     }
@@ -134,17 +166,28 @@ impl Workspace {
         self.run_plugin_job(Job::Picture(Box::new(candidate)), cx);
     }
 
-    pub(crate) fn plugin_refresh_market(&mut self, cx: &mut Context<Self>) {
-        match &self.plugins.catalog {
-            Some(cat) if cat.serial.is_none() => self.run_plugin_job(
-                Job::Scan {
-                    directory: cat.directory.clone(),
-                    reveal: false,
-                },
-                cx,
-            ),
-            _ if super::store_configured() => self.plugin_online(cx),
-            _ => self.plugin_action(Action::Refresh, cx),
+    pub(crate) fn plugin_check_updates(&mut self, target: Option<String>, cx: &mut Context<Self>) {
+        let job = match &self.plugins.catalog {
+            Some(cat) if cat.serial.is_none() => Job::Scan {
+                directory: cat.directory.clone(),
+                reveal: false,
+            },
+            _ if super::store_configured() => Job::Online,
+            _ => return self.pick_plugin_path(Pick::Updates(target), cx),
+        };
+        self.start_plugin_check(job, target, cx);
+    }
+
+    fn start_plugin_check(&mut self, job: Job, target: Option<String>, cx: &mut Context<Self>) {
+        if self.plugins.busy || self.picking {
+            return;
+        }
+        self.run_plugin_job(job, cx);
+        if self.plugins.busy {
+            self.plugins.check = Some(UpdateCheck {
+                target,
+                phase: CheckPhase::Checking,
+            });
         }
     }
 
@@ -158,9 +201,6 @@ impl Workspace {
 
     pub(crate) fn plugin_directory(&mut self, cx: &mut Context<Self>) {
         self.pick_plugin_path(Pick::Browse, cx);
-    }
-    pub(crate) fn plugin_check_folder(&mut self, cx: &mut Context<Self>) {
-        self.pick_plugin_path(Pick::Updates, cx);
     }
     pub(crate) fn plugin_import(&mut self, cx: &mut Context<Self>) {
         self.pick_plugin_path(Pick::Package, cx);
@@ -201,17 +241,24 @@ impl Workspace {
                 match selected {
                     Ok(Ok(Some(paths))) => {
                         if let Some(path) = paths.into_iter().next() {
-                            ui.run_plugin_job(
-                                if folder {
+                            match pick {
+                                Pick::Package => ui.run_plugin_job(Job::Inspect(path), cx),
+                                Pick::Browse => ui.run_plugin_job(
                                     Job::Scan {
                                         directory: path,
-                                        reveal: matches!(pick, Pick::Browse),
-                                    }
-                                } else {
-                                    Job::Inspect(path)
-                                },
-                                cx,
-                            );
+                                        reveal: true,
+                                    },
+                                    cx,
+                                ),
+                                Pick::Updates(target) => ui.start_plugin_check(
+                                    Job::Scan {
+                                        directory: path,
+                                        reveal: false,
+                                    },
+                                    target,
+                                    cx,
+                                ),
+                            }
                         }
                     }
                     Ok(Ok(None)) => {}
@@ -454,6 +501,9 @@ impl Workspace {
         let proxy = network.then(|| self.prefs.connections.market_proxy());
         let presentation = self.plugin_presentation();
         let state = &mut self.plugins;
+        if rescan || syncing || reveal || installed || matches!(job, Job::Apply(Action::Trust(_))) {
+            state.check = None;
+        }
         state.busy = true;
         state.cancel = cancel.clone();
         state.error = None;
@@ -595,6 +645,7 @@ impl Workspace {
                                 .is_some_and(|c| c.serial.is_none())
                             {
                                 ui.plugins.catalog = None;
+                                ui.plugins.check = None;
                                 ui.market.clear_media();
                             }
                         }
@@ -603,7 +654,21 @@ impl Workspace {
                         }
                         if current && let Some(catalog) = catalog {
                             ui.market.clear_media();
-                            if rescan || syncing {
+                            if catalog.offline {
+                                ui.show(
+                                    ui.t(
+                                        "无法联网，仅显示已缓存的目录，请重试",
+                                        "Offline. Showing cached catalog. Try again.",
+                                    ),
+                                    cx,
+                                );
+                            } else if (rescan || syncing)
+                                && ui
+                                    .plugins
+                                    .check
+                                    .as_ref()
+                                    .is_none_or(|check| check.target.is_none())
+                            {
                                 let n = items
                                     .iter()
                                     .filter(|it| catalog.update_for(it).is_some())
@@ -623,7 +688,7 @@ impl Workspace {
                                 };
                                 ui.show(notice, cx);
                             }
-                            if syncing {
+                            if syncing && !catalog.offline {
                                 ui.plugins.last_sync = Some(std::time::Instant::now());
                             }
                             ui.plugins.catalog = Some(catalog);
@@ -650,6 +715,9 @@ impl Workspace {
                         }
                         result
                     });
+                if rescan || syncing {
+                    ui.plugins.finish_check(current, result.is_ok());
+                }
                 match result {
                     Ok(candidate) => {
                         if current && installed {
@@ -665,8 +733,13 @@ impl Workspace {
                     }
                     Err(_) if cancelled => {}
                     Err(error) => {
-                        if current && rescan {
-                            ui.plugins.catalog = None;
+                        if current
+                            && rescan
+                            && let Some(cat) = &mut ui.plugins.catalog
+                        {
+                            // Retain the selected directory for Retry, never reuse stale packages.
+                            cat.entries.clear();
+                            cat.warnings.clear();
                         }
                         ui.plugins.error = Some(format!("{error:#}"));
                         if invoking {
@@ -790,6 +863,35 @@ fn agent_state(events: impl Iterator<Item = crate::settings::Event>) -> &'static
         })
         .max()
         .map_or("idle", |(_, state)| state)
+}
+
+#[test]
+fn card_check_is_scoped_and_cached_or_cancelled_is_not_a_success() {
+    let mut panel = Panel {
+        catalog: Some(Default::default()),
+        check: Some(UpdateCheck {
+            target: Some("example.one".into()),
+            phase: CheckPhase::Checking,
+        }),
+        ..Default::default()
+    };
+    assert_eq!(panel.check_phase("example.one"), Some(CheckPhase::Checking));
+    assert_eq!(panel.check_phase("example.two"), None);
+    panel.finish_check(true, true);
+    assert_eq!(panel.check_phase("example.one"), Some(CheckPhase::Checked));
+    assert_eq!(panel.check_phase("example.two"), None);
+    panel.check.as_mut().unwrap().target = None;
+    panel.finish_check(true, false);
+    for id in ["example.one", "example.two"] {
+        assert_eq!(panel.check_phase(id), Some(CheckPhase::Retry));
+    }
+    panel.finish_check(true, true);
+    assert_eq!(panel.check_phase("example.two"), Some(CheckPhase::Checked));
+    panel.catalog.as_mut().unwrap().offline = true;
+    panel.finish_check(true, true);
+    assert_eq!(panel.check_phase("example.two"), Some(CheckPhase::Retry));
+    panel.finish_check(false, true);
+    assert_eq!(panel.check_phase("example.two"), None);
 }
 
 #[test]
