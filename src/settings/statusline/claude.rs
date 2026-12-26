@@ -279,7 +279,7 @@ pub(crate) fn prepare(
 }
 
 use super::{Drag, Workspace};
-use crate::{settings::terminal::TerminalPalette, style::*};
+use crate::{settings::terminal::TerminalPalette, style::*, surface::powerline};
 use gpui::{Div, FontWeight, prelude::*, px, rgb};
 
 impl Workspace {
@@ -307,7 +307,9 @@ impl Workspace {
                                 .when(n > 0, |el| {
                                     if cfg.powerline {
                                         let prev = palette.ansi[cfg.inks[line[n - 1]]];
-                                        el.child(text("\u{e0b0}", 13., prev).bg(rgb(bg)))
+                                        el.child(
+                                            powerline::sample('\u{e0b0}', 13., prev).bg(rgb(bg)),
+                                        )
                                     } else {
                                         el.child(text(" · ", 13., palette.ansi[8]))
                                     }
