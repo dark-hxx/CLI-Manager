@@ -49,29 +49,6 @@ impl TabOverflow {
     }
 }
 
-fn tab_status_color(
-    live: bool,
-    exit_code: Option<i32>,
-    hook: Option<Event>,
-    unread: bool,
-    splits: &crate::settings::terminal::SplitSettings,
-    p: Theme,
-) -> u32 {
-    if !live {
-        return if exit_code == Some(0) { p.muted } else { p.red };
-    }
-    match hook {
-        Some(Event::Running) => 0x8b5cf6,
-        Some(Event::Waiting) => splits.attention_color,
-        Some(Event::Finished) => splits.done_color,
-        Some(Event::Failure) => splits.failed_color,
-        Some(Event::Interrupted | Event::SessionStart) => 0x565f89,
-        _ if unread => p.green,
-        // 无活跃 Hook 时保持中性灰蓝，避免被 terminal_theme().accent（ANSI 青色）误染。
-        _ => 0x565f89,
-    }
-}
-
 fn tab_colors(theme: Theme, active: bool) -> (u32, u32, u32) {
     let bg = theme.bg;
     let fg = theme.text;
@@ -135,9 +112,6 @@ impl Workspace {
         self.preedit.clear();
         self.selecting = None;
         self.cursor = None;
-        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
-            tab.scroll_remainder = 0.;
-        }
         self.focus_tab(id, cx);
     }
 
@@ -189,18 +163,22 @@ impl Workspace {
         let bg = p.bg;
         let fg = p.text;
         let hook = tab.live().then(|| self.tab_hook_event(id)).flatten();
-        let exit_code = match &tab.process {
-            Process::Open(session) => session.code(),
-            _ => None,
+        let mark = if !tab.live() {
+            match &tab.process {
+                Process::Open(session) if session.code() == Some(0) => p.muted,
+                _ => p.red,
+            }
+        } else {
+            match hook {
+                Some(Event::Running) => 0x8b5cf6,
+                Some(Event::Waiting) => self.prefs.appearance.splits.attention_color,
+                Some(Event::Finished) => self.prefs.appearance.splits.done_color,
+                Some(Event::Failure) => self.prefs.appearance.splits.failed_color,
+                Some(Event::Interrupted | Event::SessionStart) => 0x565f89,
+                _ if tab.unread => p.green,
+                _ => p.accent,
+            }
         };
-        let mark = tab_status_color(
-            tab.live(),
-            exit_code,
-            hook,
-            tab.unread,
-            &self.prefs.appearance.splits,
-            p,
-        );
         let indicator = row()
             .size(px(14.))
             .rounded_full()
@@ -545,56 +523,4 @@ fn active_tab_follows_terminal_tone_not_application_tone() {
         assert_eq!(selected == palette.bg, light);
         assert!(crate::settings::contrast_ratio(selected, palette.text) > 4.5);
     }
-}
-
-#[test]
-fn idle_live_tab_uses_neutral_status_dot_instead_of_terminal_cyan_accent() {
-    let splits = crate::settings::terminal::SplitSettings::default();
-    let terminal_theme = Theme {
-        accent: 0x61d8d4,
-        ..Theme::new(false)
-    };
-    assert_eq!(
-        tab_status_color(true, None, None, false, &splits, terminal_theme),
-        0x565f89
-    );
-    assert_eq!(
-        tab_status_color(
-            true,
-            None,
-            Some(Event::SessionStart),
-            false,
-            &splits,
-            terminal_theme
-        ),
-        0x565f89
-    );
-    assert_eq!(
-        tab_status_color(true, None, Some(Event::Running), false, &splits, terminal_theme),
-        0x8b5cf6
-    );
-    assert_eq!(
-        tab_status_color(true, None, Some(Event::Waiting), false, &splits, terminal_theme),
-        splits.attention_color
-    );
-    assert_eq!(
-        tab_status_color(true, None, Some(Event::Finished), false, &splits, terminal_theme),
-        splits.done_color
-    );
-    assert_eq!(
-        tab_status_color(true, None, Some(Event::Failure), false, &splits, terminal_theme),
-        splits.failed_color
-    );
-    assert_eq!(
-        tab_status_color(true, None, None, true, &splits, terminal_theme),
-        terminal_theme.green
-    );
-    assert_eq!(
-        tab_status_color(false, Some(0), None, false, &splits, terminal_theme),
-        terminal_theme.muted
-    );
-    assert_eq!(
-        tab_status_color(false, Some(1), None, false, &splits, terminal_theme),
-        terminal_theme.red
-    );
 }

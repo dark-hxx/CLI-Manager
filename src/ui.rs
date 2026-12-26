@@ -855,7 +855,6 @@ impl Render for Workspace {
                 }
                 ui.resize_dock(e, cx);
                 ui.resize_sessions(e, cx);
-                ui.transcript_drag_select(e, cx);
             }))
             .on_mouse_up(
                 MouseButton::Left,
@@ -863,7 +862,6 @@ impl Render for Workspace {
                     ui.slider_end(cx);
                     ui.finish_resize(cx);
                     ui.finish_sessions_resize(cx);
-                    ui.finish_transcript_selection(cx);
                 }),
             )
             .on_mouse_up_out(
@@ -872,7 +870,6 @@ impl Render for Workspace {
                     ui.slider_end(cx);
                     ui.finish_resize(cx);
                     ui.finish_sessions_resize(cx);
-                    ui.finish_transcript_selection(cx);
                 }),
             )
             .on_key_down(cx.listener(Self::key_down))

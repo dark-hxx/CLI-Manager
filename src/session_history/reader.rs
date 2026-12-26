@@ -1,13 +1,5 @@
 mod catalog;
-pub(super) use catalog::{catalog_collect, search};
-#[cfg(test)]
-pub(super) use catalog::catalog;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::session_history) enum ScanMode {
-    Fast,
-    Verify,
-}
+pub(super) use catalog::{catalog, search};
 
 use super::parse::{self, Conversation};
 use crate::{
@@ -24,7 +16,7 @@ use std::{
 };
 
 pub(super) const TOOLS: [Tool; 2] = [Tool::Codex, Tool::Claude];
-const MAX_VISITS: usize = 32_768;
+const MAX_VISITS: usize = 8192;
 pub(super) const HEAD: u64 = 192 * 1024;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -327,7 +319,7 @@ impl Sources {
     }
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default)]
 pub(super) struct Stats {
     pub unavailable: bool,
     pub skipped: usize,
@@ -367,7 +359,7 @@ impl Index {
         }
         index
             .entries
-            .sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
+            .sort_by_key(|item| std::cmp::Reverse(item.file.modified));
         index.stats[0].shown = index
             .entries
             .iter()
@@ -385,58 +377,18 @@ pub(super) struct Entry {
     pub tool: Tool,
     pub title: String,
     pub when: String,
-    #[serde(default)]
-    pub branch: Option<String>,
     pub cwd: Option<PathBuf>,
     pub native_id: Option<String>,
     pub parent_id: Option<String>,
     pub root_id: Option<u64>,
     pub agent_count: usize,
     pub message_count: usize,
-    #[serde(default)]
-    pub record_count: usize,
-    #[serde(default)]
-    pub updated_ms: Option<i64>,
     pub partial: bool,
     #[serde(skip)]
     pub(super) spans: std::sync::Arc<[std::ops::Range<u64>]>,
     pub native_source: bool,
     pub(super) root: PathBuf,
     pub(super) file: Candidate,
-    #[serde(default)]
-    pub(super) inspected_offset: u64,
-    #[serde(default)]
-    pub(super) tail_stamp: Option<[u8; 32]>,
-    #[serde(default)]
-    pub(super) sidecar_stamp: Option<[u8; 32]>,
-    #[serde(default)]
-    pub(super) fallback_events: bool,
-}
-
-pub(super) fn boundary_digest(file: &mut File, limit: u64) -> io::Result<[u8; 32]> {
-    use sha2::{Digest, Sha256};
-    use std::io::Seek;
-    const EDGE: usize = 32 * 1024;
-    let mut hasher = Sha256::new();
-    hasher.update(limit.to_le_bytes());
-    if limit == 0 {
-        return Ok(hasher.finalize().into());
-    }
-    file.rewind()?;
-    if limit <= (EDGE * 2) as u64 {
-        let mut buf = vec![0u8; limit as usize];
-        file.read_exact(&mut buf)?;
-        hasher.update(&buf);
-    } else {
-        let mut head = [0u8; EDGE];
-        file.read_exact(&mut head)?;
-        hasher.update(head);
-        file.seek(std::io::SeekFrom::Start(limit - EDGE as u64))?;
-        let mut tail = [0u8; EDGE];
-        file.read_exact(&mut tail)?;
-        hasher.update(tail);
-    }
-    Ok(hasher.finalize().into())
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -643,7 +595,7 @@ impl Candidate {
         Ok(file)
     }
 
-    pub(super) fn verify(&self, file: &File) -> io::Result<()> {
+    fn verify(&self, file: &File) -> io::Result<()> {
         let meta = file.metadata()?;
         let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
         // 发行版报告的时间经 9P 后可能丢失秒以下的精度。
@@ -691,37 +643,6 @@ pub(super) fn open_regular(path: &Path) -> io::Result<File> {
 impl Entry {
     pub fn path(&self) -> &Path {
         &self.file.path
-    }
-
-    pub(super) fn effective_modified_ms(&self) -> u128 {
-        self.updated_ms
-            .filter(|&ms| ms >= 0)
-            .map(|ms| ms as u128)
-            .unwrap_or_else(|| {
-                self.file
-                    .modified
-                    .duration_since(SystemTime::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_millis())
-            })
-    }
-
-    pub(super) fn sort_key(&self) -> (std::cmp::Reverse<u128>, &Path) {
-        (
-            std::cmp::Reverse(self.effective_modified_ms()),
-            self.file.path.as_path(),
-        )
-    }
-
-    pub fn display_count(&self) -> usize {
-        self.record_count.max(self.message_count)
-    }
-
-    pub fn is_claude_subagent(&self) -> bool {
-        self.tool == Tool::Claude && self.adapter.is_none() && self.parent_id.is_some()
-    }
-
-    pub fn deletable(&self) -> bool {
-        self.adapter.is_none() && !self.is_claude_subagent()
     }
 
     pub(super) fn agent_source(&self) -> Option<crate::subagents::Source> {

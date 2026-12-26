@@ -10,7 +10,6 @@ use crate::session_history::{
 use jiff::{Timestamp, tz::TimeZone};
 use serde_json::Value;
 use std::{
-    collections::HashMap,
     fs::File,
     io::{self, Read, Seek, SeekFrom},
     ops::Range,
@@ -54,11 +53,7 @@ impl LineReader {
             self.file.seek(SeekFrom::Start(pos.offset))?;
             let mut bytes = vec![0u8; pos.len as usize];
             self.file.read_exact(&mut bytes)?;
-            self.parts = decode::blocks_ex(
-                doc.item.tool,
-                &record(&bytes)?,
-                doc.item.is_claude_subagent(),
-            );
+            self.parts = decode::blocks(doc.item.tool, &record(&bytes)?);
             self.offset = Some(pos.offset);
         }
         self.parts
@@ -68,17 +63,15 @@ impl LineReader {
     }
 }
 
-pub(in crate::session_history) struct Event {
+pub(super) struct Event {
     source: Location,
     pub kind: Kind,
     pub turn: usize,
     pub time: String,
-    pub usage: Option<[u64; 3]>,
-    pub model: Option<String>,
     fallback: bool,
 }
 
-pub(in crate::session_history) struct Document {
+pub(super) struct Document {
     // 非逐行来源不能用 JSONL 偏移定位；只保留当前会话的有界投影，关闭详情即释放。
     projected: Option<Vec<Block>>,
     pub item: Entry,
@@ -92,12 +85,12 @@ pub(in crate::session_history) struct Document {
 }
 
 #[derive(Default)]
-pub(in crate::session_history) struct Page {
+pub(super) struct Page {
     pub start: usize,
     pub cards: Vec<Card>,
 }
 
-pub(in crate::session_history) struct Card {
+pub(super) struct Card {
     pub index: usize,
     pub label: String,
     pub body: String,
@@ -114,33 +107,6 @@ fn active(current: &impl Fn() -> bool) -> io::Result<()> {
     } else {
         Err(io::ErrorKind::Interrupted.into())
     }
-}
-
-fn add_usage(dst: &mut Option<[u64; 3]>, delta: [u64; 3]) {
-    let cur = dst.get_or_insert([0; 3]);
-    cur[0] = cur[0].saturating_add(delta[0]);
-    cur[1] = cur[1].saturating_add(delta[1]);
-    cur[2] = cur[2].saturating_add(delta[2]);
-}
-
-fn claude_turn_usage(row: &Value) -> (Option<[u64; 3]>, Option<String>) {
-    let msg = &row["message"];
-    let model = msg["model"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && *s != "<synthetic>")
-        .map(str::to_owned);
-    let Some(u) = msg.get("usage").filter(|v| v.is_object()) else {
-        return (None, model);
-    };
-    let in_t = u["input_tokens"].as_u64().unwrap_or(0);
-    let out_t = u["output_tokens"].as_u64().unwrap_or(0);
-    let cache_t = u["cache_read_input_tokens"]
-        .as_u64()
-        .unwrap_or(0)
-        .saturating_add(u["cache_creation_input_tokens"].as_u64().unwrap_or(0));
-    let usage = (in_t > 0 || out_t > 0 || cache_t > 0).then_some([in_t, out_t, cache_t]);
-    (usage, model)
 }
 
 impl Document {
@@ -165,7 +131,7 @@ impl Document {
                 };
                 let time = msg
                     .timestamp
-                    .map(|t| t.to_zoned(zone.clone()).strftime("%m/%d %H:%M").to_string())
+                    .map(|t| t.to_zoned(zone.clone()).strftime("%H:%M:%S").to_string())
                     .unwrap_or_default();
                 events.push(Event {
                     source: Location {
@@ -176,8 +142,6 @@ impl Document {
                     kind,
                     turn: 0,
                     time,
-                    usage: None,
-                    model: None,
                     fallback: false,
                 });
                 blocks.push(Block {
@@ -189,17 +153,6 @@ impl Document {
             }
             projected = Some(blocks);
         } else {
-            let allow_sidechain = item.is_claude_subagent();
-            let mut claude_turns: HashMap<(String, Option<String>), (Option<[u64; 3]>, Option<String>, Option<usize>)> =
-                HashMap::new();
-            let mut active_model: Option<String> = None;
-            let mut codex_last = [0u64; 3];
-            let mut codex_high = 0u64;
-            let mut last_official_assistant: Option<usize> = None;
-            let mut last_fallback_assistant: Option<usize> = None;
-            let mut pending_official_usage: Option<[u64; 3]> = None;
-            let mut pending_fallback_usage: Option<[u64; 3]> = None;
-
             let limited = decode::read_lines(&mut file, current, |offset, line| {
                 if line.iter().all(u8::is_ascii_whitespace) {
                     return true;
@@ -208,56 +161,21 @@ impl Document {
                     partial = true;
                     return true;
                 };
-                if item.tool == crate::model::Tool::Codex
-                    && row["type"] == "turn_context"
-                    && let Some(m) = row["payload"]["model"]
-                        .as_str()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                {
-                    active_model = Some(m.to_owned());
+                let parts = decode::blocks(item.tool, &row);
+                if parts.is_empty() {
+                    return true;
                 }
-
-                let time = decode::record_timestamp(&row)
-                    .and_then(|ms| Timestamp::from_millisecond(ms).ok())
-                    .map(|t| t.to_zoned(zone.clone()).strftime("%m/%d %H:%M").to_string())
+                let time = row["timestamp"]
+                    .as_str()
+                    .and_then(|t| t.parse::<Timestamp>().ok())
+                    .map(|t| t.to_zoned(zone.clone()).strftime("%H:%M:%S").to_string())
                     .unwrap_or_default();
-
-                let parts = decode::blocks_ex(item.tool, &row, allow_sidechain);
-                let start_idx = events.len();
-                let mut line_assistant = None;
                 for (part, block) in parts.into_iter().enumerate() {
                     if events.len() >= MAX_EVENTS {
                         partial = true;
                         return false;
                     }
                     real |= block.kind.message() && !block.fallback;
-                    let idx = events.len();
-                    let mut model = None;
-                    let mut usage = None;
-                    if block.kind == Kind::User {
-                        if block.fallback {
-                            last_fallback_assistant = None;
-                            pending_fallback_usage = None;
-                        } else {
-                            last_official_assistant = None;
-                            pending_official_usage = None;
-                        }
-                    } else if block.kind == Kind::Assistant {
-                        if line_assistant.is_none() {
-                            line_assistant = Some(idx);
-                        }
-                        if item.tool == crate::model::Tool::Codex {
-                            model = active_model.clone();
-                            if block.fallback {
-                                last_fallback_assistant = Some(idx);
-                                usage = pending_fallback_usage.take();
-                            } else {
-                                last_official_assistant = Some(idx);
-                                usage = pending_official_usage.take();
-                            }
-                        }
-                    }
                     events.push(Event {
                         source: Location {
                             offset,
@@ -267,106 +185,12 @@ impl Document {
                         kind: block.kind,
                         turn: 0,
                         time: time.clone(),
-                        usage,
-                        model,
                         fallback: block.fallback,
                     });
-                }
-
-                if item.tool == crate::model::Tool::Claude
-                    && row["isMeta"] != true
-                    && (allow_sidechain || row["isSidechain"] != true)
-                    && row["type"] == "assistant"
-                    && row["message"]["role"] == "assistant"
-                {
-                    let (u, m) = claude_turn_usage(&row);
-                    if let Some(msg_id) = row["message"]["id"].as_str().filter(|s| !s.is_empty()) {
-                        let req_id = row["requestId"]
-                            .as_str()
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_owned);
-                        let entry = claude_turns
-                            .entry((msg_id.to_owned(), req_id))
-                            .or_insert((None, None, None));
-                        if u.is_some() {
-                            entry.0 = u;
-                        }
-                        if m.is_some() {
-                            entry.1 = m;
-                        }
-                        if line_assistant.is_some() {
-                            entry.2 = line_assistant;
-                        }
-                    } else if let Some(idx) = line_assistant.or_else(|| {
-                        (start_idx < events.len())
-                            .then(|| {
-                                events[start_idx..]
-                                    .iter()
-                                    .position(|e| e.kind == Kind::Assistant)
-                                    .map(|p| start_idx + p)
-                            })
-                            .flatten()
-                    }) {
-                        if u.is_some() {
-                            events[idx].usage = u;
-                        }
-                        if m.is_some() {
-                            events[idx].model = m;
-                        }
-                    }
-                } else if item.tool == crate::model::Tool::Codex
-                    && row["isMeta"] != true
-                    && row["type"] == "event_msg"
-                    && row["payload"]["type"] == "token_count"
-                {
-                    let total = &row["payload"]["info"]["total_token_usage"];
-                    if total.is_object() {
-                        let input = total["input_tokens"].as_u64().unwrap_or(0);
-                        let cached = total["cached_input_tokens"].as_u64().unwrap_or(0);
-                        let output = total["output_tokens"].as_u64().unwrap_or(0);
-                        let now = [input, cached, output];
-                        let high = total["total_tokens"]
-                            .as_u64()
-                            .unwrap_or_else(|| now[0].saturating_add(now[2]));
-                        if high > codex_high
-                            && now != codex_last
-                            && now.iter().zip(codex_last).all(|(&n, old)| n >= old)
-                            && now[1] - codex_last[1] <= now[0] - codex_last[0]
-                        {
-                            let d_cache = now[1] - codex_last[1];
-                            let d_in = (now[0] - codex_last[0]) - d_cache;
-                            let d_out = now[2] - codex_last[2];
-                            let delta = [d_in, d_out, d_cache];
-                            codex_last = now;
-                            codex_high = high;
-                            if delta != [0; 3] {
-                                if let Some(idx) = last_official_assistant {
-                                    add_usage(&mut events[idx].usage, delta);
-                                } else {
-                                    add_usage(&mut pending_official_usage, delta);
-                                }
-                                if let Some(idx) = last_fallback_assistant {
-                                    add_usage(&mut events[idx].usage, delta);
-                                } else {
-                                    add_usage(&mut pending_fallback_usage, delta);
-                                }
-                            }
-                        }
-                    }
                 }
                 true
             })?;
             partial |= limited;
-            for (_, (u, m, idx)) in claude_turns {
-                if let Some(i) = idx {
-                    if u.is_some() {
-                        events[i].usage = u;
-                    }
-                    if m.is_some() {
-                        events[i].model = m;
-                    }
-                }
-            }
             if real {
                 events.retain(|e| !e.fallback);
             }
@@ -464,7 +288,7 @@ impl Document {
     }
 
     pub fn usage(&self, current: &impl Fn() -> bool) -> io::Result<Option<usage::Report>> {
-        if self.item.adapter.is_some() || self.item.is_claude_subagent() {
+        if self.item.adapter.is_some() {
             return Ok(None);
         }
         let report = if let Some(id) = self.item.native_id.as_deref() {
@@ -487,7 +311,7 @@ impl Document {
 }
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
-pub(in crate::session_history) enum Filter {
+pub(super) enum Filter {
     #[default]
     All,
     Errors,
@@ -571,13 +395,7 @@ fn projected_copilot_detail_keeps_tool_calls_separate_from_conversation() {
 {"type":"assistant.message","data":{"content":"已处理","toolRequests":[{"name":"Read","toolCallId":"r","arguments":{"path":"sample"}}]}}
 {"type":"tool.execution_start","data":{"toolCallId":"r","toolName":"Read","arguments":{"path":"sample"}}}
 {"type":"tool.execution_complete","data":{"toolCallId":"r","result":{"detailedContent":"完成"}}}"#).unwrap();
-    let (entries, _) = adapters::scan(
-        adapters::Kind::Copilot,
-        root.path(),
-        vec![],
-        crate::session_history::reader::ScanMode::Fast,
-        &|| true,
-    );
+    let (entries, _) = adapters::scan(adapters::Kind::Copilot, root.path(), vec![], &|| true);
     let doc = Document::scan(entries[0].clone(), &|| true).unwrap();
     assert_eq!((doc.turns, doc.messages, doc.calls), (1, 2, 1));
     assert_eq!(doc.indexes(View::Conversation, Filter::All, false), [0, 1]);

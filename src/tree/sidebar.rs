@@ -175,7 +175,7 @@ pub(super) fn count_label(count: usize) -> String {
     }
 }
 
-pub(crate) fn count_chip(count: usize, status: Option<u32>, p: Theme) -> Div {
+pub(super) fn count_chip(count: usize, status: Option<u32>, p: Theme) -> Div {
     let light = p.light_surface();
     let base = if light { p.panel } else { p.rail };
     let fill = mix(base, p.nav, if light { 58 } else { 22 });

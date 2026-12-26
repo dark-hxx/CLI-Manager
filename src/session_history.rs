@@ -69,7 +69,7 @@ enum Field {
 enum Picker {
     Tool,
     Project,
-    Menu(u64, Point<Pixels>),
+    Menu(u64),
 }
 
 #[derive(Default)]
@@ -88,7 +88,6 @@ pub struct Sessions {
     report: Option<usage::Report>,
     usage: report::UsageState,
     request: Option<Arc<()>>,
-    loading_sources: Option<Sources>,
     progress: Option<(usize, usize)>,
     transcript: transcript::Transcript,
     sources: sources::Draft,
@@ -103,12 +102,11 @@ pub struct Sessions {
     resume_query: Line,
     alias: Line,
     tags: Line,
-    picker: Option<Picker>,
+    picker: Option<(Picker, Point<Pixels>)>,
     favorites: bool,
     batch: bool,
     checked: HashSet<u64>,
     expanded: HashSet<u64>,
-    project_collapsed: HashSet<u64>,
     rows: Vec<sidebar::Row>,
     list: Option<ListState>,
     hits: HashMap<u64, String>,
@@ -122,7 +120,7 @@ impl Sessions {
     fn recent(&self, sources: &Sources) -> bool {
         self.indexed
             .as_ref()
-            .is_some_and(|(cached, at)| cached == sources && at.elapsed() < Duration::from_secs(60))
+            .is_some_and(|(cached, at)| cached == sources && at.elapsed() < Duration::from_secs(10))
     }
     fn invalidate_index(&mut self) {
         self.indexed = None;
@@ -157,7 +155,6 @@ impl Sessions {
             return false;
         }
         self.request = None;
-        self.loading_sources = None;
         true
     }
     fn all(&self) -> impl Iterator<Item = &Entry> {
@@ -200,76 +197,27 @@ impl Workspace {
         self.navigate(Page::Sessions, cx);
         self.sessions.project = project;
         self.sessions.scoped = project.is_some();
-        self.sync_history_project_tree();
         self.sessions.tool = project
             .and_then(|id| self.prefs.project(id))
             .and_then(|p| p.default_app())
             .filter(|t| reader::TOOLS.contains(t));
         self.sessions.field = Some(Field::Global);
+        let sources = &self.prefs.session_sources;
         if self
             .sessions
             .indexed
             .as_ref()
-            .is_some_and(|(s, _)| s == &sources)
+            .is_some_and(|(s, _)| s == sources)
         {
-            let fresh = self.sessions.recent(&sources);
+            let fresh = self.sessions.recent(sources);
             self.change_history_scope(cx);
             self.sessions.field = Some(Field::Global);
             if !fresh {
-                self.scan_sessions(true, reader::ScanMode::Fast, cx);
+                self.scan_sessions(true, cx);
             }
-            return;
+        } else {
+            self.refresh_sessions(cx);
         }
-        let expected = sources;
-        let writable = self.workspace_writable();
-        let dir = (!expected.empty())
-            .then(|| crate::model::data_dir().ok().map(|d| d.join("history-cache")))
-            .flatten();
-        let Some(dir) = dir else {
-            self.scan_sessions(false, reader::ScanMode::Fast, cx);
-            return;
-        };
-        self.agents.clear_history();
-        let s = &mut self.sessions;
-        s.picker = None;
-        s.report = None;
-        s.searching = None;
-        s.checked.clear();
-        s.batch = false;
-        s.hits.clear();
-        s.partial = false;
-        s.reset_detail();
-        s.rows.clear();
-        s.list = None;
-        s.invalidate_index();
-        s.progress = None;
-        s.loading_sources = Some(expected.clone());
-        let request = s.begin();
-        cx.notify();
-        let loader = cx.background_spawn({
-            let expected = expected.clone();
-            async move { cache::load_cached(&dir, &expected, writable) }
-        });
-        cx.spawn(async move |this, cx| {
-            let loaded = loader.await;
-            let _ = this.update(cx, |ui, cx| {
-                if !ui.sessions.finish(&request) || expected != ui.prefs.session_sources {
-                    return;
-                }
-                if let Some(cached) = loaded {
-                    ui.sessions.progress = None;
-                    ui.sessions.index = Arc::new(cached);
-                    ui.sessions.indexed = Some((expected, std::time::Instant::now()));
-                    ui.change_history_scope(cx);
-                    ui.sessions.field = Some(Field::Global);
-                    ui.scan_sessions(true, reader::ScanMode::Fast, cx);
-                } else {
-                    ui.scan_sessions(false, reader::ScanMode::Fast, cx);
-                }
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     pub(crate) fn pick_agent_parent(&mut self, tab: u64, cx: &mut Context<Self>) {
@@ -299,19 +247,21 @@ impl Workspace {
     }
 
     fn refresh_sessions(&mut self, cx: &mut Context<Self>) {
-        let background = self
-            .sessions
-            .indexed
-            .as_ref()
-            .is_some_and(|(s, _)| s == &self.prefs.session_sources);
-        self.scan_sessions(background, reader::ScanMode::Verify, cx);
+        self.scan_sessions(false, cx);
     }
 
-    fn scan_sessions(&mut self, background: bool, mode: reader::ScanMode, cx: &mut Context<Self>) {
+    fn scan_sessions(&mut self, background: bool, cx: &mut Context<Self>) {
         let writable = self.workspace_writable();
+        self.agents.clear_history();
         let sources = self.prefs.session_sources.clone();
         let s = &mut self.sessions;
         s.picker = None;
+        s.report = None;
+        s.searching = None;
+        s.checked.clear();
+        s.batch = false;
+        s.hits.clear();
+        s.partial = false;
         let selected = s.selected;
         let previous = s
             .indexed
@@ -325,20 +275,10 @@ impl Workspace {
             s.usage.reset_cache();
         }
         if !background {
-            self.agents.clear_history();
-            let s = &mut self.sessions;
-            s.report = None;
-            s.searching = None;
-            s.checked.clear();
-            s.batch = false;
-            s.hits.clear();
-            s.partial = false;
             s.reset_detail();
             s.rows.clear();
             s.list = None;
         }
-        let s = &mut self.sessions;
-        s.loading_sources = Some(sources.clone());
         let request = s.begin();
         cx.notify();
         if sources.empty() {
@@ -358,15 +298,14 @@ impl Workspace {
         let task = cx.background_spawn(async move {
             let mut previewed = previous.is_some() || selected.is_some();
             let mut checked = 0;
-            let dir = writable
+            let path = writable
                 .then(crate::model::data_dir)
                 .and_then(Result::ok)
-                .map(|d| d.join("history-cache"));
+                .map(|d| d.join("history-cache/catalog.bin"));
             cache::refresh(
-                dir.as_deref(),
+                path.as_deref(),
                 &sources,
                 previous,
-                mode,
                 || current.strong_count() != 0,
                 |n, total, entries| {
                     if background {
@@ -420,31 +359,18 @@ impl Workspace {
                 if !ui.sessions.finish(&request) || expected != ui.prefs.session_sources {
                     return;
                 }
-                let prev_selected = ui.sessions.selected;
-                let old = ui.sessions.selected().map(|e| {
-                    (
-                        e.file.modified,
-                        e.file.size,
-                        e.file.file_id,
-                        e.message_count,
-                        e.record_count,
-                        e.updated_ms,
-                    )
-                });
+                let old = ui
+                    .sessions
+                    .selected()
+                    .map(|e| (e.file.modified, e.file.size, e.file.file_id));
                 ui.sessions.progress = None;
                 ui.sessions.index = Arc::new(index);
                 ui.sessions.indexed = Some((expected, std::time::Instant::now()));
                 let changed = old
-                    != ui.sessions.selected().map(|e| {
-                        (
-                            e.file.modified,
-                            e.file.size,
-                            e.file.file_id,
-                            e.message_count,
-                            e.record_count,
-                            e.updated_ms,
-                        )
-                    });
+                    != ui
+                        .sessions
+                        .selected()
+                        .map(|e| (e.file.modified, e.file.size, e.file.file_id));
                 if ui.sessions.reporting {
                     if !ui
                         .sessions
@@ -462,12 +388,10 @@ impl Workspace {
                         .filter(|id| ui.sessions.rows.iter().any(|r| r.id() == Some(*id)))
                         .or_else(|| ui.first_history_row());
                     if let Some(id) = next
-                        && (Some(id) != prev_selected || changed)
+                        && (Some(id) != ui.sessions.selected || changed)
                     {
                         ui.preview_session(id, cx);
-                        if !background || Some(id) != prev_selected {
-                            ui.sessions.narrow_detail = false;
-                        }
+                        ui.sessions.narrow_detail = false;
                     } else if ui.sessions.selected().is_none() {
                         ui.sessions.reset_detail();
                     }
@@ -491,7 +415,7 @@ impl Workspace {
         let q = s.global.query.trim().to_owned();
         self.rebuild_history_rows();
         cx.notify();
-        if q.is_empty() || (self.sessions.progress.is_some() && self.sessions.indexed.is_none()) {
+        if q.is_empty() || self.sessions.progress.is_some() {
             return;
         }
         let token = Arc::new(());

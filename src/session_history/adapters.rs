@@ -10,7 +10,7 @@ pub(crate) use sqlite::codex_goal_row;
 mod tests;
 
 use super::{
-    reader::{Candidate, Entry, ScanMode, Stats},
+    reader::{Candidate, Entry, Stats},
     transcript,
 };
 use crate::{local_fs::local_drive_metadata, model::Tool};
@@ -21,7 +21,6 @@ use std::{
     collections::HashMap,
     fs, io,
     path::{Path, PathBuf},
-    time::SystemTime,
 };
 
 const LIMIT: usize = 8192;
@@ -309,16 +308,9 @@ impl Conversation {
             file,
             id: u64::from_le_bytes(key),
             when,
-            branch: None,
             cwd,
             message_count,
-            record_count: count.unwrap_or(self.messages.len()).max(message_count),
-            updated_ms: updated.map(|t| t.as_millisecond()),
             partial: self.partial,
-            inspected_offset: 0,
-            tail_stamp: None,
-            sidecar_stamp: None,
-            fallback_events: false,
             title: title
                 .chars()
                 .take(100)
@@ -345,74 +337,10 @@ fn candidate(path: &Path) -> io::Result<Candidate> {
     Ok(file)
 }
 
-fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
-    let mut os = path.as_os_str().to_os_string();
-    os.push(suffix);
-    PathBuf::from(os)
-}
-
-fn meta_stamp(paths: &[Option<PathBuf>]) -> Option<[u8; 32]> {
-    let mut hasher = <sha2::Sha256 as sha2::Digest>::new();
-    for path in paths.iter().flatten() {
-        <sha2::Sha256 as sha2::Digest>::update(&mut hasher, path.as_os_str().as_encoded_bytes());
-        <sha2::Sha256 as sha2::Digest>::update(&mut hasher, [0]);
-        match fs::symlink_metadata(path) {
-            Ok(m) if !crate::files::is_link(&m) && m.is_file() => {
-                <sha2::Sha256 as sha2::Digest>::update(&mut hasher, [1]);
-                <sha2::Sha256 as sha2::Digest>::update(&mut hasher, m.len().to_le_bytes());
-                let nanos = m
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
-                    .map_or(0u128, |d| d.as_nanos());
-                <sha2::Sha256 as sha2::Digest>::update(&mut hasher, nanos.to_le_bytes());
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                <sha2::Sha256 as sha2::Digest>::update(&mut hasher, [0]);
-            }
-            _ => return None,
-        }
-    }
-    Some(<sha2::Sha256 as sha2::Digest>::finalize(hasher).into())
-}
-
-fn uses_sidecar(kind: Kind) -> bool {
-    matches!(
-        kind,
-        Kind::Kimi | Kind::Grok | Kind::Cline | Kind::Antigravity | Kind::OpenCode
-    )
-}
-
-fn sidecar_stamp(kind: Kind, root: &Path, path: &Path) -> Option<[u8; 32]> {
-    match kind {
-        Kind::Kimi => meta_stamp(&[
-            Some(root.join("session_index.jsonl")),
-            path.ancestors().nth(3).map(|p| p.join("state.json")),
-        ]),
-        Kind::Antigravity => meta_stamp(&[
-            Some(root.join("history.jsonl")),
-            Some(path.with_file_name("transcript_full.jsonl")),
-        ]),
-        Kind::Grok => meta_stamp(&[path.parent().map(|d| d.join("summary.json"))]),
-        Kind::Cline => meta_stamp(&[
-            path.parent().map(|d| d.join("task_metadata.json")),
-            path.parent().map(|d| d.join("metadata.json")),
-        ]),
-        Kind::OpenCode => meta_stamp(&[
-            Some(path.to_path_buf()),
-            Some(append_suffix(path, "-wal")),
-            Some(append_suffix(path, "-shm")),
-            Some(append_suffix(path, "-journal")),
-        ]),
-        _ => None,
-    }
-}
-
 pub(super) fn scan(
     kind: Kind,
     root: &Path,
     previous: Vec<Entry>,
-    mode: ScanMode,
     current: &impl Fn() -> bool,
 ) -> (Vec<Entry>, Stats) {
     let mut results = Vec::new();
@@ -422,39 +350,11 @@ pub(super) fn scan(
         return (results, stats);
     }
     if kind.database() {
-        let db_stamp = sidecar_stamp(kind, root, root);
-        if mode == ScanMode::Fast
-            && let Some(stamp) = db_stamp
-            && let Ok(meta) = fs::symlink_metadata(root)
-            && !crate::files::is_link(&meta)
-            && meta.is_file()
-            && let Ok(modified) = meta.modified()
-        {
-            let size = meta.len();
-            let cached: Vec<_> = previous
-                .iter()
-                .filter(|e| {
-                    e.adapter == Some(kind)
-                        && e.root == root
-                        && e.sidecar_stamp == Some(stamp)
-                        && e.file.size == size
-                        && e.file.modified == modified
-                })
-                .cloned()
-                .collect();
-            if !cached.is_empty() && cached.len() == previous.iter().filter(|e| e.adapter == Some(kind) && e.root == root).count() {
-                stats.shown = cached.len();
-                return (cached, stats);
-            }
-        }
         #[cfg(any(windows, target_os = "macos"))]
         match candidate(root).and_then(|file| opencode::catalog(file, current)) {
             Ok(mut rows) => {
                 stats.limited = rows.len() > LIMIT;
                 rows.truncate(LIMIT);
-                for row in &mut rows {
-                    row.sidecar_stamp = db_stamp;
-                }
                 results = rows;
             }
             Err(_) => stats.unavailable = true,
@@ -471,7 +371,13 @@ pub(super) fn scan(
         .filter(|e| e.adapter == Some(kind) && e.root == root)
         .map(|e| (e.path().to_owned(), e))
         .collect();
-    let mut context: Option<formats::Context> = None;
+    let context = match formats::Context::load(kind, root, current) {
+        Ok(ctx) => ctx,
+        Err(_) => {
+            stats.unavailable = true;
+            return (results, stats);
+        }
+    };
     let mut visits = 0;
     'all: for base in kind.bases(root) {
         let mut pending = vec![(base.clone(), 0)];
@@ -531,49 +437,28 @@ pub(super) fn scan(
                 if !meta.is_file() || !kind.layout(relative) {
                     continue;
                 }
-                let stamp = sidecar_stamp(kind, root, &path);
-                let size = meta.len();
-                let modified = meta.modified().ok();
-                if let Some(entry) = cache.get(&path)
-                    && entry.file.modified != SystemTime::UNIX_EPOCH
-                    && modified == Some(entry.file.modified)
-                    && entry.file.size == size
-                    && (!uses_sidecar(kind) || (stamp.is_some() && entry.sidecar_stamp == stamp))
-                    && (mode == ScanMode::Fast
-                        || entry
-                            .file
-                            .open()
-                            .and_then(|f| entry.file.verify(&f))
-                            .is_ok())
-                    && let Some(entry) = cache.remove(&path)
-                {
-                    results.push(entry);
-                    continue;
-                }
-                let ctx = match &context {
-                    Some(ctx) => ctx,
-                    None => match formats::Context::load(kind, root, current) {
-                        Ok(loaded) => context.insert(loaded),
-                        Err(_) => {
-                            stats.unavailable = true;
-                            return (results, stats);
-                        }
-                    },
-                };
                 let Ok(file) = candidate(&path) else {
                     stats.skipped += 1;
                     continue;
                 };
-                if ctx.deleted(&file) {
+                if context.deleted(&file) {
+                    continue;
+                }
+                if !matches!(
+                    kind,
+                    Kind::Kimi | Kind::Grok | Kind::Cline | Kind::Antigravity
+                ) && let Some(item) = cache.remove(&path)
+                    && file.file_id == item.file.file_id
+                    && file.size == item.file.size
+                    && file.modified == item.file.modified
+                {
+                    results.push(item);
                     continue;
                 }
                 match formats::decode(kind, &file, current).and_then(|mut data| {
-                    ctx.metadata(kind, &file, &mut data)?;
-                    let mut entry = data
-                        .entry(kind, root, file, None, None)
-                        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
-                    entry.sidecar_stamp = stamp;
-                    Ok(entry)
+                    context.metadata(kind, &file, &mut data)?;
+                    data.entry(kind, root, file, None, None)
+                        .ok_or_else(|| io::ErrorKind::InvalidData.into())
                 }) {
                     Ok(entry) => results.push(entry),
                     Err(_) => stats.skipped += 1,

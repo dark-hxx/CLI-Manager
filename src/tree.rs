@@ -18,8 +18,7 @@ use gpui::{
     prelude::*, px, rgb,
 };
 pub(crate) use hook_light::expansion as hook_expansion;
-pub(crate) use sidebar::count_chip;
-use sidebar::{RowLayout, TreeMetrics};
+use sidebar::{RowLayout, TreeMetrics, count_chip};
 use std::collections::{HashMap, HashSet};
 
 pub struct TreeEdit {
