@@ -190,22 +190,25 @@ fn unicode_case_mapping_preserves_highlight_boundaries() {
 fn markdown_search_sees_the_visible_text_not_original_markup_offsets() {
     use std::cell::RefCell;
     let seen = RefCell::new(Vec::new());
-    let parts = crate::subagents::markdown_with_search(
+    let parts = crate::subagents::markdown_with(
         "# Title\n> **中文** and `code`\n```rs\n  fn code() {}\n```",
         "Consolas",
         crate::style::Theme::new(false),
         13.,
-        &|plain| {
-            seen.borrow_mut().push(plain.to_owned());
-            document::ranges(plain, "CODE", 100)
-                .into_iter()
-                .map(|range| (range, gpui::HighlightStyle::default()))
-                .collect()
+        &|plain, _, _| {
+            let hits = document::ranges(&plain, "CODE", 100);
+            assert!(hits.iter().all(|hit| &plain[hit.clone()] == "code"));
+            seen.borrow_mut().push((plain, hits.len()));
+            gpui::Empty.into_any_element()
         },
     );
     assert_eq!(parts.len(), 3);
     assert_eq!(
         seen.into_inner(),
-        ["Title", "▎ 中文 and code", "  fn code() {}"]
+        [
+            ("Title".to_owned(), 0),
+            ("▎ 中文 and code".to_owned(), 1),
+            ("  fn code() {}".to_owned(), 1)
+        ]
     );
 }
