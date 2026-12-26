@@ -1,9 +1,9 @@
-//! 纯内存统计聚合、时间窗口、热力图分档、异常标记与请求日志分页查询。
+//! 纯内存统计聚合：时间窗口与上期对比、趋势分组、排行、请求日志分页查询。
 use super::extract::{AnalyticsDataset, SourceId, UsageEvent};
 use crate::{model::Language, pricing::Pricing, session_history::reader};
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::PathBuf,
 };
 
@@ -18,11 +18,27 @@ pub(super) enum WindowMode {
     Custom,
 }
 
+/// 趋势图一根柱子代表的时长，随窗口长度变化，柱数始终可读。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Granularity {
+pub(super) enum TrendUnit {
     Hour,
     Day,
+    Week,
+    Month,
+    Year,
 }
+
+/// 概览可切换的主指标，决定趋势图内容和各排行的顺序。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Metric {
+    Cost,
+    Tokens,
+    Sessions,
+    CacheHit,
+}
+
+/// 左闭右开的毫秒区间。
+pub(super) type Span = (i64, i64);
 
 #[derive(Clone, Debug)]
 pub(super) struct DateBounds {
@@ -30,7 +46,35 @@ pub(super) struct DateBounds {
     pub end_ms: i64,
     pub start_date: Date,
     pub end_date: Date,
-    pub granularity: Granularity,
+}
+
+impl DateBounds {
+    pub(super) fn days(&self) -> i64 {
+        self.start_date
+            .until(self.end_date)
+            .map_or(1, |s| i64::from(s.get_days()).max(0) + 1)
+    }
+
+    fn unit(&self) -> TrendUnit {
+        match self.days() {
+            ..=1 => TrendUnit::Hour,
+            2..=45 => TrendUnit::Day,
+            46..=180 => TrendUnit::Week,
+            181..=1100 => TrendUnit::Month,
+            _ => TrendUnit::Year,
+        }
+    }
+}
+
+/// 用于对比的上一周期，首尾都包含在内。
+#[derive(Clone, Debug)]
+pub(super) struct Previous {
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub start_date: Date,
+    pub end_date: Date,
+    /// 当前窗口还没结束，只取了相同的已过时长。
+    pub partial: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -109,14 +153,14 @@ impl TimeWindow {
     }
 
     pub(super) fn bounds(&self, lang: Language) -> Result<DateBounds, &'static str> {
-        let (start, end, granularity) = match self.mode {
-            WindowMode::Day => (self.day, self.day, Granularity::Hour),
+        let (start, end) = match self.mode {
+            WindowMode::Day => (self.day, self.day),
             WindowMode::Week => {
                 let today = jiff::Zoned::now().date();
                 let start = today
                     .checked_sub(jiff::Span::new().days(6))
                     .unwrap_or(today);
-                (start, today, Granularity::Day)
+                (start, today)
             }
             WindowMode::Month => {
                 let start = Date::new(self.month.0, self.month.1, 1)
@@ -124,14 +168,14 @@ impl TimeWindow {
                 let end = start
                     .checked_add(jiff::Span::new().days(start.days_in_month() as i64 - 1))
                     .map_err(|_| lang.t("月份无效", "Invalid month"))?;
-                (start, end, Granularity::Day)
+                (start, end)
             }
             WindowMode::Year => {
                 let start =
                     Date::new(self.year, 1, 1).map_err(|_| lang.t("年份无效", "Invalid year"))?;
                 let end =
                     Date::new(self.year, 12, 31).map_err(|_| lang.t("年份无效", "Invalid year"))?;
-                (start, end, Granularity::Day)
+                (start, end)
             }
             WindowMode::Custom => {
                 if self.custom_start.trim().is_empty() || self.custom_end.trim().is_empty() {
@@ -155,15 +199,7 @@ impl TimeWindow {
                         "End date cannot precede start date",
                     ));
                 }
-                (
-                    s,
-                    e,
-                    if s == e {
-                        Granularity::Hour
-                    } else {
-                        Granularity::Day
-                    },
-                )
+                (s, e)
             }
         };
         let (start_ms, end_ms) = date_bounds_ms(start, end)
@@ -173,28 +209,67 @@ impl TimeWindow {
             end_ms,
             start_date: start,
             end_date: end,
-            granularity,
         })
     }
 
-    pub(super) fn range_label(&self, bounds: &DateBounds, lang: Language) -> String {
-        match self.mode {
-            WindowMode::Day => format!("{}", bounds.start_date),
-            WindowMode::Week => format!(
-                "{} {}–{}",
-                lang.t("近 7 天 ·", "7d ·"),
-                short_md(bounds.start_date),
-                short_md(bounds.end_date)
-            ),
-            WindowMode::Month => format!("{}-{:02}", self.month.0, self.month.1),
-            WindowMode::Year => format!("{}", self.year),
-            WindowMode::Custom => format!(
-                "{} {} {}",
-                bounds.start_date,
-                lang.t("至", "to"),
-                bounds.end_date
-            ),
+    /// 紧邻的上一周期。窗口仍在进行时只取到相同的已过时长，避免拿半天比整天。
+    pub(super) fn previous(&self, bounds: &DateBounds, now: &jiff::Zoned) -> Option<Previous> {
+        let now_ms = now.timestamp().as_millisecond();
+        if now_ms < bounds.start_ms {
+            return None;
         }
+        let span = jiff::Span::new();
+        let back = match self.mode {
+            WindowMode::Day => span.days(1),
+            WindowMode::Week => span.days(7),
+            WindowMode::Month => span.months(1),
+            WindowMode::Year => span.years(1),
+            WindowMode::Custom => span.days(bounds.days()),
+        };
+        let tz = TimeZone::system();
+        let start_date = bounds.start_date.checked_sub(back).ok()?;
+        let mut previous = Previous {
+            start_ms: day_start_ms(start_date, &tz)?,
+            end_ms: bounds.start_ms - 1,
+            start_date,
+            end_date: bounds.start_date.yesterday().ok()?,
+            partial: false,
+        };
+        if now_ms <= bounds.end_ms {
+            let passed = bounds.start_date.until(now.date()).ok()?;
+            let date = start_date.checked_add(passed).ok()?;
+            let at = date.to_datetime(now.time()).to_zoned(tz).ok()?;
+            let at = at.timestamp().as_millisecond();
+            if at < previous.end_ms {
+                previous.end_ms = at;
+                previous.end_date = date;
+                previous.partial = true;
+            }
+        }
+        Some(previous)
+    }
+
+    /// 筛选条上显示的当前范围；自定义模式由两个日期框表示。
+    pub(super) fn range_label(&self, bounds: &DateBounds) -> String {
+        match self.mode {
+            WindowMode::Day => bounds.start_date.to_string(),
+            WindowMode::Month => format!("{}-{:02}", self.month.0, self.month.1),
+            WindowMode::Year => self.year.to_string(),
+            WindowMode::Week | WindowMode::Custom => md_range(bounds.start_date, bounds.end_date),
+        }
+    }
+}
+
+fn day_start_ms(date: Date, tz: &TimeZone) -> Option<i64> {
+    let start = date.at(0, 0, 0, 0).to_zoned(tz.clone()).ok()?;
+    Some(start.timestamp().as_millisecond())
+}
+
+pub(super) fn md_range(start: Date, end: Date) -> String {
+    if start == end {
+        short_md(start)
+    } else {
+        format!("{}–{}", short_md(start), short_md(end))
     }
 }
 
@@ -211,7 +286,7 @@ pub(super) fn weekday_short(date: Date, lang: Language) -> &'static str {
     }
 }
 
-fn month_short(date: Date, lang: Language) -> String {
+pub(super) fn month_short(date: Date, lang: Language) -> String {
     if lang == Language::Chinese {
         return format!("{}月", date.month());
     }
@@ -340,11 +415,11 @@ pub(super) fn cache_hit_rate(tokens: [u64; 4]) -> f64 {
     }
 }
 
-pub(super) fn calc_heat_level(value: u64, max: u64) -> u8 {
-    if value == 0 || max == 0 {
+pub(super) fn calc_heat_level(value: f64, max: f64) -> u8 {
+    if value <= 0. || max <= 0. {
         return 0;
     }
-    let ratio = value as f64 / max as f64;
+    let ratio = value / max;
     if ratio < 0.25 {
         1
     } else if ratio < 0.5 {
@@ -361,74 +436,131 @@ pub(super) struct OverviewFilter {
     pub project_path: Option<PathBuf>,
     pub project_key: Option<String>,
     pub model_query: String,
+    /// 从排行里点选的模型要求全名一致，手动输入的按包含匹配。
+    pub model_exact: bool,
     pub bounds: DateBounds,
+    pub previous: Option<Previous>,
+    /// 点选的时段，只影响明细部分。
+    pub selected: Option<Span>,
+    /// 用户选过的主指标；没选过时按现有数据挑一个有内容的。
+    pub metric: Option<Metric>,
+}
+
+impl OverviewFilter {
+    fn accepts(&self, source: SourceId, path: Option<&PathBuf>, key: &str) -> bool {
+        if self.source.is_some_and(|s| s != source) {
+            return false;
+        }
+        if let Some(target) = &self.project_path {
+            return path.is_some_and(|p| reader::same_directory(p, target));
+        }
+        self.project_key.as_deref().is_none_or(|k| k == key)
+    }
+}
+
+/// 一段时间的合计，当前窗口与上一周期共用。
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Totals {
+    pub tokens: [u64; 4],
+    pub cost_e14: u128,
+    pub sessions: usize,
+}
+
+impl Totals {
+    fn add(&mut self, tokens: [u64; 4], cost: Option<u128>) {
+        for (dst, n) in self.tokens.iter_mut().zip(tokens) {
+            *dst = dst.saturating_add(n);
+        }
+        self.cost_e14 = self.cost_e14.saturating_add(cost.unwrap_or(0));
+    }
+
+    pub(super) fn total_tokens(&self) -> u64 {
+        self.tokens
+            .iter()
+            .fold(0, |sum, n| u64::saturating_add(sum, *n))
+    }
+
+    /// 指标数值：费用为美元，命中率为百分数；没有上下文 Token 时没有命中率。
+    pub(super) fn value(&self, metric: Metric) -> Option<f64> {
+        match metric {
+            Metric::Cost => Some(self.cost_e14 as f64 / 1e14),
+            Metric::Tokens => Some(self.total_tokens() as f64),
+            Metric::Sessions => Some(self.sessions as f64),
+            Metric::CacheHit => (self.tokens[0] | self.tokens[2] | self.tokens[3] != 0)
+                .then(|| cache_hit_rate(self.tokens) * 100.),
+        }
+    }
+}
+
+/// 与上期相比的变化。命中率按百分点比较，其余按比例；上期为零时没有可比的比例。
+pub(super) fn change_label(
+    metric: Metric,
+    now: f64,
+    before: f64,
+    lang: Language,
+) -> Option<String> {
+    let arrow = if now > before { "↑" } else { "↓" };
+    let gap = (now - before).abs();
+    let flat = || Some(lang.t("持平", "no change").to_owned());
+    if metric == Metric::CacheHit {
+        return if gap < 0.05 {
+            flat()
+        } else {
+            Some(format!("{arrow} {gap:.1} {}", lang.t("百分点", "pts")))
+        };
+    }
+    if before <= 0. {
+        return None;
+    }
+    let ratio = gap / before;
+    if ratio < 0.005 {
+        flat()
+    } else if ratio >= 10. {
+        Some(format!("{arrow} {:.0}{}", now / before, lang.t(" 倍", "×")))
+    } else {
+        Some(format!("{arrow} {:.0}%", ratio * 100.))
+    }
 }
 
 #[derive(Clone, Debug)]
 pub(super) struct TrendBucket {
-    pub start_ms: i64,
+    pub span: Span,
+    pub date: Date,
     pub axis_label: String,
     pub title: String,
-    pub tokens: [u64; 4],
-    pub total_tokens: u64,
-    pub cost_e14: u128,
-    pub sessions: usize,
-    pub messages: usize,
+    pub totals: Totals,
 }
 
+/// 排行中的一项。`cost_e14` 为空表示有用量但没有单价。
 #[derive(Clone, Debug)]
-pub(super) struct ProjectRank {
-    pub project_path: Option<PathBuf>,
-    pub project_key: String,
+pub(super) struct Rank<T> {
+    pub item: T,
     pub tokens: u64,
-    pub cost_e14: u128,
-    pub sessions: usize,
-    pub ratio: f64,
-}
-
-#[derive(Clone, Debug)]
-pub(super) struct ModelRank {
-    pub model: String,
-    pub total_tokens: u64,
     pub cost_e14: Option<u128>,
-    pub ratio: f64,
+    pub sessions: usize,
+    pub share: f64,
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct SourceBreakdown {
-    pub source: SourceId,
-    pub tokens: [u64; 4],
-    pub total_tokens: u64,
-    pub cost_e14: u128,
+pub(super) struct ProjectRef {
+    pub path: Option<PathBuf>,
+    pub key: String,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct HourBucket {
-    pub messages: usize,
+    pub requests: usize,
     pub tokens: u64,
     pub sessions: usize,
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct HeatmapCell {
-    pub start_ms: i64,
-    pub label: String,
-    pub title: String,
-    pub weekday_idx: usize,
-    pub month_label: Option<String>,
-    pub sessions: usize,
-    pub messages: usize,
-    pub tokens: u64,
-    pub level: u8,
-    pub session_ids: Vec<u64>,
-}
-
-#[derive(Clone, Debug)]
-pub(super) struct DrilldownSession {
+pub(super) struct SessionRow {
     pub entry_id: u64,
     pub source: SourceId,
     pub title: String,
     pub project_key: String,
+    pub updated_ms: i64,
     pub messages: usize,
     pub tokens: u64,
     pub cost_e14: Option<u128>,
@@ -436,521 +568,464 @@ pub(super) struct DrilldownSession {
 
 #[derive(Clone, Debug)]
 pub(super) struct OverviewSnapshot {
-    pub granularity: Granularity,
-    pub total_tokens: u64,
-    pub tokens_by_part: [u64; 4],
-    pub total_cost_e14: u128,
+    pub unit: TrendUnit,
+    pub metric: Metric,
+    /// 排行依据：命中率没有可累加的份额，改用 Token。
+    pub rank_by: Metric,
+    pub totals: Totals,
+    /// 上一周期合计；本地日志没有完整覆盖上一周期时为空。
+    pub previous: Option<Totals>,
     pub unpriced_tokens: u64,
     pub unpriced_models: Vec<String>,
-    pub priced_coverage_pct: f64,
-    pub total_sessions: usize,
-    #[cfg(test)]
-    pub measured_sessions: usize,
-    pub unmeasured_sessions: usize,
     pub total_messages: usize,
-    pub tokens_per_session: u64,
-    pub avg_daily_tokens: u64,
-    pub cache_hit_pct: f64,
+    pub unmeasured_sessions: usize,
+    pub only_unmeasured: bool,
     pub trend: Vec<TrendBucket>,
-    pub peak_index: Option<usize>,
-    pub projects: Vec<ProjectRank>,
-    pub models: Vec<ModelRank>,
-    pub sources: Vec<SourceBreakdown>,
+    /// 逐日用量，只在趋势图按周或按月合并时提供。
+    pub calendar: Vec<TrendBucket>,
+    pub selected: Option<Span>,
+    pub selected_title: String,
+    // 以下只统计选中的时段，没有选中时为整个窗口。
+    pub parts: [u64; 4],
+    pub projects: Vec<Rank<ProjectRef>>,
+    pub models: Vec<Rank<String>>,
+    pub sources: Vec<Rank<SourceId>>,
     pub hourly: [HourBucket; 24],
     pub peak_hour: Option<usize>,
-    pub heatmap: Vec<HeatmapCell>,
-    pub selected_bucket: Option<i64>,
-    pub selected_bucket_title: String,
-    pub drilldown_sessions: Vec<DrilldownSession>,
-    pub only_unmeasured: bool,
+    pub sessions: Vec<SessionRow>,
 }
 
-fn match_project(
-    path: Option<&PathBuf>,
-    key: &str,
-    filter_path: Option<&PathBuf>,
-    filter_key: Option<&str>,
-) -> bool {
-    if let Some(target) = filter_path {
-        return path.is_some_and(|p| reader::same_directory(p, target));
-    }
-    if let Some(target) = filter_key {
-        return key == target;
-    }
-    true
+/// 连续的时间分桶。会话按桶去重，同一会话跨桶时各计一次。
+struct Axis {
+    buckets: Vec<TrendBucket>,
+    sessions: Vec<HashSet<u64>>,
 }
 
-fn bucket_start_ms(ms: i64, granularity: Granularity, tz: &TimeZone) -> (i64, Date, i8) {
-    let ts = Timestamp::from_millisecond(ms).unwrap_or(Timestamp::UNIX_EPOCH);
-    let z = ts.to_zoned(tz.clone());
-    let d = z.date();
-    let h = z.hour();
-    let start = match granularity {
-        Granularity::Hour => d.at(h, 0, 0, 0),
-        Granularity::Day => d.at(0, 0, 0, 0),
+impl Axis {
+    /// 预先补齐全部分桶，空闲时段也占位。首尾按窗口截断。
+    fn new(bounds: &DateBounds, unit: TrendUnit, lang: Language) -> Self {
+        const LIMIT: usize = 400;
+        let tz = TimeZone::system();
+        let day = |n: i64| jiff::Span::new().days(n);
+        let mut starts = Vec::<(i64, Date, i8)>::new();
+        if unit == TrendUnit::Hour {
+            for h in 0..24i8 {
+                if let Ok(z) = bounds.start_date.at(h, 0, 0, 0).to_zoned(tz.clone()) {
+                    starts.push((z.timestamp().as_millisecond(), bounds.start_date, h));
+                }
+            }
+            // 夏令时跳过的钟点会落在同一时刻。
+            starts.dedup_by_key(|s| s.0);
+        } else {
+            let mut cursor = Some(bounds.start_date);
+            while let Some(date) = cursor.filter(|d| *d <= bounds.end_date && starts.len() < LIMIT)
+            {
+                if let Some(ms) = day_start_ms(date, &tz) {
+                    starts.push((ms, date, 0));
+                }
+                let next = match unit {
+                    TrendUnit::Hour | TrendUnit::Day => date.checked_add(day(1)),
+                    TrendUnit::Week => {
+                        date.checked_add(day(7 - i64::from(date.weekday().to_monday_zero_offset())))
+                    }
+                    TrendUnit::Month => date.last_of_month().tomorrow(),
+                    TrendUnit::Year => date.last_of_year().tomorrow(),
+                };
+                cursor = next.ok();
+            }
+        }
+        let years = bounds.start_date.year() != bounds.end_date.year();
+        let buckets: Vec<_> = starts
+            .iter()
+            .enumerate()
+            .map(|(i, &(ms, date, hour))| {
+                let next = starts.get(i + 1);
+                let last = next
+                    .and_then(|n| n.1.yesterday().ok())
+                    .unwrap_or(bounds.end_date);
+                let (axis_label, title) = match unit {
+                    TrendUnit::Hour => (format!("{hour:02}"), format!("{hour:02}:00")),
+                    TrendUnit::Day => (
+                        short_md(date),
+                        format!("{} {}", short_md(date), weekday_short(date, lang)),
+                    ),
+                    TrendUnit::Week => (short_md(date), md_range(date, last)),
+                    TrendUnit::Month => (
+                        if years {
+                            format!("{:02}/{:02}", date.year() % 100, date.month())
+                        } else {
+                            month_short(date, lang)
+                        },
+                        if date.day() != 1 || last != date.last_of_month() {
+                            md_range(date, last)
+                        } else if lang == Language::Chinese {
+                            format!("{} 年 {} 月", date.year(), date.month())
+                        } else {
+                            format!("{} {}", month_short(date, lang), date.year())
+                        },
+                    ),
+                    TrendUnit::Year => {
+                        let year = date.year().to_string();
+                        (year.clone(), year)
+                    }
+                };
+                TrendBucket {
+                    span: (ms, next.map_or(bounds.end_ms + 1, |n| n.0)),
+                    date,
+                    axis_label,
+                    title,
+                    totals: Totals::default(),
+                }
+            })
+            .collect();
+        Self {
+            sessions: vec![HashSet::new(); buckets.len()],
+            buckets,
+        }
     }
-    .to_zoned(tz.clone())
-    .map(|v| v.timestamp().as_millisecond())
-    .unwrap_or(ms);
-    (start, d, h)
+
+    fn slot(&self, ms: i64) -> Option<usize> {
+        let i = self
+            .buckets
+            .partition_point(|b| b.span.0 <= ms)
+            .checked_sub(1)?;
+        (ms < self.buckets[i].span.1).then_some(i)
+    }
+
+    fn add(&mut self, ms: i64, session: u64, usage: Option<([u64; 4], Option<u128>)>) {
+        if let Some(i) = self.slot(ms) {
+            self.sessions[i].insert(session);
+            if let Some((tokens, cost)) = usage {
+                self.buckets[i].totals.add(tokens, cost);
+            }
+        }
+    }
+
+    fn finish(mut self) -> Vec<TrendBucket> {
+        for (bucket, sessions) in self.buckets.iter_mut().zip(self.sessions) {
+            bucket.totals.sessions = sessions.len();
+        }
+        self.buckets
+    }
+}
+
+#[derive(Default)]
+struct Tally {
+    tokens: u64,
+    cost_e14: u128,
+    priced: bool,
+    sessions: HashSet<u64>,
+}
+
+impl Tally {
+    fn add(&mut self, session: u64, tokens: u64, cost: Option<u128>) {
+        self.tokens = self.tokens.saturating_add(tokens);
+        self.cost_e14 = self.cost_e14.saturating_add(cost.unwrap_or(0));
+        self.priced |= cost.is_some();
+        self.sessions.insert(session);
+    }
+
+    fn cost(&self) -> Option<u128> {
+        (self.priced || self.tokens == 0).then_some(self.cost_e14)
+    }
+}
+
+/// 按指标从高到低排列，并算出各项占合计的比例。
+fn rank<T>(items: impl IntoIterator<Item = (T, Tally)>, by: Metric) -> Vec<Rank<T>> {
+    let mut rows: Vec<_> = items
+        .into_iter()
+        .filter(|(_, t)| by == Metric::Sessions || t.tokens > 0)
+        .map(|(item, t)| Rank {
+            item,
+            tokens: t.tokens,
+            cost_e14: t.cost(),
+            sessions: t.sessions.len(),
+            share: 0.,
+        })
+        .collect();
+    let measure = |r: &Rank<T>| match by {
+        Metric::Cost => r.cost_e14.unwrap_or(0),
+        Metric::Sessions => r.sessions as u128,
+        Metric::Tokens | Metric::CacheHit => u128::from(r.tokens),
+    };
+    rows.sort_by_key(|r| std::cmp::Reverse((measure(r), r.tokens, r.sessions)));
+    let total = rows.iter().map(measure).sum::<u128>().max(1) as f64;
+    for r in &mut rows {
+        r.share = measure(r) as f64 / total;
+    }
+    rows
 }
 
 pub(super) fn build_overview(
     dataset: &AnalyticsDataset,
     filter: &OverviewFilter,
     pricing: &Pricing,
-    selected_bucket: Option<i64>,
     lang: Language,
 ) -> OverviewSnapshot {
     let tz = TimeZone::system();
     let mq = filter.model_query.trim().to_ascii_lowercase();
+    let model_hit = |model: &str| {
+        mq.is_empty()
+            || if filter.model_exact {
+                model.eq_ignore_ascii_case(&mq)
+            } else {
+                model.to_ascii_lowercase().contains(&mq)
+            }
+    };
     let bounds = &filter.bounds;
-    let mut bucket_map = BTreeMap::<i64, TrendBucket>::new();
-    let mut bucket_sessions = HashMap::<i64, HashSet<u64>>::new();
-    let mut bucket_msgs = HashMap::<i64, usize>::new();
+    let unit = bounds.unit();
+    let mut trend = Axis::new(bounds, unit, lang);
+    let mut calendar = (matches!(unit, TrendUnit::Week | TrendUnit::Month) && bounds.days() <= 400)
+        .then(|| Axis::new(bounds, TrendUnit::Day, lang));
 
-    // 预先补齐时间轴分桶，确保空天/空小时也连续绘制。
-    match bounds.granularity {
-        Granularity::Hour => {
-            for h in 0..24i8 {
-                if let Ok(z) = bounds.start_date.at(h, 0, 0, 0).to_zoned(tz.clone()) {
-                    let ms = z.timestamp().as_millisecond();
-                    bucket_map.insert(
-                        ms,
-                        TrendBucket {
-                            start_ms: ms,
-                            axis_label: format!("{h:02}"),
-                            title: format!("{h:02}:00"),
-                            tokens: [0; 4],
-                            total_tokens: 0,
-                            cost_e14: 0,
-                            sessions: 0,
-                            messages: 0,
-                        },
-                    );
-                }
-            }
-        }
-        Granularity::Day => {
-            let mut cursor = bounds.start_date;
-            let mut count = 0usize;
-            while cursor <= bounds.end_date && count < 400 {
-                if let Ok(z) = cursor.at(0, 0, 0, 0).to_zoned(tz.clone()) {
-                    let ms = z.timestamp().as_millisecond();
-                    bucket_map.insert(
-                        ms,
-                        TrendBucket {
-                            start_ms: ms,
-                            axis_label: short_md(cursor),
-                            title: format!("{} {}", short_md(cursor), weekday_short(cursor, lang)),
-                            tokens: [0; 4],
-                            total_tokens: 0,
-                            cost_e14: 0,
-                            sessions: 0,
-                            messages: 0,
-                        },
-                    );
-                }
-                let Ok(next) = cursor.checked_add(jiff::Span::new().days(1)) else {
-                    break;
-                };
-                cursor = next;
-                count += 1;
-            }
-        }
-    }
+    // 选中的时段必须仍在图上；换了窗口或数据后自动失效。
+    let picked = filter.selected.and_then(|span| {
+        trend
+            .buckets
+            .iter()
+            .chain(calendar.iter().flat_map(|c| &c.buckets))
+            .find(|b| b.span == span)
+            .map(|b| (span, b.title.clone()))
+    });
+    let selected = picked.as_ref().map(|(span, _)| *span);
+    let (from, to) = selected.unwrap_or((bounds.start_ms, bounds.end_ms + 1));
+    let in_detail = |ms: i64| (from..to).contains(&ms);
 
-    let mut tokens_by_part = [0u64; 4];
-    let mut total_cost_e14 = 0u128;
+    let mut totals = Totals::default();
     let mut unpriced_tokens = 0u64;
-    let mut unpriced_set = BTreeMap::<String, ()>::new();
-    let mut measured_session_ids = HashSet::<u64>::new();
-    let mut proj_agg = HashMap::<String, (Option<PathBuf>, u64, u128, HashSet<u64>)>::new();
-    let mut model_agg = BTreeMap::<String, [u64; 4]>::new();
-    let mut src_agg = BTreeMap::<SourceId, ([u64; 4], u128)>::new();
+    let mut unpriced_models = BTreeSet::<&str>::new();
+    let mut measured = HashSet::<u64>::new();
+    let mut before = Totals::default();
+    let mut before_sessions = HashSet::<u64>::new();
+    let mut first_seen = BTreeMap::<SourceId, i64>::new();
+    let mut active_sources = BTreeSet::<SourceId>::new();
+
+    let mut parts = [0u64; 4];
+    let mut projects = BTreeMap::<&str, (Option<&PathBuf>, Tally)>::new();
+    let mut models = BTreeMap::<&str, Tally>::new();
+    let mut sources = BTreeMap::<SourceId, Tally>::new();
+    let mut by_session = HashMap::<u64, Tally>::new();
     let mut hourly = [HourBucket::default(); 24];
     let mut hourly_sessions: [HashSet<u64>; 24] = std::array::from_fn(|_| HashSet::new());
-    let mut session_tokens = HashMap::<u64, (u64, Option<u128>)>::new();
-    let mut bucket_session_tokens = HashMap::<(i64, u64), (u64, u128, bool)>::new();
+    let hour_of = |ms: i64| {
+        let ts = Timestamp::from_millisecond(ms).unwrap_or(Timestamp::UNIX_EPOCH);
+        ts.to_zoned(tz.clone()).hour().clamp(0, 23) as usize
+    };
 
     for ev in &dataset.events {
-        if ev.timestamp_ms < bounds.start_ms || ev.timestamp_ms > bounds.end_ms {
+        let ms = ev.timestamp_ms;
+        let seen = first_seen.entry(ev.source).or_insert(ms);
+        *seen = (*seen).min(ms);
+        let current = (bounds.start_ms..=bounds.end_ms).contains(&ms);
+        let earlier = filter
+            .previous
+            .as_ref()
+            .is_some_and(|p| (p.start_ms..=p.end_ms).contains(&ms));
+        if !(current || earlier)
+            || !filter.accepts(ev.source, ev.project_path.as_ref(), &ev.project_key)
+            || !model_hit(&ev.model)
+        {
             continue;
         }
-        if filter.source.is_some_and(|s| s != ev.source) {
-            continue;
-        }
-        if !match_project(
-            ev.project_path.as_ref(),
-            &ev.project_key,
-            filter.project_path.as_ref(),
-            filter.project_key.as_deref(),
-        ) {
-            continue;
-        }
-        if !mq.is_empty() && !ev.model.to_ascii_lowercase().contains(&mq) {
+        let cost = pricing.model_cost_e14(&ev.model, ev.tokens);
+        if !current {
+            before.add(ev.tokens, cost);
+            before_sessions.insert(ev.entry_id);
             continue;
         }
         let sum = ev.total_tokens();
-        let cost = pricing.model_cost_e14(&ev.model, ev.tokens);
-        for (dst, n) in tokens_by_part.iter_mut().zip(ev.tokens) {
-            *dst = dst.saturating_add(n);
-        }
-        if let Some(c) = cost {
-            total_cost_e14 = total_cost_e14.saturating_add(c);
-        } else {
+        totals.add(ev.tokens, cost);
+        measured.insert(ev.entry_id);
+        active_sources.insert(ev.source);
+        if cost.is_none() {
             unpriced_tokens = unpriced_tokens.saturating_add(sum);
             if !ev.model.is_empty() {
-                unpriced_set.insert(ev.model.clone(), ());
+                unpriced_models.insert(&ev.model);
             }
         }
-        measured_session_ids.insert(ev.entry_id);
-
-        let (bms, _d, h) = bucket_start_ms(ev.timestamp_ms, bounds.granularity, &tz);
-        if let Some(b) = bucket_map.get_mut(&bms) {
-            for (dst, n) in b.tokens.iter_mut().zip(ev.tokens) {
-                *dst = dst.saturating_add(n);
-            }
-            b.total_tokens = b.total_tokens.saturating_add(sum);
-            if let Some(c) = cost {
-                b.cost_e14 = b.cost_e14.saturating_add(c);
-            }
+        let usage = Some((ev.tokens, cost));
+        trend.add(ms, ev.entry_id, usage);
+        if let Some(days) = &mut calendar {
+            days.add(ms, ev.entry_id, usage);
         }
-        bucket_sessions.entry(bms).or_default().insert(ev.entry_id);
-        let h_idx = h.clamp(0, 23) as usize;
-        hourly[h_idx].tokens = hourly[h_idx].tokens.saturating_add(sum);
-        hourly_sessions[h_idx].insert(ev.entry_id);
-
-        let p = proj_agg
-            .entry(ev.project_key.clone())
-            .or_insert_with(|| (ev.project_path.clone(), 0, 0, HashSet::new()));
-        p.1 = p.1.saturating_add(sum);
-        if let Some(c) = cost {
-            p.2 = p.2.saturating_add(c);
+        if !in_detail(ms) {
+            continue;
         }
-        p.3.insert(ev.entry_id);
-
-        let m = model_agg.entry(ev.model.clone()).or_default();
-        for (dst, n) in m.iter_mut().zip(ev.tokens) {
+        for (dst, n) in parts.iter_mut().zip(ev.tokens) {
             *dst = dst.saturating_add(n);
         }
-
-        let s = src_agg.entry(ev.source).or_insert(([0; 4], 0));
-        for (dst, n) in s.0.iter_mut().zip(ev.tokens) {
-            *dst = dst.saturating_add(n);
-        }
-        if let Some(c) = cost {
-            s.1 = s.1.saturating_add(c);
-        }
-
-        let st = session_tokens.entry(ev.entry_id).or_insert((0, None));
-        st.0 = st.0.saturating_add(sum);
-        if let Some(c) = cost {
-            st.1 = Some(st.1.unwrap_or(0).saturating_add(c));
-        }
-
-        let bst = bucket_session_tokens
-            .entry((bms, ev.entry_id))
-            .or_insert((0, 0, false));
-        bst.0 = bst.0.saturating_add(sum);
-        if let Some(c) = cost {
-            bst.1 = bst.1.saturating_add(c);
-            bst.2 = true;
-        }
+        projects
+            .entry(&ev.project_key)
+            .or_insert_with(|| (ev.project_path.as_ref(), Tally::default()))
+            .1
+            .add(ev.entry_id, sum, cost);
+        models
+            .entry(&ev.model)
+            .or_default()
+            .add(ev.entry_id, sum, cost);
+        sources
+            .entry(ev.source)
+            .or_default()
+            .add(ev.entry_id, sum, cost);
+        by_session
+            .entry(ev.entry_id)
+            .or_default()
+            .add(ev.entry_id, sum, cost);
+        let h = hour_of(ms);
+        hourly[h].requests += 1;
+        hourly[h].tokens = hourly[h].tokens.saturating_add(sum);
+        hourly_sessions[h].insert(ev.entry_id);
     }
 
-    // 补充会话数与消息数（含无 usage 记录的会话）。
-    let mut all_session_ids = HashSet::<u64>::new();
-    let mut session_map = HashMap::<u64, &super::extract::SessionFact>::new();
+    // 没有用量记录的会话按最后更新时间计入会话数。
+    let mut all_sessions = measured.clone();
     let mut total_messages = 0usize;
+    let mut facts = HashMap::<u64, &super::extract::SessionFact>::new();
     for sess in &dataset.sessions {
-        if sess.updated_ms < bounds.start_ms || sess.updated_ms > bounds.end_ms {
+        let id = sess.entry_id;
+        let ms = sess.updated_ms;
+        let matched = filter.accepts(sess.source, sess.project_path.as_ref(), &sess.project_key);
+        if matched
+            && filter
+                .previous
+                .as_ref()
+                .is_some_and(|p| (p.start_ms..=p.end_ms).contains(&ms))
+            && mq.is_empty()
+        {
+            before_sessions.insert(id);
+        }
+        let touched = matched
+            && (bounds.start_ms..=bounds.end_ms).contains(&ms)
+            && (mq.is_empty() || measured.contains(&id));
+        if !touched && !measured.contains(&id) {
             continue;
         }
-        if filter.source.is_some_and(|s| s != sess.source) {
-            continue;
-        }
-        if !match_project(
-            sess.project_path.as_ref(),
-            &sess.project_key,
-            filter.project_path.as_ref(),
-            filter.project_key.as_deref(),
-        ) {
-            continue;
-        }
-        if !mq.is_empty() && !measured_session_ids.contains(&sess.entry_id) {
-            continue;
-        }
-        session_map.insert(sess.entry_id, sess);
-        if all_session_ids.insert(sess.entry_id) {
+        all_sessions.insert(id);
+        if facts.insert(id, sess).is_none() {
             total_messages = total_messages.saturating_add(sess.message_count);
-            let (bms, _d, h) = bucket_start_ms(sess.updated_ms, bounds.granularity, &tz);
-            bucket_sessions
-                .entry(bms)
-                .or_default()
-                .insert(sess.entry_id);
-            *bucket_msgs.entry(bms).or_default() += sess.message_count;
-            let h_idx = h.clamp(0, 23) as usize;
-            hourly[h_idx].messages = hourly[h_idx].messages.saturating_add(sess.message_count);
-            hourly_sessions[h_idx].insert(sess.entry_id);
-            if !sess.has_measured_usage {
-                let p = proj_agg
-                    .entry(sess.project_key.clone())
-                    .or_insert_with(|| (sess.project_path.clone(), 0, 0, HashSet::new()));
-                p.3.insert(sess.entry_id);
-            }
         }
-    }
-    // 确保事件引用的会话也进入汇总集合。
-    for sess in &dataset.sessions {
-        if measured_session_ids.contains(&sess.entry_id) {
-            session_map.insert(sess.entry_id, sess);
-            if all_session_ids.insert(sess.entry_id) {
-                total_messages = total_messages.saturating_add(sess.message_count);
-            }
+        if !touched {
+            continue;
+        }
+        trend.add(ms, id, None);
+        if let Some(days) = &mut calendar {
+            days.add(ms, id, None);
+        }
+        if !in_detail(ms) {
+            continue;
+        }
+        by_session.entry(id).or_default();
+        hourly_sessions[hour_of(ms)].insert(id);
+        if !sess.has_measured_usage {
+            projects
+                .entry(&sess.project_key)
+                .or_insert_with(|| (sess.project_path.as_ref(), Tally::default()))
+                .1
+                .add(id, 0, None);
+            sources.entry(sess.source).or_default().add(id, 0, None);
         }
     }
 
-    for i in 0..24 {
-        hourly[i].sessions = hourly_sessions[i].len();
+    totals.sessions = all_sessions.len();
+    before.sessions = before_sessions.len();
+    let total_tokens = totals.total_tokens();
+    let unmeasured_sessions = totals.sessions.saturating_sub(measured.len());
+    let only_unmeasured = totals.sessions > 0 && measured.is_empty();
+    // 有的 CLI 会定期清理旧日志；上一周期没有完整保留时，对比只会得出虚高的增长。
+    let previous = filter
+        .previous
+        .as_ref()
+        .filter(|p| {
+            active_sources
+                .iter()
+                .all(|s| first_seen.get(s).is_some_and(|ms| *ms <= p.start_ms))
+        })
+        .map(|_| before);
+
+    let metric = filter.metric.unwrap_or(if totals.cost_e14 > 0 {
+        Metric::Cost
+    } else if total_tokens > 0 {
+        Metric::Tokens
+    } else {
+        Metric::Sessions
+    });
+    let rank_by = if metric == Metric::CacheHit {
+        Metric::Tokens
+    } else {
+        metric
+    };
+
+    for (bucket, sessions) in hourly.iter_mut().zip(hourly_sessions) {
+        bucket.sessions = sessions.len();
     }
     let peak_hour = (0..24)
-        .max_by_key(|&i| (hourly[i].messages, hourly[i].tokens))
-        .filter(|&i| hourly[i].messages > 0 || hourly[i].tokens > 0);
+        .max_by_key(|&i| (hourly[i].requests, hourly[i].sessions, hourly[i].tokens))
+        .filter(|&i| hourly[i].sessions > 0);
 
-    let mut trend = Vec::with_capacity(bucket_map.len());
-    for (ms, mut b) in bucket_map {
-        b.sessions = bucket_sessions.get(&ms).map_or(0, HashSet::len);
-        b.messages = bucket_msgs.get(&ms).copied().unwrap_or(0);
-        trend.push(b);
-    }
-    let peak_index = trend
-        .iter()
-        .enumerate()
-        .max_by_key(|(_, b)| (b.total_tokens, b.cost_e14, b.sessions))
-        .filter(|(_, b)| b.total_tokens > 0 || b.sessions > 0)
-        .map(|(i, _)| i);
-
-    let total_tokens = tokens_by_part
+    let mut sessions: Vec<_> = by_session
         .into_iter()
-        .fold(0u64, |acc, n| acc.saturating_add(n));
-    let total_sessions = all_session_ids.len();
-    let measured_sessions = measured_session_ids.len();
-    let unmeasured_sessions = total_sessions.saturating_sub(measured_sessions);
-    let only_unmeasured =
-        total_sessions > 0 && unmeasured_sessions == total_sessions && total_tokens == 0;
-    let priced_tokens = total_tokens.saturating_sub(unpriced_tokens);
-    let priced_coverage_pct = if total_tokens > 0 {
-        priced_tokens as f64 / total_tokens as f64 * 100.0
-    } else {
-        0.0
-    };
-    let tokens_per_session = if measured_sessions > 0 {
-        total_tokens / measured_sessions as u64
-    } else {
-        0
-    };
-    let day_span = bounds
-        .start_date
-        .until(bounds.end_date)
-        .ok()
-        .map(|s| s.get_days().max(0) as u64 + 1)
-        .unwrap_or(1);
-    let avg_daily_tokens = total_tokens / day_span;
-    let cache_hit_pct = cache_hit_rate(tokens_by_part) * 100.0;
-
-    let mut projects: Vec<ProjectRank> = proj_agg
-        .into_iter()
-        .map(|(key, (path, tokens, cost_e14, sids))| ProjectRank {
-            project_path: path,
-            project_key: key,
-            tokens,
-            cost_e14,
-            sessions: sids.len(),
-            ratio: 0.0,
+        .filter_map(|(id, tally)| {
+            let sess = facts.get(&id)?;
+            Some(SessionRow {
+                entry_id: id,
+                source: sess.source,
+                title: sess.title.clone(),
+                project_key: sess.project_key.clone(),
+                updated_ms: sess.updated_ms,
+                messages: sess.message_count,
+                tokens: tally.tokens,
+                cost_e14: tally.cost().filter(|_| tally.tokens > 0),
+            })
         })
         .collect();
-    projects.sort_unstable_by(|a, b| {
-        if only_unmeasured {
-            b.sessions.cmp(&a.sessions)
-        } else {
-            b.tokens
-                .cmp(&a.tokens)
-                .then_with(|| b.sessions.cmp(&a.sessions))
-        }
-    });
-    let max_proj = projects
-        .first()
-        .map(|p| {
-            if only_unmeasured {
-                p.sessions as f64
-            } else {
-                p.tokens as f64
-            }
-        })
-        .unwrap_or(0.0);
-    for p in &mut projects {
-        let v = if only_unmeasured {
-            p.sessions as f64
-        } else {
-            p.tokens as f64
+    sessions.sort_unstable_by_key(|s| {
+        let lead = match rank_by {
+            Metric::Cost => s.cost_e14.unwrap_or(0),
+            Metric::Tokens | Metric::CacheHit => u128::from(s.tokens),
+            Metric::Sessions => 0,
         };
-        p.ratio = if max_proj > 0.0 { v / max_proj } else { 0.0 };
-    }
-    projects.truncate(8);
-
-    let mut models: Vec<ModelRank> = model_agg
-        .into_iter()
-        .map(|(model, tokens)| {
-            let total = tokens.into_iter().sum::<u64>();
-            let cost_e14 = pricing.model_cost_e14(&model, tokens);
-            ModelRank {
-                model,
-                total_tokens: total,
-                cost_e14,
-                ratio: 0.0,
-            }
-        })
-        .filter(|m| m.total_tokens > 0)
-        .collect();
-    models.sort_unstable_by(|a, b| b.total_tokens.cmp(&a.total_tokens));
-    let max_model = models.first().map(|m| m.total_tokens as f64).unwrap_or(0.0);
-    for m in &mut models {
-        m.ratio = if max_model > 0.0 {
-            m.total_tokens as f64 / max_model
+        let usage = if rank_by == Metric::Sessions {
+            0
         } else {
-            0.0
+            s.tokens
         };
-    }
-
-    let mut sources: Vec<SourceBreakdown> = src_agg
-        .into_iter()
-        .map(|(source, (tokens, cost_e14))| SourceBreakdown {
-            source,
-            tokens,
-            total_tokens: tokens.into_iter().sum(),
-            cost_e14,
-        })
-        .filter(|s| s.total_tokens > 0)
-        .collect();
-    sources.sort_unstable_by(|a, b| b.total_tokens.cmp(&a.total_tokens));
-
-    // 热力图（按时间分桶）
-    let max_heat = trend
-        .iter()
-        .map(|b| {
-            if only_unmeasured {
-                b.sessions as u64
-            } else {
-                b.total_tokens.max(b.sessions as u64)
-            }
-        })
-        .max()
-        .unwrap_or(0);
-    let mut last_month: Option<i8> = None;
-    let heatmap: Vec<HeatmapCell> = trend
-        .iter()
-        .map(|b| {
-            let ts = Timestamp::from_millisecond(b.start_ms).unwrap_or(Timestamp::UNIX_EPOCH);
-            let z = ts.to_zoned(tz.clone());
-            let d = z.date();
-            let month_label =
-                if bounds.granularity == Granularity::Day && last_month != Some(d.month()) {
-                    last_month = Some(d.month());
-                    Some(month_short(d, lang))
-                } else {
-                    None
-                };
-            let metric = if only_unmeasured {
-                b.sessions as u64
-            } else if b.total_tokens > 0 {
-                b.total_tokens
-            } else {
-                b.sessions as u64
-            };
-            let session_ids = bucket_sessions
-                .get(&b.start_ms)
-                .map(|set| set.iter().copied().collect::<Vec<_>>())
-                .unwrap_or_default();
-            HeatmapCell {
-                start_ms: b.start_ms,
-                label: b.axis_label.clone(),
-                title: b.title.clone(),
-                weekday_idx: d.weekday().to_monday_zero_offset() as usize,
-                month_label,
-                sessions: b.sessions,
-                messages: b.messages,
-                tokens: b.total_tokens,
-                level: calc_heat_level(metric, max_heat),
-                session_ids,
-            }
-        })
-        .collect();
-
-    let effective_selected = selected_bucket
-        .filter(|ms| heatmap.iter().any(|c| c.start_ms == *ms))
-        .or_else(|| peak_index.and_then(|i| heatmap.get(i).map(|c| c.start_ms)));
-
-    let (selected_bucket_title, mut drilldown_sessions) =
-        match effective_selected.and_then(|ms| heatmap.iter().find(|c| c.start_ms == ms)) {
-            Some(cell) => {
-                let mut list = Vec::new();
-                for &sid in &cell.session_ids {
-                    if let Some(sess) = session_map.get(&sid) {
-                        let (tokens, cost_e14) = bucket_session_tokens
-                            .get(&(cell.start_ms, sid))
-                            .map(|&(t, c, has)| (t, has.then_some(c)))
-                            .or_else(|| session_tokens.get(&sid).copied())
-                            .unwrap_or((0, None));
-                        list.push(DrilldownSession {
-                            entry_id: sid,
-                            source: sess.source,
-                            title: sess.title.clone(),
-                            project_key: sess.project_key.clone(),
-                            messages: sess.message_count,
-                            tokens,
-                            cost_e14,
-                        });
-                    }
-                }
-                (cell.title.clone(), list)
-            }
-            None => (String::new(), Vec::new()),
-        };
-    drilldown_sessions.sort_unstable_by(|a, b| {
-        b.tokens
-            .cmp(&a.tokens)
-            .then_with(|| b.messages.cmp(&a.messages))
+        std::cmp::Reverse((lead, usage, s.updated_ms, s.entry_id))
     });
 
     OverviewSnapshot {
-        granularity: bounds.granularity,
-        total_tokens,
-        tokens_by_part,
-        total_cost_e14,
+        unit,
+        metric,
+        rank_by,
+        totals,
+        previous,
         unpriced_tokens,
-        unpriced_models: unpriced_set.into_keys().collect(),
-        priced_coverage_pct,
-        total_sessions,
-        #[cfg(test)]
-        measured_sessions,
-        unmeasured_sessions,
+        unpriced_models: unpriced_models.into_iter().map(str::to_owned).collect(),
         total_messages,
-        tokens_per_session,
-        avg_daily_tokens,
-        cache_hit_pct,
-        trend,
-        peak_index,
-        projects,
-        models,
-        sources,
+        unmeasured_sessions,
+        only_unmeasured,
+        trend: trend.finish(),
+        calendar: calendar.map(Axis::finish).unwrap_or_default(),
+        selected,
+        selected_title: picked.map(|(_, title)| title).unwrap_or_default(),
+        parts,
+        projects: rank(
+            projects.into_iter().map(|(key, (path, tally))| {
+                let item = ProjectRef {
+                    path: path.cloned(),
+                    key: key.to_owned(),
+                };
+                (item, tally)
+            }),
+            rank_by,
+        ),
+        models: rank(
+            models.into_iter().map(|(m, tally)| (m.to_owned(), tally)),
+            rank_by,
+        ),
+        sources: rank(sources, rank_by),
         hourly,
         peak_hour,
-        heatmap,
-        selected_bucket: effective_selected,
-        selected_bucket_title,
-        drilldown_sessions,
-        only_unmeasured,
+        sessions,
     }
 }
 
@@ -1189,40 +1264,82 @@ mod tests {
         }
     }
 
+    fn date(y: i16, m: i8, d: i8) -> Date {
+        Date::new(y, m, d).unwrap()
+    }
+
+    fn local_ms(d: Date, hour: i8) -> i64 {
+        let at = d.at(hour, 0, 0, 0).to_zoned(TimeZone::system()).unwrap();
+        at.timestamp().as_millisecond()
+    }
+
+    fn bounds(start: Date, end: Date) -> DateBounds {
+        let (start_ms, end_ms) = date_bounds_ms(start, end).unwrap();
+        DateBounds {
+            start_ms,
+            end_ms,
+            start_date: start,
+            end_date: end,
+        }
+    }
+
+    fn filter(start: Date, end: Date) -> OverviewFilter {
+        OverviewFilter {
+            source: None,
+            project_path: None,
+            project_key: None,
+            model_query: String::new(),
+            model_exact: false,
+            bounds: bounds(start, end),
+            previous: None,
+            selected: None,
+            metric: None,
+        }
+    }
+
+    fn overview(ds: &AnalyticsDataset, filter: &OverviewFilter) -> OverviewSnapshot {
+        build_overview(ds, filter, &Pricing::default(), Language::Chinese)
+    }
+
+    fn event(day: Date, hour: i8, entry_id: u64, tokens: u64) -> UsageEvent {
+        UsageEvent {
+            timestamp_ms: local_ms(day, hour),
+            entry_id,
+            tokens: [tokens, 0, 0, 0],
+            ..sample_dataset().events.swap_remove(0)
+        }
+    }
+
     #[test]
     fn overview_and_request_logs_aggregate_consistently() {
         let ds = sample_dataset();
         let pricing = Pricing::default();
-        let start = Date::new(2026, 12, 19).unwrap();
-        let end = Date::new(2026, 12, 25).unwrap();
+        let (start, end) = (date(2026, 12, 19), date(2026, 12, 25));
         let (start_ms, end_ms) = date_bounds_ms(start, end).unwrap();
-        let ov = build_overview(
-            &ds,
-            &OverviewFilter {
-                source: None,
-                project_path: None,
-                project_key: None,
-                model_query: String::new(),
-                bounds: DateBounds {
-                    start_ms,
-                    end_ms,
-                    start_date: start,
-                    end_date: end,
-                    granularity: Granularity::Day,
-                },
-            },
-            &pricing,
-            None,
-            Language::Chinese,
-        );
-        assert_eq!(ov.total_tokens, 5000);
-        assert_eq!(ov.total_sessions, 3);
-        assert_eq!(ov.measured_sessions, 2);
+        let ov = overview(&ds, &filter(start, end));
+        assert_eq!(ov.totals.total_tokens(), 5000);
+        assert_eq!(ov.totals.sessions, 3);
         assert_eq!(ov.unmeasured_sessions, 1);
         assert_eq!(ov.total_messages, 17);
         assert_eq!(ov.unpriced_models.len(), 2);
         assert_eq!(ov.peak_hour, Some(15));
-        assert!(ov.cache_hit_pct > 60.0);
+        assert!(ov.totals.value(Metric::CacheHit).unwrap() > 60.);
+        // 全部未定价时没有费用可看，自动改看 Token。
+        assert_eq!((ov.metric, ov.rank_by), (Metric::Tokens, Metric::Tokens));
+        assert_eq!((ov.unit, ov.trend.len()), (TrendUnit::Day, 7));
+        assert!(ov.calendar.is_empty());
+        assert_eq!(ov.trend[1].totals.sessions, 1);
+        assert_eq!(ov.trend[4].totals.sessions, 2);
+        assert_eq!(ov.trend[4].totals.value(Metric::Tokens), Some(4700.));
+        assert_eq!(ov.trend[0].totals.value(Metric::CacheHit), None);
+        assert_eq!(ov.models[0].item, "claude-opus-4-6");
+        assert!((ov.models[0].share - 0.94).abs() < 1e-9);
+        assert!(ov.models[0].cost_e14.is_none());
+        // 没有用量的会话不进 Token 排行，但保留在会话明细里。
+        assert_eq!(ov.sources.len(), 2);
+        assert_eq!(ov.sessions.len(), 3);
+        assert_eq!(ov.sessions[0].entry_id, 2);
+        assert_eq!(ov.sessions[2].tokens, 0);
 
         let logs = build_request_logs(
             &ds,
@@ -1265,10 +1382,187 @@ mod tests {
             assert_eq!(table_count(value), label);
         }
 
-        assert_eq!(calc_heat_level(0, 100), 0);
-        assert_eq!(calc_heat_level(10, 100), 1);
-        assert_eq!(calc_heat_level(35, 100), 2);
-        assert_eq!(calc_heat_level(60, 100), 3);
-        assert_eq!(calc_heat_level(90, 100), 4);
+        assert_eq!(calc_heat_level(0., 100.), 0);
+        assert_eq!(calc_heat_level(10., 100.), 1);
+        assert_eq!(calc_heat_level(35., 100.), 2);
+        assert_eq!(calc_heat_level(60., 100.), 3);
+        assert_eq!(calc_heat_level(90., 100.), 4);
+    }
+    #[test]
+    fn selected_span_only_narrows_the_details() {
+        let ds = sample_dataset();
+        let mut f = filter(date(2026, 12, 19), date(2026, 12, 25));
+        let whole = overview(&ds, &f);
+        f.selected = Some(whole.trend[1].span);
+        f.metric = Some(Metric::Sessions);
+        let ov = overview(&ds, &f);
+        assert_eq!(ov.totals.total_tokens(), 5000);
+        assert_eq!(ov.trend[4].totals.total_tokens(), 4700);
+        assert_eq!(ov.selected_title, "12/20 周日");
+        assert_eq!(ov.parts, [200, 100, 0, 0]);
+        assert_eq!((ov.projects.len(), ov.models.len()), (1, 1));
+        assert_eq!(ov.sessions.len(), 1);
+        assert_eq!(ov.peak_hour, Some(10));
+
+        // 不在当前图上的时段视为没有选中。
+        f.selected = Some((1, 2));
+        let ov = overview(&ds, &f);
+        assert!(ov.selected.is_none());
+        assert_eq!(ov.sessions.len(), 3);
+        // 按会话数排行时，没有用量的会话也算数。
+        assert_eq!(ov.projects[0].item.key, "FarDock");
+        assert_eq!(ov.projects[0].sessions, 2);
+        assert_eq!(ov.sources.len(), 3);
+    }
+
+    #[test]
+    fn picked_models_match_exactly_and_typed_ones_partially() {
+        let mut ds = sample_dataset();
+        ds.events[0].model = "gpt-5-codex".into();
+        ds.events[1].model = "gpt-5".into();
+        let mut f = filter(date(2026, 12, 19), date(2026, 12, 25));
+        f.model_query = "GPT-5".into();
+        assert_eq!(overview(&ds, &f).models.len(), 2);
+        f.model_exact = true;
+        let ov = overview(&ds, &f);
+        assert_eq!(ov.models.len(), 1);
+        assert_eq!(ov.models[0].item, "gpt-5");
+    }
+
+    #[test]
+    fn long_ranges_merge_periods_without_double_counting_sessions() {
+        let units = |start: Date, end: Date| {
+            let ov = overview(&AnalyticsDataset::default(), &filter(start, end));
+            (ov.unit, ov.trend.len(), ov.calendar.len())
+        };
+        let end = date(2026, 12, 31);
+        assert_eq!(units(end, end), (TrendUnit::Hour, 24, 0));
+        assert_eq!(units(date(2026, 12, 1), end), (TrendUnit::Day, 31, 0));
+        // 2026-10-01 是周四，首周只有四天，之后按周一对齐。
+        assert_eq!(units(date(2026, 10, 1), end), (TrendUnit::Week, 14, 92));
+        assert_eq!(units(date(2026, 1, 1), end), (TrendUnit::Month, 12, 365));
+        assert_eq!(units(date(2025, 1, 15), end), (TrendUnit::Month, 24, 0));
+        assert_eq!(units(date(2020, 1, 1), end), (TrendUnit::Year, 7, 0));
+
+        let mut ds = sample_dataset();
+        ds.events = vec![
+            event(date(2026, 10, 5), 9, 2, 100),
+            event(date(2026, 10, 11), 23, 2, 200),
+            event(date(2026, 10, 12), 0, 2, 400),
+        ];
+        ds.sessions.clear();
+        let ov = overview(&ds, &filter(date(2026, 10, 1), end));
+        assert_eq!(ov.trend[0].title, "10/01–10/04");
+        assert_eq!(ov.trend[1].title, "10/05–10/11");
+        assert_eq!(ov.trend[1].totals.total_tokens(), 300);
+        assert_eq!(ov.trend[1].totals.sessions, 1);
+        assert_eq!(ov.trend[2].totals.total_tokens(), 400);
+        assert_eq!(ov.totals.sessions, 1);
+        assert_eq!(ov.calendar[4].totals.total_tokens(), 100);
+
+        // 热力图选中的某一天同样有效。
+        let mut f = filter(date(2026, 10, 1), end);
+        f.selected = Some(ov.calendar[4].span);
+        assert_eq!(overview(&ds, &f).parts[0], 100);
+    }
+
+    #[test]
+    fn previous_period_covers_the_same_elapsed_time() {
+        let at = |d: Date, h: i8, m: i8| d.at(h, m, 0, 0).to_zoned(TimeZone::system()).unwrap();
+        let window = |mode| TimeWindow {
+            mode,
+            day: date(2026, 12, 26),
+            month: (2026, 3),
+            year: 2026,
+            custom_start: "2026-12-01".into(),
+            custom_end: "2026-12-10".into(),
+        };
+        let run = |mode, b: DateBounds, now: &jiff::Zoned| {
+            window(mode).previous(&b, now).map(|p| {
+                assert_eq!(p.start_ms, local_ms(p.start_date, 0));
+                (p.start_date, p.end_date, p.partial, p.end_ms)
+            })
+        };
+        let today = date(2026, 12, 26);
+        let now = at(today, 14, 30);
+        let half_past_two = |d| at(d, 14, 30).timestamp().as_millisecond();
+
+        let day = run(WindowMode::Day, bounds(today, today), &now).unwrap();
+        let yesterday = date(2026, 12, 25);
+        assert_eq!(day, (yesterday, yesterday, true, half_past_two(yesterday)));
+
+        let week = bounds(date(2026, 12, 20), today);
+        let week = run(WindowMode::Week, week, &now).unwrap();
+        let end = date(2026, 12, 19);
+        assert_eq!(week, (date(2026, 12, 13), end, true, half_past_two(end)));
+
+        // 已经结束的月份与完整的上一个月比较；二月较短也不越界。
+        let march = || bounds(date(2026, 3, 1), date(2026, 3, 31));
+        let month = run(WindowMode::Month, march(), &now).unwrap();
+        assert_eq!(
+            (month.0, month.1, month.2),
+            (date(2026, 2, 1), date(2026, 2, 28), false)
+        );
+        let month = run(WindowMode::Month, march(), &at(date(2026, 3, 30), 9, 0)).unwrap();
+        assert_eq!((month.1, month.2), (date(2026, 2, 28), false));
+
+        let year = bounds(date(2026, 1, 1), date(2026, 12, 31));
+        let year = run(WindowMode::Year, year, &now).unwrap();
+        assert_eq!(
+            (year.0, year.1, year.2),
+            (date(2025, 1, 1), date(2025, 12, 26), true)
+        );
+
+        let custom = bounds(date(2026, 12, 1), date(2026, 12, 10));
+        let custom = run(WindowMode::Custom, custom, &now).unwrap();
+        assert_eq!(
+            (custom.0, custom.1, custom.2),
+            (date(2026, 11, 21), date(2026, 11, 30), false)
+        );
+
+        // 还没开始的时间段没有可比对象。
+        let future = date(2027, 1, 1);
+        assert!(run(WindowMode::Day, bounds(future, future), &now).is_none());
+    }
+
+    #[test]
+    fn comparison_needs_complete_earlier_logs() {
+        let mut ds = sample_dataset();
+        ds.sessions.clear();
+        ds.events = vec![
+            event(date(2026, 12, 14), 9, 7, 100),
+            event(date(2026, 12, 21), 9, 8, 150),
+        ];
+        let mut f = filter(date(2026, 12, 20), date(2026, 12, 26));
+        let earlier = bounds(date(2026, 12, 13), date(2026, 12, 19));
+        f.previous = Some(Previous {
+            start_ms: earlier.start_ms,
+            end_ms: earlier.end_ms,
+            start_date: earlier.start_date,
+            end_date: earlier.end_date,
+            partial: false,
+        });
+        // 最早的日志晚于上期起点，说明更早的已被清理，不给出虚高的增幅。
+        assert!(overview(&ds, &f).previous.is_none());
+
+        ds.events.push(event(date(2026, 12, 1), 9, 9, 1));
+        let before = overview(&ds, &f).previous.unwrap();
+        assert_eq!((before.total_tokens(), before.sessions), (100, 1));
+    }
+
+    #[test]
+    fn changes_read_naturally() {
+        let zh = |m, now, before| change_label(m, now, before, Language::Chinese);
+        assert_eq!(zh(Metric::Cost, 123., 100.).unwrap(), "↑ 23%");
+        assert_eq!(zh(Metric::Tokens, 40., 100.).unwrap(), "↓ 60%");
+        assert_eq!(zh(Metric::Sessions, 10., 10.).unwrap(), "持平");
+        assert_eq!(zh(Metric::Cost, 1200., 100.).unwrap(), "↑ 12 倍");
+        assert_eq!(zh(Metric::Cost, 5., 0.), None);
+        assert_eq!(zh(Metric::CacheHit, 91.2, 90.).unwrap(), "↑ 1.2 百分点");
+        assert_eq!(zh(Metric::CacheHit, 0., 90.).unwrap(), "↓ 90.0 百分点");
+        assert_eq!(
+            change_label(Metric::Cost, 1200., 100., Language::English).unwrap(),
+            "↑ 12×"
+        );
     }
 }

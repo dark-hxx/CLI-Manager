@@ -10,8 +10,8 @@ use super::{Workspace, reader, usage};
 use crate::{
     find::Line, model::Language, pricing::History, settings::mix, style::*, workspace::Page,
 };
-use aggregate::{TimeWindow, WindowMode, date_bounds_ms, parse_date};
-use charts::{ChartPalette, TrendVisibility};
+use aggregate::{Metric, Span, TimeWindow, WindowMode, date_bounds_ms, parse_date};
+use charts::ChartPalette;
 use extract::{AnalyticsDataset, SourceId};
 use gpui::{
     AnyElement, ClipboardItem, Context, Div, FontWeight, Keystroke, Pixels, Point, Stateful,
@@ -74,6 +74,10 @@ impl Default for ReqDraft {
     }
 }
 
+/// 会话明细默认行数与每次「显示更多」增加的行数。
+const SESSION_ROWS: usize = 10;
+const MORE_SESSION_ROWS: usize = 30;
+
 type IndexSig = Vec<(u64, Option<(u64, u64)>, std::time::SystemTime, u64)>;
 
 fn index_signature(index: &reader::Index) -> IndexSig {
@@ -100,12 +104,13 @@ pub(super) struct UsageState {
     project_path: Option<PathBuf>,
     project_key: Option<String>,
     model: Line,
+    model_exact: bool,
     custom_start: Line,
     custom_end: Line,
-    vis: TrendVisibility,
+    metric: Option<Metric>,
     focused_trend_idx: Option<usize>,
-    selected_bucket: Option<i64>,
-    drilldown_limit: usize,
+    selected: Option<Span>,
+    more_sessions: usize,
     req_draft: ReqDraft,
     req_applied: ReqDraft,
     req_advanced: bool,
@@ -134,10 +139,10 @@ impl UsageState {
         next.project_path = self.project_path.clone();
         next.project_key = self.project_key.clone();
         next.model = self.model.clone();
+        next.model_exact = self.model_exact;
         next.custom_start = self.custom_start.clone();
         next.custom_end = self.custom_end.clone();
-        next.vis = self.vis;
-        next.drilldown_limit = self.drilldown_limit;
+        next.metric = self.metric;
         next.req_draft = self.req_draft.clone();
         next.req_applied = self.req_applied.clone();
         next.req_advanced = self.req_advanced;
@@ -156,8 +161,27 @@ impl UsageState {
         self.dataset_sources = None;
         self.dataset_sig.clear();
         self.loading = false;
+        self.clear_selection();
+    }
+
+    fn clear_selection(&mut self) {
         self.focused_trend_idx = None;
-        self.selected_bucket = None;
+        self.selected = None;
+        self.more_sessions = 0;
+    }
+
+    /// 调整筛选条件；已选时段仍然有效，便于在同一天里逐个项目查看。
+    fn refilter(&mut self, change: impl FnOnce(&mut Self)) {
+        change(self);
+        self.focused_trend_idx = None;
+        self.more_sessions = 0;
+    }
+
+    fn filtered(&self) -> bool {
+        self.source.is_some()
+            || self.project_path.is_some()
+            || self.project_key.is_some()
+            || !self.model.query.trim().is_empty()
     }
 
     fn sync_custom_lines(&mut self) {
@@ -257,22 +281,17 @@ impl Workspace {
             if let Some(p) = self.prefs.project(id) {
                 self.sessions.usage.project_path = Some(p.path.clone());
                 self.sessions.usage.project_key = Some(p.name.clone());
-                self.sessions.usage.focused_trend_idx = None;
-                self.sessions.usage.selected_bucket = None;
+                self.sessions.usage.clear_selection();
             }
         } else {
             self.sessions.usage.project_path = None;
             self.sessions.usage.project_key = None;
-            self.sessions.usage.focused_trend_idx = None;
-            self.sessions.usage.selected_bucket = None;
+            self.sessions.usage.clear_selection();
         }
         {
             let u = &mut self.sessions.usage;
             if u.custom_start.query.is_empty() && u.custom_end.query.is_empty() {
                 u.sync_custom_lines();
-            }
-            if u.drilldown_limit == 0 {
-                u.drilldown_limit = 40;
             }
         }
         let sources = &self.prefs.session_sources;
@@ -313,9 +332,6 @@ impl Workspace {
             let u = &mut self.sessions.usage;
             if u.custom_start.query.is_empty() && u.custom_end.query.is_empty() {
                 u.sync_custom_lines();
-            }
-            if u.drilldown_limit == 0 {
-                u.drilldown_limit = 40;
             }
             if !self
                 .sessions
@@ -454,23 +470,22 @@ impl Workspace {
         if mode == WindowMode::Custom {
             u.sync_custom_lines();
         }
-        u.focused_trend_idx = None;
-        u.selected_bucket = None;
+        u.clear_selection();
         cx.notify();
     }
 
     fn step_usage_window(&mut self, delta: i32, cx: &mut Context<Self>) {
         let u = &mut self.sessions.usage;
         u.window.step(delta);
-        u.focused_trend_idx = None;
-        u.selected_bucket = None;
+        u.clear_selection();
         cx.notify();
     }
 
-    fn select_heatmap_bucket(&mut self, ms: i64, cx: &mut Context<Self>) {
+    /// 点选趋势图或热力图上的时段，下方明细只看这一段；再点一次恢复整个窗口。
+    fn select_usage_span(&mut self, span: Span, cx: &mut Context<Self>) {
         let u = &mut self.sessions.usage;
-        u.selected_bucket = Some(ms);
-        u.drilldown_limit = 40;
+        u.selected = (u.selected != Some(span)).then_some(span);
+        u.more_sessions = 0;
         cx.notify();
     }
 
@@ -679,6 +694,7 @@ impl Workspace {
             UsageField::CustomStart => u.window.custom_start = u.custom_start.query.clone(),
             UsageField::CustomEnd => u.window.custom_end = u.custom_end.query.clone(),
             UsageField::ReqProject => u.req_draft.project_path = None,
+            UsageField::OverviewModel => u.refilter(|u| u.model_exact = false),
             _ => {}
         }
     }
@@ -755,10 +771,6 @@ impl Workspace {
         let u = &self.sessions.usage;
 
         let bounds_res = u.window.bounds(lang);
-        let range_pill = bounds_res
-            .as_ref()
-            .map(|b| u.window.range_label(b, lang))
-            .unwrap_or_else(|_| self.t("范围无效", "Invalid range").into());
         let overview = u.dataset.as_ref().and_then(|ds| {
             bounds_res.as_ref().ok().map(|b| {
                 aggregate::build_overview(
@@ -768,17 +780,20 @@ impl Workspace {
                         project_path: u.project_path.clone(),
                         project_key: u.project_key.clone(),
                         model_query: u.model.query.clone(),
+                        model_exact: u.model_exact,
+                        previous: u.window.previous(b, &jiff::Zoned::now()),
+                        selected: u.selected,
+                        metric: u.metric,
                         bounds: b.clone(),
                     },
                     &self.prefs.pricing,
-                    u.selected_bucket,
                     lang,
                 )
             })
         });
         let unpriced_count = overview.as_ref().map_or(0, |ov| ov.unpriced_models.len());
 
-        // 窄窗口下按钮只留图标，隐藏可从筛选条得知的时间范围。
+        // 窄窗口下按钮只留图标。
         let compact = width < 900.;
         let busy = u.dataset.is_some() && (self.sessions.progress.is_some() || u.loading);
         let tool = |id: &'static str| {
@@ -797,7 +812,7 @@ impl Workspace {
                 .map(|d| if compact { d.w(px(30.)) } else { d.px(px(10.)) })
         };
 
-        // 第 1 层顶栏（与 V2 精工版一致：返回 + 标题 + 范围胶囊 + 未定价角标 | 双标签切换 + 模型价格 + 刷新）
+        // 顶栏：返回、标题、未定价提醒 | 标签切换、模型价格、刷新。时间范围在概览的筛选条上。
         let header_row = row()
             .w_full()
             .h(px(50.))
@@ -828,18 +843,6 @@ impl Workspace {
                 .min_w_0()
                 .truncate(),
             )
-            // 请求日志有自己的日期条件，不显示概览的范围。
-            .when(!compact && u.tab == UsageTab::Overview, |r| {
-                r.child(
-                    div()
-                        .px(px(8.))
-                        .py(px(3.))
-                        .rounded(px(6.))
-                        .bg(rgb(cp.slot))
-                        .flex_none()
-                        .child(text(range_pill, 11., p.sub).font_weight(FontWeight::MEDIUM)),
-                )
-            })
             .when(unpriced_count > 0, |r| {
                 r.child(
                     row()
@@ -1129,9 +1132,7 @@ impl Workspace {
                         if is_req {
                             ui.sessions.usage.req_draft.source = None;
                         } else {
-                            ui.sessions.usage.source = None;
-                            ui.sessions.usage.focused_trend_idx = None;
-                            ui.sessions.usage.selected_bucket = None;
+                            ui.sessions.usage.refilter(|u| u.source = None);
                         }
                         ui.sessions.usage.picker = None;
                         cx.notify();
@@ -1148,9 +1149,7 @@ impl Workspace {
                             if is_req {
                                 ui.sessions.usage.req_draft.source = Some(src);
                             } else {
-                                ui.sessions.usage.source = Some(src);
-                                ui.sessions.usage.focused_trend_idx = None;
-                                ui.sessions.usage.selected_bucket = None;
+                                ui.sessions.usage.refilter(|u| u.source = Some(src));
                             }
                             ui.sessions.usage.picker = None;
                             cx.notify();
@@ -1167,10 +1166,10 @@ impl Workspace {
                         u.project_path.is_none() && u.project_key.is_none(),
                     )
                     .on_click(cx.listener(|ui, _, _, cx| {
-                        ui.sessions.usage.project_path = None;
-                        ui.sessions.usage.project_key = None;
-                        ui.sessions.usage.focused_trend_idx = None;
-                        ui.sessions.usage.selected_bucket = None;
+                        ui.sessions.usage.refilter(|u| {
+                            u.project_path = None;
+                            u.project_key = None;
+                        });
                         ui.sessions.usage.picker = None;
                         cx.notify();
                     })),
@@ -1183,10 +1182,10 @@ impl Workspace {
                     menu = menu.child(
                         item(("usage-proj", idx), proj.name.clone(), selected).on_click(
                             cx.listener(move |ui, _, _, cx| {
-                                ui.sessions.usage.project_path = Some(p_path.clone());
-                                ui.sessions.usage.project_key = Some(p_name.clone());
-                                ui.sessions.usage.focused_trend_idx = None;
-                                ui.sessions.usage.selected_bucket = None;
+                                ui.sessions.usage.refilter(|u| {
+                                    u.project_path = Some(p_path.clone());
+                                    u.project_key = Some(p_name.clone());
+                                });
                                 ui.sessions.usage.picker = None;
                                 cx.notify();
                             }),
@@ -1236,6 +1235,8 @@ mod tests {
             dataset_sources: Some(sources.clone()),
             dataset_sig: sig,
             loading: true,
+            metric: Some(Metric::Tokens),
+            selected: Some((1, 2)),
             ..Default::default()
         };
         let weak = Arc::downgrade(usage.request.as_ref().unwrap());
@@ -1247,6 +1248,8 @@ mod tests {
         assert!(kept.return_page.is_none());
         assert!(!kept.loading);
         assert_eq!(kept.tab, UsageTab::Requests);
+        assert_eq!(kept.metric, Some(Metric::Tokens));
+        assert!(kept.selected.is_none());
         assert!(kept.matches_index(&sources, &index));
 
         // 索引新增文件后指纹不再匹配，触发后台增量重算。
