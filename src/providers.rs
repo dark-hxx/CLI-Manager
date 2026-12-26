@@ -740,38 +740,24 @@ impl Workspace {
         .child(div().flex_1())
         .when(self.catalog.surface == Surface::Catalog && self.catalog.common.is_none(),
             |el| el.child(self.search_providers(compact, p,cx))));
-        let tabs = row()
-            .flex_none()
-            .gap(px(4.))
-            .p(px(4.))
-            .rounded_lg()
-            .border_1()
-            .border_color(rgb(p.line))
-            .bg(rgb(p.rail))
+        let tabs = p
+            .segmented()
+            .self_start()
+            .max_w_full()
+            .flex_wrap()
             .children(TOOLS.map(|candidate| {
                 let active = tool == candidate;
-                row()
-                    .id(format!("catalog-tool-{}", candidate.command()))
+                p.segment(format!("catalog-tool-{}", candidate.command()), "", active)
+                    .aria_label(candidate.label())
                     .gap(px(8.))
                     .h(px(32.))
-                    .px(px(10.))
-                    .flex_none()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .when(active, |el| {
-                        el.bg(rgb(p.active)).font_weight(FontWeight::MEDIUM)
-                    })
-                    .when(!active, |el| el.hover(move |s| s.bg(rgb(p.hover))))
+                    .text_size(gpui::rems(13. / 16.))
                     .child(
                         row()
                             .when(!active, |el| el.opacity(0.58))
                             .child(tool_icon(candidate, p)),
                     )
-                    .child(text(
-                        candidate.label(),
-                        14.,
-                        if active { p.accent } else { p.sub },
-                    ))
+                    .child(candidate.label())
                     .on_click(
                         cx.listener(move |ui, _, _, cx| ui.select_provider_tool(candidate, cx)),
                     )
@@ -982,43 +968,22 @@ impl Workspace {
                         ui.navigate(Page::Settings, cx);
                     })),
             );
-        let tools = row()
-            .p(px(2.))
-            .gap(px(2.))
-            .rounded(px(10.))
-            .flex_none()
-            .bg(rgb(p.panel))
-            .children(TOOLS.map(|candidate| {
-                let active = candidate == tool;
-                row()
-                    .id(format!("switch-{}", candidate.label()))
-                    .cursor_pointer()
-                    .justify_center()
-                    .rounded_md()
-                    .flex_1()
-                    .gap(px(5.))
-                    .min_w_0()
-                    .h(px(28.))
-                    .when(active, |el| {
-                        el.bg(rgb(p.raised))
-                            .shadow_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                    })
-                    .when(!active, |el| el.hover(move |s| s.bg(rgb(p.hover))))
-                    .child(tool_icon(candidate, p))
-                    .child(
-                        text(
-                            candidate.label(),
-                            11.,
-                            if active { p.accent } else { p.sub },
-                        )
-                        .truncate(),
-                    )
-                    .on_click(cx.listener(move |ui, _, _, cx| {
-                        ui.provider_tool = candidate;
-                        cx.notify();
-                    }))
-            }));
+        let tools = p.segmented().children(TOOLS.map(|candidate| {
+            let active = candidate == tool;
+            p.segment(format!("switch-{}", candidate.label()), "", active)
+                .aria_label(candidate.label())
+                .flex_1()
+                .min_w_0()
+                .px(px(4.))
+                .gap(px(5.))
+                .text_size(gpui::rems(11. / 16.))
+                .child(tool_icon(candidate, p))
+                .child(div().min_w_0().truncate().child(candidate.label()))
+                .on_click(cx.listener(move |ui, _, _, cx| {
+                    ui.provider_tool = candidate;
+                    cx.notify();
+                }))
+        }));
         let indicator = |active| {
             row()
                 .size(px(15.))

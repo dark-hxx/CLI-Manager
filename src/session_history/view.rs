@@ -462,36 +462,30 @@ impl Workspace {
         row()
             .px(px(12.))
             .pb(px(10.))
-            .gap(px(5.))
+            .gap(px(8.))
+            .justify_between()
             .flex_none()
-            .flex_wrap()
             .border_b_1()
             .border_color(rgb(p.line))
-            .children(View::TABS.into_iter().enumerate().map(|(i, view)| {
-                let on = current == view;
-                p.button(("history-tab", i), view.label(self))
-                    .h(px(29.))
-                    .px(px(9.))
-                    .text_size(px(12.))
-                    .rounded(px(10.))
-                    .bg(rgb(if on { p.active } else { p.panel }))
-                    .text_color(rgb(if on { p.accent } else { p.text }))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .border_color(rgb(if on {
-                        crate::settings::mix(p.active, p.accent, 55)
-                    } else {
-                        p.panel
-                    }))
-                    .when(on, |button| button.shadow_sm())
-                    .on_click(cx.listener(move |ui, _, _, cx| {
-                        ui.sessions.field = None;
-                        ui.transcript_view(view, cx);
-                    }))
-            }))
-            .child(div().flex_1())
+            .child(
+                // 窄窗下页签在底槽内换行，排序按钮留在右侧。
+                p.segmented()
+                    .flex_shrink_1()
+                    .min_w_0()
+                    .flex_wrap()
+                    .children(View::TABS.into_iter().enumerate().map(|(i, view)| {
+                        p.segment(("history-tab", i), view.label(self), current == view)
+                            .px(px(9.))
+                            .on_click(cx.listener(move |ui, _, _, cx| {
+                                ui.sessions.field = None;
+                                ui.transcript_view(view, cx);
+                            }))
+                    })),
+            )
             .when(current.sortable(), |el| {
                 el.child(
                     p.button("history-order", "")
+                        .flex_none()
                         .h(px(28.))
                         .px(px(7.))
                         .bg(rgb(p.hover))

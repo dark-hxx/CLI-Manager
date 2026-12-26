@@ -216,6 +216,7 @@ impl Workspace {
             .py(px(6.))
             .child(text(summary, 12., p.sub).flex_1().min_w_0().truncate());
         if matches!(state.view, View::Process | View::Canvas) {
+            let mut filters = p.segmented();
             for (i, (filter, name)) in [
                 (Filter::All, self.t("全部", "All")),
                 (Filter::Errors, self.t("异常", "Errors")),
@@ -225,30 +226,17 @@ impl Workspace {
             .into_iter()
             .enumerate()
             {
-                bar = bar.child(
-                    row()
-                        .id(("event-filter", i))
-                        .h(px(24.))
-                        .px(px(7.))
-                        .rounded_md()
-                        .cursor_pointer()
-                        .when(state.filter == filter, |el| el.bg(rgb(p.active)))
-                        .hover(move |s| s.bg(rgb(p.hover)))
-                        .child(text(
-                            name,
-                            12.,
-                            if filter == state.filter {
-                                p.accent
-                            } else {
-                                p.sub
-                            },
-                        ))
+                filters = filters.child(
+                    p.segment(("event-filter", i), name, state.filter == filter)
+                        .h(px(22.))
+                        .px(px(8.))
                         .on_click(cx.listener(move |ui, _, _, cx| {
                             ui.sessions.transcript.filter = filter;
                             ui.rebuild_transcript(None, false, cx);
                         })),
                 );
             }
+            bar = bar.child(filters);
         }
         if state.view == View::Canvas {
             for (i, (delta, glyph)) in [(-1, MINUS), (1, ADD)].into_iter().enumerate() {

@@ -353,57 +353,54 @@ impl Workspace {
         let cfg = &self.prefs.appearance.claude_status;
         let selected = self.preferences.status_row;
         let palette = self.preview_palette();
-        let lines = row()
-            .gap(px(6.))
+        let lines = p
+            .segmented()
             .children(cfg.lines.iter().enumerate().map(|(n, line)| {
-                p.button(("status-row", n), "")
-                    .px(px(7.))
-                    .child(text(
-                        format!("{} {}", self.t("行", "Line"), n + 1),
-                        12.,
-                        p.text,
-                    ))
-                    .child(text(line.len().to_string(), 11., p.muted))
-                    .when(n == selected, |el| {
-                        el.bg(rgb(p.active)).border_color(rgb(p.accent))
-                    })
-                    .on_click(cx.listener(move |ui, _, _, cx| {
-                        ui.preferences.status_row = n;
-                        ui.preferences.status_selected = None;
-                        cx.notify();
-                    }))
-                    .drag_over::<Drag>(move |s, d, _, _| {
-                        if !d.codex && d.line != n {
-                            s.border_color(rgb(p.accent)).bg(rgb(p.active))
-                        } else {
-                            s
-                        }
-                    })
-                    .on_drop(cx.listener(move |ui, d: &Drag, _, cx| {
-                        if !ui.status_active()
-                            || d.codex
-                            || ui.preferences.editing_codex
-                            || d.line == n
-                            || !ui.provider_writable(cx)
-                        {
-                            return;
-                        }
-                        let lines = &mut ui.prefs.appearance.claude_status.lines;
-                        if lines[n].contains(&d.id) || !lines[d.line].contains(&d.id) {
-                            return;
-                        }
-                        lines[d.line].retain(|&i| i != d.id);
-                        lines[n].push(d.id);
-                        ui.preferences.status_row = n;
-                        ui.preferences.status_selected = None;
-                        ui.save();
-                        cx.notify();
-                    }))
+                p.segment(
+                    ("status-row", n),
+                    format!("{} {}", self.t("行", "Line"), n + 1),
+                    n == selected,
+                )
+                .child(text(line.len().to_string(), 11., p.muted))
+                .on_click(cx.listener(move |ui, _, _, cx| {
+                    ui.preferences.status_row = n;
+                    ui.preferences.status_selected = None;
+                    cx.notify();
+                }))
+                .drag_over::<Drag>(move |s, d, _, _| {
+                    if !d.codex && d.line != n {
+                        s.border_color(rgb(p.accent)).bg(rgb(p.active))
+                    } else {
+                        s
+                    }
+                })
+                .on_drop(cx.listener(move |ui, d: &Drag, _, cx| {
+                    if !ui.status_active()
+                        || d.codex
+                        || ui.preferences.editing_codex
+                        || d.line == n
+                        || !ui.provider_writable(cx)
+                    {
+                        return;
+                    }
+                    let lines = &mut ui.prefs.appearance.claude_status.lines;
+                    if lines[n].contains(&d.id) || !lines[d.line].contains(&d.id) {
+                        return;
+                    }
+                    lines[d.line].retain(|&i| i != d.id);
+                    lines[n].push(d.id);
+                    ui.preferences.status_row = n;
+                    ui.preferences.status_selected = None;
+                    ui.save();
+                    cx.notify();
+                }))
             }));
         col()
             .gap(px(8.))
             .child(
-                lines
+                row()
+                    .gap(px(6.))
+                    .child(lines)
                     .child(col().flex_1())
                     .child(text("Powerline", 12., p.sub))
                     .child(self.preference_switch(

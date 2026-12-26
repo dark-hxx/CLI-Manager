@@ -254,16 +254,12 @@ impl Workspace {
         };
         let content = content
             .child(
-                row()
-                    .gap(px(6.))
+                p.segmented()
+                    .self_start()
+                    .max_w_full()
                     .flex_wrap()
                     .children(layers.into_iter().map(|(choice, label)| {
-                        p.button(("preview-layer", choice as usize), label)
-                            .when(choice == layer, |el| {
-                                el.bg(rgb(p.active))
-                                    .border_color(rgb(p.accent))
-                                    .text_color(rgb(p.accent))
-                            })
+                        p.segment(("preview-layer", choice as usize), label, choice == layer)
                             .on_click(cx.listener(move |ui, _, _, cx| {
                                 ui.catalog.layer = choice;
                                 if choice == Layer::Live {

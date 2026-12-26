@@ -410,6 +410,16 @@ fn every_pair_has_a_legible_preview_and_distinct_controls() {
             assert_ne!(p.pressed, p.active);
             assert_ne!(p.primary, p.primary_hover);
             assert_ne!(p.active, p.bg);
+            let over = |base, rgba: u32| mix(base, rgba >> 8, (rgba & 255) * 100 / 255);
+            for surface in [p.bg, p.rail, p.panel, p.raised] {
+                let [track, thumb] = p.segment_colors();
+                let track = over(surface, track);
+                let thumb = over(track, thumb);
+                assert!(ratio(track, surface) > 1.05, "{}", c.name[1]);
+                assert!(ratio(track, thumb) > 1.1, "{}", c.name[1]);
+                assert!(ratio(p.text, thumb) > 4.5, "{}", c.name[1]);
+                assert!(ratio(p.sub, track) > 4., "{}", c.name[1]);
+            }
         }
     }
 }
