@@ -1,6 +1,6 @@
 use super::Workspace;
 use crate::style::*;
-use gpui::{Context, Div, FontWeight, prelude::*, px, rgb};
+use gpui::{Context, Div, prelude::*, px};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum Surface {
@@ -29,30 +29,15 @@ impl Workspace {
             (Surface::Home, "CLI Home", FOLDER),
             (Surface::Routes, self.t("路由", "Routing"), BRANCH),
         ];
-        let tabs = row()
-            .flex_none()
-            .rounded_lg()
-            .gap(px(3.))
-            .p(px(3.))
-            .bg(rgb(p.hover))
+        let tabs = p
+            .segmented()
             .children(items.into_iter().map(|(entry, label, glyph)| {
                 let active = entry == self.catalog.surface;
-                let color = if active { p.text } else { p.sub };
-                row()
-                    .id(("provider-surface", entry as usize))
-                    .h(px(30.))
-                    .px(px(11.))
-                    .gap(px(7.))
-                    .rounded_md()
-                    .cursor_pointer()
-                    .when(active, |el| {
-                        el.bg(rgb(p.panel))
-                            .shadow_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                    })
-                    .when(!active, |el| el.hover(move |s| s.bg(rgb(p.active))))
+                p.segment(("provider-surface", entry as usize), "", active)
+                    .aria_label(label)
+                    .h(px(28.))
                     .child(icon(glyph, 14., if active { p.accent } else { p.muted }))
-                    .child(text(label, 13., color))
+                    .child(label)
                     .tooltip(p.tip(format!("{label}   Ctrl+{}", entry as usize + 1)))
                     .on_click(
                         cx.listener(move |ui, _, _, cx| ui.switch_provider_surface(entry, cx)),

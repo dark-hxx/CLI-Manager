@@ -508,6 +508,14 @@ impl Workspace {
                     self.select_history(id, cx);
                 }
             }
+            // 输入框全选时复制输入内容，否则以正文里可见的选区为准。
+            "c" if ctrl
+                && !key.modifiers.alt
+                && !field.is_some_and(|f| {
+                    let line = self.sessions.field_mut(f);
+                    line.all && !line.query.is_empty()
+                })
+                && self.copy_transcript_selection(cx) => {}
             _ => {
                 return field.is_some_and(|field| self.history_field_key(field, name, ctrl, cx));
             }

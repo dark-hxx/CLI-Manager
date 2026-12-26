@@ -234,7 +234,7 @@ impl Workspace {
         }
         if let Some(history) = &state.history {
             let (cost, unpriced) = self.prefs.pricing.usage_cost(&history.rows);
-            let amount = cost.map(|s| format!("$ {s}")).unwrap_or_else(|| "—".into());
+            let amount = cost.map_or_else(|| "—".into(), Pricing::format_usd_e14);
             let scope = if history.partial {
                 self.t("部分用量", "Partial usage")
             } else {
@@ -370,18 +370,7 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Div {
         let pending = self.prices.candidates.len();
-        let mut filters = row()
-            .flex_none()
-            .gap(px(2.))
-            .rounded_lg()
-            .p(px(3.))
-            .border_1()
-            .border_color(rgb(p.line))
-            .bg(if self.prefs.light {
-                rgb(p.rail)
-            } else {
-                rgba(0x00000065)
-            });
+        let mut filters = p.segmented();
         for (filter, label) in [
             (Filter::All, self.t("全部", "All").to_owned()),
             (Filter::Saved, self.t("已保存", "Saved").to_owned()),
@@ -395,30 +384,8 @@ impl Workspace {
             ),
         ] {
             let selected = self.prices.filter == filter;
-            if filter != Filter::All {
-                filters = filters.child(div().flex_none().w(px(1.)).h(px(18.)).bg(rgb(p.line)));
-            }
             filters = filters.child(
-                row()
-                    .id(("price-filter", filter as usize))
-                    .h(px(28.))
-                    .px(px(10.))
-                    .flex_none()
-                    .justify_center()
-                    .cursor_pointer()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(rgba(0))
-                    .when(selected, |el| {
-                        el.bg(rgb(p.active))
-                            .border_color(rgba(p.accent << 8 | 0x86))
-                            .font_weight(FontWeight::SEMIBOLD)
-                    })
-                    .when(!selected, |el| el.hover(move |s| s.bg(rgb(p.hover))))
-                    .child(
-                        text(label, 13., if selected { p.accent } else { p.sub })
-                            .whitespace_nowrap(),
-                    )
+                p.segment(("price-filter", filter as usize), label, selected)
                     .on_click(cx.listener(move |ui, _, _, cx| {
                         ui.prices.filter = filter;
                         ui.prices.close_screen();

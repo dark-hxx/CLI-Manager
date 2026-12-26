@@ -1,7 +1,8 @@
 pub mod symbols;
 
 use gpui::{
-    AnyView, App, Div, ElementId, FontWeight, Stateful, Svg, Window, div, prelude::*, px, rgb, svg,
+    AnyView, App, Div, ElementId, FontWeight, SharedString, Stateful, Svg, Window, div, prelude::*,
+    px, rgb, svg,
 };
 
 struct Hint(String, Theme, f32);
@@ -233,6 +234,69 @@ impl Theme {
             .hover(move |s| s.bg(rgb(self.hover)))
             .active(move |style| style.bg(rgb(self.pressed)))
             .child(self.home(path, 16., self.sub))
+    }
+    /// 分段控件底槽和选中滑块的 RGBA。用半透明叠加，放在面板、卡片或弹窗上都分得清。
+    pub(crate) fn segment_colors(self) -> [u32; 2] {
+        let text = self.text << 8;
+        if self.light_surface() {
+            let thumb = crate::settings::mix(self.panel, 0xffffff, 60);
+            [text | 0x14, (thumb << 8) | 0xff]
+        } else {
+            [text | 0x0f, text | 0x26]
+        }
+    }
+    /// 分段控件的底槽，选项用 `segment` 放入。各页共用，不再单独配选中色。
+    pub fn segmented(self) -> Div {
+        let [track, _] = self.segment_colors();
+        row()
+            .flex_none()
+            .p(px(2.))
+            .gap(px(2.))
+            .rounded(px(8.))
+            .bg(gpui::rgba(track))
+    }
+    /// 分段控件的一个选项。带图标时 `label` 传空，由调用方添加内容和无障碍名称。
+    pub fn segment(
+        self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        selected: bool,
+    ) -> Stateful<Div> {
+        let label = label.into();
+        let [_, thumb] = self.segment_colors();
+        // 选中与否字重和边框宽度一致，切换时文字不会左右移动。
+        row()
+            .id(id)
+            .role(gpui::Role::Button)
+            .aria_selected(selected)
+            .h(px(26.))
+            .px(px(11.))
+            .gap(px(6.))
+            .flex_none()
+            .justify_center()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .cursor_pointer()
+            .text_size(gpui::rems(12. / 16.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(if selected { self.text } else { self.sub }))
+            .when(selected, |el| {
+                el.bg(gpui::rgba(thumb))
+                    .border_color(gpui::rgba((self.text << 8) | 0x14))
+                    .shadow_sm()
+            })
+            .when(!selected, |el| {
+                el.hover(move |s| {
+                    s.bg(gpui::rgba((self.text << 8) | 0x0e))
+                        .text_color(rgb(self.text))
+                })
+                .active(move |s| s.bg(gpui::rgba((self.text << 8) | 0x1a)))
+            })
+            .when(!label.is_empty(), |el| {
+                el.aria_label(label.clone())
+                    .child(div().min_w_0().truncate().child(label))
+            })
     }
     pub fn badge(self, label: impl Into<String>) -> Div {
         div()

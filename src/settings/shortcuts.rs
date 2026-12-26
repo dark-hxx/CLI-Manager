@@ -749,12 +749,7 @@ impl Workspace {
 
     fn shortcut_behavior(&self, p: Theme, cx: &Context<Self>) -> Div {
         let settings = &self.prefs.appearance;
-        let mut newline = row()
-            .p(px(3.))
-            .gap(px(2.))
-            .bg(rgb(p.bg))
-            .rounded_md()
-            .flex_none();
+        let mut newline = p.segmented();
         for (i, (modifier, label)) in [
             (Newline::Shift, "Shift + Enter"),
             (Newline::Ctrl, "Ctrl + Enter"),
@@ -767,38 +762,23 @@ impl Workspace {
         .enumerate()
         {
             let active = modifier == settings.key_options.newline;
-            newline = newline.child(
-                p.button(("newline", i), label)
-                    .h(px(28.))
-                    .px(px(9.))
-                    .text_size(px(12.))
-                    .when(!active, |el| {
-                        el.bg(rgb(p.bg))
-                            .border_color(rgb(p.bg))
-                            .text_color(rgb(p.sub))
-                    })
-                    .when(active, |el| {
-                        el.bg(rgb(p.active))
-                            .border_color(rgb(p.primary))
-                            .text_color(rgb(p.accent))
-                            .font_weight(FontWeight::SEMIBOLD)
-                    })
-                    .on_click(cx.listener(move |ui, _, _, cx| {
-                        if !active && ui.provider_writable(cx) {
-                            ui.preferences.recording = None;
-                            ui.preferences.searching_key = false;
-                            ui.preedit.clear();
-                            ui.prefs.appearance.key_options.newline = modifier;
-                            ui.save_provider_change(
-                                ui.t("换行快捷键已更新", "Newline shortcut updated").into(),
-                                cx,
-                            );
-                            cx.notify();
-                        }
-                    })),
-            );
+            newline = newline.child(p.segment(("newline", i), label, active).on_click(
+                cx.listener(move |ui, _, _, cx| {
+                    if !active && ui.provider_writable(cx) {
+                        ui.preferences.recording = None;
+                        ui.preferences.searching_key = false;
+                        ui.preedit.clear();
+                        ui.prefs.appearance.key_options.newline = modifier;
+                        ui.save_provider_change(
+                            ui.t("换行快捷键已更新", "Newline shortcut updated").into(),
+                            cx,
+                        );
+                        cx.notify();
+                    }
+                }),
+            ));
         }
-        let mut tabs = row().gap(px(5.)).flex_none();
+        let mut tabs = p.segmented();
         let mut custom = true;
         for (i, (label, prev, next)) in [
             (
@@ -827,16 +807,7 @@ impl Workspace {
             let active = settings.binding("prev") == prev && settings.binding("next") == next;
             custom &= !active;
             tabs = tabs.child(
-                p.button(("tab-pair", i), label)
-                    .h(px(29.))
-                    .px(px(9.))
-                    .text_size(px(12.))
-                    .when(active, |el| {
-                        el.bg(rgb(p.active))
-                            .border_color(rgb(p.primary))
-                            .text_color(rgb(p.accent))
-                            .font_weight(FontWeight::SEMIBOLD)
-                    })
+                p.segment(("tab-pair", i), label, active)
                     .on_click(cx.listener(move |ui, _, _, cx| {
                         if !active {
                             ui.bind_shortcuts(&[("prev", prev), ("next", next)], cx)

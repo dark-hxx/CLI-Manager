@@ -18,7 +18,7 @@ pub(super) const WIDGETS:&[Field]=&[
     ("cache-read","缓存读取","Cache read","12K cache",6),
     ("cache-write","缓存写入","Cache write","234 write",14),
     ("context-window-size","上下文窗口","Context window","200K max",5),
-    ("session-cost","会话费用","Session cost","$1.42",10),
+    ("session-cost","会话费用","Session cost","$1.420",10),
     ("session-duration","会话时长","Session duration","4m 26s",12),
     ("usage-5h","5 小时用量","5h usage","5h 32%",14),
     ("usage-7d","周用量","7d usage","7d 57%",6),
@@ -151,7 +151,7 @@ fn sample(id: usize, event: &Value) -> Option<String> {
             count("/context_window/current_usage/cache_creation_input_tokens")?
         ),
         8 => format!("{} max", count("/context_window/context_window_size")?),
-        9 => format!("${:.2}", number("/cost/total_cost_usd")?),
+        9 => format!("${:.3}", number("/cost/total_cost_usd")?),
         10 => {
             let t = count("/cost/total_duration_ms")? / 1000;
             format!("{}m {}s", t / 60, t % 60)
@@ -353,57 +353,54 @@ impl Workspace {
         let cfg = &self.prefs.appearance.claude_status;
         let selected = self.preferences.status_row;
         let palette = self.preview_palette();
-        let lines = row()
-            .gap(px(6.))
+        let lines = p
+            .segmented()
             .children(cfg.lines.iter().enumerate().map(|(n, line)| {
-                p.button(("status-row", n), "")
-                    .px(px(7.))
-                    .child(text(
-                        format!("{} {}", self.t("行", "Line"), n + 1),
-                        12.,
-                        p.text,
-                    ))
-                    .child(text(line.len().to_string(), 11., p.muted))
-                    .when(n == selected, |el| {
-                        el.bg(rgb(p.active)).border_color(rgb(p.accent))
-                    })
-                    .on_click(cx.listener(move |ui, _, _, cx| {
-                        ui.preferences.status_row = n;
-                        ui.preferences.status_selected = None;
-                        cx.notify();
-                    }))
-                    .drag_over::<Drag>(move |s, d, _, _| {
-                        if !d.codex && d.line != n {
-                            s.border_color(rgb(p.accent)).bg(rgb(p.active))
-                        } else {
-                            s
-                        }
-                    })
-                    .on_drop(cx.listener(move |ui, d: &Drag, _, cx| {
-                        if !ui.status_active()
-                            || d.codex
-                            || ui.preferences.editing_codex
-                            || d.line == n
-                            || !ui.provider_writable(cx)
-                        {
-                            return;
-                        }
-                        let lines = &mut ui.prefs.appearance.claude_status.lines;
-                        if lines[n].contains(&d.id) || !lines[d.line].contains(&d.id) {
-                            return;
-                        }
-                        lines[d.line].retain(|&i| i != d.id);
-                        lines[n].push(d.id);
-                        ui.preferences.status_row = n;
-                        ui.preferences.status_selected = None;
-                        ui.save();
-                        cx.notify();
-                    }))
+                p.segment(
+                    ("status-row", n),
+                    format!("{} {}", self.t("行", "Line"), n + 1),
+                    n == selected,
+                )
+                .child(text(line.len().to_string(), 11., p.muted))
+                .on_click(cx.listener(move |ui, _, _, cx| {
+                    ui.preferences.status_row = n;
+                    ui.preferences.status_selected = None;
+                    cx.notify();
+                }))
+                .drag_over::<Drag>(move |s, d, _, _| {
+                    if !d.codex && d.line != n {
+                        s.border_color(rgb(p.accent)).bg(rgb(p.active))
+                    } else {
+                        s
+                    }
+                })
+                .on_drop(cx.listener(move |ui, d: &Drag, _, cx| {
+                    if !ui.status_active()
+                        || d.codex
+                        || ui.preferences.editing_codex
+                        || d.line == n
+                        || !ui.provider_writable(cx)
+                    {
+                        return;
+                    }
+                    let lines = &mut ui.prefs.appearance.claude_status.lines;
+                    if lines[n].contains(&d.id) || !lines[d.line].contains(&d.id) {
+                        return;
+                    }
+                    lines[d.line].retain(|&i| i != d.id);
+                    lines[n].push(d.id);
+                    ui.preferences.status_row = n;
+                    ui.preferences.status_selected = None;
+                    ui.save();
+                    cx.notify();
+                }))
             }));
         col()
             .gap(px(8.))
             .child(
-                lines
+                row()
+                    .gap(px(6.))
+                    .child(lines)
                     .child(col().flex_1())
                     .child(text("Powerline", 12., p.sub))
                     .child(self.preference_switch(
@@ -528,7 +525,7 @@ mod tests {
         };
         let output = cfg
             .render(&json!({"model":{"display_name":"Opus\n\x1b"},"cost":{"total_cost_usd":1.2}}));
-        assert_eq!(output, "\x1b[36mOpus\x1b[0m\n\x1b[92m$1.20\x1b[0m");
+        assert_eq!(output, "\x1b[36mOpus\x1b[0m\n\x1b[92m$1.200\x1b[0m");
         assert!(
             !ClaudeStatus {
                 lines: [vec![0, 0], vec![], vec![]],

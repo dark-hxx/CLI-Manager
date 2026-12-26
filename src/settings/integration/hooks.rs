@@ -691,7 +691,7 @@ impl Workspace {
                 .when(n.flash, |el| {
                     el.child(
                         setting(self.t("提醒方式", "Flash mode"), "", p).child(
-                            row().rounded_lg().bg(rgb(p.bg)).p(px(3.)).children(
+                            p.segmented().children(
                                 [
                                     finite,
                                     self.t("持续到窗口聚焦", "Until focused"),
@@ -700,11 +700,7 @@ impl Workspace {
                                 .enumerate()
                                 .map(|(i, label)| {
                                     let selected = n.until_focus == (i == 1);
-                                    p.button(("flash-mode", i), label)
-                                        .h(px(27.))
-                                        .border_0()
-                                        .bg(rgb(if selected { p.active } else { p.bg }))
-                                        .text_color(rgb(if selected { p.accent } else { p.muted }))
+                                    p.segment(("flash-mode", i), label, selected)
                                         .on_click(cx.listener(move |ui, _, _, cx| {
                                             if !selected && ui.provider_writable(cx) {
                                                 ui.prefs.appearance.notifications.until_focus =

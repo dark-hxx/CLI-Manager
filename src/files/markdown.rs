@@ -112,46 +112,32 @@ fn resolve_link(current: &Path, href: &str) -> Option<Target> {
 impl Workspace {
     pub(super) fn markdown_modes(&self, p: Theme, cx: &Context<Self>) -> Div {
         let preview = self.files.preview.is_some();
-        row()
-            .flex_none()
-            .rounded_md()
-            .bg(rgb(p.rail))
-            .p(px(2.))
-            .children([false, true].map(|on| {
-                let label = if on {
-                    self.t("预览", "Preview")
-                } else {
-                    self.t("源码", "Source")
-                };
-                row()
-                    .id(("markdown-mode", on as usize))
-                    .px(px(6.))
-                    .h(px(22.))
-                    .cursor_pointer()
-                    .rounded_md()
-                    .when(on == preview, |el| el.bg(rgb(p.bg)))
-                    .when(on != preview, |el| el.hover(move |s| s.bg(rgb(p.hover))))
-                    .child(text(
-                        label,
-                        11.,
-                        if on == preview { p.accent } else { p.sub },
-                    ))
-                    .on_click(cx.listener(move |ui, _, window, cx| {
-                        window.focus(&ui.focus, cx);
-                        ui.reset_input();
-                        ui.files.typing = true;
-                        if on != ui.files.preview.is_some() {
-                            ui.apply_destination(
-                                Some(Destination {
-                                    preview: on,
-                                    ..Default::default()
-                                }),
-                                cx,
-                            );
-                        }
-                        cx.notify();
-                    }))
-            }))
+        p.segmented().children([false, true].map(|on| {
+            let label = if on {
+                self.t("预览", "Preview")
+            } else {
+                self.t("源码", "Source")
+            };
+            p.segment(("markdown-mode", on as usize), label, on == preview)
+                .h(px(22.))
+                .px(px(8.))
+                .text_size(gpui::rems(11. / 16.))
+                .on_click(cx.listener(move |ui, _, window, cx| {
+                    window.focus(&ui.focus, cx);
+                    ui.reset_input();
+                    ui.files.typing = true;
+                    if on != ui.files.preview.is_some() {
+                        ui.apply_destination(
+                            Some(Destination {
+                                preview: on,
+                                ..Default::default()
+                            }),
+                            cx,
+                        );
+                    }
+                    cx.notify();
+                }))
+        }))
     }
 
     pub(super) fn markdown_panel(

@@ -262,35 +262,28 @@ impl Workspace {
         let panel = col().flex_1().min_h_0().overflow_hidden().child(
             p.panel_header()
                 .px(px(5.))
-                .gap(px(2.))
-                .children(
-                    [self.t("变更", "Changes"), self.t("历史", "History")]
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, label)| {
-                            let active = self.git.log_open() == (i == 1);
-                            row()
-                                .id(("git-mode", i))
-                                .h(px(26.))
-                                .flex_1()
-                                .min_w_0()
-                                .justify_center()
-                                .rounded_md()
-                                .cursor_pointer()
-                                .when(active, |r| r.bg(rgba((amber << 8) | 0x22)))
-                                .when(!active, |el| el.hover(move |s| s.bg(rgb(p.hover))))
-                                .child(
-                                    text(label, 12., if active { amber } else { p.sub }).truncate(),
-                                )
-                                .on_click(cx.listener(move |ui, _, _, cx| {
-                                    if i == 1 {
-                                        ui.load_log(None, cx);
-                                    } else {
-                                        ui.git.blur();
-                                        cx.notify();
-                                    }
-                                }))
-                        }),
+                .child(
+                    p.segmented().flex_1().min_w_0().children(
+                        [self.t("变更", "Changes"), self.t("历史", "History")]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, label)| {
+                                let active = self.git.log_open() == (i == 1);
+                                p.segment(("git-mode", i), label, active)
+                                    .h(px(24.))
+                                    .px(px(4.))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .on_click(cx.listener(move |ui, _, _, cx| {
+                                        if i == 1 {
+                                            ui.load_log(None, cx);
+                                        } else {
+                                            ui.git.blur();
+                                            cx.notify();
+                                        }
+                                    }))
+                            }),
+                    ),
                 )
                 .child(actions),
         );
@@ -338,50 +331,47 @@ impl Workspace {
             )
             .child(
                 row()
-                    .h(px(34.))
-                    .px(px(5.))
-                    .gap(px(2.))
+                    .h(px(36.))
+                    .px(px(8.))
                     .flex_none()
                     .border_b_1()
                     .border_color(rgb(p.line))
-                    .children(
-                        [
-                            (self.t("全部", "All"), p.text),
-                            (self.t("修改", "Mod"), p.blue),
-                            (self.t("新增", "New"), p.green),
-                            (self.t("删除", "Del"), p.red),
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, (label, hue))| {
-                            let active = list.filter == i;
-                            row()
-                                .id(("git-filter", i))
-                                .flex_1()
-                                .min_w_0()
-                                .h(px(26.))
-                                .rounded_md()
-                                .cursor_pointer()
-                                .justify_center()
-                                .gap(px(3.))
-                                .when(active, |r| r.bg(rgba((hue << 8) | 0x1a)))
-                                .when(!active, |el| el.hover(move |r| r.bg(rgb(p.panel))))
-                                .when(width >= 344., |el| {
-                                    el.child(icon([GRID, PEN, ADD, TRASH][i], 12., hue))
-                                })
-                                .child(text(label, 11., hue).min_w_0().truncate())
-                                .child(
-                                    text(list.totals[i].to_string(), 11., p.text)
-                                        .flex_none()
-                                        .font_weight(FontWeight::SEMIBOLD),
-                                )
-                                .on_click(cx.listener(move |ui, _, _, cx| {
-                                    ui.git.changes.filter = i;
-                                    ui.git.changes.tree.folded.clear();
-                                    ui.git.regroup(true);
-                                    cx.notify();
-                                }))
-                        }),
+                    .child(
+                        p.segmented().flex_1().min_w_0().children(
+                            [
+                                (self.t("全部", "All"), p.text),
+                                (self.t("修改", "Mod"), p.blue),
+                                (self.t("新增", "New"), p.green),
+                                (self.t("删除", "Del"), p.red),
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, (label, hue))| {
+                                let active = list.filter == i;
+                                p.segment(("git-filter", i), "", active)
+                                    .aria_label(label)
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h(px(24.))
+                                    .px(px(2.))
+                                    .gap(px(3.))
+                                    .when(width >= 344., |el| {
+                                        el.child(icon([GRID, PEN, ADD, TRASH][i], 12., hue))
+                                    })
+                                    .child(text(label, 11., hue).min_w_0().truncate())
+                                    .child(
+                                        text(list.totals[i].to_string(), 11., p.text)
+                                            .flex_none()
+                                            .font_weight(FontWeight::SEMIBOLD),
+                                    )
+                                    .on_click(cx.listener(move |ui, _, _, cx| {
+                                        ui.git.changes.filter = i;
+                                        ui.git.changes.tree.folded.clear();
+                                        ui.git.regroup(true);
+                                        cx.notify();
+                                    }))
+                            }),
+                        ),
                     ),
             )
             .when(data.clipped, |el| {

@@ -10,6 +10,7 @@ use crate::{
     model::{Language, Tool},
     provider::model_name,
 };
+use memchr::memmem::Finder;
 use serde::Deserialize;
 use serde_json::Value;
 use std::{
@@ -300,6 +301,8 @@ fn extract_codex(
     let mut last = [0u64; 3];
     let mut high = 0u64;
     let mut timer = CodexTimer::default();
+    let context = Finder::new(b"turn_context");
+    let counts = Finder::new(b"token_count");
     let mut partial = entry.partial;
     let mut measured = false;
     let mut total_tokens = 0u64;
@@ -339,9 +342,7 @@ fn extract_codex(
             continue;
         }
         timer.observe(line);
-        if !line.windows(12).any(|w| w == b"turn_context")
-            && !line.windows(11).any(|w| w == b"token_count")
-        {
+        if context.find(line).is_none() && counts.find(line).is_none() {
             continue;
         }
         let Ok(record) = serde_json::from_slice::<NativeLine>(line) else {
@@ -449,6 +450,8 @@ fn extract_claude(
     let mut partial = entry.partial;
     let mut line_idx = 0usize;
     let mut timer = ClaudeTimer::default();
+    let assistant = Finder::new(b"assistant");
+    let usage = Finder::new(b"usage");
     let native_id = entry.native_id.clone().unwrap_or_default();
 
     loop {
@@ -484,7 +487,7 @@ fn extract_claude(
             continue;
         }
         timer.observe(line);
-        if !line.windows(9).any(|w| w == b"assistant") || !line.windows(5).any(|w| w == b"usage") {
+        if usage.find(line).is_none() || assistant.find(line).is_none() {
             continue;
         }
         let Ok(record) = serde_json::from_slice::<NativeLine>(line) else {
@@ -661,6 +664,7 @@ fn extract_antigravity(
     let Ok(file) = entry.file.open() else {
         return (true, false, 0);
     };
+    let response = Finder::new(b"PLANNER_RESPONSE");
     let mut reader = BufReader::with_capacity(64 * 1024, file);
     let mut buf = Vec::new();
     let mut steps = HashMap::<i64, (i64, String, [u64; 4], bool)>::new();
@@ -689,7 +693,7 @@ fn extract_antigravity(
             }
             continue;
         }
-        if !buf.windows(16).any(|w| w == b"PLANNER_RESPONSE") {
+        if response.find(&buf).is_none() {
             continue;
         }
         let Ok(row) =
@@ -776,6 +780,7 @@ fn extract_grok(
     let Ok(file) = entry.file.open() else {
         return (true, false, 0);
     };
+    let usage = Finder::new(b"usage");
     let mut reader = BufReader::with_capacity(64 * 1024, file);
     let mut buf = Vec::new();
     let mut partial = entry.partial;
@@ -805,7 +810,7 @@ fn extract_grok(
             }
             continue;
         }
-        if !buf.windows(5).any(|w| w == b"usage") {
+        if usage.find(&buf).is_none() {
             continue;
         }
         let Ok(row) =
@@ -1086,6 +1091,52 @@ pub(super) fn scan_dataset(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    #[ignore = "合成大日志扫描计时"]
+    fn benchmark_usage_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let codex_path = dir.path().join("codex.jsonl");
+        let body = "x".repeat(8192);
+        let line = format!(
+            r#"{{"timestamp":"2026-12-20T08:00:00Z","type":"response_item","payload":{{"type":"function_call_output","output":"{body}"}}}}"#
+        );
+        let mut log = format!("{line}\n").repeat(4096);
+        log.push_str(r#"{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1000,"output_tokens":100}}}}"#);
+        std::fs::write(&codex_path, log).unwrap();
+        let metadata = std::fs::metadata(&codex_path).unwrap();
+        let entry = Entry {
+            adapter: None,
+            id: 1,
+            tool: Tool::Codex,
+            title: "Codex Test".into(),
+            when: String::new(),
+            cwd: Some(dir.path().to_path_buf()),
+            native_id: Some("cid-1".into()),
+            parent_id: None,
+            root_id: None,
+            agent_count: 0,
+            message_count: 2,
+            partial: false,
+            spans: std::sync::Arc::from([]),
+            native_source: true,
+            root: dir.path().to_path_buf(),
+            file: reader::Candidate {
+                path: codex_path.clone(),
+                file_id: None,
+                modified: metadata.modified().unwrap(),
+                size: metadata.len(),
+            },
+        };
+
+        for _ in 0..3 {
+            let start = std::time::Instant::now();
+            let data = scan_dataset(std::slice::from_ref(&entry), &[], || true);
+            eprintln!("scan {:?} bytes in {:?}", metadata.len(), start.elapsed());
+            assert_eq!(data.events.len(), 1);
+            assert_eq!(data.events[0].total_tokens(), 1100);
+        }
+    }
 
     #[test]
     fn codex_high_watermark_and_claude_dedup() {

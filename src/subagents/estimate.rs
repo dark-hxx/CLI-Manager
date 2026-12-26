@@ -361,10 +361,7 @@ mod tests {
         let pricing: Pricing = serde_json::from_value(json!({
             "demo":{"usd_e8":[100000000,200000000,100000000,0]}
         }))?;
-        assert_eq!(
-            pricing.usage_cost(&history.rows),
-            (Some("0.000108".into()), 0)
-        );
+        assert_eq!(pricing.usage_cost(&history.rows), (Some(10_800_000_000), 0));
         assert!(sample(&source, None, || false).is_err());
         writeln!(
             file,

@@ -1,5 +1,5 @@
 use super::Document;
-use crate::{style::*, workspace::Workspace};
+use crate::{pricing::Pricing, style::*, workspace::Workspace};
 use gpui::{Div, FontWeight, div, prelude::*, px, relative, rgb};
 
 fn panel(label: &'static str, p: Theme) -> Div {
@@ -147,7 +147,7 @@ impl Workspace {
             let (price, missing) = self.prefs.pricing.usage_cost(&report.rows);
             composition = composition.child(bar).child(metric(
                 self.t("本机估算", "Estimated cost"),
-                price.map_or("—".into(), |s| format!("USD {s}")),
+                price.map_or_else(|| "—".into(), Pricing::format_usd_e14),
                 p,
             ));
             if missing > 0 || report.partial {

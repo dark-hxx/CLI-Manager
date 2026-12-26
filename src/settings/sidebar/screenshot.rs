@@ -1,22 +1,18 @@
 //! 只在统计标题栏的复制事件里读取本窗口。预绘制阶段仅记录本帧布局。
 use super::*;
-use crate::workspace::Page;
+use crate::{platform::file_clipboard, workspace::Page};
 use gpui::{Bounds, Pixels, Point, Size};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{cell::Cell, rc::Rc};
 use windows::{
     Win32::{
-        Foundation::{HANDLE, HWND, RECT},
+        Foundation::{HWND, RECT},
         Graphics::Gdi::{
             BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CLR_INVALID, CreateCompatibleDC,
             CreateDIBSection, DIB_RGB_COLORS, DeleteDC, GdiFlush, GetPixel, HBITMAP, HDC,
             SelectObject,
         },
-        System::{
-            DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
-            Ole::CF_BITMAP,
-            Threading::GetCurrentThreadId,
-        },
+        System::Threading::GetCurrentThreadId,
         UI::WindowsAndMessaging::{
             GetClientRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
             PW_RENDERFULLCONTENT,
@@ -147,21 +143,12 @@ fn copy(window: &Window, frame: Option<Frame>, indicator: u32) -> Result<(), Fai
         .ok_or(Failure::Window)?;
     let (hwnd, client) = current_client(window).ok_or(Failure::Window)?;
     let region = frame.region(client).ok_or(Failure::Window)?;
-    let bitmap = capture(hwnd, client, region, indicator).ok_or(Failure::Capture)?;
+    let image = capture(hwnd, client, region, indicator).ok_or(Failure::Capture)?;
     if current_client(window) != Some((hwnd, client)) {
         return Err(Failure::Window);
     }
-    // 取图和校验都成功后才打开剪贴板。SetClipboardData 成功后位图归系统所有。
-    unsafe {
-        OpenClipboard(Some(hwnd)).map_err(|_| Failure::Clipboard)?;
-        let result = EmptyClipboard()
-            .and_then(|_| SetClipboardData(CF_BITMAP.0 as u32, Some(HANDLE(bitmap.0))));
-        if result.is_ok() {
-            std::mem::forget(bitmap);
-        }
-        let closed = CloseClipboard();
-        result.and(closed).map_err(|_| Failure::Clipboard)
-    }
+    // 取图和校验都成功后才打开剪贴板。
+    file_clipboard::publish_image(hwnd.0, &image).map_err(|_| Failure::Clipboard)
 }
 
 #[derive(Debug, PartialEq)]
@@ -249,11 +236,48 @@ fn dib(width: i32, height: i32) -> Option<(Owned<HBITMAP>, *mut u32)> {
     (!bits.is_null()).then_some((bitmap, bits.cast()))
 }
 
-fn capture(hwnd: HWND, client: RECT, region: Region, indicator: u32) -> Option<Owned<HBITMAP>> {
+// 从自顶向下的整窗像素裁出 region，打包为 CF_DIB。行序用自底向上，部分程序不认负高度。
+fn pack(source: &[u32], width: i32, region: &Region) -> Option<Vec<u8>> {
+    let area = pixels(region.width, region.height)?;
+    let (left, top) = (
+        usize::try_from(region.left).ok()?,
+        usize::try_from(region.top).ok()?,
+    );
+    let (stride, columns) = (usize::try_from(width).ok()?, region.width as usize);
+    if left + columns > stride {
+        return None;
+    }
+    let mut dib = Vec::with_capacity(size_of::<BITMAPINFOHEADER>() + area * 4);
+    for field in [
+        size_of::<BITMAPINFOHEADER>() as u32,
+        region.width as u32,
+        region.height as u32,
+        1 | 32 << 16, // biPlanes 与 biBitCount 各占 16 位。
+        BI_RGB.0,
+        area as u32 * 4,
+        0,
+        0,
+        0,
+        0,
+    ] {
+        dib.extend(field.to_le_bytes());
+    }
+    for row in (top..top + region.height as usize).rev() {
+        let start = row * stride + left;
+        for pixel in source.get(start..start + columns)? {
+            // BI_RGB 的高字节未定义，仍有程序把它当透明度，统一写成不透明。
+            dib.extend((pixel | 0xff00_0000).to_le_bytes());
+        }
+    }
+    Some(dib)
+}
+
+fn capture(hwnd: HWND, client: RECT, region: Region, indicator: u32) -> Option<Vec<u8>> {
     // 部分 Windows 合成器忽略内存 DC 的原点偏移。只从本窗口客户区取图，
     // 核对标题栏标记后将可见面板单独复制，剪贴板不持有整窗位图。
     let width = client.right;
     let height = client.bottom;
+    let area = pixels(width, height)?;
     if region.left < 0
         || region.top < 0
         || region.left.checked_add(region.width)? > width
@@ -282,17 +306,8 @@ fn capture(hwnd: HWND, client: RECT, region: Region, indicator: u32) -> Option<O
         if !(ok && restored && released) {
             return None;
         }
-        let (bitmap, bits) = dib(region.width, region.height)?;
-        // 两个 DIB 均为自顶向下的 32 位行。region 已按客户区取交集。
-        for row in 0..region.height {
-            let start = ((row + region.top) * width + region.left) as usize;
-            std::ptr::copy_nonoverlapping(
-                source.add(start),
-                bits.add((row * region.width) as usize),
-                region.width as usize,
-            );
-        }
-        Some(bitmap)
+        // window 存活期间 source 指向 area 个像素，GdiFlush 后不再有 GDI 写入。
+        pack(std::slice::from_raw_parts(source, area), width, &region)
     }
 }
 
@@ -366,6 +381,37 @@ mod tests {
         assert_eq!(pixels(0, 100), None);
         assert_eq!(pixels(8000, 6000), None);
         assert_eq!(pixels(i32::MAX, 32), None);
+    }
+
+    #[test]
+    fn clipboard_image_is_a_self_contained_upright_opaque_crop() {
+        // 4×3 的整窗，裁出右下 2×2。高字节混入透明度，结果须保持不透明。
+        let source = (0..12)
+            .map(|i| ((i % 2) << 31) | (0x102030 + i))
+            .collect::<Vec<u32>>();
+        let region = |left, top| Region {
+            left,
+            top,
+            width: 2,
+            height: 2,
+            marker_x: 0,
+            marker_y: 0,
+            outside_x: 0,
+        };
+        let dib = pack(&source, 4, &region(2, 1)).unwrap();
+        assert_eq!(dib.len(), 40 + 2 * 2 * 4);
+        assert!(dib[40..].chunks(4).all(|pixel| pixel[3] == 0xff));
+        let decoder =
+            image::codecs::bmp::BmpDecoder::new_without_file_header(std::io::Cursor::new(dib))
+                .unwrap();
+        let picture = image::DynamicImage::from_decoder(decoder)
+            .unwrap()
+            .into_rgb8();
+        assert_eq!(picture.dimensions(), (2, 2));
+        let colors = picture.pixels().map(|p| p.0).collect::<Vec<_>>();
+        assert_eq!(colors, [6, 7, 10, 11].map(|i| [0x10, 0x20, 0x30 + i as u8]));
+        assert!(pack(&source, 4, &region(3, 1)).is_none());
+        assert!(pack(&source, 4, &region(2, 2)).is_none());
     }
 
     #[test]

@@ -264,10 +264,14 @@ fn text_label(value: &str) -> Label {
     Label::Text(Arc::from(value))
 }
 
-// 从 `mcp__server__tool` 提取服务器名；内置工具返回 None。
-fn mcp_server(tool_name: &str) -> Option<&str> {
+// 从 `mcp__server__tool` 拆出服务器名与工具名，只有服务器时工具名为空；内置工具返回 None。
+pub(super) fn mcp_parts(tool_name: &str) -> Option<(&str, &str)> {
     let rest = tool_name.strip_prefix("mcp__")?;
-    Some(rest.split_once("__").map_or(rest, |(server, _)| server))
+    Some(rest.split_once("__").unwrap_or((rest, "")))
+}
+
+fn mcp_server(tool_name: &str) -> Option<&str> {
+    mcp_parts(tool_name).map(|(server, _)| server)
 }
 
 // 估算一项工具定义，MCP 工具按服务器归并。

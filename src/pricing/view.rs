@@ -471,9 +471,7 @@ impl Workspace {
             )
             .child(
                 text(
-                    estimate
-                        .map(|v| format!("$ {v}"))
-                        .unwrap_or_else(|| "—".into()),
+                    estimate.map_or_else(|| "—".into(), Pricing::format_usd_e14),
                     15.,
                     p.accent,
                 )

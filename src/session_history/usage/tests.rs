@@ -188,6 +188,54 @@ fn linked_rollout_streams_past_old_limits_and_rejects_mixed_sessions() -> anyhow
 }
 
 #[test]
+fn linked_rollout_counts_nested_tools_once_across_appended_samples() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("log.jsonl");
+    let line = |kind: &str, payload: serde_json::Value| {
+        // 与 rollout 的字段顺序一致，跳过规则按行首匹配。
+        format!("{{\"timestamp\":\"{TODAY}\",\"type\":\"{kind}\",\"payload\":{payload}}}\n")
+    };
+    let item = |id: &str, output: &str| {
+        // `type` 在前，不经 json! 重排。
+        let item = json!({"type":"McpToolCall","id":id,"server":"dbx","tool":"dbx_query",
+            "result":output});
+        format!(
+            "{{\"timestamp\":\"{TODAY}\",\"type\":\"event_msg\",\
+             \"payload\":{{\"type\":\"item_completed\",\"item\":{item}}}}}\n"
+        )
+    };
+    let direct = json!({"type":"function_call","name":"impact","namespace":"mcp__gitnexus",
+        "call_id":"c1","arguments":"{}"});
+    fs::write(
+        &path,
+        line("response_item", direct) + &item("exec-1", "") + &event(TODAY, 100, 5, 3) + "\n",
+    )?;
+    let mut file = fs::File::open(&path)?;
+    let first = linked_sample(Tool::Codex, "parent", &mut file, None, &|| true)?.unwrap();
+    assert_eq!(first.report().activity, [0, 0, 2]);
+
+    // 第一次采样之后才写入完成事件，另有一条超过单行上限的工具结果。
+    let end = json!({"type":"mcp_tool_call_end","call_id":"c1",
+        "invocation":{"server":"gitnexus","tool":"impact"}});
+    let mut writer = fs::OpenOptions::new().append(true).open(&path)?;
+    write!(
+        writer,
+        "{}{}{}",
+        line("event_msg", end),
+        item("exec-2", ""),
+        item("exec-3", &"x".repeat(2 * 1024 * 1024))
+    )?;
+    let next = linked_sample(Tool::Codex, "parent", &mut file, Some(&first), &|| true)?.unwrap();
+    let report = next.report();
+    assert_eq!(report.activity, [0, 0, 3]);
+    assert_eq!(report.tools.mcp["gitnexus"]["impact"], 1);
+    assert_eq!(report.tools.mcp["dbx"]["dbx_query"], 2);
+    assert_eq!(report.totals(), [95, 3, 5, 0]);
+    assert!(!report.partial);
+    Ok(())
+}
+
+#[test]
 #[ignore = "local read-only verification on an explicitly selected Codex sessions directory"]
 fn local_daily_rollout_probe() -> anyhow::Result<()> {
     let mut sources = reader::Sources::default();

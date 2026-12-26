@@ -1,3 +1,4 @@
+mod groups;
 use super::{Draft, Editor, Line, Tool, Workspace, provider::code::Slot};
 use crate::{connections::Mode, style::*};
 use gpui::{
@@ -267,23 +268,12 @@ impl Workspace {
             _ => DIALOG_WIDTH - 2. * FORM_INSET - 2.,
         };
         let menu_width = if kind == Picker::Args { 390. } else { width };
-        let option_label = |it: &Choice, active: bool, in_menu: bool| {
+        let option_label = |it: &Choice, active: bool| {
             let mut label = row().flex_1().min_w_0().gap(px(10.));
             match it.value {
                 Value::Cli(Some(t)) | Value::Shell(Some(t)) => label = label.child(tool_icon(t, p)),
                 Value::Shell(None) => label = label.child(tool_icon(self.prefs.shell, p)),
                 Value::Parent(id) => {
-                    if in_menu && it.depth > 0 {
-                        label = label.pl(px(22. * (it.depth.min(12) - 1) as f32)).child(
-                            div()
-                                .size(px(12.))
-                                .flex_none()
-                                .border_l_1()
-                                .border_b_1()
-                                .border_color(rgb(p.muted))
-                                .rounded_bl_sm(),
-                        );
-                    }
                     let folder = id.and_then(|id| self.prefs.folder(id));
                     label = label.child(crate::tree::node_icon(
                         true,
@@ -338,7 +328,7 @@ impl Workspace {
             .cursor_pointer()
             .hover(move |s| s.bg(rgb(p.hover)).border_color(rgb(p.accent)))
             .when_some(selected.filter(|_| kind != Picker::Args), |el, it| {
-                el.child(option_label(it, false, false))
+                el.child(option_label(it, false))
             })
             .when(kind == Picker::Args, |el| {
                 el.child(text(self.t("最近", "Recent"), 13., p.sub).flex_1())
@@ -361,10 +351,13 @@ impl Workspace {
             .h(px(36.))
             .child(trigger)
             .when(open, |el| {
+                let groups = (kind == Picker::Parent)
+                    .then(|| groups::branches(options.iter().map(|it| it.depth)));
                 let menu = p
                     .floating_menu(("options", kind as usize))
                     .w(px(menu_width))
-                    .max_h(px(266.))
+                    .max_h(px(if groups.is_some() { 224. } else { 266. }))
+                    .when(groups.is_some(), |menu| menu.gap(px(2.)))
                     .overflow_y_scroll()
                     .track_scroll(&e.menu_scroll)
                     .on_mouse_down_out(cx.listener(move |ui, _, _, cx| {
@@ -378,19 +371,24 @@ impl Workspace {
                     .children(options.iter().enumerate().map(|(index, it)| {
                         let checked = e.selected(&it.value);
                         let value = it.value.clone();
+                        let label = if let Some(branches) = &groups {
+                            groups::label(&self.prefs, it, &branches[index], checked, p)
+                        } else {
+                            option_label(it, checked)
+                        };
                         row()
                             .id(("option", index))
                             .w_full()
                             .flex_none()
-                            .h(px(32.))
+                            .h(px(if groups.is_some() { 28. } else { 32. }))
                             .rounded_md()
-                            .px(px(10.))
+                            .px(px(if groups.is_some() { 8. } else { 10. }))
                             .gap(px(8.))
                             .cursor_pointer()
                             .when(checked, |option| option.bg(rgb(p.hover)))
                             .when(index == e.highlight, |r| r.bg(rgb(p.active)))
                             .hover(move |r| r.bg(rgb(p.active)))
-                            .child(option_label(it, checked, true))
+                            .child(label)
                             .when(checked, |r| r.child(icon(CHECK, 14., p.accent)))
                             .on_click(cx.listener(move |ui, _, _, cx| {
                                 if let Some(e) = &mut ui.editor

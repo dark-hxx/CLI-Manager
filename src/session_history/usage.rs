@@ -12,6 +12,7 @@ mod cache;
 #[path = "usage/tests.rs"]
 mod integration;
 mod stream;
+mod tools;
 pub(crate) use cache::{LinkedSample, linked_sample};
 
 const MAX_MODELS: usize = 512;
@@ -26,7 +27,7 @@ pub(crate) struct ProjectTotals {
 #[derive(Default, Clone)]
 pub(crate) struct Report {
     pub activity: [u64; 3],
-    pub tools: BTreeMap<String, u64>,
+    pub tools: tools::ToolCalls,
     pub projects: HashMap<std::path::PathBuf, ProjectTotals>,
     pub changes: Vec<String>,
     pub trend: Vec<u64>,
@@ -70,7 +71,6 @@ struct Message {
 struct Event {
     #[serde(rename = "type")]
     kind: Option<String>,
-    name: Option<String>,
     model: Option<String>,
     effort: Option<serde_json::Value>,
     info: Option<Info>,
@@ -113,17 +113,6 @@ impl Report {
         }
     }
 
-    fn tool_call(&mut self, name: &str) {
-        self.activity[2] += 1;
-        if !name.is_empty()
-            && name.len() <= 96
-            && !name.contains(char::is_control)
-            && (self.tools.len() < 128 || self.tools.contains_key(name))
-        {
-            *self.tools.entry(name.into()).or_default() += 1;
-        }
-    }
-
     fn activity(&mut self, tool: Tool, record: &Line, line: &[u8], seen: &mut HashSet<String>) {
         let event = record.payload.as_ref();
         match (
@@ -133,12 +122,23 @@ impl Report {
         ) {
             (Tool::Codex, "event_msg", Some("user_message")) => self.activity[0] += 1,
             (Tool::Codex, "event_msg", Some("agent_message")) => self.activity[1] += 1,
-            (Tool::Codex, "response_item", Some("function_call" | "custom_tool_call")) => {
-                self.tool_call(
-                    event
-                        .and_then(|entry| entry.name.as_deref())
-                        .unwrap_or_default(),
-                );
+            (
+                Tool::Codex,
+                "response_item" | "event_msg",
+                Some(
+                    "function_call"
+                    | "custom_tool_call"
+                    | "web_search_call"
+                    | "item_completed"
+                    | "mcp_tool_call_begin"
+                    | "mcp_tool_call_end",
+                ),
+            ) => {
+                if let Ok(value) = serde_json::from_slice::<serde_json::Value>(line)
+                    && self.tools.codex(&value["payload"], seen)
+                {
+                    self.activity[2] += 1;
+                }
             }
             (Tool::Claude, "user" | "assistant", _) => {
                 let Ok(value) = serde_json::from_slice::<serde_json::Value>(line) else {
@@ -150,6 +150,11 @@ impl Report {
                     if content.is_string() || blocks.iter().any(|block| block["type"] == "text") {
                         self.activity[0] += 1;
                     }
+                    content
+                        .as_str()
+                        .into_iter()
+                        .chain(blocks.iter().filter_map(|block| block["text"].as_str()))
+                        .for_each(|text| self.tools.command(text));
                     return;
                 }
                 if record
@@ -165,7 +170,8 @@ impl Report {
                         .as_str()
                         .is_none_or(|id| seen.insert(format!("call:{id}")))
                     {
-                        self.tool_call(block["name"].as_str().unwrap_or_default());
+                        self.activity[2] += 1;
+                        self.tools.claude(block);
                     }
                 }
             }
@@ -682,7 +688,7 @@ mod tests {
         let rates: Pricing = serde_json::from_value(json!({
             "demo-model":{"usd_e8":[300000000,700000000,10000000,200000000]}
         }))?;
-        assert_eq!(rates.usage_cost(&report.rows), (Some("0.022".into()), 1));
+        assert_eq!(rates.usage_cost(&report.rows), (Some(2_200_000_000_000), 1));
         Ok(())
     }
 
@@ -697,7 +703,7 @@ mod tests {
         );
         let report = linked_usage(Tool::Codex, "parent", input.as_bytes(), &|| true).unwrap();
         assert_eq!(report.activity, [1, 1, 1]);
-        assert_eq!(report.tools["read"], 1);
+        assert_eq!(report.tools.builtin["read"], 1);
         assert!(report.rows.is_empty());
     }
 

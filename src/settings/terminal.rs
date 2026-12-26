@@ -554,41 +554,28 @@ impl Workspace {
             (Some(false), self.t("深色", "Dark")),
             (None, self.t("跟随应用", "Follow app")),
         ];
-        let controls =
-            row()
-                .flex_none()
-                .gap(px(10.))
-                .justify_between()
-                .child(
-                    row()
-                        .rounded_lg()
-                        .p(px(3.))
-                        .gap(px(2.))
-                        .bg(rgb(p.bg))
-                        .children(modes.into_iter().enumerate().map(|(i, (mode, label))| {
-                            let current = if follow {
-                                mode.is_none()
-                            } else {
-                                mode == Some(light)
-                            };
-                            p.button(("term-tone", i), label)
-                                .px(px(9.))
-                                .h(px(28.))
-                                .text_size(px(12.))
-                                .bg(rgb(if current { p.active } else { p.bg }))
-                                .text_color(rgb(if current { p.accent } else { p.sub }))
-                                .border_color(rgb(if current { p.primary } else { p.bg }))
-                                .on_click(cx.listener(move |ui, _, _, cx| {
-                                    if !current {
-                                        let name = mode.map(|light| {
-                                            if light { "Code Daylight" } else { "One Dark" }
-                                        });
-                                        ui.select_theme(name, cx);
-                                    }
-                                }))
-                        })),
-                )
-                .child(self.theme_search(p, cx));
+        let controls = row()
+            .flex_none()
+            .gap(px(10.))
+            .justify_between()
+            .child(p.segmented().children(modes.into_iter().enumerate().map(
+                |(i, (mode, label))| {
+                    let current = if follow {
+                        mode.is_none()
+                    } else {
+                        mode == Some(light)
+                    };
+                    p.segment(("term-tone", i), label, current)
+                        .on_click(cx.listener(move |ui, _, _, cx| {
+                            if !current {
+                                let name = mode
+                                    .map(|light| if light { "Code Daylight" } else { "One Dark" });
+                                ui.select_theme(name, cx);
+                            }
+                        }))
+                },
+            )))
+            .child(self.theme_search(p, cx));
         let mut body = col().py(px(13.)).gap(px(13.)).child(controls);
         if !wide {
             body = body.child(self.terminal_preview(false, p, cx));
