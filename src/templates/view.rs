@@ -87,26 +87,10 @@ impl Workspace {
             (Filter::Project, self.t("项目", "Project")),
             (Filter::Session, self.t("会话", "Session")),
         ];
-        row()
-            .flex_none()
-            .h(px(32.))
-            .p(px(3.))
-            .gap(px(2.))
-            .bg(rgb(p.rail))
-            .border_1()
-            .border_color(rgb(p.line))
-            .rounded_lg()
+        p.segmented()
             .children(filters.into_iter().map(|(filter, label)| {
                 let selected = self.templates.filter == filter;
-                row()
-                    .id(("template-filter", filter as usize))
-                    .h_full()
-                    .px(px(9.))
-                    .rounded_md()
-                    .cursor_pointer()
-                    .when(selected, |el| el.bg(rgb(p.panel)).shadow_sm())
-                    .when(!selected, |el| el.hover(move |s| s.bg(rgb(p.hover))))
-                    .child(text(label, 12., if selected { p.accent } else { p.sub }))
+                p.segment(("template-filter", filter as usize), label, selected)
                     .on_click(cx.listener(move |ui, _, window, cx| {
                         window.focus(&ui.focus, cx);
                         ui.preedit.clear();

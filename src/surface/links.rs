@@ -1,9 +1,13 @@
 //! Match only the token under the pointer. Screen coordinates include scrollback;
 //! a hard newline never joins two independent pieces of terminal output.
 use super::*;
+use crate::wsl::Place;
 use alacritty_terminal::index::{Boundary, Column, Line, Point as CellPoint};
 use gpui::{CursorStyle, DispatchPhase, Entity, Hitbox};
+use std::path::{Path, PathBuf};
 use url::Url;
+
+mod path;
 
 const LIMIT: usize = 4096;
 
@@ -11,8 +15,14 @@ const LIMIT: usize = 4096;
 mod tests;
 
 #[derive(Debug, PartialEq, Eq)]
+pub(super) enum Target {
+    Web(Url),
+    File { path: PathBuf, line: Option<usize> },
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub(super) struct Link {
-    pub url: Url,
+    pub target: Target,
     start: CellPoint,
     end: CellPoint,
 }
@@ -50,11 +60,87 @@ fn trim_end(text: &str) -> &str {
     end
 }
 
-fn resolve(term: &Term<impl EventListener>, mut at: CellPoint) -> Option<Link> {
-    let grid = term.grid();
-    if grid[at].flags.contains(Flags::WIDE_CHAR_SPACER) && at.column.0 > 0 {
+fn resolve(
+    term: &Term<impl EventListener>,
+    mut at: CellPoint,
+    cwd: &Path,
+    wsl: Option<&Place>,
+) -> Option<Link> {
+    let cell = &term.grid()[at];
+    if cell.flags.contains(Flags::WIDE_CHAR_SPACER) && at.column.0 > 0 {
         at.column.0 -= 1;
     }
+    let cell = &term.grid()[at];
+    if cell.flags.contains(Flags::HIDDEN) {
+        return None;
+    }
+    let explicit = cell.hyperlink().is_some();
+    web(term, at).or_else(|| (!explicit).then(|| file(term, at, cwd, wsl)).flatten())
+}
+
+/// 路径可以含空格，因此按软换行还原整行，再从指针处判断边界。
+fn file(
+    term: &Term<impl EventListener>,
+    at: CellPoint,
+    cwd: &Path,
+    wsl: Option<&Place>,
+) -> Option<Link> {
+    let grid = term.grid();
+    let last = term.last_column();
+    let wraps = |line: Line| grid[line][last].flags.contains(Flags::WRAPLINE);
+    let rows = (LIMIT / term.columns()).max(1) as i32;
+    let mut first = at.line;
+    while first > term.topmost_line() && at.line - first < rows && wraps(first - 1) {
+        first -= 1;
+    }
+    let mut end = at.line;
+    while end < term.bottommost_line() && end - at.line < rows && wraps(end) {
+        end += 1;
+    }
+    let mut text = String::new();
+    let mut cells = Vec::new();
+    let mut pointer = None;
+    let mut line = first;
+    while line <= end {
+        for column in 0..term.columns() {
+            let p = CellPoint::new(line, Column(column));
+            let cell = &grid[p];
+            if cell
+                .flags
+                .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+            {
+                continue;
+            }
+            if p == at {
+                pointer = Some(text.len());
+            }
+            cells.push((text.len(), p));
+            if cell.flags.contains(Flags::HIDDEN) || cell.hyperlink().is_some() {
+                text.push('\0');
+                continue;
+            }
+            text.push(cell.c);
+            if let Some(extra) = cell.zerowidth() {
+                text.extend(extra);
+            }
+        }
+        line += 1;
+    }
+    let found = path::find(&text, pointer?, cwd, wsl)?;
+    let start = cells.iter().find(|(i, _)| *i == found.range.start)?.1;
+    let end = cells.iter().rfind(|(i, _)| *i < found.range.end)?.1;
+    Some(Link {
+        target: Target::File {
+            path: found.path,
+            line: found.line,
+        },
+        start,
+        end,
+    })
+}
+
+fn web(term: &Term<impl EventListener>, at: CellPoint) -> Option<Link> {
+    let grid = term.grid();
     let osc = grid[at].hyperlink();
     let belongs = |p| {
         let cell: &alacritty_terminal::term::cell::Cell = &grid[p];
@@ -111,11 +197,10 @@ fn resolve(term: &Term<impl EventListener>, mut at: CellPoint) -> Option<Link> {
     }
     // An explicit OSC 8 target takes precedence, even if the label looks like another URL.
     if let Some(link) = osc {
-        return Some(Link {
-            url: web_url(link.uri())?,
-            start,
-            end,
-        });
+        let target = web_url(link.uri()).map(Target::Web).or_else(|| {
+            path::from_uri(link.uri()).map(|(path, line)| Target::File { path, line })
+        })?;
+        return Some(Link { target, start, end });
     }
     let mut text = String::new();
     let mut cells = Vec::new();
@@ -142,15 +227,19 @@ fn resolve(term: &Term<impl EventListener>, mut at: CellPoint) -> Option<Link> {
     let url = web_url(raw)?;
     let start = cells.iter().find(|(i, _)| *i == from)?.1;
     let end = cells.iter().rfind(|(i, _)| *i < from + raw.len())?.1;
-    (start..=end)
-        .contains(&at)
-        .then_some(Link { url, start, end })
+    (start..=end).contains(&at).then_some(Link {
+        target: Target::Web(url),
+        start,
+        end,
+    })
 }
 
 pub(super) fn at(
     term: &Term<impl EventListener>,
     geo: &Geometry,
     pos: Point<Pixels>,
+    cwd: &Path,
+    wsl: Option<&Place>,
 ) -> Option<Link> {
     if !geo.bounds.contains(&pos) {
         return None;
@@ -166,13 +255,29 @@ pub(super) fn at(
             Line(row as i32 - term.grid().display_offset() as i32),
             Column(col),
         ),
+        cwd,
+        wsl,
     )
 }
 
 impl Workspace {
-    pub(super) fn web_link(&self, id: u64, pos: Point<Pixels>) -> Option<Link> {
+    pub(super) fn terminal_link(&self, id: u64, pos: Point<Pixels>) -> Option<Link> {
         let tab = self.tab(id)?;
-        at(&tab.session()?.term.lock(), tab.geometry.as_ref()?, pos)
+        let session = tab.session()?;
+        at(
+            &session.term.lock(),
+            tab.geometry.as_ref()?,
+            pos,
+            &session.cwd,
+            session.wsl.as_ref(),
+        )
+    }
+
+    pub(super) fn open_terminal_link(&mut self, id: u64, link: Link, cx: &mut Context<Self>) {
+        match link.target {
+            Target::Web(url) => cx.open_url(url.as_str()),
+            Target::File { path, line } => self.open_terminal_path(id, path, line, cx),
+        }
     }
 }
 
@@ -206,8 +311,10 @@ pub(super) fn highlight(
     term: &Term<impl EventListener>,
     geo: &Geometry,
     pos: Point<Pixels>,
+    cwd: &Path,
+    wsl: Option<&Place>,
 ) -> Highlight {
-    let Some(link) = at(term, geo, pos) else {
+    let Some(link) = at(term, geo, pos, cwd, wsl) else {
         return Highlight::default();
     };
     let offset = term.grid().display_offset() as i32;
@@ -302,7 +409,7 @@ pub(super) fn paint(
             if !inside || !lines.iter().any(|rect| rect.contains(&e.position)) {
                 window.refresh();
             }
-        } else if inside && view.read(cx).web_link(id, e.position).is_some() {
+        } else if inside && view.read(cx).terminal_link(id, e.position).is_some() {
             window.refresh();
         }
     });

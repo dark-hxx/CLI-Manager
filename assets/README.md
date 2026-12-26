@@ -1,9 +1,17 @@
 # CLI-Manager 桌面资源
 
+## Windows 终端运行时
+
+`conpty/{x64,x86,arm64}` 各含同一发行包中的 `conpty.dll` 和 `OpenConsole.exe`。来源为 [Microsoft.Windows.Console.ConPTY 1.24.260512001](https://www.nuget.org/packages/Microsoft.Windows.Console.ConPTY/1.24.260512001)（[MIT 许可](https://github.com/microsoft/terminal/blob/v1.24.11321.0/LICENSE)），与主分支 `f7dcaa76` 的 `src-tauri/resources/conpty` 一致。Windows 构建只嵌入目标架构的两个文件，许可由 [THIRD-PARTY.txt](THIRD-PARTY.txt) 随包分发。
+
+升级时从 [Windows Terminal 发布页](https://github.com/microsoft/terminal/releases/tag/v1.24.11321.0) 核对官方 nupkg（此版 SHA-256 为 `3c66a99d38b5c2ac4c7552b7632cbbef23a1911aca5e20370109eb555a15d077`），成对替换，检查微软签名，同步修改 [运行时目录版本](../src/platform/windows/conpty.rs) 和许可说明。运行 `cargo test --locked conpty` 并复测 Codex 回滚。
+
+## 图标
+
 资源基线为本仓库 `master` 的 `ef10c4a7`。保留原版 `NOTICE` 对 CLI-Manager 的归属说明：Copyright © 2026 dark-hxx，公开源码按 AGPL-3.0-or-later 提供，另有商业许可。第三方图标的[许可与来源](THIRD-PARTY.txt)随 Windows 许可清单分发。
 
 - `app.ico`、`app-32.png`、`app-128.png` 分别原样取自 `src-tauri/icons/icon.ico`、`src/assets/app-icon-32.png`、`src-tauri/icons/128x128.png`。Windows EXE 和 NSIS 用 ICO；标题栏与关于页分别用两种 PNG。
-- `catalog.rs`、`symbols.rs` 为静态生成的图标数据。按 `src/shared/ui/refinedSymbols.tsx`、`homeIcons.tsx`、`terminalActionIcons.tsx`、`projectTreeIcons.tsx`、`ListClockIcon.tsx`、`SettingsIcons.tsx` 及 `src/styles/components/refined-symbols.css` 导出 SVG 和明暗色。95 个 V7 符号保留原图的分层、透明度和偶奇填充。项目树目录按 GPUI 的可选强调色预计算渐变。包含 `CliCat.tsx` 的静态轮廓、`src/assets/shell` 和历史头像。
+- `catalog.rs`、`symbols.rs` 为静态生成的图标数据。按 `src/shared/ui/refinedSymbols.tsx`、`homeIcons.tsx`、`terminalActionIcons.tsx`、`projectTreeIcons.tsx`、`ListClockIcon.tsx`、`SettingsIcons.tsx` 及 `src/styles/components/refined-symbols.css` 导出 SVG 和明暗色。V7 符号保留原图的分层、透明度和偶奇填充；`v7/usage`、`v7/settings`、`v7/new` 为本仓库自绘，重新导出时不要覆盖。项目树目录按 GPUI 的可选强调色预计算渐变。包含 `CliCat.tsx` 的静态轮廓、`src/assets/shell` 和历史头像。
 - 经典及品牌图按 `master` 的 `package-lock.json` 使用 `lucide-react` 0.577.0、`@lobehub/icons` 5.10.1。按 `CliToolIcon.tsx`、`VendorIcon.tsx` 选择 Color / Mono 组件，使用 React `renderToStaticMarkup` 导出。单色 SVG 由 GPUI 遮罩着色，多色图走 `img`。项目标记还包括 `nodeAppearance.ts` 的三个品牌 SVG 与 Lucide Heart；工作树轮廓来自 `WorktreeIcon.tsx`。
 - `material.rs` 是从 `@baybreezy/file-extension-icon` 0.0.5 的 Material 文件名、后缀和目录映射生成的有序静态表。用 `getMaterialFileIcon` 和 `getMaterialFolderIcon` 的两种展开状态解码 SVG，保留原始 viewBox，缺失时由原始宽高补齐，统一为 48 像素画布。文件与 Git 共用，状态徽标另画。
 

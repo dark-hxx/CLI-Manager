@@ -285,7 +285,7 @@ impl Workspace {
             .min_h_0()
             .when(self.tabs_bottom(), |el| el.flex_col_reverse())
             .when(show_tabs, |el| el.child(self.tabs_bar(hidden, width, cx)));
-        if let Some(pane) = self.file_pane(p, cx) {
+        if let Some(pane) = self.file_pane(cx) {
             return desk.child(pane);
         }
         let Some(layout) = self.current() else {
@@ -445,8 +445,8 @@ impl Workspace {
             Confirm::LegacyImport(_) => (
                 self.t("升级 CLI-Manager 架构", "Upgrade CLI-Manager architecture"),
                 self.t(
-                    "检测到本机旧版 CLI-Manager 数据目录，可直接进入导入预览以迁移项目、目录、图标颜色、命令模板与界面外观。",
-                    "A local legacy CLI-Manager data folder was found. Open the import preview to migrate projects, folders, icons and colors, command templates and appearance.",
+                    "检测到旧版 CLI-Manager 数据。进入预览可核对项目、模板、用户设置、价格、代理及供应商密钥。",
+                    "Legacy CLI-Manager data found. Preview projects, templates, preferences, prices, proxies and provider keys.",
                 )
                 .to_owned(),
                 self.t("进入预览", "Open preview"),
@@ -584,15 +584,11 @@ impl Workspace {
             Confirm::NativeHooks(_) if updating_hooks => GEAR,
             _ => TRASH,
         };
+        let legacy = matches!(action, Confirm::LegacyImport(_));
+        let scroll_body = legacy || body.chars().count() > 240 || body.contains('\n');
         let badge_bg = mix(p.panel, color, if light { 10 } else { 18 });
         let badge_border = mix(p.panel, color, if light { 22 } else { 30 });
         let card_border = mix(p.panel, p.line, if light { 78 } else { 90 });
-        let divider = mix(p.panel, p.line, if light { 58 } else { 78 });
-        let footer_bg = if light {
-            mix(p.panel, p.rail, 55)
-        } else {
-            mix(p.panel, p.bg, 38)
-        };
         let header_title = match action {
             Confirm::ArchiveSessions { count, .. } if *count > 0 => format!(
                 "{} {count} {}",
@@ -607,28 +603,31 @@ impl Workspace {
             _ => self.t("取消", "Cancel"),
         };
         let header_icon = row()
-            .size(px(36.))
+            .size(px(32.))
             .flex_none()
             .justify_center()
-            .rounded(px(10.))
+            .rounded(px(9.))
             .bg(rgb(badge_bg))
             .border_1()
             .border_color(rgb(badge_border))
-            .child(if matches!(action, Confirm::LegacyImport(_)) {
-                p.status(symbols::DATA, 18., color)
+            .child(if legacy {
+                p.status(symbols::DATA, 16., color)
             } else {
-                icon(glyph, 17., color)
+                icon(glyph, 16., color)
             });
         let mut body_content = col()
             .id("confirm-body")
-            .min_h_0()
-            .overflow_y_scroll()
-            .px(px(22.))
+            .px(px(20.))
             .pt(px(2.))
-            .pb(px(18.))
+            .pb(px(16.))
             .gap(px(12.))
+            .when(scroll_body, |el| {
+                el.min_h_0().max_h(px(340.)).overflow_y_scroll()
+            })
             .child(
                 text(body, 13., p.sub)
+                    .w_full()
+                    .min_w_0()
                     .line_height(gpui::rems(20. / 16.))
                     .flex_none(),
             );
@@ -700,7 +699,7 @@ impl Workspace {
             let active_red = mix(p.red, 0, 22);
             row()
                 .id("accept")
-                .h(px(34.))
+                .h(px(32.))
                 .px(px(16.))
                 .justify_center()
                 .rounded(px(8.))
@@ -716,7 +715,7 @@ impl Workspace {
                 .on_click(cx.listener(|ui, _, w, cx| ui.answer(true, w, cx)))
         } else {
             p.primary("accept")
-                .h(px(34.))
+                .h(px(32.))
                 .px(px(16.))
                 .rounded(px(8.))
                 .text_size(gpui::rems(13. / 16.))
@@ -730,10 +729,10 @@ impl Workspace {
             .occlude()
             .items_center()
             .justify_center()
-            .bg(gpui::rgba(if light { 0x0f172a58 } else { 0x00000088 }))
+            .bg(gpui::rgba(if light { 0x0f172a70 } else { 0x0000009e }))
             .child(
                 col()
-                    .w(px(468.))
+                    .w(px(if legacy { 468. } else { 432. }))
                     .max_w(gpui::relative(0.92))
                     .max_h(gpui::relative(0.86))
                     .min_h_0()
@@ -746,28 +745,24 @@ impl Workspace {
                     .child(
                         row()
                             .flex_none()
-                            .items_start()
+                            .when(legacy, |el| el.items_start())
                             .gap(px(12.))
-                            .px(px(22.))
-                            .pt(px(20.))
-                            .pb(px(12.))
+                            .px(px(20.))
+                            .pt(px(18.))
+                            .pb(px(10.))
                             .child(header_icon)
                             .child(
                                 col()
                                     .flex_1()
                                     .min_w_0()
                                     .gap(px(3.))
-                                    .pt(px(if matches!(action, Confirm::LegacyImport(_)) {
-                                        0.
-                                    } else {
-                                        6.
-                                    }))
                                     .child(
                                         text(header_title, 15., p.text)
+                                            .min_w_0()
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .line_height(gpui::rems(21. / 16.)),
                                     )
-                                    .when(matches!(action, Confirm::LegacyImport(_)), |el| {
+                                    .when(legacy, |el| {
                                         el.child(
                                             text(
                                                 self.t(
@@ -801,16 +796,14 @@ impl Workspace {
                         row()
                             .flex_none()
                             .flex_wrap()
-                            .px(px(22.))
-                            .py(px(14.))
-                            .bg(rgb(footer_bg))
-                            .border_t_1()
-                            .border_color(rgb(divider))
+                            .px(px(20.))
+                            .pt(px(4.))
+                            .pb(px(18.))
                             .justify_end()
                             .gap(px(8.))
                             .child(
                                 p.button("cancel", cancel_label)
-                                    .h(px(34.))
+                                    .h(px(32.))
                                     .px(px(14.))
                                     .rounded(px(8.))
                                     .text_size(gpui::rems(13. / 16.))
@@ -826,7 +819,7 @@ impl Workspace {
                                 |e| {
                                     e.child(
                                         p.button("keep-running", self.t("转入后台", "Background"))
-                                            .h(px(34.))
+                                            .h(px(32.))
                                             .px(px(14.))
                                             .rounded(px(8.))
                                             .text_size(gpui::rems(13. / 16.))
@@ -846,6 +839,20 @@ impl Workspace {
     }
 }
 
+impl Workspace {
+    /// 主窗口与统计长图的临时窗口共用，两处的字体和字号必须一致。
+    pub(crate) fn root(&self, p: Theme, window: &mut Window) -> Div {
+        window.set_rem_size(px(16. * f32::from(self.prefs.appearance.general.size) / 13.));
+        col()
+            .size_full()
+            .overflow_hidden()
+            .bg(rgb(p.bg))
+            .text_color(rgb(p.text))
+            .font_family(self.interface_font().to_owned())
+            .text_size(gpui::rems(13. / 16.))
+    }
+}
+
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.zoomed_pane = self.zoomed_pane.filter(|id| {
@@ -862,16 +869,10 @@ impl Render for Workspace {
             self.drop_hint = None;
         }
         self.sync_tab_strips();
-        window.set_rem_size(px(16. * f32::from(self.prefs.appearance.general.size) / 13.));
         let p = self.prefs.appearance.theme(self.prefs.light);
-        let root = col()
-            .size_full()
+        let root = self
+            .root(p, window)
             .track_focus(&self.focus)
-            .overflow_hidden()
-            .bg(rgb(p.bg))
-            .text_color(rgb(p.text))
-            .font_family(self.interface_font().to_owned())
-            .text_size(gpui::rems(13. / 16.))
             .on_mouse_move(cx.listener(|ui, e: &gpui::MouseMoveEvent, _, cx| {
                 if e.pressed_button == Some(MouseButton::Left) {
                     ui.slider_move(e.position.x.into(), cx);
@@ -939,14 +940,16 @@ impl Render for Workspace {
         let widths = self.workspace_widths(window);
         self.prepare_document(widths.terminal, cx);
         let side = widths.sidebar;
+        // 终端全屏是临时隐藏，不显示侧栏的唤回按钮和替代入口。
+        let hidden = side == 0. && !self.immersive;
         let dock = widths.dock;
         let panel = self.prefs.panel.filter(|_| dock > 0.);
 
         self.sync_agent_owner();
+        self.wake_linked_estimate();
+        self.wake_daily_usage();
         let body = match self.page {
-            Page::Desk => self
-                .desk(p, side == 0., widths.terminal, cx)
-                .into_any_element(),
+            Page::Desk => self.desk(p, hidden, widths.terminal, cx).into_any_element(),
             Page::History => self.recent(p, cx).into_any_element(),
             Page::Sessions => self
                 .history_workspace(p, widths.terminal, window.viewport_size().height, cx)
@@ -966,7 +969,7 @@ impl Render for Workspace {
             .flex_1()
             .h_full()
             .when(self.page == Page::History, |el| {
-                el.child(self.recent_header(p, side == 0., cx))
+                el.child(self.recent_header(p, hidden, cx))
             })
             .when_some(self.storage_error.as_ref(), |el, err| {
                 el.child(
@@ -1001,7 +1004,7 @@ impl Render for Workspace {
                     .child(self.dock(tab, dock, cx))
             })
             .when(show_tools, |el| {
-                el.child(self.tool_rail(side == 0., window.is_fullscreen(), cx))
+                el.child(self.tool_rail(hidden, window.is_fullscreen(), cx))
             });
         let well = col()
             .relative()
@@ -1014,7 +1017,7 @@ impl Render for Workspace {
             })
             .child(workspace)
             .when(self.bar_height() > 0., |el| {
-                el.child(self.info_bar(viewport - side - inset * 2., p, cx))
+                el.child(self.info_bar(viewport - side - inset * 2., cx))
             })
             .when(inset > 0., |well| well.child(well_corners(p.bg)));
         let right = col().min_w_0().flex_1().h_full().p(px(inset)).child(well);
@@ -1066,7 +1069,7 @@ impl Render for Workspace {
                 self.git.log_open() && self.page == Page::Desk && !layout.panel_hidden,
                 |el| {
                     el.child(self.log_view(
-                        p,
+                        self.terminal_theme(),
                         side,
                         viewport,
                         f32::from(window.viewport_size().height),
@@ -1077,7 +1080,9 @@ impl Render for Workspace {
             .when(overlay.is_none(), |el| {
                 el.children(self.hook_toast(p, window.viewport_size(), cx))
             })
+            .children(self.resume_dialog(p, cx))
             .children(self.tab_hover_card(cx))
+            .children(self.app_memory_card(cx))
             .when_some(self.commands.as_ref(), |el, commands| {
                 el.child(self.command_view(commands, p, cx))
             })
@@ -1086,7 +1091,7 @@ impl Render for Workspace {
                 if menu.quick.is_some() {
                     el.child(self.quick_templates(window.viewport_size(), cx))
                 } else if menu.tasks {
-                    el.child(self.tasks_popover(menu.position, p, window.viewport_size(), cx))
+                    el.child(self.tasks_popover(menu.position, window.viewport_size(), cx))
                 } else if let Some(cursor) = menu.layout {
                     el.child(self.layout_menu(cursor, p, window, cx))
                 } else if let Some(tab) = &menu.tab {

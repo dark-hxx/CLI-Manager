@@ -138,7 +138,8 @@ impl Workspace {
             let Some(bounds) = scroll.bounds_for_item(index) else {
                 continue;
             };
-            if y < bounds.top() || y >= bounds.bottom() + px(TreeMetrics::ROW_SPACING) {
+            let spacing = TreeMetrics::row_spacing(self.prefs.appearance.dense, item.folder);
+            if y < bounds.top() || y >= bounds.bottom() + px(spacing) {
                 continue;
             }
             return DropTarget::for_row(

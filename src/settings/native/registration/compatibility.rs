@@ -1,12 +1,92 @@
 //! Recognize whole historical templates, never launch commands read from user files.
 use super::*;
 use sha2::{Digest, Sha256};
+use std::{cell::RefCell, collections::BTreeSet};
 
-pub(super) fn grok_match(entry: &Value, exe: &str, event: &str, matcher: &str) -> bool {
+/// Decides whether a registration belongs to CLI-Manager. Registrations made by another
+/// installation are accepted only after the user asked to take them over.
+pub(super) struct Owner<'a> {
+    pub exe: &'a str,
+    pub takeover: bool,
+    others: RefCell<BTreeSet<String>>,
+}
+impl<'a> Owner<'a> {
+    pub fn new(exe: &'a str, takeover: bool) -> Self {
+        Self {
+            exe,
+            takeover,
+            others: RefCell::default(),
+        }
+    }
+    pub fn verify(&self, cmd: &str, exact: impl Fn(&str) -> bool) -> bool {
+        hook_compat::verified_command(self.exe, cmd, &exact)
+            || registered_program(cmd)
+                .is_some_and(|program| exact(&program) && self.accept(&program))
+    }
+    pub fn accept(&self, program: &str) -> bool {
+        let ok = self.takeover && another_installation(program);
+        if ok {
+            self.others.borrow_mut().insert(program.replace('\\', "/"));
+        }
+        ok
+    }
+    pub fn others(self) -> Vec<String> {
+        self.others.into_inner().into_iter().collect()
+    }
+}
+
+// Absolute path to one of our two executable names. Never probed or launched.
+fn another_installation(program: &str) -> bool {
+    let raw = program.as_bytes();
+    let drive = raw.len() > 3
+        && raw[0].is_ascii_alphabetic()
+        && raw[1] == b':'
+        && matches!(raw[2], b'/' | b'\\');
+    (drive || raw.first() == Some(&b'/') && raw.get(1) != Some(&b'/'))
+        && raw.len() <= 4096
+        && !program.chars().any(char::is_control)
+        && program.rsplit(['/', '\\']).next().is_some_and(|name| {
+            ["cli-manager", "cli-manager.exe", "fardock.exe"]
+                .iter()
+                .any(|v| name.eq_ignore_ascii_case(v))
+        })
+}
+
+// Extract a candidate only. Callers regenerate the entire template from it and compare.
+fn registered_program(cmd: &str) -> Option<String> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    if let Some((_, script)) = cmd.split_once(" -EncodedCommand ") {
+        let units = STANDARD
+            .decode(script)
+            .ok()?
+            .chunks(2)
+            .map(|v| Some(u16::from_le_bytes(v.try_into().ok()?)))
+            .collect::<Option<Vec<_>>>()?;
+        let script = String::from_utf16(&units).ok()?;
+        let path = script
+            .split_once("FromBase64String('")?
+            .1
+            .split_once("')")?
+            .0;
+        return String::from_utf8(STANDARD.decode(path).ok()?).ok();
+    }
+    let (program, _) = cmd
+        .split_once(" --subagent-hook ")
+        .or_else(|| cmd.split_once(" __hook --source "))?;
+    let quoted = |s: &str, mark: char| Some(s.strip_prefix(mark)?.strip_suffix(mark)?.to_owned());
+    if let Some((_, path)) = program.split_once(" -Command \"& ") {
+        return Some(quoted(path, '\'')?.replace("''", "'"));
+    }
+    quoted(program, '"')
+        .or_else(|| Some(quoted(program, '\'')?.replace("'\\''", "'")))
+        .or_else(|| Some(program.to_owned()))
+}
+
+pub(super) fn grok_match(entry: &Value, owner: &Owner, event: &str, matcher: &str) -> bool {
     let Some(cmd) = entry["hooks"][0]["command"].as_str() else {
         return false;
     };
-    hook_compat::verified_command(exe, cmd, |program| {
+    owner.verify(cmd, |program| {
         let mut wanted = grok_handler(program, event, matcher);
         if *entry == wanted {
             return true;

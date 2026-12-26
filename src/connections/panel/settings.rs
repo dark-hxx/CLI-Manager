@@ -29,30 +29,6 @@ fn card(p: Theme) -> Div {
         .overflow_hidden()
 }
 
-fn segment(
-    id: impl Into<gpui::ElementId>,
-    label: impl Into<String>,
-    selected: bool,
-    p: Theme,
-) -> gpui::Stateful<Div> {
-    row()
-        .id(id)
-        .justify_center()
-        .px(px(9.))
-        .h(px(26.))
-        .rounded_md()
-        .cursor_pointer()
-        .when(selected, |el| el.bg(rgb(p.panel)).shadow_sm())
-        .when(!selected, |el| {
-            el.hover(move |style| style.bg(rgb(p.hover)))
-        })
-        .child(
-            text(label, 12., if selected { p.text } else { p.sub })
-                .font_weight(FontWeight::MEDIUM)
-                .truncate(),
-        )
-}
-
 fn tool_name(tool: Tool, size: f32, color: u32, p: Theme) -> Div {
     row()
         .gap(px(6.))
@@ -320,8 +296,8 @@ impl Workspace {
                 .child(text(self.t("Agent 清单与新建项目「CLI 类型」一致。可为每个 Agent 选择继承全局、自定义代理或显式直连。","Same tools as in New Project. Each Agent can inherit the global proxy, use a custom proxy or connect directly."),12.,p.sub)))
             .when(custom > 0, |el| el.child(pill(format!("{custom} {}",self.t("项自定义","custom")),p.accent,p)))
             .when(direct > 0, |el| el.child(pill(format!("{direct} {}",self.t("项直连","direct")),p.green,p)))
-            .child(row().rounded_lg().p(px(3.)).bg(rgb(p.raised)).children(labels.into_iter().enumerate().map(|(index,label)| {
-                segment(("proxy-filter",index),label,self.proxy_panel.filtered == (index==1),p)
+            .child(p.segmented().children(labels.into_iter().enumerate().map(|(index,label)| {
+                p.segment(("proxy-filter",index),label,self.proxy_panel.filtered == (index==1))
                     .on_click(cx.listener(move |ui,_,_,cx| {ui.proxy_panel.filtered = index == 1;cx.notify();}))
             })))
     }
@@ -468,22 +444,18 @@ impl Workspace {
                 self.t("直连（不使用代理）", "Direct (no proxy)"),
             ),
         ];
-        let selector = row()
-            .p(px(3.))
-            .rounded_lg()
-            .bg(rgb(p.raised))
-            .children(modes.map(|(mode, label)| {
-                segment(("proxy-mode", mode as usize), label, mode == draft.mode, p)
-                    .flex_1()
-                    .min_w_0()
-                    .h(px(30.))
-                    .on_click(cx.listener(move |ui, _, _, cx| {
-                        ui.preedit.clear();
-                        ui.proxy_panel.blur();
-                        ui.proxy_panel.agents[index].set_mode(mode);
-                        cx.notify();
-                    }))
-            }));
+        let selector = p.segmented().children(modes.map(|(mode, label)| {
+            p.segment(("proxy-mode", mode as usize), label, mode == draft.mode)
+                .flex_1()
+                .min_w_0()
+                .h(px(28.))
+                .on_click(cx.listener(move |ui, _, _, cx| {
+                    ui.preedit.clear();
+                    ui.proxy_panel.blur();
+                    ui.proxy_panel.agents[index].set_mode(mode);
+                    cx.notify();
+                }))
+        }));
         let body = col()
             .min_w_0()
             .px(px(24.))

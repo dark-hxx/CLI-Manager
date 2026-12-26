@@ -18,7 +18,7 @@ pub(super) const WIDGETS:&[Field]=&[
     ("cache-read","缓存读取","Cache read","12K cache",6),
     ("cache-write","缓存写入","Cache write","234 write",14),
     ("context-window-size","上下文窗口","Context window","200K max",5),
-    ("session-cost","会话费用","Session cost","$1.42",10),
+    ("session-cost","会话费用","Session cost","$1.420",10),
     ("session-duration","会话时长","Session duration","4m 26s",12),
     ("usage-5h","5 小时用量","5h usage","5h 32%",14),
     ("usage-7d","周用量","7d usage","7d 57%",6),
@@ -151,7 +151,7 @@ fn sample(id: usize, event: &Value) -> Option<String> {
             count("/context_window/current_usage/cache_creation_input_tokens")?
         ),
         8 => format!("{} max", count("/context_window/context_window_size")?),
-        9 => format!("${:.2}", number("/cost/total_cost_usd")?),
+        9 => format!("${:.3}", number("/cost/total_cost_usd")?),
         10 => {
             let t = count("/cost/total_duration_ms")? / 1000;
             format!("{}m {}s", t / 60, t % 60)
@@ -230,6 +230,7 @@ pub(crate) fn prepare(
     args: &[String],
     target: &mut Option<String>,
     snapshot: &mut Option<NamedTempFile>,
+    wsl: bool,
 ) -> Result<()> {
     ensure!(decode(encoded).is_some(), "Invalid Claude layout");
     ensure!(
@@ -245,10 +246,13 @@ pub(crate) fn prepare(
         crate::terminal::safe_argument(path) && !path.contains(['$', '`']) && exe.is_absolute(),
         "Unsupported Claude status line executable path"
     );
-    let command = format!(
-        "\"{}\" --claude-statusline {encoded}",
+    // 发行版内的 Claude 经 interop 调用同一个 Windows 程序。
+    let program = if wsl {
+        crate::wsl::drive_to_linux(&exe).context("Invalid executable path")?
+    } else {
         path.replace('\\', "/")
-    );
+    };
+    let command = format!("\"{program}\" --claude-statusline {encoded}");
     // Only merge FarDock's own disposable settings file, never a user-supplied path.
     let mut config = if let Some(temp) = snapshot {
         temp.rewind()?;
@@ -275,7 +279,7 @@ pub(crate) fn prepare(
 }
 
 use super::{Drag, Workspace};
-use crate::{settings::terminal::TerminalPalette, style::*};
+use crate::{settings::terminal::TerminalPalette, style::*, surface::powerline};
 use gpui::{Div, FontWeight, prelude::*, px, rgb};
 
 impl Workspace {
@@ -303,7 +307,9 @@ impl Workspace {
                                 .when(n > 0, |el| {
                                     if cfg.powerline {
                                         let prev = palette.ansi[cfg.inks[line[n - 1]]];
-                                        el.child(text("\u{e0b0}", 13., prev).bg(rgb(bg)))
+                                        el.child(
+                                            powerline::sample('\u{e0b0}', 13., prev).bg(rgb(bg)),
+                                        )
                                     } else {
                                         el.child(text(" · ", 13., palette.ansi[8]))
                                     }
@@ -349,57 +355,54 @@ impl Workspace {
         let cfg = &self.prefs.appearance.claude_status;
         let selected = self.preferences.status_row;
         let palette = self.preview_palette();
-        let lines = row()
-            .gap(px(6.))
+        let lines = p
+            .segmented()
             .children(cfg.lines.iter().enumerate().map(|(n, line)| {
-                p.button(("status-row", n), "")
-                    .px(px(7.))
-                    .child(text(
-                        format!("{} {}", self.t("行", "Line"), n + 1),
-                        12.,
-                        p.text,
-                    ))
-                    .child(text(line.len().to_string(), 11., p.muted))
-                    .when(n == selected, |el| {
-                        el.bg(rgb(p.active)).border_color(rgb(p.accent))
-                    })
-                    .on_click(cx.listener(move |ui, _, _, cx| {
-                        ui.preferences.status_row = n;
-                        ui.preferences.status_selected = None;
-                        cx.notify();
-                    }))
-                    .drag_over::<Drag>(move |s, d, _, _| {
-                        if !d.codex && d.line != n {
-                            s.border_color(rgb(p.accent)).bg(rgb(p.active))
-                        } else {
-                            s
-                        }
-                    })
-                    .on_drop(cx.listener(move |ui, d: &Drag, _, cx| {
-                        if !ui.status_active()
-                            || d.codex
-                            || ui.preferences.editing_codex
-                            || d.line == n
-                            || !ui.provider_writable(cx)
-                        {
-                            return;
-                        }
-                        let lines = &mut ui.prefs.appearance.claude_status.lines;
-                        if lines[n].contains(&d.id) || !lines[d.line].contains(&d.id) {
-                            return;
-                        }
-                        lines[d.line].retain(|&i| i != d.id);
-                        lines[n].push(d.id);
-                        ui.preferences.status_row = n;
-                        ui.preferences.status_selected = None;
-                        ui.save();
-                        cx.notify();
-                    }))
+                p.segment(
+                    ("status-row", n),
+                    format!("{} {}", self.t("行", "Line"), n + 1),
+                    n == selected,
+                )
+                .child(text(line.len().to_string(), 11., p.muted))
+                .on_click(cx.listener(move |ui, _, _, cx| {
+                    ui.preferences.status_row = n;
+                    ui.preferences.status_selected = None;
+                    cx.notify();
+                }))
+                .drag_over::<Drag>(move |s, d, _, _| {
+                    if !d.codex && d.line != n {
+                        s.border_color(rgb(p.accent)).bg(rgb(p.active))
+                    } else {
+                        s
+                    }
+                })
+                .on_drop(cx.listener(move |ui, d: &Drag, _, cx| {
+                    if !ui.status_active()
+                        || d.codex
+                        || ui.preferences.editing_codex
+                        || d.line == n
+                        || !ui.provider_writable(cx)
+                    {
+                        return;
+                    }
+                    let lines = &mut ui.prefs.appearance.claude_status.lines;
+                    if lines[n].contains(&d.id) || !lines[d.line].contains(&d.id) {
+                        return;
+                    }
+                    lines[d.line].retain(|&i| i != d.id);
+                    lines[n].push(d.id);
+                    ui.preferences.status_row = n;
+                    ui.preferences.status_selected = None;
+                    ui.save();
+                    cx.notify();
+                }))
             }));
         col()
             .gap(px(8.))
             .child(
-                lines
+                row()
+                    .gap(px(6.))
+                    .child(lines)
                     .child(col().flex_1())
                     .child(text("Powerline", 12., p.sub))
                     .child(self.preference_switch(
@@ -479,13 +482,31 @@ mod tests {
         a.claude_status.enabled = true;
         let code = a.claude_status_line().unwrap();
         assert!(decode("00 &").is_none());
-        assert!(prepare(&code, &["--settings=my.json".into()], &mut None, &mut None).is_err());
-        assert!(prepare(&code, &[], &mut Some("external.json".into()), &mut None).is_err());
+        assert!(
+            prepare(
+                &code,
+                &["--settings=my.json".into()],
+                &mut None,
+                &mut None,
+                false
+            )
+            .is_err()
+        );
+        assert!(
+            prepare(
+                &code,
+                &[],
+                &mut Some("external.json".into()),
+                &mut None,
+                false
+            )
+            .is_err()
+        );
         let mut tmp = NamedTempFile::new()?;
         tmp.write_all(br#"{"model":"opus"}"#)?;
         let mut file = Some(tmp);
         let mut path = Some("managed.json".into());
-        prepare(&code, &[], &mut path, &mut file)?;
+        prepare(&code, &[], &mut path, &mut file, false)?;
         let data: Value = serde_json::from_slice(&std::fs::read(path.as_ref().unwrap())?)?;
         assert_eq!(data["model"], "opus");
         assert!(
@@ -506,7 +527,7 @@ mod tests {
         };
         let output = cfg
             .render(&json!({"model":{"display_name":"Opus\n\x1b"},"cost":{"total_cost_usd":1.2}}));
-        assert_eq!(output, "\x1b[36mOpus\x1b[0m\n\x1b[92m$1.20\x1b[0m");
+        assert_eq!(output, "\x1b[36mOpus\x1b[0m\n\x1b[92m$1.200\x1b[0m");
         assert!(
             !ClaudeStatus {
                 lines: [vec![0, 0], vec![], vec![]],

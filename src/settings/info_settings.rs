@@ -125,7 +125,7 @@ impl Workspace {
             ),
             16 => (
                 "Database",
-                "$3.42",
+                "$3.420",
                 self.t(
                     "按模型价格估算的今日花费（USD）。",
                     "Estimated cost today using local model prices (USD).",
@@ -173,9 +173,20 @@ impl Workspace {
                 "23%",
                 self.t("CPU 总占用率。", "Total processor utilization."),
             ),
-            7 if !cfg!(windows) => (RAM, "61%", self.t("物理内存占用率。","Physical RAM used.")),
-            8 if !cfg!(windows) => (APP, "412 MB", self.t("仅统计主进程驻留内存，不含终端子进程。","Main process resident memory only, excluding terminals.")),
-            22 | 23 if !cfg!(windows) => (if id == 22 { "Gauge" } else { "Layers" }, "—", self.t("当前系统暂不提供此指标。","Unavailable on this system.")),
+            7 if !cfg!(windows) => (RAM, "61%", self.t("物理内存占用率。", "Physical RAM used.")),
+            8 if !cfg!(windows) => (
+                APP,
+                "412 MB",
+                self.t(
+                    "仅统计主进程驻留内存，不含终端子进程。",
+                    "Main process resident memory only, excluding terminals.",
+                ),
+            ),
+            22 | 23 if !cfg!(windows) => (
+                if id == 22 { "Gauge" } else { "Layers" },
+                "—",
+                self.t("当前系统暂不提供此指标。", "Unavailable on this system."),
+            ),
             7 => (
                 RAM,
                 "61%",
@@ -188,8 +199,8 @@ impl Workspace {
                 APP,
                 "412 MB",
                 self.t(
-                    "悬停查看 CLI-Manager 主进程的内存、GPU 和显存。点击仅修剪物理工作集，不清理终端。",
-                    "Hover for CLI-Manager memory, GPU and video memory. Click to trim only its working set, excluding terminals.",
+                    "CLI-Manager 自身占用的物理内存，点击可一键释放。",
+                    "Physical memory used by CLI-Manager itself. Click to free memory.",
                 ),
             ),
             22 => (

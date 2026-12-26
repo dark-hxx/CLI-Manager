@@ -253,7 +253,11 @@ fn external(path: &Path) -> Result<PathBuf, Issue> {
     let physical = crate::platform::paths::physical(path);
     #[cfg(target_os = "macos")]
     let path = physical.as_deref().unwrap_or(path);
-    if path.file_name().is_none() || crate::extensions::local_drive_metadata(path).is_none() {
+    if path.file_name().is_none()
+        || crate::local_fs::local_drive_metadata(path)
+            .or_else(|| crate::wsl::metadata(path))
+            .is_none()
+    {
         return Err(Issue::Outside);
     }
     checked_root(path)

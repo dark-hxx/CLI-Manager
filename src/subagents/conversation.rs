@@ -532,17 +532,25 @@ impl Workspace {
 
 // 只对可见对话做轻量排版；工具输出按原文显示，不加载图片或执行链接。
 pub(crate) fn markdown(body: &str, mono: &str, p: Theme, font_size: f32) -> Vec<Div> {
-    markdown_with_search(body, mono, p, font_size, &|_| Vec::new())
+    markdown_with(body, mono, p, font_size, &|plain, styles, fonts| {
+        StyledText::new(plain)
+            .with_highlights(styles)
+            .with_font_family_overrides(fonts)
+            .into_any_element()
+    })
 }
 
-type Marks = Vec<(std::ops::Range<usize>, HighlightStyle)>;
+type Styles = Vec<(std::ops::Range<usize>, HighlightStyle)>;
+type Fonts = Vec<(std::ops::Range<usize>, gpui::SharedString)>;
+/// 收到去掉排版标记的显示文本及其样式，决定文字如何绘制。每块依次调用一次。
+type Paint<'a> = &'a dyn Fn(String, Styles, Fonts) -> gpui::AnyElement;
 
-pub(crate) fn markdown_with_search(
+pub(crate) fn markdown_with(
     body: &str,
     mono: &str,
     p: Theme,
     font_size: f32,
-    marks: &dyn Fn(&str) -> Marks,
+    paint: Paint,
 ) -> Vec<Div> {
     let mut blocks = Vec::new();
     let mut start = 0;
@@ -560,7 +568,7 @@ pub(crate) fn markdown_with_search(
         {
             let part = body[start..cursor].trim_end();
             if !part.is_empty() {
-                blocks.push(block(part, None, mono, p, font_size, marks));
+                blocks.push(block(part, None, mono, p, font_size, paint));
             }
             let size = font_size
                 * match hashes.len() {
@@ -569,7 +577,7 @@ pub(crate) fn markdown_with_search(
                     _ => 1.12,
                 };
             blocks.push(
-                block(heading.trim(), None, mono, p, size, marks).font_weight(FontWeight::SEMIBOLD),
+                block(heading.trim(), None, mono, p, size, paint).font_weight(FontWeight::SEMIBOLD),
             );
             cursor += line.len();
             start = cursor;
@@ -584,7 +592,7 @@ pub(crate) fn markdown_with_search(
                 .strip_suffix('\n')
                 .unwrap_or(&body[start..cursor]);
             if !part.is_empty() {
-                blocks.push(block(part, language, mono, p, font_size, marks));
+                blocks.push(block(part, language, mono, p, font_size, paint));
             }
             language = if language.is_some() {
                 None
@@ -596,10 +604,10 @@ pub(crate) fn markdown_with_search(
         cursor += line.len();
     }
     if start < body.len() {
-        blocks.push(block(&body[start..], language, mono, p, font_size, marks));
+        blocks.push(block(&body[start..], language, mono, p, font_size, paint));
     }
     if blocks.is_empty() && !body.is_empty() {
-        blocks.push(block(body, None, mono, p, font_size, marks));
+        blocks.push(block(body, None, mono, p, font_size, paint));
     }
     blocks
 }
@@ -610,7 +618,7 @@ fn block(
     mono: &str,
     p: Theme,
     font_size: f32,
-    marks: &dyn Fn(&str) -> Marks,
+    paint: Paint,
 ) -> Div {
     if let Some(language) = language {
         return col()
@@ -629,7 +637,7 @@ fn block(
                     .text_color(rgb(p.text))
                     .font_family(mono.to_owned())
                     .line_height(px(font_size * 1.5))
-                    .child(StyledText::new(body.to_owned()).with_highlights(marks(body))),
+                    .child(paint(body.to_owned(), Vec::new(), Vec::new())),
             );
     }
 
@@ -677,20 +685,11 @@ fn block(
         }
         plain.push_str(rest);
     }
-    // 搜索区间必须基于去掉排版标记后的文本，不能与行内样式直接拼接重叠区间。
-    let search = marks(&plain);
-    if !search.is_empty() {
-        highlights = gpui::combine_highlights(highlights, search).collect();
-    }
     div()
         .min_w_0()
         .text_size(px(font_size))
         .line_height(px(font_size * 1.62))
-        .child(
-            StyledText::new(plain)
-                .with_highlights(highlights)
-                .with_font_family_overrides(fonts),
-        )
+        .child(paint(plain, highlights, fonts))
 }
 
 #[cfg(test)]

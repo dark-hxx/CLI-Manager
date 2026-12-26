@@ -35,10 +35,6 @@ enum Update {
 }
 
 impl Backups {
-    pub(crate) fn directory_selected(&self) -> bool {
-        self.directory.is_some()
-    }
-
     pub(crate) fn blur(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.preview = None;
@@ -85,7 +81,7 @@ impl Workspace {
         self.backup_io(
             generation,
             move || {
-                if !crate::extensions::local_drive_metadata(&file)
+                if !crate::local_fs::local_drive_metadata(&file)
                     .is_some_and(|m| m.is_file() && m.len() <= 32 * 1024 * 1024)
                 {
                     return Err(Issue::Io);

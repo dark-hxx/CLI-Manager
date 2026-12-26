@@ -442,7 +442,11 @@ impl Workspace {
         let selected = log.selected == Some(index);
         let request = log.cancel.clone();
         let date = item.date.get(..16).unwrap_or(&item.date);
-        let gold = if self.prefs.light { 0x986400 } else { 0xe4c65c };
+        let gold = if p.light_surface() {
+            0x986400
+        } else {
+            0xe4c65c
+        };
         let previous = i > 0
             && log.history()?.commits[log.rows[i - 1]]
                 .parents
@@ -543,7 +547,7 @@ impl Workspace {
 
     pub(crate) fn log_view(
         &self,
-        mut p: Theme,
+        p: Theme,
         side: f32,
         viewport: f32,
         height: f32,
@@ -552,16 +556,6 @@ impl Workspace {
         let Some(log) = self.git.history.as_ref() else {
             return col();
         };
-        if !self.prefs.light {
-            p.blue = 0x58cfe1;
-            p.bg = 0x282b31;
-            p.panel = 0x36393f;
-            p.rail = 0x30333a;
-            p.line = 0x474b52;
-            p.hover = 0x434952;
-            p.sub = 0xc5cbd5;
-            p.muted = 0x9da7b4;
-        }
         let inset = if viewport - side > 780. { side } else { 0. };
         let (left, right) = if self.prefs.workspace_layout.sidebar_right {
             (5., 8. + inset)

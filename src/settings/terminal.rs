@@ -37,6 +37,7 @@ pub(crate) struct TerminalStyle {
     #[serde(skip_serializing_if = "crate::terminal_view::Backdrop::empty")]
     pub(crate) backdrop: crate::terminal_view::Backdrop,
     pub(crate) scrollback: usize,
+    pub(crate) bundled_conpty: bool,
     // 旧版按三个固定位置读写折叠状态，分屏区单独保存以兼容旧工作区。
     pub(super) expanded: [bool; 3],
     splits_expanded: bool,
@@ -54,6 +55,7 @@ impl Default for TerminalStyle {
             tab_hover: true,
             backdrop: Default::default(),
             scrollback: 6000,
+            bundled_conpty: true,
             expanded: [true, false, true],
             splits_expanded: false,
         }
@@ -61,6 +63,51 @@ impl Default for TerminalStyle {
 }
 
 impl TerminalStyle {
+    pub(super) fn use_initial_preset(&mut self) {
+        self.preset = Some("Windows Terminal Campbell".into());
+    }
+
+    pub(crate) fn import_theme(&mut self, mode: Option<&str>, name: Option<&str>) -> bool {
+        if matches!(mode, Some("system" | "follow-app")) || name == Some("auto") {
+            self.follow = true;
+            return true;
+        }
+        let Some(name) = name else {
+            return mode.is_none();
+        };
+        let normalize = |s: &str| {
+            s.to_lowercase()
+                .replace('é', "e")
+                .replace([' ', '-', '_'], "")
+        };
+        let id = normalize(name);
+        let Some(theme) = PRESETS.iter().find(|theme| normalize(theme.name) == id) else {
+            return false;
+        };
+        self.follow = false;
+        self.preset = Some(theme.name.into());
+        true
+    }
+
+    pub(crate) fn import_sections(&mut self, sections: &serde_json::Value) {
+        for (field, key) in self
+            .expanded
+            .iter_mut()
+            .zip(["behavior", "shells", "themes"])
+        {
+            if let Some(value) = sections[key].as_bool() {
+                *field = value;
+            }
+        }
+        if let Some(value) = sections["paneMarker"].as_bool() {
+            self.splits_expanded = value;
+        }
+    }
+
+    pub(crate) fn import_foreground(&mut self, color: Option<u32>) {
+        self.foreground = color;
+    }
+
     pub(super) fn valid(&self) -> bool {
         (1000..=50000).contains(&self.scrollback)
             && self.backdrop.valid()
@@ -73,6 +120,19 @@ impl TerminalStyle {
                 .flatten()
                 .all(|v| v <= 0xffffff)
     }
+}
+
+#[test]
+fn bundled_conpty_defaults_on_and_respects_saved_choice() {
+    let mut style: TerminalStyle = serde_json::from_str("{}").unwrap();
+    assert!(style.bundled_conpty);
+    style.bundled_conpty = false;
+    let saved = serde_json::to_vec(&style).unwrap();
+    assert!(
+        !serde_json::from_slice::<TerminalStyle>(&saved)
+            .unwrap()
+            .bundled_conpty
+    );
 }
 
 #[test]
@@ -252,9 +312,46 @@ impl Workspace {
             )
     }
 
+    #[cfg(windows)]
+    fn conpty_control(&self, p: Theme, cx: &Context<Self>) -> Div {
+        use crate::platform::conpty::{self, Status};
+
+        let enabled = self.prefs.appearance.terminal.bundled_conpty;
+        let description = match conpty::status(enabled) {
+            Status::Restart => self.t(
+                "已更改。退出并重新打开应用后生效。",
+                "Restart the app to apply this change.",
+            ),
+            Status::Fallback => self.t(
+                "随附的 ConPTY 未能加载，本次使用默认终端运行时。",
+                "Bundled ConPTY could not load. Using the default runtime for this session.",
+            ),
+            Status::Ready => self.t(
+                "使用新版 ConPTY 和 OpenConsole 改善 Codex 回滚和重绘。重启后生效。",
+                "Use bundled ConPTY and OpenConsole to improve Codex scrollback and redraws. Restart to apply.",
+            ),
+        };
+        self.term_row(
+            self.t("Windows 终端兼容修复", "Windows terminal compatibility"),
+            description,
+            p,
+        )
+        .child(self.preference_switch(
+            "bundled-conpty",
+            enabled,
+            p,
+            move |ui, _| ui.prefs.appearance.terminal.bundled_conpty = !enabled,
+            cx,
+        ))
+    }
+
     fn behavior(&self, p: Theme, cx: &Context<Self>) -> Div {
         let hover = self.prefs.appearance.terminal.tab_hover;
         let confirm = self.prefs.appearance.terminal.confirm_tab_close;
+        #[cfg(windows)]
+        let compatibility = Some(self.conpty_control(p, cx));
+        #[cfg(not(windows))]
+        let compatibility = None::<Div>;
         col()
             .child(
                 self.term_row(
@@ -268,6 +365,7 @@ impl Workspace {
                 .child(self.font_size_control(true, p, cx)),
             )
             .child(self.scrollback_control(p, cx))
+            .children(compatibility)
             .child(
                 self.term_row(
                     self.t("终端字体族", "Terminal font family"),
@@ -456,41 +554,28 @@ impl Workspace {
             (Some(false), self.t("深色", "Dark")),
             (None, self.t("跟随应用", "Follow app")),
         ];
-        let controls =
-            row()
-                .flex_none()
-                .gap(px(10.))
-                .justify_between()
-                .child(
-                    row()
-                        .rounded_lg()
-                        .p(px(3.))
-                        .gap(px(2.))
-                        .bg(rgb(p.bg))
-                        .children(modes.into_iter().enumerate().map(|(i, (mode, label))| {
-                            let current = if follow {
-                                mode.is_none()
-                            } else {
-                                mode == Some(light)
-                            };
-                            p.button(("term-tone", i), label)
-                                .px(px(9.))
-                                .h(px(28.))
-                                .text_size(px(12.))
-                                .bg(rgb(if current { p.active } else { p.bg }))
-                                .text_color(rgb(if current { p.accent } else { p.sub }))
-                                .border_color(rgb(if current { p.primary } else { p.bg }))
-                                .on_click(cx.listener(move |ui, _, _, cx| {
-                                    if !current {
-                                        let name = mode.map(|light| {
-                                            if light { "Code Daylight" } else { "One Dark" }
-                                        });
-                                        ui.select_theme(name, cx);
-                                    }
-                                }))
-                        })),
-                )
-                .child(self.theme_search(p, cx));
+        let controls = row()
+            .flex_none()
+            .gap(px(10.))
+            .justify_between()
+            .child(p.segmented().children(modes.into_iter().enumerate().map(
+                |(i, (mode, label))| {
+                    let current = if follow {
+                        mode.is_none()
+                    } else {
+                        mode == Some(light)
+                    };
+                    p.segment(("term-tone", i), label, current)
+                        .on_click(cx.listener(move |ui, _, _, cx| {
+                            if !current {
+                                let name = mode
+                                    .map(|light| if light { "Code Daylight" } else { "One Dark" });
+                                ui.select_theme(name, cx);
+                            }
+                        }))
+                },
+            )))
+            .child(self.theme_search(p, cx));
         let mut body = col().py(px(13.)).gap(px(13.)).child(controls);
         if !wide {
             body = body.child(self.terminal_preview(false, p, cx));

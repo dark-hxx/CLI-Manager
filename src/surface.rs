@@ -1,5 +1,6 @@
 mod links;
 pub(crate) use links::Gesture;
+pub(crate) mod powerline;
 pub(crate) mod scrollbar;
 
 use crate::{
@@ -344,8 +345,15 @@ impl Frame {
                 ));
             }
         }
-        for span in self.spans {
+        for mut span in self.spans {
             let origin = geo.pos(span.col, span.row);
+            let cell = geo.cells(span.col, span.row, span.width);
+            if let Some(ch) = span.text.chars().next()
+                && powerline::paint(ch, cell, span.fg, window)
+            {
+                // 图形已画好，留一个空格走原流程，下划线照常显示。
+                span.text = " ".to_owned();
+            }
             let mut face = face.clone();
             if span.flags.contains(Flags::BOLD) {
                 face = face.bold();
@@ -523,9 +531,9 @@ impl Workspace {
                         && ui.confirm.is_none()
                         && !cx.has_active_drag()
                         && !ui.session(id).is_some_and(Session::has_selection)
-                        && ui.web_link(id, e.position).as_ref() == Some(&link)
+                        && ui.terminal_link(id, e.position).as_ref() == Some(&link)
                     {
-                        cx.open_url(link.url.as_str());
+                        ui.open_terminal_link(id, link, cx);
                     }
                     cx.notify();
                 } else {
@@ -554,7 +562,7 @@ impl Workspace {
                     window.focus(&ui.focus, cx);
                     ui.focus_tab(id, cx);
                     let link = (event.click_count == 1 && links::shortcut(event.modifiers))
-                        .then(|| ui.web_link(id, event.position))
+                        .then(|| ui.terminal_link(id, event.position))
                         .flatten()
                         .map(|link| (event.position, link));
                     if link.is_none()
@@ -656,7 +664,17 @@ impl Workspace {
                                 (ui.selecting.is_none() && !cx.has_active_drag()).then(|| {
                                     let hit =
                                         window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal);
-                                    (hit, links::highlight(&term, &geo, window.mouse_position()))
+                                    let pos = window.mouse_position();
+                                    (
+                                        hit,
+                                        links::highlight(
+                                            &term,
+                                            &geo,
+                                            pos,
+                                            &session.cwd,
+                                            session.wsl.as_ref(),
+                                        ),
+                                    )
                                 });
                             drop(term);
                             if active {

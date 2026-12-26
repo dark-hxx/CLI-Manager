@@ -67,7 +67,7 @@ impl RenderOnce for PinnedProjects {
                     .child(header)
                     .when(!collapsed, |list| list.children(self.entries)),
             )
-            .child(scroll_hint(&scroll, p))
+            .child(scroll_flash("pinned-scrollbar", &scroll, p))
     }
 }
 

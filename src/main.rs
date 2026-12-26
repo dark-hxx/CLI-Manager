@@ -5,7 +5,6 @@ mod backup;
 mod connections;
 mod dock;
 mod editor;
-mod extensions;
 mod files;
 mod find;
 mod git;
@@ -13,6 +12,7 @@ mod input;
 mod keys;
 mod layout;
 mod legacy_import;
+mod local_fs;
 mod marketplace;
 mod model;
 mod online;
@@ -36,6 +36,7 @@ mod titlebar;
 mod tree;
 mod ui;
 mod workspace;
+mod wsl;
 
 use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
 use workspace::{Open, Workspace};
@@ -101,6 +102,14 @@ fn main() {
             ..Default::default()
         };
         let opened = cx.open_window(options, move |window, cx| {
+            // 统计长图会短暂打开另一个窗口，只有主窗口关闭才退出。
+            let main = window.window_handle().window_id();
+            cx.on_window_closed(move |cx, closed| {
+                if closed == main {
+                    cx.quit();
+                }
+            })
+            .detach();
             cx.new(|cx| Workspace::new(initial, window, cx))
         });
         cx.spawn(async move |cx| {
@@ -110,7 +119,6 @@ fn main() {
             }
         })
         .detach();
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
         cx.activate(true);
     });
 }

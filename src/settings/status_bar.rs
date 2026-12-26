@@ -1,7 +1,8 @@
 //! The workbench has one status strip, independent of the selected project and dock.
 use super::palettes::{mix, ratio};
-use crate::model::{Language, Tool};
+use crate::model::Tool;
 use crate::{
+    pricing::Pricing,
     session_history::{DailyReport, Sources, today_tokens},
     style::*,
     workspace::{Page, Workspace},
@@ -12,144 +13,8 @@ use std::time::{Duration, Instant};
 pub(super) const BOLT: &str = "Zap";
 pub(super) const CPU: &str = "Cpu";
 pub(super) const RAM: &str = "MemoryStick";
-pub(super) const APP: &str = "PanelsTopLeft";
+pub(super) const APP: &str = "AppWindow";
 pub(super) const RATES: [&str; 4] = ["ArrowUp", "ArrowDown", "Download", "Upload"];
-
-#[derive(Default, Clone, Copy, PartialEq)]
-struct AppUsage {
-    ram_mib: Option<usize>,
-    gpu: crate::platform::resources::AppGpu,
-    terminals: usize,
-}
-
-impl AppUsage {
-    fn snapshot(ui: &Workspace) -> Self {
-        Self {
-            ram_mib: ui.preferences.stats.app_mib,
-            gpu: ui.preferences.stats.app_gpu,
-            terminals: ui.tabs.iter().filter(|t| t.live()).count(),
-        }
-    }
-}
-
-struct MemoryTip {
-    p: Theme,
-    lang: Language,
-    usage: AppUsage,
-    _watch: Option<gpui::Subscription>,
-}
-
-impl MemoryTip {
-    fn new(
-        workspace: &gpui::WeakEntity<Workspace>,
-        p: Theme,
-        lang: Language,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let mut usage = AppUsage::default();
-        // The tooltip is a separate entity. Subscribe only while it is open;
-        // reuse the workspace sampler rather than running another timer.
-        let watch = workspace.upgrade().map(|view| {
-            usage = AppUsage::snapshot(view.read(cx));
-            cx.observe(&view, |tip, view, cx| {
-                let next = AppUsage::snapshot(view.read(cx));
-                if next != tip.usage {
-                    tip.usage = next;
-                    cx.notify();
-                }
-            })
-        });
-        Self {
-            p,
-            lang,
-            usage,
-            _watch: watch,
-        }
-    }
-}
-
-fn gpu_memory(bytes: Option<u64>) -> String {
-    bytes.map_or_else(
-        || "—".into(),
-        |n| format!("{:.2} MB", n as f64 / 1_048_576.),
-    )
-}
-
-impl gpui::Render for MemoryTip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let p = self.p;
-        let lang = self.lang;
-        let gpu = self.usage.gpu;
-        let amount = self
-            .usage
-            .ram_mib
-            .map_or_else(|| "—".into(), |n| format!("{n} MB"));
-        let busy = gpu
-            .busiest_percent
-            .map_or_else(|| "—".into(), |n| format!("{n:.2}%"));
-        let metric = |label: &'static str, value: String| {
-            row()
-                .gap(px(10.))
-                .child(text(label, 12., p.sub).flex_1())
-                .child(text(value, 12., p.text).whitespace_nowrap())
-        };
-        let hint = lang.t(
-            "GPU 按主进程最忙的引擎统计。点击仅修剪 CLI-Manager 的物理工作集，不清理显存或终端进程。内存可能回升。",
-            "GPU shows the busiest engine for this process. Click to trim CLI-Manager’s working set only. GPU memory and terminals are unaffected. RAM use may rise again.",
-        );
-        col()
-            .w(px(296.))
-            .p(px(12.))
-            .gap(px(6.))
-            .rounded_lg()
-            .border_1()
-            .border_color(rgb(p.line))
-            .bg(rgb(p.panel))
-            .shadow_md()
-            .child(
-                row()
-                    .gap(px(7.))
-                    .mb(px(5.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(icon(APP, 15., p.text))
-                    .child(text(lang.t("应用资源", "App resources"), 14., p.text).flex_1())
-                    .child(text(&amount, 14., p.text)),
-            )
-            .child(metric(lang.t("主进程内存", "Main process RAM"), amount))
-            .child(metric(lang.t("GPU 使用率", "GPU utilization"), busy))
-            .child(metric(
-                lang.t("专用显存", "Dedicated GPU memory"),
-                gpu_memory(gpu.dedicated_bytes),
-            ))
-            .child(metric(
-                lang.t("共享 GPU 内存", "Shared GPU memory"),
-                gpu_memory(gpu.shared_bytes),
-            ))
-            .child(
-                row()
-                    .child(
-                        text(
-                            format!(
-                                "{} · {}",
-                                lang.t("运行中终端", "Live terminals"),
-                                self.usage.terminals
-                            ),
-                            12.,
-                            p.sub,
-                        )
-                        .flex_1(),
-                    )
-                    .child(text(lang.t("不计入、不清理", "Excluded"), 12., p.muted)),
-            )
-            .child(
-                text(hint, 12., p.sub)
-                    .line_height(px(18.))
-                    .pt(px(8.))
-                    .border_t_1()
-                    .border_color(rgb(p.line)),
-            )
-    }
-}
 
 pub(super) struct Daily {
     sources: Sources,
@@ -187,12 +52,11 @@ impl Daily {
     }
 }
 
-fn short_cost(usd: &str) -> String {
-    match usd.parse::<f64>() {
-        Ok(n) if n > 0. && n < 1. => format!("${n:.4}"),
-        Ok(n) => format!("${n:.2}"),
-        Err(_) => format!("${usd}"),
-    }
+pub(super) struct ProjectUsage {
+    pub sessions: usize,
+    pub tokens: [u64; 4],
+    pub cost: String,
+    pub partial: bool,
 }
 
 pub(super) fn compact_tokens(n: u64) -> String {
@@ -228,28 +92,30 @@ pub(super) fn resource(id: usize) -> bool {
 const HEIGHT: f32 = 28.;
 
 #[derive(Clone, Copy)]
-struct BarColors {
-    foreground: u32,
-    value: u32,
-    icon: u32,
+pub(super) struct BarColors {
+    pub(super) foreground: u32,
+    pub(super) value: u32,
+    pub(super) icon: u32,
     accent: u32,
-    warning: u32,
+    pub(super) success: u32,
+    pub(super) warning: u32,
     danger: u32,
 }
 
 impl BarColors {
-    fn new(background: u32, foreground: u32) -> Self {
+    pub(super) fn new(background: u32, foreground: u32) -> Self {
         // 原版按终端背景的相对亮度 > 0.55 选择提示色，等价于对黑色的对比度 > 12。
-        let (accent, warning, danger) = if ratio(background, 0) > 12. {
-            (0x0891b2, 0xb45309, 0xdc2626)
+        let (accent, success, warning, danger) = if ratio(background, 0) > 12. {
+            (0x0891b2, 0x15803d, 0xb45309, 0xdc2626)
         } else {
-            (0x5ac8e0, 0xe5c453, 0xf25e5e)
+            (0x5ac8e0, 0x3dd68c, 0xe5c453, 0xf25e5e)
         };
         Self {
             foreground,
             value: mix(background, foreground, 80),
             icon: mix(background, foreground, 46),
             accent,
+            success,
             warning,
             danger,
         }
@@ -295,7 +161,21 @@ impl Workspace {
             && !self.prefs.session_sources.empty()
     }
 
-    pub(crate) fn start_daily_usage(&self, window: &Window, cx: &mut Context<Self>) {
+    // 每次绘制时调用。刚需要当日用量时立即汇总，不等下一次轮询。
+    pub(crate) fn wake_daily_usage(&mut self) {
+        let wanted = self.wants_daily();
+        if wanted
+            && !self.preferences.daily_wanted
+            && let Some(sender) = &self.preferences.daily_refresh
+        {
+            let _ = sender.try_send(());
+        }
+        self.preferences.daily_wanted = wanted;
+    }
+
+    pub(crate) fn start_daily_usage(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let (sender, refresh) = async_channel::bounded(1);
+        self.preferences.daily_refresh = Some(sender);
         cx.spawn_in(window, async move |view, cx| {
             loop {
                 let now = jiff::Zoned::now();
@@ -346,13 +226,17 @@ impl Workspace {
                         break;
                     }
                 }
-                cx.background_executor().timer(Duration::from_secs(2)).await;
+                Self::wait_for_sample(
+                    cx.background_executor().timer(Duration::from_secs(2)),
+                    &refresh,
+                )
+                .await;
             }
         })
         .detach();
     }
 
-    pub(super) fn project_usage(&self) -> Option<(String, String)> {
+    pub(super) fn project_usage(&self) -> Option<ProjectUsage> {
         let report = self
             .preferences
             .daily
@@ -362,12 +246,14 @@ impl Workspace {
             .as_ref()?;
         let project = self.project()?;
         let mut rows = std::collections::BTreeMap::new();
-        for (_, models) in report
+        let mut sessions = 0;
+        for (_, usage) in report
             .projects
             .iter()
             .filter(|(cwd, _)| crate::session_history::same_directory(cwd, &project.path))
         {
-            for (name, counts) in models {
+            sessions += usage.sessions;
+            for (name, counts) in &usage.rows {
                 let row = rows.entry(name.clone()).or_insert([0u64; 4]);
                 for (slot, n) in row.iter_mut().zip(counts) {
                     *slot = slot.saturating_add(*n);
@@ -377,24 +263,19 @@ impl Workspace {
         if rows.is_empty() {
             return None;
         }
-        let total = rows
-            .values()
-            .flatten()
-            .copied()
-            .fold(0u64, u64::saturating_add);
+        let mut tokens = [0u64; 4];
+        for counts in rows.values() {
+            for (slot, n) in tokens.iter_mut().zip(counts) {
+                *slot = slot.saturating_add(*n);
+            }
+        }
         let (cost, missing) = self.prefs.pricing.usage_cost(&rows);
-        let marker = if report.partial || missing > 0 {
-            "*"
-        } else {
-            ""
-        };
-        Some((
-            compact_tokens(total),
-            format!(
-                "{}{marker}",
-                cost.as_deref().map_or_else(|| "—".into(), short_cost)
-            ),
-        ))
+        Some(ProjectUsage {
+            sessions,
+            tokens,
+            cost: cost.map_or_else(|| "—".into(), Pricing::format_usd_e14),
+            partial: report.partial || missing > 0,
+        })
     }
     fn daily_metric(&self, id: usize) -> (String, String) {
         let daily = self
@@ -427,27 +308,28 @@ impl Workspace {
         } else {
             ""
         };
+        let warning = if report.partial {
+            self.t("（部分统计）", " (partial)")
+        } else {
+            ""
+        };
         if id == 16 {
             let (cost, missing) = self.prefs.pricing.usage_cost(&report.rows);
             let amount = match cost {
-                Some(cost) => short_cost(&cost),
-                None if report.rows.is_empty() => "$0.00".into(),
+                Some(cost) => Pricing::format_usd_e14(cost),
+                None if report.rows.is_empty() => Pricing::format_usd_e14(0),
                 None => self.t("缺价", "Unpriced").into(),
             };
-            let partial = missing > 0 || report.partial;
-            let marker = if partial { "*" } else { "" };
             let note = self.t(
                 "按本地价格估算，非账单。缺价模型",
                 "Local estimate, not a bill. Unpriced models",
             );
-            return (
-                format!("{amount}{marker}"),
-                format!("{label} · {amount}{marker}{stale}\n{note}: {missing}"),
-            );
+            let tip = format!("{label} · {amount}{warning}{stale}\n{note}: {missing}");
+            return (amount, tip);
         }
         let total = if matches!(id, 17 | 18) {
             let tool = if id == 17 { Tool::Claude } else { Tool::Codex };
-            if daily.is_none_or(|d| d.sources.get(tool).is_none()) {
+            if daily.is_none_or(|d| !d.sources.has(tool)) {
                 return (
                     "—".into(),
                     self.t(
@@ -461,19 +343,12 @@ impl Workspace {
         } else {
             report.totals().into_iter().sum()
         };
-        let partial = report.partial;
         let note = self.t(
             "仅所选本机历史，按本地日期统计，含缓存。约每分钟更新。",
             "Selected local history only. Includes cached tokens. Updated about once a minute.",
         );
-        let marker = if partial { "*" } else { "" };
-        let warning = if partial {
-            self.t("（部分统计）", " (partial)")
-        } else {
-            ""
-        };
         (
-            format!("{}{marker}", compact_tokens(total)),
+            compact_tokens(total),
             format!("{label} · {total}{warning}{stale}\n{note}"),
         )
     }
@@ -486,6 +361,9 @@ impl Workspace {
         p: Theme,
         cx: &Context<Self>,
     ) -> Div {
+        if id == 8 {
+            return self.app_memory_item(colors, cx);
+        }
         let stats = self.preferences.stats;
         let (path, value, percent) = match id {
             6 => (CPU, stats.cpu.map(|n| format!("{n}%")), stats.cpu),
@@ -494,7 +372,6 @@ impl Workspace {
                 stats.memory.map(|n| format!("{n}%")),
                 stats.memory.map(u64::from),
             ),
-            8 => (APP, stats.app_mib.map(|n| format!("{n} MB")), None),
             22 => (
                 self.info_meta(id).0,
                 stats.gpu.map(|n| format!("{n}%")),
@@ -514,15 +391,7 @@ impl Workspace {
             22 | 23 if !cfg!(windows) => {
                 self.t("当前系统不提供该指标", "Unavailable on this system")
             }
-            8 if !cfg!(windows) => self.t(
-                "CLI-Manager 主进程驻留内存，不含终端子进程。",
-                "CLI-Manager resident memory, excluding terminal processes.",
-            ),
             23 => self.t("已使用专用显存", "Dedicated video memory in use"),
-            8 => self.t(
-                "CLI-Manager 主进程物理工作集 · 不含终端子进程。",
-                "CLI-Manager working set · excludes terminal processes.",
-            ),
             11 | 12 => self.t("本机网络接口合计", "Local network interfaces combined"),
             13 | 14 => self.t("本机磁盘合计", "Local disks combined"),
             _ => self.t("系统使用率", "System usage"),
@@ -563,20 +432,7 @@ impl Workspace {
         }
         row().h_full().flex_none().child(
             item.id(("terminal-resource", id))
-                .when(id == 8 && cfg!(windows), |e| {
-                    let workspace = cx.weak_entity();
-                    let lang = self.lang();
-                    e.cursor_pointer()
-                        .rounded(px(4.))
-                        .mx(px(-4.))
-                        .px(px(4.))
-                        .hover(move |s| s.bg(rgba(colors.foreground << 8 | 0x14)))
-                        .on_click(cx.listener(|ui, _, _, cx| ui.trim_memory(cx)))
-                        .tooltip(move |_, cx| {
-                            cx.new(|cx| MemoryTip::new(&workspace, p, lang, cx)).into()
-                        })
-                })
-                .when(id != 8 || !cfg!(windows), |e| e.tooltip(p.tip(title)))
+                .tooltip(p.tip(title))
                 .child(text(display, 11.5, tone.unwrap_or(colors.value)).whitespace_nowrap()),
         )
     }
@@ -626,7 +482,15 @@ impl Workspace {
                     } else {
                         t.tool.label().to_owned()
                     },
-                    self.info_meta(id).2.to_owned(),
+                    if count > 0 {
+                        format!(
+                            "{} · {} {count}",
+                            t.tool.label(),
+                            self.t("子代理", "Subagents")
+                        )
+                    } else {
+                        t.tool.label().to_owned()
+                    },
                 )
             }
             _ => {
@@ -724,7 +588,9 @@ impl Workspace {
             })
     }
 
-    pub(crate) fn info_bar(&self, width: f32, p: Theme, cx: &Context<Self>) -> Div {
+    pub(crate) fn info_bar(&self, width: f32, cx: &Context<Self>) -> Div {
+        // 提示卡与条目同属终端区域，不随浅色窗口变白。
+        let p = self.terminal_theme();
         let palette = self.prefs.appearance.terminal_palette(self.prefs.light);
         let background = palette.background;
         let colors = BarColors::new(background, palette.foreground);
@@ -775,24 +641,38 @@ impl Workspace {
             && let Some(usage) = self.linked_usage()
         {
             let (cost, missing) = self.prefs.pricing.usage_cost(&usage.rows);
-            let partial = usage.partial || missing != 0;
-            let mut value = cost.map_or_else(
+            let value = cost.map_or_else(
                 || self.t("缺价", "Unpriced").to_owned(),
-                |usd| format!("${usd}"),
+                Pricing::format_usd_e14,
             );
-            if partial && missing < usage.rows.len() {
-                value.push('*');
+            let warning = if usage.partial {
+                self.t("（部分统计）", " (partial)")
+            } else {
+                ""
+            };
+            let mut tip = format!(
+                "{} · {value}{warning}\n{}",
+                self.t("会话费用", "Session cost"),
+                self.t(
+                    "累计估算，不含子代理",
+                    "Running estimate, excludes subagents"
+                )
+            );
+            if missing > 0 {
+                tip.push_str(&format!(
+                    "\n{}: {missing}",
+                    self.t("缺价模型", "Unpriced models")
+                ));
             }
-            let note=self.t("关联主会话累计估算，含续聊前记录，不含子会话。非今日费用或账单。","Linked parent estimate including previous turns. Excludes subagents. Not today's cost or a bill.");
-            let label = self.t("主会话估算", "Parent estimate");
             left = left.child(
-                text(format!("{label} {value}"), 11.5, colors.value)
+                row()
                     .id("linked-parent-cost")
                     .flex_none()
-                    .tooltip(p.tip(format!(
-                        "{label} {value} · {} {missing}\n{note}",
-                        self.t("缺价模型", "Unpriced models")
-                    ))),
+                    .h(px(20.))
+                    .gap(px(6.))
+                    .tooltip(p.tip(tip))
+                    .child(icon("CircleDollarSign", 13., colors.icon))
+                    .child(text(value, 11.5, colors.value).whitespace_nowrap()),
             );
         }
         // Keep the token count visible even at minimum width with a wide project tree.
@@ -884,16 +764,7 @@ fn resource_alerts_follow_terminal_background_and_usage_thresholds() {
 }
 
 #[test]
-fn gpu_memory_distinguishes_unavailable_idle_and_allocated() {
-    assert_eq!(gpu_memory(None), "—");
-    assert_eq!(gpu_memory(Some(0)), "0.00 MB");
-    assert_eq!(gpu_memory(Some(1_572_864)), "1.50 MB");
-}
-
-#[test]
 fn bytes_per_second_and_tokens_do_not_turn_missing_values_into_zero() {
-    assert_eq!(short_cost("3.445625125"), "$3.45");
-    assert_eq!(short_cost("0.018061"), "$0.0181");
     assert_eq!(rate(0), "0 B/s");
     assert_eq!(rate(3 * 1024), "3.0 KB/s");
     assert_eq!(rate(1536 * 1024), "1.5 MB/s");

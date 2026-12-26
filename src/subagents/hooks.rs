@@ -4,7 +4,7 @@ pub(crate) mod legacy;
 mod migration_tests;
 use super::setup::Fields;
 use crate::{
-    extensions::ConfigIssue as Issue,
+    local_fs::ConfigIssue as Issue,
     model::Tool,
     settings::{HookModule as M, HookStatus as S},
 };
@@ -31,6 +31,7 @@ pub(super) struct Analysis {
     pub managed: bool,
     pub trusted: bool,
     pub renamed: bool,
+    pub repeated: usize,
     pub after: Zeroizing<Vec<u8>>,
 }
 
@@ -231,6 +232,10 @@ pub(super) fn analyze(
             }) {
                 managed = true;
                 rule.count += 1;
+                if tool == Tool::Codex && rule.count > 1 {
+                    renamed |= selected(rule.module);
+                    all_trusted = false;
+                }
                 let legacy = rule.group != entry;
                 if legacy {
                     renamed |= selected(rule.module);
@@ -328,6 +333,7 @@ pub(super) fn analyze(
     serde_json::to_writer_pretty(&mut *after, &doc).map_err(|_| Issue::Format)?;
     after.push(b'\n');
     Ok(Analysis {
+        repeated: rules.iter().map(|r| r.count.saturating_sub(1)).sum(),
         state_keys,
         items,
         managed,

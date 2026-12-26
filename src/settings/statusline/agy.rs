@@ -144,19 +144,19 @@ impl Workspace {
             .child(
                 row()
                     .gap(px(6.))
-                    .children(names.into_iter().enumerate().map(|(i, name)| {
-                        p.button(("agy-mode", i), name)
-                            .when(i == layout.mode, |s| {
-                                s.bg(rgb(p.active)).border_color(rgb(p.primary))
-                            })
-                            .on_click(cx.listener(move |ui, _, _, cx| {
-                                if ui.provider_writable(cx) {
-                                    ui.prefs.appearance.agy.mode = i;
-                                    ui.save();
-                                    cx.notify();
-                                }
-                            }))
-                    }))
+                    .child(p.segmented().children(names.into_iter().enumerate().map(
+                        |(i, name)| {
+                            p.segment(("agy-mode", i), name, i == layout.mode).on_click(
+                                cx.listener(move |ui, _, _, cx| {
+                                    if ui.provider_writable(cx) {
+                                        ui.prefs.appearance.agy.mode = i;
+                                        ui.save();
+                                        cx.notify();
+                                    }
+                                }),
+                            )
+                        },
+                    )))
                     .child(row().flex_1())
                     .child(text(self.t("彩色", "Color"), 13., p.sub))
                     .child(self.preference_switch(

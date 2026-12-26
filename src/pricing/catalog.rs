@@ -285,7 +285,7 @@ impl Workspace {
         let sources = self.prefs.session_sources.clone();
         if [Tool::Codex, Tool::Claude]
             .into_iter()
-            .all(|t| sources.get(t).is_none())
+            .all(|t| !sources.has(t))
         {
             self.prices.finish_scan(&self.prefs, None);
             cx.notify();

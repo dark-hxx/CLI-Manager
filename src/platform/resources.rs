@@ -13,23 +13,13 @@ mod tests;
 
 #[cfg(windows)]
 use super::windows::resources as win;
-#[cfg(windows)]
-pub(crate) use win::trim;
-
-#[derive(Default, Clone, Copy, PartialEq)]
-pub(crate) struct AppGpu {
-    pub(crate) busiest_percent: Option<f64>,
-    pub(crate) dedicated_bytes: Option<u64>,
-    pub(crate) shared_bytes: Option<u64>,
-}
 
 #[derive(Default, Clone, Copy, PartialEq)]
 pub(crate) struct Stats {
     pub(crate) physical: Option<(u64, u64)>,
     pub(crate) cpu: Option<u64>,
     pub(crate) memory: Option<u32>,
-    pub(crate) app_mib: Option<usize>,
-    pub(crate) app_gpu: AppGpu,
+    pub(crate) app: Option<super::app_memory::Usage>,
     pub(crate) gpu: Option<u64>,
     pub(crate) vram: Option<u64>,
     pub(crate) committed: Option<(u64, u64)>,
@@ -44,10 +34,19 @@ pub(crate) struct Machine {
     pub(crate) processors: Option<(usize, usize)>,
     pub(crate) uptime: u64,
     pub(crate) disk: Option<(String, u64, u64)>,
+    pub(crate) threads: Vec<u8>,
+    pub(crate) available: u64,
+    pub(crate) free: u64,
+    pub(crate) cache: Option<u64>,
+    pub(crate) today: [u64; 2],
 }
 
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) struct TopProcess {
+    pub(crate) pid: u32,
+    pub(crate) command: String,
+    pub(crate) memory: Option<f32>,
+    pub(crate) icon: Option<std::sync::Arc<[u8]>>,
     pub(crate) name: String,
     pub(crate) cpu: f32,
     pub(crate) mib: u64,
@@ -146,9 +145,40 @@ impl Throughput {
 }
 
 #[derive(Default)]
+pub(crate) struct DailyTraffic {
+    baseline: Option<(jiff::civil::Date, [u64; 2])>,
+}
+
+impl DailyTraffic {
+    fn record(&mut self, day: jiff::civil::Date, totals: [u64; 2]) -> [u64; 2] {
+        if let Some((date, start)) = self.baseline
+            && date == day
+            && totals[0] >= start[0]
+            && totals[1] >= start[1]
+        {
+            return [totals[0] - start[0], totals[1] - start[1]];
+        }
+        self.baseline = Some((day, totals));
+        [0; 2]
+    }
+}
+
+#[derive(Default, Clone)]
+struct Presentation {
+    name: Option<String>,
+    icon: Option<std::sync::Arc<[u8]>>,
+}
+type Presentations = BTreeMap<std::path::PathBuf, Presentation>;
+
+#[derive(Default)]
 pub(crate) struct Sampler {
     system: System,
     ranking: Option<System>,
+    daily: DailyTraffic,
+    presentations: Presentations,
+    #[cfg(windows)]
+    memory_counters: Option<win::Memory>,
+    own: Option<System>,
     networks: Networks,
     disks: Disks,
     traffic: Throughput,
@@ -171,6 +201,18 @@ const MIN: Duration = Duration::from_secs(1);
 const APP: Duration = Duration::from_secs(5);
 
 impl Sampler {
+    pub(crate) fn resume(daily: DailyTraffic) -> Self {
+        Self {
+            daily,
+            ..Self::default()
+        }
+    }
+
+    // Release system handles and process data when idle, retaining only the daily baseline.
+    pub(crate) fn pause(self) -> DailyTraffic {
+        self.daily
+    }
+
     pub(crate) fn warming(&self) -> bool {
         self.cpu.warming
             || self.network.warming
@@ -194,6 +236,12 @@ impl Sampler {
         if self.cpu.due(want.cpu, now, MIN, true) {
             self.system.refresh_cpu_usage();
             let n = self.system.global_cpu_usage();
+            self.cached.machine.threads = self
+                .system
+                .cpus()
+                .iter()
+                .map(|c| c.cpu_usage().round().clamp(0., 100.) as u8)
+                .collect();
             stats.cpu = (!self.cpu.warming && !self.system.cpus().is_empty() && n.is_finite())
                 .then(|| n.clamp(0., 100.).round() as u64);
         }
@@ -201,6 +249,27 @@ impl Sampler {
             self.system.refresh_memory();
             let total = self.system.total_memory();
             let used = self.system.used_memory().min(total);
+            let m = &mut self.cached.machine;
+            m.available = self.system.available_memory().min(total);
+            m.free = self.system.free_memory().min(total);
+            #[cfg(not(windows))]
+            {
+                m.cache = Some(total.saturating_sub(used).saturating_sub(m.free));
+            }
+            #[cfg(windows)]
+            {
+                if self.memory_counters.is_none() {
+                    self.memory_counters = win::Memory::new();
+                }
+                m.cache = self
+                    .memory_counters
+                    .as_mut()
+                    .and_then(win::Memory::sample)
+                    .map(|[cache, free]| {
+                        m.free = free.min(total);
+                        cache.min(total)
+                    });
+            }
             stats.physical = (total > 0).then_some((used, total));
             stats.memory = stats
                 .physical
@@ -212,8 +281,13 @@ impl Sampler {
         }
         if !want.cpu {
             stats.cpu = None;
+            self.cached.machine.threads.clear();
         }
         if !want.memory {
+            #[cfg(windows)]
+            {
+                self.memory_counters = None;
+            }
             stats.memory = None;
             stats.physical = None;
             stats.committed = None;
@@ -223,23 +297,8 @@ impl Sampler {
     fn update_processes(&mut self, want: Demand, now: Instant) {
         let stats = &mut self.cached.stats;
         if self.app.due(want.app, now, APP, false) {
-            #[cfg(windows)]
-            {
-                stats.app_mib = win::app_mib();
-            }
-            #[cfg(not(windows))]
-            {
-                let pid = sysinfo::Pid::from_u32(std::process::id());
-                self.system.refresh_processes_specifics(
-                    ProcessesToUpdate::Some(&[pid]),
-                    true,
-                    ProcessRefreshKind::nothing().with_memory().without_tasks(),
-                );
-                stats.app_mib = self
-                    .system
-                    .process(pid)
-                    .map(|p| (p.memory() / 1_048_576) as usize);
-            }
+            let own = self.own.get_or_insert_with(System::new);
+            stats.app = super::app_memory::measure(own);
         }
         if self.processes.due(want.top, now, SLOW, true) {
             let ranking = self.ranking.get_or_insert_with(System::new);
@@ -254,15 +313,17 @@ impl Sampler {
             self.cached.top = if self.processes.warming {
                 Vec::new()
             } else {
-                top_processes(ranking)
+                top_processes(ranking, &mut self.presentations)
             };
         }
         if !want.app {
-            stats.app_mib = None;
+            stats.app = None;
+            self.own = None;
         }
         if !want.top {
             self.cached.top.clear();
             self.ranking = None;
+            self.presentations.clear();
         }
 
         self.cached.app_at = self.app.last;
@@ -285,6 +346,14 @@ impl Sampler {
                     )
                 }),
             );
+            let totals = self
+                .traffic
+                .totals
+                .values()
+                .fold([0u64; 2], |[a, b], pair| {
+                    [a.saturating_add(pair[0]), b.saturating_add(pair[1])]
+                });
+            self.cached.machine.today = self.daily.record(jiff::Zoned::now().date(), totals);
             stats.rates[..2].copy_from_slice(&pair);
         }
         if machine {
@@ -295,6 +364,7 @@ impl Sampler {
             let info = &mut self.cached.machine;
             info.processors = System::physical_core_count()
                 .filter(|&n| n > 0 && n <= threads)
+                .or_else(|| (threads > 0).then_some(threads))
                 .map(|n| (n, threads));
             info.ip = self
                 .networks
@@ -336,7 +406,7 @@ impl Sampler {
                 true,
                 DiskRefreshKind::nothing().with_storage().with_io_usage(),
             );
-            self.cached.machine.disk = system_disk(&self.disks);
+            self.cached.machine.disk = disk_totals(&self.disks);
             let pair = self.io.sample(
                 now,
                 self.disks.list().iter().filter_map(|d| {
@@ -363,7 +433,6 @@ impl Sampler {
         if self.gpu.due(want.gpu, now, SLOW, true) {
             stats.gpu = None;
             stats.vram = None;
-            stats.app_gpu = AppGpu::default();
             if self.graphics.is_none() {
                 self.graphics = win::Graphics::new();
             }
@@ -372,48 +441,36 @@ impl Sampler {
             }
         } else if !want.gpu {
             self.graphics = None;
-            stats.app_gpu = AppGpu::default();
             stats.gpu = None;
             stats.vram = None;
         }
     }
 }
 
-fn system_disk(disks: &Disks) -> Option<(String, u64, u64)> {
-    #[cfg(windows)]
-    let root = std::env::var("SystemDrive").ok()?;
-    disks
-        .list()
-        .iter()
-        .filter(|disk| disk.total_space() > 0)
-        .filter_map(|disk| {
-            let name = disk.mount_point().to_str()?;
-            #[cfg(windows)]
-            let score = name
-                .trim_end_matches('\\')
-                .eq_ignore_ascii_case(&root)
-                .then_some(0)?;
-            #[cfg(not(windows))]
-            let score = match name {
-                "/System/Volumes/Data" => 0,
-                "/" => 1,
-                _ => return None,
-            };
-            Some((score, disk))
-        })
-        .min_by_key(|(score, _)| *score)
-        .map(|(_, disk)| {
-            let total = disk.total_space();
-            let label = disk
-                .mount_point()
-                .to_string_lossy()
-                .trim_end_matches('\\')
-                .to_owned();
-            (label, total.saturating_sub(disk.available_space()), total)
-        })
+fn disk_totals(disks: &Disks) -> Option<(String, u64, u64)> {
+    let mut types = std::collections::BTreeSet::new();
+    let (mut used, mut total) = (0u64, 0u64);
+    for disk in disks.list().iter().filter(|d| d.total_space() > 0) {
+        let fs = disk.file_system().to_string_lossy();
+        if !fs.is_empty() {
+            types.insert(fs);
+        }
+        total = total.saturating_add(disk.total_space());
+        used = used.saturating_add(disk.total_space().saturating_sub(disk.available_space()));
+    }
+    (total > 0).then(|| {
+        (
+            types.into_iter().collect::<Vec<_>>().join(" / "),
+            used,
+            total,
+        )
+    })
 }
 
-fn top_processes(system: &System) -> Vec<TopProcess> {
+fn top_processes(system: &mut System, cache: &mut Presentations) -> Vec<TopProcess> {
+    use sysinfo::UpdateKind;
+    system.refresh_memory();
+    let total = system.total_memory();
     let mut rows: Vec<_> = system
         .processes()
         .iter()
@@ -425,18 +482,68 @@ fn top_processes(system: &System) -> Vec<TopProcess> {
             .then_with(|| b.memory().cmp(&a.memory()))
             .then(ida.cmp(idb))
     });
-    rows.into_iter()
-        .take(5)
-        .map(|(_, p)| TopProcess {
-            name: p
-                .name()
-                .to_string_lossy()
-                .chars()
-                .filter(|c| !c.is_control())
-                .take(80)
-                .collect(),
-            cpu: p.cpu_usage().max(0.),
-            mib: p.memory() / 1_048_576,
+    let ids: Vec<_> = rows.into_iter().take(5).map(|(pid, _)| *pid).collect();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&ids),
+        false,
+        ProcessRefreshKind::nothing()
+            .with_cmd(UpdateKind::OnlyIfNotSet)
+            .with_exe(UpdateKind::OnlyIfNotSet)
+            .without_tasks(),
+    );
+    if cache.len() + ids.len() > 96 {
+        cache.clear();
+    }
+    ids.into_iter()
+        .filter_map(|pid| {
+            let p = system.process(pid)?;
+            let presentation = p
+                .exe()
+                .map(|path| {
+                    cache
+                        .entry(path.into())
+                        .or_insert_with(|| presentation(path))
+                        .clone()
+                })
+                .unwrap_or_default();
+            Some(TopProcess {
+                pid: pid.as_u32(),
+                icon: presentation.icon,
+                command: p
+                    .cmd()
+                    .iter()
+                    .map(|arg| arg.to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                memory: (total > 0).then(|| (100. * p.memory() as f32 / total as f32).min(100.)),
+                name: presentation.name.unwrap_or_else(|| {
+                    p.name()
+                        .to_string_lossy()
+                        .chars()
+                        .filter(|c| !c.is_control())
+                        .take(80)
+                        .collect()
+                }),
+                cpu: p.cpu_usage().max(0.),
+                mib: p.memory() / 1_048_576,
+            })
         })
         .collect()
+}
+
+fn presentation(path: &std::path::Path) -> Presentation {
+    #[cfg(windows)]
+    {
+        Presentation {
+            name: win::windows_file_display_name(path),
+            icon: win::windows_file_icon_bmp(path).map(Into::into),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        Presentation {
+            name: path.file_stem().map(|n| n.to_string_lossy().into_owned()),
+            icon: None,
+        }
+    }
 }

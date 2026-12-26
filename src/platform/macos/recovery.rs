@@ -1,6 +1,6 @@
 //! macOS advisory locks do not prevent renames. Pin both directories, use
 //! exclusive renames and verify the inode again after each transfer.
-use super::extensions;
+use super::safe_fs;
 use rustix::fs::{self, AtFlags, FlockOperation, RenameFlags};
 use std::{
     ffi::OsStr,
@@ -14,7 +14,7 @@ pub(crate) fn directory(path: &Path) -> io::Result<File> {
     if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) {
         return Err(ErrorKind::InvalidInput.into());
     }
-    extensions::open(path, true, false)
+    safe_fs::open(path, true, false)
 }
 
 fn parent(path: &Path) -> io::Result<File> {
@@ -27,14 +27,14 @@ fn name(path: &Path) -> io::Result<&OsStr> {
 }
 
 fn same(a: &File, b: &File) -> io::Result<()> {
-    if !extensions::same(a, b)? {
+    if !safe_fs::same(a, b)? {
         return Err(ErrorKind::InvalidData.into());
     }
     Ok(())
 }
 
 pub(crate) fn create_directory(path: &Path) -> io::Result<()> {
-    extensions::create_directory_at(&parent(path)?, name(path)?)?;
+    safe_fs::create_directory_at(&parent(path)?, name(path)?)?;
     Ok(())
 }
 
@@ -79,9 +79,9 @@ impl Handle {
     pub(crate) fn open(path: &Path, create: bool) -> io::Result<Self> {
         let dir = parent(path)?;
         let file = if create {
-            extensions::create_file_at(&dir, name(path)?)?
+            safe_fs::create_file_at(&dir, name(path)?)?
         } else {
-            extensions::open(path, false, false)?
+            safe_fs::open(path, false, false)?
         };
         fs::flock(&file, FlockOperation::NonBlockingLockExclusive)?;
         let handle = Self {
@@ -95,7 +95,7 @@ impl Handle {
 
     pub(crate) fn verify(&self) -> io::Result<()> {
         same(&self.dir, &parent(&self.path)?)?;
-        same(&self.file, &extensions::open(&self.path, false, false)?)
+        same(&self.file, &safe_fs::open(&self.path, false, false)?)
     }
 
     pub(crate) fn move_to(&mut self, target: &Path, destination: &File) -> io::Result<()> {
@@ -132,7 +132,7 @@ impl Handle {
         let to = name(&stage)?;
         fs::renameat_with(&self.dir, from, &self.dir, to, RenameFlags::NOREPLACE)?;
         let result = (|| {
-            same(&self.file, &extensions::open(&stage, false, false)?)?;
+            same(&self.file, &safe_fs::open(&stage, false, false)?)?;
             Ok(fs::unlinkat(&self.dir, to, AtFlags::empty())?)
         })();
         if result.is_err() {

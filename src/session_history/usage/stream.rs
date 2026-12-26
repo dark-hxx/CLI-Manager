@@ -67,6 +67,8 @@ impl Progress {
 pub(super) struct Stream {
     pub(super) progress: Progress,
     pub(super) detail: Report,
+    // 直接调用与它的完成事件可能落在两次增量采样中，去重编号须随流保留。
+    seen: HashSet<String>,
     pub(super) offset: u64,
 }
 
@@ -104,7 +106,7 @@ fn irrelevant_codex_line(line: &[u8], linked: bool) -> bool {
         || kind.starts_with(b"response_item\",\"payload\":{\"type\":\"reasoning\"")
         || kind.starts_with(b"response_item\",\"payload\":{\"type\":\"custom_tool_call_output\"")
         || kind.starts_with(b"response_item\",\"payload\":{\"type\":\"function_call_output\"")
-        || kind.starts_with(b"event_msg\",\"payload\":{\"type\":\"item_completed\"")
+        || (!linked && kind.starts_with(b"event_msg\",\"payload\":{\"type\":\"item_completed\""))
 }
 
 // 分段跳过巨型图片/工具行，不使用无界的 read_line。偏移只推进到已完成的换行。
@@ -122,7 +124,6 @@ impl Stream {
         let mut last = state.last;
         let mut active = std::mem::take(&mut state.active);
         let mut messages = HashMap::new();
-        let mut seen = HashSet::new();
         let mut reader = BufReader::with_capacity(128 * 1024, input);
         let mut buffer = Vec::new();
         let mut pos = self.offset;
@@ -139,8 +140,9 @@ impl Stream {
                 break;
             }
             pos += len as u64;
-            let irrelevant =
-                tool == Tool::Codex && irrelevant_codex_line(&buffer, linked.is_some());
+            // 工具记录不含用量，过长跳过时只少计一次调用，不算用量不完整。
+            let no_usage = tool == Tool::Codex && irrelevant_codex_line(&buffer, false);
+            let irrelevant = no_usage && (linked.is_none() || irrelevant_codex_line(&buffer, true));
             let oversized = len > MAX_LINE;
             while oversized && !buffer.ends_with(b"\n") {
                 if !current() {
@@ -162,7 +164,7 @@ impl Stream {
                 break;
             }
             if oversized || irrelevant {
-                state.partial |= !irrelevant;
+                state.partial |= !no_usage;
                 i += 1;
                 continue;
             }
@@ -195,7 +197,7 @@ impl Stream {
                     }
                     _ => {}
                 }
-                result.activity(tool, &record, line, &mut seen);
+                result.activity(tool, &record, line, &mut self.seen);
             }
             if linked.is_some()
                 && matches!(
@@ -209,7 +211,14 @@ impl Stream {
             }
             match (tool, record.kind.as_str()) {
                 (Tool::Codex, "turn_context") => {
+                    if linked.is_some() {
+                        result.effort =
+                            effort(record.payload.as_ref().and_then(|p| p.effort.as_ref()));
+                    }
                     active = model(record.payload.and_then(|p| p.model));
+                    if linked.is_some() {
+                        result.active_model.clone_from(&active);
+                    }
                 }
                 (Tool::Codex, "event_msg") => {
                     let Some(event) = record
@@ -221,13 +230,16 @@ impl Stream {
                     let Some(info) = event.info else {
                         continue;
                     };
-                    if linked.is_some() {
-                        result.context = info
-                            .last_token_usage
-                            .as_ref()
-                            .and_then(|v| v.get("input_tokens")?.as_u64())
-                            .zip(info.model_context_window.as_ref().and_then(|v| v.as_u64()))
-                            .filter(|&(n, m)| n <= m && m > 0);
+                    if linked.is_some()
+                        && let Some(last) = &info.last_token_usage
+                    {
+                        let count = |key| last.get(key).and_then(|v| v.as_u64()).unwrap_or(0);
+                        let used = match count("total_tokens") {
+                            0 => count("input_tokens").saturating_add(count("output_tokens")),
+                            n => n,
+                        };
+                        let limit = info.model_context_window.as_ref().and_then(|v| v.as_u64());
+                        result.set_context(used, limit);
                     }
                     let Some(count) = info.total_token_usage else {
                         continue;
@@ -285,8 +297,13 @@ impl Stream {
                         c.cache_creation_input_tokens,
                     ];
                     let label = model(message.model);
-                    if linked.is_some() {
+                    if linked.is_some() && counts != [0; 4] {
                         result.active_model.clone_from(&label);
+                        result.effort = effort(record.effort.as_ref());
+                        let used = counts[0]
+                            .saturating_add(counts[2])
+                            .saturating_add(counts[3]);
+                        result.set_context(used, claude_window(&label));
                     }
                     let included = state.in_day(day, record.timestamp.as_ref());
                     if let Some(id) = message.id.filter(|s| !s.is_empty()) {

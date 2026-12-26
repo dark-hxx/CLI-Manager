@@ -40,15 +40,17 @@ impl Default for Backdrop {
     }
 }
 impl Backdrop {
+    pub(crate) fn import_image(&mut self, path: PathBuf, opacity: u8, contain: bool) {
+        self.path = Some(path);
+        self.opacity = opacity.clamp(5, 70);
+        self.contain = contain;
+    }
     pub(crate) fn empty(&self) -> bool {
         self.path.is_none() && self.weather == Weather::Off
     }
     pub(crate) fn valid(&self) -> bool {
         (5..=70).contains(&self.opacity)
-            && self
-                .path
-                .as_deref()
-                .is_none_or(crate::extensions::local_path)
+            && self.path.as_deref().is_none_or(crate::local_fs::local_path)
     }
 }
 

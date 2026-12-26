@@ -1,7 +1,7 @@
 //! 仅查找用户选定的本机历史目录。目录和文件名是候选条件，不是会话身份证明。
 use crate::{
-    extensions::{local_drive_metadata, local_path},
     files::is_link,
+    local_fs::{local_drive_metadata, local_path},
     model::Tool,
 };
 use serde_json::{Value, json};
@@ -72,8 +72,15 @@ pub(super) fn valid_child(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
+fn metadata(path: &Path) -> Option<fs::Metadata> {
+    local_drive_metadata(path).or_else(|| crate::wsl::metadata(path))
+}
+
 // Windows 版 CLI 可能将规范化的工作目录写作 \\?\C:\...。仅供比较，不据此访问磁盘。
 fn project_path(path: &Path) -> Option<&Path> {
+    if crate::wsl::unc(path).is_some() {
+        return Some(path);
+    }
     #[cfg(windows)]
     let raw = path.to_str()?;
     #[cfg(windows)]
@@ -81,18 +88,19 @@ fn project_path(path: &Path) -> Option<&Path> {
     local_path(path).then_some(path)
 }
 
-fn same_cwd(raw: &str, expected: &Path) -> bool {
-    project_path(Path::new(raw))
+// `file` 是记录所在的文件；发行版内的记录写的是 Linux 路径，先换算再比较。
+fn same_cwd(raw: &str, file: &Path, expected: &Path) -> bool {
+    project_path(&crate::wsl::record_dir(file, raw.into()))
         .zip(project_path(expected))
         .is_some_and(|(a, b)| crate::session_history::same_directory(a, b))
 }
 
 fn folder(path: &Path) -> bool {
-    path.file_name().is_some() && local_drive_metadata(path).is_some_and(|m| m.is_dir())
+    path.file_name().is_some() && metadata(path).is_some_and(|m| m.is_dir())
 }
 
 fn open(root: &Path, path: &Path) -> io::Result<File> {
-    if !path.starts_with(root) || !local_drive_metadata(path).is_some_and(|m| m.is_file()) {
+    if !path.starts_with(root) || !metadata(path).is_some_and(|m| m.is_file()) {
         return Err(ErrorKind::PermissionDenied.into());
     }
     #[cfg(target_os = "macos")]
@@ -138,6 +146,18 @@ fn candidates(
     accept: impl Fn(&str) -> bool,
     current: &impl Fn() -> bool,
 ) -> io::Result<(Vec<PathBuf>, bool)> {
+    if crate::wsl::unc(start).is_some() {
+        let (found, mut limited) = crate::wsl::find_records(start, depth + 1)?;
+        check(current)?;
+        let mut paths: Vec<_> = found
+            .into_iter()
+            .map(|item| item.path)
+            .filter(|path| stem(path).is_some_and(&accept))
+            .collect();
+        limited |= paths.len() > MAX_FILES;
+        paths.truncate(MAX_FILES);
+        return Ok((paths, limited));
+    }
     let mut pending = vec![(start.to_owned(), depth)];
     let mut found = Vec::new();
     let mut visited = 0;
@@ -210,7 +230,7 @@ pub(super) fn locate(
         file: paths.pop().ok_or(ErrorKind::NotFound)?,
     };
     check(&current)?;
-    verified_parent(&source)?;
+    linked_parent(&source)?;
     Ok(source)
 }
 
@@ -241,7 +261,8 @@ fn codex(row: &Value, path: &Path, cwd: &Path, parent_file: bool) -> io::Result<
         .ok_or(ErrorKind::InvalidData)?;
     require(stem(path).is_some_and(|s| parent_name(Tool::Codex, s, id)))?;
     require(
-        (!parent_file && p["cwd"].is_null()) || p["cwd"].as_str().is_some_and(|s| same_cwd(s, cwd)),
+        (!parent_file && p["cwd"].is_null())
+            || p["cwd"].as_str().is_some_and(|s| same_cwd(s, path, cwd)),
     )?;
     let spawn = &p["source"]["subagent"]["thread_spawn"];
     let mut parent = "";
@@ -291,7 +312,7 @@ fn claude_scope(row: &Value, source: &Source, child: Option<&str>) -> bool {
         || (!row["cwd"].is_null()
             && !row["cwd"]
                 .as_str()
-                .is_some_and(|s| same_cwd(s, &source.cwd)))
+                .is_some_and(|s| same_cwd(s, &source.file, &source.cwd)))
     {
         return false;
     }
@@ -370,6 +391,44 @@ pub(crate) fn verified_parent(source: &Source) -> io::Result<File> {
     Ok(file)
 }
 
+// 首条消息过大（如贴图）时，用它之前的附件记录核对会话 ID 和目录。
+fn claude_attachments(file: &mut File, source: &Source) -> io::Result<()> {
+    file.seek(SeekFrom::Start(0))?;
+    let mut input = BufReader::new(file.take(HEADER));
+    let mut buf = Vec::new();
+    let mut found = false;
+    loop {
+        buf.clear();
+        input.read_until(b'\n', &mut buf)?;
+        if buf.last() != Some(&b'\n') {
+            return require(found);
+        }
+        let line = buf.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&buf);
+        let row: Value = serde_json::from_slice(line).map_err(|_| ErrorKind::InvalidData)?;
+        if row["type"] == "attachment" {
+            require(claude_scope(&row, source, None))?;
+            found = true;
+        }
+    }
+}
+
+/// 只用于读取统计和子代理。续聊仍须通过 `verified_parent`。
+pub(super) fn linked_parent(source: &Source) -> io::Result<File> {
+    match verified_parent(source) {
+        Err(error) if source.tool == Tool::Claude && error.kind() == ErrorKind::FileTooLarge => {
+            let mut file = open(&source.root, &source.file)?;
+            claude_attachments(&mut file, source)?;
+            Ok(file)
+        }
+        result => result,
+    }
+}
+
+/// 首条消息超出文件头的会话可以统计，但过不了续聊校验。
+pub(crate) fn oversized_parent(source: &Source) -> bool {
+    verified_parent(source).is_err_and(|error| error.kind() == ErrorKind::FileTooLarge)
+}
+
 // 取打开时长度的快照。追加留给下次；截断后不沿用旧偏移。额外读一字节识别恰好在行首的窗口。
 fn tail(file: &mut File, size: u64, max: u64) -> io::Result<(String, bool)> {
     let offset = size.saturating_sub(max);
@@ -406,7 +465,7 @@ impl Source {
         &self,
         previous: Option<(u64, SystemTime)>,
     ) -> io::Result<Option<AnswerTail>> {
-        let mut file = verified_parent(self)?;
+        let mut file = linked_parent(self)?;
         let meta = file.metadata()?;
         let stamp = (meta.len(), meta.modified()?);
         if previous == Some(stamp) {
@@ -538,7 +597,7 @@ impl Candidate {
 
 pub(super) fn discover(source: &Source, current: impl Fn() -> bool) -> io::Result<Listing> {
     check(&current)?;
-    verified_parent(source)?;
+    linked_parent(source)?;
     let (paths, limited) = if source.tool == Tool::Claude {
         let dir = claude_directory(source);
         // 尚未出现子代理很正常。存在同名链接时不能将它误报成空目录，也不能穿过链接探测。
@@ -623,7 +682,7 @@ pub(super) fn discover(source: &Source, current: impl Fn() -> bool) -> io::Resul
 
 // 活跃项追加时只重读这一项，而不是每次输出都遍历历史目录。read 仍复核整条父链。
 pub(super) fn refresh(source: &Source, child: &mut Child) -> io::Result<()> {
-    if local_drive_metadata(&child.file).is_some_and(|m| {
+    if metadata(&child.file).is_some_and(|m| {
         m.is_file() && m.len() == child.size && m.modified().ok() == Some(child.modified)
     }) {
         return Ok(());
@@ -637,7 +696,7 @@ pub(super) fn refresh(source: &Source, child: &mut Child) -> io::Result<()> {
 }
 
 pub(super) fn read(source: &Source, child: &Child) -> io::Result<(String, String, bool)> {
-    verified_parent(source)?;
+    linked_parent(source)?;
     require(child.ancestors.len() < MAX_GENERATIONS)?;
     let mut parent = source.parent.clone();
     for path in &child.ancestors {

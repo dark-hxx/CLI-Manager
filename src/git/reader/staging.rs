@@ -57,6 +57,13 @@ impl IndexEdit {
     }
 
     fn check_file(&self, dir: &Path) -> Result<()> {
+        if let Some(place) = wsl::place(dir) {
+            return match wsl::modified(&place, &self.change.path)? {
+                Some(time) if time > self.checked_at => Err(Fault::Changed),
+                None if self.change.mark != "D" || self.partial => Err(Fault::Changed),
+                _ => Ok(()),
+            };
+        }
         let mut file = dir.to_owned();
         let target = dir.join(&self.change.path);
         let mut exists = false;
@@ -113,7 +120,7 @@ impl IndexEdit {
         }
         // Git owns index.lock. Switching projects cancels preparation, not a write that
         // has already begun. The normal command timeout and output cap remain in force.
-        let output = run(cmd.arg(path), &AtomicBool::new(false))?;
+        let output = run(cmd.arg(wsl::argument(dir, path)), &AtomicBool::new(false))?;
         if output.code != Some(0) || output.clipped {
             return Err(Fault::IndexUpdate);
         }

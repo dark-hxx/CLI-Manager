@@ -1,9 +1,11 @@
 use super::{
     Document, Filter, Kind, PAGE, Transcript, View,
     document::{self, Card},
+    select,
 };
 use crate::{style::*, workspace::Workspace};
-use gpui::{Context, Div, FontWeight, HighlightStyle, StyledText, div, list, prelude::*, px, rgb};
+use gpui::{AnyElement, Context, Div, FontWeight, HighlightStyle, div, list, prelude::*, px, rgb};
+use std::cell::{Cell, RefCell};
 
 const PART: usize = 16 * 1024;
 
@@ -38,19 +40,56 @@ fn marks(body: &str, needle: &str, p: Theme) -> Vec<(std::ops::Range<usize>, Hig
         .collect()
 }
 
-fn highlighted(body: &str, needle: &str, p: Theme, ink: u32, size: f32) -> Div {
+#[derive(PartialEq)]
+enum Shape {
+    Chat,
+    Diff,
+    Plain,
+}
+
+fn shape(view: View, kind: Kind, content: &str) -> Shape {
+    if matches!(view, View::Conversation | View::Raw) && kind.message() {
+        Shape::Chat
+    } else if kind == Kind::Change && content.lines().take(241).count() <= 240 {
+        Shape::Diff
+    } else {
+        Shape::Plain
+    }
+}
+
+/// 一张卡片的显示文本，分块方式与 transcript_card 相同，离屏时也能取到。
+pub(super) fn texts(state: &Transcript, card: &Card, kind: Kind) -> Vec<String> {
+    let open = state.expanded == Some(card.index);
+    let (content, _) = Workspace::visible_fragment(card, state, state.view.compact(), open);
+    match shape(state.view, kind, content) {
+        Shape::Chat => {
+            let result = RefCell::new(Vec::new());
+            // 只取文字，主题和字号不影响内容。
+            crate::subagents::markdown_with(content, "", Theme::new(false), 13., &|text, _, _| {
+                result.borrow_mut().push(text);
+                gpui::Empty.into_any_element()
+            });
+            result.into_inner()
+        }
+        Shape::Diff => content.lines().map(str::to_owned).collect(),
+        Shape::Plain => vec![content.to_owned()],
+    }
+}
+
+fn passage(body: AnyElement, ink: u32, size: f32) -> Div {
     div()
         .w_full()
         .min_w_0()
         .text_color(rgb(ink))
         .text_size(px(size))
         .line_height(px(size * 1.55))
-        .child(StyledText::new(body.to_owned()).with_highlights(marks(body, needle, p)))
+        .child(body)
 }
 
 impl Workspace {
     pub(in crate::session_history) fn transcript_body(&self, p: Theme, cx: &Context<Self>) -> Div {
         let state = &self.sessions.transcript;
+        state.selection.begin_frame();
         let mut body = col().flex_1().min_h_0().min_w_0().overflow_hidden();
         let notice = |msg| text(msg, 13., p.sub).p(px(16.));
         if state.error {
@@ -122,7 +161,7 @@ impl Workspace {
         body = body.child(crate::session_history::scroll::pane(
             "transcript-scroll",
             scroll,
-            events,
+            self.selectable_transcript(events, cx),
             p,
         ));
         let start = state.page.start;
@@ -216,6 +255,7 @@ impl Workspace {
             .py(px(6.))
             .child(text(summary, 12., p.sub).flex_1().min_w_0().truncate());
         if matches!(state.view, View::Process | View::Canvas) {
+            let mut filters = p.segmented();
             for (i, (filter, name)) in [
                 (Filter::All, self.t("全部", "All")),
                 (Filter::Errors, self.t("异常", "Errors")),
@@ -225,30 +265,17 @@ impl Workspace {
             .into_iter()
             .enumerate()
             {
-                bar = bar.child(
-                    row()
-                        .id(("event-filter", i))
-                        .h(px(24.))
-                        .px(px(7.))
-                        .rounded_md()
-                        .cursor_pointer()
-                        .when(state.filter == filter, |el| el.bg(rgb(p.active)))
-                        .hover(move |s| s.bg(rgb(p.hover)))
-                        .child(text(
-                            name,
-                            12.,
-                            if filter == state.filter {
-                                p.accent
-                            } else {
-                                p.sub
-                            },
-                        ))
+                filters = filters.child(
+                    p.segment(("event-filter", i), name, state.filter == filter)
+                        .h(px(22.))
+                        .px(px(8.))
                         .on_click(cx.listener(move |ui, _, _, cx| {
                             ui.sessions.transcript.filter = filter;
                             ui.rebuild_transcript(None, false, cx);
                         })),
                 );
             }
+            bar = bar.child(filters);
         }
         if state.view == View::Canvas {
             for (i, (delta, glyph)) in [(-1, MINUS), (1, ADD)].into_iter().enumerate() {
@@ -283,10 +310,7 @@ impl Workspace {
         let matched = state.hits.binary_search(&position).is_ok();
         let focus = state.focused == Some(position);
         let open = state.expanded == Some(index);
-        let compact = matches!(
-            state.view,
-            View::Process | View::Canvas | View::Subtasks | View::Tools
-        );
+        let compact = state.view.compact();
         let canvas = state.view == View::Canvas;
         let user = event.kind == Kind::User;
         let chat = matches!(state.view, View::Conversation | View::Raw) && event.kind.message();
@@ -381,15 +405,27 @@ impl Workspace {
         } else {
             13.
         };
-        if chat {
-            bubble = bubble.children(crate::subagents::markdown_with_search(
+        let places = state.selection.places(&state.page.cards);
+        let blocks = Cell::new(0);
+        let selectable = |plain: String, styles, fonts| {
+            let block = blocks.replace(blocks.get() + 1);
+            // 搜索区间必须基于去掉排版标记后的文本，不能与行内样式直接拼接重叠区间。
+            let styles = gpui::combine_highlights(styles, marks(&plain, &state.query, p)).collect();
+            let selected = select::covered(places, i, block, plain.len());
+            state
+                .selection
+                .text((index, block), plain, styles, fonts, selected, p)
+        };
+        let shape = shape(state.view, event.kind, content);
+        if shape == Shape::Chat {
+            bubble = bubble.children(crate::subagents::markdown_with(
                 content,
                 self.prefs.appearance.mono_font(),
                 p,
                 size,
-                &|plain| marks(plain, &state.query, p),
+                &selectable,
             ));
-        } else if event.kind == Kind::Change && content.lines().take(241).count() <= 240 {
+        } else if shape == Shape::Diff {
             let mono = self.prefs.appearance.mono_font().to_owned();
             bubble = bubble.child(
                 col()
@@ -404,12 +440,12 @@ impl Workspace {
                             Some(b'@') => p.blue,
                             _ => p.sub,
                         };
-                        highlighted(line, &state.query, p, color, 12.)
+                        passage(selectable(line.to_owned(), vec![], vec![]), color, 12.)
                     })),
             );
         } else {
             bubble = bubble.child(
-                highlighted(content, &state.query, p, p.text, size)
+                passage(selectable(content.to_owned(), vec![], vec![]), p.text, size)
                     .when(!event.kind.message() && !compact, |s| {
                         s.font_family(self.prefs.appearance.mono_font().to_owned())
                     }),
@@ -432,6 +468,7 @@ impl Workspace {
                                 .size(px(23.))
                                 .on_click(cx.listener(move |ui, _, _, cx| {
                                     let state = &mut ui.sessions.transcript;
+                                    state.selection.clear();
                                     state.part = n;
                                     if let Some(scroll) = &state.scroll {
                                         scroll.remeasure();

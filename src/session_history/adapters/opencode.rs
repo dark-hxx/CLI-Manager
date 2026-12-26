@@ -109,6 +109,75 @@ pub(super) fn read(item: &Entry, current: &impl Fn() -> bool) -> io::Result<Conv
     Ok(data)
 }
 
+pub(super) fn read_usage(
+    file: &Candidate,
+    current: &impl Fn() -> bool,
+) -> io::Result<Vec<RawUsageEvent>> {
+    let db = sqlite::open(file)?;
+    let mut events = Vec::new();
+    let sql =
+        c"SELECT session_id,time_created,data FROM message ORDER BY time_created DESC LIMIT 200000";
+    db.query(sql, None, current, |row| {
+        let session_id = row.text(0);
+        if !valid_id(&session_id) {
+            return Ok(true);
+        }
+        let Ok(msg) = serde_json::from_str::<Value>(&row.text(2)) else {
+            return Ok(true);
+        };
+        if formats::string(&msg, &["role"]) != "assistant" {
+            return Ok(true);
+        }
+        let tokens_val = &msg["tokens"];
+        if tokens_val.is_null() {
+            return Ok(true);
+        }
+        let input = tokens_val["input"].as_u64().unwrap_or(0);
+        let output = tokens_val["output"].as_u64().unwrap_or(0);
+        let cache_read = tokens_val["cache"]["read"].as_u64().unwrap_or(0);
+        let cache_write = tokens_val["cache"]["write"].as_u64().unwrap_or(0);
+        let counts = [input, output, cache_read, cache_write];
+        if counts == [0; 4] || counts.iter().any(|&n| n > 1_000_000_000_000) {
+            return Ok(true);
+        }
+        let raw_model = formats::string(&msg, &["modelID", "model_id", "model"]);
+        let model = if crate::provider::model_name(raw_model) {
+            raw_model.to_owned()
+        } else {
+            String::new()
+        };
+        let ts_ms = row
+            .text(1)
+            .parse::<i64>()
+            .ok()
+            .and_then(formats::epoch)
+            .map(|t| t.as_millisecond())
+            .unwrap_or(0);
+        // 优先用流式结束时刻，它不含工具执行时间。
+        let time = |key: &str| msg["time"][key].as_i64();
+        let latency_ms = time("created")
+            .filter(|&start| start > 0)
+            .and_then(|start| {
+                time("streamed")
+                    .filter(|&end| end > start)
+                    .or(time("completed"))?
+                    .checked_sub(start)
+            })
+            .unwrap_or(0)
+            .max(0);
+        events.push(RawUsageEvent {
+            session_id,
+            timestamp_ms: ts_ms,
+            model,
+            tokens: counts,
+            latency_ms,
+        });
+        Ok(true)
+    })?;
+    file.open()?;
+    Ok(events)
+}
+
 #[test]
 fn sqlite_reads_two_sessions_without_cross_contamination() {
     let dir = tempfile::tempdir().unwrap();
@@ -154,4 +223,37 @@ fn sqlite_reads_two_sessions_without_cross_contamination() {
                 .unavailable
         );
     }
+}
+
+#[test]
+fn usage_latency_prefers_streamed_time_over_tool_wait() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("opencode.db");
+    let message = |id: &str, time: &str| {
+        format!(
+            r#"INSERT INTO message VALUES ('{id}','ses_A',{id},'{{"role":"assistant","modelID":"m","tokens":{{"input":1,"output":300}},"time":{time}}}');"#
+        )
+    };
+    crate::sqlite::execute_batch_for_test(
+        &path,
+        &[
+            "CREATE TABLE session(id,directory,title,time_updated);
+             CREATE TABLE message(id,session_id,time_created,data);
+             CREATE TABLE part(id,session_id,message_id,time_created,data);
+             INSERT INTO session VALUES ('ses_A','demo','a',100);"
+                .to_owned(),
+            message("1", r#"{"created":1000,"streamed":5000,"completed":60000}"#),
+            message("2", r#"{"created":1000,"streamed":900,"completed":8000}"#),
+            message("3", r#"{"created":1000}"#),
+        ]
+        .concat(),
+    )
+    .unwrap();
+    let (rows, _) = super::scan(Kind::OpenCode, &path, vec![], &|| true);
+    let latency: Vec<_> = read_usage(&rows[0].file, &|| true)
+        .unwrap()
+        .iter()
+        .map(|event| event.latency_ms)
+        .collect();
+    assert_eq!(latency, [0, 7_000, 4_000]);
 }

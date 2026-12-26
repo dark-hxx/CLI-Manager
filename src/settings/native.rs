@@ -201,16 +201,7 @@ impl Workspace {
                                 .clone()
                                 .ok_or(HookStatus::Missing)
                                 .and_then(|path| {
-                                    Review::hook(
-                                        EXTRA[i],
-                                        path,
-                                        distros[i].clone(),
-                                        Selection {
-                                            module: None,
-                                            remove: false,
-                                        },
-                                    )
-                                    .map(|v| v.0)
+                                    Review::inspect(EXTRA[i], path, distros[i].clone())
                                 }),
                         )
                     });
@@ -262,6 +253,11 @@ impl Workspace {
         } else {
             self.preferences.native.distro.clone()
         };
+        let takeover =
+            hook && !remove
+                && EXTRA.iter().position(|t| *t == tool).is_some_and(|i| {
+                    self.preferences.native.extra_status(i) == HookStatus::Conflict
+                });
         let layout = (!hook).then(|| self.current_profile());
         self.preferences.native.busy = true;
         self.preferences.native.review = None;
@@ -276,6 +272,7 @@ impl Workspace {
             let review=cx.background_spawn(async move{
                 match layout {
                     Some(profile)=>Review::prepare(tool,path,profile,remove,distro),
+                    None if takeover=>Review::take_over(tool,path,distro).ok().map(|v|v.1),
                     None=>Review::hook(tool,path,distro,Selection{module,remove}).ok().map(|v|v.1)
                 }
             }).await;
@@ -613,6 +610,11 @@ impl Review {
                 ui.t("移除托管配置？", "Remove managed configuration?"),
                 ui.t("确认移除", "Remove"),
             )
+        } else if self.takeover.is_some() {
+            (
+                ui.t("修复 Hook 配置冲突？", "Repair the hook conflict?"),
+                ui.t("修复", "Repair"),
+            )
         } else if self.renamed {
             (
                 ui.t(
@@ -634,7 +636,28 @@ impl Review {
             details.push_str(ui.extra_module_name(m));
         }
         details.push_str(&format!("\n{}\n", self.path.display()));
-        if self.renamed {
+        if let Some(others) = &self.takeover {
+            details.push_str(if self.duplicate {
+                ui.t(
+                    "两个版本各注册了一份。将停用此文件中的重复注册，保留当前程序的注册。\n",
+                    "Both editions are registered. The duplicate in this file will be disabled.\n",
+                )
+            } else {
+                ui.t(
+                    "已注册的回调将改由当前程序接收，其它应用的 Hook 保持不变。\n",
+                    "Registered callbacks will be sent to this program. Other hooks are kept.\n",
+                )
+            });
+            if !others.is_empty() {
+                details.push_str(ui.t(
+                    "以下程序将不再收到此 CLI 的状态：\n",
+                    "These programs will stop receiving status from this CLI:\n",
+                ));
+                for other in others {
+                    details.push_str(&format!("{other}\n"));
+                }
+            }
+        } else if self.renamed {
             details.push_str(if self.action == Action::Remove {
                 ui.t(
                     "移除所选事件，包括已识别的旧版注册。\n",

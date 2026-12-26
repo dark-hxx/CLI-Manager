@@ -1,7 +1,7 @@
 //! 索引仅是可丢弃的加速层。磁盘记录不能直接用作列表或操作目标；
 //! 必须通过 catalog 的目录枚举、文件指纹与身份检查，重新计算父链。
 use super::reader::{Entry, Index, Sources};
-use crate::{extensions::local_drive_metadata, provider::platform};
+use crate::{local_fs::local_drive_metadata, provider::platform};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,

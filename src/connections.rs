@@ -95,12 +95,78 @@ pub enum ProjectProxy {
 }
 
 impl ProjectProxy {
+    pub(crate) fn from_legacy(rule: &serde_json::Value) -> Option<Self> {
+        match rule["mode"].as_str()? {
+            "inherit" => Some(Self::Follow),
+            "direct" => Some(Self::Direct),
+            "custom" => Some(Self::Custom(legacy_endpoint(
+                &rule["url"],
+                &rule["noProxy"],
+            )?)),
+            _ => None,
+        }
+    }
+
     pub(crate) fn valid(&self) -> bool {
         !matches!(self, Self::Custom(endpoint) if !endpoint.valid())
     }
 }
 
+fn legacy_endpoint(url: &serde_json::Value, bypass: &serde_json::Value) -> Option<Endpoint> {
+    let url = url.as_str()?;
+    let parsed = url::Url::parse(url).ok()?;
+    if !matches!(parsed.path(), "" | "/") || parsed.query().is_some() || parsed.fragment().is_some()
+    {
+        return None;
+    }
+    let mut parts = proxy::Parts::parse(url)?;
+    parts.bypass = bypass.as_str().unwrap_or_default().into();
+    parts.seal().ok().filter(Endpoint::valid)
+}
+
 impl Connections {
+    pub(crate) fn import_proxy(&mut self, data: &serde_json::Value) -> usize {
+        let mut skipped = 0;
+        if let Some(enabled) = data["globalEnabled"].as_bool() {
+            if let Some(endpoint) = legacy_endpoint(&data["globalUrl"], &data["globalNoProxy"]) {
+                self.global = if enabled {
+                    Proxy::Custom(endpoint)
+                } else {
+                    Proxy::Disabled(endpoint)
+                };
+            } else if !enabled && data["globalUrl"] == "" {
+                self.global = Proxy::Inherit;
+            } else {
+                skipped += 1;
+            }
+        }
+        if let Some(rules) = data["agents"].as_object() {
+            for (name, rule) in rules {
+                let id = match name.as_str() {
+                    "claude-code" => "claude",
+                    "grokbuild" | "grok-build" => "grok",
+                    "antigravity" => "agy",
+                    other => other,
+                };
+                if !Tool::CLIS.iter().any(|tool| tool.proxy_id() == id) {
+                    skipped += 1;
+                    continue;
+                }
+                let proxy = match ProjectProxy::from_legacy(rule) {
+                    Some(ProjectProxy::Follow) => Proxy::Inherit,
+                    Some(ProjectProxy::Direct) => Proxy::Direct,
+                    Some(ProjectProxy::Custom(endpoint)) => Proxy::Custom(endpoint),
+                    _ => {
+                        skipped += 1;
+                        continue;
+                    }
+                };
+                self.cli.insert(id.to_owned(), proxy);
+            }
+        }
+        skipped
+    }
+
     pub(crate) fn has_legacy_host(&self, name: &str) -> bool {
         self.hosts.iter().any(|host| host.name == name)
     }
@@ -161,6 +227,11 @@ impl Connections {
             env,
             !cfg!(windows) || matches!(tool, Tool::GitBash | Tool::Wsl),
         )
+    }
+
+    // 在 WSL 内运行的 CLI 区分环境变量大小写，两种代理名称都要给出。
+    pub(crate) fn apply_wsl(&self, tool: Tool, env: &mut HashMap<String, String>) -> Result<()> {
+        self.apply_rule(tool, env, true)
     }
 
     fn apply_rule(

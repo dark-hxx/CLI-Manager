@@ -23,36 +23,7 @@ impl Workspace {
             .min_w_0()
             .min_h_0();
         if s.reporting {
-            return panel.child(
-                col()
-                    .size_full()
-                    .rounded_xl()
-                    .bg(rgb(p.panel))
-                    .gap(px(14.))
-                    .p(px(16.))
-                    .child(
-                        row()
-                            .gap(px(10.))
-                            .child(p.icon_button("back-history", BACK).on_click(
-                                cx.listener(|ui, _, _, cx| ui.show_session_usage(false, cx)),
-                            ))
-                            .child(
-                                text(self.t("用量与费用", "Usage and costs"), 16., p.text)
-                                    .font_weight(FontWeight::SEMIBOLD),
-                            ),
-                    )
-                    .child(if s.progress.is_some() {
-                        text(
-                            self.t("正在建立历史索引…", "Indexing sessions…"),
-                            13.,
-                            p.sub,
-                        )
-                    } else if s.index.entries.is_empty() {
-                        self.history_empty(p, cx)
-                    } else {
-                        self.usage_report(p, cx)
-                    }),
-            );
+            return self.usage_report_page(p, width, height, cx);
         }
         let mut body = row()
             .size_full()
@@ -105,11 +76,7 @@ impl Workspace {
             body = body.child(detail.child(if self.agents.history_open() {
                 self.agent_history(p, cx)
             } else if let Some(item) = s.selected() {
-                if let Some(review) = &s.review {
-                    self.resume_review(item, review, p, cx)
-                } else {
-                    self.history_detail(item, inner, narrow, p, cx)
-                }
+                self.history_detail(item, inner, narrow, p, cx)
             } else {
                 self.history_empty(p, cx)
             }));
@@ -420,8 +387,12 @@ impl Workspace {
                     .when(eligible, |b| {
                         b.on_click(cx.listener(|ui, _, _, cx| {
                             ui.sessions.blur_controls();
-                            ui.review_resume(cx)
+                            ui.resume_selected(cx)
                         }))
+                        .tooltip(p.tip(self.t(
+                            "在新标签继续，使用项目当前的供应商与环境",
+                            "Opens a new tab with the project's current provider and environment",
+                        )))
                     })
                     .when(!eligible, |b| {
                         b.opacity(0.48).cursor_default().tooltip(p.tip(self.t(
@@ -491,36 +462,30 @@ impl Workspace {
         row()
             .px(px(12.))
             .pb(px(10.))
-            .gap(px(5.))
+            .gap(px(8.))
+            .justify_between()
             .flex_none()
-            .flex_wrap()
             .border_b_1()
             .border_color(rgb(p.line))
-            .children(View::TABS.into_iter().enumerate().map(|(i, view)| {
-                let on = current == view;
-                p.button(("history-tab", i), view.label(self))
-                    .h(px(29.))
-                    .px(px(9.))
-                    .text_size(px(12.))
-                    .rounded(px(10.))
-                    .bg(rgb(if on { p.active } else { p.panel }))
-                    .text_color(rgb(if on { p.accent } else { p.text }))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .border_color(rgb(if on {
-                        crate::settings::mix(p.active, p.accent, 55)
-                    } else {
-                        p.panel
-                    }))
-                    .when(on, |button| button.shadow_sm())
-                    .on_click(cx.listener(move |ui, _, _, cx| {
-                        ui.sessions.field = None;
-                        ui.transcript_view(view, cx);
-                    }))
-            }))
-            .child(div().flex_1())
+            .child(
+                // 窄窗下页签在底槽内换行，排序按钮留在右侧。
+                p.segmented()
+                    .flex_shrink_1()
+                    .min_w_0()
+                    .flex_wrap()
+                    .children(View::TABS.into_iter().enumerate().map(|(i, view)| {
+                        p.segment(("history-tab", i), view.label(self), current == view)
+                            .px(px(9.))
+                            .on_click(cx.listener(move |ui, _, _, cx| {
+                                ui.sessions.field = None;
+                                ui.transcript_view(view, cx);
+                            }))
+                    })),
+            )
             .when(current.sortable(), |el| {
                 el.child(
                     p.button("history-order", "")
+                        .flex_none()
                         .h(px(28.))
                         .px(px(7.))
                         .bg(rgb(p.hover))

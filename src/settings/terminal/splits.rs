@@ -75,26 +75,10 @@ impl Workspace {
         p: Theme,
         cx: &Context<Self>,
     ) -> Div {
-        row()
-            .flex_none()
-            .gap(px(2.))
-            .p(px(3.))
-            .rounded_lg()
-            .bg(rgb(p.bg))
+        p.segmented()
             .children(labels.into_iter().enumerate().map(|(i, label)| {
                 let value = i == 1;
-                p.button((id, i), label)
-                    .role(gpui::Role::Button)
-                    .aria_label(label)
-                    .aria_selected(value == selected)
-                    .rounded_md()
-                    .bg(rgb(p.bg))
-                    .text_color(rgb(p.sub))
-                    .when(value == selected, |el| {
-                        el.bg(rgb(p.active))
-                            .border_color(rgb(p.primary))
-                            .text_color(rgb(p.accent))
-                    })
+                p.segment((id, i), label, value == selected)
                     .when(value != selected, |el| {
                         el.on_click(cx.listener(move |ui, _, _, cx| {
                             ui.edit_split_preference(cx, |ui| set(ui, value))

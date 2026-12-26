@@ -2,8 +2,8 @@
 use super::{Sources, adapters::Kind, reader};
 use crate::{
     editor::tool_icon,
-    extensions::local_path,
     find::Line,
+    local_fs::local_path,
     model::{Tool, cli_home},
     settings::Section,
     style::{HISTORY, REFRESH, Theme, col, icon, row, text},
@@ -824,7 +824,10 @@ impl Workspace {
                     .gap(px(12.))
                     .flex_none()
                     .children((0..COUNT).map(|slot| self.history_source_card(slot, p, cx))),
-            );
+            )
+            .when(cfg!(windows), |body| {
+                body.child(self.wsl_sources_panel(p, cx))
+            });
         col()
             .flex_1()
             .min_h_0()

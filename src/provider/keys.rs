@@ -63,6 +63,41 @@ pub(crate) enum KeyAction<'a> {
 }
 
 impl Managed {
+    pub(crate) fn import_key(
+        &mut self,
+        tool: Tool,
+        label: &str,
+        raw: &str,
+        enabled: bool,
+        active: bool,
+    ) -> bool {
+        if self.keys.len() >= LIMIT
+            || label.trim() == raw
+            || label.trim().is_empty()
+            || label.chars().count() > 48
+            || label.chars().any(char::is_control)
+            || self
+                .keys
+                .iter()
+                .any(|k| k.label.eq_ignore_ascii_case(label) || active && k.active)
+            || active && !enabled
+            || matches!(raw, "***" | "[REDACTED]")
+        {
+            return false;
+        }
+        let Ok(sealed) = self.seal(tool, raw) else {
+            return false;
+        };
+        self.keys.push(ProviderKey {
+            id: self.keys.len() as u64 + 1,
+            label: label.into(),
+            enabled,
+            active,
+            sealed,
+        });
+        true
+    }
+
     pub(crate) fn active_key(&self) -> Option<&ProviderKey> {
         self.keys
             .iter()

@@ -34,9 +34,20 @@ impl Preview {
     }
 }
 
+#[derive(Default)]
 pub(super) struct Destination {
     preview: bool,
     fragment: String,
+    line: Option<usize>,
+}
+
+impl Destination {
+    pub(super) fn line(line: usize) -> Self {
+        Self {
+            line: Some(line),
+            ..Default::default()
+        }
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -101,46 +112,32 @@ fn resolve_link(current: &Path, href: &str) -> Option<Target> {
 impl Workspace {
     pub(super) fn markdown_modes(&self, p: Theme, cx: &Context<Self>) -> Div {
         let preview = self.files.preview.is_some();
-        row()
-            .flex_none()
-            .rounded_md()
-            .bg(rgb(p.rail))
-            .p(px(2.))
-            .children([false, true].map(|on| {
-                let label = if on {
-                    self.t("预览", "Preview")
-                } else {
-                    self.t("源码", "Source")
-                };
-                row()
-                    .id(("markdown-mode", on as usize))
-                    .px(px(6.))
-                    .h(px(22.))
-                    .cursor_pointer()
-                    .rounded_md()
-                    .when(on == preview, |el| el.bg(rgb(p.bg)))
-                    .when(on != preview, |el| el.hover(move |s| s.bg(rgb(p.hover))))
-                    .child(text(
-                        label,
-                        11.,
-                        if on == preview { p.accent } else { p.sub },
-                    ))
-                    .on_click(cx.listener(move |ui, _, window, cx| {
-                        window.focus(&ui.focus, cx);
-                        ui.reset_input();
-                        ui.files.typing = true;
-                        if on != ui.files.preview.is_some() {
-                            ui.apply_destination(
-                                Some(Destination {
-                                    preview: on,
-                                    fragment: String::new(),
-                                }),
-                                cx,
-                            );
-                        }
-                        cx.notify();
-                    }))
-            }))
+        p.segmented().children([false, true].map(|on| {
+            let label = if on {
+                self.t("预览", "Preview")
+            } else {
+                self.t("源码", "Source")
+            };
+            p.segment(("markdown-mode", on as usize), label, on == preview)
+                .h(px(22.))
+                .px(px(8.))
+                .text_size(gpui::rems(11. / 16.))
+                .on_click(cx.listener(move |ui, _, window, cx| {
+                    window.focus(&ui.focus, cx);
+                    ui.reset_input();
+                    ui.files.typing = true;
+                    if on != ui.files.preview.is_some() {
+                        ui.apply_destination(
+                            Some(Destination {
+                                preview: on,
+                                ..Default::default()
+                            }),
+                            cx,
+                        );
+                    }
+                    cx.notify();
+                }))
+        }))
     }
 
     pub(super) fn markdown_panel(
@@ -233,7 +230,15 @@ impl Workspace {
         match resolve_link(&key.path, href) {
             Some(Target::External(url)) => cx.open_url(url.as_str()),
             Some(Target::Local(path, fragment)) => {
-                self.open_target(path, Some(Destination { preview, fragment }), cx);
+                self.open_target(
+                    path,
+                    Some(Destination {
+                        preview,
+                        fragment,
+                        line: None,
+                    }),
+                    cx,
+                );
             }
             None => self.show(
                 self.t(
@@ -253,7 +258,31 @@ impl Workspace {
         let Some(destination) = target else {
             return;
         };
-        let Destination { preview, fragment } = destination;
+        let Destination {
+            preview,
+            fragment,
+            line,
+        } = destination;
+        if let Some(line) = line {
+            self.files.preview = None;
+            if let Some(d) = self.files.draft_mut() {
+                let row = line.clamp(1, d.buffer.lines.len()) - 1;
+                let at = d.buffer.lines[row].start;
+                d.search.blur();
+                d.preferred_column = None;
+                d.buffer.jump(at, false);
+                if d.layout.stale(d.buffer.revision) {
+                    // 首次打开时折行布局尚未生成，交给下一次布局定位。
+                    d.restore_top = Some(at);
+                } else {
+                    d.restore_top = None;
+                    d.scroll
+                        .scroll_to_item_strict(d.layout.at(at), ScrollStrategy::Center);
+                }
+            }
+            cx.notify();
+            return;
+        }
         let markdown = self
             .files
             .active_draft

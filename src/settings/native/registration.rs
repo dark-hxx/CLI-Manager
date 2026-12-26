@@ -3,6 +3,7 @@ use crate::subagents::hook_compat;
 mod compatibility;
 use super::{HookModule as M, HookStatus as S, Tool, previous_hook_program};
 use crate::subagents::setup::Fields;
+use compatibility::Owner;
 use serde_json::{Value, json, value::to_raw_value};
 use toml_edit::{ArrayOfTables, DocumentMut, Item, Table};
 
@@ -46,6 +47,8 @@ pub(super) struct Edit {
     pub items: Vec<(M, S)>,
     pub after: Vec<u8>,
     pub renamed: bool,
+    /// Other installations whose callbacks this edit takes over.
+    pub others: Vec<String>,
 }
 impl Edit {
     pub fn summary(&self) -> S {
@@ -76,7 +79,7 @@ fn state(found: usize, expected: usize) -> S {
 }
 #[cfg(test)]
 pub(super) fn plan(tool: Tool, raw: &[u8], exe: &str, selection: Selection) -> Option<Edit> {
-    plan_for(tool, raw, exe, selection, None)
+    plan_for(tool, raw, exe, selection, None, false)
 }
 
 pub(super) fn plan_for(
@@ -85,6 +88,7 @@ pub(super) fn plan_for(
     exe: &str,
     selection: Selection,
     distro: Option<&str>,
+    takeover: bool,
 ) -> Option<Edit> {
     if selection
         .module
@@ -92,13 +96,16 @@ pub(super) fn plan_for(
     {
         return None;
     }
-    match tool {
-        Tool::Kimi => kimi(raw, exe, selection),
-        Tool::Agy => antigravity(raw, exe, selection, distro),
-        Tool::Grok => grok(raw, exe, selection),
-        Tool::Pi => pi(raw, exe, selection),
+    let owner = Owner::new(exe, takeover);
+    let mut edit = match tool {
+        Tool::Kimi => kimi(raw, &owner, selection),
+        Tool::Agy => antigravity(raw, &owner, selection, distro),
+        Tool::Grok => grok(raw, &owner, selection),
+        Tool::Pi => pi(raw, &owner, selection),
         _ => None,
-    }
+    }?;
+    edit.others = owner.others();
+    Some(edit)
 }
 
 const KIMI: &[(&str, M)] = &[
@@ -112,7 +119,8 @@ const KIMI: &[(&str, M)] = &[
     ("SubagentStart", M::Subagent),
     ("SubagentStop", M::Subagent),
 ];
-fn kimi(raw: &[u8], exe: &str, selection: Selection) -> Option<Edit> {
+fn kimi(raw: &[u8], owner: &Owner, selection: Selection) -> Option<Edit> {
+    let exe = owner.exe;
     let mut doc = std::str::from_utf8(raw).ok()?.parse::<DocumentMut>().ok()?;
     if !doc.contains_key("hooks") || doc.get("hooks")?.as_array().is_some_and(|a| a.is_empty()) {
         doc["hooks"] = Item::ArrayOfTables(ArrayOfTables::new());
@@ -120,6 +128,7 @@ fn kimi(raw: &[u8], exe: &str, selection: Selection) -> Option<Edit> {
     let list = doc["hooks"].as_array_of_tables_mut()?;
     let mut outdated = vec![];
     let mut owned = vec![];
+    let mut surplus = vec![];
     for (index, row) in list.iter_mut().enumerate() {
         let cmd = row.get("command")?.as_str()?;
         let event = row.get("event")?.as_str()?;
@@ -129,7 +138,8 @@ fn kimi(raw: &[u8], exe: &str, selection: Selection) -> Option<Edit> {
             continue;
         }
         let &(native, module) = KIMI.iter().find(|v| v.0 == event)?;
-        if owned.iter().any(|&(_, name, _)| name == native)
+        let repeated = owned.iter().any(|&(_, name, _)| name == native);
+        if repeated && !owner.takeover
             || row.len() != 3
             || row.get("timeout")?.as_integer() != Some(5)
         {
@@ -142,7 +152,7 @@ fn kimi(raw: &[u8], exe: &str, selection: Selection) -> Option<Edit> {
             } else {
                 native
             };
-            if !hook_compat::verified_command(exe, cmd, |program| {
+            if !owner.verify(cmd, |program| {
                 cmd == command(program, "kimi", native)
                     || cmd == hook_compat::original_command(program, "kimi", callback)
             }) {
@@ -153,7 +163,13 @@ fn kimi(raw: &[u8], exe: &str, selection: Selection) -> Option<Edit> {
                 row["command"] = toml_edit::value(wanted);
             }
         }
-        owned.push((index, native, module));
+        if repeated {
+            // Both editions registered this event. Keep the first verified entry.
+            outdated.push(module);
+            surplus.push(index);
+        } else {
+            owned.push((index, native, module));
+        }
     }
     let items = STANDARD
         .iter()
@@ -166,12 +182,18 @@ fn kimi(raw: &[u8], exe: &str, selection: Selection) -> Option<Edit> {
         })
         .collect();
     if selection.remove {
-        for &(i, _, m) in owned.iter().rev() {
-            if selection.includes(m) {
-                list.remove(i);
-            }
-        }
-    } else {
+        surplus.extend(
+            owned
+                .iter()
+                .filter(|v| selection.includes(v.2))
+                .map(|v| v.0),
+        );
+    }
+    surplus.sort_unstable();
+    for &index in surplus.iter().rev() {
+        list.remove(index);
+    }
+    if !selection.remove {
         for &(event, m) in KIMI {
             if !selection.includes(m) || owned.iter().any(|v| v.1 == event) {
                 continue;
@@ -194,10 +216,17 @@ fn kimi(raw: &[u8], exe: &str, selection: Selection) -> Option<Edit> {
         items,
         after,
         renamed: outdated.into_iter().any(|m| selection.includes(m)),
+        others: vec![],
     })
 }
 
-fn antigravity(raw: &[u8], exe: &str, selection: Selection, distro: Option<&str>) -> Option<Edit> {
+fn antigravity(
+    raw: &[u8],
+    program: &Owner,
+    selection: Selection,
+    distro: Option<&str>,
+) -> Option<Edit> {
+    let exe = program.exe;
     const OWNER: &str = "fardock-antigravity";
     let bytes = if raw.is_empty() {
         b"{}".as_slice()
@@ -241,7 +270,7 @@ fn antigravity(raw: &[u8], exe: &str, selection: Selection, distro: Option<&str>
                 S::Installed
             } else {
                 let cmd = existing[0]["command"].as_str()?;
-                if !hook_compat::verified_command(exe, cmd, |program| {
+                if !program.verify(cmd, |program| {
                     existing
                         == json!([{"type":"command","command":command(program,"agy",event),"timeout":5}])
                         || compatibility::agy_handler(program, event, false, distro).as_ref()
@@ -285,6 +314,7 @@ fn antigravity(raw: &[u8], exe: &str, selection: Selection, distro: Option<&str>
         items,
         after,
         renamed,
+        others: vec![],
     })
 }
 
@@ -315,7 +345,8 @@ fn grok_handler(exe: &str, event: &str, matcher: &str) -> Value {
     }
     handler
 }
-fn grok(raw: &[u8], exe: &str, selection: Selection) -> Option<Edit> {
+fn grok(raw: &[u8], owner: &Owner, selection: Selection) -> Option<Edit> {
+    let exe = owner.exe;
     let mut hooks = if raw.is_empty() || raw == b"{}" {
         json!({})
     } else {
@@ -350,7 +381,7 @@ fn grok(raw: &[u8], exe: &str, selection: Selection) -> Option<Edit> {
                     present = true;
                 } else if let Some(idx) = entries
                     .iter()
-                    .position(|v| compatibility::grok_match(v, exe, event, matcher))
+                    .position(|v| compatibility::grok_match(v, owner, event, matcher))
                 {
                     let old = entries.remove(idx);
                     outdated = true;
@@ -418,6 +449,7 @@ fn grok(raw: &[u8], exe: &str, selection: Selection) -> Option<Edit> {
         items,
         after,
         renamed,
+        others: vec![],
     })
 }
 
@@ -444,7 +476,8 @@ pub(super) fn grok_isolation(raw: &[u8]) -> Option<(bool, Vec<u8>)> {
     Some((isolated, doc.to_string().into_bytes()))
 }
 
-fn pi(raw: &[u8], exe: &str, selection: Selection) -> Option<Edit> {
+fn pi(raw: &[u8], owner: &Owner, selection: Selection) -> Option<Edit> {
+    let exe = owner.exe;
     const EMPTY: &str = "export default function () {}\n";
     let literal = serde_json::to_string(exe).ok()?;
     let source = |mask: u8, binary: &str| {
@@ -467,6 +500,7 @@ fn pi(raw: &[u8], exe: &str, selection: Selection) -> Option<Edit> {
         {
             if previous_hook_program(exe).as_deref() != Some(&program)
                 && !hook_compat::missing_bundle(&program, exe)
+                && !owner.accept(&program)
             {
                 return None;
             }
@@ -496,6 +530,7 @@ fn pi(raw: &[u8], exe: &str, selection: Selection) -> Option<Edit> {
     Some(Edit {
         items,
         renamed: old || prior.is_some(),
+        others: vec![],
         after: source(
             mask,
             if selection.remove {

@@ -260,7 +260,6 @@ pub(crate) struct PanelWidths {
     pub git: u16,
     pub stats: u16,
     pub resources: u16,
-    pub timeline: u16,
     pub providers: u16,
 }
 
@@ -271,7 +270,6 @@ impl Default for PanelWidths {
             git: 196,
             stats: 203,
             resources: 300,
-            timeline: 300,
             providers: 320,
         }
     }
@@ -291,7 +289,6 @@ impl PanelWidths {
             Panel::Stats => match view {
                 SideView::Stats => &mut self.stats,
                 SideView::Resources => &mut self.resources,
-                SideView::Timeline => &mut self.timeline,
             },
         }
     }
@@ -346,6 +343,9 @@ pub struct Settings {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     disabled_shells: Vec<Tool>,
     pub projects: Vec<Project>,
+    // 同一路径可以对应多个独立项目。手动导入时按来源 ID 恢复对应关系。
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(crate) legacy_project_ids: std::collections::BTreeMap<u64, String>,
     pub folders: Vec<Folder>,
     pub order: Vec<u64>,
     pub last: Option<u64>,
@@ -359,7 +359,6 @@ pub struct Settings {
     pub codex_common: String,
     pub claude_common: String,
     pub templates: Vec<crate::templates::Template>,
-    pub extensions: crate::extensions::Library,
     pub panel: Option<Panel>,
     pub(crate) workspace_layout: WorkspaceLayout,
     #[serde(skip_serializing_if = "crate::files::ignore::Ignored::is_empty")]
@@ -392,6 +391,7 @@ impl Default for Settings {
             custom_shells: vec![],
             disabled_shells: vec![],
             projects: vec![],
+            legacy_project_ids: Default::default(),
             folders: vec![],
             order: vec![],
             sequence: 0,
@@ -402,7 +402,6 @@ impl Default for Settings {
             codex_common: String::new(),
             claude_common: String::new(),
             templates: vec![],
-            extensions: Default::default(),
             panel: None,
             workspace_layout: Default::default(),
             file_ignored: Default::default(),
@@ -465,6 +464,14 @@ pub fn folder_name(path: &Path) -> String {
         .into_owned()
 }
 
+/// 用户填写或选择的项目目录，也接受 WSL 发行版内的路径。
+pub(crate) fn project_input(path: &Path) -> Result<PathBuf> {
+    match crate::wsl::project_folder(path) {
+        Some(dir) => project_path(&dir?),
+        None => project_path(path),
+    }
+}
+
 pub fn project_path(path: &Path) -> Result<PathBuf> {
     let path = std::path::absolute(path)?;
     ensure!(fs::metadata(&path)?.is_dir(), "{}", path.display());
@@ -476,12 +483,11 @@ impl Settings {
         let bytes = match fs::read(file) {
             Ok(data) => data,
             Err(e) if e.kind() == ErrorKind::NotFound => {
-                let mut initial = Self::default();
-                initial.appearance.general.auto_language = true;
-                #[cfg(windows)]
-                {
-                    initial.appearance.general.mono_face = crate::platform::initial_terminal_font();
-                }
+                let mut initial = Self {
+                    light: true,
+                    ..Self::default()
+                };
+                initial.appearance.apply_initial_style();
                 initial.initialize_prices();
                 return Ok(initial);
             }
@@ -546,7 +552,6 @@ impl Settings {
                     .map_err(anyhow::Error::msg)?;
             }
         }
-        ensure!(self.extensions.valid(), "invalid extension library");
         let mut ids = std::collections::HashSet::new();
         for profile in &self.providers {
             ensure!(
@@ -813,6 +818,7 @@ impl Settings {
             return;
         }
         self.projects.retain(|p| p.id != id);
+        self.legacy_project_ids.remove(&id);
         self.order.retain(|&item| item != id);
         self.history.retain(|entry| entry.project != id);
         self.templates.retain(|t| t.project != Some(id));
@@ -1172,6 +1178,19 @@ mod tests {
             assert!(Settings::load(&file).is_err());
             assert_eq!(fs::read_to_string(&file)?, bytes);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_workspace_ignores_removed_extensions_field() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let file = temp.path().join("workspace.json");
+        fs::write(
+            &file,
+            r#"{"version":11,"extensions":{"mcp":[{"id":"legacy","name":"legacy","transport":"stdio","command":"npx"}],"skills":[]}}"#,
+        )?;
+        let loaded = Settings::load(&file)?;
+        assert!(loaded.validate().is_ok());
         Ok(())
     }
 }

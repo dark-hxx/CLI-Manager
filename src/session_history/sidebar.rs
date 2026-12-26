@@ -166,6 +166,7 @@ impl Workspace {
                 .hover(move |style| style.bg(rgb(crate::settings::mix(background, color, 12))))
                 .child(icon(glyph, 14., color))
         };
+        let project_open = matches!(s.picker, Some((Picker::Project, _)));
         let header = col()
             .flex_none()
             .p(px(12.))
@@ -273,38 +274,62 @@ impl Workspace {
                 },
             )
             .child(
-                row()
-                    .id("history-project")
-                    .h(px(36.))
-                    .gap(px(6.))
-                    .rounded(px(11.))
-                    .px(px(12.))
-                    .bg(rgb(p.panel))
-                    .border_1()
-                    .border_color(rgb(p.line))
-                    .cursor_pointer()
-                    .hover(move |d| d.bg(rgb(p.hover)))
-                    .child(icon(FOLDER, 13., p.sub))
-                    .child(text(self.t("项目来源", "Project"), 11., p.sub).flex_none())
+                div()
+                    .relative()
+                    .w_full()
+                    .flex_none()
                     .child(
-                        text(
-                            s.project
-                                .and_then(|id| self.prefs.project(id))
-                                .map_or(self.t("全部项目", "All projects"), |p| {
-                                    p.name.as_str()
-                                }),
-                            13.,
-                            p.text,
-                        )
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .flex_1()
-                        .min_w_0()
-                        .truncate(),
+                        row()
+                            .w_full()
+                            .id("history-project")
+                            .h(px(36.))
+                            .gap(px(6.))
+                            .rounded(px(11.))
+                            .px(px(12.))
+                            .bg(rgb(p.panel))
+                            .border_1()
+                            .border_color(rgb(p.line))
+                            .cursor_pointer()
+                            .hover(move |d| d.bg(rgb(p.hover)))
+                            .child(match s.project.and_then(|id| self.prefs.project(id)) {
+                                Some(pr) => crate::tree::node_icon(
+                                    false,
+                                    pr.color,
+                                    pr.icon.as_deref(),
+                                    pr.default_app(),
+                                    p,
+                                ),
+                                None => crate::tree::node_icon(true, None, None, None, p),
+                            })
+                            .child(text(self.t("项目来源", "Project"), 11., p.sub).flex_none())
+                            .child(
+                                text(
+                                    s.project
+                                        .and_then(|id| self.prefs.project(id))
+                                        .map_or(self.t("全部项目", "All projects"), |p| {
+                                            p.name.as_str()
+                                        }),
+                                    13.,
+                                    p.text,
+                                )
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .flex_1()
+                                .min_w_0()
+                                .truncate(),
+                            )
+                            .child(icon(DOWN, 13., p.sub))
+                            .on_click(cx.listener(move |ui, e: &ClickEvent, _, cx| {
+                                if project_open {
+                                    ui.sessions.blur_controls();
+                                    cx.notify();
+                                } else {
+                                    ui.pick_history(Picker::Project, e.position(), cx)
+                                }
+                            })),
                     )
-                    .child(icon(DOWN, 13., p.sub))
-                    .on_click(cx.listener(|ui, e: &ClickEvent, _, cx| {
-                        ui.pick_history(Picker::Project, e.position(), cx)
-                    })),
+                    .when(project_open, |el| {
+                        el.child(self.history_project_menu(width - 24., p, cx))
+                    }),
             )
             .child(self.history_selection_bar(p, cx));
         let mut body = col()

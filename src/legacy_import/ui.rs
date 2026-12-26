@@ -1,4 +1,4 @@
-use super::{Issue, Plan, Summary, load_plan};
+use super::{Issue, Summary, load_plan};
 use crate::{
     settings::Section,
     style::{CHECK, FOLDER, Theme, col, icon, row, symbols, text},
@@ -19,7 +19,10 @@ pub(crate) struct State {
 
 struct Preview {
     directory: PathBuf,
-    plan: Plan,
+    replacement: crate::model::Settings,
+    revision: Option<u64>,
+    has_preferences: bool,
+    sync_preferences: bool,
     summary: Summary,
     confirming: bool,
 }
@@ -140,7 +143,7 @@ impl Workspace {
                     ui.backups.legacy.finish(generation, Ok(Update::Cancelled));
                     return;
                 };
-                ui.start_cli_manager_preview(path, false, generation, cx);
+                ui.start_cli_manager_preview(path, false, true, generation, cx);
             });
         })
         .detach();
@@ -167,7 +170,7 @@ impl Workspace {
         self.navigate(Page::Settings, cx);
         self.section = Section::Backup;
         let generation = self.backups.legacy.begin();
-        self.start_cli_manager_preview(path, true, generation, cx);
+        self.start_cli_manager_preview(path, true, true, generation, cx);
         cx.notify();
     }
 
@@ -175,19 +178,25 @@ impl Workspace {
         &mut self,
         path: PathBuf,
         default_location: bool,
+        sync_preferences: bool,
         generation: u64,
         cx: &mut Context<Self>,
     ) {
         let snapshot = self.prefs.clone();
+        let revision = self.workspace_revision();
         let task = cx.background_spawn(async move {
             let plan = load_plan(&path).map_err(|issue| match issue {
                 Issue::Location if default_location => Issue::DefaultLocation,
                 other => other,
             })?;
-            let summary = plan.preview(&snapshot)?;
+            let has_preferences = plan.has_preferences();
+            let (replacement, summary) = plan.apply(&snapshot, sync_preferences)?;
             Ok(Update::Preview(Box::new(Preview {
                 directory: path,
-                plan,
+                revision,
+                has_preferences,
+                sync_preferences,
+                replacement,
                 summary,
                 confirming: false,
             })))
@@ -212,15 +221,22 @@ impl Workspace {
         if !preview.confirming {
             return;
         }
-        let plan = preview.plan.clone();
-        let (replacement, summary) = match plan.apply(&self.prefs) {
-            Ok(result) => result,
-            Err(issue) => {
-                self.backups.legacy.fail(issue);
-                cx.notify();
-                return;
-            }
-        };
+        if preview.revision != self.workspace_revision() {
+            let path = preview.directory.clone();
+            let sync = preview.sync_preferences;
+            let generation = self.backups.legacy.begin();
+            self.start_cli_manager_preview(path, false, sync, generation, cx);
+            self.show(
+                self.t(
+                    "工作区已更改，请重新核对预览。",
+                    "Workspace changed. Review the updated preview.",
+                ),
+                cx,
+            );
+            return;
+        }
+        let replacement = preview.replacement.clone();
+        let summary = preview.summary.clone();
         self.backups.legacy.start_write();
         if !self.commit_cli_manager_import(replacement, summary, cx) {
             self.backups.legacy.cancel_write();
@@ -250,18 +266,20 @@ impl Workspace {
         }
         self.prefs = replacement;
         self.resolve_appearance();
+        self.sync_external_hooks(cx);
+        self.refresh_hook_status(cx);
+        self.catalog = Default::default();
+        self.prices = Default::default();
         self.sessions.blur();
         self.templates.blur();
-        let added = summary.clone();
-        let message = format!(
-            "{} {} {} {} {} {}",
-            self.t("已导入项目", "Imported projects"),
-            added.projects_added,
-            self.t("目录", "folders"),
-            added.folders_added,
-            self.t("模板", "templates"),
-            added.templates_added
-        );
+        let mut message = self.import_result(&summary);
+        if summary.paths_restored > 0 {
+            message.push_str(&format!(
+                " · {} {}",
+                self.t("补回 PATH", "PATH restored"),
+                summary.paths_restored
+            ));
+        }
         self.backups.legacy.complete(summary);
         self.show(message, cx);
         cx.notify();
@@ -313,6 +331,22 @@ impl Workspace {
         }
     }
 
+    fn import_result(&self, summary: &Summary) -> String {
+        let mut label = format!(
+            "{} {} · {} {} · {} {}",
+            self.t("已导入项目", "Projects imported"),
+            summary.projects_added,
+            self.t("目录", "Folders"),
+            summary.folders_added,
+            self.t("模板", "Templates"),
+            summary.templates_added
+        );
+        if summary.preferences_imported {
+            label.push_str(self.t(" · 已同步设置", " · Preferences applied"));
+        }
+        label
+    }
+
     fn import_counts(&self, p: Theme, label: &'static str, added: usize, existing: usize) -> Div {
         row()
             .h(px(26.))
@@ -348,6 +382,16 @@ impl Workspace {
                 summary.skipped_ssh
             ));
         }
+        if summary.skipped_wsl > 0 {
+            skipped.push(format!(
+                "{} {}",
+                self.t(
+                    "未找到默认发行版的 WSL 项目",
+                    "WSL projects without a default distribution"
+                ),
+                summary.skipped_wsl
+            ));
+        }
         if summary.skipped_invalid > 0 {
             skipped.push(format!(
                 "{} {}",
@@ -368,6 +412,29 @@ impl Workspace {
                 self.t("失去项目作用域的模板", "templates without a project"),
                 summary.skipped_templates
             ));
+        }
+        if summary.settings_invalid {
+            skipped.push(
+                self.t(
+                    "部分设置或文件不可用",
+                    "Some settings or files are unavailable",
+                )
+                .to_owned(),
+            );
+        }
+        for (count, label) in [
+            (
+                summary.skipped_preferences,
+                self.t("不兼容的偏好", "incompatible preferences"),
+            ),
+            (
+                summary.skipped_providers,
+                self.t("供应商、密钥或绑定", "providers, keys or bindings"),
+            ),
+        ] {
+            if count > 0 {
+                skipped.push(format!("{label} {count}"));
+            }
         }
         let writing = self.backups.legacy.writing();
         let can_import = !self.picking
@@ -410,27 +477,105 @@ impl Workspace {
                 summary.templates_added,
                 summary.templates_existing,
             ));
-        if summary.appearance_imported {
+        if summary.paths_restored > 0 {
+            panel = panel.child(
+                text(
+                    format!(
+                        "{} {}",
+                        self.t(
+                            "补回已有项目丢失的 PATH 环境变量：",
+                            "Existing projects whose missing PATH will be restored:",
+                        ),
+                        summary.paths_restored
+                    ),
+                    12.,
+                    p.green,
+                )
+                .line_height(px(18.)),
+            );
+        }
+        if summary.providers_added + summary.providers_existing > 0 {
+            panel = panel.child(self.import_counts(
+                p,
+                self.t("供应商", "Providers"),
+                summary.providers_added,
+                summary.providers_existing,
+            ));
+        }
+        if summary.prices_added + summary.prices_existing > 0 {
+            panel = panel.child(self.import_counts(
+                p,
+                self.t("模型价格", "Model prices"),
+                summary.prices_added,
+                summary.prices_existing,
+            ));
+        }
+        if summary.keys_added + summary.ignored_added > 0 {
+            panel = panel.child(text(
+                format!(
+                    "{} {} · {} {}",
+                    self.t("本机加密密钥", "Locally encrypted keys"),
+                    summary.keys_added,
+                    self.t("新增忽略路径", "New ignored paths"),
+                    summary.ignored_added
+                ),
+                12.,
+                p.sub,
+            ));
+        }
+        if preview.has_preferences {
+            let sync = preview.sync_preferences;
+            let path = preview.directory.clone();
+            let label = if sync {
+                self.t(
+                    "导入旧版设置（覆盖对应项）",
+                    "Apply legacy preferences (replace matching settings)",
+                )
+            } else {
+                self.t("保留当前设置", "Keep current preferences")
+            };
             panel = panel.child(
                 row()
-                    .h(px(26.))
+                    .gap(px(10.))
+                    .child(text(label, 13., p.text).flex_1())
                     .child(
-                        text(
-                            self.t("界面外观与侧栏布局", "Appearance & sidebar layout"),
-                            13.,
-                            p.text,
+                        p.button(
+                            "legacy-preferences",
+                            if sync {
+                                self.t("保留当前设置", "Keep current")
+                            } else {
+                                self.t("导入旧版设置", "Apply legacy")
+                            },
                         )
-                        .flex_1(),
-                    )
-                    .child(
-                        text(
-                            self.t("将同步主题、字体与密度", "Will sync theme, font & density"),
-                            12.,
-                            p.green,
-                        )
-                        .text_right(),
+                        .when(can_import, |button| {
+                            button.on_click(cx.listener(move |ui, _, _, cx| {
+                                let generation = ui.backups.legacy.begin();
+                                ui.start_cli_manager_preview(
+                                    path.clone(),
+                                    false,
+                                    !sync,
+                                    generation,
+                                    cx,
+                                );
+                                cx.notify();
+                            }))
+                        }),
                     ),
             );
+            if sync {
+                panel = panel.child(
+                    text(self.t(
+                        "包括外观、终端、布局、快捷键、Shell、通知渠道、历史来源、代理与默认供应商。",
+                        "Includes appearance, terminal, layout, shortcuts, shells, notifications, history locations, proxies and default providers.",
+                    ), 12., p.sub).line_height(px(18.)),
+                );
+            }
+            if summary.auto_naming {
+                panel = panel.child(text(self.t(
+                    "将启用历史智能命名。打开符合条件的会话时会向供应商发送首条输入，可能产生费用。",
+                    "Smart naming will send the first prompt of eligible sessions to the provider when opened. Charges may apply.",
+                ), 12., p.red).line_height(px(18.)));
+            }
         }
         if !skipped.is_empty() {
             panel = panel.child(
@@ -450,8 +595,8 @@ impl Workspace {
             panel = panel.child(
                 text(
                     self.t(
-                        "凭据、系统保留变量和无法安全表达的启动配置已过滤；供应商绑定、代理、Worktree 和外部 CLI 配置不在此次导入范围。",
-                        "Credentials, reserved variables and launch settings that cannot be mapped safely were filtered out. Provider bindings, proxies, Worktree settings and external CLI files are outside this import.",
+                        "已跳过含凭据的启动参数、系统保留变量或不兼容的启动配置。",
+                        "Skipped launch arguments with secrets, reserved variables or incompatible launch options.",
                     ),
                     12.,
                     p.sub,
@@ -463,8 +608,8 @@ impl Workspace {
             panel = panel.child(
                 text(
                     self.t(
-                        "本机目录不存在、属于链接或网络路径，以及名称或记录无效的条目不会导入。",
-                        "Entries with missing local folders, links or network paths, invalid names or malformed records are not imported.",
+                        "本机目录不存在、属于链接或网络路径，以及名称或记录无效的条目不会导入。WSL 目录会保留并写明发行版，在打开终端时检查。",
+                        "Entries with missing local folders, links or network paths, invalid names or malformed records are not imported. WSL folders are kept with their distribution and checked when a terminal opens.",
                     ),
                     12.,
                     p.sub,
@@ -496,8 +641,8 @@ impl Workspace {
             panel = panel.child(
                 text(
                     self.t(
-                        "确认导入？会先另存当前 workspace.json，再原子写入；已有项目、目录和模板不会被覆盖。",
-                        "Import now? The current workspace.json is copied aside before an atomic write. Existing projects, folders and templates are kept.",
+                        "确认导入？会先备份工作区，再写入预览中的配置。已有项目保留，可补齐缺失的绑定和忽略路径。",
+                        "Import now? A backup is saved first. Existing projects are kept and missing bindings and ignored paths can be added.",
                     ),
                     13.,
                     p.red,
@@ -578,8 +723,8 @@ impl Workspace {
             .child(
                 text(
                     self.t(
-                        "默认读取旧版 CLI-Manager 安装版的数据目录（用户主目录下的 .cli-manager，内含 cli-manager.db）；便携版或改过目录时请选择其他目录。可导入项目、目录、图标颜色、折叠/置顶状态、命令模板，以及可安全映射的参数、环境变量和本地启动命令；空工作区首次导入时还会同步主题、字体和侧栏密度。不会导入历史对话、供应商密钥、代理、计费日志或 Worktree 设置。",
-                        "Reads the legacy CLI-Manager installed default data folder (.cli-manager under your home folder, containing cli-manager.db); choose another folder for portable or relocated data. Imports projects, folders, icons/colors, collapse/pin state, command templates and safely mapped arguments, environment variables and local startup commands; first-time import into an empty workspace also syncs theme, font and sidebar density. Conversation history, provider keys, proxies, billing logs and Worktree settings are excluded.",
+                        "默认读取主目录下的 .cli-manager，也可选择其他数据目录。合并本地项目、目录、模板、模型价格和供应商。兼容的密钥与代理凭据由本机加密。",
+                        "Choose the default .cli-manager folder or another data folder. Merge local projects, folders, templates, prices and providers. Compatible keys and proxy credentials are encrypted locally.",
                     ),
                     12.,
                     p.sub,
@@ -630,21 +775,28 @@ impl Workspace {
             panel =
                 panel.child(text(self.cli_manager_issue(issue), 13., p.red).line_height(px(18.)));
         } else if let Some(summary) = &legacy.result {
-            let label = format!(
-                "{} {} · {} {} · {} {}",
-                self.t("已导入项目", "Projects imported"),
-                summary.projects_added,
-                self.t("目录", "folders"),
-                summary.folders_added,
-                self.t("模板", "templates"),
-                summary.templates_added
-            );
+            let label = self.import_result(summary);
             panel = panel.child(
                 row()
                     .gap(px(8.))
                     .child(icon(CHECK, 16., p.green))
                     .child(text(label, 13., p.green)),
             );
+            if summary.providers_added + summary.prices_added + summary.ignored_added > 0 {
+                panel = panel.child(text(
+                    format!(
+                        "{} {} · {} {} · {} {}",
+                        self.t("供应商", "Providers"),
+                        summary.providers_added,
+                        self.t("模型价格", "Model prices"),
+                        summary.prices_added,
+                        self.t("忽略路径", "Ignored paths"),
+                        summary.ignored_added
+                    ),
+                    12.,
+                    p.sub,
+                ));
+            }
             if summary.skipped_total() > 0 || summary.limited {
                 panel = panel.child(text(
                     format!(

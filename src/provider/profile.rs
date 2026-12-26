@@ -1,6 +1,6 @@
 //! Codex 把审核决定保存在 --profile 指向的文件里。只继承本地同一身份的决定，
 //! 不扫描随机旧文件，不向全局配置写入，也不在启动时计算或补发信任哈希。
-use crate::{extensions, model::Language};
+use crate::{local_fs, model::Language};
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 #[cfg(not(target_os = "macos"))]
@@ -66,6 +66,114 @@ fn retain_decisions(next: &mut Table, old: &Table) -> Option<()> {
     Some(())
 }
 
+// 两条发布路径共用的内容：名称、身份与合并规则和写入位置无关。
+struct Draft<'a> {
+    next: Table,
+    id: &'a str,
+    name: String,
+    lang: Language,
+}
+
+impl<'a> Draft<'a> {
+    fn new(provider: u64, id: &'a str, body: &str, lang: Language) -> Result<Self> {
+        let next: Table = toml::from_str(body).ok().context(invalid(lang))?;
+        let (endpoint, key_var) = identity(&next, id).context(invalid(lang))?;
+        // 工作区 ID 是局部序号。区分工作区、供应商和实际路由，避免并发续聊串用端点。
+        // 名称不含密钥、模型和项目目录，改模型、换密钥或切换项目不丢失审核决定。
+        let root = crate::model::data_dir()?;
+        let mut digest = Sha256::new();
+        digest.update(root.as_os_str().as_encoded_bytes());
+        digest.update(provider.to_le_bytes());
+        for part in [id, endpoint, key_var] {
+            digest.update([0]);
+            digest.update(part.as_bytes());
+        }
+        let fingerprint = format!("{:x}", digest.finalize());
+        Ok(Self {
+            name: format!("fardock-p-{fingerprint:.40}"),
+            next,
+            id,
+            lang,
+        })
+    }
+
+    /// 返回待写入的内容；与现有文件等价时为 None。
+    fn merge(&mut self, before: Option<&[u8]>) -> Result<Option<Vec<u8>>> {
+        let invalid = invalid(self.lang);
+        let old = match before {
+            None => Table::new(),
+            Some(bytes) => {
+                let doc: Table = toml::from_slice(bytes).ok().context(invalid)?;
+                ensure!(
+                    identity(&doc, self.id) == identity(&self.next, self.id),
+                    invalid
+                );
+                doc
+            }
+        };
+        retain_decisions(&mut self.next, &old).context(invalid)?;
+        if old == self.next {
+            return Ok(None);
+        }
+        let bytes = toml::to_string_pretty(&self.next).ok().context(invalid)?;
+        ensure!(
+            bytes.len() <= local_fs::CODEX_PROFILE_LIMIT,
+            access(self.lang)
+        );
+        Ok(Some(bytes.into_bytes()))
+    }
+}
+
+fn invalid(lang: Language) -> &'static str {
+    lang.t(
+        "Codex 专属配置或本地信任记录格式异常，未覆盖原件",
+        "Invalid Codex provider profile or trust state. Original left intact.",
+    )
+}
+
+fn access(lang: Language) -> &'static str {
+    lang.t(
+        "无法安全读写 Codex 专属配置，请检查权限、占用、链接及文件大小（最多 4 MiB）",
+        "Cannot safely access Codex profile. Check permissions, locks, links and size (4 MiB max).",
+    )
+}
+
+fn changed(lang: Language) -> &'static str {
+    lang.t(
+        "Codex 专属配置已被其他进程更新，请重新启动此终端",
+        "Codex profile changed concurrently. Retry launching the terminal.",
+    )
+}
+
+/// `dir` 是发行版内的 Linux 路径，读写都在发行版内完成。
+pub(super) fn publish_wsl(
+    place: &crate::wsl::Place,
+    dir: &str,
+    provider: u64,
+    id: &str,
+    body: &str,
+    lang: Language,
+) -> Result<String> {
+    let mut draft = Draft::new(provider, id, body, lang)?;
+    let path = format!("{dir}/{}.config.toml", draft.name);
+    let _writer = WRITER.lock().map_err(|_| anyhow::anyhow!(access(lang)))?;
+    let before = place
+        .read(&path, local_fs::CODEX_PROFILE_LIMIT)
+        .context(access(lang))?;
+    if let Some(bytes) = draft.merge(before.as_deref())? {
+        place
+            .replace(&path, before.as_deref(), &bytes)
+            .map_err(|e| {
+                anyhow::anyhow!(if e.kind() == std::io::ErrorKind::AlreadyExists {
+                    changed(lang)
+                } else {
+                    access(lang)
+                })
+            })?;
+    }
+    Ok(draft.name)
+}
+
 pub(super) fn publish(
     dir: &Path,
     provider: u64,
@@ -73,39 +181,16 @@ pub(super) fn publish(
     body: &str,
     lang: Language,
 ) -> Result<String> {
-    let invalid = lang.t(
-        "Codex 专属配置或本地信任记录格式异常，未覆盖原件",
-        "Invalid Codex provider profile or trust state. Original left intact.",
-    );
-    let access = lang.t(
-        "无法安全读写 Codex 专属配置，请检查权限、占用、链接及文件大小（最多 4 MiB）",
-        "Cannot safely access Codex profile. Check permissions, locks, links and size (4 MiB max).",
-    );
-    let changed = lang.t(
-        "Codex 专属配置已被其他进程更新，请重新启动此终端",
-        "Codex profile changed concurrently. Retry launching the terminal.",
-    );
-    let mut next: Table = toml::from_str(body).ok().context(invalid)?;
-    let (endpoint, key_var) = identity(&next, id).context(invalid)?;
-    // 工作区 ID 是局部序号。区分工作区、供应商和实际路由，避免并发续聊串用端点。
-    // 名称不含密钥、模型和项目目录，改模型、换密钥或切换项目不丢失审核决定。
-    let root = crate::model::data_dir()?;
-    let mut digest = Sha256::new();
-    digest.update(root.as_os_str().as_encoded_bytes());
-    digest.update(provider.to_le_bytes());
-    for part in [id, endpoint, key_var] {
-        digest.update([0]);
-        digest.update(part.as_bytes());
-    }
-    let fingerprint = format!("{:x}", digest.finalize());
-    let name = format!("fardock-p-{fingerprint:.40}");
+    let access = access(lang);
+    let changed = changed(lang);
+    let mut draft = Draft::new(provider, id, body, lang)?;
+    let name = draft.name.clone();
     let path = dir.join(format!("{name}.config.toml"));
     let _writer = WRITER.lock().map_err(|_| anyhow::anyhow!(access))?;
     #[cfg(not(target_os = "macos"))]
-    let _guards =
-        extensions::lock_cli_publish_directory(dir).map_err(|_| anyhow::anyhow!(access))?;
+    let _guards = local_fs::lock_cli_publish_directory(dir).map_err(|_| anyhow::anyhow!(access))?;
     #[cfg(not(target_os = "macos"))]
-    let read = || extensions::inspect_cli_config(&path).map_err(|_| anyhow::anyhow!(access));
+    let read = || local_fs::inspect_cli_config(&path).map_err(|_| anyhow::anyhow!(access));
     #[cfg(target_os = "macos")]
     let parent = crate::platform::cli_config::Directory::open(dir).context(access)?;
     #[cfg(target_os = "macos")]
@@ -113,27 +198,16 @@ pub(super) fn publish(
     #[cfg(target_os = "macos")]
     let read = || {
         parent
-            .read(file, extensions::CODEX_PROFILE_LIMIT)
+            .read(file, local_fs::CODEX_PROFILE_LIMIT)
             .context(access)
     };
     let before = read()?;
-    let old = match &before {
-        None => Table::new(),
-        Some(bytes) => {
-            let doc: Table = toml::from_slice(bytes).ok().context(invalid)?;
-            ensure!(identity(&doc, id) == Some((endpoint, key_var)), invalid);
-            doc
-        }
-    };
-    retain_decisions(&mut next, &old).context(invalid)?;
-    if old == next {
+    let Some(bytes) = draft.merge(before.as_deref())? else {
         return Ok(name);
-    }
-    let bytes = toml::to_string_pretty(&next).ok().context(invalid)?;
-    ensure!(bytes.len() <= extensions::CODEX_PROFILE_LIMIT, access);
+    };
     #[cfg(target_os = "macos")]
     parent
-        .publish(dir, file, before.as_deref(), bytes.as_bytes())
+        .publish(dir, file, before.as_deref(), &bytes)
         .map_err(|e| {
             if e.kind() == std::io::ErrorKind::AlreadyExists {
                 anyhow::anyhow!(changed)
@@ -144,7 +218,7 @@ pub(super) fn publish(
     #[cfg(not(target_os = "macos"))]
     {
         let mut staged = tempfile::NamedTempFile::new_in(dir).context(access)?;
-        staged.write_all(bytes.as_bytes()).context(access)?;
+        staged.write_all(&bytes).context(access)?;
         staged.as_file().sync_all().context(access)?;
         let staged = staged.into_temp_path();
         ensure!(read()? == before, changed);

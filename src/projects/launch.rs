@@ -157,11 +157,13 @@ impl Workspace {
                             .px(px(8.))
                             .gap(px(8.))
                             .cursor_pointer()
-                            .rounded_md()
-                            .when(index == launcher.cursor, |r| r.bg(rgb(p.hover)))
-                            .hover(move |r| r.bg(rgb(p.active)))
+                            .rounded(px(6.))
+                            .when(index == launcher.cursor, |r| r.bg(rgb(p.active)))
+                            .when(index != launcher.cursor, |r| {
+                                r.hover(move |r| r.bg(rgb(p.hover)))
+                            })
                             .child(glyph)
-                            .child(text(&label, 13., p.text).flex_1().truncate())
+                            .child(text(&label, 12., p.text).flex_1().truncate())
                             .when(matches!(option, Target::Plugin(_)), |r| {
                                 r.tooltip(p.tip(label))
                             })

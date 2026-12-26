@@ -32,6 +32,7 @@ const MARK: *const u16 = w!("CLI-Manager.Explorer.Writer.1");
 // Read the previous marker so an upgraded CLI-Manager can still forward Explorer requests to an older window.
 const LEGACY_MARK: *const u16 = w!("FarDock.Explorer.Writer.1");
 const MAX_BYTES: usize = 128 * 1024;
+const WM_MAINTENANCE_CLOSE: u32 = WM_APP + 0x4d;
 
 fn directory(path: &Path) -> Option<PathBuf> {
     // Accept a drive-rooted directory only, never a command line, device or UNC path.
@@ -171,6 +172,11 @@ fn send(hwnd: HWND, key: usize, path: &Path) -> bool {
 
 type Sender = async_channel::Sender<PathBuf>;
 
+struct WindowContext {
+    sender: Sender,
+    maintenance_exit: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
 unsafe extern "system" fn receive(
     hwnd: HWND,
     msg: u32,
@@ -179,6 +185,15 @@ unsafe extern "system" fn receive(
     key: usize,
     context: usize,
 ) -> isize {
+    if msg == WM_MAINTENANCE_CLOSE {
+        let window_context = unsafe { &*(context as *const WindowContext) };
+        if same_installation(hwnd) == Some(std::process::id()) {
+            window_context
+                .maintenance_exit
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        return 1;
+    }
     if msg == WM_COPYDATA && lparam != 0 {
         // SAFETY: Windows supplies the marshalled buffer only for this synchronous
         // callback. Copy it before returning and defer file I/O to a background task.
@@ -189,9 +204,9 @@ unsafe extern "system" fn receive(
                 return 0;
             }
             let bytes = unsafe { std::slice::from_raw_parts(data.lpData.cast::<u8>(), len) };
-            let sender = unsafe { &*(context as *const Sender) };
+            let sender = unsafe { &*(context as *const WindowContext) };
             return std::str::from_utf8(bytes)
-                .is_ok_and(|text| sender.try_send(PathBuf::from(text)).is_ok())
+                .is_ok_and(|text| sender.sender.try_send(PathBuf::from(text)).is_ok())
                 as isize;
         }
     } else if msg == WM_NCDESTROY {
@@ -199,14 +214,22 @@ unsafe extern "system" fn receive(
         unsafe {
             RemovePropW(hwnd, MARK);
             RemoveWindowSubclass(hwnd, Some(receive), key);
-            drop(Box::from_raw(context as *mut Sender));
+            drop(Box::from_raw(context as *mut WindowContext));
         }
     }
     unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
 }
 
-fn attach(hwnd: HWND, key: usize, sender: Sender) -> bool {
-    let context = Box::into_raw(Box::new(sender));
+fn attach(
+    hwnd: HWND,
+    key: usize,
+    sender: Sender,
+    maintenance_exit: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> bool {
+    let context = Box::into_raw(Box::new(WindowContext {
+        sender,
+        maintenance_exit,
+    }));
     // SAFETY: invoked once on the window thread, released at WM_NCDESTROY.
     unsafe {
         if SetWindowSubclass(hwnd, Some(receive), key, context as usize) == 0 {
@@ -217,7 +240,12 @@ fn attach(hwnd: HWND, key: usize, sender: Sender) -> bool {
     }
 }
 
-pub(super) fn listen(first: Option<PathBuf>, window: &mut Window, cx: &mut Context<Workspace>) {
+pub(super) fn listen(
+    first: Option<PathBuf>,
+    maintenance_exit: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
     let (tx, rx) = async_channel::bounded(32);
     let mut cold = first.is_some();
     if let Some(dir) = first {
@@ -227,7 +255,7 @@ pub(super) fn listen(first: Option<PathBuf>, window: &mut Window, cx: &mut Conte
         && let RawWindowHandle::Win32(native) = handle.as_raw()
         && let Some(key) = scope()
     {
-        attach(native.hwnd.get() as HWND, key, tx);
+        attach(native.hwnd.get() as HWND, key, tx, maintenance_exit);
     }
     cx.spawn_in(window, async move |this, cx| {
         while let Ok(path) = rx.recv().await {
@@ -350,8 +378,16 @@ mod tests {
             )
         };
         assert!(!hwnd.is_null());
-        assert!(attach(hwnd, key, tx));
+        let maintenance_exit = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        assert!(attach(
+            hwnd,
+            key,
+            tx,
+            std::sync::Arc::clone(&maintenance_exit),
+        ));
         assert_eq!(find_writer(key), Some(hwnd));
+        assert_eq!(unsafe { SendMessageW(hwnd, WM_MAINTENANCE_CLOSE, 0, 0) }, 1);
+        assert!(maintenance_exit.load(std::sync::atomic::Ordering::Acquire));
         assert!(find_writer(key ^ 1).is_none());
         let dir = Path::new(r"D:\目录 with spaces");
         assert!(!send(hwnd, key ^ 1, dir));

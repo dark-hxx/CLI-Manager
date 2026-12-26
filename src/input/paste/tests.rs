@@ -123,7 +123,7 @@ fn pasteboard_tiff_is_decoded_as_a_png_attachment() {
         bytes.into_inner(),
     ));
     let dest = Destination::new(Tool::Zsh, true).unwrap();
-    let batch = images::convert(contents(item, PasteKind::Normal).unwrap(), dest).unwrap();
+    let batch = images::convert(contents(item, PasteKind::Normal).unwrap(), &dest).unwrap();
     assert_eq!(image::image_dimensions(&batch.paths[0]).unwrap(), (5, 3));
     assert_eq!(batch.inputs[0], quote(&batch.paths[0], Tool::Zsh).unwrap());
 }
@@ -131,7 +131,7 @@ fn pasteboard_tiff_is_decoded_as_a_png_attachment() {
 #[test]
 fn native_bitmap_becomes_png_until_owner_drops() {
     let dest = Destination::new(Tool::Codex, true).unwrap();
-    let batch = images::convert(contents(screenshot(), PasteKind::Normal).unwrap(), dest).unwrap();
+    let batch = images::convert(contents(screenshot(), PasteKind::Normal).unwrap(), &dest).unwrap();
     let file = batch.paths[0].to_path_buf();
     assert_eq!(file.extension().unwrap(), "png");
     assert_eq!(image::image_dimensions(&file).unwrap(), (3, 2));
@@ -147,7 +147,7 @@ fn native_bitmap_becomes_png_until_owner_drops() {
 fn invalid_or_oversized_images_are_rejected_before_decoding_pixels() {
     let dest = Destination::new(Tool::Codex, true).unwrap();
     assert!(matches!(
-        images::convert(Content::Image(vec![1]), dest),
+        images::convert(Content::Image(vec![1]), &dest),
         Err(Issue::Unsupported)
     ));
     let mut bytes = bitmap();
@@ -167,13 +167,13 @@ fn explicit_image_paste_handles_mixed_files_limits_and_late_cancellation() {
         .set_len(20 * 1024 * 1024 + 1)
         .unwrap();
     let dest = Destination::new(Tool::Gemini, true).unwrap();
-    let batch = images::convert(Content::Paths(vec![giant, source.clone()]), dest).unwrap();
+    let batch = images::convert(Content::Paths(vec![giant, source.clone()]), &dest).unwrap();
     assert_eq!(batch.warning, Some(Issue::Limit));
     assert!(batch.inputs[0].starts_with("@'"));
     let file = batch.paths[0].to_path_buf();
     drop(batch);
     assert!(source.exists() && !file.exists());
-    let batch = images::convert(Content::Paths(vec![source; 9]), dest).unwrap();
+    let batch = images::convert(Content::Paths(vec![source; 9]), &dest).unwrap();
     assert_eq!(batch.paths.len(), 8);
     assert_eq!(batch.warning, Some(Issue::Count));
 }
@@ -184,7 +184,7 @@ fn codex_image_batch_sends_separate_unquoted_paths() {
     let source = tmp.path().join("图 片.bmp");
     fs::write(&source, bitmap()).unwrap();
     let dest = Destination::new(Tool::Codex, true).unwrap();
-    let batch = images::convert(Content::Paths(vec![source.clone(), source]), dest).unwrap();
+    let batch = images::convert(Content::Paths(vec![source.clone(), source]), &dest).unwrap();
     assert_eq!(batch.inputs.len(), 2);
     for (input, path) in batch.inputs.iter().zip(batch.paths.iter()) {
         assert_eq!(input, path.to_str().unwrap());
@@ -224,6 +224,7 @@ trust_level = "trusted"
         ),
     )?;
     let runtime = Runtime {
+        wsl: false,
         cmd_init: false,
         home: Some(tmp.path().to_owned()),
         lang: Language::English,
@@ -252,7 +253,7 @@ trust_level = "trusted"
     // Codex 在初始化阶段已经绘制状态行，但此时只会插入纯文字。
     std::thread::sleep(Duration::from_secs(7));
     let dest = Destination::new(Tool::Codex, true).unwrap();
-    let batch = images::convert(contents(screenshot(), PasteKind::Normal).unwrap(), dest).unwrap();
+    let batch = images::convert(contents(screenshot(), PasteKind::Normal).unwrap(), &dest).unwrap();
     let raw = &batch.inputs[0];
     assert!(session.input(keys::paste(raw, session.mode())));
     wait("[Image #1]");
@@ -261,7 +262,7 @@ trust_level = "trusted"
     let value = dest.format(std::slice::from_ref(&spaced)).unwrap();
     assert!(session.input(keys::paste(&value, session.mode())));
     wait("[Image #2]");
-    let multi = images::convert(Content::Paths(vec![spaced; 2]), dest).unwrap();
+    let multi = images::convert(Content::Paths(vec![spaced; 2]), &dest).unwrap();
     for input in multi.inputs {
         std::thread::sleep(CODEX_IMAGE_INTERVAL);
         assert!(session.input(keys::paste(&input, session.mode())));
@@ -273,4 +274,24 @@ trust_level = "trusted"
         std::thread::sleep(Duration::from_millis(120));
     }
     Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn image_paths_follow_the_session_into_its_distribution() {
+    let place = crate::wsl::Place {
+        distro: Some("Debian".into()),
+        dir: "/srv/app".into(),
+    };
+    let image = [PathBuf::from(r"C:\Temp\a b.png")];
+    for (tool, text) in [
+        (Tool::Codex, "/mnt/c/Temp/a b.png"),
+        (Tool::Claude, "'/mnt/c/Temp/a b.png'"),
+    ] {
+        let dest = Destination::new(tool, true)
+            .unwrap()
+            .inside(Some(place.clone()));
+        let value = dest.format(&image).unwrap();
+        assert!(value.contains(text), "{value}");
+    }
 }

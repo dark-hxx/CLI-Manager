@@ -12,7 +12,7 @@ use windows::Win32::{
     Foundation::HGLOBAL,
     System::{
         Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL},
-        Ole::{CF_HDROP, DROPEFFECT_COPY, DROPEFFECT_MOVE, OleSetClipboard},
+        Ole::{CF_DIB, CF_HDROP, DROPEFFECT_COPY, DROPEFFECT_MOVE, OleSetClipboard},
     },
     UI::Shell::{Common::ITEMIDLIST, ILCreateFromPathW, ILFindLastID, ILFree, SHCreateDataObject},
 };
@@ -187,6 +187,21 @@ fn publish_copy(paths: &[PathBuf]) -> Result<u64, ()> {
         std::mem::forget(effect);
     }
     revision().ok_or(())
+}
+
+/// 发布一张内存位图。`dib` 是 BITMAPINFOHEADER 加像素。
+/// 不能改传 CreateDIBSection 的 HBITMAP：它的像素只映射在本进程，SetClipboardData
+/// 会报告成功，但其它程序拿到的是无效句柄。CF_DIB 由系统自动合成 CF_BITMAP。
+pub(crate) fn publish_image(owner: HWND, dib: &[u8]) -> Result<(), ()> {
+    let image = Block::new(dib)?;
+    let _clipboard = Clipboard::open(owner)?;
+    unsafe {
+        if EmptyClipboard() == 0 || SetClipboardData(CF_DIB.0 as u32, image.0).is_null() {
+            return Err(());
+        }
+    }
+    std::mem::forget(image);
+    Ok(())
 }
 
 fn effect_format() -> Result<u32, ()> {

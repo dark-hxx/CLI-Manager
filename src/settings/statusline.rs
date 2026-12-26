@@ -736,29 +736,20 @@ impl Workspace {
             .border_1()
             .border_color(rgb(p.line))
             .child(
-                row()
+                p.segmented()
+                    .flex_shrink_1()
+                    .min_w_0()
                     .flex_wrap()
-                    .gap(px(4.))
-                    .p(px(4.))
-                    .rounded_lg()
-                    .bg(rgb(p.bg))
                     .children(tools.into_iter().enumerate().map(|(i, tool)| {
                         let active = if agy { i == 2 } else { i == usize::from(codex) };
-                        p.button(("status-tool", i), "")
-                            .px(px(9.))
-                            .h(px(36.))
+                        let name = ["Claude Code", "Codex", "Antigravity CLI"][i];
+                        p.segment(("status-tool", i), "", active)
+                            .aria_label(name)
+                            .h(px(32.))
                             .gap(px(7.))
-                            .bg(rgb(if active { p.active } else { p.bg }))
-                            .border_color(rgb(if active { p.primary } else { p.bg }))
+                            .text_size(gpui::rems(13. / 16.))
                             .child(crate::editor::tool_icon(tool, p))
-                            .child(
-                                text(
-                                    ["Claude Code", "Codex", "Antigravity CLI"][i],
-                                    14.,
-                                    if active { p.primary } else { p.text },
-                                )
-                                .font_weight(FontWeight::SEMIBOLD),
-                            )
+                            .child(name)
                             .when(width >= 640. && i < 2, |e| {
                                 e.child(
                                     p.badge(if i == 0 {

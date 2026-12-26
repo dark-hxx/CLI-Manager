@@ -3,10 +3,16 @@ use crate::settings::mix;
 use gpui::{PathBuilder, canvas, point};
 
 pub(super) fn ring(parts: Vec<(u64, u32)>, label: String, theme: Theme) -> Div {
+    // 没有用量时保留环形底轨，避免零值看起来像图表缺失。
+    let parts = if parts.iter().all(|(n, _)| *n == 0) {
+        vec![(1, mix(theme.panel, theme.text, 8))]
+    } else {
+        parts
+    };
     let total = parts.iter().map(|(amount, _)| *amount as f64).sum::<f64>();
     row()
         .relative()
-        .size(px(74.))
+        .size(px(68.))
         .flex_none()
         .justify_center()
         .child(
@@ -24,11 +30,11 @@ pub(super) fn ring(parts: Vec<(u64, u32)>, label: String, theme: Theme) -> Div {
                         }
                         let sweep = std::f32::consts::TAU * (amount as f64 / total) as f32;
                         let steps = (sweep * 18.).ceil() as usize;
-                        let mut path = PathBuilder::stroke(px(8.));
+                        let mut path = PathBuilder::stroke(px(9.));
                         for step in 0..=steps {
                             let angle = start + sweep * step as f32 / steps as f32;
                             let vertex =
-                                center + point(px(angle.cos() * 32.), px(angle.sin() * 32.));
+                                center + point(px(angle.cos() * 29.5), px(angle.sin() * 29.5));
                             if step == 0 {
                                 path.move_to(vertex);
                             } else {
@@ -45,10 +51,21 @@ pub(super) fn ring(parts: Vec<(u64, u32)>, label: String, theme: Theme) -> Div {
             .absolute()
             .inset_0(),
         )
-        .child(text(label, 12., theme.text).font_weight(FontWeight::BOLD))
+        .child(text(label, 10., theme.text).font_weight(FontWeight::BOLD))
 }
 
-pub(super) fn plot(series: Vec<(Vec<Option<u64>>, u32)>, floor: u64, theme: Theme) -> Div {
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum PlotStyle {
+    Trend,
+    Resource,
+}
+
+pub(super) fn plot(
+    series: Vec<(Vec<Option<u64>>, u32)>,
+    floor: u64,
+    theme: Theme,
+    style: PlotStyle,
+) -> Div {
     let peak = series
         .iter()
         .flat_map(|(values, _)| values.iter().flatten())
@@ -60,12 +77,14 @@ pub(super) fn plot(series: Vec<(Vec<Option<u64>>, u32)>, floor: u64, theme: Them
     let base = mix(theme.panel, theme.text, 3);
     col()
         .relative()
-        .h(px(66.))
+        .h(px(if style == PlotStyle::Trend { 40. } else { 66. }))
         .flex_none()
-        .rounded_lg()
-        .border_1()
-        .border_color(rgb(theme.line))
-        .bg(rgb(base))
+        .when(style == PlotStyle::Resource, |el| {
+            el.rounded_lg()
+                .border_1()
+                .border_color(rgb(theme.line))
+                .bg(rgb(base))
+        })
         .overflow_hidden()
         .child(
             canvas(
@@ -73,15 +92,17 @@ pub(super) fn plot(series: Vec<(Vec<Option<u64>>, u32)>, floor: u64, theme: Them
                 move |bounds, _, window, _| {
                     let height = (f32::from(bounds.size.height) - 6.).max(1.);
                     let width = f32::from(bounds.size.width);
-                    let mut grid = PathBuilder::stroke(px(0.6));
-                    for index in 1..4 {
-                        let start =
-                            bounds.origin + point(px(0.), px(3. + height * index as f32 / 4.));
-                        grid.move_to(start);
-                        grid.line_to(start + point(px(width), px(0.)));
-                    }
-                    if let Ok(path) = grid.build() {
-                        window.paint_path(path, rgb(theme.line));
+                    if style == PlotStyle::Resource {
+                        let mut grid = PathBuilder::stroke(px(0.6));
+                        for index in 1..4 {
+                            let start =
+                                bounds.origin + point(px(0.), px(3. + height * index as f32 / 4.));
+                            grid.move_to(start);
+                            grid.line_to(start + point(px(width), px(0.)));
+                        }
+                        if let Ok(path) = grid.build() {
+                            window.paint_path(path, rgb(theme.line));
+                        }
                     }
                     for (values, color) in &series {
                         let spacing = width / values.len().saturating_sub(1).max(1) as f32;

@@ -102,6 +102,64 @@ impl HookNumber {
 }
 
 impl Notifications {
+    pub(crate) fn import_preferences(&mut self, data: &serde_json::Value) {
+        let events = &data["systemNotificationEvents"];
+        let sections = &data["hookSettingsSectionsExpanded"];
+        for (field, source) in [
+            (&mut self.system, &data["systemNotificationsEnabled"]),
+            (&mut self.toast, &data["hookPopupNotificationsEnabled"]),
+            (&mut self.auto_close, &data["hookPopupAutoCloseEnabled"]),
+            (
+                &mut self.suppress_focused,
+                &data["suppressSystemNotificationsWhenFocused"],
+            ),
+            (&mut self.flash, &data["taskbarAttentionEnabled"]),
+            (&mut self.external, &data["hookAcceptExternalEvents"]),
+            (&mut self.session_start, &events["SessionStart"]),
+            (&mut self.running, &events["UserPromptSubmit"]),
+            (&mut self.waiting, &events["PermissionRequest"]),
+            (&mut self.finished, &events["Stop"]),
+            (&mut self.failure, &events["StopFailure"]),
+        ] {
+            if let Some(value) = source.as_bool() {
+                *field = value;
+            }
+        }
+        if let Some(value) = events["Notification"].as_bool() {
+            self.attention = Some(value);
+        }
+        if let Some(mode @ ("finite" | "untilFocused")) = data["taskbarAttentionMode"].as_str() {
+            self.until_focus = mode == "untilFocused";
+        }
+        for (field, key) in [
+            (HookNumber::Seconds, "hookPopupAutoCloseSeconds"),
+            (HookNumber::Flashes, "taskbarAttentionFlashCount"),
+        ] {
+            if let Some(n) = data[key].as_u64().and_then(|n| u16::try_from(n).ok()) {
+                field.set(self, n);
+            }
+        }
+        for (field, key) in self.expanded.iter_mut().zip(["toast", "notifications"]) {
+            if let Some(value) = sections[key].as_bool() {
+                *field = value;
+            }
+        }
+        for ((enabled, open), key) in self
+            .bridges
+            .iter_mut()
+            .chain(&mut self.extra)
+            .zip(self.bridge_open.iter_mut().chain(&mut self.extra_open))
+            .zip(["claude", "codex", "kimi", "pi", "grok", "antigravity"])
+        {
+            if let Some(value) = data[format!("{key}HookBridgeEnabled")].as_bool() {
+                *enabled = value;
+            }
+            if let Some(value) = sections[key].as_bool() {
+                *open = value;
+            }
+        }
+    }
+
     pub(crate) fn valid(&self) -> bool {
         self.targets.valid()
             && self.primary_dirs.iter().flatten().all(|p| {
@@ -281,7 +339,7 @@ fn valid_wav(path: &std::path::Path) -> bool {
     let mut header = [0; 12];
     path.extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("wav"))
-        && crate::extensions::local_drive_metadata(path)
+        && crate::local_fs::local_drive_metadata(path)
             .is_some_and(|m| m.is_file() && m.len() <= 8 * 1024 * 1024)
         && std::fs::File::open(path)
             .and_then(|mut f| f.read_exact(&mut header))
@@ -633,7 +691,7 @@ impl Workspace {
                 .when(n.flash, |el| {
                     el.child(
                         setting(self.t("提醒方式", "Flash mode"), "", p).child(
-                            row().rounded_lg().bg(rgb(p.bg)).p(px(3.)).children(
+                            p.segmented().children(
                                 [
                                     finite,
                                     self.t("持续到窗口聚焦", "Until focused"),
@@ -642,11 +700,7 @@ impl Workspace {
                                 .enumerate()
                                 .map(|(i, label)| {
                                     let selected = n.until_focus == (i == 1);
-                                    p.button(("flash-mode", i), label)
-                                        .h(px(27.))
-                                        .border_0()
-                                        .bg(rgb(if selected { p.active } else { p.bg }))
-                                        .text_color(rgb(if selected { p.accent } else { p.muted }))
+                                    p.segment(("flash-mode", i), label, selected)
                                         .on_click(cx.listener(move |ui, _, _, cx| {
                                             if !selected && ui.provider_writable(cx) {
                                                 ui.prefs.appearance.notifications.until_focus =

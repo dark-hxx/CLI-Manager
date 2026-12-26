@@ -40,19 +40,25 @@ pub struct Preferences {
     pub(super) status_selected: Option<usize>,
     pub(super) info_scroll: gpui::ScrollHandle,
     pub(super) sidebar_scroll: gpui::ScrollHandle,
+    pub(super) about: super::about::AboutState,
     pub searching_key: bool,
     pub shortcut_search: crate::find::Line,
     pub dropdown: Option<&'static str>,
     pub(super) stats: Stats,
     pub(super) samples: std::collections::VecDeque<Stats>,
+    pub(super) threads_expanded: bool,
     pub(super) machine: Option<Machine>,
-    pub(super) sampled_at: String,
+    pub(super) sampled_at: Option<(std::time::Instant, String)>,
     pub(super) stats_refresh: Option<async_channel::Sender<()>>,
-    pub(super) trimming: bool,
-    pub(super) trimmed_at: Option<std::time::Instant>,
+    pub(crate) app_memory: super::app_memory::AppMemory,
     pub(super) top_processes: Vec<TopProcess>,
     pub(crate) side_view: super::SideView,
+    #[cfg(windows)]
+    pub(super) copying_stats: bool,
+    pub(super) composition: super::CompositionFocus,
     pub(super) daily: Option<super::status_bar::Daily>,
+    pub(super) daily_refresh: Option<async_channel::Sender<()>>,
+    pub(super) daily_wanted: bool,
     pub(super) events: Vec<Notice>,
 }
 
@@ -176,6 +182,18 @@ impl Default for Appearance {
     }
 }
 impl Appearance {
+    /// 仅用于首次创建的工作区。`Default` 还负责补全旧配置缺少的字段，不能随新默认值变化。
+    pub(crate) fn apply_initial_style(&mut self) {
+        self.general.auto_language = true;
+        // Apple Mist / Code 深空
+        self.general.set_palettes(Some(9), Some(0));
+        self.terminal.use_initial_preset();
+        #[cfg(windows)]
+        {
+            self.general.face = Some(crate::platform::CODE_FONT.to_owned());
+            self.general.mono_face = crate::platform::initial_terminal_font();
+        }
+    }
     pub fn valid(&self) -> bool {
         let valid_order = |list: &[(usize, bool)], n: usize| {
             list.len() == n
@@ -193,7 +211,7 @@ impl Appearance {
             && self.claude_status.valid()
             && self.agy.valid()
             && self.hook_sound.as_ref().is_none_or(|path| {
-                crate::extensions::local_path(path)
+                crate::local_fs::local_path(path)
                     && path
                         .extension()
                         .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
@@ -204,7 +222,7 @@ impl Appearance {
                 .bridge_dirs
                 .iter()
                 .flatten()
-                .all(|p| crate::extensions::local_path(p))
+                .all(|p| crate::local_fs::local_path(p))
             && self.notifications.valid()
             && self.sidebar.valid()
             && self.terminal.valid()
@@ -381,5 +399,29 @@ fn custom_terminal_info_upgrades_without_changing_selected_metrics() -> anyhow::
     }
     let reloaded: Appearance = serde_json::from_slice(&serde_json::to_vec(&settings)?)?;
     assert!(reloaded.valid() && reloaded.info_items().next().is_none());
+    Ok(())
+}
+
+#[test]
+fn initial_style_applies_only_to_new_workspaces() -> anyhow::Result<()> {
+    use crate::model::Settings;
+    let dir = tempfile::tempdir()?;
+    let fresh = Settings::load(&dir.path().join("workspace.json"))?;
+    let a = &fresh.appearance;
+    assert!(fresh.light && a.valid());
+    assert_eq!(a.general.palettes(), (9, 0));
+    let terminal = a.terminal_palette(fresh.light);
+    assert_eq!(
+        (terminal.background, terminal.ansi[2]),
+        (0x0c0c0c, 0x16c60c)
+    );
+    #[cfg(windows)]
+    assert_eq!(a.ui_font(), "Consolas");
+
+    let old = Settings::from_bytes(br#"{"version":8,"appearance":{}}"#)?;
+    assert!(!old.light);
+    assert_eq!(old.appearance.general.palettes(), (0, 5));
+    assert_eq!(old.appearance.ui_font(), UI_FONTS[0]);
+    assert_eq!(old.appearance.background(false), crate::terminal::BG);
     Ok(())
 }

@@ -372,10 +372,11 @@ impl Workspace {
         Some(row().flex_none().child(tab))
     }
 
-    pub(crate) fn file_pane(&self, p: Theme, cx: &Context<Self>) -> Option<Div> {
+    pub(crate) fn file_pane(&self, cx: &Context<Self>) -> Option<Div> {
         if !self.file_pane_visible() {
             return None;
         }
+        let p = self.document_theme();
         let key = self.files.active_draft.as_ref()?;
         let draft = self.files.drafts.get(key)?;
         let tabs = row()

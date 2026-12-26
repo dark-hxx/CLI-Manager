@@ -1,17 +1,22 @@
 //! Keep the order and visibility of the two card lists independent of the rail.
 mod cards;
 mod charts;
+mod composition;
+mod cpu_cat;
+mod live;
 mod metrics;
 #[cfg(windows)]
 mod screenshot;
+mod tools;
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(crate) enum SideView {
     #[default]
     Stats,
     Resources,
-    Timeline,
 }
+
+pub(super) use composition::CompositionFocus;
 
 use super::appearance::Appearance;
 use crate::{dock::RailAction, model::Panel, style::*, workspace::Workspace};
@@ -21,18 +26,20 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Sidebar {
-    expanded: [bool; 5],
-    skin: usize,
+    pub(super) expanded: [bool; 5],
+    pub(super) skin: usize,
     pub(crate) filter: bool,
     pub(crate) merged: bool,
     pub(crate) single: bool,
     pub(crate) shortcuts: [bool; 3],
-    pub(crate) extra: [bool; 3],
+    /// 系统资源、后台任务入口。
+    #[serde(deserialize_with = "read_extra")]
+    pub(crate) extra: [bool; 2],
     pub(crate) cpu_cat: bool,
     #[serde(deserialize_with = "read_stats")]
-    stats: Vec<(usize, bool)>,
+    pub(super) stats: Vec<(usize, bool)>,
     #[serde(deserialize_with = "read_resources")]
-    resources: Vec<(usize, bool)>,
+    pub(super) resources: Vec<(usize, bool)>,
 }
 
 impl Default for Sidebar {
@@ -44,11 +51,11 @@ impl Default for Sidebar {
             merged: true,
             single: true,
             shortcuts: [true; 3],
-            extra: [true; 3],
+            extra: [true; 2],
             cpu_cat: false,
-            stats: [0, 1, 3, 4, 5, 6, 7, 2]
+            stats: [0, 1, 3, 4, 8, 2, 5, 6, 7]
                 .into_iter()
-                .map(|i| (i, true))
+                .map(|i| (i, i < 6 || i == 8))
                 .collect(),
             resources: (0..7).map(|i| (i, true)).collect(),
         }
@@ -64,7 +71,22 @@ fn read_stats<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Cards, D::Error>
         let show = list.iter().any(|v| v.1);
         list.splice(at..at, (3..8).map(|id| (id, show)));
     }
+    // 旧布局没有「上下文构成」，插到「模型与上下文」之后；全部隐藏时保持隐藏。
+    if list.len() == 8
+        && !list.iter().any(|v| v.0 == 8)
+        && let Some(at) = list.iter().position(|v| v.0 == 4)
+    {
+        let show = list.iter().any(|v| v.1);
+        list.insert(at + 1, (8, show));
+    }
     Ok(list)
+}
+// 旧配置的首位是已移除的时间轴入口。
+fn read_extra<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[bool; 2], D::Error> {
+    match Vec::deserialize(d)?[..] {
+        [_, resources, tasks] | [resources, tasks] => Ok([resources, tasks]),
+        _ => Err(serde::de::Error::custom("invalid toolbar entries")),
+    }
 }
 fn read_resources<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Cards, D::Error> {
     let mut list = Cards::deserialize(d)?;
@@ -78,7 +100,7 @@ impl Sidebar {
         let valid = |list: &[(usize, bool)], len| {
             list.len() == len && (0..len).all(|id| list.iter().any(|x| x.0 == id))
         };
-        self.skin < 6 && valid(&self.stats, 8) && valid(&self.resources, 7)
+        self.skin < 6 && valid(&self.stats, 9) && valid(&self.resources, 7)
     }
     pub(super) fn resource_items(&self) -> impl Iterator<Item = usize> + '_ {
         self.resources
@@ -90,6 +112,9 @@ impl Sidebar {
     }
     pub(crate) fn shows_usage(&self) -> bool {
         self.stats.iter().any(|&(id, on)| on && id != 2)
+    }
+    pub(crate) fn shows_composition(&self) -> bool {
+        self.stats.contains(&(8, true))
     }
 }
 
@@ -112,8 +137,8 @@ impl Appearance {
         [
             first,
             second,
-            (RailAction::Resources, self.sidebar.extra[1]),
-            (RailAction::Tasks, self.sidebar.extra[2]),
+            (RailAction::Resources, self.sidebar.extra[0]),
+            (RailAction::Tasks, self.sidebar.extra[1]),
             third,
             fourth,
         ]
@@ -456,9 +481,10 @@ impl Workspace {
                 self.t("今日项目用量", "Project usage today"),
                 self.t("Token 趋势", "Token trend"),
                 self.t("模型与上下文", "Model and context"),
-                self.t("工具与扩展", "Tools and extensions"),
+                self.t("工具调用", "Tool calls"),
                 self.t("Agent 能力", "Agent capabilities"),
                 self.t("最新变更", "Latest changes"),
+                self.t("上下文构成", "Context composition"),
             ][id],
             Group::Resources => [
                 self.t("系统", "System"),
@@ -479,25 +505,19 @@ impl Workspace {
             self.t("命令模板", "Templates"),
             self.t("全屏", "Fullscreen"),
             self.t("历史会话", "Session history"),
-            self.t("时间轴", "Timeline"),
         ];
-        let cols = (((width - 26.) / 248.) as usize).clamp(1, 10);
+        let cols = (((width - 26.) / 248.) as usize).clamp(1, 9);
         col()
             .gap(px(8.))
             .child(text(self.t("终端工具栏", "Terminal toolbar"), 12., p.sub))
-            .children((0..10).step_by(cols).map(|base| {
+            .children((0..9).step_by(cols).map(|base| {
                 row().gap(px(8.)).children((base..base + cols).map(|i| {
                     let cell = row().flex_1().min_w_0();
-                    if i >= 10 {
+                    if i >= 9 {
                         return cell;
                     }
                     let (label, on, action) = if i < labels.len() {
-                        let on = if i == 3 {
-                            a.sidebar.extra[0]
-                        } else {
-                            a.sidebar.shortcuts[i]
-                        };
-                        (labels[i], on, None)
+                        (labels[i], a.sidebar.shortcuts[i], None)
                     } else {
                         let (action, on) = actions[i - labels.len()];
                         let label = match action {
@@ -539,14 +559,10 @@ impl Workspace {
                                     {
                                         v.1 = !on;
                                     }
-                                } else if i < 3 {
+                                } else if action.is_none() {
                                     a.sidebar.shortcuts[i] = !on;
                                 } else {
-                                    let key = match action {
-                                        Some(RailAction::Resources) => 1,
-                                        Some(RailAction::Tasks) => 2,
-                                        _ => 0,
-                                    };
+                                    let key = usize::from(action == Some(RailAction::Tasks));
                                     a.sidebar.extra[key] = !on;
                                 }
                             },
@@ -675,7 +691,7 @@ impl Workspace {
                                     let list = group.edit(a);
                                     list.sort_by_key(|v| {
                                         if group == Group::Stats {
-                                            [0, 1, 7, 2, 3, 4, 5, 6][v.0]
+                                            [0, 1, 5, 2, 3, 6, 7, 8, 4][v.0]
                                         } else {
                                             v.0
                                         }
@@ -785,7 +801,6 @@ fn toolbar_order_preserves_saved_visibility_and_custom_panel_order() {
     let mut a = Appearance::default();
     let saved = a.rail.clone();
     assert_eq!(a.sidebar.shortcuts, [true; 3]);
-    assert!(a.sidebar.extra[0]);
     assert_eq!(
         a.rail_actions(),
         [
@@ -799,12 +814,15 @@ fn toolbar_order_preserves_saved_visibility_and_custom_panel_order() {
     );
     assert_eq!(a.rail, saved);
     a.rail[0].1 = false;
-    a.sidebar.extra = [false, false, true];
+    a.sidebar.extra = [false, true];
     assert_eq!(a.rail_actions()[0], (Tab(Panel::Files), false));
     assert_eq!(a.rail_actions()[1], (Tab(Panel::Git), true));
     a.rail = vec![(3, true), (0, false), (1, true), (2, false)];
     let loaded: Appearance = serde_json::from_str(&serde_json::to_string(&a).unwrap()).unwrap();
-    assert_eq!(loaded.sidebar.extra, [false, false, true]);
+    assert_eq!(loaded.sidebar.extra, [false, true]);
+    // 旧配置带有时间轴入口，其余两项保持原选择。
+    let old: Sidebar = serde_json::from_str(r#"{"extra":[true,false,true]}"#).unwrap();
+    assert_eq!(old.extra, [false, true]);
     assert_eq!(
         loaded.rail_actions(),
         [
@@ -816,6 +834,23 @@ fn toolbar_order_preserves_saved_visibility_and_custom_panel_order() {
             (Tab(Panel::Files), false),
         ]
     );
+}
+
+#[test]
+fn default_live_cards_match_desktop_without_resetting_saved_choices() {
+    let sidebar = Sidebar::default();
+    let visible = sidebar
+        .stats
+        .iter()
+        .filter(|(_, on)| *on)
+        .map(|(id, _)| *id)
+        .collect::<Vec<_>>();
+    assert_eq!(visible, [0, 1, 3, 4, 8, 2, 5]);
+    let mut custom = sidebar;
+    custom.stats.reverse();
+    custom.stats[0].1 = true;
+    let loaded: Sidebar = serde_json::from_str(&serde_json::to_string(&custom).unwrap()).unwrap();
+    assert_eq!(loaded.stats, custom.stats);
 }
 
 #[test]
@@ -842,7 +877,18 @@ fn sidebar_card_visibility_follows_the_dragged_key() {
 fn old_card_layout_keeps_hidden_keys_and_order() {
     let s:Sidebar=serde_json::from_str(r#"{"stats":[[2,false],[1,true],[0,false]],"resources":[[0,false],[1,false],[2,false],[3,false],[4,false],[5,false]]}"#).unwrap();
     assert!(s.valid());
-    assert_eq!(&s.stats[5..], &[(2, false), (1, true), (0, false)]);
+    assert_eq!(&s.stats[6..], &[(2, false), (1, true), (0, false)]);
+    // 只补上缺少的卡片，已有顺序与隐藏状态不变。
+    let stats = |on: bool| {
+        let list = [7, 4, 0, 1, 2, 3, 5, 6].map(|id| (id, on && id != 4));
+        let json = serde_json::json!({ "stats": list }).to_string();
+        serde_json::from_str::<Sidebar>(&json).unwrap()
+    };
+    assert_eq!(
+        &stats(true).stats[..4],
+        &[(7, true), (4, false), (8, true), (0, true)]
+    );
+    assert!(stats(false).valid() && !stats(false).shows_composition());
     assert!(s.resource_items().next().is_none());
     assert_eq!(
         Sidebar::default()
@@ -850,6 +896,6 @@ fn old_card_layout_keeps_hidden_keys_and_order() {
             .iter()
             .map(|v| v.0)
             .collect::<Vec<_>>(),
-        [0, 1, 3, 4, 5, 6, 7, 2]
+        [0, 1, 3, 4, 8, 2, 5, 6, 7]
     );
 }

@@ -3,6 +3,7 @@ mod adapters;
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) use adapters::codex_goal_row;
 mod cache;
+pub(crate) mod context_composition;
 pub(crate) mod naming;
 mod parse;
 pub(crate) use parse::assistant_answers;
@@ -23,6 +24,7 @@ mod sources;
 mod tests;
 mod transcript;
 mod view;
+mod wsl_sources;
 
 // 仅启用具备受保护归档和无覆盖还原实现的平台。
 pub(crate) const ARCHIVE_AVAILABLE: bool = cfg!(any(windows, target_os = "macos"));
@@ -60,6 +62,7 @@ enum Field {
     Alias,
     Tags,
     Local,
+    Resume,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -80,18 +83,23 @@ pub struct Sessions {
     linking: Option<u64>,
     index: Arc<reader::Index>,
     selected: Option<u64>,
-    review: Option<resume::Review>,
+    resume_choice: Option<resume::Choice>,
     reporting: bool,
     report: Option<usage::Report>,
+    usage: report::UsageState,
     request: Option<Arc<()>>,
     progress: Option<(usize, usize)>,
     transcript: transcript::Transcript,
     sources: sources::Draft,
+    wsl: wsl_sources::State,
     recovery: recovery::State,
     field: Option<Field>,
     global: Line,
     filter: Line,
+    expanded_projects: HashSet<u64>,
+    project_scroll: gpui::ScrollHandle,
     local: Line,
+    resume_query: Line,
     alias: Line,
     tags: Line,
     picker: Option<(Picker, Point<Pixels>)>,
@@ -119,11 +127,13 @@ impl Sessions {
         self.index = Default::default();
     }
     pub fn blur(&mut self) {
-        // 仅保留条目元数据用于下一次增量扫描，查询、正文、后台请求均失效。
+        // 仅保留条目元数据与已扫描统计缓存用于快速切回，查询、正文、返回目标与进行中请求均失效。
         let index = std::mem::take(&mut self.index);
+        let usage = self.usage.on_blur();
         *self = Self {
             index,
             indexed: self.indexed.take(),
+            usage,
             recovery: self.recovery.on_blur(),
             ..Self::default()
         };
@@ -132,6 +142,7 @@ impl Sessions {
         self.picker = None;
         self.field = None;
         self.resize = None;
+        self.usage.blur_controls();
     }
     fn begin(&mut self) -> Weak<()> {
         let request = Arc::new(());
@@ -162,12 +173,13 @@ impl Sessions {
             Field::Alias => &mut self.alias,
             Field::Tags => &mut self.tags,
             Field::Local => &mut self.local,
+            Field::Resume => &mut self.resume_query,
         }
     }
     fn reset_detail(&mut self) {
         self.selected = None;
         self.transcript = Default::default();
-        self.review = None;
+        self.close_resume_choice();
         self.local = Default::default();
         self.narrow_detail = false;
     }
@@ -181,6 +193,7 @@ impl Workspace {
 
     pub fn open_sessions(&mut self, project: Option<u64>, cx: &mut Context<Self>) {
         self.prefs.session_sources.adopt_defaults();
+        self.adopt_wsl_history(cx);
         self.navigate(Page::Sessions, cx);
         self.sessions.project = project;
         self.sessions.scoped = project.is_some();
@@ -257,6 +270,9 @@ impl Workspace {
             .map(|_| s.index.clone());
         if previous.is_none() {
             s.invalidate_index();
+            s.usage.reset_cache();
+        } else if !background {
+            s.usage.reset_cache();
         }
         if !background {
             s.reset_detail();
@@ -356,7 +372,13 @@ impl Workspace {
                         .selected()
                         .map(|e| (e.file.modified, e.file.size, e.file.file_id));
                 if ui.sessions.reporting {
-                    ui.calculate_usage(cx);
+                    if !ui
+                        .sessions
+                        .usage
+                        .matches_index(&ui.prefs.session_sources, &ui.sessions.index)
+                    {
+                        ui.calculate_usage(cx);
+                    }
                 } else {
                     ui.refresh_history_results(cx);
                     let next = ui
@@ -461,7 +483,7 @@ impl Workspace {
             .unwrap_or_default();
         let s = &mut self.sessions;
         s.picker = None;
-        s.review = None;
+        s.close_resume_choice();
         s.selected = Some(id);
         s.alias = Line::from_text(note.alias);
         s.tags = Line::from_text(note.tags.join(", "));

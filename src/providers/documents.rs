@@ -345,9 +345,14 @@ impl Workspace {
                         } else {
                             "settings.json"
                         });
-                    let raw = crate::provider::read_native(&path)
-                        .map_err(|_| ())?
-                        .map(zeroize::Zeroizing::new);
+                    let raw = match crate::wsl::unc(&path) {
+                        Some((_, file)) => crate::wsl::Place::of(&path)
+                            .ok_or(())?
+                            .read(&file, 512 * 1024)
+                            .map_err(|_| ())?,
+                        None => crate::provider::read_native(&path).map_err(|_| ())?,
+                    };
+                    let raw = raw.map(zeroize::Zeroizing::new);
                     let parse = |s: &str| -> Result<Value, ()> {
                         if tool == Tool::Codex {
                             toml::from_str(s).map_err(|_| ())

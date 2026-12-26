@@ -103,6 +103,24 @@ fn paste_is_preview_only_and_errors_never_apply_partial_rows() {
 }
 
 #[test]
+fn amounts_show_three_decimals_and_never_round_a_charge_to_zero() {
+    for (value, shown) in [
+        (0, "$0.000"),
+        (1, "<$0.001"),
+        (99_999_999_999, "<$0.001"),
+        (100_000_000_000, "$0.001"),
+        (149_999_999_999, "$0.001"),
+        (150_000_000_000, "$0.002"),
+        (99_950_000_000_000, "$1.000"),
+        (919_972_180_000_000, "$9.200"),
+        (4_036_000_000_000_000, "$40.360"),
+        (123_456_789_000_000_000, "$1234.568"),
+    ] {
+        assert_eq!(Pricing::format_usd_e14(value), shown, "{value}");
+    }
+}
+
+#[test]
 fn editing_preserves_other_prices_and_never_persists_test_counts() {
     let mut prices = Pricing::default();
     let draft = Draft {
@@ -111,7 +129,7 @@ fn editing_preserves_other_prices_and_never_persists_test_counts() {
         tokens: ["1250", "0", "0", "0"].map(|v| Line::from_text(v.into())),
         ..Default::default()
     };
-    assert_eq!(draft.estimate().as_deref(), Some("0.0025"));
+    assert_eq!(draft.estimate(), Some(250_000_000_000));
     let screen = Screen::Edit(Box::new(draft));
     prices.apply(&screen, English).unwrap();
     assert!(prices.apply(&screen, English).is_err());
@@ -120,7 +138,7 @@ fn editing_preserves_other_prices_and_never_persists_test_counts() {
     let Screen::Edit(d) = &mut editor.screen else {
         panic!()
     };
-    assert_eq!(d.estimate().as_deref(), Some("0"));
+    assert_eq!(d.estimate(), Some(0));
     d.tokens[0] = Line::from_text("-3".into());
     assert_eq!(d.estimate(), None);
     d.rates[0] = Line::from_text("5".into());
@@ -159,14 +177,14 @@ fn history_matches_require_review_and_apply_only_the_filtered_snapshot() {
     let Screen::Edit(draft) = &editor.screen else {
         panic!()
     };
-    assert_eq!(draft.estimate(), Some("0.002".into()));
+    assert_eq!(draft.estimate(), Some(200_000_000_000));
     assert_eq!(draft.suggested.as_deref(), Some("two/gpt-5.2"));
     editor.close_screen();
     editor.search = Line::from_text("gpt".into());
     editor.preview_matches(&prefs);
     assert!(prefs.pricing.model_cost(model, rows[model]).is_none());
     prefs.pricing.apply(&editor.screen, English).unwrap();
-    assert_eq!(prefs.pricing.usage_cost(&rows), (Some("0.002".into()), 3));
+    assert_eq!(prefs.pricing.usage_cost(&rows), (Some(200_000_000_000), 3));
     assert!(!prefs.pricing.0.contains_key("opus-latest"));
     editor.blur();
     assert!(editor.history.is_none() && editor.candidates.is_empty());

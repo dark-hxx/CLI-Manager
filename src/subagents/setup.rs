@@ -2,7 +2,7 @@
 use super::{Workspace, hooks};
 use crate::settings::native::wsl;
 use crate::{
-    extensions::{
+    local_fs::{
         ConfigIssue as Issue, apply_cli_config, inspect_cli_config, local_drive_metadata,
         local_path,
     },
@@ -50,6 +50,7 @@ pub(super) struct Report {
     pub scope: Option<PathBuf>,
     pub override_feature: bool,
     pub renamed: bool,
+    pub repeated: usize,
     pub duplicates: bool,
 }
 
@@ -80,21 +81,7 @@ impl<'de> Deserialize<'de> for Fields<'de> {
 }
 
 // UNC 输入只用于标识发行版和核对 Home，绝不经 SMB 访问。
-fn wsl_dir(dir: &Path) -> Option<(&str, String)> {
-    if !cfg!(windows) {
-        return None;
-    }
-    let input = dir.to_str()?.strip_prefix(r"\\")?;
-    let (host, tail) = input.split_once('\\')?;
-    if !host.eq_ignore_ascii_case("wsl$") && !host.eq_ignore_ascii_case("wsl.localhost") {
-        return None;
-    }
-    let (distro, path) = tail.split_once('\\')?;
-    Some((
-        distro,
-        format!("/{}", path.trim_end_matches('\\').replace('\\', "/")),
-    ))
-}
+use crate::wsl::unc as wsl_dir;
 pub(super) fn allowed_dir(dir: &Path) -> bool {
     local_path(dir) || wsl_dir(dir).is_some()
 }
@@ -106,7 +93,7 @@ impl Target {
     fn new(tool: Tool, dir: &Path) -> Result<Self, Issue> {
         let exe = std::env::current_exe()?;
         if let Some((distro, path)) = wsl_dir(dir) {
-            let home = wsl::home(distro).ok_or(Issue::Io)?;
+            let home = wsl::home(&distro).ok_or(Issue::Io)?;
             let folder = if tool == Tool::Codex {
                 ".codex"
             } else {
@@ -116,7 +103,7 @@ impl Target {
                 return Err(Issue::Unsafe);
             }
             return Ok(Self {
-                wsl: Some((distro.to_owned(), path)),
+                wsl: Some((distro, path)),
                 exe,
             });
         }
@@ -343,6 +330,7 @@ impl Plan {
             scope,
             override_feature,
             renamed: result.renamed && !duplicates,
+            repeated: result.repeated,
             duplicates,
         };
         Ok((
@@ -525,8 +513,8 @@ impl Plan {
             )
         } else if self.renamed && self.tool == Tool::Codex && !self.remove {
             ui.t(
-                "将匹配的旧命令更新为当前程序，超时设为 15 秒。请在 Codex /hooks 中重新核对。\n",
-                "Update matching callbacks to this executable with a 15-second timeout. Review in Codex /hooks.\n",
+                "将匹配的旧命令更新为当前程序，合并重复注册，超时设为 15 秒。请在 Codex /hooks 中重新核对。\n",
+                "Update matching callbacks to this executable, merge duplicates and set a 15-second timeout. Review in Codex /hooks.\n",
             )
         } else {
             ""
@@ -561,6 +549,7 @@ impl Report {
             scope: None,
             override_feature: false,
             renamed: false,
+            repeated: 0,
             duplicates: false,
         }
     }
@@ -817,6 +806,62 @@ mod tests {
     use super::*;
     use serde_json::Value;
 
+    #[cfg(windows)]
+    #[test]
+    fn codex_repairs_missing_windows_install_only_after_recheck() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let file = root.path().join("hooks.json");
+        let old = root
+            .path()
+            .join("Bob's CLI Manager")
+            .join("cli-manager.exe");
+        let plan =
+            || Plan::prepare(Tool::Codex, root.path().to_owned(), None, None, false).unwrap();
+        let (_, initial) = plan();
+        let mut doc: Value = serde_json::from_slice(&initial.changes[0].after)?;
+        for &(event, matcher, callback) in hooks::legacy::CALLBACKS {
+            let command = hooks::legacy::original_command(old.to_str().unwrap(), "codex", callback);
+            let group = serde_json::json!({"matcher":matcher,"hooks":[{"command":command,"timeout":15,"type":"command"}]});
+            doc["hooks"][event].as_array_mut().unwrap().insert(0, group);
+        }
+        let other = serde_json::json!({"hooks":[{"command":"other","type":"command"}]});
+        doc["hooks"]["PostToolUse"]
+            .as_array_mut()
+            .unwrap()
+            .insert(0, other.clone());
+        let mut custom = doc["hooks"]["Stop"][0].clone();
+        custom["hooks"][0]["timeout"] = 17.into();
+        doc["hooks"]["Stop"]
+            .as_array_mut()
+            .unwrap()
+            .push(custom.clone());
+        let before = serde_json::to_vec(&doc)?;
+        std::fs::write(&file, &before)?;
+        let (report, pending) = plan();
+        assert!(report.renamed && !report.trusted && report.status == S::Partial);
+        assert_eq!(report.repeated, 9);
+        assert_eq!(std::fs::read(&file)?, before);
+        std::fs::create_dir(old.parent().unwrap())?;
+        std::fs::write(&old, b"restored")?;
+        assert!(!plan().0.renamed);
+        assert!(matches!(pending.apply(), Err(Issue::Changed)));
+        std::fs::remove_file(old)?;
+        plan().1.apply().unwrap();
+        let after: Value = serde_json::from_slice(&std::fs::read(file)?)?;
+        assert_eq!(after["hooks"]["PostToolUse"][0], other);
+        assert_eq!(after["hooks"]["Stop"][1], custom);
+        assert_eq!(
+            after.to_string().matches("__hook --source codex").count(),
+            1
+        );
+        assert_eq!(
+            after.to_string().matches("--subagent-hook codex").count(),
+            9
+        );
+        assert!(plan().1.changes.is_empty());
+        Ok(())
+    }
+
     #[test]
     fn codex_repair_needs_confirmation_and_backs_up_only_the_changed_file() -> anyhow::Result<()> {
         let root = tempfile::tempdir()?;
@@ -930,6 +975,7 @@ mod tests {
             .unwrap();
         let provider = LaunchProvider::capture(&prefs.providers[0], &prefs);
         let runtime = Runtime {
+            wsl: false,
             cmd_init: false,
             home: Some(temp.path().to_owned()),
             lang: Language::English,

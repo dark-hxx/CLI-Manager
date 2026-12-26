@@ -1,3 +1,4 @@
+mod groups;
 use super::{Draft, Editor, Line, Tool, Workspace, provider::code::Slot};
 use crate::{connections::Mode, style::*};
 use gpui::{
@@ -31,12 +32,14 @@ pub(super) enum Value {
 pub(super) struct Choice {
     pub(super) value: Value,
     label: String,
+    depth: usize,
 }
 
 fn choice(value: Value, label: impl Into<String>) -> Choice {
     Choice {
         value,
         label: label.into(),
+        depth: 0,
     }
 }
 
@@ -128,23 +131,19 @@ impl Workspace {
         match kind {
             Picker::Parent => {
                 let mut options = vec![choice(Value::Parent(None), self.t("根目录", "Root"))];
-                for f in &self.prefs.folders {
-                    let mut names = Vec::new();
-                    let mut folder = Some(f);
-                    while let Some(node) = folder {
-                        if matches!(e.draft,Draft::Folder(own) if own==node.id) {
-                            names.clear();
-                            break;
-                        }
-                        names.push(node.name.as_str());
-                        folder = node.parent.and_then(|id| self.prefs.folder(id));
-                    }
-                    if !names.is_empty() {
-                        names.reverse();
-                        options.push(choice(Value::Parent(Some(f.id)), names.join(" / ")));
+                let exclude = match e.draft {
+                    Draft::Folder(id) => Some(id),
+                    _ => None,
+                };
+                for item in crate::tree::picker::ordered(&self.prefs, exclude, false) {
+                    if let crate::tree::picker::Node::Folder(f) = item.node {
+                        options.push(Choice {
+                            value: Value::Parent(Some(f.id)),
+                            label: f.name.clone(),
+                            depth: item.depth,
+                        });
                     }
                 }
-                options[1..].sort_by(|a, b| a.label.cmp(&b.label));
                 options
             }
             Picker::Proxy => {
@@ -352,10 +351,13 @@ impl Workspace {
             .h(px(36.))
             .child(trigger)
             .when(open, |el| {
+                let groups = (kind == Picker::Parent)
+                    .then(|| groups::branches(options.iter().map(|it| it.depth)));
                 let menu = p
                     .floating_menu(("options", kind as usize))
                     .w(px(menu_width))
-                    .max_h(px(266.))
+                    .max_h(px(if groups.is_some() { 224. } else { 266. }))
+                    .when(groups.is_some(), |menu| menu.gap(px(2.)))
                     .overflow_y_scroll()
                     .track_scroll(&e.menu_scroll)
                     .on_mouse_down_out(cx.listener(move |ui, _, _, cx| {
@@ -369,19 +371,24 @@ impl Workspace {
                     .children(options.iter().enumerate().map(|(index, it)| {
                         let checked = e.selected(&it.value);
                         let value = it.value.clone();
+                        let label = if let Some(branches) = &groups {
+                            groups::label(&self.prefs, it, &branches[index], checked, p)
+                        } else {
+                            option_label(it, checked)
+                        };
                         row()
                             .id(("option", index))
                             .w_full()
                             .flex_none()
-                            .h(px(32.))
+                            .h(px(if groups.is_some() { 28. } else { 32. }))
                             .rounded_md()
-                            .px(px(10.))
+                            .px(px(if groups.is_some() { 8. } else { 10. }))
                             .gap(px(8.))
                             .cursor_pointer()
                             .when(checked, |option| option.bg(rgb(p.hover)))
                             .when(index == e.highlight, |r| r.bg(rgb(p.active)))
                             .hover(move |r| r.bg(rgb(p.active)))
-                            .child(option_label(it, checked))
+                            .child(label)
                             .when(checked, |r| r.child(icon(CHECK, 14., p.accent)))
                             .on_click(cx.listener(move |ui, _, _, cx| {
                                 if let Some(e) = &mut ui.editor
@@ -661,7 +668,10 @@ impl Workspace {
                             .w_full()
                             .gap(px(7.))
                             .child(self.editor_pick(e, Picker::Path, p, cx))
-                            .child(field(1, self.t("输入本地绝对路径", "Absolute local path")))
+                            .child(field(
+                                1,
+                                self.t("输入本地绝对路径或 WSL 路径", "Absolute local or WSL path"),
+                            ))
                             .child(browse()),
                     ),
                 );

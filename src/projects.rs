@@ -54,7 +54,6 @@ enum Action {
     Git,
     History,
     Sessions,
-    Extensions,
     Pin,
     Providers,
     Edit,
@@ -169,6 +168,12 @@ impl Workspace {
         }
         true
     }
+    /// 始终新开终端，允许同一项目同时运行多个会话。
+    pub fn new_terminal(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.choose(id, cx);
+        self.launch_project(cx);
+    }
+    /// 有运行中的终端时切换过去，否则新开。
     pub fn open_terminal(&mut self, id: u64, cx: &mut Context<Self>) {
         self.choose(id, cx);
         if self
@@ -285,7 +290,6 @@ impl Workspace {
             Action::Remove => self.ask(Confirm::Remove(id), cx),
             Action::Pin => self.toggle_project_pin(id, cx),
             Action::Providers => self.show_providers(id, cx),
-            Action::Extensions => self.open_project_extensions(id, cx),
             Action::Sessions => self.open_sessions(Some(id), cx),
             Action::History => {
                 self.navigate(Page::History, cx);
@@ -300,10 +304,7 @@ impl Workspace {
             }
 
             Action::Open => self.open_terminal(id, cx),
-            Action::New => {
-                self.choose(id, cx);
-                self.launch_project(cx);
-            }
+            Action::New => self.new_terminal(id, cx),
             Action::Down | Action::Right => {
                 if self.layout_locked(cx) {
                     return;
@@ -475,6 +476,12 @@ impl Workspace {
         height: f32,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
+        // 新建终端菜单从右侧工具栏弹出，跟随侧栏配色而不是窗口主题。
+        let p = if menu.launch.is_some() {
+            self.side_theme()
+        } else {
+            p
+        };
         let id = menu.target;
         let folder = self.prefs.folder(id).is_some();
         let pinned = self.prefs.project(id).is_some_and(|p| p.pinned);
@@ -547,11 +554,6 @@ impl Workspace {
                 (Action::Reveal, FOLDER, t("打开所在目录", "Open folder")),
                 (Action::Files, GRID, t("浏览文件", "Browse files")),
                 (Action::Sessions, HISTORY, t("会话历史", "Session history")),
-                (
-                    Action::Extensions,
-                    SLIDERS,
-                    t("项目扩展", "Project extensions"),
-                ),
                 (Action::Git, BRANCH, t("Git 变更", "Git changes")),
                 (Action::History, HISTORY, t("启动记录", "Recent launches")),
                 (
@@ -715,6 +717,14 @@ impl Workspace {
 #[cfg(windows)]
 fn external_terminal(dir: &Path) -> std::io::Result<()> {
     use std::os::windows::process::CommandExt;
+    if let Some((distro, dir)) = crate::wsl::unc(dir) {
+        // CMD 不支持 UNC 工作目录；直接在项目所在发行版打开。
+        std::process::Command::new(crate::terminal::system_program("wsl.exe").trim_matches('"'))
+            .args(["--distribution", &distro, "--cd", &dir])
+            .creation_flags(0x00000010)
+            .spawn()?;
+        return Ok(());
+    }
     let root = std::env::var_os("SystemRoot").ok_or(std::io::ErrorKind::NotFound)?;
     std::process::Command::new(Path::new(&root).join("System32/cmd.exe"))
         .arg("/D")

@@ -163,7 +163,7 @@ impl Workspace {
             return true;
         }
         match action {
-            "fullscreen" => window.toggle_fullscreen(),
+            "fullscreen" => self.toggle_fullscreen(window, cx),
             "prev" | "next" if self.page == Page::Desk => {
                 // 原有 Alt + 方向键分屏焦点优先，不在一次按键中同时切换标签。
                 if key.modifiers.alt
@@ -273,7 +273,7 @@ impl Workspace {
                 .shortcut_action(key, self.active().is_some())
                 .is_none()
         {
-            if !event.is_held && self.allow_window_close(cx) {
+            if !event.is_held && self.allow_window_close(window, false, cx) {
                 window.remove_window();
             }
             cx.stop_propagation();
@@ -416,7 +416,6 @@ impl Workspace {
             || self.pricing_key(key, cx)
             || self.history_source_key(key, cx)
             || self.sessions_key(key, cx)
-            || self.extension_key(key, cx)
             || self.proxy_key(key, cx)
             || self.copy_ai_path_key(event, cx)
             || self.files_key(key, cx)
@@ -433,7 +432,7 @@ impl Workspace {
             } else if self.prefs.appearance.shortcut_action(key, false) == Some("fullscreen")
                 && !event.is_held
             {
-                window.toggle_fullscreen();
+                self.toggle_fullscreen(window, cx);
             } else if !m.control && !m.alt && !matches!(name, "escape" | "tab" | "enter") {
                 return;
             }
@@ -654,7 +653,6 @@ impl EntityInputHandler for Workspace {
             && !self.target_insert(text)
             && !self.preference_insert(text)
             && !self.pricing_insert(text)
-            && !self.extension_insert(text)
             && !self.proxy_insert(text)
             && !self.history_source_insert(text)
             && !self.history_insert(text, cx)

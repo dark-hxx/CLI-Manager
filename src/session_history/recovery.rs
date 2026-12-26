@@ -196,6 +196,16 @@ impl Workspace {
         if entries.is_empty() || self.page != Page::Sessions || self.sessions.recovery.busy() {
             return;
         }
+        if entries.iter().any(|e| crate::wsl::unc(e.path()).is_some()) {
+            self.show(
+                self.t(
+                    "暂不支持删除 WSL 发行版内的历史记录，请在发行版中处理",
+                    "Records inside a WSL distribution cannot be deleted here",
+                ),
+                cx,
+            );
+            return;
+        }
         if entries.iter().any(|e| {
             self.active_history_record(e) || (cfg!(target_os = "macos") && self.active_cli(e.tool))
         }) {

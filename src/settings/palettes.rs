@@ -180,7 +180,7 @@ pub(super) const LIGHT: [Palette; 12] = [
         ["Apple Mist", "Apple Mist"],
         ["雾灰衬底，浅蓝强调", "Pearl gray with cool blue"],
         [0xfcfcfd, 0xf2f4f7, 0xe8ebef], [0x1c1f23, 0x40454c, 0x6b7179],
-        [0x0a84ff, 0x1f8eff], [0xdbdfe5, 0xe5484d, 0x2db573],
+        [0x0672e7, 0x0563ce], [0xdbdfe5, 0xe5484d, 0x2db573],
         Layers::Flat { low: 0xf1f4f8, intensity: [12, 14, 30] },
     ),
     palette(
@@ -390,6 +390,15 @@ fn code_daylight_chrome_and_midnight_use_paired_surfaces() {
 }
 
 #[test]
+fn apple_mist_keeps_white_button_labels_in_both_states() {
+    let p = LIGHT[9].theme(true);
+    assert_eq!(p.on_primary, 0xffffff);
+    for fill in [p.primary, p.primary_hover] {
+        assert!(ratio(fill, p.on_primary) >= 4.5);
+    }
+}
+
+#[test]
 fn every_pair_has_a_legible_preview_and_distinct_controls() {
     for (light, choices) in [(true, &LIGHT), (false, &DARK)] {
         for c in choices {
@@ -401,6 +410,16 @@ fn every_pair_has_a_legible_preview_and_distinct_controls() {
             assert_ne!(p.pressed, p.active);
             assert_ne!(p.primary, p.primary_hover);
             assert_ne!(p.active, p.bg);
+            let over = |base, rgba: u32| mix(base, rgba >> 8, (rgba & 255) * 100 / 255);
+            for surface in [p.bg, p.rail, p.panel, p.raised] {
+                let [track, thumb] = p.segment_colors();
+                let track = over(surface, track);
+                let thumb = over(track, thumb);
+                assert!(ratio(track, surface) > 1.05, "{}", c.name[1]);
+                assert!(ratio(track, thumb) > 1.1, "{}", c.name[1]);
+                assert!(ratio(p.text, thumb) > 4.5, "{}", c.name[1]);
+                assert!(ratio(p.sub, track) > 4., "{}", c.name[1]);
+            }
         }
     }
 }

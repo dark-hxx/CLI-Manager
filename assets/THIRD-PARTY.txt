@@ -6,6 +6,11 @@ Shell artwork: Microsoft Terminal (res/terminal/Terminal.svg), PowerShell
 (Images/Square44x44Logo.targetsize-48.png). Copyright (c) Microsoft Corporation.
 Material Icon Theme: Copyright (c) Philipp Kief, https://github.com/PKief/vscode-material-icon-theme
 These assets use the MIT license reproduced below.
+Windows runtime: Microsoft.Windows.Console.ConPTY 1.24.260512001
+(conpty.dll and OpenConsole.exe), https://github.com/microsoft/terminal/releases/tag/v1.24.11321.0
+Copyright (c) Microsoft Corporation. All rights reserved. MIT license reproduced below.
+Request speed and first-token estimates follow cc-switch, Copyright (c) 2025
+Jason Young, https://github.com/farion1231/cc-switch (MIT license reproduced below).
 Git for Windows: Simple Icons (CC0-1.0).
 History avatars: Avataaars and Bottts by Pablo Stanley, free for personal
 and commercial use. https://avataaars.com/ and https://bottts.com/

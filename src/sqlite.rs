@@ -68,7 +68,7 @@ impl Connection {
     }
 
     pub(crate) fn open_usage_cache(dir: &Path) -> io::Result<Self> {
-        use crate::{extensions::local_drive_metadata, files::text_buffer::identity};
+        use crate::{files::text_buffer::identity, local_fs::local_drive_metadata};
         if !local_drive_metadata(dir).is_some_and(|m| m.is_dir()) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }

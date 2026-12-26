@@ -128,7 +128,8 @@ pub(crate) fn parse_env(raw: &str, lang: Language) -> Result<HashMap<String, Str
     let mut seen = HashSet::new();
     for (name, value) in &env {
         let key = name.to_ascii_uppercase();
-        if sensitive(&key) || reserved(&key) {
+        // PATH 由启动流程和宿主 PATH 合并，不用于定位 CLI 或 Shell。
+        if sensitive(&key) || (reserved(&key) && key != "PATH") {
             return Err(lang
                 .t(
                     "不能保存敏感或系统保留的环境变量",
@@ -151,6 +152,45 @@ pub(crate) fn parse_env(raw: &str, lang: Language) -> Result<HashMap<String, Str
         }
     }
     Ok(env)
+}
+
+pub(super) fn take_path(vars: &mut HashMap<String, String>) -> Option<String> {
+    let key = vars
+        .keys()
+        .find(|k| k.eq_ignore_ascii_case("PATH"))?
+        .clone();
+    vars.remove(&key).filter(|v| !v.trim().is_empty())
+}
+
+/// 展开独立成项的 PATH 占位符。没写占位符时把宿主 PATH 接在末尾，避免 Shell 丢失系统命令。
+pub(super) fn merge_path(project: &str, host: &str) -> String {
+    let separator = if cfg!(windows) { ';' } else { ':' };
+    // `${env:PATH}` 自带冒号，Unix 下须先换成不含分隔符的写法。
+    let mut raw = project.to_owned();
+    for name in ["PATH", "Path", "path"] {
+        raw = raw.replace(&format!("${{env:{name}}}"), "${PATH}");
+        raw = raw.replace(&format!("$env:{name}"), "${PATH}");
+    }
+    let mut parts = Vec::new();
+    let mut inherited = false;
+    for part in raw.split(separator).map(str::trim) {
+        if ["${PATH}", "$PATH", "%PATH%"]
+            .iter()
+            .any(|token| part.eq_ignore_ascii_case(token))
+        {
+            if !inherited {
+                parts.push(host);
+            }
+            inherited = true;
+        } else {
+            parts.push(part);
+        }
+    }
+    if !inherited {
+        parts.push(host);
+    }
+    parts.retain(|part| !part.is_empty());
+    parts.join(&separator.to_string())
 }
 
 #[cfg(test)]
@@ -201,6 +241,28 @@ mod tests {
     }
 
     #[test]
+    fn project_path_is_merged_with_the_host_path() {
+        let mut vars = parse_env(r#"{"Path":"tools","DEMO":"1"}"#, Language::Chinese).unwrap();
+        assert_eq!(take_path(&mut vars).as_deref(), Some("tools"));
+        assert_eq!(vars.len(), 1);
+        assert_eq!(take_path(&mut vars), None);
+
+        let sep = if cfg!(windows) { ";" } else { ":" };
+        let host = ["sys", "bin"].join(sep);
+        let join = |parts: &[&str]| parts.join(sep);
+        for token in ["${env:PATH}", "$env:Path", "${PATH}", "$PATH", "%Path%"] {
+            assert_eq!(
+                merge_path(&join(&["jdk", token, "tail"]), &host),
+                join(&["jdk", "sys", "bin", "tail"])
+            );
+        }
+        assert_eq!(merge_path("jdk", &host), join(&["jdk", "sys", "bin"]));
+        assert_eq!(merge_path(&join(&["%PATH%", "", "$PATH"]), &host), host);
+        // 供应商配置仍不能覆盖 PATH。
+        assert!(reserved("PATH"));
+    }
+
+    #[test]
     fn invalid_launch_fields_do_not_echo_input() {
         for args in [
             "--token hidden",
@@ -216,7 +278,7 @@ mod tests {
             assert!(!err.contains("hidden"));
         }
         for name in [
-            "Path",
+            "PathExt",
             "ComSpec",
             "NoDefaultCurrentDirectoryInExePath",
             "BASH_ENV",

@@ -109,7 +109,7 @@ impl LocalTrust {
 impl Store {
     pub(super) fn load_trust(&self) -> Result<LocalTrust> {
         use super::registry::{directory, present};
-        use crate::{extensions::local_drive_metadata, files::text_buffer::identity};
+        use crate::{files::text_buffer::identity, local_fs::local_drive_metadata};
         if !present(&self.root)? {
             return Ok(LocalTrust::default());
         }

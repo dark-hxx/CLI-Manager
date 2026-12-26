@@ -4,7 +4,7 @@ use super::{
     Manifest, package,
     trust::{LocalTrust, Origin},
 };
-use crate::{extensions::local_drive_metadata, files::text_buffer::identity};
+use crate::{files::text_buffer::identity, local_fs::local_drive_metadata};
 use anyhow::{Context, Result, ensure};
 use semver::Version;
 use serde::{Deserialize, Serialize};

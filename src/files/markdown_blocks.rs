@@ -31,6 +31,21 @@ struct Style {
     link: bool,
 }
 
+#[derive(Clone, Copy)]
+enum LinkMode {
+    Workspace,
+    ExternalOnly,
+}
+
+fn external_http_url(href: &str) -> Option<url::Url> {
+    let href = href.trim();
+    if href.is_empty() || href.contains(char::is_control) {
+        return None;
+    }
+    let url = url::Url::parse(href).ok()?;
+    matches!(url.scheme(), "http" | "https").then_some(url)
+}
+
 #[derive(Default)]
 struct Cell {
     text: String,
@@ -47,7 +62,7 @@ impl Cell {
         }
     }
 
-    fn render(&self, id: usize, p: Theme, cx: &Context<Workspace>) -> Div {
+    fn render(&self, id: usize, mode: LinkMode, p: Theme, cx: &Context<Workspace>) -> Div {
         let highlights = self.marks.iter().map(|(range, style)| {
             (
                 range.clone(),
@@ -72,21 +87,33 @@ impl Cell {
         let styled = StyledText::new(self.text.clone())
             .with_highlights(highlights)
             .with_font_family_overrides(fonts);
-        if self.links.is_empty() {
+        let active_links: Vec<(Range<usize>, String)> = match mode {
+            LinkMode::Workspace => self.links.clone(),
+            LinkMode::ExternalOnly => self
+                .links
+                .iter()
+                .filter(|(_, url)| external_http_url(url).is_some())
+                .cloned()
+                .collect(),
+        };
+        if active_links.is_empty() {
             return div().child(styled);
         }
         // InteractiveText installs its mouse-up listener on the next paint.
         // A fast click can finish before then. Resolve both ends on one click
         // using the actual shaped positions, and never launch on a right click.
         let layout = styled.layout().clone();
-        let links = self.links.clone();
-        let tips = links.clone();
+        let tips = active_links.clone();
+        let (wrapper_prefix, text_prefix) = match mode {
+            LinkMode::Workspace => ("markdown-link", "link-hints"),
+            LinkMode::ExternalOnly => ("about-md-link", "about-link-hints"),
+        };
         div().child(
             div()
-                .id(("markdown-link", id))
+                .id((wrapper_prefix, id))
                 .cursor_pointer()
                 .child(
-                    InteractiveText::new("link-hints", styled).tooltip(move |at, w, cx| {
+                    InteractiveText::new((text_prefix, id), styled).tooltip(move |at, w, cx| {
                         let (_, url) = tips.iter().find(|(range, _)| range.contains(&at))?;
                         Some(p.tip(url.clone())(w, cx))
                     }),
@@ -104,11 +131,18 @@ impl Cell {
                     ) else {
                         return;
                     };
-                    if let Some((_, url)) = links
+                    if let Some((_, url)) = active_links
                         .iter()
                         .find(|(range, _)| range.contains(&start) && range.contains(&end))
                     {
-                        ui.follow_markdown_link(url, true, cx);
+                        match mode {
+                            LinkMode::Workspace => ui.follow_markdown_link(url, true, cx),
+                            LinkMode::ExternalOnly => {
+                                if let Some(target) = external_http_url(url) {
+                                    cx.open_url(target.as_str());
+                                }
+                            }
+                        }
                     }
                 })),
         )
@@ -126,7 +160,7 @@ enum Kind {
 }
 
 #[derive(Default)]
-pub(super) struct Block {
+pub(crate) struct Block {
     kind: Kind,
     cell: Cell,
     columns: Vec<Cell>,
@@ -135,7 +169,7 @@ pub(super) struct Block {
     pub(super) heading: Option<(String, usize)>,
 }
 
-pub(super) fn parse(text: &str) -> Vec<Block> {
+pub(crate) fn parse(text: &str) -> Vec<Block> {
     let mut blocks = Vec::new();
     let mut block = Block::default();
     let mut counts = HashMap::<String, usize>::new();
@@ -302,38 +336,74 @@ pub(super) fn parse(text: &str) -> Vec<Block> {
 
 impl Block {
     pub(super) fn render(&self, index: usize, size: f32, p: Theme, cx: &Context<Workspace>) -> Div {
+        self.render_block(index, size, false, p, cx)
+    }
+
+    pub(crate) fn render_compact(
+        &self,
+        index: usize,
+        size: f32,
+        p: Theme,
+        cx: &Context<Workspace>,
+    ) -> Div {
+        self.render_block(index, size, true, p, cx)
+    }
+
+    fn render_block(
+        &self,
+        index: usize,
+        size: f32,
+        compact: bool,
+        p: Theme,
+        cx: &Context<Workspace>,
+    ) -> Div {
+        let mode = if compact {
+            LinkMode::ExternalOnly
+        } else {
+            LinkMode::Workspace
+        };
         let mut base = col()
             .w_full()
             .min_w_0()
-            .text_color(rgb(p.text))
+            .text_color(rgb(if compact { p.sub } else { p.text }))
             .text_size(px(size))
-            .line_height(px(size * 1.65))
-            .px(px(16.))
-            .pl(px(16. + self.indent.min(6) as f32 * 14.))
-            .when(index == 0, |el| el.pt(px(12.)));
+            .line_height(px(size * if compact { 1.55 } else { 1.65 }))
+            .when(!compact, |el| {
+                el.px(px(16.))
+                    .pl(px(16. + self.indent.min(6) as f32 * 14.))
+                    .when(index == 0, |el| el.pt(px(12.)))
+            })
+            .when(compact, |el| el.pl(px(self.indent.min(4) as f32 * 12.)));
         match self.kind {
             Kind::Rule => base
-                .py(px(10.))
+                .py(px(if compact { 6. } else { 10. }))
                 .child(div().w_full().h(px(1.)).bg(rgb(p.line))),
-            Kind::Table(header) => base.child(
-                row()
-                    .id(("markdown-table-row", index))
-                    .items_start()
-                    .w_full()
-                    .border_b_1()
-                    .border_color(rgb(p.line))
-                    .when(header, |el| {
-                        el.font_weight(FontWeight::SEMIBOLD).bg(rgb(p.rail))
-                    })
-                    .children(self.columns.iter().enumerate().map(|(i, cell)| {
-                        cell.render(i, p, cx)
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .px(px(6.))
-                            .py(px(4.))
-                    })),
-            ),
+            Kind::Table(header) => {
+                let row_id = if compact {
+                    ("about-md-table-row", index)
+                } else {
+                    ("markdown-table-row", index)
+                };
+                base.child(
+                    row()
+                        .id(row_id)
+                        .items_start()
+                        .w_full()
+                        .border_b_1()
+                        .border_color(rgb(p.line))
+                        .when(header, |el| {
+                            el.font_weight(FontWeight::SEMIBOLD).bg(rgb(p.rail))
+                        })
+                        .children(self.columns.iter().enumerate().map(|(i, cell)| {
+                            cell.render(index.saturating_mul(64).saturating_add(i), mode, p, cx)
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .px(px(6.))
+                                .py(px(4.))
+                        })),
+                )
+            }
             Kind::Code(language, mut state) => {
                 let raw = self.cell.text.trim_end_matches('\n');
                 let mut marks = vec![];
@@ -351,11 +421,11 @@ impl Block {
                     });
                     start += line.len();
                 }
-                base.py(px(6.)).child(
+                base.py(px(if compact { 4. } else { 6. })).child(
                     div()
                         .bg(rgb(p.rail))
                         .rounded_md()
-                        .p(px(10.))
+                        .p(px(if compact { 8. } else { 10. }))
                         .font_family(crate::platform::CODE_FONT)
                         .child(StyledText::new(raw.to_owned()).with_highlights(marks)),
                 )
@@ -363,25 +433,35 @@ impl Block {
             Kind::Paragraph | Kind::Heading(_) => {
                 if let Kind::Heading(level) = self.kind {
                     let heading = size
-                        * match level {
-                            1 => 1.85,
-                            2 => 1.5,
-                            3 => 1.3,
-                            _ => 1.1,
+                        * match (compact, level) {
+                            (true, 1) => 1.35,
+                            (true, 2) => 1.2,
+                            (true, 3) => 1.1,
+                            (true, _) => 1.05,
+                            (false, 1) => 1.85,
+                            (false, 2) => 1.5,
+                            (false, 3) => 1.3,
+                            (false, _) => 1.1,
                         };
                     base = base
                         .font_weight(FontWeight::BOLD)
                         .text_size(px(heading))
-                        .line_height(px(heading * 1.45))
-                        .pt(px(12.));
+                        .line_height(px(heading * if compact { 1.4 } else { 1.45 }))
+                        .when(compact, |el| el.text_color(rgb(p.text)))
+                        .when(!compact || index > 0, |el| {
+                            el.pt(px(if compact { 6. } else { 12. }))
+                        });
                 }
-                base.py(px(5.))
-                    .child(self.cell.render(index, p, cx).when(self.quote, |el| {
-                        el.border_l_2()
-                            .border_color(rgb(p.accent))
-                            .text_color(rgb(p.sub))
-                            .pl(px(10.))
-                    }))
+                base.py(px(if compact { 2. } else { 5. })).child(
+                    self.cell
+                        .render(index.saturating_mul(64), mode, p, cx)
+                        .when(self.quote, |el| {
+                            el.border_l_2()
+                                .border_color(rgb(p.accent))
+                                .text_color(rgb(p.sub))
+                                .pl(px(10.))
+                        }),
+                )
             }
         }
     }
@@ -405,5 +485,32 @@ mod tests {
             link_at(text, text.find("[a]").unwrap()).as_deref(),
             Some("b.md")
         );
+    }
+
+    #[test]
+    fn external_http_url_only_permits_http_and_https_links() {
+        assert_eq!(
+            external_http_url(" https://github.com/dark-hxx/CLI-Manager ")
+                .as_ref()
+                .map(url::Url::as_str),
+            Some("https://github.com/dark-hxx/CLI-Manager")
+        );
+        assert_eq!(
+            external_http_url("http://example.org/notes")
+                .as_ref()
+                .map(url::Url::as_str),
+            Some("http://example.org/notes")
+        );
+        for blocked in [
+            "",
+            "javascript:alert(1)",
+            "file:///C:/Windows/win.ini",
+            "mailto:user@example.org",
+            "../README.md",
+            "/docs/guide.md",
+            "https://example.org/a\nb",
+        ] {
+            assert_eq!(external_http_url(blocked), None, "{blocked}");
+        }
     }
 }

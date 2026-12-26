@@ -1,12 +1,12 @@
 pub(crate) mod bridge;
 pub(crate) mod cli_config;
 pub(crate) mod credentials;
-pub(crate) mod extensions;
 pub(crate) mod file_clipboard;
 pub(crate) mod files;
 pub(crate) mod notifications;
 pub(crate) mod paths;
 pub(crate) mod recovery;
+pub(crate) mod safe_fs;
 pub(crate) mod shell;
 
 use crate::model::Language;

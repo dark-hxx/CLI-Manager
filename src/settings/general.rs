@@ -184,60 +184,35 @@ impl Workspace {
     }
     fn theme_choice(&self, p: Theme, cx: &Context<Self>) -> Div {
         let follow = self.prefs.appearance.general.follow;
-        row()
-            .flex_none()
-            .rounded(px(8.))
-            .p(px(3.))
-            .bg(rgb(if self.prefs.light {
-                mix(p.bg, p.text, 7)
-            } else {
-                mix(p.bg, 0, 30)
-            }))
-            .border_1()
-            .border_color(rgb(p.line))
-            .children(
-                [
-                    self.t("浅色", "Light"),
-                    self.t("深色", "Dark"),
-                    self.t("跟随系统", "System"),
-                ]
-                .into_iter()
-                .enumerate()
-                .map(|(i, title)| {
-                    let selected = if follow {
-                        i == 2
-                    } else {
-                        i == usize::from(!self.prefs.light)
-                    };
-                    p.button(("mode", i), title)
-                        .h(px(28.))
-                        .px(px(12.))
-                        .rounded(px(6.))
-                        .text_size(gpui::rems(13. / 16.))
-                        .bg(gpui::transparent_black())
-                        .border_color(gpui::transparent_black())
-                        .text_color(rgb(p.muted))
-                        .when(selected, |el| {
-                            el.bg(rgb(mix(p.panel, p.primary, 10)))
-                                .shadow_sm()
-                                .border_color(rgb(mix(p.line, p.primary, 42)))
-                                .text_color(rgb(p.accent))
-                                .font_weight(FontWeight::SEMIBOLD)
-                        })
-                        .on_click(cx.listener(move |ui, _, _, cx| {
-                            if !ui.provider_writable(cx) {
-                                return;
-                            }
-                            ui.prefs.appearance.general.follow = i == 2;
-                            if i != 2 {
-                                ui.prefs.light = i == 0;
-                            }
-                            ui.resolve_appearance();
-                            ui.save();
-                            cx.notify();
-                        }))
-                }),
-            )
+        p.segmented().children(
+            [
+                self.t("浅色", "Light"),
+                self.t("深色", "Dark"),
+                self.t("跟随系统", "System"),
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(i, title)| {
+                let selected = if follow {
+                    i == 2
+                } else {
+                    i == usize::from(!self.prefs.light)
+                };
+                p.segment(("mode", i), title, selected)
+                    .on_click(cx.listener(move |ui, _, _, cx| {
+                        if !ui.provider_writable(cx) {
+                            return;
+                        }
+                        ui.prefs.appearance.general.follow = i == 2;
+                        if i != 2 {
+                            ui.prefs.light = i == 0;
+                        }
+                        ui.resolve_appearance();
+                        ui.save();
+                        cx.notify();
+                    }))
+            }),
+        )
     }
     fn palette_grid(&self, light: bool, width: f32, p: Theme, cx: &Context<Self>) -> Div {
         let sets = if light { &LIGHT } else { &DARK };

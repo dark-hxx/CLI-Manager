@@ -13,7 +13,7 @@ use super::{
     reader::{Candidate, Entry, Stats},
     transcript,
 };
-use crate::{extensions::local_drive_metadata, model::Tool};
+use crate::{local_fs::local_drive_metadata, model::Tool};
 use jiff::{Timestamp, tz::TimeZone};
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
@@ -506,4 +506,29 @@ pub(super) fn search(
         }
     }
     Ok(None)
+}
+
+#[allow(dead_code)]
+pub(super) struct RawUsageEvent {
+    pub session_id: String,
+    pub timestamp_ms: i64,
+    pub model: String,
+    pub tokens: [u64; 4],
+    /// 整条消息的耗时；没有起止时间时为 0。
+    pub latency_ms: i64,
+}
+
+pub(super) fn read_opencode_usage(
+    file: &Candidate,
+    current: &impl Fn() -> bool,
+) -> io::Result<Vec<RawUsageEvent>> {
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        opencode::read_usage(file, current)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = (file, current);
+        Ok(Vec::new())
+    }
 }

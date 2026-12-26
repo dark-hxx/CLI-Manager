@@ -14,6 +14,7 @@ pub(super) struct Preview {
     history: PathBuf,
     config_ok: bool,
     history_ok: bool,
+    wsl: bool,
     files: Vec<(&'static str, bool)>,
 }
 
@@ -29,13 +30,25 @@ impl Preview {
             Tool::Claude => &["settings.json"],
             _ => return None,
         };
-        let config_ok = readable(&config);
+        // 发行版内的 Home 只供该发行版中的 CLI 使用，本机启动仍按 readable 拒绝。
+        let wsl = parent
+            .as_deref()
+            .is_some_and(|path| crate::wsl::unc(path).is_some());
+        let folder = |path: &std::path::Path| {
+            if wsl {
+                crate::wsl::metadata(path).is_some_and(|meta| meta.is_dir())
+            } else {
+                readable(path)
+            }
+        };
+        let config_ok = folder(&config);
         // 只检查路径类型；不打开认证文件或解析正文。
         let files = names
             .iter()
             .map(|&name| {
                 let present = config_ok
-                    && crate::extensions::local_drive_metadata(&config.join(name))
+                    && crate::local_fs::local_drive_metadata(&config.join(name))
+                        .or_else(|| crate::wsl::metadata(&config.join(name)))
                         .is_some_and(|m| m.is_file());
                 (name, present)
             })
@@ -44,7 +57,8 @@ impl Preview {
             parent,
             files,
             config_ok,
-            history_ok: readable(&history),
+            history_ok: folder(&history),
+            wsl,
             config,
             history,
         })
@@ -111,7 +125,7 @@ impl Workspace {
                 let sources = &ui.prefs.session_sources;
                 let saved = sources.home(tool) == preview.parent.as_deref();
                 let can_save = preview.config_ok || preview.parent.is_none();
-                let can_adopt = saved && preview.history_ok;
+                let can_adopt = saved && preview.history_ok && !preview.wsl;
                 ui.catalog.home = Some(preview);
                 match action {
                     Action::Preview => return,
@@ -135,13 +149,21 @@ impl Workspace {
                 ui.agents.forget_source(tool);
                 let notice = match action {
                     Action::Save => {
+                        let wsl = preview.wsl;
                         ui.prefs
                             .session_sources
                             .set_home(tool, preview.parent.clone());
+                        if wsl {
+                            ui.t(
+                                "Home 已保存，只供此 WSL 发行版内的项目使用。启动本机项目前请恢复自动。",
+                                "Home saved for projects in this WSL distribution. Restore Automatic before launching local projects.",
+                            )
+                        } else {
                         ui.t(
                             "Home 已保存，重开 CLI 生效。历史来源未改动。",
                             "Home saved for new launches. History source unchanged.",
                         )
+                        }
                     }
                     Action::Adopt => {
                         ui.prefs
@@ -322,7 +344,13 @@ impl Workspace {
                     .gap(px(8.))
                     .child(icon(FOLDER, 18., p.accent))
                     .child(text("CLI Home", 15., p.text).font_weight(FontWeight::SEMIBOLD))
-                    .child(p.badge(self.t("本机", "Local")))
+                    .child(
+                        p.badge(if self.catalog.home.as_ref().is_some_and(|view| view.wsl) {
+                            "WSL"
+                        } else {
+                            self.t("本机", "Local")
+                        }),
+                    )
                     .child(gpui::div().flex_1())
                     .child(
                         p.icon_button("reload-home", REFRESH)
@@ -438,6 +466,8 @@ impl Workspace {
                     ),
                 );
             } else {
+                // WSL 历史按发行版在“历史来源”中管理，不占用本机来源。
+                let can_adopt = !adopted && view.history_ok && !view.wsl;
                 panel = panel.child(
                     row()
                         .gap(px(10.))
@@ -450,8 +480,8 @@ impl Workspace {
                                     self.t("采用此历史来源", "Use for history")
                                 },
                             )
-                            .when(adopted || !view.history_ok, |el| el.opacity(0.5))
-                            .when(!adopted && view.history_ok, |el| {
+                            .when(!can_adopt, |el| el.opacity(0.5))
+                            .when(can_adopt, |el| {
                                 el.on_click(cx.listener(|ui, _, _, cx| {
                                     if let Some(draft) = &ui.catalog.home {
                                         ui.home_action(draft.parent.clone(), Action::Adopt, cx);

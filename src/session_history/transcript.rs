@@ -3,6 +3,7 @@ mod decode;
 mod document;
 mod metrics;
 mod render;
+mod select;
 #[cfg(test)]
 mod tests;
 
@@ -56,6 +57,13 @@ impl View {
         }
     }
 
+    fn compact(self) -> bool {
+        matches!(
+            self,
+            Self::Process | Self::Canvas | Self::Subtasks | Self::Tools
+        )
+    }
+
     pub(super) fn sortable(self) -> bool {
         !matches!(self, Self::Canvas | Self::Context | Self::Prompts)
     }
@@ -84,6 +92,7 @@ pub(super) struct Transcript {
     part: usize,
     copy: Option<Task<()>>,
     report: Option<usage::Report>,
+    selection: select::Selection,
 }
 
 impl Transcript {
@@ -106,6 +115,7 @@ impl Transcript {
 
     fn begin(&mut self) -> std::sync::Weak<()> {
         self.copy = None;
+        self.selection.clear();
         self.loading = true;
         self.prefetching = false;
         self.expanded = None;
@@ -159,6 +169,7 @@ impl Transcript {
             self.expanded = None;
             self.full = None;
         }
+        self.selection.retain(&self.page.cards);
     }
 }
 
@@ -358,6 +369,10 @@ impl Workspace {
         }
         let start = state.page.start;
         let len = state.page.cards.len();
+        // 拖选期间不淘汰已驻留的页，否则起点会在手势中途消失。
+        if state.selection.dragging() && len >= PAGE * 3 {
+            return;
+        }
         let position = if visible.end + 6 >= len && start + len < state.indices.len() {
             start + len
         } else if visible.start <= 6 && start > 0 {
@@ -398,6 +413,7 @@ impl Workspace {
         let state = &mut self.sessions.transcript;
         state.copy = None;
         if !copy {
+            state.selection.clear();
             state.full = None;
             state.part = 0;
             if state.expanded.take() == Some(index) {
@@ -436,6 +452,7 @@ impl Workspace {
                         ui.show(ui.t("已复制消息", "Message copied"), cx);
                     }
                     Ok(text) => {
+                        state.selection.clear();
                         state.full = Some(text);
                         state.expanded = Some(index);
                         if let Some(scroll) = &state.scroll {

@@ -1,6 +1,6 @@
 //! 滚动条只改变当前窗格的回滚位置，不经过可能给 TUI 发送方向键的滚轮路径。
 use crate::{
-    style::{icon, row},
+    style::{ScrollReveal, icon, row},
     workspace::Workspace,
 };
 use alacritty_terminal::{
@@ -31,6 +31,15 @@ impl Scrollback {
             rows: term.screen_lines(),
             offset: term.grid().display_offset(),
         })
+    }
+
+    // 窗口顶行在回滚中的位置。停在底部或停留在历史中时，新输出都不算滚动。
+    fn reveal_position(self) -> f32 {
+        if self.offset == 0 {
+            -1.
+        } else {
+            (self.history - self.offset) as f32
+        }
     }
 
     fn thumb(self, track: f32) -> Thumb {
@@ -104,12 +113,16 @@ impl Workspace {
             move |bounds, window, cx| {
                 let drag = window.use_keyed_state(("terminal-drag", id), cx, |_, _| None::<f32>);
                 let hit = window.insert_hitbox(bounds, HitboxBehavior::BlockMouseExceptScroll);
-                (hit, drag)
+                let reveal = window
+                    .use_keyed_state(("terminal-reveal", id), cx, |_, _| ScrollReveal::default());
+                (hit, drag, reveal)
             },
-            move |bounds, (hit, drag), window, cx| {
+            move |bounds, (hit, drag, reveal), window, cx| {
                 window.set_cursor_style(CursorStyle::Arrow, &hit);
                 let hovered = hit.is_hovered(window);
                 let expanded = hovered || drag.read(cx).is_some();
+                let recent =
+                    reveal.update(cx, |state, cx| state.track(scroll.reveal_position(), cx));
                 let width = if expanded { WIDTH } else { 4. };
                 let thumb = scroll.thumb(f32::from(bounds.size.height));
                 let rect = Bounds::new(
@@ -120,7 +133,11 @@ impl Workspace {
                     size(px(width), px(thumb.height)),
                 );
                 let alpha = if expanded { 0x97 } else { 0x62 };
-                window.paint_quad(fill(rect, rgba(fg << 8 | alpha)).corner_radii(px(width / 2.)));
+                // 默认隐藏：滚动后短暂显示，指针移到右侧轨道或拖动时保持显示。
+                if expanded || recent {
+                    window
+                        .paint_quad(fill(rect, rgba(fg << 8 | alpha)).corner_radii(px(width / 2.)));
+                }
 
                 let origin = bounds.top();
                 let anchor = drag.clone();
@@ -239,6 +256,22 @@ mod tests {
         }
         .thumb(200.);
         assert_eq!((tiny.top, tiny.height), (180., 20.));
+    }
+
+    #[test]
+    fn new_output_does_not_count_as_scrolling() {
+        let at = |history, offset| {
+            Scrollback {
+                history,
+                rows: 25,
+                offset,
+            }
+            .reveal_position()
+        };
+        assert_eq!(at(10, 0), at(90, 0));
+        assert_eq!(at(50, 20), at(60, 30));
+        assert_ne!(at(50, 0), at(50, 1));
+        assert_ne!(at(50, 50), at(50, 0));
     }
 
     #[test]

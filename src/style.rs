@@ -1,7 +1,8 @@
 pub mod symbols;
 
 use gpui::{
-    AnyView, App, Div, ElementId, FontWeight, Stateful, Svg, Window, div, prelude::*, px, rgb, svg,
+    AnyView, App, Div, ElementId, FontWeight, SharedString, Stateful, Svg, Window, div, prelude::*,
+    px, rgb, svg,
 };
 
 struct Hint(String, Theme, f32);
@@ -238,6 +239,69 @@ impl Theme {
             .active(move |style| style.bg(rgb(self.pressed)))
             .child(self.home(path, 16., self.sub))
     }
+    /// 分段控件底槽和选中滑块的 RGBA。用半透明叠加，放在面板、卡片或弹窗上都分得清。
+    pub(crate) fn segment_colors(self) -> [u32; 2] {
+        let text = self.text << 8;
+        if self.light_surface() {
+            let thumb = crate::settings::mix(self.panel, 0xffffff, 60);
+            [text | 0x14, (thumb << 8) | 0xff]
+        } else {
+            [text | 0x0f, text | 0x26]
+        }
+    }
+    /// 分段控件的底槽，选项用 `segment` 放入。各页共用，不再单独配选中色。
+    pub fn segmented(self) -> Div {
+        let [track, _] = self.segment_colors();
+        row()
+            .flex_none()
+            .p(px(2.))
+            .gap(px(2.))
+            .rounded(px(8.))
+            .bg(gpui::rgba(track))
+    }
+    /// 分段控件的一个选项。带图标时 `label` 传空，由调用方添加内容和无障碍名称。
+    pub fn segment(
+        self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        selected: bool,
+    ) -> Stateful<Div> {
+        let label = label.into();
+        let [_, thumb] = self.segment_colors();
+        // 选中与否字重和边框宽度一致，切换时文字不会左右移动。
+        row()
+            .id(id)
+            .role(gpui::Role::Button)
+            .aria_selected(selected)
+            .h(px(26.))
+            .px(px(11.))
+            .gap(px(6.))
+            .flex_none()
+            .justify_center()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .cursor_pointer()
+            .text_size(gpui::rems(12. / 16.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(if selected { self.text } else { self.sub }))
+            .when(selected, |el| {
+                el.bg(gpui::rgba(thumb))
+                    .border_color(gpui::rgba((self.text << 8) | 0x14))
+                    .shadow_sm()
+            })
+            .when(!selected, |el| {
+                el.hover(move |s| {
+                    s.bg(gpui::rgba((self.text << 8) | 0x0e))
+                        .text_color(rgb(self.text))
+                })
+                .active(move |s| s.bg(gpui::rgba((self.text << 8) | 0x1a)))
+            })
+            .when(!label.is_empty(), |el| {
+                el.aria_label(label.clone())
+                    .child(div().min_w_0().truncate().child(label))
+            })
+    }
     pub fn badge(self, label: impl Into<String>) -> Div {
         div()
             .flex_none()
@@ -263,6 +327,26 @@ pub fn text(label: impl Into<String>, sz: f32, color: u32) -> Div {
         .text_color(rgb(color))
         .child(label.into())
 }
+/// 侧栏标题栏操作统一图标尺寸和颜色，点击区域仍为 20px。
+pub(crate) const HEADER_ICON: f32 = 12.;
+
+pub(crate) fn header_button(
+    id: impl Into<ElementId>,
+    glyph: impl IntoElement,
+    theme: Theme,
+) -> Stateful<Div> {
+    row()
+        .id(id)
+        .size(px(20.))
+        .flex_none()
+        .justify_center()
+        .rounded(px(6.))
+        .cursor_pointer()
+        .hover(move |style| style.bg(rgb(theme.hover)))
+        .active(move |style| style.bg(rgb(theme.pressed)))
+        .child(glyph)
+}
+
 pub fn dot(color: u32) -> Div {
     div().size(px(7.)).rounded_full().flex_none().bg(rgb(color))
 }
@@ -341,28 +425,79 @@ pub fn scroll_hint(handle: &gpui::ScrollHandle, p: Theme) -> impl IntoElement + 
     let handle = handle.clone();
     gpui::canvas(
         |_, _, _| (),
-        move |_, _, window, _| {
-            let bounds = handle.bounds();
-            let max = f32::from(handle.max_offset().y);
-            let track = f32::from(bounds.size.height) - 8.;
-            if max < 1. || track <= 12. {
-                return;
+        move |_, _, window, _| paint_scroll_hint(&handle, p, window),
+    )
+    .absolute()
+    .inset_0()
+}
+
+/// 与 `scroll_hint` 外观相同，但只在滚动时短暂显示。
+pub fn scroll_flash(
+    id: &'static str,
+    handle: &gpui::ScrollHandle,
+    p: Theme,
+) -> impl IntoElement + use<> {
+    let handle = handle.clone();
+    gpui::canvas(
+        move |_, window, cx| window.use_keyed_state(id, cx, |_, _| ScrollReveal::default()),
+        move |_, reveal, window, cx| {
+            let top = -f32::from(handle.offset().y);
+            if reveal.update(cx, |state, cx| state.track(top, cx)) {
+                paint_scroll_hint(&handle, p, window);
             }
-            let height = (track * track / (track + max)).max(12.);
-            let location = (-f32::from(handle.offset().y) / max).clamp(0., 1.);
-            let y = 4. + (track - height) * location;
-            window.paint_quad(
-                gpui::fill(
-                    gpui::Bounds::new(
-                        gpui::point(bounds.right() - px(6.), bounds.top() + px(y)),
-                        gpui::size(px(4.), px(height)),
-                    ),
-                    gpui::rgba((p.muted << 8) | 0x72),
-                )
-                .corner_radii(px(2.)),
-            );
         },
     )
     .absolute()
     .inset_0()
+}
+
+/// 记录上次滚动位置；位置变化后保持可见一小段时间，再通知所属视图重绘。
+#[derive(Default)]
+pub(crate) struct ScrollReveal {
+    position: Option<f32>,
+    hide: Option<gpui::Task<()>>,
+}
+
+impl ScrollReveal {
+    const VISIBLE: std::time::Duration = std::time::Duration::from_millis(900);
+
+    /// 在绘制时调用，返回当前是否应显示。首次出现只记录位置，不算滚动。
+    pub(crate) fn track(&mut self, position: f32, cx: &mut gpui::Context<Self>) -> bool {
+        if self
+            .position
+            .replace(position)
+            .is_some_and(|last| (last - position).abs() >= 0.5)
+        {
+            self.hide = Some(cx.spawn(async move |state, cx| {
+                cx.background_executor().timer(Self::VISIBLE).await;
+                let _ = state.update(cx, |state, cx| {
+                    state.hide = None;
+                    cx.notify();
+                });
+            }));
+        }
+        self.hide.is_some()
+    }
+}
+
+fn paint_scroll_hint(handle: &gpui::ScrollHandle, p: Theme, window: &mut gpui::Window) {
+    let bounds = handle.bounds();
+    let max = f32::from(handle.max_offset().y);
+    let track = f32::from(bounds.size.height) - 8.;
+    if max < 1. || track <= 12. {
+        return;
+    }
+    let height = (track * track / (track + max)).max(12.);
+    let location = (-f32::from(handle.offset().y) / max).clamp(0., 1.);
+    let y = 4. + (track - height) * location;
+    window.paint_quad(
+        gpui::fill(
+            gpui::Bounds::new(
+                gpui::point(bounds.right() - px(6.), bounds.top() + px(y)),
+                gpui::size(px(4.), px(height)),
+            ),
+            gpui::rgba((p.muted << 8) | 0x72),
+        )
+        .corner_radii(px(2.)),
+    );
 }

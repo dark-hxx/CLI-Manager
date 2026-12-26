@@ -228,6 +228,7 @@ impl Workspace {
         let inset = self.page.well_inset(window.is_fullscreen());
         let panel = self.prefs.panel.filter(|_| self.page == Page::Desk);
         let mut layout = self.prefs.workspace_layout;
+        layout.sidebar_hidden |= self.immersive;
         layout
             .sidebar_collapsed
             .get_or_insert(viewport < 900. && !self.sidebar_files_visible());
@@ -372,10 +373,9 @@ impl Workspace {
             })
             .when(
                 self.dragging.is_some_and(|drag| drag.sidebar == sidebar),
-                |grip| grip.bg(rgb(p.accent)),
+                |grip| grip.bg(rgb(p.line)),
             )
             .cursor(CursorStyle::ResizeLeftRight)
-            .hover(move |s| s.bg(rgb(p.accent)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |ui, e: &MouseDownEvent, _, cx| {
@@ -563,66 +563,60 @@ impl Workspace {
                 Panel::Providers => self.providers_panel(p, cx),
             }
         };
-        col()
+        let dock = col()
             .w(px(width))
             .h_full()
             .flex_none()
             .overflow_hidden()
-            .bg(rgb(p.bg))
-            .when(
-                panel != Panel::Files
-                    || self.project_id().is_none()
-                    || self.prefs.appearance.sidebar.merged,
-                |el| {
-                    el.child(
-                        p.panel_header()
-                            .gap(px(3.))
-                            .bg(sheen(crate::settings::mix(p.bg, p.text, 5), p.bg))
-                            .when(self.prefs.appearance.sidebar.merged, |e| {
-                                e.children(
-                                    self.prefs
-                                        .appearance
-                                        .panels()
-                                        .chain(
-                                            (!self.prefs.appearance.panels().any(|v| v == panel))
-                                                .then_some(panel),
-                                        )
-                                        .map(|panel| {
-                                            self.panel_button(panel, false, width >= 332., p, cx)
-                                        }),
-                                )
-                            })
-                            .when(!self.prefs.appearance.sidebar.merged, |e| {
-                                e.child(
-                                    text(
-                                        match panel {
-                                            Panel::Git => self.t("Git 变更", "Git changes"),
-                                            Panel::Stats => self.side_name(),
-                                            Panel::Files => self.t("文件", "Files"),
-                                            Panel::Providers => self.t("供应商", "Providers"),
-                                        },
-                                        13.,
-                                        p.text,
-                                    )
-                                    .ml(px(4.))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .min_w_0()
-                                    .flex_1()
-                                    .truncate(),
-                                )
-                            })
-                            .when(panel != Panel::Files || self.project_id().is_none(), |el| {
-                                el.child(
-                                    p.icon_button(("close-dock", panel as usize), CROSS)
-                                        .on_click(cx.listener(move |ui, _, _, cx| {
-                                            ui.toggle_panel(panel, cx)
-                                        })),
-                                )
-                            }),
+            .bg(rgb(p.bg));
+        // 独立面板自带标题栏时仅在合并模式保留切换入口。
+        let files_header = panel == Panel::Files && self.project_id().is_some();
+        if !self.prefs.appearance.sidebar.merged && (files_header || panel == Panel::Stats) {
+            return dock.child(body);
+        }
+        dock.child(
+            p.panel_header()
+                .gap(px(3.))
+                .bg(sheen(crate::settings::mix(p.bg, p.text, 5), p.bg))
+                .when(self.prefs.appearance.sidebar.merged, |e| {
+                    e.children(
+                        self.prefs
+                            .appearance
+                            .panels()
+                            .chain(
+                                (!self.prefs.appearance.panels().any(|v| v == panel))
+                                    .then_some(panel),
+                            )
+                            .map(|panel| self.panel_button(panel, false, width >= 332., p, cx)),
                     )
-                },
-            )
-            .child(body)
+                })
+                .when(!self.prefs.appearance.sidebar.merged, |e| {
+                    e.child(
+                        text(
+                            match panel {
+                                Panel::Git => self.t("Git 变更", "Git changes"),
+                                Panel::Stats => self.side_name(),
+                                Panel::Files => self.t("文件", "Files"),
+                                Panel::Providers => self.t("供应商", "Providers"),
+                            },
+                            13.,
+                            p.text,
+                        )
+                        .ml(px(4.))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .min_w_0()
+                        .flex_1()
+                        .truncate(),
+                    )
+                })
+                .when(!files_header, |el| {
+                    el.child(
+                        p.icon_button(("close-dock", panel as usize), CROSS)
+                            .on_click(cx.listener(move |ui, _, _, cx| ui.toggle_panel(panel, cx))),
+                    )
+                }),
+        )
+        .child(body)
     }
 
     pub fn tool_rail(&self, hidden: bool, fullscreen: bool, cx: &Context<Self>) -> Div {
@@ -650,7 +644,7 @@ impl Workspace {
                 )
                 .on_click(cx.listener(move |ui, _, _, cx| ui.show_side_view(view, cx)))
         };
-        let parked = !sidebar.extra[2] && self.tabs.iter().any(|tab| tab.parked);
+        let parked = !sidebar.extra[1] && self.tabs.iter().any(|tab| tab.parked);
         let tasks = || {
             let count = self.background_tasks().count();
             action("rail-tasks", symbols::LAYERS)
@@ -729,13 +723,17 @@ impl Workspace {
                                 symbols::FULL
                             },
                         )
-                        .tooltip(p.tip(
-                            self.shortcut_tip(
-                                "fullscreen",
-                                self.t("切换全屏", "Toggle fullscreen"),
-                            ),
-                        ))
-                        .on_click(cx.listener(|_, _, window, _| window.toggle_fullscreen())),
+                        .tooltip(p.tip(self.shortcut_tip(
+                            "fullscreen",
+                            if fullscreen {
+                                self.t("退出终端全屏", "Exit terminal fullscreen")
+                            } else {
+                                self.t("终端全屏", "Terminal fullscreen")
+                            },
+                        )))
+                        .on_click(
+                            cx.listener(|ui, _, window, cx| ui.toggle_fullscreen(window, cx)),
+                        ),
                     )
                 })
                 .when(shortcuts[2], |e| {
@@ -751,14 +749,6 @@ impl Workspace {
                                 cx.listener(|ui, _, _, cx| ui.open_sessions(ui.project_id(), cx)),
                             ),
                     )
-                })
-                .when(sidebar.extra[0], |e| {
-                    e.child(extra(
-                        SideView::Timeline,
-                        "rail-timeline",
-                        symbols::REPLAY,
-                        self.t("时间轴", "Timeline"),
-                    ))
                 })
                 .when(hidden, |el| {
                     el.child(
@@ -788,7 +778,11 @@ impl Workspace {
                         }),
                 )
                 .child(div().flex_1())
-                .when(sidebar.cpu_cat, |e| e.child(self.cpu_cat(p)))
+                .when(sidebar.cpu_cat, |e| {
+                    e.child(self.cpu_cat(p).on_click(cx.listener(|ui, _, _, cx| {
+                        ui.show_side_view(SideView::Resources, cx);
+                    })))
+                })
                 .when(hidden, |el| {
                     el.child(
                         p.icon_button("rail-settings", GEAR)

@@ -153,11 +153,39 @@ enum Filter {
 }
 
 impl Pricing {
+    pub(crate) fn merge_legacy_price(&mut self, model: &str, prices: &[String]) -> Option<bool> {
+        if !model_name(model) {
+            return None;
+        }
+        if let Some(existing) = self.0.get(model) {
+            if !existing.builtin {
+                return Some(false);
+            }
+        } else if self.0.len() >= MAX_MODELS {
+            return None;
+        }
+        let mut rates = Rates::default();
+        for (value, target) in prices.iter().zip(&mut rates.usd_e8) {
+            // SQLite REAL 可能返回科学计数法，按每百万 token 的 8 位小数保存。
+            let number = value.parse::<f64>().ok()?;
+            if !number.is_finite() || number < 0.0 {
+                return None;
+            }
+            *target = parse_rate(&format!("{number:.8}"))?;
+            if number > 0.0 && *target == 0 {
+                return None;
+            }
+        }
+        self.0.insert(model.to_owned(), rates);
+        Some(true)
+    }
+
     pub(crate) fn model_names(&self) -> impl Iterator<Item = &str> {
         self.0.keys().map(String::as_str)
     }
 
-    pub(crate) fn usage_cost(&self, rows: &BTreeMap<String, [u64; 4]>) -> (Option<String>, usize) {
+    /// 已定价模型的合计费用（USD × 10^14）与缺价模型数，显示用 `format_usd_e14`。
+    pub(crate) fn usage_cost(&self, rows: &BTreeMap<String, [u64; 4]>) -> (Option<u128>, usize) {
         let mut cost = 0u128;
         let mut priced = 0;
         for (model, &tokens) in rows {
@@ -166,10 +194,25 @@ impl Pricing {
                 priced += 1;
             }
         }
-        ((priced > 0).then(|| decimal(cost, 14)), rows.len() - priced)
+        ((priced > 0).then_some(cost), rows.len() - priced)
     }
+    #[allow(dead_code)]
     pub(crate) fn model_cost(&self, model: &str, tokens: [u64; 4]) -> Option<String> {
         self.0.get(model).map(|rates| rates.estimate(tokens))
+    }
+
+    pub(crate) fn model_cost_e14(&self, model: &str, tokens: [u64; 4]) -> Option<u128> {
+        self.0.get(model).map(|rates| rates.cost(tokens))
+    }
+
+    /// 金额统一三位小数；不足一厘的非零金额不显示成零。每百万 Token 的单价不走这里。
+    pub(crate) fn format_usd_e14(value: u128) -> String {
+        const E11: u128 = 100_000_000_000;
+        if value > 0 && value < E11 {
+            return "<$0.001".into();
+        }
+        let scaled = value / E11 + u128::from(value % E11 >= E11 / 2);
+        format!("${}.{:03}", scaled / 1000, scaled % 1000)
     }
 
     pub(crate) fn valid(&self) -> bool {
@@ -292,7 +335,7 @@ impl Draft {
         )
     }
 
-    fn estimate(&self) -> Option<String> {
+    fn estimate(&self) -> Option<u128> {
         let mut counts = [0; 4];
         for (value, field) in counts.iter_mut().zip(&self.tokens) {
             let s = field.query.trim();
@@ -303,7 +346,7 @@ impl Draft {
                 *value = s.parse().ok()?;
             }
         }
-        Some(self.rates()?.estimate(counts))
+        Some(self.rates()?.cost(counts))
     }
 
     fn validate(&self, saved: &Pricing, lang: Language) -> Result<(String, Rates), &'static str> {

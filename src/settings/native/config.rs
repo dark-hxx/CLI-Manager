@@ -2,7 +2,7 @@
 use super::*;
 use super::{HookModule as M, HookStatus as S, registration::Selection};
 use crate::{
-    extensions::{apply_cli_config, inspect_cli_config},
+    local_fs::{apply_cli_config, inspect_cli_config},
     subagents::setup::Fields,
 };
 use serde_json::{Value, json, value::to_raw_value};
@@ -15,6 +15,8 @@ pub(super) struct Overview {
     pub items: Vec<(M, S)>,
     pub isolated: bool,
     pub renamed: bool,
+    /// Set when `Conflict` can be repaired: the other installations being replaced.
+    pub repair: Option<Vec<String>>,
 }
 struct Isolation {
     path: PathBuf,
@@ -33,6 +35,10 @@ pub(crate) struct Review {
     pub(super) action: Action,
     pub(super) renamed: bool,
     pub(super) module: Option<M>,
+    /// Confirmed replacement of another installation's callbacks.
+    pub(super) takeover: Option<Vec<String>>,
+    /// Disable the duplicate original-edition file, keep the current one.
+    pub(super) duplicate: bool,
     isolation: Option<Isolation>,
     before: Option<Zeroizing<Vec<u8>>>,
     after: Zeroizing<Vec<u8>>,
@@ -188,11 +194,11 @@ fn local_snapshot(path: &Path, create_parent: bool) -> Result<Option<Vec<u8>>, S
     let parent = path.parent().ok_or(S::Missing)?;
     if create_parent {
         let root = parent.parent().ok_or(S::Missing)?;
-        let _held = crate::extensions::lock_cli_directory(root).map_err(|_| S::Missing)?;
+        let _held = crate::local_fs::lock_cli_directory(root).map_err(|_| S::Missing)?;
         if !parent.try_exists().map_err(|_| S::Error)? {
             return Ok(None);
         }
-    } else if crate::extensions::lock_cli_directory(parent).is_err() {
+    } else if crate::local_fs::lock_cli_directory(parent).is_err() {
         return Err(S::Missing);
     }
     inspect_cli_config(path).map_err(|_| S::Error)
@@ -293,6 +299,8 @@ impl Review {
             after: Zeroizing::new(after),
             layout: Some(layout),
             module: None,
+            takeover: None,
+            duplicate: false,
             isolation: None,
         })
     }
@@ -302,6 +310,52 @@ impl Review {
         path: PathBuf,
         distro: Option<String>,
         selection: Selection,
+    ) -> Result<(Overview, Self), S> {
+        Self::plan_hook(tool, path, distro, selection, false)
+    }
+
+    /// Repair a conflict caused by verified callbacks of another CLI-Manager installation.
+    pub(super) fn take_over(
+        tool: Tool,
+        path: PathBuf,
+        distro: Option<String>,
+    ) -> Result<(Overview, Self), S> {
+        let selection = Selection {
+            module: None,
+            remove: false,
+        };
+        Self::plan_hook(tool, path, distro, selection, true)
+    }
+
+    /// Status shown on the card. A repairable conflict is still a conflict.
+    pub(super) fn inspect(
+        tool: Tool,
+        path: PathBuf,
+        distro: Option<String>,
+    ) -> Result<Overview, S> {
+        let selection = Selection {
+            module: None,
+            remove: false,
+        };
+        match Self::hook(tool, path.clone(), distro.clone(), selection) {
+            Err(S::Conflict) => {
+                let (mut info, plan) =
+                    Self::take_over(tool, path, distro).map_err(|_| S::Conflict)?;
+                info.status = S::Conflict;
+                info.items.iter_mut().for_each(|v| v.1 = S::Conflict);
+                info.repair = plan.takeover;
+                Ok(info)
+            }
+            result => result.map(|v| v.0),
+        }
+    }
+
+    fn plan_hook(
+        tool: Tool,
+        path: PathBuf,
+        distro: Option<String>,
+        selection: Selection,
+        takeover: bool,
     ) -> Result<(Overview, Self), S> {
         let binary = std::env::current_exe().map_err(|_| S::Error)?;
         let snapshot = |file: &Path| -> Result<_, S> {
@@ -318,6 +372,7 @@ impl Review {
         let requested = path.clone();
         let mut path = path;
         let (mut original, exe) = snapshot(&path)?;
+        let mut retire = None;
         if let Some((name, _)) = alternate(tool)
             && !path.ends_with(name)
         {
@@ -337,7 +392,33 @@ impl Review {
                     path = other;
                     original = Some(other_bytes);
                 } else if !inactive(&other_bytes) {
-                    return Err(S::Conflict);
+                    if !takeover {
+                        return Err(S::Conflict);
+                    }
+                    // Keep the current file only if it is ours, then retire the duplicate.
+                    let plan = |raw: &[u8], remove, takeover| {
+                        let selection = Selection {
+                            module: None,
+                            remove,
+                        };
+                        registration::plan_for(
+                            tool,
+                            raw,
+                            &exe,
+                            selection,
+                            distro.as_deref(),
+                            takeover,
+                        )
+                        .ok_or(S::Conflict)
+                    };
+                    plan(original.as_deref().unwrap_or_default(), false, false)?;
+                    let edit = plan(&other_bytes, true, true)?;
+                    if !inactive(&edit.after) {
+                        return Err(S::Conflict);
+                    }
+                    path = other;
+                    original = Some(other_bytes);
+                    retire = Some(edit);
                 }
             }
         }
@@ -348,14 +429,19 @@ impl Review {
             return Err(S::Conflict);
         }
         let before = original.map(Zeroizing::new);
-        let edit = registration::plan_for(
-            tool,
-            bytes(&before).unwrap_or_default(),
-            &exe,
-            selection,
-            distro.as_deref(),
-        )
-        .ok_or(S::Conflict)?;
+        let duplicate = retire.is_some();
+        let edit = retire
+            .or_else(|| {
+                registration::plan_for(
+                    tool,
+                    bytes(&before).unwrap_or_default(),
+                    &exe,
+                    selection,
+                    distro.as_deref(),
+                    takeover,
+                )
+            })
+            .ok_or(S::Conflict)?;
         let summary = edit.summary();
         let mut overview = Overview {
             path: path.clone(),
@@ -363,6 +449,7 @@ impl Review {
             items: edit.items,
             isolated: false,
             renamed: edit.renamed,
+            repair: None,
         };
         let mut isolation = None;
         if tool == Tool::Grok {
@@ -403,7 +490,9 @@ impl Review {
         } else {
             overview.status
         };
-        let action = if selection.remove {
+        let action = if duplicate {
+            Action::Update
+        } else if selection.remove {
             if selected == S::Absent {
                 Action::Same
             } else {
@@ -429,6 +518,8 @@ impl Review {
                 before,
                 after: Zeroizing::new(edit.after),
                 module: selection.module,
+                takeover: takeover.then_some(edit.others),
+                duplicate,
                 isolation,
             },
         ))
@@ -452,11 +543,12 @@ impl Review {
                 module: self.module,
                 remove: self.action == Action::Remove,
             };
-            let Ok((_, fresh)) = Self::hook(
+            let Ok((_, fresh)) = Self::plan_hook(
                 self.tool,
                 self.requested.clone(),
                 self.distro.clone(),
                 selection,
+                self.takeover.is_some(),
             ) else {
                 return false;
             };
@@ -476,7 +568,7 @@ impl Review {
             let Some(root) = parent.parent() else {
                 return false;
             };
-            let Ok(lock) = crate::extensions::lock_cli_directory(root) else {
+            let Ok(lock) = crate::local_fs::lock_cli_directory(root) else {
                 return false;
             };
             if original.is_none() && matches!(parent.try_exists(), Ok(false)) {
@@ -485,7 +577,7 @@ impl Review {
                     let (Some(dir), Some(name)) = (lock.last(), parent.file_name()) else {
                         return false;
                     };
-                    if crate::platform::extensions::create_directory_at(dir, name).is_err() {
+                    if crate::platform::safe_fs::create_directory_at(dir, name).is_err() {
                         return false;
                     }
                 }
@@ -848,6 +940,164 @@ timeout = 5
             assert_eq!(std::fs::read_to_string(backup.path())?, content);
             assert!(inspect(true).unwrap().1.apply());
             assert_eq!(inspect(false).unwrap().0.status, S::Absent);
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn another_installation_is_replaced_only_after_takeover() -> anyhow::Result<()> {
+        use crate::subagents::hook_compat::original_command;
+        let old = r"D:\Program Files\Bob's CLI-Manager\cli-manager.exe";
+        let row = |event: &str, cmd: &str| {
+            format!("[[hooks]]\nevent = \"{event}\"\ncommand = \'\'\'{cmd}\'\'\'\ntimeout = 5\n\n")
+        };
+        let kimi = format!(
+            "{}{}{}",
+            row(
+                "TurnStarted",
+                &original_command(old, "kimi", "UserPromptSubmit")
+            ),
+            row("Stop", &original_command(old, "kimi", "Stop")),
+            row("Stop", "user --source other"),
+        );
+        let grok = json!({"hooks":{"Stop":[{"matcher":"","hooks":[{"type":"command","command":original_command(old,"grok","Stop"),"timeout":15}]}]}}).to_string();
+        let fresh = |tool| super::super::test_registration(tool, &old.replace('\\', "/"));
+        for (tool, name, content, keep) in [
+            (
+                Tool::Kimi,
+                "config.toml",
+                kimi.into_bytes(),
+                "user --source other",
+            ),
+            (Tool::Grok, "hooks/cli-manager.json", grok.into_bytes(), ""),
+            (Tool::Kimi, "config.toml", fresh(Tool::Kimi), ""),
+            (Tool::Grok, "hooks/fardock.json", fresh(Tool::Grok), ""),
+            (Tool::Pi, "extensions/fardock.ts", fresh(Tool::Pi), ""),
+            (Tool::Agy, "config/hooks.json", fresh(Tool::Agy), ""),
+        ] {
+            let root = tempfile::tempdir()?;
+            let file = root.path().join(name);
+            std::fs::create_dir_all(file.parent().unwrap())?;
+            std::fs::write(&file, &content)?;
+            let requested = match tool {
+                Tool::Grok => file.with_file_name("fardock.json"),
+                _ => file.clone(),
+            };
+            let strict = |remove| {
+                let selection = Selection {
+                    module: None,
+                    remove,
+                };
+                Review::hook(tool, requested.clone(), None, selection)
+            };
+            assert!(matches!(strict(false), Err(S::Conflict)));
+            assert!(matches!(strict(true), Err(S::Conflict)));
+            let info = Review::inspect(tool, requested.clone(), None).unwrap();
+            assert_eq!(info.status, S::Conflict);
+            assert_eq!(info.path, file);
+            assert_eq!(info.repair.unwrap(), [old.replace('\\', "/")]);
+            assert_eq!(std::fs::read(&file)?, content);
+
+            let stale = Review::take_over(tool, requested.clone(), None).unwrap().1;
+            let mut changed = content.clone();
+            changed.push(b'\n');
+            std::fs::write(&file, &changed)?;
+            assert!(!stale.apply());
+            assert_eq!(std::fs::read(&file)?, changed);
+            std::fs::write(&file, &content)?;
+
+            let plan = Review::take_over(tool, requested.clone(), None).unwrap().1;
+            assert!(plan.apply());
+            assert_eq!(strict(false).unwrap().0.status, S::Installed);
+            let text = std::fs::read_to_string(&file)?;
+            assert!(text.contains(keep) && !text.contains("Bob"));
+            let backup = std::fs::read_dir(file.parent().unwrap())?
+                .flatten()
+                .find(|e| {
+                    e.path().extension().is_some_and(|s| s == "bak")
+                        && e.file_name()
+                            .to_string_lossy()
+                            .starts_with(&*file.file_name().unwrap().to_string_lossy())
+                })
+                .unwrap();
+            assert_eq!(std::fs::read(backup.path())?, content);
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn takeover_retires_duplicates_but_never_unknown_entries() -> anyhow::Result<()> {
+        use crate::subagents::hook_compat::original_command;
+        let old = r"D:\Old\cli-manager.exe";
+        let exe = local_program(&std::env::current_exe()?).unwrap();
+        // Kimi keeps both editions in one file.
+        let root = tempfile::tempdir()?;
+        let file = root.path().join("config.toml");
+        let mut both = super::super::test_registration(Tool::Kimi, &exe);
+        both.extend_from_slice(
+            format!(
+                "\n[[hooks]]\nevent = \"Stop\"\ncommand = \'\'\'{}\'\'\'\ntimeout = 5\n",
+                original_command(old, "kimi", "Stop")
+            )
+            .as_bytes(),
+        );
+        std::fs::write(&file, both)?;
+        let plan = Review::take_over(Tool::Kimi, file.clone(), None).unwrap().1;
+        assert!(plan.apply());
+        let text = std::fs::read_to_string(&file)?;
+        assert_eq!(text.matches("event = \"Stop\"").count(), 1);
+        assert!(!text.contains("__hook"));
+
+        // Pi and Grok keep them in two files. The current one must stay untouched.
+        for (tool, name) in [
+            (Tool::Pi, "extensions/fardock.ts"),
+            (Tool::Grok, "hooks/fardock.json"),
+        ] {
+            let root = tempfile::tempdir()?;
+            let file = root.path().join(name);
+            let other = file.with_file_name(alternate(tool).unwrap().0);
+            std::fs::create_dir(file.parent().unwrap())?;
+            let current = super::super::test_registration(tool, &exe);
+            std::fs::write(&file, &current)?;
+            std::fs::write(
+                &other,
+                super::super::test_registration(tool, "D:/Old/cli-manager.exe"),
+            )?;
+            if tool == Tool::Grok {
+                std::fs::write(root.path().join("config.toml"), "")?;
+            }
+            let info = Review::inspect(tool, file.clone(), None).unwrap();
+            assert!(info.repair.is_some());
+            let plan = Review::take_over(tool, file.clone(), None).unwrap().1;
+            assert!(plan.duplicate && plan.path == other);
+            assert!(plan.apply());
+            assert_eq!(std::fs::read(&file)?, current);
+            let info = Review::inspect(tool, file.clone(), None).unwrap();
+            assert_eq!((info.status, info.path), (S::Installed, file.clone()));
+            std::fs::write(&other, "foreign")?;
+            assert!(matches!(
+                Review::inspect(tool, file.clone(), None),
+                Err(S::Conflict)
+            ));
+        }
+
+        // Another program, extra arguments, relative or network paths are not ours.
+        for cmd in [
+            original_command(r"D:\Old\other.exe", "kimi", "Stop"),
+            original_command(r"Old\cli-manager.exe", "kimi", "Stop"),
+            original_command(r"\\host\share\cli-manager.exe", "kimi", "Stop"),
+            original_command(old, "kimi", "Stop") + " extra",
+            format!("evil & {}", original_command(old, "kimi", "Stop")),
+        ] {
+            let raw =
+                format!("[[hooks]]\nevent = \"Stop\"\ncommand = \'\'\'{cmd}\'\'\'\ntimeout = 5\n");
+            std::fs::write(&file, &raw)?;
+            assert!(matches!(
+                Review::inspect(Tool::Kimi, file.clone(), None),
+                Err(S::Conflict)
+            ));
         }
         Ok(())
     }

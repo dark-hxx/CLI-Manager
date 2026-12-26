@@ -141,7 +141,11 @@ impl Workspace {
                         .child(icon(
                             "GitCommitHorizontal",
                             15.,
-                            if self.prefs.light { 0x96720a } else { 0xeac957 },
+                            if p.light_surface() {
+                                0x96720a
+                            } else {
+                                0xeac957
+                            },
                         ))
                         .child(
                             text(&commit.subject, 14., p.text)

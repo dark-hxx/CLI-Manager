@@ -81,7 +81,10 @@ fn read_image_file(path: &Path) -> Result<DynamicImage, Issue> {
     if !image_extension(path) {
         return Err(Issue::Unsupported);
     }
-    if !crate::extensions::local_drive_metadata(path).is_some_and(|m| m.is_file()) {
+    if !crate::local_fs::local_drive_metadata(path)
+        .or_else(|| crate::wsl::metadata(path))
+        .is_some_and(|m| m.is_file())
+    {
         return Err(Issue::Unavailable);
     }
     let mut opts = File::options();
@@ -142,7 +145,7 @@ pub(super) struct Batch {
     pub warning: Option<Issue>,
 }
 
-pub(super) fn convert(content: Content, dest: Destination) -> Result<Batch, Issue> {
+pub(super) fn convert(content: Content, dest: &Destination) -> Result<Batch, Issue> {
     let mut files = Vec::new();
     let mut warning = None;
     match content {

@@ -21,12 +21,25 @@ pub(super) struct RowLayout {
 
 impl TreeMetrics {
     pub const ACTIONS: f32 = 45.;
-    pub const ROW_SPACING: f32 = 2.;
     pub const ARROW: f32 = 14.;
     pub const BADGE_ICON: f32 = 17.;
 
+    pub fn row_height(dense: bool) -> f32 {
+        if dense { 32. } else { 36. }
+    }
+
+    pub fn row_spacing(dense: bool, folder: bool) -> f32 {
+        if folder && !dense { 4. } else { 2. }
+    }
+
     pub fn new(width: f32, dense: bool) -> Self {
-        let inset = if dense { 4. } else { 6. };
+        let inset = if dense {
+            4.
+        } else if width < 210. {
+            6.
+        } else {
+            8.
+        };
         let (gap, end) = if width < 210. {
             (4., 4.)
         } else if dense {
@@ -39,7 +52,7 @@ impl TreeMetrics {
             inset,
             gap,
             end,
-            height: if dense { 27. } else { 31. },
+            height: Self::row_height(dense),
             step: if dense { 14. } else { 16. },
             branch: if dense { 8. } else { 10. },
             base: if dense { 6. } else { 8. },
@@ -87,6 +100,15 @@ impl TreeMetrics {
                 badge_room.min(64.)
             },
         }
+    }
+}
+
+#[test]
+fn folder_and_project_row_pitch_follow_density() {
+    for (dense, folder, project) in [(false, 40., 38.), (true, 34., 34.)] {
+        let height = TreeMetrics::new(340., dense).height;
+        assert_eq!(height + TreeMetrics::row_spacing(dense, true), folder);
+        assert_eq!(height + TreeMetrics::row_spacing(dense, false), project);
     }
 }
 
@@ -426,7 +448,7 @@ impl Workspace {
                                 ui.project_scroll.scroll_to_item(index);
                             }
                         } else if event.click_count() == 2 {
-                            ui.open_terminal(id, cx);
+                            ui.new_terminal(id, cx);
                         } else {
                             ui.choose(id, cx);
                         }

@@ -61,50 +61,40 @@ impl Workspace {
             return;
         }
         let input = value.trim().trim_matches('"');
-        if cfg!(windows)
-            && let Some(path) = input.strip_prefix(r"\\")
-        {
-            let mut parts = path.splitn(3, '\\');
-            if let (Some(host), Some(name), Some(tail)) = (parts.next(), parts.next(), parts.next())
-                && (host.eq_ignore_ascii_case("wsl.localhost") || host.eq_ignore_ascii_case("wsl$"))
-            {
-                let expected = format!("/{}", tail.replace('\\', "/").trim_end_matches('/'));
-                let name = name.to_owned();
-                self.preferences.native.busy = true;
-                cx.notify();
-                cx.spawn(async move |this, cx| {
-                    let found = cx
-                        .background_spawn(async move {
-                            let home = wsl::home(&name)?;
-                            let relative =
-                                base(std::path::Path::new(wsl::hook_target(tool)?), tool)?
-                                    .to_str()?;
-                            (format!("{home}/{relative}") == expected).then_some(name)
-                        })
-                        .await;
-                    let _ = this.update(cx, |ui, cx| {
-                        ui.preferences.native.busy = false;
-                        if let Some(name) = found {
-                            ui.set_extra_distro(i, Some(name), cx);
-                        } else {
-                            ui.show(
-                                ui.t(
-                                    "仅支持所选 WSL 用户的默认 CLI 目录",
-                                    "Choose the default CLI folder in the WSL user's home",
-                                ),
-                                cx,
-                            );
-                        }
-                    });
-                })
-                .detach();
-                return;
-            }
+        if let Some((name, expected)) = crate::wsl::unc(std::path::Path::new(input)) {
+            self.preferences.native.busy = true;
+            cx.notify();
+            cx.spawn(async move |this, cx| {
+                let found = cx
+                    .background_spawn(async move {
+                        let home = wsl::home(&name)?;
+                        let relative =
+                            base(std::path::Path::new(wsl::hook_target(tool)?), tool)?.to_str()?;
+                        (format!("{home}/{relative}") == expected).then_some(name)
+                    })
+                    .await;
+                let _ = this.update(cx, |ui, cx| {
+                    ui.preferences.native.busy = false;
+                    if let Some(name) = found {
+                        ui.set_extra_distro(i, Some(name), cx);
+                    } else {
+                        ui.show(
+                            ui.t(
+                                "仅支持所选 WSL 用户的默认 CLI 目录",
+                                "Choose the default CLI folder in the WSL user's home",
+                            ),
+                            cx,
+                        );
+                    }
+                });
+            })
+            .detach();
+            return;
         }
         let dir = (!input.is_empty()).then(|| PathBuf::from(input));
         if dir
             .as_ref()
-            .is_some_and(|d| !crate::extensions::local_path(d))
+            .is_some_and(|d| !crate::local_fs::local_path(d))
         {
             self.show(
                 if cfg!(windows) {
@@ -259,7 +249,9 @@ impl Workspace {
                 .collect()
         });
         let agy = tool == Tool::Agy;
-        let can_install = !state.busy && matches!(status, S::Absent | S::Partial);
+        let repair = info.and_then(|v| v.repair.as_deref());
+        let can_install =
+            !state.busy && (matches!(status, S::Absent | S::Partial) || repair.is_some());
         let can_remove = !state.busy && matches!(status, S::Installed | S::Partial);
         let notes = [
                 self.t("使用 KIMI_CODE_HOME 或 ~/.kimi-code/config.toml，不迁移旧版 ~/.kimi。只管理本程序注册的事件，不改变凭据或启动目录。已有会话请执行 /reload。","Uses KIMI_CODE_HOME or ~/.kimi-code/config.toml. Does not migrate ~/.kimi or change credentials. Run /reload in existing sessions."),
@@ -267,7 +259,9 @@ impl Workspace {
                 self.t("优先复用原版 hooks/cli-manager.json，否则写入 hooks/fardock.json。将 config.toml 的 compat.claude.hooks 与 compat.cursor.hooks 设为 false，卸载保留这两项。","Reuses hooks/cli-manager.json if present, otherwise installs hooks/fardock.json. Sets compat.claude.hooks and compat.cursor.hooks to false in config.toml. Removal preserves isolation."),
                 self.t("仅管理用户级 hooks.json 中核对过的本程序和原版回调。保留其他应用配置；遇到同名冲突不覆盖。","Only manages verified current and legacy callbacks in user-level hooks.json. Other applications and conflicting entries are protected.")
             ][i];
-        let install = if info.is_some_and(|v| v.renamed) {
+        let install = if status == S::Conflict {
+            self.t("修复冲突", "Repair conflict")
+        } else if info.is_some_and(|v| v.renamed) {
             self.t("修复旧版 Hook", "Repair legacy hooks")
         } else if agy {
             self.t("安装或补全回调", "Install or repair callbacks")
@@ -408,9 +402,13 @@ impl Workspace {
                             "请选择已存在且可访问的 CLI 配置根目录。",
                             "Select an existing accessible CLI root directory.",
                         ),
+                        S::Conflict if repair.is_some() => self.t(
+                            "Hook 已由另一个 CLI-Manager 注册。点「修复冲突」改由当前程序接收，写入前会确认并备份。",
+                            "Hooks belong to another CLI-Manager. Repair the conflict to use this program. You confirm first and a backup is kept.",
+                        ),
                         S::Conflict => self.t(
-                            "配置异常、两版同时注册或存在同名冲突，未覆盖。",
-                            "Invalid, duplicate or conflicting registration. Nothing overwritten.",
+                            "配置格式异常，或包含手动改过的 Hook，无法自动修复。请打开配置文件核对后再检查状态。",
+                            "Invalid format or manually edited hooks. Fix the configuration file, then check the status again.",
                         ),
                         _ if !cfg!(windows) => {
                             self.t("请核对配置路径和访问权限。", "Check permissions and path.")

@@ -94,7 +94,12 @@ impl SavedTab {
             && self.signature == signature(prefs, project, tool)
             && self.source.as_ref().is_none_or(|source| {
                 source.tool == tool
-                    && prefs.session_sources.get(tool) == Some(source.root.as_path())
+                    && prefs
+                        .session_sources
+                        .root_in(tool, crate::wsl::place(project, prefs.shell).as_ref())
+                        .is_some_and(|root| {
+                            crate::session_history::same_directory(&root, &source.root)
+                        })
                     && crate::session_history::same_directory(&project.path, &source.cwd)
             })
     }
@@ -110,6 +115,8 @@ impl Snapshot {
                 let source = ui
                     .agents
                     .live_source(tab.id)
+                    // 续聊校验会拒绝这类会话，保留来源只会让标签无法重开。
+                    .filter(|source| !crate::subagents::oversized_parent(source))
                     .cloned()
                     .or_else(|| tab.source.clone());
                 // 不能将无法核实的续聊降级为执行项目的另一条启动命令。
@@ -412,13 +419,23 @@ impl Workspace {
         self.finish_startup(cx);
         cx.notify();
     }
-    pub(super) fn quit_with_snapshot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn quit_with_snapshot(
+        &mut self,
+        window: &mut Window,
+        maintenance: bool,
+        cx: &mut Context<Self>,
+    ) {
         let snapshot = (Self::CAN_REOPEN_TABS
             && self.writer.is_some()
             && self.prefs.appearance.general.restore_tabs)
             .then(|| Snapshot::capture(self))
             .filter(|s| !s.tabs.is_empty());
         let Some(snapshot) = snapshot else {
+            #[cfg(windows)]
+            if maintenance {
+                self.maintenance_close_approved
+                    .store(true, Ordering::Release);
+            }
             self.agents.shutdown();
             window.remove_window();
             return;
@@ -432,6 +449,10 @@ impl Workspace {
                 ui.restoring = false;
                 ui.saving_tabs = false;
                 if saved.is_ok() {
+                    #[cfg(windows)]
+                    if maintenance {
+                        ui.maintenance_close_approved.store(true, Ordering::Release);
+                    }
                     ui.agents.shutdown();
                     w.remove_window();
                 } else {

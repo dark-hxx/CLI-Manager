@@ -31,6 +31,20 @@ impl From<Paths> for Ignored {
 }
 
 impl Ignored {
+    pub(crate) fn import_paths(&mut self, project: u64, paths: &[serde_json::Value]) -> usize {
+        let mut added = 0;
+        for path in paths
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .map(Path::new)
+        {
+            if valid(path) && self.0.entry(project).or_default().insert(path.to_owned()) {
+                added += 1;
+            }
+        }
+        added
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }

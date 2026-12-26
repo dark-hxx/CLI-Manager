@@ -13,7 +13,7 @@ mod launch;
 pub(crate) mod platform;
 mod profile;
 #[cfg(not(target_os = "macos"))]
-pub(crate) use crate::extensions::inspect_cli_config as read_native;
+pub(crate) use crate::local_fs::inspect_cli_config as read_native;
 #[cfg(target_os = "macos")]
 pub(crate) use crate::platform::cli_config::read_native;
 #[cfg(test)]

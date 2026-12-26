@@ -96,7 +96,7 @@ fn record(root: &Path, event: Event, changes: &mut Changes) {
 }
 
 fn subscribe(root: &Path, queue: Queue) -> Option<RecommendedWatcher> {
-    if !crate::extensions::local_drive_metadata(root)?.is_dir() {
+    if !crate::local_fs::local_drive_metadata(root)?.is_dir() {
         return None;
     }
     operations::checked_root(root).ok()?;

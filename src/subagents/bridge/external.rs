@@ -21,7 +21,7 @@ pub(super) fn destination(root: &Path, source: &str) -> Option<PathBuf> {
 }
 
 fn read_marker(path: &Path) -> Option<String> {
-    crate::extensions::local_drive_metadata(path).filter(|m| m.is_file() && m.len() <= 64)?;
+    crate::local_fs::local_drive_metadata(path).filter(|m| m.is_file() && m.len() <= 64)?;
     let mut key = String::new();
     open_regular(path)
         .ok()?

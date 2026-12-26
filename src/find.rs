@@ -4,7 +4,7 @@ use crate::{
 };
 use gpui::{Context, Div, ElementInputHandler, FontWeight, Keystroke, canvas, prelude::*, px, rgb};
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Line {
     pub query: String,
     caret: usize,

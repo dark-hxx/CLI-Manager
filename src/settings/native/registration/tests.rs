@@ -129,6 +129,7 @@ fn original_agy_wsl_registration_requires_the_selected_distribution() {
             "/mnt/c/cli-manager.exe",
             ALL,
             distro,
+            false,
         )
     };
     assert!(inspect(Some("Ubuntu")).unwrap().renamed);

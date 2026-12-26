@@ -1,6 +1,6 @@
 //! Home 保存父目录而非某个工具的配置文件。仅给新建的本机 CLI 进程覆盖专属变量。
 use super::{Language, Tool};
-use crate::extensions::{local_drive_metadata, local_path};
+use crate::local_fs::{local_drive_metadata, local_path};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -19,7 +19,7 @@ pub(crate) fn valid_parent(home: &Path) -> bool {
         ![".codex", ".claude", ".grok"]
             .iter()
             .any(|name| part.eq_ignore_ascii_case(name))
-    }) && local_path(home)
+    }) && (local_path(home) || crate::wsl::unc(home).is_some())
 }
 
 pub(crate) fn config_dir(tool: Tool, home: Option<&Path>) -> Option<PathBuf> {
@@ -68,6 +68,45 @@ pub(crate) fn apply_home(
         )
     );
     env.insert(key.into(), dir.to_string_lossy().into_owned());
+    Ok(())
+}
+
+/// 换算到项目所在发行版。其他发行版的 Home 在这里不可见，拒绝而不改用默认目录。
+pub(crate) fn wsl_home(
+    home: Option<&Path>,
+    place: &crate::wsl::Place,
+    lang: Language,
+) -> anyhow::Result<Option<String>> {
+    let Some(home) = home else {
+        return Ok(None);
+    };
+    match place.translate(home) {
+        Some(dir) if valid_parent(home) => Ok(Some(dir)),
+        _ => anyhow::bail!(lang.t(
+            "CLI Home 不在项目所在的 WSL 发行版，请改选或恢复自动解析",
+            "CLI Home is outside this project's WSL distribution. Choose another or use automatic mode."
+        )),
+    }
+}
+
+pub(crate) fn apply_wsl_home(
+    tool: Tool,
+    home: &str,
+    env: &mut HashMap<String, String>,
+    lang: Language,
+) -> anyhow::Result<()> {
+    let (key, folder, _) = fields(tool).ok_or_else(|| anyhow::anyhow!("Unsupported CLI Home"))?;
+    anyhow::ensure!(
+        !env.keys().any(|k| k.eq_ignore_ascii_case(key)),
+        lang.t(
+            "项目环境已覆盖 CLI Home，请先移除冲突项",
+            "Project environment already overrides CLI Home"
+        )
+    );
+    env.insert(
+        key.into(),
+        format!("{}/{folder}", home.trim_end_matches('/')),
+    );
     Ok(())
 }
 

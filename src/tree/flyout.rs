@@ -264,7 +264,7 @@ impl Workspace {
                                     ui.select_for_batch(node, cx);
                                 } else if e.click_count() == 2 {
                                     hover.update(cx, FolderHover::dismiss);
-                                    ui.open_terminal(node, cx);
+                                    ui.new_terminal(node, cx);
                                 } else {
                                     ui.choose(node, cx);
                                 }

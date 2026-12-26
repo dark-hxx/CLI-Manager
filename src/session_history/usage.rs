@@ -12,20 +12,29 @@ mod cache;
 #[path = "usage/tests.rs"]
 mod integration;
 mod stream;
+mod tools;
 pub(crate) use cache::{LinkedSample, linked_sample};
 
 const MAX_MODELS: usize = 512;
 const MAX_COUNT: u64 = 1_000_000_000_000;
 
 #[derive(Default, Clone)]
+pub(crate) struct ProjectTotals {
+    pub sessions: usize,
+    pub rows: BTreeMap<String, [u64; 4]>,
+}
+
+#[derive(Default, Clone)]
 pub(crate) struct Report {
     pub activity: [u64; 3],
-    pub tools: BTreeMap<String, u64>,
-    pub projects: HashMap<std::path::PathBuf, BTreeMap<String, [u64; 4]>>,
+    pub tools: tools::ToolCalls,
+    pub projects: HashMap<std::path::PathBuf, ProjectTotals>,
     pub changes: Vec<String>,
     pub trend: Vec<u64>,
     pub active_model: String,
-    pub context: Option<(u64, u64)>,
+    pub effort: Option<String>,
+    /// 当前上下文与窗口上限；日志和内置表都没有上限时为 None。
+    pub context: Option<(u64, Option<u64>)>,
     pub by_tool: [u64; 2],
     pub rows: BTreeMap<String, [u64; 4]>,
     pub counted: usize,
@@ -47,6 +56,7 @@ struct Line {
     request_id: Option<String>,
     #[serde(rename = "sessionId")]
     session_id: Option<String>,
+    effort: Option<serde_json::Value>,
     message: Option<Message>,
     payload: Option<Event>,
 }
@@ -61,8 +71,8 @@ struct Message {
 struct Event {
     #[serde(rename = "type")]
     kind: Option<String>,
-    name: Option<String>,
     model: Option<String>,
+    effort: Option<serde_json::Value>,
     info: Option<Info>,
 }
 #[derive(Deserialize)]
@@ -97,14 +107,9 @@ fn add(total: &mut [u64; 4], more: [u64; 4]) -> bool {
 }
 
 impl Report {
-    fn tool_call(&mut self, name: &str) {
-        self.activity[2] += 1;
-        if !name.is_empty()
-            && name.len() <= 96
-            && !name.contains(char::is_control)
-            && (self.tools.len() < 128 || self.tools.contains_key(name))
-        {
-            *self.tools.entry(name.into()).or_default() += 1;
+    fn set_context(&mut self, used: u64, limit: Option<u64>) {
+        if used > 0 && used <= MAX_COUNT {
+            self.context = Some((used, limit.filter(|&n| n >= used)));
         }
     }
 
@@ -117,12 +122,23 @@ impl Report {
         ) {
             (Tool::Codex, "event_msg", Some("user_message")) => self.activity[0] += 1,
             (Tool::Codex, "event_msg", Some("agent_message")) => self.activity[1] += 1,
-            (Tool::Codex, "response_item", Some("function_call" | "custom_tool_call")) => {
-                self.tool_call(
-                    event
-                        .and_then(|entry| entry.name.as_deref())
-                        .unwrap_or_default(),
-                );
+            (
+                Tool::Codex,
+                "response_item" | "event_msg",
+                Some(
+                    "function_call"
+                    | "custom_tool_call"
+                    | "web_search_call"
+                    | "item_completed"
+                    | "mcp_tool_call_begin"
+                    | "mcp_tool_call_end",
+                ),
+            ) => {
+                if let Ok(value) = serde_json::from_slice::<serde_json::Value>(line)
+                    && self.tools.codex(&value["payload"], seen)
+                {
+                    self.activity[2] += 1;
+                }
             }
             (Tool::Claude, "user" | "assistant", _) => {
                 let Ok(value) = serde_json::from_slice::<serde_json::Value>(line) else {
@@ -134,6 +150,11 @@ impl Report {
                     if content.is_string() || blocks.iter().any(|block| block["type"] == "text") {
                         self.activity[0] += 1;
                     }
+                    content
+                        .as_str()
+                        .into_iter()
+                        .chain(blocks.iter().filter_map(|block| block["text"].as_str()))
+                        .for_each(|text| self.tools.command(text));
                     return;
                 }
                 if record
@@ -149,7 +170,8 @@ impl Report {
                         .as_str()
                         .is_none_or(|id| seen.insert(format!("call:{id}")))
                     {
-                        self.tool_call(block["name"].as_str().unwrap_or_default());
+                        self.activity[2] += 1;
+                        self.tools.claude(block);
                     }
                 }
             }
@@ -170,6 +192,50 @@ fn model(value: Option<String>) -> String {
     value
         .filter(|s| crate::provider::model_name(s))
         .unwrap_or_default()
+}
+
+fn effort(value: Option<&serde_json::Value>) -> Option<String> {
+    value?
+        .as_str()
+        .filter(|s| {
+            !s.is_empty()
+                && s.len() <= 32
+                && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        })
+        .map(str::to_owned)
+}
+
+// 标称窗口，长前缀在前。Claude 日志不写窗口大小，只能按模型推断。
+const CLAUDE_WINDOWS: [(&str, u64); 13] = [
+    ("claude-sonnet-4-6", 1_000_000),
+    ("claude-opus-4-8", 1_000_000),
+    ("claude-opus-4-7", 1_000_000),
+    ("claude-opus-4-6", 1_000_000),
+    ("claude-mythos-5", 1_000_000),
+    ("claude-sonnet-5", 1_000_000),
+    ("claude-fable-5", 1_000_000),
+    ("claude-haiku-5", 1_000_000),
+    ("claude-opus-5", 1_000_000),
+    ("claude-sonnet-4", 200_000),
+    ("claude-haiku-4", 200_000),
+    ("claude-opus-4", 200_000),
+    ("claude-3", 200_000),
+];
+
+fn claude_window(model: &str) -> Option<u64> {
+    let name = model.to_ascii_lowercase().replace(['.', '@'], "-");
+    if name.ends_with("[1m]") {
+        return Some(1_000_000);
+    }
+    // 中转会加自己的前缀，例如 ccs-claude-claude--claude-opus-5-6。
+    let name = &name[name.rfind("claude-")?..];
+    CLAUDE_WINDOWS
+        .iter()
+        .find(|(key, _)| {
+            name.strip_prefix(key)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(['-', ':']))
+        })
+        .map(|&(_, limit)| limit)
 }
 
 #[cfg(test)]
@@ -374,7 +440,7 @@ fn scan_period<'a>(
                 continue;
             }
             let (id, path) = reader::usage_source(tool, &head, current);
-            cwd = path;
+            cwd = path.map(|dir| crate::wsl::record_dir(&source.path, dir));
             identity = id.map(|id| (tool.command(), id));
         }
         if identity.as_ref().is_some_and(|id| seen.contains(id)) {
@@ -395,18 +461,22 @@ fn scan_period<'a>(
             seen.insert(id);
         }
         total.counted += 1;
+        // 同一会话可跨模型。完成来源去重后只计一次，不按模型行数累加。
+        let mut project = cwd
+            .filter(|p| today_only && p.is_absolute() && p.as_os_str().len() <= 4096)
+            .map(|path| {
+                let project = total.projects.entry(path).or_default();
+                project.sessions += 1;
+                project
+            });
         for (name, counts) in usage.rows {
             if total.rows.len() >= MAX_MODELS && !total.rows.contains_key(&name) {
                 total.partial = true;
                 continue;
             }
             if today_only {
-                if let Some(path) = cwd
-                    .as_ref()
-                    .filter(|p| p.is_absolute() && p.as_os_str().len() <= 4096)
-                {
-                    let rows = total.projects.entry(path.clone()).or_default();
-                    total.partial |= !add(rows.entry(name.clone()).or_default(), counts);
+                if let Some(project) = project.as_mut() {
+                    total.partial |= !add(project.rows.entry(name.clone()).or_default(), counts);
                 }
                 let i = usize::from(tool == Tool::Claude);
                 total.by_tool[i] = total.by_tool[i].saturating_add(counts.into_iter().sum::<u64>());
@@ -429,6 +499,142 @@ mod tests {
                 "output_tokens":output, "reasoning_output_tokens":3}
         }}})
         .to_string()
+    }
+
+    #[test]
+    fn project_session_count_deduplicates_files_and_multiple_models() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("session.jsonl");
+        let day = "2026-12-15T00:00:00Z".parse()?.."2026-12-16T00:00:00Z".parse()?;
+        let header = json!({"type":"session_meta","payload":{
+            "id":"1189ca0c-0b11-42c9-8870-789abcde0001","cwd":dir.path()
+        }});
+        let mut lines = vec![header.to_string()];
+        for (model, count) in [("first", 20), ("second", 40)] {
+            lines.push(json!({"type":"turn_context","payload":{"model":model}}).to_string());
+            let mut usage: serde_json::Value = serde_json::from_str(&snapshot(count, 2, 5))?;
+            usage["timestamp"] = "2026-12-15T08:00:00Z".into();
+            lines.push(usage.to_string());
+        }
+        std::fs::write(&path, lines.join("\n") + "\n")?;
+        let metadata = path.metadata()?;
+        let file = Candidate {
+            path,
+            file_id: None,
+            modified: metadata.modified()?,
+            size: metadata.len(),
+        };
+        let report = scan_period(
+            [(Tool::Codex, &file, None); 2].into_iter(),
+            &|| true,
+            &day,
+            true,
+            None,
+        );
+        assert_eq!(report.counted, 1);
+        let project = &report.projects[dir.path()];
+        assert_eq!(project.sessions, 1);
+        assert_eq!(project.rows.len(), 2);
+        assert_eq!(report.totals(), [38, 5, 2, 0]);
+        Ok(())
+    }
+
+    #[test]
+    fn linked_turn_reports_effort_without_usage_and_drops_stale_values() {
+        let first = json!({"type":"turn_context","payload":{"model":"gpt-5","effort":"high"}});
+        let input = format!("{first}\n");
+        let report = linked_usage(Tool::Codex, "parent", input.as_bytes(), &|| true).unwrap();
+        assert_eq!(report.active_model, "gpt-5");
+        assert_eq!(report.effort.as_deref(), Some("high"));
+        let next = json!({"type":"turn_context","payload":{"model":"gpt-5","effort":false}});
+        let input = format!("{input}{next}\n");
+        let report = linked_usage(Tool::Codex, "parent", input.as_bytes(), &|| true).unwrap();
+        assert!(report.effort.is_none());
+    }
+
+    #[test]
+    fn claude_reports_effort_and_context_with_an_inferred_window() {
+        let row = |model: &str, read: u64, effort: &str| {
+            json!({"type":"assistant","sessionId":"parent","effort":effort,"message":{
+                "role":"assistant","model":model,"usage":{"input_tokens":2,"output_tokens":9,
+                "cache_read_input_tokens":read,"cache_creation_input_tokens":30}}})
+            .to_string()
+        };
+        let report = |rows: &[String]| {
+            linked_usage(Tool::Claude, "parent", rows.join("\n").as_bytes(), &|| true).unwrap()
+        };
+        let name = "ccs-claude-claude--claude-opus-5-6";
+        // 接口报错写入的全零占位回复不能清空上一次的数值。
+        let blank = json!({"type":"assistant","sessionId":"parent","message":{"role":"assistant",
+            "model":"<synthetic>","usage":{"input_tokens":0,"output_tokens":0}}});
+        let data = report(&[
+            row(name, 100, "high"),
+            row(name, 256_000, "medium"),
+            blank.to_string() + "\n",
+        ]);
+        assert_eq!(data.active_model, name);
+        assert_eq!(data.effort.as_deref(), Some("medium"));
+        assert_eq!(data.context, Some((256_032, Some(1_000_000))));
+        let data = report(&[row("MiniMax-M4", 100, "bad value") + "\n"]);
+        assert_eq!(data.context, Some((132, None)));
+        assert!(data.effort.is_none());
+        // 用量已超过推断值时，推断必然不对，不显示错误的上限。
+        let data = report(&[row("claude-opus-4-5", 256_000, "low") + "\n"]);
+        assert_eq!(data.context, Some((256_032, None)));
+        for (model, limit) in [
+            ("claude-opus-4-1-20250805", Some(200_000)),
+            ("claude-sonnet-4-5[1m]", Some(1_000_000)),
+            ("anthropic/claude-opus-5.5", Some(1_000_000)),
+            ("claude-opus-50", None),
+            ("gpt-5", None),
+        ] {
+            assert_eq!(claude_window(model), limit, "{model}");
+        }
+    }
+
+    #[test]
+    fn oversized_first_message_does_not_drop_the_project() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("session.jsonl");
+        let day = "2026-12-15T00:00:00Z".parse()?.."2026-12-16T00:00:00Z".parse()?;
+        let id = "1189ca0c-0b11-42c9-8870-789abcde0002";
+        let record = |kind: &str, message: serde_json::Value| {
+            json!({"type":kind,"sessionId":id,"cwd":dir.path(),"message":message,
+                "timestamp":"2026-12-15T08:00:00Z"})
+            .to_string()
+        };
+        let lines = [
+            json!({"type":"mode","sessionId":id}).to_string(),
+            json!({"type":"attachment","sessionId":id,"cwd":dir.path()}).to_string(),
+            record(
+                "user",
+                json!({"role":"user","content":"x".repeat(reader::HEAD as usize)}),
+            ),
+            record(
+                "assistant",
+                json!({"role":"assistant","model":"m",
+                    "usage":{"input_tokens":3,"output_tokens":4}}),
+            ),
+        ];
+        std::fs::write(&path, lines.join("\n") + "\n")?;
+        let metadata = path.metadata()?;
+        let file = Candidate {
+            path,
+            file_id: None,
+            modified: metadata.modified()?,
+            size: metadata.len(),
+        };
+        let report = scan_period(
+            [(Tool::Claude, &file, None); 2].into_iter(),
+            &|| true,
+            &day,
+            true,
+            None,
+        );
+        assert_eq!(report.counted, 1);
+        assert_eq!(report.projects[dir.path()].sessions, 1);
+        assert_eq!(report.projects[dir.path()].rows["m"], [3, 4, 0, 0]);
+        Ok(())
     }
 
     #[test]
@@ -482,7 +688,7 @@ mod tests {
         let rates: Pricing = serde_json::from_value(json!({
             "demo-model":{"usd_e8":[300000000,700000000,10000000,200000000]}
         }))?;
-        assert_eq!(rates.usage_cost(&report.rows), (Some("0.022".into()), 1));
+        assert_eq!(rates.usage_cost(&report.rows), (Some(2_200_000_000_000), 1));
         Ok(())
     }
 
@@ -497,7 +703,7 @@ mod tests {
         );
         let report = linked_usage(Tool::Codex, "parent", input.as_bytes(), &|| true).unwrap();
         assert_eq!(report.activity, [1, 1, 1]);
-        assert_eq!(report.tools["read"], 1);
+        assert_eq!(report.tools.builtin["read"], 1);
         assert!(report.rows.is_empty());
     }
 

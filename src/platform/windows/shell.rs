@@ -1,6 +1,7 @@
 use crate::{
     model::{Language, Tool},
     terminal::{safe_argument, validate_target},
+    wsl::{Place, quote},
 };
 use alacritty_terminal::tty;
 use anyhow::{Context, Result, bail, ensure};
@@ -70,7 +71,10 @@ pub(crate) fn shell_env(tool: Tool, vars: &mut HashMap<String, String>) -> Vec<&
         vars.insert("CHERE_INVOKING".into(), "1".into());
     } else if tool == Tool::Wsl && !vars.is_empty() {
         // ConPTY 的 Windows 环境块不允许大小写重复。由 WSLENV 将同一代理值传给 Linux 的两种名称。
-        let previous = env::var("WSLENV").unwrap_or_default();
+        // 启动流程可能已写入 Hook 通道和方向标记，继续合并而不是丢弃。
+        let previous = vars
+            .remove("WSLENV")
+            .unwrap_or_else(|| env::var("WSLENV").unwrap_or_default());
         let mut names: Vec<_> = vars.keys().cloned().collect();
         for proxy in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"] {
             if vars.keys().any(|name| name.eq_ignore_ascii_case(proxy)) {
@@ -96,6 +100,72 @@ pub(crate) fn shell_env(tool: Tool, vars: &mut HashMap<String, String>) -> Vec<&
         }
     }
     aliases
+}
+
+fn wsl_location(place: &Place) -> Vec<String> {
+    let mut args = Vec::new();
+    // 盘符项目沿用 CreateProcess 工作目录，由 wsl.exe 按发行版的挂载配置换算。
+    if let Some(distro) = &place.distro {
+        for part in ["--distribution", distro, "--cd", &place.dir] {
+            args.push(quote(part));
+        }
+    }
+    args
+}
+
+pub(crate) fn wsl_shell(place: &Place, vars: &mut HashMap<String, String>) -> tty::Shell {
+    shell_env(Tool::Wsl, vars);
+    tty::Shell::new(system_program("wsl.exe"), wsl_location(place))
+}
+
+/// 在项目所在的发行版内启动 CLI。`target` 已换算为发行版可见的路径或名称。
+pub(crate) fn wsl_cli(
+    place: &Place,
+    tool: Tool,
+    target: Option<&str>,
+    extra: &[String],
+    vars: &mut HashMap<String, String>,
+) -> Result<tty::Shell> {
+    ensure!(Tool::CLIS.contains(&tool), "Unsupported WSL program");
+    let mut args = Vec::new();
+    if let Some(value) = target {
+        let flag = provider_flag(tool, extra)?;
+        args.extend([flag.to_owned(), value.to_owned()]);
+    }
+    args.extend(extra.iter().cloned());
+    let mut names: Vec<_> = vars.keys().filter(|k| *k != "WSLENV").cloned().collect();
+    for key in crate::connections::PROXY_KEYS {
+        if names.iter().any(|name| name == key) {
+            names.push(key.to_ascii_lowercase());
+        }
+    }
+    shell_env(Tool::Wsl, vars);
+    let forwarded = vars.entry("WSLENV".into()).or_default();
+    if !forwarded
+        .split(':')
+        .any(|v| v.split('/').next() == Some("COLORTERM"))
+    {
+        if !forwarded.is_empty() {
+            forwarded.push(':');
+        }
+        forwarded.push_str("COLORTERM");
+    }
+    let mut command = wsl_location(place);
+    command.push("--exec".into());
+    command.extend(
+        crate::wsl::login_command(&names, tool.command(), &args)
+            .iter()
+            .map(|arg| quote(arg)),
+    );
+    ensure!(
+        command
+            .iter()
+            .map(|s| s.encode_utf16().count() + 1)
+            .sum::<usize>()
+            < 30000,
+        "CLI command too long"
+    );
+    Ok(tty::Shell::new(system_program("wsl.exe"), command))
 }
 
 fn git_bash_with_proxy(project: &Path, aliases: &[&str]) -> Result<tty::Shell> {
@@ -242,7 +312,7 @@ pub(crate) fn check_shell_file(
 ) -> Result<()> {
     ensure!(
         valid_shell_path(program)
-            && crate::extensions::local_drive_metadata(program).is_some_and(|m| m.is_file()),
+            && crate::local_fs::local_drive_metadata(program).is_some_and(|m| m.is_file()),
         lang.t(
             "请选择存在的本地 .exe 文件，不支持链接",
             "Choose an existing local .exe, not a link"
@@ -295,6 +365,20 @@ fn quote_arg(value: &str) -> String {
     format!("\"{value}{suffix}\"")
 }
 
+fn provider_flag(tool: Tool, extra: &[String]) -> Result<&'static str> {
+    let flag = match tool {
+        Tool::Codex => "--profile",
+        Tool::Claude => "--settings",
+        _ => bail!("This tool does not accept a provider"),
+    };
+    ensure!(
+        !extra.iter().any(|arg| arg.split('=').next() == Some(flag)
+            || tool == Tool::Codex && arg.starts_with("-p")),
+        "Launch arguments conflict with the selected provider"
+    );
+    Ok(flag)
+}
+
 pub(crate) fn cli_shell(
     bin: &Path,
     tool: Tool,
@@ -304,22 +388,11 @@ pub(crate) fn cli_shell(
     let program = quoted_program(bin)?;
     let mut args = Vec::new();
     if let Some(value) = target {
-        let flag = match tool {
-            Tool::Codex => "--profile",
-            Tool::Claude => {
-                ensure!(
-                    Path::new(value).is_file(),
-                    "Claude Code settings file not found"
-                );
-                "--settings"
-            }
-            _ => bail!("This tool does not accept a provider"),
-        };
         ensure!(
-            !extra.iter().any(|arg| arg.split('=').next() == Some(flag)
-                || tool == Tool::Codex && arg.starts_with("-p")),
-            "Launch arguments conflict with the selected provider"
+            tool != Tool::Claude || Path::new(value).is_file(),
+            "Claude Code settings file not found"
         );
+        let flag = provider_flag(tool, extra)?;
         args.extend([flag.to_owned(), quote_arg(value)]);
     }
     args.extend(extra.iter().map(|arg| quote_arg(arg)));

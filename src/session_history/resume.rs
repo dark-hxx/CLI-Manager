@@ -1,13 +1,15 @@
 //! 只调用 CLI 的原生续聊入口。文件名、历史正文和项目的任意启动参数均不参与拼接。
 use super::{
-    Workspace,
+    Field, Sessions, Workspace,
     reader::{Entry, same_directory},
 };
 use crate::{
+    editor::sized_tool_icon,
     model::{Language, Project, Settings, Tool},
     style::*,
 };
-use gpui::{Context, Div, FontWeight, prelude::*, px};
+use gpui::{Context, Div, FontWeight, MouseButton, Stateful, prelude::*, px, rgb};
+use std::collections::HashSet;
 
 #[derive(Default)]
 pub(super) struct Identity {
@@ -57,6 +59,32 @@ pub(crate) fn native_source(
     crate::model::cli_home::history_dir(tool, home).is_some_and(|p| same_directory(&p, root))
 }
 
+/// `place` 是 CLI 将要运行的发行版。记录与 CLI 不在同一环境时，同一 ID 找不到会话，直接拒绝。
+pub(crate) fn resumes_in(
+    tool: Tool,
+    root: &std::path::Path,
+    home: Option<&std::path::Path>,
+    place: Option<&crate::wsl::Place>,
+) -> bool {
+    match (place, crate::wsl::unc(root)) {
+        (None, None) => native_source(tool, root, home),
+        (Some(place), Some((distro, _))) => {
+            let suffix = match tool {
+                Tool::Codex => ".codex/sessions",
+                Tool::Claude => ".claude/projects",
+                _ => return false,
+            };
+            place
+                .distro
+                .as_deref()
+                .is_some_and(|own| own.eq_ignore_ascii_case(&distro))
+                && root.ends_with(suffix)
+                && home.is_none_or(|home| native_source(tool, root, Some(home)))
+        }
+        _ => false,
+    }
+}
+
 impl Entry {
     pub(super) fn can_resume(&self) -> bool {
         if self.adapter.is_some() {
@@ -78,8 +106,8 @@ impl Entry {
                 .is_some_and(|cwd| same_directory(cwd, &project.path))
             && prefs
                 .session_sources
-                .get(self.tool)
-                .is_some_and(|root| self.belongs_to(root))
+                .root_in(self.tool, crate::wsl::place(project, prefs.shell).as_ref())
+                .is_some_and(|root| self.belongs_to(&root))
     }
 }
 
@@ -103,6 +131,7 @@ impl Resume {
         tool: Tool,
         project_env: &str,
         home: Option<&std::path::Path>,
+        place: Option<&crate::wsl::Place>,
         lang: Language,
         provider: Option<&mut crate::provider::LaunchProvider>,
     ) -> anyhow::Result<String> {
@@ -123,7 +152,7 @@ impl Resume {
             tool,
             &self.entry.root,
             project_env,
-            home,
+            (home, place),
             lang,
             provider,
             header,
@@ -135,6 +164,7 @@ impl Resume {
         source: &crate::subagents::Source,
         project_env: &str,
         home: Option<&std::path::Path>,
+        place: Option<&crate::wsl::Place>,
         lang: Language,
         provider: Option<&mut crate::provider::LaunchProvider>,
     ) -> anyhow::Result<String> {
@@ -143,7 +173,10 @@ impl Resume {
         file.rewind()?;
         let mut head = Vec::new();
         file.take(256 * 1024).read_to_end(&mut head)?;
-        let header = super::parse::parse(source.tool, &head, || true);
+        let mut header = super::parse::parse(source.tool, &head, || true);
+        header.cwd = header
+            .cwd
+            .map(|dir| crate::wsl::record_dir(&source.file, dir));
         anyhow::ensure!(
             header.identity.value() == Some(source.parent.as_str())
                 && header.parent_id.is_none()
@@ -157,7 +190,7 @@ impl Resume {
             source.tool,
             &source.root,
             project_env,
-            home,
+            (home, place),
             lang,
             provider,
             header,
@@ -167,7 +200,7 @@ impl Resume {
         tool: Tool,
         root: &std::path::Path,
         project_env: &str,
-        home: Option<&std::path::Path>,
+        (home, place): (Option<&std::path::Path>, Option<&crate::wsl::Place>),
         lang: Language,
         provider: Option<&mut crate::provider::LaunchProvider>,
         header: super::parse::Conversation,
@@ -196,10 +229,10 @@ impl Resume {
             )
         );
         ensure!(
-            native_source(tool, root, home),
+            resumes_in(tool, root, home, place),
             lang.t(
-                "请选择 CLI 原生历史目录",
-                "Select the CLI's own history folder"
+                "记录不在此项目 CLI 使用的历史目录中",
+                "This record is outside the history folder used by the project's CLI"
             )
         );
         let id = header
@@ -214,71 +247,124 @@ impl Resume {
     }
 }
 
-pub(super) struct Review {
-    target: Option<u64>,
-    selecting: bool,
+/// 多个项目配置匹配同一会话时的选择弹窗，`None` 分组收纳未归入分组的项目。
+pub(super) struct Choice {
+    session: u64,
+    collapsed: HashSet<Option<u64>>,
 }
 
-impl Review {
-    fn new(item: &Entry, prefs: &Settings, scope: Option<u64>) -> Self {
-        let mut eligible = prefs
-            .projects
-            .iter()
-            .filter(|p| item.matches_project(p, prefs));
-        let first = eligible.next().map(|p| p.id);
-        // 右击某项目时，即使同一路径只有另一个配置匹配，也不能替用户选中那个配置。
-        let target = if let Some(id) = scope {
-            prefs
-                .project(id)
-                .filter(|p| item.matches_project(p, prefs))
-                .map(|p| p.id)
-        } else if eligible.next().is_none() {
-            first
-        } else {
-            None
-        };
-        Self {
-            target,
-            selecting: target.is_none() && first.is_some(),
+impl Sessions {
+    pub(super) fn close_resume_choice(&mut self) {
+        if self.resume_choice.take().is_some() {
+            self.field = None;
         }
     }
+
+    /// 搜索时展开全部分组，避免匹配项藏在折叠的分组里。
+    pub(super) fn expand_resume_groups(&mut self) {
+        if !self.resume_query.query.trim().is_empty()
+            && let Some(choice) = &mut self.resume_choice
+        {
+            choice.collapsed.clear();
+        }
+    }
+}
+
+type Group<'a> = (Option<u64>, &'a str, Vec<&'a Project>);
+
+fn resume_groups<'a>(
+    item: &Entry,
+    prefs: &'a Settings,
+    query: &str,
+    other: &'a str,
+) -> Vec<Group<'a>> {
+    let query = query.trim().to_lowercase();
+    let mut groups: Vec<Group> = Vec::new();
+    for project in prefs
+        .projects
+        .iter()
+        .filter(|p| item.matches_project(p, prefs))
+        .filter(|p| {
+            query.is_empty()
+                || format!("{}\n{}\n{}", p.name, p.path.display(), item.tool.label())
+                    .to_lowercase()
+                    .contains(&query)
+        })
+    {
+        let folder = project.parent.and_then(|id| prefs.folder(id));
+        let id = folder.map(|f| f.id);
+        if let Some(group) = groups.iter_mut().find(|g| g.0 == id) {
+            group.2.push(project);
+        } else {
+            let name = folder.map_or(other, |f| f.name.as_str());
+            groups.push((id, name, vec![project]));
+        }
+    }
+    groups.sort_by(|a, b| a.1.cmp(b.1));
+    groups
+}
+
+/// 可直接续聊的项目。返回 None 表示没有匹配项目，或需要用户选择。
+fn resume_target(item: &Entry, prefs: &Settings, scope: Option<u64>) -> Option<u64> {
+    let mut eligible = prefs
+        .projects
+        .iter()
+        .filter(|p| item.matches_project(p, prefs))
+        .map(|p| p.id);
+    // 从某项目进入时，即使同一路径只有另一个配置匹配，也不能替用户选中那个配置。
+    if scope.is_some() {
+        return eligible.find(|id| Some(*id) == scope);
+    }
+    let first = eligible.next();
+    first.filter(|_| eligible.next().is_none())
 }
 
 impl Workspace {
-    pub(super) fn review_resume(&mut self, cx: &mut Context<Self>) {
-        let Some(item) = self.sessions.selected() else {
+    pub(super) fn resume_selected(&mut self, cx: &mut Context<Self>) {
+        if self.sessions.transcript.ready()
+            && let Some(id) = self.sessions.selected
+        {
+            self.resume_history(id, cx);
+        }
+    }
+
+    pub(super) fn resume_history(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(item) = self.sessions.entry(id).filter(|e| e.can_resume()) else {
             return;
         };
-        if !item.can_resume()
-            || !self.sessions.transcript.ready()
-            || self.sessions.request.is_some()
-            || self.history_writing()
-        {
+        if self.sessions.request.is_some() || self.history_writing() {
+            self.show(
+                self.t(
+                    "请等历史会话处理完成后再继续",
+                    "Wait for session history to finish updating",
+                ),
+                cx,
+            );
             return;
         }
-        self.sessions.review = Some(Review::new(
-            item,
-            &self.prefs,
-            self.sessions.project.filter(|_| self.sessions.scoped),
-        ));
+        let scope = self.sessions.project.filter(|_| self.sessions.scoped);
+        if let Some(project) = resume_target(item, &self.prefs, scope) {
+            self.start_resume(id, project, cx);
+            return;
+        }
+        self.preedit.clear();
+        self.sessions.blur_controls();
+        self.sessions.resume_query = Default::default();
+        self.sessions.resume_choice = Some(Choice {
+            session: id,
+            collapsed: HashSet::new(),
+        });
+        self.sessions.field = Some(Field::Resume);
         cx.notify();
     }
 
-    fn confirm_resume(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self
-            .sessions
-            .review
-            .as_ref()
-            .and_then(|review| review.target)
-        else {
-            return;
-        };
-        let Some(entry) = self.sessions.selected() else {
+    fn start_resume(&mut self, id: u64, project: u64, cx: &mut Context<Self>) {
+        let Some(entry) = self.sessions.entry(id) else {
             return;
         };
         if !self
             .prefs
-            .project(id)
+            .project(project)
             .is_some_and(|p| entry.matches_project(p, &self.prefs))
         {
             return;
@@ -286,8 +372,9 @@ impl Workspace {
         let mut entry = entry.clone();
         entry.title = String::new();
         entry.when = String::new();
+        self.sessions.close_resume_choice();
         self.launch_resume(
-            id,
+            project,
             Resume {
                 tool: entry.tool,
                 entry,
@@ -296,120 +383,232 @@ impl Workspace {
         );
     }
 
-    pub(super) fn resume_review(
-        &self,
-        entry: &Entry,
-        review: &Review,
-        p: Theme,
-        cx: &Context<Self>,
-    ) -> Div {
-        let choices: Vec<_> = self
+    pub(super) fn close_resume_choice(&mut self, cx: &mut Context<Self>) {
+        self.preedit.clear();
+        self.sessions.close_resume_choice();
+        cx.notify();
+    }
+
+    pub(crate) fn resume_dialog(&self, p: Theme, cx: &Context<Self>) -> Option<Div> {
+        let choice = self.sessions.resume_choice.as_ref()?;
+        let session = choice.session;
+        let entry = self.sessions.entry(session)?;
+        let available = self
             .prefs
             .projects
             .iter()
-            .filter(|p| entry.matches_project(p, &self.prefs))
-            .collect();
-        let selected = choices
-            .iter()
-            .copied()
-            .find(|p| Some(p.id) == review.target);
-        let content=col().flex_1().min_h_0().gap(px(10.)).p(px(14.))
-            .child(text(self.t("确认续聊项目","Resume in project"),15.,p.text).font_weight(FontWeight::SEMIBOLD))
-            .child(text(&entry.title,13.,p.sub).truncate())
-            .child(text(self.t("仅匹配同一目录和工具的本地项目。将使用所选项目当前的供应商与环境，不沿用自定义启动参数。历史内容可能发送给该供应商。","Same folder and CLI only. Uses the selected provider and environment without custom arguments. This may send conversation data to that provider."),12.,p.sub).line_height(px(18.)));
-        let content = if choices.is_empty() {
-            content.child(text(
-                self.t(
-                    "没有匹配项目。请先创建同路径、同 CLI 的本地终端。",
-                    "Create a matching local project with this folder and CLI first.",
-                ),
-                13.,
-                p.accent,
-            ))
-        } else {
-            let label = selected
-                .map(|p| format!("{}  #{}", p.name, p.id))
-                .unwrap_or_else(|| self.t("选择项目", "Choose a project").to_owned());
-            content.child(
-                p.button("resume-target", "")
-                    .justify_between()
-                    .child(text(label, 13., p.text).min_w_0().truncate())
-                    .child(icon(DOWN, 14., p.sub))
-                    .on_click(cx.listener(|ui, _, _, cx| {
-                        if let Some(r) = &mut ui.sessions.review {
-                            r.selecting = !r.selecting;
-                            cx.notify();
-                        }
-                    })),
-            )
-        };
-        let description = |project: &Project| {
-            let name = self.prefs.provider(project, entry.tool).map_or_else(
-                || self.t("跟随 CLI 默认配置", "CLI default"),
-                |p| p.name.as_str(),
-            );
-            format!("{} · {name}", entry.tool.label())
-        };
-        let content = if review.selecting {
-            content.children(choices.iter().map(|project| {
-                let id = project.id;
-                p.button(("resume-project", id), "")
-                    .justify_start()
-                    .child(
-                        text(
-                            format!("{} #{id} · {}", project.name, description(project)),
-                            13.,
-                            p.sub,
-                        )
-                        .truncate(),
-                    )
-                    .on_click(cx.listener(move |ui, _, _, cx| {
-                        if let Some(r) = &mut ui.sessions.review {
-                            r.target = Some(id);
-                            r.selecting = false;
-                            cx.notify();
-                        }
-                    }))
-            }))
-        } else if let Some(project) = selected {
-            content.child(text(description(project), 13., p.accent))
-        } else {
-            content
-        };
-        col()
-            .flex_1()
-            .min_h_0()
-            .child(
-                col()
-                    .id("resume-review")
-                    .overflow_y_scroll()
-                    .flex_1()
-                    .min_h_0()
-                    .child(content.flex_none()),
-            )
+            .any(|p| entry.matches_project(p, &self.prefs));
+        let close = self.t("关闭", "Close");
+        let header = col()
+            .flex_none()
+            .px(px(8.))
+            .pt(px(4.))
+            .pb(px(8.))
+            .gap(px(6.))
             .child(
                 row()
-                    .p(px(10.))
-                    .flex_none()
-                    .justify_end()
                     .gap(px(8.))
+                    .child(icon(FOLDER, 15., p.muted))
                     .child(
-                        p.button("resume-cancel", self.t("取消", "Cancel"))
-                            .on_click(cx.listener(|ui, _, _, cx| {
-                                ui.sessions.review = None;
-                                cx.notify();
-                            })),
-                    )
-                    .when(selected.is_some() && !review.selecting, |el| {
-                        el.child(
-                            p.primary("resume-start")
-                                .h(px(32.))
-                                .text_size(px(13.))
-                                .child(self.t("在新标签续聊", "Resume in new tab"))
-                                .on_click(cx.listener(|ui, _, _, cx| ui.confirm_resume(cx))),
+                        text(
+                            self.t("选择项目配置", "Select Project Configuration"),
+                            14.,
+                            p.text,
                         )
-                    }),
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .flex_1()
+                        .min_w_0()
+                        .truncate(),
+                    )
+                    .child(
+                        p.icon_button("resume-close", CROSS)
+                            .rounded_full()
+                            .tooltip(p.tip(close))
+                            .on_click(cx.listener(|ui, _, _, cx| ui.close_resume_choice(cx))),
+                    ),
             )
+            .child(
+                text(
+                    if available {
+                        self.t(
+                            "请选择用于恢复会话的项目，将使用该项目当前的供应商与环境。",
+                            "Select the project used to resume this session. Its current provider and environment will be used.",
+                        )
+                    } else {
+                        self.t(
+                            "未找到匹配项目。请先创建同路径、同 CLI 的本地项目。",
+                            "No matching project. Create a local project with this folder and CLI first.",
+                        )
+                    },
+                    12.,
+                    p.sub,
+                )
+                .line_height(px(18.)),
+            );
+        let card = col()
+            .id("resume-dialog")
+            .occlude()
+            .w(px(360.))
+            .max_w_full()
+            .max_h_full()
+            .p(px(8.))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(rgb(p.line))
+            .bg(rgb(p.panel))
+            .shadow_lg()
+            .child(header)
+            .when(available, |card| {
+                card.child(
+                    self.history_field(
+                        Field::Resume,
+                        self.t("输入项目名、路径或 CLI", "Enter project name, path, or CLI"),
+                        p,
+                        cx,
+                    )
+                    .flex_none()
+                    .mb(px(4.)),
+                )
+                .child(self.resume_project_list(entry, choice, p, cx))
+            });
+        Some(
+            col()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .items_center()
+                .justify_center()
+                .p(px(16.))
+                .bg(gpui::rgba(0x00000080))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|ui, _, _, cx| {
+                        cx.stop_propagation();
+                        ui.close_resume_choice(cx);
+                    }),
+                )
+                .child(card),
+        )
+    }
+
+    fn resume_project_list(
+        &self,
+        entry: &Entry,
+        choice: &Choice,
+        p: Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let session = entry.id;
+        let badge = crate::settings::mix(p.panel, p.text, 10);
+        let groups = resume_groups(
+            entry,
+            &self.prefs,
+            &self.sessions.resume_query.query,
+            self.t("其他", "Other"),
+        );
+        let list = col()
+            .id("resume-projects")
+            .min_h_0()
+            .max_h(px(288.))
+            .overflow_y_scroll()
+            .gap(px(4.))
+            .pr(px(4.));
+        if groups.is_empty() {
+            return list.child(row().justify_center().px(px(8.)).py(px(20.)).child(text(
+                self.t("未找到匹配项目", "No matching projects"),
+                12.,
+                p.muted,
+            )));
+        }
+        list.children(groups.into_iter().map(|(group, name, projects)| {
+            let collapsed = choice.collapsed.contains(&group);
+            let count = projects.len();
+            let heading = row()
+                .id(("resume-group", group.unwrap_or(u64::MAX)))
+                .h(px(28.))
+                .flex_none()
+                .gap(px(6.))
+                .px(px(8.))
+                .rounded_lg()
+                .cursor_pointer()
+                .hover(move |s| s.bg(rgb(p.hover)))
+                .child(icon(if collapsed { CHEVRON } else { DOWN }, 12., p.sub))
+                .child(icon(FOLDER, 13., p.sub))
+                .child(
+                    text(name, 12., p.sub)
+                        .font_weight(FontWeight::MEDIUM)
+                        .flex_1()
+                        .min_w_0()
+                        .truncate(),
+                )
+                .child(
+                    text(count.to_string(), 10., p.sub)
+                        .px(px(6.))
+                        .rounded_full()
+                        .bg(rgb(badge)),
+                )
+                .on_click(cx.listener(move |ui, _, _, cx| {
+                    if let Some(choice) = &mut ui.sessions.resume_choice
+                        && !choice.collapsed.remove(&group)
+                    {
+                        choice.collapsed.insert(group);
+                    }
+                    cx.notify();
+                }));
+            col()
+                .flex_none()
+                .gap(px(2.))
+                .child(heading)
+                .when(!collapsed, |el| {
+                    el.children(projects.into_iter().map(|project| {
+                        let id = project.id;
+                        let provider = self.prefs.provider(project, entry.tool).map_or_else(
+                            || self.t("跟随 CLI 默认配置", "CLI default"),
+                            |p| p.name.as_str(),
+                        );
+                        let detail = format!("{} · {provider}", entry.tool.label());
+                        row()
+                            .id(("resume-project", id))
+                            .min_h(px(36.))
+                            .flex_none()
+                            .gap(px(8.))
+                            .py(px(6.))
+                            .pl(px(28.))
+                            .pr(px(8.))
+                            .rounded_lg()
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(rgb(p.hover)))
+                            .tooltip(p.tip(format!(
+                                "{}\n{}\n{detail}",
+                                project.name,
+                                project.path.display()
+                            )))
+                            .child(
+                                row()
+                                    .size(px(22.))
+                                    .flex_none()
+                                    .justify_center()
+                                    .rounded_full()
+                                    .bg(rgb(badge))
+                                    .child(sized_tool_icon(entry.tool, 15., p)),
+                            )
+                            .child(
+                                col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        text(&project.name, 12., p.text)
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .truncate(),
+                                    )
+                                    .child(text(detail, 10., p.muted).truncate()),
+                            )
+                            .on_click(
+                                cx.listener(move |ui, _, _, cx| ui.start_resume(session, id, cx)),
+                            )
+                    }))
+                })
+        }))
     }
 }
 
@@ -514,11 +713,11 @@ fn verified_codex_resume_reuses_only_the_thread_id_and_provider_table_key() -> a
         assert!(entry.can_resume());
         let request = Resume { tool, entry };
         let build = |plan: Option<&mut LaunchProvider>| {
-            request.arguments(tool, "", Some(home), Language::English, plan)
+            request.arguments(tool, "", Some(home), None, Language::English, plan)
         };
         assert_eq!(build(None)?, format!("resume {sid}"));
         let source = request.agent_source().unwrap();
-        let restart = |s| Resume::restart(s, "", Some(home), Language::English, None);
+        let restart = |s| Resume::restart(s, "", Some(home), None, Language::English, None);
         assert_eq!(restart(&source)?, format!("resume {sid}"));
         let mut different = source.clone();
         different.cwd = home.join("other");
@@ -614,7 +813,8 @@ fn history_native_preview_and_resume_verify_home_and_project() -> anyhow::Result
         assert_eq!(entry.title, "preview-only");
         assert!(entry.matches_project(prefs.project(id).unwrap(), &prefs));
         let request = Resume { tool, entry };
-        let build = |env, home| request.arguments(tool, env, Some(home), Language::English, None);
+        let build =
+            |env, home| request.arguments(tool, env, Some(home), None, Language::English, None);
         assert_eq!(build("", &home)?, format!("{arg} {sid}"));
         assert!(build("HOME=/different", &home).is_err());
         assert!(build("", &cwd).is_err());
@@ -647,7 +847,7 @@ fn handoff_external_fixture() -> anyhow::Result<()> {
     );
     let resume = Resume { tool, entry };
     assert_eq!(
-        resume.arguments(tool, "", Some(&home), Language::English, None)?,
+        resume.arguments(tool, "", Some(&home), None, Language::English, None)?,
         format!("resume {sid}")
     );
     Ok(())
@@ -711,7 +911,7 @@ fn handoff_from_large_native_logs_refreshes_project_and_resumes_same_thread() ->
         );
         let resume = Resume { tool, entry };
         assert_eq!(
-            resume.arguments(tool, "", Some(&home), Language::English, None)?,
+            resume.arguments(tool, "", Some(&home), None, Language::English, None)?,
             format!("{arg} {sid}")
         );
         assert!(
@@ -744,7 +944,7 @@ fn restart_claude_rechecks_native_root_and_rejects_sidechains() -> anyhow::Resul
         "message":{"role":"user","content":"never replay this"}
     });
     std::fs::write(&file, format!("{row}\n"))?;
-    let restart = |path| Resume::restart(&source, "", Some(path), Language::English, None);
+    let restart = |path| Resume::restart(&source, "", Some(path), None, Language::English, None);
     assert_eq!(restart(home)?, format!("--resume {sid}"));
     assert!(restart(&cwd).is_err());
     row["isSidechain"] = true.into();
@@ -779,12 +979,12 @@ fn scoped_resume_never_silently_switches_to_a_sibling_configuration() -> anyhow:
     };
     assert!(
         resume
-            .arguments(Tool::Claude, "", None, Language::English, None)
+            .arguments(Tool::Claude, "", None, None, Language::English, None)
             .is_err()
     );
     assert!(
         resume
-            .arguments(Tool::Codex, "", None, Language::English, None)
+            .arguments(Tool::Codex, "", None, None, Language::English, None)
             .is_err()
     );
     // 模拟原生来源，不改变进程环境，也不访问真实 CLI 目录。
@@ -795,12 +995,20 @@ fn scoped_resume_never_silently_switches_to_a_sibling_configuration() -> anyhow:
     let other = second.id;
     second.tool = Some(Tool::Claude);
     prefs.projects.push(second);
-    let review = Review::new(&entry, &prefs, Some(id));
-    assert!(review.selecting && review.target.is_none());
-    assert_eq!(Review::new(&entry, &prefs, None).target, Some(other));
+    assert!(resume_target(&entry, &prefs, Some(id)).is_none());
+    assert_eq!(resume_target(&entry, &prefs, None), Some(other));
     prefs.project_mut(id).unwrap().tool = Some(Tool::Claude);
-    assert_eq!(Review::new(&entry, &prefs, Some(id)).target, Some(id));
-    assert!(Review::new(&entry, &prefs, None).selecting);
+    assert_eq!(resume_target(&entry, &prefs, Some(id)), Some(id));
+    assert!(resume_target(&entry, &prefs, None).is_none());
+    let ids = |query: &str| -> Vec<Vec<u64>> {
+        resume_groups(&entry, &prefs, query, "Other")
+            .iter()
+            .map(|g| g.2.iter().map(|p| p.id).collect())
+            .collect()
+    };
+    assert_eq!(ids(""), [[id, other]]);
+    assert_eq!(ids(" CLAUDE "), [[id, other]]);
+    assert!(ids("no-such-project").is_empty());
     prefs.project_mut(id).unwrap().ssh = Some("remote".into());
     assert!(!entry.matches_project(prefs.project(id).unwrap(), &prefs));
     prefs.project_mut(other).unwrap().path = tmp.path().join("other");
@@ -808,4 +1016,56 @@ fn scoped_resume_never_silently_switches_to_a_sibling_configuration() -> anyhow:
     std::fs::write(&file, b"changed")?;
     assert!(entry.verified_header(sid).is_none());
     Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn wsl_records_resume_only_in_their_own_distribution() {
+    use crate::wsl::{Place, to_unc};
+    let place = |name: &str| Place {
+        distro: Some(name.into()),
+        dir: "/home/test/app".into(),
+    };
+    let home = to_unc("Ubuntu", "/home/test").unwrap();
+    let mut sources = super::Sources::default();
+    assert!(sources.add_wsl(home.clone()));
+    let (ubuntu, debian) = (place("ubuntu"), place("Debian"));
+    let root = sources.root_in(Tool::Codex, Some(&ubuntu)).unwrap();
+    assert_eq!(root, home.join(".codex").join("sessions"));
+    // 未加入的发行版和本机都不能借用这份记录。
+    assert!(
+        sources
+            .root_in(Tool::Codex, Some(&place("Debian")))
+            .is_none()
+    );
+    assert!(sources.root_in(Tool::Codex, None).is_none());
+    let resumes = |home, place| resumes_in(Tool::Codex, &root, home, place);
+    assert!(resumes(None, Some(&ubuntu)));
+    assert!(resumes(Some(home.as_path()), Some(&ubuntu)));
+    assert!(!resumes(None, Some(&debian)));
+    assert!(!resumes(None, None));
+    let native = std::path::Path::new(r"C:\Users\test\.codex\sessions");
+    assert!(!resumes_in(Tool::Codex, native, None, Some(&ubuntu)));
+
+    // 指定了其他位置的 CLI Home 时，发行版的默认目录不再是该 CLI 使用的目录。
+    let other = to_unc("Ubuntu", "/srv/cli").unwrap();
+    sources.set_home(Tool::Codex, Some(other.clone()));
+    assert_eq!(
+        sources.root_in(Tool::Codex, Some(&ubuntu)),
+        Some(other.join(".codex").join("sessions"))
+    );
+    assert!(!resumes(Some(other.as_path()), Some(&ubuntu)));
+    sources.set_home(Tool::Codex, Some(r"D:\cli".into()));
+    assert!(sources.root_in(Tool::Codex, Some(&ubuntu)).is_none());
+
+    // 发行版内的路径区分大小写，发行版名称不区分。
+    let path = |text: &str| std::path::PathBuf::from(text);
+    assert!(same_directory(
+        &path(r"\\wsl$\ubuntu\home\test\App"),
+        &path(r"\\wsl.localhost\Ubuntu\home\test\App")
+    ));
+    assert!(!same_directory(
+        &path(r"\\wsl$\Ubuntu\home\test\app"),
+        &path(r"\\wsl.localhost\Ubuntu\home\test\App")
+    ));
 }
