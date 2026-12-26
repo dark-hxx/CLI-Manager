@@ -4,6 +4,18 @@ use crate::settings::app_memory::bytes;
 mod details;
 use crate::settings::{mix, status_bar::rate};
 
+fn format_uptime(seconds: u64) -> String {
+    let days = seconds / 86_400;
+    let hours = seconds / 3_600 % 24;
+    let minutes = seconds / 60 % 60;
+    match (days, hours) {
+        (0, 0) => format!("{minutes}m"),
+        (0, _) => format!("{hours}h {minutes}m"),
+        (_, 0) => format!("{days}d {minutes}m"),
+        _ => format!("{days}d {hours}h {minutes}m"),
+    }
+}
+
 fn capacity(bytes: u64) -> String {
     format!("{:.1} GiB", bytes as f64 / 1_073_741_824.)
 }
@@ -257,12 +269,7 @@ impl Workspace {
                     )
                     .child(field(
                         self.t("运行时间", "Uptime"),
-                        format!(
-                            "{}d {}h {}m",
-                            snapshot.uptime / 86400,
-                            snapshot.uptime / 3600 % 24,
-                            snapshot.uptime / 60 % 60
-                        ),
+                        format_uptime(snapshot.uptime),
                         theme.green,
                         theme,
                     ))
@@ -428,6 +435,16 @@ fn memory_segments(
         (free, p.green),
         (remaining - free - cache, p.muted),
     ]
+}
+
+#[test]
+fn uptime_omits_zero_days_and_hours() {
+    assert_eq!(format_uptime(59), "0m");
+    assert_eq!(format_uptime(33 * 60), "33m");
+    assert_eq!(format_uptime(3_600), "1h 0m");
+    assert_eq!(format_uptime(20 * 3_600 + 33 * 60), "20h 33m");
+    assert_eq!(format_uptime(86_400), "1d 0m");
+    assert_eq!(format_uptime(90_060), "1d 1h 1m");
 }
 
 #[test]
