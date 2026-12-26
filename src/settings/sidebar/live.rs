@@ -419,19 +419,7 @@ impl Workspace {
                 }))
             }
             8 => self.composition_card(body, p, cx),
-            _ => {
-                let mut tools: Vec<_> = report.into_iter().flat_map(|r| r.tools.iter()).collect();
-                tools.sort_by_key(|(_, n)| std::cmp::Reverse(**n));
-                body.when(tools.is_empty(), |el| {
-                    el.child(text(self.t("暂无工具调用", "No tool calls"), 11., p.muted))
-                })
-                .children(
-                    tools
-                        .into_iter()
-                        .take(8)
-                        .map(|(name, n)| pair(name, n.to_string(), p.text, p)),
-                )
-            }
+            _ => self.tools_card(body, report, p),
         }
     }
 

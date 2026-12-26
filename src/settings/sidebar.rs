@@ -6,6 +6,7 @@ mod live;
 mod metrics;
 #[cfg(windows)]
 mod screenshot;
+mod tools;
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(crate) enum SideView {
