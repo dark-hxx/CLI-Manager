@@ -28,15 +28,15 @@ fn storage(used: u64, total: u64, color: u32, theme: Theme, labels: [&str; 3]) -
 }
 
 impl Workspace {
-    pub(super) fn with_metrics_header(&self, body: Div, theme: Theme, cx: &Context<Self>) -> Div {
-        let stats = self.preferences.side_view == SideView::Stats;
+    /// 不含操作按钮，面板与统计长图共用。
+    pub(super) fn metrics_header(&self, view: SideView, theme: Theme) -> Div {
+        let stats = view == SideView::Stats;
         let tab = self.active().and_then(|id| self.tab(id));
         // 手动关联的历史只提供用量，不能把它的来源当成正在运行的 CLI。
         let cli = tab
             .filter(|_| stats)
             .map(|tab| self.agents.live_source(tab.id).map_or(tab.tool, |s| s.tool))
             .filter(|tool| Tool::CLIS.contains(tool));
-        let standalone = !self.prefs.appearance.sidebar.merged;
         let sampled = self.preferences.sampled_at.as_ref();
         let freshness = match sampled {
             Some((at, _)) if at.elapsed().as_secs() < 60 => self.t("刚刚", "Just now"),
@@ -45,7 +45,7 @@ impl Workspace {
         };
         let live = !stats || tab.is_some_and(|tab| tab.live());
         let indicator = if live { theme.green } else { theme.muted };
-        let header = row()
+        row()
             .flex_none()
             .h(px(36.))
             .px(px(8.))
@@ -67,7 +67,7 @@ impl Workspace {
             .child(
                 text(
                     if stats {
-                        self.side_name()
+                        self.t("实时统计", "Live stats")
                     } else {
                         self.t("系统资源", "System")
                     },
@@ -120,18 +120,24 @@ impl Workspace {
                     .truncate()
                     .when_some(sampled, |el, (_, time)| el.tooltip(theme.tip(time.clone()))),
             )
-            .when(stats, |header| {
-                header.child(
-                    header_button("stats-usage", icon("Coins", HEADER_ICON, theme.sub), theme)
-                        .tooltip(theme.tip(self.t("查看会话用量与费用", "Session usage and costs")))
-                        .on_click(cx.listener(|ui, _, _, cx| {
-                            ui.open_session_usage(ui.project_id(), cx);
-                        })),
-                )
-            });
+    }
+
+    pub(super) fn with_metrics_header(&self, body: Div, theme: Theme, cx: &Context<Self>) -> Div {
+        let view = self.preferences.side_view;
+        let stats = view == SideView::Stats;
+        let standalone = !self.prefs.appearance.sidebar.merged;
+        let header = self.metrics_header(view, theme).when(stats, |header| {
+            header.child(
+                header_button("stats-usage", icon("Coins", HEADER_ICON, theme.sub), theme)
+                    .tooltip(theme.tip(self.t("查看会话用量与费用", "Session usage and costs")))
+                    .on_click(cx.listener(|ui, _, _, cx| {
+                        ui.open_session_usage(ui.project_id(), cx);
+                    })),
+            )
+        });
         #[cfg(windows)]
         let (body, header) = if stats {
-            self.with_stats_screenshot(body, header, indicator, theme, cx)
+            self.with_stats_screenshot(body, header, theme, cx)
         } else {
             (body, header)
         };

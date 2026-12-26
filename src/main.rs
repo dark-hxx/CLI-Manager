@@ -102,6 +102,14 @@ fn main() {
             ..Default::default()
         };
         let opened = cx.open_window(options, move |window, cx| {
+            // 统计长图会短暂打开另一个窗口，只有主窗口关闭才退出。
+            let main = window.window_handle().window_id();
+            cx.on_window_closed(move |cx, closed| {
+                if closed == main {
+                    cx.quit();
+                }
+            })
+            .detach();
             cx.new(|cx| Workspace::new(initial, window, cx))
         });
         cx.spawn(async move |cx| {
@@ -111,7 +119,6 @@ fn main() {
             }
         })
         .detach();
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
         cx.activate(true);
     });
 }
