@@ -681,8 +681,8 @@ impl Workspace {
                             if catalog.offline {
                                 ui.show(
                                     ui.t(
-                                        "无法联网，仅显示已缓存的目录，请重试",
-                                        "Offline. Showing cached catalog. Try again.",
+                                        "插件目录刷新失败，当前显示的是缓存，请重试",
+                                        "Catalog refresh failed. Showing cached plugins. Try again.",
                                     ),
                                     cx,
                                 );

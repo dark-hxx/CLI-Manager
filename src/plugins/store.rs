@@ -273,7 +273,7 @@ impl Host {
     ) -> Result<Catalog> {
         let key = self.store.trusted.as_ref().context(NO_KEY)?;
         ensure!(current(), CANCELLED);
-        let url = format!("{BASE}/plugin-store-v2/index.json");
+        let url = crate::online::plugin_index_url();
         let raw = get(&url, INDEX_LIMIT, current);
         ensure!(current(), CANCELLED);
         let (policy, entries) = match &raw {
@@ -292,7 +292,7 @@ impl Host {
             catalog.offline = true;
             catalog.warnings.insert(
                 0,
-                "网络不可用，正在使用已验签的缓存目录；更新及撤销信息可能过期 / Offline: verified cached catalog, updates and withdrawals may be stale.".into(),
+                "目录刷新失败，正在使用已验签的缓存目录；更新及撤销信息可能过期 / Refresh failed: using verified cache. Updates and withdrawals may be stale.".into(),
             );
         }
         self.apply_policy(policy);

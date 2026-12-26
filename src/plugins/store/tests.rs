@@ -274,3 +274,24 @@ fn local_development_and_author_keys_never_authorize_market_downloads() -> Resul
     );
     Ok(())
 }
+
+#[cfg(windows)]
+#[test]
+#[ignore = "Downloads and verifies the public catalog and one package using the desktop network stack"]
+fn live_market_download_through_desktop_transport() -> Result<()> {
+    let key =
+        crate::plugins::trust::parse_key(crate::plugins::STORE_KEY.context("Missing market key")?)?;
+    let root = tempfile::tempdir()?;
+    let mut host = Host::load(Store::new(root.path(), Some(key)))?;
+    let proxy = crate::connections::MarketProxy::default();
+    let get = |url: &str, limit: usize, current: &dyn Fn() -> bool| {
+        crate::online::plugin_get(&proxy, url, limit, current)
+    };
+    let catalog = host.sync_market(&get, &|| true)?;
+    assert!(!catalog.offline);
+    let candidate = catalog.latest().next().context("No compatible release")?;
+    let preview = host.download(candidate, &get, &|| true)?;
+    assert_eq!(*preview, candidate.manifest);
+    println!("Verified {} {}", preview.id, preview.version);
+    Ok(())
+}

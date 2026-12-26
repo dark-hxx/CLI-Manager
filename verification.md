@@ -1,3 +1,8 @@
+# Windows · 2026-12-27 · TEMP 插件市场更新修复
+
+- 1.5.8 首发包请求 v2 索引，但下载前的地址校验只接受 v1，导致「检查更新」误报无法联网并回退缓存。现由目录同步和地址校验共用索引路径，保留对额外参数、未知目录、越界下载和异常跳转的拒绝。
+- 格式、编译检查及 8 项网络和市场回归通过。使用正式市场公钥运行 `cargo test --workspace --locked live_market_download_through_desktop_transport -- --ignored --nocapture`，在空临时目录经桌面网络栈同步线上目录，下载并验签 Tap Code 0.9.0。未使用已有缓存，未安装插件或操作用户工作区。未验证实窗、显式代理和 macOS。
+
 # Windows · 2026-12-27 · 1.5.8 与 Tap Code 0.9.0 市场发布
 
 - [审核源码 0885a7a](https://github.com/GAMPA228/FarDock/commit/0885a7a) 仅含市场、SDK、插件及工作流说明；主程序在本地发行。前期一次工作流换行错误已恢复；误触发的云端发布在 pending 阶段取消，执行任务数为 0。[最终个人仓库审核](https://github.com/GAMPA228/FarDock/actions/runs/52000618763) 四平台构建和 review 成功，云端签名和发布均跳过。仅有 Windows x64 插件上架。
