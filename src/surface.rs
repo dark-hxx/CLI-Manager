@@ -1,5 +1,6 @@
 mod links;
 pub(crate) use links::Gesture;
+pub(crate) mod powerline;
 pub(crate) mod scrollbar;
 
 use crate::{
@@ -344,8 +345,15 @@ impl Frame {
                 ));
             }
         }
-        for span in self.spans {
+        for mut span in self.spans {
             let origin = geo.pos(span.col, span.row);
+            let cell = geo.cells(span.col, span.row, span.width);
+            if let Some(ch) = span.text.chars().next()
+                && powerline::paint(ch, cell, span.fg, window)
+            {
+                // 图形已画好，留一个空格走原流程，下划线照常显示。
+                span.text = " ".to_owned();
+            }
             let mut face = face.clone();
             if span.flags.contains(Flags::BOLD) {
                 face = face.bold();

@@ -302,15 +302,8 @@ impl Workspace {
                 color,
             ))
     }
-    pub(crate) fn stats_panel(&self, p: Theme, cx: &Context<Self>) -> Div {
-        let sidebar = &self.prefs.appearance.sidebar;
-        let groups = [
-            (Group::Stats, &sidebar.stats),
-            (Group::Resources, &sidebar.resources),
-        ];
-        let view = self.preferences.side_view;
-        let mut p = p;
-        if sidebar.skin == 1 {
+    pub(super) fn skinned(&self, mut p: Theme) -> Theme {
+        if self.prefs.appearance.sidebar.skin == 1 {
             p.panel = 0x121212;
             p.line = 0x303030;
             p.accent = 0x55cee5;
@@ -319,6 +312,12 @@ impl Workspace {
             p.red = 0xf46668;
             p.blue = 0x619afa;
         }
+        p
+    }
+
+    pub(crate) fn stats_panel(&self, p: Theme, cx: &Context<Self>) -> Div {
+        let view = self.preferences.side_view;
+        let p = self.skinned(p);
         self.with_metrics_header(col().flex_1().min_h_0(), p, cx)
             .child(
                 col()
@@ -328,51 +327,37 @@ impl Workspace {
                     .flex_1()
                     .p(px(8.))
                     .when(view == SideView::Stats, |el| el.pr(px(20.)))
-                    .gap(px(8.))
-                    .children(
-                        groups
-                            .into_iter()
-                            .filter(|(group, _)| {
-                                matches!(
-                                    (view, group),
-                                    (SideView::Stats, Group::Stats)
-                                        | (SideView::Resources, Group::Resources)
-                                )
-                            })
-                            .map(|(group, list)| {
-                                let empty = !list.iter().any(|x| x.1);
-                                col()
-                                    .flex_none()
-                                    .gap(px(8.))
-                                    .children(
-                                        list.iter()
-                                            .filter(|x| x.1)
-                                            .map(|x| self.stats_card(group, x.0, p, cx)),
-                                    )
-                                    .when(empty, |e| {
-                                        e.child(
-                                            p.button(
-                                                ("side-configure", group as usize),
-                                                self.t(
-                                                    "所有卡片已隐藏 · 配置",
-                                                    "All cards hidden · Configure",
-                                                ),
-                                            )
-                                            .on_click(
-                                                cx.listener(move |ui, _, _, cx| {
-                                                    ui.navigate(Page::Settings, cx);
-                                                    ui.section =
-                                                        crate::settings::Section::Workspace;
-                                                    ui.edit_sidebar(cx, |a| {
-                                                        a.sidebar.expanded[group as usize + 2] =
-                                                            true
-                                                    });
-                                                }),
-                                            ),
-                                        )
-                                    })
-                            }),
-                    ),
+                    .child(self.side_cards(view, p, cx)),
             )
+    }
+
+    pub(super) fn side_cards(&self, view: SideView, p: Theme, cx: &Context<Self>) -> Div {
+        let sidebar = &self.prefs.appearance.sidebar;
+        let (group, list) = match view {
+            SideView::Stats => (Group::Stats, &sidebar.stats),
+            SideView::Resources => (Group::Resources, &sidebar.resources),
+        };
+        let empty = !list.iter().any(|x| x.1);
+        col()
+            .flex_none()
+            .gap(px(8.))
+            .children(
+                list.iter()
+                    .filter(|x| x.1)
+                    .map(|x| self.stats_card(group, x.0, p, cx)),
+            )
+            .when(empty, |e| {
+                e.child(
+                    p.button(
+                        ("side-configure", group as usize),
+                        self.t("所有卡片已隐藏 · 配置", "All cards hidden · Configure"),
+                    )
+                    .on_click(cx.listener(move |ui, _, _, cx| {
+                        ui.navigate(Page::Settings, cx);
+                        ui.section = crate::settings::Section::Workspace;
+                        ui.edit_sidebar(cx, |a| a.sidebar.expanded[group as usize + 2] = true);
+                    })),
+                )
+            })
     }
 }

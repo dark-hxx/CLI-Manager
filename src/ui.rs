@@ -821,6 +821,20 @@ impl Workspace {
     }
 }
 
+impl Workspace {
+    /// 主窗口与统计长图的临时窗口共用，两处的字体和字号必须一致。
+    pub(crate) fn root(&self, p: Theme, window: &mut Window) -> Div {
+        window.set_rem_size(px(16. * f32::from(self.prefs.appearance.general.size) / 13.));
+        col()
+            .size_full()
+            .overflow_hidden()
+            .bg(rgb(p.bg))
+            .text_color(rgb(p.text))
+            .font_family(self.interface_font().to_owned())
+            .text_size(gpui::rems(13. / 16.))
+    }
+}
+
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.zoomed_pane = self.zoomed_pane.filter(|id| {
@@ -837,16 +851,10 @@ impl Render for Workspace {
             self.drop_hint = None;
         }
         self.sync_tab_strips();
-        window.set_rem_size(px(16. * f32::from(self.prefs.appearance.general.size) / 13.));
         let p = self.prefs.appearance.theme(self.prefs.light);
-        let root = col()
-            .size_full()
+        let root = self
+            .root(p, window)
             .track_focus(&self.focus)
-            .overflow_hidden()
-            .bg(rgb(p.bg))
-            .text_color(rgb(p.text))
-            .font_family(self.interface_font().to_owned())
-            .text_size(gpui::rems(13. / 16.))
             .on_mouse_move(cx.listener(|ui, e: &gpui::MouseMoveEvent, _, cx| {
                 if e.pressed_button == Some(MouseButton::Left) {
                     ui.slider_move(e.position.x.into(), cx);
