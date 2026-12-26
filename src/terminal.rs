@@ -198,6 +198,15 @@ impl Runtime {
             }
             self.connections.apply(tool, env)?;
         }
+        // 共享服务会沿用首个进程的 Hook 通道，导致后开的标签串会话或回调过期。
+        if tool == Tool::Codex
+            && self.agent_key.is_some()
+            && !args.iter().take_while(|s| *s != "--").any(|arg| {
+                matches!(arg.as_str(), "--no-daemon" | "--remote") || arg.starts_with("--remote=")
+            })
+        {
+            args.insert(0, "--no-daemon".into());
+        }
         // Codex 的全屏界面自行消费滚轮，宿主没有可寻址的回滚行。
         // 只调整本次直启的 argv，不改 CLI Home、项目参数或用户输入。
         if tool == Tool::Codex
@@ -641,6 +650,45 @@ impl Drop for Session {
 mod tests {
     use super::*;
     use alacritty_terminal::{event::VoidListener, vte::ansi::Processor};
+
+    #[test]
+    fn codex_hooks_use_the_launching_tabs_channel() -> Result<()> {
+        let runtime = Runtime {
+            wsl: false,
+            cmd_init: false,
+            agent_key: Some("test-channel".into()),
+            home: None,
+            lang: Language::English,
+            custom_shell: None,
+            connections: Default::default(),
+            history: 6000,
+            status: None,
+        };
+        let configure = |tool, args: &[&str]| -> Result<Vec<String>> {
+            let mut args = args.iter().map(|s| s.to_string()).collect();
+            runtime.configure(tool, &mut args, &mut HashMap::new(), None)?;
+            Ok(args)
+        };
+        for args in [&[][..], &["--no-daemon"], &["resume", "--last"]] {
+            let actual = configure(Tool::Codex, args)?;
+            assert_eq!(actual.iter().filter(|s| *s == "--no-daemon").count(), 1);
+            if args.starts_with(&["resume"]) {
+                assert!(actual.ends_with(&["resume".into(), "--last".into()]));
+            }
+        }
+        for args in [
+            &["--remote", "ws://localhost"][..],
+            &["--remote=ws://localhost"],
+        ] {
+            assert!(
+                !configure(Tool::Codex, args)?
+                    .iter()
+                    .any(|s| s == "--no-daemon")
+            );
+        }
+        assert!(configure(Tool::Claude, &[])?.is_empty());
+        Ok(())
+    }
 
     #[test]
     fn codex_launch_preserves_scrollback_without_rewriting_explicit_options() -> Result<()> {

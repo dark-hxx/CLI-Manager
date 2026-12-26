@@ -1,5 +1,11 @@
 # 1.5.4 · 2026-12-17 · GPUI 开发版 S6
 
+## Codex 实时统计通道 · 2026-12-26
+
+- Windows x64、Codex 0.180.0。日志有用量事件，标签进程通道有效，共享服务仍持有失效通道，Hook 诊断出现 Expired。新建和续聊参数回归测试先失败后通过，覆盖重复参数、远程连接、无 Hook 和 Claude。
+- 单独运行 `cargo test codex_tab_channel_roundtrip -- --ignored`，两个真实 Codex 进程共用隔离 Home，使用回环地址和合成 Hook，分别收到各自的 UserPromptSubmit 通道标记。未验证真实账号窗口、旧版 Codex、WSL 或 macOS。
+- 格式和工作区检查通过，Clippy 完成并报告 10 条警告。全量测试 680 通过、10 忽略、1 失败，既有 `conpty_forwards_each_target_as_one_argument_to_local_test_shims` 未读到预期输出，该测试绕过本次修改的启动参数配置。
+
 ## 文件编辑器跟随终端配色 · 2026-12-26
 
 - Windows x64：格式检查和开发构建通过。测试 679 通过、1 失败、9 忽略，失败的 `conpty_forwards_each_target_as_one_argument_to_local_test_shims` 改动前已存在。严格 Clippy 未通过，报错都在尚未完成的 `src/session_history/report*`，本次改动的文件无告警。

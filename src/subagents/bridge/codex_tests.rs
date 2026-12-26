@@ -264,3 +264,79 @@ fn signed_bundle_callbacks_after_move() -> anyhow::Result<()> {
     }
     super::native_tests::check_registrations(&new.join(BIN))
 }
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires local Codex; isolated Home and synthetic UserPromptSubmit hook"]
+fn codex_tab_channel_roundtrip() -> anyhow::Result<()> {
+    use crate::{
+        model::Language,
+        terminal::{Runtime, Session},
+    };
+    let dir = tempfile::tempdir_in(std::env::current_dir()?.join("target"))?;
+    let home = dir.path().join(".codex");
+    let cwd = dir.path().join("project");
+    fs::create_dir(&home)?;
+    fs::create_dir(&cwd)?;
+    let file = home.join("hooks.json");
+    let script = home.join("test.ps1");
+    fs::write(
+        &script,
+        "[IO.File]::AppendAllText((Join-Path $PSScriptRoot 'channels.txt'), $env:FARDOCK_AGENT_CHANNEL + [Environment]::NewLine)",
+    )?;
+    let command = format!(
+        "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{}\"",
+        script.display()
+    );
+    let group = serde_json::json!({"hooks":[{"type":"command","command":command,"timeout":10}]});
+    let (name, key) = hooks::state_key(&file, "UserPromptSubmit", 0);
+    let hash = hooks::trust_hash(&name, &group);
+    fs::write(
+        file,
+        serde_json::json!({"hooks":{"UserPromptSubmit":[group]}}).to_string(),
+    )?;
+    fs::write(
+        home.join("config.toml"),
+        format!(
+            "check_for_update_on_startup=false\nmodel_provider='fixture'\nmodel='gpt-5.4'\n[model_providers.fixture]\nname='fixture'\nbase_url='http://127.0.0.1:9/v1'\nwire_api='responses'\nrequest_max_retries=0\n[features]\nhooks=true\n[projects.'{}']\ntrust_level='trusted'\n[hooks.state.'{key}']\ntrusted_hash='{hash}'\n",
+            cwd.display()
+        ),
+    )?;
+    let mut sessions = Vec::new();
+    for channel in ["first", "second"] {
+        let runtime = Runtime {
+            wsl: false,
+            cmd_init: false,
+            home: Some(dir.path().to_owned()),
+            lang: Language::English,
+            custom_shell: None,
+            agent_key: Some(channel.into()),
+            connections: Default::default(),
+            history: 1000,
+            status: None,
+        };
+        let (session, _) = Session::spawn_project(&cwd, Tool::Codex, None, "", "", runtime)?;
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while !session.text().contains("default") && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        std::thread::sleep(Duration::from_millis(900));
+        session.input(b"test".to_vec());
+        std::thread::sleep(Duration::from_millis(200));
+        session.input(vec![13]);
+        while !fs::read_to_string(home.join("channels.txt"))
+            .unwrap_or_default()
+            .lines()
+            .any(|l| l.trim() == channel)
+        {
+            assert!(
+                !session.done() && Instant::now() < deadline,
+                "{}",
+                session.text()
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        sessions.push(session);
+    }
+    Ok(())
+}
