@@ -222,7 +222,7 @@ enum CodexLine {
 }
 
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack.windows(needle.len()).position(|w| w == needle)
+    memchr::memmem::find(haystack, needle)
 }
 
 fn head_str<'a>(head: &'a [u8], key: &[u8]) -> Option<&'a str> {

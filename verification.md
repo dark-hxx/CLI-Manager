@@ -1,5 +1,9 @@
 # 1.5.4 · 2026-12-17 · GPUI 开发版 S6
 
+## 费用与用量统计扫描
+
+- 2026-12-26 Windows 本地运行 `cargo test benchmark_usage_scan -- --ignored --nocapture`。未优化的 test 构建，临时 Codex 日志 34,021,500 字节，4096 条工具输出后接一条用量记录。三次 `scan_dataset` 中位耗时从 479.5 ms 降至 143.0 ms，每次均得到一条记录、1100 Token。计时包含打开文件和汇总，不含历史索引或界面渲染，未测发行版与真实用户日志。
+
 ## Windows 终端兼容修复
 
 - 2026-12-26 在 Windows x64 Build 22631 上用隔离工作区、独立 Codex Home 和回环地址启动 Codex 0.180.0。使用相同的 180 行合成会话，默认启用时确认实际加载了随附的 `conpty.dll`，宿主为同一目录的 `OpenConsole.exe`。GPUI 窗口可以滚轮上翻、点轨道至第 000 行、点回底至第 179 行，中文空格路径也通过。关闭开关保存后重启，切回系统 `conhost.exe`，仍传 `--no-alt-screen`，只能看到末尾约一屏。
