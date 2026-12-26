@@ -1,3 +1,7 @@
+# Windows · Tap Code 市场首发准备
+
+- 仅登记 `fardock.tap-code` 0.8.0 / windows-x64；使用 [发布清单](plugin-store/catalog.json) 复用同一份插件源码。Windows 本地 Python 的 cryptography 在用户包目录，隔离模式 `-I` 不可见，按本地说明用 `-P -B` 执行 10 项发布脚本测试通过。重新构建、一次性密钥签名、桌面加载签名索引并隔离安装、启用和卸载通过。演练不代表已正式签名或发布。
+
 # Windows · 2026-12-26 · Tap Code 管理与手机接入（TEMP）
 
 - 本地升级测试使用 0.8.0 候选包（`target/tap-panel-080/fardock.tap-code-0.8.0-windows-x64.fdplug`，1,788,282 字节，SHA-256 `55a7dc8ada1fc89fe52fd1225d541d7b824fa2f08720a82570d4c8788d936b22`）。清单、CRC、包内程序与 release 一致性及临时宿主 0.7.0 → 0.8.0 运行中升级、数据保留、打开面板通过。可停止插件回退到 0.7.0，不迁移数据。未发布、安装到用户目录或改动实际内核。

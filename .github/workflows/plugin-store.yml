@@ -5,6 +5,7 @@ on:
     branches: [clim-gpui]
     paths:
       - 'plugin-store/**'
+      - 'examples/plugins/tap-code/**'
       - 'plugin-sdk/**'
       - '.github/workflows/plugin-store.yml'
   workflow_dispatch:

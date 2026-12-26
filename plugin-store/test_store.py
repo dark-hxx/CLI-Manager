@@ -34,6 +34,7 @@ class ReleaseTests(unittest.TestCase):
                     "apiVersion": 1, "entry": "cards.json"}
         (plugin / "plugin.json").write_bytes(store.encode(template))
         (root / "revoked.json").write_bytes(b"[]")
+        (root / "catalog.json").write_bytes(store.encode({"demo.cards": {}}))
         self.inputs = root / "inputs"
         self.outputs = root / "signed"
         self.key = Ed25519PrivateKey.generate()
@@ -44,6 +45,24 @@ class ReleaseTests(unittest.TestCase):
 
     def sign(self):
         store.sign(self.inputs, self.outputs, self.key, self.tag, 1001)
+
+    def test_only_declared_platforms_and_plugins_can_be_signed(self):
+        native = self.root / "plugins" / "demo.native"
+        native.mkdir()
+        (native / "plugin.json").write_bytes(store.encode({
+            "id": "demo.native", "version": "1.0.0", "type": "native", "name": "Sample", "apiVersion": 1
+        }))
+        path = self.root / "catalog.json"
+        path.write_bytes(store.encode({"demo.native": {"targets": ["windows-x64"]}}))
+        self.assertEqual(list(store.sources()), ["demo.native-1.0.0-windows-x64.fdplug"])
+        with self.assertRaisesRegex(ValueError, "missing or extra"):
+            self.sign()
+        for invalid in ([], ["universal"], ["darwin"], ["windows-x64"] * 2):
+            path.write_bytes(store.encode({"demo.native": {"targets": invalid}}))
+            with self.assertRaisesRegex(ValueError, "targets"):
+                store.sources()
+        with self.assertRaisesRegex(ValueError, "example"):
+            store.source_folder("demo.native", {"example": "../other"})
 
     def test_locale_inputs_are_reviewed_before_signing(self):
         folder = self.root / "plugins" / "demo.cards" / "locales"

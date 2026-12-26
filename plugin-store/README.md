@@ -4,23 +4,23 @@
 
 ## 提交与本地验证
 
-1. 用 SDK 在 `plugin-store/plugins/<id>/` 创建源码。一个 ID 对应一个插件目录，版本号用 SemVer，不带 `+build`。示例：[专注标记](plugins/fardock.focus/plugin.json)。每次发布都是当前源树的完整快照；修改插件必须升级版本，旧发布的文件不会被覆盖。
-2. 提交源码、清单、静态文件、可选的 `locales/` 翻译和原生工程的 Cargo.lock；签名前按源码重新合并翻译并核对包内清单；不提交 .fdplug、构建产物、私钥、验收截图或本地配置。禁止脚本型原生入口、链接文件。下载包上限 32 MiB；原生插件要能构建 Windows x64、macOS arm64 与 macOS x64 三个目标。
+1. 只有 [catalog.json](catalog.json) 明确列出的插件进入市场。默认源码放在 `plugin-store/plugins/<id>/`，已有示例可用 `example` 指向 `examples/plugins/` 下的单层目录，复用同一份源码。清单 ID 必须匹配。原生包可指定非空 `targets` 子集，省略代表三个桌面目标；非原生包只允许 `universal`。每次发布是完整快照，修改插件必须升级 SemVer 版本，不带构建元数据。
+2. 提交源码、清单、静态文件、可选的 `locales/` 翻译和原生工程的 Cargo.lock；签名前按源码重新合并翻译并核对包内清单；不提交 .fdplug、构建产物、私钥、验收截图或本地配置。禁止脚本型原生入口、链接文件。下载包上限 32 MiB；所有声明的目标必须构建齐全，拒绝漏包或额外文件。
 3. 在个人仓库向 `clim-gpui` 提 PR。审核清单、权限、图像许可、源码及依赖，尤其是原生插件的构建脚本、子进程、文件及网络行为。签名证明包与签名者匹配，不提供沙箱，不证明程序没有恶意行为。
 
-**原生版本限制**：每次发布重新构建所有目标。即使源码未改，编译器、链接器或时间戳变化也可能使二进制摘要不同。若与当前在线索引同版本同目标的清单或文件摘要不同，整个快照会拒绝发布，旧索引仍生效。先排查差异，确认后同步提高 `plugin.json` 和 `Cargo.toml` 版本并更新 `Cargo.lock`，再重新审核。只改变 ZIP 压缩方式不影响该检查。自动对比只覆盖当前索引，已下架插件重新上架也应使用新版本。
+**原生版本限制**：每次发布重新构建所有声明目标。即使源码未改，编译器、链接器或时间戳变化也可能使二进制摘要不同。若与当前在线索引同版本同目标的清单或文件摘要不同，整个快照会拒绝发布，旧索引仍生效。先排查差异，确认后同步提高 `plugin.json` 和 `Cargo.toml` 版本并更新 `Cargo.lock`，再重新审核。只改变 ZIP 压缩方式不影响该检查。自动对比只覆盖当前索引，已下架插件重新上架也应使用新版本。
 
-本地验证声明式包仅用 Python 3.11+ 和 `cryptography`，在仓库根目录使用新的输出目录：
+本地验证当前目录（Windows x64，Python 3.11+、cryptography 和 Rust），在仓库根目录使用新的输出目录：
 
 ```powershell
 python -P -B plugin-store/test_store.py
-python -P -B plugin-store/store.py build --target universal --output target/store-build
+python -P -B plugin-store/store.py build --target windows-x64 --output target/store-build
 python -P -B plugin-store/store.py sign --input target/store-build --output target/store-demo --run-id 123 --attempt 1 --serial 1001 --demo
 $env:PLUGIN_DEMO_DIR = (Resolve-Path target/store-demo).Path
 cargo test --locked verify_publisher_output_with_desktop_loader -- --ignored
 ```
 
-当前示例只有声明式插件。若新增原生插件，必须在各平台分别构建 Windows 和 Mac 包并把完整产物汇入同一输入目录（`--target windows-x64`、`darwin-arm64`、`darwin-x64`）。签名前严格核对文件集、来源模板、静态载荷、结构、目标和文件摘要。演练签名只在内存生成一次性密钥，输出 `demo.pub`、`index.json` 和签名包。按[本地插件说明](../docs/本地插件.md)在隔离数据目录把 `demo.pub` 内容添加到「开发者与信任」验证本地安装（不改变市场信任根）。此步骤不联网发布，不能用作正式密钥管理。
+当前仅列出 Windows x64 的 [Tap Code](../examples/plugins/tap-code/README.md)。它依赖 Windows DPAPI，不能把未适配的 Mac 构建作为可用插件发布。[专注标记](plugins/fardock.focus/plugin.json) 只作示例。新增目标后需分别在对应平台构建并把声明的完整产物汇入同一输入目录。演练使用一次性密钥，输出 `demo.pub`、`index.json` 和签名包，仅用于隔离验收，不能作为正式市场信任根。
 
 ## 正式发布的前置条件（维护者手动配置）
 

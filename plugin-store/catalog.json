@@ -1,0 +1,6 @@
+{
+  "fardock.tap-code": {
+    "example": "tap-code",
+    "targets": ["windows-x64"]
+  }
+}
