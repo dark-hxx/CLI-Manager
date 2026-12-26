@@ -127,6 +127,22 @@ pub(crate) fn verified_command(current: &str, cmd: &str, exact: impl Fn(&str) ->
     old != current && old.ends_with(BUNDLE) && exact(&old) && missing_bundle(&old, current)
 }
 
+#[cfg(windows)]
+fn missing_codex_install(command: &str, exact: impl Fn(&str) -> bool) -> bool {
+    let Some((_, tail)) = command.split_once("-Command \"& '") else {
+        return false;
+    };
+    let Some((quoted, _)) = tail.rsplit_once("' ") else {
+        return false;
+    };
+    let old = quoted.replace("''", "'");
+    let path = Path::new(&old);
+    path.file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("cli-manager.exe"))
+        && exact(&old)
+        && crate::local_fs::missing_local_program(path)
+}
+
 pub(super) fn matches(tool: Tool, rule: &Rule, entry: &Value, exe: &Path) -> bool {
     let Some(current) = exe.to_str() else {
         return false;
@@ -146,7 +162,7 @@ pub(super) fn matches(tool: Tool, rule: &Rule, entry: &Value, exe: &Path) -> boo
     else {
         return false;
     };
-    verified_command(current, command, |candidate| {
+    let exact = |candidate: &str| {
         let original = original_command(candidate, tool.command(), callback);
         if *entry
             == json!({"matcher":matcher,"hooks":[{"type":"command","command":original,"timeout":15}]})
@@ -173,5 +189,13 @@ pub(super) fn matches(tool: Tool, rule: &Rule, entry: &Value, exe: &Path) -> boo
             });
         }
         *entry == template
-    })
+    };
+    if verified_command(current, command, exact) {
+        return true;
+    }
+    #[cfg(windows)]
+    if tool == Tool::Codex && !current.starts_with('/') {
+        return missing_codex_install(command, exact);
+    }
+    false
 }

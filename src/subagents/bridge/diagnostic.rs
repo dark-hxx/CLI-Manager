@@ -26,6 +26,7 @@ pub(super) enum Outcome {
     InputTimeout,
     Invalid,
     TooLarge,
+    CodexTooLarge,
     Expired,
     Busy,
     Denied,
@@ -197,6 +198,7 @@ fn label(ui: &Workspace, tool: Tool, s: &Record, title: &str) -> String {
         InputTimeout => ui.t("等待输入超时", "Input timed out"),
         Input => ui.t("无法读取输入", "Input read failed"),
         Invalid => ui.t("事件格式无效", "Invalid event"),
+        CodexTooLarge => ui.t("输入超过 16 MiB", "Input over 16 MiB"),
         TooLarge if tool == Tool::Agy => ui.t("输入超过 2 MiB", "Input over 2 MiB"),
         TooLarge => ui.t("输入超过 256 KiB", "Input over 256 KiB"),
         Expired => ui.t(

@@ -72,6 +72,26 @@ pub(crate) fn local_path(path: &Path) -> bool {
         })
 }
 
+/// Only a missing component on a reachable local drive proves absence.
+#[cfg(windows)]
+pub(crate) fn missing_local_program(path: &Path) -> bool {
+    if !local_path(path) || !local_drive(path) {
+        return false;
+    }
+    let mut current = PathBuf::new();
+    for component in path.components() {
+        current.push(component);
+        if matches!(component, Component::Normal(_)) {
+            match fs::symlink_metadata(&current) {
+                Ok(meta) if !is_link(&meta) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return true,
+                _ => return false,
+            }
+        }
+    }
+    false
+}
+
 // 从卷根逐层检查，包含用户所选目录及其父目录，不能经由符号链接或 Junction 扩大检查范围。
 fn plain_path(path: &Path) -> Result<fs::Metadata, ConfigIssue> {
     if !local_path(path) {

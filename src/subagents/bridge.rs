@@ -25,6 +25,15 @@ pub(crate) use goal::Store as GoalStore;
 pub(crate) const KEY: &str = "FARDOCK_AGENT_CHANNEL";
 const PREFIX: &str = "fardock-agent-";
 const MAX_BYTES: usize = 256 * 1024;
+const CODEX_MAX_BYTES: usize = 16 * 1024 * 1024;
+
+fn input_limit(tool: Option<Tool>) -> usize {
+    if tool == Some(Tool::Codex) {
+        CODEX_MAX_BYTES
+    } else {
+        MAX_BYTES
+    }
+}
 
 #[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Copy, Clone)]
 enum Kind {
@@ -115,8 +124,12 @@ impl Signal {
         input: &[u8],
         legacy: Option<&str>,
     ) -> Result<Self, Outcome> {
-        if input.len() > MAX_BYTES {
-            return Err(Outcome::TooLarge);
+        if input.len() > input_limit(source) {
+            return Err(if source == Some(Tool::Codex) {
+                Outcome::CodexTooLarge
+            } else {
+                Outcome::TooLarge
+            });
         }
         let raw: Payload =
             serde_json::from_slice(input.strip_prefix(b"\xef\xbb\xbf").unwrap_or(input))
@@ -499,7 +512,10 @@ pub(crate) fn handle(original: bool) {
     let Some(path) = path else {
         return;
     };
-    let data = read_input(MAX_BYTES);
+    let data = read_input(input_limit(tool)).map_err(|err| match (tool, err) {
+        (Some(Tool::Codex), Outcome::TooLarge) => Outcome::CodexTooLarge,
+        _ => err,
+    });
     // Older untagged callbacks cannot be attributed to a specific CLI.
     let Some(tool) = tool else {
         if let Ok(data) = data
@@ -763,11 +779,25 @@ impl Workspace {
             ));
         }
         let renamed = report.is_some_and(|r| r.renamed);
+        if let Some(r) = report.filter(|r| tool == Tool::Codex && r.repeated > 0) {
+            body = body.child(text(
+                format!(
+                    "{} {}",
+                    self.t(
+                        "检测到重复注册，待合并条数",
+                        "Duplicate registrations to merge"
+                    ),
+                    r.repeated
+                ),
+                12.,
+                p.accent,
+            ));
+        }
         if renamed {
             body = body.child(text(
                 self.t(
-                    "检测到旧版 Hook 或失效路径。请确认当前安装位置再修复，修复后需在 CLI 中核对授权。",
-                    "Legacy hooks or outdated paths detected. Check this installation before repairing, then review trust in the CLI.",
+                    "检测到旧版 Hook、重复注册或失效路径。请确认当前安装位置再修复，修复后需在 CLI 中核对授权。",
+                    "Legacy, duplicate or outdated hooks detected. Check this installation before repairing, then review trust in the CLI.",
                 ),
                 12.,
                 p.accent,
@@ -1430,6 +1460,23 @@ mod tests {
             Some(crate::settings::Event::Finished)
         ));
     }
+    #[test]
+    fn codex_accepts_large_tool_output_without_forwarding_it() {
+        let payload = serde_json::json!({
+            "tool_response": "private".repeat(100_000),
+            "hook_event_name":"PostToolUse",
+            "session_id":"018f0012-aaaa-4000-8181-0123456789ab"
+        });
+        let bytes = serde_json::to_vec(&payload).unwrap();
+        let signal = Signal::primary_callback(Some(Tool::Codex), &bytes, None).unwrap();
+        assert!(matches!(signal.kind, Kind::PostToolUse));
+        assert!(serde_json::to_vec(&signal).unwrap().len() < 512);
+        assert!(matches!(
+            Signal::primary_callback(Some(Tool::Claude), &bytes, None),
+            Err(Outcome::TooLarge)
+        ));
+    }
+
     #[test]
     fn rejects_unknown_and_inherited_hooks() {
         for (event, id, agent) in [
