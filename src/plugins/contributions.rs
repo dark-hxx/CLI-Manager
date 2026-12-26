@@ -58,6 +58,8 @@ pub(crate) struct StatusBar {
 pub(crate) struct Shortcut {
     pub glyph: &'static str,
     pub(super) confirmed: bool,
+    // Only the dedicated dashboard button may start a stopped process.
+    pub(super) open_panel: bool,
     pub plugin: String,
     pub version: String,
     pub command: String,
@@ -144,7 +146,36 @@ impl Contributions {
     }
 }
 
+impl super::Manifest {
+    pub(crate) fn panel_command(&self) -> Option<&Command> {
+        if self.kind != Kind::Native || !self.requests(super::capabilities::DASHBOARD) {
+            return None;
+        }
+        let bar = self.contributes.status_bar.as_ref()?;
+        // A confirmed operation or a settings toggle must keep its original UI.
+        self.contributes
+            .commands
+            .iter()
+            .find(|c| c.id == bar.command && !c.confirm && c.action == Operation::Native)
+    }
+}
+
 impl Item {
+    pub(crate) fn needs_activity_grant(&self) -> bool {
+        self.manifest.needs_grant(
+            self.values
+                .get(AGENT_ACTIVITY)
+                .and_then(serde_json::Value::as_bool)
+                == Some(true),
+        )
+    }
+
+    pub(crate) fn panel_shortcut(&self, lang: Language) -> Option<Shortcut> {
+        let mut shortcut = self.shortcut(self.manifest.panel_command()?, lang);
+        shortcut.open_panel = true;
+        Some(shortcut)
+    }
+
     pub fn active(&self) -> bool {
         self.enabled
             && match self.status {
@@ -165,6 +196,7 @@ impl Item {
             name: self.manifest.display_name(lang).to_owned(),
             glyph: self.manifest.glyph("Puzzle"),
             confirmed: false,
+            open_panel: false,
         }
     }
 }

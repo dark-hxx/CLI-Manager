@@ -370,14 +370,7 @@ impl Workspace {
             actions = actions.child(p.badge(self.local_plugin_kind(m.kind)));
         }
         if let Some(item) = installed {
-            let (label, color) = match item.status {
-                Status::Disabled => (self.t("已禁用", "Disabled"), p.muted),
-                Status::Ready => (self.t("已启用", "Enabled"), p.blue),
-                Status::Running(_) => (self.t("运行中", "Running"), p.green),
-                Status::Unresponsive => (self.t("插件无响应", "Unresponsive"), p.red),
-                Status::Blocked(_) => (self.t("已阻止", "Blocked"), p.red),
-                Status::Failed(_) => (self.t("异常", "Error"), p.red),
-            };
+            let (label, color) = self.plugin_status_label(item, p);
             if self.market.tab == Tab::Installed {
                 actions = actions.child(self.plugin_toggle(item, p, cx));
             } else {
@@ -416,7 +409,9 @@ impl Workspace {
         if self.market.tab == Tab::Installed
             && let Some(item) = installed
         {
-            controls = controls.child(self.market_update_action(item, candidate, p, cx));
+            controls = controls
+                .children(self.plugin_panel_button(item, p, cx))
+                .child(self.market_update_action(item, candidate, p, cx));
         }
         let focus = id.clone();
         controls = controls.child(button(

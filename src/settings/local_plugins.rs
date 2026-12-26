@@ -309,6 +309,58 @@ impl Workspace {
         )
     }
 
+    pub(crate) fn plugin_status_label(&self, item: &Item, p: Theme) -> (&'static str, u32) {
+        match item.status {
+            Status::Disabled => (self.t("已禁用", "Disabled"), p.muted),
+            Status::Ready | Status::Running(_) if item.manifest.panel_command().is_some() => {
+                (self.t("已启用", "Enabled"), p.green)
+            }
+            Status::Ready if item.manifest.kind == Kind::Native => {
+                (self.t("已启用", "Enabled"), p.blue)
+            }
+            Status::Ready => (self.t("已启用", "Enabled"), p.green),
+            Status::Running(_) => (self.t("插件运行中", "Plugin running"), p.green),
+            Status::Unresponsive => (self.t("插件无响应", "Plugin unresponsive"), p.red),
+            Status::Blocked(_) => (self.t("已阻止", "Blocked"), p.red),
+            Status::Failed(_) => (self.t("异常", "Error"), p.red),
+        }
+    }
+
+    pub(crate) fn plugin_panel_button(
+        &self,
+        item: &Item,
+        p: Theme,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        if !item.enabled || matches!(item.status, Status::Blocked(_) | Status::Disabled) {
+            return None;
+        }
+        let shortcut = item.panel_shortcut(self.lang())?;
+        let ready = self.workspace_writable()
+            && !self.plugins.busy
+            && self.plugins.preview.is_none()
+            && self.plugins.confirm.is_none()
+            && !item.needs_activity_grant();
+        let retry = matches!(item.status, Status::Failed(_) | Status::Unresponsive);
+        let label = if retry {
+            self.t("重试打开", "Retry opening")
+        } else {
+            self.t("打开控制面板", "Open control panel")
+        };
+        Some(control(
+            p.primary(format!("plugin-open-{}", item.manifest.id))
+                .child(icon(GEAR, 14., p.on_primary))
+                .child(label)
+                .tooltip(p.tip(self.t(
+                    "按需加载插件，不启停外部服务",
+                    "Loads the plugin on demand without starting or stopping external services",
+                ))),
+            ready,
+            cx,
+            move |ui, cx| ui.invoke_plugin(shortcut.clone(), cx),
+        ))
+    }
+
     pub(crate) fn local_plugin_card(
         &self,
         item: &Item,
@@ -321,18 +373,8 @@ impl Workspace {
         let editable =
             self.workspace_writable() && !self.plugins.busy && self.plugins.preview.is_none();
         let removing = self.plugins.confirm.as_ref() == Some(id);
-        let (label, color) = match &item.status {
-            Status::Disabled => (self.t("已禁用", "Disabled").to_owned(), p.muted),
-            Status::Ready if m.kind == Kind::Native => (
-                self.t("已启用 · 未启动", "Enabled · Stopped").to_owned(),
-                p.blue,
-            ),
-            Status::Ready => (self.t("已启用", "Enabled").to_owned(), p.green),
-            Status::Running(_) => (self.t("插件运行中", "Plugin running").into(), p.green),
-            Status::Unresponsive => (self.t("插件无响应", "Plugin unresponsive").into(), p.red),
-            Status::Blocked(_) => (self.t("已阻止", "Blocked").to_owned(), p.red),
-            Status::Failed(_) => (self.t("异常", "Error").to_owned(), p.red),
-        };
+        let (label, color) = self.plugin_status_label(item, p);
+        let panel = m.panel_command();
         let blocked = matches!(item.status, Status::Blocked(_));
         let enabled = item.enabled;
         let status = row()
@@ -409,7 +451,8 @@ impl Workspace {
         {
             card = card.child(self.plugin_form(item, editable, width, p, cx));
         }
-        if item.active() && !removing && !m.contributes.commands.is_empty() {
+        if item.active() && !removing && m.contributes.commands.len() > usize::from(panel.is_some())
+        {
             card = card.child(self.local_plugin_commands(item, p, width, editable, cx));
         }
         card = card.child(
@@ -439,37 +482,38 @@ impl Workspace {
                     ))
                 })
                 .child(row().flex_1())
-                .when(enabled && !blocked && !item.active() && !removing, |d| {
-                    let key = id.clone();
-                    let grant = m.needs_grant(
-                        item.values
-                            .get(crate::plugins::AGENT_ACTIVITY)
-                            .and_then(serde_json::Value::as_bool)
-                            == Some(true),
-                    );
-                    let retry = matches!(item.status, Status::Failed(_) | Status::Unresponsive);
-                    d.child(control(
-                        p.primary(format!("plugin-run-{id}"))
-                            .child(icon(PLAY, 14., p.on_primary))
-                            .child(if retry {
-                                self.t("重启插件", "Restart plugin")
-                            } else {
-                                self.t("启动插件", "Start plugin")
-                            }),
-                        editable && !grant,
-                        cx,
-                        move |ui, cx| {
-                            ui.plugin_action(
-                                if retry {
-                                    Action::Restart(key.clone())
-                                } else {
-                                    Action::Start(key.clone())
-                                },
-                                cx,
-                            )
-                        },
-                    ))
+                .when(!removing, |d| {
+                    d.children(self.plugin_panel_button(item, p, cx))
                 })
+                .when(
+                    enabled && !blocked && !item.active() && !removing && panel.is_none(),
+                    |d| {
+                        let key = id.clone();
+                        let grant = item.needs_activity_grant();
+                        let retry = matches!(item.status, Status::Failed(_) | Status::Unresponsive);
+                        d.child(control(
+                            p.primary(format!("plugin-run-{id}"))
+                                .child(icon(PLAY, 14., p.on_primary))
+                                .child(if retry {
+                                    self.t("重启插件", "Restart plugin")
+                                } else {
+                                    self.t("启动插件", "Start plugin")
+                                }),
+                            editable && !grant,
+                            cx,
+                            move |ui, cx| {
+                                ui.plugin_action(
+                                    if retry {
+                                        Action::Restart(key.clone())
+                                    } else {
+                                        Action::Start(key.clone())
+                                    },
+                                    cx,
+                                )
+                            },
+                        ))
+                    },
+                )
                 .when(!removing, |d| {
                     d.child(control(
                         p.button("plugin-management", self.t("插件管理", "Manage plugin"))
@@ -488,6 +532,19 @@ impl Workspace {
         }
         if managing {
             let mut details = row().flex_wrap().gap(px(12.));
+            if panel.is_some() {
+                let state = match item.status {
+                    Status::Running(_) => self.t("插件进程运行中", "Plugin process running"),
+                    Status::Ready => self.t(
+                        "插件进程未运行 · 打开面板时加载",
+                        "Plugin idle · loads when opened",
+                    ),
+                    _ => "",
+                };
+                if !state.is_empty() {
+                    details = details.child(text(state, 12., p.muted));
+                }
+            }
             if let Status::Running(pid) = item.status {
                 details = details.child(text(format!("PID {pid}"), 12., p.muted));
             }
@@ -503,9 +560,11 @@ impl Workspace {
                 ));
             }
             card = card
-                .when(matches!(item.status, Status::Running(_)), |d| {
-                    d.child(details)
-                })
+                .when(
+                    matches!(item.status, Status::Running(_))
+                        || (panel.is_some() && item.status == Status::Ready),
+                    |d| d.child(details),
+                )
                 .child(self.local_plugin_actions(item, p, editable, cx));
         }
         card
@@ -523,7 +582,11 @@ impl Workspace {
         let id = &m.id;
         let mut actions = row().gap(px(8.)).flex_wrap();
         let mut terminals = false;
+        let panel = m.panel_command();
         for command in &m.contributes.commands {
+            if panel == Some(command) {
+                continue;
+            }
             if command.terminal() {
                 terminals = true;
                 continue;

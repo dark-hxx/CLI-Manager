@@ -369,10 +369,7 @@ impl Host {
         };
         let record = self.registry.find(id)?;
         ensure!(
-            record.enabled
-                && &record.manifest.version == version
-                && !self.failures.contains_key(id)
-                && (record.manifest.kind != Kind::Native || self.running.contains_key(id)),
+            record.enabled && &record.manifest.version == version,
             "插件不可用 / Plugin unavailable"
         );
         self.store.local.allow(record.origin)?;
@@ -382,6 +379,28 @@ impl Host {
         ensure!(
             self.store.load()? == self.registry,
             "请先刷新插件 / Refresh plugins first"
+        );
+        // Only an explicit click on the declared dashboard entry can start a process.
+        // A stale menu command, panel refresh or terminal action must never restart it.
+        if let Invocation::Command(cmd) = &invocation
+            && cmd.open_panel
+        {
+            ensure!(
+                record
+                    .manifest
+                    .panel_command()
+                    .is_some_and(|c| c.id == cmd.command),
+                "面板入口已变更 / Control panel entry changed"
+            );
+            if !self.running.contains_key(id) {
+                self.apply(Action::Start(id.clone()), None, writable)?;
+            }
+        }
+        let record = self.registry.find(id)?;
+        ensure!(
+            !self.failures.contains_key(id)
+                && (record.manifest.kind != Kind::Native || self.running.contains_key(id)),
+            "插件不可用 / Plugin unavailable"
         );
         let binding = project.filter(|_| record.manifest.requests(BINDING));
         let mut polling = false;

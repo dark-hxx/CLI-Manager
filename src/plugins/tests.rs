@@ -10,6 +10,30 @@ use std::{
 use zip::{ZipWriter, write::SimpleFileOptions};
 
 #[test]
+fn dashboard_entry_uses_only_the_declared_native_primary_command() -> Result<()> {
+    let mut m: Manifest = serde_json::from_value(serde_json::json!({
+        "id":"example.console", "name":"Console", "version":"2.0.0", "apiVersion":1,
+        "type":"native", "target":"windows-x64", "entry":"console.exe", "files":{},
+        "requires":["host.services.v1","ui.panel.v1","ui.panel.live.v1","ui.panel.dashboard.v1"],
+        "contributes":{
+            "commands":[{"id":"other","title":"Other","action":"native"},
+                        {"id":"display","title":"View","action":"native"}],
+            "statusBar":{"text":"Console","command":"display"}
+        }
+    }))?;
+    assert_eq!(m.panel_command().unwrap().id, "display");
+    m.contributes.commands[1].confirm = true;
+    assert!(m.panel_command().is_none());
+    m.contributes.commands[1].confirm = false;
+    m.contributes.commands[1].action = super::contributions::Operation::Terminal;
+    assert!(m.panel_command().is_none());
+    m.contributes.commands[1].action = super::contributions::Operation::Native;
+    m.requires.clear();
+    assert!(m.panel_command().is_none());
+    Ok(())
+}
+
+#[test]
 fn terminal_declarations_are_native_required_and_confirmed() -> Result<()> {
     let mut m: Manifest = serde_json::from_value(serde_json::json!({
         "id":"demo.terminal","name":"Console","type":"native","version":"1.0.0",
@@ -144,7 +168,7 @@ fn tap_dashboard_package_roundtrip() -> Result<()> {
     host.apply(Action::Install, Some(preview), true)?;
     if older.is_none() {
         host.apply(Action::Enable(id.into()), None, true)?;
-        host.apply(Action::Start(id.into()), None, true)?;
+        assert_eq!(host.items()[0].status, Status::Ready);
     } else {
         assert_eq!(
             fs::read_to_string(host.store.storage(id)?.join("fixture-data"))?,
@@ -163,7 +187,22 @@ fn tap_dashboard_package_roundtrip() -> Result<()> {
         .iter()
         .find(|c| c.id == "manage")
         .unwrap();
-    let open = || Invocation::Command(item.shortcut(cmd, English));
+    let open = || Invocation::Command(item.panel_shortcut(English).unwrap());
+    if older.is_none() {
+        // Ordinary commands and stale UI events must not implicitly start code.
+        assert!(host.execute(item.shortcut(cmd, English), true).is_err());
+        assert!(
+            host.dispatch(open(), false, Some(1), Default::default())
+                .is_err()
+        );
+        let mut stale = item.panel_shortcut(English).unwrap();
+        stale.version.push_str("-stale");
+        assert!(host.execute(stale, true).is_err());
+        let mut wrong = item.panel_shortcut(English).unwrap();
+        wrong.command = "not-the-panel".into();
+        assert!(host.execute(wrong, true).is_err());
+        assert_eq!(host.items()[0].status, Status::Ready);
+    }
     let panel = |action: &str| Invocation::Panel {
         plugin: id.into(),
         version: item.manifest.version.clone(),
@@ -173,6 +212,17 @@ fn tap_dashboard_package_roundtrip() -> Result<()> {
     let Effect::Panel(spec) = host.dispatch(open(), true, Some(1), Default::default())? else {
         anyhow::bail!("dashboard expected");
     };
+    let running = host.items()[0].status.clone();
+    assert!(matches!(running, Status::Running(_)));
+    assert!(matches!(
+        host.dispatch(open(), true, Some(1), Default::default())?,
+        Effect::Panel(_)
+    ));
+    assert_eq!(
+        host.items()[0].status,
+        running,
+        "must reuse the live process"
+    );
     assert!(item.manifest.requests(super::capabilities::INLINE));
     assert!(item.manifest.requests(super::capabilities::PATH_PICKER));
     assert!(item.manifest.requests(super::capabilities::PACKAGE));
@@ -263,6 +313,21 @@ fn tap_dashboard_package_roundtrip() -> Result<()> {
     );
     assert!(!host.store.storage(id)?.join("connection.dpapi").exists());
     host.apply(Action::Stop(id.into()), None, true)?;
+    assert!(
+        host.dispatch(panel("manual"), true, Some(1), Default::default())
+            .is_err()
+    );
+    assert_eq!(host.items()[0].status, Status::Ready);
+    assert!(matches!(
+        host.dispatch(open(), true, Some(1), Default::default())?,
+        Effect::Panel(_)
+    ));
+    host.apply(Action::Disable(id.into()), None, true)?;
+    assert!(
+        host.dispatch(open(), true, Some(1), Default::default())
+            .is_err()
+    );
+    assert_eq!(host.items()[0].status, Status::Disabled);
     Ok(())
 }
 
