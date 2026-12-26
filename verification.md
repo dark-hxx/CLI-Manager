@@ -1,5 +1,12 @@
 # 1.5.4 · 2026-12-17 · GPUI 开发版 S6
 
+## Windows 终端兼容修复
+
+- 2026-12-26 在 Windows x64 Build 22631 上用隔离工作区、独立 Codex Home 和回环地址启动 Codex 0.180.0。使用相同的 180 行合成会话，默认启用时确认实际加载了随附的 `conpty.dll`，宿主为同一目录的 `OpenConsole.exe`。GPUI 窗口可以滚轮上翻、点轨道至第 000 行、点回底至第 179 行，中文空格路径也通过。关闭开关保存后重启，切回系统 `conhost.exe`，仍传 `--no-alt-screen`，只能看到末尾约一屏。
+- 单独执行 `cargo test --locked codex_resume_preserves_scrollback -- --ignored --nocapture`，普通屏历史 170 行，逐行核对 000–179 的顺序与数量，上翻后可回底。替换隔离目录的宿主为无效文件后，随附运行时未加载，Codex 仍可启动，设置页提示回退。已核对简中和英文设置入口。
+- 格式、工作区检查、开发构建通过。全量测试 684 通过、11 忽略，包含 CMD、PowerShell、并发首次加载、缓存校验和短命令输出。改动前可复现的 `conpty_forwards_each_target_as_one_argument_to_local_test_shims` 在新版运行时下通过。Clippy 完成，10 条既有警告在统计和侧栏模块。构建工具曾报告 R6016 和编译器重试，最终命令均成功。
+- 主分支 `f7dcaa76` 的六个运行时文件均已核对 SHA-256 和 Microsoft Corporation 签名。开发版 EXE 只嵌入 x64 文件对，第三方许可生成检查通过。未构建安装包或便携 ZIP，未实测其他架构、macOS、WSL 或在线模型交互，未做性能基准。
+
 ## Codex 实时统计通道 · 2026-12-26
 
 - Windows x64、Codex 0.180.0。日志有用量事件，标签进程通道有效，共享服务仍持有失效通道，Hook 诊断出现 Expired。新建和续聊参数回归测试先失败后通过，覆盖重复参数、远程连接、无 Hook 和 Claude。

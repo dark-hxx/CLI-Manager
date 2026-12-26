@@ -1,5 +1,8 @@
 //! Native capabilities used by the shared workspace and Git services.
 pub(crate) mod app_memory;
+#[cfg(windows)]
+#[path = "windows/conpty.rs"]
+pub(crate) mod conpty;
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) mod curl;
 #[cfg(target_os = "macos")]

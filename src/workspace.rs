@@ -314,6 +314,8 @@ impl Workspace {
             Ok((_, prefs, Err(e))) => (prefs, None, Some(format!("workspace.lock: {e}"))),
             Err(e) => (Settings::default(), None, Some(e.to_string())),
         };
+        #[cfg(windows)]
+        crate::platform::conpty::configure(prefs.appearance.terminal.bundled_conpty);
         prefs.session_sources.adopt_defaults();
         let mut ui = Self {
             plugins: Default::default(),

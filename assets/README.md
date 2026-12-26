@@ -1,5 +1,13 @@
 # CLI-Manager 桌面资源
 
+## Windows 终端运行时
+
+`conpty/{x64,x86,arm64}` 各含同一发行包中的 `conpty.dll` 和 `OpenConsole.exe`。来源为 [Microsoft.Windows.Console.ConPTY 1.24.260512001](https://www.nuget.org/packages/Microsoft.Windows.Console.ConPTY/1.24.260512001)（[MIT 许可](https://github.com/microsoft/terminal/blob/v1.24.11321.0/LICENSE)），与主分支 `f7dcaa76` 的 `src-tauri/resources/conpty` 一致。Windows 构建只嵌入目标架构的两个文件，许可由 [THIRD-PARTY.txt](THIRD-PARTY.txt) 随包分发。
+
+升级时从 [Windows Terminal 发布页](https://github.com/microsoft/terminal/releases/tag/v1.24.11321.0) 核对官方 nupkg（此版 SHA-256 为 `3c66a99d38b5c2ac4c7552b7632cbbef23a1911aca5e20370109eb555a15d077`），成对替换，检查微软签名，同步修改 [运行时目录版本](../src/platform/windows/conpty.rs) 和许可说明。运行 `cargo test --locked conpty` 并复测 Codex 回滚。
+
+## 图标
+
 资源基线为本仓库 `master` 的 `ef10c4a7`。保留原版 `NOTICE` 对 CLI-Manager 的归属说明：Copyright © 2026 dark-hxx，公开源码按 AGPL-3.0-or-later 提供，另有商业许可。第三方图标的[许可与来源](THIRD-PARTY.txt)随 Windows 许可清单分发。
 
 - `app.ico`、`app-32.png`、`app-128.png` 分别原样取自 `src-tauri/icons/icon.ico`、`src/assets/app-icon-32.png`、`src-tauri/icons/128x128.png`。Windows EXE 和 NSIS 用 ICO；标题栏与关于页分别用两种 PNG。

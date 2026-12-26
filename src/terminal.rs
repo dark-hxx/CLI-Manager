@@ -453,6 +453,8 @@ impl Session {
             ..Default::default()
         };
         let size = Size::INITIAL;
+        #[cfg(windows)]
+        crate::platform::conpty::prepare();
         let result = tty::new(&options, size.window(), 0);
         for value in options.env.values_mut() {
             zeroize::Zeroize::zeroize(value);

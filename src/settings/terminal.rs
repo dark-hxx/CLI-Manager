@@ -37,6 +37,7 @@ pub(crate) struct TerminalStyle {
     #[serde(skip_serializing_if = "crate::terminal_view::Backdrop::empty")]
     pub(crate) backdrop: crate::terminal_view::Backdrop,
     pub(crate) scrollback: usize,
+    pub(crate) bundled_conpty: bool,
     // 旧版按三个固定位置读写折叠状态，分屏区单独保存以兼容旧工作区。
     pub(super) expanded: [bool; 3],
     splits_expanded: bool,
@@ -54,6 +55,7 @@ impl Default for TerminalStyle {
             tab_hover: true,
             backdrop: Default::default(),
             scrollback: 6000,
+            bundled_conpty: true,
             expanded: [true, false, true],
             splits_expanded: false,
         }
@@ -76,6 +78,19 @@ impl TerminalStyle {
                 .flatten()
                 .all(|v| v <= 0xffffff)
     }
+}
+
+#[test]
+fn bundled_conpty_defaults_on_and_respects_saved_choice() {
+    let mut style: TerminalStyle = serde_json::from_str("{}").unwrap();
+    assert!(style.bundled_conpty);
+    style.bundled_conpty = false;
+    let saved = serde_json::to_vec(&style).unwrap();
+    assert!(
+        !serde_json::from_slice::<TerminalStyle>(&saved)
+            .unwrap()
+            .bundled_conpty
+    );
 }
 
 #[test]
@@ -255,9 +270,46 @@ impl Workspace {
             )
     }
 
+    #[cfg(windows)]
+    fn conpty_control(&self, p: Theme, cx: &Context<Self>) -> Div {
+        use crate::platform::conpty::{self, Status};
+
+        let enabled = self.prefs.appearance.terminal.bundled_conpty;
+        let description = match conpty::status(enabled) {
+            Status::Restart => self.t(
+                "已更改。退出并重新打开应用后生效。",
+                "Restart the app to apply this change.",
+            ),
+            Status::Fallback => self.t(
+                "随附的 ConPTY 未能加载，本次使用默认终端运行时。",
+                "Bundled ConPTY could not load. Using the default runtime for this session.",
+            ),
+            Status::Ready => self.t(
+                "使用新版 ConPTY 和 OpenConsole 改善 Codex 回滚和重绘。重启后生效。",
+                "Use bundled ConPTY and OpenConsole to improve Codex scrollback and redraws. Restart to apply.",
+            ),
+        };
+        self.term_row(
+            self.t("Windows 终端兼容修复", "Windows terminal compatibility"),
+            description,
+            p,
+        )
+        .child(self.preference_switch(
+            "bundled-conpty",
+            enabled,
+            p,
+            move |ui, _| ui.prefs.appearance.terminal.bundled_conpty = !enabled,
+            cx,
+        ))
+    }
+
     fn behavior(&self, p: Theme, cx: &Context<Self>) -> Div {
         let hover = self.prefs.appearance.terminal.tab_hover;
         let confirm = self.prefs.appearance.terminal.confirm_tab_close;
+        #[cfg(windows)]
+        let compatibility = Some(self.conpty_control(p, cx));
+        #[cfg(not(windows))]
+        let compatibility = None::<Div>;
         col()
             .child(
                 self.term_row(
@@ -271,6 +323,7 @@ impl Workspace {
                 .child(self.font_size_control(true, p, cx)),
             )
             .child(self.scrollback_control(p, cx))
+            .children(compatibility)
             .child(
                 self.term_row(
                     self.t("终端字体族", "Terminal font family"),
