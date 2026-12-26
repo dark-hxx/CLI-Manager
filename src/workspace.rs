@@ -52,7 +52,6 @@ pub enum Confirm {
     RemoveFolder(u64),
     StopFolder(u64, Vec<u64>),
     Clear,
-    Paste(u64, String),
     NativeHooks(Box<crate::settings::native::Review>),
     AgentHooks(Box<crate::subagents::setup::Plan>),
     ProviderDefault(Tool, Option<u64>),
@@ -1458,9 +1457,6 @@ impl Workspace {
                     .retain(|l| self.history_filter.is_some_and(|id| id != l.project));
                 self.save();
             }
-            Some(Confirm::Paste(id, text)) if self.active() == Some(id) => {
-                self.paste_to(id, &text, cx)
-            }
             _ => {}
         }
     }
@@ -1538,8 +1534,6 @@ impl Workspace {
         };
         if text.len() > 1024 * 1024 {
             self.show(self.t("粘贴上限为 1 MiB", "Paste limit: 1 MiB"), cx);
-        } else if text.contains(['\n', '\r']) {
-            self.ask(Confirm::Paste(id, text), cx);
         } else {
             self.paste_to(id, &text, cx);
         }
