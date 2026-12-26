@@ -2,6 +2,12 @@
 
 本目录和 [SDK](../plugin-sdk/README.md) 同属 `GAMPA228/FarDock`。不需要后台服务。市场的下载地址是这个仓库的独立 GitHub Releases；未部署之前，在线入口不能代替本地目录。上游仓库不执行本工作流。
 
+## 当前发布方式（2026-12-26 确认）
+
+个人仓库首发仅包含 Tap Code 0.8.0 / Windows x64。市场使用**本机签名**，不往 GitHub 上传签名私钥。Windows 当前用户 DPAPI 保护的专用密钥在仓库外 `%LOCALAPPDATA%\FarDock\plugin-signing\GAMPA228-FarDock-v1.dpapi`，同目录 `market.pub` 与仓库变量 `CLI_MANAGER_PLUGIN_PUBLIC_KEY` 一致。DPAPI 文件不能当作可跨机器或跨账户恢复的备份。不得在缺失密钥时自动替换信任根。
+
+操作时核对远端 `clim-gpui` 的发布源码、平台清单与本地输入一致。个人仓库 Actions 仅做构建和审核，关闭 publish 和 bootstrap。独立核验本地未签名包及程序摘要后，在受信任环境中使用 DPAPI 当前用户解密、核对公钥并调用 `store.sign`，私钥不写入明文文件、日志或命令行。按对应审核运行的编号、尝试次数与递增序号命名。使用桌面加载器验证签名产物后，通过 `publish.publish` 上传并回读。首发后必须使用非 bootstrap 模式，对比上一个签名索引；下方 Environment 方案仅供将来另行批准切换，不是当前部署。
+
 ## 提交与本地验证
 
 1. 只有 [catalog.json](catalog.json) 明确列出的插件进入市场。默认源码放在 `plugin-store/plugins/<id>/`，已有示例可用 `example` 指向 `examples/plugins/` 下的单层目录，复用同一份源码。清单 ID 必须匹配。原生包可指定非空 `targets` 子集，省略代表三个桌面目标；非原生包只允许 `universal`。每次发布是完整快照，修改插件必须升级 SemVer 版本，不带构建元数据。
@@ -22,7 +28,7 @@ cargo test --locked verify_publisher_output_with_desktop_loader -- --ignored
 
 当前仅列出 Windows x64 的 [Tap Code](../examples/plugins/tap-code/README.md)。它依赖 Windows DPAPI，不能把未适配的 Mac 构建作为可用插件发布。[专注标记](plugins/fardock.focus/plugin.json) 只作示例。新增目标后需分别在对应平台构建并把声明的完整产物汇入同一输入目录。演练使用一次性密钥，输出 `demo.pub`、`index.json` 和签名包，仅用于隔离验收，不能作为正式市场信任根。
 
-## 正式发布的前置条件（维护者手动配置）
+## 可选的 GitHub 托管签名方案（未启用）
 
 - 公开仓库的默认分支需已有[工作流定义](../.github/workflows/plugin-store.yml)，否则 GitHub 不提供 Run workflow 按钮。实际发布必须在已保护的 `clim-gpui` 分支进行。对分支启用必需 PR 和审核；SDK、发布脚本、工作流、撤销清单的改动由受信维护者专门复核。仅使用 GitHub 托管的隔离执行器，不复用来自 PR 的构建缓存。
 - 创建 GitHub Environment **plugin-release**，只允许此分支部署，指定必需审核者并禁止自行审批。**配置审核保护后**，把离线保管的 Ed25519 私钥（32 字节 seed，标准 Base64）放进该环境的 Secret `PLUGIN_STORE_PRIVATE_KEY`；不要放在仓库级 Secret。把对应的公钥（原始 32 字节，标准 Base64）设为仓库变量 `CLI_MANAGER_PLUGIN_PUBLIC_KEY`。宿主必须用相同公钥编译，不能运行时替换。签名密钥不进入构建和发布 job。

@@ -1,3 +1,8 @@
+# Windows · 2026-12-26 · Tap Code 0.8.0 首发
+
+- 修复原生 SDK 脚手架漏复制 component.rs，SDK 测试 10 项、Windows 生成工程打包与启动通过。个人仓库发布源码 b3c45f9，[构建与审核](https://github.com/GAMPA228/FarDock/actions/runs/51950643819)通过；签名和发布由本机完成。仅发布 Windows x64。签名索引序号 4001，专用预发布 `plugins-51950643819-1` 和 `plugin-store-v1` 的上传回读一致。桌面加载器在隔离目录通过签名验证、安装、启用、卸载。包 SHA-256 `cb84015c0d8bcd14de0526d2d01e0e40e089a14e929716a43ceb3dd5cd9541bb`。
+- 本机 1.5.7 市场公钥版输出至 `target/tap-market-080`，安装器和便携包通过打包脚本校验，确认 EXE 内含正确公钥。未替用户安装，未在真实工作区试切换签名来源。升级与数据保留见[说明](docs/本地插件.md)。
+
 # Windows · Tap Code 市场首发准备
 
 - 仅登记 `fardock.tap-code` 0.8.0 / windows-x64；使用 [发布清单](plugin-store/catalog.json) 复用同一份插件源码。Windows 本地 Python 的 cryptography 在用户包目录，隔离模式 `-I` 不可见，按本地说明用 `-P -B` 执行 10 项发布脚本测试通过。重新构建、一次性密钥签名、桌面加载签名索引并隔离安装、启用和卸载通过。演练不代表已正式签名或发布。
