@@ -116,6 +116,8 @@ pub struct Appearance {
     mono: usize,
     pub(super) palette: usize,
     pub dense: bool,
+    // Older versions saved counts=true automatically, before there was a switch.
+    #[serde(rename = "show_tree_counts")]
     pub counts: bool,
     pub(crate) low_memory: bool,
     pub info_enabled: bool,
@@ -161,7 +163,7 @@ impl Default for Appearance {
             mono: 0,
             palette: 0,
             dense: false,
-            counts: true,
+            counts: false,
             low_memory: false,
             info_enabled: true,
             status_enabled: false,
@@ -357,6 +359,20 @@ impl Workspace {
             cx,
         ))
     }
+}
+
+#[test]
+fn tree_counts_require_opt_in_and_persist() -> anyhow::Result<()> {
+    assert!(!Appearance::default().counts);
+    let mut appearance: Appearance = serde_json::from_str(r#"{"counts":true,"dense":true}"#)?;
+    assert!(!appearance.counts);
+    assert!(appearance.dense);
+    for enabled in [true, false] {
+        appearance.counts = enabled;
+        appearance = serde_json::from_value(serde_json::to_value(&appearance)?)?;
+        assert_eq!(appearance.counts, enabled);
+    }
+    Ok(())
 }
 
 #[test]
