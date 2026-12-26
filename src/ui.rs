@@ -1051,7 +1051,7 @@ impl Render for Workspace {
                 self.git.log_open() && self.page == Page::Desk && !layout.panel_hidden,
                 |el| {
                     el.child(self.log_view(
-                        p,
+                        self.terminal_theme(),
                         side,
                         viewport,
                         f32::from(window.viewport_size().height),
