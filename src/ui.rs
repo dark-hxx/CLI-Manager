@@ -535,15 +535,6 @@ impl Workspace {
                 self.t("不会关闭现有会话。", "Your active sessions will stay open.").to_owned(),
                 self.t("清空", "Clear"),
             ),
-            Confirm::Paste(id, content) => (
-                self.t("粘贴多行内容？", "Paste multiple lines?"),
-                format!("#{id} · {} · {} {}",
-                    self.t("换行可能会执行命令", "Newlines may execute commands"),
-                    content.chars().count(),
-                    self.t("字符", "characters")
-                ),
-                self.t("粘贴", "Paste"),
-            ),
         };
         let updating_hooks = matches!(action,Confirm::NativeHooks(plan) if !plan.removing());
         let destructive = !updating_hooks
@@ -551,7 +542,6 @@ impl Workspace {
                 action,
                 Confirm::Reopen
                     | Confirm::LegacyImport(_)
-                    | Confirm::Paste(..)
                     | Confirm::ProviderDefault(..)
                     | Confirm::AgentHooks(_)
             );
@@ -560,7 +550,6 @@ impl Workspace {
         let glyph = match action {
             Confirm::Reopen => TERMINAL,
             Confirm::LegacyImport(_) => FOLDER,
-            Confirm::Paste(..) => PASTE,
             Confirm::Quit | Confirm::StopFolder(..) => STOP,
             Confirm::ProviderDefault(..) | Confirm::AgentHooks(_) => GEAR,
             Confirm::NativeHooks(_) if updating_hooks => GEAR,
