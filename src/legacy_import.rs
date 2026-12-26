@@ -1831,13 +1831,13 @@ mod tests {
             full_schema()
         );
         let plan = load_plan(&create_fixture(temp.path(), &sql)).unwrap();
-        let (mut merged, first) = plan.apply(&Settings::default()).unwrap();
+        let (mut merged, first) = plan.apply(&Settings::default(), true).unwrap();
         assert_eq!((first.projects_added, first.paths_restored), (3, 0));
 
         // 模拟早期导入结果：PATH 已丢失，其中一项又被用户改过。
         merged.projects[0].env = r#"{"DEMO":"edited"}"#.into();
         merged.projects[1].env = r#"{"Path":"mine"}"#.into();
-        let (fixed, second) = plan.apply(&merged).unwrap();
+        let (fixed, second) = plan.apply(&merged, true).unwrap();
         assert_eq!((second.projects_added, second.projects_existing), (0, 3));
         assert_eq!(second.paths_restored, 1);
         let env: serde_json::Value = serde_json::from_str(&fixed.projects[0].env).unwrap();
@@ -1847,11 +1847,11 @@ mod tests {
         );
         assert_eq!(fixed.projects[1].env, r#"{"Path":"mine"}"#);
         assert_eq!(fixed.projects[2].env, merged.projects[2].env);
-        assert_eq!(plan.apply(&fixed).unwrap().1.paths_restored, 0);
+        assert_eq!(plan.apply(&fixed, true).unwrap().1.paths_restored, 0);
 
         // 改过名的同目录项目不猜测对应关系。
         merged.projects[0].name = "renamed".into();
-        assert_eq!(plan.apply(&merged).unwrap().1.paths_restored, 0);
+        assert_eq!(plan.apply(&merged, true).unwrap().1.paths_restored, 0);
     }
 
     #[test]

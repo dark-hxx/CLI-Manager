@@ -401,7 +401,6 @@ fn import_layout(settings: &mut Settings, data: &Value) {
         (&mut widths.files, "files", 220),
         (&mut widths.resources, "systemResources", 300),
         (&mut widths.providers, "providers", 320),
-        (&mut widths.timeline, "replay", 300),
     ] {
         if let Some(n) = number(&data["terminalPanelWidths"][key], min, 500) {
             *field = n;

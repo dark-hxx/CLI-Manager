@@ -19,7 +19,7 @@ fn update_order(items: &mut [(usize, bool)], keys: &[&str], visible: &Value, ord
                 rank[id] = rank[id].min(index);
             }
         }
-        items.sort_by_key(|(id, _)| rank[*id]);
+        items.sort_by_key(|(id, _)| rank.get(*id).copied().unwrap_or(usize::MAX));
     }
 }
 
