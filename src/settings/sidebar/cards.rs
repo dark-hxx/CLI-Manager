@@ -250,25 +250,6 @@ impl Workspace {
             SideView::Resources => self.t("系统资源监控", "System resources"),
         }
     }
-    pub(crate) fn cpu_cat(&self, p: Theme) -> gpui::Stateful<Div> {
-        let cpu = self.preferences.stats.cpu;
-        let color = match cpu {
-            Some(85..) => p.red,
-            Some(55..) => p.accent,
-            _ => p.sub,
-        };
-        col()
-            .id("cpu-cat")
-            .items_center()
-            .flex_none()
-            .tooltip(p.tip(self.t("本机 CPU 使用率", "Local CPU usage")))
-            .child(icon("CliCat", 26., color).h(px(19.)))
-            .child(text(
-                cpu.map_or_else(|| "—".into(), |n| format!("{n}%")),
-                10.,
-                color,
-            ))
-    }
     pub(super) fn skinned(&self, mut p: Theme) -> Theme {
         if self.prefs.appearance.sidebar.skin == 1 {
             p.panel = 0x121212;

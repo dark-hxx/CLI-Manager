@@ -2,6 +2,7 @@
 mod cards;
 mod charts;
 mod composition;
+mod cpu_cat;
 mod live;
 mod metrics;
 #[cfg(windows)]

@@ -778,7 +778,11 @@ impl Workspace {
                         }),
                 )
                 .child(div().flex_1())
-                .when(sidebar.cpu_cat, |e| e.child(self.cpu_cat(p)))
+                .when(sidebar.cpu_cat, |e| {
+                    e.child(self.cpu_cat(p).on_click(cx.listener(|ui, _, _, cx| {
+                        ui.show_side_view(SideView::Resources, cx);
+                    })))
+                })
                 .when(hidden, |el| {
                     el.child(
                         p.icon_button("rail-settings", GEAR)
