@@ -1,3 +1,10 @@
+# Windows · 2026-12-27 · 1.5.8 与 Tap Code 0.9.0 市场发布
+
+- [审核源码 0885a7a](https://github.com/GAMPA228/FarDock/commit/0885a7a) 仅含市场、SDK、插件及工作流说明；主程序在本地发行。前期一次工作流换行错误已恢复；误触发的云端发布在 pending 阶段取消，执行任务数为 0。[最终个人仓库审核](https://github.com/GAMPA228/FarDock/actions/runs/52000618763) 四平台构建和 review 成功，云端签名和发布均跳过。仅有 Windows x64 插件上架。
+- 本机核对源码、包内程序与发行程序摘要、公钥后签署 [9001 快照](https://github.com/GAMPA228/FarDock/releases/tag/plugins-52000618763-1)。独立 [plugin-store-v2](https://github.com/GAMPA228/FarDock/releases/tag/plugin-store-v2) 索引及 0.9.0 签名包逐字节回读一致，包 SHA-256 b49fb460db7290493fef969692ae62acfdf1656fcc608358be780a2117cf5bd2。旧目录 4001 未变。缓存首次沿用旧序号及撤销记录，写入独立文件。新目录问题须发布更高序号的修复，不覆盖旧目录。
+- fmt、check、工作区测试 762 通过、18 忽略，Clippy 7 条已有警告，SDK Python 11、市场离线 11、Tap Code 36 通过。首次模拟发布未提供旧索引，已补签名旧目录夹具；原面板测试未配置公钥，改为使用构建时公钥。另测签名包冷启动、真实签名 0.8.0 → 0.9.0 保留数据升级和线上回读包加载、安装、启用、卸载通过。
+- Windows 安装与便携包通过打包器校验，SHA-256 分别为 37cc150ab975fade7567e17b56a4e893ba7a9e7eda32e4cf43f4bffc46638c3c、b697b9ad5c598e95ec7451e5ccac938d5928e18bd1dba3ea2fd3e0f130202c4d。未修改用户安装、内核或配对，未做实窗和手机验收。回退主程序前先在新版中回退插件或恢复旧插件目录备份。
+
 # Windows · 2026-12-27 · 声明式命令与插件入口（TEMP）
 
 - 工作区 fmt、check、全量测试（762 通过、18 忽略）、全目标 Clippy（原有 7 条警告）完成。有一轮并发运行时 4 个终端用例未及时取得预期输出，全量复测及终端单线程复测（15 项）通过。未修改终端代码。

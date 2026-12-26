@@ -141,7 +141,12 @@ fn sdk_terminal_fixture_roundtrip() -> Result<()> {
 fn tap_dashboard_package_roundtrip() -> Result<()> {
     use super::{host::Invocation, services::Effect};
     let root = tempfile::tempdir()?;
-    let mut host = Host::load(Store::new(root.path(), None))?;
+    // Use the same compiled trust root as the desktop when testing market upgrades.
+    let trusted = super::STORE_KEY
+        .filter(|key| !key.trim().is_empty())
+        .map(super::trust::parse_key)
+        .transpose()?;
+    let mut host = Host::load(Store::new(root.path(), trusted))?;
     host.present(super::presentation::Presentation {
         lang: English,
         theme: crate::style::Theme::new(false),

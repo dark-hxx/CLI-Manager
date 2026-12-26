@@ -61,7 +61,7 @@ fn github_snapshot_download_offline_repair_and_withdrawal() -> Result<()> {
     let raw = signed(&key, idx.clone());
     let catalog = h.sync_market(
         &|url, limit, _| {
-            assert_eq!(url, format!("{BASE}/plugin-store-v1/index.json"));
+            assert_eq!(url, format!("{BASE}/plugin-store-v2/index.json"));
             assert_eq!(limit, INDEX_LIMIT);
             Ok(raw.clone())
         },
@@ -193,7 +193,14 @@ fn missing_key_skips_network_and_only_verified_sync_repairs_damaged_cache() -> R
     let mut h = open()?;
     let cat = h.sync_market(&good, &|| true)?;
     let manifest = &cat.entries[0].manifest;
-    let index = cat.directory.join("index.json");
+    let index = cat.directory.join("index-v2.json");
+    let legacy = cat.directory.join("index.json");
+    fs::rename(&index, &legacy)?;
+    let mut upgraded = open()?;
+    assert_eq!(upgraded.policy.serial, h.policy.serial);
+    upgraded.sync_market(&good, &|| true)?;
+    assert_eq!(fs::read(&legacy)?, bytes);
+    assert_eq!(fs::read(&index)?, bytes);
     fs::write(&index, b"damaged")?;
     let mut h = open()?;
     assert!(h.policy.allow(manifest).is_err());

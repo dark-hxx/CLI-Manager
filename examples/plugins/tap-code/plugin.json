@@ -1,7 +1,7 @@
 {
   "id":"fardock.tap-code",
   "name":"Tap Code · 手机接入",
-  "version":"0.9.0-dev.1",
+  "version":"0.9.0",
   "apiVersion":1,
   "type":"native",
   "permissions":[],
@@ -10,6 +10,8 @@
   "description":"管理 Tap Code 内核、登记项目目录、配对手机和管理设备访问。",
   "meta":{
     "author":"FarDock",
+    "minHost":"1.5.8",
+    "changelog":"卡片、状态栏和命令面板可独立打开控制面板，按需加载并复用进程，不改变 Core 和配对数据。",
     "category":"development",
     "icon":"terminal",
     "locales":{"en-US":{

@@ -156,7 +156,14 @@ fn decode(raw: &[u8], key: &[u8; 32]) -> Result<(Policy, Vec<Entry>)> {
 
 impl Store {
     fn snapshot(&self) -> Result<Option<(Policy, Vec<Entry>)>> {
-        let path = self.root.join("cache/index.json");
+        // Carry forward the last known revocations and serial on upgrade.
+        // Never overwrite v1: old clients cannot parse commands.v2 manifests.
+        let current = self.root.join("cache/index-v2.json");
+        let path = if current.try_exists()? {
+            current
+        } else {
+            self.root.join("cache/index.json")
+        };
         if !path.try_exists()? {
             return Ok(None);
         }
@@ -266,7 +273,7 @@ impl Host {
     ) -> Result<Catalog> {
         let key = self.store.trusted.as_ref().context(NO_KEY)?;
         ensure!(current(), CANCELLED);
-        let url = format!("{BASE}/plugin-store-v1/index.json");
+        let url = format!("{BASE}/plugin-store-v2/index.json");
         let raw = get(&url, INDEX_LIMIT, current);
         ensure!(current(), CANCELLED);
         let (policy, entries) = match &raw {
@@ -280,7 +287,7 @@ impl Host {
         let mut catalog = self.store.online_catalog(&policy, entries)?;
         ensure!(current(), CANCELLED);
         if let Ok(bytes) = raw {
-            cache::save(&catalog.directory.join("index.json"), &bytes)?;
+            cache::save(&catalog.directory.join("index-v2.json"), &bytes)?;
         } else {
             catalog.offline = true;
             catalog.warnings.insert(

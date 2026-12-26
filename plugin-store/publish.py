@@ -12,7 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from store import INDEX_BOUND, PACKAGE_BOUND, digest, loads, regular, require, revocations, sources
 
 REPO = "GAMPA228/FarDock"
-STABLE = "plugin-store-v1"
+STABLE = "plugin-store-v2"
+LEGACY = "plugin-store-v1"
 
 
 def gh(*args):
@@ -56,7 +57,7 @@ def publish(directory, sha, tag, serial, bootstrap, public):
     new = verify(raw, public)
     # Older clients deserialize every manifest before checking capabilities.
     # Even a single commands.v2 package would invalidate their entire catalog.
-    require(not any("commands.v2" in entry["manifest"].get("requires", [])
+    require(STABLE == "plugin-store-v2" or not any("commands.v2" in entry["manifest"].get("requires", [])
                     for entry in new["entries"]),
             "commands.v2 requires a separate catalog; refusing to break plugin-store-v1")
     expected = sources()
@@ -71,7 +72,10 @@ def publish(directory, sha, tag, serial, bootstrap, public):
     require(gh("api", f"repos/{REPO}/git/ref/heads/clim-gpui", "--jq", ".object.sha").decode().strip() == sha,
             "branch advanced during approval: run again from the new tip")
     previous = None
-    if not bootstrap:
+    if bootstrap:
+        require(STABLE != LEGACY, "cannot bootstrap over the legacy catalog")
+        compare(verify(download(LEGACY, "index.json"), public), new)
+    else:
         previous = download(STABLE, "index.json")
         compare(verify(previous, public), new)
     # Never replace old snapshot assets. Only advance the current index after all downloads match.
