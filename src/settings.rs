@@ -1,9 +1,11 @@
+mod about;
 mod app_memory;
 mod appearance;
 mod controls;
 mod general;
 mod info_settings;
 mod integration;
+mod legacy;
 mod local_plugins;
 pub(crate) mod native;
 mod palettes;
@@ -40,7 +42,7 @@ impl Theme {
         let light = self.light_surface();
         if light {
             self.nav = mix(self.nav, self.rail, 55);
-            self.bg = mix(self.bg, self.panel, 52);
+            self.bg = mix(self.bg, self.panel, 90);
             self.rail = mix(self.bg, self.text, 4);
         } else {
             self.nav = mix(self.bg, self.text, 2);
@@ -70,6 +72,21 @@ impl Theme {
         )
     }
 
+    pub(super) fn settings_card_shadow(self) -> Vec<gpui::BoxShadow> {
+        let (blur, alpha) = if self.light_surface() {
+            (2., 0x0a)
+        } else {
+            (3., 0x38)
+        };
+        vec![gpui::BoxShadow {
+            color: gpui::rgba(alpha).into(),
+            offset: gpui::point(px(0.), px(1.)),
+            blur_radius: px(blur),
+            spread_radius: px(0.),
+            inset: false,
+        }]
+    }
+
     fn settings_card(self) -> Div {
         col()
             .flex_none()
@@ -78,7 +95,7 @@ impl Theme {
             .bg(rgb(self.panel))
             .border_1()
             .border_color(rgb(self.settings_border()))
-            .shadow_sm()
+            .shadow(self.settings_card_shadow())
     }
 }
 
@@ -536,40 +553,7 @@ impl Workspace {
                         cx,
                     )),
             ),
-            Section::About => (
-                self.t(
-                    "查看版本与应用信息。",
-                    "Version and application information.",
-                ),
-                body.gap(px(14.))
-                    .pt(px(16.))
-                    .child(
-                        row().gap(px(12.)).child(logo(38.)).child(
-                            text(
-                                concat!("CLI-Manager   ", env!("CARGO_PKG_VERSION")),
-                                20.,
-                                p.text,
-                            )
-                            .font_weight(FontWeight::SEMIBOLD),
-                        ),
-                    )
-                    .child(text(
-                        self.t(
-                            "原生多项目终端工作台 · Rust + GPUI",
-                            "Native multi-project terminal workspace · Rust + GPUI",
-                        ),
-                        14.,
-                        p.sub,
-                    ))
-                    .child(text(
-                        self.t(
-                            "使用本机安装的 Shell 和 AI CLI，不保存终端正文。",
-                            "Uses local tools. Terminal output is not saved.",
-                        ),
-                        13.,
-                        p.muted,
-                    )),
-            ),
+            Section::About => return self.about_settings(p, area, cx),
             Section::Pricing => return self.pricing_page(p, area.into(), cx),
             Section::Proxy => {
                 return self.proxy_page(p, f32::from(area - self.settings_gutter() * 2.), cx);

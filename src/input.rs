@@ -265,7 +265,7 @@ impl Workspace {
                 .shortcut_action(key, self.active().is_some())
                 .is_none()
         {
-            if !event.is_held && self.allow_window_close(cx) {
+            if !event.is_held && self.allow_window_close(window, false, cx) {
                 window.remove_window();
             }
             cx.stop_propagation();

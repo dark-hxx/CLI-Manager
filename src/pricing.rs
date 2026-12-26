@@ -153,6 +153,33 @@ enum Filter {
 }
 
 impl Pricing {
+    pub(crate) fn merge_legacy_price(&mut self, model: &str, prices: &[String]) -> Option<bool> {
+        if !model_name(model) {
+            return None;
+        }
+        if let Some(existing) = self.0.get(model) {
+            if !existing.builtin {
+                return Some(false);
+            }
+        } else if self.0.len() >= MAX_MODELS {
+            return None;
+        }
+        let mut rates = Rates::default();
+        for (value, target) in prices.iter().zip(&mut rates.usd_e8) {
+            // SQLite REAL 可能返回科学计数法，按每百万 token 的 8 位小数保存。
+            let number = value.parse::<f64>().ok()?;
+            if !number.is_finite() || number < 0.0 {
+                return None;
+            }
+            *target = parse_rate(&format!("{number:.8}"))?;
+            if number > 0.0 && *target == 0 {
+                return None;
+            }
+        }
+        self.0.insert(model.to_owned(), rates);
+        Some(true)
+    }
+
     pub(crate) fn model_names(&self) -> impl Iterator<Item = &str> {
         self.0.keys().map(String::as_str)
     }

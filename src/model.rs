@@ -343,6 +343,9 @@ pub struct Settings {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     disabled_shells: Vec<Tool>,
     pub projects: Vec<Project>,
+    // 同一路径可以对应多个独立项目。手动导入时按来源 ID 恢复对应关系。
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(crate) legacy_project_ids: std::collections::BTreeMap<u64, String>,
     pub folders: Vec<Folder>,
     pub order: Vec<u64>,
     pub last: Option<u64>,
@@ -388,6 +391,7 @@ impl Default for Settings {
             custom_shells: vec![],
             disabled_shells: vec![],
             projects: vec![],
+            legacy_project_ids: Default::default(),
             folders: vec![],
             order: vec![],
             sequence: 0,
@@ -814,6 +818,7 @@ impl Settings {
             return;
         }
         self.projects.retain(|p| p.id != id);
+        self.legacy_project_ids.remove(&id);
         self.order.retain(|&item| item != id);
         self.history.retain(|entry| entry.project != id);
         self.templates.retain(|t| t.project != Some(id));

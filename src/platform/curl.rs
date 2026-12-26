@@ -87,6 +87,27 @@ pub(crate) fn plugin_request(
     )
 }
 
+pub(crate) fn json_request(
+    url: &Url,
+    accept: &str,
+    limit: usize,
+    current: &dyn Fn() -> bool,
+    proxy: (&str, &str),
+) -> Result<Zeroizing<Vec<u8>>> {
+    send(
+        url,
+        Zeroizing::new(format!("Accept: {accept}\r\n")),
+        limit,
+        true,
+        None,
+        current,
+        Route {
+            location: None,
+            proxy: Some(proxy),
+        },
+    )
+}
+
 #[cfg(windows)]
 fn system_curl() -> Result<std::process::Command> {
     use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;

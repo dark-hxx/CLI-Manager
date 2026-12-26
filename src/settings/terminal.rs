@@ -66,6 +66,48 @@ impl TerminalStyle {
     pub(super) fn use_initial_preset(&mut self) {
         self.preset = Some("Windows Terminal Campbell".into());
     }
+
+    pub(crate) fn import_theme(&mut self, mode: Option<&str>, name: Option<&str>) -> bool {
+        if matches!(mode, Some("system" | "follow-app")) || name == Some("auto") {
+            self.follow = true;
+            return true;
+        }
+        let Some(name) = name else {
+            return mode.is_none();
+        };
+        let normalize = |s: &str| {
+            s.to_lowercase()
+                .replace('é', "e")
+                .replace([' ', '-', '_'], "")
+        };
+        let id = normalize(name);
+        let Some(theme) = PRESETS.iter().find(|theme| normalize(theme.name) == id) else {
+            return false;
+        };
+        self.follow = false;
+        self.preset = Some(theme.name.into());
+        true
+    }
+
+    pub(crate) fn import_sections(&mut self, sections: &serde_json::Value) {
+        for (field, key) in self
+            .expanded
+            .iter_mut()
+            .zip(["behavior", "shells", "themes"])
+        {
+            if let Some(value) = sections[key].as_bool() {
+                *field = value;
+            }
+        }
+        if let Some(value) = sections["paneMarker"].as_bool() {
+            self.splits_expanded = value;
+        }
+    }
+
+    pub(crate) fn import_foreground(&mut self, color: Option<u32>) {
+        self.foreground = color;
+    }
+
     pub(super) fn valid(&self) -> bool {
         (1000..=50000).contains(&self.scrollback)
             && self.backdrop.valid()

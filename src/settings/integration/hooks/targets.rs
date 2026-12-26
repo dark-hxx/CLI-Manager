@@ -145,6 +145,65 @@ impl Job {
 }
 
 impl Targets {
+    pub(crate) fn import_legacy(&mut self, data: &serde_json::Value) -> usize {
+        if let Some(value) = data["thirdPartyHookNotificationsEnabled"].as_bool() {
+            self.enabled = value;
+        }
+        let mut skipped = 0;
+        for item in data["thirdPartyHookTargets"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let Some(id) = item["id"].as_str() else {
+                skipped += 1;
+                continue;
+            };
+            if self.items.iter().any(|existing| existing.id == id) {
+                continue;
+            }
+            let Some(provider) = serde_json::from_value(item["provider"].clone()).ok() else {
+                skipped += 1;
+                continue;
+            };
+            let mut config = Config::default();
+            if let Some(values) = item["config"].as_object() {
+                for (key, value) in values {
+                    config.set(
+                        key,
+                        &value
+                            .as_str()
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| value.to_string()),
+                    );
+                }
+            }
+            let mut target = Target {
+                id: id.into(),
+                provider,
+                name: item["name"].as_str().unwrap_or_default().trim().into(),
+                events: std::array::from_fn(|i| {
+                    item["events"][EVENTS[i].0].as_bool().unwrap_or(i >= 2)
+                }),
+                enabled: item["enabled"].as_bool().unwrap_or(false),
+                sealed: String::new(),
+            };
+            if self.items.len() >= LIMIT
+                || !delivery::valid(&config, provider)
+                || target.seal(&config).is_none()
+            {
+                skipped += 1;
+                continue;
+            }
+            self.items.push(target);
+            if !self.valid() {
+                self.items.pop();
+                skipped += 1;
+            }
+        }
+        skipped
+    }
+
     pub(crate) fn valid(&self) -> bool {
         self.items.len() <= LIMIT
             && self.items.iter().enumerate().all(|(i, t)| {

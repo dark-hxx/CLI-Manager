@@ -440,6 +440,81 @@ impl ShortcutOptions {
 }
 
 impl Appearance {
+    pub(crate) fn import_shortcuts(
+        &mut self,
+        map: &serde_json::Value,
+        newline: &serde_json::Value,
+    ) -> usize {
+        self.key_options.newline = match newline.as_str() {
+            Some("Shift+Enter") => Newline::Shift,
+            Some("Ctrl+Enter") => Newline::Ctrl,
+            Some("Alt+Enter") => Newline::Alt,
+            _ => self.key_options.newline,
+        };
+        let mut skipped = 0;
+        let mut updates = Vec::new();
+        for (name, id) in [
+            ("newTerminal", "t"),
+            ("closeTerminal", "w"),
+            ("nextTab", "next"),
+            ("prevTab", "prev"),
+            ("commandPalette", "palette"),
+            ("sessionHistory", "sessions"),
+            ("copyAi", "copy-ai"),
+            ("copyTerminalSelection", "c"),
+            ("scrollToTop", "top"),
+            ("scrollToBottom", "bottom"),
+            ("pageUp", "up"),
+            ("pageDown", "down"),
+            ("toggleSidebar", "b"),
+            ("toggleTerminalFullscreen", "fullscreen"),
+        ] {
+            let Some(value) = map[name].as_str() else {
+                continue;
+            };
+            let mut combo = value
+                .trim()
+                .to_ascii_lowercase()
+                .replace('+', "-")
+                .replace("arrowright", "right")
+                .replace("arrowleft", "left");
+            if letter(&combo) {
+                skipped += 1;
+                continue;
+            }
+            if let Some(key) = combo.strip_prefix("ctrl-shift-").filter(|key| letter(key)) {
+                combo = key.to_owned();
+            }
+            if !supported(&combo)
+                || terminal_reserved(&combo)
+                || id == "copy-ai" && reserved_file_key(&combo)
+            {
+                skipped += 1;
+                continue;
+            }
+            updates.push((id, combo));
+        }
+        // 一次提交全部按键以支持两项互换。冲突项恢复原值，再检查受影响的按键。
+        while !updates.is_empty() {
+            let mut next = self.key_options.clone();
+            for (id, value) in &updates {
+                next.set(id, Some(value.clone()));
+            }
+            let before = updates.len();
+            updates.retain(|(id, _)| next.conflict(&self.shortcuts, id).is_none());
+            skipped += before - updates.len();
+            if before == updates.len() {
+                if next.valid(&self.shortcuts) {
+                    self.key_options = next;
+                } else {
+                    skipped += before;
+                }
+                break;
+            }
+        }
+        skipped
+    }
+
     fn binding<'a>(&'a self, id: &'a str) -> &'a str {
         self.key_options.binding(&self.shortcuts, id)
     }

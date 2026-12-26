@@ -419,13 +419,23 @@ impl Workspace {
         self.finish_startup(cx);
         cx.notify();
     }
-    pub(super) fn quit_with_snapshot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn quit_with_snapshot(
+        &mut self,
+        window: &mut Window,
+        maintenance: bool,
+        cx: &mut Context<Self>,
+    ) {
         let snapshot = (Self::CAN_REOPEN_TABS
             && self.writer.is_some()
             && self.prefs.appearance.general.restore_tabs)
             .then(|| Snapshot::capture(self))
             .filter(|s| !s.tabs.is_empty());
         let Some(snapshot) = snapshot else {
+            #[cfg(windows)]
+            if maintenance {
+                self.maintenance_close_approved
+                    .store(true, Ordering::Release);
+            }
             self.agents.shutdown();
             window.remove_window();
             return;
@@ -439,6 +449,10 @@ impl Workspace {
                 ui.restoring = false;
                 ui.saving_tabs = false;
                 if saved.is_ok() {
+                    #[cfg(windows)]
+                    if maintenance {
+                        ui.maintenance_close_approved.store(true, Ordering::Release);
+                    }
                     ui.agents.shutdown();
                     w.remove_window();
                 } else {

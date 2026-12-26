@@ -16,7 +16,7 @@ mod encoding;
 mod layout;
 mod lexer;
 mod markdown;
-mod markdown_blocks;
+pub(crate) mod markdown_blocks;
 mod overview;
 mod pane;
 mod picture;

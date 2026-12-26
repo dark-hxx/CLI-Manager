@@ -1,7 +1,7 @@
 LangString VerbLabel ${LANG_ENGLISH} "Open in ${APP}"
 LangString VerbLabel ${LANG_SIMPCHINESE} "在 ${APP} 中打开"
-LangString CloseApp ${LANG_ENGLISH} "${APP} is running. Request a normal exit? Confirm any open terminals or unsaved files in the app. Nothing will be forced closed."
-LangString CloseApp ${LANG_SIMPCHINESE} "${APP} 正在运行。是否请求正常退出？如有活动终端或未保存的文件，请在应用内确认。不会强制结束进程。"
+LangString CloseApp ${LANG_ENGLISH} "${APP} is running. Request a normal exit and save the session? Confirm any unsaved files in the app. Nothing will be forced closed."
+LangString CloseApp ${LANG_SIMPCHINESE} "${APP} 正在运行。是否请求正常退出并保存会话？如有未保存的文件，请在应用内确认。不会强制结束进程。"
 LangString IntegrationError ${LANG_ENGLISH} "A shortcut or Explorer entry could not be created. Unrelated entries have been left unchanged."
 LangString IntegrationError ${LANG_SIMPCHINESE} "部分快捷方式或资源管理器菜单无法创建。未覆盖其他程序的同名项。"
 
@@ -32,12 +32,12 @@ Function ${PREFIX}ReadTarget
 FunctionEnd
 
 ; Ask only visible top-level windows belonging to this exact executable.
-; The app decides whether to exit, cancel or save a session. Never kill it.
+; Request a snapshot-preserving maintenance exit first. Never kill the app.
 Function ${PREFIX}RequestClose
   StrCpy $0 0
   loop:
-  ; GPUI also owns IME and input-indicator windows. WM_CLOSE must reach
-  ; the actual GPUI frame so the application's quit confirmation runs.
+  ; GPUI also owns IME and input-indicator windows. Both messages must reach
+  ; the actual GPUI frame: maintenance handshake first, then normal WM_CLOSE.
   System::Call 'user32::FindWindowExW(p 0,p r0,w "Zed::Window",p 0)p.r0'
   StrCmp $0 0 done
   System::Call 'user32::IsWindowVisible(p r0)i.r1'
@@ -52,6 +52,8 @@ Function ${PREFIX}RequestClose
   StrCmp $3 "$BusyExe" 0 loop
   System::Call 'user32::GetWindowThreadProcessId(p r0,*i .r2)i.r3'
   StrCmp $1 $2 0 loop
+  System::Call 'user32::SendMessageTimeoutW(p r0,i 32845,p 0,p 0,i 2,i 3000,*i .r4)i.r5'
+  ; Older versions do not acknowledge the handshake; their normal close still works.
   System::Call 'user32::PostMessageW(p r0,i ${WM_CLOSE},p 0,p 0)'
   done:
 FunctionEnd

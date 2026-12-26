@@ -1,4 +1,6 @@
 //! 只读解析旧版 CLI-Manager 的 SQLite 数据，并生成可预览、可重复执行的工作区合并计划。
+mod preferences;
+mod providers;
 mod ui;
 
 pub(crate) use ui::State;
@@ -77,7 +79,17 @@ pub(crate) struct Summary {
     pub folders_existing: usize,
     pub templates_added: usize,
     pub templates_existing: usize,
-    pub appearance_imported: bool,
+    pub preferences_imported: bool,
+    pub auto_naming: bool,
+    pub prices_added: usize,
+    pub prices_existing: usize,
+    pub providers_added: usize,
+    pub providers_existing: usize,
+    pub keys_added: usize,
+    pub ignored_added: usize,
+    pub skipped_preferences: usize,
+    pub skipped_providers: usize,
+    pub settings_invalid: bool,
     pub skipped_ssh: usize,
     pub skipped_invalid: usize,
     /// 无法确定所属发行版的 WSL 项目。
@@ -94,6 +106,9 @@ impl Summary {
             + self.skipped_invalid
             + self.skipped_settings
             + self.skipped_templates
+            + self.skipped_preferences
+            + self.skipped_providers
+            + usize::from(self.settings_invalid)
     }
 }
 
@@ -118,6 +133,7 @@ struct ImportFolder {
 #[derive(Clone, Debug)]
 struct ImportProject {
     old_id: Option<String>,
+    extra: ProjectExtras,
     name: String,
     path: PathBuf,
     folder: Option<FolderKey>,
@@ -193,8 +209,9 @@ impl ImportAppearance {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 struct LegacyUiState {
+    preferences: preferences::Preferences,
     collapsed_groups: HashSet<String>,
     pinned_projects: HashSet<String>,
     appearance: ImportAppearance,
@@ -214,8 +231,18 @@ struct ImportTemplate {
     description: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
+struct ProjectExtras {
+    custom_shell: Option<PathBuf>,
+    proxy: crate::connections::ProjectProxy,
+    bindings: Vec<(Tool, String)>,
+}
+
+#[derive(Clone, Default)]
 pub(crate) struct Plan {
+    preferences: preferences::Preferences,
+    prices: Vec<Vec<String>>,
+    providers: providers::Catalog,
     folders: Vec<ImportFolder>,
     projects: Vec<ImportProject>,
     nodes: Vec<ImportNode>,
@@ -225,20 +252,114 @@ pub(crate) struct Plan {
 }
 
 impl Plan {
-    pub(crate) fn preview(&self, current: &Settings) -> Result<Summary, Issue> {
-        self.apply(current).map(|(_, summary)| summary)
+    fn match_projects(
+        &self,
+        settings: &Settings,
+        folders: &HashMap<FolderKey, u64>,
+    ) -> Vec<Option<u64>> {
+        let mut matches = vec![None; self.projects.len()];
+        let mut claimed = HashSet::new();
+        let mut by_path = HashMap::<PathBuf, Vec<&Project>>::new();
+        let key = |path: &Path| {
+            let mut key = path.to_owned();
+            if cfg!(windows) {
+                key.as_mut_os_string().make_ascii_lowercase();
+            }
+            key
+        };
+        for item in settings.projects.iter().filter(|item| item.ssh.is_none()) {
+            by_path.entry(key(&item.path)).or_default().push(item);
+        }
+        let mut counts = HashMap::new();
+        for (i, project) in self.projects.iter().enumerate() {
+            let path = key(&project.path);
+            *counts.entry(path.clone()).or_insert(0) += 1;
+            if let Some(old) = &project.old_id
+                && let Some(items) = by_path.get(&path)
+                && let Some(item) = items.iter().find(|p| {
+                    settings.legacy_project_ids.get(&p.id) == Some(old) && !claimed.contains(&p.id)
+                })
+            {
+                matches[i] = Some(item.id);
+                claimed.insert(item.id);
+            }
+        }
+        // 先按名称、分组和启动配置匹配，避免同名的另一条记录提前占用。
+        for exact in [true, false] {
+            for (i, project) in self.projects.iter().enumerate() {
+                let path = key(&project.path);
+                let Some(items) = by_path.get(&path) else {
+                    continue;
+                };
+                if matches[i].is_some() {
+                    continue;
+                }
+                let parent = project
+                    .folder
+                    .as_ref()
+                    .and_then(|key| folders.get(key).copied());
+                let found = items.iter().find(|p| {
+                    if claimed.contains(&p.id) || settings.legacy_project_ids.contains_key(&p.id) {
+                        return false;
+                    }
+                    if exact {
+                        p.name == project.name
+                            && p.parent == parent
+                            && p.tool == project.tool
+                            && p.shell == project.shell
+                            && p.args == project.args
+                            && p.env == project.env
+                            && p.startup_cmd == project.startup_cmd
+                    } else {
+                        p.name == project.name && p.parent == parent && p.tool == project.tool
+                            || counts[&path] == 1 && items.len() == 1 && p.tool == project.tool
+                    }
+                });
+                if let Some(item) = found {
+                    matches[i] = Some(item.id);
+                    claimed.insert(item.id);
+                }
+            }
+        }
+        matches
     }
 
-    pub(crate) fn apply(&self, current: &Settings) -> Result<(Settings, Summary), Issue> {
+    fn has_preferences(&self) -> bool {
+        self.appearance.has_any() || self.preferences.has_any() || self.providers.has_preferences()
+    }
+
+    fn apply(
+        &self,
+        current: &Settings,
+        sync_preferences: bool,
+    ) -> Result<(Settings, Summary), Issue> {
         let mut merged = current.clone();
-        let summary = self.merge_into(&mut merged);
+        let summary = self.merge_into(&mut merged, sync_preferences);
         merged.validate().map_err(|_| Issue::Database)?;
         Ok((merged, summary))
     }
 
-    fn merge_into(&self, settings: &mut Settings) -> Summary {
-        let fresh_workspace = settings.projects.is_empty() && settings.folders.is_empty();
+    fn merge_into(&self, settings: &mut Settings, sync_preferences: bool) -> Summary {
         let mut summary = self.skipped.clone();
+        if sync_preferences && self.has_preferences() {
+            self.appearance.apply(settings);
+            self.preferences.apply(settings, &mut summary);
+            summary.preferences_imported = true;
+        }
+        for row in &self.prices {
+            match settings.pricing.merge_legacy_price(&row[0], &row[1..]) {
+                Some(true) => summary.prices_added += 1,
+                Some(false) => summary.prices_existing += 1,
+                None => summary.skipped_invalid += 1,
+            }
+        }
+        let provider_ids = self
+            .providers
+            .merge(settings, sync_preferences, &mut summary);
+        if sync_preferences {
+            self.preferences
+                .import_naming(settings, &provider_ids, &mut summary);
+        }
         let mut folders = HashMap::new();
         for folder in &self.folders {
             let parent = folder
@@ -270,44 +391,47 @@ impl Plan {
         }
 
         let mut projects = HashMap::new();
-        let mut project_ids = vec![None; self.projects.len()];
-        let before = settings.projects.len();
-        let mut claimed = HashSet::new();
+        // 先按旧 ID、完整项目配置和路径匹配；同目录项目按名称分别认领，兼容早期漏导。
+        let mut project_ids = self.match_projects(settings, &folders);
         for (index, project) in self.projects.iter().enumerate() {
-            // 旧版允许多个项目共用目录。只和导入前的项目比较，同名的逐一对应。
-            let current = &settings.projects[..before];
-            let exact = current.iter().position(|item| {
-                !claimed.contains(&item.id)
-                    && item.ssh.is_none()
-                    && item.name == project.name
-                    && same_path(&item.path, &project.path)
-            });
-            if let Some(found) = exact.or_else(|| {
-                current
-                    .iter()
-                    .position(|item| same_path(&item.path, &project.path))
-            }) {
-                let existing = &mut settings.projects[found];
-                if exact.is_some() {
-                    claimed.insert(existing.id);
-                    if let Some(env) = restore_path(&existing.env, &project.env) {
-                        existing.env = env;
-                        summary.paths_restored += 1;
-                    }
-                }
-                if let Some(old_id) = project.old_id.as_ref() {
-                    projects.insert(old_id.clone(), existing.id);
-                }
-                project_ids[index] = Some(existing.id);
-                summary.projects_existing += 1;
-                continue;
+            if let Some(id) = project_ids[index]
+                && let Some(existing) = settings.project_mut(id)
+                && existing.name == project.name
+                && let Some(env) = restore_path(&existing.env, &project.env)
+            {
+                existing.env = env;
+                summary.paths_restored += 1;
             }
             let parent = project
                 .folder
                 .as_ref()
                 .and_then(|key| folders.get(key).copied());
-            let shell = project.shell.filter(|shell| settings.shell_enabled(*shell));
-            let shell_dropped = project.shell.is_some() && shell.is_none();
+            let shell = project
+                .extra
+                .custom_shell
+                .as_deref()
+                .and_then(|path| preferences::custom_tool(settings, path))
+                .or(project.shell)
+                .filter(|shell| settings.shell_enabled(*shell));
+            if let Some(id) = project_ids[index] {
+                summary.projects_existing += 1;
+                if sync_preferences
+                    && let Some(existing) = settings.project_mut(id)
+                    && existing.name == project.name
+                    && existing.parent == parent
+                    && existing.tool == project.tool
+                {
+                    if existing.proxy == crate::connections::ProjectProxy::Follow {
+                        existing.proxy = project.extra.proxy.clone();
+                    }
+                    if project.extra.custom_shell.is_some() && existing.shell.is_none() {
+                        existing.shell = shell;
+                    }
+                }
+                continue;
+            }
+            let shell_dropped = (project.shell.is_some() || project.extra.custom_shell.is_some())
+                && shell.is_none();
             if shell_dropped {
                 summary.skipped_settings += 1;
             }
@@ -328,23 +452,39 @@ impl Plan {
                 tool: project.tool,
                 shell,
                 ssh: None,
-                proxy: Default::default(),
+                proxy: project.extra.proxy.clone(),
                 args: project.args.clone(),
                 startup_cmd,
                 env: project.env.clone(),
                 codex: None,
                 claude: None,
             });
-            if let Some(old_id) = project.old_id.as_ref() {
-                projects.insert(old_id.clone(), id);
-            }
             project_ids[index] = Some(id);
             summary.projects_added += 1;
         }
-
-        if fresh_workspace && self.appearance.has_any() {
-            self.appearance.apply(settings);
-            summary.appearance_imported = true;
+        for (project, id) in self.projects.iter().zip(&project_ids) {
+            let Some(id) = *id else { continue };
+            if let Some(old) = &project.old_id {
+                projects.insert(old.clone(), id);
+                settings.legacy_project_ids.insert(id, old.clone());
+                if let Some(paths) = self.preferences.ignored[old].as_array() {
+                    summary.ignored_added += settings.file_ignored.import_paths(id, paths);
+                }
+            }
+            for (tool, key) in &project.extra.bindings {
+                if settings
+                    .project(id)
+                    .is_some_and(|p| p.provider(*tool).is_some())
+                {
+                    continue;
+                }
+                if !provider_ids
+                    .get(&(tool.command(), key.clone()))
+                    .is_some_and(|provider| settings.bind(id, *tool, Some(*provider)))
+                {
+                    summary.skipped_providers += 1;
+                }
+            }
         }
 
         // 只把新节点按旧库的混排顺序追加。已有节点的位置是用户当前工作区的权威状态，不能因重复导入重排。
@@ -393,11 +533,9 @@ impl Plan {
     }
 }
 
-pub(crate) fn load_plan(directory: &Path) -> Result<Plan, Issue> {
-    validate_location(directory)?;
-    let db_path = directory.join(DB_FILE);
-    let metadata = local_drive_metadata(&db_path).ok_or(Issue::Location)?;
-    if !metadata.is_file() || is_link(&fs::symlink_metadata(&db_path).map_err(|_| Issue::Location)?)
+fn open_db(db_path: &Path) -> Result<Connection, Issue> {
+    let metadata = local_drive_metadata(db_path).ok_or(Issue::Location)?;
+    if !metadata.is_file() || is_link(&fs::symlink_metadata(db_path).map_err(|_| Issue::Location)?)
     {
         return Err(Issue::Location);
     }
@@ -414,7 +552,12 @@ pub(crate) fn load_plan(directory: &Path) -> Result<Plan, Issue> {
             _ => return Err(Issue::Location),
         }
     }
-    let db = Connection::open_readonly(&db_path, MAX_SQLITE_LENGTH).map_err(|_| Issue::Database)?;
+    Connection::open_readonly(db_path, MAX_SQLITE_LENGTH).map_err(|_| Issue::Database)
+}
+
+pub(crate) fn load_plan(directory: &Path) -> Result<Plan, Issue> {
+    validate_location(directory)?;
+    let db = open_db(&directory.join(DB_FILE))?;
     let groups = read_table(
         &db,
         "groups",
@@ -450,6 +593,8 @@ pub(crate) fn load_plan(directory: &Path) -> Result<Plan, Issue> {
             "remote_path",
             "icon",
             "color",
+            "proxy_config",
+            "provider_overrides",
         ],
     )
     .map_err(|_| Issue::Database)?;
@@ -471,6 +616,26 @@ pub(crate) fn load_plan(directory: &Path) -> Result<Plan, Issue> {
     .map_err(|_| Issue::Database)?;
     let ui_state = read_legacy_settings(directory);
     let mut plan = parse_plan(&groups, &projects, &templates, &ui_state);
+    plan.skipped.settings_invalid = ui_state.preferences.invalid;
+    plan.preferences = ui_state.preferences;
+    plan.providers = providers::load(directory, &mut plan.skipped);
+    match read_table(
+        &db,
+        "model_prices",
+        &[
+            "model",
+            "input_per_1m",
+            "output_per_1m",
+            "cache_read_per_1m",
+            "cache_creation_per_1m",
+        ],
+    ) {
+        Ok(prices) => {
+            plan.skipped.limited |= prices.limited;
+            plan.prices = prices.rows;
+        }
+        Err(_) => plan.skipped.skipped_invalid += 1,
+    }
     plan.skipped.limited |= groups.limited || projects.limited || templates.limited;
     Ok(plan)
 }
@@ -656,6 +821,7 @@ fn parse_plan(
     project_rows
         .sort_by_key(|(row_index, row)| (row[6].parse::<i64>().unwrap_or_default(), *row_index));
     let mut projects = Vec::new();
+    let mut seen_ids = HashSet::new();
     for (row_index, row) in project_rows {
         if is_ssh_project(row) {
             skipped.skipped_ssh += 1;
@@ -702,17 +868,45 @@ fn parse_plan(
         let had_cli = nonempty(&row[7]).is_some();
         let tool = import_tool(&row[7], ToolKind::Cli, &mut skipped);
         let had_shell = nonempty(&row[11]).is_some();
-        let shell = import_tool(&row[11], ToolKind::Shell, &mut skipped);
-        let local_shell = !had_cli && (!had_shell || shell.is_some());
+        let custom_shell = ui_state.preferences.custom_path(&row[11]);
+        let shell = if custom_shell.is_some() {
+            None
+        } else {
+            import_tool(&row[11], ToolKind::Shell, &mut skipped)
+        };
+        let local_shell = !had_cli && (!had_shell || shell.is_some() || custom_shell.is_some());
+        let mut extra = ProjectExtras {
+            custom_shell,
+            ..Default::default()
+        };
+        if let Some(raw) = nonempty(&row[17]).filter(|raw| *raw != "{}") {
+            if let Some(proxy) = serde_json::from_str(raw)
+                .ok()
+                .as_ref()
+                .and_then(crate::connections::ProjectProxy::from_legacy)
+            {
+                extra.proxy = proxy;
+            } else {
+                skipped.skipped_settings += 1;
+            }
+        }
+        extra.bindings = providers::bindings(&row[18], &mut skipped);
         let args = filter_args(&row[8], tool.is_some(), &mut skipped);
         let startup_cmd = filter_startup(&row[9], local_shell, &mut skipped);
         let env = filter_env(&row[10], &mut skipped);
-        let old_id = nonempty(&row[0]).map(str::to_owned);
+        let old_id = safe_name(&row[0]);
+        if let Some(id) = &old_id
+            && !seen_ids.insert(id.clone())
+        {
+            skipped.skipped_invalid += 1;
+            continue;
+        }
         let pinned = old_id
             .as_deref()
             .is_some_and(|id| ui_state.pinned_projects.contains(id));
         projects.push(ImportProject {
             old_id,
+            extra,
             name,
             path,
             folder,
@@ -821,30 +1015,41 @@ fn parse_plan(
         templates,
         appearance: ui_state.appearance.clone(),
         skipped,
+        ..Default::default()
     }
 }
 
-/// 只读解析旧版同目录下的 `settings.json`（仅提取白名单内的视觉与项目树折叠/置顶状态）。
+/// 设置文件损坏不阻止项目恢复，预览单独提示。
 fn read_legacy_settings(directory: &Path) -> LegacyUiState {
     let path = directory.join(SETTINGS_FILE);
     let Some(meta) = local_drive_metadata(&path) else {
-        return LegacyUiState::default();
+        return if fs::symlink_metadata(&path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
+            LegacyUiState::default()
+        } else {
+            invalid_settings()
+        };
     };
     if !meta.is_file()
         || fs::symlink_metadata(&path).is_ok_and(|raw| is_link(&raw))
         || meta.len() > MAX_SETTINGS_BYTES
     {
-        return LegacyUiState::default();
+        return invalid_settings();
     }
     let Ok(raw) = fs::read_to_string(&path) else {
-        return LegacyUiState::default();
+        return invalid_settings();
     };
     parse_legacy_settings(&raw)
 }
 
+fn invalid_settings() -> LegacyUiState {
+    let mut state = LegacyUiState::default();
+    state.preferences.invalid = true;
+    state
+}
+
 fn parse_legacy_settings(raw: &str) -> LegacyUiState {
     let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(raw) else {
-        return LegacyUiState::default();
+        return invalid_settings();
     };
     let mut state = LegacyUiState::default();
     if let Some(items) = map.get("collapsedGroupIds").and_then(|v| v.as_array()) {
@@ -917,6 +1122,7 @@ fn parse_legacy_settings(raw: &str) -> LegacyUiState {
     {
         state.appearance.left_width = Some(width as u16);
     }
+    state.preferences = preferences::Preferences::read(map);
     state
 }
 
@@ -1356,18 +1562,21 @@ fn filter_env(raw: &str, skipped: &mut Summary) -> String {
 }
 
 #[cfg(test)]
+mod migration_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::Folder;
 
-    fn create_fixture(dir: &Path, sql: &str) -> PathBuf {
+    pub(super) fn create_fixture(dir: &Path, sql: &str) -> PathBuf {
         let data = dir.join("old-data");
         fs::create_dir_all(&data).unwrap();
         crate::sqlite::execute_batch_for_test(&data.join(DB_FILE), sql).unwrap();
         data
     }
 
-    fn full_schema() -> &'static str {
+    pub(super) fn full_schema() -> &'static str {
         "CREATE TABLE groups(id TEXT, name TEXT, parent_id TEXT, sort_order INTEGER, bound_path TEXT);
          CREATE TABLE projects(id TEXT, name TEXT, path TEXT, path_mode TEXT, group_id TEXT,
              group_name TEXT, sort_order INTEGER, cli_tool TEXT, cli_args TEXT, startup_cmd TEXT,
@@ -1454,6 +1663,7 @@ mod tests {
             projects: vec![
                 ImportProject {
                     old_id: Some("first".into()),
+                    extra: Default::default(),
                     name: "第一".into(),
                     path: PathBuf::from(r"C:\first"),
                     folder: Some(folder.clone()),
@@ -1470,6 +1680,7 @@ mod tests {
                 },
                 ImportProject {
                     old_id: Some("second".into()),
+                    extra: Default::default(),
                     name: "第二".into(),
                     path: PathBuf::from(r"C:\second"),
                     folder: None,
@@ -1493,8 +1704,9 @@ mod tests {
             templates: vec![],
             appearance: ImportAppearance::default(),
             skipped: Summary::default(),
+            ..Default::default()
         };
-        let (merged, summary) = plan.apply(&current).unwrap();
+        let (merged, summary) = plan.apply(&current, true).unwrap();
         assert_eq!(summary.projects_added, 2);
         assert_eq!(merged.order[0], existing);
         let names: Vec<_> = merged
@@ -1510,7 +1722,7 @@ mod tests {
             })
             .collect();
         assert_eq!(names, ["旧目录", "第一", "第二"]);
-        let (again, second) = plan.apply(&merged).unwrap();
+        let (again, second) = plan.apply(&merged, true).unwrap();
         assert_eq!(second.projects_added, 0);
         assert_eq!(second.folders_added, 0);
         assert_eq!(again.order, merged.order);
@@ -1564,7 +1776,7 @@ mod tests {
         });
 
         let plan = load_plan(&data).unwrap();
-        let preview = plan.preview(&current).unwrap();
+        let (_, preview) = plan.apply(&current, true).unwrap();
         assert_eq!(preview.folders_added, 2);
         assert_eq!(preview.projects_added, 1);
         assert_eq!(preview.projects_existing, 1);
@@ -1573,7 +1785,7 @@ mod tests {
         assert_eq!(preview.skipped_templates, 1);
         assert!(preview.skipped_settings >= 3);
 
-        let (merged, summary) = plan.apply(&current).unwrap();
+        let (merged, summary) = plan.apply(&current, true).unwrap();
         assert_eq!(summary.projects_added, 1);
         let imported = merged
             .projects
@@ -1595,7 +1807,7 @@ mod tests {
         assert_eq!(template.project, Some(imported.id));
         assert_eq!(fs::read(data.join(DB_FILE)).unwrap(), before);
 
-        let (again, second) = plan.apply(&merged).unwrap();
+        let (again, second) = plan.apply(&merged, true).unwrap();
         assert_eq!(second.projects_added, 0);
         assert_eq!(second.folders_added, 0);
         assert_eq!(second.templates_added, 0);
@@ -1619,13 +1831,13 @@ mod tests {
             full_schema()
         );
         let plan = load_plan(&create_fixture(temp.path(), &sql)).unwrap();
-        let (mut merged, first) = plan.apply(&Settings::default()).unwrap();
+        let (mut merged, first) = plan.apply(&Settings::default(), true).unwrap();
         assert_eq!((first.projects_added, first.paths_restored), (3, 0));
 
         // 模拟早期导入结果：PATH 已丢失，其中一项又被用户改过。
         merged.projects[0].env = r#"{"DEMO":"edited"}"#.into();
         merged.projects[1].env = r#"{"Path":"mine"}"#.into();
-        let (fixed, second) = plan.apply(&merged).unwrap();
+        let (fixed, second) = plan.apply(&merged, true).unwrap();
         assert_eq!((second.projects_added, second.projects_existing), (0, 3));
         assert_eq!(second.paths_restored, 1);
         let env: serde_json::Value = serde_json::from_str(&fixed.projects[0].env).unwrap();
@@ -1635,11 +1847,11 @@ mod tests {
         );
         assert_eq!(fixed.projects[1].env, r#"{"Path":"mine"}"#);
         assert_eq!(fixed.projects[2].env, merged.projects[2].env);
-        assert_eq!(plan.apply(&fixed).unwrap().1.paths_restored, 0);
+        assert_eq!(plan.apply(&fixed, true).unwrap().1.paths_restored, 0);
 
         // 改过名的同目录项目不猜测对应关系。
         merged.projects[0].name = "renamed".into();
-        assert_eq!(plan.apply(&merged).unwrap().1.paths_restored, 0);
+        assert_eq!(plan.apply(&merged, true).unwrap().1.paths_restored, 0);
     }
 
     #[test]
@@ -1655,7 +1867,7 @@ mod tests {
         );
         let data = create_fixture(temp.path(), &sql);
         let plan = load_plan(&data).unwrap();
-        let (merged, summary) = plan.apply(&Settings::default()).unwrap();
+        let (merged, summary) = plan.apply(&Settings::default(), true).unwrap();
         assert_eq!(summary.projects_added, 1);
         assert_eq!(summary.folders_added, 1);
         assert_eq!(merged.folders[0].name, "旧分组");
@@ -1704,7 +1916,7 @@ mod tests {
         let data = create_fixture(temp.path(), &sql);
         let (merged, summary) = load_plan(&data)
             .unwrap()
-            .apply(&Settings::default())
+            .apply(&Settings::default(), true)
             .unwrap();
         let imported = &merged.projects[0];
         assert!(imported.tool.is_none());
@@ -1717,11 +1929,11 @@ mod tests {
     #[test]
     fn rejects_bad_paths_and_corrupt_databases() {
         let temp = tempfile::tempdir().unwrap();
-        assert_eq!(load_plan(temp.path()).unwrap_err(), Issue::Location);
+        assert!(matches!(load_plan(temp.path()), Err(Issue::Location)));
         let data = temp.path().join("bad");
         fs::create_dir_all(&data).unwrap();
         fs::write(data.join(DB_FILE), b"not sqlite").unwrap();
-        assert_eq!(load_plan(&data).unwrap_err(), Issue::Database);
+        assert!(matches!(load_plan(&data), Err(Issue::Database)));
     }
 
     #[test]
@@ -1748,7 +1960,7 @@ mod tests {
             color: None,
         });
         current.order.push(id);
-        let (merged, summary) = load_plan(&data).unwrap().apply(&current).unwrap();
+        let (merged, summary) = load_plan(&data).unwrap().apply(&current, true).unwrap();
         assert_eq!(summary.folders_existing, 1);
         let imported = merged.projects.iter().find(|p| p.name == "项目").unwrap();
         assert!(merged.folder(imported.parent.unwrap()).is_some());
@@ -1798,8 +2010,8 @@ mod tests {
         .unwrap();
 
         let plan = load_plan(&data).unwrap();
-        let (merged, summary) = plan.apply(&Settings::default()).unwrap();
-        assert!(summary.appearance_imported);
+        let (merged, summary) = plan.apply(&Settings::default(), true).unwrap();
+        assert!(summary.preferences_imported);
         let g1 = merged
             .folders
             .iter()
@@ -1834,7 +2046,7 @@ mod tests {
         assert!(merged.appearance.sidebar.filter);
         assert_eq!(merged.left_width, 264);
 
-        // Non-empty workspace keeps its own global appearance while still importing missing items.
+        // 选择保留当前偏好后，仍然补入缺少的项目。
         let mut custom = Settings::default();
         custom.appearance.general.size = 15;
         let existing = custom.allocate();
@@ -1858,8 +2070,8 @@ mod tests {
             claude: None,
         });
         let before_size = custom.appearance.general.size;
-        let (merged_non_empty, non_empty_summary) = plan.apply(&custom).unwrap();
-        assert!(!non_empty_summary.appearance_imported);
+        let (merged_non_empty, non_empty_summary) = plan.apply(&custom, false).unwrap();
+        assert!(!non_empty_summary.preferences_imported);
         assert_eq!(merged_non_empty.appearance.general.size, before_size);
     }
 
@@ -1877,9 +2089,10 @@ mod tests {
         let data = create_fixture(temp.path(), &sql);
         fs::write(data.join(SETTINGS_FILE), "{ broken json").unwrap();
         let plan = load_plan(&data).unwrap();
-        let (merged, summary) = plan.apply(&Settings::default()).unwrap();
+        let (merged, summary) = plan.apply(&Settings::default(), true).unwrap();
         assert_eq!(summary.projects_added, 1);
-        assert!(!summary.appearance_imported);
+        assert!(!summary.preferences_imported);
+        assert!(summary.settings_invalid);
         assert_eq!(merged.projects.len(), 1);
     }
 }
