@@ -31,12 +31,14 @@ pub(super) enum Value {
 pub(super) struct Choice {
     pub(super) value: Value,
     label: String,
+    depth: usize,
 }
 
 fn choice(value: Value, label: impl Into<String>) -> Choice {
     Choice {
         value,
         label: label.into(),
+        depth: 0,
     }
 }
 
@@ -128,23 +130,19 @@ impl Workspace {
         match kind {
             Picker::Parent => {
                 let mut options = vec![choice(Value::Parent(None), self.t("根目录", "Root"))];
-                for f in &self.prefs.folders {
-                    let mut names = Vec::new();
-                    let mut folder = Some(f);
-                    while let Some(node) = folder {
-                        if matches!(e.draft,Draft::Folder(own) if own==node.id) {
-                            names.clear();
-                            break;
-                        }
-                        names.push(node.name.as_str());
-                        folder = node.parent.and_then(|id| self.prefs.folder(id));
-                    }
-                    if !names.is_empty() {
-                        names.reverse();
-                        options.push(choice(Value::Parent(Some(f.id)), names.join(" / ")));
+                let exclude = match e.draft {
+                    Draft::Folder(id) => Some(id),
+                    _ => None,
+                };
+                for item in crate::tree::picker::ordered(&self.prefs, exclude, false) {
+                    if let crate::tree::picker::Node::Folder(f) = item.node {
+                        options.push(Choice {
+                            value: Value::Parent(Some(f.id)),
+                            label: f.name.clone(),
+                            depth: item.depth,
+                        });
                     }
                 }
-                options[1..].sort_by(|a, b| a.label.cmp(&b.label));
                 options
             }
             Picker::Proxy => {
@@ -269,12 +267,23 @@ impl Workspace {
             _ => DIALOG_WIDTH - 2. * FORM_INSET - 2.,
         };
         let menu_width = if kind == Picker::Args { 390. } else { width };
-        let option_label = |it: &Choice, active: bool| {
+        let option_label = |it: &Choice, active: bool, in_menu: bool| {
             let mut label = row().flex_1().min_w_0().gap(px(10.));
             match it.value {
                 Value::Cli(Some(t)) | Value::Shell(Some(t)) => label = label.child(tool_icon(t, p)),
                 Value::Shell(None) => label = label.child(tool_icon(self.prefs.shell, p)),
                 Value::Parent(id) => {
+                    if in_menu && it.depth > 0 {
+                        label = label.pl(px(22. * (it.depth.min(12) - 1) as f32)).child(
+                            div()
+                                .size(px(12.))
+                                .flex_none()
+                                .border_l_1()
+                                .border_b_1()
+                                .border_color(rgb(p.muted))
+                                .rounded_bl_sm(),
+                        );
+                    }
                     let folder = id.and_then(|id| self.prefs.folder(id));
                     label = label.child(crate::tree::node_icon(
                         true,
@@ -329,7 +338,7 @@ impl Workspace {
             .cursor_pointer()
             .hover(move |s| s.bg(rgb(p.hover)).border_color(rgb(p.accent)))
             .when_some(selected.filter(|_| kind != Picker::Args), |el, it| {
-                el.child(option_label(it, false))
+                el.child(option_label(it, false, false))
             })
             .when(kind == Picker::Args, |el| {
                 el.child(text(self.t("最近", "Recent"), 13., p.sub).flex_1())
@@ -381,7 +390,7 @@ impl Workspace {
                             .when(checked, |option| option.bg(rgb(p.hover)))
                             .when(index == e.highlight, |r| r.bg(rgb(p.active)))
                             .hover(move |r| r.bg(rgb(p.active)))
-                            .child(option_label(it, checked))
+                            .child(option_label(it, checked, true))
                             .when(checked, |r| r.child(icon(CHECK, 14., p.accent)))
                             .on_click(cx.listener(move |ui, _, _, cx| {
                                 if let Some(e) = &mut ui.editor

@@ -96,6 +96,8 @@ pub struct Sessions {
     field: Option<Field>,
     global: Line,
     filter: Line,
+    expanded_projects: HashSet<u64>,
+    project_scroll: gpui::ScrollHandle,
     local: Line,
     resume_query: Line,
     alias: Line,

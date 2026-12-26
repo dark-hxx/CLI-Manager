@@ -1,6 +1,7 @@
 mod drag;
 mod flyout;
 mod hook_light;
+pub(crate) mod picker;
 mod pinned;
 mod sidebar;
 use crate::{

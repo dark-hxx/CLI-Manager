@@ -1,4 +1,8 @@
 use super::*;
+use crate::tree::{
+    node_icon,
+    picker::{self, Node},
+};
 use crate::{editor::tool_icon, style::*};
 use gpui::{
     ClipboardItem, Div, Keystroke, MouseButton, MouseMoveEvent, anchored, deferred, px, rgb,
@@ -354,6 +358,7 @@ impl Workspace {
             Field::Global => self.refresh_history_results(cx),
             Field::Local => self.transcript_query(&self.sessions.local.query.clone(), cx),
             Field::Resume => self.sessions.expand_resume_groups(),
+            Field::Project => self.sessions.project_scroll.scroll_to_item(0),
             _ => {}
         }
         cx.notify();
@@ -443,8 +448,15 @@ impl Workspace {
                 self.sessions.field_mut(field).all = true;
             }
             "enter" if field == Some(Field::Project) => {
-                if let Some((id, _)) = self.history_projects().first() {
-                    self.sessions.project = Some(*id);
+                if let Some(id) = self
+                    .history_projects()
+                    .iter()
+                    .find_map(|row| match row.node {
+                        Node::Project(pr) => Some(pr.id),
+                        _ => None,
+                    })
+                {
+                    self.sessions.project = Some(id);
                     self.sessions.scoped = true;
                     self.change_history_scope(cx);
                 }
@@ -550,33 +562,199 @@ impl Workspace {
         self.sessions.picker = Some((picker, at));
         self.sessions.field = (picker == Picker::Project).then_some(Field::Project);
         self.sessions.filter = Default::default();
+        if picker == Picker::Project {
+            self.sessions.expanded_projects.clear();
+            self.sessions.project_scroll = Default::default();
+            if let Some(id) = self.sessions.project
+                && let Some(pr) = self.prefs.project(id)
+            {
+                let mut parent = pr.parent;
+                while let Some(group) = parent {
+                    self.sessions.expanded_projects.insert(group);
+                    parent = self.prefs.folder(group).and_then(|f| f.parent);
+                }
+                if let Some(index) = self
+                    .history_projects()
+                    .iter()
+                    .position(|it| matches!(it.node,Node::Project(p) if p.id==id))
+                {
+                    self.sessions.project_scroll.scroll_to_item(index + 1);
+                }
+            }
+        }
         cx.notify();
     }
 
-    fn history_projects(&self) -> Vec<(u64, String)> {
-        let q = self.sessions.filter.query.trim().to_lowercase();
-        self.prefs
-            .projects
+    fn history_projects(&self) -> Vec<picker::Item<'_>> {
+        picker::history(
+            &self.prefs,
+            &self.sessions.filter.query,
+            &self.sessions.expanded_projects,
+        )
+    }
+
+    pub(super) fn history_project_menu(&self, width: f32, p: Theme, cx: &Context<Self>) -> Div {
+        use gpui::{Anchor, AnchoredPositionMode, Bounds, div, point, size};
+        let option = |id: u64, active: bool| {
+            row()
+                .id(("history-choice", id))
+                .h(px(28.))
+                .flex_none()
+                .px(px(8.))
+                .gap(px(6.))
+                .rounded_md()
+                .cursor_pointer()
+                .when(active, |el| el.bg(rgb(p.active)))
+                .hover(move |r| r.bg(rgb(p.hover)))
+        };
+        let badge = |count: usize| {
+            text(count.to_string(), 10., p.sub)
+                .px(px(6.))
+                .rounded_full()
+                .bg(rgb(p.bg))
+        };
+        let mut list = col()
+            .id("history-project-tree")
+            .min_h_0()
+            .max_h(px(208.))
+            .gap(px(2.))
+            .overflow_y_scroll()
+            .track_scroll(&self.sessions.project_scroll)
+            .child(
+                option(0, !self.sessions.scoped)
+                    .child(node_icon(true, None, None, None, p))
+                    .child(
+                        text(self.t("全部项目", "All projects"), 12., p.text)
+                            .flex_1()
+                            .truncate(),
+                    )
+                    .child(badge(self.prefs.projects.len()))
+                    .on_click(cx.listener(|ui, _, _, cx| {
+                        ui.sessions.project = None;
+                        ui.sessions.scoped = false;
+                        ui.change_history_scope(cx);
+                    })),
+            );
+        let rows = self.history_projects();
+        let matches = rows
             .iter()
-            .filter_map(|p| {
-                let group = p
-                    .parent
-                    .and_then(|id| self.prefs.folder(id))
-                    .map(|f| f.name.as_str())
-                    .unwrap_or_default();
-                let label = if group.is_empty() {
-                    p.name.clone()
-                } else {
-                    format!("{group} / {}", p.name)
-                };
-                let tool = p.default_app().map(|t| t.label()).unwrap_or("");
-                (q.is_empty()
-                    || format!("{label} {} {tool}", p.path.display())
-                        .to_lowercase()
-                        .contains(&q))
-                .then_some((p.id, label))
-            })
-            .collect()
+            .filter(|item| item.depth == 0)
+            .map(|item| item.count)
+            .sum::<usize>();
+        let searching = !self.sessions.filter.query.trim().is_empty();
+        if rows.is_empty() || searching && matches == 0 {
+            let hint = if searching {
+                self.t("未找到匹配项目", "No matching projects")
+            } else {
+                self.t("暂无项目", "No projects")
+            };
+            list = list.child(text(hint, 12., p.muted).px(px(10.)).py(px(8.)));
+        }
+        for item in rows {
+            let indent = crate::dock::tree_indent(item.depth);
+            match item.node {
+                Node::Folder(f) => {
+                    let id = f.id;
+                    let open = searching || self.sessions.expanded_projects.contains(&id);
+                    list = list.child(
+                        option(id, false)
+                            .pl(px(indent))
+                            .child(icon(if open { DOWN } else { CHEVRON }, 12., p.sub))
+                            .child(node_icon(true, f.color, f.icon.as_deref(), None, p))
+                            .child(
+                                text(&f.name, 12., p.text)
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .min_w_0()
+                                    .flex_1()
+                                    .truncate(),
+                            )
+                            .child(badge(item.count))
+                            .when(!searching, |el| {
+                                el.on_click(cx.listener(move |ui, _, _, cx| {
+                                    if !ui.sessions.expanded_projects.insert(id) {
+                                        ui.sessions.expanded_projects.remove(&id);
+                                    }
+                                    cx.notify();
+                                }))
+                            }),
+                    );
+                }
+                Node::Project(pr) => {
+                    let id = pr.id;
+                    let active = self.sessions.project == Some(id);
+                    list = list.child(
+                        option(id, active)
+                            .pl(px(indent))
+                            .child(node_icon(
+                                false,
+                                pr.color,
+                                pr.icon.as_deref(),
+                                pr.default_app(),
+                                p,
+                            ))
+                            .child(text(&pr.name, 12., p.text).min_w_0().flex_1().truncate())
+                            .when(active, |r| r.child(icon(CHECK, 14., p.accent)))
+                            .tooltip(p.tip(pr.path.display().to_string()))
+                            .on_click(cx.listener(move |ui, _, _, cx| {
+                                ui.sessions.project = (!active).then_some(id);
+                                ui.sessions.scoped = !active;
+                                ui.change_history_scope(cx);
+                            })),
+                    );
+                }
+            }
+        }
+
+        if searching && matches > 0 {
+            list = list.child(
+                text(
+                    format!("{} {matches}", self.t("匹配项目", "Matches")),
+                    10.,
+                    p.muted,
+                )
+                .px(px(8.))
+                .flex_none(),
+            );
+        }
+        let menu = col()
+            .id("history-project-menu")
+            .occlude()
+            .w(px(width))
+            .p(px(4.))
+            .gap(px(4.))
+            .rounded_lg()
+            .shadow_lg()
+            .bg(rgb(p.panel))
+            .border_1()
+            .border_color(rgb(p.line))
+            .on_mouse_down_out(cx.listener(|ui, _, _, cx| {
+                ui.sessions.blur_controls();
+                cx.notify();
+            }))
+            .child(
+                self.history_field(
+                    Field::Project,
+                    self.t("输入项目名、路径或 CLI", "Project, path or CLI"),
+                    p,
+                    cx,
+                )
+                .flex_none(),
+            )
+            .child(list);
+        div().absolute().left_0().top_0().child(
+            deferred(
+                anchored()
+                    .position_mode(AnchoredPositionMode::Local)
+                    .attach(
+                        Bounds::new(Default::default(), size(px(width), px(36.))),
+                        Anchor::BottomLeft,
+                    )
+                    .offset(point(px(0.), px(4.)))
+                    .snap_to_window_with_margin(px(8.))
+                    .child(menu),
+            )
+            .with_priority(1),
+        )
     }
 
     pub(super) fn history_popup(
@@ -589,11 +767,7 @@ impl Workspace {
         let mut menu = col()
             .id("history-popup")
             .occlude()
-            .w(px(if picker == Picker::Project {
-                322.
-            } else {
-                204.
-            }))
+            .w(px(204.))
             .max_h((height - px(70.)).min(px(if picker == Picker::Tool { 476. } else { 380. })))
             .overflow_y_scroll()
             .p(px(6.))
@@ -654,43 +828,7 @@ impl Workspace {
                     }
                 }
             }
-            Picker::Project => {
-                menu = menu
-                    .child(
-                        self.history_field(
-                            Field::Project,
-                            self.t("输入项目名、路径或 CLI", "Project, path or CLI"),
-                            p,
-                            cx,
-                        )
-                        .flex_none(),
-                    )
-                    .child(
-                        option(0, !self.sessions.scoped)
-                            .child(text(self.t("全部项目", "All projects"), 13., p.text))
-                            .on_click(cx.listener(|ui, _, _, cx| {
-                                ui.sessions.project = None;
-                                ui.sessions.scoped = false;
-                                ui.change_history_scope(cx);
-                            })),
-                    );
-                for (id, label) in self.history_projects() {
-                    let Some(pr) = self.prefs.project(id) else {
-                        continue;
-                    };
-                    menu = menu.child(
-                        option(id, self.sessions.project == Some(id))
-                            .child(icon(FOLDER, 13., p.sub))
-                            .child(text(label, 13., p.text).min_w_0().flex_1().truncate())
-                            .tooltip(p.tip(pr.path.display().to_string()))
-                            .on_click(cx.listener(move |ui, _, _, cx| {
-                                ui.sessions.project = Some(id);
-                                ui.sessions.scoped = true;
-                                ui.change_history_scope(cx);
-                            })),
-                    );
-                }
-            }
+            Picker::Project => return None,
             Picker::Menu(id) => {
                 let e = self.sessions.entry(id)?;
                 let star = self
