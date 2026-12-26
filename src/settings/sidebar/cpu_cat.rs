@@ -33,9 +33,9 @@ impl Workspace {
         let bg = rgb(mix(p.panel, color, 10));
         let edge = rgb(mix(p.bg, color, 18));
         let fps = if self.prefs.appearance.low_memory {
-            8.
+            30.
         } else {
-            20.
+            60.
         };
         row()
             .id("cpu-cat")
