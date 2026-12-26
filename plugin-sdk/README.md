@@ -99,7 +99,7 @@ python -B plugin-sdk/plugin.py pack demo-console --output local-test
 
 - UTF-8 字节上限：标题 100、正文 600（可换行）、可选 QR 512、按钮名 120；最多 16 个操作，ID 为 1–64 个字母、数字或 `._-`，同页唯一。
 - 用户选择后触发 `panelAction`，例如 `{"action":"refresh","text":null,"binding":42}`，SDK 分发至 `Plugin::panel_action`。除下述受管组件操作外，只可回复新面板或短消息。取消、失焦、关闭没有回调。即使声明 paste，也必须经用户当次确认才能获得剪贴板单行文字（最多 4096 字节）；不得记录文字或在错误信息中反射它。应用端不代清空系统剪贴板。
-- 仅终端提供者可声明 `workspace.binding.v1`。选中项目后，`executeCommand` 通过可选的数字 `binding` 调用 `Plugin::bound_command`，面板回调带相同值，独立终端子进程从 `CLIM_PROJECT_BINDING` 读十进制值。仅是本工作区内的项目编号，不是路径、令牌或权限证明。启动侧须重查目标归属、身份和控制权。无项目时用原 command，旧插件的 RPC 和子进程环境不变。
+- 原生面板或终端提供者可声明 `workspace.binding.v1`。仅做项目交互的面板无需注册终端命令，也不会因此获得终端能力。选中项目后，`executeCommand` 通过可选的数字 `binding` 调用 `Plugin::bound_command`，面板回调带相同值，独立终端子进程从 `CLIM_PROJECT_BINDING` 读十进制值。仅是本工作区内的项目编号，不是路径、令牌或权限证明。启动侧须重查目标归属、身份和控制权。无项目时用原 command，旧插件的 RPC 和子进程环境不变。
 - 操作授权绑定当前进程、项目与一次面板结果；替换、重启或停用后不得复用。示例：[独立 Tap Code 适配器](../examples/plugins/tap-code/)。
 
 ### 确认式项目交换与受管组件

@@ -58,6 +58,7 @@ pub(super) struct Process {
 }
 
 struct PanelGrant {
+    busy: bool,
     poll: Option<String>,
     project: Option<u64>,
     confirmed: Vec<String>,
@@ -269,6 +270,7 @@ impl Process {
     pub(super) fn show_panel(&mut self, project: Option<u64>, spec: &super::services::PanelSpec) {
         use super::services::Control;
         let mut grant = PanelGrant {
+            busy: spec.live.as_ref().is_some_and(|live| live.busy),
             poll: spec.live.as_ref().and_then(|live| live.poll.clone()),
             project,
             confirmed: spec
@@ -446,6 +448,14 @@ impl Process {
             let _ = self.terminate();
         }
         result
+    }
+
+    pub(super) fn in_progress(&self) -> bool {
+        self.panel.as_ref().is_some_and(|grant| grant.busy)
+    }
+
+    pub(super) fn has_terminals(&self) -> bool {
+        self.terminals.iter().any(|lease| lease.strong_count() != 0)
     }
 
     pub(super) fn stop(&mut self) -> Result<()> {

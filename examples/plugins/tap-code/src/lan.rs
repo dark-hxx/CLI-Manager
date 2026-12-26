@@ -26,6 +26,7 @@ fn shared_range(ip: Ipv4Addr) -> bool {
 
 #[derive(Default)]
 pub struct Network {
+    pub(crate) editing: bool,
     selected: Option<Ipv4Addr>,
     pub(crate) review: Option<(LocalCore, Option<Ipv4Addr>, View)>,
     use_https: bool,
@@ -148,7 +149,41 @@ impl Network {
         english: bool,
     ) -> Result<View> {
         self.english = english;
-        self.settings(c, core.map(|v| describe(v, info)))
+        let local = core.map(|v| describe(v, info));
+        let mut panel = self.settings(c, local.as_ref())?;
+        let direct = local.as_ref().and_then(|v| v.active.as_ref());
+        let remote = https(c);
+        if self.review.is_none() && (direct.is_some() || remote.is_some()) {
+            if !self.editing {
+                panel.1.controls.clear();
+                panel
+                    .0
+                    .actions
+                    .retain(|a| matches!(a.id.as_str(), "lan.direct" | "lan.https"));
+                let mut lines = Vec::new();
+                if let Some(url) = direct {
+                    let name = local
+                        .as_ref()
+                        .and_then(|v| v.adapters.iter().find(|(ip, _)| Some(*ip) == v.core.lan))
+                        .map(|(_, name)| name.as_str())
+                        .unwrap_or("LAN");
+                    lines.push(format!("{} · {url}", crate::clean(name, 75)));
+                }
+                if let Some(url) = remote {
+                    lines.push(crate::clean(&url, 140));
+                }
+                panel.0.body = lines.join("\n");
+            }
+            panel = panel.action(
+                "board.network",
+                if self.editing {
+                    self.t("收起网络设置", "Close network settings")
+                } else {
+                    self.t("修改网络", "Edit network")
+                },
+            );
+        }
+        Ok(panel)
     }
 
     pub fn show(
@@ -194,13 +229,13 @@ impl Network {
                 c.mobile = None;
                 c.save()?;
                 self.use_https = false;
-                self.settings(c, local_network(c)?)
+                self.settings(c, local_network(c)?.as_ref())
             }
             "lan.access" | "lan.refresh" => {
                 if id == "lan.access" {
                     self.selected = None;
                 }
-                self.settings(c, local_network(c)?)
+                self.settings(c, local_network(c)?.as_ref())
             }
             "lan.adapter" | "lan.enable" | "lan.disable" => {
                 let local = local_network(c)?.context(self.t(
@@ -220,7 +255,7 @@ impl Network {
                     );
                     self.selected = Some(ip);
                     if local.core.lan.is_none() || local.core.lan == Some(ip) {
-                        return self.settings(c, Some(local));
+                        return self.settings(c, Some(&local));
                     }
                 } else {
                     ensure!(
@@ -289,7 +324,7 @@ impl Network {
         devices::command(c, "device.pair", devices, Some(uri), self.english)
     }
 
-    fn settings(&mut self, c: &Client, local: Option<Local>) -> Result<View> {
+    fn settings(&mut self, c: &Client, local: Option<&Local>) -> Result<View> {
         let title = self.t("网络与访问地址", "Network & access");
         let mut view = if let Some(local) = local {
             let active = local.core.lan;
@@ -356,7 +391,7 @@ impl Network {
             if let Some(selected) = selected {
                 let options = local
                     .adapters
-                    .into_iter()
+                    .iter()
                     .map(|(ip, name)| (ip.to_string(), format!("{name}  ·  {ip}")))
                     .collect();
                 v = v.choice(

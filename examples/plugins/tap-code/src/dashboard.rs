@@ -9,6 +9,13 @@ use sdk::{
 use serde_json::Value;
 
 impl View {
+    #[cfg(windows)]
+    fn merge_updates(&mut self, updates: View) {
+        self.0.body.push_str(&format!("\n{}", updates.0.body));
+        self.0.actions.extend(updates.0.actions);
+        self.1.controls.extend(updates.1.controls);
+    }
+
     pub(super) fn append(&mut self, side: Side, mut part: View) {
         let mut items = vec![];
         for control in part.1.controls {
@@ -139,12 +146,7 @@ impl App {
             if !self.sources.editing {
                 let updates = self.update_card(version.as_deref(), running, false);
                 if self.updates.short() {
-                    maintenance
-                        .0
-                        .body
-                        .push_str(&format!("\n{}", updates.0.body));
-                    maintenance.0.actions.extend(updates.0.actions);
-                    maintenance.1.controls.extend(updates.1.controls);
+                    maintenance.merge_updates(updates);
                 } else {
                     board.append(Right, updates);
                 }
@@ -203,7 +205,12 @@ impl App {
                 let version = local::installation();
                 self.updates.stage = version.is_some();
                 self.updates.summary(c);
-                service = self.package_controls(service, version.as_deref(), true);
+                if self.updates.short() && !self.sources.editing {
+                    service.merge_updates(self.update_card(version.as_deref(), true, true));
+                }
+                if self.advanced || self.sources.editing {
+                    service = self.package_controls(service, version.as_deref(), true);
+                }
                 if self.updates.switch.is_none() {
                     service =
                         service.confirm("component.restart", self.t("重启内核", "Restart Core"));
@@ -234,7 +241,8 @@ impl App {
         );
         if let Some(local) = self.project {
             project = self.choices.project_card(c, local, project);
-            if c.base.starts_with("http://127.0.0.1:") {
+            let compact = bound.is_some() && !self.choices.edit_binding;
+            if !compact && c.base.starts_with("http://127.0.0.1:") {
                 project = project.path(
                     "add.local",
                     self.t("添加项目目录", "Add project folder"),
@@ -256,7 +264,7 @@ impl App {
                         .action("add.cancel", self.t("取消添加", "Cancel"));
                 }
                 project = project.confirm("workspace.sync", self.t("同步当前项目", "Sync current"));
-            } else {
+            } else if !compact {
                 project = project.paste(
                     "add",
                     self.t("粘贴远程目录并添加", "Paste remote path to add"),
@@ -312,7 +320,7 @@ impl App {
                             "board.history"
                         },
                         if self.history_tab {
-                            self.t("项目会话", "Sessions")
+                            self.t("运行中", "Running")
                         } else {
                             self.t("会话历史", "History")
                         },
@@ -320,27 +328,42 @@ impl App {
                 });
             board.append(Left, recent);
         }
-        board.append(
-            Left,
-            service.confirm(
+        if self.advanced {
+            service = service.confirm(
                 "logout",
                 self.t(
                     "清除本机连接与项目绑定",
                     "Forget local connection and bindings",
                 ),
-            ),
-        );
+            );
+        }
+        #[cfg(windows)]
+        let editing = core.is_some() && self.sources.editing;
+        #[cfg(not(windows))]
+        let editing = false;
+        if !editing {
+            service = service.action(
+                "board.advanced",
+                if self.advanced {
+                    self.t("收起高级设置", "Close advanced settings")
+                } else {
+                    self.t("高级设置", "Advanced")
+                },
+            );
+        }
+        board.append(Left, service);
         #[cfg(windows)]
         if core.is_some() && self.sources.editing {
             board.append(Left, self.source_editor());
         }
         #[cfg(windows)]
-        if core.is_some() && !self.sources.editing {
+        if core.is_some() && !self.sources.editing && !self.updates.short() {
             board.append(
                 Left,
                 self.update_card(local::installation().as_deref(), true, true),
             );
         }
+        let pairing_result = pair.is_some();
         let pair = match pair {
             Some(v) => v,
             None => {
@@ -379,10 +402,12 @@ impl App {
             .retain(|a| !matches!(a.id.as_str(), "lan.access" | "device.list"));
         let mut pair = pair;
         if self.devices.poll().is_some() {
-            network
-                .0
-                .actions
-                .retain(|a| !matches!(a.id.as_str(), "lan.direct" | "lan.https" | "lan.forget"));
+            network.0.actions.retain(|a| {
+                !matches!(
+                    a.id.as_str(),
+                    "lan.direct" | "lan.https" | "lan.forget" | "board.network"
+                )
+            });
             network.1.controls.clear();
             network.0.body.push_str(self.t(
                 "\n完成或取消配对后可修改连接方式。",
@@ -409,11 +434,7 @@ impl App {
         pair.0
             .actions
             .retain(|a| !matches!(a.id.as_str(), "lan.access" | "device.list"));
-        board.append(Right, pair);
-        board.append(Right, network);
-        if let Some((_, _, review)) = &self.network.review {
-            board.append(Right, review.clone());
-        }
+
         let mut devices = self
             .devices
             .overview(c, self.device_page, self.english)
@@ -425,7 +446,26 @@ impl App {
                 .action("device.list", self.t("重试", "Retry"))
             });
         devices.0.actions.retain(|a| a.id != "phone");
+        if self.devices.poll().is_none() && !pairing_result && self.devices.has_others {
+            devices = devices.action(
+                "board.pair",
+                if self.show_pairing {
+                    self.t("收起配对", "Close pairing")
+                } else {
+                    self.t("添加设备", "Add device")
+                },
+            );
+            if self.show_pairing {
+                board.append(Right, pair);
+            }
+        } else {
+            board.append(Right, pair);
+        }
         board.append(Right, devices);
+        board.append(Right, network);
+        if let Some((_, _, review)) = &self.network.review {
+            board.append(Right, review.clone());
+        }
         board.1.dashboard.as_ref().context("Missing dashboard")?;
         Ok(board)
     }

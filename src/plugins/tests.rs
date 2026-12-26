@@ -36,6 +36,8 @@ fn terminal_declarations_are_native_required_and_confirmed() -> Result<()> {
     m.contributes.commands.clear();
     assert!(m.validate_declarations().is_err());
     m.requires.retain(|k| k != super::capabilities::TERMINAL);
+    m.validate_declarations()?;
+    m.requires.retain(|k| k != super::capabilities::PANEL);
     assert!(m.validate_declarations().is_err());
     Ok(())
 }
@@ -127,13 +129,33 @@ fn tap_dashboard_package_roundtrip() -> Result<()> {
         None,
         true,
     )?;
-    let preview = host.inspect(Path::new(&std::env::var("CLI_MANAGER_TAP_FIXTURE")?))?;
     let id = "fardock.tap-code";
+    let older = std::env::var("CLI_MANAGER_TAP_OLD_FIXTURE").ok();
+    if let Some(path) = &older {
+        let old = host.inspect(Path::new(path))?;
+        assert_eq!(old.id, id);
+        host.apply(Action::Install, Some(old), true)?;
+        host.apply(Action::Enable(id.into()), None, true)?;
+        host.apply(Action::Start(id.into()), None, true)?;
+        fs::write(host.store.storage(id)?.join("fixture-data"), "retained")?;
+    }
+    let preview = host.inspect(Path::new(&std::env::var("CLI_MANAGER_TAP_FIXTURE")?))?;
     assert_eq!(preview.id, id);
     host.apply(Action::Install, Some(preview), true)?;
-    host.apply(Action::Enable(id.into()), None, true)?;
-    host.apply(Action::Start(id.into()), None, true)?;
+    if older.is_none() {
+        host.apply(Action::Enable(id.into()), None, true)?;
+        host.apply(Action::Start(id.into()), None, true)?;
+    } else {
+        assert_eq!(
+            fs::read_to_string(host.store.storage(id)?.join("fixture-data"))?,
+            "retained"
+        );
+        host.apply(Action::Ping(id.into()), None, true)?;
+    }
     let item = host.items().remove(0);
+    assert_eq!(item.manifest.contributes.commands.len(), 1);
+    assert!(!item.manifest.requests(super::capabilities::TERMINAL));
+    assert!(item.manifest.requests(super::capabilities::BINDING));
     let cmd = item
         .manifest
         .contributes
@@ -411,7 +433,7 @@ fn upgrade_is_immutable_retains_one_prior_version_and_rolls_back_on_conflict() -
         let path = package(root.path(), version)?;
         let candidate = host.inspect(&path)?;
         host.apply(Action::Install, Some(candidate), true)?;
-        assert!(!host.items()[0].enabled);
+        assert_eq!(host.items()[0].enabled, version != "1.0.0");
         assert!(host.inspect(&path).is_err());
         host.apply(Action::Enable(id.into()), None, true)?;
     }
@@ -609,7 +631,69 @@ fn signed_package_to_real_child_and_back_across_restarts() -> Result<()> {
         true,
     )?;
     assert_eq!(host.invoke(shortcut, true)?, "[Hello] Hello!");
+    // Signed update of a real running native child; the next image fails activation.
+    let build = |version: &str, require_context: bool| -> Result<PathBuf> {
+        let mut upgraded = manifest.clone();
+        upgraded.version = version.into();
+        if require_context {
+            upgraded.requires.push(super::capabilities::CONTEXT.into());
+        }
+        let raw = serde_json::to_vec(&upgraded)?;
+        let sig = serde_json::to_vec(
+            &serde_json::json!({"signature":STANDARD.encode(key.sign(&raw).to_bytes())}),
+        )?;
+        let target = dir.join(format!("hello-{version}.fdplug"));
+        let mut zip = ZipWriter::new(fs::File::create(&target)?);
+        for (name, data) in [
+            ("manifest.json", raw.as_slice()),
+            ("signature.json", sig.as_slice()),
+            (entry.as_str(), bytes.as_slice()),
+        ] {
+            zip.start_file(name, SimpleFileOptions::default())?;
+            zip.write_all(data)?;
+        }
+        zip.finish()?;
+        Ok(target)
+    };
+    let good = build("1.2.4", false)?;
+    let original = host.items()[0].status.clone();
+    let invalid = host.inspect(&good)?;
+    let staged = fs::read_dir(dir.join("plugins/staging"))?
+        .next()
+        .unwrap()?
+        .path();
+    fs::write(staged.join(&entry), b"corrupt")?;
+    assert!(host.apply(Action::Install, Some(invalid), true).is_err());
+    assert_eq!(host.items()[0].status, original);
+    host.apply(Action::Ping(id.into()), None, true)?;
+    let upgrade = host.inspect(&good)?;
+    host.apply(Action::Install, Some(upgrade), true)?;
+    host.apply(Action::Ping(id.into()), None, true)?;
+    let active = host.items().remove(0);
+    assert_eq!(active.manifest.version, "1.2.4");
+    assert!(active.enabled && active.values["compact"] == true);
+    // This valid signed package promises hostContext, but the fixture cannot answer it.
+    let bad = build("1.2.5", true)?;
+    let upgrade = host.inspect(&bad)?;
+    let reason = host
+        .apply(Action::Install, Some(upgrade), true)
+        .unwrap_err();
+    assert!(
+        format!("{reason:#}").contains("Previous plugin restored"),
+        "{reason:#}"
+    );
+    host.apply(Action::Ping(id.into()), None, true)?;
+    let restored = host.items().remove(0);
+    assert_eq!(restored.manifest, active.manifest);
+    assert_eq!(restored.previous, active.previous);
+    assert_eq!(restored.values, active.values);
+    assert_eq!(open()?.items()[0].manifest, active.manifest);
+    assert!(!dir.join("plugins/installed/example.hello/1.2.5").exists());
     host.apply(Action::Stop(id.into()), None, true)?;
+    let pending = host.inspect(&build("1.2.6", false)?)?;
+    host.apply(Action::Install, Some(pending), true)?;
+    assert!(host.items()[0].enabled);
+    assert_eq!(host.items()[0].status, Status::Ready);
     host.apply(Action::Start(id.into()), None, true)?;
     host.apply(Action::Disable(id.into()), None, true)?;
     assert_eq!(host.items()[0].status, Status::Disabled);

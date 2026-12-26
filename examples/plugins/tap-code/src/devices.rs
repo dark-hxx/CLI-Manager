@@ -11,6 +11,7 @@ const GRANTS: [(&str, u32); 3] = [("day", 1), ("week", 7), ("month", 30)];
 pub struct Devices {
     pending: Option<Pairing>,
     displayed: Vec<Device>,
+    pub(super) has_others: bool,
     base: String,
 }
 
@@ -505,6 +506,7 @@ fn device_list(
 ) -> View {
     const SIZE: usize = 5;
     rows.sort_by(|a, b| b.seen_at.cmp(&a.seen_at).then(a.id.cmp(&b.id)));
+    state.has_others = rows.iter().any(|d| !d.current);
     let count = rows.len();
     let pages = count.div_ceil(SIZE).max(1);
     let page = page.min(pages - 1);

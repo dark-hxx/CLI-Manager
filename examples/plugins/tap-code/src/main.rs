@@ -8,7 +8,6 @@ mod panel;
 mod projects;
 #[cfg(windows)]
 mod sources;
-mod stream;
 mod sync;
 #[cfg(windows)]
 mod updates;
@@ -152,6 +151,8 @@ struct App {
     #[cfg(windows)]
     service_pending: Option<bool>,
     history_tab: bool,
+    advanced: bool,
+    show_pairing: bool,
     last_board: Option<View>,
     device_page: usize,
     network: lan::Network,
@@ -276,6 +277,17 @@ impl App {
                     .start(&c, self.project, id == "workspace.all", self.english)?;
             return self.sync_feedback(progress);
         }
+        if id == "board.advanced" || id == "board.pair" || id == "board.network" {
+            match id {
+                "board.advanced" => self.advanced = !self.advanced,
+                "board.pair" => self.show_pairing = !self.show_pairing,
+                _ => self.network.editing = !self.network.editing,
+            }
+            return self.dashboard(&c, None);
+        }
+        if matches!(id, "bind.edit" | "unbind" | "bind.apply") {
+            self.folder_preview = None;
+        }
         if id == "workspace.resume" {
             let [project] = self.sync.shared.as_slice() else {
                 anyhow::bail!("请重新核对项目 / Check project")
@@ -285,7 +297,7 @@ impl App {
                 "项目已切换 / Project changed"
             );
             c.info()?;
-            let result = self.choices.resume(&mut c, project)?;
+            let result = self.choices.resume(&c, project)?;
             return self.notice(&format!("{} · {}", result.0.title, result.0.body));
         }
         if matches!(id, "phone" | "mobile") || id.starts_with("lan.") || id.starts_with("device.") {
@@ -443,6 +455,9 @@ impl App {
             self.updates = updates::Updates::load(&self.sources.active);
         }
         self.history_tab = true;
+        self.advanced = false;
+        self.show_pairing = false;
+        self.network.editing = false;
         self.device_page = 0;
         self.choices = Default::default();
         self.last_board = None;
@@ -600,19 +615,6 @@ fn run() -> Result<()> {
     #[cfg(windows)]
     if local::run_service()? {
         return Ok(());
-    }
-    if let Some(launch) = sdk::terminal::launch()? {
-        let id = std::env::var("CLIM_PROJECT_BINDING")?.parse()?;
-        let c = match Client::load() {
-            Ok(Some(c)) => c,
-            _ => {
-                let (_, mut writer) = launch.accept()?;
-                writer.set_writable(false)?;
-                writer.output("[Tap Code] 请先从状态栏连接 Core 并绑定项目。 / Connect and bind a project first.\r\n")?;
-                return Ok(());
-            }
-        };
-        return projects::start(&c, id, launch);
     }
     Ok(sdk::serve_plugin(
         "fardock.tap-code",

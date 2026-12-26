@@ -394,20 +394,26 @@ impl Store {
         })
     }
 
-    pub fn install(&self, current: &mut Registry, preview: Preview) -> Result<()> {
+    // Run before interrupting a live process, and recheck at the commit boundary.
+    pub(super) fn verify_preview(&self, preview: &Preview) -> Result<()> {
+        self.trust_current()?;
+        preview.compatible()?;
+        let (verified, actual) = package::verify(preview.staged.path(), self.trust())?;
+        ensure!(
+            verified == preview.manifest && preview.origin == actual,
+            "预览后插件内容已变化 / Staged package changed"
+        );
+        Ok(())
+    }
+
+    pub fn install(&self, current: &mut Registry, preview: Preview) -> Result<Option<Manifest>> {
+        self.verify_preview(&preview)?;
         let Preview {
             origin,
             manifest,
             staged,
             ..
         } = preview;
-        self.trust_current()?;
-        manifest.compatible()?;
-        let (verified, actual) = package::verify(staged.path(), self.trust())?;
-        ensure!(
-            verified == manifest && origin == actual,
-            "预览后插件内容已变化 / Staged package changed"
-        );
         let mut next = current.clone();
         let mut record = Record {
             origin,
@@ -425,6 +431,7 @@ impl Store {
             let old = next.records.remove(index);
             upgrade(&old.manifest, &record.manifest)?;
             old.check_origin(origin)?;
+            record.enabled = old.enabled;
             record.values = old.values;
             record.retain_compatible_settings();
             retired = old.previous;
@@ -450,11 +457,8 @@ impl Store {
             }
             return Err(error);
         }
-        if let Some(old) = retired {
-            self.retire(&old, origin)
-                .context("升级完成，旧版本未能清理 / Updated; previous files retained")?;
-        }
-        Ok(())
+        // The previous registry must remain fully restorable until startup succeeds.
+        Ok(retired)
     }
 
     pub fn enable(&self, current: &mut Registry, id: &str, enabled: bool) -> Result<()> {
@@ -549,7 +553,7 @@ impl Store {
             .context("回退完成，未删除无法核验的文件 / Rolled back; unverified files retained")
     }
 
-    fn retire(&self, m: &Manifest, origin: Origin) -> Result<()> {
+    pub(super) fn retire(&self, m: &Manifest, origin: Origin) -> Result<()> {
         let dir = self.version(m);
         if !present(&dir)? {
             return Ok(());

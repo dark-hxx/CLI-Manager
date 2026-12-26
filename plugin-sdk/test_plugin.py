@@ -65,6 +65,15 @@ class PluginTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     validate_manifest({**m, **patch})
 
+    def test_native_dashboard_can_bind_without_terminal_commands(self):
+        src = self.root / "panel"
+        init(src, "sample.panel", "native", True)
+        m, _ = prepare(src, "windows-x64")
+        binding = m["requires"] + ["workspace.binding.v1"]
+        validate_manifest({**m, "requires": binding + ["ui.panel.v1", "workspace.projects.v1"]})
+        with self.assertRaises(ValueError):
+            validate_manifest({**m, "requires": binding})
+
     def test_terminal_template_requires_explicit_confirmation_and_capability(self):
         src = self.root / "terminal"
         with self.assertRaises(ValueError):

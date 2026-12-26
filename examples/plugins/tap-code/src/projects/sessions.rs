@@ -152,7 +152,7 @@ impl Choices {
                         }))
             });
         } else {
-            rows.sort_by_key(|s| s["status"] != "running");
+            rows.retain(|s| s["status"] == "running");
         }
         let count = rows.len();
         let pages = count.div_ceil(PAGE).max(1);
@@ -166,11 +166,17 @@ impl Choices {
         let title = if history {
             self.t("会话历史", "Session history")
         } else {
-            self.t("项目会话", "Project sessions")
+            self.t("运行中", "Running")
         };
         let filtered = history && (!self.query.is_empty() || self.agent_filter.is_some());
         let mut body = if count == 0 && filtered {
             self.t("没有匹配的历史", "No matching history").to_owned()
+        } else if !history && count == 0 {
+            self.t(
+                "当前项目没有运行中的会话",
+                "No live sessions in this project",
+            )
+            .to_owned()
         } else if count == 0 {
             self.t(
                 "暂无记录 · 同步项目后刷新",
@@ -228,7 +234,7 @@ impl Choices {
                 .as_str()
                 .filter(|s| !s.is_empty())
                 .or_else(|| s["prompt"].as_str())
-                .unwrap_or_else(|| text(&s["id"]));
+                .unwrap_or_else(|| self.t("未命名会话", "Untitled session"));
             let active = if history {
                 self.history.as_ref().is_some_and(|h| same_history(h, s))
             } else {
@@ -245,16 +251,8 @@ impl Choices {
                     clean(title, 118)
                 )
             } else {
-                let state = if s["status"] == "running" {
-                    self.t("进行中", "Live")
-                } else {
-                    self.t("已结束", "Ended")
-                };
                 let profile = profile_name(info, tool, s["profile"].as_str());
-                format!(
-                    "{marker}{state} · {tool} · {profile} · {}",
-                    clean(title, 72)
-                )
+                format!("{marker}{tool} · {profile} · {}", clean(title, 72))
             };
             v = v.action(format!("{kind}.{i}"), clean(&label, 166));
         }
@@ -266,7 +264,7 @@ impl Choices {
             pages,
         );
         v = if history {
-            v.action("board.active", self.t("项目会话", "Sessions"))
+            v.action("board.active", self.t("运行中", "Running"))
         } else {
             v.action("board.history", self.t("会话历史", "History"))
         };
@@ -289,29 +287,22 @@ impl Choices {
     fn history_details(&self, mut v: View, item: &Value, live: bool) -> View {
         let tool = text(&item["agent"]);
         v.0.body.push_str(&format!(
-            "\n{} · {}\nTap Code: {}\n{}",
+            "\n{} · {}",
             clean(tool, 30),
-            clean(text(&item["agentSessionId"]), 98),
-            clean(text(&item["tapSessionId"]), 98),
             clean(text(&item["prompt"]), 340)
         ));
-        if live && !matches!(tool, "codex" | "claude") {
-            v = v.action(
-                "linked",
-                self.t("核对并选择关联会话", "Select linked session"),
-            );
-        }
-        if matches!(tool, "codex" | "claude") && key(&item["agentSessionId"]).is_ok() {
+        if live {
+            v.0.body.push_str(self.t(
+                "\n已在运行，请在手机上继续。",
+                "\nAlready running. Continue on your phone.",
+            ));
+        } else if matches!(tool, "codex" | "claude") && key(&item["agentSessionId"]).is_ok() {
             v = v.confirm(
                 "workspace.resume",
-                if live {
-                    self.t(
-                        "选择运行中会话 · 不会重启",
-                        "Select live session without restarting",
-                    )
-                } else {
-                    self.t("继续会话 · 使用 Core 配置", "Resume with Core settings")
-                },
+                self.t(
+                    "在手机端继续 · 使用 Core 配置",
+                    "Resume for mobile with Core settings",
+                ),
             );
         }
         v
@@ -319,19 +310,12 @@ impl Choices {
 
     fn session_details(&mut self, mut v: View, b: &Binding, s: &Value) -> Result<View> {
         let sid = checked(s, &b.project, None)?;
+        ensure!(s["status"] == "running", "会话已结束 / Session ended");
         v.0.body.push_str(&format!(
-            "\n{} · {sid}\n{}",
+            "\n{} · {}",
             clean(text(&s["agent"]), 32),
-            clean(text(&s["profile"]), 64)
+            clean(text(&s["title"]), 110)
         ));
-        if s["status"] != "running" || b.session.as_deref() != Some(sid) {
-            self.approval = None;
-            v.0.body.push_str(self.t(
-                "\n未运行或未选中，无法实时连接。",
-                "\nNot running or not selected.",
-            ));
-            return Ok(v);
-        }
         if s["restartEnds"] == true {
             v.0.body
                 .push_str(self.t("\n重启将结束会话。", "\nRestart ends this session."));
@@ -353,11 +337,10 @@ impl Choices {
                 "\nApproval changed; review again.",
             ));
         }
-        v.0.body.push_str(self.t(
-            "\n已选中，可从插件终端查看或接管。",
-            "\nSelected. Watch or take control via plugin terminals.",
-        ));
-        Ok(v.action("review", self.t("检查待审批", "Check approval")))
+        if !s["approval"].is_null() {
+            return Ok(v.action("review", self.t("检查待审批", "Check approval")));
+        }
+        Ok(v)
     }
 
     pub(super) fn session_action(
@@ -391,9 +374,7 @@ impl Choices {
                     let collapse = self.selected.as_ref() == Some(&sid);
                     self.clear_details();
                     if !collapse {
-                        b.session = (item["status"] == "running").then(|| sid.clone());
                         self.selected = Some(sid);
-                        c.save()?;
                     }
                 }
                 "history" if self.history_tab => {
@@ -410,39 +391,14 @@ impl Choices {
             }
             return Ok(None);
         }
-        if action == "linked" {
-            let h = self
-                .history
-                .as_ref()
-                .context("请选择历史 / Select history")?;
-            let sid = key(&h["tapSessionId"])?;
-            let session = c.get(&format!("/sessions/{sid}"))?;
-            let b = c
-                .bindings
-                .get_mut(&local)
-                .context("请重新绑定 / Bind again")?;
-            b.session = Some(linked_session(h, &session, &b.project)?);
-            c.save()?;
-            return Ok(Some(
-                self.t(
-                    "已选中运行中的会话，可从插件终端查看或接管。",
-                    "Live session selected. Watch or take control via plugin terminals.",
-                )
-                .into(),
-            ));
-        }
         ensure!(
             matches!(action, "review" | "allow" | "deny"),
             "Unknown operation"
         );
-        let sid = b
-            .session
+        let sid = self
+            .selected
             .clone()
             .context("请先选择会话 / Select a session")?;
-        ensure!(
-            self.selected.as_ref() == Some(&sid),
-            "选择已过期 / Selection expired"
-        );
         let project = b.project.clone();
         let all = c.get("/sessions")?;
         let current = list(&all)?
@@ -491,6 +447,7 @@ fn selected_session_survives_reorder_but_not_replaced_approval() -> Result<()> {
         json!({"projectId":"p","id":"a","status":"running","approval":approval}),
         json!({"projectId":"p","id":"b","status":"running"}),
         json!({"projectId":"other","id":"secret","status":"running"}),
+        json!({"projectId":"p","id":"ended","status":"exited"}),
     ];
     let mut state = Choices {
         selected: Some("a".into()),
@@ -512,6 +469,15 @@ fn selected_session_survives_reorder_but_not_replaced_approval() -> Result<()> {
             .any(|a| a.id == "allow" || a.id == "deny")
     );
     assert!(state.approval.is_none());
+    rows[1]["approval"] = Value::Null;
+    let plain = state.session_card(&b, &Value::Null, false, &rows, false, None)?;
+    assert!(
+        !plain
+            .0
+            .actions
+            .iter()
+            .any(|a| matches!(a.id.as_str(), "review" | "allow" | "deny"))
+    );
     Ok(())
 }
 
@@ -537,9 +503,14 @@ fn history_confirmation_is_scoped_to_identity_and_current_page() -> Result<()> {
     assert!(!v.0.actions.iter().any(|a| a.id == "linked"));
     let sessions = json!([{"projectId":"p","agent":"codex","id":"s0","agentSessionId":"native0","status":"running"}]);
     let live = state.session_card(&b, &Value::Null, true, &items, true, Some(&sessions))?;
-    assert!(live.0.actions.iter().any(|a| a.id == "workspace.resume"
-        && (a.label.contains("不会重启") || a.label.contains("without restarting"))));
-    assert!(!live.0.actions.iter().any(|a| a.id == "linked"));
+    assert!(
+        !live
+            .0
+            .actions
+            .iter()
+            .any(|a| a.id == "workspace.resume" || a.id == "linked")
+    );
+    assert!(live.0.body.contains("已在运行") || live.0.body.contains("Already running"));
     state.session_page = 1;
     let v = state.session_card(&b, &Value::Null, true, &items, true, None)?;
     assert!(

@@ -258,7 +258,9 @@ def capabilities(m):
     provider = any(c["action"] == "terminal" for c in m.get("contributes", {}).get("commands", []))
     require("ui.panel.live.v1" not in seen or "ui.panel.v1" in seen, "live panels require ui.panel.v1")
     require("ui.panel.v1" not in seen or "host.services.v1" in seen, "panel requires host services")
-    require("workspace.binding.v1" not in seen or provider, "binding requires a terminal provider")
+    require("workspace.binding.v1" not in seen or
+            (m["type"] == "native" and (provider or "ui.panel.v1" in seen)),
+            "binding requires a native panel or terminal")
     require("workspace.projects.v1" not in seen or {"workspace.binding.v1", "ui.panel.v1"} <= seen, "projects require binding and panel")
     require("component.package.v1" not in seen or {"component.package.v1", "ui.panel.v1", "host.services.v1"} <= set(required), "component packages require a panel and services")
     require("runtime.component.v2" not in seen or {"runtime.component.v2","ui.panel.v1","host.services.v1"} <= set(required), "local services require a panel and services")

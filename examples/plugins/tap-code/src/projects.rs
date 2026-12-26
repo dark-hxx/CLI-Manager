@@ -1,10 +1,8 @@
 use crate::{
     Client, View, clean,
     core::{Binding, key},
-    stream,
 };
 use anyhow::{Context, Result, bail, ensure};
-use clim_plugin_sdk::terminal::Launch;
 use serde_json::{Value, json};
 mod continuation;
 mod overview;
@@ -52,68 +50,10 @@ fn linked_session(history: &Value, session: &Value, project: &str) -> Result<Str
     Ok(id.to_owned())
 }
 
-fn launch_body(
-    info: &Value,
-    b: &Binding,
-    name: &str,
-    size: clim_plugin_sdk::terminal::Size,
-) -> Result<Value> {
-    let agent = agent(info, name)?;
-    ensure!(agent["available"] == true, "Core 端工具不可用");
-    Ok(json!({
-        "projectId": b.project,
-        "agent": name,
-        "cols": size.cols.min(500),
-        "rows": size.rows.min(300)
-    }))
-}
-
-pub fn start(client: &Client, binding: u64, launch: Launch) -> Result<()> {
-    let plan = || -> Result<String> {
-        let b = client
-            .bindings
-            .get(&binding)
-            .context("请点 Tap Code 绑定 Core 项目")?;
-        let info = client.info()?;
-        match launch.command.as_str() {
-            "attach" | "control" => {
-                let id = b.session.as_deref().context("请先选择要连接的会话")?;
-                let s = client.get(&format!("/sessions/{id}"))?;
-                checked(&s, &b.project, Some(id))?;
-                ensure!(s["status"] == "running", "会话已结束，不能作为实时终端连接");
-                Ok(id.to_owned())
-            }
-            name @ ("codex" | "claude" | "shell") => {
-                let session =
-                    client.post("/sessions", launch_body(&info, b, name, launch.size)?)?;
-                ensure!(
-                    session["agent"] == name,
-                    "内核工具类型与请求不符，请检查会话列表"
-                );
-                Ok(checked(&session, &b.project, None)?.to_owned())
-            }
-            _ => bail!("未知命令"),
-        }
-    };
-    let id = match plan() {
-        Ok(id) => id,
-        Err(e) => {
-            let (_, mut writer) = launch.accept()?;
-            writer.set_writable(false)?;
-            writer.output(format!(
-                "[Tap Code] {}\r\n请在管理面板检查连接与会话列表，再重试。\r\n",
-                clean(&e.to_string(), 200)
-            ))?;
-            return Ok(());
-        }
-    };
-    let takeover = launch.command == "control";
-    stream::run(client, &id, launch, takeover)
-}
-
 #[derive(Default)]
 pub struct Choices {
     pub(super) english: bool,
+    pub(crate) edit_binding: bool,
     project_page: usize,
     project_query: String,
     projects: Vec<overview::Project>,
@@ -213,24 +153,13 @@ fn history_requires_both_identities_and_a_live_project_match() {
 }
 
 #[test]
-fn legacy_bindings_roundtrip_but_new_sessions_use_core_defaults() -> Result<()> {
-    let info = json!({"agents":[{"id":"codex","available":true},{"id":"claude","available":true}]});
+fn legacy_bindings_roundtrip_without_migration() -> Result<()> {
     let legacy = json!({
         "project":"remote","name":"demo","session":"current",
         "profiles":{"codex":"old"},"sources":{"codex":24},
         "core_choices":["codex"],"follow":["claude"],"mappings":{"claude":{"25":"missing"}}
     });
     let binding: Binding = serde_json::from_value(legacy.clone())?;
-    let size = clim_plugin_sdk::terminal::Size {
-        cols: 120,
-        rows: 40,
-    };
-    for name in ["codex", "claude"] {
-        assert_eq!(
-            launch_body(&info, &binding, name, size)?,
-            json!({"agent":name,"projectId":"remote","cols":120,"rows":40})
-        );
-    }
     assert_eq!(serde_json::to_value(binding)?, legacy);
     Ok(())
 }

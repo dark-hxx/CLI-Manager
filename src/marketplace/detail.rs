@@ -19,8 +19,8 @@ impl Workspace {
         };
         let hint = if running {
             self.t(
-                "在详情页停止插件后再更新",
-                "Stop this plugin in Details before updating",
+                "确认后自动重启此插件",
+                "Review and restart this plugin to update",
             )
         } else {
             self.t(
@@ -35,10 +35,7 @@ impl Workspace {
             ))
             .child(title)
             .tooltip(p.tip(hint)),
-            !self.plugins.busy
-                && !running
-                && self.workspace_writable()
-                && self.plugins.confirm.is_none(),
+            !self.plugins.busy && self.workspace_writable() && self.plugins.confirm.is_none(),
             cx,
             move |ui, cx| {
                 ui.market.rollback = None;
@@ -112,7 +109,10 @@ impl Workspace {
             );
             if item.is_some_and(|it| matches!(it.status, Status::Running(_))) {
                 hero = hero.child(message(
-                    self.t("请先停止插件再更新。", "Stop the plugin before updating."),
+                    self.t(
+                        "更新只重启此插件，不重启应用。",
+                        "Only this plugin restarts during update.",
+                    ),
                     p.blue,
                     p,
                 ));

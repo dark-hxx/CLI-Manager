@@ -1,5 +1,5 @@
 use super::*;
-use clim_plugin_sdk::{ProjectRef, terminal::Size};
+use clim_plugin_sdk::ProjectRef;
 
 fn resume_body(info: &Value, b: &Binding, h: &Value, rows: &[Value]) -> Result<Value> {
     let agent = text(&h["agent"]);
@@ -13,16 +13,13 @@ fn resume_body(info: &Value, b: &Binding, h: &Value, rows: &[Value]) -> Result<V
         "claude" => "--resume",
         _ => bail!("Unsupported agent"),
     };
-    let mut payload = launch_body(
-        info,
-        b,
-        agent,
-        Size {
-            cols: 120,
-            rows: 36,
-        },
-    )?;
-    payload["args"] = json!([flag, native]);
+    ensure!(
+        super::agent(info, agent)?["available"] == true,
+        "Core 端工具不可用"
+    );
+    let mut payload = json!({
+        "projectId":b.project,"agent":agent,"cols":120,"rows":36,"args":[flag,native]
+    });
     if let Ok(previous) = key(&h["tapSessionId"])
         && let Some(old) = rows.iter().find(|s| s["id"] == previous)
     {
@@ -39,7 +36,7 @@ fn resume_body(info: &Value, b: &Binding, h: &Value, rows: &[Value]) -> Result<V
 }
 
 impl Choices {
-    pub(crate) fn resume(&mut self, c: &mut Client, p: &ProjectRef) -> Result<View> {
+    pub(crate) fn resume(&mut self, c: &Client, p: &ProjectRef) -> Result<View> {
         let h = self
             .history
             .take()
@@ -80,7 +77,7 @@ impl Choices {
             let payload = resume_body(&c.info()?, b, &h, rows)?;
             c.post("/sessions", payload)?
         };
-        let sid = checked(&selected, project, None)?.to_owned();
+        checked(&selected, project, None)?;
         ensure!(
             selected["agent"] == agent
                 && selected["agentSessionId"] == native
@@ -88,17 +85,12 @@ impl Choices {
             "无法确认会话，请检查列表，勿重复启动 / Verify in session list before retrying"
         );
         let profile = clean(selected["profile"].as_str().unwrap_or("Core default"), 76);
-        c.bindings
-            .get_mut(&p.id)
-            .context("Project changed")?
-            .session = Some(sid);
-        c.save()?;
-        let hint=self.t(
-            "手机刷新即可查看；桌面从插件终端查看或接管。已在运行的会话沿用原配置。",
-            "Refresh on mobile, or watch/take control via plugin terminals. Live sessions retain their profile.",
+        let hint = self.t(
+            "在手机上刷新项目即可继续。已在运行的会话沿用原配置。",
+            "Refresh the project on your phone. Live sessions keep their profile.",
         );
         Ok(View::new(
-            self.t("已选中会话", "Session selected"),
+            self.t("会话已就绪", "Session ready"),
             format!("{agent} · {profile}\n{hint}"),
         ))
     }

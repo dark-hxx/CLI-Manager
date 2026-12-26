@@ -94,7 +94,7 @@ impl Workspace {
         };
         let available = !self.plugins.busy;
         let unsigned = m.origin == crate::plugins::trust::Origin::Developer;
-        let label = if unsigned {
+        let label = if unsigned && previous.is_none() {
             self.t("仍然安装", "Install anyway")
         } else {
             label
@@ -109,18 +109,50 @@ impl Workspace {
             self.local_plugin_kind(m.kind),
             m.target
         );
-        let hint = if running {
-            let stop = self.t(
-                "请先取消更新并停止此插件，再重新选包。",
-                "Cancel and stop this plugin before choosing its update again.",
-            );
-            notice(p, "CircleAlert", p.red, stop)
+        let hint = if running && m.needs_grant(false) {
+            notice(
+                p,
+                "CircleAlert",
+                p.red,
+                self.t(
+                    "更新将停止此插件。新版需要重新授权后手动启动。",
+                    "The plugin will stop. Grant permission again before starting.",
+                ),
+            )
+        } else if running {
+            let info = if previous.is_some_and(|item| {
+                item.manifest
+                    .contributes
+                    .commands
+                    .iter()
+                    .any(|cmd| cmd.terminal())
+            }) {
+                self.t("请先断开此插件的终端。确认后重启插件，失败恢复旧版。","Disconnect its terminals first. The plugin restarts after confirmation and rolls back on failure.")
+            } else {
+                self.t(
+                    "确认后仅重启此插件，启动失败自动恢复旧版。",
+                    "Only this plugin restarts. Startup failure restores the previous version.",
+                )
+            };
+            notice(p, "CircleAlert", p.blue, info)
+        } else if previous.is_some() {
+            text(
+                self.t(
+                    "保留启用状态和数据，不自动启动。",
+                    "Keeps enabled state and data without starting.",
+                ),
+                12.,
+                p.muted,
+            )
         } else {
-            let disabled = self.t(
-                "安装或更新后默认禁用，不会自动启动。",
-                "New and updated plugins stay disabled until you enable them.",
-            );
-            text(disabled, 12., p.muted)
+            text(
+                self.t(
+                    "安装后默认禁用，不自动启动。",
+                    "New plugins stay disabled until enabled.",
+                ),
+                12.,
+                p.muted,
+            )
         };
         let confirm = row()
             .gap(px(8.))
@@ -133,7 +165,7 @@ impl Workspace {
             ))
             .child(control(
                 p.primary("plugins-accept").child(label),
-                available && !running && self.workspace_writable(),
+                available && self.workspace_writable(),
                 cx,
                 |ui, cx| ui.plugin_action(Action::Install, cx),
             ));

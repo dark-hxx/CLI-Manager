@@ -12,11 +12,8 @@ import os
 import queue
 import re
 import secrets
-import select
 import shutil
 import socket
-import socketserver
-import struct
 import subprocess
 import sys
 import tempfile
@@ -60,27 +57,6 @@ class Job:
         check(self.win.AssignProcessToJobObject(self.handle, wt.HANDLE(int(proc._handle))),
               "assign isolated job")
         return proc
-
-    def pids(self, executable):
-        # JOBOBJECT_BASIC_PROCESS_ID_LIST: 2 DWORDs, then an array of ULONG_PTR.
-        buf = ctypes.create_string_buffer(8 + 128 * ctypes.sizeof(ctypes.c_size_t))
-        check(self.win.QueryInformationJobObject(self.handle, 3, buf, len(buf), None),
-              "enumerate isolated job")
-        count = wt.DWORD.from_buffer(buf, 4).value
-        result = []
-        for pid in (ctypes.c_size_t * count).from_buffer(buf, 8):
-            handle = wt.HANDLE(self.win.OpenProcess(0x1000, False, pid))
-            if not handle:
-                continue
-            try:
-                name = ctypes.create_unicode_buffer(1024)
-                length = wt.DWORD(len(name))
-                if self.win.QueryFullProcessImageNameW(handle, 0, name, ctypes.byref(length)):
-                    if Path(name.value).name.lower() == executable.lower():
-                        result.append(pid)
-            finally:
-                self.win.CloseHandle(handle)
-        return result
 
     def close(self):
         self.win.TerminateJobObject(self.handle, 0)
@@ -163,29 +139,17 @@ class Core:
 
 
 class Bridge:
-    def __init__(self, job, plugin, cwd, env, command=None, binding=1):
-        args = [plugin]
-        if command:
-            args.extend(["--clim-terminal-v1", command, "92", "28"])
-            env = dict(env, CLIM_PROJECT_BINDING=str(binding))
-        self.proc = job.spawn(args, cwd, env)
+    def __init__(self, job, plugin, cwd, env):
+        self.proc = job.spawn([plugin], cwd, env)
         self.messages = queue.Queue(256)
         self.request_id = 0
-        threading.Thread(target=self.read, args=(command,), daemon=True).start()
+        threading.Thread(target=self.read, daemon=True).start()
 
-    def read(self, terminal):
-        stream = self.proc.stdout
+    def read(self):
         try:
             while True:
-                if terminal:
-                    tag, length = struct.unpack(">cI", stream.read(5))
-                    check(length <= 65536, "terminal frame too long")
-                    payload = stream.read(length)
-                    check(len(payload) == length, "short terminal frame")
-                    self.messages.put((tag, payload), timeout=3)
-                else:
-                    self.messages.put(json.loads(stream.readline(65537)), timeout=3)
-        except (ValueError, RuntimeError, struct.error, OSError, queue.Full):
+                self.messages.put(json.loads(self.proc.stdout.readline(65537)), timeout=3)
+        except (ValueError, RuntimeError, OSError, queue.Full):
             self.messages.put(None)
 
     def receive(self, step, timeout=8):
@@ -228,83 +192,14 @@ class Bridge:
             check(result["live"].get("poll") not in items, "poll is not a button")
         return result
 
-    def frame(self, tag, data=b""):
-        self.write(struct.pack(">cI", tag, len(data)) + data)
-
-    def wait_for(self, frame, step):
-        until = time.monotonic() + 8
-        while self.receive(step, until - time.monotonic()) != frame:
-            check(time.monotonic() < until, step)
-
-    def ready(self):
-        check(self.receive("handshake") == (b"H", b""), "terminal handshake")
-        self.wait_for((b"C", b"\1"), "control grant")
-
-    def expect(self, marker, step):
-        until = time.monotonic() + 8
-        output = bytearray()
-        while marker not in output:
-            check(time.monotonic() < until and len(output) < 1 << 20, "missing " + step)
-            tag, payload = self.receive(step, until - time.monotonic())
-            if tag == b"O":
-                output.extend(payload)
-        return bytes(output)
-
-    def finish(self, tag):
-        self.frame(tag)
-        check(self.proc.wait(5) == 0, "terminal close")
-
-
-class DropLink(socketserver.BaseRequestHandler):
-    """Transparent loopback relay. Drop only the first QA terminal, not Core."""
-    def handle(self):
-        client = self.request
-        try:
-            with socket.create_connection(("127.0.0.1", self.server.port), 5) as upstream:
-                terminal = False
-                withheld = b""
-                while True:
-                    for source in select.select([client, upstream], [], [])[0]:
-                        data = source.recv(65536)
-                        if not data:
-                            return
-                        if source is client:
-                            upstream.sendall(data)
-                            continue
-                        if data.startswith(b"HTTP/1.1 101"):
-                            terminal = True
-                        marker = self.server.interrupt
-                        if terminal and marker:
-                            # Hold the ACK and close only after the test command
-                            # has actually run. Never persist or log the payload.
-                            withheld = (withheld + data)[-65536:]
-                            if marker in withheld:
-                                self.server.interrupt = None
-                                return
-                        else:
-                            client.sendall(data)
-        except OSError:
-            return
-
-
-def reconnect(shell, relay, marker):
-    relay.interrupt = b"LOST_" + marker
-    shell.frame(b"I", b"set /a FD_COUNT+=1 & echo LOST_%FD_QA%\r")
-    shell.wait_for((b"C", b"\0"), "disconnect")
-    replay = shell.expect(b"LOST_" + marker, "missing output after reconnect")
-    check(relay.interrupt is None and b"FIRST_" + marker not in replay, "cursor continuity")
-    check(b"Unconfirmed input" in replay, "notify uncertain delivery")
-    shell.wait_for((b"C", b"\1"), "automatic reacquire")
-    shell.frame(b"I", b"echo COUNT_%FD_COUNT%_OK\r")
-    shell.expect(b"COUNT_1_OK", "unacknowledged input not repeated")
-    print("Interrupted WebSocket: cursor recovery, one execution despite lost ACK OK")
-
 
 def pairing(core, rpc, *, keep=False):
     # Simulate the mobile wire protocol only. The QR host is a placeholder;
     # the HTTP client always connects to the isolated loopback Core.
     settings = rpc.panel("home")
     check(not any(a["id"] == "device.pair" for a in settings["actions"]), "no QR from loopback")
+    if any(a["id"]=="board.network" for a in settings["actions"]):
+        rpc.panel("board.network")
     invalid = rpc.panel("mobile", text="https://127.0.0.1")
     check(not invalid.get("qr") and "HTTPS" in invalid["body"], "reject local mobile address")
     rpc.panel("home")
@@ -334,6 +229,9 @@ def pairing(core, rpc, *, keep=False):
     if keep:
         return mobile
     devices = rpc.panel(refresh)
+    home = rpc.panel("home")
+    check(any(a["id"]=="board.pair" for a in home["actions"]), "paired devices collapse QR controls")
+    rpc.panel("board.pair")
     revoke = next(a for a in devices["actions"] if a["id"].startswith("device.revoke.") and name in a["label"])
     check(revoke["confirm"], "revocation requires confirmation")
     rpc.panel(revoke["id"])
@@ -386,8 +284,11 @@ def exercise_resume(core, rpc, root, path):
         rpc.panel("recent.clear")
         rpc.panel("history.refresh")
         detail = rpc.panel("history.0")
-        check(any(a["id"] == "workspace.resume" and a["confirm"] for a in detail["actions"]), "confirm resume")
-        rpc.panel("workspace.resume", exchange=[dict(id=1)])
+        if any(a["id"] == "workspace.resume" and a["confirm"] for a in detail["actions"]):
+            rpc.panel("workspace.resume", exchange=[dict(id=1)])
+        else:
+            check("已在运行" in str(detail), "live session must not offer a duplicate resume")
+            rpc.panel("history.0")
         return [s for s in core.api("sessions") if s.get("agentSessionId") == native and s["status"] == "running"]
 
     previous = None
@@ -411,7 +312,6 @@ def exercise_resume(core, rpc, root, path):
         # Changing Core's default affects new sessions, not a continuation with replaces.
         core.api("agents/codex/profiles/" + second["id"] + "/default", method="PUT")
     print("Native history: resumed, preserved Core profile and reused live sessions OK")
-    return second["id"]
 
 
 def mobile_return(core, mobile, root, reader, env):
@@ -486,13 +386,12 @@ def preview_archive(rpc, cwd):
     print("Native path RPC: preview, cancel, sidecar mismatch, save OK")
 
 
-def exercise(core, plugin, job, cwd, env, relay, reader):
-    def open_bridge(command=None):
-        return Bridge(job, plugin, cwd, env, command)
-
-    rpc = open_bridge()
+def exercise(core, plugin, job, cwd, env, reader):
+    rpc = Bridge(job, plugin, cwd, env)
     manifest = json.loads(Path(__file__).with_name("plugin.json").read_text(encoding="utf8"))
     rpc.rpc("initialize", apiVersion=1, id="fardock.tap-code", version=manifest["version"])
+    check([cmd["id"] for cmd in manifest["contributes"]["commands"]] == ["manage"]
+          and not manifest["contributes"].get("menus") and "terminal.provider.v1" not in manifest["requires"], "panel-only manifest")
     def language(locale):
         rpc.rpc("hostContext", apiVersion=1, hostVersion="1.5.7", platform="windows",
                 available=[], unavailable=[], granted=[],
@@ -581,7 +480,7 @@ def exercise(core, plugin, job, cwd, env, relay, reader):
     manual = rpc.panel("manual")
     check(not any(a["id"] == "authorize" for a in manual["actions"]), "manual must not offer a local grant")
     check(not (cwd / "connection.dpapi").exists(), "manual navigation has no side effects")
-    rpc.panel("base", text=f"http://127.0.0.1:{relay.server_address[1]}")
+    rpc.panel("base", text=f"http://127.0.0.1:{core.port}")
     bad = rpc.panel("token", text="invalid-device-token")
     check(not (cwd / "connection.dpapi").exists() and "invalid-device-token" not in str(bad), "invalid login")
     check("令牌" in str(bad), "bad token feedback")
@@ -593,6 +492,8 @@ def exercise(core, plugin, job, cwd, env, relay, reader):
     bound = rpc.panel("bind.apply")
     check(bound["live"]["boundProjects"] == [1], "binding visible to host picker")
     history = rpc.panel("home")
+    check(not any(a["id"] in ("add.local","bind.project","logout","unbind") for a in history["actions"]+history["live"]["controls"]), "compact binding")
+    history=rpc.panel("bind.edit")
     check(any(c["type"]=="path" and c["directory"] and c["id"]=="add.local" for c in history["live"]["controls"]), "local folder picker")
     candidate = cwd.parent / "测试 project"
     candidate.mkdir()
@@ -604,71 +505,10 @@ def exercise(core, plugin, job, cwd, env, relay, reader):
     titles = [s["title"] for s in history["live"]["dashboard"]["sections"]]
     check(titles[:3] == ["项目同步", "会话历史", "内核状态"], "project handoff before service management")
     rpc.panel("board.active")
-    unrelated = Bridge(job, plugin, cwd, env, "shell", binding=2)
-    unrelated.wait_for((b"C", b"\0"), "unbound project must be read-only")
-    check(unrelated.proc.wait(5) == 0 and core.api("sessions") == [], "cross-project isolation")
-    shell = open_bridge("shell")
-    shell.ready()
-    path, restart = core.current()
-    impact = rpc.panel("home")
-    check(any(f"重启即结束：{int(bool(restart))}" in section["body"] for section in impact["live"]["dashboard"]["sections"]), "restart impact")
-    rpc.panel("home")
-    pids = job.pids("cmd.exe")
-    check(len(pids) == 1, "one cmd process")
-    print(f"RPC binding, live shell and control OK; restartEnds={restart}")
-    marker = secrets.token_hex(8).encode()
-    shell.frame(b"I", b"set FD_QA=" + marker + b"\r")
-    shell.frame(b"I", b"echo FIRST_%FD_QA%\r")
-    shell.expect(b"FIRST_" + marker, "cmd state")
-    reconnect(shell, relay, marker)
-    shell.frame(b"R", struct.pack(">HH", 137, 39))
-    time.sleep(.5)
-    shell.frame(b"I", b"mode con\r")
-    shell.frame(b"I", b"echo GRID_%FD_QA%\r")
-    grid = shell.expect(b"GRID_" + marker, "resize")
-    # ConPTY inserts cursor positioning sequences between localized labels and values.
-    grid = re.sub(rb"\x1b\[[0-9;?]*[a-zA-Z]", b" ", grid)
-    check(re.search(rb"\b39\b\D+\b137\b", grid), "mode con grid")
-    shell.finish(b"D")
-    check(core.current()[0] == path and job.pids("cmd.exe") == pids, "detach without restart")
-    rpc.panel("home")
-    rpc.panel("session.0")
-    # With no current owner even an explicit T from a viewer must only detach.
-    observer = open_bridge("attach")
-    observer.expect(b"FIRST_" + marker, "observer replay")
-    observer.frame(b"I", b"set FD_QA=forbidden\r")
-    observer.finish(b"T")
-    check(core.current()[0] == path, "observer cannot terminate")
-    resumed = open_bridge("control")
-    resumed.ready()
-    resumed.frame(b"I", b"echo RESUMED_%FD_QA%\r")
-    resumed.expect(b"RESUMED_" + marker, "reconnected cmd state")
-    check(core.current()[0] == path and job.pids("cmd.exe") == pids, "same cmd and session")
-    print("137x39 resize, detach, reconnect and preserved shell PID + variable OK")
-    viewer = open_bridge("attach")
-    viewer.expect(b"RESUMED_" + marker, "viewer replay")
-    resumed.frame(b"I", b"echo OWNER_%FD_QA%\r")
-    viewer.expect(b"OWNER_" + marker, "attach does not steal control")
-    viewer.finish(b"T")
-    check(core.current()[0] == path, "read-only cannot terminate the session")
-    taker = open_bridge("control")
-    taker.ready()
-    resumed.wait_for((b"C", b"\0"), "control revocation")
-    resumed.frame(b"I", b"set FD_QA=forbidden\r")
-    time.sleep(.2)
-    taker.frame(b"I", b"echo TAKEN_%FD_QA%\r")
-    taker.expect(b"TAKEN_" + marker, "takeover preserved state")
-    resumed.finish(b"T")
-    check(core.current()[0] == path, "former owner cannot terminate")
-    taker.finish(b"T")
-    core.exited(path)
-    print("Explicit takeover, read-only previous client and terminate OK")
-    normal = open_bridge("shell")
-    normal.ready()
-    normal.frame(b"I", b"exit 17\r")
-    normal.wait_for((b"X", struct.pack(">i", 17)), "exit status")
-    check(normal.proc.wait(5) == 0, "terminal exit")
-    print("Natural process exit and real status OK")
+    active = rpc.panel("home")
+    check(not any(a["id"] == "review" for a in active["actions"]), "no pending approval")
+    check(core.api("sessions")==[], "opening panel must not create sessions")
+    rpc.panel("bind.edit")
     pairing(core, rpc)
     rpc.panel("home")
     path = core.api("projects")[0]["path"]
@@ -695,22 +535,15 @@ def exercise(core, plugin, job, cwd, env, relay, reader):
             check("已绑定 3" in result["body"], "unchanged bindings reported")
         check(result["live"]["boundProjects"] == [1, 3, 4], "only successfully synced bindings")
     print("Selective project sync and same-directory isolation OK")
-    expected = exercise_resume(core, rpc, cwd.parent, path)
-    fresh = open_bridge("codex")
-    fresh.ready()
-    live = [s for s in core.api("sessions") if s["status"] == "running" and s["agent"] == "codex"]
-    check(len(live) == 1 and live[0]["profile"] == expected, "new terminal ignored Core default")
-    fresh.expect(b"PROFILE_READY_second", "fresh CLI profile")
-    fresh.finish(b"T")
-    core.exited("sessions/" + live[0]["id"])
-    rpc.panel("home")
+    exercise_resume(core, rpc, cwd.parent, path)
+    rpc.panel("bind.edit")
     rpc.panel("add.local", text=str(candidate))
     rpc.panel("add.confirm")
     check(any(proj["path"]==str(candidate) for proj in core.api("projects")), "confirmed folder reaches isolated Core")
     print("Native folder RPC: preview, cancel and confirmed add OK")
-    print("Fresh terminal uses Core's new default without provider exchange OK")
     rpc.panel("home")
     mobile = pairing(core, rpc, keep=True) if reader else None
+    rpc.panel("board.advanced")
     rpc.panel("logout")
     check(not (cwd / "connection.dpapi").exists(), "local logout")
     rpc.rpc("shutdown")
@@ -737,16 +570,8 @@ def main():
             if args.plugin:
                 storage = root / "plugin"
                 storage.mkdir()
-                with socketserver.ThreadingTCPServer(("127.0.0.1", 0), DropLink) as relay:
-                    relay.daemon_threads = True
-                    relay.port = core.port
-                    relay.interrupt = None
-                    threading.Thread(target=relay.serve_forever, daemon=True).start()
-                    try:
-                        exercise(core, args.plugin.resolve(strict=True), job, storage, env, relay,
-                                 args.desktop_test.resolve(strict=True) if args.desktop_test else None)
-                    finally:
-                        relay.shutdown()
+                exercise(core, args.plugin.resolve(strict=True), job, storage, env,
+                         args.desktop_test.resolve(strict=True) if args.desktop_test else None)
             else:
                 core.api("sessions", dict(projectId=core.project, agent="shell", cols=96, rows=28))
                 path, restart = core.current()

@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use reqwest::{Method, blocking::Client as Http};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -221,8 +221,9 @@ impl Client {
     pub fn delete(&self, path: &str) -> Result<Value> {
         self.request(Method::DELETE, path, None)
     }
+    #[cfg(all(windows, test))]
     pub fn terminate(&self, id: &str) -> Result<()> {
-        self.post(&format!("/sessions/{id}/terminate"), json!({}))?;
+        self.post(&format!("/sessions/{id}/terminate"), serde_json::json!({}))?;
         Ok(())
     }
 }

@@ -1,3 +1,5 @@
+mod update;
+
 use super::{
     Action, Item, Kind, Shortcut, Status,
     contributions::Operation,
@@ -620,14 +622,7 @@ impl Host {
             }
             Action::Install => {
                 let candidate = preview.context("请重新选择插件包 / Select a package first")?;
-                self.policy.allow(&candidate)?;
-                let id = candidate.id.clone();
-                ensure!(
-                    !self.running.contains_key(&id),
-                    "更新前请停止插件 / Stop before updating"
-                );
-                self.store.install(&mut self.registry, candidate)?;
-                self.failures.remove(&id);
+                self.install_candidate(candidate)?;
             }
             Action::Rollback(id) => {
                 ensure!(

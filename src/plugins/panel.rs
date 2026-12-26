@@ -399,10 +399,40 @@ impl Workspace {
                 "已回退，需重新启用",
                 "Rolled back. Enable the plugin to use it.",
             )),
-            Job::Apply(Action::Install) => Some(self.t(
-                "插件已安装，需手动启用",
-                "Installed. Enable the plugin to use it.",
-            )),
+            Job::Apply(Action::Install) => {
+                let old = self.plugins.preview.as_ref().and_then(|pkg| {
+                    self.plugins
+                        .items
+                        .iter()
+                        .find(|it| it.manifest.id == pkg.id)
+                });
+                Some(match old {
+                    None => self.t(
+                        "插件已安装，需手动启用",
+                        "Installed. Enable the plugin to use it.",
+                    ),
+                    Some(item)
+                        if matches!(item.status, Status::Running(_))
+                            && self
+                                .plugins
+                                .preview
+                                .as_ref()
+                                .is_some_and(|m| m.needs_grant(false)) =>
+                    {
+                        self.t(
+                            "插件已更新，请重新授权并启动",
+                            "Updated. Grant permission and start the plugin.",
+                        )
+                    }
+                    Some(item) if matches!(item.status, Status::Running(_)) => {
+                        self.t("插件已更新并重新启动", "Plugin updated and restarted")
+                    }
+                    Some(_) => self.t(
+                        "插件已更新，保留原启用状态",
+                        "Plugin updated. Enabled state retained.",
+                    ),
+                })
+            }
             Job::Apply(Action::Uninstall(_)) => Some(self.t(
                 "已卸载，插件数据已保留",
                 "Uninstalled. Plugin data retained.",

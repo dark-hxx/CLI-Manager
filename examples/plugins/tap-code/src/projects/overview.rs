@@ -38,6 +38,7 @@ impl Choices {
     pub(crate) fn project_card(&mut self, c: &Client, local: u64, mut v: View) -> View {
         let active = c.bindings.get(&local).map(|b| b.project.clone());
         if active != self.displayed_project {
+            self.edit_binding = false;
             self.pending = None;
             self.project_page = 0;
             self.project_query.clear();
@@ -49,8 +50,18 @@ impl Choices {
             self.session_page = 0;
         }
         match available(c) {
-            Ok(projects) => v = self.project_options(projects, v),
+            Ok(projects) => {
+                if self.displayed_project.is_some()
+                    && !projects
+                        .iter()
+                        .any(|p| Some(&p.id) == self.displayed_project.as_ref())
+                {
+                    self.edit_binding = true;
+                }
+                v = self.project_options(projects, v);
+            }
             Err(_) => {
+                self.edit_binding = true;
                 self.pending = None;
                 self.projects.clear();
                 v.0.body.push_str(self.t(
@@ -59,7 +70,11 @@ impl Choices {
                 ));
             }
         }
-        if self.displayed_project.is_some() && self.pending.is_none() {
+        if self.displayed_project.is_some() && self.pending.is_none() && self.edit_binding {
+            v = v.action(
+                "bind.edit",
+                self.t("收起绑定设置", "Close binding settings"),
+            );
             v = v.confirm(
                 "unbind",
                 self.t("解除绑定 · 不停止会话", "Unbind · keep sessions"),
@@ -81,6 +96,9 @@ impl Choices {
                     clean(&bound.name, 54),
                     clean(&bound.path, 136)
                 );
+                if !self.edit_binding {
+                    return v.action("bind.edit", self.t("更改绑定", "Change binding"));
+                }
             } else {
                 v.0.body.push_str(self.t(
                     "\n绑定的项目已不在内核中，请改选项目，或解除绑定后重新同步。",
@@ -214,6 +232,13 @@ impl Choices {
             return Ok(None);
         }
         match id {
+            "bind.edit" => {
+                self.edit_binding = !self.edit_binding;
+                self.project_page = 0;
+                self.project_query.clear();
+                self.pending = None;
+                Ok(None)
+            }
             "bind.search" | "bind.clear" => {
                 let query = if id == "bind.clear" {
                     ""
@@ -261,6 +286,7 @@ impl Choices {
                     available(c)?.contains(&p),
                     "目录已变化，请重新选择 / Project changed"
                 );
+                self.edit_binding = false;
                 c.bindings.insert(
                     local,
                     Binding {
@@ -300,6 +326,10 @@ fn bound_project_is_visible_and_search_does_not_retarget_a_binding() {
     let view = state.project_options(items.clone(), panel());
     let bound = format!("已绑定 · Repo {PAGE}");
     assert!(view.0.body.contains(&bound));
+    assert!(view.0.actions.iter().any(|a| a.id == "bind.edit"));
+    assert!(view.1.controls.is_empty());
+    state.edit_binding = true;
+    state.project_options(items.clone(), panel());
     assert_eq!(state.projects[0].id, PAGE.to_string());
     state.project_query = "code/项目7".into();
     let view = state.project_options(items.clone(), panel());

@@ -165,8 +165,10 @@ impl Manifest {
             "插件面板需声明 host.services.v1 / Missing host services"
         );
         ensure!(
-            !self.requests(BINDING) || self.requires.iter().any(|k| k == TERMINAL),
-            "项目绑定仅限终端插件 / Binding requires a terminal provider"
+            !self.requests(BINDING)
+                || (native
+                    && (self.requires.iter().any(|k| k == TERMINAL) || self.requests(PANEL))),
+            "项目绑定需要原生面板或终端 / Binding requires a native panel or terminal"
         );
         let terminal = self
             .contributes
