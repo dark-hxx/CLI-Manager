@@ -1,7 +1,11 @@
 //! 索引仅是可丢弃的加速层。磁盘记录不能直接用作列表或操作目标；
 //! 必须通过 catalog 的目录枚举、文件指纹与身份检查，重新计算父链。
 use super::reader::{Entry, Index, Sources};
-use crate::{local_fs::local_drive_metadata, provider::platform};
+use crate::local_fs::local_drive_metadata;
+#[cfg(windows)]
+use crate::platform::credentials;
+#[cfg(not(windows))]
+use crate::provider::platform;
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -27,7 +31,7 @@ struct Borrowed<'a> {
     entries: Vec<&'a Entry>,
 }
 
-fn load(path: &Path, sources: &Sources) -> Option<Index> {
+pub(super) fn read_protected<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
     let meta = local_drive_metadata(path)?;
     if !meta.is_file() || meta.len() > LIMIT as u64 {
         return None;
@@ -41,8 +45,15 @@ fn load(path: &Path, sources: &Sources) -> Option<Index> {
     if encrypted.len() > LIMIT {
         return None;
     }
+    #[cfg(windows)]
+    let data = credentials::unprotect_bounded(&encrypted, LIMIT).ok()?;
+    #[cfg(not(windows))]
     let data = platform::unprotect(&encrypted).ok()?;
-    let snapshot: Snapshot = serde_json::from_str(&data).ok()?;
+    serde_json::from_str(&data).ok()
+}
+
+fn load(path: &Path, sources: &Sources) -> Option<Index> {
+    let snapshot: Snapshot = read_protected(path)?;
     if snapshot.version != VERSION || snapshot.sources != *sources {
         return None;
     }
@@ -72,6 +83,22 @@ fn save(
     index: &Index,
     current: &impl Fn() -> bool,
 ) -> anyhow::Result<()> {
+    write_protected(
+        path,
+        &Borrowed {
+            version: VERSION,
+            sources,
+            entries: index.entries.iter().chain(&index.related).collect(),
+        },
+        current,
+    )
+}
+
+pub(super) fn write_protected(
+    path: &Path,
+    snapshot: &impl Serialize,
+    current: &impl Fn() -> bool,
+) -> anyhow::Result<()> {
     let dir = path
         .parent()
         .ok_or_else(|| anyhow::anyhow!("invalid cache path"))?;
@@ -81,17 +108,13 @@ fn save(
         "invalid history cache"
     );
     let mut data = Buffer(Zeroizing::new(vec![]));
-    serde_json::to_writer(
-        &mut data,
-        &Borrowed {
-            version: VERSION,
-            sources,
-            entries: index.entries.iter().chain(&index.related).collect(),
-        },
-    )?;
+    serde_json::to_writer(&mut data, snapshot)?;
     if !current() {
         return Ok(());
     }
+    #[cfg(windows)]
+    let encrypted = credentials::protect_bounded(std::str::from_utf8(&data.0)?, LIMIT)?;
+    #[cfg(not(windows))]
     let encrypted = platform::protect(std::str::from_utf8(&data.0)?)?;
     if encrypted.len() > LIMIT {
         return Ok(());
@@ -120,7 +143,7 @@ pub(super) fn refresh(
     path: Option<&Path>,
     sources: &Sources,
     memory: Option<std::sync::Arc<Index>>,
-    current: impl Fn() -> bool,
+    current: impl Fn() -> bool + Sync,
     progress: impl FnMut(usize, usize, &[Entry]),
 ) -> Index {
     let previous = memory
@@ -186,5 +209,29 @@ fn restart_revalidates_cache_and_never_trusts_corruption() -> anyhow::Result<()>
     assert_eq!(run().entries.len(), 1);
     fs::remove_file(&file)?;
     assert!(run().entries.is_empty());
+    Ok(())
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn catalog_larger_than_credential_limit_survives_restart() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("catalog.bin");
+    let mut sources = Sources::default();
+    sources.set(crate::model::Tool::Claude, Some(tmp.path().to_owned()));
+    fs::write(
+        tmp.path().join("sample.jsonl"),
+        r#"{"type":"user","message":{"role":"user","content":"sample"}}"#,
+    )?;
+    let mut index = refresh(None, &sources, None, || true, |_, _, _| {});
+    let mut entry = index.entries.pop().unwrap();
+    entry.title = "测".repeat(100);
+    entry.cwd = Some(tmp.path().join("long-project-path".repeat(24)));
+    index.entries = vec![entry; 8192];
+    save(&path, &sources, &index, &|| true)?;
+    let bytes = fs::read(&path)?;
+    assert!(bytes.len() > 8 * 1024 * 1024);
+    assert!(crate::provider::platform::unprotect(&bytes).is_err());
+    assert_eq!(load(&path, &sources).unwrap().entries.len(), 8192);
     Ok(())
 }

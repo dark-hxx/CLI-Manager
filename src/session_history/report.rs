@@ -288,35 +288,30 @@ impl Workspace {
             self.sessions.usage.project_key = None;
             self.sessions.usage.clear_selection();
         }
-        {
-            let u = &mut self.sessions.usage;
-            if u.custom_start.query.is_empty() && u.custom_end.query.is_empty() {
-                u.sync_custom_lines();
-            }
+        self.ensure_usage(cx);
+        cx.notify();
+    }
+
+    fn ensure_usage(&mut self, cx: &mut Context<Self>) {
+        let u = &mut self.sessions.usage;
+        if u.custom_start.query.is_empty() && u.custom_end.query.is_empty() {
+            u.sync_custom_lines();
+        }
+        if self.sessions.progress.is_some() || self.sessions.usage.loading {
+            return;
         }
         let sources = &self.prefs.session_sources;
-        let indexed_match = self
+        if !self.sessions.recent(sources) {
+            // 等目录复核完再汇总，避免先扫描即将被替换的旧索引。
+            let background = self.sessions.usage.dataset_sources.as_ref() == Some(sources);
+            self.scan_sessions(background, cx);
+        } else if !self
             .sessions
-            .indexed
-            .as_ref()
-            .is_some_and(|(s, _)| s == sources);
-        if indexed_match {
-            let fresh = self.sessions.recent(sources);
-            let ds_match = self
-                .sessions
-                .usage
-                .matches_index(sources, &self.sessions.index);
-            if !ds_match && !self.sessions.usage.loading && !self.sessions.index.entries.is_empty()
-            {
-                self.calculate_usage(cx);
-            }
-            if !fresh && self.sessions.progress.is_none() {
-                self.scan_sessions(true, cx);
-            }
-        } else if self.sessions.progress.is_none() {
-            self.refresh_sessions(cx);
+            .usage
+            .matches_index(sources, &self.sessions.index)
+        {
+            self.calculate_usage(cx);
         }
-        cx.notify();
     }
 
     pub(crate) fn show_session_usage(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -329,19 +324,7 @@ impl Workspace {
         if enabled {
             self.sessions.usage.return_page = Some(Page::Sessions);
             self.sessions.reporting = true;
-            let u = &mut self.sessions.usage;
-            if u.custom_start.query.is_empty() && u.custom_end.query.is_empty() {
-                u.sync_custom_lines();
-            }
-            if !self
-                .sessions
-                .usage
-                .matches_index(&self.prefs.session_sources, &self.sessions.index)
-                && !self.sessions.usage.loading
-                && !self.sessions.index.entries.is_empty()
-            {
-                self.calculate_usage(cx);
-            }
+            self.ensure_usage(cx);
         } else {
             self.sessions.reporting = false;
             let target = self.sessions.usage.return_page.take();
@@ -355,8 +338,14 @@ impl Workspace {
                 self.sessions.request = None;
                 if self.sessions.list.is_none() {
                     self.refresh_history_results(cx);
-                    if let Some(id) = self.first_history_row() {
+                    let selected = self
+                        .sessions
+                        .selected
+                        .filter(|id| self.sessions.rows.iter().any(|row| row.id() == Some(*id)));
+                    if let Some(id) = selected.or_else(|| self.first_history_row()) {
                         self.preview_session(id, cx);
+                    } else {
+                        self.sessions.reset_detail();
                     }
                 }
             }
@@ -369,7 +358,8 @@ impl Workspace {
             return;
         }
         // 统计与请求日志覆盖全部已索引会话（支持内部来源/项目/模型独立筛选）。
-        let entries = self.sessions.index.entries.clone();
+        let index = self.sessions.index.clone();
+        let writable = self.workspace_writable();
         let expected_sources = self.prefs.session_sources.clone();
         let expected_sig = index_signature(&self.sessions.index);
         let projects: Vec<(PathBuf, String)> = self
@@ -383,7 +373,13 @@ impl Workspace {
         self.sessions.usage.request = Some(token);
         self.sessions.usage.loading = true;
         let task = cx.background_spawn(async move {
-            extract::scan_dataset(&entries, &projects, || current.strong_count() != 0)
+            let cache = writable
+                .then(crate::model::data_dir)
+                .and_then(Result::ok)
+                .map(|d| d.join("history-cache/events.bin"));
+            extract::scan_dataset(&index.entries, &projects, cache.as_deref(), || {
+                current.strong_count() != 0
+            })
         });
         let expected_weak = Arc::downgrade(self.sessions.usage.request.as_ref().unwrap());
         cx.spawn(async move |this, cx| {
@@ -795,7 +791,7 @@ impl Workspace {
 
         // 窄窗口下按钮只留图标。
         let compact = width < 900.;
-        let busy = u.dataset.is_some() && (self.sessions.progress.is_some() || u.loading);
+        let busy = self.sessions.progress.is_some() || u.loading;
         let tool = |id: &'static str| {
             row()
                 .id(id)
@@ -955,7 +951,12 @@ impl Workspace {
                     .when(busy && !compact, |d| {
                         d.child(text(self.t("同步中…", "Syncing…"), 11., cp.blue))
                     })
-                    .on_click(cx.listener(|ui, _, _, cx| ui.calculate_usage(cx))),
+                    .on_click(cx.listener(|ui, _, _, cx| {
+                        if ui.sessions.progress.is_none() && !ui.sessions.usage.loading {
+                            ui.sessions.usage.dataset_sig.clear();
+                            ui.scan_sessions(ui.sessions.usage.dataset.is_some(), cx);
+                        }
+                    })),
             );
 
         let body = if let Some(ds) = u
@@ -975,9 +976,14 @@ impl Workspace {
                 ),
                 UsageTab::Requests => self.usage_requests_body(ds, width, cp, p, cx),
             }
-        } else if self.sessions.progress.is_some() {
+        } else if let Some((done, total)) = self.sessions.progress {
+            let label = self.t("正在建立历史索引…", "Indexing history…");
             self.usage_centered_state(
-                self.t("正在建立历史索引…", "Indexing history…"),
+                if total > 0 {
+                    format!("{label} {done} / {total}")
+                } else {
+                    label.to_owned()
+                },
                 self.t(
                     "索引完成后自动汇总费用与请求日志。",
                     "Analytics will load automatically once indexing finishes.",
@@ -1040,7 +1046,7 @@ impl Workspace {
 
     fn usage_centered_state(
         &self,
-        title: &'static str,
+        title: impl Into<String>,
         subtitle: &'static str,
         p: Theme,
         cp: ChartPalette,

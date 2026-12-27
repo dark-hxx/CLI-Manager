@@ -275,7 +275,9 @@ impl Workspace {
             s.usage.reset_cache();
         }
         if !background {
-            s.reset_detail();
+            if !s.reporting || previous.is_none() {
+                s.reset_detail();
+            }
             s.rows.clear();
             s.list = None;
         }
@@ -295,8 +297,10 @@ impl Workspace {
             .map(|p| p.path.clone());
         let current = request.clone();
         let expected = sources.clone();
+        let reporting = s.reporting;
         let task = cx.background_spawn(async move {
-            let mut previewed = previous.is_some() || selected.is_some();
+            let mut previewed = reporting || previous.is_some() || selected.is_some();
+            let mut last_progress = std::time::Instant::now();
             let mut checked = 0;
             let path = writable
                 .then(crate::model::data_dir)
@@ -311,7 +315,11 @@ impl Workspace {
                     if background {
                         return;
                     }
-                    if n == 0 || n == total || n % 16 == 0 {
+                    if n == 0
+                        || n == total
+                        || (!previewed && n % 16 == 0)
+                        || last_progress.elapsed() >= Duration::from_millis(100)
+                    {
                         let preview = if !previewed && n > 0 && n < total {
                             let snapshot =
                                 reader::Index::preview(&entries[checked..], tool, cwd.as_deref());
@@ -325,6 +333,7 @@ impl Workspace {
                         let sent = preview.is_some();
                         if send.try_send(((n, total), preview)).is_ok() {
                             previewed |= sent;
+                            last_progress = std::time::Instant::now();
                         }
                     }
                 },
@@ -366,12 +375,18 @@ impl Workspace {
                 ui.sessions.progress = None;
                 ui.sessions.index = Arc::new(index);
                 ui.sessions.indexed = Some((expected, std::time::Instant::now()));
+                if ui.sessions.index.entries.is_empty() {
+                    ui.sessions.usage.reset_cache();
+                }
                 let changed = old
                     != ui
                         .sessions
                         .selected()
                         .map(|e| (e.file.modified, e.file.size, e.file.file_id));
                 if ui.sessions.reporting {
+                    // 旧行保存的是旧索引中的位置。返回历史页时按新的顺序和筛选重建。
+                    ui.sessions.list = None;
+                    ui.sessions.rows.clear();
                     if !ui
                         .sessions
                         .usage

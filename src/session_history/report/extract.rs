@@ -1,4 +1,6 @@
 //! 后台扫描各来源历史记录并产出事件级用量与会话事实（不阻塞 UI，不估算未知用量）。
+mod cache;
+
 use super::{
     super::{
         adapters::{self, Kind},
@@ -884,9 +886,11 @@ fn extract_grok(
 pub(super) fn scan_dataset(
     entries: &[Entry],
     projects: &[(PathBuf, String)],
+    cache_path: Option<&Path>,
     current: impl Fn() -> bool,
 ) -> AnalyticsDataset {
     let mut dataset = AnalyticsDataset::default();
+    let mut cache = cache::EventCache::open(cache_path);
     let mut seen = HashSet::<(SourceId, String)>::new();
     let mut opencode_by_file = HashMap::<PathBuf, Vec<&Entry>>::new();
     let mut session_idx = HashMap::<u64, usize>::new();
@@ -915,43 +919,16 @@ pub(super) fn scan_dataset(
         let event_start = dataset.events.len();
 
         match source {
-            SourceId::Codex => {
-                if let Ok(file) = entry.file.open() {
-                    let (p, m, t) = extract_codex(
-                        entry,
-                        file,
-                        &title,
-                        &pkey,
-                        fallback_ms,
-                        &mut dataset.events,
-                        &current,
-                    );
-                    dataset.partial |= p;
-                    measured = m;
-                    total_tokens = t;
-                } else {
+            SourceId::Codex | SourceId::Claude => {
+                let Ok((partial, has_usage, total)) =
+                    cache.scan(entry, &title, &pkey, &mut dataset.events, &current)
+                else {
                     dataset.skipped += 1;
                     continue;
-                }
-            }
-            SourceId::Claude => {
-                if let Ok(file) = entry.file.open() {
-                    let (p, m, t) = extract_claude(
-                        entry,
-                        file,
-                        &title,
-                        &pkey,
-                        fallback_ms,
-                        &mut dataset.events,
-                        &current,
-                    );
-                    dataset.partial |= p;
-                    measured = m;
-                    total_tokens = t;
-                } else {
-                    dataset.skipped += 1;
-                    continue;
-                }
+                };
+                dataset.partial |= partial;
+                measured = has_usage;
+                total_tokens = total;
             }
             SourceId::Adapter(Kind::Gemini) => {
                 let (p, m, t) =
@@ -1080,6 +1057,7 @@ pub(super) fn scan_dataset(
         }
     }
 
+    cache.finish(&current);
     dataset
         .events
         .sort_unstable_by(|a, b| b.timestamp_ms.cmp(&a.timestamp_ms));
@@ -1091,6 +1069,55 @@ pub(super) fn scan_dataset(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    #[ignore = "合成 Codex 历史索引和用量统计计时"]
+    fn benchmark_history_report() -> anyhow::Result<()> {
+        measure_history(4, 1024)?;
+        measure_history(512, 1)
+    }
+
+    fn measure_history(files: usize, outputs: usize) -> anyhow::Result<()> {
+        use crate::session_history::cache;
+        use std::time::Instant;
+
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().join("logs");
+        std::fs::create_dir(&root)?;
+        let mut sources = reader::Sources::default();
+        sources.set(Tool::Codex, Some(root.clone()));
+        let catalog = tmp.path().join("catalog.bin");
+        let events = tmp.path().join("events.bin");
+        let body = "x".repeat(8192);
+        let output = format!(
+            r#"{{"timestamp":"2026-12-20T08:00:00Z","type":"response_item","payload":{{"type":"function_call_output","output":"{body}"}}}}"#
+        );
+        let log = [
+            r#"{"type":"response_item","payload":{"type":"message","role":"user","content":"test"}}"#,
+            &format!("{output}\n").repeat(outputs),
+            r#"{"timestamp":"2026-12-20T08:00:01Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1000,"output_tokens":100}}}}"#,
+        ].join("\n");
+        for i in 0..files {
+            std::fs::write(root.join(format!("{i}.jsonl")), &log)?;
+        }
+        eprintln!("{files} files, {} bytes", log.len() * files);
+        for _ in 0..3 {
+            let start = Instant::now();
+            let index = cache::refresh(Some(&catalog), &sources, None, || true, |_, _, _| {});
+            let indexed = start.elapsed();
+            let data = scan_dataset(&index.entries, &[], Some(&events), || true);
+            eprintln!("index {indexed:?}, total {:?}", start.elapsed());
+            assert_eq!(data.events.len(), files);
+            assert_eq!(
+                data.events
+                    .iter()
+                    .map(UsageEvent::total_tokens)
+                    .sum::<u64>(),
+                files as u64 * 1100
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     #[ignore = "合成大日志扫描计时"]
@@ -1131,7 +1158,7 @@ mod tests {
 
         for _ in 0..3 {
             let start = std::time::Instant::now();
-            let data = scan_dataset(std::slice::from_ref(&entry), &[], || true);
+            let data = scan_dataset(std::slice::from_ref(&entry), &[], None, || true);
             eprintln!("scan {:?} bytes in {:?}", metadata.len(), start.elapsed());
             assert_eq!(data.events.len(), 1);
             assert_eq!(data.events[0].total_tokens(), 1100);

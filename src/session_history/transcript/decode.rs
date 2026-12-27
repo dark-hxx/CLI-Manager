@@ -30,7 +30,7 @@ pub(in crate::session_history) fn read_lines(
             }
             break;
         }
-        let end = buf.iter().position(|&b| b == b'\n');
+        let end = memchr::memchr(b'\n', buf);
         let count = end.unwrap_or(buf.len());
         if !large && line.len() + count <= LINE_LIMIT {
             line.extend_from_slice(&buf[..count]);

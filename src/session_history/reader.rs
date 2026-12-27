@@ -595,7 +595,7 @@ impl Candidate {
         Ok(file)
     }
 
-    fn verify(&self, file: &File) -> io::Result<()> {
+    pub(super) fn verify(&self, file: &File) -> io::Result<()> {
         let meta = file.metadata()?;
         let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
         // 发行版报告的时间经 9P 后可能丢失秒以下的精度。
@@ -716,6 +716,10 @@ pub(crate) fn same_directory(cwd: &Path, project: &Path) -> bool {
 }
 
 #[cfg(test)]
-pub(super) fn scan(sources: &Sources, project: Option<&Path>, current: impl Fn() -> bool) -> Index {
+pub(super) fn scan(
+    sources: &Sources,
+    project: Option<&Path>,
+    current: impl Fn() -> bool + Sync,
+) -> Index {
     catalog(sources, project, Index::default(), current, |_, _, _| {})
 }
