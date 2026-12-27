@@ -2,11 +2,13 @@
 
 ## TEMP
 
-- 终端信息栏新增「Antigravity 额度」，显示 Gemini 的 5 小时与每周已用百分比，悬停可看 Claude / GPT 组和重置时间。额度由本机 agy（1.1.11 及以上）查询当前登录账号，每次约 5–8 秒，不发起对话；成功后每 15 分钟更新，也可点击刷新。默认关闭。
+- 终端信息栏新增「套餐额度」，跟随当前终端切换：Codex 终端只显示 Codex 的额度，Claude 终端只显示 Claude 的额度。
+  - 官方账号：Claude、Codex、Antigravity、Gemini、Grok、Kimi、DeepSeek Harness。
+  - Claude、Codex 等改用第三方供应商时，按 API 地址识别并显示对应额度或余额：Kimi、智谱、MiniMax、火山方舟、小米 MiMo、OpenCode Go、ZenMux、Ollama Cloud、Command Code、DeepSeek、阶跃星辰、OpenRouter、Novita、硅基流动。
+  - 已用达到 85% 和 95% 变色，余额用完变红；悬停查看重置时间、明细和失败原因，点击刷新。默认关闭，在「设置 → 终端信息栏」开启。
+  - 火山方舟、智谱团队版和 ZenMux 查询额度需要另一组凭据：在供应商的 API Key 列表中添加名为「额度」的备用密钥，它只用于查询额度。
 
 - 修复同步缺失价格时，带中转前后缀的模型名（如 `ccs-claude-anyrouter--gemini-4-neon-cc-format`）匹配不到报价的问题。完整名称未命中时，按名称中包含的模型给出候选，仍需核对来源并确认后才保存。
-
-- 终端信息栏新增「Claude 额度」「Codex 额度」，显示套餐 5 小时与每周已用百分比，达到 85% 和 95% 变色。悬停查看重置时间、模型周限额、点数和失败原因，点击刷新，每 5 分钟自动更新。支持官方账号，以及供应商使用 Kimi、智谱、MiniMax、OpenCode Go 编程套餐时的额度。默认关闭，在「设置 → 终端信息栏」开启。
 
 ## 1.5.9 · 2026-12-27
 

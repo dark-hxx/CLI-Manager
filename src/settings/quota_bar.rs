@@ -1,11 +1,12 @@
-//! 信息栏的套餐额度：Claude、Codex 与 Antigravity 各自轮询，互不等待。
+//! 信息栏的套餐额度：跟随当前终端的 CLI，各账号分别查询，互不等待。
 use super::status_bar::BarColors;
 use crate::{
     connections::ProjectProxy,
     model::Tool,
+    provider::Managed,
     quota::{Failure, Outcome, Period, Plan, Quota, Target, Tier, query},
     style::*,
-    workspace::Workspace,
+    workspace::{Process, Workspace},
 };
 use gpui::{Div, Window, prelude::*, px, rgba};
 use std::time::{Duration, Instant};
@@ -14,7 +15,7 @@ const INTERVAL: Duration = Duration::from_secs(5 * 60);
 /// agy 每次查询都要启动自身和它的 MCP 服务，成功后隔久一些。
 const AGY_INTERVAL: Duration = Duration::from_secs(15 * 60);
 const MANUAL: Duration = Duration::from_secs(10);
-const KEPT: usize = 8;
+const KEPT: usize = 16;
 
 struct Slot {
     target: Target,
@@ -23,21 +24,24 @@ struct Slot {
 }
 
 #[derive(Default)]
-struct Source {
-    // 按账号保留结果，来回切换项目时不重复请求。
+pub(super) struct QuotaBar {
+    // 按账号保留结果，来回切换终端时不重复请求。
     slots: Vec<Slot>,
     refresh: Option<async_channel::Sender<()>>,
     wanted: Option<Target>,
-    forced: bool,
-    loading: bool,
+    forced: Option<Target>,
+    loading: Vec<Target>,
 }
 
-impl Source {
+impl QuotaBar {
     fn slot(&self, target: &Target) -> Option<&Slot> {
         self.slots.iter().find(|s| &s.target == target)
     }
 
     fn due(&self, target: &Target, now: i64) -> bool {
+        if self.loading.contains(target) {
+            return false;
+        }
         self.slot(target).is_none_or(|slot| {
             let age = slot.checked.elapsed();
             let interval = match target {
@@ -46,11 +50,14 @@ impl Source {
                 } if slot.quota.failure.is_none() => AGY_INTERVAL,
                 _ => INTERVAL,
             };
-            age >= interval || age >= MANUAL && (self.forced || slot.quota.rolled_over(now))
+            age >= interval
+                || age >= MANUAL
+                    && (self.forced.as_ref() == Some(target) || slot.quota.rolled_over(now))
         })
     }
 
     fn store(&mut self, target: Target, outcome: Outcome, now: i64) {
+        self.loading.retain(|t| t != &target);
         let last = self
             .slots
             .iter()
@@ -67,12 +74,6 @@ impl Source {
     }
 }
 
-/// 依次为 Claude（24）、Codex（25）与 Antigravity（26）。
-#[derive(Default)]
-pub(super) struct QuotaBar([Source; 3]);
-
-const TOOLS: [Tool; 3] = [Tool::Claude, Tool::Codex, Tool::Agy];
-
 fn now() -> i64 {
     jiff::Timestamp::now().as_second()
 }
@@ -86,110 +87,128 @@ fn percent(tier: &Tier) -> u64 {
     }
 }
 
+fn money(balance: &(String, f64)) -> String {
+    let (currency, amount) = balance;
+    match currency.as_str() {
+        "CNY" => format!("¥{amount:.2}"),
+        "USD" => format!("${amount:.2}"),
+        _ => format!("{amount:.2} {currency}"),
+    }
+}
+
 impl Workspace {
-    fn quota_target(&self, index: usize) -> Option<Target> {
-        if self.bar_height() <= 0.
-            || !self
-                .prefs
-                .appearance
-                .info_items()
-                .any(|id| id == 24 + index)
-        {
+    /// 当前终端应查询的账号，以及它使用的托管供应商。
+    fn quota_target(&self) -> Option<(Target, Option<&Managed>)> {
+        if self.bar_height() <= 0. || !self.prefs.appearance.info_items().any(|id| id == 24) {
             return None;
         }
-        let tool = TOOLS[index];
-        Some(Target::new(
-            tool,
-            self.prefs.session_sources.home(tool).map(ToOwned::to_owned),
-            self.quota_provider(tool),
-        ))
-    }
-
-    fn quota_provider(&self, tool: Tool) -> Option<&crate::provider::Managed> {
-        self.prefs.provider(self.project()?, tool)?.managed.as_ref()
-    }
-
-    /// 刚启用、切换项目或更换账号时立即查询，不等下一次轮询。
-    pub(super) fn wake_quota(&mut self) {
-        for index in 0..TOOLS.len() {
-            let target = self.quota_target(index);
-            let source = &mut self.preferences.quota.0[index];
-            if source.wanted == target {
-                continue;
-            }
-            if target.is_some()
-                && let Some(sender) = &source.refresh
-            {
-                let _ = sender.try_send(());
-            }
-            source.wanted = target;
+        let tab = self.tab(self.current()?.focus?)?;
+        let tool = tab.tool;
+        if !Target::supported(tool) {
+            return None;
         }
+        let project = self.prefs.project(tab.project)?;
+        // 已打开的终端沿用启动时的供应商，之后改了项目绑定也不影响它。
+        let provider = if matches!(tab.process, Process::Open(_)) {
+            match &tab.provider {
+                Some(name) => Some(
+                    self.prefs
+                        .providers
+                        .iter()
+                        .find(|p| p.tool == tool && &p.name == name)?,
+                ),
+                None => None,
+            }
+        } else {
+            self.prefs.provider(project, tool)
+        };
+        if let Some(provider) = provider {
+            let managed = provider.managed.as_ref();
+            return Some((Target::provider(tool, managed), managed));
+        }
+        // 远端和发行版里的登录信息不在本机，不能拿本机账号顶替。
+        let home = self.prefs.session_sources.home(tool);
+        let remote = project.ssh.is_some()
+            || crate::wsl::hosts_cli(project, self.prefs.shell)
+                && home.is_none_or(|home| crate::wsl::unc(home).is_none());
+        (!remote).then(|| {
+            let home = home.map(ToOwned::to_owned);
+            (Target::Official { tool, home }, None)
+        })
+    }
+
+    /// 刚启用、切换终端或更换账号时立即查询，不等下一次轮询。
+    pub(super) fn wake_quota(&mut self) {
+        let target = self.quota_target().map(|(target, _)| target);
+        let source = &mut self.preferences.quota;
+        if source.wanted == target {
+            return;
+        }
+        if target.is_some()
+            && let Some(sender) = &source.refresh
+        {
+            let _ = sender.try_send(());
+        }
+        source.wanted = target;
     }
 
     pub(crate) fn start_quota(&mut self, window: &Window, cx: &mut Context<Self>) {
-        for index in 0..TOOLS.len() {
-            let (sender, refresh) = async_channel::bounded(1);
-            self.preferences.quota.0[index].refresh = Some(sender);
-            cx.spawn_in(window, async move |view, cx| {
-                loop {
-                    let Ok(job) = view.update_in(cx, |ui, window, cx| {
-                        let target = ui.quota_target(index).filter(|_| window.is_visible())?;
-                        let source = &ui.preferences.quota.0[index];
-                        if !source.due(&target, now()) {
-                            return None;
-                        }
-                        let provider = ui
-                            .quota_provider(TOOLS[index])
-                            .filter(|_| matches!(target, Target::Plan { .. }))
-                            .cloned();
-                        // 只取代理规则，不复制 SSH 主机。
-                        let proxy = ui.prefs.connections.for_project(&ProjectProxy::Follow);
-                        let source = &mut ui.preferences.quota.0[index];
-                        source.forced = false;
-                        source.loading = true;
-                        cx.notify();
-                        Some((target, provider, proxy))
-                    }) else {
-                        break;
-                    };
-                    if let Some((target, provider, proxy)) = job {
-                        let (target, outcome) = cx
-                            .background_executor()
-                            .spawn(async move {
-                                let outcome = query(&target, provider.as_ref(), &proxy);
-                                (target, outcome)
-                            })
-                            .await;
-                        // 结果按账号存放，期间切换了项目也不会显示到别的账号上。
-                        if view
-                            .update_in(cx, |ui, _, cx| {
-                                let source = &mut ui.preferences.quota.0[index];
-                                source.loading = false;
-                                source.store(target, outcome, now());
-                                cx.notify();
-                            })
-                            .is_err()
-                        {
-                            break;
-                        }
+        let (sender, refresh) = async_channel::bounded(1);
+        self.preferences.quota.refresh = Some(sender);
+        cx.spawn_in(window, async move |view, cx| {
+            while view
+                .update_in(cx, |ui, window, cx| {
+                    if window.is_visible() {
+                        ui.poll_quota(cx);
                     }
-                    Self::wait_for_sample(
-                        cx.background_executor().timer(Duration::from_secs(2)),
-                        &refresh,
-                    )
-                    .await;
-                }
-            })
-            .detach();
-        }
+                })
+                .is_ok()
+            {
+                Self::wait_for_sample(
+                    cx.background_executor().timer(Duration::from_secs(2)),
+                    &refresh,
+                )
+                .await;
+            }
+        })
+        .detach();
     }
 
-    fn refresh_quota(&mut self, index: usize, cx: &mut Context<Self>) {
-        let source = &mut self.preferences.quota.0[index];
-        if source.loading {
+    fn poll_quota(&mut self, cx: &mut Context<Self>) {
+        let Some((target, provider)) = self.quota_target() else {
+            return;
+        };
+        if !self.preferences.quota.due(&target, now()) {
             return;
         }
-        source.forced = true;
+        let provider = provider.cloned();
+        // 只取代理规则，不复制 SSH 主机。
+        let proxy = self.prefs.connections.for_project(&ProjectProxy::Follow);
+        let source = &mut self.preferences.quota;
+        source.forced = None;
+        source.loading.push(target.clone());
+        cx.notify();
+        // 单独执行，agy 等慢查询不耽误切换后的另一个账号。
+        cx.spawn(async move |view, cx| {
+            let (target, outcome) = cx
+                .background_executor()
+                .spawn(async move {
+                    let outcome = query(&target, provider.as_ref(), &proxy);
+                    (target, outcome)
+                })
+                .await;
+            // 结果按账号存放，期间切换了终端也不会显示到别的账号上。
+            let _ = view.update(cx, |ui, cx| {
+                ui.preferences.quota.store(target, outcome, now());
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn refresh_quota(&mut self, cx: &mut Context<Self>) {
+        let source = &mut self.preferences.quota;
+        source.forced = source.wanted.clone();
         if let Some(sender) = &source.refresh {
             let _ = sender.try_send(());
         }
@@ -203,6 +222,11 @@ impl Workspace {
             Period::Week if short => self.t("周", "wk").into(),
             Period::Week => self.t("每周", "Weekly").into(),
             Period::ModelWeek(name) => format!("{} {name}", self.t("每周", "Weekly")),
+            Period::Month if short => self.t("月", "mo").into(),
+            Period::Month => self.t("每月", "Monthly").into(),
+            Period::Credits if short => self.t("额度", "quota").into(),
+            Period::Credits => self.t("总额度", "Total quota").into(),
+            Period::Model(name) => (*name).into(),
             Period::Hours(n) if *n >= 24 && n % 24 == 0 => {
                 format!(
                     "{}{}",
@@ -250,6 +274,25 @@ impl Workspace {
                     "The provider returned no plan. You may not have a subscription.",
                 )
                 .into(),
+            Failure::Unsupported => self
+                .t(
+                    "当前 API 地址没有可查询的额度",
+                    "This API address has no quota to query",
+                )
+                .into(),
+            Failure::NeedKey(plan) => {
+                let content = match plan {
+                    Plan::Volcengine => "AccessKeyId:SecretAccessKey",
+                    Plan::ZhipuCn | Plan::ZhipuGlobal => self.t("组织ID:项目ID", "orgID:projectID"),
+                    _ => "Management API Key",
+                };
+                let name = plan.label();
+                if english {
+                    format!("Add a spare key named \"quota\" to the {name} provider: {content}")
+                } else {
+                    format!("请在 {name} 供应商详情中添加名为“额度”的备用密钥，内容为 {content}")
+                }
+            }
             Failure::Key => self
                 .t(
                     "无法读取供应商密钥，请重新填写",
@@ -263,6 +306,12 @@ impl Workspace {
                 .t(
                     "查询过于频繁，稍后重试",
                     "Too many requests. Will retry later.",
+                )
+                .into(),
+            Failure::Http(410) => self
+                .t(
+                    "服务商已停用额度查询接口",
+                    "The provider retired its quota API",
                 )
                 .into(),
             Failure::Http(code) => {
@@ -325,18 +374,26 @@ impl Workspace {
     }
 
     /// 显示值、提示和用于预警的最高百分比。
-    fn quota_text(&self, index: usize) -> (String, String, u64) {
-        let tool = TOOLS[index];
-        let source = &self.preferences.quota.0[index];
-        let mut lines = vec![self.labels()[24 + index].to_owned()];
-        let Some(target) = &source.wanted else {
-            return ("—".into(), lines.remove(0), 0);
+    fn quota_text(&self, target: &Target) -> (String, String, u64) {
+        let source = &self.preferences.quota;
+        let tool = target.tool();
+        let slot = source.slot(target);
+        let mut lines = vec![format!("{} {}", tool.label(), self.t("额度", "quota"))];
+        let named = slot
+            .and_then(|slot| slot.quota.report.as_ref())
+            .and_then(|(report, _)| report.source);
+        let unsupported = slot.is_some_and(|slot| slot.quota.failure == Some(Failure::Unsupported));
+        let account = match target {
+            Target::Plan { plan, .. } => Some(plan.label()),
+            Target::Official { .. } if !unsupported => {
+                Some(named.unwrap_or(self.t("官方账号", "Official account")))
+            }
+            _ => None,
         };
-        lines[0].push_str(&match target {
-            Target::Official { .. } => self.t(" · 官方账号", " · Official account").to_owned(),
-            Target::Plan { plan, .. } => format!(" · {}", Plan::label(*plan)),
-        });
-        let Some(slot) = source.slot(target) else {
+        if let Some(account) = account {
+            lines[0].push_str(&format!(" · {account}"));
+        }
+        let Some(slot) = slot else {
             lines.push(self.t("正在查询额度…", "Checking quota…").into());
             return ("—".into(), lines.join("\n"), 0);
         };
@@ -367,6 +424,28 @@ impl Workspace {
                 .map(|t| percent(t))
                 .max()
                 .unwrap_or_default();
+            if !report.balances.is_empty() {
+                value = report
+                    .balances
+                    .iter()
+                    .map(money)
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                // 余额没有总量可比，用完才提醒。
+                if report.balances.iter().all(|(_, n)| *n <= 0.) {
+                    peak = 100;
+                }
+                let mut line = format!("{} {value}", self.t("余额", "Balance"));
+                if !report.bonus.is_empty() {
+                    let bonus = report.bonus.iter().map(money).collect::<Vec<_>>();
+                    line.push_str(&format!(
+                        " · {} {}",
+                        self.t("赠金", "bonus"),
+                        bonus.join(" · ")
+                    ));
+                }
+                lines.push(line);
+            }
             for t in &report.tiers {
                 let mut line = t.group.map(|g| format!("{g} · ")).unwrap_or_default();
                 line.push_str(&format!(
@@ -405,7 +484,7 @@ impl Workspace {
             lines.push(line);
         }
         lines.push(
-            if source.loading {
+            if source.loading.contains(target) {
                 self.t("正在刷新…", "Refreshing…")
             } else {
                 self.t("点击刷新", "Click to refresh")
@@ -417,17 +496,17 @@ impl Workspace {
 
     pub(super) fn quota_item(
         &self,
-        id: usize,
         colors: BarColors,
         p: Theme,
         cx: &Context<Self>,
-    ) -> Div {
-        let index = id - 24;
-        let (value, tip, peak) = self.quota_text(index);
+    ) -> Option<Div> {
+        // 普通 Shell 和没有额度来源的 CLI 不占位置。
+        let target = self.preferences.quota.wanted.as_ref()?;
+        let (value, tip, peak) = self.quota_text(target);
         let tone = colors.pressure(peak).unwrap_or(colors.value);
-        row().h_full().flex_none().child(
+        let item = row().h_full().flex_none().child(
             row()
-                .id(("terminal-quota", id))
+                .id("terminal-quota")
                 .flex_none()
                 .gap(px(6.))
                 .h(px(20.))
@@ -437,14 +516,18 @@ impl Workspace {
                 .cursor_pointer()
                 .hover(move |s| s.bg(rgba(colors.foreground << 8 | 0x14)))
                 .tooltip(p.tip(tip))
-                .on_click(cx.listener(move |ui, _, _, cx| ui.refresh_quota(index, cx)))
-                .child(crate::artwork::brand(
-                    self.info_meta(id).0,
+                .on_click(cx.listener(move |ui, _, _, cx| ui.refresh_quota(cx)))
+                .child(crate::editor::sized_tool_icon(
+                    target.tool(),
                     15.,
-                    colors.value,
+                    Theme {
+                        text: colors.value,
+                        ..p
+                    },
                 ))
                 .child(text(value, 11.5, tone).whitespace_nowrap()),
-        )
+        );
+        Some(item)
     }
 }
 
@@ -462,15 +545,19 @@ mod tests {
             tool: Tool::Codex,
             home: Some(home.into()),
         };
-        let mut source = Source::default();
+        let mut source = QuotaBar::default();
         assert!(source.due(&target("a"), 0));
         source.store(target("a"), failed(), 0);
         assert!(source.due(&target("b"), 0) && !source.due(&target("a"), 0));
-        source.forced = true;
+        source.forced = Some(target("a"));
         assert!(!source.due(&target("a"), 0));
         source.slots[0].checked -= MANUAL;
         assert!(source.due(&target("a"), 0));
-        source.forced = false;
+        // 查询中的账号不重复请求，也不妨碍其他账号。
+        source.loading.push(target("a"));
+        assert!(!source.due(&target("a"), 0) && source.due(&target("b"), 0));
+        source.loading.clear();
+        source.forced = Some(target("b"));
         assert!(!source.due(&target("a"), 0));
         for i in 0..20 {
             source.store(target(&i.to_string()), failed(), 0);
@@ -485,7 +572,7 @@ mod tests {
             tool: Tool::Agy,
             home: None,
         };
-        let mut source = Source::default();
+        let mut source = QuotaBar::default();
         source.store(target.clone(), failed(), 0);
         source.slots[0].checked -= INTERVAL;
         assert!(source.due(&target, 0));
@@ -493,6 +580,14 @@ mod tests {
         assert!(!source.due(&target, 0));
         source.slots[0].checked -= AGY_INTERVAL - INTERVAL;
         assert!(source.due(&target, 0));
+    }
+
+    #[test]
+    fn balances_use_familiar_currency_signs() {
+        let show = |currency: &str, n| money(&(currency.into(), n));
+        assert_eq!(show("CNY", 12.345), "¥12.35");
+        assert_eq!(show("USD", 0.), "$0.00");
+        assert_eq!(show("EUR", 3.2), "3.20 EUR");
     }
 
     #[test]

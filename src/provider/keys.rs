@@ -112,6 +112,17 @@ impl Managed {
             .find(|k| k.active && k.enabled && !k.sealed.is_empty())
     }
 
+    /// 名为“额度”的备用密钥只供额度查询，不参与路由，停用也有效。
+    pub(crate) fn quota_key(&self) -> Option<&ProviderKey> {
+        self.keys.iter().find(|k| {
+            let label = k.label.trim();
+            !k.active
+                && ["额度", "quota", "usage"]
+                    .iter()
+                    .any(|name| label.eq_ignore_ascii_case(name))
+        })
+    }
+
     pub(super) fn valid_keys(&self) -> bool {
         self.keys.len() <= LIMIT
             && self.keys.iter().filter(|k| k.active).count() == usize::from(!self.keys.is_empty())

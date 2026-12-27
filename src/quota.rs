@@ -1,8 +1,12 @@
-//! 套餐额度：官方订阅和编程套餐的 5 小时、每周窗口。
+//! 套餐额度：官方订阅、编程套餐的时间窗口，以及按量付费账户的余额。
 //! 接口、字段含义与窗口归类移植自 cc-switch（MIT，Copyright (c) 2025 Jason Young）。
 //! 只读取 CLI 已有的登录信息，不刷新令牌、不写回，也不记录令牌和响应正文。
 //! Antigravity CLI 不读令牌，由它自己查询，见 `agy`。
+mod accounts;
 mod agy;
+mod plans;
+
+pub(crate) use plans::Plan;
 
 use crate::{
     connections::{Connections, MarketProxy},
@@ -12,114 +16,69 @@ use crate::{
 use serde_json::Value;
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
-use url::Url;
 use zeroize::Zeroizing;
 
 const MAX_LOGIN: u64 = 1024 * 1024;
 const MAX_REPLY: usize = 512 * 1024;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Plan {
-    KimiCn,
-    KimiGlobal,
-    ZhipuCn,
-    ZhipuGlobal,
-    MiniMaxCn,
-    MiniMaxGlobal,
-    OpenCodeGo,
-}
-
-impl Plan {
-    /// 只认套餐专用地址。按量付费入口没有额度窗口，不查询。
-    pub(crate) fn detect(base_url: &str) -> Option<Self> {
-        let url = Url::parse(base_url.trim()).ok()?;
-        let host = url.host_str()?;
-        let is = |name: &str| {
-            host.strip_suffix(name)
-                .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
-        };
-        let path = url.path().to_ascii_lowercase();
-        if path.starts_with("/coding") && is("api.kimi.com") {
-            Some(Self::KimiCn)
-        } else if path.starts_with("/coding") && is("api.kimi.ai") {
-            Some(Self::KimiGlobal)
-        } else if is("bigmodel.cn") {
-            Some(Self::ZhipuCn)
-        } else if is("api.z.ai") {
-            Some(Self::ZhipuGlobal)
-        } else if is("api.minimaxi.com") || is("api.minimax.cn") {
-            Some(Self::MiniMaxCn)
-        } else if is("api.minimax.io") {
-            Some(Self::MiniMaxGlobal)
-        } else if is("opencode.ai")
-            && (path.starts_with("/zen/go") || path.starts_with("/inference/go"))
-        {
-            Some(Self::OpenCodeGo)
-        } else {
-            None
-        }
-    }
-
-    // 额度地址固定，不拼接用户填写的地址，密钥只会发往套餐所属的服务商。
-    fn endpoint(self) -> &'static str {
-        match self {
-            Self::KimiCn => "https://api.kimi.com/coding/v1/usages",
-            Self::KimiGlobal => "https://api.kimi.ai/coding/v1/usages",
-            Self::ZhipuCn => "https://open.bigmodel.cn/api/monitor/usage/quota/limit",
-            Self::ZhipuGlobal => "https://api.z.ai/api/monitor/usage/quota/limit",
-            Self::MiniMaxCn => "https://api.minimaxi.com/v1/api/openplatform/coding_plan/remains",
-            Self::MiniMaxGlobal => "https://api.minimax.io/v1/api/openplatform/coding_plan/remains",
-            Self::OpenCodeGo => "https://opencode.ai/zen/go/v1/usage",
-        }
-    }
-
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::KimiCn | Self::KimiGlobal => "Kimi",
-            Self::ZhipuCn | Self::ZhipuGlobal => "GLM",
-            Self::MiniMaxCn | Self::MiniMaxGlobal => "MiniMax",
-            Self::OpenCodeGo => "OpenCode Go",
-        }
-    }
-
-    fn parse(self, body: &Value) -> Result<Report, Failure> {
-        let tiers = match self {
-            Self::KimiCn | Self::KimiGlobal => kimi(body),
-            Self::ZhipuCn | Self::ZhipuGlobal => zhipu(body)?,
-            Self::MiniMaxCn | Self::MiniMaxGlobal => minimax(body)?,
-            Self::OpenCodeGo => opencode_go(body),
-        };
-        Report::new(tiers)
-    }
-}
-
 /// 决定查询哪个账号。字段变化即视为换了账号，旧结果不再沿用。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Target {
-    Official { tool: Tool, home: Option<PathBuf> },
-    Plan { tool: Tool, plan: Plan, key: u64 },
+    Official {
+        tool: Tool,
+        home: Option<PathBuf>,
+    },
+    Plan {
+        tool: Tool,
+        plan: Plan,
+        key: u64,
+    },
+    /// 供应商没有可查询额度的接口。
+    Unsupported {
+        tool: Tool,
+    },
 }
 
 impl Target {
-    pub(crate) fn new(tool: Tool, home: Option<PathBuf>, provider: Option<&Managed>) -> Self {
-        if let Some(managed) = provider
-            && let Some(plan) = Plan::detect(&managed.base_url)
-        {
-            let mut hash = DefaultHasher::new();
-            managed.base_url.hash(&mut hash);
-            managed
-                .active_key()
-                .map(|k| k.fingerprint())
-                .hash(&mut hash);
-            return Self::Plan {
-                tool,
-                plan,
-                key: hash.finish(),
-            };
+    /// 该 CLI 是否有额度来源。
+    pub(crate) fn supported(tool: Tool) -> bool {
+        matches!(
+            tool,
+            Tool::Claude
+                | Tool::Codex
+                | Tool::Agy
+                | Tool::Gemini
+                | Tool::Grok
+                | Tool::Kimi
+                | Tool::DeepSeek
+        )
+    }
+
+    pub(crate) fn provider(tool: Tool, managed: Option<&Managed>) -> Self {
+        let Some((managed, plan)) = managed.and_then(|m| Some((m, Plan::detect(&m.base_url)?)))
+        else {
+            return Self::Unsupported { tool };
+        };
+        let mut hash = DefaultHasher::new();
+        managed.base_url.hash(&mut hash);
+        for key in [managed.active_key(), managed.quota_key()] {
+            key.map(|k| k.fingerprint()).hash(&mut hash);
         }
-        Self::Official { tool, home }
+        Self::Plan {
+            tool,
+            plan,
+            key: hash.finish(),
+        }
+    }
+
+    pub(crate) fn tool(&self) -> Tool {
+        match self {
+            Self::Official { tool, .. } | Self::Plan { tool, .. } | Self::Unsupported { tool } => {
+                *tool
+            }
+        }
     }
 }
 
@@ -128,7 +87,12 @@ pub(crate) enum Period {
     FiveHour,
     Week,
     ModelWeek(String),
+    Month,
     Hours(i64),
+    /// 周期长短未知的总额度。
+    Credits,
+    /// 各模型分开计量，没有给出周期。
+    Model(&'static str),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -148,6 +112,11 @@ pub(crate) struct Report {
     pub plan: Option<String>,
     pub credits: Option<f64>,
     pub extra: Option<f64>,
+    /// 按量付费的余额：币种与金额。
+    pub balances: Vec<(String, f64)>,
+    pub bonus: Vec<(String, f64)>,
+    /// CLI 自带配置指向的服务商。
+    pub source: Option<&'static str>,
 }
 
 impl Report {
@@ -161,16 +130,28 @@ impl Report {
         })
     }
 
+    fn balance(balances: Vec<(String, f64)>) -> Result<Self, Failure> {
+        if balances.is_empty() {
+            return Err(Failure::Format);
+        }
+        Ok(Self {
+            balances,
+            ..Default::default()
+        })
+    }
+
     /// 信息栏只放首个模型组的 5 小时和每周；没有这两档的套餐显示最前面的窗口。
     pub(crate) fn main(&self) -> Vec<&Tier> {
         let main = self
             .tiers
             .iter()
-            .filter(|t| t.group == self.tiers[0].group)
+            .filter(|t| Some(t.group) == self.tiers.first().map(|first| first.group))
             .filter(|t| matches!(t.period, Period::FiveHour | Period::Week))
             .collect::<Vec<_>>();
         if main.is_empty() {
-            self.tiers.iter().take(1).collect()
+            let models =
+                matches!(self.tiers.first(), Some(t) if matches!(t.period, Period::Model(_)));
+            self.tiers.iter().take(1 + usize::from(models)).collect()
         } else {
             main
         }
@@ -186,6 +167,10 @@ pub(crate) enum Failure {
     /// 接口拒绝了凭据。
     Denied,
     NoPlan,
+    /// 当前 API 地址没有可查询的额度。
+    Unsupported,
+    /// 还需要专供额度查询的凭据。
+    NeedKey(Plan),
     Key,
     Proxy,
     Http(u16),
@@ -285,8 +270,15 @@ pub(crate) fn query(
             account: None,
             result: agy::query(connections),
         },
-        Target::Official { tool, home } => {
-            let login = config_dir(*tool, home.as_deref())
+        Target::Official {
+            tool: tool @ (Tool::Claude | Tool::Codex),
+            home,
+        } => {
+            let dir = config_dir(*tool, home.as_deref());
+            if let Some(native) = dir.as_deref().and_then(|dir| accounts::native(*tool, dir)) {
+                return third_party(&native, proxy);
+            }
+            let login = dir
                 .ok_or(Failure::SignedOut)
                 .and_then(|dir| read_login(*tool, &dir));
             let (login, usable) = match login {
@@ -304,27 +296,44 @@ pub(crate) fn query(
             let result = usable.and_then(|()| official(*tool, &login, proxy));
             Outcome { account, result }
         }
+        Target::Official { tool, .. } => accounts::query(*tool, proxy),
+        Target::Unsupported { .. } => Outcome {
+            account: None,
+            result: Err(Failure::Unsupported),
+        },
         Target::Plan { tool, plan, key } => {
-            let result = provider
-                .and_then(|m| m.unlock(*tool).ok())
-                .ok_or(Failure::Key)
-                .and_then(|secret| {
-                    let headers = if matches!(plan, Plan::ZhipuCn | Plan::ZhipuGlobal) {
-                        // 智谱的额度接口不带 Bearer 前缀。
-                        headers(
-                            &["Authorization: ", &secret],
-                            "Accept-Language: en-US,en\r\n",
-                        )?
-                    } else {
-                        headers(&["Authorization: Bearer ", &secret], "")?
-                    };
-                    plan.parse(&get(plan.endpoint(), headers, proxy)?)
-                });
+            let result = provider.ok_or(Failure::Key).and_then(|managed| {
+                let secret = managed.unlock(*tool).map_err(|_| Failure::Key)?;
+                let extra = managed
+                    .quota_key()
+                    .map(|key| managed.unlock_key(*tool, key))
+                    .transpose()
+                    .map_err(|_| Failure::Key)?;
+                let extra = extra.as_ref().map(|s| s.as_str());
+                plan.fetch(&managed.base_url, &secret, extra, proxy)
+            });
             Outcome {
                 account: Some(*key),
                 result,
             }
         }
+    }
+}
+
+/// CLI 自己的配置指向第三方时，按服务商查询。
+fn third_party(native: &accounts::Native, proxy: &MarketProxy) -> Outcome {
+    let key = native.key.as_ref().map(|k| k.as_str());
+    let result = Plan::detect(&native.base_url)
+        .ok_or(Failure::Unsupported)
+        .and_then(|plan| {
+            let key = key.ok_or(Failure::Key)?;
+            let mut report = plan.fetch(&native.base_url, key, None, proxy)?;
+            report.source = Some(plan.label());
+            Ok(report)
+        });
+    Outcome {
+        account: key.map(|key| fingerprint(&format!("{}\n{key}", native.base_url))),
+        result,
     }
 }
 
@@ -359,19 +368,48 @@ fn printable(value: &str) -> bool {
 }
 
 fn headers(auth: &[&str; 2], extra: &str) -> Result<Zeroizing<String>, Failure> {
+    request_headers(auth, "application/json", extra)
+}
+
+fn request_headers(
+    auth: &[&str; 2],
+    accept: &str,
+    extra: &str,
+) -> Result<Zeroizing<String>, Failure> {
     // 令牌来自外部文件，先排除会拆出额外请求头的字符。
     if !printable(auth[1]) {
         return Err(Failure::Denied);
     }
-    let mut text = Zeroizing::new(String::with_capacity(auth[1].len() + extra.len() + 80));
-    for part in [auth[0], auth[1], "\r\nAccept: application/json\r\n", extra] {
+    // 一次分配够，避免扩容时在内存里留下令牌副本。
+    let size = auth[0].len() + auth[1].len() + accept.len() + extra.len() + 16;
+    let mut text = Zeroizing::new(String::with_capacity(size));
+    for part in [auth[0], auth[1], "\r\nAccept: ", accept, "\r\n", extra] {
         text.push_str(part);
     }
     Ok(text)
 }
 
 fn get(url: &str, headers: Zeroizing<String>, proxy: &MarketProxy) -> Result<Value, Failure> {
-    let body = crate::online::quota_get(proxy, url, headers, MAX_REPLY).map_err(|e| {
+    let reply = fetch(url, headers, None, proxy)?;
+    serde_json::from_slice(&reply).map_err(|_| Failure::Format)
+}
+
+fn post_empty(
+    url: &str,
+    headers: Zeroizing<String>,
+    proxy: &MarketProxy,
+) -> Result<Value, Failure> {
+    let reply = fetch(url, headers, Some(&[]), proxy)?;
+    serde_json::from_slice(&reply).map_err(|_| Failure::Format)
+}
+
+fn fetch(
+    url: &str,
+    headers: Zeroizing<String>,
+    body: Option<&[u8]>,
+    proxy: &MarketProxy,
+) -> Result<Zeroizing<Vec<u8>>, Failure> {
+    crate::online::quota_request(proxy, url, headers, body, MAX_REPLY).map_err(|e| {
         use crate::online::ReleaseFetchError as E;
         match e {
             E::HttpStatus(401 | 403) => Failure::Denied,
@@ -379,21 +417,25 @@ fn get(url: &str, headers: Zeroizing<String>, proxy: &MarketProxy) -> Result<Val
             E::ProxyInvalid => Failure::Proxy,
             _ => Failure::Network,
         }
-    })?;
-    serde_json::from_slice(&body).map_err(|_| Failure::Format)
+    })
 }
 
-fn read_login(tool: Tool, dir: &std::path::Path) -> Result<(Login, Result<(), Failure>), Failure> {
+fn read_file(path: &Path) -> Result<Zeroizing<Vec<u8>>, Failure> {
     use std::io::Read;
+    let mut data = Zeroizing::new(Vec::new());
+    std::fs::File::open(path)
+        .and_then(|f| f.take(MAX_LOGIN).read_to_end(&mut data))
+        .map_err(|_| Failure::SignedOut)?;
+    Ok(data)
+}
+
+fn read_login(tool: Tool, dir: &Path) -> Result<(Login, Result<(), Failure>), Failure> {
     let file = if tool == Tool::Claude {
         ".credentials.json"
     } else {
         "auth.json"
     };
-    let mut data = Zeroizing::new(Vec::new());
-    std::fs::File::open(dir.join(file))
-        .and_then(|f| f.take(MAX_LOGIN).read_to_end(&mut data))
-        .map_err(|_| Failure::SignedOut)?;
+    let data = read_file(&dir.join(file))?;
     if tool == Tool::Claude {
         claude_login(&data, jiff::Timestamp::now().as_second())
     } else {
@@ -587,130 +629,6 @@ fn codex_plan(raw: &str) -> Option<String> {
     )
 }
 
-fn kimi(body: &Value) -> Vec<Tier> {
-    let counted = |entry: &Value, period| {
-        let limit = number(&entry["limit"]).filter(|n| *n > 0.)?;
-        let left = number(&entry["remaining"])?;
-        Some(tier(
-            period,
-            (limit - left) / limit * 100.,
-            &entry["resetTime"],
-        ))
-    };
-    let ratio = |key: &str, period| {
-        let entry = &body["usages"][key];
-        number(&entry["used_ratio"]).map(|n| tier(period, n * 100., &entry["reset_time"]))
-    };
-    // 旧套餐返回次数，新套餐只有比例；次数存在时以它为准。
-    let five = body["limits"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find_map(|v| counted(&v["detail"], Period::FiveHour))
-        .or_else(|| ratio("limit_5h", Period::FiveHour));
-    let week = counted(&body["usage"], Period::Week).or_else(|| ratio("limit_7d", Period::Week));
-    five.into_iter().chain(week).collect()
-}
-
-fn zhipu(body: &Value) -> Result<Vec<Tier>, Failure> {
-    if body["success"] == false {
-        return Err(
-            if matches!(number(&body["code"]), Some(401. | 1000.0..=1004.0)) {
-                Failure::Denied
-            } else {
-                Failure::NoPlan
-            },
-        );
-    }
-    let (mut five, mut week, mut rest) = (None, None, Vec::new());
-    for item in body["data"]["limits"].as_array().into_iter().flatten() {
-        let kind = item["type"].as_str().unwrap_or_default();
-        if !["TOKENS_LIMIT", "CREDIT_LIMIT"]
-            .iter()
-            .any(|k| k.eq_ignore_ascii_case(kind))
-        {
-            continue;
-        }
-        let Some(used) = number(&item["percentage"]) else {
-            continue;
-        };
-        let entry = (used, item["nextResetTime"].clone());
-        // 周期末尾，每周窗口可能比 5 小时窗口先重置，不能按时间先后判断。
-        match item["unit"].as_i64() {
-            Some(3) if five.is_none() => five = Some(entry),
-            Some(6) if week.is_none() => week = Some(entry),
-            _ => rest.push(entry),
-        }
-    }
-    // 旧套餐没有 unit：0% 的 5 小时窗口可能不带重置时间，排在最前。
-    rest.sort_by_key(|(_, reset)| timestamp(reset));
-    for entry in rest {
-        if five.is_none() {
-            five = Some(entry);
-        } else if week.is_none() {
-            week = Some(entry);
-        }
-    }
-    Ok([(Period::FiveHour, five), (Period::Week, week)]
-        .into_iter()
-        .filter_map(|(period, entry)| entry.map(|(used, reset)| tier(period, used, &reset)))
-        .collect())
-}
-
-fn minimax(body: &Value) -> Result<Vec<Tier>, Failure> {
-    match body["base_resp"]["status_code"].as_i64() {
-        None | Some(0) => {}
-        Some(1004 | 2049) => return Err(Failure::Denied),
-        Some(_) => return Err(Failure::NoPlan),
-    }
-    let Some(item) = body["model_remains"]
-        .as_array()
-        .and_then(|items| items.iter().find(|v| v["model_name"] == "general"))
-    else {
-        return Ok(Vec::new());
-    };
-    // 接口给出的是剩余百分比。
-    let window = |left: &str, reset: &str, period| {
-        number(&item[left]).map(|left| tier(period, 100. - left, &item[reset]))
-    };
-    let mut tiers = Vec::new();
-    tiers.extend(window(
-        "current_interval_remaining_percent",
-        "end_time",
-        Period::FiveHour,
-    ));
-    // 1 正常，2 已用尽，3 表示没有每周限额。
-    if matches!(item["current_weekly_status"].as_i64(), Some(1 | 2)) {
-        tiers.extend(window(
-            "current_weekly_remaining_percent",
-            "weekly_end_time",
-            Period::Week,
-        ));
-    }
-    Ok(tiers)
-}
-
-fn opencode_go(body: &Value) -> Vec<Tier> {
-    [
-        ("rolling", Period::FiveHour),
-        ("weekly", Period::Week),
-        ("monthly", Period::Hours(720)),
-    ]
-    .into_iter()
-    .filter_map(|(key, period)| {
-        let entry = &body["usage"][key];
-        let used = number(&entry["percent"])?;
-        // 未使用时的重置时间是占位值。
-        let resets = if used > 0. {
-            &entry["resetsAt"]
-        } else {
-            &Value::Null
-        };
-        Some(tier(period, used, resets))
-    })
-    .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -812,92 +730,6 @@ mod tests {
     }
 
     #[test]
-    fn coding_plans_map_windows_from_counts_ratios_and_remaining() {
-        assert_eq!(
-            brief(&kimi(&json!({
-                "limits": [{"detail": {"limit": "200", "remaining": "150", "resetTime": 1798365600}}],
-                "usage": {"limit": 1000, "remaining": 100},
-                "usages": {"limit_7d": {"used_ratio": 0}}
-            }))),
-            [
-                (Period::FiveHour, 25, Some(1_798_365_600)),
-                (Period::Week, 90, None)
-            ]
-        );
-        assert_eq!(
-            brief(&kimi(&json!({"usages": {"limit_5h": {"used_ratio": 0.5},
-                "limit_7d": {"used_ratio": 0.08}}}))),
-            [(Period::FiveHour, 50, None), (Period::Week, 8, None)]
-        );
-        // 每周窗口先重置时仍以 unit 为准。
-        assert_eq!(
-            brief(
-                &zhipu(&json!({"success": true, "data": {"limits": [
-                    {"type":"tokens_limit","unit":6,"percentage":80,"nextResetTime":1798365600000i64},
-                    {"type":"TOKENS_LIMIT","unit":3,"percentage":10,"nextResetTime":1798588800000i64},
-                    {"type":"TIME_LIMIT","unit":5,"percentage":99}
-                ]}}))
-                .unwrap()
-            ),
-            [
-                (Period::FiveHour, 10, Some(1_798_588_800)),
-                (Period::Week, 80, Some(1_798_365_600))
-            ]
-        );
-        assert_eq!(
-            zhipu(&json!({"success": false, "code": 500})),
-            Err(Failure::NoPlan)
-        );
-        let minimax_reply = |status| {
-            json!({"base_resp": {"status_code": 0}, "model_remains": [
-                {"model_name": "video", "current_interval_remaining_percent": 1},
-                {"model_name": "general", "current_interval_remaining_percent": 70,
-                 "end_time": 1798365600000i64, "current_weekly_status": status,
-                 "current_weekly_remaining_percent": 100}]})
-        };
-        assert_eq!(minimax(&minimax_reply(1)).unwrap().len(), 2);
-        assert_eq!(
-            brief(&minimax(&minimax_reply(3)).unwrap()),
-            [(Period::FiveHour, 30, Some(1_798_365_600))]
-        );
-        assert_eq!(
-            brief(&opencode_go(&json!({"usage": {
-                "rolling": {"percent": 0, "resetsAt": "2026-12-27T10:00:00Z"},
-                "weekly": {"percent": 64, "resetsAt": "2026-12-30T00:00:00Z"}}}))),
-            [
-                (Period::FiveHour, 0, None),
-                (Period::Week, 64, Some(1_798_588_800))
-            ]
-        );
-    }
-
-    #[test]
-    fn plans_match_exact_hosts_and_never_reuse_the_configured_address() {
-        for (url, plan) in [
-            ("https://api.kimi.com/coding/", Some(Plan::KimiCn)),
-            ("https://api.kimi.ai/coding/v1", Some(Plan::KimiGlobal)),
-            ("https://api.kimi.com/v1", None),
-            (
-                "https://open.bigmodel.cn/api/anthropic",
-                Some(Plan::ZhipuCn),
-            ),
-            ("https://api.z.ai/api/anthropic", Some(Plan::ZhipuGlobal)),
-            ("https://api.minimax.cn/anthropic", Some(Plan::MiniMaxCn)),
-            ("https://opencode.ai/zen/go/v1", Some(Plan::OpenCodeGo)),
-            ("https://opencode.ai/zen/v1", None),
-            ("https://evilbigmodel.cn/", None),
-            ("https://bigmodel.cn.example.com/", None),
-            ("http://127.0.0.1:5000", None),
-        ] {
-            assert_eq!(Plan::detect(url), plan, "{url}");
-            if let Some(plan) = plan {
-                assert!(crate::online::quota_endpoint(plan.endpoint()));
-            }
-        }
-        assert!(headers(&["Authorization: ", "a\r\nX: 1"], "").is_err());
-    }
-
-    #[test]
     fn transient_failures_keep_only_the_same_account() {
         let good = |account| Outcome {
             account: Some(account),
@@ -926,35 +758,108 @@ mod tests {
         }
     }
 
+    /// 记录一次请求的原文，并回复空对象。
     #[cfg(windows)]
-    #[test]
-    fn request_headers_replace_the_default_agent() {
+    fn capture() -> (url::Url, std::thread::JoinHandle<Vec<u8>>) {
         use std::io::{Read, Write};
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/usage", server.local_addr().unwrap());
+        let url = format!("http://{}/usage?a=b%20c", server.local_addr().unwrap());
         let seen = std::thread::spawn(move || {
             let mut stream = server.accept().unwrap().0;
-            let (mut text, mut buffer) = (Vec::new(), [0; 1024]);
-            while !text.ends_with(b"\r\n\r\n") {
+            let (mut data, mut buffer) = (Vec::new(), [0; 1024]);
+            loop {
                 let count = stream.read(&mut buffer).unwrap();
                 assert!(count > 0);
-                text.extend_from_slice(&buffer[..count]);
+                data.extend_from_slice(&buffer[..count]);
+                let Some(end) = data.windows(4).position(|w| w == b"\r\n\r\n") else {
+                    continue;
+                };
+                let head = String::from_utf8_lossy(&data[..end]).to_lowercase();
+                let length = head
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length: "))
+                    .map_or(0, |n| n.parse().unwrap());
+                if data.len() >= end + 4 + length {
+                    break;
+                }
             }
             stream
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
                 .unwrap();
-            String::from_utf8(text).unwrap()
+            data
         });
-        let headers = headers(
-            &["Authorization: Bearer ", "test"],
-            "User-Agent: codex-cli\r\n",
-        )
-        .unwrap();
-        let url = url::Url::parse(&url).unwrap();
-        crate::platform::online::request(&url, headers, 1024, false, None, &|| true, None).unwrap();
-        let seen = seen.join().unwrap();
-        assert!(seen.contains("User-Agent: codex-cli\r\n"), "{seen}");
-        assert!(!seen.contains("CLI-Manager"), "{seen}");
-        assert!(seen.contains("Authorization: Bearer test\r\n"), "{seen}");
+        (url::Url::parse(&url).unwrap(), seen)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn both_transports_send_the_same_headers_and_bodies() {
+        for request in [
+            crate::platform::online::request,
+            crate::platform::curl::request,
+        ] {
+            for body in [
+                None,
+                Some(&b""[..]),
+                Some(b"{\"project\":\"a\\\"b\"}"),
+                Some(&[0; 5]),
+            ] {
+                let headers = request_headers(
+                    &["Authorization: Bearer ", "test"],
+                    "*/*",
+                    "User-Agent: codex-cli\r\nx-client-bundle-id:\r\n\
+                     Content-Type: application/grpc-web+proto\r\n",
+                )
+                .unwrap();
+                let (url, seen) = capture();
+                request(&url, headers, 1024, false, body, &|| true, None).unwrap();
+                let seen = seen.join().unwrap();
+                let end = seen.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+                let head = String::from_utf8(seen[..end].to_vec()).unwrap();
+                let method = if body.is_some() { "POST" } else { "GET" };
+                assert!(
+                    head.starts_with(&format!("{method} /usage?a=b%20c HTTP/")),
+                    "{head}"
+                );
+                for line in [
+                    "Authorization: Bearer test\r\n",
+                    "User-Agent: codex-cli\r\n",
+                    "Accept: */*\r\n",
+                    "Content-Type: application/grpc-web+proto\r\n",
+                ] {
+                    assert_eq!(head.matches(line).count(), 1, "{head}");
+                }
+                assert!(
+                    head.to_lowercase().contains("x-client-bundle-id:"),
+                    "{head}"
+                );
+                assert!(!head.contains("CLI-Manager"), "{head}");
+                assert_eq!(&seen[end..], body.unwrap_or_default());
+            }
+        }
+    }
+
+    #[test]
+    fn providers_are_told_apart_by_address_and_keys() {
+        let managed = |url: &str| {
+            let mut managed = Managed::new(Tool::Claude);
+            managed.base_url = url.into();
+            managed
+        };
+        let target = |url: &str| Target::provider(Tool::Claude, Some(&managed(url)));
+        let unsupported = Target::Unsupported { tool: Tool::Claude };
+        assert_eq!(target("https://relay.example.com/v1"), unsupported);
+        assert_eq!(Target::provider(Tool::Claude, None), unsupported);
+        let first = target("https://api.deepseek.com/anthropic");
+        assert!(matches!(
+            first,
+            Target::Plan {
+                plan: Plan::DeepSeek,
+                ..
+            }
+        ));
+        assert_ne!(first, target("https://api.deepseek.com/v1"));
+        let result = query(&unsupported, None, &Connections::default()).result;
+        assert_eq!(result, Err(Failure::Unsupported));
     }
 }

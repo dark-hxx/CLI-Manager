@@ -63,10 +63,9 @@ pub struct Preferences {
     pub(super) events: Vec<Notice>,
 }
 
-pub(super) const INFO_COUNT: usize = 27;
+pub(super) const INFO_COUNT: usize = 25;
 pub(super) const INFO_ORDER: [usize; INFO_COUNT] = [
-    15, 16, 17, 18, 24, 25, 26, 19, 20, 21, 6, 7, 8, 22, 23, 11, 12, 13, 14, 0, 1, 2, 3, 9, 5, 4,
-    10,
+    15, 16, 17, 18, 24, 19, 20, 21, 6, 7, 8, 22, 23, 11, 12, 13, 14, 0, 1, 2, 3, 9, 5, 4, 10,
 ];
 const OLD_DEFAULT: [usize; 16] = [15, 6, 7, 8, 11, 12, 13, 14, 0, 1, 2, 3, 9, 5, 4, 10];
 const LEGACY_INFO: [(usize, bool); 11] = [
@@ -101,12 +100,17 @@ fn read_info<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<(usize, bool)
             return Err(serde::de::Error::custom("invalid legacy info item"));
         }
         items.extend((n..INFO_COUNT).map(|id| (id, false)));
-    } else if matches!(items.len(), 24 | 26) {
-        // 套餐额度默认关闭，排在 Codex Token 或已有额度之后，不打乱已有顺序。
-        let n = items.len();
-        let last = if n == 24 { 18 } else { 25 };
-        let at = items.iter().position(|e| e.0 == last).map_or(n, |i| i + 1);
-        items.splice(at..at, (n..INFO_COUNT).map(|id| (id, false)));
+    } else if matches!(items.len(), 24 | 26 | 27) {
+        // 额度曾按 CLI 分成几项，现合并为一项：任一启用则保持启用，并留在原位。
+        // 从未有过额度的配置默认关闭，排在 Codex Token 之后。
+        let on = items.iter().position(|e| e.0 >= 24 && e.1);
+        let at = on
+            .or_else(|| items.iter().position(|e| e.0 >= 24))
+            .or_else(|| items.iter().position(|e| e.0 == 18).map(|i| i + 1))
+            .unwrap_or(items.len());
+        let at = items[..at].iter().filter(|e| e.0 < 24).count();
+        items.retain(|e| e.0 < 24);
+        items.insert(at, (24, on.is_some()));
     }
     Ok(items)
 }
@@ -453,18 +457,16 @@ fn quota_items_join_existing_bars_disabled_and_after_codex() -> anyhow::Result<(
     assert!(settings.valid());
     assert_eq!(settings.info_items().collect::<Vec<_>>(), [6, 18]);
     let at = settings.info.iter().position(|e| e.0 == 18).unwrap();
-    assert_eq!(
-        settings.info[at + 1..at + 4],
-        [(24, false), (25, false), (26, false)]
-    );
-    let mut old = settings.info.clone();
-    old.retain(|e| e.0 != 26);
-    old.iter_mut()
-        .filter(|e| e.0 == 25)
-        .for_each(|e| e.1 = true);
-    let newer: Appearance = serde_json::from_value(serde_json::json!({"status_info":old}))?;
-    assert!(newer.valid());
-    assert_eq!(newer.info[at + 2..at + 4], [(25, true), (26, false)]);
+    assert_eq!(settings.info[at + 1], (24, false));
+    // 曾经分开的额度项合并为一项，留在首个启用项的位置。
+    for count in [26, 27] {
+        let mut old = settings.info.clone();
+        old.extend((25..count).map(|id| (id, id == 25)));
+        let merged: Appearance = serde_json::from_value(serde_json::json!({"status_info":old}))?;
+        assert!(merged.valid());
+        assert_eq!(merged.info.last(), Some(&(24, true)));
+        assert_eq!(merged.info_items().collect::<Vec<_>>(), [6, 18, 24]);
+    }
     // 旧版本按固定长度校验旧字段，新字段名让它回到默认值而不是拒绝整个配置。
     let saved = serde_json::to_value(&settings)?;
     assert!(saved.get("workspace_info").is_none() && saved.get("status_info").is_some());
