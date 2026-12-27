@@ -10,23 +10,44 @@ struct Message {
     body: String,
     event: &'static str,
     source: String,
+    project: String,
     time: String,
     id: String,
 }
 impl Message {
-    fn new(source: &str, event: usize) -> Self {
+    fn new(source: &str, event: usize, project: &str) -> Self {
         let (key, label, _, icon) = EVENTS[event];
-        let title = if source == "Pi" {
-            "CLI-Manager · ⏹ 本轮结束".to_owned()
+        let action = match (source, event) {
+            ("Pi", 3) => "本轮结束",
+            (_, 3) => "执行完毕",
+            (_, 4) => "执行失败",
+            _ => label,
+        };
+        let project = project.trim();
+        let project = if project.is_empty() {
+            "Unknown Project"
         } else {
-            format!("CLI-Manager · {icon} {label}")
+            project
+        };
+        let icon = if source == "Pi" && event == 3 {
+            "⏹"
+        } else {
+            icon
+        };
+        let title = format!("CLI-Manager · {icon} {action}");
+        let summary = match (source, event) {
+            ("Pi", 3) => format!("{source} - {project} 本轮结束"),
+            (_, 3) => format!("{source} - {project} 执行完毕"),
+            (_, 4) => format!("{source} - {project} 执行失败"),
+            _ => format!("{source} - {project} {label}"),
         };
         let time = jiff::Zoned::now().strftime("%Y-%m-%d %H:%M:%S").to_string();
         Self {
-            body: format!("{title}\nCLI: {source}\n{time}"),
+            body: format!("{title}\nCLI: {source}\nProject: {project}\n{time}\n{summary}"),
             title,
             event: key,
             source: source.into(),
+            project: project.to_owned(),
             time,
             id: uuid::Uuid::new_v4().to_string(),
         }
@@ -38,7 +59,7 @@ impl Message {
             .replace("{{id}}", &self.id)
             .replace("{{event}}", self.event)
             .replace("{{time}}", &self.time)
-            .replace("{{project}}", "CLI-Manager")
+            .replace("{{project}}", &self.project)
     }
     fn apply(&self, v: &mut Value) {
         match v {
@@ -352,15 +373,22 @@ fn accepted(provider: Provider, bytes: &[u8]) -> bool {
 }
 
 pub(super) fn valid(c: &Config, p: Provider) -> bool {
-    c.build(p, &Message::new("CLI-Manager", 3)).is_some()
+    c.build(p, &Message::new("CLI-Manager", 3, "CLI-Manager"))
+        .is_some()
 }
 
-pub(super) fn send(t: &Target, source: &str, event: usize, current: &dyn Fn() -> bool) -> bool {
+pub(super) fn send(
+    t: &Target,
+    source: &str,
+    event: usize,
+    project: &str,
+    current: &dyn Fn() -> bool,
+) -> bool {
     #[cfg(any(windows, target_os = "macos"))]
     {
         let Some(r) = t
             .open()
-            .and_then(|cfg| cfg.build(t.provider, &Message::new(source, event)))
+            .and_then(|cfg| cfg.build(t.provider, &Message::new(source, event, project)))
         else {
             return false;
         };
@@ -387,7 +415,7 @@ mod tests {
 
     #[test]
     fn eleven_transports_validate_requests_and_business_responses() {
-        let message = Message::new("Codex", 5);
+        let message = Message::new("Codex", 3, "demo");
         let mut config = Config::default();
         for (k, v) in [
             ("webhookUrl", "https://example.invalid/webhook"),
@@ -422,6 +450,17 @@ mod tests {
             let request = config.build(provider, &message).unwrap();
             let body = String::from_utf8_lossy(request.body.as_ref().unwrap());
             assert!(body.contains("Codex"));
+            if provider == Bark {
+                let bark: Value = serde_json::from_str(&body).unwrap();
+                assert!(bark["body"].as_str().unwrap().contains("Project: demo"));
+                assert_eq!(bark["title"], "CLI-Manager · ✅ 执行完毕");
+                assert!(
+                    bark["body"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Codex - demo 执行完毕")
+                );
+            }
             if provider == DingTalk {
                 assert!(request.url.query_pairs().any(|(k, _)| k == "sign"));
             }
@@ -429,7 +468,7 @@ mod tests {
                 assert!(body.contains("\"sign\""));
             }
             if provider == Custom {
-                assert!(body.contains("PermissionRequest"));
+                assert!(body.contains("Stop"));
             }
             assert!(accepted(provider, reply.as_bytes()));
             assert_eq!(accepted(provider, b"{}"), provider == Custom);
@@ -438,7 +477,7 @@ mod tests {
 
     #[test]
     fn rejects_controlled_headers_and_invalid_secrets() {
-        let m = Message::new("Claude", 2);
+        let m = Message::new("Claude", 2, "demo");
         let mut cfg = Config::default();
         cfg.set("method", "GET");
         for raw in [
@@ -492,7 +531,7 @@ mod tests {
             sealed: String::new(),
         };
         target.seal(&cfg).unwrap();
-        assert!(!send(&target, "Claude", 3, &|| false));
+        assert!(!send(&target, "Claude", 3, "demo", &|| false));
         let response = std::thread::spawn(move || -> anyhow::Result<_> {
             let (mut stream, _) = server.accept()?;
             stream.set_read_timeout(Some(Duration::from_secs(4)))?;
@@ -514,7 +553,7 @@ mod tests {
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?;
             Ok(body)
         });
-        assert!(send(&target, "Claude", 3, &|| true));
+        assert!(send(&target, "Claude", 3, "demo", &|| true));
         assert_eq!(
             response.join().unwrap()?,
             text.replace("{{source}}", "Claude").as_bytes()
@@ -563,7 +602,7 @@ mod tests {
             socket.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")?;
             Ok(String::from_utf8_lossy(&raw).to_string())
         });
-        assert!(send(&target, "Codex", 5, &|| true));
+        assert!(send(&target, "Codex", 5, "demo", &|| true));
         let request = server.join().unwrap()?;
         assert!(request.starts_with("POST /test "));
         assert!(request.contains("X-Test: sample"));
@@ -571,7 +610,7 @@ mod tests {
         let body = request.split_once("\r\n\r\n").unwrap().1;
         assert_eq!(
             serde_json::from_str::<Value>(body).unwrap(),
-            json!({"source":"Codex","event":"PermissionRequest","project":"CLI-Manager"})
+            json!({"source":"Codex","event":"PermissionRequest","project":"demo"})
         );
         Ok(())
     }
