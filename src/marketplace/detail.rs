@@ -102,10 +102,18 @@ impl Workspace {
                 format!("{}  ·  v{}", self.local_plugin_kind(pkg.kind), pkg.version)
             };
             hero = hero.child(text(version, 12., p.accent)).child(
-                text(candidate.source(), 12., p.muted)
-                    .truncate()
-                    .id("market-pkg-path")
-                    .tooltip(p.tip(candidate.source())),
+                text(
+                    if candidate.online() {
+                        candidate.size_label()
+                    } else {
+                        candidate.source()
+                    },
+                    12.,
+                    p.muted,
+                )
+                .truncate()
+                .id("market-pkg-path")
+                .tooltip(p.tip(candidate.source())),
             );
             if item.is_some_and(|it| matches!(it.status, Status::Running(_))) {
                 hero = hero.child(message(

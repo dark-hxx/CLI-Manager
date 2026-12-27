@@ -11,7 +11,7 @@ const GRANTS: [(&str, u32); 3] = [("day", 1), ("week", 7), ("month", 30)];
 pub struct Devices {
     pending: Option<Pairing>,
     displayed: Vec<Device>,
-    pub(super) has_others: bool,
+    rows: bool,
     base: String,
 }
 
@@ -46,13 +46,20 @@ struct Device {
 }
 
 impl Devices {
-    pub(super) fn overview(&mut self, c: &Client, page: usize, en: bool) -> Result<View> {
+    pub(super) fn overview(
+        &mut self,
+        c: &Client,
+        page: usize,
+        en: bool,
+        rows: bool,
+    ) -> Result<View> {
         if self.base != c.base {
             *self = Self {
                 base: c.base.clone(),
                 ..Default::default()
             };
         }
+        self.rows = rows;
         devices(c, self, page, en)
     }
 
@@ -226,24 +233,22 @@ pub(super) fn command(
     let view = match status["state"].as_str() {
         Some("waiting") if action == "cancel" => {
             client.delete(&path)?;
-            again("配对已取消。","Pairing cancelled.")
+            again("配对已取消。", "Pairing cancelled.")
         }
-        Some("waiting" | "claimed") if expired(pair.expires_at) => {
-            expired_note()
-        }
+        Some("waiting" | "claimed") if expired(pair.expires_at) => expired_note(),
         Some("waiting") => {
-            pair.reviewed=None;
+            pair.reviewed = None;
             return Ok(pair.waiting());
         }
         Some("claimed") => {
             let claim = claim(&status)?;
             if action == "reject" && pair.reviewed.as_ref() == Some(&claim) {
                 client.post(&format!("{path}/reject"), json!({}))?;
-                again("已拒绝该设备。","Device rejected.")
+                again("已拒绝该设备。", "Device rejected.")
             } else if let Some((_, days)) = GRANTS.iter().find(|(key, _)| *key == action) {
                 ensure!(
                     pair.reviewed.as_ref() == Some(&claim),
-                    t("请重新核对设备及数字","Check the device and digits again")
+                    t("请重新核对设备及数字", "Check the device and digits again")
                 );
                 client.post(&format!("{path}/approve"), json!({"validDays":days}))?;
                 pair.reviewed = None;
@@ -255,25 +260,26 @@ pub(super) fn command(
             }
         }
         Some("approved") => {
-            pair.reviewed=None;
+            pair.reviewed = None;
             return Ok(pair.approved());
         }
-        Some("collected") => {
-            View::new(
-                t("配对完成", "Phone paired"),
-                t(
-                    "手机已领取独立凭据。退出 FarDock 后，请保持电脑联网和内核运行。",
-                    "Your phone received its own credentials. Keep your computer online and Core running after closing FarDock.",
-                ),
-            )
-                .action("device.pair",t("配对其他手机","Pair another phone"))
-        }
-        Some("rejected") => again("配对已被拒绝。","Pairing was rejected."),
+        Some("collected") => View::new(
+            t("配对完成", "Phone paired"),
+            t(
+                "关闭桌面应用后，保持电脑联网、内核运行即可。",
+                "Keep your computer online and Core running after closing the desktop app.",
+            ),
+        )
+        .action("device.pair", t("配对其他手机", "Pair another phone")),
+        Some("rejected") => again("配对已被拒绝。", "Pairing was rejected."),
         Some("expired") => expired_note(),
         _ => {
             return Ok(View::new(
                 t("无法核对配对", "Cannot verify pairing"),
-                t("内核返回未知状态，未授权设备。请刷新或停止查询。", "Unexpected Core state. Refresh or stop checking."),
+                t(
+                    "内核返回未知状态，未授权设备。请刷新或停止查询。",
+                    "Unexpected Core state. Refresh or stop checking.",
+                ),
             )
             .action(pair.key("refresh"), t("重试", "Retry"))
             .action(pair.key("forget"), t("停止查询", "Stop checking")));
@@ -506,7 +512,7 @@ fn device_list(
 ) -> View {
     const SIZE: usize = 5;
     rows.sort_by(|a, b| b.seen_at.cmp(&a.seen_at).then(a.id.cmp(&b.id)));
-    state.has_others = rows.iter().any(|d| !d.current);
+
     let count = rows.len();
     let pages = count.div_ceil(SIZE).max(1);
     let page = page.min(pages - 1);
@@ -520,31 +526,71 @@ fn device_list(
     if pages > 1 {
         body.push_str(&format!(" · {}/{pages}", page + 1));
     }
+    let mut view = View::new(
+        if en {
+            "Authorized devices"
+        } else {
+            "已授权设备"
+        },
+        "",
+    );
+    if state.rows && count > 0 {
+        view.0.title.push_str(&format!("  ·  {count}"));
+        body = if pages > 1 {
+            format!("{} / {pages}", page + 1)
+        } else {
+            String::new()
+        };
+    }
     for d in &state.displayed {
         let current = match (d.current, en) {
             (true, true) => " (this device)",
             (true, false) => "（本机）",
             _ => "",
         };
-        body.push_str(&format!(
-            "\n{}{current} · {} · {}",
-            display_name(&d.name),
-            &d.id[..8],
-            activity(d.seen_at, now, en)
-        ));
+        let name = display_name(&d.name);
+        let name = if name.trim().is_empty() {
+            if en {
+                "Unnamed device"
+            } else {
+                "未命名设备"
+            }
+        } else {
+            name.trim()
+        };
+        let seen = activity(d.seen_at, now, en);
+        let action = (!d.current).then(|| format!("device.revoke.{}", d.id));
+        if state.rows {
+            let duplicate = state
+                .displayed
+                .iter()
+                .any(|other| other.id != d.id && display_name(&other.name).trim() == name);
+            let suffix = if duplicate {
+                format!(" · {}", &d.id[..8])
+            } else {
+                String::new()
+            };
+            view.2.rows.push(crate::sdk::DashboardRow {
+                label: format!("{name}{current}{suffix}"),
+                value: seen,
+                action: action.clone(),
+                copy: false,
+            });
+        } else {
+            body.push_str(&format!("\n{name}{current} · {} · {seen}", &d.id[..8]));
+        }
+        if let Some(id) = action {
+            view = view.confirm(
+                id,
+                format!(
+                    "{} {name} · {}",
+                    if en { "Revoke" } else { "撤销授权" },
+                    &d.id[..8]
+                ),
+            );
+        }
     }
-    let mut view = View::new(if en { "Devices" } else { "已授权设备" }, body);
-    for d in state.displayed.iter().filter(|d| !d.current) {
-        view = view.confirm(
-            format!("device.revoke.{}", d.id),
-            format!(
-                "{} {} · {}",
-                if en { "Revoke" } else { "撤销" },
-                display_name(&d.name),
-                &d.id[..8]
-            ),
-        );
-    }
+    view.0.body = body;
     if page > 0 {
         view = view.action(
             format!("device.page.{}", page - 1),
@@ -672,6 +718,32 @@ mod tests {
         assert!(empty.0.body.contains("暂无"));
         assert!(state.displayed.is_empty());
         Ok(())
+    }
+
+    #[test]
+    fn same_name_devices_remain_distinct_without_a_revoke_button_on_self() {
+        let mut state = Devices {
+            rows: true,
+            ..Default::default()
+        };
+        let rows = ["11111111", "22222222", "33333333"]
+            .into_iter()
+            .map(|id| Device {
+                id: id.to_string(),
+                name: if id == "33333333" { "Tablet" } else { "Phone" }.into(),
+                current: id == "11111111",
+                seen_at: None,
+            })
+            .collect();
+        let view = device_list(rows, &mut state, 0, false, 0);
+        assert!(view.0.body.is_empty());
+        assert!(view.2.rows[0].action.is_none());
+        assert!(view.2.rows[1].label.contains("22222222"));
+        assert_eq!(
+            view.2.rows[1].action.as_deref(),
+            Some("device.revoke.22222222")
+        );
+        assert_eq!(view.2.rows[2].label, "Tablet");
     }
 
     #[test]

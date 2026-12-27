@@ -142,7 +142,7 @@ pub(crate) fn check_impact(rows: &Value) -> Result<usize> {
     let (running, at_risk) = restart_impact(rows)?;
     ensure!(
         at_risk == 0,
-        "为避免中止会话，未停止内核。请查看「内核状态」中的重启影响。/ Operation blocked to protect active sessions."
+        "为避免中止会话，未停止内核。请查看「内核管理」中的重启影响。/ Operation blocked to protect active sessions."
     );
     Ok(running)
 }
@@ -158,6 +158,7 @@ impl Network {
         info: &Value,
         core: Option<LocalCore>,
         english: bool,
+        rows: bool,
     ) -> Result<View> {
         self.english = english;
         let local = core.map(|v| describe(v, info));
@@ -178,10 +179,19 @@ impl Network {
                         .and_then(|v| v.adapters.iter().find(|(ip, _)| Some(*ip) == v.core.lan))
                         .map(|(_, name)| name.as_str())
                         .unwrap_or("LAN");
-                    lines.push(format!("{} · {url}", crate::clean(name, 75)));
+                    if rows {
+                        panel.info(self.t("网络接口", "Adapter"), crate::clean(name, 75), false);
+                        panel.info(self.t("手机访问地址", "Phone URL"), url.clone(), true);
+                    } else {
+                        lines.push(format!("{} · {url}", crate::clean(name, 75)));
+                    }
                 }
                 if let Some(url) = remote {
-                    lines.push(crate::clean(&url, 140));
+                    if rows && url.len() <= 256 {
+                        panel.info("HTTPS", url, true);
+                    } else {
+                        lines.push(crate::clean(&url, 140));
+                    }
                 }
                 panel.0.body = lines.join("\n");
             }
@@ -336,7 +346,7 @@ impl Network {
     }
 
     fn settings(&mut self, c: &Client, local: Option<&Local>) -> Result<View> {
-        let title = self.t("网络与访问地址", "Network & access");
+        let title = self.t("网络连接", "Network");
         let mut view = if let Some(local) = local {
             let active = local.core.lan;
             let proposed = self.review.as_ref().and_then(|(_, target, _)| *target);
@@ -413,7 +423,7 @@ impl Network {
                 );
             }
             if local.active.is_some() && self.review.is_none() {
-                v = v.action("lan.direct", self.t("局域网扫码配对", "Pair over LAN"));
+                v = v.action("lan.direct", self.t("扫码配对", "Pair over LAN"));
             }
             v
         } else {
@@ -428,14 +438,10 @@ impl Network {
             "https://",
         );
         if let Some(remote) = https(c) {
-            view = view.action(
-                "lan.https",
-                format!(
-                    "{} · {}",
-                    self.t("HTTPS 配对", "Pair via HTTPS"),
-                    crate::clean(&remote, 92)
-                ),
-            );
+            view.0
+                .body
+                .push_str(&format!("\nHTTPS · {}", crate::clean(&remote, 140)));
+            view = view.action("lan.https", self.t("HTTPS 配对", "Pair via HTTPS"));
             if c.mobile.is_some() {
                 view = view.confirm(
                     "lan.forget",

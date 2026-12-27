@@ -436,3 +436,37 @@ fn qr_only_panel_is_dismissible_and_tied_to_project_and_running_process() {
     item.status = Status::Running(24);
     assert!(!popup.matches(&item));
 }
+
+#[test]
+fn menu_trigger_preserves_confirmations_across_dropdown_switches_and_dismissal() {
+    let spec = serde_json::from_value(serde_json::json!({
+        "title":"Demo","body":"",
+        "actions":[{"id":"stop","label":"Stop","confirm":true},{"id":"refresh","label":"Refresh"},
+                   {"id":"revoke","label":"Revoke device","confirm":true}],
+        "live":{"controls":[{"id":"source","type":"choice","label":"Source","selected":"one",
+            "options":[{"value":"one","label":"One","detail":"owner/repo"}]}],
+            "dashboard":{"sections":[
+                {"side":"left","title":"Service","items":["source","stop","refresh"],
+                 "details":{"menu":["refresh","stop"],"rows":[],"project":false}},
+                {"side":"right","title":"Devices","items":["revoke"],
+                 "details":{"rows":[{"label":"Phone","value":"Now","action":"revoke","copy":false}],"menu":[],"project":false}}
+            ]}}
+    })).unwrap();
+    let mut p = Popup::panel(&demo_item(), Some(9), spec, "Close").unwrap();
+    assert_eq!(p.rows.len(), 4);
+    assert!(matches!(p.rows[p.cursor].pick, Pick::Field(_)));
+    p.toggle_more(0);
+    assert_eq!(p.rows[p.cursor].label, "Refresh");
+    assert!(matches!(&p.rows[2].pick, Pick::MenuItem(a) if a.id == "stop" && a.confirm));
+    p.switch_column(true);
+    assert_eq!(p.cursor, 4);
+    p.toggle_more(p.cursor);
+    assert!(matches!(&p.rows[p.cursor].pick, Pick::MenuItem(a) if a.id == "revoke" && a.confirm));
+    assert_eq!(p.rows.len(), 5);
+    assert!(p.dismiss_dropdown());
+    assert_eq!(p.rows.len(), 4);
+    assert_eq!(p.cursor, 2);
+    p.toggle_more(2);
+    p.toggle_more(2);
+    assert_eq!(p.rows.len(), 4);
+}

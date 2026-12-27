@@ -32,6 +32,9 @@ impl Choices {
             self.project_query.clear();
             self.displayed_project = active;
         }
+        if self.displayed_project.is_none() && !self.edit_binding {
+            return v.action("bind.edit", self.t("绑定已有项目", "Bind existing project"));
+        }
         match available(c) {
             Ok(projects) => {
                 if self.displayed_project.is_some()
@@ -53,12 +56,14 @@ impl Choices {
                 ));
             }
         }
-        if self.displayed_project.is_some() && self.pending.is_none() && self.edit_binding {
+        if self.pending.is_none() && self.edit_binding {
             v = v.action(
                 "bind.edit",
                 self.t("收起绑定设置", "Close binding settings"),
             );
-            v = v.confirm("unbind", self.t("解除本地绑定", "Remove local binding"));
+            if self.displayed_project.is_some() {
+                v = v.confirm("unbind", self.t("解除本地绑定", "Remove local binding"));
+            }
         }
         v
     }
@@ -77,7 +82,7 @@ impl Choices {
                     clean(&bound.path, 136)
                 );
                 if !self.edit_binding {
-                    return v.action("bind.edit", self.t("更改绑定", "Change binding"));
+                    return v.action("bind.edit", self.t("管理绑定", "Manage binding"));
                 }
             } else {
                 v.0.body.push_str(self.t(

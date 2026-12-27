@@ -64,13 +64,14 @@ impl Popup {
     fn dropdown(&self) -> Option<usize> {
         self.rows
             .iter()
-            .position(|r| matches!(r.pick, Pick::Option { .. }))
+            .position(|r| matches!(r.pick, Pick::Option { .. } | Pick::MenuItem(_)))
             .map(|i| i.saturating_sub(1))
     }
 
     pub(super) fn dismiss_dropdown(&mut self) -> bool {
         if let Some(i) = self.dropdown() {
-            self.rows.retain(|r| !matches!(r.pick, Pick::Option { .. }));
+            self.rows
+                .retain(|r| !matches!(r.pick, Pick::Option { .. } | Pick::MenuItem(_)));
             self.cursor = i;
             return true;
         }
@@ -81,19 +82,43 @@ impl Popup {
         self.dismiss_dropdown() || self.live.editor.take().is_some()
     }
 
-    fn toggle_choice(&mut self, index: usize) {
+    fn dropdown_anchor(&mut self, index: usize) -> Option<usize> {
         let old = self.dropdown();
         let index = index
             - self
                 .rows
                 .iter()
                 .take(index)
-                .filter(|r| matches!(r.pick, Pick::Option { .. }))
+                .filter(|r| matches!(r.pick, Pick::Option { .. } | Pick::MenuItem(_)))
                 .count();
         self.collapse_fields();
-        if old == Some(index) {
+        (old != Some(index)).then_some(index)
+    }
+
+    pub(super) fn toggle_more(&mut self, index: usize) {
+        let Some(index) = self.dropdown_anchor(index) else {
             return;
-        }
+        };
+        let Pick::More(actions) = &self.rows[index].pick else {
+            return;
+        };
+        let entries: Vec<_> = actions
+            .iter()
+            .map(|a| Row {
+                pick: Pick::MenuItem(a.clone()),
+                label: a.label.clone(),
+                glyph: "",
+            })
+            .collect();
+        self.rows.splice(index + 1..index + 1, entries);
+        self.cursor = index + 1;
+        self.reveal_cursor();
+    }
+
+    fn toggle_choice(&mut self, index: usize) {
+        let Some(index) = self.dropdown_anchor(index) else {
+            return;
+        };
         let Pick::Field(Control::Choice {
             id,
             selected,
@@ -114,7 +139,10 @@ impl Popup {
                     id: id.clone(),
                     value: o.value.clone(),
                 },
-                label: o.label.clone(),
+                label: o.detail.as_ref().map_or_else(
+                    || o.label.clone(),
+                    |detail| format!("{}   ·   {detail}", o.label),
+                ),
                 glyph: if *selected == o.value { CHECK } else { "" },
             })
             .collect();
@@ -245,7 +273,7 @@ impl Workspace {
                             .rows
                             .iter()
                             .take(index)
-                            .filter(|r| matches!(r.pick, Pick::Option { .. }))
+                            .filter(|r| matches!(r.pick, Pick::Option { .. } | Pick::MenuItem(_)))
                             .count();
                     popup.collapse_fields();
                     popup.cursor = i;
@@ -336,8 +364,8 @@ impl Workspace {
         let clickable = row()
             .id(("plugin-control", i))
             .flex_none()
-            .mx(px(8.))
-            .px(px(10.))
+            .mx(px(if model.dashboard.is_some() { 0. } else { 8. }))
+            .px(px(if model.dashboard.is_some() { 4. } else { 10. }))
             .gap(px(10.))
             .h(px(40.))
             .rounded(px(7.))

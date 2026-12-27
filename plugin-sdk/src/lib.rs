@@ -122,6 +122,26 @@ pub struct DashboardSection {
     pub body: String,
     pub items: Vec<String>,
     pub qr: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub details: Option<DashboardDetails>,
+}
+
+/// ui.panel.rows.v1. All routed actions must also be listed in section.items.
+#[derive(Default, Clone, serde::Serialize)]
+pub struct DashboardDetails {
+    pub rows: Vec<DashboardRow>,
+    pub menu: Vec<String>,
+    pub primary: Option<String>,
+    /// Display the host's project name without sharing it with the plugin.
+    pub project: bool,
+}
+
+#[derive(Default, Clone, serde::Serialize)]
+pub struct DashboardRow {
+    pub label: String,
+    pub value: String,
+    pub action: Option<String>,
+    pub copy: bool,
 }
 #[derive(serde::Serialize, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
@@ -181,6 +201,8 @@ pub enum Control {
 
 #[derive(Clone, serde::Serialize)]
 pub struct Choice {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
     pub value: String,
     pub label: String,
 }

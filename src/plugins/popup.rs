@@ -21,6 +21,8 @@ enum Pick {
     Reveal(std::path::PathBuf),
     Choice(String, String),
     Panel(super::services::PanelAction),
+    More(Vec<super::services::PanelAction>),
+    MenuItem(super::services::PanelAction),
     Field(Control),
     Option {
         id: String,
@@ -617,7 +619,13 @@ impl Workspace {
         if popup.dashboard.is_some() {
             let owner = popup.owner.clone();
             match &popup.rows[index].pick {
-                Pick::Panel(action) => {
+                Pick::More(_) => {
+                    popup.toggle_more(index);
+                    self.preedit.clear();
+                    self.plugins.popup = Some(popup);
+                    return;
+                }
+                Pick::Panel(action) | Pick::MenuItem(action) => {
                     let action = action.clone();
                     self.preedit.clear();
                     popup.collapse_fields();
@@ -655,7 +663,7 @@ impl Workspace {
                 super::Action::SetField(popup.owner.0, key, value.into()),
                 cx,
             ),
-            Pick::Field(_) => unreachable!(),
+            Pick::Field(_) | Pick::More(_) | Pick::MenuItem(_) => unreachable!(),
             Pick::Input { id, text } | Pick::Option { id, value: text } => {
                 if let Some(mut previous) = popup.previous.take() {
                     previous.collapse_fields();

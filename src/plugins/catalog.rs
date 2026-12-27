@@ -64,15 +64,18 @@ impl Candidate {
     pub(crate) fn online(&self) -> bool {
         self.release.is_some()
     }
+    pub(crate) fn size_label(&self) -> String {
+        match self.release.as_ref().map_or(0, |r| r.size) {
+            n @ 0..1024 => format!("{n} B"),
+            n @ 1024..1048576 => format!("{:.1} KiB", n as f64 / 1024.),
+            n => format!("{:.2} MiB", n as f64 / 1048576.),
+        }
+    }
     pub(crate) fn source(&self) -> String {
         self.release.as_ref().map_or_else(
             || self.path.display().to_string(),
             |r| {
-                let size = match r.size {
-                    0..1024 => format!("{} B", r.size),
-                    1024..1048576 => format!("{:.1} KiB", r.size as f64 / 1024.),
-                    _ => format!("{:.2} MiB", r.size as f64 / 1048576.),
-                };
+                let size = self.size_label();
                 format!("GAMPA228/FarDock · {} · {size}", r.tag)
             },
         )

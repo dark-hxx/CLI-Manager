@@ -77,18 +77,77 @@ pub(super) struct Section {
     pub items: Vec<String>,
     #[serde(default)]
     pub qr: bool,
+    pub details: Option<Details>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Details {
+    pub rows: Vec<InfoRow>,
+    pub menu: Vec<String>,
+    pub primary: Option<String>,
+    pub project: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct InfoRow {
+    pub label: String,
+    pub value: String,
+    pub action: Option<String>,
+    pub copy: bool,
+}
+
+impl Live {
+    pub(super) fn uses_rows(&self) -> bool {
+        self.dashboard.as_ref().is_some_and(|d| d.sections.iter().any(|s| s.details.is_some()))
+            || self.controls.iter().any(|c| matches!(c, Control::Choice { options, .. } if options.iter().any(|o| o.detail.is_some())))
+    }
+}
+
+impl Section {
+    fn valid_details(&self, actions: &[PanelAction]) -> bool {
+        let Some(details) = &self.details else {
+            return true;
+        };
+        let mut used = std::collections::HashSet::new();
+        let mut action = |id: &String| {
+            self.items.contains(id)
+                && actions.iter().any(|a| a.id == *id)
+                && used.insert(id.clone())
+        };
+        details.menu.len() <= 10
+            && details.rows.len() <= 12
+            && details.menu.iter().all(&mut action)
+            && details.primary.as_ref().is_none_or(&mut action)
+            && details.rows.iter().all(|r| {
+                label(&r.label, 120)
+                    && label(&r.value, 256)
+                    && (!r.copy || r.action.is_none())
+                    && r.action.as_ref().is_none_or(&mut action)
+            })
+    }
 }
 
 impl Dashboard {
     // Layout may only arrange the controls that the host already validated.
     // Never allow a hidden action, a duplicate target, or a poll presented as a button.
-    fn valid(&self, mut ids: std::collections::HashSet<String>, qr: bool) -> bool {
+    fn valid(
+        &self,
+        mut ids: std::collections::HashSet<String>,
+        qr: bool,
+        actions: &[PanelAction],
+    ) -> bool {
         (1..=12).contains(&self.sections.len())
             && self.sections.iter().filter(|s| s.qr).count() == usize::from(qr)
             && self.sections.iter().all(|s| {
                 label(&s.title, 100)
                     && (s.body.is_empty() || label(&s.body.replace('\n', " "), 900))
-                    && (!s.items.is_empty() || !s.body.is_empty() || s.qr)
+                    && (!s.items.is_empty()
+                        || !s.body.is_empty()
+                        || s.qr
+                        || s.details.as_ref().is_some_and(|d| !d.rows.is_empty()))
+                    && s.valid_details(actions)
                     && s.items.iter().all(|id| ids.remove(id))
             })
             && ids.is_empty()
@@ -128,6 +187,7 @@ pub(super) enum Control {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Choice {
+    pub detail: Option<String>,
     pub value: String,
     pub label: String,
 }
@@ -202,7 +262,12 @@ impl PanelSpec {
                         && label(s, 120)
                         && (1..=24).contains(&options.len())
                         && options.iter().all(|o| {
-                            key(&o.value) && values.insert(&o.value) && label(&o.label, 120)
+                            key(&o.value)
+                                && values.insert(&o.value)
+                                && label(&o.label, 120)
+                                && o.detail
+                                    .as_ref()
+                                    .is_none_or(|d| layout.is_some() && label(d, 120))
                         })
                         && values.contains(selected)
                 }
@@ -211,7 +276,7 @@ impl PanelSpec {
                 if let Some(poll) = &live.poll {
                     ids.remove(poll);
                 }
-                layout.valid(ids, self.qr.is_some())
+                layout.valid(ids, self.qr.is_some(), &self.actions)
             })
     }
 }
@@ -286,6 +351,25 @@ fn dashboard_layout_can_only_reorder_visible_rows() {
       "dashboard":{"sections":[{"side":"left","title":"Local","items":["run"]},{"side":"right","title":"Pair","items":["feature"],"qr":true}]}}});
     let parse = |p| decode(p, true, || unreachable!());
     assert!(parse(panel.clone()).is_ok());
+    let mut rich = panel.clone();
+    let details = json!({"rows":[{"label":"Device","value":"Now","action":"run","copy":false}],
+        "menu":[], "primary":null,"project":false});
+    rich["live"]["dashboard"]["sections"][0]["details"] = details;
+    assert!(parse(rich.clone()).is_ok());
+    for (pointer, bad) in [
+        ("/menu", json!(["run"])),
+        ("/primary", json!("run")),
+        ("/rows/0/action", json!("tick")),
+        ("/rows/0/action", json!("feature")),
+        ("/rows/0/copy", json!(true)),
+        ("/rows/0/label", json!("bad\nlabel")),
+    ] {
+        let mut invalid = rich.clone();
+        *invalid["live"]["dashboard"]["sections"][0]["details"]
+            .pointer_mut(pointer)
+            .unwrap() = bad;
+        assert!(parse(invalid).is_err(), "{pointer}");
+    }
     let mut hints = panel.clone();
     hints["live"]["boundProjects"] = json!([1, 2]);
     assert!(parse(hints.clone()).is_ok());

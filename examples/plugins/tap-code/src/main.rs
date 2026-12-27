@@ -19,7 +19,7 @@ use serde_json::json;
 use std::io;
 
 #[derive(Clone)]
-struct View(Panel, sdk::Live);
+struct View(Panel, sdk::Live, sdk::DashboardDetails);
 
 impl View {
     fn new(title: impl Into<String>, body: impl Into<String>) -> Self {
@@ -31,6 +31,7 @@ impl View {
                 qr: None,
             },
             sdk::Live::default(),
+            sdk::DashboardDetails::default(),
         )
     }
     fn section(mut self, label: &str) -> Self {
@@ -60,7 +61,11 @@ impl View {
             selected: selected.into(),
             options: options
                 .into_iter()
-                .map(|(value, label)| sdk::Choice { value, label })
+                .map(|(value, label)| sdk::Choice {
+                    value,
+                    label,
+                    detail: None,
+                })
                 .collect(),
         });
         self
@@ -151,7 +156,8 @@ struct App {
     #[cfg(windows)]
     service_pending: Option<bool>,
     advanced: bool,
-    show_pairing: bool,
+    rows: bool,
+    version_details: bool,
     last_board: Option<View>,
     device_page: usize,
     network: lan::Network,
@@ -201,6 +207,7 @@ impl App {
             Client::forget()?;
             *self = Self {
                 english: self.english,
+                rows: self.rows,
                 project: self.project,
                 #[cfg(windows)]
                 sources: std::mem::take(&mut self.sources),
@@ -263,10 +270,10 @@ impl App {
                     .start(&c, self.project, id == "workspace.all", self.english)?;
             return self.sync_feedback(progress);
         }
-        if id == "board.advanced" || id == "board.pair" || id == "board.network" {
+        if id == "board.advanced" || id == "board.version" || id == "board.network" {
             match id {
                 "board.advanced" => self.advanced = !self.advanced,
-                "board.pair" => self.show_pairing = !self.show_pairing,
+                "board.version" => self.version_details = !self.version_details,
                 _ => self.network.editing = !self.network.editing,
             }
             return self.dashboard(&c, None);
@@ -391,6 +398,13 @@ impl App {
             self.management(&mut view);
             view = self.disconnected_board(view);
         }
+        if !self.rows
+            && let Some(board) = &mut view.1.dashboard
+        {
+            for section in &mut board.sections {
+                section.details = None;
+            }
+        }
         if !view.1.busy {
             self.last_board = Some(view.clone());
         }
@@ -429,7 +443,7 @@ impl App {
             self.updates = updates::Updates::load(&self.sources.active);
         }
         self.advanced = false;
-        self.show_pairing = false;
+        self.version_details = false;
         self.network.editing = false;
         self.device_page = 0;
         self.choices = Default::default();
@@ -465,6 +479,7 @@ impl Plugin for App {
         Ok(self.render("component.done", result))
     }
     fn context(&mut self, ctx: sdk::HostContext) -> io::Result<()> {
+        self.rows = ctx.supports("ui.panel.rows.v1");
         self.english = ctx.presentation.is_some_and(|p| p.locale == "en-US");
         Ok(())
     }

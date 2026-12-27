@@ -569,6 +569,11 @@ impl Host {
                         let inline = record.manifest.requests(super::capabilities::INLINE);
                         if let Some(live) = &spec.live {
                             ensure!(
+                                !live.uses_rows()
+                                    || record.manifest.requests(super::capabilities::ROWS),
+                                "Dashboard rows not declared"
+                            );
+                            ensure!(
                                 !live
                                     .controls
                                     .iter()

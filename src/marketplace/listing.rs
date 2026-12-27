@@ -105,12 +105,22 @@ impl Workspace {
                     .gap(px(8.))
                     .child(icon(if online { "Globe" } else { FOLDER }, 14., p.muted))
                     .child(
-                        text(&source, 12., p.muted)
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .id("market-path")
-                            .tooltip(p.tip(source)),
+                        text(
+                            if !online {
+                                self.t("本地目录", "Local catalog")
+                            } else if cat.offline {
+                                self.t("在线市场 · 离线缓存", "Marketplace · Offline cache")
+                            } else {
+                                self.t("在线市场", "Marketplace")
+                            },
+                            12.,
+                            p.muted,
+                        )
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .id("market-path")
+                        .tooltip(p.tip(source)),
                     )
                     .when(!online && crate::plugins::store_configured(), |d| {
                         d.child(button(

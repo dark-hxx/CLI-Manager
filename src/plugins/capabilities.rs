@@ -15,6 +15,7 @@ pub(super) const PATH_PICKER: &str = "ui.panel.path.v1";
 pub(super) const PANEL: &str = "ui.panel.v1";
 pub(super) const INLINE: &str = "ui.panel.inline.v1";
 pub(super) const DASHBOARD: &str = "ui.panel.dashboard.v1";
+pub(super) const ROWS: &str = "ui.panel.rows.v1";
 pub(super) const PACKAGE: &str = "component.package.v1";
 pub(super) const MANAGED: &str = "runtime.component.v2";
 pub(super) const LEGACY_MANAGED: &str = "runtime.component.v1";
@@ -31,6 +32,7 @@ pub(crate) fn supports(name: &str) -> bool {
             | PATH_PICKER
             | PANEL
             | DASHBOARD
+            | ROWS
             | INLINE
             | MANAGED
             | LEGACY_MANAGED
@@ -147,6 +149,10 @@ impl Manifest {
         ensure!(
             !self.requests(DASHBOARD) || self.requests(LIVE),
             "Dashboard requires live panel"
+        );
+        ensure!(
+            !self.requests(ROWS) || self.requests(DASHBOARD),
+            "Rows require dashboard"
         );
         ensure!(
             !self.requests(INLINE)

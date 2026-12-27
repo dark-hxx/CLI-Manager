@@ -187,6 +187,13 @@ class Bridge:
             check(not set(items).intersection({"board.history", "board.active", "workspace.resume", "review", "allow", "deny"})
                   and not any(i.startswith(("recent.", "session.", "history.")) for i in items),
                   "plugin must not offer history, session or approval controls")
+            for section in sections:
+                details = section.get("details", {})
+                routed = details.get("menu", []) + [r["action"] for r in details.get("rows", []) if r.get("action")]
+                if details.get("primary"):
+                    routed.append(details["primary"])
+                check(len(set(routed)) == len(routed) and set(routed) <= set(section["items"])
+                      and set(routed) <= {a["id"] for a in result["actions"]}, "visible action routing")
             check(len(items) <= 56 and len(sections) <= 12, "dashboard capacity")
             check(all(len(s["body"].encode()) <= 900 for s in sections), "dashboard body budget")
             check(all(len(a["label"].encode()) <= 180 for a in result["actions"]), "dashboard action budget")
@@ -233,8 +240,9 @@ def pairing(core, rpc, *, keep=False):
         return mobile
     devices = rpc.panel(refresh)
     home = rpc.panel("home")
-    check(any(a["id"]=="board.pair" for a in home["actions"]), "paired devices collapse QR controls")
-    rpc.panel("board.pair")
+    check(not home.get("qr") and any(a["id"] == "lan.https" for a in home["actions"]), "pair again directly from network")
+    phone = next(row for row in home["live"]["dashboard"]["sections"][-1]["details"]["rows"] if row["label"] == name)
+    check(phone["action"].startswith("device.revoke."), "device-specific row action")
     revoke = next(a for a in devices["actions"] if a["id"].startswith("device.revoke.") and name in a["label"])
     check(revoke["confirm"], "revocation requires confirmation")
     rpc.panel(revoke["id"])
@@ -260,8 +268,8 @@ def exercise_summary(core, rpc):
     path, ends = core.current()
     board = rpc.panel("home")
     summary = board["live"]["dashboard"]["sections"][0]
-    check(summary["title"] == "内核状态" and
-          f"运行中：1 · 重启即结束：{int(bool(ends))}" in summary["body"], "live restart impact")
+    check(summary["title"] == "内核管理" and summary["details"]["rows"][0]["value"] == "1"
+          and ("重启会结束 1 个会话" in summary["body"]) == bool(ends), "live restart impact")
     check(path.split("/")[1] not in str(board), "no session identities in the panel")
     for action in ("board.history", "history.refresh", "board.active", "workspace.resume", "review", "allow", "deny"):
         rejected = rpc.rpc("panelAction", action=action, binding=1)
@@ -269,7 +277,7 @@ def exercise_summary(core, rpc):
     check(core.current()[0] == path, "panel must not replace a running session")
     core.api(path + "/terminate", {})
     core.exited(path)
-    check("运行中：0" in rpc.panel("home")["live"]["dashboard"]["sections"][0]["body"], "ended session")
+    check(rpc.panel("home")["live"]["dashboard"]["sections"][0]["details"]["rows"][0]["value"] == "0", "ended session")
     print("Only aggregate restart risk shown; obsolete session actions rejected OK")
 
 
@@ -364,15 +372,17 @@ def exercise(core, plugin, job, cwd, env, reader):
     manifest = json.loads(Path(__file__).with_name("plugin.json").read_text(encoding="utf8"))
     rpc.rpc("initialize", apiVersion=1, id="fardock.tap-code", version=manifest["version"])
     check([cmd["id"] for cmd in manifest["contributes"]["commands"]] == ["manage"]
-          and not manifest["contributes"].get("menus") and "terminal.provider.v1" not in manifest["requires"], "panel-only manifest")
-    def language(locale):
+          and all(menu["command"] == "manage" for menu in manifest["contributes"]["menus"])
+          and "terminal.provider.v1" not in manifest["requires"], "panel-only manifest")
+    def language(locale, rich=True):
         rpc.rpc("hostContext", apiVersion=1, hostVersion="1.5.7", platform="windows",
-                available=[], unavailable=[], granted=[],
+                available=["ui.panel.rows.v1"] if rich else [], unavailable=[], granted=[],
                 presentation=dict(locale=locale, light=False, iconStyle="modern", fontFamily="default",
                                   fontSize=13, buttonHeight=28, buttonRadius=8, buttonGap=6, colors={}))
-    language("en-US")
+    language("en-US", False)
     english = rpc.rpc("executeCommand", command="manage", settings={}, binding=1)
     check(english["live"]["dashboard"]["sections"][0]["title"] in ("Connect to Tap Code", "Local Core detected"), "localized discovery")
+    check('"details"' not in json.dumps(english) and '"detail"' not in json.dumps(english), "old host fallback")
     language("zh-CN")
     initial = rpc.rpc("executeCommand", command="manage", settings={}, binding=1)
     check(not (cwd / "connection.dpapi").exists(), "discovery must not log in")
@@ -457,24 +467,32 @@ def exercise(core, plugin, job, cwd, env, reader):
     bad = rpc.panel("token", text="invalid-device-token")
     check(not (cwd / "connection.dpapi").exists() and "invalid-device-token" not in str(bad), "invalid login")
     check("令牌" in str(bad), "bad token feedback")
-    rpc.panel("token", text=core.token)
+    first = rpc.panel("token", text=core.token)
+    check(not any(c["id"] in ("add.local", "bind.project") for c in first["live"]["controls"]), "unbound compact")
+    check(first["live"]["dashboard"]["sections"][1]["details"]["project"], "host supplies local project name")
+    rpc.panel("bind.edit")
     protected = (cwd / "connection.dpapi").read_bytes()
     check(protected and core.token.encode() not in protected, "protected token")
     selected = rpc.panel("bind.project",text="p.0")
     check(any(a["id"]=="bind.apply" and a["confirm"] for a in selected["actions"]), "explicit binding")
+    check(not any(a["id"] in ("add.local", "workspace.all", "workspace.sync")
+                  for a in selected["actions"] + selected["live"]["controls"]), "one pending decision at a time")
     bound = rpc.panel("bind.apply")
     check(bound["live"]["boundProjects"] == [1], "binding visible to host picker")
     compact = rpc.panel("home")
     sections = compact["live"]["dashboard"]["sections"]
     check([section["title"] for section in sections] ==
-          ["内核状态", "项目与访问权限", "手机配对", "已授权设备", "网络与访问地址"], "management layout")
+          ["内核管理", "项目管理", "网络连接", "已授权设备"], "management layout")
     check("不复制历史" in sections[1]["body"] and "所有项目" in sections[1]["body"], "access scope")
+    check("board.version" in sections[0]["details"]["menu"], "version details in more menu")
+    check("内核地址" in rpc.panel("board.version")["live"]["dashboard"]["sections"][0]["body"], "show actual endpoint")
+    check("内核地址" not in rpc.panel("board.version")["live"]["dashboard"]["sections"][0]["body"], "hide endpoint")
     check(not any(a["id"] in ("add.local","bind.project","logout","unbind")
                   for a in compact["actions"]+compact["live"]["controls"]), "compact binding")
     language("en-US")
     english = rpc.panel("home")
     check([section["title"] for section in english["live"]["dashboard"]["sections"]][:2] ==
-          ["Core", "Projects & access"], "English management layout")
+          ["Core management", "Projects"], "English management layout")
     language("zh-CN")
     edit = rpc.panel("bind.edit")
     check(any(c["type"]=="path" and c["directory"] and c["id"]=="add.local" for c in edit["live"]["controls"]), "local folder picker")

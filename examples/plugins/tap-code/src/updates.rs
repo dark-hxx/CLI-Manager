@@ -105,7 +105,7 @@ impl Updates {
         match result {
             Ok(list) => {
                 let label = list.first().map_or_else(
-                    || "此频道暂无 Windows x64 内核包 / No Windows x64 releases".into(),
+                    || "此来源暂无 Windows x64 内核包 / No Windows x64 releases".into(),
                     |o| format!("GitHub {} · {}", o.version, self.repo()),
                 );
                 self.releases = Some(list);
@@ -185,8 +185,8 @@ impl App {
                     _ => bail!("Invalid channel"),
                 }
                 self.t(
-                    "已切换更新频道，未更改安装来源。",
-                    "Channel changed. Installation source unchanged.",
+                    "已切换更新来源，未更改手动安装设置。",
+                    "Update source changed. Manual installation settings unchanged.",
                 )
             }
             "feed.ready" => {
@@ -229,6 +229,10 @@ impl App {
                     "已选定本次目标，确认后才下载安装。",
                     "Selected for this operation only. Confirm to download.",
                 )
+            }
+            "feed.close" => {
+                u.clear();
+                return self.handle("home", None);
             }
             "feed.cancel" => {
                 u.custom = false;
@@ -303,11 +307,8 @@ impl App {
                 .action("feed.cancel", t("取消", "Cancel"));
         }
         let choices = vec![
-            ("fork".into(), t("FarDock 兼容版", "FarDock builds").into()),
-            (
-                "official".into(),
-                t("Tap Code 官方版", "Tap Code upstream").into(),
-            ),
+            ("fork".into(), t("自维护版", "Maintained fork").into()),
+            ("official".into(), t("官方版", "Official").into()),
             (
                 "custom".into(),
                 t("自定义仓库…", "Custom repository…").into(),
@@ -326,10 +327,28 @@ impl App {
                 format!("{} {}", t("应用已暂存版本", "Apply staged"), plan.to),
             );
         }
-        card.0.body = repo.into();
+        if !u.short() || selected == "custom" || !self.rows {
+            card.0.body = format!("GitHub · {repo}");
+        }
         card = card
-            .choice("feed.channel", t("更新频道", "Channel"), selected, choices)
+            .choice(
+                "feed.channel",
+                t("更新来源", "Update source"),
+                selected,
+                choices,
+            )
             .confirm("component.check", t("检查更新", "Check updates"));
+        if self.rows
+            && let Some(crate::sdk::Control::Choice { options, .. }) = card.1.controls.last_mut()
+        {
+            for option in options {
+                option.detail = match option.value.as_str() {
+                    "fork" => Some(FORK.into()),
+                    "official" => Some(OFFICIAL.into()),
+                    _ => None,
+                };
+            }
+        }
         if let Some(err) = &u.error {
             card.0.body.push_str(&format!(
                 "\n{}: {err}",
@@ -421,14 +440,54 @@ impl App {
             }
             card = card.action("feed.cancel", t("取消选用", "Clear selection"));
         }
+        if !u.short() && u.target.is_none() {
+            card = card.action("feed.close", t("收起结果", "Hide results"));
+        }
         if let Some(back) = &u.previous
             && Some(back.from.as_str()) == installed
         {
             card = card.action(
                 "feed.back",
-                format!("{} {}", t("回退至", "Revert to"), back.to),
+                t("回退至上一版本", "Revert to previous version"),
             );
         }
         card
     }
+}
+
+#[test]
+fn update_source_is_compact_but_the_picker_and_results_identify_the_repository() {
+    let mut app = App {
+        rows: true,
+        ..App::default()
+    };
+    app.updates.repo = FORK.into();
+    let card = app.update_card(None, false, false);
+    assert!(card.0.body.is_empty());
+    let crate::sdk::Control::Choice {
+        selected,
+        label,
+        options,
+        ..
+    } = &card.1.controls[0]
+    else {
+        panic!()
+    };
+    assert_eq!(label, "更新来源");
+    assert_eq!(selected, "fork");
+    assert_eq!(options[0].label, "自维护版");
+    assert_eq!(options[0].detail.as_deref(), Some(FORK));
+    assert_eq!(options[1].detail.as_deref(), Some(OFFICIAL));
+    app.updates.error = Some("offline".into());
+    let failed = app.update_card(None, false, false);
+    assert!(failed.0.body.contains(FORK));
+    assert!(failed.0.actions.iter().any(|a| a.id == "feed.close"));
+    app.updates.clear();
+    app.rows = false;
+    let legacy = app.update_card(None, false, false);
+    assert!(legacy.0.body.contains(FORK));
+    let crate::sdk::Control::Choice { options, .. } = &legacy.1.controls[0] else {
+        panic!()
+    };
+    assert!(options.iter().all(|o| o.detail.is_none()));
 }
