@@ -1,8 +1,11 @@
 //! 套餐额度：官方订阅和编程套餐的 5 小时、每周窗口。
 //! 接口、字段含义与窗口归类移植自 cc-switch（MIT，Copyright (c) 2025 Jason Young）。
 //! 只读取 CLI 已有的登录信息，不刷新令牌、不写回，也不记录令牌和响应正文。
+//! Antigravity CLI 不读令牌，由它自己查询，见 `agy`。
+mod agy;
+
 use crate::{
-    connections::MarketProxy,
+    connections::{Connections, MarketProxy},
     model::{Tool, cli_home::config_dir},
     provider::Managed,
 };
@@ -130,6 +133,8 @@ pub(crate) enum Period {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Tier {
+    /// 同一账号下分开计量的模型组。
+    pub group: Option<&'static str>,
     pub period: Period,
     /// 已用百分比。
     pub used: f64,
@@ -156,11 +161,12 @@ impl Report {
         })
     }
 
-    /// 信息栏只放 5 小时和每周；没有这两档的套餐显示最前面的窗口。
+    /// 信息栏只放首个模型组的 5 小时和每周；没有这两档的套餐显示最前面的窗口。
     pub(crate) fn main(&self) -> Vec<&Tier> {
         let main = self
             .tiers
             .iter()
+            .filter(|t| t.group == self.tiers[0].group)
             .filter(|t| matches!(t.period, Period::FiveHour | Period::Week))
             .collect::<Vec<_>>();
         if main.is_empty() {
@@ -185,6 +191,12 @@ pub(crate) enum Failure {
     Http(u16),
     Format,
     Network,
+    /// 以下仅用于 Antigravity CLI。
+    Missing,
+    Outdated,
+    Gateway,
+    /// 运行失败、超时或未登录，agy 没有给出可区分的原因。
+    Cli,
 }
 
 impl Failure {
@@ -192,7 +204,7 @@ impl Failure {
     fn transient(&self) -> bool {
         matches!(
             self,
-            Self::Pending | Self::Proxy | Self::Http(_) | Self::Format | Self::Network
+            Self::Pending | Self::Proxy | Self::Http(_) | Self::Format | Self::Network | Self::Cli
         )
     }
 }
@@ -260,8 +272,19 @@ struct Login {
 }
 
 /// 阻塞调用，只能在后台线程执行。
-pub(crate) fn query(target: &Target, provider: Option<&Managed>, proxy: &MarketProxy) -> Outcome {
+pub(crate) fn query(
+    target: &Target,
+    provider: Option<&Managed>,
+    connections: &Connections,
+) -> Outcome {
+    let proxy = &connections.market_proxy();
     match target {
+        Target::Official {
+            tool: Tool::Agy, ..
+        } => Outcome {
+            account: None,
+            result: agy::query(connections),
+        },
         Target::Official { tool, home } => {
             let login = config_dir(*tool, home.as_deref())
                 .ok_or(Failure::SignedOut)
@@ -454,6 +477,7 @@ fn number(value: &Value) -> Option<f64> {
 
 fn tier(period: Period, used: f64, resets: &Value) -> Tier {
     Tier {
+        group: None,
         period,
         used: used.max(0.),
         resets: timestamp(resets),
@@ -878,6 +902,7 @@ mod tests {
         let good = |account| Outcome {
             account: Some(account),
             result: Report::new(vec![Tier {
+                group: None,
                 period: Period::FiveHour,
                 used: 1.,
                 resets: Some(200),

@@ -1,3 +1,10 @@
+# Windows · 2026-12-27 · Antigravity 额度（TEMP）
+
+- 命令与分组参照 cc-switch（MIT，be8dddcd）。本机 agy 1.6.4 已登录，忽略测试 `live_agy_usage` 实际返回 Gemini 与 Claude / GPT 两组的 5 小时、每周额度；多次查询前后 agy 会话数不变，没有残留 agy 进程。
+- 在仅含本次改动的独立 worktree 中：fmt、工作区测试（793 通过、21 忽略）通过；其中 `external_edits_reload_clean_tabs_but_never_replace_newer_input` 曾在并行负载下失败一次，单独 8 次和再次全量均通过，本次未改动该模块，Clippy 只有 7 条已有警告。覆盖分组解析、缺失比例、无计量窗口、版本与网关判断、超时清理进程树、旧信息栏配置迁移。
+- 实窗：独立 FARDOCK_HOME、真实 agy。核对中英文、明暗主题、分组悬停提示、点击刷新，以及设置页的位置与说明。
+- 未验证：未登录、断网、显式代理、网关账号、低版本 agy 的实际返回，WSL 内的 agy 与 macOS。
+
 # Windows · 2026-12-27 · 终端信息栏套餐额度（TEMP）
 
 - 参照 cc-switch（MIT，be8dddcd）的额度查询，接口地址固定在白名单内，令牌只发往对应官方接口，不跟随重定向，不写日志。

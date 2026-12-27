@@ -441,7 +441,7 @@ impl Workspace {
         let mut item = row().flex_none().gap(px(6.)).h(px(20.));
         let mut jump = None;
         let mut tone = None;
-        if matches!(id, 24 | 25) {
+        if matches!(id, 24..=26) {
             return Some(self.quota_item(id, colors, p, cx));
         }
         let (value, tip) = match id {

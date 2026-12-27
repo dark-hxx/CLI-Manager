@@ -156,6 +156,14 @@ impl Workspace {
                     "Used 5-hour and weekly plan quota. Queried online.",
                 ),
             ),
+            26 => (
+                "brand/Antigravity/Color",
+                self.t("5h 28% · 周 36%", "5h 28% · wk 36%"),
+                self.t(
+                    "Gemini 5 小时与每周已用额度，由 agy 查询。",
+                    "Used 5-hour and weekly Gemini quota, via agy.",
+                ),
+            ),
             19 => (
                 "Activity",
                 "2",

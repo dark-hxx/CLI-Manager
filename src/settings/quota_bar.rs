@@ -1,6 +1,7 @@
-//! 信息栏的套餐额度：Claude 与 Codex 各自轮询，互不等待。
+//! 信息栏的套餐额度：Claude、Codex 与 Antigravity 各自轮询，互不等待。
 use super::status_bar::BarColors;
 use crate::{
+    connections::ProjectProxy,
     model::Tool,
     quota::{Failure, Outcome, Period, Plan, Quota, Target, Tier, query},
     style::*,
@@ -10,6 +11,8 @@ use gpui::{Div, Window, prelude::*, px, rgba};
 use std::time::{Duration, Instant};
 
 const INTERVAL: Duration = Duration::from_secs(5 * 60);
+/// agy 每次查询都要启动自身和它的 MCP 服务，成功后隔久一些。
+const AGY_INTERVAL: Duration = Duration::from_secs(15 * 60);
 const MANUAL: Duration = Duration::from_secs(10);
 const KEPT: usize = 8;
 
@@ -37,7 +40,13 @@ impl Source {
     fn due(&self, target: &Target, now: i64) -> bool {
         self.slot(target).is_none_or(|slot| {
             let age = slot.checked.elapsed();
-            age >= INTERVAL || age >= MANUAL && (self.forced || slot.quota.rolled_over(now))
+            let interval = match target {
+                Target::Official {
+                    tool: Tool::Agy, ..
+                } if slot.quota.failure.is_none() => AGY_INTERVAL,
+                _ => INTERVAL,
+            };
+            age >= interval || age >= MANUAL && (self.forced || slot.quota.rolled_over(now))
         })
     }
 
@@ -58,11 +67,11 @@ impl Source {
     }
 }
 
-/// 依次为 Claude（24）与 Codex（25）。
+/// 依次为 Claude（24）、Codex（25）与 Antigravity（26）。
 #[derive(Default)]
-pub(super) struct QuotaBar([Source; 2]);
+pub(super) struct QuotaBar([Source; 3]);
 
-const TOOLS: [Tool; 2] = [Tool::Claude, Tool::Codex];
+const TOOLS: [Tool; 3] = [Tool::Claude, Tool::Codex, Tool::Agy];
 
 fn now() -> i64 {
     jiff::Timestamp::now().as_second()
@@ -133,7 +142,8 @@ impl Workspace {
                             .quota_provider(TOOLS[index])
                             .filter(|_| matches!(target, Target::Plan { .. }))
                             .cloned();
-                        let proxy = ui.prefs.connections.market_proxy();
+                        // 只取代理规则，不复制 SSH 主机。
+                        let proxy = ui.prefs.connections.for_project(&ProjectProxy::Follow);
                         let source = &mut ui.preferences.quota.0[index];
                         source.forced = false;
                         source.loading = true;
@@ -260,6 +270,18 @@ impl Workspace {
             }
             Failure::Format => self.t("返回内容无法识别", "Unrecognized response").into(),
             Failure::Network => self.t("网络请求失败", "Network request failed").into(),
+            Failure::Missing if english => format!("{name} not found in PATH"),
+            Failure::Missing => format!("未在 PATH 中找到 {name}"),
+            Failure::Outdated if english => {
+                format!("Update {name} to 1.1.11 or later to check quota")
+            }
+            Failure::Outdated => format!("{name} 版本过低，请升级到 1.1.11 或更高版本"),
+            Failure::Gateway if english => format!("{name} uses a gateway, no account quota"),
+            Failure::Gateway => format!("{name} 正在使用网关，没有账号额度"),
+            Failure::Cli if english => {
+                format!("{name} returned no quota. Run it to check sign-in and network.")
+            }
+            Failure::Cli => format!("{name} 未返回额度，请运行它确认登录和网络正常"),
         }
     }
 
@@ -346,12 +368,13 @@ impl Workspace {
                 .max()
                 .unwrap_or_default();
             for t in &report.tiers {
-                let mut line = format!(
+                let mut line = t.group.map(|g| format!("{g} · ")).unwrap_or_default();
+                line.push_str(&format!(
                     "{} · {} {}%",
                     self.quota_period(&t.period, false),
                     self.t("已用", "used"),
                     percent(t)
-                );
+                ));
                 if let Some(reset) = t.resets {
                     line.push_str(&format!(" · {}", self.quota_reset(reset, now)));
                 }
@@ -457,9 +480,26 @@ mod tests {
     }
 
     #[test]
+    fn agy_waits_longer_after_success_but_retries_failures_normally() {
+        let target = Target::Official {
+            tool: Tool::Agy,
+            home: None,
+        };
+        let mut source = Source::default();
+        source.store(target.clone(), failed(), 0);
+        source.slots[0].checked -= INTERVAL;
+        assert!(source.due(&target, 0));
+        source.slots[0].quota.failure = None;
+        assert!(!source.due(&target, 0));
+        source.slots[0].checked -= AGY_INTERVAL - INTERVAL;
+        assert!(source.due(&target, 0));
+    }
+
+    #[test]
     fn rounding_never_reports_an_unfinished_window_as_used_up() {
         let used = |used| {
             percent(&Tier {
+                group: None,
                 period: Period::Week,
                 used,
                 resets: None,
