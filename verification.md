@@ -1,3 +1,9 @@
+# Windows · 2026-12-27 · Antigravity CLI 图片粘贴（TEMP）
+
+- 原因：图片目标格式把 Agy 固定列为不支持，未发送任何内容。agy 1.4.9 更新日志已加入图片路径转附件。
+- 在 winpty 伪终端中用 agy 1.6.4 只粘贴、不提交：双引号路径的单图、双图（含中文、空格、单引号）均显示 media attached；`@` 前缀和 PowerShell 的两个单引号转义只留下文字。Windows 改用双引号，WSL 与 macOS 用 POSIX 单引号。
+- 未做 FarDock 实窗按键、WSL 内 agy 和 macOS 验收。
+
 # Windows · 2026-12-27 · 面板信息行和 Tap Code 布局（本地开发）
 
 - 宿主插件/市场 67 通过、7 忽略；SDK 12 通过；插件 39 通过、7 忽略。覆盖同区动作校验、菜单切换与取消、保留确认、旧宿主回退、版本摘要和同名设备。改动 Rust 文件格式及 Git 差异检查通过。
