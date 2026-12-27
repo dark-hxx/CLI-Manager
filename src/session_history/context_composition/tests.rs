@@ -529,3 +529,81 @@ fn antigravity_splits_files_skills_tools_and_marks_inferred_fixed_overhead() {
     assert_near(item(&result, Kind::Conversation, "images"), 1500);
     assert_near(item(&result, Kind::Conversation, "thinking"), 1000);
 }
+
+#[test]
+// Antigravity 可结合工作区规则与 Skills 清单进一步拆出固定开销，仍保持 partial 与总量一致。
+fn antigravity_local_hints_split_workspace_rules_and_skill_listing_from_overhead() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("agy-root");
+    let cwd = dir.path().join("workspace");
+    std::fs::create_dir_all(cwd.join(".agents").join("rules")).unwrap();
+    std::fs::create_dir_all(cwd.join(".agents").join("skills").join("demo-skill")).unwrap();
+    std::fs::create_dir_all(root.join("builtin").join("skills").join("core-skill")).unwrap();
+    std::fs::write(cwd.join("AGENTS.md"), text(3)).unwrap();
+    std::fs::write(cwd.join(".agents").join("rules").join("extra.md"), text(1)).unwrap();
+    std::fs::write(
+        cwd.join(".agents")
+            .join("skills")
+            .join("demo-skill")
+            .join("SKILL.md"),
+        format!("---\nname: demo-skill\ndescription: {}\n---\n{}", text(1), text(20)),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("builtin")
+            .join("skills")
+            .join("core-skill")
+            .join("SKILL.md"),
+        "---\nname: core-skill\ndescription: 简短说明\n---\nbody",
+    )
+    .unwrap();
+
+    let file = dir.path().join("transcript_full.jsonl");
+    write_log(
+        &file,
+        &[
+            json!({
+                "step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+                "content": text(1)
+            }),
+            json!({
+                "step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+                "model": "gemini-4-neon-high", "input_tokens": 30_000, "output_tokens": 50
+            }),
+        ],
+    );
+    let mut log = CompositionLog::new(Tool::Agy).unwrap();
+    log.ensure_local_hints(&root, &cwd);
+    let result = log
+        .read(&mut File::open(&file).unwrap(), &|| true)
+        .unwrap()
+        .unwrap();
+    assert!(result.partial);
+    assert_exact_total(&result, 30_000);
+    assert_near(item(&result, Kind::Memory, "AGENTS.md"), 3000);
+    assert_near(item(&result, Kind::Memory, ".agents/rules/extra.md"), 1000);
+    // Skills 清单只计 frontmatter，绝不把 20k 正文算进来。
+    assert_near(item(&result, Kind::Skills, "skillListing"), 1040);
+    assert_near(tokens(&result, Kind::Inferred), 23_960);
+
+    // 日志重置（例如切换到 transcript_full.jsonl）后仍保留本地固定线索。
+    write_log(
+        &file,
+        &[
+            json!({
+                "step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+                "content": text(1)
+            }),
+            json!({
+                "step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+                "model": "gemini-4-neon-high", "input_tokens": 31_000, "output_tokens": 50
+            }),
+        ],
+    );
+    let reloaded = log
+        .read(&mut File::open(&file).unwrap(), &|| true)
+        .unwrap()
+        .unwrap();
+    assert_exact_total(&reloaded, 31_000);
+    assert_near(item(&reloaded, Kind::Memory, "AGENTS.md"), 3000);
+}

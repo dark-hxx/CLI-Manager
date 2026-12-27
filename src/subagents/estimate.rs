@@ -65,6 +65,7 @@ fn compose(
     }
     let mut file = discovery::open_composition_parent(source)?;
     let mut log = log.lock().unwrap_or_else(|error| error.into_inner());
+    log.ensure_local_hints(&source.root, &source.cwd);
     log.read(&mut file, &current)
 }
 

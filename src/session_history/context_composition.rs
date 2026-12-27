@@ -86,6 +86,7 @@ type Calibration = (u64, Totals);
 
 // 逐条接收日志记录，并能随时计算最近一次请求的构成。
 trait ContextLog: Send {
+    fn set_fixed_hints(&mut self, _hints: &[Contribution]) {}
     fn push_record(&mut self, record: &Value);
     fn compose(&self) -> Option<Composition>;
 }
@@ -124,6 +125,8 @@ pub(crate) struct CompositionLog {
     tool: Tool,
     tail: LogTail,
     log: Box<dyn ContextLog>,
+    hints: Vec<Contribution>,
+    hints_loaded: bool,
     latest: Option<Arc<Composition>>,
 }
 
@@ -140,8 +143,26 @@ impl CompositionLog {
             tool,
             tail: LogTail::default(),
             log,
+            hints: Vec::new(),
+            hints_loaded: false,
             latest: None,
         })
+    }
+
+    /// 在后台线程按需加载本机固定上下文线索（仅 Antigravity：工作区规则与 Skills 清单）。
+    /// 只用于细拆日志缺失的固定开销，不改变 `partial` 标记，也不保留文件正文。
+    pub(crate) fn ensure_local_hints(&mut self, root: &std::path::Path, cwd: &std::path::Path) {
+        if self.hints_loaded {
+            return;
+        }
+        self.hints_loaded = true;
+        if self.tool == Tool::Agy {
+            self.hints = antigravity::local_fixed_hints(root, cwd);
+            if !self.hints.is_empty() {
+                self.log.set_fixed_hints(&self.hints);
+                self.latest = self.log.compose().map(Arc::new);
+            }
+        }
     }
 
     /// 返回最近一次请求的构成；尚无请求时为空。失败后从头解析。
@@ -173,7 +194,14 @@ impl CompositionLog {
     }
 
     fn reset(&mut self) {
-        if let Some(new) = Self::new(self.tool) {
+        let hints = std::mem::take(&mut self.hints);
+        let hints_loaded = self.hints_loaded;
+        if let Some(mut new) = Self::new(self.tool) {
+            if !hints.is_empty() {
+                new.log.set_fixed_hints(&hints);
+            }
+            new.hints = hints;
+            new.hints_loaded = hints_loaded;
             *self = new;
         }
     }

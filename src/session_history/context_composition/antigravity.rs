@@ -3,7 +3,17 @@
 
 use super::linear::LinearHistory;
 use super::*;
-use std::collections::{HashSet, VecDeque};
+use std::{
+    collections::{HashSet, VecDeque},
+    fs,
+    path::Path,
+};
+
+const MAX_RULE_BYTES: u64 = 256 * 1024;
+const MAX_RULE_FILES: usize = 16;
+const MAX_SKILL_FILES: usize = 64;
+const MAX_SKILL_HEAD: u64 = 4096;
+const SKILL_ENTRY_OVERHEAD: f64 = 20.0;
 
 struct PendingCall {
     name: String,
@@ -83,6 +93,10 @@ fn request_input_total(record: &Value) -> u64 {
 }
 
 impl ContextLog for AntigravityLog {
+    fn set_fixed_hints(&mut self, hints: &[Contribution]) {
+        self.history.definitions = hints.to_vec();
+    }
+
     fn push_record(&mut self, record: &Value) {
         let status = text_at(record, "status").unwrap_or_default();
         let kind = text_at(record, "type").unwrap_or_default();
@@ -196,4 +210,149 @@ impl AntigravityLog {
     fn claim_step(&mut self, step: Option<i64>) -> bool {
         step.is_none_or(|index| self.seen_steps.insert(index))
     }
+}
+
+fn read_bounded_regular(base: &Path, path: &Path, limit: u64) -> Option<String> {
+    if !path.starts_with(base) {
+        return None;
+    }
+    let meta = crate::local_fs::local_drive_metadata(path)
+        .or_else(|| crate::wsl::metadata(path))?;
+    if !meta.is_file() || crate::files::is_link(&meta) {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    let file = crate::platform::files::open_regular(path).ok()?;
+    #[cfg(not(target_os = "macos"))]
+    let file = {
+        let mut options = File::options();
+        options.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+        }
+        options.open(path).ok()?
+    };
+    let opened = file.metadata().ok()?;
+    if !opened.is_file() || crate::files::is_link(&opened) {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(limit).read_to_end(&mut bytes).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn is_regular_dir(base: &Path, dir: &Path) -> bool {
+    dir.starts_with(base)
+        && crate::local_fs::local_drive_metadata(dir)
+            .or_else(|| crate::wsl::metadata(dir))
+            .is_some_and(|meta| meta.is_dir() && !crate::files::is_link(&meta))
+}
+
+// 仅提取 SKILL.md 的 YAML frontmatter（name + description），对应系统提示中注入的清单条目。
+fn skill_frontmatter(text: &str) -> &str {
+    let trimmed = text.trim_start_matches('\u{feff}');
+    let Some(rest) = trimmed
+        .strip_prefix("---\r\n")
+        .or_else(|| trimmed.strip_prefix("---\n"))
+    else {
+        let end = trimmed
+            .char_indices()
+            .nth(128)
+            .map_or(trimmed.len(), |(i, _)| i);
+        return &trimmed[..end];
+    };
+    for marker in ["\r\n---", "\n---"] {
+        if let Some((head, _)) = rest.split_once(marker) {
+            return head;
+        }
+    }
+    rest
+}
+
+fn scan_skill_listing(base: &Path, dir: &Path) -> f64 {
+    if !is_regular_dir(base, dir) {
+        return 0.0;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0.0;
+    };
+    let mut tokens = 0.0;
+    for entry in entries.flatten().take(MAX_SKILL_FILES) {
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_dir() || crate::files::is_link(&meta) {
+            continue;
+        }
+        let skill_md = entry.path().join("SKILL.md");
+        if let Some(head) = read_bounded_regular(base, &skill_md, MAX_SKILL_HEAD) {
+            let listing = estimate(skill_frontmatter(&head));
+            if listing > 0.0 {
+                tokens += listing + SKILL_ENTRY_OVERHEAD;
+            }
+        }
+    }
+    tokens
+}
+
+/// 从工作区和 Antigravity 根目录安全读取确定注入的固定上下文线索：
+/// 1) 工作区规则文件（AGENTS.md / GEMINI.md / .agents/rules/*.md）→ 记忆与规则；
+/// 2) 工作区与内置 Skills 的 frontmatter 清单 → Skills 清单。
+/// 不读取 MCP 全量缓存（无 Eager/Lazy 区分，避免高估），不保留正文。
+pub(super) fn local_fixed_hints(root: &Path, cwd: &Path) -> Vec<Contribution> {
+    let mut out = Vec::new();
+    for name in ["AGENTS.md", "GEMINI.md"] {
+        let path = cwd.join(name);
+        if let Some(text) = read_bounded_regular(cwd, &path, MAX_RULE_BYTES) {
+            let tokens = estimate(&text);
+            if tokens > 0.0 {
+                out.push(Contribution::new(Kind::Memory, text_label(name), tokens));
+            }
+        }
+    }
+    let rules_dir = cwd.join(".agents").join("rules");
+    if is_regular_dir(cwd, &rules_dir)
+        && let Ok(entries) = fs::read_dir(&rules_dir)
+    {
+        for entry in entries.flatten().take(MAX_RULE_FILES) {
+            let path = entry.path();
+            if !path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+            {
+                continue;
+            }
+            if let Some(text) = read_bounded_regular(cwd, &path, MAX_RULE_BYTES) {
+                let tokens = estimate(&text);
+                if tokens > 0.0 {
+                    let label = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .map(|n| format!(".agents/rules/{n}"))
+                        .unwrap_or_else(|| ".agents/rules".to_string());
+                    out.push(Contribution::new(Kind::Memory, text_label(&label), tokens));
+                }
+            }
+        }
+    }
+    let builtin_skills = root.join("builtin").join("skills");
+    let nested_builtin = root.join("antigravity-cli").join("builtin").join("skills");
+    let builtin_tokens = if is_regular_dir(root, &builtin_skills) {
+        scan_skill_listing(root, &builtin_skills)
+    } else {
+        scan_skill_listing(root, &nested_builtin)
+    };
+    let skill_tokens =
+        scan_skill_listing(cwd, &cwd.join(".agents").join("skills")) + builtin_tokens;
+    if skill_tokens > 0.0 {
+        out.push(Contribution::new(
+            Kind::Skills,
+            Label::Key("skillListing"),
+            skill_tokens,
+        ));
+    }
+    out
 }
