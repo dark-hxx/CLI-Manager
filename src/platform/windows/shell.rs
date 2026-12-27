@@ -396,19 +396,27 @@ pub(crate) fn cli_shell(
         args.extend([flag.to_owned(), quote_arg(value)]);
     }
     args.extend(extra.iter().map(|arg| quote_arg(arg)));
-    if bin.extension() != Some(OsStr::new("cmd")) {
+    let keep_open = matches!(tool, Tool::Claude | Tool::Codex);
+    if !keep_open && bin.extension() != Some(OsStr::new("cmd")) {
         return Ok(tty::Shell::new(program, args));
     }
-    // /S /C 只去掉最外层引号，保留脚本与每个参数自己的引号。
-    let command = std::iter::once(program)
-        .chain(args)
-        .collect::<Vec<_>>()
-        .join(" ");
+    let command = std::iter::once(if bin.extension() == Some(OsStr::new("cmd")) {
+        format!("call {program}")
+    } else {
+        program
+    })
+    .chain(args)
+    .collect::<Vec<_>>()
+    .join(" ");
     ensure!(
         command.encode_utf16().count() < 8100,
         "CLI command too long"
     );
-    let mut options = vec!["/D".into(), "/V:OFF".into(), "/S".into(), "/C".into()];
+    // Claude/Codex 在交互 CMD 中运行，退出或 Ctrl+C 后回到同一提示符。
+    // 其他 .cmd CLI 继续沿用 /C，避免改变原有生命周期。
+    let switch = if keep_open { "/K" } else { "/C" };
+    // /S 去掉外层包装引号，保留可执行文件和各参数自身的引号。
+    let mut options = vec!["/D".into(), "/V:OFF".into(), "/S".into(), switch.into()];
     options.push(format!("\"{command}\""));
     Ok(tty::Shell::new(system_program("cmd.exe"), options))
 }

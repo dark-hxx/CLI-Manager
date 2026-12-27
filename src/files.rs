@@ -165,6 +165,16 @@ impl Issue {
     }
 }
 
+pub(crate) fn external_open_label(path: &Path) -> Option<(&'static str, &'static str)> {
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "html" | "htm" => Some(("浏览器预览", "Preview in browser")),
+        "pdf" | "doc" | "docx" | "xls" | "xlsx" => {
+            Some(("用默认程序打开", "Open with default app"))
+        }
+        _ => None,
+    }
+}
+
 pub(crate) fn is_link(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
@@ -915,6 +925,31 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn external_open_actions_are_limited_to_supported_document_extensions() {
+        for path in ["page.html", "page.HTM"] {
+            assert_eq!(
+                external_open_label(Path::new(path)),
+                Some(("浏览器预览", "Preview in browser"))
+            );
+        }
+        for path in [
+            "paper.pdf",
+            "letter.doc",
+            "letter.docx",
+            "data.xls",
+            "data.xlsx",
+        ] {
+            assert_eq!(
+                external_open_label(Path::new(path)),
+                Some(("用默认程序打开", "Open with default app"))
+            );
+        }
+        for path in ["source.rs", "image.png", "no-extension"] {
+            assert_eq!(external_open_label(Path::new(path)), None);
+        }
+    }
 
     #[test]
     fn compact_branch_uses_the_leaf_for_actions_and_retains_real_depth_on_reopen() {
