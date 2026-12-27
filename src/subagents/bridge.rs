@@ -94,6 +94,12 @@ fn safe_role(name: &str) -> bool {
 }
 
 impl Signal {
+    // Codex /clear 后可能到首次提问才发 Hook，且用户可以只安装提问事件。
+    fn starts_codex_session(&self) -> bool {
+        self.source == Some(Tool::Codex)
+            && matches!(self.kind, Kind::SessionStart | Kind::UserPromptSubmit)
+    }
+
     fn valid(&self) -> bool {
         let extra = self
             .source
@@ -253,8 +259,8 @@ struct Task {
 impl Task {
     fn transition(&mut self, event: &Signal) -> Option<crate::settings::Event> {
         use crate::settings::Event;
-        if event.source == Some(Tool::Pi)
-            && event.kind == Kind::SessionStart
+        if (event.starts_codex_session()
+            || (event.source == Some(Tool::Pi) && event.kind == Kind::SessionStart))
             && event.sent > self.sent
             && self.parent.as_ref() != Some(&event.parent)
         {
@@ -361,6 +367,30 @@ fn open_regular(path: &Path) -> std::io::Result<fs::File> {
 }
 
 impl Bridge {
+    // 续聊的窗格可能早于首个 Hook 存在，换绑要同时核对任务和当前阅读目标。
+    fn accept_managed(
+        &mut self,
+        event: &Signal,
+        pane: Option<&super::Pane>,
+    ) -> (Option<crate::settings::Event>, bool) {
+        let changing = event.starts_codex_session()
+            && pane
+                .is_some_and(|p| p.source.tool == Tool::Codex && p.source.parent != event.parent);
+        // 子线程可能继承同一通道。已知的子任务即使未在回调中标明 agent_id 也不能接管。
+        if changing
+            && pane.is_some_and(|p| {
+                p.pending.contains_key(&event.parent)
+                    || p.dismissed.contains(&event.parent)
+                    || p.items.iter().any(|child| child.id == event.parent)
+            })
+        {
+            return (None, false);
+        }
+        let notice = self.task.transition(event);
+        let rebind = changing && notice.is_some() && pane.is_some_and(|p| !p.linked_manually);
+        (notice, rebind)
+    }
+
     pub(crate) fn new() -> std::io::Result<Self> {
         channel(PREFIX).map(|dir| Self {
             goals: None,
@@ -1088,7 +1118,7 @@ impl Workspace {
         let Some((_, bridge)) = self.agents.channels.get_mut(&tab) else {
             return;
         };
-        let notice = bridge.task.transition(&event);
+        let (notice, rebind) = bridge.accept_managed(&event, self.agents.panes.get(&tab));
         let transcript = bridge.native_transcript
             && bridge
                 .task
@@ -1122,7 +1152,7 @@ impl Workspace {
         else {
             return;
         };
-        if !self.agents.panes.contains_key(&tab) {
+        if rebind || !self.agents.panes.contains_key(&tab) {
             // 单独到达的 Stop 不构成可见子代理，也不触发磁盘扫描。
             if stop {
                 return;
@@ -1139,7 +1169,7 @@ impl Workspace {
         let Some(pane) = self.agents.panes.get_mut(&tab) else {
             return;
         };
-        // 主线程不接受继承了环境的子线程把自己重新绑定成父线程。
+        // 其余事件只能更新当前主会话。
         if pane.source.parent != parent || pane.source.tool != tool {
             return;
         }

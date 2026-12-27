@@ -188,6 +188,30 @@ fn linked_rollout_streams_past_old_limits_and_rejects_mixed_sessions() -> anyhow
 }
 
 #[test]
+fn codex_completed_messages_count_once_across_samples_and_legacy_mirrors() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("log.jsonl");
+    let event = |payload: &str| {
+        format!(r#"{{"timestamp":"{TODAY}","ordinal":1,"type":"event_msg","payload":{payload}}}"#)
+    };
+    let user = event(r#"{"type":"item_completed","item":{"type":"UserMessage","id":"u1"}}"#);
+    let reply = event(r#"{"type":"item_completed","item":{"type":"AgentMessage","id":"a1"}}"#);
+    let start = event(r#"{"type":"task_started"}"#);
+    let mut writer = fs::File::create(&path)?;
+    writeln!(writer, "{start}\n{user}\n{reply}")?;
+    let mut file = fs::File::open(&path)?;
+    let first = linked_sample(Tool::Codex, "parent", &mut file, None, &|| true)?.unwrap();
+    assert_eq!(first.report().activity, [1, 1, 0]);
+
+    let legacy = event(r#"{"type":"agent_message"}"#);
+    writeln!(writer, "{reply}\n{legacy}\n{start}\n{legacy}")?;
+    let next = linked_sample(Tool::Codex, "parent", &mut file, Some(&first), &|| true)?.unwrap();
+    assert_eq!(next.report().activity, [1, 2, 0]);
+    assert!(next.report().tools.is_empty());
+    Ok(())
+}
+
+#[test]
 fn linked_rollout_counts_nested_tools_once_across_appended_samples() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("log.jsonl");

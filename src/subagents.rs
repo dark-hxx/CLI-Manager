@@ -227,6 +227,10 @@ impl Pane {
         // 切走工作区后，只为有启动信号、尚无正文的任务保留有限的发现窗口。
         // 已经展示的转录在不可见时不持续轮询。
         (visible && self.open)
+            || (visible
+                && now < self.until
+                && self.source.tool == Tool::Codex
+                && self.source.file.as_os_str().is_empty())
             || (auto_split && now < self.until && (visible || self.requested.is_some()))
     }
 
@@ -658,13 +662,16 @@ impl Workspace {
                         return (None, ui.agents.panes.get_mut(&id).map(Pane::pause));
                     }
                     let live = ui.tab(id).is_some_and(|t| t.live());
-                    (
-                        ui.agents
-                            .panes
-                            .get_mut(&id)
-                            .and_then(|pane| pane.scan(Instant::now(), live)),
-                        None,
-                    )
+                    let auto_split = ui.prefs.appearance.subagent_split;
+                    let job = ui.agents.panes.get_mut(&id).and_then(|pane| {
+                        let mut job = pane.scan(Instant::now(), live)?;
+                        if !auto_split && !pane.open {
+                            // 统计仍须定位主日志，跳过子任务发现和自动展开。
+                            job.cached = Some(Listing::default());
+                        }
+                        Some(job)
+                    });
+                    (job, None)
                 }) else {
                     break;
                 };

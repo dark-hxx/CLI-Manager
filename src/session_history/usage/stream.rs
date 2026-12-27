@@ -69,6 +69,7 @@ pub(super) struct Stream {
     pub(super) detail: Report,
     // 直接调用与它的完成事件可能落在两次增量采样中，去重编号须随流保留。
     seen: HashSet<String>,
+    codex_messages: CodexMessages,
     pub(super) offset: u64,
 }
 
@@ -197,7 +198,13 @@ impl Stream {
                     }
                     _ => {}
                 }
-                result.activity(tool, &record, line, &mut self.seen);
+                result.activity(
+                    tool,
+                    &record,
+                    line,
+                    &mut self.seen,
+                    &mut self.codex_messages,
+                );
             }
             if linked.is_some()
                 && matches!(

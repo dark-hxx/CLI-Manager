@@ -106,6 +106,28 @@ fn add(total: &mut [u64; 4], more: [u64; 4]) -> bool {
     valid
 }
 
+// 同一轮可能同时写入旧版消息事件和新版 item_completed，且分两次采样读到。
+// 每个角色按两种格式中的较大值累计，不保存消息正文。
+#[derive(Default, Clone)]
+struct CodexMessages {
+    legacy: [u64; 2],
+    completed: [u64; 2],
+}
+
+impl CodexMessages {
+    fn count(&mut self, activity: &mut [u64; 3], role: usize, completed: bool) {
+        let (current, other) = if completed {
+            (&mut self.completed, &self.legacy)
+        } else {
+            (&mut self.legacy, &self.completed)
+        };
+        current[role] += 1;
+        if current[role] > other[role] {
+            activity[role] += 1;
+        }
+    }
+}
+
 impl Report {
     fn set_context(&mut self, used: u64, limit: Option<u64>) {
         if used > 0 && used <= MAX_COUNT {
@@ -113,15 +135,27 @@ impl Report {
         }
     }
 
-    fn activity(&mut self, tool: Tool, record: &Line, line: &[u8], seen: &mut HashSet<String>) {
+    fn activity(
+        &mut self,
+        tool: Tool,
+        record: &Line,
+        line: &[u8],
+        seen: &mut HashSet<String>,
+        messages: &mut CodexMessages,
+    ) {
         let event = record.payload.as_ref();
         match (
             tool,
             record.kind.as_str(),
             event.and_then(|entry| entry.kind.as_deref()),
         ) {
-            (Tool::Codex, "event_msg", Some("user_message")) => self.activity[0] += 1,
-            (Tool::Codex, "event_msg", Some("agent_message")) => self.activity[1] += 1,
+            (Tool::Codex, "event_msg", Some("task_started")) => *messages = Default::default(),
+            (Tool::Codex, "event_msg", Some("user_message")) => {
+                messages.count(&mut self.activity, 0, false);
+            }
+            (Tool::Codex, "event_msg", Some("agent_message")) => {
+                messages.count(&mut self.activity, 1, false);
+            }
             (
                 Tool::Codex,
                 "response_item" | "event_msg",
@@ -134,9 +168,27 @@ impl Report {
                     | "mcp_tool_call_end",
                 ),
             ) => {
-                if let Ok(value) = serde_json::from_slice::<serde_json::Value>(line)
-                    && self.tools.codex(&value["payload"], seen)
+                let Ok(value) = serde_json::from_slice::<serde_json::Value>(line) else {
+                    return;
+                };
+                let payload = &value["payload"];
+                let item = &payload["item"];
+                if record.kind == "event_msg"
+                    && payload["type"] == "item_completed"
+                    && let Some(kind @ ("UserMessage" | "AgentMessage")) = item["type"].as_str()
                 {
+                    if item["id"]
+                        .as_str()
+                        .filter(|id| !id.is_empty() && id.len() <= 512)
+                        .is_none_or(|id| seen.insert(format!("{kind}:{id}")))
+                    {
+                        messages.count(
+                            &mut self.activity,
+                            usize::from(kind == "AgentMessage"),
+                            true,
+                        );
+                    }
+                } else if self.tools.codex(payload, seen) {
                     self.activity[2] += 1;
                 }
             }
