@@ -635,7 +635,8 @@ pub(super) fn linked_parent(source: &Source) -> io::Result<File> {
 
 /// 首条消息超出文件头的会话可以统计，但过不了续聊校验。
 pub(crate) fn oversized_parent(source: &Source) -> bool {
-    verified_parent(source).is_err_and(|error| error.kind() == ErrorKind::FileTooLarge)
+    !extra_live(source.tool)
+        && verified_parent(source).is_err_and(|error| error.kind() == ErrorKind::FileTooLarge)
 }
 
 // 取打开时长度的快照。追加留给下次；截断后不沿用旧偏移。额外读一字节识别恰好在行首的窗口。
