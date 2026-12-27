@@ -2,6 +2,8 @@
 
 ## TEMP
 
+- 项目侧栏标题栏新增「定位当前终端目录」按钮，可一键展开当前活动终端所属项目的折叠祖先目录（含已置顶项目）、在必要时切出「已置顶」筛选并滚动到主树对应位置；无活动终端时按钮禁用。
+
 - 修复历史会话对 Antigravity（`agy`）及其他第三方 AI Agent 来源的两个问题：
   - 从 `agy` 或其他已接入历史源的 AI Agent 项目/终端标签进入历史会话时，自动切到对应 CLI 筛选（原生 `Claude` / `Codex` 及 `Antigravity`、`Gemini`、`Copilot`、`Grok`、`Kimi`、`Pi`、`Oh My Pi`、`OpenCode`、`Cline`）。
   - 本机已存在的第三方默认历史目录（含 `~/.gemini/antigravity-cli`）在首次打开时自动启用，停用或清除后不再自动恢复；对应来源未启用时显示明确空态提示；Antigravity 摘要库只读查询补充 `busy_timeout`。
