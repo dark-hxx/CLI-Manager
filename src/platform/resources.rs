@@ -22,6 +22,7 @@ pub(crate) struct Stats {
     pub(crate) app: Option<super::app_memory::Usage>,
     pub(crate) gpu: Option<u64>,
     pub(crate) vram: Option<u64>,
+    pub(crate) vram_total: Option<u64>,
     pub(crate) committed: Option<(u64, u64)>,
     pub(crate) rates: [Option<u64>; 4],
 }
@@ -433,6 +434,7 @@ impl Sampler {
         if self.gpu.due(want.gpu, now, SLOW, true) {
             stats.gpu = None;
             stats.vram = None;
+            stats.vram_total = None;
             if self.graphics.is_none() {
                 self.graphics = win::Graphics::new();
             }
@@ -443,6 +445,7 @@ impl Sampler {
             self.graphics = None;
             stats.gpu = None;
             stats.vram = None;
+            stats.vram_total = None;
         }
     }
 }
