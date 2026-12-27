@@ -149,7 +149,7 @@ fn parse(body: &Value) -> Result<Report, Failure> {
             ..tier(period, (1. - left) * 100., &bucket["reset_time"])
         })
     };
-    let tiers = [
+    let mut tiers = [
         window("gemini-5h", "Gemini", Period::FiveHour),
         window("gemini-weekly", "Gemini", Period::Week),
         window(
@@ -167,6 +167,14 @@ fn parse(body: &Value) -> Result<Report, Failure> {
     if tiers.is_empty() {
         return Err(Failure::NoPlan);
     }
+    // 账号没有的模型组也会返回满额且不带重置时间，与从未使用无法区分；用过后再列出。
+    let main = tiers[0].group;
+    let used = tiers
+        .iter()
+        .filter(|t| t.used > 0. || t.resets.is_some())
+        .map(|t| t.group)
+        .collect::<Vec<_>>();
+    tiers.retain(|t| t.group == main || used.contains(&t.group));
     Report::new(tiers)
 }
 
@@ -210,6 +218,32 @@ mod tests {
                 ("Gemini", 39, Some(1_798_588_800)),
             ]
         );
+    }
+
+    #[test]
+    fn untouched_extra_groups_are_hidden_until_used() {
+        let groups = |gemini: Value, others: Value| {
+            let bucket = |id: &str, left: &Value| json!({"id": id, "remaining_fraction": left});
+            let body = json!({"status": "SUCCESS", "command": {"data": {"groups": [
+                {"buckets": [bucket("gemini-5h", &gemini), bucket("gemini-weekly", &gemini)]},
+                {"buckets": [bucket("3p-5h", &others), bucket("3p-weekly", &json!(1))]}
+            ]}}});
+            let report = parse(&body).unwrap();
+            report
+                .tiers
+                .iter()
+                .map(|t| t.group.unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(groups(json!(0.5), json!(1)), ["Gemini"; 2]);
+        // 首个组未使用也保留；附加组用过任一窗口就整组列出。
+        assert_eq!(groups(json!(1), json!(1)), ["Gemini"; 2]);
+        assert_eq!(
+            groups(json!(1), json!(0.9)),
+            ["Gemini", "Gemini", "Claude / GPT", "Claude / GPT"]
+        );
+        // 没有 Gemini 数据时，仅有的组照常显示。
+        assert_eq!(groups(Value::Null, json!(1)), ["Claude / GPT"; 2]);
     }
 
     #[test]
