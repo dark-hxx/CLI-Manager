@@ -3,7 +3,7 @@ mod launch;
 use crate::{
     model::Panel,
     style::*,
-    workspace::{Confirm, Page, Workspace},
+    workspace::{Confirm, Workspace},
 };
 use gpui::{Pixels, Point, anchored, deferred, prelude::*, px, rgb};
 use std::path::Path;
@@ -52,7 +52,6 @@ enum Action {
     Reveal,
     Files,
     Git,
-    History,
     Sessions,
     Pin,
     Providers,
@@ -291,10 +290,6 @@ impl Workspace {
             Action::Pin => self.toggle_project_pin(id, cx),
             Action::Providers => self.show_providers(id, cx),
             Action::Sessions => self.open_sessions(Some(id), cx),
-            Action::History => {
-                self.navigate(Page::History, cx);
-                self.history_filter = Some(id);
-            }
             Action::Files => self.open_sidebar_files(id, cx),
             Action::Git => {
                 self.preferences.stats_beside_git = false;
@@ -555,7 +550,6 @@ impl Workspace {
                 (Action::Files, GRID, t("浏览文件", "Browse files")),
                 (Action::Sessions, HISTORY, t("会话历史", "Session history")),
                 (Action::Git, BRANCH, t("Git 变更", "Git changes")),
-                (Action::History, HISTORY, t("启动记录", "Recent launches")),
                 (
                     Action::Pin,
                     PIN,

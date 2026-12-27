@@ -750,14 +750,6 @@ impl Workspace {
                             ),
                     )
                 })
-                .when(hidden, |el| {
-                    el.child(
-                        p.icon_button("rail-history", HISTORY)
-                            .size(px(RAIL_BUTTON))
-                            .tooltip(p.tip(self.t("启动记录", "Recent launches")))
-                            .on_click(cx.listener(|ui, _, _, cx| ui.navigate(Page::History, cx))),
-                    )
-                })
                 .children(
                     self.prefs
                         .appearance

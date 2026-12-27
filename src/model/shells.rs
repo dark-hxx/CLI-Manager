@@ -73,7 +73,6 @@ impl Settings {
         self.custom_shells
             .retain(|s| Tool::CustomShell(s.id) != tool);
         self.disabled_shells.retain(|t| *t != tool);
-        self.history.retain(|h| h.tool != tool);
         true
     }
 
@@ -191,17 +190,16 @@ mod tests {
         prefs.shell = tool;
         assert!(!prefs.set_shell_enabled(tool, false));
         assert!(!prefs.remove_shell(tool));
-        let id = prefs.select(dir.path().to_owned());
+        prefs.select(dir.path().to_owned());
         prefs.projects[0].shell = Some(tool);
         prefs.shell = Tool::Cmd;
-        prefs.record(id, tool);
         assert!(!prefs.set_shell_enabled(tool, false));
         assert!(!prefs.remove_shell(tool));
         prefs.save(&file)?;
         let mut loaded = Settings::load(&file)?;
         assert_eq!(fs::read(dir.path().join("workspace.v7.json"))?, v7);
         assert_eq!(loaded.projects[0].shell_or(loaded.shell), tool);
-        assert_eq!(loaded.tool_label(loaded.history[0].tool), "Local");
+        assert_eq!(loaded.tool_label(tool), "Local");
         loaded.projects[0].shell = None;
         assert!(loaded.set_shell_enabled(tool, false));
         assert!(!loaded.enabled_shells().any(|s| s == tool));
@@ -209,7 +207,6 @@ mod tests {
         let mut loaded = Settings::load(&file)?;
         assert!(!loaded.shell_enabled(tool));
         assert!(loaded.remove_shell(tool));
-        assert!(loaded.history.is_empty());
         assert!(!loaded.has_shell(tool));
         loaded.validate()?;
         Ok(())

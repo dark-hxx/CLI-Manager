@@ -28,7 +28,6 @@ use gpui::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Desk,
-    History,
     Sessions,
     Settings,
 }
@@ -51,7 +50,6 @@ pub enum Confirm {
     RemoveProvider(u64),
     RemoveFolder(u64),
     StopFolder(u64, Vec<u64>),
-    Clear,
     NativeHooks(Box<crate::settings::native::Review>),
     AgentHooks(Box<crate::subagents::setup::Plan>),
     ProviderDefault(Tool, Option<u64>),
@@ -270,7 +268,6 @@ pub struct Workspace {
     pub editor: Option<crate::editor::Editor>,
     pub selected: HashSet<u64>,
     pub provider_tool: Tool,
-    pub history_filter: Option<u64>,
     pub dragging: Option<crate::dock::Resize>,
     pub(crate) desktop: crate::layout::Desktop,
     pub(crate) strips: HashMap<u64, ScrollHandle>,
@@ -374,7 +371,6 @@ impl Workspace {
             menu: None,
             selected: HashSet::new(),
             provider_tool: Tool::Codex,
-            history_filter: None,
             dragging: None,
             next: 1,
             request: 0,
@@ -664,7 +660,6 @@ impl Workspace {
         if page == Page::Settings {
             self.refresh_settings_section(cx);
         }
-        self.history_filter = None;
         for tab in &mut self.tabs {
             if page == Page::Desk && self.desktop.current().is_some_and(|w| w.visible(tab.id)) {
                 tab.unread = false;
@@ -1260,8 +1255,6 @@ impl Workspace {
                         let reveal = focused && provider_name.is_some();
                         tab.provider = provider_name;
                         tab.process = Process::Open(Box::new(session));
-                        ui.prefs.record(tab.project, tool);
-                        ui.save();
                         if wsl {
                             // 发行版此时已在运行，读取其主目录不会额外启动它。
                             ui.adopt_wsl_history(cx);
@@ -1418,9 +1411,6 @@ impl Workspace {
                 self.catalog.clear_target();
                 self.files.discard_project(id);
                 self.prefs.remove(id);
-                if self.history_filter == Some(id) {
-                    self.history_filter = None;
-                }
                 if current && let Some(next) = self.desktop.focus() {
                     self.select_tab(next, cx);
                 } else if current {
@@ -1454,12 +1444,6 @@ impl Workspace {
             Some(Confirm::ProviderDefault(tool, id)) => self.apply_provider_default(tool, id, cx),
             Some(Confirm::NativeHooks(plan)) => self.apply_native_review(*plan, cx),
             Some(Confirm::AgentHooks(plan)) => self.apply_agent_hooks(*plan, cx),
-            Some(Confirm::Clear) => {
-                self.prefs
-                    .history
-                    .retain(|l| self.history_filter.is_some_and(|id| id != l.project));
-                self.save();
-            }
             _ => {}
         }
     }

@@ -260,6 +260,10 @@ impl Appearance {
             && self.shortcuts.valid()
             && self.key_options.valid(&self.shortcuts)
     }
+    pub(crate) fn prune_retired_shortcuts(&mut self) {
+        self.shortcuts.prune_retired();
+        self.key_options.prune_retired();
+    }
     pub fn scrollback(&self) -> usize {
         if self.low_memory {
             1000

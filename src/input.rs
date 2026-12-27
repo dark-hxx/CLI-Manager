@@ -175,7 +175,6 @@ impl Workspace {
                 self.cycle(action == "prev", cx);
             }
             "b" if self.page != Page::Settings => self.toggle_sidebar(window, cx),
-            "h" => self.navigate(Page::History, cx),
             "sessions" if self.page == Page::Sessions => self.focus_global_history(cx),
             "sessions" => self.open_sessions(None, cx),
             "palette" => self.open_commands(cx),
