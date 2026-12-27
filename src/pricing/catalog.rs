@@ -74,6 +74,51 @@ pub(super) fn edition_key(id: &str) -> String {
     key
 }
 
+pub(super) fn tokens(key: &str) -> Vec<&str> {
+    key.split(|c: char| !c.is_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .collect()
+}
+
+/// Distance for names wrapped by gateways, such as `relay--gemini-4-neon-cc-format`.
+/// Only a fallback for suggestions; lower is closer. Sibling models never match, and a
+/// shorter version (`opus-4`) is not offered for a longer one (`opus-4-9`).
+pub(super) fn wrapped_distance(target: &[&str], remote: &[&str]) -> Option<usize> {
+    if target.is_empty() || remote.is_empty() {
+        return None;
+    }
+    let chars = |parts: &[&str]| parts.concat();
+    if chars(target) == chars(remote) {
+        return Some(0);
+    }
+    if target.len().min(remote.len()) < 2 {
+        return None;
+    }
+    let number = |part: &str| part.len() <= 2 && part.bytes().all(|b| b.is_ascii_digit());
+    let same_version = |base: &[&str], next: Option<&&str>| {
+        !(base.last().is_some_and(|part| number(part)) && next.is_some_and(|part| number(part)))
+    };
+    let extra = target.len().abs_diff(remote.len());
+    if target
+        .windows(remote.len())
+        .enumerate()
+        .any(|(i, part)| part == remote && same_version(remote, target.get(i + remote.len())))
+    {
+        return Some(1000 + extra);
+    }
+    // Reordered names: claude-4-sonnet / claude-sonnet-4.
+    if remote.len() <= target.len()
+        && remote.iter().all(|part| target.contains(part))
+        && target
+            .iter()
+            .all(|part| !number(part) || remote.contains(part))
+    {
+        return Some(2000 + extra);
+    }
+    (remote.starts_with(target) && same_version(target, remote.get(target.len())))
+        .then_some(3000 + extra)
+}
+
 impl PriceEditor {
     pub(super) fn finish_scan(&mut self, prefs: &Settings, history: Option<History>) {
         self.history = history;

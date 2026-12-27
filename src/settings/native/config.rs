@@ -214,6 +214,9 @@ fn managed_parent(tool: Tool, path: &Path) -> bool {
             path.ends_with("hooks/fardock.json") || path.ends_with("hooks/cli-manager.json")
         }
         Tool::Agy => path.ends_with("config/hooks.json"),
+        Tool::OpenCode => {
+            path.ends_with("plugins/fardock.js") || path.ends_with("plugins/cli-manager-hook.js")
+        }
         _ => false,
     }
 }
@@ -226,6 +229,10 @@ fn alternate(tool: Tool) -> Option<(&'static str, &'static str)> {
             ".pi/agent/extensions/cli-manager-hook.ts",
         )),
         Tool::Grok => Some(("cli-manager.json", ".grok/hooks/cli-manager.json")),
+        Tool::OpenCode => Some((
+            "cli-manager-hook.js",
+            ".config/opencode/plugins/cli-manager-hook.js",
+        )),
         _ => None,
     }
 }
@@ -651,6 +658,7 @@ mod tests {
             "extensions/fardock.ts",
             "hooks/fardock.json",
             "config/hooks.json",
+            "plugins/fardock.js",
         ]) {
             let base = root.path().join(tool.command());
             std::fs::create_dir(&base)?;
@@ -801,7 +809,7 @@ mod tests {
             assert!(one.renamed && one.summary() == S::Partial);
             let rest = plan(&one.after, exe, None, false).unwrap();
             assert!(rest.items.contains(&(M::Start, S::Installed)));
-            if tool != Tool::Pi {
+            if !matches!(tool, Tool::Pi | Tool::OpenCode) {
                 assert!(rest.items.contains(&(M::Stop, S::Partial)));
             }
             let fixed = plan(&rest.after, exe, None, false).unwrap();
@@ -1165,6 +1173,44 @@ timeout = 5
             let (act, restored) = status(&layout, &bytes, "test", true).unwrap();
             assert_eq!(act, Action::Remove);
             assert!(String::from_utf8(restored).unwrap().contains("42"));
+        }
+
+        // Legacy Antigravity statusLine args (c012345 / n012345) must upgrade cleanly to hex args.
+        let mut agy_new = agy::Layout::default();
+        agy_new.mode = 1;
+        for legacy_arg in ["c012345", "n024"] {
+            let legacy = json!({
+                "x": 42,
+                "statusLine": {
+                    "type": "command",
+                    "enabled": true,
+                    "stack_with_default": false,
+                    "command": format!("\"test\" --agy-statusline {legacy_arg}")
+                }
+            })
+            .to_string();
+            let (act, upgraded) = status(
+                &Profile::Agy(agy_new.clone()),
+                legacy.as_bytes(),
+                "test",
+                false,
+            )
+            .unwrap();
+            assert_eq!(act, Action::Update);
+            let parsed: Value = serde_json::from_slice(&upgraded).unwrap();
+            assert_eq!(parsed["x"], 42);
+            let cmd = parsed["statusLine"]["command"].as_str().unwrap();
+            assert!(cmd.starts_with("\"test\" --agy-statusline "));
+            let (act, removed) = status(
+                &Profile::Agy(agy_new.clone()),
+                legacy.as_bytes(),
+                "test",
+                true,
+            )
+            .unwrap();
+            assert_eq!(act, Action::Remove);
+            let removed_doc: Value = serde_json::from_slice(&removed).unwrap();
+            assert!(removed_doc.get("statusLine").is_none() && removed_doc["x"] == 42);
         }
     }
 }

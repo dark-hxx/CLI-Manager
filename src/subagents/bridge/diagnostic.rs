@@ -13,6 +13,7 @@ fn file(tool: Tool) -> Option<&'static str> {
         Tool::Pi => ".pi-hook-status.json",
         Tool::Grok => ".grok-hook-status.json",
         Tool::Agy => ".agy-hook-status.json",
+        Tool::OpenCode => ".opencode-hook-status.json",
         _ => return None,
     })
 }
@@ -264,6 +265,7 @@ fn callback_files_are_independent_and_filtering_is_not_failure() -> anyhow::Resu
         Tool::Pi,
         Tool::Grok,
         Tool::Agy,
+        Tool::OpenCode,
     ];
     for (i, tool) in tools.into_iter().enumerate() {
         for outcome in [Outcome::Busy, Outcome::Filtered, Outcome::Queued] {

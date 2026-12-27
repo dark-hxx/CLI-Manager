@@ -488,3 +488,29 @@ fn mac_history_only_matches_system_aliases_and_rechecks_replaced_paths() -> anyh
     assert!(entry.file.open().is_err());
     Ok(())
 }
+
+#[test]
+fn history_filter_maps_native_and_all_adapter_ai_agents() {
+    use super::{adapters::Kind, history_filter};
+    assert_eq!(history_filter(None), (None, None));
+    assert_eq!(history_filter(Some(Tool::PowerShell)), (None, None));
+    assert_eq!(history_filter(Some(Tool::DeepSeek)), (None, None));
+    assert_eq!(
+        history_filter(Some(Tool::Claude)),
+        (Some(Tool::Claude), None)
+    );
+    assert_eq!(history_filter(Some(Tool::Codex)), (Some(Tool::Codex), None));
+    for (tool, kind) in [
+        (Tool::Agy, Kind::Antigravity),
+        (Tool::Gemini, Kind::Gemini),
+        (Tool::Copilot, Kind::Copilot),
+        (Tool::Grok, Kind::Grok),
+        (Tool::Kimi, Kind::Kimi),
+        (Tool::Pi, Kind::Pi),
+        (Tool::Omp, Kind::Omp),
+        (Tool::OpenCode, Kind::OpenCode),
+        (Tool::Cline, Kind::Cline),
+    ] {
+        assert_eq!(history_filter(Some(tool)), (None, Some(kind)), "{tool:?}");
+    }
+}

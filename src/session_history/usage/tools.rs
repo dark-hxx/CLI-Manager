@@ -36,6 +36,10 @@ impl ToolCalls {
         }
     }
 
+    pub(super) fn record(&mut self, name: &str) {
+        self.named(name);
+    }
+
     fn named(&mut self, name: &str) {
         match mcp_parts(name) {
             Some((server, tool)) => self.mcp(server, tool),

@@ -108,6 +108,29 @@ pub(crate) fn json_request(
     )
 }
 
+/// 经全局代理发送带认证头的 GET 或 POST。请求头走标准输入，不出现在命令行。
+pub(crate) fn authorized_request(
+    url: &Url,
+    headers: Zeroizing<String>,
+    limit: usize,
+    payload: Option<&[u8]>,
+    current: &dyn Fn() -> bool,
+    proxy: (&str, &str),
+) -> Result<Zeroizing<Vec<u8>>> {
+    send(
+        url,
+        headers,
+        limit,
+        true,
+        payload,
+        current,
+        Route {
+            location: None,
+            proxy: Some(proxy),
+        },
+    )
+}
+
 #[cfg(windows)]
 pub(super) fn system_curl() -> Result<std::process::Command> {
     use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
@@ -137,10 +160,7 @@ fn send(
         matches!(url.scheme(), "https" | "http") && (!public || url.scheme() == "https"),
         FAILED
     );
-    ensure!(
-        payload.is_none_or(|b| !public && b.len() <= 64 * 1024),
-        FAILED
-    );
+    ensure!(payload.is_none_or(|b| b.len() <= 64 * 1024), FAILED);
     let bytes = headers.len() + payload.map_or(0, <[u8]>::len);
     let mut config = Zeroizing::new(String::with_capacity(url.as_str().len() + 2 * bytes + 1024));
     option(&mut config, "url", url.as_str())?;
@@ -150,10 +170,25 @@ fn send(
                 && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')),
             FAILED
         );
-        option(&mut config, "header", h)?;
+        // curl 把“名称:”当作删除请求头，发送空值要写成“名称;”。
+        match h.strip_suffix(':') {
+            Some(name) => option(&mut config, "header", &format!("{name};"))?,
+            None => option(&mut config, "header", h)?,
+        }
     }
     drop(headers);
-    if let Some(bytes) = payload {
+    // 配置文本写不了 NUL，二进制正文改用临时文件，以相对路径引用。
+    let binary = payload
+        .filter(|bytes| bytes.contains(&0))
+        .map(|bytes| -> Result<_> {
+            let dir = tempfile::tempdir().context(FAILED)?;
+            std::fs::write(dir.path().join("body"), bytes).context(FAILED)?;
+            Ok(dir)
+        })
+        .transpose()?;
+    if binary.is_some() {
+        option(&mut config, "data-binary", "@body")?;
+    } else if let Some(bytes) = payload {
         option(
             &mut config,
             "data-raw",
@@ -166,6 +201,9 @@ fn send(
     #[cfg(target_os = "macos")]
     let mut cmd = std::process::Command::new("/usr/bin/curl");
     cmd.env_clear();
+    if let Some(dir) = &binary {
+        cmd.current_dir(dir.path());
+    }
     // Winsock cannot find its providers with an empty Windows environment.
     #[cfg(windows)]
     {
@@ -209,7 +247,7 @@ fn send(
         cmd.arg("--compressed");
     }
     if let Some((address, bypass)) = proxy {
-        ensure!(public && payload.is_none(), FAILED);
+        ensure!(public, FAILED);
         // Keep credentials off argv, inherited environment and diagnostics.
         option(&mut config, "proxy", address)?;
         option(&mut config, "noproxy", bypass)?;

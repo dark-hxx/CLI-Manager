@@ -17,7 +17,7 @@ pub(super) const STANDARD: &[M] = &[
 ];
 const PI: &[M] = &[M::Start, M::Running, M::Stop];
 pub(super) fn modules(tool: Tool) -> &'static [M] {
-    if matches!(tool, Tool::Pi | Tool::Agy) {
+    if matches!(tool, Tool::Pi | Tool::Agy | Tool::OpenCode) {
         PI
     } else {
         STANDARD
@@ -102,6 +102,7 @@ pub(super) fn plan_for(
         Tool::Agy => antigravity(raw, &owner, selection, distro),
         Tool::Grok => grok(raw, &owner, selection),
         Tool::Pi => pi(raw, &owner, selection),
+        Tool::OpenCode => opencode(raw, &owner, selection),
         _ => None,
     }?;
     edit.others = owner.others();
@@ -495,6 +496,73 @@ fn pi(raw: &[u8], owner: &Owner, selection: Selection) -> Option<Edit> {
     } else {
         let normalized = std::str::from_utf8(raw).ok()?.replace("\r\n", "\n");
         let (mask, program, old) = compatibility::pi_template(&normalized)?;
+        if let Some(program) = program
+            && program != exe
+        {
+            if previous_hook_program(exe).as_deref() != Some(&program)
+                && !hook_compat::missing_bundle(&program, exe)
+                && !owner.accept(&program)
+            {
+                return None;
+            }
+            prior = Some(serde_json::to_string(&program).ok()?);
+        }
+        (mask, old)
+    };
+    let mut items = vec![];
+    for (index, &module) in PI.iter().enumerate() {
+        let flag = 1 << index;
+        items.push((
+            module,
+            if (old || prior.is_some()) && mask & flag != 0 {
+                S::Partial
+            } else {
+                state(usize::from(mask & flag != 0), 1)
+            },
+        ));
+        if selection.includes(module) {
+            if selection.remove {
+                mask &= !flag;
+            } else {
+                mask |= flag;
+            }
+        }
+    }
+    Some(Edit {
+        items,
+        renamed: old || prior.is_some(),
+        others: vec![],
+        after: source(
+            mask,
+            if selection.remove {
+                prior.as_deref().unwrap_or(&literal)
+            } else {
+                &literal
+            },
+        )
+        .into_bytes(),
+    })
+}
+
+fn opencode(raw: &[u8], owner: &Owner, selection: Selection) -> Option<Edit> {
+    let exe = owner.exe;
+    const EMPTY: &str = "export const FarDockSessionBridge = async () => ({});\n";
+    let literal = serde_json::to_string(exe).ok()?;
+    let source = |mask: u8, binary: &str| {
+        if mask == 0 {
+            EMPTY.to_string()
+        } else {
+            include_str!("opencode.js")
+                .replace("__MASK__", &mask.to_string())
+                .replace("__BINARY__", binary)
+        }
+    };
+    let mut prior = None;
+    let (mut mask, old) = if raw.is_empty() || raw == EMPTY.as_bytes() {
+        (0, false)
+    } else {
+        let normalized = std::str::from_utf8(raw).ok()?.replace("\r\n", "\n");
+        let (mask, program, old) = compatibility::opencode_template(&normalized)?;
         if let Some(program) = program
             && program != exe
         {

@@ -54,7 +54,7 @@ pub(crate) fn request(
     ensure!(current(), "Cancelled");
     let (method, data, bytes) = match json {
         Some(body) => {
-            ensure!(!public && body.len() <= 64 * 1024, FAILED);
+            ensure!(body.len() <= 64 * 1024, FAILED);
             (
                 w!("POST"),
                 body.as_ptr().cast::<c_void>(),

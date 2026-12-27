@@ -1,7 +1,7 @@
 //! Keyed rows: the selection travels with the item, not with the drop slot.
 use super::{
     Section,
-    appearance::{INFO_ORDER, default_info},
+    appearance::{INFO_COUNT, INFO_ORDER, default_info},
     status_bar::{APP, BOLT, CPU, RAM, RATES, resource},
 };
 use crate::{
@@ -143,6 +143,14 @@ impl Workspace {
                 "brand/OpenAI/Mono",
                 "Codex 4.3M",
                 self.t("今天 Codex 的 Token 总量。", "Today's Codex tokens."),
+            ),
+            24 => (
+                "BarChart3",
+                self.t("5h 28% · 周 36%", "5h 28% · wk 36%"),
+                self.t(
+                    "当前终端的额度或余额，查不到时不显示，需联网。",
+                    "Active terminal quota or balance, if available. Goes online.",
+                ),
             ),
             19 => (
                 "Activity",
@@ -491,7 +499,7 @@ impl Workspace {
                                     .flex_1(),
                             )
                             .child(
-                                text(format!("{visible}/16"), 11., p.text)
+                                text(format!("{visible}/{}", INFO_COUNT - 8), 11., p.text)
                                     .px(px(8.))
                                     .py(px(2.))
                                     .rounded_full()

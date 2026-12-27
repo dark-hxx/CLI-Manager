@@ -3,7 +3,7 @@ use super::palettes::{mix, ratio};
 use crate::model::Tool;
 use crate::{
     pricing::Pricing,
-    session_history::{DailyReport, Sources, today_tokens},
+    session_history::{DailyReport, Sources, add_usage, today_tokens},
     style::*,
     workspace::{Page, Workspace},
 };
@@ -121,7 +121,7 @@ impl BarColors {
         }
     }
 
-    fn pressure(self, percent: u64) -> Option<u32> {
+    pub(super) fn pressure(self, percent: u64) -> Option<u32> {
         match percent {
             95.. => Some(self.danger),
             85.. => Some(self.warning),
@@ -148,7 +148,7 @@ impl Workspace {
     }
 
     fn wants_daily(&self) -> bool {
-        ((self.page == Page::Desk
+        (self.page == Page::Desk
             && self.is_stats_open()
             && self.preferences.side_view == super::SideView::Stats
             && self.prefs.appearance.sidebar.shows_today())
@@ -157,8 +157,7 @@ impl Workspace {
                     .prefs
                     .appearance
                     .info_items()
-                    .any(|id| matches!(id, 15..=18)))
-            && !self.prefs.session_sources.empty()
+                    .any(|id| matches!(id, 15..=18))
     }
 
     // 每次绘制时调用。刚需要当日用量时立即汇总，不等下一次轮询。
@@ -171,6 +170,7 @@ impl Workspace {
             let _ = sender.try_send(());
         }
         self.preferences.daily_wanted = wanted;
+        self.wake_quota();
     }
 
     pub(crate) fn start_daily_usage(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -441,6 +441,9 @@ impl Workspace {
         let mut item = row().flex_none().gap(px(6.)).h(px(20.));
         let mut jump = None;
         let mut tone = None;
+        if id == 24 {
+            return self.quota_item(colors, p, cx);
+        }
         let (value, tip) = match id {
             15..=18 => self.daily_metric(id),
             19 | 20 => {
@@ -640,23 +643,64 @@ impl Workspace {
         if self.page == Page::Desk
             && let Some(usage) = self.linked_usage()
         {
-            let (cost, missing) = self.prefs.pricing.usage_cost(&usage.rows);
+            let agents = self.linked_agent_usage();
+            let mut rows = usage.rows.clone();
+            let mut partial = usage.partial;
+            if let Some(Some(agents)) = agents {
+                partial |= agents.partial;
+                for (model, &tokens) in &agents.rows {
+                    partial |= !add_usage(rows.entry(model.clone()).or_default(), tokens);
+                }
+            }
+            let price = |rows| {
+                self.prefs.pricing.usage_cost(rows).0.map_or_else(
+                    || self.t("缺价", "Unpriced").to_owned(),
+                    Pricing::format_usd_e14,
+                )
+            };
+            let (cost, missing) = self.prefs.pricing.usage_cost(&rows);
             let value = cost.map_or_else(
                 || self.t("缺价", "Unpriced").to_owned(),
                 Pricing::format_usd_e14,
             );
-            let warning = if usage.partial {
+            let warning = if partial {
                 self.t("（部分统计）", " (partial)")
             } else {
                 ""
             };
+            let scope = match agents {
+                None => self
+                    .t(
+                        "累计估算，不含子代理",
+                        "Running estimate, excludes subagents",
+                    )
+                    .to_owned(),
+                Some(None) => self
+                    .t(
+                        "累计估算，正在统计子代理",
+                        "Running estimate, counting subagents",
+                    )
+                    .to_owned(),
+                Some(Some(agents)) => {
+                    let mut scope = self
+                        .t("累计估算，含子代理", "Running estimate, includes subagents")
+                        .to_owned();
+                    if agents.count > 0 {
+                        scope.push_str(&format!(
+                            "\n{}: {}\n{} × {}: {}",
+                            self.t("主会话", "Main session"),
+                            price(&usage.rows),
+                            self.t("子代理", "Subagents"),
+                            agents.count,
+                            price(&agents.rows),
+                        ));
+                    }
+                    scope
+                }
+            };
             let mut tip = format!(
-                "{} · {value}{warning}\n{}",
+                "{} · {value}{warning}\n{scope}",
                 self.t("会话费用", "Session cost"),
-                self.t(
-                    "累计估算，不含子代理",
-                    "Running estimate, excludes subagents"
-                )
             );
             if missing > 0 {
                 tip.push_str(&format!(

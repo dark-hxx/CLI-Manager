@@ -100,7 +100,7 @@ impl Workspace {
             Kind::Files => self.t("文件内容", "Files"),
             Kind::ToolResults => self.t("工具结果", "Tool results"),
             Kind::Conversation => self.t("对话消息", "Messages"),
-            Kind::Inferred => self.t("未识别", "Unidentified"),
+            Kind::Inferred => self.t("基础开销", "Base overhead"),
         }
     }
 
@@ -124,8 +124,8 @@ impl Workspace {
             "summary" => self.t("压缩摘要", "Compaction summary"),
             "images" => self.t("图片", "Images"),
             "inferred" => self.t(
-                "系统提示与工具定义（推算）",
-                "System prompt and tools (inferred)",
+                "系统提示、工具与 MCP 定义（推算）",
+                "System, tools & MCP schemas (inferred)",
             ),
             "rest" => {
                 return if self.lang() == crate::model::Language::English {
@@ -162,7 +162,7 @@ impl Workspace {
         let find = |kind: Option<Kind>| data.segments.iter().find(|s| Some(s.kind) == kind);
         let expanded = find(self.preferences.composition.expanded);
         let active = find(self.preferences.composition.hovered).or(expanded);
-        let Some(focus) = active.or_else(|| data.segments.iter().max_by_key(|s| s.tokens)) else {
+        let Some(focus) = active.or_else(|| default_focus(&data.segments)) else {
             return body;
         };
         let name = self.kind_name(focus.kind);
@@ -254,8 +254,8 @@ impl Workspace {
         .child(text(
             if data.partial {
                 self.t(
-                    "总量为实际用量；会话缺少工具定义记录，斜纹部分为推算",
-                    "Actual total. No tool definitions in this session, so the striped part is inferred",
+                    "总量为实际用量；日志不含系统提示与工具定义，斜纹为推算",
+                    "Actual total; system prompt & tool schemas are omitted from logs (striped)",
                 )
             } else {
                 self.t(
@@ -360,4 +360,33 @@ fn shares_keep_tiny_parts_visible_and_paths_keep_two_segments() {
     assert_eq!(short_path(r"C:\work\app\src\main.rs"), "…/src/main.rs");
     assert_eq!(short_path("src/a.rs"), "src/a.rs");
     assert_eq!(short_path("AGENTS.md"), "AGENTS.md");
+}
+
+// 默认焦点优先展示已识别的实际内容分类，避免会话初期被推算的基础开销霸占。
+fn default_focus(segments: &[Segment]) -> Option<&Segment> {
+    segments
+        .iter()
+        .filter(|segment| segment.kind != Kind::Inferred)
+        .max_by_key(|segment| segment.tokens)
+        .or_else(|| segments.iter().max_by_key(|segment| segment.tokens))
+}
+
+#[test]
+fn default_focus_prefers_identified_segments_over_inferred_overhead() {
+    let seg = |kind, tokens| Segment {
+        kind,
+        tokens,
+        items: Vec::new(),
+    };
+    let mixed = [
+        seg(Kind::Files, 2_000),
+        seg(Kind::Skills, 3_000),
+        seg(Kind::Inferred, 46_000),
+    ];
+    assert_eq!(default_focus(&mixed).map(|s| s.kind), Some(Kind::Skills));
+    let only_inferred = [seg(Kind::Inferred, 46_000)];
+    assert_eq!(
+        default_focus(&only_inferred).map(|s| s.kind),
+        Some(Kind::Inferred)
+    );
 }

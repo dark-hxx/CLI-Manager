@@ -406,7 +406,6 @@ mod tests {
         assert_eq!(reopened.lang, Language::English);
         assert_eq!(reopened.panel, Some(Panel::Git));
         assert_eq!(reopened.last, Some(7));
-        assert_eq!(reopened.history[0].project, 5);
         assert_eq!(reopened.order, state.order);
         let pinned = reopened.project(5).unwrap();
         assert!(pinned.pinned);
@@ -540,7 +539,6 @@ mod tests {
         state.move_node(project, Some(group), Some(sibling))?;
         let nested = state.select(dir.path().join("nested"));
         state.move_node(nested, Some(child), None)?;
-        state.record(nested, Tool::PowerShell);
         state.remove_folder(group);
         assert!(state.folder(group).is_none());
         assert_eq!(
@@ -550,7 +548,6 @@ mod tests {
         assert_eq!(state.folder(child).unwrap().name, "Team (3)");
         assert_eq!(state.folder(sibling).unwrap().name, "Team (2)");
         assert_eq!(state.project_ids_in(child), [nested]);
-        assert_eq!(state.history[0].project, nested);
         assert_eq!(state.last, Some(nested));
         assert_eq!(state.project(project).unwrap().path, dir.path());
         assert_eq!(fs::read(marker)?, b"keep");

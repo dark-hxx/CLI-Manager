@@ -277,11 +277,6 @@ impl Workspace {
                 current.templates.len(),
                 incoming.templates.len(),
             ),
-            (
-                self.t("启动记录", "Launch history"),
-                current.history.len(),
-                incoming.history.len(),
-            ),
         ];
         let path = preview.file.display().to_string();
         let can_restore = self.tabs.is_empty() && !self.picking;

@@ -274,7 +274,6 @@ impl Workspace {
                     .min_h_0()
                     .flex_1()
                     .p(px(8.))
-                    .when(view == SideView::Stats, |el| el.pr(px(20.)))
                     .child(self.side_cards(view, p, cx)),
             )
     }

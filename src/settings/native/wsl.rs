@@ -52,6 +52,7 @@ pub(super) fn hook_target(tool: Tool) -> Option<&'static str> {
         Tool::Pi => Some(".pi/agent/extensions/fardock.ts"),
         Tool::Grok => Some(".grok/hooks/fardock.json"),
         Tool::Agy => Some(".gemini/config/hooks.json"),
+        Tool::OpenCode => Some(".config/opencode/plugins/fardock.js"),
         _ => None,
     }
 }

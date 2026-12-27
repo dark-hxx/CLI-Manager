@@ -289,8 +289,8 @@ impl Workspace {
                         .child(
                             text(
                                 self.t(
-                                    "一并移除相关启动记录，不删除程序。",
-                                    "Also remove launch history, not the executable.",
+                                    "仅从列表移除，不删除程序。",
+                                    "Removes it from the list, not the executable.",
                                 ),
                                 12.,
                                 p.sub,

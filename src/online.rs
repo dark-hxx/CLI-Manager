@@ -150,6 +150,85 @@ fn release_transfer(
     Ok(std::mem::take(&mut data))
 }
 
+/// 额度接口固定列出，令牌不会发往其他地址。查询参数只允许已编码的字符。
+pub(crate) fn quota_endpoint(raw: &str) -> bool {
+    let (base, query) = raw.split_once('?').unwrap_or((raw, ""));
+    query.len() <= 512
+        && query
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"=&%_.~-".contains(&b))
+        && matches!(
+            base,
+            "https://api.anthropic.com/api/oauth/usage"
+                | "https://chatgpt.com/backend-api/wham/usage"
+                | "https://api.kimi.com/coding/v1/usages"
+                | "https://api.kimi.ai/coding/v1/usages"
+                | "https://api.kimi.com/coding/v1/me"
+                | "https://api.kimi.ai/coding/v1/me"
+                | "https://open.bigmodel.cn/api/monitor/usage/quota/limit"
+                | "https://api.z.ai/api/monitor/usage/quota/limit"
+                | "https://open.bigmodel.cn/api/biz/account/query-customer-account-report"
+                | "https://api.z.ai/api/biz/account/query-customer-account-report"
+                | "https://api.minimaxi.com/v1/api/openplatform/coding_plan/remains"
+                | "https://api.minimax.io/v1/api/openplatform/coding_plan/remains"
+                | "https://opencode.ai/zen/go/v1/usage"
+                | "https://api.deepseek.com/user/balance"
+                | "https://platform.deepseek.com/api/v0/users/get_user_summary"
+                | "https://api.stepfun.com/v1/accounts"
+                | "https://api.siliconflow.cn/v1/user/info"
+                | "https://api.siliconflow.com/v1/user/info"
+                | "https://openrouter.ai/api/v1/credits"
+                | "https://api.novita.ai/v3/user/balance"
+                | "https://api.xiaomimimo.com/v1/platform/balance"
+                | "https://token-plan-cn.xiaomimimo.com/v1/platform/token_plan"
+                | "https://ollama.com/api/balance"
+                | "https://api.commandcode.ai/alpha/whoami"
+                | "https://api.commandcode.ai/alpha/billing/credits"
+                | "https://api.commandcode.ai/alpha/billing/subscriptions"
+                | "https://api.commandcode.ai/alpha/usage/summary"
+                | "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist"
+                | "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota"
+                | "https://grok.com/grok_api_v2.GrokBuildBilling/GetGrokCreditsConfig"
+                | "https://cli-chat-proxy.grok.com/v1/settings"
+        )
+}
+
+/// 带认证头的额度查询，有正文时为 POST。与市场下载共用全局代理规则，不跟随重定向。
+pub(crate) fn quota_request(
+    proxy: &crate::connections::MarketProxy,
+    raw: &str,
+    headers: Zeroizing<String>,
+    body: Option<&[u8]>,
+    limit: usize,
+) -> Result<Zeroizing<Vec<u8>>, ReleaseFetchError> {
+    if !quota_endpoint(raw) || !(1..=512 * 1024).contains(&limit) {
+        return Err(ReleaseFetchError::InvalidEndpoint);
+    }
+    let url = Url::parse(raw).map_err(|_| ReleaseFetchError::InvalidEndpoint)?;
+    let route = proxy
+        .resolve()
+        .map_err(|_| ReleaseFetchError::ProxyInvalid)?;
+    let current = || true;
+    #[cfg(any(windows, target_os = "macos"))]
+    let reply = match &route {
+        Some((address, bypass)) => crate::platform::curl::authorized_request(
+            &url,
+            headers,
+            limit,
+            body,
+            &current,
+            (address, bypass),
+        ),
+        None => crate::platform::online::request(&url, headers, limit, true, body, &current, None),
+    };
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let reply: Result<Zeroizing<Vec<u8>>> = {
+        let _ = (url, route, headers, body);
+        Err(anyhow::anyhow!("Unsupported platform"))
+    };
+    reply.map_err(|err| classify_release_error(&err, &current))
+}
+
 pub(crate) fn plugin_index_url(base: &str) -> String {
     format!("{base}{MARKET_INDEX}")
 }

@@ -897,12 +897,7 @@ impl crate::model::Settings {
     // Only suggest arguments that still exist in a saved project. Never retain a second copy.
     fn recent_args(&self, tool: Tool) -> Vec<&str> {
         let mut values = Vec::new();
-        let launches = self
-            .history
-            .iter()
-            .filter(|h| h.tool == tool)
-            .filter_map(|h| self.project(h.project));
-        for project in launches.chain(self.projects.iter().rev()) {
+        for project in self.projects.iter().rev() {
             let args = project.args.trim();
             if project.tool == Some(tool) && !args.is_empty() && !values.contains(&args) {
                 values.push(args);
@@ -922,7 +917,6 @@ fn suggestions_keep_tools_separate_and_forget_removed_arguments() {
     let item = prefs.project_mut(id).unwrap();
     item.tool = Some(Tool::Codex);
     item.args = "--help".into();
-    prefs.record(id, Tool::Codex);
     assert_eq!(prefs.recent_args(Tool::Codex), vec!["--help"]);
     assert!(prefs.recent_args(Tool::Claude).is_empty());
     prefs.project_mut(id).unwrap().args.clear();

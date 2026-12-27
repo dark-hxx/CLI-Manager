@@ -47,6 +47,13 @@ impl LinearHistory {
         });
     }
 
+    // 同一请求重复写入更新后的用量快照时，原地刷新总量而不重复登记。
+    pub(super) fn update_latest_total(&mut self, total: u64) {
+        if let Some(latest) = &mut self.latest {
+            latest.total = total;
+        }
+    }
+
     // 压缩后以新的内容替换历史，最近一次请求仍按压缩前的内容展示。
     pub(super) fn replace(&mut self, items: Vec<Contribution>) {
         self.freeze_latest();

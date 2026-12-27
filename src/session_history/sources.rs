@@ -32,7 +32,7 @@ impl Kind {
             Self::Antigravity => "brand/Antigravity/Color",
             Self::Grok => "brand/Grok/Mono",
             Self::Kimi => "brand/Kimi/Mono",
-            Self::Pi => "Pi",
+            Self::Pi | Self::Omp => "Pi",
             Self::OpenCode => "brand/OpenCode/Mono",
             Self::Kiro => "brand/Kiro/Color",
             Self::Cursor => "brand/Cursor/Mono",
@@ -178,13 +178,13 @@ fn detect(tool: Tool, home: Option<&Path>) -> Result<PathBuf, Issue> {
 }
 
 impl Sources {
-    // 打开工作区或历史页时，自动采用尚未由用户决定的本机默认 Codex / Claude 目录。
+    // 打开工作区或历史页时，自动采用尚未由用户决定的本机默认历史目录。
     // 仅探测标准位置，不采用手选 CLI Home；用户保存、停用或清除后不再覆盖。
     pub(crate) fn adopt_defaults(&mut self) -> bool {
-        self.adopt_defaults_with(None)
+        self.adopt_defaults_with(None, dirs::data_dir().as_deref())
     }
 
-    fn adopt_defaults_with(&mut self, home: Option<&Path>) -> bool {
+    fn adopt_defaults_with(&mut self, home: Option<&Path>, app: Option<&Path>) -> bool {
         let mut changed = false;
         for tool in ORDER {
             if !self.can_adopt(tool) {
@@ -194,6 +194,25 @@ impl Sources {
                 continue;
             };
             changed |= self.adopt(tool, path);
+        }
+        let extra_home = home.map(Path::to_owned).or_else(dirs::home_dir);
+        if let Some(base) = extra_home.as_deref() {
+            for kind in Kind::ALL {
+                if !self.can_adopt_extra(kind) {
+                    continue;
+                }
+                let Some(path) = kind.detect_in(base, app) else {
+                    continue;
+                };
+                // `~/.gemini` 同时被 Antigravity 复用，自动启用 Gemini CLI 时确认存在其 `tmp` 会话目录。
+                if kind == Kind::Gemini
+                    && !crate::local_fs::local_drive_metadata(&path.join("tmp"))
+                        .is_some_and(|m| m.is_dir())
+                {
+                    continue;
+                }
+                changed |= self.adopt_extra(kind, path);
+            }
         }
         changed
     }
@@ -432,17 +451,7 @@ impl Workspace {
         };
         let sources = &mut self.prefs.session_sources;
         if let Some(kind) = extra(slot) {
-            if let Some(path) = path {
-                sources.extra.insert(
-                    kind,
-                    reader::Extra {
-                        path,
-                        enabled: true,
-                    },
-                );
-            } else {
-                sources.extra.remove(&kind);
-            }
+            sources.set_extra(kind, path);
         } else {
             let tool = ORDER[slot];
             if sources.get(tool) != path.as_deref() {
@@ -478,9 +487,7 @@ impl Workspace {
         }
         self.blur_source();
         if let Some(kind) = extra(slot) {
-            if let Some(v) = self.prefs.session_sources.extra.get_mut(&kind) {
-                v.enabled = false;
-            }
+            self.prefs.session_sources.disable_extra(kind);
         } else {
             self.agents.forget_source(ORDER[slot]);
             self.prefs.session_sources.disable(ORDER[slot]);
@@ -787,8 +794,8 @@ impl Workspace {
                     .on_click(cx.listener(|ui, _, _, cx| ui.open_sessions(None, cx))),
             );
         let hint = self.t(
-            "Claude Code 和 Codex 的配置目录与 Hook 同步，不改变启动 Home；本机默认历史目录会自动启用，停用或清除后不再自动恢复。其他来源只读，检测或手动选择后保存生效。",
-            "Claude Code and Codex share config folders with Hooks without changing launch Home. Existing default local history folders are enabled automatically; disabled or cleared sources stay off. Other sources are read-only; detect or choose a location and save to enable it.",
+            "Claude Code 和 Codex 的配置目录与 Hook 同步，不改变启动 Home；各 CLI 已存在的本机默认历史目录会自动启用，停用或清除后不再自动恢复。其他来源保持只读。",
+            "Claude Code and Codex share config folders with Hooks without changing launch Home. Existing default local history folders are enabled automatically; disabled or cleared sources stay off. Other sources remain read-only.",
         );
         let body = col()
             .id("history-settings")
@@ -849,43 +856,80 @@ mod tests {
         let home = temp.path().join("home");
         let codex = home.join(".codex/sessions");
         let claude = home.join(".claude/projects");
+        let agy = home.join(".gemini/antigravity-cli");
+        let pi = home.join(".pi/agent/sessions");
         let mut sources = Sources::default();
 
-        assert!(!sources.adopt_defaults_with(Some(&home)));
+        assert!(!sources.adopt_defaults_with(Some(&home), None));
         assert!(sources.empty());
 
         fs::create_dir_all(&codex)?;
-        assert!(sources.adopt_defaults_with(Some(&home)));
+        assert!(sources.adopt_defaults_with(Some(&home), None));
         assert_eq!(sources.get(Tool::Codex), Some(codex.as_path()));
         assert_eq!(sources.get(Tool::Claude), None);
 
         fs::create_dir_all(&claude)?;
-        assert!(sources.adopt_defaults_with(Some(&home)));
+        fs::create_dir_all(&agy)?;
+        fs::create_dir_all(&pi)?;
+        assert!(sources.adopt_defaults_with(Some(&home), None));
         assert_eq!(sources.get(Tool::Claude), Some(claude.as_path()));
-        assert!(!sources.adopt_defaults_with(Some(&home)));
+        assert_eq!(
+            sources
+                .extra
+                .get(&Kind::Antigravity)
+                .map(|v| (v.path.as_path(), v.enabled)),
+            Some((agy.as_path(), true))
+        );
+        assert_eq!(
+            sources
+                .extra
+                .get(&Kind::Pi)
+                .map(|v| (v.path.as_path(), v.enabled)),
+            Some((pi.as_path(), true))
+        );
+        assert!(!sources.adopt_defaults_with(Some(&home), None));
 
         sources.disable(Tool::Codex);
+        sources.disable_extra(Kind::Antigravity);
         assert_eq!(sources.get(Tool::Codex), None);
         assert_eq!(sources.configured(Tool::Codex), Some(codex.as_path()));
         let mut restarted: Sources = serde_json::from_slice(&serde_json::to_vec(&sources)?)?;
-        assert!(!restarted.adopt_defaults_with(Some(&home)));
+        assert!(!restarted.adopt_defaults_with(Some(&home), None));
         assert_eq!(restarted.get(Tool::Codex), None);
         assert_eq!(restarted.configured(Tool::Codex), Some(codex.as_path()));
         assert_eq!(restarted.get(Tool::Claude), Some(claude.as_path()));
+        assert_eq!(
+            restarted
+                .extra
+                .get(&Kind::Antigravity)
+                .map(|v| (v.path.as_path(), v.enabled)),
+            Some((agy.as_path(), false))
+        );
 
         restarted.set(Tool::Claude, None);
+        restarted.set_extra(Kind::Antigravity, None);
+        restarted.set_extra(Kind::Pi, None);
         let mut restarted: Sources = serde_json::from_slice(&serde_json::to_vec(&restarted)?)?;
-        assert!(!restarted.adopt_defaults_with(Some(&home)));
+        assert!(!restarted.adopt_defaults_with(Some(&home), None));
         assert!(restarted.empty());
         assert_eq!(restarted.configured(Tool::Claude), None);
+        assert!(!restarted.extra.contains_key(&Kind::Antigravity));
+        assert!(!restarted.extra.contains_key(&Kind::Pi));
 
         let custom = home.join("custom-codex");
         fs::create_dir_all(&custom)?;
         let mut manual = Sources::default();
         manual.set(Tool::Codex, Some(custom.clone()));
-        assert!(manual.adopt_defaults_with(Some(&home)));
+        assert!(manual.adopt_defaults_with(Some(&home), None));
         assert_eq!(manual.get(Tool::Codex), Some(custom.as_path()));
         assert_eq!(manual.get(Tool::Claude), Some(claude.as_path()));
+        assert_eq!(
+            manual
+                .extra
+                .get(&Kind::Antigravity)
+                .map(|v| (v.path.as_path(), v.enabled)),
+            Some((agy.as_path(), true))
+        );
         Ok(())
     }
 

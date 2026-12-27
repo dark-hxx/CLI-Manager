@@ -10,7 +10,8 @@ relative, action = sys.argv[1:]
 if relative not in (".claude/settings.json", ".codex/config.toml", ".codex/hooks.json", ".gemini/antigravity-cli/settings.json",
                     ".kimi-code/config.toml", ".pi/agent/extensions/fardock.ts", ".grok/hooks/fardock.json",
                     ".pi/agent/extensions/cli-manager-hook.ts", ".grok/hooks/cli-manager.json",
-                    ".grok/config.toml", ".gemini/config/hooks.json"):
+                    ".grok/config.toml", ".gemini/config/hooks.json",
+                    ".config/opencode/plugins/fardock.js", ".config/opencode/plugins/cli-manager-hook.js"):
     sys.exit(1)
 folder, name = os.path.split(relative)
 home = os.path.expanduser("~")
@@ -25,7 +26,7 @@ for part in folder.split("/"):
     try:
         fd = os.open(part, os.O_DIRECTORY | os.O_NOFOLLOW)
     except FileNotFoundError:
-        if part not in ("extensions", "hooks", "config"):
+        if part not in ("extensions", "hooks", "config", "plugins"):
             raise
         if action != "apply":
             missing = True

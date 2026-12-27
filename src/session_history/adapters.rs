@@ -28,13 +28,14 @@ const MAX_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub(super) enum Kind {
+pub(crate) enum Kind {
     Gemini,
     Copilot,
     Antigravity,
     Grok,
     Kimi,
     Pi,
+    Omp,
     OpenCode,
     Kiro,
     Cursor,
@@ -42,18 +43,49 @@ pub(super) enum Kind {
 }
 
 impl Kind {
-    pub(super) const ALL: [Self; 10] = [
+    pub(super) const ALL: [Self; 11] = [
         Self::Gemini,
         Self::Copilot,
         Self::Antigravity,
         Self::Grok,
         Self::Kimi,
         Self::Pi,
+        Self::Omp,
         Self::OpenCode,
         Self::Kiro,
         Self::Cursor,
         Self::Cline,
     ];
+
+    pub(crate) fn from_tool(tool: Tool) -> Option<Self> {
+        match tool {
+            Tool::Gemini => Some(Self::Gemini),
+            Tool::Copilot => Some(Self::Copilot),
+            Tool::Agy => Some(Self::Antigravity),
+            Tool::Grok => Some(Self::Grok),
+            Tool::Kimi => Some(Self::Kimi),
+            Tool::Pi => Some(Self::Pi),
+            Tool::Omp => Some(Self::Omp),
+            Tool::OpenCode => Some(Self::OpenCode),
+            Tool::Cline => Some(Self::Cline),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn to_tool(self) -> Option<Tool> {
+        match self {
+            Self::Gemini => Some(Tool::Gemini),
+            Self::Copilot => Some(Tool::Copilot),
+            Self::Antigravity => Some(Tool::Agy),
+            Self::Grok => Some(Tool::Grok),
+            Self::Kimi => Some(Tool::Kimi),
+            Self::Pi => Some(Tool::Pi),
+            Self::Omp => Some(Tool::Omp),
+            Self::OpenCode => Some(Tool::OpenCode),
+            Self::Cline => Some(Tool::Cline),
+            Self::Kiro | Self::Cursor => None,
+        }
+    }
 
     pub(super) fn label(self) -> &'static str {
         match self {
@@ -63,6 +95,7 @@ impl Kind {
             Self::Grok => "Grok Build",
             Self::Kimi => "Kimi Code",
             Self::Pi => "Pi",
+            Self::Omp => "Oh My Pi",
             Self::OpenCode => "OpenCode",
             Self::Kiro => "Kiro",
             Self::Cursor => "Cursor",
@@ -78,6 +111,7 @@ impl Kind {
             Self::Grok => "grok",
             Self::Kimi => "kimi",
             Self::Pi => "pi",
+            Self::Omp => "omp",
             Self::OpenCode => "opencode",
             Self::Kiro => "kiro",
             Self::Cursor => "cursor",
@@ -90,7 +124,7 @@ impl Kind {
     pub(super) fn database(self) -> bool {
         self == Self::OpenCode
     }
-    pub(super) fn valid(self, path: &Path) -> bool {
+    pub(crate) fn valid(self, path: &Path) -> bool {
         path.file_name().is_some()
             && local_drive_metadata(path).is_some_and(|m| {
                 if self.database() {
@@ -100,11 +134,11 @@ impl Kind {
                 }
             })
     }
-    pub(super) fn detect(self) -> Option<PathBuf> {
+    pub(crate) fn detect(self) -> Option<PathBuf> {
         let home = dirs::home_dir()?;
         self.detect_in(&home, dirs::data_dir().as_deref())
     }
-    fn detect_in(self, home: &Path, app: Option<&Path>) -> Option<PathBuf> {
+    pub(super) fn detect_in(self, home: &Path, app: Option<&Path>) -> Option<PathBuf> {
         let mut roots = Vec::new();
         if let Some(app) = app {
             if self == Self::Kiro && !cfg!(target_os = "macos") {
@@ -133,6 +167,7 @@ impl Kind {
             Self::Grok => ".grok/sessions",
             Self::Kimi => ".kimi-code",
             Self::Pi => ".pi/agent/sessions",
+            Self::Omp => ".omp/agent/sessions",
             Self::OpenCode => ".local/share/opencode/opencode.db",
             Self::Kiro => ".kiro/workspace-sessions",
             Self::Cursor => ".cursor/projects",
@@ -161,7 +196,7 @@ impl Kind {
             }
             (Self::Grok, [.., _, "updates.jsonl"]) => true,
             (Self::Kimi, ["sessions", _, _, "agents", "main", "wire.jsonl"]) => true,
-            (Self::Pi, [.., f]) => f.ends_with(".jsonl"),
+            (Self::Pi | Self::Omp, [.., f]) => f.ends_with(".jsonl"),
             (Self::Kiro, [.., f]) => *f != "sessions.json" && f.ends_with(".json"),
             (Self::Cursor, [_, "agent-transcripts", .., f]) => f.ends_with(".jsonl"),
             (Self::Cline, [_, "api_conversation_history.json"]) => true,
@@ -170,7 +205,7 @@ impl Kind {
     }
     fn bases(self, root: &Path) -> Vec<PathBuf> {
         let options: &[&str] = match self {
-            Self::Pi => &["sessions"],
+            Self::Pi | Self::Omp => &["sessions"],
             Self::Cline => &["tasks", "data/tasks"],
             Self::Copilot => &["session-state"],
             Self::Cursor => &["projects"],
@@ -298,8 +333,10 @@ impl Conversation {
         .filter(|p| p.is_absolute() && p.as_os_str().len() <= 32768);
         Some(Entry {
             adapter: Some(kind),
-            tool: Tool::Claude,
-            native_source: false,
+            tool: kind.to_tool().unwrap_or(Tool::Claude),
+            native_source: kind
+                .detect()
+                .is_some_and(|default| super::reader::same_directory(&default, root)),
             agent_count: 0,
             parent_id: None,
             root_id: None,
@@ -341,6 +378,25 @@ pub(super) fn scan(
     kind: Kind,
     root: &Path,
     previous: Vec<Entry>,
+    current: &impl Fn() -> bool,
+) -> (Vec<Entry>, Stats) {
+    scan_with_cutoff(kind, root, previous, None, current)
+}
+
+pub(super) fn scan_modified_since(
+    kind: Kind,
+    root: &Path,
+    since: std::time::SystemTime,
+    current: &impl Fn() -> bool,
+) -> (Vec<Entry>, Stats) {
+    scan_with_cutoff(kind, root, Vec::new(), Some(since), current)
+}
+
+fn scan_with_cutoff(
+    kind: Kind,
+    root: &Path,
+    previous: Vec<Entry>,
+    modified_since: Option<std::time::SystemTime>,
     current: &impl Fn() -> bool,
 ) -> (Vec<Entry>, Stats) {
     let mut results = Vec::new();
@@ -437,6 +493,11 @@ pub(super) fn scan(
                 if !meta.is_file() || !kind.layout(relative) {
                     continue;
                 }
+                if let Some(since) = modified_since
+                    && meta.modified().is_ok_and(|m| m < since)
+                {
+                    continue;
+                }
                 let Ok(file) = candidate(&path) else {
                     stats.skipped += 1;
                     continue;
@@ -516,6 +577,11 @@ pub(super) struct RawUsageEvent {
     pub tokens: [u64; 4],
     /// 整条消息的耗时；没有起止时间时为 0。
     pub latency_ms: i64,
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub(super) fn open_opencode_db(file: &Candidate) -> io::Result<crate::sqlite::Connection> {
+    sqlite::open(file)
 }
 
 pub(super) fn read_opencode_usage(

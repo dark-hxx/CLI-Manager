@@ -314,6 +314,7 @@ impl Workspace {
             self.t("当前终端 AI", "Active AI"),
             "GPU",
             self.t("显存", "Video memory"),
+            self.t("套餐额度", "Plan quota"),
         ]
     }
     pub(super) fn info(&self, id: usize) -> String {

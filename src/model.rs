@@ -294,13 +294,6 @@ impl PanelWidths {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
-pub struct Launch {
-    pub project: u64,
-    pub tool: Tool,
-    pub when: String,
-}
-
 pub(crate) const SIDEBAR_MIN: u16 = 168;
 pub(crate) const SIDEBAR_MAX: u16 = 500;
 
@@ -368,7 +361,6 @@ pub struct Settings {
     pub right_width: u16,
     pub(crate) panel_widths: PanelWidths,
     sequence: u64,
-    pub history: Vec<Launch>,
 }
 
 impl Default for Settings {
@@ -409,7 +401,6 @@ impl Default for Settings {
             right_width: 300,
             panel_widths: Default::default(),
             last: None,
-            history: vec![],
         }
     }
 }
@@ -526,9 +517,9 @@ impl Settings {
         }
         state.right_width = state.right_width.max(300);
         state.history_width = state.history_width.clamp(240, 540);
+        state.appearance.prune_retired_shortcuts();
         state.sequence = state.validate()?;
         state.initialize_prices();
-        state.history.truncate(50);
         if state.last.and_then(|id| state.project(id)).is_none() {
             state.last = state.projects.first().map(|p| p.id);
         }
@@ -620,13 +611,6 @@ impl Settings {
         self.validate_tree(&mut ids)?;
         let sequence = self.sequence.max(ids.into_iter().max().unwrap_or(0));
         ensure!(sequence < u64::MAX - 1_000_000, "invalid id");
-        ensure!(
-            self.history
-                .iter()
-                .all(|l| self.project(l.project).is_some()
-                    && (!l.tool.is_shell() || self.has_shell(l.tool))),
-            "invalid history"
-        );
         Ok(sequence)
     }
 
@@ -820,24 +804,11 @@ impl Settings {
         self.projects.retain(|p| p.id != id);
         self.legacy_project_ids.remove(&id);
         self.order.retain(|&item| item != id);
-        self.history.retain(|entry| entry.project != id);
         self.templates.retain(|t| t.project != Some(id));
         self.file_ignored.remove(id);
         if self.last == Some(id) {
             self.last = self.projects.first().map(|p| p.id);
         }
-    }
-
-    pub fn record(&mut self, project: u64, tool: Tool) {
-        self.history.insert(
-            0,
-            Launch {
-                project,
-                tool,
-                when: jiff::Zoned::now().strftime("%Y-%m-%d  %H:%M").to_string(),
-            },
-        );
-        self.history.truncate(50);
     }
 }
 
@@ -853,18 +824,10 @@ fn version(raw: &serde_json::Value) -> Result<u64> {
 
 fn from_legacy(raw: serde_json::Value) -> Result<Settings> {
     #[derive(Deserialize)]
-    struct OldLaunch {
-        path: PathBuf,
-        tool: Tool,
-        when: String,
-    }
-    #[derive(Deserialize)]
     struct OldWorkspace {
         #[serde(default)]
         projects: Vec<PathBuf>,
         last: Option<PathBuf>,
-        #[serde(default)]
-        history: Vec<OldLaunch>,
         #[serde(flatten)]
         settings: Settings,
     }
@@ -874,18 +837,9 @@ fn from_legacy(raw: serde_json::Value) -> Result<Settings> {
     for path in old.projects {
         state.select(path);
     }
-    let last = old
+    state.last = old
         .last
         .and_then(|path| state.projects.iter().find(|p| p.path == path).map(|p| p.id));
-    for item in old.history.into_iter().take(50) {
-        let project = state.select(item.path);
-        state.history.push(Launch {
-            project,
-            tool: item.tool,
-            when: item.when,
-        });
-    }
-    state.last = last;
     Ok(state)
 }
 
@@ -950,31 +904,29 @@ mod tests {
         prefs.select(dir.clone());
         prefs.lang = Language::English;
         prefs.save(&file)?;
-        prefs.record(id, Tool::Codex);
-        prefs.save(&file)?;
         let mut prefs = Settings::load(&file)?;
         assert_eq!(prefs.projects.len(), 1);
-        assert_eq!(prefs.history.len(), 1);
         assert_eq!(prefs.lang, Language::English);
         prefs.remove(id);
-        assert!(dir.is_dir() && prefs.last.is_none() && prefs.history.is_empty());
+        assert!(dir.is_dir() && prefs.last.is_none());
         assert!(project_path(&file).is_err());
         Ok(())
     }
 
     #[test]
-    fn legacy_state_migrates_without_overwriting_original_or_losing_history() -> Result<()> {
+    fn legacy_state_migrates_without_overwriting_original_and_ignores_retired_history() -> Result<()>
+    {
         let dir = tempfile::tempdir()?;
         let file = dir.path().join("workspace.json");
         let paths = [dir.path().join("一"), dir.path().join("二")];
         let raw = serde_json::to_vec(&serde_json::json!({
             "version":1,"projects":paths, "last":paths[1],"lang":"English","shell":"Cmd","font_size":17,
-            "history":[{"path":paths[0],"tool":"Claude","when":"2026-12-10 13:46"}]
+            "history":[{"path":paths[0],"tool":"Claude","when":"2026-12-10 13:46"}],
+            "appearance":{"shortcuts":{"h":"j"},"key_options":{"bindings":{"h":"ctrl-k"}}}
         }))?;
         fs::write(&file, &raw)?;
         let prefs = Settings::load(&file)?;
         assert_eq!(prefs.last, Some(prefs.projects[1].id));
-        assert_eq!(prefs.history[0].project, prefs.projects[0].id);
         assert_eq!(prefs.shell, Tool::Cmd);
         assert_eq!(prefs.font_size, 17);
         assert_eq!(prefs.lang, Language::English);
@@ -1146,14 +1098,12 @@ mod tests {
                 .provider(settings.project(first).unwrap(), Tool::Codex)
                 .is_none()
         );
-        settings.record(first, Tool::Cmd);
-        settings.record(id, Tool::Codex);
         settings.remove(first);
         let file = dir.path().join("workspace.json");
         settings.save(&file)?;
         let mut settings = Settings::load(&file)?;
-        assert_eq!(settings.history.len(), 1);
-        assert_eq!(settings.history[0].project, id);
+        assert_eq!(settings.projects.len(), 1);
+        assert_eq!(settings.projects[0].id, id);
         assert_eq!(
             settings
                 .provider(settings.project(id).unwrap(), Tool::Codex)

@@ -17,7 +17,7 @@ use registration::Selection;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-pub(crate) const EXTRA: [Tool; 4] = [Tool::Kimi, Tool::Pi, Tool::Grok, Tool::Agy];
+pub(crate) const EXTRA: [Tool; 5] = [Tool::Kimi, Tool::Pi, Tool::Grok, Tool::Agy, Tool::OpenCode];
 
 #[cfg(test)]
 pub(crate) fn test_registration(tool: Tool, exe: &str) -> Vec<u8> {
@@ -78,10 +78,10 @@ pub(crate) struct Controls {
     names: Vec<String>,
     busy: bool,
     review: Option<Review>,
-    state: [Option<Result<config::Overview, HookStatus>>; 4],
-    last_callbacks: [Option<diagnostic::Snapshot>; 4],
-    paths_open: [bool; 4],
-    notes_open: [bool; 4],
+    state: [Option<Result<config::Overview, HookStatus>>; 5],
+    last_callbacks: [Option<diagnostic::Snapshot>; 5],
+    paths_open: [bool; 5],
+    notes_open: [bool; 5],
     distro_menu: Option<usize>,
     hook_revision: u64,
 }
@@ -138,6 +138,13 @@ impl Workspace {
                 return Some(PathBuf::from("~").join(wsl::hook_target(tool)?));
             }
             let base = self.prefs.appearance.bridge_dirs[i].clone().or_else(|| {
+                if tool == Tool::OpenCode
+                    && let Some(root) = std::env::var_os("XDG_CONFIG_HOME")
+                        .map(PathBuf::from)
+                        .filter(|p| p.is_absolute())
+                {
+                    return Some(root.join("opencode"));
+                }
                 if let Some(var) = match tool {
                     Tool::Kimi => Some("KIMI_CODE_HOME"),
                     Tool::Pi => Some("PI_CODING_AGENT_DIR"),
@@ -147,7 +154,15 @@ impl Workspace {
                 {
                     return Some(PathBuf::from(path));
                 }
-                Some(dirs::home_dir()?.join([".kimi-code", ".pi/agent", ".grok", ".gemini"][i]))
+                Some(dirs::home_dir()?.join(
+                    [
+                        ".kimi-code",
+                        ".pi/agent",
+                        ".grok",
+                        ".gemini",
+                        ".config/opencode",
+                    ][i],
+                ))
             })?;
             return Some(base.join(
                 [
@@ -155,6 +170,7 @@ impl Workspace {
                     "extensions/fardock.ts",
                     "hooks/fardock.json",
                     "config/hooks.json",
+                    "plugins/fardock.js",
                 ][i],
             ));
         }

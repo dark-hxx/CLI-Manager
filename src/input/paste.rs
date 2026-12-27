@@ -147,10 +147,7 @@ impl Destination {
     fn new(tool: Tool, image_only: bool) -> Result<Self, Issue> {
         let prefix = match (image_only, tool) {
             (true, Tool::Gemini | Tool::OpenCode | Tool::Kimi | Tool::Pi | Tool::Qwen) => "@",
-            (
-                true,
-                Tool::Agy | Tool::Grok | Tool::DeepSeek | Tool::Copilot | Tool::Cline | Tool::ZCode,
-            ) => {
+            (true, Tool::Grok | Tool::DeepSeek | Tool::Copilot | Tool::Cline | Tool::ZCode) => {
                 return Err(Issue::UnsupportedTool);
             }
             _ => "",
@@ -160,6 +157,9 @@ impl Destination {
             tool
         } else if cfg!(target_os = "macos") {
             Tool::Sh
+        } else if image_only && tool == Tool::Agy {
+            // agy 1.4.9 起把粘贴的图片路径转为附件；不认 @ 前缀和 PowerShell 的 '' 转义。
+            Tool::Cmd
         } else {
             Tool::PowerShell
         };
