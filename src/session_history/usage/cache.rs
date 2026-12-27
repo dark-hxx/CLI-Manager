@@ -237,7 +237,8 @@ pub(super) fn read(
 
 // 当前主会话还带有工具活动、文件名等，仅在所属面板内存中保留，不写 SQLite。
 pub(crate) struct LinkedSample {
-    fingerprint: Fingerprint,
+    fingerprint: Option<Fingerprint>,
+    extra_stamp: Option<(u64, SystemTime, u64, Option<SystemTime>)>,
     stream: Stream,
 }
 impl LinkedSample {
@@ -256,9 +257,10 @@ pub(crate) fn linked_sample(
     let stamp = Stamp::read(file)?;
     let mut stream = Stream::default();
     if let Some(last) = previous
-        && last.fingerprint.matches(file, stamp)?
+        && let Some(fp) = &last.fingerprint
+        && fp.matches(file, stamp)?
     {
-        if last.fingerprint.stamp == stamp {
+        if fp.stamp == stamp {
             return Ok(None);
         }
         if tool == Tool::Codex {
@@ -272,7 +274,70 @@ pub(crate) fn linked_sample(
     }
     stream.detail.rows.clone_from(&stream.progress.all);
     Ok(Some(LinkedSample {
-        fingerprint,
+        fingerprint: Some(fingerprint),
+        extra_stamp: None,
+        stream,
+    }))
+}
+
+pub(crate) fn linked_extra_sample(
+    tool: Tool,
+    parent: &str,
+    path: &Path,
+    file: Option<File>,
+    previous: Option<&LinkedSample>,
+    current: &impl Fn() -> bool,
+) -> io::Result<Option<LinkedSample>> {
+    let meta = match &file {
+        Some(f) => f.metadata()?,
+        None => crate::local_fs::local_drive_metadata(path)
+            .or_else(|| crate::wsl::metadata(path))
+            .filter(|m| m.is_file())
+            .ok_or(io::ErrorKind::NotFound)?,
+    };
+    let wal_meta = if tool == Tool::OpenCode {
+        let mut wal = path.as_os_str().to_os_string();
+        wal.push("-wal");
+        let wal_path = std::path::PathBuf::from(wal);
+        crate::local_fs::local_drive_metadata(&wal_path)
+            .or_else(|| crate::wsl::metadata(&wal_path))
+            .filter(|m| m.is_file())
+    } else {
+        None
+    };
+    let stamp = (
+        meta.len(),
+        meta.modified()?,
+        wal_meta.as_ref().map_or(0, |m| m.len()),
+        wal_meta.and_then(|m| m.modified().ok()),
+    );
+    if previous.is_some_and(|last| last.extra_stamp == Some(stamp)) {
+        return Ok(None);
+    }
+    let extra = match tool {
+        Tool::Agy => {
+            super::extra::parse_antigravity(file.ok_or(io::ErrorKind::InvalidInput)?, current)?
+        }
+        Tool::Pi | Tool::Omp => {
+            super::extra::parse_pi(file.ok_or(io::ErrorKind::InvalidInput)?, current)?
+        }
+        Tool::Kimi => super::extra::parse_kimi(file.ok_or(io::ErrorKind::InvalidInput)?, current)?,
+        Tool::Grok => {
+            let summary = path.parent().map(|p| p.join("summary.json"));
+            super::extra::parse_grok(
+                file.ok_or(io::ErrorKind::InvalidInput)?,
+                summary.as_deref(),
+                current,
+            )?
+        }
+        Tool::OpenCode => super::extra::parse_opencode_session(path, parent, current)?,
+        _ => return Err(io::ErrorKind::Unsupported.into()),
+    };
+    let mut stream = Stream::default();
+    stream.detail = extra.report;
+    Ok(Some(LinkedSample {
+        fingerprint: None,
+        extra_stamp: Some(stamp),
         stream,
     }))
 }

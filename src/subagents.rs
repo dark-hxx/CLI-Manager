@@ -19,7 +19,8 @@ use conversation::Conversation;
 pub(crate) use conversation::{markdown, markdown_with};
 use discovery::{Child, Listing};
 pub(crate) use discovery::{
-    MAX_GENERATIONS, Source, native_filename, oversized_parent, verified_parent,
+    MAX_GENERATIONS, Source, extra_live, native_filename, oversized_parent, valid_live_id,
+    verified_parent,
 };
 use gpui::{Context, ScrollHandle};
 use parse::Transcript;

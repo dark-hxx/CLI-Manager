@@ -205,6 +205,30 @@ impl Sources {
     }
     /// CLI 在给定环境中运行时使用的历史目录；尚未加入或配置冲突时返回 None。
     pub(crate) fn root_in(&self, tool: Tool, place: Option<&crate::wsl::Place>) -> Option<PathBuf> {
+        if let Some(kind) = super::adapters::Kind::from_tool(tool) {
+            let Some(place) = place else {
+                if let Some(extra) = self.extra.get(&kind) {
+                    return (extra.enabled && kind.valid(&extra.path)).then(|| extra.path.clone());
+                }
+                return kind.detect();
+            };
+            let distro = place.distro.as_deref()?;
+            let home = self
+                .wsl_homes()
+                .iter()
+                .find(|home| same_distro(home, distro))?;
+            let sub = match tool {
+                Tool::Agy => ".gemini/antigravity-cli",
+                Tool::Pi => ".pi/agent/sessions",
+                Tool::Omp => ".omp/agent/sessions",
+                Tool::Kimi => ".kimi-code",
+                Tool::Grok => ".grok/sessions",
+                Tool::OpenCode => ".local/share/opencode/opencode.db",
+                _ => return None,
+            };
+            let path = home.join(sub);
+            return crate::wsl::metadata(&path).map(|_| path);
+        }
         let Some(place) = place else {
             return self.get(tool).map(Path::to_owned);
         };
@@ -329,7 +353,7 @@ pub(super) struct Stats {
 
 #[derive(Clone, Default)]
 pub(super) struct Index {
-    pub stats: [Stats; 12],
+    pub stats: [Stats; 13],
     pub entries: Vec<Entry>,
     pub related: Vec<Entry>,
 }
@@ -345,7 +369,7 @@ impl Index {
         for item in entries
             .iter()
             .filter(|item| {
-                tool.is_none_or(|tool| item.tool == tool)
+                tool.is_none_or(|tool| item.adapter.is_none() && item.tool == tool)
                     && cwd.is_none_or(|path| {
                         item.cwd.as_deref().is_some_and(|p| same_directory(path, p))
                     })
@@ -363,7 +387,7 @@ impl Index {
         index.stats[0].shown = index
             .entries
             .iter()
-            .filter(|e| e.tool == Tool::Codex)
+            .filter(|e| e.adapter.is_none() && e.tool == Tool::Codex)
             .count();
         catalog::group(&mut index);
         Some(index)
@@ -667,21 +691,24 @@ impl Entry {
     }
 
     pub(super) fn agent_source(&self) -> Option<crate::subagents::Source> {
-        if self.adapter.is_some()
-            || self.parent_id.is_some()
-            || !crate::subagents::native_filename(
-                self.tool,
-                &self.file.path,
-                self.native_id.as_deref()?,
-            )
-        {
+        if self.parent_id.is_some() {
+            return None;
+        }
+        let id = self.native_id.as_deref()?;
+        if self.adapter.is_some() {
+            if !crate::subagents::extra_live(self.tool)
+                || !crate::subagents::valid_live_id(self.tool, id)
+            {
+                return None;
+            }
+        } else if !crate::subagents::native_filename(self.tool, &self.file.path, id) {
             return None;
         }
         Some(crate::subagents::Source {
             tool: self.tool,
             root: self.root.clone(),
             cwd: self.cwd.clone()?,
-            parent: self.native_id.clone()?,
+            parent: id.to_owned(),
             file: self.file.path.clone(),
         })
     }

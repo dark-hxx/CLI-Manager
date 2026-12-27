@@ -8,12 +8,13 @@ use std::{
 };
 
 mod cache;
+pub(crate) mod extra;
 #[cfg(test)]
 #[path = "usage/tests.rs"]
 mod integration;
 mod stream;
 mod tools;
-pub(crate) use cache::{LinkedSample, linked_sample};
+pub(crate) use cache::{LinkedSample, linked_extra_sample, linked_sample};
 
 const MAX_MODELS: usize = 512;
 const MAX_COUNT: u64 = 1_000_000_000_000;
@@ -414,11 +415,26 @@ pub(crate) fn today_tokens(
     writable: bool,
 ) -> Option<Report> {
     let day = local_day(now)?;
-    daily(sources, &day, cache::Cache::workspace(writable).as_ref())
+    daily_with(
+        sources,
+        &day,
+        cache::Cache::workspace(writable).as_ref(),
+        true,
+    )
 }
 
+#[cfg(test)]
 fn daily(sources: &reader::Sources, day: &Day, cache: Option<&cache::Cache>) -> Option<Report> {
-    if sources.empty() {
+    daily_with(sources, day, cache, false)
+}
+
+fn daily_with(
+    sources: &reader::Sources,
+    day: &Day,
+    cache: Option<&cache::Cache>,
+    detect_missing: bool,
+) -> Option<Report> {
+    if sources.empty() && !detect_missing {
         return None;
     }
     let (files, limited) = reader::price_files(sources, &|| true);
@@ -432,6 +448,7 @@ fn daily(sources: &reader::Sources, day: &Day, cache: Option<&cache::Cache>) -> 
         true,
         cache,
     );
+    extra::merge_daily_extra(sources, day, &mut totals, detect_missing);
     totals.partial |= limited || totals.skipped > 0;
     if totals.partial && totals.counted == 0 {
         return None;

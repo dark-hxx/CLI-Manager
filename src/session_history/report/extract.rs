@@ -36,13 +36,15 @@ pub(super) enum SourceId {
 }
 
 impl SourceId {
-    pub(super) const FILTER_OPTIONS: [Self; 6] = [
+    pub(super) const FILTER_OPTIONS: [Self; 8] = [
         Self::Claude,
         Self::Codex,
         Self::Adapter(Kind::Gemini),
         Self::Adapter(Kind::OpenCode),
         Self::Adapter(Kind::Grok),
         Self::Adapter(Kind::Antigravity),
+        Self::Adapter(Kind::Pi),
+        Self::Adapter(Kind::Kimi),
     ];
 
     pub(super) fn from_entry(entry: &Entry) -> Self {
@@ -962,6 +964,51 @@ pub(super) fn scan_dataset(
                 dataset.partial |= p;
                 measured = m;
                 total_tokens = t;
+            }
+            SourceId::Adapter(kind @ (Kind::Pi | Kind::Omp | Kind::Kimi)) => {
+                let Ok(file) = entry.file.open() else {
+                    dataset.partial = true;
+                    continue;
+                };
+                let parsed = match kind {
+                    Kind::Kimi => crate::session_history::usage::extra::parse_kimi(file, &current),
+                    _ => crate::session_history::usage::extra::parse_pi(file, &current),
+                };
+                match parsed {
+                    Ok(extra) => {
+                        dataset.partial |= entry.partial | extra.report.partial;
+                        for ev in extra.events {
+                            let (ts_ms, complete) = match ev.timestamp_ms {
+                                Some(ts) => (ts, true),
+                                None => {
+                                    dataset.partial = true;
+                                    (fallback_ms, false)
+                                }
+                            };
+                            measured = true;
+                            total_tokens =
+                                total_tokens.saturating_add(ev.tokens.into_iter().sum::<u64>());
+                            push_event(
+                                &mut dataset.events,
+                                UsageEvent {
+                                    timestamp_ms: ts_ms,
+                                    source,
+                                    entry_id: entry.id,
+                                    native_id: native_id.clone(),
+                                    session_title: title.clone(),
+                                    project_path: entry.cwd.clone(),
+                                    project_key: pkey.clone(),
+                                    model: ev.model,
+                                    tokens: ev.tokens,
+                                    usage_complete: complete,
+                                    timing: None,
+                                },
+                                &mut dataset.partial,
+                            );
+                        }
+                    }
+                    Err(_) => dataset.partial = true,
+                }
             }
             SourceId::Adapter(Kind::OpenCode) => {
                 opencode_by_file

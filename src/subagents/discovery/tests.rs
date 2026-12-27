@@ -272,3 +272,55 @@ fn oversized_first_message_links_by_attachments_but_stays_unresumable() -> io::R
     assert!(locate_here().is_err() && !oversized_parent(&source));
     Ok(())
 }
+
+#[test]
+fn locates_extra_live_cli_sessions_within_their_roots() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let cwd = dir.path().join("project");
+    fs::create_dir_all(&cwd)?;
+
+    // Antigravity
+    let agy_root = dir.path().join("antigravity-cli");
+    let agy_file = agy_root
+        .join("brain")
+        .join(ROOT)
+        .join(".system_generated/logs/transcript.jsonl");
+    fs::create_dir_all(agy_file.parent().unwrap())?;
+    fs::write(&agy_file, "{}\n")?;
+    let found = locate(Tool::Agy, &agy_root, &cwd, ROOT, || true)?;
+    assert_eq!(found.file, agy_file);
+    assert!(discover(&found, || true)?.items.is_empty());
+
+    // Kimi
+    let kimi_root = dir.path().join("kimi");
+    let kimi_file = kimi_root.join("sessions/work1/kimi-01/agents/main/wire.jsonl");
+    fs::create_dir_all(kimi_file.parent().unwrap())?;
+    fs::write(&kimi_file, "{}\n")?;
+    let found = locate(Tool::Kimi, &kimi_root, &cwd, "kimi-01", || true)?;
+    assert_eq!(found.file, kimi_file);
+
+    // Grok
+    let grok_root = dir.path().join("grok");
+    let grok_file = grok_root.join("sessions/g1/updates.jsonl");
+    fs::create_dir_all(grok_file.parent().unwrap())?;
+    fs::write(&grok_file, "{}\n")?;
+    let found = locate(Tool::Grok, &grok_root, &cwd, "g1", || true)?;
+    assert_eq!(found.file, grok_file);
+
+    // Pi
+    let pi_root = dir.path().join("pi");
+    let pi_file = pi_root.join("sessions/work/2026-12-27_pi-99.jsonl");
+    fs::create_dir_all(pi_file.parent().unwrap())?;
+    fs::write(&pi_file, "{\"type\":\"session\",\"id\":\"pi-99\"}\n")?;
+    let found = locate(Tool::Pi, &pi_root, &cwd, "pi-99", || true)?;
+    assert_eq!(found.file, pi_file);
+
+    // OpenCode
+    let oc_db = dir.path().join("opencode.db");
+    fs::write(&oc_db, b"")?;
+    let found = locate(Tool::OpenCode, &oc_db, &cwd, "ses_Demo123", || true)?;
+    assert_eq!(found.file, oc_db);
+    assert!(locate(Tool::OpenCode, &oc_db, &cwd, "invalid", || true).is_err());
+
+    Ok(())
+}

@@ -64,6 +64,24 @@ fn check(current: &impl Fn() -> bool) -> io::Result<()> {
     }
 }
 
+pub(crate) fn extra_live(tool: Tool) -> bool {
+    matches!(
+        tool,
+        Tool::Agy | Tool::Pi | Tool::Kimi | Tool::Grok | Tool::OpenCode
+    )
+}
+
+pub(crate) fn valid_live_id(tool: Tool, id: &str) -> bool {
+    match tool {
+        Tool::Claude | Tool::Codex | Tool::Agy => crate::session_history::valid_id(id),
+        Tool::OpenCode => id.strip_prefix("ses_").is_some_and(|s| {
+            !s.is_empty() && s.len() <= 124 && s.bytes().all(|b| b.is_ascii_alphanumeric())
+        }),
+        Tool::Pi | Tool::Kimi | Tool::Grok => valid_child(id),
+        _ => false,
+    }
+}
+
 pub(super) fn valid_child(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
@@ -217,6 +235,9 @@ pub(super) fn locate(
     parent: &str,
     current: impl Fn() -> bool,
 ) -> io::Result<Source> {
+    if extra_live(tool) {
+        return locate_extra(tool, root, cwd, parent, &current);
+    }
     require(matches!(tool, Tool::Codex | Tool::Claude) && project_path(cwd).is_some())?;
     require(crate::session_history::valid_id(parent))?;
     let (mut paths, limited) =
@@ -232,6 +253,178 @@ pub(super) fn locate(
     check(&current)?;
     linked_parent(&source)?;
     Ok(source)
+}
+
+fn locate_extra(
+    tool: Tool,
+    root: &Path,
+    cwd: &Path,
+    parent: &str,
+    current: &impl Fn() -> bool,
+) -> io::Result<Source> {
+    require(valid_live_id(tool, parent) && project_path(cwd).is_some())?;
+    let file = match tool {
+        Tool::OpenCode => {
+            require(metadata(root).is_some_and(|m| m.is_file()))?;
+            root.to_owned()
+        }
+        Tool::Agy => {
+            let direct = root
+                .join("brain")
+                .join(parent)
+                .join(".system_generated")
+                .join("logs")
+                .join("transcript.jsonl");
+            let nested = root
+                .join("antigravity-cli")
+                .join("brain")
+                .join(parent)
+                .join(".system_generated")
+                .join("logs")
+                .join("transcript.jsonl");
+            if open(root, &direct).is_ok() {
+                direct
+            } else if open(root, &nested).is_ok() {
+                nested
+            } else {
+                return Err(ErrorKind::NotFound.into());
+            }
+        }
+        Tool::Kimi => {
+            let sessions = root.join("sessions");
+            require(folder(&sessions))?;
+            let mut found = Vec::new();
+            for entry in fs::read_dir(&sessions)?.take(512) {
+                check(current)?;
+                let Ok(entry) = entry else { continue };
+                let Ok(meta) = entry.metadata() else { continue };
+                if is_link(&meta) || !meta.is_dir() {
+                    continue;
+                }
+                let wire = entry
+                    .path()
+                    .join(parent)
+                    .join("agents")
+                    .join("main")
+                    .join("wire.jsonl");
+                if open(root, &wire).is_ok() {
+                    found.push(wire);
+                }
+            }
+            require(found.len() <= 1)?;
+            found.pop().ok_or(ErrorKind::NotFound)?
+        }
+        Tool::Grok => {
+            let start = if folder(&root.join("sessions")) {
+                root.join("sessions")
+            } else {
+                root.to_owned()
+            };
+            let (paths, _) = candidates(&start, 3, |name| name == "updates", current)?;
+            let mut matched = Vec::new();
+            for path in paths {
+                check(current)?;
+                let dir_match = path
+                    .parent()
+                    .and_then(Path::file_name)
+                    .and_then(|s| s.to_str())
+                    == Some(parent);
+                let summary_match = !dir_match
+                    && path.parent().is_some_and(|dir| {
+                        let summary = dir.join("summary.json");
+                        open(root, &summary).ok().is_some_and(|f| {
+                            let mut buf = Vec::new();
+                            f.take(256 * 1024).read_to_end(&mut buf).is_ok()
+                                && serde_json::from_slice::<Value>(
+                                    buf.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&buf),
+                                )
+                                .ok()
+                                .is_some_and(|v| {
+                                    v["info"]["id"].as_str() == Some(parent)
+                                        || v["id"].as_str() == Some(parent)
+                                        || v["session_id"].as_str() == Some(parent)
+                                })
+                        })
+                    });
+                if (dir_match || summary_match) && open(root, &path).is_ok() {
+                    matched.push(path);
+                }
+            }
+            require(matched.len() <= 1)?;
+            matched.pop().ok_or(ErrorKind::NotFound)?
+        }
+        Tool::Pi => {
+            let start = if folder(&root.join("sessions")) {
+                root.join("sessions")
+            } else {
+                root.to_owned()
+            };
+            let (paths, _) = candidates(&start, 3, |_| true, current)?;
+            let mut by_name = None;
+            for path in &paths {
+                if let Some(s) = stem(path)
+                    && (s == parent
+                        || s.strip_suffix(parent)
+                            .is_some_and(|pre| pre.ends_with(['_', '-'])))
+                    && open(root, path).is_ok()
+                {
+                    by_name = Some(path.clone());
+                    break;
+                }
+            }
+            if let Some(path) = by_name {
+                path
+            } else {
+                let mut hit = None;
+                for path in paths.into_iter().take(64) {
+                    check(current)?;
+                    let Ok(file) = open(root, &path) else {
+                        continue;
+                    };
+                    let mut reader = BufReader::new(file.take(64 * 1024));
+                    let mut line = Vec::new();
+                    for _ in 0..4 {
+                        line.clear();
+                        if reader.read_until(b'\n', &mut line).unwrap_or(0) == 0 {
+                            break;
+                        }
+                        let raw = line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&line);
+                        if let Ok(v) = serde_json::from_slice::<Value>(raw)
+                            && v["type"] == "session"
+                            && [
+                                v["id"].as_str(),
+                                v["sessionId"].as_str(),
+                                v["session_id"].as_str(),
+                            ]
+                            .into_iter()
+                            .flatten()
+                            .any(|id| id == parent)
+                        {
+                            hit = Some(path.clone());
+                            break;
+                        }
+                    }
+                    if hit.is_some() {
+                        break;
+                    }
+                }
+                hit.ok_or(ErrorKind::NotFound)?
+            }
+        }
+        _ => return Err(ErrorKind::Unsupported.into()),
+    };
+    Ok(Source {
+        tool,
+        root: root.to_owned(),
+        cwd: cwd.to_owned(),
+        parent: parent.to_owned(),
+        file,
+    })
+}
+
+pub(super) fn open_extra_parent(source: &Source) -> io::Result<File> {
+    require(extra_live(source.tool) && valid_live_id(source.tool, &source.parent))?;
+    open(&source.root, &source.file)
 }
 
 struct Identity {
@@ -597,6 +790,9 @@ impl Candidate {
 
 pub(super) fn discover(source: &Source, current: impl Fn() -> bool) -> io::Result<Listing> {
     check(&current)?;
+    if extra_live(source.tool) {
+        return Ok(Listing::default());
+    }
     linked_parent(source)?;
     let (paths, limited) = if source.tool == Tool::Claude {
         let dir = claude_directory(source);

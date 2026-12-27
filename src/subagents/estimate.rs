@@ -73,8 +73,23 @@ fn sample(
     cached: Option<&session_history::LinkedSample>,
     current: impl Fn() -> bool,
 ) -> io::Result<Option<session_history::LinkedSample>> {
-    if !current() || !session_history::valid_id(&source.parent) {
+    if !current() || !discovery::valid_live_id(source.tool, &source.parent) {
         return Err(io::ErrorKind::InvalidData.into());
+    }
+    if discovery::extra_live(source.tool) {
+        let file = if source.tool == Tool::OpenCode {
+            None
+        } else {
+            Some(discovery::open_extra_parent(source)?)
+        };
+        return session_history::linked_extra_sample(
+            source.tool,
+            &source.parent,
+            &source.file,
+            file,
+            cached,
+            &current,
+        );
     }
     let mut file = discovery::linked_parent(source)?;
     session_history::linked_sample(source.tool, &source.parent, &mut file, cached, &current)
@@ -108,6 +123,7 @@ impl Workspace {
     fn composition_pane(&self) -> Option<&Pane> {
         (self.live_stats_visible() && self.prefs.appearance.sidebar.shows_composition())
             .then(|| self.estimate_pane())?
+            .filter(|pane| matches!(pane.source.tool, Tool::Claude | Tool::Codex))
     }
 
     pub(crate) fn linked_composition(&self) -> CompositionState<'_> {

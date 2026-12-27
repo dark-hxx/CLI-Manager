@@ -214,6 +214,9 @@ fn managed_parent(tool: Tool, path: &Path) -> bool {
             path.ends_with("hooks/fardock.json") || path.ends_with("hooks/cli-manager.json")
         }
         Tool::Agy => path.ends_with("config/hooks.json"),
+        Tool::OpenCode => {
+            path.ends_with("plugins/fardock.js") || path.ends_with("plugins/cli-manager-hook.js")
+        }
         _ => false,
     }
 }
@@ -226,6 +229,10 @@ fn alternate(tool: Tool) -> Option<(&'static str, &'static str)> {
             ".pi/agent/extensions/cli-manager-hook.ts",
         )),
         Tool::Grok => Some(("cli-manager.json", ".grok/hooks/cli-manager.json")),
+        Tool::OpenCode => Some((
+            "cli-manager-hook.js",
+            ".config/opencode/plugins/cli-manager-hook.js",
+        )),
         _ => None,
     }
 }
@@ -651,6 +658,7 @@ mod tests {
             "extensions/fardock.ts",
             "hooks/fardock.json",
             "config/hooks.json",
+            "plugins/fardock.js",
         ]) {
             let base = root.path().join(tool.command());
             std::fs::create_dir(&base)?;
@@ -801,7 +809,7 @@ mod tests {
             assert!(one.renamed && one.summary() == S::Partial);
             let rest = plan(&one.after, exe, None, false).unwrap();
             assert!(rest.items.contains(&(M::Start, S::Installed)));
-            if tool != Tool::Pi {
+            if !matches!(tool, Tool::Pi | Tool::OpenCode) {
                 assert!(rest.items.contains(&(M::Stop, S::Partial)));
             }
             let fixed = plan(&rest.after, exe, None, false).unwrap();

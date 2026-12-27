@@ -73,6 +73,13 @@ fn read_only_sources_index_and_search_conversation_text() {
 {"type":"message","message":{"role":"assistant","content":[{"type":"thinking","text":"secret"},{"type":"text","text":"answer"}]}}"#,
         ),
         (
+            Kind::Omp,
+            "work/x.jsonl",
+            r#"{"type":"session","id":"x"}
+{"type":"message","message":{"role":"user","content":"你好"}}
+{"type":"message","message":{"role":"assistant","content":[{"type":"thinking","text":"secret"},{"type":"text","text":"answer"}]}}"#,
+        ),
+        (
             Kind::Kiro,
             "work/x.json",
             r#"{"sessionId":"x","history":[{"message":{"role":"user","content":"你好"}},{"message":{"role":"assistant","content":"answer"}}]}"#,

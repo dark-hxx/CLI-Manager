@@ -1145,12 +1145,14 @@ impl Workspace {
                             lang,
                         );
                     }
-                    bridge.native_transcript = matches!(tool, Tool::Claude | Tool::Codex)
+                    bridge.native_transcript = (matches!(tool, Tool::Claude | Tool::Codex)
                         // 发行版的历史目录可能在启动后才加入，收到事件时再确定。
                         && (wsl
                             || transcript_root.as_deref().is_some_and(|path| {
                                 crate::session_history::native_source(tool, path, home.as_deref())
-                            }));
+                            })))
+                        || (crate::subagents::extra_live(tool)
+                            && (wsl || transcript_root.is_some()));
                     bridge
                 });
             let runtime = crate::terminal::Runtime {

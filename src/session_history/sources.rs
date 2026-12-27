@@ -32,7 +32,7 @@ impl Kind {
             Self::Antigravity => "brand/Antigravity/Color",
             Self::Grok => "brand/Grok/Mono",
             Self::Kimi => "brand/Kimi/Mono",
-            Self::Pi => "Pi",
+            Self::Pi | Self::Omp => "Pi",
             Self::OpenCode => "brand/OpenCode/Mono",
             Self::Kiro => "brand/Kiro/Color",
             Self::Cursor => "brand/Cursor/Mono",

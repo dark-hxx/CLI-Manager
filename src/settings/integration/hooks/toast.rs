@@ -162,6 +162,7 @@ impl Workspace {
             Tool::Grok => "Grok Build",
             Tool::Pi => "Pi Agent",
             Tool::Agy => "Antigravity CLI",
+            Tool::OpenCode => "OpenCode",
             _ => self.prefs.tool_label(card.tool),
         };
         let view = self.t("查看", "View");

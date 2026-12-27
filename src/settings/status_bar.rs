@@ -148,7 +148,7 @@ impl Workspace {
     }
 
     fn wants_daily(&self) -> bool {
-        ((self.page == Page::Desk
+        (self.page == Page::Desk
             && self.is_stats_open()
             && self.preferences.side_view == super::SideView::Stats
             && self.prefs.appearance.sidebar.shows_today())
@@ -157,8 +157,7 @@ impl Workspace {
                     .prefs
                     .appearance
                     .info_items()
-                    .any(|id| matches!(id, 15..=18)))
-            && !self.prefs.session_sources.empty()
+                    .any(|id| matches!(id, 15..=18))
     }
 
     // 每次绘制时调用。刚需要当日用量时立即汇总，不等下一次轮询。

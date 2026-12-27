@@ -105,6 +105,7 @@ impl Signal {
         match self.source {
             Some(Tool::Codex) => matches!(self.kind, Kind::SessionStart | Kind::UserPromptSubmit),
             Some(Tool::Claude) => self.kind == Kind::SessionStart && self.switched,
+            Some(tool) if super::extra_live(tool) => self.kind == Kind::SessionStart,
             _ => false,
         }
     }
@@ -542,6 +543,7 @@ pub(crate) fn handle(original: bool) {
         (Some("kimi"), Some(_)) => Some(Tool::Kimi),
         (Some("pi"), Some(_)) => Some(Tool::Pi),
         (Some("grok"), Some(_)) => Some(Tool::Grok),
+        (Some("opencode"), Some(_)) => Some(Tool::OpenCode),
         (None, None) if args.is_empty() => None,
         _ => return,
     };
@@ -597,13 +599,15 @@ fn adapt(tool: Tool, name: &str, bytes: &[u8]) -> Result<Signal, Outcome> {
     let input: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| Outcome::Invalid)?;
     let source = tool.command();
     let kind = match (source, name) {
-        ("kimi", "TurnStarted") | ("grok" | "pi", "UserPromptSubmit") => Kind::UserPromptSubmit,
+        ("kimi", "TurnStarted") | ("grok" | "pi" | "opencode", "UserPromptSubmit") => {
+            Kind::UserPromptSubmit
+        }
         ("kimi", "PermissionResult") | ("grok", "PostToolUse" | "ToolStop") => Kind::PostToolUse,
         ("grok", "ToolStart") => Kind::PreToolUse,
         ("grok" | "kimi", "PermissionRequest") => Kind::PermissionRequest,
         ("grok" | "kimi", "SubagentStart") | ("grok", "AgentToolStart") => Kind::SubagentStart,
         ("grok" | "kimi", "SubagentStop") | ("grok", "AgentToolStop") => Kind::SubagentStop,
-        ("kimi" | "pi" | "grok", "StopFailure") => Kind::StopFailure,
+        ("kimi" | "pi" | "grok" | "opencode", "StopFailure") => Kind::StopFailure,
         ("kimi" | "pi", "Interrupt") => Kind::Interrupt,
         (_, "SessionStart") => Kind::SessionStart,
         (_, "Stop") => Kind::Stop,
@@ -625,6 +629,13 @@ fn adapt(tool: Tool, name: &str, bytes: &[u8]) -> Result<Signal, Outcome> {
         return Err(Outcome::Filtered);
     }
     let id = field(&["sessionId", "session_id"]).ok_or(Outcome::Invalid)?;
+    if tool == Tool::OpenCode
+        && !id.strip_prefix("ses_").is_some_and(|s| {
+            !s.is_empty() && s.len() <= 124 && s.bytes().all(|b| b.is_ascii_alphanumeric())
+        })
+    {
+        return Err(Outcome::Invalid);
+    }
     let agent = if matches!(kind, Kind::SubagentStart | Kind::SubagentStop) {
         Some(
             field(&[
@@ -742,7 +753,7 @@ impl Workspace {
                         text(self.t("CLI Hook 桥接", "CLI hook bridges"), 14., p.text)
                             .font_weight(gpui::FontWeight::SEMIBOLD),
                     )
-                    .child(p.badge(format!("{count} / 6 {}", self.t("已启用", "enabled"))))
+                    .child(p.badge(format!("{count} / 7 {}", self.t("已启用", "enabled"))))
                     .child(row().flex_1())
                     .child(
                         p.button(
@@ -1151,15 +1162,26 @@ impl Workspace {
         if let Some(notice) = notice {
             self.receive_notice(tool, notice, Some(tab), cx);
         }
+        let extra_live = super::extra_live(tool);
         if !transcript
-            || !matches!(tool, Tool::Claude | Tool::Codex)
-            || !matches!(
-                event.kind,
-                Kind::SubagentStart
-                    | Kind::SubagentStop
-                    | Kind::SessionStart
-                    | Kind::UserPromptSubmit
-            )
+            || (!matches!(tool, Tool::Claude | Tool::Codex) && !extra_live)
+            || (!extra_live
+                && !matches!(
+                    event.kind,
+                    Kind::SubagentStart
+                        | Kind::SubagentStop
+                        | Kind::SessionStart
+                        | Kind::UserPromptSubmit
+                ))
+            || (extra_live
+                && !matches!(
+                    event.kind,
+                    Kind::SessionStart
+                        | Kind::UserPromptSubmit
+                        | Kind::Stop
+                        | Kind::StopFailure
+                        | Kind::Interrupt
+                ))
         {
             cx.notify();
             return;
@@ -1196,8 +1218,19 @@ impl Workspace {
         if pane.source.parent != parent || pane.source.tool != tool {
             return;
         }
-        if event.kind == Kind::UserPromptSubmit {
+        if event.kind == Kind::UserPromptSubmit
+            || (extra_live
+                && matches!(
+                    event.kind,
+                    Kind::SessionStart | Kind::Stop | Kind::StopFailure | Kind::Interrupt
+                ))
+        {
             pane.relink();
+        }
+        if extra_live {
+            self.refresh_linked_estimate();
+            cx.notify();
+            return;
         }
         if let Some(id) = event.agent {
             pane.signal(&id, stop);
@@ -1370,8 +1403,14 @@ mod tests {
             (Tool::Kimi, "TurnStarted", "session_id"),
             (Tool::Grok, "UserPromptSubmit", "session_id"),
             (Tool::Agy, "PreInvocation", "conversationId"),
+            (Tool::OpenCode, "UserPromptSubmit", "sessionId"),
         ] {
-            let data = serde_json::to_vec(&serde_json::json!({(key):id,"prompt":"do-not-forward","fullyIdle":true,"terminationReason":"NO_TOOL_CALL"}))
+            let sid = if source == Tool::OpenCode {
+                "ses_abc123"
+            } else {
+                id
+            };
+            let data = serde_json::to_vec(&serde_json::json!({(key):sid,"prompt":"do-not-forward","fullyIdle":true,"terminationReason":"NO_TOOL_CALL"}))
                 .unwrap();
             let mut task = Task::default();
             let event = adapt(source, start, &data).unwrap();

@@ -131,7 +131,8 @@ pub struct Appearance {
     pub(crate) subagent_split: bool,
     pub(super) agy: super::statusline::agy::Layout,
     pub(super) hook_sound: Option<std::path::PathBuf>,
-    pub(crate) bridge_dirs: [Option<std::path::PathBuf>; 4],
+    #[serde(deserialize_with = "read_bridge_dirs")]
+    pub(crate) bridge_dirs: [Option<std::path::PathBuf>; 5],
     pub(super) layouts: Vec<super::native::Profile>,
     pub(super) claude_status: super::statusline::ClaudeStatus,
     pub(crate) notifications: super::integration::Notifications,
@@ -154,6 +155,19 @@ pub struct Appearance {
     pub(super) info: Vec<(usize, bool)>,
     pub shortcuts: Shortcuts,
 }
+fn read_bridge_dirs<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<[Option<std::path::PathBuf>; 5], D::Error> {
+    let mut items = Vec::<Option<std::path::PathBuf>>::deserialize(d)?;
+    if !matches!(items.len(), 4 | 5) {
+        return Err(serde::de::Error::custom("invalid bridge_dirs length"));
+    }
+    items.resize(5, None);
+    items
+        .try_into()
+        .map_err(|_| serde::de::Error::custom("invalid bridge_dirs"))
+}
+
 fn order(count: usize, visible: usize) -> Vec<(usize, bool)> {
     (0..count).map(|id| (id, id < visible)).collect()
 }

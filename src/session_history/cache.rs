@@ -14,8 +14,8 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-// 新版会补读长头部并识别 Codex 的 item_completed，旧快照不再复用错误归属和计数。
-const VERSION: u8 = 2;
+// 新版区分第三方 CLI 的真实 Tool 与原生来源归属，旧快照不再复用。
+const VERSION: u8 = 3;
 const LIMIT: usize = 32 * 1024 * 1024;
 
 #[derive(Deserialize)]
