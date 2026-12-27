@@ -14,7 +14,7 @@ pub(crate) mod extra;
 mod integration;
 mod stream;
 mod tools;
-pub(crate) use cache::{LinkedSample, linked_extra_sample, linked_sample};
+pub(crate) use cache::{LinkedSample, agent_sample, linked_extra_sample, linked_sample};
 
 const MAX_MODELS: usize = 512;
 const MAX_COUNT: u64 = 1_000_000_000_000;
@@ -95,7 +95,7 @@ struct Counts {
     cache_creation_input_tokens: u64,
 }
 
-fn add(total: &mut [u64; 4], more: [u64; 4]) -> bool {
+pub(crate) fn add(total: &mut [u64; 4], more: [u64; 4]) -> bool {
     let mut valid = true;
     for (token, n) in total.iter_mut().zip(more) {
         if let Some(value) = token.checked_add(n) {

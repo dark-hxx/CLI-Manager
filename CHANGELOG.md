@@ -13,8 +13,10 @@
 - 终端信息栏新增「套餐额度」，跟随当前终端切换：Codex 终端只显示 Codex 的额度，Claude 终端只显示 Claude 的额度。
   - 官方账号：Claude、Codex、Antigravity、Gemini、Grok、Kimi、DeepSeek Harness。
   - Claude、Codex 等改用第三方供应商时，按 API 地址识别并显示对应额度或余额：Kimi、智谱、MiniMax、小米 MiMo、OpenCode Go、Ollama Cloud、Command Code、DeepSeek、阶跃星辰、OpenRouter、Novita、硅基流动。
-  - 已用达到 85% 和 95% 变色，余额用完变红；悬停查看重置时间、明细和失败原因，点击刷新。默认关闭，在「设置 → 终端信息栏」开启。
+  - 已用达到 85% 和 95% 变色，余额用完变红；悬停以进度条查看各窗口用量和重置倒计时，点击刷新。查询不到时整项不显示。默认关闭，在「设置 → 终端信息栏」开启。
   - 只用 CLI 登录和供应商当前启用的密钥查询，无需另填凭据。火山方舟、ZenMux 和智谱团队版需要单独的凭据，不支持。
+
+- 终端信息栏的会话费用计入子代理（Claude Code、Codex），悬停分别列出主会话与子代理的金额。其他 CLI 仍只统计主会话，提示中注明。
 
 - 移除「启动记录」页面、侧栏与项目右键入口及其快捷键。旧配置照常读取，其中的启动记录不再保留；会话历史不受影响。
 

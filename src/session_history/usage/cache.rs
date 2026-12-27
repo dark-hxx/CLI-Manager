@@ -254,8 +254,43 @@ pub(crate) fn linked_sample(
     previous: Option<&LinkedSample>,
     current: &impl Fn() -> bool,
 ) -> io::Result<Option<LinkedSample>> {
+    follow(
+        tool,
+        Some(parent),
+        file,
+        previous,
+        Stream::default(),
+        current,
+    )
+}
+
+/// 已核对归属的子代理记录。`main` 用来排除分叉时抄入的主会话回复。
+pub(crate) fn agent_sample(
+    tool: Tool,
+    file: &mut File,
+    previous: Option<&LinkedSample>,
+    main: &LinkedSample,
+    current: &impl Fn() -> bool,
+) -> io::Result<Option<LinkedSample>> {
+    let mut fresh = Stream::default();
+    fresh.agent = true;
+    fresh.replies.clone_from(&main.stream.replies);
+    let mut sample = follow(tool, None, file, previous, fresh, current)?;
+    if let Some(sample) = &mut sample {
+        sample.stream.replies = Default::default();
+    }
+    Ok(sample)
+}
+
+fn follow(
+    tool: Tool,
+    parent: Option<&str>,
+    file: &mut File,
+    previous: Option<&LinkedSample>,
+    mut stream: Stream,
+    current: &impl Fn() -> bool,
+) -> io::Result<Option<LinkedSample>> {
     let stamp = Stamp::read(file)?;
-    let mut stream = Stream::default();
     if let Some(last) = previous
         && let Some(fp) = &last.fingerprint
         && fp.matches(file, stamp)?
@@ -268,7 +303,7 @@ pub(crate) fn linked_sample(
         }
     }
     let fingerprint = Fingerprint::capture(file, stamp)?;
-    consume(file, stamp, &mut stream, tool, current, Some(parent), None)?;
+    consume(file, stamp, &mut stream, tool, current, parent, None)?;
     if stream.offset == 0 || !fingerprint.matches(file, Stamp::read(file)?)? {
         return Err(io::ErrorKind::InvalidData.into());
     }

@@ -1,14 +1,14 @@
 //! 信息栏的套餐额度：跟随当前终端的 CLI，各账号分别查询，互不等待。
-use super::status_bar::BarColors;
+use super::{palettes::mix, status_bar::BarColors};
 use crate::{
     connections::ProjectProxy,
     model::Tool,
     provider::Managed,
-    quota::{Failure, Outcome, Period, Quota, Target, Tier, query},
+    quota::{Failure, Outcome, Period, Quota, Report, Target, Tier, query},
     style::*,
     workspace::{Process, Workspace},
 };
-use gpui::{Div, Window, prelude::*, px, rgba};
+use gpui::{BoxShadow, Div, FontWeight, WeakEntity, Window, point, prelude::*, px, rgb, rgba};
 use std::time::{Duration, Instant};
 
 const INTERVAL: Duration = Duration::from_secs(5 * 60);
@@ -16,6 +16,7 @@ const INTERVAL: Duration = Duration::from_secs(5 * 60);
 const AGY_INTERVAL: Duration = Duration::from_secs(15 * 60);
 const MANUAL: Duration = Duration::from_secs(10);
 const KEPT: usize = 16;
+const WIDTH: f32 = 320.;
 
 struct Slot {
     target: Target,
@@ -36,6 +37,18 @@ pub(super) struct QuotaBar {
 impl QuotaBar {
     fn slot(&self, target: &Target) -> Option<&Slot> {
         self.slots.iter().find(|s| &s.target == target)
+    }
+
+    /// 有可显示的结果才返回；查询不到、还没查完或窗口都已重置时整项隐藏。
+    fn shown(&self, target: &Target, now: i64) -> Option<(&Quota, &Report, i64)> {
+        let quota = &self.slot(target)?.quota;
+        let (report, at) = quota.report.as_ref()?;
+        (!report.balances.is_empty() || report.main().iter().any(|t| current(t, now)))
+            .then_some((quota, report, *at))
+    }
+
+    fn refreshing(&self, target: &Target) -> bool {
+        self.loading.contains(target) || self.forced.as_ref() == Some(target)
     }
 
     fn due(&self, target: &Target, now: i64) -> bool {
@@ -78,6 +91,11 @@ fn now() -> i64 {
     jiff::Timestamp::now().as_second()
 }
 
+/// 重置后旧百分比已失效，等新结果，不当作当前用量。
+fn current(tier: &Tier, now: i64) -> bool {
+    tier.resets.is_none_or(|reset| reset > now)
+}
+
 fn percent(tier: &Tier) -> u64 {
     // 未到 100% 时不能进位成已用完。
     if tier.used < 100. {
@@ -93,6 +111,17 @@ fn money(balance: &(String, f64)) -> String {
         "CNY" => format!("¥{amount:.2}"),
         "USD" => format!("${amount:.2}"),
         _ => format!("{amount:.2} {currency}"),
+    }
+}
+
+/// 悬停卡片。每次绘制都取最新结果，点击刷新后不必移开指针。
+struct QuotaCard(WeakEntity<Workspace>);
+
+impl Render for QuotaCard {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let card = self.0.upgrade().and_then(|ui| ui.read(cx).quota_card());
+        // 提示贴着指针，留出底边以免盖住栏内数值。
+        gpui::div().pb(px(16.)).children(card)
     }
 }
 
@@ -247,45 +276,15 @@ impl Workspace {
         }
     }
 
-    fn quota_failure(&self, failure: &Failure, tool: Tool) -> String {
+    /// 沿用上次结果时说明原因；其余失败没有可显示的内容，整项隐藏。
+    fn quota_failure(&self, failure: &Failure, tool: Tool) -> Option<String> {
         let name = tool.label();
         let english = self.lang() == crate::model::Language::English;
-        match failure {
-            Failure::SignedOut if english => {
-                format!("No subscription login found. Sign in to {name} first.")
-            }
-            Failure::SignedOut => format!("未找到套餐登录信息，请先在 {name} 登录官方账号"),
+        Some(match failure {
             Failure::Pending if english => {
                 format!("Login token expired. {name} refreshes it on its next run.")
             }
             Failure::Pending => format!("登录令牌已过期，下次运行 {name} 时自动刷新"),
-            Failure::Expired => self
-                .t("登录已过期，请重新登录", "Login expired. Sign in again.")
-                .into(),
-            Failure::Denied => self
-                .t(
-                    "凭据被拒绝，请重新登录或检查密钥",
-                    "Credentials rejected. Sign in again or check the key.",
-                )
-                .into(),
-            Failure::NoPlan => self
-                .t(
-                    "服务商未返回套餐，可能没有订阅",
-                    "The provider returned no plan. You may not have a subscription.",
-                )
-                .into(),
-            Failure::Unsupported => self
-                .t(
-                    "当前 API 地址没有可查询的额度",
-                    "This API address has no quota to query",
-                )
-                .into(),
-            Failure::Key => self
-                .t(
-                    "无法读取供应商密钥，请重新填写",
-                    "Provider key unavailable. Enter it again.",
-                )
-                .into(),
             Failure::Proxy => self
                 .t("全局代理配置无效", "Invalid global proxy settings")
                 .into(),
@@ -295,36 +294,21 @@ impl Workspace {
                     "Too many requests. Will retry later.",
                 )
                 .into(),
-            Failure::Http(410) => self
-                .t(
-                    "服务商已停用额度查询接口",
-                    "The provider retired its quota API",
-                )
-                .into(),
             Failure::Http(code) => {
                 format!("{} HTTP {code}", self.t("服务返回", "Service returned"))
             }
             Failure::Format => self.t("返回内容无法识别", "Unrecognized response").into(),
             Failure::Network => self.t("网络请求失败", "Network request failed").into(),
-            Failure::Missing if english => format!("{name} not found in PATH"),
-            Failure::Missing => format!("未在 PATH 中找到 {name}"),
-            Failure::Outdated if english => {
-                format!("Update {name} to 1.1.11 or later to check quota")
-            }
-            Failure::Outdated => format!("{name} 版本过低，请升级到 1.1.11 或更高版本"),
-            Failure::Gateway if english => format!("{name} uses a gateway, no account quota"),
-            Failure::Gateway => format!("{name} 正在使用网关，没有账号额度"),
-            Failure::Cli if english => {
-                format!("{name} returned no quota. Run it to check sign-in and network.")
-            }
-            Failure::Cli => format!("{name} 未返回额度，请运行它确认登录和网络正常"),
-        }
+            Failure::Cli if english => format!("{name} returned no quota"),
+            Failure::Cli => format!("{name} 未返回额度"),
+            _ => return None,
+        })
     }
 
     fn quota_reset(&self, at: i64, now: i64) -> String {
         let left = at - now;
         if left <= 0 {
-            return self.t("已重置，等待更新", "reset, updating").into();
+            return self.t("已重置", "reset").into();
         }
         let minutes = (left + 59) / 60;
         let (days, hours, rest) = (minutes / 1440, minutes / 60 % 24, minutes % 60);
@@ -345,140 +329,205 @@ impl Workspace {
             } else {
                 ""
             });
-        let clock = jiff::Timestamp::from_second(at).map_or_else(
-            |_| String::new(),
-            |t| {
-                t.to_zoned(jiff::tz::TimeZone::system())
-                    .strftime("%m-%d %H:%M")
-                    .to_string()
-            },
-        );
         if self.lang() == crate::model::Language::English {
-            format!("resets in {span} ({clock})")
+            format!("in {span}")
         } else {
-            format!("{span}后重置（{clock}）")
+            format!("{span}后重置")
         }
     }
 
-    /// 显示值、提示和用于预警的最高百分比。
-    fn quota_text(&self, target: &Target) -> (String, String, u64) {
+    /// 栏内显示值，以及用于预警的最高百分比。
+    fn quota_text(&self, report: &Report, now: i64) -> (String, u64) {
+        if !report.balances.is_empty() {
+            let value = report.balances.iter().map(money).collect::<Vec<_>>();
+            // 余额没有总量可比，用完才提醒。
+            let empty = report.balances.iter().all(|(_, n)| *n <= 0.);
+            return (value.join(" · "), if empty { 100 } else { 0 });
+        }
+        let main = report.main().into_iter().filter(|t| current(t, now));
+        let value = main
+            .clone()
+            .map(|t| format!("{} {}%", self.quota_period(&t.period, true), percent(t)))
+            .collect::<Vec<_>>();
+        (value.join(" · "), main.map(percent).max().unwrap_or(0))
+    }
+
+    fn quota_card(&self) -> Option<Div> {
         let source = &self.preferences.quota;
-        let tool = target.tool();
-        let slot = source.slot(target);
-        let mut lines = vec![format!("{} {}", tool.label(), self.t("额度", "quota"))];
-        let named = slot
-            .and_then(|slot| slot.quota.report.as_ref())
-            .and_then(|(report, _)| report.source);
-        let unsupported = slot.is_some_and(|slot| slot.quota.failure == Some(Failure::Unsupported));
-        let account = match target {
-            Target::Plan { plan, .. } => Some(plan.label()),
-            Target::Official { .. } if !unsupported => {
-                Some(named.unwrap_or(self.t("官方账号", "Official account")))
-            }
-            _ => None,
-        };
-        if let Some(account) = account {
-            lines[0].push_str(&format!(" · {account}"));
-        }
-        let Some(slot) = slot else {
-            lines.push(self.t("正在查询额度…", "Checking quota…").into());
-            return ("—".into(), lines.join("\n"), 0);
-        };
+        let target = source.wanted.as_ref()?;
         let now = now();
-        let (mut value, mut peak) = ("—".to_owned(), 0);
-        if let Some((report, at)) = &slot.quota.report {
-            if let Some(plan) = &report.plan {
-                lines[0].push_str(&format!(" · {plan}"));
-            }
-            let main = report.main();
-            // 重置后旧百分比已失效，等新结果，不当作当前用量。
-            let shown = |t: &Tier| t.resets.is_none_or(|reset| reset > now);
-            value = main
-                .iter()
-                .map(|t| {
-                    let period = self.quota_period(&t.period, true);
-                    if shown(t) {
-                        format!("{period} {}%", percent(t))
-                    } else {
-                        format!("{period} —")
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(" · ");
-            peak = main
-                .iter()
-                .filter(|t| shown(t))
-                .map(|t| percent(t))
-                .max()
-                .unwrap_or_default();
-            if !report.balances.is_empty() {
-                value = report
-                    .balances
-                    .iter()
-                    .map(money)
-                    .collect::<Vec<_>>()
-                    .join(" · ");
-                // 余额没有总量可比，用完才提醒。
-                if report.balances.iter().all(|(_, n)| *n <= 0.) {
-                    peak = 100;
-                }
-                let mut line = format!("{} {value}", self.t("余额", "Balance"));
-                if !report.bonus.is_empty() {
-                    let bonus = report.bonus.iter().map(money).collect::<Vec<_>>();
-                    line.push_str(&format!(
-                        " · {} {}",
-                        self.t("赠金", "bonus"),
-                        bonus.join(" · ")
-                    ));
-                }
-                lines.push(line);
-            }
-            for t in &report.tiers {
-                let mut line = t.group.map(|g| format!("{g} · ")).unwrap_or_default();
-                line.push_str(&format!(
-                    "{} · {} {}%",
-                    self.quota_period(&t.period, false),
-                    self.t("已用", "used"),
-                    percent(t)
-                ));
-                if let Some(reset) = t.resets {
-                    line.push_str(&format!(" · {}", self.quota_reset(reset, now)));
-                }
-                lines.push(line);
-            }
-            if let Some(used) = report.extra {
-                lines.push(format!(
-                    "{} · {} {used:.0}%",
-                    self.t("额外用量", "Extra usage"),
-                    self.t("已用", "used")
-                ));
-            }
-            if let Some(credits) = report.credits {
-                lines.push(format!("{} · {credits:.2}", self.t("点数余额", "Credits")));
-            }
-            let minutes = (now - at).max(0) / 60;
-            lines.push(match (minutes, self.lang()) {
-                (0, _) => self.t("刚刚更新", "Updated just now").into(),
-                (n, crate::model::Language::English) => format!("Updated {n} min ago"),
-                (n, _) => format!("{n} 分钟前更新"),
-            });
+        let (quota, report, at) = source.shown(target, now)?;
+        let tool = target.tool();
+        let palette = self.prefs.appearance.terminal_palette(self.prefs.light);
+        let (base, fg) = (palette.background, palette.foreground);
+        let colors = BarColors::new(base, fg);
+        let bg = mix(base, fg, 4);
+        let label = mix(bg, fg, 62);
+
+        let mut account = match target {
+            Target::Plan { plan, .. } => plan.label(),
+            _ => report
+                .source
+                .unwrap_or(self.t("官方账号", "Official account")),
         }
-        if let Some(failure) = &slot.quota.failure {
-            let mut line = self.quota_failure(failure, tool);
-            if slot.quota.report.is_some() {
-                line.push_str(self.t("（显示上次结果）", " (showing previous result)"));
-            }
-            lines.push(line);
+        .to_owned();
+        if let Some(plan) = &report.plan {
+            account.push_str(&format!(" · {plan}"));
         }
-        lines.push(
-            if source.loading.contains(target) {
-                self.t("正在刷新…", "Refreshing…")
-            } else {
-                self.t("点击刷新", "Click to refresh")
+        // 名称、进度条、百分比和重置时间各占一列，多行之间对齐。
+        let meter = |name: String, used: Option<u64>, reset: String| {
+            let ink = colors.pressure(used.unwrap_or(0));
+            row()
+                .gap(px(8.))
+                .child(text(name, 11., label).w(px(62.)).flex_none().truncate())
+                .child(
+                    row()
+                        .flex_1()
+                        .h(px(5.))
+                        .rounded_full()
+                        .bg(rgba(fg << 8 | 0x24))
+                        .child(
+                            row()
+                                .h_full()
+                                .rounded_full()
+                                .bg(rgb(ink.unwrap_or(colors.success)))
+                                .w(gpui::relative(used.unwrap_or(0).min(100) as f32 / 100.)),
+                        ),
+                )
+                .child(
+                    text(
+                        used.map_or_else(|| "—".into(), |n| format!("{n}%")),
+                        11.,
+                        ink.unwrap_or(fg),
+                    )
+                    .w(px(34.))
+                    .flex_none()
+                    .text_right()
+                    .font_weight(FontWeight::SEMIBOLD),
+                )
+                .child(
+                    text(reset, 11., label)
+                        .w(px(92.))
+                        .flex_none()
+                        .text_right()
+                        .whitespace_nowrap(),
+                )
+        };
+        let amount = |name: &str, value: String| {
+            row()
+                .justify_between()
+                .gap(px(12.))
+                .child(text(name.to_owned(), 11., label).flex_none())
+                .child(text(value, 11., fg).font_weight(FontWeight::SEMIBOLD))
+        };
+        let mut rows = Vec::new();
+        for (name, list) in [
+            (self.t("余额", "Balance"), &report.balances),
+            (self.t("赠金", "Bonus"), &report.bonus),
+        ] {
+            if !list.is_empty() {
+                let list = list.iter().map(money).collect::<Vec<_>>();
+                rows.push(amount(name, list.join(" · ")));
             }
-            .into(),
-        );
-        (value, lines.join("\n"), peak)
+        }
+        let mut group = None;
+        for t in &report.tiers {
+            if t.group != group {
+                group = t.group;
+                if let Some(name) = group {
+                    rows.push(
+                        text(name, 11., fg)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .when(!rows.is_empty(), |el| el.mt(px(4.))),
+                    );
+                }
+            }
+            rows.push(meter(
+                self.quota_period(&t.period, false),
+                current(t, now).then(|| percent(t)),
+                t.resets
+                    .map(|at| self.quota_reset(at, now))
+                    .unwrap_or_default(),
+            ));
+        }
+        if let Some(used) = report.extra {
+            let name = self.t("额外用量", "Extra usage").into();
+            rows.push(meter(name, Some(used.max(0.) as u64), String::new()));
+        }
+        if let Some(credits) = report.credits {
+            rows.push(amount(
+                self.t("点数余额", "Credits"),
+                format!("{credits:.2}"),
+            ));
+        }
+        let updated = match ((now - at).max(0) / 60, self.lang()) {
+            (0, _) => self.t("刚刚更新", "Updated just now").into(),
+            (n, crate::model::Language::English) => format!("Updated {n} min ago"),
+            (n, _) => format!("{n} 分钟前更新"),
+        };
+        let action = if source.refreshing(target) {
+            self.t("正在刷新…", "Refreshing…")
+        } else {
+            self.t("点击刷新", "Click to refresh")
+        };
+        let failure = quota
+            .failure
+            .as_ref()
+            .and_then(|failure| self.quota_failure(failure, tool))
+            .map(|why| why + self.t("（显示上次结果）", " (showing previous result)"));
+        let line_height = gpui::relative(1.4);
+        Some(
+            col()
+                .w(px(WIDTH))
+                .px(px(12.))
+                .py(px(10.))
+                .line_height(line_height)
+                .rounded(px(10.))
+                .border_1()
+                .border_color(rgb(mix(base, fg, 18)))
+                .bg(rgb(bg))
+                .shadow(vec![BoxShadow {
+                    color: rgba(base << 8 | 0x94).into(),
+                    offset: point(px(0.), px(12.)),
+                    blur_radius: px(30.),
+                    spread_radius: px(0.),
+                    inset: false,
+                }])
+                .child(
+                    row()
+                        .justify_between()
+                        .gap(px(12.))
+                        .child(
+                            text(
+                                format!("{} {}", tool.label(), self.t("额度", "quota")),
+                                12.,
+                                fg,
+                            )
+                            .flex_none()
+                            .font_weight(FontWeight(650.)),
+                        )
+                        .child(text(account, 11., label).min_w_0().truncate()),
+                )
+                .child(col().mt(px(8.)).gap(px(4.)).children(rows))
+                .child(
+                    col()
+                        .mt(px(8.))
+                        .pt(px(8.))
+                        .gap(px(3.))
+                        .border_t_1()
+                        .border_color(rgb(mix(bg, fg, 10)))
+                        .children(
+                            failure
+                                .map(|why| text(why, 11., colors.warning).line_height(line_height)),
+                        )
+                        .child(
+                            row()
+                                .justify_between()
+                                .child(text(updated, 11., mix(bg, fg, 55)))
+                                .child(text(action, 11., mix(bg, fg, 55))),
+                        ),
+                ),
+        )
     }
 
     pub(super) fn quota_item(
@@ -487,10 +536,18 @@ impl Workspace {
         p: Theme,
         cx: &Context<Self>,
     ) -> Option<Div> {
-        // 普通 Shell 和没有额度来源的 CLI 不占位置。
-        let target = self.preferences.quota.wanted.as_ref()?;
-        let (value, tip, peak) = self.quota_text(target);
-        let tone = colors.pressure(peak).unwrap_or(colors.value);
+        // 没有额度来源或查询不到时不占位置。
+        let source = &self.preferences.quota;
+        let target = source.wanted.as_ref()?;
+        let now = now();
+        let (_, report, _) = source.shown(target, now)?;
+        let (value, peak) = self.quota_text(report, now);
+        let tone = if source.refreshing(target) {
+            colors.icon
+        } else {
+            colors.pressure(peak).unwrap_or(colors.value)
+        };
+        let view = cx.entity().downgrade();
         let item = row().h_full().flex_none().child(
             row()
                 .id("terminal-quota")
@@ -502,7 +559,7 @@ impl Workspace {
                 .rounded(px(4.))
                 .cursor_pointer()
                 .hover(move |s| s.bg(rgba(colors.foreground << 8 | 0x14)))
-                .tooltip(p.tip(tip))
+                .hoverable_tooltip(move |_, cx| cx.new(|_| QuotaCard(view.clone())).into())
                 .on_click(cx.listener(move |ui, _, _, cx| ui.refresh_quota(cx)))
                 .child(crate::editor::sized_tool_icon(
                     target.tool(),
@@ -567,6 +624,42 @@ mod tests {
         assert!(!source.due(&target, 0));
         source.slots[0].checked -= AGY_INTERVAL - INTERVAL;
         assert!(source.due(&target, 0));
+    }
+
+    #[test]
+    fn only_results_with_current_values_are_shown() {
+        let target = Target::Official {
+            tool: Tool::Codex,
+            home: None,
+        };
+        let mut source = QuotaBar::default();
+        assert!(source.shown(&target, 0).is_none());
+        for failure in [Failure::Unsupported, Failure::SignedOut, Failure::Network] {
+            source.store(target.clone(), Outcome::failed(failure), 0);
+            assert!(source.shown(&target, 0).is_none());
+        }
+        let tier = |period, resets| Tier {
+            group: None,
+            period,
+            used: 20.,
+            resets,
+        };
+        let mut report = Report {
+            tiers: vec![
+                tier(Period::FiveHour, Some(50)),
+                tier(Period::Week, Some(90)),
+            ],
+            ..Default::default()
+        };
+        source.slots[0].quota.report = Some((report.clone(), 0));
+        // 临时失败沿用上次结果；全部窗口重置后旧数值作废。
+        source.store(target.clone(), failed(), 60);
+        assert!(source.shown(&target, 60).is_some());
+        assert!(source.shown(&target, 90).is_none());
+        report.tiers.clear();
+        report.balances = vec![("CNY".into(), 0.)];
+        source.slots[0].quota.report = Some((report, 0));
+        assert!(source.shown(&target, 90).is_some());
     }
 
     #[test]

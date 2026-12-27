@@ -1,5 +1,8 @@
 //! 只跟随已经定位的主转录，不为估算另扫目录、不根据工作目录推断会话。
-use super::{Pane, Source, Workspace, discovery};
+use super::{
+    Pane, Source, Workspace, discovery,
+    spending::{AgentUsage, Ledger},
+};
 use crate::{
     model::Tool,
     session_history,
@@ -18,6 +21,13 @@ use std::{
 pub(super) struct Estimate {
     owner: Weak<()>,
     usage: Arc<session_history::LinkedSample>,
+}
+
+/// 子代理花费单独统计，不影响主会话的用量、上下文和活动。
+pub(super) struct Spending {
+    owner: Weak<()>,
+    ledger: Arc<Mutex<Ledger>>,
+    usage: Option<AgentUsage>,
 }
 
 /// 已唤醒过采样的目标：主会话，以及是否需要上下文构成。
@@ -182,6 +192,18 @@ impl Workspace {
         (estimate.owner.as_ptr() == Arc::as_ptr(&pane.lifetime)).then_some(estimate.usage.report())
     }
 
+    /// 外层 `None` 表示该 CLI 的子代理无法统计，内层 `None` 表示还没有结果。
+    pub(crate) fn linked_agent_usage(&self) -> Option<Option<&AgentUsage>> {
+        let pane = self.estimate_pane()?;
+        matches!(pane.source.tool, Tool::Claude | Tool::Codex).then(|| {
+            self.agents
+                .spending
+                .as_ref()
+                .filter(|last| last.owner.as_ptr() == Arc::as_ptr(&pane.lifetime))
+                .and_then(|last| last.usage.as_ref())
+        })
+    }
+
     pub(crate) fn start_linked_estimates(&mut self, window: &Window, cx: &mut Context<Self>) {
         let (sender, refresh) = async_channel::bounded(1);
         self.agents.refresh = Some(sender);
@@ -260,12 +282,73 @@ impl Workspace {
                     })
                     .is_err()
                     || !Self::refresh_composition(&view, cx).await
+                    || !Self::refresh_spending(&view, cx).await
                 {
                     break;
                 }
             }
         })
         .detach();
+    }
+
+    // 只有信息栏显示会话费用时才读取子代理记录。返回 false 表示窗口已关闭。
+    async fn refresh_spending(view: &WeakEntity<Self>, cx: &mut AsyncWindowContext) -> bool {
+        let Ok(job) = view.update_in(cx, |ui, window, _| {
+            let pane = ui.estimate_pane().filter(|pane| {
+                window.is_visible()
+                    && ui.prefs.appearance.info_enabled
+                    && matches!(pane.source.tool, Tool::Claude | Tool::Codex)
+            })?;
+            let owner = Arc::downgrade(&pane.lifetime);
+            let main = ui
+                .agents
+                .estimate
+                .as_ref()
+                .filter(|last| last.owner.ptr_eq(&owner))?
+                .usage
+                .clone();
+            let source = pane.source.clone();
+            let ledger = match &ui.agents.spending {
+                Some(last) if last.owner.ptr_eq(&owner) => last.ledger.clone(),
+                _ => {
+                    let ledger = Arc::new(Mutex::new(Ledger::default()));
+                    ui.agents.spending = Some(Spending {
+                        owner: owner.clone(),
+                        ledger: ledger.clone(),
+                        usage: None,
+                    });
+                    ledger
+                }
+            };
+            Some((owner, source, main, ledger))
+        }) else {
+            return false;
+        };
+        let Some((owner, source, main, ledger)) = job else {
+            return true;
+        };
+        let key = owner.clone();
+        let result = cx
+            .background_executor()
+            .spawn(async move {
+                ledger
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .refresh(&source, &main, &|| key.strong_count() > 0)
+            })
+            .await;
+        view.update_in(cx, |ui, _, cx| {
+            // 等待期间可能切换或重新关联会话，旧结果不得写到新会话。
+            if let Ok(Some(usage)) = result
+                && let Some(last) = &mut ui.agents.spending
+                && last.owner.ptr_eq(&owner)
+                && last.usage.as_ref() != Some(&usage)
+            {
+                last.usage = Some(usage);
+                cx.notify();
+            }
+        })
+        .is_ok()
     }
 
     // 返回 false 表示窗口已关闭。

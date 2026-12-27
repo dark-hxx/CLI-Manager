@@ -9,6 +9,7 @@ mod lifecycle;
 pub(crate) use hooks::legacy as hook_compat;
 mod parse;
 pub(crate) mod setup;
+mod spending;
 mod view;
 
 use crate::{
@@ -50,6 +51,7 @@ pub(crate) struct Agents {
     pub(crate) reading: bool,
     estimate: Option<estimate::Estimate>,
     breakdown: Option<estimate::Breakdown>,
+    spending: Option<estimate::Spending>,
     sampled: Option<estimate::Target>,
     refresh: Option<async_channel::Sender<()>>,
 }
@@ -394,6 +396,7 @@ impl Agents {
         self.reading = false;
         self.estimate = None;
         self.breakdown = None;
+        self.spending = None;
     }
 
     pub(crate) fn close(&mut self, id: u64) {

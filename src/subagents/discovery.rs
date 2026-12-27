@@ -15,6 +15,7 @@ use std::{
 
 const MAX_ENTRIES: usize = 8192;
 const MAX_FILES: usize = 96;
+const MAX_USAGE: usize = 512;
 pub(crate) const MAX_GENERATIONS: usize = 8;
 const HEADER: u64 = 256 * 1024;
 const PROBE: u64 = 64 * 1024;
@@ -164,6 +165,16 @@ fn candidates(
     accept: impl Fn(&str) -> bool,
     current: &impl Fn() -> bool,
 ) -> io::Result<(Vec<PathBuf>, bool)> {
+    recent(start, depth, MAX_FILES, accept, current)
+}
+
+fn recent(
+    start: &Path,
+    depth: usize,
+    max: usize,
+    accept: impl Fn(&str) -> bool,
+    current: &impl Fn() -> bool,
+) -> io::Result<(Vec<PathBuf>, bool)> {
     if crate::wsl::unc(start).is_some() {
         let (found, mut limited) = crate::wsl::find_records(start, depth + 1)?;
         check(current)?;
@@ -172,8 +183,8 @@ fn candidates(
             .map(|item| item.path)
             .filter(|path| stem(path).is_some_and(&accept))
             .collect();
-        limited |= paths.len() > MAX_FILES;
-        paths.truncate(MAX_FILES);
+        limited |= paths.len() > max;
+        paths.truncate(max);
         return Ok((paths, limited));
     }
     let mut pending = vec![(start.to_owned(), depth)];
@@ -221,9 +232,9 @@ fn candidates(
         pending[first_new..].sort_unstable();
     }
     found.sort_unstable_by(|a, b| b.cmp(a));
-    limited |= found.len() > MAX_FILES;
+    limited |= found.len() > max;
     Ok((
-        found.into_iter().take(MAX_FILES).map(|(_, p)| p).collect(),
+        found.into_iter().take(max).map(|(_, p)| p).collect(),
         limited,
     ))
 }
@@ -461,6 +472,28 @@ fn short(v: &Value) -> Option<&str> {
     })
 }
 
+// 主会话没有上级，返回空串。
+fn codex_parent(payload: &Value) -> io::Result<&str> {
+    let spawn = &payload["source"]["subagent"]["thread_spawn"];
+    let mut parent = "";
+    for field in [
+        &payload["parent_thread_id"],
+        &payload["parentThreadId"],
+        &spawn["parent_thread_id"],
+        &spawn["parentThreadId"],
+    ] {
+        if !field.is_null() {
+            let value = field
+                .as_str()
+                .filter(|s| valid_child(s))
+                .ok_or(ErrorKind::InvalidData)?;
+            require(parent.is_empty() || value == parent)?;
+            parent = value;
+        }
+    }
+    Ok(parent)
+}
+
 fn codex(row: &Value, path: &Path, cwd: &Path, parent_file: bool) -> io::Result<Identity> {
     require(row["type"] == "session_meta")?;
     let p = &row["payload"];
@@ -474,22 +507,7 @@ fn codex(row: &Value, path: &Path, cwd: &Path, parent_file: bool) -> io::Result<
             || p["cwd"].as_str().is_some_and(|s| same_cwd(s, path, cwd)),
     )?;
     let spawn = &p["source"]["subagent"]["thread_spawn"];
-    let mut parent = "";
-    for field in [
-        &p["parent_thread_id"],
-        &p["parentThreadId"],
-        &spawn["parent_thread_id"],
-        &spawn["parentThreadId"],
-    ] {
-        if !field.is_null() {
-            let value = field
-                .as_str()
-                .filter(|s| valid_child(s))
-                .ok_or(ErrorKind::InvalidData)?;
-            require(parent.is_empty() || value == parent)?;
-            parent = value;
-        }
-    }
+    let parent = codex_parent(p)?;
     require(parent != id && parent_file == parent.is_empty())?;
     require(!parent_file || p["source"]["subagent"].is_null())?;
     let label = |key: &str| short(&p[key]).or_else(|| short(&spawn[key]));
@@ -805,6 +823,95 @@ impl Candidate {
     }
 }
 
+fn claude_children(source: &Source) -> io::Result<Option<PathBuf>> {
+    let dir = claude_directory(source);
+    // 尚未出现子代理很正常。存在同名链接时不能将它误报成空目录，也不能穿过链接探测。
+    for part in [dir.parent().ok_or(ErrorKind::InvalidData)?, &dir] {
+        if !folder(part) {
+            if fs::symlink_metadata(part).is_err_and(|e| e.kind() == ErrorKind::NotFound) {
+                return Ok(None);
+            }
+            return Err(ErrorKind::PermissionDenied.into());
+        }
+    }
+    Ok(Some(dir))
+}
+
+/// 统计花费用的候选记录，比转录标签页的范围更宽：不限最近 96 个，也包含工作流子目录。
+pub(super) fn usage_files(
+    source: &Source,
+    current: &impl Fn() -> bool,
+) -> io::Result<(Vec<PathBuf>, bool)> {
+    match source.tool {
+        Tool::Claude => match claude_children(source)? {
+            Some(dir) => recent(
+                &dir,
+                2,
+                MAX_USAGE,
+                |name| name.starts_with("agent-"),
+                current,
+            ),
+            None => Ok(Default::default()),
+        },
+        Tool::Codex => {
+            // 文件名带创建时间，子代理不会早于主会话。
+            let main = stem(&source.file).ok_or(ErrorKind::InvalidData)?;
+            recent(
+                &source.root,
+                4,
+                MAX_USAGE,
+                |name| name.starts_with("rollout-") && name > main,
+                current,
+            )
+        }
+        _ => Err(ErrorKind::Unsupported.into()),
+    }
+}
+
+/// 从文件头读出子代理的 `(ID, 上级 ID)`；不是子代理时返回 `None`。
+/// 子代理可能在独立 worktree 中运行，因此不比较工作目录，只认会话 ID。
+pub(super) fn usage_identity(source: &Source, path: &Path) -> io::Result<Option<(String, String)>> {
+    let mut input = BufReader::new(open(&source.root, path)?.take(4 * PREVIEW));
+    let mut buf = Vec::new();
+    for _ in 0..256 {
+        buf.clear();
+        input.read_until(b'\n', &mut buf)?;
+        if buf.last() != Some(&b'\n') {
+            // 刚创建的记录还没写完首行。
+            return Err(ErrorKind::UnexpectedEof.into());
+        }
+        let line = buf.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&buf);
+        let row: Value = serde_json::from_slice(line).map_err(|_| ErrorKind::InvalidData)?;
+        if source.tool == Tool::Codex {
+            require(row["type"] == "session_meta")?;
+            let id = row["payload"]["id"]
+                .as_str()
+                .filter(|id| valid_child(id) && native_filename(Tool::Codex, path, id))
+                .ok_or(ErrorKind::InvalidData)?;
+            let parent = codex_parent(&row["payload"])?;
+            return Ok((!parent.is_empty() && parent != id).then(|| (id.into(), parent.into())));
+        }
+        let Some(session) = row["sessionId"].as_str() else {
+            continue;
+        };
+        let id = stem(path)
+            .and_then(|s| s.strip_prefix("agent-"))
+            .filter(|s| valid_child(s))
+            .ok_or(ErrorKind::InvalidData)?;
+        require(
+            session == source.parent
+                && row["isSidechain"] != false
+                && (row["agentId"].is_null() || row["agentId"] == id),
+        )?;
+        return Ok(Some((id.into(), source.parent.clone())));
+    }
+    Err(ErrorKind::InvalidData.into())
+}
+
+pub(super) fn open_record(source: &Source, path: &Path) -> io::Result<File> {
+    open(&source.root, path)
+}
+
 pub(super) fn discover(source: &Source, current: impl Fn() -> bool) -> io::Result<Listing> {
     check(&current)?;
     if extra_live(source.tool) {
@@ -812,16 +919,9 @@ pub(super) fn discover(source: &Source, current: impl Fn() -> bool) -> io::Resul
     }
     linked_parent(source)?;
     let (paths, limited) = if source.tool == Tool::Claude {
-        let dir = claude_directory(source);
-        // 尚未出现子代理很正常。存在同名链接时不能将它误报成空目录，也不能穿过链接探测。
-        for part in [dir.parent().ok_or(ErrorKind::InvalidData)?, &dir] {
-            if !folder(part) {
-                if fs::symlink_metadata(part).is_err_and(|e| e.kind() == ErrorKind::NotFound) {
-                    return Ok(Listing::default());
-                }
-                return Err(ErrorKind::PermissionDenied.into());
-            }
-        }
+        let Some(dir) = claude_children(source)? else {
+            return Ok(Listing::default());
+        };
         candidates(&dir, 0, |name| name.starts_with("agent-"), &current)?
     } else {
         candidates(
