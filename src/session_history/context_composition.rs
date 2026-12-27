@@ -1,6 +1,7 @@
 //! 从会话日志还原最近一次主线程请求的上下文构成，各来源的解析在同名子模块。
 //! 估算值只用于分摊，总量始终等于该请求的真实 usage；仅保留计数与名称，不保留正文。
 
+mod antigravity;
 mod claude;
 mod codex;
 mod linear;
@@ -132,6 +133,7 @@ impl CompositionLog {
         let log: Box<dyn ContextLog> = match tool {
             Tool::Claude => Box::new(claude::ClaudeLog::default()),
             Tool::Codex => Box::new(codex::CodexLog::default()),
+            Tool::Agy => Box::new(antigravity::AntigravityLog::default()),
             _ => return None,
         };
         Some(Self {

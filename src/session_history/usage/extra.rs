@@ -163,6 +163,16 @@ pub(crate) fn parse_usage_object(u: &Value) -> Option<[u64; 4]> {
 }
 
 fn push_usage(out: &mut ExtraReport, ts_ms: Option<i64>, model_name: String, tokens: [u64; 4]) {
+    push_usage_with_limit(out, ts_ms, model_name, tokens, None);
+}
+
+fn push_usage_with_limit(
+    out: &mut ExtraReport,
+    ts_ms: Option<i64>,
+    model_name: String,
+    tokens: [u64; 4],
+    limit: Option<u64>,
+) {
     if tokens == [0; 4] || tokens.iter().any(|&n| n > MAX_COUNT) {
         return;
     }
@@ -173,7 +183,7 @@ fn push_usage(out: &mut ExtraReport, ts_ms: Option<i64>, model_name: String, tok
     let ctx = tokens[0]
         .saturating_add(tokens[2])
         .saturating_add(tokens[3]);
-    out.report.set_context(ctx, None);
+    out.report.set_context(ctx, limit);
     out.report.trend.push(total);
     if out.report.trend.len() > 1024 {
         out.report.trend.drain(..512);
@@ -187,6 +197,55 @@ fn push_usage(out: &mut ExtraReport, ts_ms: Option<i64>, model_name: String, tok
         model: model_name,
         tokens,
     });
+}
+
+// 标称窗口，长前缀在前；Antigravity 日志不写窗口大小时按模型推断。
+const GEMINI_WINDOWS: [(&str, u64); 7] = [
+    ("gemini-1-5-pro", 2_000_000),
+    ("gemini-1-5-flash", 1_000_000),
+    ("gemini-2-5", 1_000_000),
+    ("gemini-2-0", 1_000_000),
+    ("gemini-2", 1_000_000),
+    ("gemini-3", 1_000_000),
+    ("gemini-4", 1_000_000),
+];
+
+pub(super) fn antigravity_window(model: &str) -> Option<u64> {
+    if let Some(limit) = super::claude_window(model) {
+        return Some(limit);
+    }
+    let name = model.to_ascii_lowercase().replace(['.', '@'], "-");
+    let gemini = &name[name.rfind("gemini-")?..];
+    GEMINI_WINDOWS
+        .iter()
+        .find(|(key, _)| {
+            gemini
+                .strip_prefix(key)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(['-', ':']))
+        })
+        .map(|&(_, limit)| limit)
+}
+
+fn antigravity_effort(row: &Value, src: &Value, model_name: &str) -> Option<String> {
+    const KEYS: [&str; 5] = [
+        "effort",
+        "reasoning_effort",
+        "reasoningEffort",
+        "thinking_level",
+        "thinkingLevel",
+    ];
+    for container in [row, src] {
+        for key in KEYS {
+            if let Some(level) = super::effort(container.get(key)) {
+                return Some(level.to_ascii_lowercase());
+            }
+        }
+    }
+    let suffix = model_name.rsplit(['-', ':']).next()?.to_ascii_lowercase();
+    match suffix.as_str() {
+        "minimal" | "low" | "medium" | "high" | "xhigh" | "max" => Some(suffix),
+        _ => None,
+    }
 }
 
 fn for_each_jsonl(
@@ -244,8 +303,15 @@ pub(crate) fn parse_antigravity(
     file: impl Read,
     current: &impl Fn() -> bool,
 ) -> io::Result<ExtraReport> {
+    struct Step {
+        ts_ms: Option<i64>,
+        model: String,
+        tokens: [u64; 4],
+        limit: Option<u64>,
+        effort: Option<String>,
+    }
     let mut out = ExtraReport::default();
-    let mut steps: Vec<(i64, Option<i64>, String, [u64; 4])> = Vec::new();
+    let mut steps: Vec<Step> = Vec::new();
     let mut seen_step = HashMap::<i64, usize>::new();
     let mut seen_msg = HashSet::<i64>::new();
     let mut fallback_step = 1_000_000i64;
@@ -292,11 +358,42 @@ pub(crate) fn parse_antigravity(
                     let model_name =
                         clean_model_name(row["model"].as_str().or_else(|| src["model"].as_str()));
                     let ts_ms = row_ts_ms(&row);
+                    let limit = first_u64(
+                        src,
+                        &[
+                            "context_window",
+                            "model_context_window",
+                            "contextWindow",
+                            "max_context_tokens",
+                            "maxContextTokens",
+                        ],
+                    )
+                    .or_else(|| {
+                        first_u64(
+                            &row,
+                            &[
+                                "context_window",
+                                "model_context_window",
+                                "contextWindow",
+                                "max_context_tokens",
+                                "maxContextTokens",
+                            ],
+                        )
+                    })
+                    .or_else(|| antigravity_window(&model_name));
+                    let effort = antigravity_effort(&row, src, &model_name);
+                    let step = Step {
+                        ts_ms,
+                        model: model_name,
+                        tokens: counts,
+                        limit,
+                        effort,
+                    };
                     if let Some(&pos) = seen_step.get(&step_key) {
-                        steps[pos] = (step_key, ts_ms, model_name, counts);
+                        steps[pos] = step;
                     } else {
                         seen_step.insert(step_key, steps.len());
-                        steps.push((step_key, ts_ms, model_name, counts));
+                        steps.push(step);
                     }
                 }
             }
@@ -304,8 +401,9 @@ pub(crate) fn parse_antigravity(
         }
     })?;
     out.report.partial |= partial;
-    for (_, ts_ms, model_name, counts) in steps {
-        push_usage(&mut out, ts_ms, model_name, counts);
+    for step in steps {
+        out.report.effort = step.effort;
+        push_usage_with_limit(&mut out, step.ts_ms, step.model, step.tokens, step.limit);
     }
     out.report
         .trend
@@ -939,8 +1037,9 @@ mod tests {
         let parsed = parse_antigravity(agy.as_bytes(), &|| true)?;
         assert_eq!(parsed.report.activity, [1, 1, 1]);
         assert_eq!(parsed.report.active_model, "gemini-4-neon-high");
+        assert_eq!(parsed.report.effort.as_deref(), Some("high"));
         assert_eq!(parsed.report.totals(), [1000, 80, 200, 0]);
-        assert_eq!(parsed.report.context, Some((1200, None)));
+        assert_eq!(parsed.report.context, Some((1200, Some(1_000_000))));
         assert_eq!(parsed.report.tools.builtin["read_file"], 1);
 
         let pi = [
@@ -1023,6 +1122,52 @@ mod tests {
             assert_eq!(daily.totals(), [400, 60, 100, 25]);
             assert_eq!(daily.projects[&proj].sessions, 1);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn antigravity_infers_context_window_and_effort_with_explicit_overrides() -> io::Result<()> {
+        for (model, expected) in [
+            ("gemini-4-neon-high", Some(1_000_000)),
+            ("gemini-4-helium-xhigh", Some(1_000_000)),
+            ("google/gemini-2.5-pro", Some(1_000_000)),
+            ("gemini-1.5-pro", Some(2_000_000)),
+            ("claude-sonnet-4-6", Some(1_000_000)),
+            ("claude-opus-4-1", Some(200_000)),
+            ("gemini-40", None),
+            ("unknown-model", None),
+        ] {
+            assert_eq!(antigravity_window(model), expected, "{model}");
+        }
+
+        // 显式 thinking_level / context_window 优先于模型名推断；非档位后缀不误判为思考强度。
+        let explicit = json!({
+            "step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+            "model": "gemini-4-neon-high", "thinking_level": "medium", "context_window": 512_000,
+            "input_tokens": 500, "cache_read_tokens": 1500, "output_tokens": 20
+        })
+        .to_string();
+        let parsed = parse_antigravity(explicit.as_bytes(), &|| true)?;
+        assert_eq!(parsed.report.effort.as_deref(), Some("medium"));
+        assert_eq!(parsed.report.context, Some((2000, Some(512_000))));
+
+        // 普通模型后缀（如 -pro）不视为思考强度；用量超过推断上限时不显示错误上限。
+        let overflow = [
+            json!({
+                "step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+                "model": "gemini-2.5-pro", "input_tokens": 100, "output_tokens": 10
+            })
+            .to_string(),
+            json!({
+                "step_index": 2, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+                "model": "claude-opus-4-1", "input_tokens": 100, "cache_read_tokens": 250_000, "output_tokens": 10
+            })
+            .to_string(),
+        ]
+        .join("\n");
+        let parsed = parse_antigravity(overflow.as_bytes(), &|| true)?;
+        assert!(parsed.report.effort.is_none());
+        assert_eq!(parsed.report.context, Some((250_100, None)));
         Ok(())
     }
 }

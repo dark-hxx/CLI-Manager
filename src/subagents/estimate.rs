@@ -60,10 +60,10 @@ fn compose(
     log: &Mutex<CompositionLog>,
     current: impl Fn() -> bool,
 ) -> io::Result<Option<Arc<Composition>>> {
-    if !current() || !session_history::valid_id(&source.parent) {
+    if !current() || !discovery::valid_live_id(source.tool, &source.parent) {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    let mut file = discovery::linked_parent(source)?;
+    let mut file = discovery::open_composition_parent(source)?;
     let mut log = log.lock().unwrap_or_else(|error| error.into_inner());
     log.read(&mut file, &current)
 }
@@ -123,7 +123,7 @@ impl Workspace {
     fn composition_pane(&self) -> Option<&Pane> {
         (self.live_stats_visible() && self.prefs.appearance.sidebar.shows_composition())
             .then(|| self.estimate_pane())?
-            .filter(|pane| matches!(pane.source.tool, Tool::Claude | Tool::Codex))
+            .filter(|pane| matches!(pane.source.tool, Tool::Claude | Tool::Codex | Tool::Agy))
     }
 
     pub(crate) fn linked_composition(&self) -> CompositionState<'_> {
@@ -133,7 +133,9 @@ impl Workspace {
                 .and_then(|id| self.tab(id))
                 .map(|tab| tab.tool);
             return match tool {
-                Some(tool) if !tool.is_shell() && !matches!(tool, Tool::Claude | Tool::Codex) => {
+                Some(tool)
+                    if !tool.is_shell() && !matches!(tool, Tool::Claude | Tool::Codex | Tool::Agy) =>
+                {
                     CompositionState::Unsupported
                 }
                 _ => CompositionState::Waiting,
@@ -436,6 +438,73 @@ mod tests {
         assert!(sample(&source, Some(&sample1), || true).is_err());
         file.set_len(25 * 1024 * 1024)?;
         assert!(sample(&source, None, || true).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn linked_antigravity_prefers_full_transcript_for_composition_and_falls_back()
+    -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let logs = root
+            .join("brain")
+            .join(ID)
+            .join(".system_generated")
+            .join("logs");
+        std::fs::create_dir_all(&logs)?;
+        let compact = logs.join("transcript.jsonl");
+        let full = logs.join("transcript_full.jsonl");
+        let user = json!({"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"hi"});
+        let planner = |input: u64, cache: u64, tools: serde_json::Value| {
+            json!({
+                "step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+                "model": "gemini-4-neon-high", "input_tokens": input, "cache_read_tokens": cache,
+                "output_tokens": 10, "tool_calls": tools
+            })
+        };
+        let second = json!({
+            "step_index": 3, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+            "model": "gemini-4-neon-high", "input_tokens": 10_000, "cache_read_tokens": 10_000,
+            "output_tokens": 10, "content": "ok"
+        });
+        let compact_rows = [
+            user.to_string(),
+            planner(1000, 9000, json!([{"name":"read_file","args":{"Path":"src/a.rs"}}]))
+                .to_string(),
+            json!({"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","content":"short"})
+                .to_string(),
+            second.to_string(),
+        ];
+        std::fs::write(&compact, compact_rows.join("\n") + "\n")?;
+        let source = discovery::locate(Tool::Agy, root, root, ID, || true)?;
+        let sampled = sample(&source, None, || true)?.unwrap();
+        assert_eq!(sampled.report().effort.as_deref(), Some("high"));
+        assert_eq!(sampled.report().context, Some((20_000, Some(1_000_000))));
+
+        // 无 transcript_full.jsonl 时回退到 transcript.jsonl。
+        let log = Mutex::new(CompositionLog::new(Tool::Agy).unwrap());
+        let fallback = compose(&source, &log, || true)?.unwrap();
+        assert_eq!(fallback.total, 20_000);
+        assert!(fallback.partial);
+
+        // 存在 transcript_full.jsonl 时自动切到完整日志并准确估算文件内容占比。
+        let full_rows = [
+            user.to_string(),
+            planner(1000, 9000, json!([{"name":"read_file","args":{"Path":"src/a.rs"}}]))
+                .to_string(),
+            json!({"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","content":"x".repeat(36_000)})
+                .to_string(),
+            second.to_string(),
+        ];
+        std::fs::write(&full, full_rows.join("\n") + "\n")?;
+        let hydrated = compose(&source, &log, || true)?.unwrap();
+        assert_eq!(hydrated.total, 20_000);
+        let files = hydrated
+            .segments
+            .iter()
+            .find(|s| s.kind == crate::session_history::context_composition::Kind::Files)
+            .unwrap();
+        assert!(files.tokens > 8_000, "files={}", files.tokens);
         Ok(())
     }
 }

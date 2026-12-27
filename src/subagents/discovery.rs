@@ -427,6 +427,22 @@ pub(super) fn open_extra_parent(source: &Source) -> io::Result<File> {
     open(&source.root, &source.file)
 }
 
+/// 打开用于上下文构成分析的主会话日志。
+/// Antigravity 在安全边界内优先读取同目录未截断的 `transcript_full.jsonl`，不存在时回退紧凑日志。
+pub(super) fn open_composition_parent(source: &Source) -> io::Result<File> {
+    if source.tool == Tool::Agy {
+        require(valid_live_id(source.tool, &source.parent))?;
+        let full = source.file.with_file_name("transcript_full.jsonl");
+        if full != source.file
+            && let Ok(file) = open(&source.root, &full)
+        {
+            return Ok(file);
+        }
+        return open(&source.root, &source.file);
+    }
+    linked_parent(source)
+}
+
 struct Identity {
     id: String,
     parent: String,
