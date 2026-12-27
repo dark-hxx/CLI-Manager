@@ -3,6 +3,7 @@ mod detail;
 mod listing;
 mod media;
 mod navigation;
+mod source;
 mod trust;
 
 impl Workspace {
@@ -17,6 +18,12 @@ impl Workspace {
     }
 
     pub(crate) fn market_insert(&mut self, text: &str) {
+        if let Some(draft) = &mut self.market.source_dialog {
+            if !self.plugins.busy && draft.editing {
+                draft.insert(text);
+            }
+            return;
+        }
         if self.market.focused
             && self.has_plugin_list()
             && self.plugins.preview.is_none()
@@ -36,6 +43,9 @@ impl Workspace {
         let name = key.key.as_str();
         if event.is_held && matches!(name, "escape" | "enter") {
             return true;
+        }
+        if self.market.source_dialog.is_some() {
+            return self.market_source_key(event, cx);
         }
         if let Some(menu) = self.market.menu {
             match name {
@@ -139,6 +149,7 @@ pub(crate) struct Market {
     category: &'static str,
     updates_only: bool,
     menu: Option<Menu>,
+    source_dialog: Option<source::SourceDialog>,
     highlight: usize,
     detail: Option<String>,
     pub(crate) management: bool,

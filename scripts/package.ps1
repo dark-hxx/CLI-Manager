@@ -46,6 +46,12 @@ if (-not $nsis) { throw 'Install NSIS 3 and put makensis.exe on PATH.' }
 
 Push-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
 try {
+    $market = Get-Item -LiteralPath 'packaging/marketplace.json'
+    if ($market.PSIsContainer -or ($market.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        $market.Length -eq 0) {
+        throw 'Expected a non-empty, regular packaging/marketplace.json file.'
+    }
+    $market = $market.FullName
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $binary = 'cli-manager'
     $exe = cargo build --locked --bin $binary --profile $Profile --message-format=json-render-diagnostics |
@@ -79,13 +85,13 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Could not verify payload or collect third-party licenses.' }
 
     & $nsis '/V2' '/INPUTCHARSET' 'UTF8' "/DVERSION=$version" "/DOUTPUT=$installer" `
-        "/DEXE=$exe" "/DNOTICES=$notices" @defines 'packaging/windows.nsi'
+        "/DEXE=$exe" "/DNOTICES=$notices" "/DMARKET=$market" @defines 'packaging/windows.nsi'
     if ($LASTEXITCODE -ne 0) { throw 'NSIS packaging failed.' }
-    Compress-Archive -LiteralPath $exe, $notices -DestinationPath $portable -CompressionLevel $compression -Force
+    Compress-Archive -LiteralPath $exe, $notices, $market -DestinationPath $portable -CompressionLevel $compression -Force
     if ((Get-Item -LiteralPath $installer).VersionInfo.ProductVersion -ne $version) {
         throw 'Installer version does not match the executable.'
     }
-    python -X utf8 packaging/verify.py $installer $portable $exe $notices
+    python -X utf8 packaging/verify.py $installer $portable $exe $notices $market
     if ($LASTEXITCODE -ne 0) { throw 'Package verification failed; older releases retained.' }
     Write-Host ("Packaging: {0:n2}s" -f $timer.Elapsed.TotalSeconds)
     Get-FileHash -LiteralPath $installer, $portable -Algorithm SHA256 | Format-List Hash, Path

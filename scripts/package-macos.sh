@@ -8,6 +8,8 @@ if [[ "$(uname -s)" != Darwin || "$(uname -m)" != arm64 ]]; then
 fi
 
 target=aarch64-apple-darwin
+market=packaging/marketplace.json
+[[ -f "$market" && -s "$market" && ! -L "$market" ]] || { echo "Missing or invalid $market" >&2; exit 1; }
 export CARGO_TARGET_DIR="$PWD/target"
 version=$(cargo metadata --locked --no-deps --format-version 1 |
     python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "cli-manager"))')
@@ -19,6 +21,8 @@ resources="$app/Contents/Resources"
 bin="$app/Contents/MacOS/cli-manager"
 mkdir -p "$resources" "$(dirname "$bin")" "$stage/AppIcon.iconset"
 install -m 755 "$CARGO_TARGET_DIR/$target/release/cli-manager" "$bin"
+install -m 644 "$market" "$resources/marketplace.json"
+cmp "$market" "$resources/marketplace.json"
 python3 packaging/notices.py "$resources/THIRD-PARTY.txt" "$bin" "$version" "$target"
 for size in 16 32 128 256 512; do
     for scale in 1 2; do

@@ -3,7 +3,7 @@ use super::*;
 
 impl Host {
     pub(super) fn install_candidate(&mut self, candidate: Preview) -> Result<()> {
-        self.policy.allow(&candidate)?;
+        self.policy_for(candidate.origin).allow(&candidate)?;
         let id = candidate.id.clone();
         let origin = candidate.origin;
         let running = self.running.get(&id);
@@ -23,7 +23,7 @@ impl Host {
                 "插件列表已变化，请刷新 / Registry changed"
             );
             let old = self.registry.find(&id)?;
-            self.policy.allow(&old.manifest)?;
+            self.policy_for(old.origin).allow(&old.manifest)?;
             self.store.checked(&old.manifest, old.origin)?;
         }
         let before = running.map(|_| self.registry.clone());

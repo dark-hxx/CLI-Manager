@@ -1070,6 +1070,7 @@ impl Render for Workspace {
                 el.children(self.hook_toast(p, window.viewport_size(), cx))
             })
             .children(self.resume_dialog(p, cx))
+            .children(self.market_source_dialog(p, cx))
             .children(self.tab_hover_card(cx))
             .children(self.app_memory_card(cx))
             .when_some(self.commands.as_ref(), |el, commands| {

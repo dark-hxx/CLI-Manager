@@ -166,6 +166,7 @@ Function CheckSetupFile
   StrCmp $2 "${EXE_NAME}" reject
   StrCmp $2 "uninstall.exe" reject
   StrCmp $2 "THIRD-PARTY-NOTICES.txt" reject
+  StrCmp $2 "marketplace.json" reject
   StrCmp "$INSTDIR\$2" "$EXEPATH" accept
   StrCpy $0 $2 "" -10
   StrCmp $0 "-setup.exe" 0 reject
@@ -248,6 +249,11 @@ Section
   !insertmacro CheckPayload "$INSTDIR\${EXE_NAME}"
   !insertmacro CheckPayload "$INSTDIR\uninstall.exe"
   !insertmacro CheckPayload "$INSTDIR\THIRD-PARTY-NOTICES.txt"
+  !insertmacro CheckPayload "$INSTDIR\marketplace.json"
+  ; Older installers did not own this name. Never replace a pre-existing user file.
+  IfFileExists "$INSTDIR\marketplace.json" 0 data
+  ReadRegDWORD $0 HKCU "${REGKEY}" "MarketPayload"
+  StrCmp $0 1 0 conflict
   data:
   ClearErrors
   CreateDirectory "$INSTDIR\data"
@@ -291,6 +297,18 @@ Section
   File /oname=THIRD-PARTY-NOTICES.txt "${NOTICES}"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   IfErrors conflict
+  ; Replace the directory entry instead of truncating a possibly hard-linked file.
+  GetTempFileName $R0 "$INSTDIR"
+  IfErrors conflict
+  File "/oname=$R0" "${MARKET}"
+  IfErrors market_failed
+  System::Call 'kernel32::MoveFileExW(w "$R0", w "$INSTDIR\marketplace.json", i 9) i.r1'
+  StrCmp $1 0 market_failed market_ready
+  market_failed:
+  Delete "$R0"
+  Goto conflict
+  market_ready:
+  WriteRegDWORD HKCU "${REGKEY}" "MarketPayload" 1
   WriteRegStr HKCU "${REGKEY}" "DisplayName" "${APP}"
   WriteRegStr HKCU "${REGKEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${REGKEY}" "InstallLocation" "$INSTDIR"
@@ -403,6 +421,13 @@ Section "Uninstall"
   Call un.CheckInstallationPath
   IfErrors conflict
   Delete "$INSTDIR\THIRD-PARTY-NOTICES.txt"
+  ReadRegDWORD $0 HKCU "${REGKEY}" "MarketPayload"
+  StrCmp $0 1 0 market_kept
+  System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR\marketplace.json") i.r0'
+  IntOp $0 $0 & 0x410
+  IntCmp $0 0 +1 market_kept market_kept
+  Delete "$INSTDIR\marketplace.json"
+  market_kept:
   Delete "$INSTDIR\uninstall.exe"
   Call un.RemoveIntegration
   DeleteRegKey HKCU "${REGKEY}"

@@ -37,7 +37,9 @@ pub(super) enum Invocation {
 pub(super) struct Host {
     presentation: Option<super::presentation::Presentation>,
     pub(super) store: Store,
+    pub(super) source: super::MarketSource,
     pub(super) policy: super::store::Policy,
+    pub(super) signer_policies: HashMap<super::trust::Key, super::store::Policy>,
     registry: Registry,
     running: HashMap<String, Process>,
     failures: HashMap<String, Status>,
@@ -54,7 +56,9 @@ impl Host {
         Ok(Self {
             presentation: None,
             registry: store.load()?,
-            policy: store.read_policy(),
+            source: store.selected_source().unwrap_or_default(),
+            policy: store.read_policy(None),
+            signer_policies: store.signer_policies(),
             store,
             running: HashMap::new(),
             failures: HashMap::new(),
@@ -62,12 +66,22 @@ impl Host {
             usage: HashMap::new(),
         })
     }
-    pub(super) fn apply_policy(&mut self, policy: super::store::Policy) {
-        self.policy = policy;
+    pub(super) fn apply_policy(
+        &mut self,
+        origin: super::trust::Origin,
+        policy: super::store::Policy,
+    ) {
+        if let super::trust::Origin::User(key) = origin {
+            self.signer_policies.insert(key, policy);
+        } else {
+            self.policy = policy;
+        }
         self.running.retain(|id, _| {
-            self.registry
-                .find(id)
-                .is_ok_and(|r| self.policy.allow(&r.manifest).is_ok())
+            self.registry.find(id).is_ok_and(|r| {
+                super::store::for_signer(&self.policy, &self.signer_policies, r.origin)
+                    .allow(&r.manifest)
+                    .is_ok()
+            })
         });
         self.sampler = None;
         self.usage.clear();
@@ -88,7 +102,7 @@ impl Host {
     pub fn scan(&self, directory: &Path) -> Result<super::catalog::Catalog> {
         let mut catalog = self.store.scan(directory)?;
         catalog.entries.retain(|candidate| {
-            if let Err(error) = self.policy.allow(&candidate.manifest) {
+            if let Err(error) = self.policy_for(candidate.origin).allow(&candidate.manifest) {
                 catalog
                     .warnings
                     .push(format!("{}: {error}", candidate.manifest.id));
@@ -135,7 +149,7 @@ impl Host {
     }
     pub fn inspect(&self, path: &Path) -> Result<Preview> {
         let preview = self.store.inspect(&self.registry, path)?;
-        self.policy.allow(&preview)?;
+        self.policy_for(preview.origin).allow(&preview)?;
         Ok(preview)
     }
     pub fn items(&self) -> Vec<Item> {
@@ -149,7 +163,7 @@ impl Host {
                     .local
                     .allow(record.origin)
                     .and_then(|_| record.manifest.compatible())
-                    .and_then(|_| self.policy.allow(&record.manifest))
+                    .and_then(|_| self.policy_for(record.origin).allow(&record.manifest))
                 {
                     Status::Blocked(e.to_string())
                 } else if let Some(process) = self.running.get(id) {
@@ -319,7 +333,7 @@ impl Host {
             "注册表已变更，请刷新 / Refresh the registry first"
         );
         let m = &record.manifest;
-        self.policy.allow(m)?;
+        self.policy_for(record.origin).allow(m)?;
         ensure!(
             !m.needs_grant(record.activity_granted()),
             "请先授权分享智能体状态 / Grant agent activity first"
@@ -374,7 +388,7 @@ impl Host {
         );
         self.store.local.allow(record.origin)?;
         self.store.trust_current()?;
-        self.policy.allow(&record.manifest)?;
+        self.policy_for(record.origin).allow(&record.manifest)?;
         record.manifest.compatible()?;
         ensure!(
             self.store.load()? == self.registry,
@@ -626,7 +640,7 @@ impl Host {
         let record = self.registry.find(id)?;
         self.store.local.allow(record.origin)?;
         self.store.trust_current()?;
-        self.policy.allow(&record.manifest)?;
+        self.policy_for(record.origin).allow(&record.manifest)?;
         record.manifest.compatible()
     }
 
@@ -644,12 +658,14 @@ impl Host {
         match action {
             Action::Trust(change) => {
                 let result = self.store.change_trust(change, &mut self.registry);
+                self.signer_policies = self.store.signer_policies();
                 self.enforce_trust();
                 result?;
             }
             Action::Refresh => {
                 let trust = self.store.load_trust();
                 self.store.local = trust.as_ref().cloned().unwrap_or_default();
+                self.signer_policies = self.store.signer_policies();
                 self.enforce_trust();
                 trust?;
                 let registry = self.store.load()?;
@@ -673,7 +689,8 @@ impl Host {
                     "请先停止插件 / Stop before rollback"
                 );
                 if let Some(previous) = &self.registry.find(&id)?.previous {
-                    self.policy.allow(previous)?;
+                    self.policy_for(self.registry.find(&id)?.origin)
+                        .allow(previous)?;
                 }
                 self.store.rollback(&mut self.registry, &id)?;
                 self.failures.remove(&id);
@@ -723,7 +740,8 @@ impl Host {
                 }
             }
             Action::Enable(id) => {
-                self.policy.allow(&self.registry.find(&id)?.manifest)?;
+                let record = self.registry.find(&id)?;
+                self.policy_for(record.origin).allow(&record.manifest)?;
                 self.store.enable(&mut self.registry, &id, true)?;
                 self.failures.remove(&id);
             }

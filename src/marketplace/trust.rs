@@ -26,8 +26,8 @@ impl Workspace {
         let idle = !self.plugins.busy && self.workspace_writable();
         let title = |s: &'static str| text(s, 14., p.text).font_weight(FontWeight::SEMIBOLD);
         let scope = self.t(
-            "仅影响本地插件包和目录。插件市场始终要求官方签名。",
-            "Applies only to local packages and folders. Marketplace signatures must always be official.",
+            "开发者模式只适用于本地安装。自定义市场可单独选择已信任的公钥，在线目录和插件包仍须验签。",
+            "Developer mode applies only to local installs. Custom markets can use a selected trusted key. Online catalogs and packages must be signed.",
         );
         let mut body = col()
             .gap(px(12.))
@@ -54,15 +54,15 @@ impl Workspace {
                 Change::Add(_) => (
                     self.t("信任此公钥","Trust this key"),
                     self.t(
-                        "请通过独立渠道向作者核对指纹。该密钥签名的所有本地插件都会被信任，包括拥有当前用户权限的原生程序。",
-                        "Verify the fingerprint independently with the author. This trusts all local packages signed by this key, including native code with your privileges.",
+                        "请通过独立渠道向作者核对指纹。信任此公钥签名的本地插件（包括原生程序）后，也可在自定义市场中选择该公钥。",
+                        "Verify the fingerprint independently. This trusts local packages signed by this key, including native code with your privileges. The key also becomes selectable for custom markets.",
                     ),
                 ),
                 Change::Remove(_) => (
                     self.t("移除信任","Remove trust"),
                     self.t(
-                        "将停止并禁用此公钥签名的本地插件，保留插件和数据。",
-                        "Local plugins signed with this key will stop and be disabled. Packages and data are retained.",
+                        "将停止并禁用此公钥签名的插件，保留插件和数据。使用此公钥的市场将无法同步。",
+                        "Plugins signed with this key will stop and be disabled. Packages and data are retained. Markets using this key will no longer sync.",
                     ),
                 ),
             };

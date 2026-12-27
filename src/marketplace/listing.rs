@@ -97,7 +97,7 @@ impl Workspace {
             let online = cat.serial.is_some();
             let source = cat.serial.map_or_else(
                 || cat.directory.display().to_string(),
-                |serial| format!("GAMPA228/FarDock · #{serial}"),
+                |serial| format!("{} · #{serial}", self.plugins.source.repository),
             );
             view = view.child(
                 row()
@@ -122,7 +122,7 @@ impl Workspace {
                         .id("market-path")
                         .tooltip(p.tip(source)),
                     )
-                    .when(!online && crate::plugins::store_configured(), |d| {
+                    .when(!online && self.plugins.store_configured(), |d| {
                         d.child(button(
                             p.button(
                                 "market-online",
@@ -160,13 +160,13 @@ impl Workspace {
             let missing = !installed && cat.is_none();
             let (glyph, label, hint) = if waiting {
                 (REFRESH, self.t("正在读取插件…", "Reading plugins…"), "")
-            } else if missing && !crate::plugins::store_configured() {
+            } else if missing && !self.plugins.store_configured() {
                 (
                     "FolderOpen",
                     self.t("从本地目录浏览插件", "Browse a local catalog"),
                     self.t(
-                        "此版本暂未接入在线市场。请选择包含 .fdplug 插件包的目录。",
-                        "The online store isn't available in this build. Choose a folder of .fdplug files.",
+                        "请在右上角设置市场来源，或选择包含 .fdplug 插件包的目录。",
+                        "Configure a marketplace in settings or choose a folder of .fdplug files.",
                     ),
                 )
             } else if missing {
@@ -247,7 +247,7 @@ impl Workspace {
                         |ui, cx| ui.switch_plugin_tab(Tab::Explore, cx),
                     ));
                 } else if self.workspace_writable() {
-                    let online = missing && crate::plugins::store_configured();
+                    let online = missing && self.plugins.store_configured();
                     empty = empty.child(button(
                         p.button(
                             "market-source",
@@ -326,7 +326,7 @@ impl Workspace {
         let catalog = self.plugins.catalog.as_ref();
         let hint = if catalog.is_some_and(|cat| cat.serial.is_none()) {
             self.t("重新扫描本地插件目录", "Rescan the local plugin folder")
-        } else if crate::plugins::store_configured() {
+        } else if self.plugins.store_configured() {
             self.t("从在线市场检查更新", "Check the online marketplace")
         } else {
             self.t("选择本地插件目录", "Choose a local plugin folder")
