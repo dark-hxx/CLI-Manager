@@ -45,6 +45,7 @@ pub enum Confirm {
     Quit,
     Reopen,
     LegacyImport(PathBuf),
+    LegacyImportChooseDirectory,
     DiscardTask(u64),
     TerminatePlugin(u64),
     Remove(u64),
@@ -1373,9 +1374,16 @@ impl Workspace {
             self.resolve_reopen(yes, cx);
             return;
         }
-        if let Some(Confirm::LegacyImport(path)) = action {
+        if let Some(Confirm::LegacyImport(path)) = action.as_ref() {
             if yes {
-                self.import_default_cli_manager_path(cx, path);
+                self.import_default_cli_manager_path(cx, path.clone());
+            }
+            return;
+        }
+        if matches!(action, Some(Confirm::LegacyImportChooseDirectory)) {
+            if yes {
+                self.navigate(Page::Settings, cx);
+                self.pick_cli_manager_import(cx);
             }
             return;
         }
