@@ -63,9 +63,10 @@ impl Target {
         };
         let mut hash = DefaultHasher::new();
         managed.base_url.hash(&mut hash);
-        for key in [managed.active_key(), managed.quota_key()] {
-            key.map(|k| k.fingerprint()).hash(&mut hash);
-        }
+        managed
+            .active_key()
+            .map(|k| k.fingerprint())
+            .hash(&mut hash);
         Self::Plan {
             tool,
             plan,
@@ -169,8 +170,6 @@ pub(crate) enum Failure {
     NoPlan,
     /// 当前 API 地址没有可查询的额度。
     Unsupported,
-    /// 还需要专供额度查询的凭据。
-    NeedKey(Plan),
     Key,
     Proxy,
     Http(u16),
@@ -304,13 +303,7 @@ pub(crate) fn query(
         Target::Plan { tool, plan, key } => {
             let result = provider.ok_or(Failure::Key).and_then(|managed| {
                 let secret = managed.unlock(*tool).map_err(|_| Failure::Key)?;
-                let extra = managed
-                    .quota_key()
-                    .map(|key| managed.unlock_key(*tool, key))
-                    .transpose()
-                    .map_err(|_| Failure::Key)?;
-                let extra = extra.as_ref().map(|s| s.as_str());
-                plan.fetch(&managed.base_url, &secret, extra, proxy)
+                plan.fetch(&secret, proxy)
             });
             Outcome {
                 account: Some(*key),
@@ -327,7 +320,7 @@ fn third_party(native: &accounts::Native, proxy: &MarketProxy) -> Outcome {
         .ok_or(Failure::Unsupported)
         .and_then(|plan| {
             let key = key.ok_or(Failure::Key)?;
-            let mut report = plan.fetch(&native.base_url, key, None, proxy)?;
+            let mut report = plan.fetch(key, proxy)?;
             report.source = Some(plan.label());
             Ok(report)
         });
@@ -391,15 +384,6 @@ fn request_headers(
 
 fn get(url: &str, headers: Zeroizing<String>, proxy: &MarketProxy) -> Result<Value, Failure> {
     let reply = fetch(url, headers, None, proxy)?;
-    serde_json::from_slice(&reply).map_err(|_| Failure::Format)
-}
-
-fn post_empty(
-    url: &str,
-    headers: Zeroizing<String>,
-    proxy: &MarketProxy,
-) -> Result<Value, Failure> {
-    let reply = fetch(url, headers, Some(&[]), proxy)?;
     serde_json::from_slice(&reply).map_err(|_| Failure::Format)
 }
 

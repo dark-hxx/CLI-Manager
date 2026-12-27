@@ -4,7 +4,7 @@ use crate::{
     connections::ProjectProxy,
     model::Tool,
     provider::Managed,
-    quota::{Failure, Outcome, Period, Plan, Quota, Target, Tier, query},
+    quota::{Failure, Outcome, Period, Quota, Target, Tier, query},
     style::*,
     workspace::{Process, Workspace},
 };
@@ -280,19 +280,6 @@ impl Workspace {
                     "This API address has no quota to query",
                 )
                 .into(),
-            Failure::NeedKey(plan) => {
-                let content = match plan {
-                    Plan::Volcengine => "AccessKeyId:SecretAccessKey",
-                    Plan::ZhipuCn | Plan::ZhipuGlobal => self.t("组织ID:项目ID", "orgID:projectID"),
-                    _ => "Management API Key",
-                };
-                let name = plan.label();
-                if english {
-                    format!("Add a spare key named \"quota\" to the {name} provider: {content}")
-                } else {
-                    format!("请在 {name} 供应商详情中添加名为“额度”的备用密钥，内容为 {content}")
-                }
-            }
             Failure::Key => self
                 .t(
                     "无法读取供应商密钥，请重新填写",

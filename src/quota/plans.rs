@@ -1,11 +1,9 @@
 //! 供应商一侧的额度：编程套餐的时间窗口，以及按量付费账户的余额。
-//! 接口、字段含义与签名方式移植自 cc-switch（MIT，Copyright (c) 2025 Jason Young）。
-use super::{
-    Failure, Period, Report, Tier, get, headers, number, post_empty, text, tier, timestamp,
-};
+//! 只用供应商当前启用的密钥查询，需要另配凭据的服务商不支持。
+//! 接口与字段含义移植自 cc-switch（MIT，Copyright (c) 2025 Jason Young）。
+use super::{Failure, Period, Report, Tier, get, headers, number, text, tier, timestamp};
 use crate::connections::MarketProxy;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use url::Url;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,9 +15,7 @@ pub(crate) enum Plan {
     MiniMaxCn,
     MiniMaxGlobal,
     OpenCodeGo,
-    ZenMux,
     CommandCode,
-    Volcengine,
     OllamaCloud,
     MimoTokens,
     // 以下只有账户余额。
@@ -57,14 +53,10 @@ impl Plan {
             Some(Self::MiniMaxGlobal)
         } else if is("opencode.ai") && under(["/zen/go", "/inference/go"]) {
             Some(Self::OpenCodeGo)
-        } else if is("zenmux.ai") {
-            Some(Self::ZenMux)
         } else if is("api.commandcode.ai")
             && (path == "/provider" || path.starts_with("/provider/"))
         {
             Some(Self::CommandCode)
-        } else if is("volces.com") && under(["/api/plan", "/api/coding"]) {
-            Some(Self::Volcengine)
         } else if is("ollama.com") {
             Some(Self::OllamaCloud)
         } else if is("token-plan-cn.xiaomimimo.com") {
@@ -98,9 +90,7 @@ impl Plan {
             Self::MiniMaxCn => "https://api.minimaxi.com/v1/api/openplatform/coding_plan/remains",
             Self::MiniMaxGlobal => "https://api.minimax.io/v1/api/openplatform/coding_plan/remains",
             Self::OpenCodeGo => "https://opencode.ai/zen/go/v1/usage",
-            Self::ZenMux => "https://zenmux.ai/api/v1/management/subscription/detail",
             Self::CommandCode => "https://api.commandcode.ai/alpha",
-            Self::Volcengine => "https://open.volcengineapi.com/",
             Self::OllamaCloud => "https://ollama.com/api/balance",
             Self::MimoTokens => "https://token-plan-cn.xiaomimimo.com/v1/platform/token_plan",
             Self::DeepSeek => "https://api.deepseek.com/user/balance",
@@ -119,9 +109,7 @@ impl Plan {
             Self::ZhipuCn | Self::ZhipuGlobal => "GLM",
             Self::MiniMaxCn | Self::MiniMaxGlobal => "MiniMax",
             Self::OpenCodeGo => "OpenCode Go",
-            Self::ZenMux => "ZenMux",
             Self::CommandCode => "Command Code",
-            Self::Volcengine => "Volcengine Ark",
             Self::OllamaCloud => "Ollama Cloud",
             Self::MimoTokens => "MiMo Token Plan",
             Self::DeepSeek => "DeepSeek",
@@ -133,29 +121,14 @@ impl Plan {
         }
     }
 
-    /// `extra` 是专供额度查询的凭据，见 `Managed::quota_key`。
-    pub(super) fn fetch(
-        self,
-        base_url: &str,
-        key: &str,
-        extra: Option<&str>,
-        proxy: &MarketProxy,
-    ) -> Result<Report, Failure> {
+    pub(super) fn fetch(self, key: &str, proxy: &MarketProxy) -> Result<Report, Failure> {
         match self {
-            Self::ZhipuCn | Self::ZhipuGlobal => return self.fetch_zhipu(key, extra, proxy),
+            Self::ZhipuCn | Self::ZhipuGlobal => return self.fetch_zhipu(key, proxy),
             Self::CommandCode => return self.fetch_command_code(key, proxy),
-            Self::Volcengine => return fetch_volcengine(base_url, extra, proxy),
             _ => {}
         }
-        // ZenMux 的套餐接口只认管理密钥，普通推理密钥会被拒绝。
-        let key = extra.filter(|_| self == Self::ZenMux).unwrap_or(key);
         let headers = headers(&["Authorization: Bearer ", key], "")?;
-        match get(self.endpoint(), headers, proxy) {
-            Err(Failure::Denied) if self == Self::ZenMux && extra.is_none() => {
-                Err(Failure::NeedKey(self))
-            }
-            reply => self.parse(&reply?),
-        }
+        self.parse(&get(self.endpoint(), headers, proxy)?)
     }
 
     fn parse(self, body: &Value) -> Result<Report, Failure> {
@@ -164,10 +137,9 @@ impl Plan {
             Self::ZhipuCn | Self::ZhipuGlobal => zhipu(body)?,
             Self::MiniMaxCn | Self::MiniMaxGlobal => minimax(body)?,
             Self::OpenCodeGo => opencode_go(body),
-            Self::ZenMux => return zenmux(body),
             Self::OllamaCloud => ollama(body),
             Self::MimoTokens => mimo_plan(body),
-            Self::CommandCode | Self::Volcengine => Vec::new(),
+            Self::CommandCode => Vec::new(),
             _ => return self.balance(body),
         };
         Report::new(tiers)
@@ -205,23 +177,10 @@ impl Plan {
         })
     }
 
-    fn fetch_zhipu(
-        self,
-        key: &str,
-        extra: Option<&str>,
-        proxy: &MarketProxy,
-    ) -> Result<Report, Failure> {
+    fn fetch_zhipu(self, key: &str, proxy: &MarketProxy) -> Result<Report, Failure> {
         // 智谱的额度接口不带 Bearer 前缀。
         let auth = ["Authorization: ", key];
         const LANGUAGE: &str = "Accept-Language: en-US,en\r\n";
-        if let Some(extra) = extra.filter(|_| self == Self::ZhipuCn) {
-            let (org, project) = pair(extra).ok_or(Failure::NeedKey(self))?;
-            let more = format!(
-                "{LANGUAGE}bigmodel-organization: {org}\r\nbigmodel-project: {project}\r\n"
-            );
-            let url = format!("{}?type=2", self.endpoint());
-            return self.parse(&get(&url, headers(&auth, &more)?, proxy)?);
-        }
         let body = get(self.endpoint(), headers(&auth, LANGUAGE)?, proxy)?;
         if !zhipu_without_plan(&body) {
             return self.parse(&body);
@@ -289,13 +248,6 @@ fn encode(value: &str) -> String {
     utf8_percent_encode(value, KEPT).to_string()
 }
 
-/// “甲:乙”形式的凭据。
-fn pair(value: &str) -> Option<(&str, &str)> {
-    value
-        .split_once(':')
-        .filter(|(a, b)| super::printable(a) && super::printable(b))
-}
-
 /// 各币种的钱包。有余额时不列出空钱包。
 fn wallets(body: &Value, amount: impl Fn(&Value) -> Option<f64>) -> Vec<(String, f64)> {
     let mut all = body["balance_infos"]
@@ -337,30 +289,6 @@ fn zhipu_without_plan(body: &Value) -> bool {
         ]
         .iter()
         .any(|word| message.contains(word))
-}
-
-fn zenmux(body: &Value) -> Result<Report, Failure> {
-    if body["success"] != true {
-        return Err(Failure::NoPlan);
-    }
-    let data = &body["data"];
-    // 用量是 0–1 的比例，未使用时可能省略。
-    let window = |key: &str, period| {
-        let entry = data.get(key).filter(|v| v.is_object())?;
-        let used = number(&entry["usage_percentage"]).unwrap_or_default();
-        Some(tier(period, used * 100., &entry["resets_at"]))
-    };
-    let mut report = Report::new(
-        [
-            window("quota_5_hour", Period::FiveHour),
-            window("quota_7_day", Period::Week),
-        ]
-        .into_iter()
-        .flatten()
-        .collect(),
-    )?;
-    report.plan = text(&data["plan"]["tier"]).map(|p| super::title(&p));
-    Ok(report)
 }
 
 fn ollama(body: &Value) -> Vec<Tier> {
@@ -444,179 +372,6 @@ fn command_code(credits: &Value, subscription: &Value, summary: &Value) -> Resul
     let mut report = Report::new(tiers)?;
     report.plan = text(&subscription["planId"]).or_else(|| text(&root["planId"]));
     Ok(report)
-}
-
-// 火山方舟的额度接口用 AK/SK 签名，方舟 API Key 不能调用。
-
-const ARK_HOST: &str = "open.volcengineapi.com";
-const ARK_TYPE: &str = "application/json; charset=utf-8";
-const ARK_SIGNED: &str = "host;x-date;x-content-sha256;content-type";
-
-fn hmac(key: &[u8], data: &[u8]) -> Vec<u8> {
-    use hmac::Mac;
-    // HMAC 接受任意长度的密钥。
-    let mut mac = hmac::Hmac::<Sha256>::new_from_slice(key).expect("HMAC key");
-    mac.update(data);
-    mac.finalize().into_bytes().to_vec()
-}
-
-fn hex(data: &[u8]) -> String {
-    data.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// 空正文 POST 的签名 V4。请求头按火山规定的次序，不按字母排序。返回签名范围与签名。
-fn ark_sign(secret: &str, region: &str, query: &str, date: &str) -> (String, String) {
-    let empty = hex(&Sha256::digest(b""));
-    let request = format!(
-        "POST\n/\n{query}\nhost:{ARK_HOST}\nx-date:{date}\nx-content-sha256:{empty}\n\
-         content-type:{ARK_TYPE}\n\n{ARK_SIGNED}\n{empty}"
-    );
-    let day = date.get(..8).unwrap_or(date);
-    let scope = format!("{day}/{region}/ark/request");
-    let request = hex(&Sha256::digest(request.as_bytes()));
-    let message = format!("HMAC-SHA256\n{date}\n{scope}\n{request}");
-    let mut key = zeroize::Zeroizing::new(hmac(secret.as_bytes(), day.as_bytes()));
-    for part in [region, "ark", "request"] {
-        *key = hmac(&key, part.as_bytes());
-    }
-    let signature = hex(&hmac(&key, message.as_bytes()));
-    (scope, signature)
-}
-
-fn ark_region(base_url: &str) -> String {
-    Url::parse(base_url.trim())
-        .ok()
-        .and_then(|url| {
-            url.host_str()?
-                .split('.')
-                .find(|p| p.starts_with("cn-") || p.starts_with("ap-"))
-                .map(ToOwned::to_owned)
-        })
-        .unwrap_or_else(|| "cn-beijing".into())
-}
-
-fn fetch_volcengine(
-    base_url: &str,
-    extra: Option<&str>,
-    proxy: &MarketProxy,
-) -> Result<Report, Failure> {
-    let missing = Failure::NeedKey(Plan::Volcengine);
-    let (id, secret) = extra.and_then(pair).ok_or(missing)?;
-    let region = ark_region(base_url);
-    let call = |action: &str| {
-        let query = format!("Action={action}&Region={region}&Version=2024-01-01");
-        let date = jiff::Timestamp::now()
-            .strftime("%Y%m%dT%H%M%SZ")
-            .to_string();
-        let (scope, signature) = ark_sign(secret, &region, &query, &date);
-        let auth = format!(
-            "Authorization: HMAC-SHA256 Credential={id}/{scope}, SignedHeaders={ARK_SIGNED}, Signature="
-        );
-        let extra = format!(
-            "X-Date: {date}\r\nX-Content-Sha256: {}\r\nContent-Type: {ARK_TYPE}\r\n",
-            hex(&Sha256::digest(b""))
-        );
-        let url = format!("{}?{query}", Plan::Volcengine.endpoint());
-        let body = post_empty(&url, headers(&[&auth, &signature], &extra)?, proxy)?;
-        ark_error(&body).map_or(Ok(body), Err)
-    };
-    let mut last = Failure::NoPlan;
-    for (action, parse) in [
-        ("GetAFPUsage", agent_plan as fn(&Value) -> Option<Report>),
-        ("GetCodingPlanUsage", coding_plan),
-    ] {
-        match call(action) {
-            Ok(body) => {
-                if let Some(report) = parse(body.get("Result").unwrap_or(&body)) {
-                    return Ok(report);
-                }
-            }
-            // 未订阅其中一种套餐也可能报错，另一种仍要查。
-            Err(failure @ (Failure::Http(_) | Failure::Format | Failure::NoPlan)) => last = failure,
-            Err(failure) => return Err(failure),
-        }
-    }
-    Err(last)
-}
-
-fn ark_error(body: &Value) -> Option<Failure> {
-    let error = body["ResponseMetadata"]
-        .get("Error")
-        .or_else(|| body.get("Error"))?;
-    let code = text(&error["Code"]).unwrap_or_default().to_lowercase();
-    if code.is_empty() && text(&error["Message"]).is_none() {
-        return None;
-    }
-    let denied = [
-        "auth",
-        "signature",
-        "denied",
-        "forbidden",
-        "credential",
-        "token",
-    ]
-    .iter()
-    .any(|word| code.contains(word));
-    Some(if denied {
-        Failure::Denied
-    } else {
-        Failure::NoPlan
-    })
-}
-
-fn agent_plan(result: &Value) -> Option<Report> {
-    let tiers = [
-        ("AFPFiveHour", Period::FiveHour),
-        ("AFPWeekly", Period::Week),
-        ("AFPMonthly", Period::Month),
-    ]
-    .into_iter()
-    .filter_map(|(key, period)| {
-        let entry = &result[key];
-        let quota = number(&entry["Quota"]).filter(|n| *n > 0.)?;
-        let used = number(&entry["Used"]).unwrap_or_default();
-        Some(tier(period, used / quota * 100., &entry["ResetTime"]))
-    })
-    .collect();
-    let mut report = Report::new(tiers).ok()?;
-    report.plan = text(&result["PlanType"]).map(|p| format!("Agent Plan {p}"));
-    Some(report)
-}
-
-fn coding_plan(result: &Value) -> Option<Report> {
-    let first = |entry: &Value, keys: &[&str]| {
-        keys.iter()
-            .map(|key| &entry[*key])
-            .find(|v| !v.is_null())
-            .cloned()
-            .unwrap_or_default()
-    };
-    let tiers = ["QuotaUsage", "Usages", "Details"]
-        .iter()
-        .find_map(|key| result[*key].as_array())?
-        .iter()
-        .filter_map(|entry| {
-            let label = text(&first(
-                entry,
-                &["Level", "Type", "Period", "Label", "Window"],
-            ))?;
-            let period = match label.to_lowercase().as_str() {
-                "session" | "5h" | "fivehour" | "five_hour" | "rolling_5h" => Period::FiveHour,
-                "weekly" | "week" | "7d" => Period::Week,
-                "monthly" | "month" => Period::Month,
-                _ => return None,
-            };
-            let used = number(&first(entry, &["Percent", "UsedPercent", "UsagePercent"]));
-            Some(tier(
-                period,
-                used.unwrap_or_default(),
-                &first(entry, &["ResetTime", "ResetTimestamp"]),
-            ))
-        })
-        .collect();
-    let mut report = Report::new(tiers).ok()?;
-    report.plan = Some("Coding Plan".into());
-    Some(report)
 }
 
 pub(super) fn kimi(body: &Value) -> Vec<Tier> {
@@ -828,17 +583,13 @@ mod tests {
             ("https://api.minimax.cn/anthropic", Some(Plan::MiniMaxCn)),
             ("https://opencode.ai/zen/go/v1", Some(Plan::OpenCodeGo)),
             ("https://opencode.ai/zen/v1", None),
-            ("https://zenmux.ai/api/anthropic", Some(Plan::ZenMux)),
+            ("https://zenmux.ai/api/anthropic", None),
             (
                 "https://api.commandcode.ai/provider/v1",
                 Some(Plan::CommandCode),
             ),
             ("https://api.commandcode.ai/providers", None),
-            (
-                "https://ark.cn-beijing.volces.com/api/coding/v3",
-                Some(Plan::Volcengine),
-            ),
-            ("https://ark.cn-beijing.volces.com/api/v3", None),
+            ("https://ark.cn-beijing.volces.com/api/coding/v3", None),
             ("https://ollama.com", Some(Plan::OllamaCloud)),
             (
                 "https://token-plan-cn.xiaomimimo.com/anthropic",
@@ -884,7 +635,7 @@ mod tests {
         assert!(!ok("https://api.deepseek.com/user/balance?a=b/c"));
         assert!(!ok("http://api.deepseek.com/user/balance"));
         assert!(!ok("https://api.deepseek.com.example.com/user/balance"));
-        assert!(!ok("https://open.volcengineapi.com/#x"));
+        assert!(!ok("https://api.deepseek.com/user/balance#x"));
     }
 
     #[test]
@@ -955,18 +706,6 @@ mod tests {
 
     #[test]
     fn newer_plans_map_their_own_windows() {
-        let report = zenmux(&json!({"success": true, "data": {"plan": {"tier": "ultra"},
-            "quota_5_hour": {"usage_percentage": 0.0715, "resets_at": "2026-12-27T10:00:00Z"},
-            "quota_7_day": {"resets_at": null}}}))
-        .unwrap();
-        assert_eq!(report.plan.as_deref(), Some("Ultra"));
-        assert_eq!(
-            brief(&report.tiers),
-            [
-                (Period::FiveHour, 7, Some(1_798_365_600)),
-                (Period::Week, 0, None)
-            ]
-        );
         assert_eq!(
             brief(&ollama(
                 &json!({"included": {"balance_usd": 15, "allowance_usd": 20,
@@ -1004,49 +743,5 @@ mod tests {
             ]
         );
         assert_eq!(report.plan.as_deref(), Some("pro"));
-    }
-
-    #[test]
-    fn volcengine_signs_requests_and_reads_both_plans() {
-        // 期望值由另一份独立实现算出。
-        let query = "Action=GetAFPUsage&Region=cn-beijing&Version=2024-01-01";
-        let (scope, signature) = ark_sign("secret", "cn-beijing", query, "20261227T080000Z");
-        assert_eq!(scope, "20261227/cn-beijing/ark/request");
-        assert_eq!(
-            signature,
-            "a992254873271398cf70fa9fc0715c4236fce1f7fa58a7b117e58d618672b055"
-        );
-        assert_eq!(
-            ark_region("https://ark.ap-southeast.volces.com/api/coding"),
-            "ap-southeast"
-        );
-        assert_eq!(ark_region("https://ark.volces.com/"), "cn-beijing");
-        let error = |code: &str| ark_error(&json!({"ResponseMetadata": {"Error": {"Code": code}}}));
-        assert_eq!(error("SignatureDoesNotMatch"), Some(Failure::Denied));
-        assert_eq!(error("SubscriptionNotFound"), Some(Failure::NoPlan));
-        assert_eq!(ark_error(&json!({"Result": {}})), None);
-        let agent = agent_plan(&json!({"PlanType": "Pro",
-            "AFPFiveHour": {"Quota": 200, "Used": 50, "ResetTime": 1798365600000i64},
-            "AFPWeekly": {"Quota": 0}}))
-        .unwrap();
-        assert_eq!(
-            brief(&agent.tiers),
-            [(Period::FiveHour, 25, Some(1_798_365_600))]
-        );
-        assert!(agent_plan(&json!({})).is_none());
-        let coding = coding_plan(&json!({"QuotaUsage": [
-            {"Level": "session", "Percent": 12, "ResetTimestamp": 1798365600},
-            {"Level": "monthly", "Percent": 40}, {"Level": "other", "Percent": 1}]}))
-        .unwrap();
-        assert_eq!(
-            brief(&coding.tiers),
-            [
-                (Period::FiveHour, 12, Some(1_798_365_600)),
-                (Period::Month, 40, None)
-            ]
-        );
-        // 没有 AK/SK 时直接说明，不发出请求。
-        assert_eq!(pair("id:secret"), Some(("id", "secret")));
-        assert!(pair("id").is_none() && pair("id:a\r\nb").is_none());
     }
 }

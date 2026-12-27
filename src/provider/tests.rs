@@ -733,26 +733,6 @@ fn v6_key_migrates_without_resealing_and_switches_only_future_launches() -> anyh
                 },
             )
             .unwrap();
-        // 名为“额度”的备用密钥只供额度查询，改名后不再使用。
-        let quota = |prefs: &Settings| {
-            let managed = prefs.providers[0].managed.as_ref().unwrap();
-            let key = managed.quota_key()?;
-            Some((key.id, managed.unlock_key(tool, key).unwrap().to_string()))
-        };
-        assert_eq!(quota(&prefs), None);
-        let mut spare = prefs.clone();
-        spare
-            .change_key(
-                1,
-                KeyAction::Save {
-                    id: Some(2),
-                    label: "Quota",
-                    secret: "",
-                },
-            )
-            .unwrap();
-        spare.change_key(1, KeyAction::Enable(2, false)).unwrap();
-        assert_eq!(quota(&spare), Some((2, second_value.to_owned())));
         prefs.change_key(1, KeyAction::Move(2, -1)).unwrap();
         assert_eq!(
             prefs.providers[0]

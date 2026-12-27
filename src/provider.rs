@@ -117,14 +117,6 @@ impl Managed {
         self.open_key(tool, data)
     }
 
-    pub(crate) fn unlock_key(
-        &self,
-        tool: Tool,
-        key: &ProviderKey,
-    ) -> anyhow::Result<Zeroizing<String>> {
-        self.open_key(tool, &key.sealed)
-    }
-
     fn open_key(&self, tool: Tool, data: &[u8]) -> anyhow::Result<Zeroizing<String>> {
         self.check_endpoint()?;
         let plain = platform::unprotect(data)?;
