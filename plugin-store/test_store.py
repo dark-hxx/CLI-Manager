@@ -55,7 +55,8 @@ class ReleaseTests(unittest.TestCase):
         index.write_bytes(store.encode({"payload": store.b64(data), "signature": store.b64(self.key.sign(data))}))
         with patch.object(publish, "STABLE", "plugin-store-v1"), patch.object(publish, "gh") as gh, \
                 self.assertRaisesRegex(ValueError, "commands.v2"):
-            publish.publish(self.outputs, "local", self.tag, 1001, False, self.public)
+            publish.publish(self.outputs, "local", self.tag, 1001, False, self.public,
+                            repository=publish.SOURCE_REPOSITORY)
         gh.assert_not_called()
 
     def test_only_declared_platforms_and_plugins_can_be_signed(self):
@@ -165,7 +166,8 @@ class ReleaseTests(unittest.TestCase):
         with patch.object(publish, "gh", side_effect=[b"reviewed", self.legacy_index(), b"corrupt"]), \
                 patch.object(publish, "create") as create:
             with self.assertRaisesRegex(ValueError, "published bytes differ"):
-                publish.publish(self.outputs, "reviewed", self.tag, 1001, True, self.public)
+                publish.publish(self.outputs, "reviewed", self.tag, 1001, True, self.public,
+                                repository=publish.SOURCE_REPOSITORY)
             self.assertEqual([c.args[0] for c in create.call_args_list], [self.tag])
 
     def test_failed_index_replacement_restores_previous_snapshot_without_clobber(self):
@@ -193,7 +195,8 @@ class ReleaseTests(unittest.TestCase):
             self.fail("unexpected command")
 
         with patch.object(publish, "gh", mock_gh), self.assertRaises(subprocess.CalledProcessError):
-            publish.publish(updated, "reviewed", next_tag, 2001, False, self.public)
+            publish.publish(updated, "reviewed", next_tag, 2001, False, self.public,
+                            repository=publish.SOURCE_REPOSITORY)
         self.assertEqual(restored, [previous])
 
     def test_first_publication_checks_head_and_releases(self):
@@ -214,8 +217,68 @@ class ReleaseTests(unittest.TestCase):
 
         with patch.object(publish, "gh", mock_gh):
             with self.assertRaisesRegex(ValueError, "advanced"):
-                publish.publish(self.outputs, "old", self.tag, 1001, True, self.public)
-            publish.publish(self.outputs, "reviewed", self.tag, 1001, True, self.public)
+                publish.publish(self.outputs, "old", self.tag, 1001, True, self.public,
+                                repository=publish.SOURCE_REPOSITORY)
+            publish.publish(self.outputs, "reviewed", self.tag, 1001, True, self.public,
+                            repository=publish.SOURCE_REPOSITORY)
+
+    def test_target_cannot_be_inferred_or_redirected(self):
+        env = {"GITHUB_REPOSITORY": publish.SOURCE_REPOSITORY, "GITHUB_REF": "refs/heads/clim-gpui",
+               "GITHUB_EVENT_NAME": "workflow_dispatch"}
+        with patch.object(publish, "gh") as gh:
+            for invalid in ("", "owner/repo.git", "host/owner/repo", "https://github.com/org/repo",
+                            "../repo", "owner/..", "owner/repo?query=1", "-owner/repo"):
+                with self.assertRaisesRegex(ValueError, "owner/name"):
+                    publish.publish(self.outputs, "local", self.tag, 1001, False, self.public,
+                                    repository=invalid)
+            with patch.dict("os.environ", dict(env, PLUGIN_STORE_REPOSITORY="org/store",
+                                             CONFIRM_REPOSITORY="org/other"), clear=True), \
+                    self.assertRaisesRegex(ValueError, "not confirmed"):
+                publish.main()
+            with patch.dict("os.environ", dict(env, PLUGIN_STORE_REPOSITORY="org/store",
+                                             CONFIRM_REPOSITORY="org/store"), clear=True), \
+                    self.assertRaisesRegex(ValueError, "authorization"):
+                publish.main()
+            gh.assert_not_called()
+        self.sign()
+        with patch.object(publish, "gh", side_effect=[b"reviewed", b"other/repo"]), \
+                self.assertRaisesRegex(ValueError, "renamed"):
+            publish.publish(self.outputs, "reviewed", self.tag, 1001, False, self.public,
+                            repository="org/store")
+
+    def test_separate_repository_pins_its_own_commit_and_only_moves_its_index(self):
+        self.sign()
+        destination = "new-owner/plugin-market"
+        tip = "a" * 40
+        current = self.legacy_index()
+        writes = []
+
+        def mock_gh(*args):
+            nonlocal current
+            if args[0] == "api":
+                return {f"repos/{publish.SOURCE_REPOSITORY}/git/ref/heads/clim-gpui": b"reviewed",
+                        f"repos/{destination}": destination.encode(),
+                        f"repos/{destination}/commits/HEAD": tip.encode()}[args[1]]
+            self.assertEqual(args[args.index("--repo") + 1], destination)
+            if args[:2] == ("release", "download"):
+                if args[2] == publish.STABLE:
+                    return current
+                self.assertEqual(args[2], self.tag)
+                return (self.outputs / args[args.index("--pattern") + 1]).read_bytes()
+            writes.append(args[:3])
+            if args[:2] == ("release", "create"):
+                self.assertEqual(args[args.index("--target") + 1], tip)
+                self.assertIn(f"{publish.SOURCE_REPOSITORY}@reviewed", args[args.index("--notes") + 1])
+            else:
+                self.assertIn("--clobber", args)
+                current = Path(args[args.index("--clobber") - 1]).read_bytes()
+            return b""
+
+        with patch.object(publish, "gh", mock_gh):
+            publish.publish(self.outputs, "reviewed", self.tag, 1001, False, self.public,
+                            repository=destination)
+        self.assertEqual(writes, [("release", "create", self.tag), ("release", "upload", publish.STABLE)])
+        self.assertEqual(current, (self.outputs / "index.json").read_bytes())
 
 
 if __name__ == "__main__":

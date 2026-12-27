@@ -1,5 +1,12 @@
 fn main() -> std::io::Result<()> {
+    use sha2::{Digest, Sha256};
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=packaging/marketplace.json");
+    let bytes = std::fs::read("packaging/marketplace.json")?;
+    println!(
+        "cargo:rustc-env=MARKET_DEFAULT_SHA256={:x}",
+        Sha256::digest(bytes)
+    );
     #[cfg(windows)]
     if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
         let mut resource = winresource::WindowsResource::new();

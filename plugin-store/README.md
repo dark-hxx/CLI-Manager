@@ -2,7 +2,15 @@
 
 > **兼容性**：1.5.8 起使用独立目录 plugin-store-v2（索引封套仍是 schema 1）。旧版 plugin-store-v1 不更新、不覆盖。新版首次发布对照旧版签名快照，序号必须递增且保留所有撤销记录；后续对照新版目录。现有工作流的 bootstrap 输入仅用于首次部署目标目录；本机签名流程中 Actions 的 publish、bootstrap 均保持关闭。
 
-本目录和 [SDK](../plugin-sdk/README.md) 同属 `GAMPA228/FarDock`。不需要后台服务。市场的下载地址是这个仓库的独立 GitHub Releases；未部署之前，在线入口不能代替本地目录。上游仓库不执行本工作流。
+个人仓库 `GAMPA228/FarDock` 的 `clim-gpui` 分支负责源码审核和工作流。插件市场通过单独指定的 GitHub 仓库发布 Releases，不需要后台服务，也不在上游或目标仓库运行工作流。修改桌面端市场来源不会更改发布目标。
+
+## 发布目标与迁移
+
+2026-12-27 已将签名快照 [plugins-52073293048-1](https://github.com/dark-hxx/CLI-Manager-plugins/releases/tag/plugins-52073293048-1) 与 [v2 索引](https://github.com/dark-hxx/CLI-Manager-plugins/releases/tag/plugin-store-v2) 原样迁入独立仓库。后续正式发布指定 `repository="dark-hxx/CLI-Manager-plugins"`、`bootstrap=False`，以目标仓库最新已验签序号为准，不从 1 重新编号。
+
+- 本机发布须显式指定 `publish.publish(directory, sha, tag, serial, bootstrap, public, repository="owner/name")`，只接受规范的 GitHub 仓库全名，不自动回退到源码仓库。切换到 `dark-hxx/CLI-Manager-plugins` 前，先验证下述迁移条件。发布器检查源码仓库的分支最新提交；不同仓库发布时还要检查目标仓库全名，并将新标签指向该仓库默认分支的当前提交，在发布说明中记录源码仓库和审核提交。
+- 迁移现有市场不是 bootstrap。先确认目标有初始提交且不存在冲突标签。核验原 `plugin-store-v2/index.json` 的签名、序号和撤销记录；按条目核验每个包的签名、大小和 SHA-256，以相同标签及文件名原样复制对应的快照。逐项下载比对后，最后创建目标的 `plugin-store-v2`，附上原始索引字节并回读核验。所有 Release 设为预发布且不占 Latest。不要改旧仓库、降低序号、重新签名或迁移签名私钥。待新源完整验证后再切换客户端默认源。
+- 已迁移到 v2 的新仓库使用 `bootstrap=False` 继续发布。缺少旧索引时停止，不通过空目录或 bootstrap 绕过防降级检查。
 
 ## 当前发布方式（2026-12-26 确认）
 
@@ -34,14 +42,15 @@ cargo test --locked verify_publisher_output_with_desktop_loader -- --ignored
 
 - 公开仓库的默认分支需已有[工作流定义](../.github/workflows/plugin-store.yml)，否则 GitHub 不提供 Run workflow 按钮。实际发布必须在已保护的 `clim-gpui` 分支进行。对分支启用必需 PR 和审核；SDK、发布脚本、工作流、撤销清单的改动由受信维护者专门复核。仅使用 GitHub 托管的隔离执行器，不复用来自 PR 的构建缓存。
 - 创建 GitHub Environment **plugin-release**，只允许此分支部署，指定必需审核者并禁止自行审批。**配置审核保护后**，把离线保管的 Ed25519 私钥（32 字节 seed，标准 Base64）放进该环境的 Secret `PLUGIN_STORE_PRIVATE_KEY`；不要放在仓库级 Secret。把对应的公钥（原始 32 字节，标准 Base64）设为仓库变量 `CLI_MANAGER_PLUGIN_PUBLIC_KEY`。宿主必须用相同公钥编译，不能运行时替换。签名密钥不进入构建和发布 job。
-- 专用的固定索引 Release 需要允许更换单个资产；若仓库设置强制所有已发布 Release 不可变，此模式不适用。不要为发布插件擅自更改仓库保护规则。检查 Actions 能授予最终发布 job 的 `contents: write`。
+- 在个人仓库设置变量 `PLUGIN_STORE_REPOSITORY` 为目标仓库全名（`owner/name`），并给独立的发布环境 **plugin-publish** 配置分支与审批保护。同仓库写入使用工作流令牌；跨仓库必须在该发布环境提供仅授权指定目标写入 Releases 的 `PLUGIN_STORE_RELEASE_TOKEN`，确保可读公开源码分支。不要在签名或构建步骤暴露发布凭据。
+- 专用的固定索引 Release 需要允许更换单个资产；若仓库设置强制所有已发布 Release 不可变，此模式不适用。不要为发布插件擅自更改仓库保护规则。
 
 ## 运行与撤销
 
-在个人仓库 Actions → **Plugin store** → Run workflow，选择 `clim-gpui`。默认只构建、校验并用临时密钥演练。确认需要实际发布时勾选 `publish`，仅首次建立固定索引时勾选 `bootstrap`。部署审批时核对分支、提交和待签包哈希。PR 不会触发正式签名发布。
+在个人仓库 Actions → **Plugin store** → Run workflow，选择 `clim-gpui`。默认只构建、校验并用临时密钥演练。确认需要实际发布时勾选 `publish`，在 `confirm_repository` 再次填写与仓库变量完全一致的目标全名，只有从同仓库 v1 首次建立 v2 时勾选 `bootstrap`。部署审批时核对目标、分支、提交和待签包哈希。PR 不会触发正式签名发布。
 
 - 构建阶段没有签名密钥和写权限。审批后的签名阶段在新执行器比对审批前后的完整包摘要清单并重新验证未签名输入，不执行原生插件。签名只覆盖原始 manifest.json 字节，清单内列出每个文件摘要。
-- 发布阶段验证签名及分支最新提交，先创建独立预发布 `plugins-<run_id>-<attempt>`，保留包及索引快照。逐文件下载比对后，再将固定预发布 `plugin-store-v2` 的 `index.json` 指向新快照并回读。两种 Release 都不设为 Latest。固定地址：`https://github.com/GAMPA228/FarDock/releases/download/plugin-store-v2/index.json`。
+- 发布阶段验证签名及分支最新提交，先创建独立预发布 `plugins-<run_id>-<attempt>`，保留包及索引快照。逐文件下载比对后，再将固定预发布 `plugin-store-v2` 的 `index.json` 指向新快照并回读。两种 Release 都不设为 Latest。固定地址：`https://github.com/<owner>/<name>/releases/download/plugin-store-v2/index.json`。
 - 目录封套用标准 Base64 编码 payload 和它的 Ed25519 signature。schema=1，serial=`run_number × 1000 + run_attempt`。最多 256 个目标包，索引最多 4 MiB。保护工作流文件身份和递增序号，旧序号或签名不对会拒绝发布。失败后应从最新分支 **重新运行全部 jobs**，而非仅重跑最后一个 job。
 - 撤销时向 [revoked.json](revoked.json) **追加** `{"id":"fardock.focus","version":"1.0.0"}` 这样的对象，并移除该版本源码或换为修复版，重新走审核发布。不要删除历史撤销记录。普通回滚以更高版本号重发已核验的源码，不回填低序号索引。
 - 快照上传或回读异常不会推进索引。固定索引替换不是原子操作，上传失败时仅在空槽尝试补回旧索引。若状态不明，先比对稳定索引和独立快照签名及序号，必要时在固定 Release 中人工恢复最近核验通过的索引，再以更高序号发布。不要用 bootstrap 强制覆盖现有索引，也不要删除历史快照。密钥泄露时立即停用发布和旧密钥，先制定宿主公钥更换与可信索引迁移方案；本流程不自动轮换密钥。

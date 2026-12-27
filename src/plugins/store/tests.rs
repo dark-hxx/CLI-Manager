@@ -1,3 +1,4 @@
+mod sources;
 use super::*;
 use crate::plugins::{Action, Status};
 use ed25519_dalek::{Signer, SigningKey};
@@ -7,6 +8,17 @@ use std::{
     io::{Cursor, Write},
 };
 use zip::{ZipWriter, write::SimpleFileOptions};
+
+const BASE: &str = "https://github.com/demo/store/releases/download";
+
+fn fixture(store: Store) -> Result<Host> {
+    let mut host = Host::load(store)?;
+    host.source = MarketSource {
+        repository: "demo/store".into(),
+        ..Default::default()
+    };
+    Ok(host)
+}
 
 fn signed(key: &SigningKey, value: Value) -> Vec<u8> {
     let raw = serde_json::to_vec(&value).unwrap();
@@ -55,7 +67,7 @@ fn offline(_: &str, _: usize, _: &dyn Fn() -> bool) -> Result<Vec<u8>> {
 fn github_snapshot_download_offline_repair_and_withdrawal() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let key = SigningKey::from_bytes(&[43; 32]);
-    let open = || Host::load(Store::new(dir.path(), Some(key.verifying_key().to_bytes())));
+    let open = || fixture(Store::new(dir.path(), Some(key.verifying_key().to_bytes())));
     let mut h = open()?;
     let (mut idx, package) = release(&key, true)?;
     let raw = signed(&key, idx.clone());
@@ -132,7 +144,7 @@ fn github_snapshot_download_offline_repair_and_withdrawal() -> Result<()> {
 fn reject_unsigned_packages_forged_duplicate_or_unsafe_catalog_and_cancellation() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let key = SigningKey::from_bytes(&[44; 32]);
-    let mut h = Host::load(Store::new(dir.path(), Some(key.verifying_key().to_bytes())))?;
+    let mut h = fixture(Store::new(dir.path(), Some(key.verifying_key().to_bytes())))?;
     let (mut index, bytes) = release(&key, false)?;
     assert!(
         h.sync_market(
@@ -179,7 +191,7 @@ fn reject_unsigned_packages_forged_duplicate_or_unsafe_catalog_and_cancellation(
 #[test]
 fn missing_key_skips_network_and_only_verified_sync_repairs_damaged_cache() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let mut no_key = Host::load(Store::new(dir.path(), None))?;
+    let mut no_key = fixture(Store::new(dir.path(), None))?;
     assert!(
         no_key
             .sync_market(&|_, _, _| panic!("no network without a key"), &|| true)
@@ -188,7 +200,7 @@ fn missing_key_skips_network_and_only_verified_sync_repairs_damaged_cache() -> R
     let key = SigningKey::from_bytes(&[46; 32]);
     let (idx, _) = release(&key, true)?;
     let bytes = signed(&key, idx);
-    let open = || Host::load(Store::new(dir.path(), Some(key.verifying_key().to_bytes())));
+    let open = || fixture(Store::new(dir.path(), Some(key.verifying_key().to_bytes())));
     let good = |_: &str, _: usize, _: &dyn Fn() -> bool| Ok(bytes.clone());
     let mut h = open()?;
     let cat = h.sync_market(&good, &|| true)?;
@@ -226,7 +238,7 @@ fn verify_publisher_output_with_desktop_loader() -> Result<()> {
         .try_into()
         .map_err(|_| anyhow::anyhow!("public key length"))?;
     let dir = tempfile::tempdir()?;
-    let mut h = Host::load(Store::new(dir.path(), Some(key)))?;
+    let mut h = fixture(Store::new(dir.path(), Some(key)))?;
     let get = |url: &str, _: usize, _: &dyn Fn() -> bool| {
         Ok(fs::read(base.join(url.rsplit('/').next().unwrap()))?)
     };
@@ -247,7 +259,7 @@ fn local_development_and_author_keys_never_authorize_market_downloads() -> Resul
     let root = tempfile::tempdir()?;
     let key = SigningKey::from_bytes(&[51; 32]);
     let author = SigningKey::from_bytes(&[52; 32]);
-    let mut h = Host::load(Store::new(
+    let mut h = fixture(Store::new(
         root.path(),
         Some(key.verifying_key().to_bytes()),
     ))?;
@@ -283,9 +295,10 @@ fn live_market_download_through_desktop_transport() -> Result<()> {
         crate::plugins::trust::parse_key(crate::plugins::STORE_KEY.context("Missing market key")?)?;
     let root = tempfile::tempdir()?;
     let mut host = Host::load(Store::new(root.path(), Some(key)))?;
+    let base = host.source.releases();
     let proxy = crate::connections::MarketProxy::default();
     let get = |url: &str, limit: usize, current: &dyn Fn() -> bool| {
-        crate::online::plugin_get(&proxy, url, limit, current)
+        crate::online::plugin_get(&base, &proxy, url, limit, current)
     };
     let catalog = host.sync_market(&get, &|| true)?;
     assert!(!catalog.offline);

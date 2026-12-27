@@ -308,6 +308,15 @@ impl Workspace {
                 .to_owned(),
                 self.t("进入预览", "Open preview"),
             ),
+            Confirm::LegacyImportChooseDirectory => (
+                self.t("导入旧版 CLI-Manager 数据", "Import legacy CLI-Manager data"),
+                self.t(
+                    "检测到旧版 CLI-Manager 安装。选择继续后，请在现有导入流程中选择数据目录并核对预览。",
+                    "A legacy CLI-Manager installation was detected. Continue to choose its data folder and review the existing import preview.",
+                )
+                .to_owned(),
+                self.t("选择数据目录", "Choose data folder"),
+            ),
             Confirm::DiscardTask(id) if self.tab(*id).is_some_and(Tab::live)=>(
                 self.t("丢弃后台任务？","Discard background task?"),
                 self.t("确定丢弃这个后台任务吗？任务将立即终止。","This will terminate the background process immediately.").into(),
@@ -408,6 +417,7 @@ impl Workspace {
                 action,
                 Confirm::Reopen
                     | Confirm::LegacyImport(_)
+                    | Confirm::LegacyImportChooseDirectory
                     | Confirm::ProviderDefault(..)
                     | Confirm::AgentHooks(_)
             );
@@ -415,7 +425,7 @@ impl Workspace {
         let color = if destructive { p.red } else { p.primary };
         let glyph = match action {
             Confirm::Reopen => TERMINAL,
-            Confirm::LegacyImport(_) => FOLDER,
+            Confirm::LegacyImport(_) | Confirm::LegacyImportChooseDirectory => FOLDER,
             Confirm::Quit | Confirm::StopFolder(..) | Confirm::TerminatePlugin(_) => STOP,
             Confirm::ProviderDefault(..) | Confirm::AgentHooks(_) => GEAR,
             Confirm::NativeHooks(_) if updating_hooks => GEAR,
@@ -436,7 +446,9 @@ impl Workspace {
         };
         let cancel_label = match action {
             Confirm::Reopen => self.t("不恢复", "Don't restore"),
-            Confirm::LegacyImport(_) => self.t("稍后再说", "Not now"),
+            Confirm::LegacyImport(_) | Confirm::LegacyImportChooseDirectory => {
+                self.t("稍后再说", "Not now")
+            }
             _ => self.t("取消", "Cancel"),
         };
         let header_icon = row()
@@ -914,6 +926,7 @@ impl Render for Workspace {
                 el.children(self.hook_toast(p, window.viewport_size(), cx))
             })
             .children(self.resume_dialog(p, cx))
+            .children(self.market_source_dialog(p, cx))
             .children(self.tab_hover_card(cx))
             .children(self.app_memory_card(cx))
             .when_some(self.commands.as_ref(), |el, commands| {

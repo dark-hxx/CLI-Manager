@@ -16,6 +16,8 @@ mod registry;
 mod runtime;
 pub(crate) use runtime::terminal as terminal_stream;
 mod services;
+mod source;
+pub(crate) use source::MarketSource;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -25,9 +27,6 @@ pub(crate) use panel::{CheckPhase, Panel};
 
 const STORE_KEY: Option<&str> = option_env!("CLI_MANAGER_PLUGIN_PUBLIC_KEY");
 
-pub(crate) fn store_configured() -> bool {
-    STORE_KEY.is_some_and(|key| !key.trim().is_empty())
-}
 pub(crate) use registry::Preview;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

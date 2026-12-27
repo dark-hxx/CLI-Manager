@@ -5,15 +5,16 @@ from zipfile import ZipFile
 from zlib import crc32
 
 
-def verify(installer, portable, binary, notices):
+def verify(installer, portable, binary, notices, market):
     data = installer.read_bytes()
     # NSIS excludes the first 512 bytes and its trailing little-endian CRC.
     if len(data) <= 516 or crc32(data[512:-4]) != int.from_bytes(data[-4:], "little"):
         raise ValueError("NSIS checksum mismatch")
     with ZipFile(portable) as archive:
-        if sorted(archive.namelist()) != sorted([binary.name, notices.name]):
+        sources = (binary, notices, market)
+        if sorted(archive.namelist()) != sorted(source.name for source in sources):
             raise ValueError("Unexpected portable archive contents")
-        for source in (binary, notices):
+        for source in sources:
             if archive.read(source.name) != source.read_bytes():
                 raise ValueError(f"Portable payload mismatch: {source.name}")
 

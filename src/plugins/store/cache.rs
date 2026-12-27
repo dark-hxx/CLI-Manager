@@ -81,7 +81,8 @@ impl Host {
         current: &dyn Fn() -> bool,
     ) -> Result<Preview> {
         ensure!(current(), CANCELLED);
-        let folder = self.store.subdir("cache")?;
+        let (key, origin) = self.source.signer(&self.store)?;
+        let folder = self.store.market_folder(&self.source, &key)?;
         let path = folder.join(format!("{}.fdplug", release.sha256));
         ensure!(
             candidate.path == path,
@@ -95,7 +96,12 @@ impl Host {
         let bytes = match cached {
             Some(data) => data,
             None => {
-                let url = format!("{BASE}/{}/{}", release.tag, release.asset);
+                let url = format!(
+                    "{}{}/{}",
+                    self.source.releases(),
+                    release.tag,
+                    release.asset
+                );
                 let data =
                     get(&url, release.size, current).context("插件下载失败 / Download failed")?;
                 ensure!(
@@ -112,10 +118,14 @@ impl Host {
             .tempfile_in(self.store.subdir("staging")?)?;
         tmp.write_all(&bytes)?;
         let tmp = tmp.into_temp_path();
-        let mut preview = self.store.inspect_official(tmp.as_ref())?;
+        let mut preview = if matches!(origin, Origin::Official) {
+            self.store.inspect_official(tmp.as_ref())?
+        } else {
+            self.store
+                .inspect(&crate::plugins::registry::Registry::default(), tmp.as_ref())?
+        };
         ensure!(
-            preview.origin == crate::plugins::trust::Origin::Official
-                && *preview == candidate.manifest,
+            preview.origin == origin && *preview == candidate.manifest,
             "插件签名缺失或清单与目录不符 / Unsigned or mismatched store package"
         );
         ensure!(current(), CANCELLED);

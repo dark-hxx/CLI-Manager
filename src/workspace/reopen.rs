@@ -353,11 +353,24 @@ impl Workspace {
         {
             return;
         }
-        let Some(directory) = crate::legacy_import::default_database() else {
+        if let Some(directory) = crate::legacy_import::default_database() {
+            self.confirm = Some(Confirm::LegacyImport(directory));
+            cx.notify();
             return;
-        };
-        self.confirm = Some(Confirm::LegacyImport(directory));
-        cx.notify();
+        }
+        #[cfg(windows)]
+        {
+            let (Some(_install_dir), custom_data) = crate::platform::legacy_install::discover()
+            else {
+                return;
+            };
+            if let Some(directory) = custom_data {
+                self.confirm = Some(Confirm::LegacyImport(directory));
+            } else {
+                self.confirm = Some(Confirm::LegacyImportChooseDirectory);
+            }
+            cx.notify();
+        }
     }
     pub(super) fn begin_reopen(&mut self, cx: &mut Context<Self>) {
         self.recovery_checked = true;

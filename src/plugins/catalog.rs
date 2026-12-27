@@ -76,7 +76,7 @@ impl Candidate {
             || self.path.display().to_string(),
             |r| {
                 let size = self.size_label();
-                format!("GAMPA228/FarDock · {} · {size}", r.tag)
+                format!("{} · {} · {size}", r.repository, r.tag)
             },
         )
     }
