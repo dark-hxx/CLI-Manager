@@ -6,8 +6,10 @@ import subprocess
 import tempfile
 import uuid
 import winreg
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
+VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
 NSIS = shutil.which("makensis.exe") or next(
     p / "makensis.exe"
     for p in (
@@ -26,7 +28,7 @@ class Sandbox:
         self.start = root / "Start" / "CLI-Manager.lnk"
         self.desktop = root / "Desktop.lnk"
         self.target = root / "测试 目录"
-        self.setup = root / "CLI-Manager_1.5.4_x64-setup.exe"
+        self.setup = root / f"CLI-Manager_{VERSION}_x64-setup.exe"
 
     def build(self, binary):
         source = ROOT / "packaging"
@@ -54,7 +56,7 @@ class Sandbox:
         test = self.root / "test.nsi"
         test.write_text(script, encoding="utf-8")
         subprocess.run([
-            NSIS, "/V2", "/INPUTCHARSET", "UTF8", "/DVERSION=1.5.4",
+            NSIS, "/V2", "/INPUTCHARSET", "UTF8", f"/DVERSION={VERSION}",
             "/DOUTPUT=" + str(self.setup), "/DEXE=" + str(binary),
             "/DNOTICES=" + str(ROOT / "Cargo.toml"), test,
         ], check=True, timeout=60)

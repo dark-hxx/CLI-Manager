@@ -1,5 +1,5 @@
 //! 只向主动开启鼠标跟踪的前台网格发报告。与键盘输入不同，移动不能清选区或跳回底部。
-use super::{Msg, Session, TermMode};
+use super::{Session, TermMode};
 use std::cell::Cell;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,7 +51,7 @@ impl Session {
         }
         pointer.last.set(Some(cell));
         drop(term);
-        self.tx.send(Msg::Input(bytes.into())).is_ok()
+        self.signals.input(bytes)
     }
 }
 

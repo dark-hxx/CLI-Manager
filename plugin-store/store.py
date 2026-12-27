@@ -13,7 +13,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parent
 SDK = ROOT.parent / "plugin-sdk"
 sys.path.insert(0, str(SDK))
-from validation import TARGETS, loads, require, validate_id, validate_manifest, version
+from validation import TARGETS, merge_locales, loads, require, validate_id, validate_manifest, version
 
 MIB = 1024 * 1024
 PACKAGE_BOUND = 32 * MIB
@@ -51,25 +51,49 @@ def revocations(items):
     return seen
 
 
+def catalog():
+    entries = loads((ROOT / "catalog.json").read_bytes())
+    require(isinstance(entries, dict), "invalid plugin catalog")
+    return entries
+
+
+def source_folder(pid, entry):
+    validate_id(pid)
+    require(isinstance(entry, dict) and set(entry) <= {"example", "targets"}, "invalid catalog entry")
+    if "example" not in entry:
+        return ROOT / "plugins" / pid
+    name = entry["example"]
+    require(isinstance(name, str) and name.isascii() and name.replace("-", "").isalnum(),
+            "invalid example directory")
+    folder = ROOT.parent / "examples" / "plugins" / name
+    require(folder.resolve() == folder.absolute(), "linked source directory")
+    return folder
+
+
 def sources():
     banned = revocations(loads((ROOT / "revoked.json").read_bytes()))
     expected = {}
-    for folder in sorted((ROOT / "plugins").iterdir()):
-        if folder.name == ".gitattributes":
-            continue
+    for declared, entry in sorted(catalog().items()):
+        folder = source_folder(declared, entry)
         require(folder.is_dir() and not folder.is_symlink(), "invalid plugin folder")
         path = folder / "plugin.json"
         require(regular(path) <= 256 * 1024, "oversized manifest")
         template = loads(path.read_bytes())
+        merge_locales(folder, template)
         pid, ver = template["id"], template["version"]
         validate_id(pid)
         version(ver)
-        require(folder.name == pid and "+" not in ver, "wrong folder or build metadata")
+        require(declared == pid and "+" not in ver, "wrong plugin id or build metadata")
         require((pid, ver) not in banned, "cannot publish revoked version")
         native = template["type"] == "native"
         require(not ({"files", "target"} & template.keys()) and not (native and "entry" in template),
                 "generated fields must not be set in the template")
-        for target in TARGETS if native else ("universal",):
+        allowed = TARGETS if native else ("universal",)
+        targets = entry.get("targets", list(allowed))
+        require(isinstance(targets, list) and targets and
+                all(isinstance(t, str) and t in allowed for t in targets) and
+                len(set(targets)) == len(targets), "invalid or duplicate targets")
+        for target in targets:
             meta = dict(template, target=target)
             if native:
                 meta["entry"] = "bin/plugin.exe" if target == "windows-x64" else "bin/plugin"
@@ -85,14 +109,14 @@ def build(target, output):
     for name, meta in sources().items():
         if meta["target"] != target:
             continue
-        folder = ROOT / "plugins" / meta["id"]
+        folder = source_folder(meta["id"], catalog()[meta["id"]])
         subprocess.run([sys.executable, "-B", str(SDK / "plugin.py"), "pack", str(folder),
                         "--output", str(output), "--target", target], check=True)
         inspect(output / name, meta)
 
 
 def static_files(pid):
-    root = ROOT / "plugins" / pid / "payload"
+    root = source_folder(pid, catalog()[pid]) / "payload"
     require(not root.is_symlink(), "linked payload")
     files = {}
     for path in root.rglob("*"):

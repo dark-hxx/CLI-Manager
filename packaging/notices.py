@@ -27,6 +27,13 @@ def notices(package, standard):
     if "Apache-2.0" in license_id.replace("/", " OR ").split(" OR "):
         return [standard["APACHE"]]
     if license_id == "MIT":
+        if (package["name"], package["version"]) == ("qrcodegen", "1.8.0"):
+            # The published crate carries its complete MIT notice only in the Rust header.
+            source = (package_dir(package) / "src/lib.rs").read_text(encoding="utf-8")
+            header, end, _ = source.partition("*/")
+            if (header.startswith("/*") and end and "Copyright (c) Project Nayuki." in header
+                    and "Permission is hereby granted" in header and "without warranty" in header):
+                return ["\n".join(line.removeprefix(" * ").rstrip() for line in header.splitlines()[1:]).strip()]
         if package["repository"] == "https://github.com/madsmtm/objc2":
             # Repository-level LICENSE.txt at 5237cbf0 and LICENSE.md at d7d2fa23.
             return ["Copyright (c) Steven Sheldon\nContributors: Mads Marquart and the objc2 contributors\n\n"

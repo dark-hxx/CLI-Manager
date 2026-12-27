@@ -20,9 +20,17 @@ const MAX_ENTRIES: usize = 4096;
 const MAX_PACKAGES: usize = 64;
 const SCAN_BUDGET: Duration = Duration::from_secs(15);
 
+fn newer(candidate: &str, installed: &str) -> bool {
+    match (Version::parse(candidate), Version::parse(installed)) {
+        (Ok(candidate), Ok(installed)) => candidate.cmp_precedence(&installed).is_gt(),
+        _ => false,
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Candidate {
     pub manifest: Manifest,
+    pub(super) origin: super::trust::Origin,
     pub path: PathBuf,
     pub(super) release: Option<super::store::Release>,
 }
@@ -34,21 +42,40 @@ pub(crate) struct Catalog {
     /// One row per unambiguous release, ordered by plugin ID and descending SemVer.
     pub entries: Vec<Candidate>,
     pub warnings: Vec<String>,
+    pub offline: bool,
+    /// Releases removed by platform/host checks, never installation candidates.
+    pub(super) incompatible: Vec<(String, String)>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum UpdateStatus {
+    Current,
+    Missing,
+    DifferentSource,
+    Incompatible,
+    Incomplete,
 }
 
 impl Candidate {
+    pub(crate) fn same_source(&self, item: &super::Item) -> bool {
+        item.origin.matches(self.origin)
+    }
+
     pub(crate) fn online(&self) -> bool {
         self.release.is_some()
+    }
+    pub(crate) fn size_label(&self) -> String {
+        match self.release.as_ref().map_or(0, |r| r.size) {
+            n @ 0..1024 => format!("{n} B"),
+            n @ 1024..1048576 => format!("{:.1} KiB", n as f64 / 1024.),
+            n => format!("{:.2} MiB", n as f64 / 1048576.),
+        }
     }
     pub(crate) fn source(&self) -> String {
         self.release.as_ref().map_or_else(
             || self.path.display().to_string(),
             |r| {
-                let size = match r.size {
-                    0..1024 => format!("{} B", r.size),
-                    1024..1048576 => format!("{:.1} KiB", r.size as f64 / 1024.),
-                    _ => format!("{:.2} MiB", r.size as f64 / 1048576.),
-                };
+                let size = self.size_label();
                 format!("GAMPA228/FarDock · {} · {size}", r.tag)
             },
         )
@@ -56,6 +83,49 @@ impl Candidate {
 }
 
 impl Catalog {
+    // No eligible upgrade does not by itself mean that this version is current.
+    pub(crate) fn no_update_reason(&self, item: &super::Item) -> UpdateStatus {
+        let m = &item.manifest;
+        if self.offline {
+            return UpdateStatus::Incomplete;
+        }
+        let mut matching = self.versions(&m.id).filter(|c| c.same_source(item));
+        if let Some(first) = matching.next() {
+            if first.manifest.kind != m.kind
+                || first.manifest.compatible().is_err()
+                || self
+                    .incompatible
+                    .iter()
+                    .any(|(id, v)| id == &m.id && newer(v, &m.version))
+            {
+                return UpdateStatus::Incompatible;
+            }
+            if self.warnings.is_empty() {
+                return UpdateStatus::Current;
+            }
+            return UpdateStatus::Incomplete;
+        }
+        if self.versions(&m.id).next().is_some() {
+            UpdateStatus::DifferentSource
+        } else if self.incompatible.iter().any(|(id, _)| id == &m.id) {
+            UpdateStatus::Incompatible
+        } else if !self.warnings.is_empty() {
+            UpdateStatus::Incomplete
+        } else {
+            UpdateStatus::Missing
+        }
+    }
+
+    pub(crate) fn update_for(&self, item: &super::Item) -> Option<&Candidate> {
+        self.entries.iter().find(move |candidate| {
+            candidate.manifest.id == item.manifest.id
+                && candidate.same_source(item)
+                && candidate.manifest.kind == item.manifest.kind
+                && candidate.manifest.compatible().is_ok()
+                && newer(&candidate.manifest.version, &item.manifest.version)
+        })
+    }
+
     pub(crate) fn latest(&self) -> impl Iterator<Item = &Candidate> {
         self.entries
             .chunk_by(|a, b| a.manifest.id == b.manifest.id)
@@ -64,16 +134,6 @@ impl Catalog {
 
     pub(crate) fn versions<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a Candidate> {
         self.entries.iter().filter(move |c| c.manifest.id == id)
-    }
-
-    pub(crate) fn update(&self, installed: &Manifest) -> Option<&Candidate> {
-        let latest = self.latest().find(|c| c.manifest.id == installed.id)?;
-        (latest.manifest.kind == installed.kind
-            && Version::parse(&latest.manifest.version)
-                .ok()?
-                .cmp_precedence(&Version::parse(&installed.version).ok()?)
-                .is_gt())
-        .then_some(latest)
     }
 
     pub(super) fn group_releases(&mut self, mut releases: Vec<(Version, Candidate)>) {
@@ -98,7 +158,7 @@ impl Catalog {
                 let candidate = &versions[0].1;
                 if versions
                     .iter()
-                    .any(|(_, c)| c.manifest != candidate.manifest)
+                    .any(|(_, c)| c.manifest != candidate.manifest || c.origin != candidate.origin)
                 {
                     self.warnings.push(format!(
                         "{} v{}: 版本内容冲突，已忽略 / Conflicting releases",
@@ -160,6 +220,7 @@ impl Store {
                         version,
                         Candidate {
                             manifest: (*preview).clone(),
+                            origin: preview.origin,
                             path,
                             release: None,
                         },
@@ -180,7 +241,7 @@ impl Host {
     pub(super) fn inspect_candidate(&self, candidate: &Candidate) -> Result<Preview> {
         let preview = self.inspect(&candidate.path)?;
         ensure!(
-            *preview == candidate.manifest,
+            *preview == candidate.manifest && preview.origin == candidate.origin,
             "目录中的插件已变化，请刷新 / Catalog package changed; refresh first"
         );
         Ok(preview)

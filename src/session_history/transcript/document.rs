@@ -153,6 +153,7 @@ impl Document {
             }
             projected = Some(blocks);
         } else {
+            let mut pair = decode::EventPair::default();
             let limited = decode::read_lines(&mut file, current, |offset, line| {
                 if line.iter().all(u8::is_ascii_whitespace) {
                     return true;
@@ -171,6 +172,10 @@ impl Document {
                     .map(|t| t.to_zoned(zone.clone()).strftime("%H:%M:%S").to_string())
                     .unwrap_or_default();
                 for (part, block) in parts.into_iter().enumerate() {
+                    if block.fallback && pair.duplicate(&row, block.kind == Kind::User, &block.body)
+                    {
+                        continue;
+                    }
                     if events.len() >= MAX_EVENTS {
                         partial = true;
                         return false;

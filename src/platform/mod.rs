@@ -7,6 +7,9 @@ pub(crate) mod conpty;
 pub(crate) mod curl;
 #[cfg(target_os = "macos")]
 pub(crate) use curl as online;
+#[cfg(windows)]
+#[path = "windows/github_release.rs"]
+pub(crate) mod github_release;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(windows)]

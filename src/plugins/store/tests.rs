@@ -61,7 +61,7 @@ fn github_snapshot_download_offline_repair_and_withdrawal() -> Result<()> {
     let raw = signed(&key, idx.clone());
     let catalog = h.sync_market(
         &|url, limit, _| {
-            assert_eq!(url, format!("{BASE}/plugin-store-v1/index.json"));
+            assert_eq!(url, format!("{BASE}/plugin-store-v2/index.json"));
             assert_eq!(limit, INDEX_LIMIT);
             Ok(raw.clone())
         },
@@ -92,6 +92,7 @@ fn github_snapshot_download_offline_repair_and_withdrawal() -> Result<()> {
     assert_eq!(restored.serial, Some(1));
     assert_eq!(restored.entries[0].manifest, c.manifest);
     let cached = h.sync_market(&offline, &|| true)?;
+    assert!(!catalog.offline && cached.offline);
     assert_eq!(cached.warnings.len(), 1);
     let preview = h.download(&cached.entries[0], &offline, &|| true)?;
     assert_eq!(preview.source, c.source());
@@ -192,7 +193,14 @@ fn missing_key_skips_network_and_only_verified_sync_repairs_damaged_cache() -> R
     let mut h = open()?;
     let cat = h.sync_market(&good, &|| true)?;
     let manifest = &cat.entries[0].manifest;
-    let index = cat.directory.join("index.json");
+    let index = cat.directory.join("index-v2.json");
+    let legacy = cat.directory.join("index.json");
+    fs::rename(&index, &legacy)?;
+    let mut upgraded = open()?;
+    assert_eq!(upgraded.policy.serial, h.policy.serial);
+    upgraded.sync_market(&good, &|| true)?;
+    assert_eq!(fs::read(&legacy)?, bytes);
+    assert_eq!(fs::read(&index)?, bytes);
     fs::write(&index, b"damaged")?;
     let mut h = open()?;
     assert!(h.policy.allow(manifest).is_err());
@@ -230,5 +238,60 @@ fn verify_publisher_output_with_desktop_loader() -> Result<()> {
         h.apply(Action::Enable(c.manifest.id.clone()), None, true)?;
         h.apply(Action::Uninstall(c.manifest.id.clone()), None, true)?;
     }
+    Ok(())
+}
+
+#[test]
+fn local_development_and_author_keys_never_authorize_market_downloads() -> Result<()> {
+    use crate::plugins::trust::Change;
+    let root = tempfile::tempdir()?;
+    let key = SigningKey::from_bytes(&[51; 32]);
+    let author = SigningKey::from_bytes(&[52; 32]);
+    let mut h = Host::load(Store::new(
+        root.path(),
+        Some(key.verifying_key().to_bytes()),
+    ))?;
+    h.apply(Action::Trust(Change::Developer(true)), None, true)?;
+    h.apply(
+        Action::Trust(Change::Add(author.verifying_key().to_bytes())),
+        None,
+        true,
+    )?;
+    let (index, package) = release(&author, true)?;
+    let file = root.path().join("local.fdplug");
+    fs::write(&file, &package)?;
+    assert!(h.inspect(&file).is_ok());
+    assert!(
+        h.sync_market(&|_, _, _| Ok(signed(&author, index.clone())), &|| true)
+            .is_err()
+    );
+    let catalog = h.sync_market(&|_, _, _| Ok(signed(&key, index.clone())), &|| true)?;
+    assert!(
+        h.download(&catalog.entries[0], &|_, _, _| Ok(package.clone()), &|| {
+            true
+        })
+        .is_err()
+    );
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "Downloads and verifies the public catalog and one package using the desktop network stack"]
+fn live_market_download_through_desktop_transport() -> Result<()> {
+    let key =
+        crate::plugins::trust::parse_key(crate::plugins::STORE_KEY.context("Missing market key")?)?;
+    let root = tempfile::tempdir()?;
+    let mut host = Host::load(Store::new(root.path(), Some(key)))?;
+    let proxy = crate::connections::MarketProxy::default();
+    let get = |url: &str, limit: usize, current: &dyn Fn() -> bool| {
+        crate::online::plugin_get(&proxy, url, limit, current)
+    };
+    let catalog = host.sync_market(&get, &|| true)?;
+    assert!(!catalog.offline);
+    let candidate = catalog.latest().next().context("No compatible release")?;
+    let preview = host.download(candidate, &get, &|| true)?;
+    assert_eq!(*preview, candidate.manifest);
+    println!("Verified {} {}", preview.id, preview.version);
     Ok(())
 }

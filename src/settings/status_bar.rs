@@ -139,7 +139,7 @@ impl Workspace {
                     .plugins
                     .items
                     .iter()
-                    .any(|item| item.active() && item.manifest.contributes.status_bar.is_some()))
+                    .any(|item| item.has_shortcuts("statusBar")))
         {
             HEIGHT
         } else {
@@ -552,8 +552,16 @@ impl Workspace {
     ) -> gpui::Stateful<Div> {
         let enabled =
             self.workspace_writable() && !self.plugins.busy && self.plugins.preview.is_none();
+        let owner = shortcut.plugin.clone();
         row()
             .id(format!("plugin-status-{}", shortcut.plugin))
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(move |ui, e: &gpui::MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    ui.open_plugin_menu(&owner, e.position, cx);
+                }),
+            )
             .flex_none()
             .h(px(20.))
             .max_w(px(limit))
@@ -564,7 +572,7 @@ impl Workspace {
                 "{} · {}\n{}",
                 shortcut.name, shortcut.plugin, shortcut.title
             )))
-            .child(p.status(symbols::PUZZLE, 13., colors.accent))
+            .child(p.home(shortcut.glyph, 13., colors.accent))
             .child(
                 text(&shortcut.title, 11.5, colors.value)
                     .min_w_0()
@@ -588,7 +596,7 @@ impl Workspace {
         let colors = BarColors::new(background, palette.foreground);
         let order = &self.prefs.appearance;
         let compact = width < 755.;
-        let shortcuts = self.plugins.commands_at("statusBar");
+        let shortcuts = self.plugins.commands_at("statusBar", self.lang());
         let has_plugins = !shortcuts.is_empty();
         let mut left = row()
             .flex_1()

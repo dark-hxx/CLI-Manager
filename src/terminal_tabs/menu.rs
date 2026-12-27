@@ -40,6 +40,7 @@ enum Origin {
 enum Action {
     Select(u64),
     Close,
+    TerminatePlugin,
     Park,
     Rename,
     Others,
@@ -224,7 +225,7 @@ impl Workspace {
                                 "#{}  {}  ·  {}",
                                 id,
                                 self.tab_title(tab),
-                                self.prefs.tool_label(tab.tool)
+                                self.tab_tool_label(tab)
                             )
                         });
                     Some(Entry::new(
@@ -261,7 +262,7 @@ impl Workspace {
                     format!(
                         "{}  ·  {} #{}",
                         self.tab_title(peer),
-                        self.prefs.tool_label(peer.tool),
+                        self.tab_tool_label(peer),
                         peer.id
                     ),
                     GRID,
@@ -298,14 +299,22 @@ impl Workspace {
             };
             let mut entries = vec![
                 Entry::new(Copy, t("复制", "Copy"), "").enabled(session.has_selection()),
-                Entry::new(Paste, t("粘贴", "Paste"), "").enabled(tab.live()),
+                Entry::new(Paste, t("粘贴", "Paste"), "").enabled(session.writable()),
                 Entry::new(SelectAll, t("全选", "Select All"), ""),
                 Entry::new(CopyAll, t("复制全部输出", "Copy All Output"), ""),
-                Entry::new(Clear, t("清屏", "Clear Screen"), "").enabled(tab.live()),
+                Entry::new(Clear, t("清屏", "Clear Screen"), "").enabled(session.writable()),
                 Entry::new(New, t("新建终端", "New Terminal"), "")
                     .group()
                     .enabled(available),
-                Entry::new(Close, t("关闭终端", "Close Terminal"), ""),
+                Entry::new(
+                    Close,
+                    if tab.is_plugin() {
+                        t("断开并关闭标签", "Disconnect and close tab")
+                    } else {
+                        t("关闭终端", "Close Terminal")
+                    },
+                    "",
+                ),
             ];
             if visible.len() > 1 {
                 entries.push(Entry::new(
@@ -342,6 +351,8 @@ impl Workspace {
                 Close,
                 if composite {
                     t("关闭工作区内全部终端", "Close entire workspan")
+                } else if tab.is_plugin() {
+                    t("断开并关闭标签", "Disconnect and close tab")
                 } else {
                     t("关闭当前标签", "Close tab")
                 },
@@ -362,8 +373,20 @@ impl Workspace {
             Entry::new(New, t("新建终端", "New terminal"), ADD)
                 .group()
                 .enabled(available),
-            Entry::new(Duplicate, t("复制会话", "Duplicate session"), COPY).enabled(available),
+            Entry::new(Duplicate, t("复制会话", "Duplicate session"), COPY)
+                .enabled(available && !tab.is_plugin()),
         ];
+        if !composite && tab.is_plugin() && tab.live() {
+            entries.insert(
+                1,
+                Entry::new(
+                    TerminatePlugin,
+                    t("结束插件会话…", "Terminate plugin session…"),
+                    STOP,
+                )
+                .enabled(tab.session().is_some_and(|s| s.writable())),
+            );
+        }
         if self.has_terminal_background() {
             let label = if self.background_visible(tab.id) {
                 t("隐藏背景", "Hide background")
@@ -432,19 +455,20 @@ impl Workspace {
         );
         entries.push(
             Entry::new(Paste, t("粘贴", "Paste"), PASTE)
-                .enabled(tab.live() && tab.session().is_some()),
+                .enabled(tab.session().is_some_and(|s| s.writable())),
         );
         if let Some(label) = self.agent_action_label(tab.id) {
             entries.push(Entry::new(Agents, label, BRANCH));
         }
         for (i, shortcut) in self
             .plugins
-            .commands_at("terminal.context")
+            .commands_at("terminal.context", self.lang())
             .into_iter()
             .enumerate()
         {
             let label = shortcut.title.clone();
-            let entry = Entry::new(Plugin(shortcut), label, "Puzzle").enabled(
+            let glyph = shortcut.glyph;
+            let entry = Entry::new(Plugin(shortcut), label, glyph).enabled(
                 self.workspace_writable() && !self.plugins.busy && self.plugins.preview.is_none(),
             );
             entries.push(if i == 0 { entry.group() } else { entry });
@@ -512,6 +536,11 @@ impl Workspace {
                     _ => None,
                 };
                 let ink = if danger { p.red } else { p.sub };
+                let glyph = if plugin.is_some() {
+                    p.home(entry.glyph, 14., ink)
+                } else {
+                    icon(entry.glyph, 14., ink)
+                };
                 col()
                     .flex_none()
                     .when(entry.separator, |el| {
@@ -547,9 +576,7 @@ impl Workspace {
                                     }))
                             })
                             .when(!entry.glyph.is_empty(), |el| {
-                                el.child(
-                                    icon(entry.glyph, 14., ink).when(!danger, |g| g.opacity(0.75)),
-                                )
+                                el.child(glyph.when(!danger, |g| g.opacity(0.75)))
                             })
                             .child(
                                 div()
@@ -697,6 +724,7 @@ impl Workspace {
                 self.menu = Some(menu);
             }
             Close => self.close_strip_item(id, top, cx),
+            TerminatePlugin => self.ask(crate::workspace::Confirm::TerminatePlugin(id), cx),
             Park => self.park_tab(id, cx),
             Rename => {
                 if let Some(w) = self

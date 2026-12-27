@@ -42,6 +42,29 @@ use serde_json::json;
 use std::io::Write;
 use zip::{ZipWriter, write::SimpleFileOptions};
 
+fn unpack(path: &Path, dir: &Path, official: Option<&Key>) -> Result<Manifest> {
+    super::unpack(
+        path,
+        dir,
+        Trust {
+            official,
+            local: None,
+        },
+    )
+    .map(|v| v.0)
+}
+
+fn verify(dir: &Path, official: Option<&Key>) -> Result<Manifest> {
+    super::verify(
+        dir,
+        Trust {
+            official,
+            local: None,
+        },
+    )
+    .map(|v| v.0)
+}
+
 fn manifest(kind: Kind, entry: &str, bytes: &[u8]) -> Manifest {
     Manifest {
         id: "sample.metrics".into(),
@@ -60,6 +83,8 @@ fn manifest(kind: Kind, entry: &str, bytes: &[u8]) -> Manifest {
         meta: Default::default(),
         contributes: Default::default(),
         permissions: vec![],
+        requires: vec![],
+        optional: vec![],
         files: BTreeMap::from([(entry.to_string(), format!("{:x}", Sha256::digest(bytes)))]),
     }
 }
@@ -308,5 +333,191 @@ fn native_needs_trusted_raw_manifest_and_intact_platform_executable() -> Result<
         &[(MANIFEST, &bad), (entry, fake), (SIGNATURE, &proof)],
     )?;
     attempt(Some(&public))?;
+    Ok(())
+}
+
+#[test]
+fn developer_mode_accepts_only_missing_signatures_and_pins_installed_origins() -> Result<()> {
+    use crate::plugins::{Action, Status, host::Host, registry::Store, trust::Change};
+    #[cfg(windows)]
+    let (entry, bytes) = (
+        "bin/test.exe",
+        fs::read(
+            Path::new(&std::env::var_os("SystemRoot").context("SystemRoot")?)
+                .join("System32/where.exe"),
+        )?,
+    );
+    #[cfg(target_os = "macos")]
+    let (entry, bytes) = ("bin/test", fs::read("/usr/bin/true")?);
+    let mut m = manifest(Kind::Native, entry, &bytes);
+    let id = m.id.clone();
+    let raw = serde_json::to_vec(&m)?;
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("example.fdplug");
+    let open = || Host::load(Store::new(root.path(), None));
+    let mut h = open()?;
+    let dev = |on| Action::Trust(Change::Developer(on));
+    archive(&path, &[(MANIFEST, &raw), (entry, &bytes)])?;
+    assert!(h.inspect(&path).is_err());
+    assert!(h.apply(dev(true), None, false).is_err());
+    assert!(h.scan(root.path())?.entries.is_empty());
+    h.apply(dev(true), None, true)?;
+    let mut h = open()?;
+    let catalog = h.scan(root.path())?;
+    let staged = h.inspect_candidate(&catalog.entries[0])?;
+    assert_eq!(staged.origin, Origin::Developer);
+    h.apply(dev(false), None, true)?;
+    assert!(h.apply(Action::Install, Some(staged), true).is_err());
+    h.apply(dev(true), None, true)?;
+    let staged = h.inspect(&path)?;
+    h.apply(Action::Install, Some(staged), true)?;
+    h.apply(Action::Enable(id.clone()), None, true)?;
+    m.version = "1.1.0".into();
+    let update = serde_json::to_vec(&m)?;
+    archive(&path, &[(MANIFEST, &update), (entry, &bytes)])?;
+    let staged = h.inspect(&path)?;
+    h.apply(Action::Install, Some(staged), true)?;
+    h.apply(Action::Enable(id.clone()), None, true)?;
+    h.apply(dev(false), None, true)?;
+    let mut h = open()?;
+    assert!(matches!(h.items()[0].status, Status::Blocked(_)));
+    assert!(h.apply(Action::Enable(id.clone()), None, true).is_err());
+    assert!(h.apply(Action::Rollback(id.clone()), None, true).is_err());
+    h.apply(dev(true), None, true)?;
+    assert_eq!(h.items()[0].status, Status::Disabled);
+    h.apply(Action::Rollback(id.clone()), None, true)?;
+    h.apply(Action::Uninstall(id.clone()), None, true)?;
+    let key = SigningKey::from_bytes(&[43; 32]);
+    let public = key.verifying_key().to_bytes();
+    let proof =
+        serde_json::to_vec(&json!({"signature":STANDARD.encode(key.sign(&raw).to_bytes())}))?;
+    archive(
+        &path,
+        &[(MANIFEST, &raw), (entry, &bytes), (SIGNATURE, &proof)],
+    )?;
+    assert!(h.inspect(&path).is_err());
+    h.apply(Action::Trust(Change::Add(public)), None, true)?;
+    let staged = h.inspect(&path)?;
+    assert_eq!(staged.origin, Origin::User(public));
+    h.apply(Action::Install, Some(staged), true)?;
+    archive(
+        &path,
+        &[(MANIFEST, &update), (entry, &bytes), (SIGNATURE, &proof)],
+    )?;
+    assert!(h.inspect(&path).is_err());
+    archive(&path, &[(MANIFEST, &update), (entry, &bytes)])?;
+    assert!(h.inspect(&path).is_err());
+    let file = root
+        .path()
+        .join("plugins/installed")
+        .join(&id)
+        .join("1.0.0/signature.json");
+    fs::remove_file(&file)?;
+    assert!(h.apply(Action::Enable(id.clone()), None, true).is_err());
+    fs::write(file, &proof)?;
+    h.apply(Action::Enable(id.clone()), None, true)?;
+    h.apply(Action::Trust(Change::Remove(public)), None, true)?;
+    h.apply(Action::Uninstall(id.clone()), None, true)?;
+    assert!(!root.path().join("plugins/installed").join(&id).exists());
+    Ok(())
+}
+
+#[test]
+fn compatibility_checks_features_even_at_the_same_version() -> Result<()> {
+    let mut m = manifest(
+        Kind::Native,
+        if cfg!(windows) { "bin/a.exe" } else { "bin/a" },
+        b"binary",
+    );
+    let version = env!("CARGO_PKG_VERSION").to_owned();
+    m.meta.min_host = version.clone();
+    m.meta.max_host = version;
+    m.requires = vec!["host.context.v1".into(), "agent.activity.v1".into()];
+    m.optional = vec!["future.menu.v2".into()];
+    assert!(validate(&m).is_err());
+    m.permissions = vec!["agent.activity".into()];
+    validate(&m)?;
+    assert!(m.needs_grant(false) && !m.needs_grant(true));
+    let context = m.context(false, None)?;
+    assert_eq!(context["unavailable"], json!(["future.menu.v2"]));
+    assert_eq!(context["granted"], json!([]));
+    assert_eq!(m.context(true, None)?["granted"], json!(["agent.activity"]));
+    m.requires.push(m.optional.pop().unwrap());
+    assert!(
+        validate(&m)
+            .unwrap_err()
+            .to_string()
+            .contains("future.menu.v2")
+    );
+    validate_stored(&m)?;
+    m.requires.pop();
+    m.optional.push("agent.activity.v1".into());
+    assert!(validate(&m).is_err());
+    m.optional.clear();
+    m.meta.min_host.clear();
+    m.meta.max_host = "0.0.1".into();
+    assert!(validate(&m).is_err());
+    Ok(())
+}
+
+#[test]
+fn localization_is_bounded_and_cannot_relabel_permissions() -> Result<()> {
+    let mut m = manifest(Kind::Declarative, "index.json", b"{}");
+    m.contributes = serde_json::from_value(
+        json!({"commands":[{"id":"hello","title":"Hello","action":{"notify":"Hello!"}}]}),
+    )?;
+    m.meta.locales = serde_json::from_value(json!({"zh-CN":{"notify.hello":"您好"}}))?;
+    validate(&m)?;
+    use crate::model::Language::{Chinese, English};
+    assert_eq!(m.localized(Chinese, "notify.hello", "Hello!"), "您好");
+    assert_eq!(m.localized(English, "notify.hello", "Hello!"), "Hello!");
+    assert!(
+        serde_json::from_str::<crate::plugins::presentation::Locales>(
+            r#"{"en-US":{"name":"a","name":"b"}}"#
+        )
+        .is_err()
+    );
+    m.meta.icon = "../bad.svg".into();
+    assert!(validate(&m).is_err());
+    m.meta.icon.clear();
+    for labels in [
+        json!({"setting.host.agentActivity":"safe"}),
+        json!({"notify.hello":"x".repeat(361)}),
+        json!({"command.bogus":"foo"}),
+        json!({"name":"a\nb"}),
+    ] {
+        m.meta.locales = serde_json::from_value(json!({"zh-CN":labels}))?;
+        assert!(validate(&m).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn presentation_is_opt_in_and_uses_host_tokens() -> Result<()> {
+    use crate::plugins::presentation::Presentation;
+    let mut m = manifest(
+        Kind::Native,
+        if cfg!(windows) { "bin/a.exe" } else { "bin/a" },
+        b"binary",
+    );
+    let ui = Presentation {
+        lang: crate::model::Language::English,
+        theme: crate::style::Theme::new(false),
+        font: "Example".into(),
+        size: 15,
+    };
+    assert!(m.context(false, Some(&ui))?.get("presentation").is_none());
+    m.optional.push("ui.presentation.v1".into());
+    assert!(validate(&m).is_err());
+    m.requires.push("host.context.v1".into());
+    validate(&m)?;
+    let ctx = m.context(false, Some(&ui))?;
+    let tokens = &ctx["presentation"];
+    assert_eq!(tokens["locale"], "en-US");
+    assert_eq!(tokens["fontSize"], 15);
+    assert_eq!(
+        tokens["colors"]["accent"],
+        format!("#{:06x}", ui.theme.accent)
+    );
     Ok(())
 }

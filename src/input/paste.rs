@@ -73,6 +73,7 @@ fn contents(item: ClipboardItem, kind: PasteKind) -> Option<Content> {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Issue {
+    Plugin,
     Empty,
     Unavailable,
     Unsupported,
@@ -89,6 +90,10 @@ enum Issue {
 impl Issue {
     fn message(self, lang: Language) -> &'static str {
         match self {
+            Self::Plugin => lang.t(
+                "插件终端仅允许粘贴文字",
+                "Plugin terminals only accept text pastes",
+            ),
             Self::Empty => lang.t("剪贴板中没有可粘贴的图片", "No image on the clipboard"),
             Self::Unavailable => lang.t(
                 "无法读取剪贴板或本地图片",
@@ -233,6 +238,7 @@ impl Workspace {
             || self.find.is_some()
             || self.tree_edit.is_some()
             || self.menu.is_some()
+            || self.plugins.popup.is_some()
             || !self.preedit.is_empty()
         {
             return None;
@@ -261,6 +267,7 @@ impl Workspace {
         if self.restoring
             || self.confirm.is_some()
             || self.menu.is_some()
+            || self.plugins.popup.is_some()
             || !self.preedit.is_empty()
         {
             return;
@@ -285,6 +292,10 @@ impl Workspace {
         };
         if let Content::Text(text) = content {
             self.paste_text(text, cx);
+            return;
+        }
+        if tab.is_plugin() {
+            self.show(Issue::Plugin.message(self.lang()), cx);
             return;
         }
         if tab.session().is_none_or(|s| s.done()) {

@@ -53,7 +53,8 @@ impl Workspace {
             .map(|session| &session.cwd)
             .or_else(|| project.map(|project| &project.path))
             .map(|path| path.display().to_string())
-            .unwrap_or_default();
+            .filter(|path| !path.is_empty())
+            .unwrap_or_else(|| "—".into());
         let native = self.agents.live_source(tab.id);
         let identity = native.map(|s| s.parent.clone());
         let duration = session
@@ -108,7 +109,11 @@ impl Workspace {
                 )
                 .child(field(
                     "TerminalSquare",
-                    "Shell",
+                    if tab.is_plugin() {
+                        self.t("插件", "Plugin")
+                    } else {
+                        "Shell"
+                    },
                     tab.shell_label.clone(),
                     theme.accent,
                 ))

@@ -46,12 +46,12 @@ pub enum Confirm {
     Reopen,
     LegacyImport(PathBuf),
     DiscardTask(u64),
+    TerminatePlugin(u64),
     Remove(u64),
     RemoveProvider(u64),
     RemoveFolder(u64),
     StopFolder(u64, Vec<u64>),
     Clear,
-    Paste(u64, String),
     NativeHooks(Box<crate::settings::native::Review>),
     AgentHooks(Box<crate::subagents::setup::Plan>),
     ProviderDefault(Tool, Option<u64>),
@@ -82,6 +82,10 @@ pub struct Tab {
     pub(crate) preview: crate::terminal_view::Preview,
 }
 impl Tab {
+    pub(crate) fn is_plugin(&self) -> bool {
+        self.session().is_some_and(Session::is_plugin)
+    }
+
     pub fn live(&self) -> bool {
         match &self.process {
             Process::Starting => true,
@@ -288,7 +292,8 @@ impl Workspace {
         cx.observe_window_activation(window, |ui, window, cx| {
             if !window.is_window_active() {
                 ui.release_enter();
-                if ui.selecting.take().is_some() {
+                let dismissed = ui.plugins.window_deactivated();
+                if ui.selecting.take().is_some() || dismissed {
                     cx.notify();
                 }
             }
@@ -616,6 +621,8 @@ impl Workspace {
         self.preedit.clear();
         self.find = None;
         self.menu = None;
+        self.plugins.surface_epoch += 1;
+        self.plugins.popup = None;
         self.tree_edit = None;
         self.rename_group = None;
         self.tree_drop = None;
@@ -973,10 +980,51 @@ impl Workspace {
         id
     }
 
+    pub(crate) fn open_plugin_terminal(
+        &mut self,
+        plugin: &str,
+        stream: crate::plugins::terminal_stream::Stream,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(project) = self.project().filter(|p| p.ssh.is_none()).map(|p| p.id) else {
+            return;
+        };
+        if self.tabs.len() >= 32 || self.restoring {
+            return;
+        }
+        if self.page == Page::Settings {
+            self.leave_settings_for(None, cx);
+            if self.page != Page::Desk {
+                return;
+            }
+        }
+        let Ok((session, rx)) = Session::attach_plugin(stream, self.prefs.appearance.scrollback())
+        else {
+            self.show(
+                self.t("无法连接插件终端", "Could not connect plugin terminal"),
+                cx,
+            );
+            return;
+        };
+        // A plugin tab exists only after handshake. Never enter the project launch,
+        // provider, startup command or local history/restore paths.
+        let id = self.insert_tab(project, self.project_shell(), None, false, false);
+        let tab = self.tabs.last_mut().expect("inserted tab");
+        tab.shell_label = plugin.to_owned();
+        tab.process = Process::Open(Box::new(session));
+        self.reset_input();
+        self.desktop.add(id, self.prefs.appearance.splits.workspans);
+        self.focus_tab(id, cx);
+        self.follow_session(id, rx, cx);
+    }
+
     pub fn relaunch(&mut self, previous: u64, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == previous && !t.live()) else {
             return;
         };
+        if tab.is_plugin() {
+            return;
+        }
         if tab.tool.is_shell() && !self.prefs.shell_enabled(tab.tool) {
             self.show(
                 self.t(
@@ -1234,6 +1282,13 @@ impl Workspace {
             }) else {
                 return;
             };
+            let _ = this.update(cx, |ui, cx| ui.follow_session(id, rx, cx));
+        })
+        .detach();
+    }
+
+    fn follow_session(&self, id: u64, rx: async_channel::Receiver<()>, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
             while rx.recv().await.is_ok() {
                 let follow = this.update(cx, |ui, cx| {
                     let visible = ui.visible(id);
@@ -1245,7 +1300,8 @@ impl Workspace {
                         cx.notify();
                     }
                     tab.unread = !visible;
-                    if done {
+                    if done && !tab.is_plugin() {
+                        let tool = tab.tool;
                         let code = tab.session().and_then(Session::code);
                         ui.templates.drop_tab(id);
                         ui.agent_parent_exited(id);
@@ -1333,6 +1389,11 @@ impl Workspace {
             Some(Confirm::CloseDocuments(request)) => self.finish_close_documents(request, cx),
             Some(Confirm::ReplaceFiles(batch)) => self.start_batch(*batch, cx),
             Some(Confirm::Trash(selection)) => self.trash_files(selection, cx),
+            Some(Confirm::TerminatePlugin(id)) => {
+                if let Some(session) = self.tab(id).and_then(Tab::session) {
+                    session.terminate_plugin();
+                }
+            }
             Some(Confirm::Quit) => {
                 self.quit_with_snapshot(window, false, cx);
             }
@@ -1396,9 +1457,6 @@ impl Workspace {
                     .retain(|l| self.history_filter.is_some_and(|id| id != l.project));
                 self.save();
             }
-            Some(Confirm::Paste(id, text)) if self.active() == Some(id) => {
-                self.paste_to(id, &text, cx)
-            }
             _ => {}
         }
     }
@@ -1441,7 +1499,7 @@ impl Workspace {
             cx.notify();
             return;
         }
-        if self.menu.is_some() || self.confirm.is_some() {
+        if self.menu.is_some() || self.confirm.is_some() || self.plugins.popup.is_some() {
             return;
         }
         if let Some(draft) = &mut self.tree_edit {
@@ -1476,15 +1534,21 @@ impl Workspace {
         };
         if text.len() > 1024 * 1024 {
             self.show(self.t("粘贴上限为 1 MiB", "Paste limit: 1 MiB"), cx);
-        } else if text.contains(['\n', '\r']) {
-            self.ask(Confirm::Paste(id, text), cx);
         } else {
             self.paste_to(id, &text, cx);
         }
     }
     fn paste_to(&mut self, id: u64, text: &str, cx: &mut Context<Self>) {
         if let Some(session) = self.session(id) {
-            session.input(crate::keys::paste(text, session.mode()));
+            if !session.input(crate::keys::paste(text, session.mode())) && session.is_plugin() {
+                self.show(
+                    self.t(
+                        "未粘贴：插件终端只读、已断开或输入队列已满",
+                        "Paste rejected: read-only, disconnected or input queue full",
+                    ),
+                    cx,
+                );
+            }
             cx.notify();
         }
     }

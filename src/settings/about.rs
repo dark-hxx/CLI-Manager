@@ -1,7 +1,7 @@
 use crate::{
     files::markdown_blocks,
     model::Language,
-    online::{GITHUB_LATEST_RELEASE_URL, RELEASE_MANIFEST_URL, ReleaseFetchError, release_get},
+    online::{GITHUB_LATEST_RELEASE_URL, ReleaseFetchError, release_get},
     style::*,
     workspace::Workspace,
 };
@@ -11,13 +11,11 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use url::Url;
 
 const REPOSITORY_URL: &str = "https://github.com/dark-hxx/CLI-Manager";
 const MANUAL_URL: &str = "https://github.com/dark-hxx/CLI-Manager/blob/master/docs/%E5%8A%9F%E8%83%BD%E6%B8%85%E5%8D%95.md";
 const AUTHOR_URL: &str = "https://github.com/dark-hxx";
-const RELEASES_URL: &str = "https://github.com/dark-hxx/CLI-Manager/releases";
-const LATEST_RELEASE_URL: &str = "https://github.com/dark-hxx/CLI-Manager/releases/latest";
+const RELEASES_URL: &str = "https://github.com/GAMPA228/FarDock/releases";
 const MAX_RELEASE_NOTES_CHARS: usize = 1200;
 const MAX_RELEASE_BYTES: usize = 512 * 1024;
 
@@ -90,8 +88,8 @@ impl UpdateError {
                 "Global proxy settings or credentials are invalid. Check proxy settings and retry.",
             ),
             Self::ManifestUnavailable => ui.t(
-                "当前 Release 还没有可用更新清单，请稍后再试或前往 Release 页面查看。",
-                "No release manifest is currently available. Try again later or check the Release page.",
+                "当前渠道暂无可用的主程序正式版，请稍后重试或查看发布页。",
+                "No stable desktop release available. Try again later or check Releases.",
             ),
             Self::RateLimited => ui.t(
                 "请求过于频繁（GitHub API 限流），请稍后重试或查看 Release 页面。",
@@ -131,15 +129,6 @@ impl From<ReleaseFetchError> for FetchFailure {
 }
 
 #[derive(Deserialize)]
-struct TauriManifest {
-    version: String,
-    #[serde(default)]
-    pub_date: Option<String>,
-    #[serde(default)]
-    notes: Option<String>,
-}
-
-#[derive(Deserialize)]
 struct GithubRelease {
     tag_name: String,
     #[serde(default)]
@@ -147,7 +136,7 @@ struct GithubRelease {
     #[serde(default)]
     body: Option<String>,
     #[serde(default)]
-    html_url: Option<String>,
+    prerelease: bool,
     #[serde(default)]
     draft: bool,
 }
@@ -166,29 +155,6 @@ fn parse_semver(raw: &str) -> Option<semver::Version> {
         .or_else(|| trimmed.strip_prefix('V'))
         .unwrap_or(trimmed);
     semver::Version::parse(stripped).ok()
-}
-
-fn release_tag_url(version: &semver::Version) -> String {
-    format!("{RELEASES_URL}/tag/V{version}")
-}
-
-fn validated_release_url(candidate: Option<&str>, version: &semver::Version) -> String {
-    if let Some(raw) = candidate.map(str::trim)
-        && !raw.is_empty()
-        && !raw.chars().any(char::is_control)
-        && let Ok(url) = Url::parse(raw)
-        && url.scheme() == "https"
-        && url.host_str() == Some("github.com")
-        && url.port().is_none()
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.query().is_none()
-        && url.fragment().is_none()
-        && url.path().starts_with("/dark-hxx/CLI-Manager/releases/")
-    {
-        return url.into();
-    }
-    release_tag_url(version)
 }
 
 fn trim_release_notes(notes: &str) -> String {
@@ -242,25 +208,17 @@ fn format_date(date: Option<jiff::civil::Date>, raw: &str, lang: Language) -> St
     raw.trim().to_owned()
 }
 
-fn parse_tauri_manifest(bytes: &[u8]) -> Result<RawRelease, ()> {
-    let doc: TauriManifest = serde_json::from_slice(bytes).map_err(|_| ())?;
-    let version = parse_semver(&doc.version).ok_or(())?;
-    let release_url = release_tag_url(&version);
-    Ok(RawRelease {
-        version,
-        raw_date: doc.pub_date.unwrap_or_default().trim().to_owned(),
-        notes: doc.notes.unwrap_or_default(),
-        release_url,
-    })
-}
-
 fn parse_github_release(bytes: &[u8]) -> Result<RawRelease, ()> {
     let doc: GithubRelease = serde_json::from_slice(bytes).map_err(|_| ())?;
-    if doc.draft {
+    if doc.draft || doc.prerelease || doc.tag_name.trim() != doc.tag_name {
         return Err(());
     }
     let version = parse_semver(&doc.tag_name).ok_or(())?;
-    let release_url = validated_release_url(doc.html_url.as_deref(), &version);
+    if !version.pre.is_empty() {
+        return Err(());
+    }
+    // Derive the link from the validated SemVer tag, never from release metadata.
+    let release_url = format!("{RELEASES_URL}/tag/{}", doc.tag_name);
     Ok(RawRelease {
         version,
         raw_date: doc.published_at.unwrap_or_default().trim().to_owned(),
@@ -270,7 +228,7 @@ fn parse_github_release(bytes: &[u8]) -> Result<RawRelease, ()> {
 }
 
 fn evaluate_release(current: &semver::Version, raw: RawRelease) -> Option<ReleaseInfo> {
-    if raw.version <= *current {
+    if !raw.version.cmp_precedence(current).is_gt() {
         return None;
     }
     let notes = trim_release_notes(&raw.notes);
@@ -310,40 +268,17 @@ where
     if !current_flag() {
         return Err(ResolveFailure::Cancelled);
     }
-    let primary_error = match fetch(RELEASE_MANIFEST_URL) {
-        Ok(bytes) => {
-            if let Ok(raw) = parse_tauri_manifest(&bytes) {
-                return Ok(evaluate_release(current, raw));
-            }
-            UpdateError::ManifestUnavailable
-        }
-        Err(FetchFailure::Cancelled) => return Err(ResolveFailure::Cancelled),
-        Err(FetchFailure::ProxyInvalid) => {
-            return Err(ResolveFailure::Error(UpdateError::ProxyInvalid));
-        }
-        Err(other) => map_fetch_failure(other).map_err(|()| ResolveFailure::Cancelled)?,
-    };
-
+    let response = fetch(GITHUB_LATEST_RELEASE_URL);
     if !current_flag() {
         return Err(ResolveFailure::Cancelled);
     }
-    match fetch(GITHUB_LATEST_RELEASE_URL) {
-        Ok(bytes) => match parse_github_release(&bytes) {
-            Ok(raw) => Ok(evaluate_release(current, raw)),
-            Err(()) => Err(ResolveFailure::Error(UpdateError::ManifestUnavailable)),
-        },
-        Err(FetchFailure::Cancelled) => Err(ResolveFailure::Cancelled),
-        Err(FetchFailure::ProxyInvalid) => Err(ResolveFailure::Error(UpdateError::ProxyInvalid)),
-        Err(other) => {
-            let fallback_error =
-                map_fetch_failure(other).map_err(|()| ResolveFailure::Cancelled)?;
-            let chosen = match (primary_error, fallback_error) {
-                (_, UpdateError::RateLimited) => UpdateError::RateLimited,
-                (UpdateError::Network, UpdateError::ManifestUnavailable) => UpdateError::Network,
-                (_, err) => err,
-            };
-            Err(ResolveFailure::Error(chosen))
-        }
+    match response {
+        Ok(bytes) => parse_github_release(&bytes)
+            .map(|raw| evaluate_release(current, raw))
+            .map_err(|()| ResolveFailure::Error(UpdateError::ManifestUnavailable)),
+        Err(failure) => Err(ResolveFailure::Error(
+            map_fetch_failure(failure).map_err(|()| ResolveFailure::Cancelled)?,
+        )),
     }
 }
 
@@ -572,7 +507,7 @@ impl Workspace {
                             "about-error-release",
                             self.t("查看 Release", "View Release"),
                             p.red,
-                            |_, cx| cx.open_url(LATEST_RELEASE_URL),
+                            |_, cx| cx.open_url(RELEASES_URL),
                             cx,
                         )),
                 );
@@ -941,22 +876,22 @@ mod tests {
         assert_eq!(parse_semver("vv1.5.5"), None);
         assert_eq!(parse_semver("invalid"), None);
 
-        let newer = parse_tauri_manifest(
-            br#"{"version":"v1.5.5","pub_date":"2026-12-24T00:00:00Z","notes":"- Added feature\n- [link](https://example.org)"}"#,
+        let newer = parse_github_release(
+            br#"{"tag_name":"V1.5.5","published_at":"2026-12-24T00:00:00Z","body":"- Added feature\n- [link](https://example.org)"}"#,
         )
         .unwrap();
         let info = evaluate_release(&current, newer).unwrap();
         assert_eq!(info.version, "1.5.5");
         assert_eq!(
             info.release_url,
-            "https://github.com/dark-hxx/CLI-Manager/releases/tag/V1.5.5"
+            "https://github.com/GAMPA228/FarDock/releases/tag/V1.5.5"
         );
         assert_eq!(info.notes_blocks.len(), 2);
 
-        let same = parse_tauri_manifest(br#"{"version":"1.5.4"}"#).unwrap();
+        let same = parse_github_release(br#"{"tag_name":"1.5.4"}"#).unwrap();
         assert!(evaluate_release(&current, same).is_none());
 
-        let older = parse_tauri_manifest(br#"{"version":"1.5.3"}"#).unwrap();
+        let older = parse_github_release(br#"{"tag_name":"1.5.3"}"#).unwrap();
         assert!(evaluate_release(&current, older).is_none());
     }
 
@@ -969,72 +904,57 @@ mod tests {
         .unwrap();
         assert_eq!(
             untrusted.release_url,
-            "https://github.com/dark-hxx/CLI-Manager/releases/tag/V1.5.5"
+            "https://github.com/GAMPA228/FarDock/releases/tag/V1.5.5"
         );
         let trusted = parse_github_release(
-            br#"{"tag_name":"v1.5.5","html_url":"https://github.com/dark-hxx/CLI-Manager/releases/tag/v1.5.5"}"#,
+            br#"{"tag_name":"v1.5.5","html_url":"https://github.com/GAMPA228/FarDock/releases/tag/v1.5.5"}"#,
         )
         .unwrap();
         assert_eq!(
             trusted.release_url,
-            "https://github.com/dark-hxx/CLI-Manager/releases/tag/v1.5.5"
+            "https://github.com/GAMPA228/FarDock/releases/tag/v1.5.5"
         );
     }
 
     #[test]
-    fn fallback_and_error_classification_behave_as_expected() {
+    fn desktop_release_uses_only_the_personal_stable_channel() {
         let current = parse_semver("1.5.4").unwrap();
         let mut calls = Vec::new();
         let found = resolve_update_with(&current, &|| true, |url| {
             calls.push(url.to_owned());
-            Ok(br#"{"version":"1.5.6","notes":"Hello"}"#.to_vec())
+            Ok(br#"{"tag_name":"v1.5.6","body":"Hello"}"#.to_vec())
         })
         .unwrap()
-        .unwrap();
-        assert_eq!(calls, [RELEASE_MANIFEST_URL]);
-        assert_eq!(found.version, "1.5.6");
-
-        calls.clear();
-        let fallback = resolve_update_with(&current, &|| true, |url| {
-            calls.push(url.to_owned());
-            if url == RELEASE_MANIFEST_URL {
-                Err(FetchFailure::HttpStatus(404))
-            } else {
-                Ok(
-                    br#"{"tag_name":"V1.5.7","published_at":"2026-12-25T10:00:00Z","body":"Fix"}"#
-                        .to_vec(),
-                )
-            }
-        })
-        .unwrap()
-        .unwrap();
-        assert_eq!(calls, [RELEASE_MANIFEST_URL, GITHUB_LATEST_RELEASE_URL]);
-        assert_eq!(fallback.version, "1.5.7");
-
-        calls.clear();
-        let proxy_err = resolve_update_with(&current, &|| true, |url| {
-            calls.push(url.to_owned());
-            Err(FetchFailure::ProxyInvalid)
-        })
-        .err()
-        .unwrap();
-        assert_eq!(calls, [RELEASE_MANIFEST_URL]);
-        assert_eq!(proxy_err, ResolveFailure::Error(UpdateError::ProxyInvalid));
-
-        let rate_limited = resolve_update_with(&current, &|| true, |url| {
-            if url == RELEASE_MANIFEST_URL {
-                Err(FetchFailure::HttpStatus(404))
-            } else {
-                Err(FetchFailure::HttpStatus(429))
-            }
-        })
-        .err()
         .unwrap();
         assert_eq!(
-            rate_limited,
-            ResolveFailure::Error(UpdateError::RateLimited)
+            calls,
+            ["https://api.github.com/repos/GAMPA228/FarDock/releases/latest"]
         );
-
+        assert_eq!(found.version, "1.5.6");
+        for (failure, expected) in [
+            (FetchFailure::ProxyInvalid, UpdateError::ProxyInvalid),
+            (
+                FetchFailure::HttpStatus(404),
+                UpdateError::ManifestUnavailable,
+            ),
+            (FetchFailure::HttpStatus(429), UpdateError::RateLimited),
+            (FetchFailure::Network, UpdateError::Network),
+        ] {
+            let result = resolve_update_with(&current, &|| true, |_| Err(failure));
+            assert_eq!(result.err(), Some(ResolveFailure::Error(expected)));
+        }
+        for raw in [
+            r#"{"tag_name":"plugins-51950643819-1"}"#,
+            r#"{"tag_name":"plugin-store-v1"}"#,
+            r#"{"tag_name":"v2.0.0","prerelease":true}"#,
+            r#"{"tag_name":"v2.0.0-beta"}"#,
+        ] {
+            assert!(parse_github_release(raw.as_bytes()).is_err());
+        }
+        assert_eq!(
+            resolve_update_with(&current, &|| false, |_| panic!()).err(),
+            Some(ResolveFailure::Cancelled)
+        );
         let unavailable = resolve_update_with(&current, &|| true, |_| Ok(b"not json".to_vec()))
             .err()
             .unwrap();

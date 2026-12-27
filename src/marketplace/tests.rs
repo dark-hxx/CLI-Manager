@@ -15,6 +15,11 @@ fn legacy_metadata_and_multilingual_search() {
     let mut m = plugin();
     assert_eq!(category(&m), "other");
     assert!(matches_search(&m, "示例 tool"));
+    m.meta.locales = serde_json::from_value(
+        serde_json::json!({"en-US":{"name":"Workbench","description":"Brush"}}),
+    )
+    .unwrap();
+    assert!(matches_search(&m, "示例 workbench brush"));
     m.meta.category = "development".to_string();
     m.meta.author = "Author".to_string();
     m.meta.keywords.push("Query".to_string());
@@ -68,9 +73,13 @@ fn settings_default_and_dropdown_navigation_stay_in_the_plugin_section() {
     assert!(state.tab == Tab::Installed && !state.updates_only);
     state.menu = Some(Menu::Install);
     state.move_menu(Menu::Install, "up");
-    assert_eq!(state.highlight, 1);
+    assert_eq!(state.highlight, 2);
     assert!(state.back());
     assert!(state.menu.is_none());
+    state.trust_open = true;
+    state.pending_trust = Some(crate::plugins::trust::Change::Developer(true));
+    assert!(state.back() && state.trust_open && state.pending_trust.is_none());
+    assert!(state.back() && !state.trust_open);
     state.updates_only = true;
     state.open_explore();
     assert!(state.tab == Tab::Explore && !state.updates_only);

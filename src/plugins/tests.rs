@@ -1,4 +1,5 @@
 use super::{Action, Kind, Manifest, Status, host::Host, registry::Store};
+use crate::model::Language::{Chinese, English};
 use anyhow::Result;
 use sha2::{Digest, Sha256};
 use std::{
@@ -7,6 +8,342 @@ use std::{
     path::{Path, PathBuf},
 };
 use zip::{ZipWriter, write::SimpleFileOptions};
+
+#[test]
+fn dashboard_entry_uses_only_the_declared_native_primary_command() -> Result<()> {
+    let mut m: Manifest = serde_json::from_value(serde_json::json!({
+        "id":"example.console", "name":"Console", "version":"2.0.0", "apiVersion":1,
+        "type":"native", "target":"windows-x64", "entry":"console.exe", "files":{},
+        "requires":["host.services.v1","ui.panel.v1","ui.panel.live.v1","ui.panel.dashboard.v1"],
+        "contributes":{
+            "commands":[{"id":"other","title":"Other","action":"native"},
+                        {"id":"display","title":"View","action":"native"}],
+            "statusBar":{"text":"Console","command":"display"}
+        }
+    }))?;
+    assert_eq!(m.legacy_panel().unwrap().id, "display");
+    m.contributes.commands[1].confirm = true;
+    assert!(m.legacy_panel().is_none());
+    m.contributes.commands[1].confirm = false;
+    m.contributes.commands[1].action = super::contributions::Operation::Terminal;
+    assert!(m.legacy_panel().is_none());
+    m.contributes.commands[1].action = super::contributions::Operation::Native;
+    m.requires.clear();
+    assert!(m.legacy_panel().is_none());
+    Ok(())
+}
+
+#[test]
+fn terminal_declarations_are_native_required_and_confirmed() -> Result<()> {
+    let mut m: Manifest = serde_json::from_value(serde_json::json!({
+        "id":"demo.terminal","name":"Console","type":"native","version":"1.0.0",
+        "target":"windows-x64","apiVersion":1,"entry":"bin/plugin.exe","files":{},
+        "permissions":[],"contributes":{"commands":[{"id":"open","title":"Console","action":"terminal"}]}
+    }))?;
+    assert!(m.contributes.validate(m.kind).is_err());
+    m.contributes.commands[0].confirm = true;
+    m.contributes.validate(m.kind)?;
+    assert!(m.contributes.validate(Kind::Declarative).is_err());
+    assert!(m.validate_declarations().is_err());
+    m.optional.push(super::capabilities::TERMINAL.into());
+    assert!(m.validate_declarations().is_err());
+    m.requires = std::mem::take(&mut m.optional);
+    m.validate_declarations()?;
+    m.compatible()?;
+    m.requires.push(super::capabilities::BINDING.into());
+    m.validate_declarations()?;
+    m.requires.push(super::capabilities::PANEL.into());
+    assert!(m.validate_declarations().is_err());
+    m.requires.push(super::services::CAPABILITY.into());
+    m.validate_declarations()?;
+    m.compatible()?;
+    m.contributes.commands.clear();
+    assert!(m.validate_declarations().is_err());
+    m.requires.retain(|k| k != super::capabilities::TERMINAL);
+    m.validate_declarations()?;
+    m.requires.retain(|k| k != super::capabilities::PANEL);
+    assert!(m.validate_declarations().is_err());
+    Ok(())
+}
+
+#[test]
+#[ignore = "Set CLI_MANAGER_TERMINAL_FIXTURE to an SDK-generated demo.terminal --terminal package"]
+fn sdk_terminal_fixture_roundtrip() -> Result<()> {
+    use super::services::Effect;
+    use crate::terminal::{Session, Size};
+    use std::time::{Duration, Instant};
+    fn wait(predicate: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !predicate() {
+            assert!(Instant::now() < deadline, "terminal response timeout");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    let root = tempfile::tempdir()?;
+    let mut host = Host::load(Store::new(root.path(), None))?;
+    let id = "demo.terminal";
+    let path = std::env::var_os("CLI_MANAGER_TERMINAL_FIXTURE").expect("select SDK fixture");
+    host.apply(
+        Action::Trust(super::trust::Change::Developer(true)),
+        None,
+        true,
+    )?;
+    let preview = host.inspect(Path::new(&path))?;
+    assert_eq!(preview.id, id);
+    host.apply(Action::Install, Some(preview), true)?;
+    host.apply(Action::Enable(id.into()), None, true)?;
+    host.apply(Action::Start(id.into()), None, true)?;
+    let item = host.items().remove(0);
+    let mut cmd = item.shortcut(&item.manifest.contributes.commands[0], English);
+    assert!(host.execute(cmd.clone(), true).is_err());
+    cmd.confirmed = true;
+    assert!(host.execute(cmd.clone(), false).is_err());
+    let open = |host: &mut Host| -> Result<Session> {
+        let Effect::Terminal(stream) = host.execute(cmd.clone(), true)? else {
+            anyhow::bail!("terminal expected");
+        };
+        Ok(Session::attach_plugin(stream, 500)?.0)
+    };
+    let mut first = open(&mut host)?;
+    let second = open(&mut host)?;
+    assert!(first.is_plugin() && first.writable() && first.cwd.as_os_str().is_empty());
+    wait(|| first.text().contains("console>") && second.text().contains("console>"));
+    first.resize(Size {
+        cols: 112,
+        rows: 37,
+        ..Size::INITIAL
+    });
+    assert!(first.input("echo 你好\rsize\r".as_bytes().to_vec()));
+    wait(|| first.text().contains("112x37"));
+    assert!(first.text().matches("你好").count() >= 2);
+    assert!(!second.text().contains("你好"));
+    assert!(second.input(b"size\r".to_vec()));
+    wait(|| second.text().contains("96x28"));
+    host.probe(id)?;
+    first.terminate_plugin();
+    wait(|| first.done());
+    assert_eq!(first.code(), Some(0));
+    assert!(!first.input(b"x".to_vec()) && second.writable());
+    host.apply(
+        Action::Trust(super::trust::Change::Developer(false)),
+        None,
+        true,
+    )?;
+    wait(|| second.done());
+    assert!(!second.input(b"x".to_vec()));
+    assert!(host.execute(cmd, true).is_err());
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "Set CLI_MANAGER_TAP_FIXTURE to a locally built Tap Code control-panel package"]
+fn tap_dashboard_package_roundtrip() -> Result<()> {
+    use super::{host::Invocation, services::Effect};
+    let root = tempfile::tempdir()?;
+    // Use the same compiled trust root as the desktop when testing market upgrades.
+    let trusted = super::STORE_KEY
+        .filter(|key| !key.trim().is_empty())
+        .map(super::trust::parse_key)
+        .transpose()?;
+    let mut host = Host::load(Store::new(root.path(), trusted))?;
+    host.present(super::presentation::Presentation {
+        lang: English,
+        theme: crate::style::Theme::new(false),
+        font: "Test".into(),
+        size: 14,
+    });
+    host.apply(
+        Action::Trust(super::trust::Change::Developer(true)),
+        None,
+        true,
+    )?;
+    let id = "fardock.tap-code";
+    let older = std::env::var("CLI_MANAGER_TAP_OLD_FIXTURE").ok();
+    if let Some(path) = &older {
+        let old = host.inspect(Path::new(path))?;
+        assert_eq!(old.id, id);
+        host.apply(Action::Install, Some(old), true)?;
+        host.apply(Action::Enable(id.into()), None, true)?;
+        host.apply(Action::Start(id.into()), None, true)?;
+        fs::write(host.store.storage(id)?.join("fixture-data"), "retained")?;
+    }
+    let preview = host.inspect(Path::new(&std::env::var("CLI_MANAGER_TAP_FIXTURE")?))?;
+    assert_eq!(preview.id, id);
+    host.apply(Action::Install, Some(preview), true)?;
+    if older.is_none() {
+        host.apply(Action::Enable(id.into()), None, true)?;
+        assert_eq!(host.items()[0].status, Status::Ready);
+    } else {
+        assert_eq!(
+            fs::read_to_string(host.store.storage(id)?.join("fixture-data"))?,
+            "retained"
+        );
+        host.probe(id)?;
+    }
+    let item = host.items().remove(0);
+    assert_eq!(item.manifest.contributes.commands.len(), 1);
+    assert!(!item.manifest.requests(super::capabilities::TERMINAL));
+    assert!(item.manifest.requests(super::capabilities::BINDING));
+    let cmd = item
+        .manifest
+        .contributes
+        .commands
+        .iter()
+        .find(|c| c.id == "manage")
+        .unwrap();
+    let open = || Invocation::Command(item.shortcuts_at(super::CARD, English).remove(0));
+    if older.is_none() {
+        // Ordinary commands and stale UI events must not implicitly start code.
+        assert!(host.execute(item.shortcut(cmd, English), true).is_err());
+        assert!(
+            host.dispatch(open(), false, Some(1), Default::default())
+                .is_err()
+        );
+        let mut stale = item.shortcuts_at(super::CARD, English).remove(0);
+        stale.version.push_str("-stale");
+        assert!(host.execute(stale, true).is_err());
+        let mut wrong = item.shortcuts_at(super::CARD, English).remove(0);
+        wrong.command = "not-the-panel".into();
+        assert!(host.execute(wrong, true).is_err());
+        assert_eq!(host.items()[0].status, Status::Ready);
+    }
+    let panel = |action: &str| Invocation::Panel {
+        plugin: id.into(),
+        version: item.manifest.version.clone(),
+        action: action.into(),
+        text: None,
+    };
+    let Effect::Panel(spec) = host.dispatch(open(), true, Some(1), Default::default())? else {
+        anyhow::bail!("dashboard expected");
+    };
+    let running = host.items()[0].status.clone();
+    assert!(matches!(running, Status::Running(_)));
+    assert!(matches!(
+        host.dispatch(open(), true, Some(1), Default::default())?,
+        Effect::Panel(_)
+    ));
+    assert_eq!(
+        host.items()[0].status,
+        running,
+        "must reuse the live process"
+    );
+    assert!(item.manifest.requests(super::capabilities::INLINE));
+    assert!(item.manifest.requests(super::capabilities::PATH_PICKER));
+    assert!(item.manifest.requests(super::capabilities::PACKAGE));
+    assert!(item.manifest.requests(super::capabilities::MANAGED));
+    #[cfg(windows)]
+    if std::env::var_os("CLI_MANAGER_TAP_CHECK_ENTRY").is_some() {
+        // The package must reject this ticket before resolving any installation.
+        let exe = host.store.checked(&item.manifest, item.origin)?;
+        let result = super::runtime::component::run(
+            &exe,
+            &host.store.storage(id)?,
+            "component.start",
+            serde_json::json!({"service":"componentV2","request":{"invalid":true}}),
+        );
+        assert_eq!(result.unwrap_err().to_string(), "Invalid component ticket");
+    }
+    assert!(item.manifest.requests(super::capabilities::SELECTION));
+    assert_eq!(spec.live.unwrap().dashboard.unwrap().sections.len(), 2);
+    if let Ok(path) = std::env::var("CLI_MANAGER_TAP_PREVIEW_ZIP") {
+        let choice = Invocation::Panel {
+            plugin: id.into(),
+            version: item.manifest.version.clone(),
+            action: "source.zip".into(),
+            text: Some(path),
+        };
+        let Effect::Panel(preview) = host.dispatch(choice, true, Some(1), Default::default())?
+        else {
+            anyhow::bail!("Expected archive preview")
+        };
+        assert!(
+            preview
+                .actions
+                .iter()
+                .any(|a| a.id == "source.save" && a.confirm)
+        );
+        assert!(
+            !preview
+                .actions
+                .iter()
+                .any(|a| a.id == "component.update" || a.id == "component.install")
+        );
+        assert!(
+            preview
+                .live
+                .unwrap()
+                .dashboard
+                .unwrap()
+                .sections
+                .iter()
+                .any(|s| s.body.contains("SHA-256"))
+        );
+        host.dispatch(panel("source.cancel"), true, Some(1), Default::default())?;
+    }
+    assert!(
+        spec.actions
+            .iter()
+            .any(|a| a.id == "component.check" && a.confirm && !a.paste)
+    );
+    assert!(
+        host.dispatch(panel("manual"), true, Some(2), Default::default())
+            .is_err()
+    );
+    if std::env::var_os("CLI_MANAGER_TAP_CHECK_RELEASE").is_some() {
+        host.dispatch(open(), true, Some(1), Default::default())?;
+        let Effect::Panel(result) =
+            host.dispatch(panel("component.check"), true, Some(1), Default::default())?
+        else {
+            anyhow::bail!("Expected package callback");
+        };
+        let board = result.live.unwrap().dashboard.unwrap();
+        assert!(
+            board.sections.iter().any(|s| s.body.contains("GitHub ")),
+            "plugin should display the remote version"
+        );
+    }
+    host.dispatch(open(), true, Some(1), Default::default())?;
+    let Effect::Panel(manual) =
+        host.dispatch(panel("manual"), true, Some(1), Default::default())?
+    else {
+        anyhow::bail!("manual connection expected");
+    };
+    assert!(manual.live.is_some_and(|l| l.dashboard.is_some()));
+    assert!(
+        manual
+            .actions
+            .iter()
+            .any(|a| a.id == "base" && a.confirm && a.paste)
+    );
+    assert!(!host.store.storage(id)?.join("connection.dpapi").exists());
+    host.apply(Action::Stop(id.into()), None, true)?;
+    assert!(
+        host.dispatch(panel("manual"), true, Some(1), Default::default())
+            .is_err()
+    );
+    assert_eq!(host.items()[0].status, Status::Ready);
+    assert!(matches!(
+        host.dispatch(open(), true, Some(1), Default::default())?,
+        Effect::Panel(_)
+    ));
+    host.apply(Action::Disable(id.into()), None, true)?;
+    assert!(
+        host.dispatch(open(), true, Some(1), Default::default())
+            .is_err()
+    );
+    assert_eq!(host.items()[0].status, Status::Disabled);
+    Ok(())
+}
+
+impl Host {
+    fn invoke(&mut self, shortcut: super::Shortcut, writable: bool) -> Result<String> {
+        match self.execute(shortcut, writable)? {
+            super::services::Effect::Message(s) => Ok(s),
+            _ => anyhow::bail!("expected legacy text response"),
+        }
+    }
+}
 
 fn package(root: &Path, version: &str) -> Result<PathBuf> {
     let data = br#"{"title":"Example"}"#;
@@ -19,14 +356,20 @@ fn package(root: &Path, version: &str) -> Result<PathBuf> {
         target: "universal".into(),
         api_version: 1,
         entry: "panel.json".into(),
-        meta: Default::default(),
+        meta: serde_json::from_value(serde_json::json!({
+            "icon":"branch","locales":{"en-US":{"name":"Cards","command.toggle":"Toggle",
+              "setting.active":"Focus mode","status.text":"Focus","status.offText":"Rest"}}
+        }))?,
         contributes: serde_json::from_value(serde_json::json!({
-            "commands":[{"id":"toggle","title":"切换模式","action":{"toggle":"active"}}],
+            "commands":[{"id":"toggle","title":"切换模式","action":{"toggle":"active"}},
+            {"id":"review","title":"确认","action":{"notify":"Accepted"},"confirm":true}],
             "settings":[{"key":"active","title":"专注模式","default":false}],
             "menus":[{"location":"terminal.context","command":"toggle"},{"location":"file.context","command":"toggle"}],
             "statusBar":{"text":"专注","offText":"休息","setting":"active","command":"toggle"}
         }))?,
         permissions: vec![],
+        requires: vec![],
+        optional: vec![],
         files: [(
             "panel.json".to_owned(),
             format!("{:x}", Sha256::digest(data)),
@@ -54,24 +397,37 @@ fn registration_is_scoped_persistent_and_revocable() -> Result<()> {
     host.apply(Action::Install, Some(preview), true)?;
     let mut panel = super::Panel::default();
     panel.items = host.items();
-    assert!(panel.commands_at("palette").is_empty());
+    assert!(panel.commands_at("palette", Chinese).is_empty());
     host.apply(Action::Enable(id.into()), None, true)?;
     panel.items = host.items();
-    let action = panel.commands_at("palette").remove(0);
+    let action = panel.commands_at("palette", Chinese).remove(0);
     assert_eq!(
-        panel.commands_at("file.context"),
+        panel.commands_at("file.context", Chinese),
         std::slice::from_ref(&action)
     );
     assert_eq!(
-        panel.commands_at("terminal.context"),
+        panel.commands_at("terminal.context", Chinese),
         std::slice::from_ref(&action)
     );
-    assert_eq!(panel.commands_at("statusBar")[0].title, "休息");
+    assert_eq!(panel.commands_at("statusBar", Chinese)[0].title, "休息");
+    let mut review = panel.commands_at("palette", English).remove(1);
+    assert!(host.invoke(review.clone(), true).is_err());
+    review.confirmed = true;
+    assert!(host.invoke(review, true)?.ends_with("Accepted"));
+    let before = panel.items[0].manifest.clone();
+    for location in ["palette", "file.context", "terminal.context"] {
+        let shortcut = panel.commands_at(location, English).remove(0);
+        assert_eq!(shortcut.title, "Toggle");
+        assert_eq!(shortcut.name, "Cards");
+        assert_eq!(shortcut.glyph, crate::style::BRANCH);
+    }
+    assert_eq!(panel.commands_at("statusBar", English)[0].title, "Rest");
+    assert_eq!(panel.items[0].manifest, before);
     assert!(host.invoke(action.clone(), false).is_err());
-    assert!(host.invoke(action.clone(), true)?.ends_with("ON"));
+    assert!(host.invoke(action.clone(), true)?.ends_with("开"));
     let mut host = open()?;
     panel.items = host.items();
-    assert_eq!(panel.commands_at("statusBar")[0].title, "专注");
+    assert_eq!(panel.commands_at("statusBar", Chinese)[0].title, "专注");
     assert!(
         host.apply(
             Action::Configure(id.into(), "other".into(), true),
@@ -86,8 +442,8 @@ fn registration_is_scoped_persistent_and_revocable() -> Result<()> {
     host.apply(Action::Disable(id.into()), None, true)?;
     assert!(host.invoke(action, true).is_err());
     panel.items = host.items();
-    assert!(panel.commands_at("statusBar").is_empty());
-    assert!(panel.commands_at("terminal.context").is_empty());
+    assert!(panel.commands_at("statusBar", Chinese).is_empty());
+    assert!(panel.commands_at("terminal.context", Chinese).is_empty());
     Ok(())
 }
 
@@ -147,7 +503,7 @@ fn upgrade_is_immutable_retains_one_prior_version_and_rolls_back_on_conflict() -
         let path = package(root.path(), version)?;
         let candidate = host.inspect(&path)?;
         host.apply(Action::Install, Some(candidate), true)?;
-        assert!(!host.items()[0].enabled);
+        assert_eq!(host.items()[0].enabled, version != "1.0.0");
         assert!(host.inspect(&path).is_err());
         host.apply(Action::Enable(id.into()), None, true)?;
     }
@@ -203,7 +559,7 @@ fn rollback_rechecks_retained_files_preserves_settings_and_requires_enable() -> 
     host.apply(rollback.clone(), None, true)?;
     let item = host.items().remove(0);
     assert_eq!(item.manifest.version, "1.0.0");
-    assert!(item.values["active"] && !item.enabled && item.previous.is_none());
+    assert!(item.values["active"] == true && !item.enabled && item.previous.is_none());
     assert!(host.apply(rollback, None, true).is_err());
     Ok(())
 }
@@ -247,7 +603,7 @@ fn signed_package_to_real_child_and_back_across_restarts() -> Result<()> {
     assert!(
         compiler
             .arg("--edition=2024")
-            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/plugins/hello/main.rs"))
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/plugins/runtime/fixture.rs"))
             .arg("-o")
             .arg(dir.join(&entry))
             .status()?
@@ -276,6 +632,8 @@ fn signed_package_to_real_child_and_back_across_restarts() -> Result<()> {
             "settings":[{"key":"compact","title":"Compact","default":false}]
         }))?,
         permissions: vec![],
+        requires: vec![],
+        optional: vec![],
         files: [(entry.clone(), format!("{:x}", Sha256::digest(&bytes)))].into(),
     };
     let key = SigningKey::from_bytes(&[27; 32]);
@@ -321,19 +679,28 @@ fn signed_package_to_real_child_and_back_across_restarts() -> Result<()> {
     assert!(matches!(host.items()[0].status, Status::Failed(_)));
     fs::rename(&binary, dir.join("changed")).context("remove invalid executable")?;
     fs::rename(&intact, &binary).context("restore original signed image")?;
-    host.apply(Action::Start(id.into()), None, true)
+    let mode = host.store.storage(id)?.join("mode");
+    fs::write(&mode, "bad-pong")?;
+    assert!(host.apply(Action::Start(id.into()), None, true).is_err());
+    assert_eq!(host.items()[0].status, Status::Unresponsive);
+    fs::write(&mode, "hang-after-start")?;
+    host.apply(Action::Restart(id.into()), None, true)?;
+    assert!(!host.check_health(), "no probe immediately after startup");
+    assert!(host.probe(id).is_err());
+    assert_eq!(host.items()[0].status, Status::Unresponsive);
+    fs::write(&mode, "hello")?;
+    host.apply(Action::Restart(id.into()), None, true)
         .context("retry verified plugin")?;
     assert!(matches!(host.items()[0].status, Status::Running(_)));
     assert!(host.apply(Action::Start(id.into()), None, true).is_err());
-    host.apply(Action::Ping(id.into()), None, true)?;
-    assert!(host.items()[0].startup_ms.is_some());
-    assert!(!host.items()[0].log.is_empty());
+    host.probe(id)?;
+    assert!(matches!(host.items()[0].status, Status::Running(pid) if pid != 0));
     host.apply(Action::Restart(id.into()), None, true)?;
     host.sample(true);
     host.sample(false);
     assert!(host.items()[0].usage.is_none());
     let item = host.items().remove(0);
-    let shortcut = item.shortcut(&item.manifest.contributes.commands[0]);
+    let shortcut = item.shortcut(&item.manifest.contributes.commands[0], Default::default());
     assert!(
         host.invoke(shortcut.clone(), true)?
             .contains("native plugin process")
@@ -344,7 +711,69 @@ fn signed_package_to_real_child_and_back_across_restarts() -> Result<()> {
         true,
     )?;
     assert_eq!(host.invoke(shortcut, true)?, "[Hello] Hello!");
+    // Signed update of a real running native child; the next image fails activation.
+    let build = |version: &str, require_context: bool| -> Result<PathBuf> {
+        let mut upgraded = manifest.clone();
+        upgraded.version = version.into();
+        if require_context {
+            upgraded.requires.push(super::capabilities::CONTEXT.into());
+        }
+        let raw = serde_json::to_vec(&upgraded)?;
+        let sig = serde_json::to_vec(
+            &serde_json::json!({"signature":STANDARD.encode(key.sign(&raw).to_bytes())}),
+        )?;
+        let target = dir.join(format!("hello-{version}.fdplug"));
+        let mut zip = ZipWriter::new(fs::File::create(&target)?);
+        for (name, data) in [
+            ("manifest.json", raw.as_slice()),
+            ("signature.json", sig.as_slice()),
+            (entry.as_str(), bytes.as_slice()),
+        ] {
+            zip.start_file(name, SimpleFileOptions::default())?;
+            zip.write_all(data)?;
+        }
+        zip.finish()?;
+        Ok(target)
+    };
+    let good = build("1.2.4", false)?;
+    let original = host.items()[0].status.clone();
+    let invalid = host.inspect(&good)?;
+    let staged = fs::read_dir(dir.join("plugins/staging"))?
+        .next()
+        .unwrap()?
+        .path();
+    fs::write(staged.join(&entry), b"corrupt")?;
+    assert!(host.apply(Action::Install, Some(invalid), true).is_err());
+    assert_eq!(host.items()[0].status, original);
+    host.probe(id)?;
+    let upgrade = host.inspect(&good)?;
+    host.apply(Action::Install, Some(upgrade), true)?;
+    host.probe(id)?;
+    let active = host.items().remove(0);
+    assert_eq!(active.manifest.version, "1.2.4");
+    assert!(active.enabled && active.values["compact"] == true);
+    // This valid signed package promises hostContext, but the fixture cannot answer it.
+    let bad = build("1.2.5", true)?;
+    let upgrade = host.inspect(&bad)?;
+    let reason = host
+        .apply(Action::Install, Some(upgrade), true)
+        .unwrap_err();
+    assert!(
+        format!("{reason:#}").contains("Previous plugin restored"),
+        "{reason:#}"
+    );
+    host.probe(id)?;
+    let restored = host.items().remove(0);
+    assert_eq!(restored.manifest, active.manifest);
+    assert_eq!(restored.previous, active.previous);
+    assert_eq!(restored.values, active.values);
+    assert_eq!(open()?.items()[0].manifest, active.manifest);
+    assert!(!dir.join("plugins/installed/example.hello/1.2.5").exists());
     host.apply(Action::Stop(id.into()), None, true)?;
+    let pending = host.inspect(&build("1.2.6", false)?)?;
+    host.apply(Action::Install, Some(pending), true)?;
+    assert!(host.items()[0].enabled);
+    assert_eq!(host.items()[0].status, Status::Ready);
     host.apply(Action::Start(id.into()), None, true)?;
     host.apply(Action::Disable(id.into()), None, true)?;
     assert_eq!(host.items()[0].status, Status::Disabled);
@@ -355,5 +784,258 @@ fn signed_package_to_real_child_and_back_across_restarts() -> Result<()> {
         .context("uninstall running plugin")?;
     assert!(!binary.exists());
     assert!(open()?.items().is_empty());
+    // The ordinary build has no market key. Revocation must also stop a live child.
+    use super::trust::{Change, parse_key};
+    let public = key.verifying_key().to_bytes();
+    assert_eq!(parse_key(&STANDARD.encode(public))?, public);
+    assert!(parse_key("not a public key").is_err());
+    assert!(parse_key(&STANDARD.encode([0; 32])).is_err());
+    let add = Action::Trust(Change::Add(public));
+    assert!(host.apply(add.clone(), None, true).is_err());
+    let local = || Host::load(Store::new(dir, None));
+    let mut h = local()?;
+    h.apply(add.clone(), None, true)?;
+    assert!(h.apply(add.clone(), None, true).is_err());
+    let mut h = local()?;
+    let staged = h.inspect(&path)?;
+    h.apply(Action::Install, Some(staged), true)?;
+    h.apply(Action::Enable(id.into()), None, true)?;
+    h.apply(Action::Start(id.into()), None, true)?;
+    let item = h.items().remove(0);
+    let cmd = item.shortcut(&item.manifest.contributes.commands[0], Default::default());
+    h.apply(Action::Trust(Change::Remove(public)), None, true)?;
+    assert!(matches!(h.items()[0].status, Status::Blocked(_)));
+    assert!(h.invoke(cmd, true).is_err());
+    assert!(h.probe(id).is_err());
+    assert!(h.apply(Action::Start(id.into()), None, true).is_err());
+    let mut h = local()?;
+    h.apply(add, None, true)?;
+    assert_eq!(h.items()[0].status, Status::Disabled);
+    h.apply(Action::Uninstall(id.into()), None, true)?;
+    Ok(())
+}
+
+#[test]
+fn activity_requires_an_explicit_native_setting_no_toggle_or_default_grant() -> Result<()> {
+    let mut c: super::Contributions = serde_json::from_value(serde_json::json!({
+        "settings":[{"key":"host.agentActivity","default":false,"title":"Follow activity"}]
+    }))?;
+    assert!(c.validate(Kind::Declarative).is_err());
+    c.validate(Kind::Native)?;
+    c.settings[0].default = true.into();
+    assert!(c.validate(Kind::Native).is_err());
+    c.settings[0].default = false.into();
+    c.commands.push(serde_json::from_value(serde_json::json!({
+        "id":"toggle","title":"Toggle","action":{"toggle":"host.agentActivity"}
+    }))?);
+    assert!(c.validate(Kind::Native).is_err());
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "Requires an explicitly built local Mikan 0.2.0 package and a left secondary display"]
+fn codex_pet_plugin_end_to_end() -> Result<()> {
+    use super::{AGENT_ACTIVITY, trust::Change};
+    use windows::Win32::{
+        Foundation::POINT,
+        Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromPoint},
+    };
+    let point = POINT { x: -420, y: 420 };
+    // SAFETY: read-only test of the window position before launching the fixture.
+    assert!(!unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONULL) }.is_invalid());
+    let root = tempfile::tempdir()?;
+    let mut host = Host::load(Store::new(root.path(), None))?;
+    let id = "fardock.mikan";
+    let package = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/mikan-local/fardock.mikan-0.2.0-windows-x64.fdplug");
+    host.apply(Action::Trust(Change::Developer(true)), None, true)?;
+    let staged = host.inspect(&package)?;
+    assert_eq!(staged.id, id);
+    host.apply(Action::Install, Some(staged), true)?;
+    let folder = host.store.storage(id)?;
+    fs::write(folder.join("mikan-position.txt"), "-420 420 2")?;
+    fs::create_dir(folder.join("pets"))?;
+    let mut zip = ZipWriter::new(fs::File::create(folder.join("pets/qa.zip"))?);
+    zip.start_file("pet.json", SimpleFileOptions::default())?;
+    zip.write_all(br#"{"id":"qa","displayName":"Test","spritesheetPath":"sheet.webp"}"#)?;
+    zip.start_file("sheet.webp", SimpleFileOptions::default())?;
+    let mut pixels = image::RgbaImage::new(1536, 1872);
+    for (x, y, pixel) in pixels.enumerate_pixels_mut() {
+        if (48..144).contains(&(x % 192)) && (56..152).contains(&(y % 208)) {
+            let row = y / 208;
+            *pixel = image::Rgba([(row * 25) as u8, 100, 210, 255]);
+        }
+    }
+    image::codecs::webp::WebPEncoder::new_lossless(&mut zip).encode(
+        pixels.as_raw(),
+        1536,
+        1872,
+        image::ExtendedColorType::Rgba8,
+    )?;
+    zip.finish()?;
+    fs::write(folder.join("current-pet.txt"), "local:qa")?;
+    host.apply(Action::Enable(id.into()), None, true)?;
+    host.apply(Action::Start(id.into()), None, true)?;
+    assert!(!host.send_activity("working", &Default::default()));
+    host.apply(
+        Action::Configure(id.into(), AGENT_ACTIVITY.into(), true),
+        None,
+        true,
+    )?;
+    for state in ["working", "waiting", "success", "error", "idle"] {
+        assert!(!host.send_activity(state, &Default::default()));
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        host.probe(id)?;
+    }
+    let item = host.items().remove(0);
+    for command in ["pet", "feed", "nap", "toggle", "toggle", "size"] {
+        let shortcut = item.shortcut(
+            item.manifest
+                .contributes
+                .commands
+                .iter()
+                .find(|c| c.id == command)
+                .unwrap(),
+            Default::default(),
+        );
+        let reply = host.invoke(shortcut, true)?;
+        assert!(!reply.contains("Unknown command") && !reply.contains("Window unavailable"));
+    }
+    host.apply(Action::Restart(id.into()), None, true)?;
+    assert!(!host.send_activity("working", &Default::default()));
+    host.apply(
+        Action::Configure(id.into(), AGENT_ACTIVITY.into(), false),
+        None,
+        true,
+    )?;
+    assert!(!host.send_activity("waiting", &Default::default()));
+    host.probe(id)?;
+    host.apply(Action::Disable(id.into()), None, true)?;
+    host.apply(Action::Uninstall(id.into()), None, true)?;
+    assert!(folder.join("pets/qa.zip").is_file());
+    Ok(())
+}
+
+#[test]
+#[ignore = "Set CLI_MANAGER_CONTEXT_FIXTURE to an SDK-generated example.context --host package"]
+fn sdk_context_fixture_roundtrip() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut host = Host::load(Store::new(root.path(), None))?;
+    let id = "example.context";
+    let mut ui = super::presentation::Presentation {
+        lang: English,
+        theme: crate::style::Theme::new(false),
+        font: "Test".into(),
+        size: 14,
+    };
+    host.present(ui.clone());
+    let path = std::env::var_os("CLI_MANAGER_CONTEXT_FIXTURE")
+        .expect("choose the locally built test fixture");
+    host.apply(
+        Action::Trust(super::trust::Change::Developer(true)),
+        None,
+        true,
+    )?;
+    let preview = host.inspect(Path::new(&path))?;
+    assert_eq!(preview.id, id);
+    host.apply(Action::Install, Some(preview), true)?;
+    host.apply(Action::Enable(id.into()), None, true)?;
+    host.apply(Action::Start(id.into()), None, true)?;
+    let item = host.items().remove(0);
+    let cmd = item.shortcut(&item.manifest.contributes.commands[0], Default::default());
+    for (key, expected) in [
+        ("actions", "menu"),
+        ("preferences", "settings"),
+        ("data", "storage"),
+        ("copy", "copy"),
+    ] {
+        let mut shortcut = cmd.clone();
+        shortcut.command = key.into();
+        let effect = host.execute(shortcut, true)?;
+        use super::services::Effect;
+        match (expected, effect) {
+            ("menu", Effect::Menu) | ("settings", Effect::Settings) => {}
+            ("storage", Effect::Storage(p)) => assert_eq!(p, host.store.storage(id)?),
+            ("copy", Effect::Copy(s)) => assert!(s.contains(env!("CARGO_PKG_VERSION"))),
+            _ => anyhow::bail!("unexpected service response"),
+        }
+    }
+    let grant = |v| Action::Configure(id.into(), super::AGENT_ACTIVITY.into(), v);
+    assert!(!host.send_activity("working", &Default::default()));
+    let initial = host.invoke(cmd.clone(), true)?;
+    assert!(
+        initial.contains(env!("CARGO_PKG_VERSION")) && initial.contains("not shared"),
+        "{initial}"
+    );
+    assert!(host.apply(grant(true), None, false).is_err());
+    host.apply(grant(true), None, true)?;
+    let mut panel = super::Panel::default();
+    panel.events.sync(&host.items());
+    panel.record_agent_event(crate::settings::Event::Running);
+    panel.record_agent_event(crate::settings::Event::Waiting);
+    for _ in 0..2 {
+        assert!(!host.send_activity("waiting", &panel.events));
+    }
+    let report = host.invoke(cmd.clone(), true)?;
+    assert!(
+        report.contains("Waiting") && report.contains("2 events"),
+        "{report}"
+    );
+    host.apply(grant(false), None, true)?;
+    assert!(host.invoke(cmd.clone(), true)?.contains("not shared"));
+    let field = |k: &str, v| Action::SetField(id.into(), k.into(), v);
+    assert!(host.apply(field("scale", 103.into()), None, true).is_err());
+    host.apply(field("scale", 120.into()), None, true)?;
+    host.apply(field("detail", "brief".into()), None, true)?;
+    let detail = host.invoke(cmd.clone(), true)?;
+    assert!(
+        detail.contains("120%") && !detail.contains(super::package::target()),
+        "{detail}"
+    );
+    host.apply(Action::ResetFields(id.into()), None, true)?;
+    assert!(host.invoke(cmd.clone(), true)?.contains("100%"));
+    ui.lang = Chinese;
+    ui.theme = crate::style::Theme::new(true);
+    ui.theme.accent = 0x1a9be1;
+    assert!(!host.present(ui.clone()));
+    assert!(!host.present(ui));
+    let localized = host.invoke(cmd.clone(), true)?;
+    assert!(
+        localized.contains("[宿主信息]") && localized.contains("浅色 · #1a9be1 · 未共享"),
+        "{localized}"
+    );
+    host.apply(
+        Action::Configure(id.into(), "compact".into(), true),
+        None,
+        true,
+    )?;
+    assert_eq!(host.invoke(cmd, true)?, "[宿主信息] 浅色 · 未共享");
+    assert_eq!(host.items()[0].status, item.status);
+    host.apply(Action::Uninstall(id.into()), None, true)?;
+
+    // Exercise the same unsigned SDK binary with mandatory, not optional, sharing.
+    let mut manifest = item.manifest;
+    manifest
+        .optional
+        .retain(|s| s != super::capabilities::ACTIVITY);
+    manifest.requires.push(super::capabilities::ACTIVITY.into());
+    let required = root.path().join("required.fdplug");
+    let mut source = zip::ZipArchive::new(fs::File::open(&path)?)?;
+    let mut zip = ZipWriter::new(fs::File::create(&required)?);
+    zip.start_file("manifest.json", SimpleFileOptions::default())?;
+    zip.write_all(&serde_json::to_vec(&manifest)?)?;
+    zip.raw_copy_file(source.by_name(&manifest.entry)?)?;
+    drop(zip.finish()?);
+    let preview = host.inspect(&required)?;
+    host.apply(Action::Install, Some(preview), true)?;
+    host.apply(Action::Enable(id.into()), None, true)?;
+    assert!(host.apply(Action::Start(id.into()), None, true).is_err());
+    host.apply(grant(true), None, true)?;
+    host.apply(Action::Start(id.into()), None, true)?;
+    assert!(matches!(host.items()[0].status, Status::Running(_)));
+    host.apply(grant(false), None, true)?;
+    assert_eq!(host.items()[0].status, Status::Ready);
+    host.apply(Action::Uninstall(id.into()), None, true)?;
     Ok(())
 }

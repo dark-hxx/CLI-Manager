@@ -5,6 +5,7 @@ on:
     branches: [clim-gpui]
     paths:
       - 'plugin-store/**'
+      - 'examples/plugins/tap-code/**'
       - 'plugin-sdk/**'
       - '.github/workflows/plugin-store.yml'
   workflow_dispatch:
@@ -14,7 +15,7 @@ on:
         type: boolean
         default: false
       bootstrap:
-        description: First publication only (create plugin-store-v1, never replace)
+        description: First publication only (create plugin-store-v2, never replace)
         type: boolean
         default: false
 

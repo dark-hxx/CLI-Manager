@@ -89,6 +89,7 @@ impl Workspace {
         if self.restoring
             || self.active().is_none()
             || self.menu.is_some()
+            || self.plugins.popup.is_some()
             || self.tree_edit.is_some()
             || self.find.is_some()
             || !self.preedit.is_empty()
@@ -224,6 +225,13 @@ impl Workspace {
 
     pub fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.restoring {
+            cx.stop_propagation();
+            return;
+        }
+        if self.plugins.popup.is_some() {
+            if !self.live_input_key(event, cx) {
+                self.plugin_popup_key(&event.keystroke.key, event.is_held, cx);
+            }
             cx.stop_propagation();
             return;
         }
@@ -598,6 +606,12 @@ impl EntityInputHandler for Workspace {
         cx.notify();
     }
     fn paste(&mut self, item: ClipboardItem, _: &mut Window, cx: &mut Context<Self>) {
+        if self.plugins.popup.is_some() {
+            if let Some(text) = item.text() {
+                self.insert_live_text(&text, cx);
+            }
+            return;
+        }
         self.paste_item(item, PasteKind::Normal, cx);
     }
     fn replace_text_in_range(
@@ -607,6 +621,11 @@ impl EntityInputHandler for Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.plugins.popup.is_some() {
+            self.insert_live_text(text, cx);
+            self.unmark_text(window, cx);
+            return;
+        }
         if self.restoring || self.confirm.is_some() {
             return;
         }
@@ -655,6 +674,9 @@ impl EntityInputHandler for Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.plugins.popup.is_some() && !self.editing_live_input() {
+            return;
+        }
         self.preedit = text.chars().filter(|c| !c.is_control()).collect();
         window.notify_text_input_changed(&self.focus);
         cx.notify();

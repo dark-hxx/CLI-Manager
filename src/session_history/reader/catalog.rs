@@ -58,12 +58,20 @@ impl Messages {
     }
 }
 
-fn decode(tool: Tool, line: &[u8]) -> serde_json::Result<Option<(bool, String, bool)>> {
+fn decode(
+    tool: Tool,
+    line: &[u8],
+    pair: Option<&mut transcript::EventPair>,
+) -> serde_json::Result<Option<(bool, String, bool)>> {
     let line = line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line);
     if line.iter().all(u8::is_ascii_whitespace) {
         return Ok(None);
     }
-    serde_json::from_slice(line).map(|record| transcript::dialogue(tool, &record))
+    serde_json::from_slice(line).map(|record| {
+        transcript::dialogue(tool, &record).filter(|(user, body, fallback)| {
+            !*fallback || !pair.is_some_and(|pair| pair.duplicate(&record, *user, body))
+        })
+    })
 }
 
 fn inspect(
@@ -84,9 +92,10 @@ fn inspect(
     reader.rewind()?;
     let mut messages = Messages::default();
     let mut events = Messages::default();
+    let mut pair = transcript::EventPair::default();
     let mut malformed = false;
     let limited = transcript::read_lines(&mut reader, current, |at, line| {
-        match decode(tool, line) {
+        match decode(tool, line, Some(&mut pair)) {
             Ok(Some((user, text, fallback))) => {
                 // Codex 的 event_msg 通常重复 response_item，只有整个文件无正式消息时才采用。
                 let range = at..at + line.len() as u64;
@@ -416,7 +425,7 @@ fn search_file(
         let mut event = None;
         let mut official = false;
         transcript::read_lines(&mut file, current, |_, line| {
-            if let Ok(Some((_, body, fallback))) = decode(entry.tool, line) {
+            if let Ok(Some((_, body, fallback))) = decode(entry.tool, line, None) {
                 if fallback {
                     if !official && event.is_none() {
                         event = snippet(&body, query);
@@ -443,7 +452,7 @@ fn search_file(
             line.resize((range.end - range.start) as usize, 0);
             reader.read_exact(&mut line)?;
             previous = range.end;
-            if let Some((_, body, _)) = decode(entry.tool, &line)?
+            if let Some((_, body, _)) = decode(entry.tool, &line, None)?
                 && let Some(text) = snippet(&body, query)
             {
                 hit = Some(text);

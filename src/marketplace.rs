@@ -3,9 +3,13 @@ mod detail;
 mod listing;
 mod media;
 mod navigation;
+mod trust;
 
 impl Workspace {
     fn has_plugin_list(&self) -> bool {
+        if self.market.trust_open {
+            return false;
+        }
         match self.market.tab {
             Tab::Installed => !self.plugins.items.is_empty(),
             Tab::Explore => self.plugins.catalog.is_some(),
@@ -137,6 +141,9 @@ pub(crate) struct Market {
     menu: Option<Menu>,
     highlight: usize,
     detail: Option<String>,
+    pub(crate) management: bool,
+    trust_open: bool,
+    pending_trust: Option<crate::plugins::trust::Change>,
     assets: media::DetailAssets,
     rollback: Option<(String, String)>,
     page: usize,
@@ -161,7 +168,11 @@ impl Market {
     }
     pub(crate) fn back(&mut self) -> bool {
         self.clear_media();
-        self.rollback.take().is_some() || self.detail.take().is_some() || self.menu.take().is_some()
+        self.pending_trust.take().is_some()
+            || std::mem::take(&mut self.trust_open)
+            || self.rollback.take().is_some()
+            || self.detail.take().is_some()
+            || self.menu.take().is_some()
     }
 
     pub(crate) fn search_changed(&mut self) {
@@ -169,10 +180,11 @@ impl Market {
         self.list_scroll = ScrollHandle::default();
     }
 
-    fn select(&mut self, id: &str) {
+    pub(crate) fn select(&mut self, id: &str) {
         self.focused = false;
         self.menu = None;
         self.clear_media();
+        self.management = false;
         self.detail = Some(id.to_owned());
         self.detail_scroll = ScrollHandle::default();
         self.rollback = None;
@@ -260,21 +272,24 @@ impl Workspace {
         }
         body = if let Some(m) = preview {
             body.child(self.local_plugin_preview(m, p, cx))
+        } else if self.market.trust_open {
+            body.child(self.plugin_trust(p, cx))
         } else if let Some(id) = detail {
             body.child(self.market_detail(id, p, content, cx))
         } else {
             body.child(self.market_listing(p, content, cx))
         };
-        let scroll = if detail.is_some() {
+        let nested = detail.is_some() || self.market.trust_open;
+        let scroll = if nested {
             &self.market.detail_scroll
         } else {
             &self.market.list_scroll
         };
-        let listing = preview.is_none() && detail.is_none();
+        let listing = preview.is_none() && !nested;
         let well = col()
             .id(if preview.is_some() {
                 "plugins-preview"
-            } else if detail.is_some() {
+            } else if nested {
                 "plugins-detail"
             } else {
                 "plugins-list"
@@ -303,7 +318,7 @@ impl Workspace {
             .when(listing && self.has_plugin_list(), |d| {
                 d.child(self.market_filters(p, content, cx))
             })
-            .when(detail.is_some() && preview.is_none(), |d| {
+            .when(nested && preview.is_none(), |d| {
                 d.child(
                     row().px(gutter).pb(px(12.)).child(button(
                         p.button("market-back", "")
@@ -315,6 +330,8 @@ impl Workspace {
                             ui.plugins.cancel_transfer();
                             ui.market.clear_media();
                             ui.market.detail = None;
+                            ui.market.trust_open = false;
+                            ui.market.pending_trust = None;
                             ui.market.rollback = None;
                             ui.plugins.confirm = None;
                         },

@@ -7,14 +7,13 @@ import os
 from pathlib import Path
 import platform
 import shutil
-import stat
 import subprocess
 import sys
 import tempfile
 import tomllib
 from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 
-from validation import TARGETS, loads, require, validate_id, validate_manifest
+from validation import TARGETS, merge_locales, plain, loads, require, validate_id, validate_manifest
 
 
 SDK = Path(__file__).resolve().parent
@@ -25,7 +24,9 @@ def encoded(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
 
 
-def init(root, name, kind):
+def init(root, name, kind, with_host=False, terminal=False, panel=False):
+    require(sum((with_host, terminal, panel)) <= 1, "select only one template")
+    require(not (with_host or terminal or panel) or kind == "native", "this template needs a native plugin")
     validate_id(name)
     require(not root.exists(), "choose a new directory")
     root.mkdir(parents=True)
@@ -48,10 +49,63 @@ def init(root, name, kind):
         ]
         (root / "sdk/src").mkdir(parents=True)
         (root / "src").mkdir()
-        shutil.copyfile(SDK / "src/lib.rs", root / "sdk/src/lib.rs")
+        for module in ("lib.rs", "terminal.rs", "component.rs"):
+            shutil.copyfile(SDK / "src" / module, root / "sdk/src" / module)
         package = (SDK / "Cargo.toml").read_text("utf8").split("[package]", 1)[1]
         (root / "sdk/Cargo.toml").write_text("[package]" + package, encoding="utf8")
-        example = (SDK / "examples/hello.rs").read_text("utf8")
+        if with_host:
+            manifest["contributes"]["commands"].append({"id":"review","title":"Review context","action":"native","confirm": True})
+            manifest["contributes"]["settings"].extend([
+                {"key":"detail", "title":"Detail", "group":"Display", "description":"Include the platform",
+                 "default":"full", "options":[{"value":"full","title":"Full"},{"value":"brief","title":"Brief"}]},
+                {"key":"scale", "title":"Scale", "default":100,"min":50,"max":200,"step":10}
+            ])
+            commands = {"actions":("打开操作菜单", "Show actions"), "preferences":("插件设置", "Plugin settings"),
+                        "copy":("复制版本信息…", "Copy version info…"), "data":("显示数据目录…", "Reveal data folder…")}
+            manifest["contributes"]["commands"].extend(
+                {"id": key, "title": en, "action": "native"} for key, (_, en) in commands.items())
+            manifest.update(requires=["host.services.v1", "settings.form.v1","ui.menu.v1", "ui.confirm.v1", "host.context.v1", "ui.presentation.v1", "ui.icons.v1", "ui.locales.v1"],
+                            optional=["agent.activity.v1","events.agent.v1"], permissions=["agent.activity"],
+                            meta={"icon": "activity"})
+            (root / "locales").mkdir()
+            translations = {
+                "zh-CN": {"name": "宿主信息", "command.review":"确认后查看", "description": "查看当前主题与授权状态", "command.greet": "查看宿主信息",
+                          "settingGroup.detail":"显示", "settingDesc.detail":"是否显示系统平台",
+                          "setting.detail":"信息量","option.detail.full":"完整","option.detail.brief":"简略",
+                          "setting.scale":"缩放比例","status.text": "宿主信息", "setting.compact": "精简信息"},
+                "en-US": {"name": "Host info", "command.review":"Review with confirmation", "description": "Inspect the current theme and permissions",
+                          "command.greet": "Show host info", "status.text": "Host info", "setting.compact": "Compact info"}
+            }
+            translations["zh-CN"].update({"command." + k: zh for k, (zh, _) in commands.items()})
+            for locale, labels in translations.items():
+                (root / "locales" / (locale + ".json")).write_bytes(encoded(labels))
+        if terminal:
+            manifest.update(requires=["terminal.provider.v1"], meta={
+                "icon": "terminal",
+                "locales": {"zh-CN": {"command.console": "打开插件终端", "command.greet": "查看说明",
+                                      "status.text": "插件终端"}},
+            })
+            manifest["contributes"] = {
+                "commands": [{"id": "console", "title": "Open plugin terminal",
+                              "action": "terminal", "confirm": True},
+                             {"id": "greet", "title": "About the console", "action": "native"}],
+                "menus": [{"location": "terminal.context", "command": "console"}],
+                "statusBar": {"text": "Console", "command": "console"},
+            }
+        if panel:
+            manifest.update(requires=["commands.v2", "host.services.v1", "ui.panel.v1"],
+                            meta={"locales": {"zh-CN": {"command.open": "查看运行环境"}}})
+            manifest["contributes"] = {
+                "commands": [{"id": "open", "title": "View runtime", "icon": "server",
+                              "action": {"type": "open-panel", "panel": "runtime", "presentation": "panel",
+                                         "reuse": "singleton", "activation": "onDemand"}}],
+                "menus": [{"location": "plugin-card", "command": "open", "order": 10},
+                          {"location": "palette", "command": "open"}],
+            }
+        template = "terminal.rs" if terminal else "host.rs" if with_host else "hello.rs"
+        if panel:
+            template = "panel.rs"
+        example = (SDK / "examples" / template).read_text("utf8")
         (root / "src/main.rs").write_text(example.replace("demo.hello", name), encoding="utf8")
         (root / "Cargo.toml").write_text(
             '[workspace]\nresolver = "3"\n\n[package]\nname = "clim-addon"\nversion = "0.1.0"\n'
@@ -69,15 +123,6 @@ def host():
     return {("Windows", "amd64"): "windows-x64",
             ("Darwin", "x86_64"): "darwin-x64",
             ("Darwin", "arm64"): "darwin-arm64"}.get((platform.system(), platform.machine().lower()))
-
-
-def plain(path, directory=False):
-    info = path.lstat()
-    require(not (getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT),
-            f"refusing reparse point: {path}")
-    require(stat.S_ISDIR(info.st_mode) if directory else
-            stat.S_ISREG(info.st_mode) and info.st_nlink == 1, f"refusing link or special file: {path}")
-    return info.st_size
 
 
 def payload(directory):
@@ -107,6 +152,7 @@ def prepare(root, target):
     m = loads(source.read_bytes())
     require(isinstance(m, dict) and not {"target", "files"}.intersection(m),
             "target and files are generated")
+    merge_locales(root, m)
     files = payload(root / "payload")
     if m.get("type") == "native":
         require("entry" not in m, "native entry is generated")
@@ -187,38 +233,85 @@ def pack(root, output, target, dev):
     return public or str(package)
 
 
-def smoke(root, command):
-    m, _ = prepare(root, None)
-    require(m["type"] == "native", "smoke requires a native plugin")
-    actions = m.get("contributes", {})
-    settings = {s["key"]: s["default"] for s in actions.get("settings", [])}
-    require(any(c["id"] == command and c["action"] == "native" for c in actions.get("commands", [])),
-            "select a declared native command")
-    exe = compile_native(root, m)
-    identity = {k: m[k] for k in ("apiVersion", "id", "version")}
-    sequence = [("initialize", identity), ("ping", {}), ("executeCommand", {"command": command, "settings": settings}),
-                ("shutdown", {})]
-    frames = b"".join(encoded({"id": i, "method": method, "params": params, "jsonrpc": "2.0"}) + b"\n"
-                      for i, (method, params) in enumerate(sequence, 1))
+def check_terminal_reply(data):
+    require(data.startswith(b"H\0\0\0\0"), "missing terminal handshake")
+    offset = 5
+    while offset < len(data):
+        require(offset + 5 <= len(data), "truncated terminal header")
+        tag = data[offset]
+        length = int.from_bytes(data[offset + 1:offset + 5], "big")
+        offset += 5
+        require(length <= 65536 and offset + length <= len(data), "invalid terminal frame length")
+        body = data[offset:offset + length]
+        offset += length
+        require((tag == ord("O") and body) or (tag == ord("C") and body in (b"\0", b"\1"))
+                or (tag == ord("X") and body == bytes(4) and offset == len(data)),
+                "invalid terminal response")
+
+
+def smoke_process(root, args, frames):
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         env = {"HOME": tmp, "USERPROFILE": tmp, "TEMP": tmp, "TMP": tmp}
         if os.name == "nt":
             env["SystemRoot"] = os.environ["SystemRoot"]
-        run = subprocess.run([exe], input=frames, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                             env=env, cwd=tmp, timeout=12, check=True)
-    replies = run.stdout.splitlines(keepends=True)
-    require(len(replies) == 4, "unexpected number of replies")
+        return subprocess.run(args, input=frames, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              env=env, cwd=tmp, timeout=12, check=True).stdout
+
+
+def smoke(root, command):
+    m, _ = prepare(root, None)
+    require(m["type"] == "native", "smoke requires a native plugin")
+    actions = m.get("contributes", {})
+    operation = next((c["action"] for c in actions.get("commands", []) if c["id"] == command), None)
+    opens_panel = isinstance(operation, dict) and operation.get("type") == "open-panel"
+    require(opens_panel or operation in ("native", "terminal"), "select a native, panel or terminal command")
+    exe = compile_native(root, m)
+    if operation == "terminal":
+        # Never inject keystrokes into an arbitrary external provider.
+        args = [exe, "--clim-terminal-v1", command, "96", "28"]
+        frames = b"R\0\0\0\x04\0\x50\0\x18D\0\0\0\0"
+        check_terminal_reply(smoke_process(root, args, frames))
+        return "terminal handshake / resize sent / detach sent / process exit OK"
+    settings = {s["key"]: s["default"] for s in actions.get("settings", [])}
+    identity = {k: m[k] for k in ("apiVersion", "id", "version")}
+    sequence = [("initialize", identity), ("ping", {}), ("executeCommand", {"command": command, "settings": settings}),
+                ("shutdown", {})]
+    requested = m.get("requires", []) + m.get("optional", [])
+    if "host.context.v1" in requested:
+        context = {"apiVersion": 1, "hostVersion": "0.0.0-smoke",
+                   "platform": m["target"], "available": m.get("requires", []),
+                   "unavailable": m.get("optional", []), "granted": []}
+        if "ui.presentation.v1" in context["available"]:
+            context["presentation"] = {
+                "locale": "en-US", "light": False, "iconStyle": "modern", "fontFamily": "System",
+                "fontSize": 13, "buttonHeight": 28, "buttonRadius": 10, "buttonGap": 6,
+                "colors": {"accent": "#80b7ff"}}
+        sequence.insert(1, ("hostContext", context))
+    frames = b"".join(encoded({"id": i, "method": method, "params": params, "jsonrpc": "2.0"}) + b"\n"
+                      for i, (method, params) in enumerate(sequence, 1))
+    replies = smoke_process(root, [exe], frames).splitlines(keepends=True)
+    require(len(replies) == len(sequence), "unexpected number of replies")
     for index, frame in enumerate(replies, 1):
         require(len(frame) <= 65536 and frame.endswith(b"\n"), "invalid frame")
         reply = loads(frame)
         message = reply["result"]
         require(reply == {"jsonrpc": "2.0", "id": index, "result": message}, "invalid response envelope")
-        if index == 3:
+        method = sequence[index - 1][0]
+        if method == "executeCommand":
             from validation import label
-            require(label(message, 360), "invalid command result")
+            if opens_panel:
+                require(isinstance(message, dict) and message.get("service") == "panel"
+                        and label(message.get("title"), 100), "panel command did not return a panel")
+            elif isinstance(message, dict):
+                require("host.services.v1" in requested and
+                        (message in ({"service":"menu"}, {"service":"settings"}, {"service":"storage"}) or
+                         (set(message) == {"service", "text"} and message["service"] == "copy" and label(message["text"], 120))),
+                        "invalid service request")
+            else:
+                require(label(message, 360), "invalid command result")
         else:
-            require(message == [identity, "pong", None, None][index - 1], "unexpected result")
-    return "initialize / ping / executeCommand / shutdown OK"
+            require(message == {"initialize": identity, "ping": "pong"}.get(method), "unexpected result")
+    return " / ".join(method for method, _ in sequence) + " OK"
 
 
 def main():
@@ -229,6 +322,10 @@ def main():
         sub.add_argument("dir", type=Path)
         if action == "init":
             sub.add_argument("--id", required=True)
+            template = sub.add_mutually_exclusive_group()
+            template.add_argument("--panel", action="store_true", help="on-demand native panel without a status bar")
+            template.add_argument("--host", action="store_true", help="native host context and permission example")
+            template.add_argument("--terminal", action="store_true", help="native interactive terminal example")
             sub.add_argument("--kind", required=True, choices=["resource", "declarative", "native"])
         if action in ("pack", "check"):
             sub.add_argument("--target", choices=[*TARGETS, "universal"])
@@ -240,7 +337,7 @@ def main():
     args = parser.parse_args()
     root = args.dir.absolute()
     if args.action == "init":
-        init(root, args.id, args.kind)
+        init(root, args.id, args.kind, args.host, args.terminal, args.panel)
         print(root)
     elif args.action == "check":
         manifest, _ = prepare(root, args.target)

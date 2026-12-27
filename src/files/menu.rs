@@ -256,14 +256,14 @@ impl Workspace {
         }
         for (i, shortcut) in self
             .plugins
-            .commands_at("file.context")
+            .commands_at("file.context", self.lang())
             .into_iter()
             .enumerate()
         {
             items.push(Item {
                 label: shortcut.title.clone(),
+                glyph: shortcut.glyph,
                 action: MenuAction::Plugin(shortcut),
-                glyph: "Puzzle",
                 separator: i == 0,
                 enabled: self.workspace_writable()
                     && !self.plugins.busy
@@ -288,7 +288,10 @@ impl Workspace {
                     if !menu.formats
                         && menu.target.current(self)
                         && !self.files.writing
-                        && self.plugins.commands_at("file.context").contains(&shortcut)
+                        && self
+                            .plugins
+                            .commands_at("file.context", self.lang())
+                            .contains(&shortcut)
                     {
                         self.invoke_plugin(shortcut, cx);
                     }
@@ -382,6 +385,11 @@ impl Workspace {
                     _ => None,
                 };
                 let ink = if danger { p.red } else { p.sub };
+                let glyph = if plugin.is_some() {
+                    p.home(item.glyph, 14., ink)
+                } else {
+                    icon(item.glyph, 14., ink)
+                };
                 col()
                     .flex_none()
                     .when(item.separator, |r| {
@@ -416,7 +424,7 @@ impl Workspace {
                                         ui.file_menu_action(action.clone(), cx)
                                     }))
                             })
-                            .child(icon(item.glyph, 14., ink).when(!danger, |g| g.opacity(0.75)))
+                            .child(glyph.when(!danger, |g| g.opacity(0.75)))
                             .child(
                                 div()
                                     .text_size(gpui::rems(12. / 16.))

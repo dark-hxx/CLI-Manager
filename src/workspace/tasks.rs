@@ -71,7 +71,7 @@ impl Workspace {
             .project(tab.project)
             .map(|v| v.path.display().to_string())
             .unwrap_or_default();
-        let label_tool = self.prefs.tool_label(tab.tool);
+        let label_tool = self.tab_tool_label(tab);
         p.panel_card(false)
             .p(px(10.))
             .gap(px(6.))

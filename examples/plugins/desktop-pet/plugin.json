@@ -1,0 +1,30 @@
+{
+  "id": "fardock.mikan",
+  "name": "桌面宠物 · Mikan",
+  "version": "0.2.0",
+  "apiVersion": 1,
+  "type": "native",
+  "permissions": [],
+  "description": "右键切换宠物或导入 Codex ZIP，自动发现本机宠物。左键摸摸，拖动挪窝。 / Right-click to switch pets or import Codex ZIPs. Drag to move.",
+  "meta": {
+    "category": "appearance",
+    "minHost": "1.5.4",
+    "keywords": ["桌宠", "猫", "pixel", "cat", "pet"],
+    "author": "FarDock"
+  },
+  "contributes": {
+    "settings": [{"key":"host.agentActivity","title":"跟随智能体状态（需新版宿主） / Follow agent activity","default":false}],
+    "commands": [
+      {"id":"manage","title":"选择宠物 · Choose pet","action":"native"},
+      {"id":"import","title":"导入 Codex 宠物 · Import ZIP / pet.json","action":"native"},
+      {"id":"pet","title":"摸摸宠物 · Pet","action":"native"},
+      {"id":"feed","title":"喂小鱼 · Feed","action":"native"},
+      {"id":"nap","title":"打盹 / 叫醒 · Nap / Wake","action":"native"},
+      {"id":"size","title":"切换大小 · Resize","action":"native"},
+      {"id":"recall","title":"召回到当前屏幕 · Bring here","action":"native"},
+      {"id":"toggle","title":"隐藏 / 显示 · Hide / Show","action":"native"}
+    ],
+    "menus": [{"location":"terminal.context","command":"feed"}],
+    "statusBar": {"text":"桌宠","command":"toggle"}
+  }
+}

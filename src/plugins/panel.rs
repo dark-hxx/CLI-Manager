@@ -16,10 +16,33 @@ use std::{
 
 type SharedHost = Arc<Mutex<Host>>;
 
+enum Pick {
+    Package,
+    Browse,
+    Updates(Option<String>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CheckPhase {
+    Checking,
+    Checked,
+    Retry,
+}
+
+struct UpdateCheck {
+    target: Option<String>,
+    phase: CheckPhase,
+}
+
 #[derive(Default)]
 pub(crate) struct Panel {
+    pub(crate) surface_epoch: u64,
+    pub(crate) popup: Option<super::popup::Popup>,
     pub items: Vec<Item>,
+    pub(super) events: super::events::Journal,
+    pub trust: super::trust::LocalTrust,
     pub catalog: Option<super::catalog::Catalog>,
+    check: Option<UpdateCheck>,
     pub status_scroll: gpui::ScrollHandle,
     pub preview: Option<Preview>,
     pub busy: bool,
@@ -34,15 +57,44 @@ pub(crate) struct Panel {
 
 enum Job {
     Inspect(PathBuf),
-    Scan { directory: PathBuf, reveal: bool },
+    Scan {
+        directory: PathBuf,
+        reveal: bool,
+    },
     Online,
     Picture(Box<super::catalog::Candidate>),
     Candidate(Box<super::catalog::Candidate>),
     Apply(Action),
     Invoke(super::Shortcut),
+    PanelAction {
+        plugin: String,
+        version: String,
+        action: String,
+        text: Option<String>,
+        approved: Option<Box<super::exchange::Exchange>>,
+    },
 }
 
 impl Panel {
+    pub(crate) fn check_phase(&self, id: &str) -> Option<CheckPhase> {
+        self.check
+            .as_ref()
+            .filter(|check| check.target.as_deref().is_none_or(|target| target == id))
+            .map(|check| check.phase)
+    }
+
+    fn finish_check(&mut self, current: bool, succeeded: bool) {
+        if !current {
+            self.check = None;
+        } else if let Some(check) = &mut self.check {
+            check.phase = if succeeded && self.catalog.as_ref().is_some_and(|cat| !cat.offline) {
+                CheckPhase::Checked
+            } else {
+                CheckPhase::Retry
+            };
+        }
+    }
+
     pub(crate) fn needs_sync(&self) -> bool {
         match &self.catalog {
             None => true,
@@ -72,8 +124,11 @@ impl Panel {
     }
 
     pub(crate) fn leave(&mut self, cx: &mut Context<Workspace>) {
+        self.popup = None;
+        self.surface_epoch += 1;
         self.cancel_transfer();
         self.epoch += 1;
+        self.check = None;
         self.confirm = None;
         self.discard_preview(cx);
     }
@@ -111,17 +166,28 @@ impl Workspace {
         self.run_plugin_job(Job::Picture(Box::new(candidate)), cx);
     }
 
-    pub(crate) fn plugin_refresh_market(&mut self, cx: &mut Context<Self>) {
-        match &self.plugins.catalog {
-            Some(cat) if cat.serial.is_none() => self.run_plugin_job(
-                Job::Scan {
-                    directory: cat.directory.clone(),
-                    reveal: false,
-                },
-                cx,
-            ),
-            _ if super::store_configured() => self.plugin_online(cx),
-            _ => self.plugin_action(Action::Refresh, cx),
+    pub(crate) fn plugin_check_updates(&mut self, target: Option<String>, cx: &mut Context<Self>) {
+        let job = match &self.plugins.catalog {
+            Some(cat) if cat.serial.is_none() => Job::Scan {
+                directory: cat.directory.clone(),
+                reveal: false,
+            },
+            _ if super::store_configured() => Job::Online,
+            _ => return self.pick_plugin_path(Pick::Updates(target), cx),
+        };
+        self.start_plugin_check(job, target, cx);
+    }
+
+    fn start_plugin_check(&mut self, job: Job, target: Option<String>, cx: &mut Context<Self>) {
+        if self.plugins.busy || self.picking {
+            return;
+        }
+        self.run_plugin_job(job, cx);
+        if self.plugins.busy {
+            self.plugins.check = Some(UpdateCheck {
+                target,
+                phase: CheckPhase::Checking,
+            });
         }
     }
 
@@ -134,12 +200,13 @@ impl Workspace {
     }
 
     pub(crate) fn plugin_directory(&mut self, cx: &mut Context<Self>) {
-        self.pick_plugin_path(true, cx);
+        self.pick_plugin_path(Pick::Browse, cx);
     }
     pub(crate) fn plugin_import(&mut self, cx: &mut Context<Self>) {
-        self.pick_plugin_path(false, cx);
+        self.pick_plugin_path(Pick::Package, cx);
     }
-    fn pick_plugin_path(&mut self, folder: bool, cx: &mut Context<Self>) {
+    fn pick_plugin_path(&mut self, pick: Pick, cx: &mut Context<Self>) {
+        let folder = !matches!(pick, Pick::Package);
         if self.picking
             || self.plugins.busy
             || self.plugins.preview.is_some()
@@ -174,17 +241,24 @@ impl Workspace {
                 match selected {
                     Ok(Ok(Some(paths))) => {
                         if let Some(path) = paths.into_iter().next() {
-                            ui.run_plugin_job(
-                                if folder {
+                            match pick {
+                                Pick::Package => ui.run_plugin_job(Job::Inspect(path), cx),
+                                Pick::Browse => ui.run_plugin_job(
                                     Job::Scan {
                                         directory: path,
                                         reveal: true,
-                                    }
-                                } else {
-                                    Job::Inspect(path)
-                                },
-                                cx,
-                            );
+                                    },
+                                    cx,
+                                ),
+                                Pick::Updates(target) => ui.start_plugin_check(
+                                    Job::Scan {
+                                        directory: path,
+                                        reveal: false,
+                                    },
+                                    target,
+                                    cx,
+                                ),
+                            }
                         }
                     }
                     Ok(Ok(None)) => {}
@@ -206,7 +280,62 @@ impl Workspace {
             );
             return;
         }
-        self.run_plugin_job(Job::Invoke(shortcut), cx);
+        let Some(item) = self.plugins.items.iter().find(|i| i.accepts(&shortcut)) else {
+            self.show(self.t("插件入口已失效", "Plugin entry unavailable"), cx);
+            return;
+        };
+        if let Ok((cmd, _)) = item.manifest.resolve(&shortcut)
+            && let Some(key) = cmd.singleton()
+            && self
+                .plugins
+                .popup
+                .as_ref()
+                .is_some_and(|popup| popup.reuses(item, self.project_id(), key))
+        {
+            return;
+        }
+        if !self.confirm_plugin_command(&shortcut, cx) {
+            self.run_plugin_job(Job::Invoke(shortcut), cx);
+        }
+    }
+
+    pub(super) fn invoke_panel_action(
+        &mut self,
+        plugin: String,
+        version: String,
+        action: String,
+        text: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_plugin_job(
+            Job::PanelAction {
+                plugin,
+                version,
+                action,
+                text,
+                approved: None,
+            },
+            cx,
+        );
+    }
+
+    pub(super) fn invoke_selection(
+        &mut self,
+        (plugin, version, _): (String, String, Status),
+        action: String,
+        approved: super::exchange::Exchange,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_plugin_job(
+            Job::PanelAction {
+                plugin,
+                version,
+                action,
+                text: None,
+                approved: Some(Box::new(approved)),
+            },
+            cx,
+        );
     }
 
     pub(crate) fn plugin_action(&mut self, action: Action, cx: &mut Context<Self>) {
@@ -218,7 +347,7 @@ impl Workspace {
         self.run_plugin_job(Job::Apply(action), cx);
     }
 
-    fn run_plugin_job(&mut self, job: Job, cx: &mut Context<Self>) {
+    fn run_plugin_job(&mut self, mut job: Job, cx: &mut Context<Self>) {
         if self.plugins.busy
             || self.restoring
             || self.plugins.preview.is_some() != matches!(job, Job::Apply(Action::Install))
@@ -228,7 +357,106 @@ impl Workspace {
         if !matches!(job, Job::Apply(Action::Refresh)) && !self.provider_writable(cx) {
             return;
         }
-        let invoking = matches!(job, Job::Invoke(_));
+        // Keep the dashboard mounted during a command or refresh, without letting a
+        // late response reopen it if the user closed it during the request.
+        let refreshing = matches!(job, Job::PanelAction { .. }) && self.plugins.popup.is_some();
+        if refreshing {
+            let lang = self.lang();
+            if let Some(popup) = &mut self.plugins.popup {
+                popup.pending = true;
+                if let Job::PanelAction { action, .. } = &job
+                    && super::exchange::notice(action, lang).is_some()
+                {
+                    popup.progress = Some(
+                        lang.t(
+                            "正在处理 · 关闭不会取消操作",
+                            "Working · Closing will not cancel",
+                        )
+                        .into(),
+                    );
+                }
+            }
+        } else {
+            self.plugins.popup = None;
+        }
+        let singleton = if let Job::Invoke(cmd) = &job {
+            self.plugins
+                .items
+                .iter()
+                .find(|i| i.accepts(cmd))
+                .and_then(|i| i.manifest.resolve(cmd).ok()?.0.singleton())
+                .map(str::to_owned)
+        } else {
+            None
+        };
+        let owner = match &job {
+            Job::Invoke(cmd) => Some((cmd.plugin.clone(), cmd.version.clone())),
+            Job::PanelAction {
+                plugin, version, ..
+            } => Some((plugin.clone(), version.clone())),
+            _ => None,
+        };
+        let invoking = owner.is_some();
+        let surface_epoch = self.plugins.surface_epoch;
+        let project = self.project_id();
+        let mut exchange = match &mut job {
+            Job::PanelAction {
+                action, approved, ..
+            } if super::exchange::notice(action, self.lang()).is_some() => {
+                approved.take().map_or_else(
+                    || super::exchange::Exchange::capture(&self.prefs, project, action),
+                    |data| *data,
+                )
+            }
+            _ => Default::default(),
+        };
+        if matches!(&job,Job::PanelAction{action,..} if action.starts_with("component.")) {
+            let (tx, rx) = std::sync::mpsc::channel();
+            exchange.progress = Some(tx);
+            let started = std::time::Instant::now();
+            cx.spawn(async move |weak, cx| {
+                let mut stage = "check";
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(400))
+                        .await;
+                    match rx.try_recv() {
+                        Ok(s) => stage = s,
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+                        Err(_) => {}
+                    }
+                    let active = weak.update(cx, |ui, cx| {
+                        let name = match stage {
+                            "check_update" => ui.t("检查组件版本", "Checking for updates"),
+                            "download" => ui.t("下载组件", "Downloading component"),
+                            "install" => {
+                                ui.t("校验并安装组件", "Verifying and installing component")
+                            }
+                            "uninstall" => {
+                                ui.t("卸载组件 · 保留数据", "Removing component · Keeping data")
+                            }
+                            "update" => ui.t("校验并更新组件", "Verifying and updating component"),
+                            "stop" => ui.t("停止服务", "Stopping service"),
+                            "start" => ui.t("启动并检查监听", "Starting and checking listener"),
+                            "restart" => {
+                                ui.t("重启服务并核对会话", "Restarting and checking sessions")
+                            }
+                            _ => ui.t("核对配置与会话", "Checking settings and sessions"),
+                        };
+                        let Some(p) = ui.plugins.popup.as_mut().filter(|p| p.pending) else {
+                            return false;
+                        };
+                        p.progress = Some(format!("{name} · {} s", started.elapsed().as_secs()));
+                        cx.notify();
+                        true
+                    });
+                    if !matches!(active, Ok(true)) {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
         let installed = matches!(
             job,
             Job::Apply(Action::Install | Action::Rollback(_) | Action::Uninstall(_))
@@ -246,26 +474,60 @@ impl Workspace {
         let cancel = network.then(|| Arc::new(AtomicBool::new(false)));
         let reveal = matches!(job, Job::Scan { reveal: true, .. });
         let success = match &job {
+            Job::Apply(Action::Trust(_)) => {
+                Some(self.t("本地信任设置已更新", "Local trust settings updated"))
+            }
             Job::Apply(Action::Rollback(_)) => Some(self.t(
                 "已回退，需重新启用",
                 "Rolled back. Enable the plugin to use it.",
             )),
-            Job::Apply(Action::Install) => Some(self.t(
-                "插件已安装，需手动启用",
-                "Installed. Enable the plugin to use it.",
-            )),
+            Job::Apply(Action::Install) => {
+                let old = self.plugins.preview.as_ref().and_then(|pkg| {
+                    self.plugins
+                        .items
+                        .iter()
+                        .find(|it| it.manifest.id == pkg.id)
+                });
+                Some(match old {
+                    None => self.t(
+                        "插件已安装，需手动启用",
+                        "Installed. Enable the plugin to use it.",
+                    ),
+                    Some(item)
+                        if matches!(item.status, Status::Running(_))
+                            && self
+                                .plugins
+                                .preview
+                                .as_ref()
+                                .is_some_and(|m| m.needs_grant(false)) =>
+                    {
+                        self.t(
+                            "插件已更新，请重新授权并启动",
+                            "Updated. Grant permission and start the plugin.",
+                        )
+                    }
+                    Some(item) if matches!(item.status, Status::Running(_)) => {
+                        self.t("插件已更新并重新启动", "Plugin updated and restarted")
+                    }
+                    Some(_) => self.t(
+                        "插件已更新，保留原启用状态",
+                        "Plugin updated. Enabled state retained.",
+                    ),
+                })
+            }
             Job::Apply(Action::Uninstall(_)) => Some(self.t(
                 "已卸载，插件数据已保留",
                 "Uninstalled. Plugin data retained.",
             )),
-            Job::Apply(Action::Ping(_)) => {
-                Some(self.t("IPC 检测通过：pong", "IPC check passed: pong"))
-            }
             _ => None,
         };
         let writable = self.workspace_writable();
         let proxy = network.then(|| self.prefs.connections.market_proxy());
+        let presentation = self.plugin_presentation();
         let state = &mut self.plugins;
+        if rescan || syncing || reveal || installed || matches!(job, Job::Apply(Action::Trust(_))) {
+            state.check = None;
+        }
         state.busy = true;
         state.cancel = cancel.clone();
         state.error = None;
@@ -282,6 +544,7 @@ impl Workspace {
             let mut service = host
                 .lock()
                 .map_err(|_| anyhow::anyhow!("插件服务不可用 / Plugin service unavailable"))?;
+            service.present(presentation);
             let current = || {
                 cancel
                     .as_ref()
@@ -297,10 +560,39 @@ impl Workspace {
             let mut message = None;
             let mut catalog = None;
             let result = match job {
-                Job::Invoke(shortcut) => service.invoke(shortcut, writable).map(|text| {
-                    message = Some(text);
-                    None
-                }),
+                Job::PanelAction {
+                    plugin,
+                    version,
+                    action,
+                    text,
+                    ..
+                } => service
+                    .dispatch(
+                        super::host::Invocation::Panel {
+                            plugin,
+                            version,
+                            action,
+                            text,
+                        },
+                        writable,
+                        project,
+                        exchange,
+                    )
+                    .map(|effect| {
+                        message = Some(effect);
+                        None
+                    }),
+                Job::Invoke(shortcut) => service
+                    .dispatch(
+                        super::host::Invocation::Command(shortcut),
+                        writable,
+                        project,
+                        exchange,
+                    )
+                    .map(|text| {
+                        message = Some(text);
+                        None
+                    }),
                 Job::Online => {
                     ensure!(writable, "工作区只读 / Read-only workspace");
                     service
@@ -350,8 +642,9 @@ impl Workspace {
                 }),
             };
             let items = service.items();
+            let trust = service.store.local.clone();
             drop(service);
-            Ok::<_, anyhow::Error>((host, items, result, message, catalog, picture))
+            Ok::<_, anyhow::Error>((host, items, trust, result, message, catalog, picture))
         });
         cx.spawn(async move |view, cx| {
             let response = request.await;
@@ -363,14 +656,63 @@ impl Workspace {
                     .is_some_and(|flag| flag.load(Ordering::Acquire));
                 let current = !cancelled && ui.on_plugin_page() && epoch == ui.plugins.epoch;
                 ui.plugins.busy = false;
+                let previous = ui.plugins.popup.take_if(|p| refreshing && p.pending);
+                let present = !refreshing || previous.is_some();
                 let result: Result<_> =
-                    response.and_then(|(host, items, result, message, catalog, picture)| {
+                    response.and_then(|(host, items, trust, result, message, catalog, picture)| {
+                        if ui.plugins.trust != trust {
+                            ui.plugins.trust = trust;
+                            if ui
+                                .plugins
+                                .catalog
+                                .as_ref()
+                                .is_some_and(|c| c.serial.is_none())
+                            {
+                                ui.plugins.catalog = None;
+                                ui.plugins.check = None;
+                                ui.market.clear_media();
+                            }
+                        }
                         if current && let Some(m) = picture {
                             ui.market_show_picture(m, cx);
                         }
                         if current && let Some(catalog) = catalog {
                             ui.market.clear_media();
-                            if syncing {
+                            if catalog.offline {
+                                ui.show(
+                                    ui.t(
+                                        "插件目录刷新失败，当前显示的是缓存，请重试",
+                                        "Catalog refresh failed. Showing cached plugins. Try again.",
+                                    ),
+                                    cx,
+                                );
+                            } else if (rescan || syncing)
+                                && ui
+                                    .plugins
+                                    .check
+                                    .as_ref()
+                                    .is_none_or(|check| check.target.is_none())
+                            {
+                                let n = items
+                                    .iter()
+                                    .filter(|it| catalog.update_for(it).is_some())
+                                    .count();
+                                let notice = if !catalog.warnings.is_empty() {
+                                    ui.t(
+                                        "部分插件包已跳过，请在插件市场查看详情",
+                                        "Some packages were skipped. See Marketplace.",
+                                    )
+                                } else if n == 0 {
+                                    ui.t(
+                                        "当前目录未找到可直接更新的插件",
+                                        "No eligible updates in this catalog",
+                                    )
+                                } else {
+                                    ui.t("有可用的插件更新", "Plugin updates available")
+                                };
+                                ui.show(notice, cx);
+                            }
+                            if syncing && !catalog.offline {
                                 ui.plugins.last_sync = Some(std::time::Instant::now());
                             }
                             ui.plugins.catalog = Some(catalog);
@@ -378,13 +720,28 @@ impl Workspace {
                                 ui.market.open_explore();
                             }
                         }
-                        if let Some(message) = message {
-                            ui.show(message, cx);
-                        }
                         ui.plugins.host = Some(host);
+                        ui.plugins.events.sync(&items);
                         ui.plugins.items = items;
+                        if let (Some((id, version)), Some(effect)) = (owner, message)
+                            && present
+                            && surface_epoch == ui.plugins.surface_epoch
+                            && (!matches!(
+                                effect,
+                                super::services::Effect::Terminal(_)
+                                    | super::services::Effect::Panel(_)
+                            ) || project == ui.project_id())
+                        {
+                            ui.plugin_effect(&id, &version, effect, singleton, cx);
+                            if let (Some(popup), Some(old)) = (&mut ui.plugins.popup, previous) {
+                                popup.resume_refresh(old);
+                            }
+                        }
                         result
                     });
+                if rescan || syncing {
+                    ui.plugins.finish_check(current, result.is_ok());
+                }
                 match result {
                     Ok(candidate) => {
                         if current && installed {
@@ -400,8 +757,13 @@ impl Workspace {
                     }
                     Err(_) if cancelled => {}
                     Err(error) => {
-                        if current && rescan {
-                            ui.plugins.catalog = None;
+                        if current
+                            && rescan
+                            && let Some(cat) = &mut ui.plugins.catalog
+                        {
+                            // Retain the selected directory for Retry, never reuse stale packages.
+                            cat.entries.clear();
+                            cat.warnings.clear();
                         }
                         ui.plugins.error = Some(format!("{error:#}"));
                         if invoking {
@@ -419,6 +781,15 @@ impl Workspace {
         cx.notify();
     }
 
+    fn plugin_presentation(&self) -> super::presentation::Presentation {
+        super::presentation::Presentation {
+            lang: self.lang(),
+            theme: self.prefs.appearance.theme(self.prefs.light),
+            font: self.interface_font().to_owned(),
+            size: self.prefs.appearance.general.size,
+        }
+    }
+
     fn monitor_plugins(&mut self, cx: &mut Context<Self>) {
         if !self
             .plugins
@@ -434,7 +805,41 @@ impl Workspace {
         self.plugins.monitor = Some(cx.spawn(async move |view, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
-                let Ok(visible) = view.read_with(cx, |ui, _| ui.on_plugin_page()) else {
+                let Ok((visible, state, presentation, events)) = view.read_with(cx, |ui, _| {
+                    let subscribed = ui.plugins.items.iter().any(|it| {
+                        matches!(it.status, Status::Running(_))
+                            && it
+                                .values
+                                .get(super::contributions::AGENT_ACTIVITY)
+                                .and_then(serde_json::Value::as_bool)
+                                == Some(true)
+                    });
+                    let state = if subscribed {
+                        agent_state(
+                            ui.tabs
+                                .iter()
+                                .filter(|t| t.live())
+                                .filter_map(|t| ui.tab_hook_event(t.id)),
+                        )
+                    } else {
+                        "idle"
+                    };
+                    let presentation = ui
+                        .plugins
+                        .items
+                        .iter()
+                        .any(|it| {
+                            matches!(it.status, Status::Running(_))
+                                && it.manifest.requests(super::capabilities::PRESENTATION)
+                        })
+                        .then(|| ui.plugin_presentation());
+                    (
+                        ui.on_plugin_page(),
+                        state,
+                        presentation,
+                        ui.plugins.events.clone(),
+                    )
+                }) else {
                     break;
                 };
                 let service = host.clone();
@@ -443,14 +848,20 @@ impl Workspace {
                     .spawn(async move {
                         let mut host = service.lock().ok()?;
                         let exited = host.poll();
-                        (host.sample(visible) || exited).then(|| host.items())
+                        let heartbeat = host.check_health();
+                        let failed = presentation.is_some_and(|p| host.present(p));
+                        let failed = host.send_activity(state, &events) || failed;
+                        (host.sample(visible) || exited || heartbeat || failed)
+                            .then(|| host.items())
                     })
                     .await;
                 if let Some(items) = changed {
                     let running = items.iter().any(|i| matches!(i.status, Status::Running(_)));
                     if view
                         .update(cx, |ui, cx| {
+                            ui.plugins.events.sync(&items);
                             ui.plugins.items = items;
+                            ui.plugins.check_popup();
                             cx.notify();
                         })
                         .is_err()
@@ -462,4 +873,67 @@ impl Workspace {
             }
         }));
     }
+}
+
+fn agent_state(events: impl Iterator<Item = crate::settings::Event>) -> &'static str {
+    use crate::settings::Event;
+    events
+        .map(|event| match event {
+            Event::Waiting => (4, "waiting"),
+            Event::Failure => (3, "error"),
+            Event::Running => (2, "working"),
+            Event::Finished => (1, "success"),
+            _ => (0, "idle"),
+        })
+        .max()
+        .map_or("idle", |(_, state)| state)
+}
+
+#[test]
+fn card_check_is_scoped_and_cached_or_cancelled_is_not_a_success() {
+    let mut panel = Panel {
+        catalog: Some(Default::default()),
+        check: Some(UpdateCheck {
+            target: Some("example.one".into()),
+            phase: CheckPhase::Checking,
+        }),
+        ..Default::default()
+    };
+    assert_eq!(panel.check_phase("example.one"), Some(CheckPhase::Checking));
+    assert_eq!(panel.check_phase("example.two"), None);
+    panel.finish_check(true, true);
+    assert_eq!(panel.check_phase("example.one"), Some(CheckPhase::Checked));
+    assert_eq!(panel.check_phase("example.two"), None);
+    panel.check.as_mut().unwrap().target = None;
+    panel.finish_check(true, false);
+    for id in ["example.one", "example.two"] {
+        assert_eq!(panel.check_phase(id), Some(CheckPhase::Retry));
+    }
+    panel.finish_check(true, true);
+    assert_eq!(panel.check_phase("example.two"), Some(CheckPhase::Checked));
+    panel.catalog.as_mut().unwrap().offline = true;
+    panel.finish_check(true, true);
+    assert_eq!(panel.check_phase("example.two"), Some(CheckPhase::Retry));
+    panel.finish_check(false, true);
+    assert_eq!(panel.check_phase("example.two"), None);
+}
+
+#[test]
+fn aggregate_agent_status_prioritizes_attention_and_excludes_details() {
+    use crate::settings::Event::*;
+    for (skip, expected) in ["waiting", "error", "working", "success", "idle"]
+        .into_iter()
+        .enumerate()
+    {
+        let events = [
+            Waiting,
+            Failure,
+            Running,
+            Finished,
+            Interrupted,
+            SessionStart,
+        ];
+        assert_eq!(agent_state(events.into_iter().skip(skip).rev()), expected);
+    }
+    assert_eq!(agent_state(std::iter::empty()), "idle");
 }

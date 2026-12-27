@@ -1,4 +1,5 @@
 use super::*;
+use crate::plugins::{CheckPhase, catalog::UpdateStatus};
 
 const PAGE_SIZE: usize = 18;
 
@@ -7,10 +8,14 @@ pub(super) fn matches_search(m: &Manifest, query: &str) -> bool {
         return true;
     }
     let haystack = format!(
-        "{} {} {} {} {}",
+        "{} {} {} {} {} {} {} {} {}",
         m.name,
         m.id,
         m.description,
+        m.display_name(crate::model::Language::Chinese),
+        m.display_name(crate::model::Language::English),
+        m.description(crate::model::Language::Chinese),
+        m.description(crate::model::Language::English),
         m.meta.author,
         m.meta.keywords.join(" ")
     )
@@ -36,7 +41,7 @@ fn emblem(m: &Manifest, p: Theme) -> Div {
         .rounded(px(10.))
         .justify_center()
         .bg(sheen(mix(p.panel, color, 20), mix(p.panel, color, 8)))
-        .child(icon(glyph, 20., color))
+        .child(p.home(m.glyph(glyph), 20., color))
 }
 
 impl Workspace {
@@ -54,8 +59,7 @@ impl Workspace {
                 .items
                 .iter()
                 .filter(|it| {
-                    !self.market.updates_only
-                        || cat.is_some_and(|c| c.update(&it.manifest).is_some())
+                    !self.market.updates_only || cat.is_some_and(|c| c.update_for(it).is_some())
                 })
                 .map(|it| &it.manifest)
                 .collect(),
@@ -101,12 +105,22 @@ impl Workspace {
                     .gap(px(8.))
                     .child(icon(if online { "Globe" } else { FOLDER }, 14., p.muted))
                     .child(
-                        text(&source, 12., p.muted)
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .id("market-path")
-                            .tooltip(p.tip(source)),
+                        text(
+                            if !online {
+                                self.t("本地目录", "Local catalog")
+                            } else if cat.offline {
+                                self.t("在线市场 · 离线缓存", "Marketplace · Offline cache")
+                            } else {
+                                self.t("在线市场", "Marketplace")
+                            },
+                            12.,
+                            p.muted,
+                        )
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .id("market-path")
+                        .tooltip(p.tip(source)),
                     )
                     .when(!online && crate::plugins::store_configured(), |d| {
                         d.child(button(
@@ -259,7 +273,8 @@ impl Workspace {
         }
         let page = self.market.page.min((list.len() - 1) / PAGE_SIZE);
         let pages = list.len().div_ceil(PAGE_SIZE);
-        let columns = (width / 314.).floor().clamp(1., 6.) as usize;
+        let tile_width = if installed { 350. } else { 314. };
+        let columns = (width / tile_width).floor().clamp(1., 6.) as usize;
         let start = page * PAGE_SIZE;
         for chunk in list[start..list.len().min(start + PAGE_SIZE)].chunks(columns) {
             let mut line = row().gap(px(12.)).items_stretch().flex_none().min_w_0();
@@ -299,11 +314,63 @@ impl Workspace {
         })
     }
 
+    fn market_update_action(
+        &self,
+        item: &Item,
+        candidate: Option<&Candidate>,
+        p: Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let id = item.manifest.id.clone();
+        let phase = self.plugins.check_phase(&id);
+        let catalog = self.plugins.catalog.as_ref();
+        let hint = if catalog.is_some_and(|cat| cat.serial.is_none()) {
+            self.t("重新扫描本地插件目录", "Rescan the local plugin folder")
+        } else if crate::plugins::store_configured() {
+            self.t("从在线市场检查更新", "Check the online marketplace")
+        } else {
+            self.t("选择本地插件目录", "Choose a local plugin folder")
+        };
+        let (label, tip, color) = match phase {
+            Some(CheckPhase::Checking) => (self.t("检查中…", "Checking…"), hint, p.sub),
+            Some(CheckPhase::Retry) => (self.t("重新检查", "Retry"), hint, p.red),
+            _ if let Some(new) = candidate => {
+                return self.market_install_button(new, Some(item), p, cx);
+            }
+            Some(CheckPhase::Checked) => match catalog.map(|cat| cat.no_update_reason(item)) {
+                Some(UpdateStatus::Current) => (self.t("已是最新", "Up to date"), hint, p.green),
+                Some(UpdateStatus::DifferentSource) => (
+                    self.t("来源不同", "Other source"),
+                    self.t("签名来源不同，无法直接更新。点击重新检查", "Different signer. Cannot upgrade directly. Click to recheck."), p.accent),
+                Some(UpdateStatus::Incompatible) => (
+                    self.t("不兼容", "Incompatible"),
+                    self.t("无适配当前平台、主程序或插件类型的更新。点击重新检查", "No compatible upgrade for this platform, app or plugin type. Click to recheck."), p.accent),
+                Some(UpdateStatus::Missing) => (
+                    self.t("目录未收录", "Not listed"),
+                    self.t("当前来源没有此插件，点击重新检查", "Not listed in this catalog. Click to recheck."), p.sub),
+                _ => (self.t("重新检查", "Retry"),
+                    self.t("目录检查不完整，请到插件市场查看详情", "Incomplete check. See Marketplace for details."), p.accent),
+            },
+            None => (self.t("检查更新", "Check updates"), hint, p.text),
+        };
+        button(
+            p.button(format!("market-check-{id}"), label)
+                .text_color(rgb(color))
+                .tooltip(p.tip(tip)),
+            self.workspace_writable()
+                && !self.plugins.busy
+                && !self.picking
+                && self.plugins.confirm.is_none(),
+            cx,
+            move |ui, cx| ui.plugin_check_updates(Some(id.clone()), cx),
+        )
+    }
+
     fn market_tile(&self, m: &Manifest, p: Theme, cx: &Context<Self>) -> Div {
         let installed = self.plugins.items.iter().find(|it| it.manifest.id == m.id);
         let cat = self.plugins.catalog.as_ref();
         let candidate = if let Some(item) = installed {
-            cat.and_then(|c| c.update(&item.manifest))
+            cat.and_then(|c| c.update_for(item))
         } else {
             cat.and_then(|c| c.versions(&m.id).next())
         };
@@ -313,13 +380,7 @@ impl Workspace {
             actions = actions.child(p.badge(self.local_plugin_kind(m.kind)));
         }
         if let Some(item) = installed {
-            let (label, color) = match item.status {
-                Status::Disabled => (self.t("已禁用", "Disabled"), p.muted),
-                Status::Ready => (self.t("已启用", "Enabled"), p.blue),
-                Status::Running(_) => (self.t("运行中", "Running"), p.green),
-                Status::Blocked(_) => (self.t("已阻止", "Blocked"), p.red),
-                Status::Failed(_) => (self.t("异常", "Error"), p.red),
-            };
+            let (label, color) = self.plugin_status_label(item, p);
             if self.market.tab == Tab::Installed {
                 actions = actions.child(self.plugin_toggle(item, p, cx));
             } else {
@@ -339,8 +400,31 @@ impl Workspace {
             _ => format!("v{}", m.version),
         };
         actions = actions.child(row().flex_1());
+        let show_actions = installed.is_some_and(|item| item.has_shortcuts("plugin-menu"))
+            && self.market.tab == Tab::Installed
+            && self.workspace_writable()
+            && self.plugins.confirm.is_none()
+            && !self.plugins.busy;
+        if show_actions {
+            let owner = id.clone();
+            actions = actions.child(
+                p.icon_button(format!("plugin-actions-{id}"), "Ellipsis")
+                    .tooltip(p.tip(self.t("插件操作", "Plugin actions")))
+                    .on_click(cx.listener(move |ui, e: &gpui::ClickEvent, _, cx| {
+                        ui.open_plugin_menu(&owner, e.position(), cx)
+                    })),
+            );
+        }
+        let mut controls = row().gap(px(6.)).flex_wrap();
+        if self.market.tab == Tab::Installed
+            && let Some(item) = installed
+        {
+            controls = controls
+                .children(self.plugin_card_buttons(item, p, cx))
+                .child(self.market_update_action(item, candidate, p, cx));
+        }
         let focus = id.clone();
-        actions = actions.child(button(
+        controls = controls.child(button(
             p.button(
                 format!("market-info-{id}"),
                 if installed.is_some() {
@@ -353,12 +437,25 @@ impl Workspace {
             cx,
             move |ui, _| ui.market.select(&focus),
         ));
-        if let Some(candidate) = candidate {
-            actions = actions.child(self.market_install_button(candidate, installed, p, cx));
+        if self.market.tab == Tab::Explore
+            && let Some(candidate) = candidate
+        {
+            controls = controls.child(self.market_install_button(candidate, installed, p, cx));
         }
+        actions = actions.child(controls);
         let heading = button(
             col()
                 .id(format!("market-tile-{id}"))
+                .when(show_actions, |tile| {
+                    let owner = id.clone();
+                    tile.on_mouse_down(
+                        gpui::MouseButton::Right,
+                        cx.listener(move |ui, e: &gpui::MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            ui.open_plugin_menu(&owner, e.position, cx);
+                        }),
+                    )
+                })
                 .cursor_pointer()
                 .gap(px(10.))
                 .min_h(px(86.))
@@ -371,7 +468,7 @@ impl Workspace {
                             .min_w_0()
                             .gap(px(4.))
                             .child(
-                                text(&m.name, 14., p.text)
+                                text(m.display_name(self.lang()), 14., p.text)
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .truncate(),
                             )
@@ -390,17 +487,18 @@ impl Workspace {
                                                 p.muted
                                             },
                                         )
-                                        .flex_none(),
+                                        .min_w_0()
+                                        .truncate(),
                                     ),
                             ),
                     ),
                 )
                 .child(
                     text(
-                        if m.description.is_empty() {
-                            &m.id
+                        if m.description(self.lang()).is_empty() {
+                            m.id.as_str()
                         } else {
-                            &m.description
+                            m.description(self.lang())
                         },
                         12.,
                         p.sub,

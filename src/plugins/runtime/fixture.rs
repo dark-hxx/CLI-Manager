@@ -3,7 +3,7 @@
 mod hello;
 use std::{
     fs,
-    io::{self, Write},
+    io::{self, Read, Write},
     process::Command,
     thread,
     time::Duration,
@@ -18,6 +18,50 @@ fn frame() -> io::Result<()> {
 fn response(id: u64, result: &str) -> io::Result<()> {
     println!(r#"{{"jsonrpc":"2.0","id":{id},"result":{result}}}"#);
     io::stdout().flush()
+}
+
+fn terminal() -> io::Result<()> {
+    let mut args = std::env::args().skip(2);
+    let command = args.next().unwrap();
+    assert_eq!(args.collect::<Vec<_>>(), ["100", "32"]);
+    let mut out = io::stdout().lock();
+    if command == "malformed" {
+        out.write_all(b"C\0\0\0\0")?;
+        return out.flush();
+    }
+    let lock = fs::File::create(format!("{command}.lock"))?;
+    lock.lock()?;
+    out.write_all(b"H\0\0\0\0")?;
+    out.flush()?;
+    if command == "control" {
+        out.write_all(b"C\0\0\0\x01\0")?;
+        out.flush()?;
+        let mut packet = [0; 9];
+        io::stdin().read_exact(&mut packet)?;
+        assert_eq!(&packet, b"R\0\0\0\x04\0\x50\0\x18");
+        out.write_all(b"C\0\0\0\x01\x01")?;
+        out.flush()?;
+        io::stdin().read_exact(&mut packet[..6])?;
+        assert_eq!(&packet[..6], b"I\0\0\0\x01y");
+        return out.write_all(b"X\0\0\0\x04\0\0\0\x07").and_then(|_| out.flush());
+    }
+    if command == "interrupted" {
+        std::process::exit(9);
+    }
+    if command == "blocked" {
+        // Neither read stdin nor let stdout drain. Reaping cannot rely on pipe I/O.
+        for _ in 0..1024 {
+            out.write_all(b"O\0\x01\0\0")?;
+            out.write_all(&[42; 65536])?;
+        }
+        thread::sleep(Duration::from_secs(30));
+    } else {
+        let mut header = [0; 5];
+        io::stdin().read_exact(&mut header)?;
+        assert_eq!(header, [b'D', 0, 0, 0, 0]);
+        fs::write("detached", "ok")?;
+    }
+    Ok(())
 }
 
 fn main() -> io::Result<()> {
@@ -41,14 +85,28 @@ fn main() -> io::Result<()> {
         fs::canonicalize(std::env::var_os("HOME").unwrap())?,
         fs::canonicalize(".")?
     );
+    if std::env::args().nth(1).as_deref() == Some("--clim-terminal-v1") {
+        return terminal();
+    }
     fs::write("started", "ok")?;
-    let mode = fs::read_to_string("mode")?;
+    let mode = fs::read_to_string("mode").unwrap_or_else(|_| "hello".into());
     if mode == "hello" {
         return hello::main();
     }
     frame()?;
     let id = r#"{"apiVersion":1,"id":"example.hello","version":"1.0.0"}"#;
     match mode.as_str() {
+        "bad-pong" | "hang-after-start" => {
+            response(1, &id.replace("1.0.0", "1.2.3"))?;
+            frame()?;
+            if mode == "hang-after-start" {
+                response(2, r#""pong""#)?;
+                frame()?;
+            } else {
+                response(2, "null")?;
+            }
+            thread::sleep(Duration::from_secs(30));
+        }
         "wrong-sequence" => return response(2, id),
         "too-large" => {
             println!("{}", "x".repeat(70000));

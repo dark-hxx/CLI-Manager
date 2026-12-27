@@ -1,3 +1,5 @@
+mod update;
+
 use super::{
     Action, Item, Kind, Shortcut, Status,
     contributions::Operation,
@@ -8,7 +10,7 @@ use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::{collections::HashMap, path::Path};
 
-// Only a key pinned by the host build is trusted. Never read a key from the
+// Only the host build can pin the official market key. Never read a key from the
 // plugin, its registry, the caller's runtime environment or a project directory.
 fn trusted_key() -> Result<Option<[u8; 32]>> {
     let Some(value) = super::STORE_KEY.filter(|s| !s.trim().is_empty()) else {
@@ -22,14 +24,23 @@ fn trusted_key() -> Result<Option<[u8; 32]>> {
     })?))
 }
 
+pub(super) enum Invocation {
+    Command(Shortcut),
+    Panel {
+        plugin: String,
+        version: String,
+        action: String,
+        text: Option<String>,
+    },
+}
+
 pub(super) struct Host {
+    presentation: Option<super::presentation::Presentation>,
     pub(super) store: Store,
     pub(super) policy: super::store::Policy,
     registry: Registry,
     running: HashMap<String, Process>,
-    failures: HashMap<String, String>,
-    logs: HashMap<String, Vec<String>>,
-    startup: HashMap<String, u64>,
+    failures: HashMap<String, Status>,
     sampler: Option<sysinfo::System>,
     usage: HashMap<String, (u64, Option<f32>)>,
 }
@@ -38,15 +49,15 @@ impl Host {
     pub fn open() -> Result<Self> {
         Self::load(Store::new(&crate::model::data_dir()?, trusted_key()?))
     }
-    pub fn load(store: Store) -> Result<Self> {
+    pub fn load(mut store: Store) -> Result<Self> {
+        store.local = store.load_trust()?;
         Ok(Self {
+            presentation: None,
             registry: store.load()?,
             policy: store.read_policy(),
             store,
             running: HashMap::new(),
             failures: HashMap::new(),
-            logs: HashMap::new(),
-            startup: HashMap::new(),
             sampler: None,
             usage: HashMap::new(),
         })
@@ -58,6 +69,18 @@ impl Host {
                 .find(id)
                 .is_ok_and(|r| self.policy.allow(&r.manifest).is_ok())
         });
+        self.sampler = None;
+        self.usage.clear();
+    }
+
+    fn enforce_trust(&mut self) {
+        let allowed = |id: &str| {
+            self.registry
+                .find(id)
+                .is_ok_and(|r| r.enabled && self.store.local.allow(r.origin).is_ok())
+        };
+        self.running.retain(|id, _| allowed(id));
+        self.failures.retain(|id, _| allowed(id));
         self.sampler = None;
         self.usage.clear();
     }
@@ -74,23 +97,6 @@ impl Host {
             true
         });
         Ok(catalog)
-    }
-
-    fn note(&mut self, id: &str, event: &str) {
-        let log = self.logs.entry(id.to_string()).or_default();
-        if log.len() >= 8 {
-            log.remove(0);
-        }
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        log.push(format!(
-            "{:02}:{:02}:{:02} UTC · {event}",
-            now / 3600 % 24,
-            now / 60 % 60,
-            now % 60
-        ));
     }
 
     pub fn sample(&mut self, visible: bool) -> bool {
@@ -138,24 +144,29 @@ impl Host {
             .iter()
             .map(|record| {
                 let id = &record.manifest.id;
-                let status = if let Err(e) = self.policy.allow(&record.manifest) {
+                let status = if let Err(e) = self
+                    .store
+                    .local
+                    .allow(record.origin)
+                    .and_then(|_| record.manifest.compatible())
+                    .and_then(|_| self.policy.allow(&record.manifest))
+                {
                     Status::Blocked(e.to_string())
                 } else if let Some(process) = self.running.get(id) {
                     Status::Running(process.pid())
                 } else if let Some(error) = self.failures.get(id) {
-                    Status::Failed(error.clone())
+                    error.clone()
                 } else if record.enabled {
                     Status::Ready
                 } else {
                     Status::Disabled
                 };
                 Item {
+                    origin: record.origin,
                     manifest: record.manifest.clone(),
                     enabled: record.enabled,
                     values: record.settings(),
                     previous: record.previous.clone(),
-                    startup_ms: self.startup.get(id).copied(),
-                    log: self.logs.get(id).cloned().unwrap_or_default(),
                     usage: self
                         .usage
                         .get(id)
@@ -166,32 +177,125 @@ impl Host {
             })
             .collect()
     }
+    pub(super) fn present(&mut self, next: super::presentation::Presentation) -> bool {
+        if self.presentation.as_ref() == Some(&next) {
+            return false;
+        }
+        self.presentation = Some(next);
+        let before = self.running.len();
+        self.running.retain(|id, process| {
+            let result = self.registry.find(id).and_then(|record| {
+                let m = &record.manifest;
+                if m.requests(super::capabilities::PRESENTATION) {
+                    let ctx = m.context(record.activity_granted(), self.presentation.as_ref())?;
+                    process.sync_context(&ctx)?;
+                }
+                Ok(())
+            });
+            if let Err(e) = result {
+                self.failures.insert(id.clone(), failure(&e));
+                return false;
+            }
+            true
+        });
+        if self.running.len() == before {
+            return false;
+        }
+        self.sampler = None;
+        self.usage.clear();
+        true
+    }
+
+    pub(super) fn send_activity(
+        &mut self,
+        state: &'static str,
+        journal: &super::events::Journal,
+    ) -> bool {
+        let before = self.running.len();
+        self.running.retain(|id, process| {
+            let subscribed = self
+                .registry
+                .find(id)
+                .is_ok_and(|r| r.enabled && r.activity_granted());
+            let delivery = process.activity(subscribed.then_some(state)).and_then(|_| {
+                if subscribed
+                    && self
+                        .registry
+                        .find(id)?
+                        .manifest
+                        .requests(super::events::AGENT)
+                {
+                    process.events(id, state, journal)?;
+                }
+                Ok(())
+            });
+            if let Err(e) = delivery {
+                self.failures.insert(id.clone(), failure(&e));
+                return false;
+            }
+            true
+        });
+        if self.running.len() != before {
+            self.sampler = None;
+            self.usage.clear();
+            return true;
+        }
+        false
+    }
+
     pub fn poll(&mut self) -> bool {
-        let mut exited = Vec::new();
+        let before = self.running.len();
         self.running.retain(|id, process| {
             if !process.exited() {
                 return true;
             }
             self.failures.insert(
                 id.clone(),
-                "插件意外退出或 IPC 断开 / Unexpected exit or IPC disconnect".into(),
+                Status::Failed("插件意外退出或连接中断 / Plugin exited or disconnected".into()),
             );
-            exited.push(id.clone());
             false
         });
-        for id in &exited {
-            self.note(id, "意外退出 / Unexpected exit");
+        let exited = self.running.len() != before;
+        if exited {
             self.sampler = None; // Release cached process handles, also when the last plugin exits.
             self.usage.clear();
         }
-        !exited.is_empty()
+        exited
+    }
+
+    // Bound each monitor tick to one timeout, even if several plugins hang.
+    pub(super) fn check_health(&mut self) -> bool {
+        let Some((id, _)) = self
+            .running
+            .iter()
+            .filter_map(|(id, p)| Some((id, p.probe_due()?)))
+            .min_by_key(|(_, last)| *last)
+        else {
+            return false;
+        };
+        self.probe(&id.clone()).is_err()
+    }
+
+    pub(super) fn probe(&mut self, id: &str) -> Result<()> {
+        let process = self
+            .running
+            .get_mut(id)
+            .context("插件未运行 / Not running")?;
+        if let Err(error) = process.ping() {
+            self.running.remove(id);
+            self.sampler = None;
+            self.usage.clear();
+            self.failures.insert(id.into(), failure(&error));
+            return Err(error);
+        }
+        Ok(())
     }
     fn stop(&mut self, id: &str) -> Result<()> {
         if let Some(mut process) = self.running.remove(id) {
-            process.stop()?;
+            let stopped = process.stop();
             self.sampler = None; // Release cached process handles, also when the last plugin exits.
             self.usage.clear();
-            self.note(id, "停止 / Stopped");
+            stopped?;
         }
         self.failures.remove(id);
         Ok(())
@@ -216,71 +320,314 @@ impl Host {
         );
         let m = &record.manifest;
         self.policy.allow(m)?;
+        ensure!(
+            !m.needs_grant(record.activity_granted()),
+            "请先授权分享智能体状态 / Grant agent activity first"
+        );
         let storage = self.store.storage(id)?;
-        let executable = self.store.checked(m)?;
-        let started = std::time::Instant::now();
-        let process = Process::start(&executable, &storage, id, &m.version)?;
-        self.startup
-            .insert(id.to_owned(), started.elapsed().as_millis() as u64);
-        self.note(id, &format!("启动 / Started · PID {}", process.pid()));
+        let executable = self.store.checked(m, record.origin)?;
+        let mut process = Process::start(&executable, &storage, id, &m.version)?;
+        if m.requests(super::capabilities::CONTEXT) {
+            process
+                .sync_context(&m.context(record.activity_granted(), self.presentation.as_ref())?)?;
+        }
+        process.ping()?;
         self.running.insert(id.to_owned(), process);
         self.failures.remove(id);
         Ok(())
     }
-    pub fn invoke(&mut self, shortcut: Shortcut, writable: bool) -> Result<String> {
+    #[cfg(test)]
+    pub(super) fn execute(
+        &mut self,
+        shortcut: Shortcut,
+        writable: bool,
+    ) -> Result<super::services::Effect> {
+        self.dispatch(
+            Invocation::Command(shortcut),
+            writable,
+            None,
+            Default::default(),
+        )
+    }
+
+    pub(super) fn dispatch(
+        &mut self,
+        invocation: Invocation,
+        writable: bool,
+        project: Option<u64>,
+        exchange: super::exchange::Exchange,
+    ) -> Result<super::services::Effect> {
+        use super::capabilities::{BINDING, PANEL};
+        use super::services::Effect;
         ensure!(writable, "工作区只读 / Read-only workspace");
         self.poll();
-        let id = &shortcut.plugin;
+        let (id, version) = match &invocation {
+            Invocation::Command(cmd) => (&cmd.plugin, &cmd.version),
+            Invocation::Panel {
+                plugin, version, ..
+            } => (plugin, version),
+        };
         let record = self.registry.find(id)?;
         ensure!(
-            record.enabled
-                && record.manifest.version == shortcut.version
-                && !self.failures.contains_key(id)
-                && (record.manifest.kind != Kind::Native || self.running.contains_key(id)),
+            record.enabled && &record.manifest.version == version,
             "插件不可用 / Plugin unavailable"
         );
+        self.store.local.allow(record.origin)?;
+        self.store.trust_current()?;
         self.policy.allow(&record.manifest)?;
-        let command = record
-            .manifest
-            .contributes
-            .commands
-            .iter()
-            .find(|c| c.id == shortcut.command)
-            .context("命令已失效 / Command unavailable")?;
+        record.manifest.compatible()?;
         ensure!(
             self.store.load()? == self.registry,
             "请先刷新插件 / Refresh plugins first"
         );
+        // Validate the actual mount and confirmation before launching any process.
+        if let Invocation::Command(shortcut) = &invocation {
+            let (cmd, lazy) = record.manifest.resolve(shortcut)?;
+            ensure!(
+                !cmd.confirm || shortcut.confirmed,
+                "需确认插件命令 / Plugin command requires confirmation"
+            );
+            if lazy && !self.running.contains_key(id) {
+                self.apply(Action::Start(id.clone()), None, writable)?;
+            }
+        }
+        let record = self.registry.find(id)?;
+        ensure!(
+            !self.failures.contains_key(id)
+                && (record.manifest.kind != Kind::Native || self.running.contains_key(id)),
+            "插件不可用 / Plugin unavailable"
+        );
+        let binding = project.filter(|_| record.manifest.requests(BINDING));
+        let mut polling = false;
+        let mut confirmed = false;
+        let command = match &invocation {
+            Invocation::Command(shortcut) => {
+                let (cmd, _) = record.manifest.resolve(shortcut)?;
+                Some(cmd)
+            }
+            Invocation::Panel { action, text, .. } => {
+                ensure!(
+                    record.manifest.requests(PANEL),
+                    "未声明面板能力 / Panel not declared"
+                );
+                confirmed = self
+                    .running
+                    .get(id)
+                    .is_some_and(|p| p.confirmed_button(action));
+                polling = self
+                    .running
+                    .get_mut(id)
+                    .context("插件已停止 / Plugin stopped")?
+                    .check_action(project, action, text.as_deref())?;
+                None
+            }
+        };
         let settings = record.settings();
-        let name = record.manifest.name.clone();
-        let text = match &command.action {
-            Operation::Notify(text) => text.clone(),
+        let lang = self
+            .presentation
+            .as_ref()
+            .map(|p| p.lang)
+            .unwrap_or_default();
+        let name = record.manifest.display_name(lang).to_owned();
+        let text = match command.map(|cmd| &cmd.action).unwrap_or(&Operation::Native) {
+            Operation::Notify(text) => record
+                .manifest
+                .localized(
+                    lang,
+                    &format!("notify.{}", command.context("Missing command")?.id),
+                    text,
+                )
+                .to_owned(),
             Operation::Toggle(k) => {
-                let value = !settings[k];
-                let title = command.title.clone();
+                let command = command.context("Missing command")?;
+                let value = !settings[k]
+                    .as_bool()
+                    .context("Expected a boolean setting")?;
+                let title = record
+                    .manifest
+                    .localized(lang, &format!("command.{}", command.id), &command.title)
+                    .to_owned();
                 let key = k.clone();
                 self.store.configure(&mut self.registry, id, &key, value)?;
-                format!("{title} · {}", if value { "ON" } else { "OFF" })
+                format!(
+                    "{title} · {}",
+                    if value {
+                        lang.t("开", "ON")
+                    } else {
+                        lang.t("关", "OFF")
+                    }
+                )
             }
-            Operation::Native => {
+            Operation::Terminal => {
+                let command = command.context("Missing command")?;
+                ensure!(
+                    project.is_some() || !record.manifest.requests(BINDING),
+                    "请先选择项目 / Select a project first"
+                );
+                ensure!(
+                    command.confirm && record.manifest.requests(super::capabilities::TERMINAL),
+                    "请先授权此插件终端 / Confirm this plugin terminal first"
+                );
+                let storage = self.store.storage(id)?;
+                let executable = self.store.checked(&record.manifest, record.origin)?;
+                let size = crate::terminal::Size::INITIAL;
+                let stream = self
+                    .running
+                    .get_mut(id)
+                    .context("请先启动 / Start plugin first")?
+                    .open_terminal(
+                        &executable,
+                        &storage,
+                        &command.id,
+                        size.cols,
+                        size.rows,
+                        binding,
+                    )?;
+                return Ok(super::services::Effect::Terminal(stream));
+            }
+            Operation::OpenPanel(_) | Operation::Native => {
                 let process = self
                     .running
                     .get_mut(id)
                     .context("请先启动 / Start plugin first")?;
-                match process.invoke(&command.id, settings) {
-                    Ok(text) => text,
+                let (method, mut params) = match &invocation {
+                    Invocation::Command(cmd) => (
+                        "executeCommand",
+                        serde_json::json!({"command":cmd.command,"settings":settings}),
+                    ),
+                    Invocation::Panel { action, text, .. } => (
+                        "panelAction",
+                        serde_json::json!({"action":action,"text":text}),
+                    ),
+                };
+                let mut exchange = exchange;
+                let component = if let Invocation::Panel { action, .. } = &invocation
+                    && super::exchange::authorize(
+                        &record.manifest,
+                        action,
+                        confirmed && !polling,
+                        &mut exchange,
+                        &mut params,
+                    )? {
+                    Some(action)
+                } else {
+                    None
+                };
+                match process.invoke(method, params, binding).and_then(|reply| {
+                    let reply = if let Some(action) = component {
+                        #[cfg(windows)]
+                        if reply["service"] == "componentV2"
+                            && matches!(
+                                action.as_str(),
+                                "component.start" | "component.restart" | "component.listen"
+                            )
+                        {
+                            let outcome = (|| -> Result<()> {
+                                let exe = self.store.checked(&record.manifest, record.origin)?;
+                                let storage = self.store.storage(id)?;
+                                super::runtime::component::run(&exe, &storage, action, reply)
+                            })();
+                            process.invoke(
+                                "componentResult",
+                                serde_json::json!({"error":outcome.err().map(|e|e.to_string())}),
+                                None,
+                            )?
+                        } else {
+                            super::exchange::manage(process, action, exchange, reply)?
+                        }
+                        #[cfg(not(windows))]
+                        super::exchange::manage(process, action, exchange, reply)?
+                    } else {
+                        reply
+                    };
+                    let effect = super::services::decode(
+                        reply,
+                        record.manifest.requests(super::services::CAPABILITY),
+                        || self.store.storage(id),
+                    )?;
+                    ensure!(
+                        !matches!(&effect,Effect::Panel(spec) if spec.live.is_some())
+                            || record.manifest.requests(super::capabilities::LIVE),
+                        "未声明动态面板能力 / Live panel not declared"
+                    );
+                    ensure!(
+                        !matches!(effect, Effect::Panel(_)) || record.manifest.requests(PANEL),
+                        "未声明面板能力 / Panel not declared"
+                    );
+                    ensure!(
+                        command.is_some()
+                            || matches!(effect, Effect::Panel(_) | Effect::Message(_)),
+                        "无效面板响应 / Invalid panel response"
+                    );
+                    ensure!(
+                        !command.is_some_and(|c| matches!(c.action, Operation::OpenPanel(_)))
+                            || matches!(effect, Effect::Panel(_)),
+                        "面板命令未返回面板 / Panel command did not return a panel"
+                    );
+                    if let Effect::Panel(spec) = &effect {
+                        let dashboard = spec.live.as_ref().is_some_and(|v| v.dashboard.is_some());
+                        let inline = record.manifest.requests(super::capabilities::INLINE);
+                        if let Some(live) = &spec.live {
+                            ensure!(
+                                !live.uses_rows()
+                                    || record.manifest.requests(super::capabilities::ROWS),
+                                "Dashboard rows not declared"
+                            );
+                            ensure!(
+                                !live
+                                    .controls
+                                    .iter()
+                                    .any(|c| matches!(c, super::services::Control::Path { .. }))
+                                    || record.manifest.requests(super::capabilities::PATH_PICKER),
+                                "Path picker not declared"
+                            );
+                            ensure!(
+                                live.bound_projects.is_empty()
+                                    || record.manifest.requests(super::capabilities::SELECTION),
+                                "Workspace selection not declared"
+                            );
+                        }
+                        ensure!(
+                            !dashboard || record.manifest.requests(super::capabilities::DASHBOARD),
+                            "Dashboard not declared"
+                        );
+                        ensure!(
+                            !inline || dashboard,
+                            "Inline panels cannot switch to a nested menu"
+                        );
+                        ensure!(
+                            inline || !spec.live.as_ref().is_some_and(|v| v.busy),
+                            "Inline progress not declared"
+                        );
+                    }
+                    Ok(effect)
+                }) {
+                    Ok(super::services::Effect::Message(text)) => text,
+                    Ok(service) => {
+                        if let Effect::Panel(ref spec) = service {
+                            process.show_panel(project, spec);
+                        }
+                        return Ok(service);
+                    }
                     Err(e) => {
                         self.running.remove(id);
                         self.sampler = None;
                         self.usage.clear();
-                        self.failures.insert(id.clone(), format!("{e:#}"));
+                        self.failures.insert(id.clone(), failure(&e));
                         return Err(e);
                     }
                 }
             }
         };
-        self.note(id, "命令完成 / Command completed");
-        Ok(format!("[{name}] {text}"))
+        Ok(super::services::Effect::Message(format!("[{name}] {text}")))
+    }
+
+    fn check_settings(&self, id: &str) -> Result<()> {
+        let record = self.registry.find(id)?;
+        self.store.local.allow(record.origin)?;
+        self.store.trust_current()?;
+        self.policy.allow(&record.manifest)?;
+        record.manifest.compatible()
     }
 
     pub fn apply(
@@ -295,7 +642,16 @@ impl Host {
         );
         self.poll();
         match action {
+            Action::Trust(change) => {
+                let result = self.store.change_trust(change, &mut self.registry);
+                self.enforce_trust();
+                result?;
+            }
             Action::Refresh => {
+                let trust = self.store.load_trust();
+                self.store.local = trust.as_ref().cloned().unwrap_or_default();
+                self.enforce_trust();
+                trust?;
                 let registry = self.store.load()?;
                 // An external registry change must not silently retarget a running plugin.
                 for id in self.running.keys() {
@@ -309,16 +665,7 @@ impl Host {
             }
             Action::Install => {
                 let candidate = preview.context("请重新选择插件包 / Select a package first")?;
-                self.policy.allow(&candidate)?;
-                let id = candidate.id.clone();
-                ensure!(
-                    !self.running.contains_key(&id),
-                    "更新前请停止插件 / Stop before updating"
-                );
-                self.store.install(&mut self.registry, candidate)?;
-                self.startup.remove(&id);
-                self.note(&id, "安装 / Installed");
-                self.failures.remove(&id);
+                self.install_candidate(candidate)?;
             }
             Action::Rollback(id) => {
                 ensure!(
@@ -329,18 +676,51 @@ impl Host {
                     self.policy.allow(previous)?;
                 }
                 self.store.rollback(&mut self.registry, &id)?;
-                self.startup.remove(&id);
                 self.failures.remove(&id);
-                self.note(&id, "已回退 / Rolled back");
             }
             Action::Restart(id) => {
-                ensure!(self.running.contains_key(&id), "插件未运行 / Not running");
+                ensure!(
+                    self.running.contains_key(&id) || self.failures.contains_key(&id),
+                    "插件未运行 / Not running"
+                );
                 self.stop(&id)?;
                 return self.apply(Action::Start(id), None, writable);
             }
+            Action::SetField(id, key, value) => {
+                self.check_settings(&id)?;
+                self.store.set_field(&mut self.registry, &id, &key, value)?;
+            }
+            Action::ResetFields(id) => {
+                self.check_settings(&id)?;
+                self.store.reset_fields(&mut self.registry, &id)?;
+            }
             Action::Configure(id, key, value) => {
-                self.policy.allow(&self.registry.find(&id)?.manifest)?;
-                self.store.configure(&mut self.registry, &id, &key, value)?
+                self.check_settings(&id)?;
+                self.store.configure(&mut self.registry, &id, &key, value)?;
+                if key == super::AGENT_ACTIVITY {
+                    let m = &self.registry.find(&id)?.manifest;
+                    if m.needs_grant(value) {
+                        self.stop(&id)?;
+                    } else if let Some(process) = self.running.get_mut(&id) {
+                        let result = (|| -> Result<()> {
+                            if !value {
+                                process.activity(None)?;
+                            }
+                            if m.requests(super::capabilities::CONTEXT) {
+                                process
+                                    .sync_context(&m.context(value, self.presentation.as_ref())?)?;
+                            }
+                            Ok(())
+                        })();
+                        if let Err(err) = result {
+                            self.running.remove(&id);
+                            self.sampler = None;
+                            self.usage.clear();
+                            self.failures.insert(id.clone(), failure(&err));
+                            return Err(err);
+                        }
+                    }
+                }
             }
             Action::Enable(id) => {
                 self.policy.allow(&self.registry.find(&id)?.manifest)?;
@@ -353,36 +733,26 @@ impl Host {
             }
             Action::Uninstall(id) => {
                 self.stop(&id)?;
-                self.logs.remove(&id);
-                self.startup.remove(&id);
                 self.store.uninstall(&mut self.registry, &id)?;
             }
             Action::Start(id) => {
                 if let Err(error) = self.start(&id) {
                     if !self.running.contains_key(&id) && self.registry.find(&id).is_ok() {
-                        self.note(&id, "启动失败 / Start failed");
-                        self.failures.insert(id, format!("{error:#}"));
+                        self.failures.insert(id, failure(&error));
                     }
                     return Err(error);
                 }
             }
             Action::Stop(id) => self.stop(&id)?,
-            Action::Ping(id) => {
-                let process = self
-                    .running
-                    .get_mut(&id)
-                    .context("插件未运行 / Not running")?;
-                if let Err(error) = process.ping() {
-                    self.note(&id, "IPC 检测失败 / IPC failed");
-                    self.running.remove(&id);
-                    self.sampler = None;
-                    self.usage.clear();
-                    self.failures.insert(id, format!("{error:#}"));
-                    return Err(error);
-                }
-                self.note(&id, "IPC 检测通过 / IPC passed");
-            }
         }
         Ok(())
+    }
+}
+
+fn failure(error: &anyhow::Error) -> Status {
+    if error.is::<super::runtime::Unresponsive>() {
+        Status::Unresponsive
+    } else {
+        Status::Failed(format!("{error:#}"))
     }
 }

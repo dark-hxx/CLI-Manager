@@ -156,7 +156,14 @@ fn decode(raw: &[u8], key: &[u8; 32]) -> Result<(Policy, Vec<Entry>)> {
 
 impl Store {
     fn snapshot(&self) -> Result<Option<(Policy, Vec<Entry>)>> {
-        let path = self.root.join("cache/index.json");
+        // Carry forward the last known revocations and serial on upgrade.
+        // Never overwrite v1: old clients cannot parse commands.v2 manifests.
+        let current = self.root.join("cache/index-v2.json");
+        let path = if current.try_exists()? {
+            current
+        } else {
+            self.root.join("cache/index.json")
+        };
         if !path.try_exists()? {
             return Ok(None);
         }
@@ -210,18 +217,24 @@ impl Store {
                     && (42..=PACKAGE_LIMIT).contains(&size),
                 "无效的发布信息 / Invalid store release"
             );
-            if (m.target != "universal" && m.target != package::target())
-                || policy.allow(&m).is_err()
-            {
+            if policy.allow(&m).is_err() {
+                continue;
+            }
+            if m.target != "universal" && m.target != package::target() {
+                catalog.incompatible.push((m.id, m.version));
                 continue;
             }
             if let Err(e) = package::validate(&m) {
                 catalog.warnings.push(format!("{}: {e}", m.id));
+                if m.compatible().is_err() {
+                    catalog.incompatible.push((m.id, m.version));
+                }
                 continue;
             }
             let path = catalog.directory.join(format!("{sha256}.fdplug"));
             let candidate = Candidate {
                 manifest: m,
+                origin: super::trust::Origin::Official,
                 path,
                 release: Some(Release {
                     tag,
@@ -260,7 +273,7 @@ impl Host {
     ) -> Result<Catalog> {
         let key = self.store.trusted.as_ref().context(NO_KEY)?;
         ensure!(current(), CANCELLED);
-        let url = format!("{BASE}/plugin-store-v1/index.json");
+        let url = crate::online::plugin_index_url();
         let raw = get(&url, INDEX_LIMIT, current);
         ensure!(current(), CANCELLED);
         let (policy, entries) = match &raw {
@@ -274,11 +287,12 @@ impl Host {
         let mut catalog = self.store.online_catalog(&policy, entries)?;
         ensure!(current(), CANCELLED);
         if let Ok(bytes) = raw {
-            cache::save(&catalog.directory.join("index.json"), &bytes)?;
+            cache::save(&catalog.directory.join("index-v2.json"), &bytes)?;
         } else {
+            catalog.offline = true;
             catalog.warnings.insert(
                 0,
-                "网络不可用，正在使用已验签的缓存目录；更新及撤销信息可能过期 / Offline: verified cached catalog, updates and withdrawals may be stale.".into(),
+                "目录刷新失败，正在使用已验签的缓存目录；更新及撤销信息可能过期 / Refresh failed: using verified cache. Updates and withdrawals may be stale.".into(),
             );
         }
         self.apply_policy(policy);

@@ -1,7 +1,7 @@
 //! One supervised native plugin. All blocking calls run on the plugin worker,
 //! never the GPUI thread. v1 allows one in-flight request and no notifications.
 use crate::platform::plugin_process::Group;
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -13,6 +13,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(windows)]
+pub(super) mod component;
+pub(crate) mod terminal;
 #[cfg(test)]
 mod tests;
 
@@ -20,6 +23,15 @@ const START_TIMEOUT: Duration = Duration::from_secs(5);
 const PING_TIMEOUT: Duration = Duration::from_secs(2);
 const STOP_TIMEOUT: Duration = Duration::from_secs(1);
 const MAX_FRAME: usize = 64 * 1024;
+
+#[derive(Debug)]
+pub(super) struct Unresponsive;
+
+impl std::fmt::Display for Unresponsive {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("插件无响应 / Plugin unresponsive")
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -47,15 +59,25 @@ pub(super) struct Process {
     requests: Option<SyncSender<Vec<u8>>>,
     responses: Receiver<Response>,
     serial: u64,
+    last_response: Instant,
+    event_cursor: u64,
+    last_activity: Option<&'static str>,
+    terminals: Vec<std::sync::Weak<terminal::Writer>>,
+    panel: Option<PanelGrant>,
+    dashboard: bool,
+}
+
+struct PanelGrant {
+    busy: bool,
+    poll: Option<String>,
+    project: Option<u64>,
+    confirmed: Vec<String>,
+    choices: Vec<(String, bool)>,
+    options: std::collections::HashMap<String, Vec<String>>,
 }
 
 impl Process {
-    pub(super) fn start(
-        executable: &Path,
-        storage: &Path,
-        id: &str,
-        version: &str,
-    ) -> Result<Self> {
+    fn command(executable: &Path, storage: &Path) -> Result<Command> {
         ensure!(
             executable.is_absolute() && storage.is_absolute(),
             "插件路径必须为绝对路径 / Absolute plugin paths required"
@@ -92,7 +114,53 @@ impl Process {
             .env("PATH", "/usr/bin:/bin")
             .env("TMPDIR", storage)
             .env("LANG", "en_US.UTF-8");
+        Ok(command)
+    }
 
+    pub(super) fn open_terminal(
+        &mut self,
+        executable: &Path,
+        storage: &Path,
+        command: &str,
+        cols: u16,
+        rows: u16,
+        binding: Option<u64>,
+    ) -> Result<terminal::Stream> {
+        ensure!(!self.exited(), "插件已停止 / Plugin stopped");
+        self.terminals.retain(|lease| lease.strong_count() != 0);
+        ensure!(
+            self.terminals.len() < 8,
+            "每个插件最多 8 个终端 / Terminal limit reached"
+        );
+        ensure!(cols > 0 && rows > 0, "Invalid terminal dimensions");
+        let mut cmd = Self::command(executable, storage)?;
+        if let Some(binding) = binding {
+            cmd.env("CLIM_PROJECT_BINDING", binding.to_string());
+        }
+        cmd.args(["--clim-terminal-v1", command])
+            .arg(cols.to_string())
+            .arg(rows.to_string());
+        let (stream, lease) = terminal::Stream::start(&mut cmd)?;
+        self.terminals.push(lease);
+        ensure!(!self.exited(), "插件已停止 / Plugin stopped");
+        Ok(stream)
+    }
+
+    fn detach_terminals(&mut self) {
+        for lease in &self.terminals {
+            if let Some(writer) = lease.upgrade() {
+                writer.close(false);
+            }
+        }
+    }
+
+    pub(super) fn start(
+        executable: &Path,
+        storage: &Path,
+        id: &str,
+        version: &str,
+    ) -> Result<Self> {
+        let mut command = Self::command(executable, storage)?;
         let (child, group) =
             Group::spawn(&mut command).context("无法启动插件进程 / Plugin launch failed")?;
         let (requests, outbound) = sync_channel::<Vec<u8>>(1);
@@ -104,6 +172,12 @@ impl Process {
             requests: Some(requests),
             responses,
             serial: 0,
+            last_response: Instant::now(),
+            last_activity: None,
+            event_cursor: 0,
+            terminals: Vec::new(),
+            panel: None,
+            dashboard: false,
         };
         let mut input = process
             .child
@@ -162,6 +236,7 @@ impl Process {
         if !matches!(self.child.try_wait(), Ok(None))
             || !matches!(self.responses.try_recv(), Err(TryRecvError::Empty))
         {
+            self.detach_terminals();
             self.requests.take();
             self.group.take();
             return true;
@@ -189,35 +264,183 @@ impl Process {
             .context("插件已停止 / Plugin stopped")?
             .try_send(frame)
             .map_err(|_| anyhow::anyhow!("无法发送插件请求 / Plugin request failed"))?;
-        let reply = match self.responses.recv_timeout(timeout) {
-            Ok(value) => value,
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                bail!("插件响应超时 / Plugin timeout: {method}")
-            }
-            Err(_) => bail!("插件通信中断或响应格式无效 / Invalid or missing response: {method}"),
-        };
+        let reply = self.responses.recv_timeout(timeout).context(Unresponsive)?;
         ensure!(
             reply.jsonrpc == "2.0" && reply.id == self.serial,
             "插件响应序号或协议错误 / Invalid RPC version or sequence"
         );
+        self.last_response = Instant::now();
         Ok(reply.result)
+    }
+
+    pub(super) fn show_panel(&mut self, project: Option<u64>, spec: &super::services::PanelSpec) {
+        use super::services::Control;
+        let mut grant = PanelGrant {
+            busy: spec.live.as_ref().is_some_and(|live| live.busy),
+            poll: spec.live.as_ref().and_then(|live| live.poll.clone()),
+            project,
+            confirmed: spec
+                .actions
+                .iter()
+                .filter(|a| a.confirm && !a.paste)
+                .map(|a| a.id.clone())
+                .collect(),
+            choices: spec
+                .actions
+                .iter()
+                .map(|a| (a.id.clone(), a.paste))
+                .collect(),
+            options: Default::default(),
+        };
+        if let Some(live) = &spec.live {
+            if let Some(id) = &live.poll {
+                grant.choices.push((id.clone(), false));
+            }
+            for c in &live.controls {
+                match c {
+                    Control::Section { .. } => {}
+                    Control::Toggle { id, .. } => grant.choices.push((id.clone(), false)),
+                    Control::Input { id, .. } | Control::Path { id, .. } => {
+                        grant.choices.push((id.clone(), true))
+                    }
+                    Control::Choice { id, options, .. } => {
+                        grant.choices.push((id.clone(), true));
+                        grant.options.insert(
+                            id.clone(),
+                            options.iter().map(|o| o.value.clone()).collect(),
+                        );
+                    }
+                }
+            }
+        }
+        // An in-flight inline operation only grants its read-only status poll.
+        if spec.live.as_ref().is_some_and(|live| live.busy) {
+            grant.confirmed.clear();
+            grant.options.clear();
+            grant
+                .choices
+                .retain(|(id, _)| Some(id) == grant.poll.as_ref());
+        }
+        self.panel = Some(grant);
+    }
+
+    pub(super) fn confirmed_button(&self, action: &str) -> bool {
+        self.panel
+            .as_ref()
+            .is_some_and(|p| p.confirmed.iter().any(|id| id == action))
+    }
+
+    pub(super) fn check_action(
+        &mut self,
+        project: Option<u64>,
+        action: &str,
+        text: Option<&str>,
+    ) -> Result<bool> {
+        let panel = self.panel.take();
+        let valid = panel.as_ref().is_some_and(|grant| {
+            grant.project == project
+                && grant
+                    .options
+                    .get(action)
+                    .is_none_or(|options| options.iter().any(|v| Some(v.as_str()) == text))
+                && grant
+                    .choices
+                    .iter()
+                    .any(|(id, paste)| id == action && *paste == text.is_some())
+        });
+        ensure!(
+            valid && text.is_none_or(|s| super::contributions::label(s, 4096)),
+            "面板已过期 / Stale panel action"
+        );
+        Ok(panel.is_some_and(|grant| grant.poll.as_deref() == Some(action)))
     }
 
     pub(super) fn invoke(
         &mut self,
-        command: &str,
-        settings: std::collections::BTreeMap<String, bool>,
-    ) -> Result<String> {
-        let result = self.call(
-            "executeCommand",
-            &json!({"command":command,"settings":settings}),
-            START_TIMEOUT,
+        method: &str,
+        mut params: Value,
+        binding: Option<u64>,
+    ) -> Result<Value> {
+        self.panel = None;
+        if let Some(binding) = binding {
+            params["binding"] = json!(binding);
+        }
+        // One dashboard response can aggregate several independently timed requests.
+        let slow = self.dashboard
+            || method == "componentResult"
+            || params.get("exchange").is_some()
+            || params.get("component").is_some();
+        self.call(
+            method,
+            &params,
+            if params["component"] == true
+                && matches!(
+                    params["action"].as_str(),
+                    Some("component.install" | "component.update")
+                )
+            {
+                // A native plugin may download its own HTTPS artifact before staging it.
+                Duration::from_secs(320)
+            } else if method == "releaseFile"
+                || (matches!(
+                    params["action"].as_str(),
+                    Some("component.uninstall" | "component.stop")
+                ) && params["component"] == true)
+            {
+                // Bounded extraction, stopping and Windows uninstall can exceed a normal panel RPC.
+                Duration::from_secs(100)
+            } else if slow {
+                Duration::from_secs(20)
+            } else {
+                START_TIMEOUT
+            },
+        )
+    }
+
+    pub(super) fn sync_context(&mut self, context: &Value) -> Result<()> {
+        let result = self.call("hostContext", context, PING_TIMEOUT)?;
+        self.dashboard = context["available"]
+            .as_array()
+            .is_some_and(|caps| caps.iter().any(|c| c == super::capabilities::DASHBOARD));
+        ensure!(
+            result.is_null(),
+            "宿主能力协商失败 / Host context not acknowledged"
+        );
+        Ok(())
+    }
+
+    pub(super) fn activity(&mut self, state: Option<&'static str>) -> Result<()> {
+        if self.last_activity == state {
+            return Ok(());
+        }
+        // Clear an old indicator once when the user opts out. Non-subscribers
+        // never receive this extension, including older v1 plugins.
+        let value = self.call(
+            "agentActivity",
+            &json!({"state":state.unwrap_or("idle")}),
+            PING_TIMEOUT,
         )?;
-        let text = result
-            .as_str()
-            .filter(|s| super::contributions::label(s, 360))
-            .context("无效的插件响应 / Invalid command response")?;
-        Ok(text.to_owned())
+        ensure!(value.is_null(), "无效状态响应 / Invalid activity response");
+        self.last_activity = state;
+        Ok(())
+    }
+
+    pub(super) fn events(
+        &mut self,
+        id: &str,
+        state: &str,
+        journal: &super::events::Journal,
+    ) -> Result<()> {
+        if let Some(batch) = journal.pending(id, self.pid(), self.event_cursor) {
+            let value = self.call(
+                "agentEvents",
+                &json!({"state":state,"events":batch.events,"dropped":batch.dropped}),
+                PING_TIMEOUT,
+            )?;
+            ensure!(value.is_null(), "插件未确认事件 / Events not acknowledged");
+            self.event_cursor = journal.cursor();
+        }
+        Ok(())
     }
 
     pub(super) fn ping(&mut self) -> Result<()> {
@@ -230,10 +453,27 @@ impl Process {
         if result.is_err() {
             let _ = self.terminate();
         }
-        result
+        result.map_err(|_| anyhow::Error::msg(Unresponsive))
+    }
+
+    pub(super) fn probe_due(&self) -> Option<Instant> {
+        // Never interrupt a busy panel or detach a terminal for a background probe.
+        (!self.in_progress()
+            && !self.has_terminals()
+            && self.last_response.elapsed() >= Duration::from_secs(10))
+        .then_some(self.last_response)
+    }
+
+    pub(super) fn in_progress(&self) -> bool {
+        self.panel.as_ref().is_some_and(|grant| grant.busy)
+    }
+
+    pub(super) fn has_terminals(&self) -> bool {
+        self.terminals.iter().any(|lease| lease.strong_count() != 0)
     }
 
     pub(super) fn stop(&mut self) -> Result<()> {
+        self.detach_terminals();
         let deadline = Instant::now() + STOP_TIMEOUT;
         if matches!(
             self.call("shutdown", &json!({}), STOP_TIMEOUT),
@@ -243,10 +483,22 @@ impl Process {
                 thread::sleep(Duration::from_millis(10));
             }
         }
-        self.terminate()
+        self.terminate()?;
+        // Uninstall can immediately follow a successful stop. On Windows the
+        // executable must no longer be held by any terminal child at that point.
+        let until = deadline + STOP_TIMEOUT;
+        while self.terminals.iter().any(|lease| lease.strong_count() != 0) {
+            ensure!(
+                Instant::now() < until,
+                "插件终端仍在退出 / Terminal process is still exiting"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        Ok(())
     }
 
     fn terminate(&mut self) -> Result<()> {
+        self.detach_terminals();
         // Also reap helpers if the primary process exited without waiting for them.
         self.requests.take();
         self.group.take();

@@ -16,6 +16,30 @@ fn fixture(tool: Tool, content: &str) -> anyhow::Result<(tempfile::TempDir, read
 }
 
 #[test]
+fn handoff_item_completed_dialogue_matches_title_details_and_search() -> anyhow::Result<()> {
+    let user = |text| json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"text","text":text}]}}});
+    let rows = [
+        user("<user_instructions>injected"),
+        json!({"type":"event_msg","payload":{"type":"user_message","message":"从手机继续"}}),
+        user("从手机继续"),
+        json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","content":[{"type":"Text","text":"移动端回应"}]}}}),
+        json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"Reasoning","content":[{"type":"text","text":"hidden"}]}}}),
+        user("从手机继续"),
+    ];
+    let text = rows.map(|row| row.to_string()).join("\n");
+    let (_tmp, entry) = fixture(Tool::Codex, &text)?;
+    assert_eq!(entry.message_count, 3);
+    assert_eq!(entry.title, "从手机继续");
+    let doc = Document::scan(entry, &|| true)?;
+    assert_eq!(doc.messages, 3);
+    assert_eq!(doc.turns, 2);
+    let ids = doc.indexes(View::Conversation, Filter::All, false);
+    assert_eq!(doc.search(&ids, "移动端", &|| true)?, [1]);
+    assert!(doc.search(&ids, "hidden", &|| true)?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn page_search_and_jump_across_1906_messages_reject_late_or_changed_files() -> anyhow::Result<()> {
     let mut text = String::new();
     let message = "问🦀".repeat(485);

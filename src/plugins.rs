@@ -1,19 +1,27 @@
 //! Local package management. Only explicitly started native plugins get a process.
 //! The workspace writer owns the registry; a read-only instance can only inspect it.
+pub(crate) mod capabilities;
 pub(crate) mod catalog;
 mod contributions;
-pub(crate) use contributions::{Contributions, Shortcut};
+mod exchange;
+pub(crate) use contributions::{AGENT_ACTIVITY, CARD, Contributions, Setting, Shortcut};
+pub(crate) mod events;
 mod host;
 mod package;
-pub(crate) use package::details::{screenshot, storage_size};
+pub(crate) use package::details::screenshot;
 mod panel;
+mod popup;
+mod presentation;
 mod registry;
 mod runtime;
+pub(crate) use runtime::terminal as terminal_stream;
+mod services;
 mod store;
 #[cfg(test)]
 mod tests;
+pub(crate) mod trust;
 
-pub(crate) use panel::Panel;
+pub(crate) use panel::{CheckPhase, Panel};
 
 const STORE_KEY: Option<&str> = option_env!("CLI_MANAGER_PLUGIN_PUBLIC_KEY");
 
@@ -51,7 +59,11 @@ pub(crate) struct Manifest {
     pub contributes: Contributions,
     #[serde(default)]
     pub permissions: Vec<String>,
-    #[serde(deserialize_with = "package::unique_files")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requires: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub optional: Vec<String>,
+    #[serde(deserialize_with = "package::unique_strings")]
     pub files: BTreeMap<String, String>,
 }
 
@@ -66,7 +78,13 @@ pub(crate) struct Metadata {
     pub repository: String,
     pub issues: String,
     pub min_host: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub max_host: String,
     pub screenshot: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub icon: String,
+    #[serde(skip_serializing_if = "presentation::Locales::is_empty")]
+    pub locales: presentation::Locales,
 }
 
 impl Metadata {
@@ -107,14 +125,16 @@ impl Metadata {
                 && valid_link(&self.issues),
             "插件市场信息无效 / Invalid plugin metadata"
         );
-        if !self.min_host.is_empty() {
-            let min = semver::Version::parse(&self.min_host)?;
+        let version = |s: &str| -> anyhow::Result<Option<semver::Version>> {
+            ensure!(s.len() <= 64, "无效的宿主版本 / Invalid host version");
+            Ok((!s.is_empty())
+                .then(|| semver::Version::parse(s))
+                .transpose()?)
+        };
+        if let (Some(min), Some(max)) = (version(&self.min_host)?, version(&self.max_host)?) {
             ensure!(
-                semver::Version::parse(env!("CARGO_PKG_VERSION"))?
-                    .cmp_precedence(&min)
-                    .is_ge(),
-                "需要主程序 {} 或以上 / Newer host required",
-                min
+                min.cmp_precedence(&max).is_le(),
+                "宿主版本范围无效 / Invalid host version range"
             );
         }
         Ok(())
@@ -126,24 +146,25 @@ pub(crate) enum Status {
     Disabled,
     Ready,
     Running(u32),
+    Unresponsive,
     Failed(String),
     Blocked(String),
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct Item {
+    pub origin: trust::Origin,
     pub manifest: Manifest,
     pub enabled: bool,
     pub status: Status,
-    pub values: BTreeMap<String, bool>,
+    pub values: BTreeMap<String, serde_json::Value>,
     pub previous: Option<Manifest>,
-    pub startup_ms: Option<u64>,
-    pub log: Vec<String>,
     pub usage: Option<(u64, Option<f32>)>,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) enum Action {
+    Trust(trust::Change),
     Refresh,
     Install,
     Enable(String),
@@ -153,6 +174,7 @@ pub(crate) enum Action {
     Stop(String),
     Restart(String),
     Rollback(String),
-    Ping(String),
     Configure(String, String, bool),
+    SetField(String, String, serde_json::Value),
+    ResetFields(String),
 }

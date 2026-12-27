@@ -45,11 +45,11 @@ pub(crate) fn private(
 }
 
 const RELEASES: &str = "https://github.com/GAMPA228/FarDock/releases/download/";
+const MARKET_INDEX: &str = "plugin-store-v2/index.json";
+
 pub(crate) const MAX_LOCATION: usize = 16 * 1024;
-pub(crate) const RELEASE_MANIFEST_URL: &str =
-    "https://github.bwm.de5.net/CLI-Manager/releases/latest/latest.json";
 pub(crate) const GITHUB_LATEST_RELEASE_URL: &str =
-    "https://api.github.com/repos/dark-hxx/CLI-Manager/releases/latest";
+    "https://api.github.com/repos/GAMPA228/FarDock/releases/latest";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReleaseFetchError {
@@ -62,7 +62,6 @@ pub(crate) enum ReleaseFetchError {
 
 fn release_accept(raw: &str) -> Option<&'static str> {
     match raw {
-        RELEASE_MANIFEST_URL => Some("application/json"),
         GITHUB_LATEST_RELEASE_URL => Some("application/vnd.github+json"),
         _ => None,
     }
@@ -150,15 +149,22 @@ fn release_transfer(
     Ok(std::mem::take(&mut data))
 }
 
+pub(crate) fn plugin_index_url() -> String {
+    format!("{RELEASES}{MARKET_INDEX}")
+}
+
 // Check the original bytes, not just Url's canonical form: a default port,
 // userinfo, escaped separator or dot segment must not be normalized away.
 fn plugin_endpoint(raw: &str) -> bool {
-    let Some((tag, file)) = raw.strip_prefix(RELEASES).and_then(|p| p.split_once('/')) else {
+    let Some(path) = raw.strip_prefix(RELEASES) else {
         return false;
     };
-    if tag == "plugin-store-v1" {
-        return file == "index.json";
+    if matches!(path, MARKET_INDEX | "plugin-store-v1/index.json") {
+        return true;
     }
+    let Some((tag, file)) = path.split_once('/') else {
+        return false;
+    };
     let Some((run, attempt)) = tag.strip_prefix("plugins-").and_then(|p| p.split_once('-')) else {
         return false;
     };
@@ -279,16 +285,24 @@ fn release_get_only_authorizes_our_index_and_versioned_assets() {
     assert!(plugin_endpoint(&format!(
         "{RELEASES}plugins-128-1/example.focus-1.0.1-universal.fdplug"
     )));
-    let index = format!("{RELEASES}plugin-store-v1/index.json");
-    assert_eq!(
-        plugin_get(&Default::default(), &index, 1024, &|| false)
-            .unwrap_err()
-            .to_string(),
-        "Cancelled"
-    );
+    for tag in ["plugin-store-v1", "plugin-store-v2"] {
+        let index = format!("{RELEASES}{tag}/index.json");
+        assert!(plugin_endpoint(&index));
+        assert!(!plugin_endpoint(&format!("{RELEASES}{tag}/index.json?x=1")));
+        assert!(!plugin_endpoint(&format!("{RELEASES}{tag}/another.json")));
+        assert_eq!(
+            plugin_get(&Default::default(), &index, 1024, &|| false)
+                .unwrap_err()
+                .to_string(),
+            "Cancelled"
+        );
+    }
+    assert!(!plugin_endpoint(&format!(
+        "{RELEASES}plugin-store-v3/index.json"
+    )));
     assert!(
         plugin_transfer(
-            &index,
+            &plugin_index_url(),
             32 * 1024 * 1024 + 1,
             &|| true,
             |_, _, _, _| unreachable!()
@@ -299,7 +313,7 @@ fn release_get_only_authorizes_our_index_and_versioned_assets() {
 
 #[test]
 fn release_redirect_is_bounded_cancellable_and_does_not_expose_signed_queries() -> Result<()> {
-    let index = format!("{RELEASES}plugin-store-v1/index.json");
+    let index = plugin_index_url();
     let asset = "https://release-assets.githubusercontent.com/github-production-release-asset/123/asset?sig=a%2Fbc&sp=r";
     let mut requests = 0;
     let data = plugin_transfer(&index, 3, &|| true, |url, limit, _, location| {
@@ -374,7 +388,8 @@ fn rejects_unsafe_downloads_or_cancelled_requests_before_connecting() {
 #[test]
 fn release_get_only_allows_exact_update_endpoints_and_maps_status() {
     for invalid in [
-        "http://github.bwm.de5.net/CLI-Manager/releases/latest/latest.json",
+        "https://github.bwm.de5.net/CLI-Manager/releases/latest/latest.json",
+        "https://api.github.com/repos/dark-hxx/CLI-Manager/releases/latest",
         "https://github.bwm.de5.net/CLI-Manager/releases/latest/latest.json?x=1",
         "https://github.bwm.de5.net:443/CLI-Manager/releases/latest/latest.json",
         "https://user@github.bwm.de5.net/CLI-Manager/releases/latest/latest.json",
@@ -389,13 +404,13 @@ fn release_get_only_allows_exact_update_endpoints_and_maps_status() {
         );
     }
     assert_eq!(
-        release_get(&Default::default(), RELEASE_MANIFEST_URL, 0, &|| true).unwrap_err(),
+        release_get(&Default::default(), GITHUB_LATEST_RELEASE_URL, 0, &|| true).unwrap_err(),
         ReleaseFetchError::InvalidEndpoint
     );
     assert_eq!(
         release_get(
             &Default::default(),
-            RELEASE_MANIFEST_URL,
+            GITHUB_LATEST_RELEASE_URL,
             512 * 1024 + 1,
             &|| true
         )
@@ -413,11 +428,16 @@ fn release_get_only_allows_exact_update_endpoints_and_maps_status() {
         ReleaseFetchError::Cancelled
     );
 
-    let data = release_transfer(RELEASE_MANIFEST_URL, 64, &|| true, |url, accept, _, _| {
-        assert_eq!(url.as_str(), RELEASE_MANIFEST_URL);
-        assert_eq!(accept, "application/json");
-        Ok(Zeroizing::new(br#"{"version":"1.5.5"}"#.to_vec()))
-    })
+    let data = release_transfer(
+        GITHUB_LATEST_RELEASE_URL,
+        64,
+        &|| true,
+        |url, accept, _, _| {
+            assert_eq!(url.as_str(), GITHUB_LATEST_RELEASE_URL);
+            assert_eq!(accept, "application/vnd.github+json");
+            Ok(Zeroizing::new(br#"{"version":"1.5.5"}"#.to_vec()))
+        },
+    )
     .unwrap();
     assert_eq!(data, br#"{"version":"1.5.5"}"#);
 
@@ -433,7 +453,7 @@ fn release_get_only_allows_exact_update_endpoints_and_maps_status() {
     .unwrap_err();
     assert_eq!(err, ReleaseFetchError::HttpStatus(429));
 
-    let err = release_transfer(RELEASE_MANIFEST_URL, 4, &|| true, |_, _, _, _| {
+    let err = release_transfer(GITHUB_LATEST_RELEASE_URL, 4, &|| true, |_, _, _, _| {
         Ok(Zeroizing::new(vec![1, 2, 3, 4, 5]))
     })
     .unwrap_err();

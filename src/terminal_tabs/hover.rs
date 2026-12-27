@@ -197,7 +197,11 @@ impl Workspace {
             ))
             .child(field(
                 TERMINAL,
-                "Shell",
+                if tab.is_plugin() {
+                    self.t("插件", "Plugin")
+                } else {
+                    "Shell"
+                },
                 tab.shell_label.clone(),
                 false,
                 None,

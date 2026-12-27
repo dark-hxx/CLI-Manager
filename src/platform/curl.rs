@@ -13,7 +13,7 @@ const FAILED: &str = "HTTP request failed";
 
 // curl --config accepts backslash escapes and one directive per line.
 // Escape multiline text as well as JSON; never accept a second directive.
-fn option(config: &mut String, name: &str, value: &str) -> Result<()> {
+pub(super) fn option(config: &mut String, name: &str, value: &str) -> Result<()> {
     ensure!(
         !value
             .bytes()
@@ -109,7 +109,7 @@ pub(crate) fn json_request(
 }
 
 #[cfg(windows)]
-fn system_curl() -> Result<std::process::Command> {
+pub(super) fn system_curl() -> Result<std::process::Command> {
     use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
     let mut buf = [0u16; 512];
     // SAFETY: provide the full writable buffer length, check for truncation.

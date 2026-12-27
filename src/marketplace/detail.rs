@@ -19,8 +19,8 @@ impl Workspace {
         };
         let hint = if running {
             self.t(
-                "在详情页停止插件后再更新",
-                "Stop this plugin in Details before updating",
+                "确认后自动重启此插件",
+                "Review and restart this plugin to update",
             )
         } else {
             self.t(
@@ -35,10 +35,7 @@ impl Workspace {
             ))
             .child(title)
             .tooltip(p.tip(hint)),
-            !self.plugins.busy
-                && !running
-                && self.workspace_writable()
-                && self.plugins.confirm.is_none(),
+            !self.plugins.busy && self.workspace_writable() && self.plugins.confirm.is_none(),
             cx,
             move |ui, cx| {
                 ui.market.rollback = None;
@@ -52,7 +49,7 @@ impl Workspace {
         let cat = self.plugins.catalog.as_ref();
         let latest = cat.and_then(|c| c.versions(id).next());
         let selectable = match item {
-            Some(it) => cat.and_then(|c| c.update(&it.manifest)),
+            Some(it) => cat.and_then(|c| c.update_for(it)),
             None => latest,
         };
         let current = item.map(|it| &it.manifest);
@@ -84,9 +81,9 @@ impl Workspace {
                 .child(
                     row()
                         .gap(px(9.))
-                        .child(icon("Package", 18., p.accent))
+                        .child(p.home(pkg.glyph("Package"), 18., p.accent))
                         .child(
-                            text(&pkg.name, 15., p.text)
+                            text(pkg.display_name(self.lang()), 15., p.text)
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .flex_1()
                                 .min_w_0()
@@ -105,19 +102,38 @@ impl Workspace {
                 format!("{}  ·  v{}", self.local_plugin_kind(pkg.kind), pkg.version)
             };
             hero = hero.child(text(version, 12., p.accent)).child(
-                text(candidate.source(), 12., p.muted)
-                    .truncate()
-                    .id("market-pkg-path")
-                    .tooltip(p.tip(candidate.source())),
+                text(
+                    if candidate.online() {
+                        candidate.size_label()
+                    } else {
+                        candidate.source()
+                    },
+                    12.,
+                    p.muted,
+                )
+                .truncate()
+                .id("market-pkg-path")
+                .tooltip(p.tip(candidate.source())),
             );
             if item.is_some_and(|it| matches!(it.status, Status::Running(_))) {
                 hero = hero.child(message(
-                    self.t("请先停止插件再更新。", "Stop the plugin before updating."),
+                    self.t(
+                        "更新只重启此插件，不重启应用。",
+                        "Only this plugin restarts during update.",
+                    ),
                     p.blue,
                     p,
                 ));
             }
             view = view.child(hero);
+        } else if let (Some(candidate), Some(it)) = (latest, item)
+            && !candidate.same_source(it)
+        {
+            view = view.child(message(
+                self.t("签名来源不同，不能直接更新。如需切换来源，请先卸载旧插件（保留数据），再核对来源并安装。","Different signer. To switch sources, uninstall the plugin (data retained), then review and install the new package."),
+                p.accent,
+                p,
+            ));
         } else if let Some(candidate) = latest
             && let Some(current) = current
             && candidate.manifest.kind != current.kind
@@ -131,9 +147,18 @@ impl Workspace {
                 p,
             ));
         }
-        view = view.child(self.market_metadata(m, p, cx));
-        if item.is_some() || !m.meta.screenshot.is_empty() {
-            view = view.child(self.market_media(m, item.is_some(), p, cx));
+        let installed = current == Some(m);
+        if installed && !self.market.management && self.market.rollback.is_none() {
+            return view;
+        }
+        if self.market.tab != Tab::Installed || !installed {
+            view = view.child(self.market_metadata(m, installed, p, cx));
+        }
+        if let Some(info) = self.plugin_notices(m, p) {
+            view = view.child(card(p).p(px(14.)).child(info));
+        }
+        if !m.meta.screenshot.is_empty() {
+            view = view.child(self.market_media(m, p, cx));
         }
         if !m.meta.changelog.is_empty()
             && cat.is_none_or(|c| c.versions(id).all(|v| &v.manifest != m))
@@ -153,32 +178,10 @@ impl Workspace {
                     .child(text(&m.meta.changelog, 12., p.sub)),
             );
         }
-        if let Some(it) = item {
-            if let Some(prev) = &it.previous {
-                view = view.child(self.market_previous(it, prev, p, cx));
-            }
-            if !it.log.is_empty() || it.startup_ms.is_some() {
-                view = view.child(
-                    card(p)
-                        .p(px(14.))
-                        .gap(px(6.))
-                        .child(
-                            row()
-                                .flex_wrap()
-                                .gap(px(8.))
-                                .child(
-                                    text(self.t("运行记录", "Activity"), 13., p.text)
-                                        .font_weight(FontWeight::MEDIUM),
-                                )
-                                .when_some(it.startup_ms, |d, ms| {
-                                    d.child(
-                                        p.badge(format!("{} {ms} ms", self.t("启动", "Startup"))),
-                                    )
-                                }),
-                        )
-                        .children(it.log.iter().rev().map(|s| text(s, 12., p.sub))),
-                );
-            }
+        if let Some(it) = item
+            && let Some(prev) = &it.previous
+        {
+            view = view.child(self.market_previous(it, prev, p, cx));
         }
         if let Some(cat) = cat
             && latest.is_some()
@@ -207,6 +210,7 @@ impl Workspace {
                         p.red,
                     ));
                 } else if can_choose(current, manifest)
+                    && item.is_none_or(|it| entry.same_source(it))
                     && selectable.is_none_or(|c| c.manifest != *manifest)
                 {
                     head = head
@@ -230,7 +234,7 @@ impl Workspace {
         view
     }
 
-    fn market_metadata(&self, m: &Manifest, p: Theme, cx: &Context<Self>) -> Div {
+    fn market_metadata(&self, m: &Manifest, installed: bool, p: Theme, cx: &Context<Self>) -> Div {
         let meta = &m.meta;
         let key = category(m);
         let (_, _, zh, en) = CATEGORIES
@@ -261,7 +265,9 @@ impl Workspace {
                         text(self.t("插件信息", "About"), 14., p.text)
                             .font_weight(FontWeight::SEMIBOLD),
                     )
-                    .child(text(format!("v{}", m.version), 12., p.muted))
+                    .when(!installed, |r| {
+                        r.child(text(format!("v{}", m.version), 12., p.muted))
+                    })
                     .when(!meta.author.is_empty(), |d| {
                         d.child(icon("UserRound", 14., p.sub))
                             .child(text(&meta.author, 12., p.sub).truncate())
@@ -269,8 +275,8 @@ impl Workspace {
             )
             .child(text(&m.id, 12., p.muted))
             .child(tags)
-            .when(!m.description.is_empty(), |d| {
-                d.child(text(&m.description, 13., p.text))
+            .when(!installed && !m.description(self.lang()).is_empty(), |d| {
+                d.child(text(m.description(self.lang()), 13., p.text))
             });
         if !meta.keywords.is_empty() {
             info = info.child(text(
@@ -304,7 +310,7 @@ impl Workspace {
         let commands = contributions
             .commands
             .iter()
-            .map(|c| c.title.as_str())
+            .map(|c| m.localized(self.lang(), &format!("command.{}", c.id), &c.title))
             .collect::<Vec<_>>();
         for (label, n) in [
             (self.t("命令", "Commands"), commands.len()),
@@ -319,7 +325,7 @@ impl Workspace {
                 features = features.child(p.badge(format!("{label} {n}")));
             }
         }
-        if !commands.is_empty() || !contributions.settings.is_empty() {
+        if !installed && (!commands.is_empty() || !contributions.settings.is_empty()) {
             info = info.child(features).when(!commands.is_empty(), |d| {
                 d.child(text(commands.join("  ·  "), 12., p.sub))
             });

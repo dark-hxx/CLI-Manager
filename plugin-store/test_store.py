@@ -34,6 +34,7 @@ class ReleaseTests(unittest.TestCase):
                     "apiVersion": 1, "entry": "cards.json"}
         (plugin / "plugin.json").write_bytes(store.encode(template))
         (root / "revoked.json").write_bytes(b"[]")
+        (root / "catalog.json").write_bytes(store.encode({"demo.cards": {}}))
         self.inputs = root / "inputs"
         self.outputs = root / "signed"
         self.key = Ed25519PrivateKey.generate()
@@ -44,6 +45,51 @@ class ReleaseTests(unittest.TestCase):
 
     def sign(self):
         store.sign(self.inputs, self.outputs, self.key, self.tag, 1001)
+
+    def test_extended_commands_cannot_replace_the_legacy_index(self):
+        self.sign()
+        index = self.outputs / "index.json"
+        payload = store.loads(base64.b64decode(store.loads(index.read_bytes())["payload"]))
+        payload["entries"][0]["manifest"]["requires"] = ["commands.v2"]
+        data = store.encode(payload)
+        index.write_bytes(store.encode({"payload": store.b64(data), "signature": store.b64(self.key.sign(data))}))
+        with patch.object(publish, "STABLE", "plugin-store-v1"), patch.object(publish, "gh") as gh, \
+                self.assertRaisesRegex(ValueError, "commands.v2"):
+            publish.publish(self.outputs, "local", self.tag, 1001, False, self.public)
+        gh.assert_not_called()
+
+    def test_only_declared_platforms_and_plugins_can_be_signed(self):
+        native = self.root / "plugins" / "demo.native"
+        native.mkdir()
+        (native / "plugin.json").write_bytes(store.encode({
+            "id": "demo.native", "version": "1.0.0", "type": "native", "name": "Sample", "apiVersion": 1
+        }))
+        path = self.root / "catalog.json"
+        path.write_bytes(store.encode({"demo.native": {"targets": ["windows-x64"]}}))
+        self.assertEqual(list(store.sources()), ["demo.native-1.0.0-windows-x64.fdplug"])
+        with self.assertRaisesRegex(ValueError, "missing or extra"):
+            self.sign()
+        for invalid in ([], ["universal"], ["darwin"], ["windows-x64"] * 2):
+            path.write_bytes(store.encode({"demo.native": {"targets": invalid}}))
+            with self.assertRaisesRegex(ValueError, "targets"):
+                store.sources()
+        with self.assertRaisesRegex(ValueError, "example"):
+            store.source_folder("demo.native", {"example": "../other"})
+
+    def test_locale_inputs_are_reviewed_before_signing(self):
+        folder = self.root / "plugins" / "demo.cards" / "locales"
+        folder.mkdir()
+        path = folder / "zh-CN.json"
+        path.write_bytes(store.encode({"name": "卡片"}))
+        self.inputs = self.root / "localized"
+        store.build("universal", self.inputs)
+        template = next(iter(store.sources().values()))
+        self.assertEqual(template["meta"]["locales"]["zh-CN"]["name"], "卡片")
+        package = next(self.inputs.iterdir())
+        store.inspect(package, template)
+        path.write_bytes(store.encode({"name": "修改"}))
+        with self.assertRaises(ValueError):
+            store.inspect(package, next(iter(store.sources().values())))
 
     def test_signed_snapshot_and_serial(self):
         self.sign()
@@ -110,9 +156,14 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing"):
             self.sign()
 
+    def legacy_index(self):
+        payload = store.encode({"schema": 1, "serial": 1, "entries": [], "revoked": []})
+        return store.encode({"payload": store.b64(payload), "signature": store.b64(self.key.sign(payload))})
+
     def test_corrupt_readback_never_updates_pointer(self):
         self.sign()
-        with patch.object(publish, "gh", return_value=b"reviewed"), patch.object(publish, "create") as create:
+        with patch.object(publish, "gh", side_effect=[b"reviewed", self.legacy_index(), b"corrupt"]), \
+                patch.object(publish, "create") as create:
             with self.assertRaisesRegex(ValueError, "published bytes differ"):
                 publish.publish(self.outputs, "reviewed", self.tag, 1001, True, self.public)
             self.assertEqual([c.args[0] for c in create.call_args_list], [self.tag])
@@ -151,10 +202,13 @@ class ReleaseTests(unittest.TestCase):
             if args[0] == "api":
                 return b"reviewed"
             if args[:2] == ("release", "create"):
+                self.assertIn(args[2], (self.tag, "plugin-store-v2"))
                 self.assertIn("--latest=false", args)
                 self.assertIn("--prerelease", args)
                 return b""
             if args[:2] == ("release", "download"):
+                if args[2] == "plugin-store-v1":
+                    return self.legacy_index()
                 return (self.outputs / args[args.index("--pattern") + 1]).read_bytes()
             self.fail("unexpected workflow command")
 

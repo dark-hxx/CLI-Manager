@@ -1,10 +1,14 @@
 //! The atomic registry replacement is the commit point. A version is immutable once
 //! installed. Only package directories are retired; storage/ is never part of an update.
-use super::{Manifest, package};
+use super::{
+    Manifest, package,
+    trust::{LocalTrust, Origin},
+};
 use crate::{files::text_buffer::identity, local_fs::local_drive_metadata};
 use anyhow::{Context, Result, ensure};
 use semver::Version;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::{
     collections::HashSet,
     fs::{self, File},
@@ -18,10 +22,12 @@ const MAX_REGISTRY: u64 = 8 * 1024 * 1024;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Record {
+    #[serde(default, skip_serializing_if = "Origin::legacy")]
+    pub origin: Origin,
     pub manifest: Manifest,
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub values: std::collections::BTreeMap<String, bool>,
+    pub values: std::collections::BTreeMap<String, Value>,
     pub previous: Option<Manifest>,
 }
 
@@ -33,18 +39,66 @@ pub(super) struct Registry {
 }
 
 impl Record {
-    pub fn settings(&self) -> std::collections::BTreeMap<String, bool> {
-        self.manifest
+    fn check_origin(&self, origin: Origin) -> Result<()> {
+        ensure!(
+            self.origin.matches(origin),
+            "签名来源变化，请先卸载旧版 / Signer changed; uninstall first"
+        );
+        Ok(())
+    }
+    pub fn settings(&self) -> std::collections::BTreeMap<String, Value> {
+        let mut values: std::collections::BTreeMap<_, _> = self
+            .manifest
             .contributes
             .settings
             .iter()
             .map(|s| {
                 (
                     s.key.clone(),
-                    self.values.get(&s.key).copied().unwrap_or(s.default),
+                    self.values.get(&s.key).unwrap_or(&s.default).clone(),
                 )
             })
-            .collect()
+            .collect();
+        if self.manifest.shares_activity() {
+            values.insert(
+                super::AGENT_ACTIVITY.to_owned(),
+                self.activity_granted().into(),
+            );
+        }
+        values
+    }
+    pub(super) fn activity_granted(&self) -> bool {
+        self.manifest.shares_activity()
+            && self
+                .values
+                .get(super::AGENT_ACTIVITY)
+                .and_then(Value::as_bool)
+                == Some(true)
+    }
+
+    fn accepts(&self, key: &str, value: &Value) -> bool {
+        if key == super::AGENT_ACTIVITY {
+            self.manifest.shares_activity() && value.is_boolean()
+        } else {
+            self.manifest
+                .contributes
+                .settings
+                .iter()
+                .any(|s| s.key == key && s.accepts(value))
+        }
+    }
+
+    fn retain_compatible_settings(&mut self) {
+        // Version changes revoke consent. A renamed option or narrower range uses the new default.
+        self.values.retain(|k, v| {
+            k != super::AGENT_ACTIVITY
+                && self
+                    .manifest
+                    .contributes
+                    .settings
+                    .iter()
+                    .any(|s| &s.key == k && s.accepts(v))
+        });
     }
 }
 
@@ -72,18 +126,17 @@ impl Registry {
         let mut ids = HashSet::new();
         for record in &self.records {
             let current = &record.manifest;
-            package::validate(current)?;
+            package::validate_stored(current)?;
             ensure!(
-                record.values.keys().all(|key| current
-                    .contributes
-                    .settings
+                record
+                    .values
                     .iter()
-                    .any(|s| &s.key == key)),
-                "无效的设置键 / Unknown setting"
+                    .all(|(key, value)| record.accepts(key, value)),
+                "设置键或值无效 / Invalid setting key or value"
             );
             ensure!(ids.insert(&current.id), "插件注册表存在重复 ID");
             if let Some(old) = &record.previous {
-                package::validate(old)?;
+                package::validate_stored(old)?;
                 upgrade(old, current)?;
             }
         }
@@ -97,6 +150,10 @@ fn upgrade(old: &Manifest, new: &Manifest) -> Result<()> {
         "不能更改插件身份或类型 / Plugin identity or type changed"
     );
     ensure!(
+        old.version != new.version,
+        "同版替换请先停止并卸载插件（保留插件数据），再安装本地包 / For the same version, stop and uninstall the plugin first. Plugin data is retained."
+    );
+    ensure!(
         Version::parse(&new.version)?
             .cmp_precedence(&Version::parse(&old.version)?)
             .is_gt(),
@@ -106,15 +163,10 @@ fn upgrade(old: &Manifest, new: &Manifest) -> Result<()> {
 }
 
 pub(crate) struct Preview {
+    pub origin: Origin,
     manifest: Manifest,
     staged: TempDir,
     pub source: String,
-}
-
-impl Preview {
-    pub(super) fn signed(&self) -> bool {
-        self.staged.path().join("signature.json").is_file()
-    }
 }
 
 impl std::ops::Deref for Preview {
@@ -126,10 +178,11 @@ impl std::ops::Deref for Preview {
 
 pub(super) struct Store {
     pub(super) root: PathBuf,
+    pub(super) local: LocalTrust,
     pub(super) trusted: Option<[u8; 32]>,
 }
 
-fn present(path: &Path) -> Result<bool> {
+pub(super) fn present(path: &Path) -> Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -137,7 +190,7 @@ fn present(path: &Path) -> Result<bool> {
     }
 }
 
-fn directory(path: &Path) -> Result<()> {
+pub(super) fn directory(path: &Path) -> Result<()> {
     ensure!(
         local_drive_metadata(path).is_some_and(|m| m.is_dir()),
         "插件目录不可用或包含链接 / Unsafe plugin directory"
@@ -209,6 +262,7 @@ impl Store {
         Self {
             root: data.join("plugins"),
             trusted,
+            local: LocalTrust::default(),
         }
     }
 
@@ -255,7 +309,7 @@ impl Store {
         Ok(registry)
     }
 
-    fn commit(&self, current: &mut Registry, next: Registry) -> Result<()> {
+    pub(super) fn commit(&self, current: &mut Registry, next: Registry) -> Result<()> {
         next.validate()?;
         let bytes = serde_json::to_vec_pretty(&next)?;
         ensure!(bytes.len() as u64 <= MAX_REGISTRY, "插件注册表过大");
@@ -273,41 +327,96 @@ impl Store {
         Ok(())
     }
 
-    pub fn checked(&self, m: &Manifest) -> Result<PathBuf> {
-        package::validate(m)?;
+    fn trust(&self) -> package::Trust<'_> {
+        package::Trust {
+            official: self.trusted.as_ref(),
+            local: Some(&self.local),
+        }
+    }
+
+    pub fn checked(&self, m: &Manifest, origin: Origin) -> Result<PathBuf> {
+        m.compatible()?;
+        self.local.allow(origin)?;
+        self.trust_current()?;
+        self.check_files(m, origin, self.trust())
+    }
+
+    fn check_files(
+        &self,
+        m: &Manifest,
+        origin: Origin,
+        trust: package::Trust<'_>,
+    ) -> Result<PathBuf> {
+        package::validate_stored(m)?;
         let dir = self.version(m);
+        let (verified, actual) = package::verify(&dir, trust)?;
         ensure!(
-            package::verify(&dir, self.trusted.as_ref())? == *m,
+            verified == *m && origin.matches(actual),
             "插件与注册表不符 / Plugin manifest changed"
         );
         Ok(dir.join(&m.entry))
     }
 
     pub fn inspect(&self, current: &Registry, path: &Path) -> Result<Preview> {
+        self.inspect_with(current, path, self.trust())
+    }
+
+    pub(super) fn inspect_official(&self, path: &Path) -> Result<Preview> {
+        self.inspect_with(
+            &Registry::default(),
+            path,
+            package::Trust {
+                official: self.trusted.as_ref(),
+                local: None,
+            },
+        )
+    }
+
+    fn inspect_with(
+        &self,
+        current: &Registry,
+        path: &Path,
+        trust: package::Trust<'_>,
+    ) -> Result<Preview> {
         let staged = tempfile::Builder::new()
             .prefix("install-")
             .tempdir_in(self.subdir("staging")?)?;
-        let manifest = package::unpack(path, staged.path(), self.trusted.as_ref())?;
+        let (manifest, origin) = package::unpack(path, staged.path(), trust)?;
         if let Ok(old) = current.find(&manifest.id) {
             upgrade(&old.manifest, &manifest)?;
+            old.check_origin(origin)?;
         }
         Ok(Preview {
+            origin,
             manifest,
             staged,
             source: path.display().to_string(),
         })
     }
 
-    pub fn install(&self, current: &mut Registry, preview: Preview) -> Result<()> {
-        let Preview {
-            manifest, staged, ..
-        } = preview;
+    // Run before interrupting a live process, and recheck at the commit boundary.
+    pub(super) fn verify_preview(&self, preview: &Preview) -> Result<()> {
+        self.trust_current()?;
+        preview.compatible()?;
+        let (verified, actual) = package::verify(preview.staged.path(), self.trust())?;
         ensure!(
-            package::verify(staged.path(), self.trusted.as_ref())? == manifest,
+            verified == preview.manifest && preview.origin == actual,
             "预览后插件内容已变化 / Staged package changed"
         );
+        Ok(())
+    }
+
+    pub fn install(&self, current: &mut Registry, preview: Preview) -> Result<Option<Manifest>> {
+        self.verify_preview(&preview)?;
+        let Preview {
+            origin,
+            manifest,
+            staged,
+            ..
+        } = preview;
         let mut next = current.clone();
         let mut record = Record {
+            origin,
             manifest,
             enabled: false,
             values: Default::default(),
@@ -321,15 +430,10 @@ impl Store {
         {
             let old = next.records.remove(index);
             upgrade(&old.manifest, &record.manifest)?;
+            old.check_origin(origin)?;
+            record.enabled = old.enabled;
             record.values = old.values;
-            record.values.retain(|k, _| {
-                record
-                    .manifest
-                    .contributes
-                    .settings
-                    .iter()
-                    .any(|s| &s.key == k)
-            });
+            record.retain_compatible_settings();
             retired = old.previous;
             record.previous = Some(old.manifest);
         }
@@ -340,7 +444,7 @@ impl Store {
         // orphan. Reuse it only if the freshly selected package verifies identically.
         let orphan = present(&destination)?;
         if orphan {
-            self.checked(&record.manifest)?;
+            self.checked(&record.manifest, record.origin)?;
         } else {
             fs::rename(staged.path(), &destination)?;
         }
@@ -353,11 +457,8 @@ impl Store {
             }
             return Err(error);
         }
-        if let Some(old) = retired {
-            self.retire(&old)
-                .context("升级完成，旧版本未能清理 / Updated; previous files retained")?;
-        }
-        Ok(())
+        // The previous registry must remain fully restorable until startup succeeds.
+        Ok(retired)
     }
 
     pub fn enable(&self, current: &mut Registry, id: &str, enabled: bool) -> Result<()> {
@@ -368,7 +469,7 @@ impl Store {
             .find(|r| r.manifest.id == id)
             .context("插件未安装")?;
         if enabled {
-            self.checked(&record.manifest)?;
+            self.checked(&record.manifest, record.origin)?;
         }
         record.enabled = enabled;
         self.commit(current, next)
@@ -381,6 +482,30 @@ impl Store {
         key: &str,
         value: bool,
     ) -> Result<()> {
+        self.write_setting(current, id, key, Value::Bool(value))
+    }
+
+    pub fn set_field(
+        &self,
+        current: &mut Registry,
+        id: &str,
+        key: &str,
+        value: Value,
+    ) -> Result<()> {
+        ensure!(
+            key != super::AGENT_ACTIVITY,
+            "不能通过表单修改授权 / Consent is not a form field"
+        );
+        self.write_setting(current, id, key, value)
+    }
+
+    fn write_setting(
+        &self,
+        current: &mut Registry,
+        id: &str,
+        key: &str,
+        value: Value,
+    ) -> Result<()> {
         let mut next = current.clone();
         let r = next
             .records
@@ -388,10 +513,22 @@ impl Store {
             .find(|r| r.manifest.id == id)
             .context("Plugin not installed")?;
         ensure!(
-            r.enabled && r.manifest.contributes.settings.iter().any(|s| s.key == key),
-            "设置不可用 / Setting unavailable"
+            r.enabled && r.accepts(key, &value),
+            "设置不可用或值无效 / Setting unavailable or invalid value"
         );
         r.values.insert(key.into(), value);
+        self.commit(current, next)
+    }
+
+    pub fn reset_fields(&self, current: &mut Registry, id: &str) -> Result<()> {
+        let mut next = current.clone();
+        let r = next
+            .records
+            .iter_mut()
+            .find(|r| r.manifest.id == id)
+            .context("Plugin not installed")?;
+        ensure!(r.enabled, "设置不可用 / Setting unavailable");
+        r.values.retain(|k, _| k == super::AGENT_ACTIVITY);
         self.commit(current, next)
     }
 
@@ -406,23 +543,17 @@ impl Store {
             .previous
             .take()
             .context("无可回退版本 / No previous version")?;
-        self.checked(&previous)?;
+        self.checked(&previous, record.origin)?;
+        let origin = record.origin;
         let retired = std::mem::replace(&mut record.manifest, previous);
         record.enabled = false;
-        record.values.retain(|k, _| {
-            record
-                .manifest
-                .contributes
-                .settings
-                .iter()
-                .any(|s| &s.key == k)
-        });
+        record.retain_compatible_settings();
         self.commit(current, next)?;
-        self.retire(&retired)
+        self.retire(&retired, origin)
             .context("回退完成，未删除无法核验的文件 / Rolled back; unverified files retained")
     }
 
-    fn retire(&self, m: &Manifest) -> Result<()> {
+    pub(super) fn retire(&self, m: &Manifest, origin: Origin) -> Result<()> {
         let dir = self.version(m);
         if !present(&dir)? {
             return Ok(());
@@ -434,7 +565,22 @@ impl Store {
             .tempdir_in(self.subdir("staging")?)?;
         let staged = retired.path().join("package");
         after_exit(|| {
-            self.checked(m)?;
+            // For removal only, verify against the original pin even after revocation.
+            let local = LocalTrust {
+                developer: origin == Origin::Developer,
+                keys: match origin {
+                    Origin::User(k) => vec![k],
+                    _ => vec![],
+                },
+            };
+            self.check_files(
+                m,
+                origin,
+                package::Trust {
+                    official: self.trusted.as_ref(),
+                    local: Some(&local),
+                },
+            )?;
             fs::rename(&dir, &staged).context("无法移入卸载暂存区 / Could not stage removal")
         })?;
         after_exit(|| {
@@ -459,7 +605,7 @@ impl Store {
         self.commit(current, next)?;
         let mut warning = None;
         for version in std::iter::once(removed.manifest).chain(removed.previous) {
-            if let Err(e) = self.retire(&version) {
+            if let Err(e) = self.retire(&version, removed.origin) {
                 warning = Some(e);
             }
         }
@@ -471,4 +617,72 @@ impl Store {
         let _ = fs::remove_dir(self.root.join("installed").join(id));
         Ok(())
     }
+}
+
+#[test]
+fn form_values_persist_reset_and_drop_stale_overrides_without_granting() -> Result<()> {
+    use serde_json::json;
+    let root = tempfile::tempdir()?;
+    let store = Store::new(root.path(), None);
+    fs::create_dir(&store.root)?;
+    let id = "example.settings";
+    let entry = format!("bin/test{}", std::env::consts::EXE_SUFFIX);
+    let manifest = serde_json::from_value(json!({
+        "id":id, "name":"Form", "type":"native","apiVersion":1,"version":"1.0.0",
+        "target":package::target(), "entry":entry, "files":{(entry.clone()):"0".repeat(64)},
+        "requires":["settings.form.v1"], "optional":["agent.activity.v1"],"permissions":["agent.activity"],
+        "contributes":{"settings":[
+            {"key":"compact","title":"Compact","default":false},
+            {"key":"size","title":"Size","default":8,"min":2,"max":12,"step":2},
+            {"key":"mode","title":"Mode","default":"dark","options":[
+                {"value":"dark","title":"Dark"},{"value":"light","title":"Light"}]}
+        ]}
+    }))?;
+    let record = Record {
+        origin: Origin::Developer,
+        manifest,
+        enabled: true,
+        values: Default::default(),
+        previous: None,
+    };
+    let mut registry = Registry::default();
+    store.commit(
+        &mut registry,
+        Registry {
+            records: vec![record],
+            ..Default::default()
+        },
+    )?;
+    for (key, value) in [
+        ("bad", json!(true)),
+        ("size", json!(9)),
+        ("mode", json!("unknown")),
+        (super::AGENT_ACTIVITY, json!(true)),
+    ] {
+        assert!(store.set_field(&mut registry, id, key, value).is_err());
+    }
+    assert!(!registry.find(id)?.activity_granted());
+    store.configure(&mut registry, id, super::AGENT_ACTIVITY, true)?;
+    store.configure(&mut registry, id, "compact", true)?;
+    store.set_field(&mut registry, id, "size", json!(12))?;
+    store.set_field(&mut registry, id, "mode", json!("light"))?;
+    let mut reopened = store.load()?;
+    let values = reopened.find(id)?.settings();
+    assert_eq!(values["size"], 12);
+    assert_eq!(values["mode"], "light");
+    assert_eq!(values["compact"], json!(true));
+    let mut updated = reopened.find(id)?.clone();
+    updated.manifest.contributes.settings[1].max = Some(10);
+    updated.retain_compatible_settings();
+    assert!(!updated.activity_granted());
+    assert_eq!(updated.settings()["size"], 8);
+    assert_eq!(updated.settings()["mode"], "light");
+    store.reset_fields(&mut reopened, id)?;
+    let reopened = store.load()?;
+    assert!(reopened.find(id)?.activity_granted());
+    let values = reopened.find(id)?.settings();
+    assert_eq!(values["size"], 8);
+    assert_eq!(values["mode"], "dark");
+    assert_eq!(values["compact"], json!(false));
+    Ok(())
 }

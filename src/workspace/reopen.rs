@@ -110,7 +110,7 @@ impl Snapshot {
         let tabs = ui
             .tabs
             .iter()
-            .filter(|t| t.live() && !t.signature.is_empty())
+            .filter(|t| t.live() && !t.is_plugin() && !t.signature.is_empty())
             .filter_map(|tab| {
                 let source = ui
                     .agents

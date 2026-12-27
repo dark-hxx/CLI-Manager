@@ -579,7 +579,28 @@ impl Candidate {
         } else {
             &bytes
         };
-        let mut data = parse::parse(tool, slice, current);
+        let mut data = parse::parse(tool, slice, &current);
+        // Claude 的首条用户记录可能在文件快照之后，Codex 指令也可能把
+        // session_meta 本身撑过 HEAD。仅缺失身份时继续读取，仍拒绝半行。
+        let limit = self.size.min(super::transcript::LINE_LIMIT as u64);
+        while (bytes.len() as u64) < limit
+            && (data.identity.value().is_none() || data.cwd.is_none())
+        {
+            if !current() {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            let offset = bytes.len() as u64;
+            let next = offset.min(limit - offset);
+            if next == 0 || file.take(next).read_to_end(&mut bytes)? as u64 != next {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            let slice = if self.size > bytes.len() as u64 {
+                complete_head(&bytes)
+            } else {
+                &bytes
+            };
+            data = parse::extended_header(tool, slice, &current);
+        }
         data.cwd = data.cwd.map(|dir| crate::wsl::record_dir(&self.path, dir));
         data.limited |= self.size > HEAD;
         Ok(data)
@@ -710,9 +731,22 @@ pub(crate) fn same_directory(cwd: &Path, project: &Path) -> bool {
             .map(Path::new)
             .unwrap_or(path)
     }
-    plain(cwd)
-        .as_os_str()
-        .eq_ignore_ascii_case(plain(project).as_os_str())
+    let mut right = plain(project).components();
+    plain(cwd).components().all(|a| {
+        right
+            .next()
+            .is_some_and(|b| a.as_os_str().eq_ignore_ascii_case(b.as_os_str()))
+    }) && right.next().is_none()
+}
+
+#[cfg(windows)]
+#[test]
+fn handoff_windows_paths_match_case_and_separators_but_not_siblings() {
+    let cwd = Path::new(r"\\?\F:\Work\项目");
+    assert!(same_directory(cwd, Path::new("f:/work/项目/")));
+    assert!(!same_directory(cwd, Path::new("f:/work/项目/child")));
+    assert!(!same_directory(cwd, Path::new("f:/work/项目2")));
+    assert!(!same_directory(cwd, Path::new("g:/work/项目")));
 }
 
 #[cfg(test)]

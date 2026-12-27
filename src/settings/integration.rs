@@ -316,7 +316,7 @@ impl Workspace {
         let session = tab.and_then(|t| t.session());
         let none = || "—".to_string();
         match id {
-            0 => tab.map_or_else(none, |t| self.prefs.tool_label(t.tool).into()),
+            0 => tab.map_or_else(none, |t| self.tab_tool_label(t).into()),
             1 => tab
                 .and_then(|t| t.provider.as_deref())
                 .unwrap_or("—")

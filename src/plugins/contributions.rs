@@ -1,5 +1,6 @@
 //! Data-only declarations. No plugin string is evaluated as shell input.
 use super::{Item, Kind, Panel, Status};
+use crate::model::Language;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -19,6 +20,14 @@ pub(crate) struct Command {
     pub id: String,
     pub title: String,
     pub action: Operation,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub confirm: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,22 +36,49 @@ pub(crate) enum Operation {
     Notify(String),
     Toggle(String),
     Native,
+    Terminal,
+    #[serde(untagged)]
+    OpenPanel(PanelAction),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct PanelAction {
+    #[serde(rename = "type")]
+    kind: String,
+    panel: String,
+    presentation: String,
+    reuse: String,
+    activation: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct Menu {
     pub location: String,
     pub command: String,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    default_visible: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    order: Option<i32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Setting {
-    pub key: String,
-    pub title: String,
-    pub default: bool,
-}
+#[cfg(test)]
+mod tests;
+
+mod mounts;
+pub(crate) use mounts::CARD;
+
+mod settings;
+pub(crate) use settings::Setting;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -57,12 +93,18 @@ pub(crate) struct StatusBar {
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct Shortcut {
+    pub glyph: &'static str,
+    pub(super) confirmed: bool,
+    // Only shortcuts emitted by a registered mount can trigger activation.
+    pub(super) location: Option<&'static str>,
     pub plugin: String,
     pub version: String,
     pub command: String,
     pub title: String,
     pub name: String,
 }
+
+pub(crate) const AGENT_ACTIVITY: &str = "host.agentActivity";
 
 fn key(s: &str) -> bool {
     (1..=48).contains(&s.len())
@@ -73,6 +115,24 @@ fn key(s: &str) -> bool {
 pub(super) fn label(s: &str, max: usize) -> bool {
     !s.trim().is_empty() && s.len()<=max && !s.chars().any(|c| c.is_control() ||
         matches!(c,'\u{061c}'|'\u{200e}'|'\u{200f}'|'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+}
+
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
+impl Command {
+    pub(super) fn singleton(&self) -> Option<&str> {
+        match &self.action {
+            Operation::OpenPanel(p) if p.reuse == "singleton" => Some(&p.panel),
+            _ => None,
+        }
+    }
+    pub(crate) fn terminal(&self) -> bool {
+        self.action == Operation::Terminal
+    }
 }
 
 impl Contributions {
@@ -86,30 +146,50 @@ impl Contributions {
             "扩展项超限 / Too many contributions"
         );
         let mut keys = HashSet::new();
+        let mut switches = HashSet::new();
         for s in &self.settings {
             ensure!(
-                key(&s.key) && keys.insert(&s.key) && label(&s.title, 144),
+                key(&s.key) && keys.insert(&s.key) && s.valid(kind),
                 "无效或重复的插件设置 / Invalid or duplicate setting"
             );
+            if s.default.is_boolean() {
+                switches.insert(&s.key);
+            }
         }
         let mut commands = HashSet::new();
         for c in &self.commands {
             ensure!(
-                key(&c.id) && commands.insert(&c.id) && label(&c.title, 120),
+                key(&c.id)
+                    && commands.insert(&c.id)
+                    && label(&c.title, 120)
+                    && c.icon
+                        .as_ref()
+                        .is_none_or(|i| super::presentation::glyph(i).is_some()),
                 "无效或重复命令 / Invalid or duplicate command"
             );
             let valid = match &c.action {
-                Operation::Toggle(k) => keys.contains(k),
+                Operation::Toggle(k) => k != AGENT_ACTIVITY && switches.contains(k),
                 Operation::Notify(text) => label(text, 360),
                 Operation::Native => kind == Kind::Native,
+                Operation::OpenPanel(action) => {
+                    kind == Kind::Native
+                        && action.kind == "open-panel"
+                        && key(&action.panel)
+                        && action.presentation == "panel"
+                        && matches!(action.reuse.as_str(), "singleton" | "new")
+                        && matches!(action.activation.as_str(), "onDemand" | "manual")
+                }
+                Operation::Terminal => kind == Kind::Native && c.confirm,
             };
             ensure!(valid, "无效的命令动作 / Invalid command action");
         }
         let mut menus = HashSet::new();
         for m in &self.menus {
             ensure!(
-                matches!(m.location.as_str(), "file.context" | "terminal.context")
-                    && commands.contains(&m.command)
+                matches!(
+                    m.location.as_str(),
+                    "file.context" | "terminal.context" | CARD | "palette" | "plugin-menu"
+                ) && commands.contains(&m.command)
                     && menus.insert((&m.location, &m.command)),
                 "无效的菜单声明 / Invalid menu registration"
             );
@@ -120,7 +200,7 @@ impl Contributions {
                     && label(&s.text, 60)
                     && match (&s.setting, &s.off_text) {
                         (None, None) => true,
-                        (Some(k), Some(text)) => keys.contains(k) && label(text, 60),
+                        (Some(k), Some(text)) => switches.contains(k) && label(text, 60),
                         _ => false,
                     },
                 "无效的状态栏声明 / Invalid status item"
@@ -131,6 +211,15 @@ impl Contributions {
 }
 
 impl Item {
+    pub(crate) fn needs_activity_grant(&self) -> bool {
+        self.manifest.needs_grant(
+            self.values
+                .get(AGENT_ACTIVITY)
+                .and_then(serde_json::Value::as_bool)
+                == Some(true),
+        )
+    }
+
     pub fn active(&self) -> bool {
         self.enabled
             && match self.status {
@@ -139,52 +228,23 @@ impl Item {
                 _ => false,
             }
     }
-    pub fn shortcut(&self, command: &Command) -> Shortcut {
+    pub fn shortcut(&self, command: &Command, lang: Language) -> Shortcut {
         Shortcut {
             plugin: self.manifest.id.clone(),
             version: self.manifest.version.clone(),
             command: command.id.clone(),
-            title: command.title.clone(),
-            name: self.manifest.name.clone(),
+            title: self
+                .manifest
+                .localized(lang, &format!("command.{}", command.id), &command.title)
+                .to_owned(),
+            name: self.manifest.display_name(lang).to_owned(),
+            glyph: command
+                .icon
+                .as_deref()
+                .and_then(super::presentation::glyph)
+                .unwrap_or_else(|| self.manifest.glyph("Puzzle")),
+            confirmed: false,
+            location: None,
         }
-    }
-}
-
-impl Panel {
-    pub(crate) fn commands_at(&self, location: &str) -> Vec<Shortcut> {
-        let mut out = Vec::new();
-        for item in self.items.iter().filter(|i| i.active()) {
-            let c = &item.manifest.contributes;
-            if location == "statusBar" && c.status_bar.is_none() {
-                continue;
-            }
-            for command in &c.commands {
-                if location == "statusBar" {
-                    if let Some(s) = &c.status_bar
-                        && s.command == command.id
-                    {
-                        let mut shortcut = item.shortcut(command);
-                        shortcut.title = if s
-                            .setting
-                            .as_ref()
-                            .is_some_and(|k| item.values.get(k) == Some(&false))
-                        {
-                            s.off_text.as_ref().unwrap_or(&s.text)
-                        } else {
-                            &s.text
-                        }
-                        .clone();
-                        out.push(shortcut);
-                    }
-                } else if location == "palette"
-                    || c.menus
-                        .iter()
-                        .any(|m| m.location == location && m.command == command.id)
-                {
-                    out.push(item.shortcut(command));
-                }
-            }
-        }
-        out
     }
 }

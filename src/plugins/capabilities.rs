@@ -1,0 +1,289 @@
+//! v1 additions are opt-in: legacy sidecars must never see an unsolicited method.
+use super::{AGENT_ACTIVITY, Kind, Manifest};
+use anyhow::{Result, ensure};
+use serde_json::{Value, json};
+use std::collections::HashSet;
+
+pub(crate) const ACTIVITY: &str = "agent.activity.v1";
+pub(super) const CONTEXT: &str = "host.context.v1";
+pub(super) const PRESENTATION: &str = "ui.presentation.v1";
+const SHARE: &str = "agent.activity";
+pub(super) const COMMANDS: &str = "commands.v2";
+pub(super) const TERMINAL: &str = "terminal.provider.v1";
+pub(super) const LIVE: &str = "ui.panel.live.v1";
+pub(super) const PATH_PICKER: &str = "ui.panel.path.v1";
+pub(super) const PANEL: &str = "ui.panel.v1";
+pub(super) const INLINE: &str = "ui.panel.inline.v1";
+pub(super) const DASHBOARD: &str = "ui.panel.dashboard.v1";
+pub(super) const ROWS: &str = "ui.panel.rows.v1";
+pub(super) const PACKAGE: &str = "component.package.v1";
+pub(super) const MANAGED: &str = "runtime.component.v2";
+pub(super) const LEGACY_MANAGED: &str = "runtime.component.v1";
+pub(super) const SELECTION: &str = "workspace.selection.v1";
+pub(super) const PROJECTS: &str = "workspace.projects.v1";
+pub(super) const BINDING: &str = "workspace.binding.v1";
+
+pub(crate) fn supports(name: &str) -> bool {
+    matches!(
+        name,
+        ACTIVITY
+            | TERMINAL
+            | LIVE
+            | PATH_PICKER
+            | PANEL
+            | DASHBOARD
+            | ROWS
+            | INLINE
+            | MANAGED
+            | LEGACY_MANAGED
+            | PACKAGE
+            | SELECTION
+            | PROJECTS
+            | BINDING
+            | PRESENTATION
+            | "ui.locales.v1"
+            | "ui.icons.v1"
+            | super::events::AGENT
+            | super::services::CAPABILITY
+            | "ui.menu.v1"
+            | "ui.confirm.v1"
+            | CONTEXT
+            | "commands.v1"
+            | COMMANDS
+            | "settings.form.v1"
+            | "settings.boolean.v1"
+            | "menus.context.v1"
+            | "statusbar.v1"
+    )
+}
+
+fn valid(name: &str) -> bool {
+    let Some((base, version)) = name.rsplit_once(".v") else {
+        return false;
+    };
+    name.len() <= 64
+        && version
+            .parse::<u16>()
+            .is_ok_and(|v| v > 0 && v.to_string() == version)
+        && base.split('.').all(|s| {
+            !s.is_empty()
+                && s.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+}
+
+impl Manifest {
+    pub(crate) fn requests(&self, name: &str) -> bool {
+        self.requires
+            .iter()
+            .chain(&self.optional)
+            .any(|k| k == name)
+    }
+
+    pub(crate) fn shares_activity(&self) -> bool {
+        self.permissions.iter().any(|k| k == SHARE)
+            || self
+                .contributes
+                .settings
+                .iter()
+                .any(|s| s.key == AGENT_ACTIVITY)
+    }
+
+    pub(crate) fn needs_grant(&self, granted: bool) -> bool {
+        self.requires
+            .iter()
+            .any(|k| k == ACTIVITY || k == super::events::AGENT)
+            && !granted
+    }
+
+    pub(super) fn validate_declarations(&self) -> Result<()> {
+        let mut seen = HashSet::new();
+        ensure!(
+            self.requires.len() + self.optional.len() <= 24
+                && self
+                    .requires
+                    .iter()
+                    .chain(&self.optional)
+                    .all(|v| valid(v) && seen.insert(v)),
+            "能力名无效或重复 / Invalid or duplicate capability"
+        );
+        ensure!(
+            !self.requests(PRESENTATION) || self.requests(CONTEXT),
+            "展示快照需要 host.context.v1 / Presentation requires host.context.v1"
+        );
+        ensure!(
+            !self.requests(super::events::AGENT)
+                || (self.requests(CONTEXT) && self.requests(ACTIVITY)),
+            "事件需声明 host.context.v1 和 agent.activity.v1 / Missing event dependencies"
+        );
+        ensure!(
+            !self.requests(PATH_PICKER) || self.requests(LIVE),
+            "Path controls require live panels"
+        );
+        ensure!(
+            !self.requests(LIVE) || self.requests(PANEL),
+            "动态面板需要 ui.panel.v1 / Missing panel capability"
+        );
+        ensure!(
+            !self.requests(PROJECTS) || (self.requests(BINDING) && self.requests(PANEL)),
+            "Project exchange requires binding and panel"
+        );
+        ensure!(
+            !self.requests(PACKAGE)
+                || [PACKAGE, PANEL, super::services::CAPABILITY]
+                    .iter()
+                    .all(|key| self.requires.iter().any(|s| s == key)),
+            "Component packages require a panel and services"
+        );
+        ensure!(
+            !self.requests(MANAGED)
+                || [MANAGED, PANEL, super::services::CAPABILITY]
+                    .iter()
+                    .all(|key| self.requires.iter().any(|s| s == key)),
+            "Local service operations require a panel and services"
+        );
+        ensure!(
+            !self.requests(LEGACY_MANAGED) || self.requests(PANEL),
+            "Component management requires a panel"
+        );
+        ensure!(
+            !self.requests(DASHBOARD) || self.requests(LIVE),
+            "Dashboard requires live panel"
+        );
+        ensure!(
+            !self.requests(ROWS) || self.requests(DASHBOARD),
+            "Rows require dashboard"
+        );
+        ensure!(
+            !self.requests(INLINE)
+                || (self.requires.iter().any(|key| key == INLINE)
+                    && self.requires.iter().any(|key| key == DASHBOARD)),
+            "Inline interactions require a mandatory dashboard"
+        );
+        ensure!(
+            !self.requests(SELECTION)
+                || [SELECTION, INLINE, PROJECTS]
+                    .iter()
+                    .all(|name| self.requires.iter().any(|k| k == name)),
+            "Workspace selection requires mandatory projects and inline panels"
+        );
+        let native = self.kind == Kind::Native;
+        let required = |name| self.requires.iter().any(|k| k == name);
+        ensure!(
+            !self.optional.iter().any(|k| k == COMMANDS)
+                && (!self.contributes.extended() || required(COMMANDS)),
+            "扩展命令需声明必需能力 commands.v2 / Missing commands.v2"
+        );
+        ensure!(
+            !self
+                .contributes
+                .commands
+                .iter()
+                .any(|c| matches!(c.action, super::contributions::Operation::OpenPanel(_)))
+                || (native && required(PANEL) && required(super::services::CAPABILITY)),
+            "打开面板需声明面板和宿主服务 / Panel actions require panel and host services"
+        );
+        ensure!(
+            !self.requests(PANEL) || self.requests(super::services::CAPABILITY),
+            "插件面板需声明 host.services.v1 / Missing host services"
+        );
+        ensure!(
+            !self.requests(BINDING)
+                || (native
+                    && (self.requires.iter().any(|k| k == TERMINAL) || self.requests(PANEL))),
+            "项目绑定需要原生面板或终端 / Binding requires a native panel or terminal"
+        );
+        let terminal = self
+            .contributes
+            .commands
+            .iter()
+            .any(|c| matches!(c.action, super::contributions::Operation::Terminal));
+        ensure!(
+            !self.optional.iter().any(|k| k == TERMINAL)
+                && self.requires.iter().any(|k| k == TERMINAL) == terminal
+                && (!terminal || native),
+            "终端命令必须由原生插件声明必需能力 terminal.provider.v1 / Invalid terminal provider"
+        );
+        ensure!(
+            native
+                || !(self.requests(CONTEXT)
+                    || self.requests(ACTIVITY)
+                    || self.requests(super::services::CAPABILITY)),
+            "此能力仅限原生插件 / Native capability on data-only plugin"
+        );
+        ensure!(
+            (self.permissions.is_empty() && !self.requests(ACTIVITY))
+                || (self.requests(ACTIVITY) && self.permissions == [SHARE]),
+            "权限不支持或与能力声明不一致 / Unsupported or mismatched permission"
+        );
+        // v1.0 sidecars used a reserved boolean switch without a capability block.
+        ensure!(
+            !self.shares_activity() || self.requests(ACTIVITY) || seen.is_empty(),
+            "请显式声明 agent.activity.v1 与 agent.activity 权限 / Declare activity capability and permission"
+        );
+        Ok(())
+    }
+
+    pub(crate) fn compatible(&self) -> Result<()> {
+        ensure!(
+            self.api_version == 1,
+            "插件 API {} 不兼容，当前为 1 / Incompatible API version",
+            self.api_version
+        );
+        let version = semver::Version::parse(env!("CARGO_PKG_VERSION"))?;
+        if !self.meta.min_host.is_empty() {
+            ensure!(
+                version
+                    .cmp_precedence(&semver::Version::parse(&self.meta.min_host)?)
+                    .is_ge(),
+                "需要主程序 {} 或以上 / Newer host required",
+                self.meta.min_host
+            );
+        }
+        if !self.meta.max_host.is_empty() {
+            ensure!(
+                version
+                    .cmp_precedence(&semver::Version::parse(&self.meta.max_host)?)
+                    .is_le(),
+                "仅支持主程序 {} 或更早版本 / Host too new",
+                self.meta.max_host
+            );
+        }
+        let missing: Vec<_> = self
+            .requires
+            .iter()
+            .filter(|k| !supports(k))
+            .map(String::as_str)
+            .collect();
+        ensure!(
+            missing.is_empty(),
+            "此构建缺少必需能力，请升级主程序或更换插件版本 / Missing required capabilities: {}",
+            missing.join(", ")
+        );
+        Ok(())
+    }
+
+    pub(super) fn context(
+        &self,
+        granted: bool,
+        ui: Option<&super::presentation::Presentation>,
+    ) -> Result<Value> {
+        let (available, missing): (Vec<_>, Vec<_>) = self
+            .requires
+            .iter()
+            .chain(&self.optional)
+            .partition(|s| supports(s));
+        let permissions = if granted && self.shares_activity() {
+            vec![SHARE]
+        } else {
+            vec![]
+        };
+        let mut context = json!({"apiVersion":1,"hostVersion":env!("CARGO_PKG_VERSION"),"platform":super::package::target(),
+            "available":available,"unavailable":missing,"granted":permissions});
+        if self.requests(PRESENTATION) {
+            let ui = ui.ok_or_else(|| anyhow::anyhow!("缺少界面上下文 / Missing UI context"))?;
+            context["presentation"] = ui.snapshot();
+        }
+        Ok(context)
+    }
+}
