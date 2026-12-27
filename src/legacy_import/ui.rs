@@ -565,8 +565,8 @@ impl Workspace {
             if sync {
                 panel = panel.child(
                     text(self.t(
-                        "包括外观、终端、布局、快捷键、Shell、通知渠道、历史来源、代理与默认供应商。",
-                        "Includes appearance, terminal, layout, shortcuts, shells, notifications, history locations, proxies and default providers.",
+                        "包括外观、终端、布局、快捷键、Shell、通知渠道、历史来源、代理等兼容偏好；不会应用旧版当前供应商为工作区默认。",
+                        "Includes appearance, terminal, layout, shortcuts, shells, notifications, history locations and proxies; legacy current providers are not applied as workspace defaults.",
                     ), 12., p.sub).line_height(px(18.)),
                 );
             }

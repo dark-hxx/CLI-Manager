@@ -99,7 +99,14 @@ mod tests {
                 "exit /b 0\r\n"
             ),
         )?;
-        let program = cli_shell(&bin, Tool::Codex, None, &args)?;
+        let program = cli_shell(
+            &dir,
+            &bin,
+            Tool::Codex,
+            None,
+            &args,
+            &env::var_os("PATH").unwrap_or_default(),
+        )?;
         let (session, _) =
             Session::start_with_snapshot(&dir, program, env, None, runtime.history, false)?;
         assert!(!session.done());
@@ -166,16 +173,7 @@ mod tests {
                 .chain(args)
                 .collect::<Vec<_>>()
                 .join(" ");
-            tty::Shell::new(
-                super::super::system_program("cmd.exe"),
-                vec![
-                    "/D".into(),
-                    "/V:OFF".into(),
-                    "/S".into(),
-                    "/K".into(),
-                    format!("\"{command}\""),
-                ],
-            )
+            super::keep_open_tests::expected_shell(&project, &path, &command)
         };
         assert_eq!(
             shell_with_path(&project, Tool::Codex, Some("team-2"), &[], &path)?,
@@ -274,16 +272,7 @@ mod tests {
                 let command = args.join(" ");
                 assert_eq!(
                     shell,
-                    tty::Shell::new(
-                        super::super::system_program("cmd.exe"),
-                        vec![
-                            "/D".into(),
-                            "/V:OFF".into(),
-                            "/S".into(),
-                            "/K".into(),
-                            format!("\"{command}\""),
-                        ],
-                    )
+                    super::keep_open_tests::expected_shell(&project, &path, &command)
                 );
             } else {
                 assert_eq!(
@@ -391,6 +380,39 @@ mod keep_open_tests {
     use super::*;
     use std::time::{Duration, Instant};
 
+    pub(super) fn expected_shell(
+        project: &Path,
+        path: &std::ffi::OsStr,
+        command: &str,
+    ) -> tty::Shell {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let host = program_path(project, Tool::Pwsh, path)
+            .map(|bin| quoted_program(&bin).unwrap())
+            .unwrap_or_else(|_| {
+                super::super::system_program("WindowsPowerShell\\v1.0\\powershell.exe")
+            });
+        let cwd = project.to_str().unwrap().replace('\'', "''");
+        let cmd = super::super::system_program("cmd.exe");
+        let cmd = cmd.trim_matches('"').replace('\'', "''");
+        let script = format!(
+            "Set-Location -LiteralPath '{cwd}'; & '{cmd}' --% /D /V:OFF /S /C \"{command}\""
+        );
+        tty::Shell::new(
+            host,
+            vec![
+                "-NoLogo".into(),
+                "-NoExit".into(),
+                "-EncodedCommand".into(),
+                STANDARD.encode(
+                    script
+                        .encode_utf16()
+                        .flat_map(u16::to_le_bytes)
+                        .collect::<Vec<_>>(),
+                ),
+            ],
+        )
+    }
+
     pub(super) fn wait_for(session: &Session, marker: &str) {
         let deadline = Instant::now() + Duration::from_secs(15);
         while !session.text().contains(marker) {
@@ -429,14 +451,21 @@ mod keep_open_tests {
                     tool.command()
                 ),
             )?;
-            let shell = cli_shell(&script, tool, None, &[])?;
+            let shell = cli_shell(
+                &project,
+                &script,
+                tool,
+                None,
+                &[],
+                &env::var_os("PATH").unwrap_or_default(),
+            )?;
             let (session, _) = Session::start(&project, shell, HashMap::new())?;
             wait_for(&session, "CLI-DONE");
-            assert!(session.input(b"echo shell-ok>after.txt\r".to_vec()));
+            assert!(session.input(b"[IO.File]::WriteAllText((Join-Path $PWD 'after.txt'), ('shell-ok:' + $LASTEXITCODE + ':' + $PSVersionTable.PSVersion.Major))\r".to_vec()));
             let deadline = Instant::now() + Duration::from_secs(10);
             while std::fs::read_to_string(project.join("after.txt"))
                 .ok()
-                .is_none_or(|text| text.trim() != "shell-ok")
+                .is_none_or(|text| !text.starts_with("shell-ok:9:"))
             {
                 assert!(
                     !session.done() && Instant::now() < deadline,
@@ -445,9 +474,20 @@ mod keep_open_tests {
                 );
                 std::thread::sleep(Duration::from_millis(40));
             }
+            let version = if program_path(
+                &project,
+                Tool::Pwsh,
+                &env::var_os("PATH").unwrap_or_default(),
+            )
+            .is_ok()
+            {
+                7
+            } else {
+                5
+            };
             assert_eq!(
                 std::fs::read_to_string(project.join("after.txt"))?.trim(),
-                "shell-ok"
+                format!("shell-ok:9:{version}")
             );
             assert_eq!(
                 std::fs::read_to_string(project.join("launch-count.txt"))?
@@ -476,7 +516,14 @@ mod keep_open_tests {
                 "-NoLogo", "-NoProfile", "-Command",
                 "[Console]::TreatControlCAsInput=$true; [Console]::WriteLine('CLI-READY'); do { $key=[Console]::ReadKey($true) } until ($key.KeyChar -eq [char]3); [Console]::WriteLine('CLI-STOPPED'); exit 9",
             ].map(String::from);
-            let shell = cli_shell(&bin, tool, None, &args)?;
+            let shell = cli_shell(
+                tmp.path(),
+                &bin,
+                tool,
+                None,
+                &args,
+                &env::var_os("PATH").unwrap_or_default(),
+            )?;
             let (session, _) = Session::start(tmp.path(), shell, HashMap::new())?;
             wait_for(&session, "CLI-READY");
             assert!(session.input(vec![3]));

@@ -5,6 +5,7 @@ use crate::{
 };
 use alacritty_terminal::tty;
 use anyhow::{Context, Result, bail, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use std::{
     collections::HashMap,
     env,
@@ -199,7 +200,7 @@ pub(crate) fn shell_with_path(
     }
     if Tool::CLIS.contains(&tool) {
         let program = program_path(project, tool, path)?;
-        return cli_shell(&program, tool, target, args);
+        return cli_shell(project, &program, tool, target, args, path);
     }
     ensure!(args.is_empty(), "CLI arguments cannot be passed to a shell");
     let (exe, options) = match tool {
@@ -380,10 +381,12 @@ fn provider_flag(tool: Tool, extra: &[String]) -> Result<&'static str> {
 }
 
 pub(crate) fn cli_shell(
+    project: &Path,
     bin: &Path,
     tool: Tool,
     target: Option<&str>,
     extra: &[String],
+    path: &OsStr,
 ) -> Result<tty::Shell> {
     let program = quoted_program(bin)?;
     let mut args = Vec::new();
@@ -412,11 +415,41 @@ pub(crate) fn cli_shell(
         command.encode_utf16().count() < 8100,
         "CLI command too long"
     );
-    // Claude/Codex 在交互 CMD 中运行，退出或 Ctrl+C 后回到同一提示符。
+    if keep_open {
+        let host = program_path(project, Tool::Pwsh, path)
+            .map(|bin| quoted_program(&bin))
+            .unwrap_or_else(|_| Ok(system_program("WindowsPowerShell\\v1.0\\powershell.exe")))?;
+        // 正常加载 Profile（含 Starship），CLI 结束后留在同一 PowerShell。
+        // 内层 CMD /C 保留原有 exe/npm shim 的 argv 规则；--% 禁止 PowerShell 二次解释。
+        let cwd = project
+            .to_str()
+            .context("Invalid project path")?
+            .replace('\'', "''");
+        let cmd = system_program("cmd.exe")
+            .trim_matches('"')
+            .replace('\'', "''");
+        let script = format!(
+            "Set-Location -LiteralPath '{cwd}'; & '{cmd}' --% /D /V:OFF /S /C \"{command}\""
+        );
+        let encoded = STANDARD.encode(
+            script
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>(),
+        );
+        ensure!(encoded.len() < 30000, "CLI command too long");
+        return Ok(tty::Shell::new(
+            host,
+            vec![
+                "-NoLogo".into(),
+                "-NoExit".into(),
+                "-EncodedCommand".into(),
+                encoded,
+            ],
+        ));
+    }
     // 其他 .cmd CLI 继续沿用 /C，避免改变原有生命周期。
-    let switch = if keep_open { "/K" } else { "/C" };
-    // /S 去掉外层包装引号，保留可执行文件和各参数自身的引号。
-    let mut options = vec!["/D".into(), "/V:OFF".into(), "/S".into(), switch.into()];
+    let mut options = vec!["/D".into(), "/V:OFF".into(), "/S".into(), "/C".into()];
     options.push(format!("\"{command}\""));
     Ok(tty::Shell::new(system_program("cmd.exe"), options))
 }
