@@ -2,6 +2,8 @@
 
 ## TEMP
 
+- Antigravity CLI 状态栏配置参考 Claude Code 升级为 29 项官方字段（含模型、推理等级、项目名、上下文/剩余/窗口、缓存读写、会话费用、模型额度与重置倒计时、循环模式、Vim、代理、子代理、后台任务、产物数、排队消息、待确认、沙箱、VCS、会话标题、套餐、版本与邮箱），支持 3 行布局、跨行拖拽排序、16 色自定义、彩色开关、Powerline、粗体、主题/宽度实时预览、双栏搜索筛选与还原默认，并保留原生 / 自定义 / 叠加原生切换及旧版配置与命令兼容。
+
 - 终端信息栏新增「套餐额度」，跟随当前终端切换：Codex 终端只显示 Codex 的额度，Claude 终端只显示 Claude 的额度。
   - 官方账号：Claude、Codex、Antigravity、Gemini、Grok、Kimi、DeepSeek Harness。
   - Claude、Codex 等改用第三方供应商时，按 API 地址识别并显示对应额度或余额：Kimi、智谱、MiniMax、小米 MiMo、OpenCode Go、Ollama Cloud、Command Code、DeepSeek、阶跃星辰、OpenRouter、Novita、硅基流动。
