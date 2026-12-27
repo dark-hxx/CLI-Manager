@@ -98,6 +98,35 @@ impl Files {
 }
 
 impl Workspace {
+    pub(super) fn open_file_external(
+        &mut self,
+        root: &Path,
+        relative: &Path,
+        cx: &mut Context<Self>,
+    ) {
+        if self.project_dir() != Some(root) || external_open_label(relative).is_none() {
+            return;
+        }
+        let dirty = self
+            .text_file_key(relative)
+            .and_then(|key| self.files.drafts.get(&key))
+            .is_some_and(|doc| doc.dirty() || doc.saving());
+        if dirty {
+            self.show(
+                self.t(
+                    "请先保存文件，再使用默认程序打开",
+                    "Save this file before opening it externally",
+                ),
+                cx,
+            );
+        } else {
+            match resolve(root, relative) {
+                Ok(absolute) => cx.open_with_system(&absolute),
+                Err(issue) => self.show(issue.message(self), cx),
+            }
+        }
+    }
+
     pub(super) fn mark_file(
         &mut self,
         path: &Path,
@@ -190,6 +219,11 @@ impl Workspace {
                     cx.open_with_system(&target.root);
                 } else {
                     cx.reveal_path(&target.root.join(path));
+                }
+            }
+            Command::Open => {
+                if !path.as_os_str().is_empty() && !folder {
+                    self.open_file_external(&target.root, &path, cx);
                 }
             }
             Command::Absolute => self.copy_file_text(

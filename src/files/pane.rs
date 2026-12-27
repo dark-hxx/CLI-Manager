@@ -353,18 +353,27 @@ impl Workspace {
         let active = self.file_pane_visible();
         let label = self.t("文件编辑器", "File editor");
         let dirty = self.files.has_unsaved(self.project_id());
+        let close = p
+            .icon_button("close-editor-session", CROSS)
+            .size(px(18.))
+            .tooltip(p.tip(self.t("关闭文件编辑器", "Close file editor")))
+            .on_click(cx.listener(|ui, _, _, cx| {
+                cx.stop_propagation();
+                ui.request_close_documents(ui.file_keys(), cx);
+            }));
         let tab = row()
             .id("editor-session")
             .h(px(29.))
             .rounded_md()
             .gap(px(6.))
-            .px(px(10.))
+            .px(px(8.))
             .cursor_pointer()
             .bg(rgb(if active { p.active } else { p.panel }))
             .hover(move |s| s.bg(rgb(p.hover)))
             .child(icon(CODE, 14., p.accent))
             .child(text(label, 12., if active { p.text } else { p.sub }))
             .when(dirty, |tab| tab.child(crate::style::dot(p.accent)))
+            .child(close)
             .on_click(cx.listener(move |ui, _, window, cx| {
                 window.focus(&ui.focus, cx);
                 ui.resume_file_pane(cx);
@@ -542,6 +551,25 @@ impl Workspace {
                 draft.draft().is_some() && markdown::supported(&key.path),
                 |el| el.child(self.markdown_modes(p, cx)),
             )
+            .when_some(external_open_label(&key.path), |el, (zh, en)| {
+                let path = key.path.clone();
+                let root = key.root.clone();
+                el.child(
+                    p.button("open-file-external", self.t(zh, en))
+                        .px(px(6.))
+                        .h(px(26.))
+                        .text_size(px(11.))
+                        .flex_none()
+                        .when(draft.dirty() || draft.saving(), |button| {
+                            button.opacity(0.45).cursor_default()
+                        })
+                        .when(!draft.dirty() && !draft.saving(), |button| {
+                            button.on_click(cx.listener(move |ui, _, _, cx| {
+                                ui.open_file_external(&root, &path, cx)
+                            }))
+                        }),
+                )
+            })
             .children([false, true].map(|context| {
                 let (id, label) = if context {
                     ("copy-file-context", self.t("AI 上下文", "AI context"))

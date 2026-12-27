@@ -15,6 +15,7 @@ pub(super) enum Command {
     Cut,
     Trash,
     Reveal,
+    Open,
     Absolute,
     Formats,
     Ai,
@@ -231,6 +232,12 @@ impl Workspace {
             root,
             true,
         );
+        if !root
+            && !menu.folder
+            && let Some((zh, en)) = external_open_label(&menu.path)
+        {
+            add(Open, self.t(zh, en).into(), FILE, true, ready && count == 1);
+        }
         add(
             Absolute,
             self.t("复制路径", "Copy path").into(),
