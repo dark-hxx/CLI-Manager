@@ -388,6 +388,13 @@ impl Workspace {
             let handled = match (m.alt, m.shift, name) {
                 (false, false, "f") => self.configured_key("f", event, window, cx),
                 (false, _, "v") => self.configured_key("v", event, window, cx),
+                (false, false, "o") if self.page == Page::Desk && self.focus.is_focused(window) => {
+                    self.terminal_key(id, event, cx)
+                }
+                (false, false, "o") if self.page == Page::Desk => {
+                    self.pick(cx);
+                    true
+                }
                 _ => self.terminal_key(id, event, cx),
             };
             if handled {
@@ -454,8 +461,16 @@ impl Workspace {
         if m.control && !m.alt {
             let handled = match (m.shift, name) {
                 (false, "o") => {
-                    self.pick(cx);
-                    true
+                    if self.page == Page::Desk
+                        && self.active().is_some()
+                        && self.focus.is_focused(window)
+                        && let Some(id) = self.active()
+                    {
+                        self.terminal_key(id, event, cx)
+                    } else {
+                        self.pick(cx);
+                        true
+                    }
                 }
                 (false, ",") => {
                     self.open_settings(cx);
