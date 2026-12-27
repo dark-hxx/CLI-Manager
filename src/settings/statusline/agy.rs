@@ -54,7 +54,7 @@ fn default_true() -> bool {
     true
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct Layout {
     pub(crate) mode: usize,
     pub(super) color: bool,
@@ -157,6 +157,13 @@ struct Wire {
 }
 
 impl Layout {
+    pub(crate) fn counts(&self) -> (usize, usize) {
+        (
+            self.lines.iter().filter(|line| !line.is_empty()).count(),
+            self.lines.iter().map(Vec::len).sum(),
+        )
+    }
+
     pub(crate) fn valid(&self) -> bool {
         self.mode < 3
             && self.inks.iter().all(|&i| i < 16)

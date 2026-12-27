@@ -174,7 +174,13 @@ impl Workspace {
         self.page == Page::Settings && self.section == Section::Statusline
     }
     pub(crate) fn status_input(&mut self, input: &str, cx: &mut Context<Self>) -> bool {
-        if !self.status_active() || !self.preferences.searching_status {
+        if !self.status_active() {
+            return false;
+        }
+        if self.native_profile_input(input, cx) {
+            return true;
+        }
+        if !self.preferences.searching_status {
             return false;
         }
         self.preferences.status_search.insert(input, 100);
@@ -184,6 +190,9 @@ impl Workspace {
     pub(crate) fn status_key(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
         if !self.status_active() {
             return false;
+        }
+        if self.native_profile_key(key, cx) {
+            return true;
         }
         let k = key.key.as_str();
         if k == "escape" && self.preferences.dropdown == Some("status-theme") {
@@ -201,6 +210,7 @@ impl Workspace {
         let line = &mut self.preferences.status_search;
         if ctrl && k == "f" || k == "tab" && !self.preferences.searching_status {
             self.preferences.dropdown = None;
+            self.preferences.native.blur();
             self.preferences.searching_status = true;
             line.all = !line.query.is_empty();
         } else if self.preferences.searching_status {
@@ -224,7 +234,7 @@ impl Workspace {
                 _ => return m.control,
             }
         } else {
-            return false;
+            return k == "escape" && self.native_dismiss_escape(cx);
         }
         cx.notify();
         true
@@ -372,6 +382,7 @@ impl Workspace {
                         MouseButton::Left,
                         cx.listener(|ui, _, win, cx| {
                             win.focus(&ui.focus, cx);
+                            ui.preferences.native.blur();
                             ui.preferences.searching_status = true;
                             ui.preedit.clear();
                             cx.notify();
@@ -437,6 +448,7 @@ impl Workspace {
                         MouseButton::Left,
                         cx.listener(move |ui, _, _, cx| {
                             ui.preferences.dropdown = (!open).then_some("status-theme");
+                            ui.preferences.native.blur();
                             ui.preferences.searching_status = false;
                             ui.preedit.clear();
                             cx.notify();

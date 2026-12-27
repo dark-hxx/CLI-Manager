@@ -141,6 +141,8 @@ pub struct Appearance {
     #[serde(deserialize_with = "read_bridge_dirs")]
     pub(crate) bridge_dirs: [Option<std::path::PathBuf>; 5],
     pub(super) layouts: Vec<super::native::Profile>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) layout_names: Vec<String>,
     pub(super) claude_status: super::statusline::ClaudeStatus,
     pub(crate) notifications: super::integration::Notifications,
     pub(crate) sidebar: super::sidebar::Sidebar,
@@ -200,6 +202,7 @@ impl Default for Appearance {
             hook_sound: None,
             bridge_dirs: Default::default(),
             layouts: vec![],
+            layout_names: vec![],
             claude_status: Default::default(),
             notifications: Default::default(),
             sidebar: Default::default(),
@@ -247,6 +250,11 @@ impl Appearance {
             })
             && self.layouts.len() <= 24
             && self.layouts.iter().all(|v| v.valid())
+            && self.layout_names.len() <= self.layouts.len()
+            && self
+                .layout_names
+                .iter()
+                .all(|n| n.chars().count() <= 48 && !n.chars().any(char::is_control))
             && self
                 .bridge_dirs
                 .iter()

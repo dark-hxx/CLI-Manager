@@ -30,7 +30,7 @@ pub(super) const WIDGETS:&[Field]=&[
     ("context-remaining","剩余上下文","Remaining context","65% left",10),
 ];
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct ClaudeStatus {
     pub(crate) enabled: bool,
@@ -51,6 +51,12 @@ impl Default for ClaudeStatus {
     }
 }
 impl ClaudeStatus {
+    pub(crate) fn counts(&self) -> (usize, usize) {
+        (
+            self.lines.iter().filter(|line| !line.is_empty()).count(),
+            self.lines.iter().map(Vec::len).sum(),
+        )
+    }
     pub(crate) fn valid(&self) -> bool {
         self.inks.iter().all(|&i| i < 16)
             && self.lines.iter().any(|l| !l.is_empty())

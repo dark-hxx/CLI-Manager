@@ -641,6 +641,7 @@ impl Workspace {
         self.preferences.searching_status = false;
         self.preferences.searching_key = false;
         self.preferences.dropdown = None;
+        self.preferences.native.blur();
         self.hook_editor.close();
         self.preferences.controls.blur();
         self.preferences.terminal_edit = Default::default();
