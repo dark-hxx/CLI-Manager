@@ -14,6 +14,14 @@ pub(crate) struct ProviderKey {
 }
 
 impl ProviderKey {
+    /// 密文指纹，只用于判断密钥是否已更换。
+    pub(crate) fn fingerprint(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hash = DefaultHasher::new();
+        (self.id, &self.sealed).hash(&mut hash);
+        hash.finish()
+    }
+
     pub(crate) fn first(sealed: Vec<u8>) -> Self {
         Self {
             id: 1,

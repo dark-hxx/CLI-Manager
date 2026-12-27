@@ -149,6 +149,56 @@ fn release_transfer(
     Ok(std::mem::take(&mut data))
 }
 
+/// 额度接口固定列出，令牌不会发往其他地址。
+pub(crate) fn quota_endpoint(raw: &str) -> bool {
+    matches!(
+        raw,
+        "https://api.anthropic.com/api/oauth/usage"
+            | "https://chatgpt.com/backend-api/wham/usage"
+            | "https://api.kimi.com/coding/v1/usages"
+            | "https://api.kimi.ai/coding/v1/usages"
+            | "https://open.bigmodel.cn/api/monitor/usage/quota/limit"
+            | "https://api.z.ai/api/monitor/usage/quota/limit"
+            | "https://api.minimaxi.com/v1/api/openplatform/coding_plan/remains"
+            | "https://api.minimax.io/v1/api/openplatform/coding_plan/remains"
+            | "https://opencode.ai/zen/go/v1/usage"
+    )
+}
+
+/// 带认证头的额度查询。与市场下载共用全局代理规则，不跟随重定向。
+pub(crate) fn quota_get(
+    proxy: &crate::connections::MarketProxy,
+    raw: &str,
+    headers: Zeroizing<String>,
+    limit: usize,
+) -> Result<Zeroizing<Vec<u8>>, ReleaseFetchError> {
+    if !quota_endpoint(raw) || !(1..=512 * 1024).contains(&limit) {
+        return Err(ReleaseFetchError::InvalidEndpoint);
+    }
+    let url = Url::parse(raw).map_err(|_| ReleaseFetchError::InvalidEndpoint)?;
+    let route = proxy
+        .resolve()
+        .map_err(|_| ReleaseFetchError::ProxyInvalid)?;
+    let current = || true;
+    #[cfg(any(windows, target_os = "macos"))]
+    let reply = match &route {
+        Some((address, bypass)) => crate::platform::curl::authorized_request(
+            &url,
+            headers,
+            limit,
+            &current,
+            (address, bypass),
+        ),
+        None => crate::platform::online::request(&url, headers, limit, true, None, &current, None),
+    };
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let reply: Result<Zeroizing<Vec<u8>>> = {
+        let _ = (url, route, headers);
+        Err(anyhow::anyhow!("Unsupported platform"))
+    };
+    reply.map_err(|err| classify_release_error(&err, &current))
+}
+
 pub(crate) fn plugin_index_url() -> String {
     format!("{RELEASES}{MARKET_INDEX}")
 }

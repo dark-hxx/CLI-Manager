@@ -121,7 +121,7 @@ impl BarColors {
         }
     }
 
-    fn pressure(self, percent: u64) -> Option<u32> {
+    pub(super) fn pressure(self, percent: u64) -> Option<u32> {
         match percent {
             95.. => Some(self.danger),
             85.. => Some(self.warning),
@@ -171,6 +171,7 @@ impl Workspace {
             let _ = sender.try_send(());
         }
         self.preferences.daily_wanted = wanted;
+        self.wake_quota();
     }
 
     pub(crate) fn start_daily_usage(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -441,6 +442,9 @@ impl Workspace {
         let mut item = row().flex_none().gap(px(6.)).h(px(20.));
         let mut jump = None;
         let mut tone = None;
+        if matches!(id, 24 | 25) {
+            return Some(self.quota_item(id, colors, p, cx));
+        }
         let (value, tip) = match id {
             15..=18 => self.daily_metric(id),
             19 | 20 => {

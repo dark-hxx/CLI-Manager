@@ -9,6 +9,7 @@ mod legacy;
 mod local_plugins;
 pub(crate) mod native;
 mod palettes;
+mod quota_bar;
 mod sidebar;
 use sidebar::CompositionFocus;
 pub(crate) use sidebar::SideView;

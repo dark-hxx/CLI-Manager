@@ -416,6 +416,7 @@ impl Workspace {
         ui.observe_project_files(window, cx);
         ui.start_stats(window, cx);
         ui.start_daily_usage(window, cx);
+        ui.start_quota(window, cx);
         // Restore only declared actions, never start an executable on launch.
         ui.plugin_action(crate::plugins::Action::Refresh, cx);
         ui.start_linked_estimates(window, cx);

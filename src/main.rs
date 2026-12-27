@@ -22,6 +22,7 @@ mod pricing;
 mod projects;
 mod provider;
 mod providers;
+mod quota;
 mod session_history;
 mod settings;
 mod sqlite;

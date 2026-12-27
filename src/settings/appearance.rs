@@ -59,12 +59,13 @@ pub struct Preferences {
     pub(super) daily: Option<super::status_bar::Daily>,
     pub(super) daily_refresh: Option<async_channel::Sender<()>>,
     pub(super) daily_wanted: bool,
+    pub(super) quota: super::quota_bar::QuotaBar,
     pub(super) events: Vec<Notice>,
 }
 
-pub(super) const INFO_COUNT: usize = 24;
+pub(super) const INFO_COUNT: usize = 26;
 pub(super) const INFO_ORDER: [usize; INFO_COUNT] = [
-    15, 16, 17, 18, 19, 20, 21, 6, 7, 8, 22, 23, 11, 12, 13, 14, 0, 1, 2, 3, 9, 5, 4, 10,
+    15, 16, 17, 18, 24, 25, 19, 20, 21, 6, 7, 8, 22, 23, 11, 12, 13, 14, 0, 1, 2, 3, 9, 5, 4, 10,
 ];
 const OLD_DEFAULT: [usize; 16] = [15, 6, 7, 8, 11, 12, 13, 14, 0, 1, 2, 3, 9, 5, 4, 10];
 const LEGACY_INFO: [(usize, bool); 11] = [
@@ -99,6 +100,10 @@ fn read_info<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<(usize, bool)
             return Err(serde::de::Error::custom("invalid legacy info item"));
         }
         items.extend((n..INFO_COUNT).map(|id| (id, false)));
+    } else if items.len() == 24 {
+        // 套餐额度默认关闭，排在 Codex Token 之后，不打乱已有顺序。
+        let at = items.iter().position(|e| e.0 == 18).map_or(24, |i| i + 1);
+        items.splice(at..at, [(24, false), (25, false)]);
     }
     Ok(items)
 }
@@ -140,7 +145,8 @@ pub struct Appearance {
     pub(super) rail: Vec<(usize, bool)>,
     // Old builds validate the exact length of "info"; let them fall back to their own defaults.
     #[serde(
-        rename = "workspace_info",
+        rename = "status_info",
+        alias = "workspace_info",
         alias = "terminal_info",
         alias = "info",
         deserialize_with = "read_info"
@@ -415,6 +421,25 @@ fn custom_terminal_info_upgrades_without_changing_selected_metrics() -> anyhow::
     }
     let reloaded: Appearance = serde_json::from_slice(&serde_json::to_vec(&settings)?)?;
     assert!(reloaded.valid() && reloaded.info_items().next().is_none());
+    Ok(())
+}
+
+#[test]
+fn quota_items_join_existing_bars_disabled_and_after_codex() -> anyhow::Result<()> {
+    let mut old = INFO_ORDER
+        .into_iter()
+        .filter(|id| *id < 24)
+        .map(|id| (id, matches!(id, 18 | 6)))
+        .collect::<Vec<_>>();
+    old.reverse();
+    let settings: Appearance = serde_json::from_value(serde_json::json!({"workspace_info":old}))?;
+    assert!(settings.valid());
+    assert_eq!(settings.info_items().collect::<Vec<_>>(), [6, 18]);
+    let at = settings.info.iter().position(|e| e.0 == 18).unwrap();
+    assert_eq!(settings.info[at + 1..at + 3], [(24, false), (25, false)]);
+    // 旧版本按固定长度校验旧字段，新字段名让它回到默认值而不是拒绝整个配置。
+    let saved = serde_json::to_value(&settings)?;
+    assert!(saved.get("workspace_info").is_none() && saved.get("status_info").is_some());
     Ok(())
 }
 

@@ -108,6 +108,28 @@ pub(crate) fn json_request(
     )
 }
 
+/// 经全局代理发送带认证头的 GET。请求头走标准输入，不出现在命令行。
+pub(crate) fn authorized_request(
+    url: &Url,
+    headers: Zeroizing<String>,
+    limit: usize,
+    current: &dyn Fn() -> bool,
+    proxy: (&str, &str),
+) -> Result<Zeroizing<Vec<u8>>> {
+    send(
+        url,
+        headers,
+        limit,
+        true,
+        None,
+        current,
+        Route {
+            location: None,
+            proxy: Some(proxy),
+        },
+    )
+}
+
 #[cfg(windows)]
 pub(super) fn system_curl() -> Result<std::process::Command> {
     use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
