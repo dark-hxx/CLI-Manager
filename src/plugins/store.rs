@@ -19,7 +19,14 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 
-const BASE: &str = "https://github.com/GAMPA228/FarDock/releases/download";
+use super::{
+    MarketSource,
+    trust::{Key, Origin},
+};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 const INDEX_LIMIT: usize = 4 * 1024 * 1024;
 const PACKAGE_LIMIT: usize = 32 * 1024 * 1024;
 const NO_KEY: &str =
@@ -62,6 +69,7 @@ struct Entry {
 
 #[derive(Clone, Debug)]
 pub(super) struct Release {
+    pub repository: String,
     pub tag: String,
     asset: String,
     sha256: String,
@@ -154,36 +162,101 @@ fn decode(raw: &[u8], key: &[u8; 32]) -> Result<(Policy, Vec<Entry>)> {
     ))
 }
 
+pub(super) fn for_signer<'a>(
+    official: &'a Policy,
+    others: &'a HashMap<Key, Policy>,
+    origin: Origin,
+) -> &'a Policy {
+    if let Origin::User(key) = origin
+        && let Some(policy) = others.get(&key)
+    {
+        return policy;
+    }
+    official
+}
+
+fn snapshot(folder: &Path, key: Option<&Key>) -> Result<Option<(Policy, Vec<Entry>)>> {
+    use super::registry::present;
+    let current = folder.join("index-v2.json");
+    let path = if present(&current)? {
+        current
+    } else {
+        folder.join("index.json")
+    };
+    if !present(&path)? {
+        return Ok(None);
+    }
+    let raw = package::read_limited(package::open(&path)?, INDEX_LIMIT as u64)?;
+    decode(&raw, key.context(NO_KEY)?).map(Some)
+}
+
+fn signer_path(root: &Path, key: &Key) -> PathBuf {
+    root.join("cache")
+        .join(format!("signer-{:x}.json", Sha256::digest(key)))
+}
+
 impl Store {
-    fn snapshot(&self) -> Result<Option<(Policy, Vec<Entry>)>> {
-        // Carry forward the last known revocations and serial on upgrade.
-        // Never overwrite v1: old clients cannot parse commands.v2 manifests.
-        let current = self.root.join("cache/index-v2.json");
-        let path = if current.try_exists()? {
-            current
-        } else {
-            self.root.join("cache/index.json")
+    // Keep the high-water mark and withdrawals by signing identity, not by
+    // mirror. Never present a mirror's entries as another repository's list.
+    pub(super) fn read_policy(&self, author: Option<&Key>) -> Policy {
+        let load = || -> Result<Policy> {
+            let mut policy = if author.is_none() {
+                snapshot(&self.root.join("cache"), self.trusted.as_ref())?
+                    .map(|v| v.0)
+                    .unwrap_or_default()
+            } else {
+                Policy::default()
+            };
+            if let Some(key) = author.or(self.trusted.as_ref()) {
+                let path = signer_path(&self.root, key);
+                if super::registry::present(&path)? {
+                    let bytes = package::read_limited(package::open(&path)?, INDEX_LIMIT as u64)?;
+                    let (other, _) = decode(&bytes, key)?;
+                    if other.serial >= policy.serial {
+                        policy.accepts(&other)?;
+                        policy = other;
+                    } else {
+                        other.accepts(&policy)?;
+                    }
+                }
+            }
+            Ok(policy)
         };
-        if !path.try_exists()? {
-            return Ok(None);
-        }
-        let raw = package::read_limited(package::open(&path)?, INDEX_LIMIT as u64)?;
-        decode(&raw, self.trusted.as_ref().context(NO_KEY)?).map(Some)
+        load().unwrap_or_else(|_| Policy {
+            invalid: true,
+            ..Policy::default()
+        })
     }
 
-    pub(super) fn read_policy(&self) -> Policy {
-        match self.snapshot() {
-            Ok(None) => Policy::default(),
-            Ok(Some((policy, _))) => policy,
-            Err(_) => Policy {
-                invalid: true,
-                ..Policy::default()
-            },
-        }
+    pub(super) fn signer_policies(&self) -> HashMap<Key, Policy> {
+        self.local
+            .keys
+            .iter()
+            .map(|key| (*key, self.read_policy(Some(key))))
+            .collect()
     }
 
-    fn online_catalog(&self, policy: &Policy, entries: Vec<Entry>) -> Result<Catalog> {
-        let directory = self.subdir("cache")?;
+    fn market_folder(&self, source: &MarketSource, key: &Key) -> Result<PathBuf> {
+        let root = self.subdir("cache")?;
+        if !source.custom {
+            return Ok(root);
+        }
+        let mut digest = Sha256::new();
+        digest.update(key);
+        digest.update(source.repository.to_ascii_lowercase());
+        let folder = root.join(format!("source-{:x}", digest.finalize()));
+        super::registry::create(&folder)?;
+        Ok(folder)
+    }
+
+    fn online_catalog(
+        &self,
+        source: &MarketSource,
+        policy: &Policy,
+        entries: Vec<Entry>,
+    ) -> Result<Catalog> {
+        let (key, origin) = source.signer(self)?;
+        let directory = self.market_folder(source, &key)?;
         let mut catalog = Catalog {
             serial: Some(policy.serial),
             directory,
@@ -234,9 +307,10 @@ impl Store {
             let path = catalog.directory.join(format!("{sha256}.fdplug"));
             let candidate = Candidate {
                 manifest: m,
-                origin: super::trust::Origin::Official,
+                origin,
                 path,
                 release: Some(Release {
+                    repository: source.repository.clone(),
                     tag,
                     asset,
                     sha256,
@@ -252,18 +326,28 @@ impl Store {
 }
 
 impl Host {
-    // Opening Settings never contacts GitHub. Restore the last verified snapshot
-    // so the Installed tab can show updates before a manual/online refresh.
+    pub(super) fn policy_for(&self, origin: Origin) -> &Policy {
+        for_signer(&self.policy, &self.signer_policies, origin)
+    }
+
     pub(super) fn cached_market(&self) -> Result<Option<Catalog>> {
-        let Some((policy, entries)) = self.store.snapshot()? else {
+        let (key, origin) = self.source.signer(&self.store)?;
+        let folder = self.store.market_folder(&self.source, &key)?;
+        let Some((policy, entries)) = snapshot(&folder, Some(&key))? else {
             return Ok(None);
         };
-        self.policy.accepts(&policy)?;
+        let known = self.policy_for(origin);
+        if policy.serial < known.serial {
+            return Ok(None);
+        }
+        known.accepts(&policy)?;
         ensure!(
-            self.policy.serial == policy.serial,
+            !known.invalid && known.serial == policy.serial,
             "请刷新在线目录 / Refresh the online catalog"
         );
-        self.store.online_catalog(&policy, entries).map(Some)
+        self.store
+            .online_catalog(&self.source, &policy, entries)
+            .map(Some)
     }
 
     pub(super) fn sync_market(
@@ -271,31 +355,53 @@ impl Host {
         get: &Get<'_>,
         current: &dyn Fn() -> bool,
     ) -> Result<Catalog> {
-        let key = self.store.trusted.as_ref().context(NO_KEY)?;
+        self.load_market(self.source.clone(), None, get, current)
+    }
+
+    // None refreshes the selected source. Some(false) is a non-committing
+    // connection test. Neither testing nor switching can succeed from cache.
+    pub(super) fn load_market(
+        &mut self,
+        source: MarketSource,
+        save: Option<bool>,
+        get: &Get<'_>,
+        current: &dyn Fn() -> bool,
+    ) -> Result<Catalog> {
+        let (key, origin) = source.signer(&self.store)?;
         ensure!(current(), CANCELLED);
-        let url = crate::online::plugin_index_url();
-        let raw = get(&url, INDEX_LIMIT, current);
+        let url = crate::online::plugin_index_url(&source.releases());
+        let response = get(&url, INDEX_LIMIT, current);
         ensure!(current(), CANCELLED);
-        let (policy, entries) = match &raw {
-            Ok(bytes) => decode(bytes, key)?,
-            Err(_) => self
-                .store
-                .snapshot()?
-                .context("无法下载目录且无有效缓存，请检查网络及「设置 → 代理配置」 / No verified cache. Check network and Settings → Proxy.")?,
+        let bytes = match response {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                if save.is_none()
+                    && let Some(mut catalog) = self.cached_market()?
+                {
+                    catalog.offline = true;
+                    catalog.warnings.insert(0, "目录刷新失败，正在使用已验签的缓存目录；更新及撤销信息可能过期 / Refresh failed: using verified cache. Updates and withdrawals may be stale.".into());
+                    return Ok(catalog);
+                }
+                return Err(error).context("无法下载市场目录，请检查仓库、发布和代理 / Check repository, release and proxy");
+            }
         };
-        self.policy.accepts(&policy)?;
-        let mut catalog = self.store.online_catalog(&policy, entries)?;
+        let (policy, entries) = decode(&bytes, &key)?;
+        self.policy_for(origin).accepts(&policy)?;
+        let catalog = self.store.online_catalog(&source, &policy, entries)?;
         ensure!(current(), CANCELLED);
-        if let Ok(bytes) = raw {
-            cache::save(&catalog.directory.join("index-v2.json"), &bytes)?;
-        } else {
-            catalog.offline = true;
-            catalog.warnings.insert(
-                0,
-                "目录刷新失败，正在使用已验签的缓存目录；更新及撤销信息可能过期 / Refresh failed: using verified cache. Updates and withdrawals may be stale.".into(),
-            );
+        if save == Some(false) {
+            return Ok(catalog);
         }
-        self.apply_policy(policy);
+        if source.custom {
+            cache::save(&signer_path(&self.store.root, &key), &bytes)?;
+        }
+        cache::save(&catalog.directory.join("index-v2.json"), &bytes)?;
+        self.apply_policy(origin, policy);
+        if save == Some(true) {
+            let raw = serde_json::to_vec(&source.custom.then_some(&source))?;
+            cache::save(&self.store.root.join("marketplace.json"), &raw)?;
+            self.source = source;
+        }
         Ok(catalog)
     }
 
@@ -309,9 +415,13 @@ impl Host {
             .release
             .as_ref()
             .context("Not an online release")?;
-        self.policy.allow(&candidate.manifest)?;
+        let (_, origin) = self.source.signer(&self.store)?;
+        let policy = self.policy_for(origin);
+        policy.allow(&candidate.manifest)?;
         ensure!(
-            release.serial == self.policy.serial,
+            release.repository == self.source.repository
+                && candidate.origin == origin
+                && release.serial == policy.serial,
             "目录已变化，请重新选择 / Store snapshot changed"
         );
         self.fetch_verified(candidate, release, get, current)

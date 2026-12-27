@@ -14,6 +14,10 @@ on:
         description: Publish reviewed clim-gpui sources after environment approval
         type: boolean
         default: false
+      confirm_repository:
+        description: For publishing only, enter the exact release repository (owner/name)
+        type: string
+        required: false
       bootstrap:
         description: First publication only (create plugin-store-v2, never replace)
         type: boolean
@@ -79,6 +83,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      - name: Require an explicit release destination before signing
+        if: github.event_name == 'workflow_dispatch' && inputs.publish
+        env:
+          DESTINATION: ${{ vars.PLUGIN_STORE_REPOSITORY }}
+          CONFIRMATION: ${{ inputs.confirm_repository }}
+        run: |
+          test -n "$DESTINATION" && test "$DESTINATION" = "$CONFIRMATION" || {
+            echo "::error::Confirm the configured PLUGIN_STORE_REPOSITORY (owner/name)"
+            exit 1
+          }
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
@@ -145,6 +159,7 @@ jobs:
 
   publish:
     needs: sign
+    environment: plugin-publish
     if: >-
       github.repository == 'GAMPA228/FarDock' && github.ref == 'refs/heads/clim-gpui' &&
       github.event_name == 'workflow_dispatch' && inputs.publish
@@ -166,7 +181,9 @@ jobs:
           path: signed
       - name: Publish separate prereleases, verify assets, then advance signed index
         env:
-          GH_TOKEN: ${{ github.token }}
+          PLUGIN_STORE_REPOSITORY: ${{ vars.PLUGIN_STORE_REPOSITORY }}
+          CONFIRM_REPOSITORY: ${{ inputs.confirm_repository }}
+          GH_TOKEN: ${{ vars.PLUGIN_STORE_REPOSITORY == github.repository && github.token || secrets.PLUGIN_STORE_RELEASE_TOKEN }}
           CLI_MANAGER_PLUGIN_PUBLIC_KEY: ${{ vars.CLI_MANAGER_PLUGIN_PUBLIC_KEY }}
           BOOTSTRAP: ${{ inputs.bootstrap }}
         run: python -I -B plugin-store/publish.py

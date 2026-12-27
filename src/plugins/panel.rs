@@ -38,6 +38,7 @@ struct UpdateCheck {
 pub(crate) struct Panel {
     pub(crate) surface_epoch: u64,
     pub(crate) popup: Option<super::popup::Popup>,
+    pub source: super::MarketSource,
     pub items: Vec<Item>,
     pub(super) events: super::events::Journal,
     pub trust: super::trust::LocalTrust,
@@ -62,6 +63,7 @@ enum Job {
         reveal: bool,
     },
     Online,
+    Source(super::MarketSource, bool),
     Picture(Box<super::catalog::Candidate>),
     Candidate(Box<super::catalog::Candidate>),
     Apply(Action),
@@ -76,6 +78,13 @@ enum Job {
 }
 
 impl Panel {
+    pub(crate) fn store_configured(&self) -> bool {
+        !self.source.repository.is_empty()
+            && self.source.key.as_deref().map_or_else(
+                || super::STORE_KEY.is_some_and(|k| !k.trim().is_empty()),
+                |key| super::trust::parse_key(key).is_ok_and(|k| self.trust.keys.contains(&k)),
+            )
+    }
     pub(crate) fn check_phase(&self, id: &str) -> Option<CheckPhase> {
         self.check
             .as_ref()
@@ -154,6 +163,15 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(crate) fn request_market_source(
+        &mut self,
+        source: super::MarketSource,
+        save: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_plugin_job(Job::Source(source, save), cx);
+    }
+
     pub(crate) fn plugin_online(&mut self, cx: &mut Context<Self>) {
         self.run_plugin_job(Job::Online, cx);
     }
@@ -172,7 +190,7 @@ impl Workspace {
                 directory: cat.directory.clone(),
                 reveal: false,
             },
-            _ if super::store_configured() => Job::Online,
+            _ if self.plugins.store_configured() => Job::Online,
             _ => return self.pick_plugin_path(Pick::Updates(target), cx),
         };
         self.start_plugin_check(job, target, cx);
@@ -465,10 +483,14 @@ impl Workspace {
         let read_cache = matches!(job, Job::Apply(Action::Refresh))
             && self.on_plugin_page()
             && self.plugins.catalog.is_none()
-            && self.workspace_writable()
-            && super::store_configured();
+            && self.workspace_writable();
         let syncing = matches!(job, Job::Online);
+        let configuring = match &job {
+            Job::Source(_, save) => Some(*save),
+            _ => None,
+        };
         let network = syncing
+            || configuring.is_some()
             || matches!(job, Job::Picture(_))
             || matches!(&job,Job::Candidate(c) if c.online());
         let cancel = network.then(|| Arc::new(AtomicBool::new(false)));
@@ -550,11 +572,16 @@ impl Workspace {
                     .as_ref()
                     .is_none_or(|flag| !flag.load(Ordering::Acquire))
             };
+            let base = match &job {
+                Job::Source(source, _) => source,
+                _ => &service.source,
+            }
+            .releases();
             let get = |url: &str, limit: usize, active: &dyn Fn() -> bool| {
                 let proxy = proxy
                     .as_ref()
                     .ok_or_else(|| anyhow::anyhow!("Not a transfer"))?;
-                crate::online::plugin_get(proxy, url, limit, active)
+                crate::online::plugin_get(&base, proxy, url, limit, active)
             };
             let mut picture = None;
             let mut message = None;
@@ -593,6 +620,15 @@ impl Workspace {
                         message = Some(text);
                         None
                     }),
+                Job::Source(source, save) => {
+                    ensure!(writable, "工作区只读 / Read-only workspace");
+                    service
+                        .load_market(source, Some(save), &get, &current)
+                        .map(|loaded| {
+                            catalog = Some(loaded);
+                            None
+                        })
+                }
                 Job::Online => {
                     ensure!(writable, "工作区只读 / Read-only workspace");
                     service
@@ -635,7 +671,7 @@ impl Workspace {
                     service.inspect(&path).map(Some)
                 }
                 Job::Apply(action) => service.apply(action, preview, writable).and_then(|()| {
-                    if read_cache {
+                    if read_cache && !service.source.repository.is_empty() {
                         catalog = service.cached_market()?;
                     }
                     Ok(None)
@@ -643,8 +679,11 @@ impl Workspace {
             };
             let items = service.items();
             let trust = service.store.local.clone();
+            let source = service.source.clone();
             drop(service);
-            Ok::<_, anyhow::Error>((host, items, trust, result, message, catalog, picture))
+            Ok::<_, anyhow::Error>((
+                host, items, trust, source, result, message, catalog, picture,
+            ))
         });
         cx.spawn(async move |view, cx| {
             let response = request.await;
@@ -658,25 +697,27 @@ impl Workspace {
                 ui.plugins.busy = false;
                 let previous = ui.plugins.popup.take_if(|p| refreshing && p.pending);
                 let present = !refreshing || previous.is_some();
+                let mut count = 0;
                 let result: Result<_> =
-                    response.and_then(|(host, items, trust, result, message, catalog, picture)| {
-                        if ui.plugins.trust != trust {
+                    response.and_then(|(host, items, trust, source, result, message, catalog, picture)| {
+                        if source != ui.plugins.source || ui.plugins.trust != trust {
+                            ui.plugins.source = source;
                             ui.plugins.trust = trust;
-                            if ui
-                                .plugins
-                                .catalog
-                                .as_ref()
-                                .is_some_and(|c| c.serial.is_none())
-                            {
-                                ui.plugins.catalog = None;
-                                ui.plugins.check = None;
-                                ui.market.clear_media();
-                            }
+                            ui.plugins.last_sync = None;
+                            ui.plugins.catalog = None;
+                            ui.plugins.check = None;
+                            ui.market.clear_media();
                         }
                         if current && let Some(m) = picture {
                             ui.market_show_picture(m, cx);
                         }
-                        if current && let Some(catalog) = catalog {
+                        if let Some(found) = &catalog {
+                            count = found.latest().count();
+                        }
+                        if current && configuring != Some(false) && let Some(catalog) = catalog {
+                            if configuring == Some(true) {
+                                ui.plugins.check = None;
+                            }
                             ui.market.clear_media();
                             if catalog.offline {
                                 ui.show(
@@ -712,7 +753,7 @@ impl Workspace {
                                 };
                                 ui.show(notice, cx);
                             }
-                            if syncing && !catalog.offline {
+                            if (syncing || configuring == Some(true)) && !catalog.offline {
                                 ui.plugins.last_sync = Some(std::time::Instant::now());
                             }
                             ui.plugins.catalog = Some(catalog);
@@ -739,6 +780,12 @@ impl Workspace {
                         }
                         result
                     });
+                if let Some(save)=configuring {
+                    if current {ui.finish_market_source(save,result.map(|_|count).map_err(|e| format!("{e:#}")),cx);}
+                    ui.monitor_plugins(cx);
+                    cx.notify();
+                    return;
+                }
                 if rescan || syncing {
                     ui.plugins.finish_check(current, result.is_ok());
                 }

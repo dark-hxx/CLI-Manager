@@ -198,7 +198,7 @@ pub(super) fn directory(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn create(path: &Path) -> Result<()> {
+pub(super) fn create(path: &Path) -> Result<()> {
     if !present(path)? {
         fs::create_dir(path)?;
     }

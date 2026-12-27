@@ -44,7 +44,7 @@ impl Workspace {
         } else {
             self.market.open_explore();
             if self.workspace_writable()
-                && crate::plugins::store_configured()
+                && self.plugins.store_configured()
                 && self.plugins.needs_sync()
             {
                 self.plugin_online(cx);
@@ -143,12 +143,12 @@ impl Workspace {
                 .is_some_and(|c| c.serial.is_none())
             {
                 self.t("检查全部更新（本地）", "Check all (local)")
-            } else if crate::plugins::store_configured() {
+            } else if self.plugins.store_configured() {
                 self.t("检查全部更新", "Check all for updates")
             } else {
                 self.t("从目录检查更新", "Check a local folder")
             };
-            let refresh = if checking && width >= 540. {
+            let refresh = if checking && width >= 600. {
                 p.button("market-refresh", "")
                     .child(icon(REFRESH, 14., p.sub))
                     .child(label)
@@ -156,6 +156,7 @@ impl Workspace {
                 p.icon_button("market-refresh", REFRESH)
             };
             actions = actions
+                .child(self.market_dropdown(Menu::Install, p, width < 485., cx))
                 .child(button(
                     refresh.tooltip(p.tip(label)),
                     idle,
@@ -163,8 +164,7 @@ impl Workspace {
                     move |ui, cx| {
                         if checking
                             || (ui.workspace_writable()
-                                && (ui.plugins.catalog.is_some()
-                                    || crate::plugins::store_configured()))
+                                && (ui.plugins.catalog.is_some() || ui.plugins.store_configured()))
                         {
                             ui.plugin_check_updates(None, cx)
                         } else {
@@ -172,7 +172,13 @@ impl Workspace {
                         }
                     },
                 ))
-                .child(self.market_dropdown(Menu::Install, p, width < 440., cx));
+                .child(button(
+                    p.icon_button("market-settings", GEAR)
+                        .tooltip(p.tip(self.t("插件市场设置", "Marketplace settings"))),
+                    idle && self.plugins.confirm.is_none(),
+                    cx,
+                    |ui, _| ui.open_market_source(),
+                ));
         }
         row()
             .flex_none()
@@ -183,7 +189,7 @@ impl Workspace {
             .border_color(rgb(p.line))
             .justify_between()
             .gap(px(6.))
-            .when(width < 355. || (self.plugins.busy && width < 460.), |d| {
+            .when(width < 410. || (self.plugins.busy && width < 460.), |d| {
                 d.flex_wrap().pb(px(6.))
             })
             .child(tabs)

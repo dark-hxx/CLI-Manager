@@ -9,6 +9,7 @@ import winreg
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
+MARKET = ROOT / "packaging/marketplace.json"
 VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
 NSIS = shutil.which("makensis.exe") or next(
     p / "makensis.exe"
@@ -58,7 +59,7 @@ class Sandbox:
         subprocess.run([
             NSIS, "/V2", "/INPUTCHARSET", "UTF8", f"/DVERSION={VERSION}",
             "/DOUTPUT=" + str(self.setup), "/DEXE=" + str(binary),
-            "/DNOTICES=" + str(ROOT / "Cargo.toml"), test,
+            "/DNOTICES=" + str(ROOT / "Cargo.toml"), "/DMARKET=" + str(MARKET), test,
         ], check=True, timeout=60)
 
     def read(self, name, suffix=""):
@@ -76,6 +77,8 @@ class Sandbox:
         assert (result.returncode == 0) == success, result.returncode
         if success:
             assert self.read("InstallLocation") == str(self.target)
+            assert self.read("MarketPayload") == 1
+            assert (self.target / MARKET.name).read_bytes() == MARKET.read_bytes()
             assert (self.target / "data/.fardock-install-data").read_bytes() == b"FarDock"
             for path, arg in [(r"\shell", "%1"), (r"\Background\shell", "%V")]:
                 value = self.read("", r"\Explorer" + path + r"\FarDock\command")
@@ -87,6 +90,7 @@ class Sandbox:
         subprocess.run(f'"{exe}" /S _?={self.target}', check=True, timeout=45)
         exe.unlink(missing_ok=True)
         assert not self.read("InstallLocation") and not (self.target / "cli-manager.exe").exists()
+        assert not (self.target / MARKET.name).exists()
         for path in (r"\shell", r"\Background\shell"):
             assert not self.read("", r"\Explorer" + path + r"\FarDock\command")
 
@@ -114,8 +118,23 @@ def smoke(qa):
     assert qa.start.exists() and qa.desktop.exists()
     data = qa.target / "data/settings"
     data.write_bytes(b"preserve")
+    market = qa.target / MARKET.name
+    market.unlink()
+    # Simulate upgrading a pre-marketplace installer with an unrelated namesake.
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, qa.key, 0,
+                        winreg.KEY_SET_VALUE | winreg.KEY_WOW64_64KEY) as key:
+        winreg.DeleteValue(key, "MarketPayload")
+    market.write_bytes(b"unrelated")
+    qa.install("/UPDATE", success=False)
+    assert market.read_bytes() == b"unrelated"
+    market.unlink()
+    qa.install("/UPDATE")
+    # A replacement must not truncate other names pointing at the same file.
+    market.unlink()
+    market.hardlink_to(data)
     qa.desktop.unlink()
     qa.install("/UPDATE")
+    assert data.read_bytes() == b"preserve" and not market.samefile(data)
     assert not qa.desktop.exists() and qa.start.exists()
     qa.uninstall()
     assert not qa.start.exists() and data.read_bytes() == b"preserve"
@@ -127,7 +146,7 @@ def smoke(qa):
     qa.uninstall()
     assert not qa.start.exists() and qa.desktop.read_bytes() == b"not our shortcut"
     assert data.read_bytes() == b"preserve" and inside.exists()
-    print("OK: isolated install, Explorer entries, update, shortcuts, uninstall and data retention")
+    print("OK: isolated install, market payload, Explorer entries, update, shortcuts, uninstall and data retention")
 
 
 if __name__ == "__main__":
