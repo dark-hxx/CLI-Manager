@@ -74,6 +74,9 @@ struct Payload {
     tool_use_id: Option<String>,
     #[serde(default, alias = "agentType")]
     agent_type: Option<String>,
+    // 仅识别已知字符串，类型不符时不影响整条回调。
+    #[serde(default)]
+    source: serde_json::Value,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -83,6 +86,9 @@ struct Signal {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source: Option<Tool>,
     kind: Kind,
+    // Claude 在同一进程内换了会话（/clear、/resume），区别于嵌套启动的 claude -p。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    switched: bool,
     sent: u64,
     parent: String,
     agent: Option<String>,
@@ -95,9 +101,12 @@ fn safe_role(name: &str) -> bool {
 
 impl Signal {
     // Codex /clear 后可能到首次提问才发 Hook，且用户可以只安装提问事件。
-    fn starts_codex_session(&self) -> bool {
-        self.source == Some(Tool::Codex)
-            && matches!(self.kind, Kind::SessionStart | Kind::UserPromptSubmit)
+    fn starts_new_session(&self) -> bool {
+        match self.source {
+            Some(Tool::Codex) => matches!(self.kind, Kind::SessionStart | Kind::UserPromptSubmit),
+            Some(Tool::Claude) => self.kind == Kind::SessionStart && self.switched,
+            _ => false,
+        }
     }
 
     fn valid(&self) -> bool {
@@ -207,6 +216,9 @@ impl Signal {
             goal: None,
             source,
             kind,
+            switched: source == Some(Tool::Claude)
+                && kind == Kind::SessionStart
+                && matches!(raw.source.as_str(), Some("clear" | "resume")),
             sent: SystemTime::now()
                 .duration_since(SystemTime::UNIX_EPOCH)
                 .map_err(|_| Outcome::Invalid)?
@@ -259,7 +271,7 @@ struct Task {
 impl Task {
     fn transition(&mut self, event: &Signal) -> Option<crate::settings::Event> {
         use crate::settings::Event;
-        if (event.starts_codex_session()
+        if (event.starts_new_session()
             || (event.source == Some(Tool::Pi) && event.kind == Kind::SessionStart))
             && event.sent > self.sent
             && self.parent.as_ref() != Some(&event.parent)
@@ -373,9 +385,10 @@ impl Bridge {
         event: &Signal,
         pane: Option<&super::Pane>,
     ) -> (Option<crate::settings::Event>, bool) {
-        let changing = event.starts_codex_session()
-            && pane
-                .is_some_and(|p| p.source.tool == Tool::Codex && p.source.parent != event.parent);
+        let changing = event.starts_new_session()
+            && pane.is_some_and(|p| {
+                Some(p.source.tool) == event.source && p.source.parent != event.parent
+            });
         // 子线程可能继承同一通道。已知的子任务即使未在回调中标明 agent_id 也不能接管。
         if changing
             && pane.is_some_and(|p| {
@@ -632,6 +645,7 @@ fn adapt(tool: Tool, name: &str, bytes: &[u8]) -> Result<Signal, Outcome> {
         goal: None,
         source: Some(tool),
         kind,
+        switched: false,
         sent: SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_err(|_| Outcome::Invalid)?

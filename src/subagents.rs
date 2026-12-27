@@ -227,10 +227,7 @@ impl Pane {
         // 切走工作区后，只为有启动信号、尚无正文的任务保留有限的发现窗口。
         // 已经展示的转录在不可见时不持续轮询。
         (visible && self.open)
-            || (visible
-                && now < self.until
-                && self.source.tool == Tool::Codex
-                && self.source.file.as_os_str().is_empty())
+            || (visible && now < self.until && self.source.file.as_os_str().is_empty())
             || (auto_split && now < self.until && (visible || self.requested.is_some()))
     }
 

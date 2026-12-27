@@ -93,6 +93,61 @@ fn codex_rebinds_on_clear_or_first_prompt_only_in_its_own_channel() {
     }
 }
 
+#[test]
+fn claude_rebinds_on_clear_but_not_for_nested_or_foreign_sessions() -> anyhow::Result<()> {
+    let start = |id: &str, source: serde_json::Value, sent| {
+        let input =
+            serde_json::json!({"hook_event_name":"SessionStart","session_id":id,"source":source});
+        let mut signal = Signal::primary(Some(Tool::Claude), input.to_string().as_bytes()).unwrap();
+        signal.sent = sent;
+        // 回调进程与界面进程之间只靠落盘的事件传递。
+        serde_json::from_slice::<Signal>(&serde_json::to_vec(&signal).unwrap()).unwrap()
+    };
+    let mut bridge = Bridge::new()?;
+    let root = bridge.dir.path().to_owned();
+    let mut pane = crate::subagents::Pane::new(
+        Source {
+            tool: Tool::Claude,
+            root: root.clone(),
+            cwd: root.clone(),
+            parent: FIRST.into(),
+            file: root.join(format!("{FIRST}.jsonl")),
+        },
+        false,
+    );
+    bridge.accept_managed(&start(FIRST, "startup".into(), 1), None);
+
+    // 终端内嵌套运行的 claude -p 继承同一通道，不能抢走统计。
+    let mut prompt = start(NEXT, "startup".into(), 3);
+    prompt.kind = Kind::UserPromptSubmit;
+    for ignored in [
+        start(NEXT, "startup".into(), 2),
+        start(NEXT, serde_json::json!(7), 2),
+        prompt,
+    ] {
+        let (notice, rebind) = bridge.accept_managed(&ignored, Some(&pane));
+        assert!(notice.is_none() && !rebind);
+        assert_eq!(bridge.task.parent.as_deref(), Some(FIRST));
+    }
+
+    let clear = start(NEXT, "clear".into(), 4);
+    let (notice, rebind) = bridge.accept_managed(&clear, Some(&pane));
+    assert!(notice.is_some() && rebind);
+    assert_eq!(bridge.task.parent.as_deref(), Some(NEXT));
+    pane.source.parent = NEXT.into();
+    let late = start(FIRST, "clear".into(), 3);
+    assert!(!bridge.accept_managed(&late, Some(&pane)).1);
+    // /resume 切回旧会话。手动关联的历史保留原选择。
+    let resume = start(FIRST, "resume".into(), 5);
+    assert!(bridge.accept_managed(&resume, Some(&pane)).1);
+    pane.linked_manually = true;
+    pane.source.parent = FIRST.into();
+    let clear = start(NEXT, "clear".into(), 6);
+    assert!(!bridge.accept_managed(&clear, Some(&pane)).1);
+    assert_eq!(bridge.task.parent.as_deref(), Some(NEXT));
+    Ok(())
+}
+
 // A real Codex process, but a synthetic user, provider and response. No real
 // CLI Home, credentials, prompt, remote model or peripheral tools are needed.
 #[test]

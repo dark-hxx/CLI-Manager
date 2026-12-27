@@ -443,7 +443,7 @@ fn hidden_parent_discovers_signaled_children_without_polling_the_body_forever()
 }
 
 #[test]
-fn codex_stats_locate_the_main_log_even_without_auto_split() -> std::io::Result<()> {
+fn live_stats_locate_the_main_log_even_without_auto_split() -> std::io::Result<()> {
     let dir = tempfile::tempdir()?;
     let mut pane = fixture(dir.path())?;
     assert!(!pane.wants_scan(Instant::now(), false, false));
