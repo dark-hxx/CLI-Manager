@@ -2,6 +2,10 @@
 
 ## TEMP
 
+- 修复历史会话对 Antigravity（`agy`）及其他第三方 AI Agent 来源的两个问题：
+  - 从 `agy` 或其他已接入历史源的 AI Agent 项目/终端标签进入历史会话时，自动切到对应 CLI 筛选（原生 `Claude` / `Codex` 及 `Antigravity`、`Gemini`、`Copilot`、`Grok`、`Kimi`、`Pi`、`Oh My Pi`、`OpenCode`、`Cline`）。
+  - 本机已存在的第三方默认历史目录（含 `~/.gemini/antigravity-cli`）在首次打开时自动启用，停用或清除后不再自动恢复；对应来源未启用时显示明确空态提示；Antigravity 摘要库只读查询补充 `busy_timeout`。
+
 - Antigravity CLI 状态栏配置参考 Claude Code 升级为 29 项官方字段（含模型、推理等级、项目名、上下文/剩余/窗口、缓存读写、会话费用、模型额度与重置倒计时、循环模式、Vim、代理、子代理、后台任务、产物数、排队消息、待确认、沙箱、VCS、会话标题、套餐、版本与邮箱），支持 3 行布局、跨行拖拽排序、16 色自定义、彩色开关、Powerline、粗体、主题/宽度实时预览、双栏搜索筛选与还原默认，并保留原生 / 自定义 / 叠加原生切换及旧版配置与命令兼容。
 
 - 终端信息栏新增「套餐额度」，跟随当前终端切换：Codex 终端只显示 Codex 的额度，Claude 终端只显示 Claude 的额度。

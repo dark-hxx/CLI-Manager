@@ -51,6 +51,7 @@ pub(crate) fn load_antigravity_summaries(
     let Ok(db) = sqlite::open(&file) else {
         return;
     };
+    let _ = db.query(c"PRAGMA busy_timeout=100", None, current, |_| Ok(true));
     let sql = c"SELECT conversation_id, workspace_uris FROM conversation_summaries WHERE conversation_id <> '' LIMIT 50000";
     let _ = db.query(sql, None, current, |row| {
         let id = row.text(0);

@@ -546,7 +546,11 @@ fn antigravity_local_hints_split_workspace_rules_and_skill_listing_from_overhead
             .join("skills")
             .join("demo-skill")
             .join("SKILL.md"),
-        format!("---\nname: demo-skill\ndescription: {}\n---\n{}", text(1), text(20)),
+        format!(
+            "---\nname: demo-skill\ndescription: {}\n---\n{}",
+            text(1),
+            text(20)
+        ),
     )
     .unwrap();
     std::fs::write(

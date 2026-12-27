@@ -185,6 +185,17 @@ impl Sessions {
     }
 }
 
+fn history_filter(tool: Option<Tool>) -> (Option<Tool>, Option<adapters::Kind>) {
+    let Some(tool) = tool else {
+        return (None, None);
+    };
+    if reader::TOOLS.contains(&tool) {
+        (Some(tool), None)
+    } else {
+        (None, adapters::Kind::from_tool(tool))
+    }
+}
+
 impl Workspace {
     pub(crate) fn open_history_sources(&mut self, cx: &mut Context<Self>) {
         self.section = Section::Sessions;
@@ -192,15 +203,29 @@ impl Workspace {
     }
 
     pub fn open_sessions(&mut self, project: Option<u64>, cx: &mut Context<Self>) {
+        self.open_sessions_for(project, None, cx);
+    }
+
+    pub fn open_sessions_for(
+        &mut self,
+        project: Option<u64>,
+        preferred_tool: Option<Tool>,
+        cx: &mut Context<Self>,
+    ) {
         self.prefs.session_sources.adopt_defaults();
         self.adopt_wsl_history(cx);
         self.navigate(Page::Sessions, cx);
         self.sessions.project = project;
         self.sessions.scoped = project.is_some();
-        self.sessions.tool = project
-            .and_then(|id| self.prefs.project(id))
-            .and_then(|p| p.default_app())
-            .filter(|t| reader::TOOLS.contains(t));
+        let preferred = Some(history_filter(preferred_tool)).filter(|f| *f != (None, None));
+        let fallback = history_filter(
+            project
+                .and_then(|id| self.prefs.project(id))
+                .and_then(|p| p.default_app()),
+        );
+        let (tool, adapter) = preferred.unwrap_or(fallback);
+        self.sessions.tool = tool;
+        self.sessions.adapter = adapter;
         self.sessions.field = Some(Field::Global);
         let sources = &self.prefs.session_sources;
         if self
@@ -225,8 +250,20 @@ impl Workspace {
             self.open_sessions(Some(project), cx);
             self.sessions.linking = Some(tab);
             self.sessions.tool = None;
+            self.sessions.adapter = None;
             self.change_history_scope(cx);
         }
+    }
+
+    pub(super) fn current_source_disabled(&self) -> bool {
+        let sources = &self.prefs.session_sources;
+        if let Some(kind) = self.sessions.adapter {
+            return !sources.extra.get(&kind).is_some_and(|v| v.enabled);
+        }
+        if let Some(tool) = self.sessions.tool {
+            return !sources.has(tool);
+        }
+        sources.empty()
     }
 
     fn in_history_scope(&self, entry: &Entry) -> bool {
@@ -291,6 +328,7 @@ impl Workspace {
         s.progress = Some((0, 0));
         let (send, recv) = async_channel::bounded(2);
         let tool = s.tool;
+        let adapter = s.adapter;
         let cwd = s
             .project
             .and_then(|id| self.prefs.project(id))
@@ -299,7 +337,8 @@ impl Workspace {
         let expected = sources.clone();
         let reporting = s.reporting;
         let task = cx.background_spawn(async move {
-            let mut previewed = reporting || previous.is_some() || selected.is_some();
+            let mut previewed =
+                reporting || previous.is_some() || selected.is_some() || adapter.is_some();
             let mut last_progress = std::time::Instant::now();
             let mut checked = 0;
             let path = writable

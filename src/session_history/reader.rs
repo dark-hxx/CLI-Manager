@@ -40,6 +40,8 @@ pub struct Sources {
     codex_explicit: bool,
     #[serde(skip_serializing_if = "is_false")]
     claude_explicit: bool,
+    #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    extra_explicit: std::collections::BTreeSet<super::adapters::Kind>,
     // 发行版用户主目录的 UNC 路径，每个发行版一项。
     #[serde(skip_serializing_if = "Vec::is_empty")]
     wsl: Vec<PathBuf>,
@@ -126,6 +128,7 @@ impl Sources {
                         enabled: source["enabled"].as_bool().unwrap_or(true),
                     },
                 );
+                self.extra_explicit.insert(kind);
             }
         }
         skipped
@@ -334,6 +337,42 @@ impl Sources {
             _ => return false,
         }
         true
+    }
+    pub(super) fn can_adopt_extra(&self, kind: super::adapters::Kind) -> bool {
+        !self.extra_explicit.contains(&kind) && !self.extra.contains_key(&kind)
+    }
+    pub(super) fn adopt_extra(&mut self, kind: super::adapters::Kind, path: PathBuf) -> bool {
+        if !self.can_adopt_extra(kind) {
+            return false;
+        }
+        self.extra.insert(
+            kind,
+            Extra {
+                path,
+                enabled: true,
+            },
+        );
+        true
+    }
+    pub(super) fn set_extra(&mut self, kind: super::adapters::Kind, path: Option<PathBuf>) {
+        if let Some(path) = path {
+            self.extra.insert(
+                kind,
+                Extra {
+                    path,
+                    enabled: true,
+                },
+            );
+        } else {
+            self.extra.remove(&kind);
+        }
+        self.extra_explicit.insert(kind);
+    }
+    pub(super) fn disable_extra(&mut self, kind: super::adapters::Kind) {
+        if let Some(v) = self.extra.get_mut(&kind) {
+            v.enabled = false;
+            self.extra_explicit.insert(kind);
+        }
     }
     pub(crate) fn empty(&self) -> bool {
         self.codex.is_none()

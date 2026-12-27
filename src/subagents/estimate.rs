@@ -135,7 +135,8 @@ impl Workspace {
                 .map(|tab| tab.tool);
             return match tool {
                 Some(tool)
-                    if !tool.is_shell() && !matches!(tool, Tool::Claude | Tool::Codex | Tool::Agy) =>
+                    if !tool.is_shell()
+                        && !matches!(tool, Tool::Claude | Tool::Codex | Tool::Agy) =>
                 {
                     CompositionState::Unsupported
                 }

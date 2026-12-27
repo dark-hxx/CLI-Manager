@@ -1034,8 +1034,8 @@ impl Workspace {
         }
         if tab.resumed {
             // 退出后记录与项目绑定都可能改变。重选时再次确认供应商，而非复用上次的会话 ID。
-            let project = tab.project;
-            self.open_sessions(Some(project), cx);
+            let (project, tool) = (tab.project, tab.tool);
+            self.open_sessions_for(Some(project), Some(tool), cx);
             return;
         }
         let id = self.next;

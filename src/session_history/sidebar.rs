@@ -376,6 +376,8 @@ impl Workspace {
         } else if s.progress.is_none() && s.searching.is_none() {
             let message = if self.prefs.session_sources.empty() {
                 self.t("尚未启用历史来源", "No sources enabled")
+            } else if self.current_source_disabled() {
+                self.t("该来源尚未启用", "Source not enabled")
             } else {
                 self.t("没有匹配的会话", "No matching sessions")
             };

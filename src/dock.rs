@@ -745,9 +745,14 @@ impl Workspace {
                                     self.t("历史会话", "Session history"),
                                 ),
                             ))
-                            .on_click(
-                                cx.listener(|ui, _, _, cx| ui.open_sessions(ui.project_id(), cx)),
-                            ),
+                            .on_click(cx.listener(|ui, _, _, cx| {
+                                let tool = ui
+                                    .current()
+                                    .and_then(|g| g.focus)
+                                    .and_then(|id| ui.tab(id))
+                                    .map(|t| t.tool);
+                                ui.open_sessions_for(ui.project_id(), tool, cx)
+                            })),
                     )
                 })
                 .children(

@@ -109,14 +109,17 @@ impl ContextLog for AntigravityLog {
                 self.pending_calls.clear();
                 let content = estimate_value(record.get("content"));
                 if content > 0.0 {
-                    self.history.push(Contribution::conversation("user", content));
+                    self.history
+                        .push(Contribution::conversation("user", content));
                 }
                 for _ in array_at(record, "media") {
                     self.history
                         .push(Contribution::conversation("images", IMAGE_TOKENS));
                 }
             }
-            "PLANNER_RESPONSE" if status == "DONE" && text_at(record, "source") == Some("MODEL") => {
+            "PLANNER_RESPONSE"
+                if status == "DONE" && text_at(record, "source") == Some("MODEL") =>
+            {
                 let total = request_input_total(record);
                 if step.is_some() && step == self.last_planner_step {
                     if total > 0 {
@@ -216,8 +219,8 @@ fn read_bounded_regular(base: &Path, path: &Path, limit: u64) -> Option<String> 
     if !path.starts_with(base) {
         return None;
     }
-    let meta = crate::local_fs::local_drive_metadata(path)
-        .or_else(|| crate::wsl::metadata(path))?;
+    let meta =
+        crate::local_fs::local_drive_metadata(path).or_else(|| crate::wsl::metadata(path))?;
     if !meta.is_file() || crate::files::is_link(&meta) {
         return None;
     }

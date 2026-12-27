@@ -138,7 +138,7 @@ impl Kind {
         let home = dirs::home_dir()?;
         self.detect_in(&home, dirs::data_dir().as_deref())
     }
-    fn detect_in(self, home: &Path, app: Option<&Path>) -> Option<PathBuf> {
+    pub(super) fn detect_in(self, home: &Path, app: Option<&Path>) -> Option<PathBuf> {
         let mut roots = Vec::new();
         if let Some(app) = app {
             if self == Self::Kiro && !cfg!(target_os = "macos") {
