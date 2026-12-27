@@ -891,6 +891,33 @@ pub(super) fn scan_dataset(
     cache_path: Option<&Path>,
     current: impl Fn() -> bool,
 ) -> AnalyticsDataset {
+    collect_dataset(entries, projects, Input::Verified(cache_path), current).unwrap_or_default()
+}
+
+enum Input<'a> {
+    Snapshot(&'a Path),
+    Verified(Option<&'a Path>),
+}
+
+pub(super) fn restore_dataset(
+    entries: &[Entry],
+    projects: &[(PathBuf, String)],
+    path: &Path,
+    current: impl Fn() -> bool,
+) -> Option<AnalyticsDataset> {
+    collect_dataset(entries, projects, Input::Snapshot(path), current)
+}
+
+fn collect_dataset(
+    entries: &[Entry],
+    projects: &[(PathBuf, String)],
+    input: Input<'_>,
+    current: impl Fn() -> bool,
+) -> Option<AnalyticsDataset> {
+    let (cache_path, preview) = match input {
+        Input::Snapshot(path) => (Some(path), true),
+        Input::Verified(path) => (path, false),
+    };
     let mut dataset = AnalyticsDataset::default();
     let mut cache = cache::EventCache::open(cache_path);
     let mut seen = HashSet::<(SourceId, String)>::new();
@@ -921,6 +948,15 @@ pub(super) fn scan_dataset(
         let event_start = dataset.events.len();
 
         match source {
+            // 预览不能打开原件。两份缓存可能在不同时间写入，任何缺项都放弃整份预览。
+            _ if preview => {
+                let (partial, has_usage, total) = cache
+                    .replay(entry, &title, &pkey, &mut dataset.events, &current)
+                    .ok()?;
+                dataset.partial |= partial;
+                measured = has_usage;
+                total_tokens = total;
+            }
             SourceId::Codex | SourceId::Claude => {
                 let Ok((partial, has_usage, total)) =
                     cache.scan(entry, &title, &pkey, &mut dataset.events, &current)
@@ -1104,12 +1140,19 @@ pub(super) fn scan_dataset(
         }
     }
 
-    cache.finish(&current);
+    if preview {
+        if !current() || dataset.sessions.is_empty() {
+            return None;
+        }
+    } else if current() {
+        cache.remember_adapters(entries, &dataset);
+        cache.finish(&current);
+    }
     dataset
         .events
         .sort_unstable_by(|a, b| b.timestamp_ms.cmp(&a.timestamp_ms));
     dataset.scanned_at = jiff::Zoned::now();
-    dataset
+    Some(dataset)
 }
 
 #[cfg(test)]
@@ -1150,10 +1193,25 @@ mod tests {
         eprintln!("{files} files, {} bytes", log.len() * files);
         for _ in 0..3 {
             let start = Instant::now();
-            let index = cache::refresh(Some(&catalog), &sources, None, || true, |_, _, _| {});
+            let mut restored = None;
+            let index = cache::refresh(
+                Some(&catalog),
+                &sources,
+                None,
+                || true,
+                |cached| {
+                    let data = restore_dataset(&cached.entries, &[], &events, || true).unwrap();
+                    assert_eq!(data.events.len(), files);
+                    restored = Some(start.elapsed());
+                },
+                |_, _, _| {},
+            );
             let indexed = start.elapsed();
             let data = scan_dataset(&index.entries, &[], Some(&events), || true);
-            eprintln!("index {indexed:?}, total {:?}", start.elapsed());
+            eprintln!(
+                "preview {restored:?}, index {indexed:?}, total {:?}",
+                start.elapsed()
+            );
             assert_eq!(data.events.len(), files);
             assert_eq!(
                 data.events

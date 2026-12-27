@@ -1,7 +1,7 @@
-//! 仅复用本机原件的请求计数和计时。标题、项目名和定价始终取本次数据。
+//! 仅缓存本机请求计数和计时。第三方来源的记录仅供预览，不能替代重新提取。
 use super::{
-    Entry, MAX_EVENTS, SourceId, Timing, Tool, UsageEvent, extract_claude, extract_codex,
-    modified_ms, push_event,
+    AnalyticsDataset, Entry, Kind, MAX_EVENTS, SourceId, Timing, Tool, UsageEvent, extract_claude,
+    extract_codex, modified_ms, push_event,
 };
 use crate::session_history::cache::{read_protected, write_protected};
 use serde::{Deserialize, Serialize};
@@ -15,11 +15,25 @@ use std::{
 // 修改事件提取或计时规则时更新版本。紧凑存储，不重复写入每次请求的会话信息。
 const VERSION: u8 = 1;
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, PartialEq)]
 struct Event(i64, String, [u64; 4], bool, Option<Timing>);
 
-#[derive(Deserialize, Serialize)]
+impl From<&UsageEvent> for Event {
+    fn from(e: &UsageEvent) -> Self {
+        Self(
+            e.timestamp_ms,
+            e.model.clone(),
+            e.tokens,
+            e.usage_complete,
+            e.timing,
+        )
+    }
+}
+
+#[derive(Deserialize, Serialize, PartialEq)]
 struct Record {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    adapter: Option<Kind>,
     file_id: (u64, u64),
     modified: SystemTime,
     size: u64,
@@ -57,7 +71,7 @@ impl<'a> EventCache<'a> {
         }
     }
 
-    pub(super) fn scan(
+    pub(super) fn replay(
         &mut self,
         entry: &Entry,
         title: &str,
@@ -65,12 +79,12 @@ impl<'a> EventCache<'a> {
         out: &mut Vec<UsageEvent>,
         current: &impl Fn() -> bool,
     ) -> io::Result<(bool, bool, u64)> {
-        // 只消费已由 catalog 打开并核实过身份的完整索引，命中时不再逐份打开原件。
-        // WSL 没有稳定文件 ID，不复用磁盘统计。
+        // 只比对两份快照，未命中也不得根据缓存里的路径打开文件。
         let source = &entry.file;
         let mut partial = entry.partial;
         if let Some(saved) = self.previous.remove(&entry.id).filter(|s| {
-            Some(s.file_id) == source.file_id
+            s.adapter == entry.adapter
+                && Some(s.file_id) == source.file_id
                 && s.modified == source.modified
                 && s.size == source.size
         }) {
@@ -101,7 +115,22 @@ impl<'a> EventCache<'a> {
             self.next.insert(entry.id, saved);
             return Ok(result);
         }
+        Err(io::ErrorKind::NotFound.into())
+    }
 
+    pub(super) fn scan(
+        &mut self,
+        entry: &Entry,
+        title: &str,
+        project: &str,
+        out: &mut Vec<UsageEvent>,
+        current: &impl Fn() -> bool,
+    ) -> io::Result<(bool, bool, u64)> {
+        match self.replay(entry, title, project, out, current) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            result => return result,
+        }
+        let source = &entry.file;
         let file = entry.file.open()?;
         let start = out.len();
         let extract = if entry.tool == Tool::Codex {
@@ -127,21 +156,11 @@ impl<'a> EventCache<'a> {
             && (&file).stream_position().ok() == Some(source.size)
             && source.verify(&file).is_ok()
         {
-            let events = out[start..]
-                .iter()
-                .map(|e| {
-                    Event(
-                        e.timestamp_ms,
-                        e.model.clone(),
-                        e.tokens,
-                        e.usage_complete,
-                        e.timing,
-                    )
-                })
-                .collect();
+            let events = out[start..].iter().map(Event::from).collect();
             self.next.insert(
                 entry.id,
                 Record {
+                    adapter: None,
                     file_id,
                     modified: source.modified,
                     size: source.size,
@@ -154,6 +173,50 @@ impl<'a> EventCache<'a> {
             self.changed = true;
         }
         Ok((partial, measured, total))
+    }
+
+    // 有些来源使用辅助数据库或同一文件存放多个会话，等全部提取完成后再收集。
+    pub(super) fn remember_adapters(&mut self, entries: &[Entry], data: &AnalyticsDataset) {
+        if self.path.is_none()
+            || data.events.len() >= MAX_EVENTS
+            || !entries.iter().any(|e| e.adapter.is_some())
+        {
+            return;
+        }
+        let files: HashMap<_, _> = entries
+            .iter()
+            .filter(|e| e.adapter.is_some())
+            .map(|e| (e.id, &e.file))
+            .collect();
+        let mut events = HashMap::<_, Vec<Event>>::new();
+        for event in &data.events {
+            if matches!(event.source, SourceId::Adapter(_)) {
+                events.entry(event.entry_id).or_default().push(event.into());
+            }
+        }
+        for session in &data.sessions {
+            let SourceId::Adapter(kind) = session.source else {
+                continue;
+            };
+            let Some(file) = files.get(&session.entry_id) else {
+                continue;
+            };
+            let Some(file_id) = file.file_id else {
+                continue;
+            };
+            let record = Record {
+                adapter: Some(kind),
+                file_id,
+                modified: file.modified,
+                size: file.size,
+                partial: data.partial,
+                measured: session.has_measured_usage,
+                total: session.total_tokens,
+                events: events.remove(&session.entry_id).unwrap_or_default(),
+            };
+            self.changed |= self.previous.remove(&session.entry_id).as_ref() != Some(&record);
+            self.next.insert(session.entry_id, record);
+        }
     }
 
     pub(super) fn finish(self, current: &impl Fn() -> bool) {
@@ -194,7 +257,16 @@ mod tests {
             r#"{"timestamp":"2026-12-20T08:00:04Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":150,"output_tokens":300}}}}"#.into(),
         ].join("\n");
         fs::write(&path, &log)?;
-        let refresh = || cache::refresh(Some(&catalog), &sources, None, || true, |_, _, _| {});
+        let refresh = || {
+            cache::refresh(
+                Some(&catalog),
+                &sources,
+                None,
+                || true,
+                |_| {},
+                |_, _, _| {},
+            )
+        };
         let scan = |name: &str| {
             super::super::scan_dataset(
                 &refresh().entries,

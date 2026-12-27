@@ -53,13 +53,19 @@ pub(super) fn read_protected<T: serde::de::DeserializeOwned>(path: &Path) -> Opt
     serde_json::from_str(&data).ok()
 }
 
-fn load(path: &Path, sources: &Sources) -> Option<Index> {
+pub(super) fn load(path: &Path, sources: &Sources) -> Option<Index> {
     let snapshot: Snapshot = read_protected(path)?;
     if snapshot.version != VERSION || snapshot.sources != *sources {
         return None;
     }
+    // 统计预览只消费上次的主会话。正式索引仍将两组一起复核并重新计算父链。
+    let (entries, related) = snapshot
+        .entries
+        .into_iter()
+        .partition(|e| e.root_id.is_none());
     Some(Index {
-        entries: snapshot.entries,
+        entries,
+        related,
         ..Index::default()
     })
 }
@@ -145,11 +151,18 @@ pub(super) fn refresh(
     sources: &Sources,
     memory: Option<std::sync::Arc<Index>>,
     current: impl Fn() -> bool + Sync,
+    preview: impl FnOnce(&Index),
     progress: impl FnMut(usize, usize, &[Entry]),
 ) -> Index {
     let previous = memory
         .map(std::sync::Arc::unwrap_or_clone)
         .or_else(|| path.and_then(|p| load(p, sources)));
+    if let Some(index) = &previous
+        && current()
+        && !index.entries.is_empty()
+    {
+        preview(index);
+    }
     let old = previous.as_ref().map(fingerprints);
     let index = super::reader::catalog(
         sources,
@@ -186,7 +199,7 @@ fn restart_revalidates_cache_and_never_trusts_corruption() -> anyhow::Result<()>
         )
     };
     write("private-title")?;
-    let run = || refresh(Some(&path), &sources, None, || true, |_, _, _| {});
+    let run = || refresh(Some(&path), &sources, None, || true, |_| {}, |_, _, _| {});
     let first = run();
     assert!(!first.entries[0].spans.is_empty());
     let bytes = fs::read(&path)?;
@@ -224,7 +237,7 @@ fn catalog_larger_than_credential_limit_survives_restart() -> anyhow::Result<()>
         tmp.path().join("sample.jsonl"),
         r#"{"type":"user","message":{"role":"user","content":"sample"}}"#,
     )?;
-    let mut index = refresh(None, &sources, None, || true, |_, _, _| {});
+    let mut index = refresh(None, &sources, None, || true, |_| {}, |_, _, _| {});
     let mut entry = index.entries.pop().unwrap();
     entry.title = "测".repeat(100);
     entry.cwd = Some(tmp.path().join("long-project-path".repeat(24)));

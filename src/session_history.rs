@@ -74,6 +74,11 @@ enum Picker {
     Menu(u64),
 }
 
+enum ScanUpdate {
+    Usage(report::Preview),
+    Progress((usize, usize), Option<Arc<reader::Index>>),
+}
+
 #[derive(Default)]
 pub struct Sessions {
     naming: naming::State,
@@ -338,6 +343,8 @@ impl Workspace {
         let current = request.clone();
         let expected = sources.clone();
         let reporting = s.reporting;
+        let restore = writable && reporting && (!background || previous.is_none());
+        let projects = restore.then(|| self.usage_projects());
         let task = cx.background_spawn(async move {
             let mut previewed =
                 reporting || previous.is_some() || selected.is_some() || adapter.is_some();
@@ -352,6 +359,18 @@ impl Workspace {
                 &sources,
                 previous,
                 || current.strong_count() != 0,
+                |index| {
+                    if let (Some(projects), Some(path)) = (&projects, &path)
+                        && let Some(usage) = report::restore(
+                            index,
+                            projects,
+                            &path.with_file_name("events.bin"),
+                            || current.strong_count() != 0,
+                        )
+                    {
+                        let _ = send.try_send(ScanUpdate::Usage(usage));
+                    }
+                },
                 |n, total, entries| {
                     if background {
                         return;
@@ -372,7 +391,10 @@ impl Workspace {
                             None
                         };
                         let sent = preview.is_some();
-                        if send.try_send(((n, total), preview)).is_ok() {
+                        if send
+                            .try_send(ScanUpdate::Progress((n, total), preview.map(Arc::new)))
+                            .is_ok()
+                        {
                             previewed |= sent;
                             last_progress = std::time::Instant::now();
                         }
@@ -381,17 +403,34 @@ impl Workspace {
             )
         });
         cx.spawn(async move |this, cx| {
-            while let Ok((progress, preview)) = recv.recv().await {
+            while let Ok(update) = recv.recv().await {
                 if request.strong_count() == 0 {
                     return;
                 }
                 if this
                     .update(cx, |ui, cx| {
+                        if expected != ui.prefs.session_sources {
+                            return;
+                        }
+                        let (progress, preview) = match update {
+                            ScanUpdate::Usage(usage) => {
+                                if ui.sessions.reporting {
+                                    ui.sessions.usage.show_preview(&expected, usage);
+                                    cx.notify();
+                                }
+                                return;
+                            }
+                            ScanUpdate::Progress(progress, preview) => (progress, preview),
+                        };
                         ui.sessions.progress = Some(progress);
+                        // 复核过程中无需为每次进度更新重新聚合整张报表。
+                        if ui.sessions.reporting && ui.sessions.usage.showing_dataset(&expected) {
+                            return;
+                        }
                         if let Some(index) = preview
                             && !ui.sessions.reporting
                         {
-                            ui.sessions.index = Arc::new(index);
+                            ui.sessions.index = index;
                             ui.rebuild_history_rows();
                             if let Some(id) = ui.first_history_row() {
                                 ui.preview_session(id, cx);
