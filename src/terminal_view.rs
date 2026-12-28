@@ -1,6 +1,7 @@
 //! 预览和背景随终端标签独立存在，关闭预览后不保留对话副本。
 mod answers;
 mod background;
+mod markdown;
 use crate::{model::Tool, style::*, workspace::Workspace};
 use answers::Panel;
 pub(crate) use background::Backdrop;
@@ -15,6 +16,7 @@ const HIDE: &str = "EyeOff";
 pub(crate) struct Preview {
     hidden: bool,
     panel: Option<Panel>,
+    reply_selection: Option<(crate::subagents::Source, String)>,
     animating: std::rc::Rc<std::cell::Cell<bool>>,
 }
 
@@ -155,7 +157,10 @@ impl Workspace {
                             let width = f32::from(event.bounds.size.width).max(1.);
                             panel.ratio =
                                 (f32::from(event.bounds.right() - event.event.position.x) / width)
-                                    .clamp(0.24, 0.76);
+                                    .clamp(
+                                        crate::terminal_view::answers::PANEL_MIN,
+                                        crate::terminal_view::answers::PANEL_MAX,
+                                    );
                             cx.notify();
                         }
                     },

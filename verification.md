@@ -1,3 +1,13 @@
+# Windows · 2026-12-28 · 回答预览 Markdown 与状态续验（TEMP）
+
+- 续做 selector/lifecycle 后验证：`cargo fmt --all -- --check` 通过；回答预览定向测试 45 项通过；`cargo check --workspace` 通过；完整 `cargo test --workspace -- --test-threads=4` 为 896 passed、22 ignored。新增覆盖选择器展开和选中项请求滚动、关闭时释放回答正文并按来源保留 key、刷新读取失败保留旧回答及后续恢复。用户随后在本地窗口试用，反馈回答列表观感“还可以，可以了”，仅接受当前列表视觉，不替代完整格式、滚动、主题或窄窗验收。全目标 Clippy 0 错误、14 警告；`git diff --check` 在本轮回答预览、终端视图及相关文档路径通过；此前混合工作区全路径以状态 2 退出，仅提示 CRLF/LF 转换，故不报告全工作区 clean。
+- 新增代码高亮模块以 syntect/two-face 离线语法、终端 palette、16 项/512 KiB 线程内缓存，以及总输入 64 KiB、单行 4 KiB、1024 行等预算；支持常见 Rust/JS/TS/JSX/TSX/JSON/shell/CSS/diff/Markdown，未知语言回退普通文本。two-face bundle 不含 PowerShell，当前使用有限 scanner，不等价完整 parser。单次正则/冷语法集加载无法硬中断，需实窗测首屏延迟。
+- RaTeX 行内/块级渲染、异步 Asset 与带定界符 TeX fallback 已接入；公式资源限额和分数、根式、求和、矩阵有测试。PNG 通道在 GPUI `RenderImage` 前转成 BGRA，自动化断言通过。KaTeX 字体源自 ratex-katex-fonts 0.1.16，已将 SIL OFL 1.1 正文、字体来源和内嵌 copyright notices 加入 `assets/THIRD-PARTY.txt`。
+- 修复迟到旧来源轮询可能无条件清空新面板：清理时再验证 source 和 lifecycle token。刷新时按稳定 key 保留已选回答，内容更新不再仅因正文变化而丢选择/重置 scroll；预览 43 项通过；键盘选择列表已添加 `ScrollHandle::scroll_to_item`，格式检查和工作区编译通过。最终复跑 `cargo test --workspace -- --test-threads=4` 通过：894 passed、22 ignored。
+- 隔离实窗 harness 使用 Codex-only 合成项目，并为 11 种额外历史 adapter 显式禁用来源；按固定 HWND 核验 PID/EXE，阻止锁屏/最小化窗口操作。此前 PID 4436 的 Mica 截图画面实际属于被遮挡的后方应用，仅有一次定向 HWND 点击，未使用全局输入；随后停止该实例并清理合成数据。后续启动实例未成为前台，harness 在交互/截图前安全退出。经核对 PID 已停止且 GUID 隔离根目录位于仓库 `.codex` 下，已删除该确切合成根目录。未激活其它应用或解锁，未读取/修改真实 CLI 历史。故真实窗口截图/交互仍未验收：深浅主题、窄窗、链接点击、选择器可见滚动、字号、表格与代码均未通过实窗核验。
+- 参照为 `F:\github\CLI-Manager` 的 `f7dcaa76` Git 对象；本轮未修改参照工作树。公式、标题锚点、主题高亮和源消息元数据已有实现/单测，但完整 GFM/Prism 等价及真实窗口表现未验；受用户要求，单独对齐清单与本地 QA harness 已删除，后续状态以本文件与 `docs/功能清单.md` 为准。
+- 未新增持久化格式、不迁移历史；本轮已添加依赖。回答预览相关实现/文档与独立 Git diff 任务分别提交，均未推送；当前回答预览提交待完成。GitNexus 在新/改文件上的索引不足，相关 UNKNOWN 不作无影响结论。
+
 # Windows · 2026-12-28 · 费用与用量统计重启预览（TEMP）
 
 - Windows x64 独立 `FARDOCK_HOME`，合成 Codex 日志。原开发版已有加密缓存时向一份日志追加大量工具输出，重启仍显示 0 / 534。新版测试前新增一份日志，直接打开统计，先显示 534 个会话、587.4K Token、$1.202，复核后更新为 535 个会话、588.5K Token、$1.204。中文浅色实窗在历史页扫描中切到统计，概览与请求日志可查看，移走一份日志后从 535 更新到 534。无变化再次重启，两份缓存修改时间保持不变。英文深色实窗检查首次扫描和移走日志后的重启结果。
