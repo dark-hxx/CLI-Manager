@@ -208,6 +208,16 @@ impl Workspace {
                 .tab(id)
                 .and_then(|tab| tab.session())
                 .is_some_and(|session| session.started.elapsed() > Duration::from_secs(10));
+        // 发行版里的会话只有 Hook 或手动关联才认得出，先说清楚，免得发完话以为没有回复。
+        let distro = !lost
+            && !stuck
+            && !view.failed
+            && view.source.is_none()
+            && !self.chat_linking(id)
+            && self
+                .tab(id)
+                .and_then(|tab| tab.session())
+                .is_some_and(|session| session.wsl.is_some());
         let title = if view.failed {
             self.t("无法读取会话记录", "Cannot read the session log")
         } else if lost {
@@ -232,6 +242,11 @@ impl Workspace {
             self.t(
                 "CLI 还没出现输入行，可能在等登录或确认，请到终端看看。",
                 "The CLI has no input line yet. It may be waiting for a login or a confirmation in the terminal.",
+            )
+        } else if distro {
+            self.t(
+                "WSL 里的会话靠 Hook 识别。没装 Hook 时消息照样能发，回复要到终端里看。",
+                "Sessions inside WSL are identified by Hooks. Without them you can still send messages, but replies stay in the terminal.",
             )
         } else {
             self.t(
@@ -275,7 +290,7 @@ impl Workspace {
             .when(stuck, |el| {
                 el.child(self.chat_link(id, self.t("切到终端", "Open terminal"), p, cx))
             })
-            .when(lost, |el| {
+            .when(lost || distro, |el| {
                 el.child(
                     row()
                         .mt(px(6.))

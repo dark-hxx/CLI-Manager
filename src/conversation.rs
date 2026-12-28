@@ -320,27 +320,29 @@ impl Workspace {
             })
     }
 
+    /// 没手动切换过的终端一律按插件设置，不看装没装 Hook、会话找没找到。
     pub(crate) fn chat_shown(&self, id: u64) -> bool {
         self.chat_available(id)
             && self
                 .tab(id)
                 .and_then(|tab| tab.chat.shown)
-                .unwrap_or_else(|| self.chat_setting("startInChat") && self.chat_expected(id))
+                .unwrap_or_else(|| self.chat_setting("startInChat"))
     }
 
-    /// 没手动切换过的终端，要确定能找到内容才换成对话，不给一张空白页。
-    fn chat_expected(&self, id: u64) -> bool {
-        if self.chat(id).is_some_and(|view| view.source.is_some())
-            || self.chat_source(id).is_some()
-            || self.chat_linking(id)
+    /// 即将显示对话：终端还在创建，或插件登记还没读完。先按对话的底色等一下，不闪出终端。
+    pub(crate) fn chat_opening(&self, tab: &crate::workspace::Tab) -> bool {
+        use crate::workspace::Process;
+        if !matches!(tab.tool, Tool::Claude | Tool::Codex)
+            || tab.is_plugin()
+            || tab.chat.shown == Some(false)
         {
-            return true;
-        }
-        let Some(tab) = self.tab(id) else {
             return false;
-        };
-        // 本机的 CLI 即使没装 Hook 也能自己找到记录。发行版里的只能等 Hook 报上来。
-        tab.session().is_some_and(|session| session.wsl.is_none())
+        }
+        match tab.process {
+            Process::Starting => self.plugins.loading() || self.chat_setting("startInChat"),
+            Process::Open(_) => self.plugins.loading(),
+            _ => false,
+        }
     }
 
     fn chat(&self, id: u64) -> Option<&View> {
