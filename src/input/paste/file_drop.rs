@@ -100,7 +100,91 @@ fn accepts_drop(layout: &Workspan, hit: u64, active: Option<u64>) -> bool {
     layout.visible(hit) && layout.focus == Some(hit) && active == Some(hit)
 }
 
+fn external_text(
+    paths: &[std::path::PathBuf],
+    tool: Tool,
+    place: Option<&crate::wsl::Place>,
+) -> Result<String, Issue> {
+    if paths.is_empty() {
+        return Err(Issue::Path);
+    }
+    let mut text = String::new();
+    for path in paths {
+        if !path.is_absolute() {
+            return Err(Issue::Path);
+        }
+        let (path, shell) = match place {
+            Some(place) => (
+                Path::new(&place.translate(path).ok_or(Issue::Path)?).to_owned(),
+                Tool::Sh,
+            ),
+            None => (
+                path.clone(),
+                if tool.is_shell() || tool == Tool::Wsl {
+                    tool
+                } else if cfg!(target_os = "macos") {
+                    Tool::Sh
+                } else {
+                    Tool::PowerShell
+                },
+            ),
+        };
+        let raw = path.to_str().ok_or(Issue::Path)?;
+        if raw.chars().any(char::is_control) {
+            return Err(Issue::Path);
+        }
+        let formatted = quote(&path, shell)?;
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        text.push_str(&formatted);
+        if text.len() > 1024 * 1024 {
+            return Err(Issue::Path);
+        }
+    }
+    Ok(text)
+}
+
 impl Workspace {
+    pub(crate) fn drop_terminal_paths(
+        &mut self,
+        id: u64,
+        paths: &[std::path::PathBuf],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.visible(id) || self.restoring || !self.preedit.is_empty() {
+            return;
+        }
+        let Some(tab) = self.tab(id) else { return };
+        let (tool, place) = {
+            let Some(session) = tab.session() else { return };
+            if tab.parked || !tab.live() || tab.is_plugin() || tab.paste.busy {
+                return;
+            }
+            (tab.tool, session.wsl.clone())
+        };
+        let text = match external_text(paths, tool, place.as_ref()) {
+            Ok(text) => text,
+            Err(issue) => {
+                self.show(issue.message(self.lang()), cx);
+                return;
+            }
+        };
+        window.focus(&self.focus, cx);
+        self.focus_tab(id, cx);
+        if !self
+            .current()
+            .is_some_and(|layout| accepts_drop(layout, id, self.paste_target()))
+            || !self
+                .session(id)
+                .is_some_and(|session| session.input(keys::paste(&text, session.mode())))
+        {
+            self.show(Issue::Closed.message(self.lang()), cx);
+        }
+        cx.notify();
+    }
+
     pub(crate) fn drop_terminal_files(
         &mut self,
         id: u64,
@@ -166,6 +250,7 @@ impl Workspace {
 mod tests {
     use super::*;
     use alacritty_terminal::term::TermMode;
+    use std::path::PathBuf;
 
     fn project(id: u64, name: &str) -> Project {
         let root = if cfg!(windows) { r"D:\work" } else { "/work" };
@@ -291,6 +376,30 @@ mod tests {
             &source.path,
             Path::new(r"\\wsl$\ubuntu\srv\A")
         ));
+    }
+
+    #[test]
+    fn external_drops_keep_absolute_paths_and_quote_for_target_shell() {
+        let paths = vec![
+            PathBuf::from(if cfg!(windows) {
+                r"D:\项目 1\a'b.txt"
+            } else {
+                "/tmp/项目 1/a'b.txt"
+            }),
+            PathBuf::from(if cfg!(windows) {
+                r"D:\项目 1\b.txt"
+            } else {
+                "/tmp/项目 1/b.txt"
+            }),
+        ];
+        let text = external_text(&paths, Tool::Claude, None).unwrap();
+        assert!(text.contains("项目 1"));
+        assert!(text.contains("b.txt"));
+        assert!(text.starts_with(if cfg!(windows) { "'D:" } else { "'/tmp/" }));
+        assert_eq!(
+            external_text(&[PathBuf::from("relative.txt")], Tool::Claude, None),
+            Err(Issue::Path)
+        );
     }
 
     #[test]
