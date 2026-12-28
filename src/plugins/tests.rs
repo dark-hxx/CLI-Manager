@@ -142,10 +142,7 @@ fn tap_dashboard_package_roundtrip() -> Result<()> {
     use super::{host::Invocation, services::Effect};
     let root = tempfile::tempdir()?;
     // Use the same compiled trust root as the desktop when testing market upgrades.
-    let trusted = super::STORE_KEY
-        .filter(|key| !key.trim().is_empty())
-        .map(super::trust::parse_key)
-        .transpose()?;
+    let trusted = Some(super::official_key()?);
     let mut host = Host::load(Store::new(root.path(), trusted))?;
     host.present(super::presentation::Presentation {
         lang: English,
@@ -247,6 +244,9 @@ fn tap_dashboard_package_roundtrip() -> Result<()> {
     assert!(item.manifest.requests(super::capabilities::SELECTION));
     assert_eq!(spec.live.unwrap().dashboard.unwrap().sections.len(), 2);
     if let Ok(path) = std::env::var("CLI_MANAGER_TAP_PREVIEW_ZIP") {
+        if spec.actions.iter().any(|a| a.id == "source.local") {
+            host.dispatch(panel("source.local"), true, Some(1), Default::default())?;
+        }
         let choice = Invocation::Panel {
             plugin: id.into(),
             version: item.manifest.version.clone(),
@@ -409,7 +409,10 @@ fn registration_is_scoped_persistent_and_revocable() -> Result<()> {
         panel.commands_at("terminal.context", Chinese),
         std::slice::from_ref(&action)
     );
-    assert_eq!(panel.commands_at("statusBar", Chinese)[0].title, "休息");
+    let status = panel.commands_at("statusBar", Chinese).remove(0);
+    assert_eq!(status.title, "休息");
+    assert_eq!(status.status_tooltip(Chinese, true), "示例\n点击切换模式");
+    assert_eq!(status.status_tooltip(Chinese, false), "示例\n暂不可用");
     let mut review = panel.commands_at("palette", English).remove(1);
     assert!(host.invoke(review.clone(), true).is_err());
     review.confirmed = true;
@@ -421,13 +424,17 @@ fn registration_is_scoped_persistent_and_revocable() -> Result<()> {
         assert_eq!(shortcut.name, "Cards");
         assert_eq!(shortcut.glyph, crate::style::BRANCH);
     }
-    assert_eq!(panel.commands_at("statusBar", English)[0].title, "Rest");
+    let status = panel.commands_at("statusBar", English).remove(0);
+    assert_eq!(status.title, "Rest");
+    assert_eq!(status.status_tooltip(English, true), "Cards\nClick: Toggle");
     assert_eq!(panel.items[0].manifest, before);
     assert!(host.invoke(action.clone(), false).is_err());
     assert!(host.invoke(action.clone(), true)?.ends_with("开"));
     let mut host = open()?;
     panel.items = host.items();
-    assert_eq!(panel.commands_at("statusBar", Chinese)[0].title, "专注");
+    let status = panel.commands_at("statusBar", Chinese).remove(0);
+    assert_eq!(status.title, "专注");
+    assert_eq!(status.status_tooltip(Chinese, true), "示例\n点击切换模式");
     assert!(
         host.apply(
             Action::Configure(id.into(), "other".into(), true),

@@ -101,7 +101,22 @@ pub(crate) struct Shortcut {
     pub version: String,
     pub command: String,
     pub title: String,
+    status_action: Option<String>,
     pub name: String,
+}
+
+impl Shortcut {
+    pub(crate) fn status_tooltip(&self, lang: Language, enabled: bool) -> String {
+        if !enabled {
+            return format!(
+                "{}\n{}",
+                self.name,
+                lang.t("暂不可用", "Currently unavailable")
+            );
+        }
+        let action = self.status_action.as_deref().unwrap_or(&self.title);
+        format!("{}\n{}{action}", self.name, lang.t("点击", "Click: "))
+    }
 }
 
 pub(crate) const AGENT_ACTIVITY: &str = "host.agentActivity";
@@ -233,6 +248,7 @@ impl Item {
             plugin: self.manifest.id.clone(),
             version: self.manifest.version.clone(),
             command: command.id.clone(),
+            status_action: None,
             title: self
                 .manifest
                 .localized(lang, &format!("command.{}", command.id), &command.title)

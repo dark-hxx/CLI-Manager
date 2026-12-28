@@ -42,6 +42,30 @@ use serde_json::json;
 use std::io::Write;
 use zip::{ZipWriter, write::SimpleFileOptions};
 
+#[test]
+fn desktop_trusts_published_manifest_without_local_keys() -> Result<()> {
+    // Public Tap Code 0.10.0 Windows manifest, preserved byte-for-byte across checkouts.
+    let proof: serde_json::Value = serde_json::from_str(include_str!("tests/official.json"))?;
+    let mut raw = STANDARD.decode(proof["payload"].as_str().unwrap())?;
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join(SIGNATURE),
+        serde_json::to_vec(&json!({"signature": proof["signature"]}))?,
+    )?;
+    let key = crate::plugins::official_key()?;
+    let trust = Trust {
+        official: Some(&key),
+        local: None,
+    };
+    assert_eq!(
+        check_signature(dir.path(), &raw, Kind::Native, trust)?,
+        Origin::Official
+    );
+    raw.push(b' ');
+    assert!(check_signature(dir.path(), &raw, Kind::Native, trust).is_err());
+    Ok(())
+}
+
 fn unpack(path: &Path, dir: &Path, official: Option<&Key>) -> Result<Manifest> {
     super::unpack(
         path,

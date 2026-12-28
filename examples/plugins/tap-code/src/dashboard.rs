@@ -153,44 +153,88 @@ impl App {
         Ok(v)
     }
 
+    fn core_card(
+        &self,
+        version: Option<&str>,
+        running: bool,
+        listener: Option<std::net::SocketAddrV4>,
+    ) -> View {
+        let mut card = View::new(self.t("内核管理", "Core management"), "");
+        let mut line = |zh, en, value: String| {
+            let label = self.t(zh, en);
+            if self.rows {
+                card.info(label, value, false);
+            } else {
+                card.0.body.push_str(&format!("{label} · {value}\n"));
+            }
+        };
+        if let Some(v) = version.filter(|v| !v.trim().is_empty()) {
+            line("当前版本", "Version", display_version(v, self.english));
+        }
+        let state = if running {
+            self.t("运行中", "Running")
+        } else if listener.is_some() {
+            self.t("已停止", "Stopped")
+        } else if version.is_none() {
+            self.t("未检测到受管版本", "No managed installation found")
+        } else {
+            self.t("未检测到运行实例", "No running instance found")
+        };
+        line("运行状态", "Status", state.into());
+        if let Some(addr) = listener {
+            line("监听地址", "Listener", addr.to_string());
+            if !running && !addr.ip().is_loopback() {
+                card.0.body.push_str(self.t(
+                    "启动后可通过网络访问，HTTP 明文传输。仅在可信网络启动。",
+                    "Starting exposes unencrypted HTTP. Use a trusted network only.",
+                ));
+            }
+        }
+        card.0.body = card.0.body.trim().into();
+        card
+    }
+
     pub fn disconnected_board(&mut self, mut view: View) -> View {
-        let mut board = View::new(
-            "Tap Code",
-            self.t("本机内核与连接", "Local Core & connection"),
+        let mut board = View::new("Tap Code", self.t("未连接", "Not connected"));
+        #[cfg(windows)]
+        let (version, running, listener) = (
+            local::installation(),
+            local::discover().is_some(),
+            self.start_address,
         );
-        let mut maintenance = View::new(
-            self.t("内核管理", "Manage Core"),
-            self.t(
-                "仅管理已核验的本机受管版本。卸载保留数据。",
-                "Only verified local releases. Uninstall preserves data.",
-            ),
-        );
+        #[cfg(not(windows))]
+        let (version, running, listener) = (None::<String>, false, None);
+        let mut maintenance = self.core_card(version.as_deref(), running, listener);
         view.0.actions.retain(|a| {
             if a.id.starts_with("component.") {
-                maintenance.0.actions.push(sdk::PanelAction {
-                    id: a.id.clone(),
-                    label: a.label.clone(),
-                    confirm: true,
-                    paste: false,
-                });
+                if !running || a.id != "component.start" {
+                    maintenance.0.actions.push(sdk::PanelAction {
+                        id: a.id.clone(),
+                        label: a.label.clone(),
+                        confirm: true,
+                        paste: false,
+                    });
+                }
                 false
             } else {
                 true
             }
         });
         #[cfg(windows)]
+        let mut detail = None;
+        #[cfg(windows)]
         {
-            let version = local::installation();
-            let running = local::discover().is_some();
             self.updates.stage = running && version.is_some();
             maintenance = self.package_controls(maintenance, version.as_deref(), running);
-            if !self.sources.editing {
+            if self.sources.editing {
+                detail = Some(self.source_editor());
+            } else {
                 let mut updates = self.update_card(version.as_deref(), running, false);
                 updates.arrange("component.check", &["feed.back"]);
                 if self.updates.short() {
                     maintenance.merge_updates(updates);
                 } else {
-                    board.append(Right, updates);
+                    detail = Some(updates);
                 }
             }
         }
@@ -203,23 +247,26 @@ impl App {
             view = view.action("home", self.t("刷新", "Refresh"));
         }
         view.arrange("authorize", &["logout"]);
-        let primary = if maintenance
-            .0
-            .actions
-            .iter()
-            .any(|a| a.id == "component.start")
-        {
-            "component.start"
-        } else {
-            "component.check"
-        };
-        maintenance.arrange(primary, &["feed.back", "component.uninstall"]);
-        board.append(Left, view);
-        board.append(Right, maintenance);
+        let primary = ["component.start", "component.install", "component.check"]
+            .into_iter()
+            .find(|id| maintenance.0.actions.iter().any(|a| a.id == *id))
+            .unwrap_or_default();
+        maintenance.arrange(
+            primary,
+            &[
+                "source.edit",
+                "source.local",
+                "feed.back",
+                "component.uninstall",
+            ],
+        );
+        maintenance.0.body = maintenance.0.body.trim().into();
+        board.append(Left, maintenance);
         #[cfg(windows)]
-        if self.sources.editing {
-            board.append(Right, self.source_editor());
+        if let Some(detail) = detail {
+            board.append(Left, detail);
         }
+        board.append(Right, view);
         board
     }
 
@@ -235,17 +282,20 @@ impl App {
     fn append_project(&mut self, board: &mut View, c: &Client) -> Result<()> {
         let bound = self.project.and_then(|id| c.bindings.get(&id));
         let mut project = View::new(
-            self.t("项目管理", "Projects"),
+            self.t("项目", "Projects"),
             bound.map_or_else(
                 || self.t("未绑定", "Not bound").into(),
                 |b| clean(&b.name, 140),
             ),
         );
         if let Some(local) = self.project {
-            project.2.project = true;
             project = self.choices.project_card(c, local, project);
             let choosing = project.0.actions.iter().any(|a| a.id == "bind.apply");
             let compact = !self.choices.edit_binding;
+            project.2.project = !compact;
+            if compact {
+                project.0.body.clear();
+            }
             if choosing {
                 // Don't offer an unrelated registration alongside a pending binding.
                 project.arrange("bind.apply", &[]);
@@ -293,20 +343,25 @@ impl App {
                     self.t("登记当前项目", "Register current project"),
                 );
             }
-        } else {
+        } else if !c.base.starts_with("http://127.0.0.1:") {
             project.0.body = self
                 .t(
                     "选中本地项目后可查看或更改绑定。",
                     "Select a local project to view or change its binding.",
                 )
                 .into();
+        } else {
+            project.0.body.clear();
         }
         if c.base.starts_with("http://127.0.0.1:") {
             let bound_ids: Vec<_> = c.bindings.keys().copied().collect();
             // Keep room for the rest of the dashboard within the IPC frame.
             if bound_ids.len() <= 8192 && serde_json::to_vec(&bound_ids)?.len() <= 24 * 1024 {
                 board.1.bound_projects = bound_ids;
-                project = project.confirm("workspace.all", self.t("批量登记", "Register projects"));
+                project = project.confirm(
+                    "workspace.all",
+                    self.t("导入桌面项目", "Import desktop projects"),
+                );
             } else {
                 project.0.body.push_str(self.t(
                     "\n绑定过多，请单独登记。",
@@ -314,18 +369,25 @@ impl App {
                 ));
             }
         }
-        project.0.body.push_str(self.t(
-            "\n登记不复制历史。授权设备可访问所有项目。",
-            "\nHistory stays in place. Authorized devices can access all Core projects.",
-        ));
-        project.arrange(
-            if bound.is_some() {
-                "bind.edit"
-            } else {
-                "workspace.sync"
-            },
-            &["unbind"],
-        );
+        if c.base.starts_with("http://127.0.0.1:") {
+            project.0.body.push_str(self.t(
+                "\n只登记目录，不复制历史。授权设备可访问所有项目。",
+                "\nFolders only, no history copied. Paired devices can access all projects.",
+            ));
+        } else {
+            project.0.body.push_str(self.t(
+                "\n远程内核只使用所在主机的目录。",
+                "\nRemote Core uses folders on its own host.",
+            ));
+        }
+        project.0.body = project.0.body.trim().into();
+        if self.choices.edit_binding {
+            project.arrange("workspace.sync", &["unbind"]);
+        } else if project.0.actions.iter().any(|a| a.id == "workspace.all") {
+            project.arrange("workspace.all", &["workspace.sync", "bind.edit"]);
+        } else {
+            project.arrange("bind.edit", &[]);
+        }
         board.append(Left, project);
         Ok(())
     }
@@ -339,16 +401,13 @@ impl App {
         let core = local::discover().filter(|v| v.base == c.base && v.can_manage());
         self.detected = core.clone();
         let version = self.core_version(&info, core.is_some());
-        let mut board = View::new(
-            "Tap Code",
-            format!(
-                "{}   ·   {}",
-                self.t("已连接", "Connected"),
-                display_version(&version, self.english)
-            ),
-        );
+        let mut board = View::new("Tap Code", self.t("已连接", "Connected"));
         let sessions = c.get("/sessions").ok();
-        let mut service = View::new(self.t("内核管理", "Core management"), "")
+        let listener = info["listenAddress"]
+            .as_str()
+            .and_then(|addr| addr.parse().ok());
+        let mut service = self
+            .core_card(Some(&version), true, listener)
             .action("home", self.t("刷新状态", "Refresh status"))
             .action(
                 "board.version",
@@ -376,7 +435,10 @@ impl App {
                 };
             }
         } else {
-            service.0.body = self.impact(sessions.as_ref());
+            service
+                .0
+                .body
+                .push_str(&format!("\n{}", self.impact(sessions.as_ref())));
         }
         if self.version_details {
             service.0.body.push_str(&format!(
@@ -403,9 +465,7 @@ impl App {
                 if self.updates.short() && !self.sources.editing {
                     service.merge_updates(self.update_card(version.as_deref(), true, true));
                 }
-                if self.advanced || self.sources.editing {
-                    service = self.package_controls(service, version.as_deref(), true);
-                }
+                service = self.package_controls(service, version.as_deref(), true);
                 if self.updates.switch.is_none() {
                     service = service.confirm("component.restart", self.t("重启", "Restart"));
                 }
@@ -417,44 +477,27 @@ impl App {
                 "\nExternal service managed by its host.",
             ));
         }
-        if self.advanced {
-            service = service.confirm(
-                "logout",
-                self.t(
-                    "清除本机连接与项目绑定",
-                    "Forget local connection and bindings",
-                ),
-            );
-        }
-        #[cfg(windows)]
-        let editing = core.is_some() && self.sources.editing;
-        #[cfg(not(windows))]
-        let editing = false;
-        if !editing {
-            service = service.action(
-                "board.advanced",
-                if self.advanced {
-                    self.t("收起高级设置", "Close advanced settings")
-                } else {
-                    self.t("高级设置", "Advanced")
-                },
-            );
-        }
+        service = service.confirm(
+            "logout",
+            self.t(
+                "清除本机连接与项目绑定",
+                "Forget local connection and bindings",
+            ),
+        );
         service.arrange(
             "component.check",
             &[
                 "home",
                 "board.version",
+                "source.edit",
+                "source.local",
                 "feed.back",
-                "board.advanced",
                 "component.stop",
+                "logout",
             ],
         );
-        if self.advanced || self.version_details {
-            service.2.menu.retain(|id| {
-                !(self.advanced && id == "board.advanced"
-                    || self.version_details && id == "board.version")
-            });
+        if self.version_details {
+            service.2.menu.retain(|id| id != "board.version");
         }
         service.0.body = service.0.body.trim().to_string();
         board.append(Left, service);
@@ -584,4 +627,72 @@ fn only_the_summary_hides_build_metadata() {
     );
     assert_eq!(display_version("v1.7.0", true), "v1.7.0");
     assert_eq!(display_version("custom", false), "custom");
+}
+
+#[test]
+fn listener_is_visible_in_a_row_or_legacy_text_and_keeps_http_warning() {
+    let addr = "192.168.0.8:3001".parse().unwrap();
+    let mut app = App {
+        rows: true,
+        ..App::default()
+    };
+    let offline = app.core_card(Some("dev-0.0.5"), false, Some(addr));
+    assert_eq!(offline.2.rows[0].value, "0.0.5 · 开发版");
+    assert_eq!(offline.2.rows[1].value, "已停止");
+    assert_eq!(offline.2.rows[2].value, addr.to_string());
+    assert!(offline.0.body.contains("HTTP 明文"));
+    let running = app.core_card(Some("dev-0.0.5"), true, Some(addr));
+    assert_eq!(running.2.rows[1].value, "运行中");
+    assert!(running.0.body.is_empty());
+    app.rows = false;
+    app.english = true;
+    let legacy = app.core_card(None, false, Some(addr));
+    assert!(legacy.0.body.contains("Listener · 192.168.0.8:3001"));
+    assert!(legacy.0.body.contains("unencrypted HTTP"));
+    let local = app.core_card(None, false, Some("127.0.0.1:3001".parse().unwrap()));
+    assert!(!local.0.body.contains("unencrypted HTTP"));
+}
+
+#[cfg(windows)]
+#[test]
+fn compact_maintenance_never_suggests_a_default_downgrade_on_a_development_core() -> Result<()> {
+    let mut app = App::default();
+    for running in [true, false] {
+        let card = app.package_controls(View::new("", ""), Some("dev-0.0.5"), running);
+        assert!(card.1.controls.is_empty());
+        assert!(card.0.actions.iter().any(|a| a.id == "source.local"));
+        assert!(
+            !card
+                .0
+                .actions
+                .iter()
+                .any(|a| matches!(a.id.as_str(), "component.install" | "component.update"))
+        );
+        assert_eq!(
+            card.0
+                .actions
+                .iter()
+                .any(|a| a.id == "component.uninstall" && a.confirm),
+            !running
+        );
+    }
+    let fresh = app.package_controls(View::new("", ""), None, false);
+    assert!(
+        fresh
+            .0
+            .actions
+            .iter()
+            .any(|a| a.id == "component.install" && a.confirm)
+    );
+    app.sources.edit("source.local", None)?;
+    let editor = app.source_editor();
+    assert!(
+        editor
+            .1
+            .controls
+            .iter()
+            .any(|c| matches!(c, Control::Path {id, ..} if id == "source.zip"))
+    );
+    assert!(!editor.0.actions.iter().any(|a| a.id == "source.save"));
+    Ok(())
 }

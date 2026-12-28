@@ -1,7 +1,7 @@
 {
   "id":"fardock.tap-code",
   "name":"Tap Code · 手机接入",
-  "version":"0.10.0",
+  "version":"0.11.0",
   "apiVersion":1,
   "type":"native",
   "permissions":[],
@@ -11,7 +11,7 @@
   "meta":{
     "author":"FarDock",
     "minHost":"1.5.8",
-    "changelog":"重排内核、项目、网络和设备四区。新版桌面支持更多菜单、地址复制和逐台撤权；旧版保留普通按钮。无需更换内核或重新配对。",
+    "changelog":"运行和停止时内核管理保持在左侧，启动按钮与监听地址分开。安装来源、回退和绑定移到更多菜单，项目区可直接选择并导入桌面项目。无需更换内核或重新配对。",
     "category":"development",
     "icon":"terminal",
     "locales":{"en-US":{

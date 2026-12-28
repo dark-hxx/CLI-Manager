@@ -114,9 +114,7 @@ impl MarketSource {
     }
 
     fn load_default() -> Result<Self> {
-        let key = trust::parse_key(
-            super::STORE_KEY.context("缺少官方市场公钥 / Missing official market key")?,
-        )?;
+        let key = super::official_key()?;
         let exe = std::env::current_exe()?;
         let dir = exe.parent().context("Missing application directory")?;
         #[cfg(target_os = "macos")]

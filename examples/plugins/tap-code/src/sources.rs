@@ -45,7 +45,7 @@ impl Sources {
         action: &str,
         text: Option<&str>,
     ) -> Result<(&'static str, &'static str)> {
-        if action == "source.edit" || (action == "source.zip" && !self.editing) {
+        if matches!(action, "source.edit" | "source.local") {
             self.draft = self.active.clone();
             self.mode = if self.draft.url.is_empty() {
                 Mode::GitHub
@@ -56,12 +56,15 @@ impl Sources {
             };
             self.matched = false;
             self.editing = true;
-            if action == "source.edit" {
-                return Ok((
-                    "修改后保存，不会自动安装。",
-                    "Save changes before installing.",
-                ));
+            if action == "source.local" {
+                self.mode = Mode::Local;
+                self.draft.url.clear();
+                self.draft.digest.clear();
             }
+            return Ok((
+                "保存后仍需确认安装。",
+                "Saving does not install the package.",
+            ));
         }
         ensure!(self.editing, "请重新展开来源 / Edit the source again");
         match action {
@@ -211,18 +214,13 @@ impl Sources {
 impl App {
     pub fn package_controls(&self, mut v: View, installed: Option<&str>, running: bool) -> View {
         let source = &self.sources.active;
-        if let Some(version) = installed {
-            v.0.body
-                .push_str(&format!("\n{} {version}", self.t("当前版本", "Current")));
-        }
         if self.sources.editing || self.updates.switch.is_some() {
             return v;
         }
         v = v
-            .path(
-                "source.zip",
-                self.t("本地安装包", "Local archive"),
-                Some("zip"),
+            .action(
+                "source.local",
+                self.t("从本地安装包安装", "Install from local ZIP"),
             )
             .action(
                 "source.edit",
@@ -238,8 +236,8 @@ impl App {
             .previous
             .as_ref()
             .is_some_and(|s| Some(s.from.as_str()) == installed && s.to == source.version);
-        let default_on_fork =
-            *source == Source::default() && installed.is_some_and(|v| v.contains("-fardock."));
+        let default_on_fork = *source == Source::default()
+            && installed.is_some_and(|v| v.contains("-fardock.") || v.starts_with("dev-"));
         if self.updates.target.is_none()
             && !pending
             && !previous
@@ -261,10 +259,7 @@ impl App {
             v = self.install_action(v, installed, running, source);
         }
         if !running && installed.is_some() {
-            v = v.confirm(
-                "component.uninstall",
-                self.t("卸载内核 · 保留数据", "Remove Core · keep data"),
-            );
+            v = v.confirm("component.uninstall", self.t("卸载内核", "Uninstall Core"));
         }
         v
     }

@@ -25,7 +25,10 @@ pub(crate) mod trust;
 
 pub(crate) use panel::{CheckPhase, Panel};
 
-const STORE_KEY: Option<&str> = option_env!("CLI_MANAGER_PLUGIN_PUBLIC_KEY");
+// Never take the official signer from the runtime environment or a plugin.
+fn official_key() -> anyhow::Result<trust::Key> {
+    trust::parse_key(env!("MARKET_OFFICIAL_KEY"))
+}
 
 pub(crate) use registry::Preview;
 use serde::{Deserialize, Serialize};

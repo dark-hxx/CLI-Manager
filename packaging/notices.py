@@ -1,6 +1,8 @@
 """Collect license and notice files from the locked target dependency graph."""
 
+import base64
 import json
+import mmap
 import struct
 import subprocess
 import sys
@@ -50,7 +52,13 @@ def notices(package, standard):
 
 
 def main(destination, executable, version, target="x86_64-pc-windows-msvc"):
+    public = Path(__file__).with_name("market.pub").read_bytes().strip()
+    if len(base64.b64decode(public, validate=True)) != 32:
+        raise ValueError("Invalid packaging/market.pub")
     with executable.open("rb") as stream:
+        with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as binary:
+            if binary.find(public) < 0:
+                raise ValueError("Executable lacks the official market key; rebuild before packaging")
         if target == "aarch64-apple-darwin":
             label = "macOS arm64"
             if executable.name != "cli-manager" or stream.read(8) != bytes.fromhex("cffaedfe0c000001"):
