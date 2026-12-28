@@ -568,10 +568,9 @@ impl Workspace {
             .px(px(4.))
             .gap(px(5.))
             .rounded(px(4.))
-            .tooltip(p.tip(format!(
-                "{} · {}\n{}",
-                shortcut.name, shortcut.plugin, shortcut.title
-            )))
+            .when(self.plugins.popup.is_none(), |el| {
+                el.tooltip(p.tip(shortcut.status_tooltip(self.lang(), enabled)))
+            })
             .child(p.home(shortcut.glyph, 13., colors.accent))
             .child(
                 text(&shortcut.title, 11.5, colors.value)
