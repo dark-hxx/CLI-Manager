@@ -1,4 +1,5 @@
 mod groups;
+mod input;
 use super::{Draft, Editor, Line, Tool, Workspace, provider::code::Slot};
 use crate::{connections::Mode, style::*};
 use gpui::{
@@ -546,69 +547,8 @@ impl Workspace {
             )
         };
         let focused = |index| e.index == index && e.pending.is_none() && e.picker.is_none();
-        let field = |index: usize, hint: &'static str| {
-            let focus = focused(index);
-            let value = &e.fields[index];
-            let h = 36.;
-            row()
-                .id(("field", index))
-                .h(px(h))
-                .flex_1()
-                .min_w_0()
-                .cursor_text()
-                .when(focus, |r| {
-                    r.child(
-                        self.line_field(value, hint, p, cx)
-                            .h(px(h))
-                            .bg(rgb(p.panel))
-                            .when(e.error.is_some(), |input| input.border_color(rgb(p.red)))
-                            .rounded_lg(),
-                    )
-                })
-                .when(!focus, |r| {
-                    r.child(
-                        row()
-                            .px(px(10.))
-                            .w_full()
-                            .h_full()
-                            .rounded_lg()
-                            .bg(rgb(p.panel))
-                            .border_1()
-                            .border_color(rgb(p.line))
-                            .child(
-                                text(
-                                    if value.query.is_empty() {
-                                        hint
-                                    } else {
-                                        &value.query
-                                    },
-                                    13.5,
-                                    if value.query.is_empty() {
-                                        p.muted
-                                    } else {
-                                        p.text
-                                    },
-                                )
-                                .truncate(),
-                            ),
-                    )
-                })
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |ui, _, window, cx| {
-                        if let Some(e) = &mut ui.editor
-                            && e.pending.is_none()
-                        {
-                            e.index = index;
-                            e.proxy.blur();
-                            e.picker = None;
-                            ui.preedit.clear();
-                            window.focus(&ui.focus, cx);
-                            cx.notify();
-                        }
-                    }),
-                )
-        };
+        let field =
+            |index: usize, hint: &'static str| self.editor_line_field(e, index, hint, p, cx);
         let browse = || {
             p.icon_button("editor-browse", FOLDER)
                 .size(px(34.))

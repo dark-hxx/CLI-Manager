@@ -174,6 +174,8 @@ impl Workspace {
             item.parent,
             item.color,
         );
+        let name_end = editor.fields[0].query.len();
+        editor.fields[0].place_caret(name_end);
         editor.proxy = crate::connections::ProxyDraft::project(&item.proxy);
         editor.tool = item.tool.filter(|t| Tool::CLIS.contains(t));
         editor.shell = item

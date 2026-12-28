@@ -12,6 +12,23 @@ pub struct Line {
 }
 
 impl Line {
+    pub(crate) fn caret(&self) -> usize {
+        self.caret
+    }
+
+    pub(crate) fn place_caret(&mut self, byte: usize) {
+        use unicode_segmentation::UnicodeSegmentation;
+        self.caret = self
+            .query
+            .grapheme_indices(true)
+            .map(|(at, _)| at)
+            .chain(std::iter::once(self.query.len()))
+            .take_while(|&at| at <= byte)
+            .last()
+            .unwrap_or(0);
+        self.all = false;
+    }
+
     pub(crate) fn masked(&self) -> Self {
         Self {
             query: "•".repeat(self.query.chars().count()),
@@ -242,6 +259,25 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mouse_caret_clears_select_all_and_preserves_grapheme_boundaries() {
+        let mut line = Line::from_text("中e\u{301}😀文".into());
+        line.place_caret(3);
+        assert!(!line.all);
+        line.insert("A", 80);
+        assert_eq!(line.query, "中Ae\u{301}😀文");
+        line.place_caret(6); // Inside the combining mark: stay before e + accent.
+        assert_eq!(line.caret(), 4);
+        line.place_caret(usize::MAX);
+        assert_eq!(line.caret(), line.query.len());
+        line.place_caret(0);
+        line.insert("前", 80);
+        assert_eq!(line.query, "前中Ae\u{301}😀文");
+        line.all = true;
+        line.insert("替换", 80);
+        assert_eq!(line.query, "替换");
+    }
 
     #[test]
     fn edit_by_unicode_scalar_and_limit_single_line_paste() {
