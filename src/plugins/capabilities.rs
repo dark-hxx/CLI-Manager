@@ -12,6 +12,8 @@ pub(super) const COMMANDS: &str = "commands.v2";
 pub(super) const TERMINAL: &str = "terminal.provider.v1";
 /// 用对话方式显示和操作已有的 Claude Code / Codex 终端。会话内容只由宿主读取，不交给插件。
 pub(crate) const CONVERSATION: &str = "terminal.conversation.v1";
+/// 主题包：`contributes.themes` 里的颜色由宿主读取，用于界面、代码高亮和终端。
+pub(super) const THEMES: &str = "ui.themes.v1";
 pub(super) const LIVE: &str = "ui.panel.live.v1";
 pub(super) const PATH_PICKER: &str = "ui.panel.path.v1";
 pub(super) const PANEL: &str = "ui.panel.v1";
@@ -31,6 +33,7 @@ pub(crate) fn supports(name: &str) -> bool {
         ACTIVITY
             | TERMINAL
             | CONVERSATION
+            | THEMES
             | LIVE
             | PATH_PICKER
             | PANEL
@@ -207,6 +210,11 @@ impl Manifest {
                         .iter()
                         .any(|c| matches!(c.action, super::contributions::Operation::View(_)))),
             "对话视图需声明必需能力 terminal.conversation.v1 / Missing terminal.conversation.v1"
+        );
+        ensure!(
+            !self.optional.iter().any(|k| k == THEMES)
+                && (required(THEMES) || self.contributes.themes.is_empty()),
+            "主题包需声明必需能力 ui.themes.v1 / Missing ui.themes.v1"
         );
         let terminal = self
             .contributes

@@ -41,6 +41,10 @@ impl Workspace {
             3 => [0xfff2e4, 0x331d12, 0xc77a1d],
             4 => [0xf8efe1, 0x2b251d, 0x4f8790],
             5 => [0xf6eadc, 0x30251c, 0x596f9c],
+            _ if self.prefs.appearance.general.frame => {
+                let p = self.frame_theme();
+                [p.bg, p.text, p.accent]
+            }
             _ => {
                 let t = self.prefs.appearance.terminal_palette(self.prefs.light);
                 [t.background, t.foreground, t.ansi[6]]
@@ -49,16 +53,45 @@ impl Workspace {
     }
 
     pub(crate) fn side_theme(&self) -> Theme {
-        self.surface_theme(self.skin_colors(self.prefs.appearance.sidebar.skin))
+        match self.prefs.appearance.sidebar.skin {
+            0 => self.frame_theme(),
+            skin => self.surface_theme(self.skin_colors(skin)),
+        }
+    }
+
+    /// 标签栏、信息栏、分屏边框和文件区。开启「工作台跟随主题」时用应用主题，否则与终端同色。
+    pub(crate) fn frame_theme(&self) -> Theme {
+        if self.prefs.appearance.general.frame {
+            self.prefs.appearance.theme(self.prefs.light)
+        } else {
+            self.terminal_theme()
+        }
+    }
+
+    /// 信息栏及其卡片的底色与文字。
+    pub(crate) fn frame_colors(&self) -> (u32, u32) {
+        if self.prefs.appearance.general.frame {
+            let p = self.frame_theme();
+            (p.bg, p.text)
+        } else {
+            let t = self.prefs.appearance.terminal_palette(self.prefs.light);
+            (t.background, t.foreground)
+        }
     }
 
     pub(crate) fn terminal_theme(&self) -> Theme {
-        self.surface_theme(self.skin_colors(0))
+        let t = self.prefs.appearance.terminal_palette(self.prefs.light);
+        self.surface_theme([t.background, t.foreground, t.ansi[6]])
     }
 
     pub(crate) fn document_theme(&self) -> Theme {
-        let palette = self.prefs.appearance.terminal_palette(self.prefs.light);
-        document_colors(self.terminal_theme(), palette.selection)
+        let a = &self.prefs.appearance;
+        let selection = if a.general.frame {
+            a.general.terminal(self.prefs.light).selection
+        } else {
+            a.terminal_palette(self.prefs.light).selection
+        };
+        document_colors(self.frame_theme(), selection)
     }
 
     fn surface_theme(&self, [bg, fg, accent]: [u32; 3]) -> Theme {

@@ -3,10 +3,12 @@ pub(super) use storage::Storage;
 
 use super::{
     Section,
-    palettes::{DARK, LIGHT, mix, ratio},
+    palettes::{mix, ratio},
+    terminal::TerminalPalette,
+    themes::{CLAUDE_DARK, CLAUDE_LIGHT, Catalog, Choice, LEGACY_DARK, LEGACY_LIGHT},
 };
-use crate::{model::Language, style::*, workspace::Workspace};
-use gpui::{Context, Div, FontWeight, Pixels, Window, WindowAppearance, div, prelude::*, px, rgb};
+use crate::{model::Language, plugins::ThemeSpec, style::*, workspace::Workspace};
+use gpui::{Context, Div, FontWeight, Window, WindowAppearance, div, prelude::*, px, rgb};
 use serde::{Deserialize, Serialize};
 
 // Retain a custom color across theme switches, but never render unreadable body text.
@@ -24,9 +26,33 @@ pub(crate) struct General {
     pub face: Option<String>,
     pub mono_face: Option<String>,
     pub color: Option<u32>,
+    /// 旧版的配色序号。选过主题后以下面的编号为准，仍同步写回以便退回旧版。
     pub(super) dark: usize,
     pub(super) light: usize,
+    /// 「主题包/主题」。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    light_theme: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dark_theme: Option<String>,
+    /// 所选的第三方主题的颜色。插件登记读完之前先用它，启动时不会闪一下默认主题。
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+    light_saved: Option<ThemeSpec>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+    dark_saved: Option<ThemeSpec>,
+    /// 标签栏、信息栏和右侧工具栏使用应用主题，而不是终端配色。
+    pub(super) frame: bool,
+    #[serde(skip)]
+    pub(super) catalog: Catalog,
 }
+
+/// 写坏或来自更高版本的缓存直接忽略，不影响其它设置。
+fn lenient<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<ThemeSpec>, D::Error> {
+    let raw = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value::<ThemeSpec>(raw)
+        .ok()
+        .filter(|spec| spec.validate().is_ok()))
+}
+
 impl Default for General {
     fn default() -> Self {
         Self {
@@ -41,6 +67,12 @@ impl Default for General {
             color: None,
             dark: 5,
             light: 0,
+            light_theme: None,
+            dark_theme: None,
+            light_saved: None,
+            dark_saved: None,
+            frame: false,
+            catalog: Default::default(),
         }
     }
 }
@@ -54,18 +86,53 @@ pub(super) fn font_name_ok(name: &str) -> bool {
 
 impl General {
     pub fn valid(&self) -> bool {
-        self.dark < DARK.len()
-            && self.light < LIGHT.len()
+        self.dark < LEGACY_DARK.len()
+            && self.light < LEGACY_LIGHT.len()
+            && [&self.light_theme, &self.dark_theme]
+                .into_iter()
+                .flatten()
+                .all(|key| key.len() <= 160 && !key.chars().any(char::is_control))
             && (11..=18).contains(&self.size)
             && self.face.as_deref().is_none_or(font_name_ok)
             && self.mono_face.as_deref().is_none_or(font_name_ok)
             && self.color.is_none_or(|c| c <= 0xffffff)
     }
-    fn base_theme(&self, light: bool) -> Theme {
-        if light {
-            LIGHT[self.light].theme(true)
+    pub(super) fn theme_key(&self, light: bool) -> &str {
+        let (chosen, legacy) = if light {
+            (&self.light_theme, LEGACY_LIGHT.get(self.light))
         } else {
-            DARK[self.dark].theme(false)
+            (&self.dark_theme, LEGACY_DARK.get(self.dark))
+        };
+        let fallback = if light { CLAUDE_LIGHT } else { CLAUDE_DARK };
+        chosen
+            .as_deref()
+            .unwrap_or(legacy.copied().unwrap_or(fallback))
+    }
+    /// 登记读完之前先用上次保存的第三方主题；读完仍找不到，说明已停用或卸载。
+    fn saved(&self, light: bool) -> Option<&ThemeSpec> {
+        let spec = if light {
+            &self.light_saved
+        } else {
+            &self.dark_saved
+        };
+        spec.as_ref().filter(|_| !self.catalog.loaded())
+    }
+    /// 正在使用的主题；所选的不可用时是 Claude。
+    pub(super) fn choice(&self, light: bool) -> &Choice {
+        self.catalog
+            .find(self.theme_key(light), light)
+            .unwrap_or_else(|| Catalog::fallback(light))
+    }
+    fn base_theme(&self, light: bool) -> Theme {
+        match self.saved(light) {
+            Some(spec) => spec.theme(),
+            None => self.choice(light).theme,
+        }
+    }
+    pub(super) fn terminal(&self, light: bool) -> TerminalPalette {
+        match self.saved(light) {
+            Some(spec) => spec.terminal(),
+            None => self.choice(light).terminal,
         }
     }
     pub fn theme(&self, light: bool) -> Theme {
@@ -76,20 +143,47 @@ impl General {
         }
         p
     }
-    fn choose(&mut self, light: bool, i: usize) {
-        if light {
-            self.light = i;
+    pub(super) fn choose(&mut self, light: bool, key: &str) {
+        let legacy = if light { LEGACY_LIGHT } else { LEGACY_DARK };
+        let index = legacy.iter().position(|k| *k == key);
+        // 内置主题编在程序里，不用另存。
+        let saved = self
+            .catalog
+            .find(key, light)
+            .filter(|_| Catalog::default().find(key, light).is_none())
+            .map(|c| c.spec.clone());
+        let (slot, number, cache) = if light {
+            (
+                &mut self.light_theme,
+                &mut self.light,
+                &mut self.light_saved,
+            )
         } else {
-            self.dark = i;
+            (&mut self.dark_theme, &mut self.dark, &mut self.dark_saved)
+        };
+        *slot = Some(key.to_owned());
+        *cache = saved;
+        if let Some(index) = index {
+            *number = index;
         }
     }
+    /// 从旧版导入的配色序号。
     pub(crate) fn set_palettes(&mut self, light: Option<usize>, dark: Option<usize>) {
-        if let Some(index) = light.filter(|&i| i < LIGHT.len()) {
-            self.light = index;
+        if let Some(key) = light.and_then(|i| LEGACY_LIGHT.get(i)) {
+            self.choose(true, key);
         }
-        if let Some(index) = dark.filter(|&i| i < DARK.len()) {
-            self.dark = index;
+        if let Some(key) = dark.and_then(|i| LEGACY_DARK.get(i)) {
+            self.choose(false, key);
         }
+    }
+    /// 从没选过主题，两种配色都还是上一版的出厂值。
+    pub(super) fn untouched(&self) -> bool {
+        self.light_theme.is_none() && self.dark_theme.is_none() && (self.light, self.dark) == (9, 0)
+    }
+    pub(super) fn use_claude(&mut self) {
+        self.choose(true, CLAUDE_LIGHT);
+        self.choose(false, CLAUDE_DARK);
+        self.frame = true;
     }
     pub(crate) fn set_face(&mut self, face: Option<String>) {
         if let Some(name) = face.filter(|value| font_name_ok(value)) {
@@ -109,14 +203,14 @@ fn is_light(window: &Window) -> bool {
     )
 }
 
-fn group(title: &str, p: Theme, content: Div) -> Div {
+pub(super) fn group(title: &str, p: Theme, content: Div) -> Div {
     col()
         .flex_none()
         .gap(px(8.))
         .child(text(title, 12., p.muted).font_weight(FontWeight::SEMIBOLD))
         .child(p.settings_card().px(px(16.)).py(px(4.)).child(content))
 }
-fn setting(title: &str, description: &str, p: Theme) -> Div {
+pub(super) fn setting(title: &str, description: &str, p: Theme) -> Div {
     row()
         .min_w_0()
         .py(px(12.))
@@ -137,7 +231,7 @@ fn setting(title: &str, description: &str, p: Theme) -> Div {
                 }),
         )
 }
-fn separator(p: Theme) -> Div {
+pub(super) fn separator(p: Theme) -> Div {
     div()
         .h(px(1.))
         .w_full()
@@ -182,7 +276,7 @@ impl Workspace {
             self.prefs.light = self.preferences.controls.system_light;
         }
     }
-    fn theme_choice(&self, p: Theme, cx: &Context<Self>) -> Div {
+    pub(super) fn theme_choice(&self, p: Theme, cx: &Context<Self>) -> Div {
         let follow = self.prefs.appearance.general.follow;
         p.segmented().children(
             [
@@ -214,74 +308,6 @@ impl Workspace {
             }),
         )
     }
-    fn palette_grid(&self, light: bool, width: f32, p: Theme, cx: &Context<Self>) -> Div {
-        let sets = if light { &LIGHT } else { &DARK };
-        let general = &self.prefs.appearance.general;
-        let title = if light {
-            self.t("亮色配色", "Light palettes")
-        } else {
-            self.t("暗色配色", "Dark palettes")
-        };
-        let inner = width - 2. * self.preferences.gutter - 34.;
-        let cols = usize::from(super::palette_columns(inner, 220.));
-        col()
-            .flex_none()
-            .gap(px(10.))
-            .py(px(12.))
-            .child(text(title, 12., p.muted))
-            .children(sets.chunks(cols).enumerate().map(|(r, chunk)| {
-                row()
-                    .items_stretch()
-                    .gap(px(10.))
-                    .children(chunk.iter().enumerate().map(|(c, set)| {
-                        let i = r * cols + c;
-                        let chosen = i == if light { general.light } else { general.dark }
-                            && self.prefs.appearance.accent == 0;
-                        col()
-                            .id((
-                                if light {
-                                    "day-palette"
-                                } else {
-                                    "night-palette"
-                                },
-                                i,
-                            ))
-                            .min_w_0()
-                            .flex_1()
-                            .p(px(10.))
-                            .cursor_pointer()
-                            .bg(rgb(if chosen { p.hover } else { p.panel }))
-                            .border_1()
-                            .border_color(rgb(if chosen {
-                                mix(p.line, p.primary, 60)
-                            } else {
-                                p.settings_border()
-                            }))
-                            .rounded(px(9.))
-                            .when(chosen, |card| card.shadow_sm())
-                            .hover(move |el| {
-                                el.bg(rgb(p.hover)).border_color(rgb(if chosen {
-                                    p.primary
-                                } else {
-                                    p.line
-                                }))
-                            })
-                            .active(move |style| style.bg(rgb(p.pressed)))
-                            .child(set.preview(self.lang(), light, chosen, p))
-                            .on_click(cx.listener(move |ui, _, _, cx| {
-                                if !ui.provider_writable(cx) {
-                                    return;
-                                }
-                                ui.prefs.appearance.general.choose(light, i);
-                                ui.prefs.appearance.accent = 0;
-                                ui.save();
-                                cx.notify();
-                            }))
-                    }))
-                    .children((chunk.len()..cols).map(|_| div().flex_1().px(px(10.))))
-            }))
-    }
-
     pub(crate) fn switch_view(
         &self,
         id: impl Into<gpui::ElementId>,
@@ -329,7 +355,7 @@ impl Workspace {
             }))
     }
 
-    pub(super) fn general_settings(&self, p: Theme, width: Pixels, cx: &Context<Self>) -> Div {
+    pub(super) fn general_settings(&self, p: Theme, cx: &Context<Self>) -> Div {
         let a = &self.prefs.appearance;
         let g = &a.general;
         let base = g.base_theme(self.prefs.light);
@@ -405,6 +431,12 @@ impl Workspace {
             "影响除内置终端外的应用界面；终端字号仍在「终端」中单独配置。",
             "Applies to app text. Terminal output has its own size.",
         );
+        let palette = g.choice(self.prefs.light);
+        let palette_hint = format!(
+            "{} · {}",
+            palette.name(self.lang()),
+            palette.note(self.lang())
+        );
         let appearance = col()
             .child(
                 setting(self.t("界面语言", "Language"), language_hint, p)
@@ -427,14 +459,17 @@ impl Workspace {
                     ),
                 ),
             )
-            .when(g.follow || self.prefs.light, |el| {
-                el.child(separator(p))
-                    .child(self.palette_grid(true, width.into(), p, cx))
-            })
-            .when(g.follow || !self.prefs.light, |el| {
-                el.child(separator(p))
-                    .child(self.palette_grid(false, width.into(), p, cx))
-            })
+            .child(separator(p))
+            .child(
+                setting(self.t("主题配色", "Theme"), &palette_hint, p).child(
+                    p.button("open-theme-store", "")
+                        .child(p.symbol(symbols::PALETTE, 15.))
+                        .child(self.t("打开主题商店", "Open theme store"))
+                        .on_click(cx.listener(|ui, _, _, cx| {
+                            ui.leave_settings_for(Some(Section::Themes), cx);
+                        })),
+                ),
+            )
             .child(separator(p))
             .child(
                 setting(self.t("应用字体", "App font"), &fonts, p)
@@ -573,7 +608,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::General;
+    use super::*;
     use crate::model::Settings;
     #[test]
     fn code_daylight_is_only_the_default_for_unset_light_palettes() -> anyhow::Result<()> {
@@ -615,8 +650,8 @@ mod tests {
         let g = &mut prefs.appearance.general;
         assert!(g.auto_language);
         g.follow = true;
-        g.choose(false, 7);
-        g.choose(true, 3);
+        g.choose(false, LEGACY_DARK[7]);
+        g.choose(true, LEGACY_LIGHT[3]);
         g.size = 17;
         g.classic = true;
         g.face = Some("Example Face".into());
@@ -655,5 +690,50 @@ mod tests {
             let raw = format!(r#"{{"version":7,"appearance":{{"general":{bad}}}}}"#);
             assert!(Settings::from_bytes(raw.as_bytes()).is_err());
         }
+    }
+
+    #[test]
+    fn only_untouched_factory_colors_move_to_claude() -> anyhow::Result<()> {
+        let read = |general: &str| {
+            Settings::from_bytes(
+                format!(r#"{{"version":9,"appearance":{{"general":{general}}}}}"#).as_bytes(),
+            )
+        };
+        let moved = read(r#"{"light":9,"dark":0}"#)?;
+        assert_eq!(moved.appearance.theme(true).primary, 0xb25435);
+        assert_eq!(moved.appearance.theme(false).bg, 0x141413);
+        assert!(moved.appearance.general.frame);
+        // 改过任意一边的都保持原样。
+        for (raw, light, dark) in [
+            (r#"{"light":9,"dark":7}"#, 0xfcfcfd, 0x24292f),
+            (r#"{"light":3,"dark":0}"#, 0xf9f9fb, 0x1f1f1f),
+        ] {
+            let kept = read(raw)?.appearance;
+            assert_eq!((kept.theme(true).bg, kept.theme(false).bg), (light, dark));
+            assert!(!kept.general.frame);
+        }
+        // 明确选回上一版的默认配色，重启后不会再被换掉。
+        let mut back = moved.appearance.clone();
+        back.general.set_palettes(Some(9), Some(0));
+        let raw = serde_json::to_string(&back.general)?;
+        assert!(raw.contains(r#""light":9"#) && raw.contains(r#""dark":0"#));
+        assert_eq!(read(&raw)?.appearance.theme(true).bg, 0xfcfcfd);
+        Ok(())
+    }
+
+    #[test]
+    fn a_missing_theme_falls_back_without_losing_the_choice() -> anyhow::Result<()> {
+        let raw = r##"{"light_theme":"demo.paper/paper","light_saved":{"id":"paper","title":"Paper",
+            "appearance":"light","colors":{"background":"#fbf7ef","text":"#2b2621","primary":"#8a4b2f"}}}"##;
+        let g: General = serde_json::from_str(raw)?;
+        assert_eq!(g.theme(true).bg, 0xfbf7ef);
+        assert_eq!(g.theme_key(true), "demo.paper/paper");
+        assert_eq!(g.choice(true).key, CLAUDE_LIGHT);
+        let again: General = serde_json::from_str(&serde_json::to_string(&g)?)?;
+        assert_eq!(again.theme(true).bg, 0xfbf7ef);
+        // 坏掉的缓存只是不用，不会让整份设置读不出来。
+        let g: General = serde_json::from_str(r#"{"light_theme":"x/y","light_saved":{"id":3}}"#)?;
+        assert_eq!(g.theme(true).primary, 0xb25435);
+        Ok(())
     }
 }

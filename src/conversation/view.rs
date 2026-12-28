@@ -781,7 +781,11 @@ impl Workspace {
                 div()
                     .relative()
                     .child(
-                        p.icon_button(("chat-add", id), ADD)
+                        p.button(("chat-add", id), "")
+                            .size(px(28.))
+                            .p_0()
+                            .bg(rgb(p.panel))
+                            .child(icon(ADD, 15., p.sub))
                             .rounded_full()
                             .border_1()
                             .border_color(rgb(p.line))

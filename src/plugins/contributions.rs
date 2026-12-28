@@ -12,6 +12,9 @@ pub(crate) struct Contributions {
     pub menus: Vec<Menu>,
     pub settings: Vec<Setting>,
     pub status_bar: Option<StatusBar>,
+    // 没有主题的插件不写这个字段，旧宿主才读得懂它们的登记。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub themes: Vec<ThemeSpec>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,6 +84,9 @@ pub(crate) use mounts::CARD;
 
 mod settings;
 pub(crate) use settings::Setting;
+
+mod themes;
+pub(crate) use themes::ThemeSpec;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -159,9 +165,22 @@ impl Command {
 impl Contributions {
     pub(super) fn validate(&self, kind: Kind) -> Result<()> {
         ensure!(
-            kind != Kind::Resource || self == &Self::default(),
+            kind != Kind::Resource
+                || (self.commands.is_empty()
+                    && self.menus.is_empty()
+                    && self.settings.is_empty()
+                    && self.status_bar.is_none()),
             "资源包不能注册命令 / Resource packages cannot register actions"
         );
+        ensure!(
+            self.themes.len() <= themes::MAX_THEMES,
+            "主题数量超限 / Too many themes"
+        );
+        let mut names = HashSet::new();
+        for theme in &self.themes {
+            theme.validate()?;
+            ensure!(names.insert(&theme.id), "主题编号重复 / Duplicate theme id");
+        }
         ensure!(
             self.commands.len() <= 24 && self.settings.len() <= 24 && self.menus.len() <= 8,
             "扩展项超限 / Too many contributions"

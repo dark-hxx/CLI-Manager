@@ -12,11 +12,18 @@ pub(super) struct Bundle {
     pub package: &'static [u8],
 }
 
-pub(super) const BUNDLES: &[Bundle] = &[Bundle {
-    id: "cli-manager.conversation",
-    version: "1.0.0",
-    package: include_bytes!("../../assets/plugins/cli-manager.conversation.fdplug"),
-}];
+pub(super) const BUNDLES: &[Bundle] = &[
+    Bundle {
+        id: "cli-manager.conversation",
+        version: "1.0.0",
+        package: include_bytes!("../../assets/plugins/cli-manager.conversation.fdplug"),
+    },
+    Bundle {
+        id: "cli-manager.themes",
+        version: "1.0.0",
+        package: include_bytes!("../../assets/plugins/cli-manager.themes.fdplug"),
+    },
+];
 
 /// 每个附带插件最后处理过的版本。有记录却没安装，就是用户卸载的，不再装回来。
 const LEDGER: &str = "bundled.json";
@@ -142,28 +149,43 @@ mod tests {
 
     /// 改了插件源码却忘了重新打包时，在这里失败。
     #[test]
-    fn the_embedded_package_matches_its_source() -> Result<()> {
+    fn the_embedded_packages_match_their_sources() -> Result<()> {
+        let sources = [
+            (
+                include_str!("../../plugin-store/plugins/cli-manager.conversation/plugin.json"),
+                include_str!(
+                    "../../plugin-store/plugins/cli-manager.conversation/locales/zh-CN.json"
+                ),
+            ),
+            (
+                include_str!("../../plugin-store/plugins/cli-manager.themes/plugin.json"),
+                include_str!("../../plugin-store/plugins/cli-manager.themes/locales/zh-CN.json"),
+            ),
+        ];
+        assert_eq!(sources.len(), BUNDLES.len());
         let data = tempfile::tempdir()?;
-        let host = open(data.path())?;
-        let packed = host.items().remove(0).manifest;
-        let mut source: serde_json::Value = serde_json::from_str(include_str!(
-            "../../plugin-store/plugins/cli-manager.conversation/plugin.json"
-        ))?;
-        source["target"] = "universal".into();
-        source["files"] = serde_json::to_value(&packed.files)?;
-        let source: Manifest = serde_json::from_value(source)?;
-        assert_eq!(source.id, BUNDLES[0].id);
-        assert_eq!(source.version, BUNDLES[0].version);
-        assert_eq!(source.version, packed.version);
-        assert_eq!(source.description, packed.description);
-        assert_eq!(source.requires, packed.requires);
-        assert_eq!(source.contributes, packed.contributes);
-        let locales = serde_json::to_string(&packed.meta.locales)?;
-        let zh: BTreeMap<String, String> = serde_json::from_str(include_str!(
-            "../../plugin-store/plugins/cli-manager.conversation/locales/zh-CN.json"
-        ))?;
-        for text in zh.values() {
-            assert!(locales.contains(text.as_str()), "{text}");
+        let items = open(data.path())?.items();
+        for (bundle, (source, zh)) in BUNDLES.iter().zip(sources) {
+            let packed = &items
+                .iter()
+                .find(|item| item.manifest.id == bundle.id)
+                .unwrap()
+                .manifest;
+            let mut source: serde_json::Value = serde_json::from_str(source)?;
+            source["target"] = "universal".into();
+            source["files"] = serde_json::to_value(&packed.files)?;
+            let source: Manifest = serde_json::from_value(source)?;
+            assert_eq!(source.id, bundle.id);
+            assert_eq!(source.version, bundle.version);
+            assert_eq!(source.version, packed.version);
+            assert_eq!(source.description, packed.description);
+            assert_eq!(source.requires, packed.requires);
+            assert_eq!(source.contributes, packed.contributes);
+            let locales = serde_json::to_string(&packed.meta.locales)?;
+            let zh: BTreeMap<String, String> = serde_json::from_str(zh)?;
+            for text in zh.values() {
+                assert!(locales.contains(text.as_str()), "{text}");
+            }
         }
         Ok(())
     }

@@ -1,0 +1,500 @@
+{
+  "id": "cli-manager.themes",
+  "name": "Built-in themes",
+  "version": "1.0.0",
+  "type": "resource",
+  "apiVersion": 1,
+  "entry": "themes.json",
+  "description": "Claude and the 24 classic CLI-Manager themes, each with a matching terminal palette. Colors only, no code.",
+  "permissions": [],
+  "requires": ["ui.themes.v1"],
+  "meta": {
+    "icon": "palette",
+    "category": "appearance",
+    "author": "rikkely",
+    "keywords": ["主题", "配色", "theme", "claude", "terminal"],
+    "repository": "https://github.com/dark-hxx/CLI-Manager",
+    "issues": "https://github.com/dark-hxx/CLI-Manager/issues",
+    "changelog": "首版：新增 Claude 浅色与深色，并移植原有 24 套配色。"
+  },
+  "contributes": {
+    "themes": [
+      {
+        "id": "claude-light", "title": "Claude", "appearance": "light",
+        "description": "Warm paper, near-black text and terracotta accents",
+        "colors": {
+          "background": "#faf9f5", "sidebar": "#f5f4ee", "navigation": "#f5f4ee", "panel": "#ffffff",
+          "raised": "#f0eee6", "border": "#e8e6dc", "hover": "#eae7dc", "pressed": "#dfdbcd",
+          "text": "#141413", "secondary": "#3d3d3a", "muted": "#6b6a65", "accent": "#b25435",
+          "active": "#f3e0d6", "primary": "#b25435", "primaryHover": "#9c4729", "onPrimary": "#ffffff",
+          "error": "#dc2626", "success": "#607a4e", "info": "#406f9e"
+        },
+        "syntax": {
+          "keyword": "#b25435", "type": "#48786f", "function": "#976600", "number": "#976600",
+          "string": "#637648", "comment": "#6b6a65", "property": "#776a89", "operator": "#6b6a65"
+        },
+        "terminal": {
+          "background": "#faf9f5", "foreground": "#141413", "cursor": "#d97757", "selection": "#f0d3d0",
+          "ansi": [
+            "#141413", "#dc2626", "#788c5d", "#c08c3a", "#6a9bcc", "#9588a8", "#6a9b91", "#e8e6dc",
+            "#6b6a65", "#ef4444", "#8ca075", "#d0a052", "#88b3dc", "#a99cba", "#7fb0a6", "#faf9f5"
+          ]
+        }
+      },
+      {
+        "id": "claude-dark", "title": "Claude", "appearance": "dark",
+        "description": "Near-black surfaces, warm charcoal and terracotta accents",
+        "colors": {
+          "background": "#141413", "sidebar": "#1d1d1b", "navigation": "#1d1d1b", "panel": "#262624",
+          "raised": "#30302e", "border": "#373733", "hover": "#393935", "pressed": "#45443f",
+          "text": "#faf9f5", "secondary": "#d9d7ce", "muted": "#a6a49b", "accent": "#d97757",
+          "active": "#4b362d", "primary": "#b25435", "primaryHover": "#c2613f", "onPrimary": "#ffffff",
+          "error": "#ef4444", "success": "#87a077", "info": "#6a9bcc"
+        },
+        "syntax": {
+          "keyword": "#d97757", "type": "#6a9b91", "function": "#c08c3a", "number": "#c08c3a",
+          "string": "#788c5d", "comment": "#8c8a82", "property": "#9588a8", "operator": "#b0aea5"
+        },
+        "terminal": {
+          "background": "#141413", "foreground": "#faf9f5", "cursor": "#d97757", "selection": "#5d3837",
+          "ansi": [
+            "#262624", "#ef4444", "#788c5d", "#c08c3a", "#6a9bcc", "#9588a8", "#6a9b91", "#b0aea5",
+            "#6b6a65", "#f87171", "#8ca075", "#d0a052", "#88b3dc", "#a99cba", "#7fb0a6", "#faf9f5"
+          ]
+        }
+      },
+      {
+        "id": "code-daylight", "title": "Code Daylight", "appearance": "light",
+        "description": "Soft white with editor blue",
+        "colors": {
+          "background": "#f5f7fa", "sidebar": "#f0f3f7", "navigation": "#e9edf2", "panel": "#ffffff",
+          "raised": "#e9edf2", "border": "#ccd3dc", "hover": "#ebf3fc", "pressed": "#ddeafa",
+          "text": "#24292f", "secondary": "#414c59", "muted": "#535e6b", "accent": "#0969da",
+          "active": "#d8e7f9", "primary": "#0969da", "primaryHover": "#0755b1", "onPrimary": "#ffffff",
+          "error": "#b42332", "success": "#246b36", "info": "#3767c4"
+        },
+        "terminal": {
+          "background": "#f5f7fa", "foreground": "#24292f", "cursor": "#0969da", "selection": "#c6def8",
+          "ansi": [
+            "#24292f", "#b42332", "#246b36", "#7b5400", "#0969da", "#8250a4", "#176978", "#535e6b",
+            "#535e6b", "#b42332", "#246b36", "#7b5400", "#0969da", "#8250a4", "#176978", "#24292f"
+          ]
+        }
+      },
+      {
+        "id": "nord-snow", "title": "Nord Snow", "appearance": "light",
+        "description": "Snow and blue slate",
+        "colors": {
+          "background": "#eceff4", "sidebar": "#eceff4", "navigation": "#e2e7ee", "panel": "#f8fafc",
+          "raised": "#e2e7ee", "border": "#c6ceda", "hover": "#e8eef2", "pressed": "#dde5ea",
+          "text": "#2e3440", "secondary": "#434c5e", "muted": "#536176", "accent": "#356779",
+          "active": "#d9e2e7", "primary": "#356779", "primaryHover": "#285363", "onPrimary": "#ffffff",
+          "error": "#a13948", "success": "#3b6539", "info": "#3767c4"
+        },
+        "terminal": {
+          "background": "#eceff4", "foreground": "#2e3440", "cursor": "#356779", "selection": "#c4d8e5",
+          "ansi": [
+            "#2e3440", "#a13948", "#3b6539", "#795b17", "#3d6090", "#7c4d79", "#356779", "#536176",
+            "#536176", "#a13948", "#3b6539", "#795b17", "#3d6090", "#7c4d79", "#356779", "#2e3440"
+          ]
+        }
+      },
+      {
+        "id": "rose-dawn", "title": "Rosé Dawn", "appearance": "light",
+        "description": "Warm dawn with dusty rose",
+        "colors": {
+          "background": "#faf4ed", "sidebar": "#f6eee6", "navigation": "#f0e7df", "panel": "#fffaf3",
+          "raised": "#f0e7df", "border": "#d9cbc7", "hover": "#f7ece8", "pressed": "#f0e2e0",
+          "text": "#464261", "secondary": "#605b76", "muted": "#6b627d", "accent": "#96506b",
+          "active": "#eedfdd", "primary": "#96506b", "primaryHover": "#7e4058", "onPrimary": "#ffffff",
+          "error": "#a33c58", "success": "#466b50", "info": "#3767c4"
+        },
+        "terminal": {
+          "background": "#faf4ed", "foreground": "#464261", "cursor": "#96506b", "selection": "#e4d2dc",
+          "ansi": [
+            "#464261", "#a33c58", "#466b50", "#805c20", "#386782", "#76558f", "#286978", "#6b627d",
+            "#6b627d", "#a33c58", "#466b50", "#805c20", "#386782", "#76558f", "#286978", "#464261"
+          ]
+        }
+      },
+      {
+        "id": "warm-paper", "title": "Warm Paper", "appearance": "light",
+        "description": "Parchment and ochre",
+        "colors": {
+          "background": "#f9f9fb", "sidebar": "#f3f5f6", "navigation": "#e2e4e8", "panel": "#ffffff",
+          "raised": "#d9dbdf", "border": "#aeb2b6", "hover": "#d6c9c3", "pressed": "#d4beb1",
+          "text": "#2e3336", "secondary": "#4b5156", "muted": "#5b6063", "accent": "#975a30",
+          "active": "#d1ae98", "primary": "#c46a2d", "primaryHover": "#d17a40", "onPrimary": "#101113",
+          "error": "#c0323c", "success": "#2f8f62", "info": "#3767c4"
+        },
+        "terminal": {
+          "background": "#fffdf8", "foreground": "#3a3126", "cursor": "#5b4f41", "selection": "#e7dcc8",
+          "ansi": [
+            "#2d261d", "#c84a4a", "#2f8f62", "#b8842a", "#8b6b45", "#a35b3a", "#6f7b57", "#6f6252",
+            "#8a7b6a", "#d66161", "#3ea574", "#c9973e", "#9b7a53", "#b86a46", "#7f8e66", "#2d261d"
+          ]
+        }
+      },
+      {
+        "id": "cream-green", "title": "Cream Green", "appearance": "light",
+        "description": "Cream and leaf green",
+        "colors": {
+          "background": "#f7faf7", "sidebar": "#f0f5f0", "navigation": "#dee4de", "panel": "#ffffff",
+          "raised": "#d6ddd7", "border": "#b1bab4", "hover": "#becdc1", "pressed": "#afc3b4",
+          "text": "#25302a", "secondary": "#425148", "muted": "#5f6c66", "accent": "#3f7a4f",
+          "active": "#9ab5a1", "primary": "#3f7a4f", "primaryHover": "#4f8d60", "onPrimary": "#ffffff",
+          "error": "#be454f", "success": "#2d8a5f", "info": "#3767c4"
+        },
+        "terminal": {
+          "background": "#fdfdf9", "foreground": "#223224", "cursor": "#3f5141", "selection": "#dce5d8",
+          "ansi": [
+            "#1f2a20", "#b84b4b", "#2d8a5f", "#a77d2f", "#3f7a4f", "#5a6a3f", "#3e6f63", "#54645a",
+            "#6e7f70", "#c76060", "#43a174", "#b88d41", "#4f8d60", "#6e7f4d", "#4f8276", "#1f2a20"
+          ]
+        }
+      },
+      {
+        "id": "ink-red", "title": "Ink Red", "appearance": "light",
+        "description": "Black ink and cinnabar",
+        "colors": {
+          "background": "#f7f6f4", "sidebar": "#f1f0ed", "navigation": "#e3e1dc", "panel": "#ffffff",
+          "raised": "#dcd9d3", "border": "#b9b4aa", "hover": "#d8c0b9", "pressed": "#d6b0a8",
+          "text": "#1f1f1c", "secondary": "#494943", "muted": "#7b7b72", "accent": "#c43d2f",
+          "active": "#d29b91", "primary": "#c43d2f", "primaryHover": "#d14f41", "onPrimary": "#ffffff",
+          "error": "#b63a3a", "success": "#2b8a5a", "info": "#3767c4"
+        },
+        "terminal": {
+          "background": "#ffffff", "foreground": "#2a2722", "cursor": "#494943", "selection": "#ebe7df",
+          "ansi": [
+            "#1f1f1c", "#b63a3a", "#2b8a5a", "#b07a22", "#7a5140", "#8a4a40", "#5f6d55", "#59564e",
+            "#7b7b72", "#c74a4a", "#3ea070", "#c08d35", "#8c604d", "#9b5a4e", "#738266", "#1f1f1c"
+          ]
+        }
+      },
+      {
+        "id": "emerald-mist", "title": "Emerald Mist", "appearance": "light",
+        "description": "Mist with fresh emerald",
+        "colors": {
+          "background": "#fbfdfc", "sidebar": "#f2f6f4", "navigation": "#e4ebe8", "panel": "#ffffff",
+          "raised": "#e1e8e5", "border": "#d3dcd8", "hover": "#bddcd3", "pressed": "#a7d5c8",
+          "text": "#18211d", "secondary": "#3c4742", "muted": "#687570", "accent": "#09785a",
+          "active": "#88cab8", "primary": "#039d74", "primaryHover": "#0bb085", "onPrimary": "#101113",
+          "error": "#c0323c", "success": "#2f8f62", "info": "#3767c4"
+        },
+        "terminal": {
+          "background": "#fdfdf9", "foreground": "#223224", "cursor": "#3f5141", "selection": "#dce5d8",
+          "ansi": [
+            "#1f2a20", "#b84b4b", "#2d8a5f", "#a77d2f", "#3f7a4f", "#5a6a3f", "#3e6f63", "#54645a",
+            "#6e7f70", "#c76060", "#43a174", "#b88d41", "#4f8d60", "#6e7f4d", "#4f8276", "#1f2a20"
+          ]
+        }
+      },
+      {
+        "id": "saas-dashboard", "title": "SaaS Dashboard", "appearance": "light",
+        "description": "Ice white and bright blue",
+        "colors": {
+          "background": "#f8fafc", "sidebar": "#f1f5fa", "navigation": "#edf3fa", "panel": "#ffffff",
+          "raised": "#e2eaf4", "border": "#d6e0ea", "hover": "#cddcf8", "pressed": "#c4d4f3",
+          "text": "#1e293b", "secondary": "#334155", "muted": "#64748b", "accent": "#2563eb",
+          "active": "#9ab7f1", "primary": "#2563eb", "primaryHover": "#3b82f6", "onPrimary": "#ffffff",
+          "error": "#dc2626", "success": "#0f766e", "info": "#3767c4"
+        },
+        "terminal": {
+          "background": "#f8fbff", "foreground": "#1e293b", "cursor": "#1e293b", "selection": "#dbeafe",
+          "ansi": [
+            "#1e293b", "#dc2626", "#0f766e", "#d97706", "#2563eb", "#7c3aed", "#0891b2", "#64748b",
+            "#94a3b8", "#ef4444", "#14b8a6", "#f59e0b", "#3b82f6", "#8b5cf6", "#06b6d4", "#0f172a"
+          ]
+        }
+      },
+      {
+        "id": "apple-pure", "title": "Apple Pure", "appearance": "light",
+        "description": "Pure white and blue",
+        "colors": {
+          "background": "#ffffff", "sidebar": "#f3f3f6", "navigation": "#f5f5f7", "panel": "#ffffff",
+          "raised": "#ebebf0", "border": "#d2d2d7", "hover": "#d8e6f8", "pressed": "#cadbf2",
+          "text": "#1d1d1f", "secondary": "#424245", "muted": "#6e6e73", "accent": "#095ebc",
+          "active": "#a5c9f5", "primary": "#007aff", "primaryHover": "#0a84ff", "onPrimary": "#ffffff",
+          "error": "#ff3b30", "success": "#34c759", "info": "#3767c4"
+        },
+        "terminal": {
+          "background": "#ffffff", "foreground": "#24292e", "cursor": "#044289", "selection": "#c8c8fa",
+          "ansi": [
+            "#24292e", "#d73a49", "#22863a", "#e36209", "#005cc5", "#6f42c1", "#032f62", "#6a737d",
+            "#959da5", "#cb2431", "#28a745", "#b08800", "#2188ff", "#8a63d2", "#3192aa", "#d1d5da"
+          ]
+        }
+      },
+      {
+        "id": "apple-mist", "title": "Apple Mist", "appearance": "light",
+        "description": "Pearl gray with cool blue",
+        "colors": {
+          "background": "#fcfcfd", "sidebar": "#f1f4f8", "navigation": "#f2f4f7", "panel": "#ffffff",
+          "raised": "#e8ebef", "border": "#dbdfe5", "hover": "#d6e4f5", "pressed": "#c8daee",
+          "text": "#1c1f23", "secondary": "#40454c", "muted": "#6b7179", "accent": "#0d59ac",
+          "active": "#a4c7ed", "primary": "#0672e7", "primaryHover": "#0563ce", "onPrimary": "#ffffff",
+          "error": "#e5484d", "success": "#2db573", "info": "#3767c4"
+        },
+        "terminal": {
+          "background": "#ffffff", "foreground": "#24292e", "cursor": "#044289", "selection": "#c8c8fa",
+          "ansi": [
+            "#24292e", "#d73a49", "#22863a", "#e36209", "#005cc5", "#6f42c1", "#032f62", "#6a737d",
+            "#959da5", "#cb2431", "#28a745", "#b08800", "#2188ff", "#8a63d2", "#3192aa", "#d1d5da"
+          ]
+        }
+      },
+      {
+        "id": "apple-warm", "title": "Apple Warm", "appearance": "light",
+        "description": "Warm white and orange",
+        "colors": {
+          "background": "#fdfcf9", "sidebar": "#f4f1ea", "navigation": "#f6f3ed", "panel": "#ffffff",
+          "raised": "#eeeae1", "border": "#e1ddd3", "hover": "#f7e9d2", "pressed": "#f0e0c3",
+          "text": "#1f1d1a", "secondary": "#4a4640", "muted": "#74706a", "accent": "#bc780f",
+          "active": "#f3d4a1", "primary": "#ff9f0a", "primaryHover": "#ffaf2e", "onPrimary": "#101113",
+          "error": "#d9402b", "success": "#2f9e6d", "info": "#3767c4"
+        },
+        "terminal": {
+          "background": "#fffdf8", "foreground": "#3a3126", "cursor": "#5b4f41", "selection": "#e7dcc8",
+          "ansi": [
+            "#2d261d", "#c84a4a", "#2f8f62", "#b8842a", "#8b6b45", "#a35b3a", "#6f7b57", "#6f6252",
+            "#8a7b6a", "#d66161", "#3ea574", "#c9973e", "#9b7a53", "#b86a46", "#7f8e66", "#2d261d"
+          ]
+        }
+      },
+      {
+        "id": "apple-mono", "title": "Apple Mono", "appearance": "light",
+        "description": "Minimal grayscale contrast",
+        "colors": {
+          "background": "#ffffff", "sidebar": "#f3f3f5", "navigation": "#f7f7f8", "panel": "#ffffff",
+          "raised": "#ededef", "border": "#d6d6da", "hover": "#e1e1e2", "pressed": "#d4d4d6",
+          "text": "#0f0f10", "secondary": "#3a3a3c", "muted": "#8a8a8e", "accent": "#1d1d1f",
+          "active": "#afafb1", "primary": "#1d1d1f", "primaryHover": "#2c2c2e", "onPrimary": "#ffffff",
+          "error": "#c83a30", "success": "#2f8f5e", "info": "#3767c4"
+        },
+        "terminal": {
+          "background": "#ffffff", "foreground": "#24292e", "cursor": "#044289", "selection": "#c8c8fa",
+          "ansi": [
+            "#24292e", "#d73a49", "#22863a", "#e36209", "#005cc5", "#6f42c1", "#032f62", "#6a737d",
+            "#959da5", "#cb2431", "#28a745", "#b08800", "#2188ff", "#8a63d2", "#3192aa", "#d1d5da"
+          ]
+        }
+      },
+      {
+        "id": "code-midnight", "title": "Code Midnight", "appearance": "dark",
+        "description": "Charcoal with clear blue accents",
+        "colors": {
+          "background": "#1f1f1f", "sidebar": "#252526", "navigation": "#303033", "panel": "#252526",
+          "raised": "#303033", "border": "#424247", "hover": "#2b3137", "pressed": "#303b44",
+          "text": "#e3e3e3", "secondary": "#c5c5c5", "muted": "#a3a3a3", "accent": "#75bfff",
+          "active": "#323e49", "primary": "#75bfff", "primaryHover": "#a3d5ff", "onPrimary": "#142438",
+          "error": "#f48771", "success": "#89d185", "info": "#80b7ff"
+        },
+        "terminal": {
+          "background": "#1f1f1f", "foreground": "#e3e3e3", "cursor": "#75bfff", "selection": "#334d68",
+          "ansi": [
+            "#16161e", "#f48771", "#89d185", "#e5c07b", "#75bfff", "#c586c0", "#73c9d2", "#c5c5c5",
+            "#a3a3a3", "#f48771", "#89d185", "#e5c07b", "#75bfff", "#c586c0", "#73c9d2", "#e3e3e3"
+          ]
+        }
+      },
+      {
+        "id": "nord-frost", "title": "Nord Frost", "appearance": "dark",
+        "description": "Frosted blue and polar cyan",
+        "colors": {
+          "background": "#2e3440", "sidebar": "#353d4b", "navigation": "#3b4352", "panel": "#353d4b",
+          "raised": "#3b4352", "border": "#515d70", "hover": "#3c4756", "pressed": "#414f5e",
+          "text": "#eceff4", "secondary": "#d8dee9", "muted": "#acb6c6", "accent": "#88c0d0",
+          "active": "#425260", "primary": "#88c0d0", "primaryHover": "#a8d6e2", "onPrimary": "#253141",
+          "error": "#e58c94", "success": "#a3be8c", "info": "#80b7ff"
+        },
+        "terminal": {
+          "background": "#2e3440", "foreground": "#eceff4", "cursor": "#88c0d0", "selection": "#48586f",
+          "ansi": [
+            "#16161e", "#e58c94", "#a3be8c", "#ebcb8b", "#91b4d8", "#c5a0be", "#88c0d0", "#d8dee9",
+            "#acb6c6", "#e58c94", "#a3be8c", "#ebcb8b", "#91b4d8", "#c5a0be", "#88c0d0", "#eceff4"
+          ]
+        }
+      },
+      {
+        "id": "rose-moon", "title": "Rosé Moon", "appearance": "dark",
+        "description": "Muted violet and soft rose",
+        "colors": {
+          "background": "#232136", "sidebar": "#2a273f", "navigation": "#343049", "panel": "#2a273f",
+          "raised": "#343049", "border": "#504a66", "hover": "#393349", "pressed": "#453c50",
+          "text": "#e0def4", "secondary": "#c9c4df", "muted": "#aaa3bf", "accent": "#ebbcba",
+          "active": "#493f53", "primary": "#ebbcba", "primaryHover": "#f4d2ce", "onPrimary": "#302537",
+          "error": "#eb8fa7", "success": "#add1b0", "info": "#80b7ff"
+        },
+        "terminal": {
+          "background": "#232136", "foreground": "#e0def4", "cursor": "#ebbcba", "selection": "#4c425e",
+          "ansi": [
+            "#16161e", "#eb8fa7", "#add1b0", "#f6c177", "#91b8d0", "#c4a7e7", "#9ccfd8", "#c9c4df",
+            "#aaa3bf", "#eb8fa7", "#add1b0", "#f6c177", "#91b8d0", "#c4a7e7", "#9ccfd8", "#e0def4"
+          ]
+        }
+      },
+      {
+        "id": "night-indigo", "title": "Night Indigo", "appearance": "dark",
+        "description": "Midnight blue with cool highlights",
+        "colors": {
+          "background": "#1a1b26", "sidebar": "#24283b", "navigation": "#1f2335", "panel": "#171821",
+          "raised": "#292e43", "border": "#3b4261", "hover": "#2e3754", "pressed": "#333c59",
+          "text": "#c0caf5", "secondary": "#bec8ef", "muted": "#7c89bd", "accent": "#7aa2f7",
+          "active": "#404e75", "primary": "#7aa2f7", "primaryHover": "#89b4fa", "onPrimary": "#101113",
+          "error": "#f7768e", "success": "#9ece6a", "info": "#80b7ff"
+        },
+        "terminal": {
+          "background": "#171717", "foreground": "#f3f4f6", "cursor": "#f3f4f6", "selection": "#3a3a3a",
+          "ansi": [
+            "#111111", "#ff6b6b", "#3dd68c", "#e5c453", "#8ab4f8", "#c084fc", "#5ac8e0", "#e5e7eb",
+            "#8a8a8a", "#ff8a8a", "#55e6a1", "#f0d46b", "#a6c8ff", "#d0a2ff", "#7bdff2", "#ffffff"
+          ]
+        }
+      },
+      {
+        "id": "forest-night", "title": "Forest Night", "appearance": "dark",
+        "description": "Quiet, low-light greens",
+        "colors": {
+          "background": "#111714", "sidebar": "#18211c", "navigation": "#1f2a24", "panel": "#0f1412",
+          "raised": "#1e2822", "border": "#314238", "hover": "#273d30", "pressed": "#24372b",
+          "text": "#d8e5dc", "secondary": "#c6d8cd", "muted": "#8ea79a", "accent": "#52a36e",
+          "active": "#2d4a37", "primary": "#52a36e", "primaryHover": "#66b783", "onPrimary": "#101113",
+          "error": "#dc6e74", "success": "#6bc28f", "info": "#80b7ff"
+        },
+        "terminal": {
+          "background": "#111714", "foreground": "#d8e5dc", "cursor": "#d8e5dc", "selection": "#2a3a31",
+          "ansi": [
+            "#0d1410", "#dc6e74", "#6bc28f", "#d8b15f", "#6ea88f", "#7c9b84", "#66a79a", "#c8d8ce",
+            "#4b5f55", "#e6848a", "#7dd0a0", "#e2be74", "#81b8a2", "#8eab96", "#79b8aa", "#e6efe9"
+          ]
+        }
+      },
+      {
+        "id": "graphite-red", "title": "Graphite Red", "appearance": "dark",
+        "description": "Warm graphite with vermilion",
+        "colors": {
+          "background": "#171616", "sidebar": "#221f1f", "navigation": "#2a2626", "panel": "#141313",
+          "raised": "#282424", "border": "#3c3434", "hover": "#432e2c", "pressed": "#3b2b29",
+          "text": "#e6dfdb", "secondary": "#d2c7c1", "muted": "#a79a95", "accent": "#d28376",
+          "active": "#55332f", "primary": "#c95b4a", "primaryHover": "#d87060", "onPrimary": "#ffffff",
+          "error": "#e06a6a", "success": "#64b487", "info": "#80b7ff"
+        },
+        "terminal": {
+          "background": "#171616", "foreground": "#e6dfdb", "cursor": "#e6dfdb", "selection": "#3a3232",
+          "ansi": [
+            "#121111", "#e06a6a", "#64b487", "#d3a053", "#b48a77", "#c08a7a", "#8ea091", "#d2c8c3",
+            "#5b4f4f", "#e97f7f", "#79c49a", "#ddb168", "#c09a89", "#ca9b8e", "#9db0a3", "#f1eae6"
+          ]
+        }
+      },
+      {
+        "id": "investment-platform", "title": "Investment Platform", "appearance": "dark",
+        "description": "Navy surfaces with amber accents",
+        "colors": {
+          "background": "#0f172a", "sidebar": "#101b2f", "navigation": "#161f32", "panel": "#0d1528",
+          "raised": "#1f2a3d", "border": "#334155", "hover": "#473b29", "pressed": "#574830",
+          "text": "#f8fafc", "secondary": "#dbe7f5", "muted": "#94a3b8", "accent": "#f59e0b",
+          "active": "#795b28", "primary": "#f59e0b", "primaryHover": "#fbbf24", "onPrimary": "#101113",
+          "error": "#f87171", "success": "#34d399", "info": "#80b7ff"
+        },
+        "terminal": {
+          "background": "#0f172a", "foreground": "#f8fafc", "cursor": "#f8fafc", "selection": "#1d4ed8",
+          "ansi": [
+            "#020617", "#f87171", "#34d399", "#f59e0b", "#38bdf8", "#8b5cf6", "#22d3ee", "#cbd5e1",
+            "#475569", "#fca5a5", "#6ee7b7", "#fbbf24", "#7dd3fc", "#c4b5fd", "#67e8f9", "#f8fafc"
+          ]
+        }
+      },
+      {
+        "id": "github-dark", "title": "GitHub Dark", "appearance": "dark",
+        "description": "Neutral slate with bright blue",
+        "colors": {
+          "background": "#24292f", "sidebar": "#2d333b", "navigation": "#373e47", "panel": "#202429",
+          "raised": "#323941", "border": "#444c56", "hover": "#3c4f64", "pressed": "#374658",
+          "text": "#f0f3f6", "secondary": "#c9d1d9", "muted": "#8b949e", "accent": "#58a6ff",
+          "active": "#3d5876", "primary": "#58a6ff", "primaryHover": "#79c0ff", "onPrimary": "#101113",
+          "error": "#ff7b72", "success": "#3fb950", "info": "#80b7ff"
+        },
+        "terminal": {
+          "background": "#24292e", "foreground": "#e1e4e8", "cursor": "#c8e1ff", "selection": "#444d56",
+          "ansi": [
+            "#586069", "#ea4a5a", "#34d058", "#ffea7f", "#2188ff", "#b392f0", "#39c5cf", "#d1d5da",
+            "#959da5", "#f97583", "#85e89d", "#ffea7f", "#79b8ff", "#b392f0", "#56d4dd", "#fafbfc"
+          ]
+        }
+      },
+      {
+        "id": "catppuccin-mocha", "title": "Catppuccin Mocha", "appearance": "dark",
+        "description": "Mocha with pastel blue",
+        "colors": {
+          "background": "#1e1e2e", "sidebar": "#242438", "navigation": "#313244", "panel": "#1a1a28",
+          "raised": "#2b2c3f", "border": "#45475a", "hover": "#3f4761", "pressed": "#363c55",
+          "text": "#cdd6f4", "secondary": "#bac2de", "muted": "#9399b2", "accent": "#89b4fa",
+          "active": "#455273", "primary": "#89b4fa", "primaryHover": "#b4befe", "onPrimary": "#101113",
+          "error": "#f38ba8", "success": "#a6e3a1", "info": "#80b7ff"
+        },
+        "terminal": {
+          "background": "#1e1e2e", "foreground": "#cdd6f4", "cursor": "#f5e0dc", "selection": "#585b70",
+          "ansi": [
+            "#45475a", "#f38ba8", "#a6e3a1", "#f9e2af", "#89b4fa", "#f5c2e7", "#94e2d5", "#bac2de",
+            "#585b70", "#f38ba8", "#a6e3a1", "#f9e2af", "#89b4fa", "#f5c2e7", "#94e2d5", "#a6adc8"
+          ]
+        }
+      },
+      {
+        "id": "terminal-green", "title": "Terminal Green", "appearance": "dark",
+        "description": "Near black with electric green",
+        "colors": {
+          "background": "#0a0a0a", "sidebar": "#151515", "navigation": "#1d1d1d", "panel": "#090909",
+          "raised": "#191919", "border": "#262626", "hover": "#223b2f", "pressed": "#1d3027",
+          "text": "#e2e2e2", "secondary": "#c8c8c8", "muted": "#8a8a8a", "accent": "#3dd68c",
+          "active": "#234e39", "primary": "#3dd68c", "primaryHover": "#54e39e", "onPrimary": "#101113",
+          "error": "#f25e5e", "success": "#3dd68c", "info": "#80b7ff"
+        },
+        "terminal": {
+          "background": "#111714", "foreground": "#d8e5dc", "cursor": "#d8e5dc", "selection": "#2a3a31",
+          "ansi": [
+            "#0d1410", "#dc6e74", "#6bc28f", "#d8b15f", "#6ea88f", "#7c9b84", "#66a79a", "#c8d8ce",
+            "#4b5f55", "#e6848a", "#7dd0a0", "#e2be74", "#81b8a2", "#8eab96", "#79b8aa", "#e6efe9"
+          ]
+        }
+      },
+      {
+        "id": "dracula-purple", "title": "Dracula Purple", "appearance": "dark",
+        "description": "Dark violet with lavender",
+        "colors": {
+          "background": "#282a36", "sidebar": "#343746", "navigation": "#44475a", "panel": "#232530",
+          "raised": "#3e445b", "border": "#6272a4", "hover": "#575373", "pressed": "#4d4d6e",
+          "text": "#f8f8f2", "secondary": "#e6e6dc", "muted": "#98a4c8", "accent": "#bd93f9",
+          "active": "#625a87", "primary": "#bd93f9", "primaryHover": "#d6acff", "onPrimary": "#101113",
+          "error": "#ff5555", "success": "#50fa7b", "info": "#80b7ff"
+        },
+        "terminal": {
+          "background": "#282a36", "foreground": "#f8f8f2", "cursor": "#f8f8f2", "selection": "#44475a",
+          "ansi": [
+            "#21222c", "#ff5555", "#50fa7b", "#f1fa8c", "#bd93f9", "#ff79c6", "#8be9fd", "#f8f8f2",
+            "#6272a4", "#ff6e6e", "#69ff94", "#ffffa5", "#d6acff", "#ff92df", "#a4ffff", "#ffffff"
+          ]
+        }
+      },
+      {
+        "id": "carbon-black", "title": "Carbon Black", "appearance": "dark",
+        "description": "Carbon with cool blue accents",
+        "colors": {
+          "background": "#161616", "sidebar": "#252525", "navigation": "#353535", "panel": "#131313",
+          "raised": "#2d2d2d", "border": "#484848", "hover": "#404855", "pressed": "#363c46",
+          "text": "#f2f4f8", "secondary": "#dfe3ea", "muted": "#8d8f94", "accent": "#78a9ff",
+          "active": "#425068", "primary": "#78a9ff", "primaryHover": "#8cb6ff", "onPrimary": "#101113",
+          "error": "#ee5396", "success": "#25be6a", "info": "#80b7ff"
+        },
+        "terminal": {
+          "background": "#161616", "foreground": "#f2f4f8", "cursor": "#f2f4f8", "selection": "#2a2a2a",
+          "ansi": [
+            "#282828", "#ee5396", "#25be6a", "#08bdba", "#78a9ff", "#be95ff", "#33b1ff", "#dfdfe0",
+            "#484848", "#f16da6", "#46c880", "#2dc7c4", "#8cb6ff", "#c8a5ff", "#52bdff", "#e4e4e5"
+          ]
+        }
+      }
+    ]
+  }
+}

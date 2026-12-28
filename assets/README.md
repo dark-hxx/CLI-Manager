@@ -19,7 +19,7 @@
 
 ## 附带插件
 
-`plugins/cli-manager.conversation.fdplug` 编译时嵌入主程序，由 [bundled.rs](../src/plugins/bundled.rs) 在首次启动时安装。源码在 `plugin-store/plugins/cli-manager.conversation`，改动后重新打包并覆盖：
+`plugins/` 下的 `cli-manager.conversation.fdplug`（对话模式）与 `cli-manager.themes.fdplug`（内置主题）编译时嵌入主程序，由 [bundled.rs](../src/plugins/bundled.rs) 在首次启动时安装。源码在 `plugin-store/plugins/` 的同名目录；内置主题的 `plugin.json` 还会直接编进程序，作为主题不可用时的后备。改动后重新打包并覆盖，以对话模式为例：
 
 ```bash
 python plugin-sdk/plugin.py pack plugin-store/plugins/cli-manager.conversation --output target/bundled
