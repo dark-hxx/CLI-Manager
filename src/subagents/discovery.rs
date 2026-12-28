@@ -266,6 +266,71 @@ pub(super) fn locate(
     Ok(source)
 }
 
+/// Claude Code 按工作目录命名的项目文件夹：字母数字以外都换成横线。
+fn claude_folder(root: &Path, cwd: &Path) -> Option<PathBuf> {
+    let name = project_path(cwd)?.to_str()?;
+    let name: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    Some(root.join(name))
+}
+
+/// 已知会话编号时直接打开对应文件，不遍历所有项目。目录、编号与父链照常核对。
+pub(crate) fn locate_named(tool: Tool, root: &Path, cwd: &Path, id: &str) -> Option<Source> {
+    let source = Source {
+        tool,
+        root: root.to_owned(),
+        cwd: cwd.to_owned(),
+        parent: id.to_owned(),
+        file: claude_folder(root, cwd)?.join(format!("{id}.jsonl")),
+    };
+    if tool == Tool::Claude && valid_child(id) && linked_parent(&source).is_ok() {
+        return Some(source);
+    }
+    locate(tool, root, cwd, id, || true).ok()
+}
+
+/// 本目录下在此之后写过的主会话，新的在前。逐个核对目录与身份，不含子代理。
+pub(crate) fn written_since(
+    tool: Tool,
+    root: &Path,
+    cwd: &Path,
+    since: SystemTime,
+    current: &impl Fn() -> bool,
+) -> io::Result<Vec<Source>> {
+    require(matches!(tool, Tool::Codex | Tool::Claude))?;
+    let (start, depth) = match tool {
+        Tool::Claude => (claude_folder(root, cwd).ok_or(ErrorKind::NotFound)?, 0),
+        _ => (root.to_owned(), 3),
+    };
+    let id = |name: &str| -> Option<String> {
+        let at = name.len().checked_sub(36)?;
+        let id = name.get(at..).filter(|id| valid_child(id))?;
+        parent_name(tool, name, id).then(|| id.to_owned())
+    };
+    let (paths, _) = candidates(&start, depth, |name| id(name).is_some(), current)?;
+    let mut found = Vec::new();
+    for file in paths {
+        check(current)?;
+        if !metadata(&file).is_some_and(|m| m.modified().is_ok_and(|at| at >= since)) {
+            // Windows 上文件仍被 CLI 打开时，目录里列出的时间可能是旧的，排序不可靠，逐个核对。
+            continue;
+        }
+        let source = Source {
+            tool,
+            root: root.to_owned(),
+            cwd: cwd.to_owned(),
+            parent: stem(&file).and_then(id).ok_or(ErrorKind::InvalidData)?,
+            file,
+        };
+        if linked_parent(&source).is_ok() {
+            found.push(source);
+        }
+    }
+    Ok(found)
+}
+
 fn locate_extra(
     tool: Tool,
     root: &Path,

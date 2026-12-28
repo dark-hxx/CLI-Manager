@@ -18,6 +18,12 @@ pub(super) struct Menu {
     pub(super) selected: usize,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Engine {
+    pub(super) model: String,
+    pub(super) effort: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Screen {
     pub(super) menu: Option<Menu>,
@@ -27,6 +33,10 @@ pub(super) struct Screen {
     pub(super) ready: bool,
     /// Claude Code 底部显示的审批模式。
     pub(super) mode: Option<String>,
+    /// 当前模型与思考强度，按 CLI 自己显示的写法。
+    pub(super) engine: Option<Engine>,
+    /// 上下文已用的百分比。
+    pub(super) context: Option<u8>,
 }
 
 fn re(pattern: &str) -> Regex {
@@ -61,6 +71,19 @@ static CODEX_FOOTER: LazyLock<Regex> =
     LazyLock::new(|| re(r"(?i)\bfor shortcuts\b|\bfor agents\b|\bcontext left\b"));
 static CODEX_INPUT: LazyLock<Regex> =
     LazyLock::new(|| re(r"^›(?:\s+(?:Ask Codex to do anything|Message Codex))?$"));
+
+/// 例：`GPT-6.3 Astra high · Standard · Context 0% used`。模型名里可能带有 `·`。
+static CODEX_ENGINE: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"^(\S.{1,63}?)\s+(none|minimal|low|medium|high|xhigh|max|ultra)(?:\s+fast)?(?:\s+·.*)?$")
+});
+/// 例：`▝▜█████▛▘  Opus 5.6 with high effort · Claude Max`，只在启动画面出现。
+static CLAUDE_ENGINE: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"^[▐▛█▜▌▝▘\s]*((?:Opus|Sonnet|Haiku|Fable) \d[\d.]*)(?: \([^)]*\))?(?: with (\w+) effort)?(?: · .*)?$",
+    )
+});
+static CONTEXT: LazyLock<Regex> =
+    LazyLock::new(|| re(r"(?i)\bcontext (\d{1,3})% (used|left)|\b(\d{1,3})% context (left|used)"));
 
 const EDGE: [char; 5] = ['│', '┃', '|', ' ', '\u{a0}'];
 
@@ -217,6 +240,35 @@ fn plain_menu(rows: &[(usize, &str)], end: usize) -> Option<Menu> {
     })
 }
 
+fn engine(tool: Tool, lines: &[String], footer: &[String]) -> Option<Engine> {
+    let (rows, pattern) = match tool {
+        Tool::Codex => (footer, &CODEX_ENGINE),
+        Tool::Claude => (lines, &CLAUDE_ENGINE),
+        _ => return None,
+    };
+    let found = rows
+        .iter()
+        .find_map(|line| pattern.captures(unbox(line).1))?;
+    Some(Engine {
+        model: found[1].trim().to_owned(),
+        effort: found.get(2).map(|m| m.as_str().to_owned()),
+    })
+}
+
+fn context(footer: &[String]) -> Option<u8> {
+    let found = footer.iter().find_map(|line| CONTEXT.captures(line))?;
+    let (value, kind) = match found.get(1) {
+        Some(value) => (value, &found[2]),
+        None => (found.get(3)?, &found[4]),
+    };
+    let value = value.as_str().parse::<u8>().ok()?.min(100);
+    Some(if kind.eq_ignore_ascii_case("left") {
+        100 - value
+    } else {
+        value
+    })
+}
+
 pub(super) fn read(tool: Tool, lines: &[String], cursor: usize) -> Screen {
     let shown: Vec<_> = lines
         .iter()
@@ -230,11 +282,13 @@ pub(super) fn read(tool: Tool, lines: &[String], cursor: usize) -> Screen {
         .any(|s| BUSY.is_match(s) && !s.starts_with(['❯', '›', '>']));
     let menu = menu(lines);
     let at = lines.get(cursor).map_or("", |line| unbox(line).1);
-    let footer = lines
+    let below = lines
         .get(cursor + 1..(cursor + 7).min(lines.len()))
-        .unwrap_or_default()
-        .join("\n");
+        .unwrap_or_default();
+    let footer = below.join("\n");
     Screen {
+        engine: engine(tool, lines, below),
+        context: context(below),
         ready: menu.is_none()
             && match tool {
                 Tool::Claude => CLAUDE_INPUT.is_match(at) && CLAUDE_FOOTER.is_match(&footer),
@@ -351,6 +405,43 @@ mod tests {
         .unwrap();
         assert_eq!(menu.title, "Do you trust this folder?");
         assert_eq!(menu.choices[1].label, "No, quit");
+    }
+
+    #[test]
+    fn the_model_line_is_read_as_each_cli_writes_it() {
+        let engine = |tool, text: &str| {
+            let screen = at(tool, text);
+            let engine = screen.engine.map(|e| (e.model, e.effort));
+            (engine, screen.context)
+        };
+        let some =
+            |model: &str, effort: Option<&str>| Some((model.to_owned(), effort.map(str::to_owned)));
+        // 取自 Codex 0.177.3；自定义的模型名里带有分隔点。
+        let codex = "› Ask Codex to do anything\n\n  GPT-6.3 Astra · 豆包API high · Standard · Context 12% used · 876K window\n  ← for agents · ? for shortcuts\n";
+        assert_eq!(
+            engine(Tool::Codex, codex),
+            (some("GPT-6.3 Astra · 豆包API", Some("high")), Some(12))
+        );
+        assert_eq!(
+            engine(
+                Tool::Codex,
+                "› \n\n  gpt-6-luna medium fast · 71% context left\n"
+            ),
+            (some("gpt-6-luna", Some("medium")), Some(29))
+        );
+        // 正文里提到强度不算，只看输入行下方。
+        assert_eq!(
+            engine(
+                Tool::Codex,
+                "• set effort to high\n\n› \n\n  ? for shortcuts\n"
+            ),
+            (None, None)
+        );
+        let claude = " ▐▛███▜▌   Claude Code v2.1.358\n▝▜█████▛▘  Opus 5.6 with high effort · Claude Max\n  ▘▘ ▝▝    ~/demo\n\n────────\n❯ \n────────\n  ? for shortcuts\n";
+        assert_eq!(
+            engine(Tool::Claude, claude),
+            (some("Opus 5.6", Some("high")), None)
+        );
     }
 
     #[test]

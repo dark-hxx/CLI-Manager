@@ -622,6 +622,11 @@ impl Session {
         screen_text(&term)
     }
 
+    /// 屏幕与近期回滚中以 CLI 提示符开头的行，新的在前。正在输入的那一行不算。
+    pub(crate) fn marked_lines(&self, marks: &[char], limit: usize) -> Vec<String> {
+        marked_lines(&self.term.lock(), marks, limit)
+    }
+
     /// 本机 PTY 里最先启动的进程。CLI 退出后它可能仍是可输入的 Shell。
     pub(crate) fn root_process(&self) -> Option<u32> {
         self.root
@@ -636,29 +641,58 @@ impl Session {
     }
 }
 
-fn screen_text<T: EventListener>(term: &Term<T>) -> (Vec<String>, usize) {
+fn row_text<T: EventListener>(term: &Term<T>, row: Line) -> String {
     use alacritty_terminal::term::cell::Flags;
-    let grid = term.grid();
+    let cells = &term.grid()[row];
+    let mut line = String::new();
+    for col in 0..term.columns() {
+        let cell = &cells[Column(col)];
+        if cell
+            .flags
+            .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+        {
+            continue;
+        }
+        line.push(if cell.c.is_control() { ' ' } else { cell.c });
+        line.extend(cell.zerowidth().into_iter().flatten());
+    }
+    line.truncate(line.trim_end().len());
+    line
+}
+
+fn screen_text<T: EventListener>(term: &Term<T>) -> (Vec<String>, usize) {
     let rows = (0..term.screen_lines())
-        .map(|row| {
-            let mut line = String::new();
-            for col in 0..term.columns() {
-                let cell = &grid[Line(row as i32)][Column(col)];
-                if cell
-                    .flags
-                    .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
-                {
-                    continue;
-                }
-                line.push(if cell.c.is_control() { ' ' } else { cell.c });
-                line.extend(cell.zerowidth().into_iter().flatten());
-            }
-            line.truncate(line.trim_end().len());
-            line
-        })
+        .map(|row| row_text(term, Line(row as i32)))
         .collect();
-    let cursor = usize::try_from(grid.cursor.point.line.0).unwrap_or_default();
+    let cursor = usize::try_from(term.grid().cursor.point.line.0).unwrap_or_default();
     (rows, cursor)
+}
+
+/// 往回最多看这么多行。
+const MARKED_HISTORY: i32 = 3000;
+
+fn marked_lines<T: EventListener>(term: &Term<T>, marks: &[char], limit: usize) -> Vec<String> {
+    let grid = term.grid();
+    let cursor = grid.cursor.point.line.0;
+    let top = term.topmost_line().0.max(cursor - MARKED_HISTORY);
+    (top..cursor)
+        .rev()
+        .filter(|row| {
+            // 先看行首几格，绝大多数行不必取出文字。
+            let cells = &grid[Line(*row)];
+            (0..term.columns().min(4))
+                .map(|col| cells[Column(col)].c)
+                .find(|c| *c != ' ')
+                .is_some_and(|c| marks.contains(&c))
+        })
+        .filter_map(|row| {
+            let line = row_text(term, Line(row));
+            let text = line.trim_start().trim_start_matches(marks);
+            let words = text.strip_prefix([' ', '\u{a0}'])?.trim();
+            (!words.is_empty()).then(|| words.to_owned())
+        })
+        .take(limit)
+        .collect()
 }
 
 // 用网格原生搜索保留软换行和宽字符的坐标。只在用户提交时查找，不在每帧扫描历史。
@@ -907,6 +941,22 @@ mod tests {
         assert_eq!(screen_text(&term), expected);
         term.scroll_display(Scroll::Top);
         assert_eq!(screen_text(&term), expected);
+    }
+
+    #[test]
+    fn marked_lines_reach_into_scrollback_but_skip_the_input_line() {
+        let size = Size {
+            rows: 3,
+            ..Size::INITIAL
+        };
+        let mut term = Term::new(Config::default(), &size, VoidListener);
+        let mut parser: Processor = Processor::new();
+        parser.advance(
+            &mut term,
+            "› 第一句\r\n• 回复\r\n›紧挨着\r\n  › 第二句\r\n• 回复\r\n› 还没发".as_bytes(),
+        );
+        assert_eq!(marked_lines(&term, &['›'], 8), ["第二句", "第一句"]);
+        assert_eq!(marked_lines(&term, &['›'], 1), ["第二句"]);
     }
 
     #[test]

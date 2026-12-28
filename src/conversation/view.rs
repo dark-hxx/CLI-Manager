@@ -4,12 +4,13 @@ use super::{
     feed::Snapshot,
     message::bubble,
     record::{Body, Progress, model_label},
+    screen::Engine,
     timeline::{self, Row, Shape},
 };
 use crate::{files::FileDrag, model::Tool, settings::mix, style::*, workspace::Workspace};
 use gpui::{
-    Animation, AnimationExt, AnyElement, Context, Div, ElementId, ExternalPaths, FollowMode,
-    FontWeight, Stateful, Transformation, div, list, percentage, prelude::*, px, relative, rgb,
+    Animation, AnimationExt, AnyElement, Context, Div, ExternalPaths, FollowMode, FontWeight,
+    Stateful, TimedTransformation, Transformation, div, list, prelude::*, px, relative, rgb,
 };
 use std::{ops::Range, sync::Arc, time::Duration};
 
@@ -19,14 +20,12 @@ const SIDE: f32 = 26.;
 /// 列表右侧滚动条的宽度。下方的卡片同样让出，左右边缘才对得齐。
 pub(super) const TRACK: f32 = 8.;
 
-pub(super) fn spinner(id: impl Into<ElementId>, size: f32, color: u32) -> AnyElement {
+pub(super) fn spinner(size: f32, color: u32) -> AnyElement {
+    // 由窗口直接转动已画好的图标，不必每帧重画整个界面。
     icon("LoaderCircle", size, color)
-        .with_animation(
-            id,
-            Animation::new(Duration::from_millis(1000))
-                .repeat()
-                .with_max_fps(20.),
-            |svg, turn| svg.with_transformation(Transformation::rotate(percentage(turn))),
+        .with_timed_transformation(
+            TimedTransformation::rotation(Duration::from_secs(1), Transformation::default())
+                .with_max_fps(60.),
         )
         .into_any_element()
 }
@@ -93,13 +92,14 @@ impl Workspace {
             return base;
         };
         let snapshot = view.snapshot.as_ref();
-        let model = snapshot.and_then(|s| s.model.as_deref()).map(|model| {
-            let model = model_label(model);
-            match snapshot.and_then(|s| s.effort.as_deref()) {
-                Some(effort) => format!("{model} · {effort}"),
-                None => model,
-            }
-        });
+        // 输入区还在时，模型显示在那里。
+        let model = self
+            .chat_engine(id, view)
+            .filter(|_| !view.alive)
+            .map(|engine| match engine.effort {
+                Some(effort) => format!("{} · {effort}", engine.model),
+                None => engine.model,
+            });
         let tab = self.tab(id);
         let title = tab.map_or_else(String::new, |tab| self.tab_title(tab));
         let header = row()
@@ -198,28 +198,45 @@ impl Workspace {
 
     fn chat_welcome(&self, id: u64, view: &View, p: Theme, cx: &Context<Self>) -> Div {
         let tool = self.chat_tool(id);
-        let linked = view.source.is_some() || self.chat_linking(id);
+        let lost = view.lost;
+        // 开场很久还没出现输入行，多半停在登录或别的提示上。
+        let stuck = !lost
+            && !view.screen.ready
+            && !view.working
+            && view.screen.menu.is_none()
+            && self
+                .tab(id)
+                .and_then(|tab| tab.session())
+                .is_some_and(|session| session.started.elapsed() > Duration::from_secs(10));
         let title = if view.failed {
             self.t("无法读取会话记录", "Cannot read the session log")
-        } else if linked {
-            self.t("开始对话", "Start the conversation")
+        } else if lost {
+            self.t(
+                "还没找到这次会话的记录",
+                "This session's log has not turned up yet",
+            )
         } else {
-            self.t("还没有关联到会话记录", "No session log linked yet")
+            self.t("开始对话", "Start the conversation")
         };
         let hint = if view.failed {
             self.t(
                 "记录被移动、改写或归属不符。可以先在终端里继续。",
                 "The log was moved, rewritten or belongs to another session. Continue in the terminal.",
             )
-        } else if linked {
+        } else if lost {
             self.t(
-                "在下面输入消息，回复与执行步骤会显示在这里。",
-                "Type a message below. Replies and steps appear here.",
+                "消息已经发给 CLI，回复可以先在终端里看。安装 Hook 或手动关联后，这里会直接显示。",
+                "Your message reached the CLI; read the reply in the terminal for now. Install Hooks or link the session to show it here.",
+            )
+        } else if stuck {
+            self.t(
+                "CLI 还没出现输入行，可能在等登录或确认，请到终端看看。",
+                "The CLI has no input line yet. It may be waiting for a login or a confirmation in the terminal.",
             )
         } else {
             self.t(
-                "对话内容来自 CLI 的原生记录，靠 Hook 确认是哪个会话。装好 Hook 后重开终端，或手动关联。",
-                "Content comes from the CLI's own log and a Hook identifies the session. Install Hooks and reopen the terminal, or link one manually.",
+                "在下面输入消息，回复与执行步骤会显示在这里。",
+                "Type a message below. Replies and steps appear here.",
             )
         };
         col()
@@ -255,11 +272,21 @@ impl Workspace {
                     .text_center()
                     .line_height(px(20.)),
             )
-            .when(!linked, |el| {
+            .when(stuck, |el| {
+                el.child(self.chat_link(id, self.t("切到终端", "Open terminal"), p, cx))
+            })
+            .when(lost, |el| {
                 el.child(
                     row()
                         .mt(px(6.))
                         .gap(px(8.))
+                        .child(
+                            p.button(("chat-lost", id), "")
+                                .child(self.t("切到终端", "Open terminal"))
+                                .on_click(cx.listener(move |ui, _, _, cx| {
+                                    ui.show_chat(id, false, cx);
+                                })),
+                        )
                         .child(
                             p.button(("chat-hooks", id), "")
                                 .child(self.t("Hook 设置", "Hook settings"))
@@ -373,8 +400,8 @@ impl Workspace {
         away.then(|| {
             p.icon_button(("chat-latest", id), "ArrowDown")
                 .absolute()
-                // 工作时底部浮着状态胶囊，按钮让到它上面。
-                .bottom(px(if view.working { 46. } else { 10. }))
+                // 底部浮着状态胶囊或走着小宠物，按钮让到它们上面。
+                .bottom(px(if view.working { 46. } else { self.pet_room(id) }))
                 .left(relative(0.5))
                 .ml(px(-16.))
                 .size(px(32.))
@@ -395,7 +422,12 @@ impl Workspace {
 
     /// 刚发出、记录里还没有的一句。
     fn chat_pending(&self, id: u64, view: &View, p: Theme) -> Option<Div> {
-        let pending = view.pending.as_ref()?;
+        let text = match (&view.pending, &view.asked) {
+            (Some(pending), _) => pending.text.clone(),
+            // 找到记录之前一直留着，不让发出的话凭空消失。
+            (None, Some(asked)) if view.snapshot.is_none() => asked.shown.clone(),
+            _ => return None,
+        };
         Some(
             // 工作时下缘浮着状态胶囊，长句不能被它盖住。
             column()
@@ -404,7 +436,7 @@ impl Workspace {
                 .child(
                     bubble(p)
                         .opacity(0.6)
-                        .child(div().line_clamp(3).child(pending.text.clone())),
+                        .child(div().line_clamp(3).child(text)),
                 ),
         )
     }
@@ -571,55 +603,21 @@ impl Workspace {
             .on_click(cx.listener(move |ui, _, _, cx| ui.show_chat(id, false, cx)))
     }
 
-    /// 运行中的状态：模型、在做什么、用了多久。
-    fn chat_status(&self, id: u64, view: &View, p: Theme) -> Option<Div> {
-        if !view.working {
-            return None;
-        }
-        let snapshot = view.snapshot.as_ref();
+    /// 正在干活的是谁、在做什么。
+    pub(super) fn chat_activity(&self, id: u64, view: &View) -> (String, &'static str) {
         let label = if view.screen.compacting {
             self.t("正在压缩上下文", "Compacting context")
         } else {
-            match snapshot.map(|s| s.progress) {
+            match view.snapshot.as_ref().map(|s| s.progress) {
                 Some(Progress::Thinking) => self.t("思考中", "Thinking"),
                 Some(Progress::Working) => self.t("工作中", "Working"),
                 _ => self.t("等待回复", "Waiting for a reply"),
             }
         };
-        let name = snapshot
-            .and_then(|s| s.model.as_deref())
-            .map_or_else(|| self.chat_tool(id).to_owned(), model_label);
-        if view.pet.smashed() {
-            return None;
-        }
-        let since = view.since()?;
-        Some(
-            row()
-                .absolute()
-                .bottom(relative(1.))
-                .left_0()
-                .right_0()
-                .mb(px(6.))
-                .justify_center()
-                .child(
-                    row()
-                        .relative()
-                        .left(px(-view.pet.shift()))
-                        .gap(px(8.))
-                        .px(px(13.))
-                        .h(px(30.))
-                        .rounded_full()
-                        .border_1()
-                        .border_color(rgb(mix(p.line, p.accent, 25)))
-                        .bg(rgb(mix(p.panel, p.accent, 7)))
-                        .shadow_md()
-                        .children(self.chat_gauge(id))
-                        .child(self.chat_badge(id, p))
-                        .child(text(name, 12., p.text).font_weight(FontWeight::SEMIBOLD))
-                        .child(text(label, 12., p.sub))
-                        .child(ticking(("chat-clock", id), since, p)),
-                ),
-        )
+        let name = self
+            .chat_engine(id, view)
+            .map_or_else(|| self.chat_tool(id).to_owned(), |engine| engine.model);
+        (name, label)
     }
 
     fn chat_queue(&self, id: u64, view: &View, p: Theme, cx: &Context<Self>) -> Option<Div> {
@@ -816,6 +814,8 @@ impl Workspace {
                 )
             })
             .child(div().flex_1())
+            .children(self.chat_model_chip(id, view, p, cx))
+            .children(self.chat_context(id, view, p))
             .child(send);
         let focused = self.active() == Some(id);
         column().pb(px(14.)).child(
@@ -823,8 +823,7 @@ impl Workspace {
                 .relative()
                 .w_full()
                 .min_w_0()
-                .children(self.chat_status(id, view, p))
-                .children(self.chat_pet(id, view, p, cx))
+                .children(self.chat_perch(id, view, p, cx))
                 .children(self.chat_dock(id, view, p, cx))
                 .child(
                     col()
@@ -851,6 +850,99 @@ impl Workspace {
                                 .child(bar),
                         ),
                 ),
+        )
+    }
+
+    /// 当前模型与思考强度。Codex 一直显示在输入行下方，切换后立即更新；
+    /// Claude Code 只在启动画面写明，之后以记录为准。
+    fn chat_engine(&self, id: u64, view: &View) -> Option<Engine> {
+        let logged = view.snapshot.as_ref().and_then(|snapshot| {
+            Some(Engine {
+                model: model_label(snapshot.model.as_deref()?),
+                effort: snapshot.effort.clone(),
+            })
+        });
+        let shown = view.screen.engine.clone();
+        if self.chat_tool(id) == "Codex" {
+            shown.or(logged)
+        } else {
+            logged.or(shown)
+        }
+    }
+
+    fn chat_model_chip(
+        &self,
+        id: u64,
+        view: &View,
+        p: Theme,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let engine = self.chat_engine(id, view)?;
+        Some(
+            p.button(("chat-model", id), "")
+                .h(px(26.))
+                .min_w_0()
+                .gap(px(6.))
+                .rounded_full()
+                .child(text(engine.model, 11.5, p.text).min_w_0().truncate())
+                .children(
+                    engine
+                        .effort
+                        .map(|effort| text(effort, 11.5, p.accent).flex_none()),
+                )
+                .tooltip(p.tip(self.t(
+                    "模型与思考强度，点按切换（/model）",
+                    "Model and effort. Click to change (/model)",
+                )))
+                .on_click(cx.listener(move |ui, _, _, cx| ui.chat_model(id, cx))),
+        )
+    }
+
+    /// 上下文用量。知道窗口大小时显示百分比，否则显示用了多少。
+    fn chat_context(&self, id: u64, view: &View, p: Theme) -> Option<Stateful<Div>> {
+        let usage = view.snapshot.as_ref().and_then(|snapshot| snapshot.usage);
+        let percent = view.screen.context.map(u64::from).or_else(|| {
+            let usage = usage?;
+            Some((usage.used * 100 / usage.window?).min(100))
+        });
+        let used = usage.map(|usage| tokens(usage.used));
+        let label = match (percent, &used) {
+            (Some(percent), _) => format!("{percent}%"),
+            (None, Some(used)) => used.clone(),
+            (None, None) => return None,
+        };
+        let detail = match (used, usage.and_then(|usage| usage.window)) {
+            (Some(used), Some(window)) => format!("{used} / {}", tokens(window)),
+            (Some(used), None) => used,
+            _ => label.clone(),
+        };
+        let ink = match percent {
+            Some(90..) => p.red,
+            Some(75..) => p.accent,
+            _ => p.muted,
+        };
+        Some(
+            row()
+                .id(("chat-context", id))
+                .flex_none()
+                .gap(px(5.))
+                .px(px(4.))
+                .children(percent.map(|percent| {
+                    div()
+                        .w(px(26.))
+                        .h(px(3.))
+                        .rounded_full()
+                        .bg(rgb(mix(p.panel, p.text, 14)))
+                        .child(
+                            div()
+                                .h_full()
+                                .rounded_full()
+                                .w(relative(percent as f32 / 100.))
+                                .bg(rgb(ink)),
+                        )
+                }))
+                .child(text(label, 11.5, ink))
+                .tooltip(p.tip(format!("{} {detail}", self.t("上下文", "Context")))),
         )
     }
 
@@ -884,7 +976,7 @@ impl Workspace {
                 .border_b_1()
                 .border_color(rgb(mix(p.line, p.accent, 30)))
                 .bg(rgb(mix(p.panel, p.accent, 9)))
-                .child(spinner(("chat-running", id), 12., p.accent))
+                .child(spinner(12., p.accent))
                 .child(text(label, 12., p.text).flex_1().min_w_0().truncate())
                 .child(ticking(("chat-running-clock", id), since, p)),
         )
@@ -1005,8 +1097,17 @@ impl Workspace {
     }
 }
 
+/// 例：`950`、`31K`、`1.2M`。
+fn tokens(count: u64) -> String {
+    match count {
+        0..1000 => count.to_string(),
+        1000..1_000_000 => format!("{}K", (count + 500) / 1000),
+        _ => format!("{:.1}M", count as f64 / 1_000_000.),
+    }
+}
+
 /// 每秒走一格的计时，不另开定时器。
-fn ticking(id: (&'static str, u64), since: i64, p: Theme) -> impl IntoElement {
+pub(super) fn ticking(id: (&'static str, u64), since: i64, p: Theme) -> impl IntoElement {
     div().flex_none().with_animation(
         id,
         Animation::new(Duration::from_secs(1))
