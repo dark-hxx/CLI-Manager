@@ -253,12 +253,18 @@ fn play_sound(path: Option<&std::path::Path>) -> bool {
 fn system_notification(window: &gpui::Window, message: &str, silent: bool, cx: &mut gpui::App) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use std::sync::atomic::{AtomicU32, Ordering};
-    use windows_sys::Win32::UI::{
-        Shell::{
-            NIF_ICON, NIF_INFO, NIIF_INFO, NIIF_NOSOUND, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
-            Shell_NotifyIconW,
+    use windows_sys::{
+        Win32::{
+            System::LibraryLoader::GetModuleHandleW,
+            UI::{
+                Shell::{
+                    NIF_ICON, NIF_INFO, NIIF_NOSOUND, NIIF_USER, NIM_ADD, NIM_DELETE,
+                    NOTIFYICONDATAW, Shell_NotifyIconW,
+                },
+                WindowsAndMessaging::LoadIconW,
+            },
         },
-        WindowsAndMessaging::{IDI_APPLICATION, LoadIconW},
+        core::PCWSTR,
     };
     static NEXT: AtomicU32 = AtomicU32::new(1);
     let Ok(handle) = HasWindowHandle::window_handle(window) else {
@@ -268,15 +274,24 @@ fn system_notification(window: &gpui::Window, message: &str, silent: bool, cx: &
         return;
     };
     let hwnd = win.hwnd.get();
+    let module = unsafe { GetModuleHandleW(std::ptr::null()) };
+    if module.is_null() {
+        return;
+    }
+    // winresource embeds the main executable icon as numeric RT_GROUP_ICON resource 1.
+    let icon = unsafe { LoadIconW(module, 1usize as PCWSTR) };
+    if icon.is_null() {
+        return;
+    }
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let mut data = NOTIFYICONDATAW {
         cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: hwnd as _,
         uID: id,
         uFlags: NIF_INFO | NIF_ICON,
-        // SAFETY: stock icon is shared and owned by Windows.
-        hIcon: unsafe { LoadIconW(std::ptr::null_mut(), IDI_APPLICATION) },
-        dwInfoFlags: NIIF_INFO | if silent { NIIF_NOSOUND } else { 0 },
+        // SAFETY: the icon is loaded from this process's embedded executable resources.
+        hIcon: icon,
+        dwInfoFlags: NIIF_USER | if silent { NIIF_NOSOUND } else { 0 },
         ..Default::default()
     };
     for (to, from) in data
