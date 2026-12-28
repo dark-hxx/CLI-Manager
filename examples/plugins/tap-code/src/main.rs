@@ -155,7 +155,6 @@ struct App {
     updates: updates::Updates,
     #[cfg(windows)]
     service_pending: Option<bool>,
-    advanced: bool,
     rows: bool,
     version_details: bool,
     last_board: Option<View>,
@@ -184,7 +183,7 @@ impl App {
         }
         #[cfg(windows)]
         if id.starts_with("source.") {
-            if matches!(id, "source.edit" | "source.zip") {
+            if matches!(id, "source.edit" | "source.local" | "source.zip") {
                 self.updates.target = None;
             }
             let message = match self.sources.edit(id, text.as_deref()) {
@@ -257,10 +256,10 @@ impl App {
             self.devices = Default::default();
             self.network = Default::default();
             return Ok(View::new(
-                self.t("内核已停止", "Core stopped"),
+                self.t("网络连接", "Network"),
                 self.t(
-                    "保留授权、绑定和历史。",
-                    "Authorizations, bindings and history retained.",
+                    "内核已停止，启动后可重新连接。授权、绑定和历史已保留。",
+                    "Start Core to reconnect. Authorizations, bindings and history are retained.",
                 ),
             ));
         }
@@ -270,9 +269,8 @@ impl App {
                     .start(&c, self.project, id == "workspace.all", self.english)?;
             return self.sync_feedback(progress);
         }
-        if id == "board.advanced" || id == "board.version" || id == "board.network" {
+        if id == "board.version" || id == "board.network" {
             match id {
-                "board.advanced" => self.advanced = !self.advanced,
                 "board.version" => self.version_details = !self.version_details,
                 _ => self.network.editing = !self.network.editing,
             }
@@ -442,7 +440,6 @@ impl App {
             self.sources = sources::Sources::load();
             self.updates = updates::Updates::load(&self.sources.active);
         }
-        self.advanced = false;
         self.version_details = false;
         self.network.editing = false;
         self.device_page = 0;

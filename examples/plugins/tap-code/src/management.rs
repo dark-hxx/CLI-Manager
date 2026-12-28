@@ -20,26 +20,15 @@ impl App {
                 return;
             }
             self.start_address = Some(addr);
-            let label = format!(
-                "{} {addr}",
-                self.t("启动本机内核 · 监听", "Start Core · listen on")
-            );
             v.0.actions.insert(
                 0,
                 crate::PanelAction {
                     id: "component.start".into(),
-                    label,
+                    label: self.t("启动内核", "Start Core").into(),
                     confirm: true,
                     paste: false,
                 },
             );
-            if !addr.ip().is_loopback() {
-                v.0.body = crate::clean(&v.0.body, 395).replace("  ", " ");
-                v.0.body.push_str(self.t(
-                    "\n仅在可信网络启动，HTTP 明文传输。",
-                    "\nTrusted networks only: unencrypted HTTP.",
-                ));
-            }
         }
     }
 
