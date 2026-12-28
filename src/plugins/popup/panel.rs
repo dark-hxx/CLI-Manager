@@ -169,6 +169,27 @@ pub(super) fn qr_view(code: Arc<QrCode>, side: f32) -> impl IntoElement {
     .flex_none()
 }
 
+// The host owns consent verbs. Only extend a known verb with a short matching
+// label, never let a plugin replace an approval button with e.g. "Cancel".
+fn approval_action<'a>(id: &str, label: &'a str, lang: crate::model::Language) -> &'a str {
+    let verb = match id {
+        "component.stop" => lang.t("停止", "Stop"),
+        "component.start" => lang.t("启动", "Start"),
+        "component.restart" => lang.t("重启", "Restart"),
+        "component.uninstall" => lang.t("卸载", "Uninstall"),
+        "component.update" => lang.t("更新", "Update"),
+        "component.install" => lang.t("安装", "Install"),
+        "component.check" => lang.t("检查更新", "Check"),
+        _ => return lang.t("确认", "Confirm"),
+    };
+    let short = label.split(" · ").next().unwrap_or_default();
+    if short.starts_with(verb) && short.chars().count() <= 20 {
+        short
+    } else {
+        verb
+    }
+}
+
 impl Workspace {
     pub(super) fn pick_panel_action(
         &mut self,
@@ -218,6 +239,7 @@ impl Workspace {
         } else {
             None
         };
+        let name = item.manifest.display_name(self.lang());
         let (title, accept) = if scope.is_some() {
             (
                 self.t("确认同步项目？", "Sync these projects?"),
@@ -232,21 +254,34 @@ impl Workspace {
                 self.t("仅发送一次", "Send once"),
             )
         } else {
-            (
-                self.t("确认插件操作？", "Confirm plugin action?"),
-                self.t("确认执行", "Run action"),
-            )
+            let accept = approval_action(&action.id, &action.label, self.lang());
+            (action.label.as_str(), accept)
+        };
+        let question = if title == action.label && !title.ends_with(['?', '？']) {
+            format!("{title}{}", self.t("？", "?"))
+        } else {
+            title.to_owned()
         };
         let notice = crate::plugins::exchange::notice(&action.id, self.lang()).unwrap_or("");
         let subtitle = if let Some(scope) = &scope {
-            scope.describe(&owner.0, self.lang())
+            scope.describe(name, self.lang())
         } else {
-            format!("{}\n{}\n{}", owner.0, notice, action.label)
+            let mut lines = Vec::new();
+            if !notice.is_empty() {
+                lines.push(notice.to_owned());
+            }
+            if action.label != title && action.label != accept {
+                lines.push(action.label.clone());
+            }
+            if live.is_none() {
+                lines.push(format!("{name} · v{}", owner.1));
+            }
+            lines.join("\n")
         };
         let mut dialog = Popup::confirm(
             item,
             self.project_id(),
-            title,
+            &question,
             subtitle,
             accept,
             PLAY,
@@ -438,6 +473,21 @@ fn qr_only_panel_is_dismissible_and_tied_to_project_and_running_process() {
 }
 
 #[test]
+fn approval_labels_are_short_and_cannot_reverse_consent() {
+    use crate::model::Language::{Chinese, English};
+    assert_eq!(
+        approval_action("component.stop", "停止内核", Chinese),
+        "停止内核"
+    );
+    assert_eq!(approval_action("component.stop", "Cancel", English), "Stop");
+    assert_eq!(
+        approval_action("component.uninstall", "卸载内核 · 保留数据", Chinese),
+        "卸载内核"
+    );
+    assert_eq!(approval_action("other", "取消", Chinese), "确认");
+}
+
+#[test]
 fn menu_trigger_preserves_confirmations_across_dropdown_switches_and_dismissal() {
     let spec = serde_json::from_value(serde_json::json!({
         "title":"Demo","body":"",
@@ -457,6 +507,16 @@ fn menu_trigger_preserves_confirmations_across_dropdown_switches_and_dismissal()
     assert!(matches!(p.rows[p.cursor].pick, Pick::Field(_)));
     p.toggle_more(0);
     assert_eq!(p.rows[p.cursor].label, "Refresh");
+    assert!(p.navigate_more("up"));
+    assert_eq!(p.rows[p.cursor].label, "Stop");
+    assert!(p.navigate_more("down"));
+    assert_eq!(p.rows[p.cursor].label, "Refresh");
+    assert!(p.navigate_more("end"));
+    assert_eq!(p.cursor, 2);
+    assert!(p.navigate_more("tab"));
+    assert_eq!(p.cursor, 0);
+    assert!(!p.navigate_more("down"));
+    p.toggle_more(0);
     assert!(matches!(&p.rows[2].pick, Pick::MenuItem(a) if a.id == "stop" && a.confirm));
     p.switch_column(true);
     assert_eq!(p.cursor, 4);

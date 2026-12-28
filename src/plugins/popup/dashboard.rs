@@ -1,5 +1,6 @@
 //! Flat, host-rendered cards. The sidecar can group validated fields and actions,
 //! but cannot control styling, hit targets, confirmation, or keyboard handling.
+mod flyout;
 use super::{Control, Pick, Popup, Row, Workspace, panel::qr_view};
 use crate::{
     plugins::services::{Dashboard, Section, Side},
@@ -14,6 +15,7 @@ use std::cell::Cell;
 pub(super) struct Board {
     sections: Vec<Section>,
     reveal: Cell<Option<usize>>,
+    menu_scroll: ScrollHandle,
 }
 
 impl Row {
@@ -100,6 +102,7 @@ impl Popup {
         self.dashboard = Some(Board {
             sections: layout.sections,
             reveal: Default::default(),
+            menu_scroll: Default::default(),
         });
         Some(())
     }
@@ -114,6 +117,10 @@ impl Popup {
             self.select(index, false);
         }
     }
+}
+
+fn destructive(id: &str) -> bool {
+    matches!(id, "component.stop" | "component.uninstall")
 }
 
 // ScrollHandle::scroll_to_item works for direct children only. A keyboard
@@ -244,6 +251,7 @@ impl Workspace {
                             .map(cards),
                     ),
             );
+        let more_open = model.menu_items().is_some();
         let dialog = p
             .floating_menu("plugin-dashboard")
             .w(width)
@@ -253,7 +261,7 @@ impl Workspace {
             .child(header)
             .child(scroll)
             .child(scroll_hint(&model.scroll, p))
-            .when(confirmation.is_none(), |dialog| {
+            .when(confirmation.is_none() && !more_open, |dialog| {
                 dialog
                     .on_click(cx.listener(|ui, _, _, cx| {
                         if ui
@@ -283,6 +291,18 @@ impl Workspace {
                 .justify_center()
                 .bg(rgba(0x00000060))
                 .child(dialog)
+                .when(more_open, |d| {
+                    d.child(div().absolute().inset_0().occlude().on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|ui, _, _, cx| {
+                            cx.stop_propagation();
+                            if let Some(popup) = &mut ui.plugins.popup {
+                                popup.dismiss_dropdown();
+                            }
+                            cx.notify();
+                        }),
+                    ))
+                })
                 .when_some(confirmation, |d, prompt| {
                     d.child(self.inline_confirmation(prompt, p, size, cx))
                 }),
@@ -302,6 +322,17 @@ impl Workspace {
         if let Some(picker) = self.project_picker(prompt, p, size, cx) {
             return picker;
         }
+        let danger = prompt
+            .rows
+            .iter()
+            .any(|row| matches!(&row.pick, Pick::Submit { id, .. } if destructive(id)));
+        let source = self
+            .plugins
+            .items
+            .iter()
+            .find(|item| prompt.matches(item))
+            .map(|item| item.manifest.display_name(self.lang()))
+            .unwrap_or_else(|| self.t("插件", "Plugin"));
         let buttons = row().flex_none().justify_end().gap(px(10.)).children(
             prompt.rows.iter().enumerate().map(|(index, action)| {
                 let cancel = matches!(action.pick, Pick::Cancel);
@@ -310,13 +341,33 @@ impl Workspace {
                 } else {
                     &action.label
                 };
-                p.button(("inline-confirm", index), "")
+                let id = ("inline-confirm", index);
+                let button = if cancel {
+                    p.button(id, "")
+                } else {
+                    p.primary(id)
+                };
+                button
                     .px(px(15.))
                     .h(px(32.))
                     .rounded(px(7.))
-                    .when(!cancel, |d| d.bg(rgb(p.active)))
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .when(!cancel && danger, |d| {
+                        d.bg(rgb(0xba3636)).hover(|d| d.bg(rgb(0xa22e2e)))
+                    })
                     .when(prompt.cursor == index, |d| d.border_color(rgb(p.accent)))
-                    .child(text(label, 13., if cancel { p.text } else { p.accent }))
+                    .child(text(
+                        label,
+                        13.,
+                        if cancel {
+                            p.text
+                        } else if danger {
+                            0xffffff
+                        } else {
+                            p.on_primary
+                        },
+                    ))
                     .on_click(cx.listener(move |ui, _, _, cx| {
                         cx.stop_propagation();
                         ui.pick_plugin_row(index, cx);
@@ -329,20 +380,45 @@ impl Workspace {
             .rounded(px(14.))
             .p(px(18.))
             .gap(px(14.))
-            .child(text(&prompt.title, 16., p.text).font_weight(gpui::FontWeight::SEMIBOLD))
             .child(
-                div()
-                    .id("inline-consent-detail")
-                    .track_scroll(&prompt.scroll)
-                    .max_h((size.height - px(195.)).min(px(340.)).max(px(60.)))
-                    .overflow_y_scroll()
+                row()
+                    .gap(px(8.))
+                    .when(danger, |d| d.child(icon("CircleAlert", 17., p.red)))
                     .child(
-                        text(&prompt.subtitle, 13., p.text)
-                            .line_height(px(21.))
+                        text(&prompt.title, 16., p.text)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
                             .whitespace_normal(),
                     ),
             )
+            .when(!prompt.subtitle.is_empty(), |d| {
+                d.child(
+                    div()
+                        .id("inline-consent-detail")
+                        .track_scroll(&prompt.scroll)
+                        .max_h((size.height - px(195.)).min(px(340.)).max(px(60.)))
+                        .overflow_y_scroll()
+                        .child(
+                            text(&prompt.subtitle, 13., p.text)
+                                .line_height(px(21.))
+                                .whitespace_normal(),
+                        ),
+                )
+            })
             .child(scroll_hint(&prompt.scroll, p))
+            .child(
+                text(
+                    format!(
+                        "{}{source} · v{}",
+                        self.t("来源：", "Source: "),
+                        prompt.owner.1
+                    ),
+                    12.,
+                    p.sub,
+                )
+                .truncate()
+                .id("plugin-consent-origin")
+                .tooltip(p.tip(prompt.owner.0.clone())),
+            )
             .child(buttons)
             .on_mouse_down_out(cx.listener(|ui, _, _, cx| {
                 cx.stop_propagation();
@@ -357,91 +433,6 @@ impl Workspace {
             .justify_center()
             .bg(rgba(0x00000080))
             .child(modal)
-    }
-
-    fn more_button(
-        &self,
-        model: &Popup,
-        i: usize,
-        p: Theme,
-        reveal: Option<usize>,
-        cx: &Context<Self>,
-    ) -> impl IntoElement + use<> {
-        row()
-            .id(("panel-more", i))
-            .relative()
-            .flex_none()
-            .w(px(30.))
-            .h(px(24.))
-            .justify_center()
-            .rounded(px(6.))
-            .cursor_pointer()
-            .hover(move |d| d.bg(rgb(p.hover)))
-            .when(model.cursor == i, |d| d.bg(rgb(p.active)))
-            .when(reveal == Some(i), |d| {
-                d.child(reveal_target(model.scroll.clone()))
-            })
-            .child(text(
-                "•••",
-                11.,
-                if model.cursor == i { p.accent } else { p.sub },
-            ))
-            .tooltip(p.tip(self.t("更多操作", "More actions")))
-            .on_click(cx.listener(move |ui, _, _, cx| {
-                cx.stop_propagation();
-                ui.pick_plugin_row(i, cx);
-            }))
-    }
-
-    fn menu_actions(
-        &self,
-        model: &Popup,
-        anchor: usize,
-        p: Theme,
-        reveal: Option<usize>,
-        cx: &Context<Self>,
-    ) -> Div {
-        col()
-            .flex_none()
-            .w_full()
-            .gap(px(2.))
-            .p(px(4.))
-            .rounded(px(8.))
-            .bg(rgb(p.raised))
-            .children(
-                model
-                    .rows
-                    .iter()
-                    .enumerate()
-                    .skip(anchor + 1)
-                    .take_while(|(_, r)| matches!(r.pick, Pick::MenuItem(_)))
-                    .map(|(i, r)| {
-                        let selected = model.cursor == i;
-                        row()
-                            .id(("panel-action", i))
-                            .relative()
-                            .w_full()
-                            .h(px(30.))
-                            .px(px(9.))
-                            .cursor_pointer()
-                            .rounded(px(5.))
-                            .hover(move |d| d.bg(rgb(p.hover)))
-                            .when(selected, |d| d.bg(rgb(p.active)))
-                            .when(reveal == Some(i), |d| {
-                                d.child(reveal_target(model.scroll.clone()))
-                            })
-                            .child(
-                                text(&r.label, 12.5, if selected { p.accent } else { p.text })
-                                    .min_w_0()
-                                    .truncate(),
-                            )
-                            .tooltip(p.tip(r.label.clone()))
-                            .on_click(cx.listener(move |ui, _, _, cx| {
-                                cx.stop_propagation();
-                                ui.pick_plugin_row(i, cx);
-                            }))
-                    }),
-            )
     }
 
     fn dashboard_summary(
@@ -462,12 +453,6 @@ impl Workspace {
                 .position(|r| matches!(r.pick, Pick::More(_)) && r.item() == Some(id.as_str()))
         };
         let menu = details.and_then(|d| d.menu.first()).and_then(menu_at);
-        let open = |i: &usize| {
-            model
-                .rows
-                .get(*i + 1)
-                .is_some_and(|r| matches!(r.pick, Pick::MenuItem(_)))
-        };
         let mut card = col()
             .flex_none()
             .min_w_0()
@@ -506,9 +491,6 @@ impl Workspace {
                         })
                     }),
             );
-        if let Some(i) = menu.filter(open) {
-            card = card.child(self.menu_actions(model, i, p, reveal, cx));
-        }
         if let Some(details) = details {
             if details.project
                 && let Some(project) = self.project()
@@ -572,9 +554,6 @@ impl Workspace {
                         )
                     });
                 card = card.child(line);
-                if let Some(i) = anchor.filter(open) {
-                    card = card.child(self.menu_actions(model, i, p, reveal, cx));
-                }
             }
         }
         card
@@ -621,7 +600,7 @@ impl Workspace {
             .iter()
             .enumerate()
             .filter(|(_, r)| {
-                !matches!(r.pick, Pick::More(_))
+                !matches!(r.pick, Pick::More(_) | Pick::Option { .. })
                     && r.item()
                         .is_some_and(|id| section.items.iter().any(|item| item == id))
             })
@@ -639,28 +618,35 @@ impl Workspace {
                     if let Pick::Field(control) = &r.pick {
                         return entry
                             .w_full()
-                            .child(self.live_field(model, index, control, p, cx));
+                            .child(self.live_field(model, index, control, p, cx))
+                            .when(
+                                model
+                                    .rows
+                                    .get(index + 1)
+                                    .is_some_and(|r| matches!(r.pick, Pick::Option { .. })),
+                                |d| d.child(self.menu_actions(model, index, p, reveal, cx)),
+                            );
                     }
                     let selected = model.cursor == index;
                     let primary = details
                         .and_then(|d| d.primary.as_deref())
                         .is_some_and(|id| Some(id) == r.item() && matches!(r.pick, Pick::Panel(_)));
-                    let option = matches!(r.pick, Pick::Option { .. });
-                    let long = option
-                        || r.label
-                            .chars()
-                            .map(|c| if c.is_ascii() { 1 } else { 2 })
-                            .sum::<usize>()
-                            > 29;
-                    let button = p
-                        .button(("dashboard-item", index), "")
+                    let id = ("dashboard-item", index);
+                    let button = if primary {
+                        p.primary(id)
+                    } else {
+                        p.button(id, "")
+                    };
+                    let button = button
                         .max_w(relative(1.))
                         .h(px(30.))
                         .rounded(px(7.))
-                        .when(long, |d| d.w_full().justify_start())
-                        .when(primary, |d| d.bg(rgb(p.active)))
                         .when(selected, |d| {
-                            d.bg(rgb(p.active)).border_color(rgb(p.accent))
+                            d.border_1().border_color(rgb(if primary {
+                                p.on_primary
+                            } else {
+                                p.accent
+                            }))
                         })
                         .when(
                             !r.glyph.is_empty() && !matches!(r.pick, Pick::Panel(_)),
@@ -670,7 +656,9 @@ impl Workspace {
                             text(
                                 &r.label,
                                 12.,
-                                if selected || primary {
+                                if primary {
+                                    p.on_primary
+                                } else if selected {
                                     p.accent
                                 } else {
                                     p.text
@@ -679,12 +667,18 @@ impl Workspace {
                             .truncate()
                             .min_w_0(),
                         )
-                        .tooltip(p.tip(r.label.clone()))
+                        .when(
+                            self.plugins
+                                .popup
+                                .as_ref()
+                                .is_some_and(|popup| popup.previous.is_none()),
+                            |d| d.tooltip(p.tip(r.label.clone())),
+                        )
                         .on_click(cx.listener(move |ui, _, _, cx| {
                             cx.stop_propagation();
                             ui.pick_plugin_row(index, cx);
                         }));
-                    entry.when(long, |d| d.w_full()).child(button)
+                    entry.child(button)
                 }),
             ));
         }

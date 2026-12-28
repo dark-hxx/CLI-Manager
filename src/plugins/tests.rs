@@ -244,6 +244,9 @@ fn tap_dashboard_package_roundtrip() -> Result<()> {
     assert!(item.manifest.requests(super::capabilities::SELECTION));
     assert_eq!(spec.live.unwrap().dashboard.unwrap().sections.len(), 2);
     if let Ok(path) = std::env::var("CLI_MANAGER_TAP_PREVIEW_ZIP") {
+        if spec.actions.iter().any(|a| a.id == "source.local") {
+            host.dispatch(panel("source.local"), true, Some(1), Default::default())?;
+        }
         let choice = Invocation::Panel {
             plugin: id.into(),
             version: item.manifest.version.clone(),

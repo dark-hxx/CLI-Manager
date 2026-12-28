@@ -370,7 +370,13 @@ impl Workspace {
             .h(px(40.))
             .rounded(px(7.))
             .cursor_pointer()
-            .when(current, |d| d.bg(rgb(p.active)))
+            .when(current && model.dashboard.is_none(), |d| {
+                d.bg(rgb(p.active))
+            })
+            .when(
+                current && model.dashboard.is_some() && !matches!(field, Control::Choice { .. }),
+                |d| d.border_1().border_color(rgb(p.accent)),
+            )
             .hover(move |d| d.bg(rgb(p.hover)))
             .on_click(cx.listener(move |ui, _, _, cx| {
                 cx.stop_propagation();
@@ -414,12 +420,15 @@ impl Workspace {
                             .h(px(28.))
                             .rounded(px(6.))
                             .bg(rgb(p.raised))
+                            .when(current && model.dashboard.is_some(), |d| {
+                                d.border_1().border_color(rgb(p.accent))
+                            })
                             .px(px(9.))
                             .gap(px(6.))
                             .child(text(&value, 12., p.text).truncate().min_w_0())
                             .child(icon(DOWN, 14., p.sub)),
                     )
-                    .tooltip(p.tip(value))
+                    .when(model.dropdown().is_none(), |d| d.tooltip(p.tip(value)))
                     .into_any_element()
             }
             Control::Path {

@@ -171,8 +171,8 @@ pub(super) fn notice(id: &str, lang: Language) -> Option<&'static str> {
             "Run this plugin independently as you? Service stays online after exit. Only allow trusted plugins.",
         ),
         "component.stop" => lang.t(
-            "停止本机服务并断开设备？",
-            "Stop local service and disconnect devices?",
+            "本机服务将停止，已连接的设备会断开连接。",
+            "The local service will stop and connected devices will disconnect.",
         ),
         "component.restart" | "component.listen" => lang.t(
             "允许插件以当前账户独立重启服务？设备将短暂断开，退出应用后仍运行。仅允许可信插件。",
