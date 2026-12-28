@@ -80,10 +80,9 @@ enum Job {
 impl Panel {
     pub(crate) fn store_configured(&self) -> bool {
         !self.source.repository.is_empty()
-            && self.source.key.as_deref().map_or_else(
-                || super::STORE_KEY.is_some_and(|k| !k.trim().is_empty()),
-                |key| super::trust::parse_key(key).is_ok_and(|k| self.trust.keys.contains(&k)),
-            )
+            && self.source.key.as_deref().is_none_or(|key| {
+                super::trust::parse_key(key).is_ok_and(|k| self.trust.keys.contains(&k))
+            })
     }
     pub(crate) fn check_phase(&self, id: &str) -> Option<CheckPhase> {
         self.check

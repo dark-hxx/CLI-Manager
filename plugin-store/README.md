@@ -14,7 +14,7 @@
 
 ## 当前发布方式（2026-12-26 确认）
 
-个人仓库首发仅包含 Tap Code 0.8.0 / Windows x64。市场使用**本机签名**，不往 GitHub 上传签名私钥。Windows 当前用户 DPAPI 保护的专用密钥在仓库外 `%LOCALAPPDATA%\FarDock\plugin-signing\GAMPA228-FarDock-v1.dpapi`，同目录 `market.pub` 与仓库变量 `CLI_MANAGER_PLUGIN_PUBLIC_KEY` 一致。DPAPI 文件不能当作可跨机器或跨账户恢复的备份。不得在缺失密钥时自动替换信任根。
+个人仓库首发仅包含 Tap Code 0.8.0 / Windows x64。市场使用**本机签名**，不往 GitHub 上传签名私钥。Windows 当前用户 DPAPI 保护的专用密钥在仓库外 `%LOCALAPPDATA%\FarDock\plugin-signing\GAMPA228-FarDock-v1.dpapi`，同目录 `market.pub` 与发布变量 `CLI_MANAGER_PLUGIN_PUBLIC_KEY`、桌面构建的 [market.pub](../packaging/market.pub) 一致。该变量只供插件发布工具使用，不再用于桌面构建。DPAPI 文件不能当作可跨机器或跨账户恢复的备份。不得在缺失密钥时自动替换信任根。
 
 操作时核对远端 `clim-gpui` 的发布源码、平台清单与本地输入一致。个人仓库 Actions 仅做构建和审核，关闭 publish 和 bootstrap。独立核验本地未签名包及程序摘要后，在受信任环境中使用 DPAPI 当前用户解密、核对公钥并调用 `store.sign`，私钥不写入明文文件、日志或命令行。按对应审核运行的编号、尝试次数与递增序号命名。使用桌面加载器验证签名产物后，通过 `publish.publish` 上传并回读。首发后必须使用非 bootstrap 模式，对比上一个签名索引；下方 Environment 方案仅供将来另行批准切换，不是当前部署。
 

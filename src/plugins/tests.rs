@@ -142,10 +142,7 @@ fn tap_dashboard_package_roundtrip() -> Result<()> {
     use super::{host::Invocation, services::Effect};
     let root = tempfile::tempdir()?;
     // Use the same compiled trust root as the desktop when testing market upgrades.
-    let trusted = super::STORE_KEY
-        .filter(|key| !key.trim().is_empty())
-        .map(super::trust::parse_key)
-        .transpose()?;
+    let trusted = Some(super::official_key()?);
     let mut host = Host::load(Store::new(root.path(), trusted))?;
     host.present(super::presentation::Presentation {
         lang: English,
