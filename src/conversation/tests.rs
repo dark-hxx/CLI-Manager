@@ -183,4 +183,11 @@ fn switching_sessions_drops_the_old_content_but_keeps_the_draft() {
     assert!(view.snapshot.is_none() && view.folds.is_empty());
     assert_eq!(view.list.item_count(), 0);
     assert_eq!(view.composer.text(), "草稿");
+    // `/clear` 之后立刻空下来，记着离开的是哪一份。
+    view.accept(snapshot(&[prompt(START, "二")]));
+    view.found = view.source.clone();
+    view.leave();
+    assert!(view.source.is_none() && view.found.is_none() && view.snapshot.is_none());
+    assert_eq!(view.left, ["b"]);
+    assert!(anew("/clear ") && !anew("/compact") && !anew("clear"));
 }

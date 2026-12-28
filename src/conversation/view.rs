@@ -256,6 +256,8 @@ impl Workspace {
         };
         col()
             .size_full()
+            // 下方的卡片很高时，图案不能盖到标题上。
+            .overflow_hidden()
             .items_center()
             .justify_center()
             .gap(px(8.))

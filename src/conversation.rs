@@ -102,6 +102,9 @@ struct View {
     source: Option<Source>,
     /// 自己找到的记录。Hook 或手动关联报上来之后以它们为准。
     found: Option<Source>,
+    /// 从这里开了新会话（`/clear` 等）后离开的那些，与最近一次的时刻。新记录要等下一句话才有。
+    left: Vec<String>,
+    left_at: i64,
     search: Search,
     asked: Option<Asked>,
     /// 已经发出消息却迟迟找不到记录。
@@ -153,6 +156,8 @@ impl View {
             life: Arc::new(()),
             source: None,
             found: None,
+            left: Vec::new(),
+            left_at: 0,
             search: Search::default(),
             asked: None,
             lost: false,
@@ -202,6 +207,18 @@ impl View {
         self.list.reset(0);
         self.list.set_follow_mode(FollowMode::Tail);
         true
+    }
+
+    /// 开了新会话，不再显示原来那份。
+    fn leave(&mut self) {
+        let Some(source) = self.source.clone() else {
+            return;
+        };
+        self.left.push(source.parent);
+        self.left_at = now();
+        self.found = None;
+        self.search = Search::default();
+        self.retarget(None);
     }
 
     fn accept(&mut self, next: Snapshot) {
@@ -491,7 +508,10 @@ impl Workspace {
             self.agents.hurry(id);
         }
         // CLI 退出后关联随之失效，已显示的内容留着看；换了会话（/clear 等）才清空。
-        let linked = self.chat_source(id);
+        let left = &self.chat(id)?.left;
+        let linked = self
+            .chat_source(id)
+            .filter(|source| !left.contains(&source.parent));
         let unclaimed = linked.is_none() && !self.chat_linking(id);
         let source = linked.or_else(|| {
             let view = self.chat(id).filter(|_| unclaimed)?;
@@ -598,6 +618,8 @@ impl Workspace {
         let since = now() - i64::try_from(session.started.elapsed().as_millis()).unwrap_or(0);
         let process = session.root_process();
         let asked = view.asked.as_ref().map(|a| (a.text.clone(), a.at));
+        let left = view.left.clone();
+        let since = since.max(view.left_at);
         let current = view.found.as_ref().map(|source| source.parent.clone());
         if view.search.settled && !fresh {
             return None;
@@ -629,6 +651,7 @@ impl Workspace {
             asked,
             taken,
             current,
+            left,
         })
     }
 
@@ -636,6 +659,8 @@ impl Workspace {
         if let Some(view) = self.chat_mut(id)
             && let Some(source) = found
         {
+            // 话还是写进了原来那份，说明没有换成。
+            view.left.retain(|old| *old != source.parent);
             view.found = Some(source);
             view.search.settled = true;
         }
@@ -746,6 +771,8 @@ impl Workspace {
                     if !submitted {
                         view.pending = None;
                         view.asked = None;
+                    } else if anew(&text) {
+                        view.leave();
                     }
                 }
                 if !submitted {
@@ -984,6 +1011,11 @@ fn command(text: &str) -> bool {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':'))
     })
+}
+
+/// 执行后 CLI 换到一个空的新会话。
+fn anew(text: &str) -> bool {
+    matches!(text.trim(), "/clear" | "/new" | "/reset")
 }
 
 /// 命令按逐字输入写入，CLI 才会当成命令；其余按粘贴写入。

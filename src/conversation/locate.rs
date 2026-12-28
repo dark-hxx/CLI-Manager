@@ -29,18 +29,27 @@ pub(super) struct Clue {
     /// 其他终端已经对应上的会话。
     pub(super) taken: Vec<String>,
     pub(super) current: Option<String>,
+    /// 已经离开的会话。有的话 `since` 是离开的时刻，两边出自同一时钟，不留误差。
+    pub(super) left: Vec<String>,
+}
+
+impl Clue {
+    fn floor(&self) -> i64 {
+        self.since - if self.left.is_empty() { SLACK } else { 0 }
+    }
 }
 
 pub(super) fn find(clue: &Clue, running: impl Fn() -> bool) -> Option<Source> {
+    // 登记要等新会话建好才更新，在那之前还写着原来的编号。
     if clue.tool == Tool::Claude
-        && let Some(source) = registered(clue)
+        && let Some(source) = registered(clue).filter(|source| !clue.left.contains(&source.parent))
     {
         return Some(source);
     }
     if clue.prompts.is_empty() && clue.asked.is_none() {
         return None;
     }
-    let since = u64::try_from(clue.since - SLACK).unwrap_or_default();
+    let since = u64::try_from(clue.floor()).unwrap_or_default();
     let since = std::time::UNIX_EPOCH + Duration::from_millis(since);
     let files = written_since(clue.tool, &clue.root, &clue.cwd, since, &running).ok()?;
     let mut logs: Vec<(Source, Vec<(String, i64)>)> = files
@@ -48,7 +57,7 @@ pub(super) fn find(clue: &Clue, running: impl Fn() -> bool) -> Option<Source> {
         .filter(|source| !clue.taken.contains(&source.parent))
         .take(CANDIDATES)
         .filter_map(|source| {
-            let prompts = prompts(&source, clue.since - SLACK, &running)?;
+            let prompts = prompts(&source, clue.floor(), &running)?;
             Some((source, prompts))
         })
         .collect();
@@ -188,6 +197,7 @@ mod tests {
             asked: None,
             taken: Vec::new(),
             current: None,
+            left: Vec::new(),
         }
     }
 
@@ -263,12 +273,27 @@ mod tests {
         codex(&root, &cwd, &id(2), "先看目录")?;
         codex(&root, &cwd, &id(3), "你好")?;
         let mut clue = Clue {
-            root,
+            root: root.clone(),
             cwd,
             ..clue(&["你好"])
         };
         // 文件刚写下，本机时钟早于记录里的时间。
         clue.since = 0;
+        assert_eq!(find(&clue, || true).unwrap().parent, id(3));
+        // 从这里 `/new` 之后，之前的提问不再算数；同一会话里又写了新的才算没换成。
+        let file = root.join(format!(
+            "2027/01/15/rollout-2027-01-15T08-00-00-{}.jsonl",
+            id(3)
+        ));
+        let later = std::time::UNIX_EPOCH + Duration::from_millis(NOW as u64 + 10_000);
+        fs::File::options()
+            .write(true)
+            .open(file)?
+            .set_modified(later)?;
+        clue.left = vec![id(3)];
+        clue.since = NOW + 501;
+        assert!(find(&clue, || true).is_none());
+        clue.since = NOW + 500;
         assert_eq!(find(&clue, || true).unwrap().parent, id(3));
         clue.taken.push(id(3));
         assert!(find(&clue, || true).is_none());
