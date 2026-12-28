@@ -28,6 +28,13 @@ pub(crate) const BUTTON_HEIGHT: f32 = 28.;
 pub(crate) const BUTTON_GAP: f32 = 6.;
 pub(crate) const BUTTON_RADIUS: f32 = 10.;
 
+const SYNTAX_LIGHT: [u32; 8] = [
+    0x8022b0, 0x00766b, 0x795e26, 0x098658, 0xa31515, 0x16803d, 0x0451a5, 0x1538b5,
+];
+const SYNTAX_DARK: [u32; 8] = [
+    0xc586c0, 0x4ec9b0, 0xdcdcaa, 0xb5cea8, 0xce9178, 0x75a868, 0x9cdcfe, 0xd7ba7d,
+];
+
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub struct Theme {
     pub classic: bool,
@@ -50,6 +57,8 @@ pub struct Theme {
     pub red: u32,
     pub green: u32,
     pub blue: u32,
+    /// 代码高亮：关键字、类型、函数、数字、字符串、注释、属性、运算符。
+    pub syntax: [u32; 8],
 }
 impl Theme {
     pub(crate) fn menu_surface(self) -> u32 {
@@ -157,6 +166,7 @@ impl Theme {
                 red: 0xbc454f,
                 green: 0x177344,
                 blue: 0x3767c4,
+                syntax: SYNTAX_LIGHT,
             }
         } else {
             Self {
@@ -180,6 +190,7 @@ impl Theme {
                 red: 0xff736e,
                 green: 0x89d7a2,
                 blue: 0x80b7ff,
+                syntax: SYNTAX_DARK,
             }
         }
     }

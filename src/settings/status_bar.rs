@@ -571,10 +571,9 @@ impl Workspace {
             .px(px(4.))
             .gap(px(5.))
             .rounded(px(4.))
-            .tooltip(p.tip(format!(
-                "{} · {}\n{}",
-                shortcut.name, shortcut.plugin, shortcut.title
-            )))
+            .when(self.plugins.popup.is_none(), |el| {
+                el.tooltip(p.tip(shortcut.status_tooltip(self.lang(), enabled)))
+            })
             .child(p.home(shortcut.glyph, 13., colors.accent))
             .child(
                 text(&shortcut.title, 11.5, colors.value)
@@ -592,11 +591,10 @@ impl Workspace {
     }
 
     pub(crate) fn info_bar(&self, width: f32, cx: &Context<Self>) -> Div {
-        // 提示卡与条目同属终端区域，不随浅色窗口变白。
-        let p = self.terminal_theme();
-        let palette = self.prefs.appearance.terminal_palette(self.prefs.light);
-        let background = palette.background;
-        let colors = BarColors::new(background, palette.foreground);
+        // 提示卡与条目同属工作台外框，颜色一致。
+        let p = self.frame_theme();
+        let (background, foreground) = self.frame_colors();
+        let colors = BarColors::new(background, foreground);
         let order = &self.prefs.appearance;
         let compact = width < 755.;
         let shortcuts = self.plugins.commands_at("statusBar", self.lang());

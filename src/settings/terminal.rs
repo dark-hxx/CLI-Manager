@@ -63,6 +63,14 @@ impl Default for TerminalStyle {
 }
 
 impl TerminalStyle {
+    pub(super) fn follows_theme(&self) -> bool {
+        self.follow
+    }
+
+    pub(super) fn follow_theme(&mut self, on: bool) {
+        self.follow = on;
+    }
+
     pub(super) fn use_initial_preset(&mut self) {
         self.preset = Some("Windows Terminal Campbell".into());
     }
@@ -538,9 +546,9 @@ impl Workspace {
 
     fn theme_library(&self, width: f32, wide: bool, p: Theme, cx: &Context<Self>) -> Div {
         let a = &self.prefs.appearance;
-        let selected = a.terminal_preset(self.prefs.light);
-        let light = selected.light;
+        let selected = a.terminal_preset();
         let follow = a.terminal.follow;
+        let light = selected.light;
         let query = self
             .preferences
             .terminal_edit
@@ -580,6 +588,31 @@ impl Workspace {
         if !wide {
             body = body.child(self.terminal_preview(false, p, cx));
         }
+        if follow {
+            let name = a.general.choice(self.prefs.light).name(self.lang());
+            return body.child(
+                super::general::setting(
+                    &format!(
+                        "{} · {name}",
+                        self.t("跟随应用主题", "Following the app theme")
+                    ),
+                    self.t(
+                        "终端使用当前主题自带的配色，切换主题时一起改变。",
+                        "The terminal uses the colors that come with the current theme.",
+                    ),
+                    p,
+                )
+                .child(
+                    p.button(
+                        "terminal-theme-store",
+                        self.t("打开主题商店", "Open theme store"),
+                    )
+                    .on_click(cx.listener(|ui, _, _, cx| {
+                        ui.leave_settings_for(Some(Section::Themes), cx);
+                    })),
+                ),
+            );
+        }
         let groups = [
             (Group::Cool, self.t("冷色 · 蓝紫", "Cool · Blue & violet")),
             (Group::Warm, self.t("暖色 · 复古", "Warm · Vintage")),
@@ -600,7 +633,6 @@ impl Workspace {
                 .filter(|(_, item)| {
                     item.group == group
                         && item.light == light
-                        && (!follow || item.name == selected.name)
                         && (query.is_empty()
                             || [item.name, self.preset_label(item)]
                                 .iter()

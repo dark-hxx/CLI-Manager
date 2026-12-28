@@ -4,7 +4,7 @@ use super::Theme;
 use std::{ops::Range, path::Path};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum Language {
+pub(crate) enum Language {
     #[default]
     Plain,
     Rust,
@@ -22,7 +22,7 @@ pub(super) enum Language {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Token {
+pub(crate) enum Token {
     Keyword,
     Type,
     Name,
@@ -34,27 +34,17 @@ pub(super) enum Token {
 }
 
 impl Token {
+    /// 枚举顺序就是 `Theme::syntax` 的顺序。
     pub(super) fn color(self, p: Theme) -> u32 {
-        use Token::*;
-        let (light, dark) = match self {
-            Keyword => (0x8022b0, 0xc586c0),
-            Type => (0x00766b, 0x4ec9b0),
-            Name => (0x795e26, 0xdcdcaa),
-            Number => (0x098658, 0xb5cea8),
-            String => (0xa31515, 0xce9178),
-            Comment => (0x16803d, 0x75a868),
-            Property => (0x0451a5, 0x9cdcfe),
-            Operator => (0x1538b5, 0xd7ba7d),
-        };
-        if p.light_surface() { light } else { dark }
+        p.syntax[self as usize]
     }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
-pub(super) struct State(Option<(&'static str, Token)>);
+pub(crate) struct State(Option<(&'static str, Token)>);
 
 impl Language {
-    pub(super) fn for_path(path: &Path) -> Self {
+    pub(crate) fn for_path(path: &Path) -> Self {
         let name = path
             .file_name()
             .unwrap_or_default()
@@ -275,7 +265,7 @@ impl Language {
         None
     }
 
-    pub(super) fn scan(
+    pub(crate) fn scan(
         self,
         line: &str,
         mut state: State,

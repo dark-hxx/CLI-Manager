@@ -12,6 +12,9 @@ pub(crate) struct Contributions {
     pub menus: Vec<Menu>,
     pub settings: Vec<Setting>,
     pub status_bar: Option<StatusBar>,
+    // 没有主题的插件不写这个字段，旧宿主才读得懂它们的登记。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub themes: Vec<ThemeSpec>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,6 +40,8 @@ pub(crate) enum Operation {
     Toggle(String),
     Native,
     Terminal,
+    /// 切换当前终端的显示方式，目前只有 `conversation`。
+    View(String),
     #[serde(untagged)]
     OpenPanel(PanelAction),
 }
@@ -80,6 +85,9 @@ pub(crate) use mounts::CARD;
 mod settings;
 pub(crate) use settings::Setting;
 
+mod themes;
+pub(crate) use themes::ThemeSpec;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct StatusBar {
@@ -101,7 +109,22 @@ pub(crate) struct Shortcut {
     pub version: String,
     pub command: String,
     pub title: String,
+    status_action: Option<String>,
     pub name: String,
+}
+
+impl Shortcut {
+    pub(crate) fn status_tooltip(&self, lang: Language, enabled: bool) -> String {
+        if !enabled {
+            return format!(
+                "{}\n{}",
+                self.name,
+                lang.t("暂不可用", "Currently unavailable")
+            );
+        }
+        let action = self.status_action.as_deref().unwrap_or(&self.title);
+        format!("{}\n{}{action}", self.name, lang.t("点击", "Click: "))
+    }
 }
 
 pub(crate) const AGENT_ACTIVITY: &str = "host.agentActivity";
@@ -133,14 +156,31 @@ impl Command {
     pub(crate) fn terminal(&self) -> bool {
         self.action == Operation::Terminal
     }
+    /// 由宿主直接完成，不需要插件进程，也不占用插件任务。
+    pub(super) fn conversation(&self) -> bool {
+        matches!(self.action, Operation::View(_))
+    }
 }
 
 impl Contributions {
     pub(super) fn validate(&self, kind: Kind) -> Result<()> {
         ensure!(
-            kind != Kind::Resource || self == &Self::default(),
+            kind != Kind::Resource
+                || (self.commands.is_empty()
+                    && self.menus.is_empty()
+                    && self.settings.is_empty()
+                    && self.status_bar.is_none()),
             "资源包不能注册命令 / Resource packages cannot register actions"
         );
+        ensure!(
+            self.themes.len() <= themes::MAX_THEMES,
+            "主题数量超限 / Too many themes"
+        );
+        let mut names = HashSet::new();
+        for theme in &self.themes {
+            theme.validate()?;
+            ensure!(names.insert(&theme.id), "主题编号重复 / Duplicate theme id");
+        }
         ensure!(
             self.commands.len() <= 24 && self.settings.len() <= 24 && self.menus.len() <= 8,
             "扩展项超限 / Too many contributions"
@@ -180,6 +220,7 @@ impl Contributions {
                         && matches!(action.activation.as_str(), "onDemand" | "manual")
                 }
                 Operation::Terminal => kind == Kind::Native && c.confirm,
+                Operation::View(name) => name == "conversation" && !c.confirm,
             };
             ensure!(valid, "无效的命令动作 / Invalid command action");
         }
@@ -233,6 +274,7 @@ impl Item {
             plugin: self.manifest.id.clone(),
             version: self.manifest.version.clone(),
             command: command.id.clone(),
+            status_action: None,
             title: self
                 .manifest
                 .localized(lang, &format!("command.{}", command.id), &command.title)

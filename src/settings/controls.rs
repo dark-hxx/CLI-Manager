@@ -8,9 +8,9 @@ use crate::{
     workspace::{Page, Workspace},
 };
 use gpui::{
-    Anchor, AnchoredPositionMode, Bounds, Context, Div, Keystroke, MouseButton, MouseDownEvent,
-    ScrollStrategy, UniformListScrollHandle, anchored, canvas, deferred, div, point, prelude::*,
-    px, rgb, size, uniform_list,
+    Anchor, AnchoredPositionMode, Bounds, ClipboardItem, Context, Div, Keystroke, MouseButton,
+    MouseDownEvent, ScrollStrategy, UniformListScrollHandle, anchored, canvas, deferred, div,
+    point, prelude::*, px, rgb, size, uniform_list,
 };
 
 const WIDTH: f32 = 240.;
@@ -315,6 +315,10 @@ impl Workspace {
             "tab" | "enter" => self.commit_control(cx),
             "v" if key.modifiers.control => self.paste(cx),
             "a" if key.modifiers.control => c.draft.all = true,
+            "c" if key.modifiers.control && c.draft.selected() => {
+                let range = c.draft.selection();
+                cx.write_to_clipboard(ClipboardItem::new_string(c.draft.query[range].to_owned()));
+            }
             "home" | "end" if c.active == Some(Field::Language) => {
                 c.highlight = if name == "home" {
                     0

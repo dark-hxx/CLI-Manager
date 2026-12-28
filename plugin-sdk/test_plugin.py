@@ -1,4 +1,5 @@
 """Run with: python -B plugin-sdk/test_plugin.py"""
+import copy
 import hashlib
 import tempfile
 import unittest
@@ -7,6 +8,12 @@ from zipfile import ZipFile
 
 from plugin import SDK, check_terminal_reply, encoded, init, pack, prepare
 from validation import loads, validate_manifest
+
+
+def bundled(name):
+    """Manifest of a package embedded in the host; its source lives in the plugin repository."""
+    with ZipFile(SDK.parent / f"assets/plugins/{name}.fdplug") as package:
+        return loads(package.read("manifest.json"))
 
 
 class PluginTest(unittest.TestCase):
@@ -76,6 +83,42 @@ class PluginTest(unittest.TestCase):
                       {"meta": {"minHost": "1.2.0", "maxHost": "1.2.0-rc.1"}}]:
             with self.assertRaises(ValueError):
                 validate_manifest({**m, **patch})
+
+    def test_conversation_view_needs_its_capability(self):
+        m = bundled("cli-manager.conversation")
+        validate_manifest(m)
+        c = m["contributes"]
+        command = c["commands"][0]
+        for patch in ({"requires": ["commands.v2"]},
+                      {"requires": ["commands.v2"], "optional": ["terminal.conversation.v1"]},
+                      {"contributes": {**c, "commands": [{**command, "confirm": True}]}},
+                      {"contributes": {**c, "commands": [{**command, "action": {"view": "other"}}]}}):
+            with self.assertRaises(ValueError):
+                validate_manifest({**m, **patch})
+
+    def test_theme_packs_are_color_only_and_readable(self):
+        good = bundled("cli-manager.themes")
+        self.assertEqual(len(good["contributes"]["themes"]), 26)
+        validate_manifest(good)
+
+        def broken(change):
+            m = copy.deepcopy(good)
+            change(m, m["contributes"]["themes"][0])
+            with self.assertRaises(ValueError):
+                validate_manifest(m)
+        for change in (
+            lambda m, t: t["colors"].update(text="#e0ddd0"),
+            lambda m, t: t["colors"].update(panel="red"),
+            lambda m, t: t["colors"].update(shadow="#000000"),
+            lambda m, t: t["colors"].pop("primary"),
+            lambda m, t: t.update(appearance="dark"),
+            lambda m, t: t.update(css="*{}"),
+            lambda m, t: t["terminal"]["ansi"].pop(),
+            lambda m, t: m["contributes"]["themes"].append(t),
+            lambda m, t: m.update(requires=[]),
+            lambda m, t: m.update(requires=[], optional=["ui.themes.v1"]),
+        ):
+            broken(change)
 
     def test_package_transfer_must_be_required_with_panel(self):
         src = self.root / "component"

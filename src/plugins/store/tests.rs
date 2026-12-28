@@ -291,8 +291,7 @@ fn local_development_and_author_keys_never_authorize_market_downloads() -> Resul
 #[test]
 #[ignore = "Downloads and verifies the public catalog and one package using the desktop network stack"]
 fn live_market_download_through_desktop_transport() -> Result<()> {
-    let key =
-        crate::plugins::trust::parse_key(crate::plugins::STORE_KEY.context("Missing market key")?)?;
+    let key = crate::plugins::official_key()?;
     let root = tempfile::tempdir()?;
     let mut host = Host::load(Store::new(root.path(), Some(key)))?;
     let base = host.source.releases();

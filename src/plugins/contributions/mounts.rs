@@ -146,6 +146,7 @@ impl Item {
                 } else if location == "statusBar"
                     && let Some(bar) = &m.contributes.status_bar
                 {
+                    s.status_action = Some(std::mem::take(&mut s.title));
                     s.title = if bar.setting.as_ref().is_some_and(|k| {
                         self.values.get(k).and_then(serde_json::Value::as_bool) == Some(false)
                     }) {

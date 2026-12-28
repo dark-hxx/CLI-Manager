@@ -326,7 +326,7 @@ impl Workspace {
                         }
                         return None;
                     }
-                    if !ui.visible(id) {
+                    if !ui.visible(id) || ui.chat_shown(id) {
                         return None;
                     }
                     ui.answers_mut(id)
@@ -349,6 +349,7 @@ impl Workspace {
                     let failed = result.is_err();
                     let applied = view.update(cx, |ui, cx| {
                         if ui.visible(id)
+                            && !ui.chat_shown(id)
                             && ui.preview_source(id) == Some(&source)
                             && let Some(panel) = ui.answers_mut(id)
                             && life

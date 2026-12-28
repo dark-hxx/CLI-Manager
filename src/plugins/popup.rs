@@ -407,13 +407,13 @@ impl Workspace {
             );
             format!(
                 "{} · {}\n{}\n{}",
-                action.plugin,
-                action.command,
+                action.name,
+                action.title,
                 scope,
                 self.project().map_or("", |p| p.name.as_str()),
             )
         } else {
-            format!("{} · {} · {}", action.name, action.plugin, action.title)
+            format!("{} · {}", action.name, action.title)
         };
         self.plugins.popup = Some(Popup::confirm(
             item,
@@ -495,7 +495,7 @@ impl Workspace {
                     item,
                     self.project_id(),
                     self.t("显示插件数据目录？", "Reveal plugin data folder?"),
-                    format!("{name} · {id}"),
+                    format!("{name} · v{}", item.manifest.version),
                     self.t("在文件管理器中显示", "Reveal in file manager"),
                     FOLDER,
                     Pick::Reveal(path),
@@ -506,7 +506,7 @@ impl Workspace {
                     item,
                     self.project_id(),
                     self.t("替换剪贴板内容？", "Replace clipboard contents?"),
-                    id.into(),
+                    format!("{name} · v{}", item.manifest.version),
                     self.t("复制", "Copy"),
                     "Copy",
                     Pick::Copy(value),
@@ -534,6 +534,10 @@ impl Workspace {
         }
         if key == "escape" && !p.is_project_picker() && p.collapse_fields() {
             self.preedit.clear();
+            cx.notify();
+            return;
+        }
+        if p.navigate_more(key) {
             cx.notify();
             return;
         }
@@ -787,28 +791,32 @@ impl Workspace {
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .truncate(),
                     )
-                    .child(
-                        if model
-                            .rows
-                            .iter()
-                            .any(|r| matches!(r.pick, Pick::Submit { .. }))
-                        {
-                            div()
-                                .id("plugin-confirm-details")
-                                .max_h((size.height - px(175.)).max(px(40.)))
-                                .overflow_y_scroll()
-                                .child(
-                                    text(&model.subtitle, 13., p.text)
-                                        .line_height(px(21.))
-                                        .whitespace_normal(),
-                                )
-                                .into_any_element()
-                        } else {
-                            text(&model.subtitle, 11.5, p.sub)
-                                .line_clamp(if dialog { 4 } else { 1 })
-                                .into_any_element()
-                        },
-                    ),
+                    .when(model.subtitle != model.owner.0, |header| {
+                        header.child(
+                            if model
+                                .rows
+                                .iter()
+                                .any(|r| matches!(r.pick, Pick::Submit { .. }))
+                            {
+                                div()
+                                    .id("plugin-confirm-details")
+                                    .max_h((size.height - px(175.)).max(px(40.)))
+                                    .overflow_y_scroll()
+                                    .child(
+                                        text(&model.subtitle, 13., p.text)
+                                            .line_height(px(21.))
+                                            .whitespace_normal(),
+                                    )
+                                    .into_any_element()
+                            } else {
+                                text(&model.subtitle, 11.5, p.sub)
+                                    .line_clamp(if dialog { 4 } else { 1 })
+                                    .into_any_element()
+                            },
+                        )
+                    })
+                    .id("plugin-popup-heading")
+                    .tooltip(p.tip(model.owner.0.clone())),
             )
             .when_some(model.panel.as_ref(), |menu, panel| {
                 menu.child(panel.view(p, model.live.remaining(), self.t("已过期", "Expired"), size))

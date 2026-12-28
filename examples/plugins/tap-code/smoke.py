@@ -268,7 +268,8 @@ def exercise_summary(core, rpc):
     path, ends = core.current()
     board = rpc.panel("home")
     summary = board["live"]["dashboard"]["sections"][0]
-    check(summary["title"] == "内核管理" and summary["details"]["rows"][0]["value"] == "1"
+    check(summary["title"] == "内核管理" and any(r["label"] == "活跃会话" and r["value"] == "1"
+          for r in summary["details"]["rows"])
           and ("重启会结束 1 个会话" in summary["body"]) == bool(ends), "live restart impact")
     check(path.split("/")[1] not in str(board), "no session identities in the panel")
     for action in ("board.history", "history.refresh", "board.active", "workspace.resume", "review", "allow", "deny"):
@@ -277,7 +278,8 @@ def exercise_summary(core, rpc):
     check(core.current()[0] == path, "panel must not replace a running session")
     core.api(path + "/terminate", {})
     core.exited(path)
-    check(rpc.panel("home")["live"]["dashboard"]["sections"][0]["details"]["rows"][0]["value"] == "0", "ended session")
+    rows = rpc.panel("home")["live"]["dashboard"]["sections"][0]["details"]["rows"]
+    check(any(r["label"] == "活跃会话" and r["value"] == "0" for r in rows), "ended session")
     print("Only aggregate restart risk shown; obsolete session actions rejected OK")
 
 
@@ -347,6 +349,8 @@ def preview_archive(rpc, cwd):
     side.write_text(digest + "  " + package.name, encoding="utf8")
     settings = cwd / "core-source.json"
     previous = settings.read_bytes() if settings.exists() else None
+    editor = rpc.panel("source.local")
+    check(any(c["id"] == "source.zip" for c in editor["live"]["controls"]), "local ZIP under More")
     preview = rpc.panel("source.zip", text=str(package))
     check(any(a["id"] == "source.save" and a["confirm"] for a in preview["actions"]), "save requires acknowledgement")
     check("qa.7" in str(preview) and digest in str(preview), "automatic version and digest")
@@ -381,10 +385,18 @@ def exercise(core, plugin, job, cwd, env, reader):
                                   fontSize=13, buttonHeight=28, buttonRadius=8, buttonGap=6, colors={}))
     language("en-US", False)
     english = rpc.rpc("executeCommand", command="manage", settings={}, binding=1)
-    check(english["live"]["dashboard"]["sections"][0]["title"] in ("Connect to Tap Code", "Local Core detected"), "localized discovery")
+    check(english["live"]["dashboard"]["sections"][0]["title"] == "Core management"
+          and english["live"]["dashboard"]["sections"][-1]["title"] in ("Connect to Tap Code", "Local Core detected"), "localized discovery")
     check('"details"' not in json.dumps(english) and '"detail"' not in json.dumps(english), "old host fallback")
     language("zh-CN")
     initial = rpc.rpc("executeCommand", command="manage", settings={}, binding=1)
+    maintenance = initial["live"]["dashboard"]["sections"][0]
+    check(maintenance["title"] == "内核管理" and "source.local" in maintenance["details"]["menu"]
+          and "source.zip" not in maintenance["items"], "stable Core card with compact archive menu")
+    if any(a["id"] == "component.start" for a in initial["actions"]):
+        check(any(a["id"] == "component.start" and a["label"] == "启动内核" and a["confirm"]
+                  for a in initial["actions"]), "short Start button with consent")
+        check(any(r["label"] == "监听地址" for r in maintenance["details"]["rows"]), "separate Start listener")
     check(not (cwd / "connection.dpapi").exists(), "discovery must not log in")
     check(any(a["id"] == "manual" for a in initial["actions"]), "manual fallback")
     check(all(a["confirm"] for a in initial["actions"] if a["id"] == "authorize"), "explicit grant")
@@ -469,8 +481,11 @@ def exercise(core, plugin, job, cwd, env, reader):
     check("令牌" in str(bad), "bad token feedback")
     first = rpc.panel("token", text=core.token)
     check(not any(c["id"] in ("add.local", "bind.project") for c in first["live"]["controls"]), "unbound compact")
-    check(first["live"]["dashboard"]["sections"][1]["details"]["project"], "host supplies local project name")
-    rpc.panel("bind.edit")
+    project = first["live"]["dashboard"]["sections"][1]["details"]
+    check(not project.get("project") and "bind.edit" in project["menu"]
+          and project["primary"] == "workspace.all", "compact desktop import")
+    edit = rpc.panel("bind.edit")
+    check(edit["live"]["dashboard"]["sections"][1]["details"]["project"], "project name only when editing")
     protected = (cwd / "connection.dpapi").read_bytes()
     check(protected and core.token.encode() not in protected, "protected token")
     selected = rpc.panel("bind.project",text="p.0")
@@ -482,12 +497,15 @@ def exercise(core, plugin, job, cwd, env, reader):
     compact = rpc.panel("home")
     sections = compact["live"]["dashboard"]["sections"]
     check([section["title"] for section in sections] ==
-          ["内核管理", "项目管理", "网络连接", "已授权设备"], "management layout")
+          ["内核管理", "项目", "网络连接", "已授权设备"], "management layout")
+    check("已绑定" not in sections[1]["body"] and sections[1]["details"]["primary"] == "workspace.all",
+          "no redundant binding details")
     check("不复制历史" in sections[1]["body"] and "所有项目" in sections[1]["body"], "access scope")
     check("board.version" in sections[0]["details"]["menu"], "version details in more menu")
     check("内核地址" in rpc.panel("board.version")["live"]["dashboard"]["sections"][0]["body"], "show actual endpoint")
     check("内核地址" not in rpc.panel("board.version")["live"]["dashboard"]["sections"][0]["body"], "hide endpoint")
-    check(not any(a["id"] in ("add.local","bind.project","logout","unbind")
+    check("logout" in sections[0]["details"]["menu"], "forget only in More")
+    check(not any(a["id"] in ("add.local","bind.project","unbind")
                   for a in compact["actions"]+compact["live"]["controls"]), "compact binding")
     language("en-US")
     english = rpc.panel("home")
@@ -543,7 +561,6 @@ def exercise(core, plugin, job, cwd, env, reader):
     check(unbound["live"]["boundProjects"] == [3, 4], "remove only this binding")
     check(any(row["id"] == core.project for row in core.api("projects", token=mobile)),
           "unbinding is not device revocation")
-    rpc.panel("board.advanced")
     rpc.panel("logout")
     check(not (cwd / "connection.dpapi").exists(), "local logout")
     rpc.rpc("shutdown")

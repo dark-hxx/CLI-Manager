@@ -131,6 +131,11 @@ impl Workspace {
         self.update_subscription(cx);
     }
 
+    /// 窗口可见且在前台。装饰性的动画只在这时推进。
+    pub(crate) fn in_front(&self) -> bool {
+        self.files.monitor.active
+    }
+
     fn watching_project(&self) -> Option<(u64, &Path)> {
         if !self.files.monitor.active || self.page != Page::Desk {
             return None;

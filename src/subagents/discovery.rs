@@ -688,6 +688,11 @@ pub(crate) struct AnswerTail {
 }
 
 impl Source {
+    /// 重新核对目录、身份与父链后打开主会话记录，供增量续读。
+    pub(crate) fn open_log(&self) -> io::Result<File> {
+        linked_parent(self)
+    }
+
     // 已确认的主会话文件。先校验目录、身份和父链，再从同一句柄读取完整行。
     pub(crate) fn answer_tail(
         &self,

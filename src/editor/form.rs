@@ -263,7 +263,7 @@ impl Workspace {
         let options = self.editor_choices(e, kind);
         let open = e.picker == Some(kind);
         let width = match kind {
-            Picker::Args => 92.,
+            Picker::Args => 34.,
             Picker::Path => 128.,
             Picker::Proxy => DIALOG_WIDTH - 2. * FORM_INSET - 28.,
             _ => DIALOG_WIDTH - 2. * FORM_INSET - 2.,
@@ -332,7 +332,7 @@ impl Workspace {
                 el.child(option_label(it, false))
             })
             .when(kind == Picker::Args, |el| {
-                el.child(text(self.t("最近", "Recent"), 13., p.sub).flex_1())
+                el.child(icon(HISTORY, 14., p.muted))
             })
             .child(icon(DOWN, 13., p.muted))
             .on_click(cx.listener(move |ui, _, _, cx| {
@@ -637,13 +637,22 @@ impl Workspace {
                     .when(e.tool.is_some(), |r| {
                         r.child(
                             section(self.t("CLI 启动参数", "CLI arguments"), false).child(
-                                row().gap(px(6.)).child(field(
-                                    2,
-                                    self.t(
-                                        "可选 · 空格分隔，带空格的参数用引号",
-                                        "Optional · quote arguments containing spaces",
+                                row()
+                                    .relative()
+                                    .gap(px(6.))
+                                    .child(field(
+                                        2,
+                                        self.t(
+                                            "可选 · 空格分隔，带空格的参数用引号",
+                                            "Optional · quote arguments containing spaces",
+                                        ),
+                                    ))
+                                    .child(
+                                        self.editor_pick(e, Picker::Args, p, cx)
+                                            .absolute()
+                                            .right_0()
+                                            .top_0(),
                                     ),
-                                )).child(self.editor_pick(e,Picker::Args,p,cx)),
                             ),
                         )
                     })

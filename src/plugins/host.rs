@@ -7,22 +7,7 @@ use super::{
     runtime::Process,
 };
 use anyhow::{Context, Result, ensure};
-use base64::{Engine, engine::general_purpose::STANDARD};
 use std::{collections::HashMap, path::Path};
-
-// Only the host build can pin the official market key. Never read a key from the
-// plugin, its registry, the caller's runtime environment or a project directory.
-fn trusted_key() -> Result<Option<[u8; 32]>> {
-    let Some(value) = super::STORE_KEY.filter(|s| !s.trim().is_empty()) else {
-        return Ok(None);
-    };
-    let bytes = STANDARD
-        .decode(value.trim())
-        .context("Invalid plugin signing key")?;
-    Ok(Some(bytes.try_into().map_err(|_| {
-        anyhow::anyhow!("Invalid plugin public key length")
-    })?))
-}
 
 pub(super) enum Invocation {
     Command(Shortcut),
@@ -49,7 +34,10 @@ pub(super) struct Host {
 
 impl Host {
     pub fn open() -> Result<Self> {
-        Self::load(Store::new(&crate::model::data_dir()?, trusted_key()?))
+        Self::load(Store::new(
+            &crate::model::data_dir()?,
+            Some(super::official_key()?),
+        ))
     }
     pub fn load(mut store: Store) -> Result<Self> {
         store.local = store.load_trust()?;
@@ -471,6 +459,9 @@ impl Host {
                         lang.t("关", "OFF")
                     }
                 )
+            }
+            Operation::View(_) => {
+                anyhow::bail!("此命令由主程序处理 / This command is handled by the host")
             }
             Operation::Terminal => {
                 let command = command.context("Missing command")?;

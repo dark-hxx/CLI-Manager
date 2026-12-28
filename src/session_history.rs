@@ -20,6 +20,7 @@ pub(crate) use usage::{Report as DailyReport, today_tokens};
 mod controls;
 mod recovery;
 mod scroll;
+pub(crate) use scroll::pane as scroll_pane;
 mod sidebar;
 mod sources;
 #[cfg(test)]

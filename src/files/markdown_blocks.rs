@@ -167,6 +167,8 @@ pub(crate) struct Block {
     quote: bool,
     indent: usize,
     pub(super) heading: Option<(String, usize)>,
+    /// 代码块开头写的语言名。
+    language: String,
 }
 
 pub(crate) fn parse(text: &str) -> Vec<Block> {
@@ -200,6 +202,7 @@ pub(crate) fn parse(text: &str) -> Vec<Block> {
                         CodeBlockKind::Fenced(s) => s.split_whitespace().next().unwrap_or(""),
                         _ => "",
                     };
+                    block.language = ext.chars().take(24).collect();
                     let ext = match ext {
                         "rust" => "rs",
                         "javascript" => "js",
@@ -335,6 +338,15 @@ pub(crate) fn parse(text: &str) -> Vec<Block> {
 }
 
 impl Block {
+    /// 代码块的原文，供复制。
+    pub(crate) fn code(&self) -> Option<&str> {
+        matches!(self.kind, Kind::Code(..)).then(|| self.cell.text.trim_end_matches('\n'))
+    }
+
+    pub(crate) fn language(&self) -> &str {
+        &self.language
+    }
+
     pub(super) fn render(&self, index: usize, size: f32, p: Theme, cx: &Context<Workspace>) -> Div {
         self.render_block(index, size, false, p, cx)
     }

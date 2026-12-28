@@ -194,6 +194,13 @@ impl Workspace {
             "d" if active.is_some() => self.split(cx),
             "w" if let Some(id) = active => self.request_close(id, cx),
             "c" if active.is_some() => self.copy(cx),
+            "f" if active.is_some_and(|id| self.chat_shown(id)) => self.show(
+                self.t(
+                    "对话视图暂不支持搜索，请切到终端或历史会话",
+                    "Search is not available in the conversation view. Use the terminal or history.",
+                ),
+                cx,
+            ),
             "f" if active.is_some() => self.open_find(cx),
             "v" if active.is_some() => {
                 if key.modifiers.control && key.modifiers.shift && key.key == "v" {
@@ -203,7 +210,10 @@ impl Workspace {
                 }
             }
             _ if scroll => {
-                let Some(session) = active.and_then(|id| self.session(id)) else {
+                let Some(session) = active
+                    .filter(|id| !self.chat_shown(*id))
+                    .and_then(|id| self.session(id))
+                else {
                     return false;
                 };
                 if session
@@ -368,6 +378,10 @@ impl Workspace {
         }
         if self.agents.reading && self.page == Page::Desk && !m.control && !m.alt {
             self.agent_read_key(name, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if self.chat_key(event, cx) {
             cx.stop_propagation();
             return;
         }
@@ -677,6 +691,7 @@ impl EntityInputHandler for Workspace {
             && !self.template_insert(text)
             && !self.catalog_insert(text)
             && !self.git_insert(text)
+            && !self.chat_insert(text)
             && let Some(session) = self.active().and_then(|id| self.session(id))
         {
             session.input(text.as_bytes().to_vec());

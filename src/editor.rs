@@ -673,10 +673,12 @@ impl Workspace {
             "f4" if terminal => self.toggle_picker(Picker::Shell, cx),
             _ if editor.index >= 3 => return,
             "a" if key.modifiers.control => editor.fields[editor.index].all = true,
-            "c" if key.modifiers.control && editor.fields[editor.index].all => cx
-                .write_to_clipboard(ClipboardItem::new_string(
-                    editor.fields[editor.index].query.clone(),
-                )),
+            "c" if key.modifiers.control && editor.fields[editor.index].selected() => {
+                let line = &editor.fields[editor.index];
+                cx.write_to_clipboard(ClipboardItem::new_string(
+                    line.query[line.selection()].to_owned(),
+                ));
+            }
             "v" if key.modifiers.control => self.paste(cx),
             _ => {
                 editor.fields[editor.index].edit(name);

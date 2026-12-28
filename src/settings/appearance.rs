@@ -19,6 +19,7 @@ pub struct Preferences {
     pub(super) navigation: gpui::ScrollHandle,
     pub(super) active_section: Option<super::Section>,
     pub(super) general_scroll: gpui::ScrollHandle,
+    pub(super) theme_scroll: gpui::ScrollHandle,
     pub(super) terminal_scroll: gpui::ScrollHandle,
     pub(crate) terminal_edit: super::terminal::EditState,
     pub(crate) controls: super::controls::Controls,
@@ -217,13 +218,23 @@ impl Appearance {
     /// 仅用于首次创建的工作区。`Default` 还负责补全旧配置缺少的字段，不能随新默认值变化。
     pub(crate) fn apply_initial_style(&mut self) {
         self.general.auto_language = true;
-        // Apple Mist / Code 深空
-        self.general.set_palettes(Some(9), Some(0));
+        self.use_claude();
         self.terminal.use_initial_preset();
         #[cfg(windows)]
         {
             self.general.face = Some(crate::platform::CODE_FONT.to_owned());
             self.general.mono_face = crate::platform::initial_terminal_font();
+        }
+    }
+    /// 右侧面板的出厂皮肤是固定黑底，和浅色工作台放在一起很突兀，一并改为跟随。
+    fn use_claude(&mut self) {
+        self.general.use_claude();
+        self.sidebar.follow_frame();
+    }
+    /// 没有选过主题的旧工作区跟随新的默认主题；选过的保持不变。
+    pub(crate) fn adopt_default_theme(&mut self) {
+        if self.accent == 0 && self.general.untouched() {
+            self.use_claude();
         }
     }
     pub fn valid(&self) -> bool {
@@ -492,7 +503,10 @@ fn initial_style_applies_only_to_new_workspaces() -> anyhow::Result<()> {
     let fresh = Settings::load(&dir.path().join("workspace.json"))?;
     let a = &fresh.appearance;
     assert!(fresh.light && a.valid());
-    assert_eq!(a.general.palettes(), (9, 0));
+    // 主题编号优先；旧序号留给退回旧版时使用。
+    assert_eq!(a.general.palettes(), (0, 5));
+    assert_eq!(a.theme(true).primary, 0xb25435);
+    assert_eq!(a.theme(false).bg, 0x141413);
     let terminal = a.terminal_palette(fresh.light);
     assert_eq!(
         (terminal.background, terminal.ansi[2]),
