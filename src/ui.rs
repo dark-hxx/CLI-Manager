@@ -153,6 +153,8 @@ impl Workspace {
         let p = self.terminal_theme();
         let live = tab.live();
         let show_grid = matches!(tab.process, Process::Open(_));
+        // 对话视图用应用主题并铺满窗格，终端仍按终端配色留白。
+        let chat = show_grid && self.chat_shown(id);
         let hint = match &tab.process {
             Process::Starting => Some(self.t("正在创建终端…", "Opening terminal…").to_owned()),
             Process::Failed(e) => Some(e.clone()),
@@ -196,8 +198,7 @@ impl Workspace {
                     div()
                         .flex_1()
                         .min_h_0()
-                        .px(px(12.))
-                        .py(px(9.))
+                        .when(!chat, |el| el.px(px(12.)).py(px(9.)))
                         .child(self.surface(id, cx)),
                 )
             })
@@ -718,6 +719,7 @@ impl Render for Workspace {
             self.drop_hint = None;
         }
         self.sync_tab_strips();
+        self.sync_chats(cx);
         let p = self.prefs.appearance.theme(self.prefs.light);
         let root = self
             .root(p, window)

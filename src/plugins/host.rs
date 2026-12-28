@@ -460,6 +460,9 @@ impl Host {
                     }
                 )
             }
+            Operation::View(_) => {
+                anyhow::bail!("此命令由主程序处理 / This command is handled by the host")
+            }
             Operation::Terminal => {
                 let command = command.context("Missing command")?;
                 ensure!(

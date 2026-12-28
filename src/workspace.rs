@@ -79,6 +79,7 @@ pub struct Tab {
     pub unread: bool,
     pub(crate) paste: crate::input::PendingPaste,
     pub(crate) preview: crate::terminal_view::Preview,
+    pub(crate) chat: crate::conversation::Chat,
 }
 impl Tab {
     pub(crate) fn is_plugin(&self) -> bool {
@@ -974,6 +975,7 @@ impl Workspace {
             unread: false,
             paste: Default::default(),
             preview: Default::default(),
+            chat: Default::default(),
         });
         id
     }
@@ -1046,6 +1048,7 @@ impl Workspace {
         tab.id = id;
         tab.paste = Default::default();
         tab.preview = Default::default();
+        tab.chat = Default::default();
         tab.process = Process::Starting;
         tab.geometry = None;
         let project = tab.project;
@@ -1528,6 +1531,10 @@ impl Workspace {
         let Some(id) = self.active() else {
             return;
         };
+        if self.chat_shown(id) {
+            self.chat_paste_text(id, &text, cx);
+            return;
+        }
         if text.len() > 1024 * 1024 {
             self.show(self.t("粘贴上限为 1 MiB", "Paste limit: 1 MiB"), cx);
         } else {

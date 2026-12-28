@@ -5,7 +5,7 @@ use gpui::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, canvas, fill, point, prelude::*, px, rgba, size,
 };
 
-pub(super) fn pane(
+pub(crate) fn pane(
     key: &'static str,
     state: ListState,
     content: impl IntoElement,

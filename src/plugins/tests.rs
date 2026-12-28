@@ -34,6 +34,39 @@ fn dashboard_entry_uses_only_the_declared_native_primary_command() -> Result<()>
 }
 
 #[test]
+fn conversation_view_is_a_required_capability_without_native_code() -> Result<()> {
+    let mut m: Manifest = serde_json::from_value(serde_json::json!({
+        "id":"demo.chat","name":"Chat","type":"declarative","version":"1.0.0",
+        "target":"universal","apiVersion":1,"entry":"chat.json","files":{},
+        "requires":["terminal.conversation.v1"],
+        "contributes":{"commands":[{"id":"toggle","title":"Switch","action":{"view":"conversation"}}]}
+    }))?;
+    let check = |m: &Manifest| -> Result<()> {
+        m.contributes.validate(m.kind)?;
+        m.validate_declarations()?;
+        m.compatible()
+    };
+    check(&m)?;
+    m.contributes.commands[0].confirm = true;
+    assert!(check(&m).is_err());
+    m.contributes.commands[0].confirm = false;
+    m.contributes.commands[0].action =
+        super::contributions::Operation::View("anything-else".into());
+    assert!(check(&m).is_err());
+    m.contributes.commands[0].action = super::contributions::Operation::View("conversation".into());
+    m.optional = std::mem::take(&mut m.requires);
+    assert!(check(&m).is_err());
+    m.optional.clear();
+    assert!(check(&m).is_err());
+    m.contributes.commands.clear();
+    check(&m)?;
+    m.requires = vec![super::capabilities::CONVERSATION.into()];
+    m.kind = Kind::Resource;
+    assert!(check(&m).is_err());
+    Ok(())
+}
+
+#[test]
 fn terminal_declarations_are_native_required_and_confirmed() -> Result<()> {
     let mut m: Manifest = serde_json::from_value(serde_json::json!({
         "id":"demo.terminal","name":"Console","type":"native","version":"1.0.0",

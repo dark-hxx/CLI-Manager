@@ -389,6 +389,15 @@ impl Agents {
         (!pane.linked_manually && pane.source.file.as_os_str().is_empty()).then_some(&pane.source)
     }
 
+    /// 有人正等着这份记录：最多再过片刻就找下一次，不等常规间隔。仍受定位窗口限制。
+    pub(crate) fn hurry(&mut self, tab: u64) {
+        if let Some(pane) = self.panes.get_mut(&tab)
+            && pane.source.file.as_os_str().is_empty()
+        {
+            pane.check = pane.check.min(Instant::now() + Duration::from_millis(600));
+        }
+    }
+
     pub(crate) fn shutdown(&mut self) {
         self.channels.clear();
         self.panes.clear();

@@ -9,6 +9,12 @@ from plugin import SDK, check_terminal_reply, encoded, init, pack, prepare
 from validation import loads, validate_manifest
 
 
+def bundled(name):
+    """Manifest of a package embedded in the host; its source lives in the plugin repository."""
+    with ZipFile(SDK.parent / f"assets/plugins/{name}.fdplug") as package:
+        return loads(package.read("manifest.json"))
+
+
 class PluginTest(unittest.TestCase):
     def setUp(self):
         scratch = SDK.parent / ".codex" if (SDK.parent / ".codex").is_dir() else None
@@ -74,6 +80,18 @@ class PluginTest(unittest.TestCase):
         for patch in [{"permissions": []}, {"requires": ["agent.activity.v1"]},
                       {"optional": ["host.context.v1"]}, {"requires": ["future/v2"]},
                       {"meta": {"minHost": "1.2.0", "maxHost": "1.2.0-rc.1"}}]:
+            with self.assertRaises(ValueError):
+                validate_manifest({**m, **patch})
+
+    def test_conversation_view_needs_its_capability(self):
+        m = bundled("cli-manager.conversation")
+        validate_manifest(m)
+        c = m["contributes"]
+        command = c["commands"][0]
+        for patch in ({"requires": ["commands.v2"]},
+                      {"requires": ["commands.v2"], "optional": ["terminal.conversation.v1"]},
+                      {"contributes": {**c, "commands": [{**command, "confirm": True}]}},
+                      {"contributes": {**c, "commands": [{**command, "action": {"view": "other"}}]}}):
             with self.assertRaises(ValueError):
                 validate_manifest({**m, **patch})
 
