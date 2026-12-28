@@ -244,3 +244,36 @@ pub(super) fn pi_template(text: &str) -> Option<(u8, Option<String>, bool)> {
         old,
     ))
 }
+
+pub(super) fn opencode_template(text: &str) -> Option<(u8, Option<String>, bool)> {
+    if text.starts_with("// __CLI_MANAGER_OPENCODE_HOOK__\n") {
+        return text
+            .contains("CliManagerSessionBridge")
+            .then_some((7, None, true));
+    }
+    let after = text.split_once("spawn(")?.1;
+    let mut values = serde_json::Deserializer::from_str(after).into_iter::<String>();
+    let path = values.next()?.ok()?;
+    let literal = serde_json::to_string(&path).ok()?;
+    let source = text.replacen(&literal, "__BINARY__", 1);
+    let mask = source
+        .split_once("const enabled = ")?
+        .1
+        .split_once(';')?
+        .0
+        .parse::<u8>()
+        .ok()?;
+    if !(1..=7).contains(&mask) {
+        return None;
+    }
+    let normalized = source.replacen(
+        &format!("const enabled = {mask};"),
+        "const enabled = __MASK__;",
+        1,
+    );
+    (normalized == include_str!("../opencode.js").replace("\r\n", "\n")).then_some((
+        mask,
+        Some(path),
+        false,
+    ))
+}

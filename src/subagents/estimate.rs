@@ -1,5 +1,8 @@
 //! 只跟随已经定位的主转录，不为估算另扫目录、不根据工作目录推断会话。
-use super::{Pane, Source, Workspace, discovery};
+use super::{
+    Pane, Source, Workspace, discovery,
+    spending::{AgentUsage, Ledger},
+};
 use crate::{
     model::Tool,
     session_history,
@@ -18,6 +21,13 @@ use std::{
 pub(super) struct Estimate {
     owner: Weak<()>,
     usage: Arc<session_history::LinkedSample>,
+}
+
+/// 子代理花费单独统计，不影响主会话的用量、上下文和活动。
+pub(super) struct Spending {
+    owner: Weak<()>,
+    ledger: Arc<Mutex<Ledger>>,
+    usage: Option<AgentUsage>,
 }
 
 /// 已唤醒过采样的目标：主会话，以及是否需要上下文构成。
@@ -60,11 +70,12 @@ fn compose(
     log: &Mutex<CompositionLog>,
     current: impl Fn() -> bool,
 ) -> io::Result<Option<Arc<Composition>>> {
-    if !current() || !session_history::valid_id(&source.parent) {
+    if !current() || !discovery::valid_live_id(source.tool, &source.parent) {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    let mut file = discovery::linked_parent(source)?;
+    let mut file = discovery::open_composition_parent(source)?;
     let mut log = log.lock().unwrap_or_else(|error| error.into_inner());
+    log.ensure_local_hints(&source.root, &source.cwd);
     log.read(&mut file, &current)
 }
 
@@ -73,8 +84,23 @@ fn sample(
     cached: Option<&session_history::LinkedSample>,
     current: impl Fn() -> bool,
 ) -> io::Result<Option<session_history::LinkedSample>> {
-    if !current() || !session_history::valid_id(&source.parent) {
+    if !current() || !discovery::valid_live_id(source.tool, &source.parent) {
         return Err(io::ErrorKind::InvalidData.into());
+    }
+    if discovery::extra_live(source.tool) {
+        let file = if source.tool == Tool::OpenCode {
+            None
+        } else {
+            Some(discovery::open_extra_parent(source)?)
+        };
+        return session_history::linked_extra_sample(
+            source.tool,
+            &source.parent,
+            &source.file,
+            file,
+            cached,
+            &current,
+        );
     }
     let mut file = discovery::linked_parent(source)?;
     session_history::linked_sample(source.tool, &source.parent, &mut file, cached, &current)
@@ -108,6 +134,7 @@ impl Workspace {
     fn composition_pane(&self) -> Option<&Pane> {
         (self.live_stats_visible() && self.prefs.appearance.sidebar.shows_composition())
             .then(|| self.estimate_pane())?
+            .filter(|pane| matches!(pane.source.tool, Tool::Claude | Tool::Codex | Tool::Agy))
     }
 
     pub(crate) fn linked_composition(&self) -> CompositionState<'_> {
@@ -117,7 +144,10 @@ impl Workspace {
                 .and_then(|id| self.tab(id))
                 .map(|tab| tab.tool);
             return match tool {
-                Some(tool) if !tool.is_shell() && !matches!(tool, Tool::Claude | Tool::Codex) => {
+                Some(tool)
+                    if !tool.is_shell()
+                        && !matches!(tool, Tool::Claude | Tool::Codex | Tool::Agy) =>
+                {
                     CompositionState::Unsupported
                 }
                 _ => CompositionState::Waiting,
@@ -160,6 +190,18 @@ impl Workspace {
         let estimate = self.agents.estimate.as_ref()?;
         let pane = self.estimate_pane()?;
         (estimate.owner.as_ptr() == Arc::as_ptr(&pane.lifetime)).then_some(estimate.usage.report())
+    }
+
+    /// 外层 `None` 表示该 CLI 的子代理无法统计，内层 `None` 表示还没有结果。
+    pub(crate) fn linked_agent_usage(&self) -> Option<Option<&AgentUsage>> {
+        let pane = self.estimate_pane()?;
+        matches!(pane.source.tool, Tool::Claude | Tool::Codex).then(|| {
+            self.agents
+                .spending
+                .as_ref()
+                .filter(|last| last.owner.as_ptr() == Arc::as_ptr(&pane.lifetime))
+                .and_then(|last| last.usage.as_ref())
+        })
     }
 
     pub(crate) fn start_linked_estimates(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -240,12 +282,73 @@ impl Workspace {
                     })
                     .is_err()
                     || !Self::refresh_composition(&view, cx).await
+                    || !Self::refresh_spending(&view, cx).await
                 {
                     break;
                 }
             }
         })
         .detach();
+    }
+
+    // 只有信息栏显示会话费用时才读取子代理记录。返回 false 表示窗口已关闭。
+    async fn refresh_spending(view: &WeakEntity<Self>, cx: &mut AsyncWindowContext) -> bool {
+        let Ok(job) = view.update_in(cx, |ui, window, _| {
+            let pane = ui.estimate_pane().filter(|pane| {
+                window.is_visible()
+                    && ui.prefs.appearance.info_enabled
+                    && matches!(pane.source.tool, Tool::Claude | Tool::Codex)
+            })?;
+            let owner = Arc::downgrade(&pane.lifetime);
+            let main = ui
+                .agents
+                .estimate
+                .as_ref()
+                .filter(|last| last.owner.ptr_eq(&owner))?
+                .usage
+                .clone();
+            let source = pane.source.clone();
+            let ledger = match &ui.agents.spending {
+                Some(last) if last.owner.ptr_eq(&owner) => last.ledger.clone(),
+                _ => {
+                    let ledger = Arc::new(Mutex::new(Ledger::default()));
+                    ui.agents.spending = Some(Spending {
+                        owner: owner.clone(),
+                        ledger: ledger.clone(),
+                        usage: None,
+                    });
+                    ledger
+                }
+            };
+            Some((owner, source, main, ledger))
+        }) else {
+            return false;
+        };
+        let Some((owner, source, main, ledger)) = job else {
+            return true;
+        };
+        let key = owner.clone();
+        let result = cx
+            .background_executor()
+            .spawn(async move {
+                ledger
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .refresh(&source, &main, &|| key.strong_count() > 0)
+            })
+            .await;
+        view.update_in(cx, |ui, _, cx| {
+            // 等待期间可能切换或重新关联会话，旧结果不得写到新会话。
+            if let Ok(Some(usage)) = result
+                && let Some(last) = &mut ui.agents.spending
+                && last.owner.ptr_eq(&owner)
+                && last.usage.as_ref() != Some(&usage)
+            {
+                last.usage = Some(usage);
+                cx.notify();
+            }
+        })
+        .is_ok()
     }
 
     // 返回 false 表示窗口已关闭。
@@ -420,6 +523,73 @@ mod tests {
         assert!(sample(&source, Some(&sample1), || true).is_err());
         file.set_len(25 * 1024 * 1024)?;
         assert!(sample(&source, None, || true).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn linked_antigravity_prefers_full_transcript_for_composition_and_falls_back()
+    -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let logs = root
+            .join("brain")
+            .join(ID)
+            .join(".system_generated")
+            .join("logs");
+        std::fs::create_dir_all(&logs)?;
+        let compact = logs.join("transcript.jsonl");
+        let full = logs.join("transcript_full.jsonl");
+        let user = json!({"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"hi"});
+        let planner = |input: u64, cache: u64, tools: serde_json::Value| {
+            json!({
+                "step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+                "model": "gemini-4-neon-high", "input_tokens": input, "cache_read_tokens": cache,
+                "output_tokens": 10, "tool_calls": tools
+            })
+        };
+        let second = json!({
+            "step_index": 3, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+            "model": "gemini-4-neon-high", "input_tokens": 10_000, "cache_read_tokens": 10_000,
+            "output_tokens": 10, "content": "ok"
+        });
+        let compact_rows = [
+            user.to_string(),
+            planner(1000, 9000, json!([{"name":"read_file","args":{"Path":"src/a.rs"}}]))
+                .to_string(),
+            json!({"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","content":"short"})
+                .to_string(),
+            second.to_string(),
+        ];
+        std::fs::write(&compact, compact_rows.join("\n") + "\n")?;
+        let source = discovery::locate(Tool::Agy, root, root, ID, || true)?;
+        let sampled = sample(&source, None, || true)?.unwrap();
+        assert_eq!(sampled.report().effort.as_deref(), Some("high"));
+        assert_eq!(sampled.report().context, Some((20_000, Some(1_000_000))));
+
+        // 无 transcript_full.jsonl 时回退到 transcript.jsonl。
+        let log = Mutex::new(CompositionLog::new(Tool::Agy).unwrap());
+        let fallback = compose(&source, &log, || true)?.unwrap();
+        assert_eq!(fallback.total, 20_000);
+        assert!(fallback.partial);
+
+        // 存在 transcript_full.jsonl 时自动切到完整日志并准确估算文件内容占比。
+        let full_rows = [
+            user.to_string(),
+            planner(1000, 9000, json!([{"name":"read_file","args":{"Path":"src/a.rs"}}]))
+                .to_string(),
+            json!({"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","content":"x".repeat(36_000)})
+                .to_string(),
+            second.to_string(),
+        ];
+        std::fs::write(&full, full_rows.join("\n") + "\n")?;
+        let hydrated = compose(&source, &log, || true)?.unwrap();
+        assert_eq!(hydrated.total, 20_000);
+        let files = hydrated
+            .segments
+            .iter()
+            .find(|s| s.kind == crate::session_history::context_composition::Kind::Files)
+            .unwrap();
+        assert!(files.tokens > 8_000, "files={}", files.tokens);
         Ok(())
     }
 }

@@ -171,6 +171,7 @@ mod tests {
         let mode = TermMode::default();
         assert_eq!(press("ctrl-c", mode), b"\x03");
         assert_eq!(press("ctrl-space", mode), b"\0");
+        assert_eq!(press("ctrl-o", mode), b"\x0f");
         assert_eq!(press("alt-b", mode), b"\x1bb");
         assert_eq!(press("ctrl-backspace", mode), b"\x08");
         assert_eq!(press("enter", mode), b"\r");

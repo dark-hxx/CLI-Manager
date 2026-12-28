@@ -110,6 +110,31 @@ impl Workspace {
                 entries: Arc::from([(entry.relative.clone(), entry.folder)]),
             }
         };
+        self.drag_source(item, drag, p)
+    }
+
+    pub(crate) fn project_file_drag_source(
+        &self,
+        item: Stateful<Div>,
+        relative: PathBuf,
+        folder: bool,
+        p: Theme,
+    ) -> Stateful<Div> {
+        let (Some(project), Some(root)) = (self.project_id(), self.project_dir()) else {
+            return item;
+        };
+        self.drag_source(
+            item,
+            FileDrag {
+                project,
+                root: root.into(),
+                entries: Arc::from([(relative, folder)]),
+            },
+            p,
+        )
+    }
+
+    fn drag_source(&self, item: Stateful<Div>, drag: FileDrag, p: Theme) -> Stateful<Div> {
         let Some((first, folder)) = drag.entries.first() else {
             return item;
         };

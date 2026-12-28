@@ -13,7 +13,9 @@ mod resume;
 mod usage;
 pub(crate) use reader::same_directory;
 pub(crate) use resume::{Resume, native_source, valid_id};
-pub(crate) use usage::{LinkedSample, linked_sample};
+pub(crate) use usage::{
+    LinkedSample, add as add_usage, agent_sample, linked_extra_sample, linked_sample,
+};
 pub(crate) use usage::{Report as DailyReport, today_tokens};
 mod controls;
 mod recovery;
@@ -70,6 +72,11 @@ enum Picker {
     Tool,
     Project,
     Menu(u64),
+}
+
+enum ScanUpdate {
+    Usage(report::Preview),
+    Progress((usize, usize), Option<Arc<reader::Index>>),
 }
 
 #[derive(Default)]
@@ -185,6 +192,17 @@ impl Sessions {
     }
 }
 
+fn history_filter(tool: Option<Tool>) -> (Option<Tool>, Option<adapters::Kind>) {
+    let Some(tool) = tool else {
+        return (None, None);
+    };
+    if reader::TOOLS.contains(&tool) {
+        (Some(tool), None)
+    } else {
+        (None, adapters::Kind::from_tool(tool))
+    }
+}
+
 impl Workspace {
     pub(crate) fn open_history_sources(&mut self, cx: &mut Context<Self>) {
         self.section = Section::Sessions;
@@ -192,15 +210,29 @@ impl Workspace {
     }
 
     pub fn open_sessions(&mut self, project: Option<u64>, cx: &mut Context<Self>) {
+        self.open_sessions_for(project, None, cx);
+    }
+
+    pub fn open_sessions_for(
+        &mut self,
+        project: Option<u64>,
+        preferred_tool: Option<Tool>,
+        cx: &mut Context<Self>,
+    ) {
         self.prefs.session_sources.adopt_defaults();
         self.adopt_wsl_history(cx);
         self.navigate(Page::Sessions, cx);
         self.sessions.project = project;
         self.sessions.scoped = project.is_some();
-        self.sessions.tool = project
-            .and_then(|id| self.prefs.project(id))
-            .and_then(|p| p.default_app())
-            .filter(|t| reader::TOOLS.contains(t));
+        let preferred = Some(history_filter(preferred_tool)).filter(|f| *f != (None, None));
+        let fallback = history_filter(
+            project
+                .and_then(|id| self.prefs.project(id))
+                .and_then(|p| p.default_app()),
+        );
+        let (tool, adapter) = preferred.unwrap_or(fallback);
+        self.sessions.tool = tool;
+        self.sessions.adapter = adapter;
         self.sessions.field = Some(Field::Global);
         let sources = &self.prefs.session_sources;
         if self
@@ -225,8 +257,20 @@ impl Workspace {
             self.open_sessions(Some(project), cx);
             self.sessions.linking = Some(tab);
             self.sessions.tool = None;
+            self.sessions.adapter = None;
             self.change_history_scope(cx);
         }
+    }
+
+    pub(super) fn current_source_disabled(&self) -> bool {
+        let sources = &self.prefs.session_sources;
+        if let Some(kind) = self.sessions.adapter {
+            return !sources.extra.get(&kind).is_some_and(|v| v.enabled);
+        }
+        if let Some(tool) = self.sessions.tool {
+            return !sources.has(tool);
+        }
+        sources.empty()
     }
 
     fn in_history_scope(&self, entry: &Entry) -> bool {
@@ -275,7 +319,9 @@ impl Workspace {
             s.usage.reset_cache();
         }
         if !background {
-            s.reset_detail();
+            if !s.reporting || previous.is_none() {
+                s.reset_detail();
+            }
             s.rows.clear();
             s.list = None;
         }
@@ -289,14 +335,20 @@ impl Workspace {
         s.progress = Some((0, 0));
         let (send, recv) = async_channel::bounded(2);
         let tool = s.tool;
+        let adapter = s.adapter;
         let cwd = s
             .project
             .and_then(|id| self.prefs.project(id))
             .map(|p| p.path.clone());
         let current = request.clone();
         let expected = sources.clone();
+        let reporting = s.reporting;
+        let restore = writable && reporting && (!background || previous.is_none());
+        let projects = restore.then(|| self.usage_projects());
         let task = cx.background_spawn(async move {
-            let mut previewed = previous.is_some() || selected.is_some();
+            let mut previewed =
+                reporting || previous.is_some() || selected.is_some() || adapter.is_some();
+            let mut last_progress = std::time::Instant::now();
             let mut checked = 0;
             let path = writable
                 .then(crate::model::data_dir)
@@ -307,11 +359,27 @@ impl Workspace {
                 &sources,
                 previous,
                 || current.strong_count() != 0,
+                |index| {
+                    if let (Some(projects), Some(path)) = (&projects, &path)
+                        && let Some(usage) = report::restore(
+                            index,
+                            projects,
+                            &path.with_file_name("events.bin"),
+                            || current.strong_count() != 0,
+                        )
+                    {
+                        let _ = send.try_send(ScanUpdate::Usage(usage));
+                    }
+                },
                 |n, total, entries| {
                     if background {
                         return;
                     }
-                    if n == 0 || n == total || n % 16 == 0 {
+                    if n == 0
+                        || n == total
+                        || (!previewed && n % 16 == 0)
+                        || last_progress.elapsed() >= Duration::from_millis(100)
+                    {
                         let preview = if !previewed && n > 0 && n < total {
                             let snapshot =
                                 reader::Index::preview(&entries[checked..], tool, cwd.as_deref());
@@ -323,25 +391,46 @@ impl Workspace {
                             None
                         };
                         let sent = preview.is_some();
-                        if send.try_send(((n, total), preview)).is_ok() {
+                        if send
+                            .try_send(ScanUpdate::Progress((n, total), preview.map(Arc::new)))
+                            .is_ok()
+                        {
                             previewed |= sent;
+                            last_progress = std::time::Instant::now();
                         }
                     }
                 },
             )
         });
         cx.spawn(async move |this, cx| {
-            while let Ok((progress, preview)) = recv.recv().await {
+            while let Ok(update) = recv.recv().await {
                 if request.strong_count() == 0 {
                     return;
                 }
                 if this
                     .update(cx, |ui, cx| {
+                        if expected != ui.prefs.session_sources {
+                            return;
+                        }
+                        let (progress, preview) = match update {
+                            ScanUpdate::Usage(usage) => {
+                                if ui.sessions.reporting {
+                                    ui.sessions.usage.show_preview(&expected, usage);
+                                    cx.notify();
+                                }
+                                return;
+                            }
+                            ScanUpdate::Progress(progress, preview) => (progress, preview),
+                        };
                         ui.sessions.progress = Some(progress);
+                        // 复核过程中无需为每次进度更新重新聚合整张报表。
+                        if ui.sessions.reporting && ui.sessions.usage.showing_dataset(&expected) {
+                            return;
+                        }
                         if let Some(index) = preview
                             && !ui.sessions.reporting
                         {
-                            ui.sessions.index = Arc::new(index);
+                            ui.sessions.index = index;
                             ui.rebuild_history_rows();
                             if let Some(id) = ui.first_history_row() {
                                 ui.preview_session(id, cx);
@@ -366,12 +455,18 @@ impl Workspace {
                 ui.sessions.progress = None;
                 ui.sessions.index = Arc::new(index);
                 ui.sessions.indexed = Some((expected, std::time::Instant::now()));
+                if ui.sessions.index.entries.is_empty() {
+                    ui.sessions.usage.reset_cache();
+                }
                 let changed = old
                     != ui
                         .sessions
                         .selected()
                         .map(|e| (e.file.modified, e.file.size, e.file.file_id));
                 if ui.sessions.reporting {
+                    // 旧行保存的是旧索引中的位置。返回历史页时按新的顺序和筛选重建。
+                    ui.sessions.list = None;
+                    ui.sessions.rows.clear();
                     if !ui
                         .sessions
                         .usage

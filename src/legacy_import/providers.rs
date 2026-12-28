@@ -19,7 +19,6 @@ struct Entry {
     source: String,
     provider: Provider,
     enabled: bool,
-    current: bool,
 }
 
 pub(super) fn bindings(raw: &str, summary: &mut Summary) -> Vec<(Tool, String)> {
@@ -81,7 +80,6 @@ fn read_catalog(db: &Connection, summary: &mut Summary) -> io::Result<Catalog> {
             "category",
             "notes",
             "meta",
-            "is_current",
             "sort_index",
         ],
     )?;
@@ -104,7 +102,7 @@ fn read_catalog(db: &Connection, summary: &mut Summary) -> io::Result<Catalog> {
     summary.limited |= providers.limited || keys.limited;
     providers
         .rows
-        .sort_by_key(|row| row[9].parse::<i64>().unwrap_or_default());
+        .sort_by_key(|row| row[8].parse::<i64>().unwrap_or_default());
     keys.rows
         .sort_by_key(|row| row[6].parse::<i64>().unwrap_or_default());
     let mut pools = HashMap::<(String, String), Vec<Vec<String>>>::new();
@@ -270,13 +268,12 @@ fn parse_entry(row: &[String], pool: &[Vec<String>], summary: &mut Summary) -> O
             managed: Some(managed),
         },
         enabled: meta["enabled"] != false,
-        current: row[8] == "1",
     })
 }
 
 impl Catalog {
     pub(super) fn has_preferences(&self) -> bool {
-        self.home.is_some() || !self.common.is_empty() || self.entries.iter().any(|e| e.current)
+        self.home.is_some() || !self.common.is_empty()
     }
 
     pub(super) fn merge(
@@ -334,13 +331,6 @@ impl Catalog {
                 id
             };
             ids.insert((tool.command(), entry.source.clone()), id);
-            if preferences
-                && entry.current
-                && entry.enabled
-                && !settings.set_default_provider(tool, Some(id))
-            {
-                summary.skipped_providers += 1;
-            }
         }
         ids
     }

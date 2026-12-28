@@ -7,6 +7,147 @@ use std::{
     time::Instant,
 };
 
+const FIRST: &str = "018f0012-aaaa-4000-8181-0123456789ab";
+const NEXT: &str = "018f0012-bbbb-4000-8181-0123456789ab";
+
+fn callback(kind: Kind, parent: &str, sent: u64) -> Signal {
+    let input = serde_json::json!({"hook_event_name":kind,"session_id":parent,"source":"clear"});
+    let mut signal = Signal::primary(Some(Tool::Codex), input.to_string().as_bytes()).unwrap();
+    signal.sent = sent;
+    signal
+}
+
+#[test]
+fn codex_switch_replaces_only_the_auto_link_and_ignores_inherited_callbacks() -> anyhow::Result<()>
+{
+    let mut bridge = Bridge::new()?;
+    let root = bridge.dir.path();
+    let source = Source {
+        tool: Tool::Codex,
+        root: root.into(),
+        cwd: root.into(),
+        parent: FIRST.into(),
+        file: root.join(format!("rollout-{FIRST}.jsonl")),
+    };
+    let mut pane = crate::subagents::Pane::new(source, false);
+    let start = callback(Kind::SessionStart, NEXT, 2);
+    pane.signal(NEXT, false);
+    let (notice, replace) = bridge.accept_managed(&start, Some(&pane));
+    assert!(notice.is_none() && !replace && bridge.task.parent.is_none());
+
+    // 从历史续聊，首个回调就带有新的主会话 ID。
+    pane.pending.clear();
+    assert!(bridge.accept_managed(&start, Some(&pane)).1);
+    pane.source.parent = NEXT.into();
+    let prompt = callback(Kind::UserPromptSubmit, NEXT, 3);
+    assert!(!bridge.accept_managed(&prompt, Some(&pane)).1);
+    let late = callback(Kind::SessionStart, FIRST, 1);
+    assert!(!bridge.accept_managed(&late, Some(&pane)).1);
+
+    pane.linked_manually = true;
+    let resume = callback(Kind::SessionStart, FIRST, 4);
+    assert!(!bridge.accept_managed(&resume, Some(&pane)).1);
+    assert_eq!(bridge.task.parent.as_deref(), Some(FIRST));
+    Ok(())
+}
+
+#[test]
+fn codex_rebinds_on_clear_or_first_prompt_only_in_its_own_channel() {
+    use crate::settings::Event;
+    for kind in [Kind::SessionStart, Kind::UserPromptSubmit] {
+        let mut task = Task::default();
+        let mut other = Task::default();
+        for tab in [&mut task, &mut other] {
+            tab.transition(&callback(Kind::SessionStart, FIRST, 1));
+            tab.transition(&callback(Kind::UserPromptSubmit, FIRST, 2));
+        }
+        for ignored in [
+            callback(Kind::SessionStart, NEXT, 1),
+            callback(Kind::UserPromptSubmit, NEXT, 2),
+            callback(Kind::Stop, NEXT, 3),
+            callback(Kind::PermissionRequest, NEXT, 4),
+        ] {
+            assert!(task.transition(&ignored).is_none());
+            assert_eq!(task.parent.as_deref(), Some(FIRST));
+        }
+        task.children.insert("previous".into());
+        let notice = task.transition(&callback(kind, NEXT, 5));
+        assert!(matches!(
+            (kind, notice),
+            (Kind::SessionStart, Some(Event::SessionStart))
+                | (Kind::UserPromptSubmit, Some(Event::Running))
+        ));
+        assert!(task.children.is_empty());
+        assert_eq!(other.parent.as_deref(), Some(FIRST));
+        assert!(task.transition(&callback(kind, NEXT, 6)).is_none());
+        assert!(
+            task.transition(&callback(Kind::SessionStart, FIRST, 4))
+                .is_none()
+        );
+        assert!(task.transition(&callback(Kind::Stop, FIRST, 7)).is_none());
+        assert_eq!(task.parent.as_deref(), Some(NEXT));
+        assert!(matches!(
+            task.transition(&callback(Kind::Stop, NEXT, 8)),
+            Some(Event::Finished)
+        ));
+    }
+}
+
+#[test]
+fn claude_rebinds_on_clear_but_not_for_nested_or_foreign_sessions() -> anyhow::Result<()> {
+    let start = |id: &str, source: serde_json::Value, sent| {
+        let input =
+            serde_json::json!({"hook_event_name":"SessionStart","session_id":id,"source":source});
+        let mut signal = Signal::primary(Some(Tool::Claude), input.to_string().as_bytes()).unwrap();
+        signal.sent = sent;
+        // 回调进程与界面进程之间只靠落盘的事件传递。
+        serde_json::from_slice::<Signal>(&serde_json::to_vec(&signal).unwrap()).unwrap()
+    };
+    let mut bridge = Bridge::new()?;
+    let root = bridge.dir.path().to_owned();
+    let mut pane = crate::subagents::Pane::new(
+        Source {
+            tool: Tool::Claude,
+            root: root.clone(),
+            cwd: root.clone(),
+            parent: FIRST.into(),
+            file: root.join(format!("{FIRST}.jsonl")),
+        },
+        false,
+    );
+    bridge.accept_managed(&start(FIRST, "startup".into(), 1), None);
+
+    // 终端内嵌套运行的 claude -p 继承同一通道，不能抢走统计。
+    let mut prompt = start(NEXT, "startup".into(), 3);
+    prompt.kind = Kind::UserPromptSubmit;
+    for ignored in [
+        start(NEXT, "startup".into(), 2),
+        start(NEXT, serde_json::json!(7), 2),
+        prompt,
+    ] {
+        let (notice, rebind) = bridge.accept_managed(&ignored, Some(&pane));
+        assert!(notice.is_none() && !rebind);
+        assert_eq!(bridge.task.parent.as_deref(), Some(FIRST));
+    }
+
+    let clear = start(NEXT, "clear".into(), 4);
+    let (notice, rebind) = bridge.accept_managed(&clear, Some(&pane));
+    assert!(notice.is_some() && rebind);
+    assert_eq!(bridge.task.parent.as_deref(), Some(NEXT));
+    pane.source.parent = NEXT.into();
+    let late = start(FIRST, "clear".into(), 3);
+    assert!(!bridge.accept_managed(&late, Some(&pane)).1);
+    // /resume 切回旧会话。手动关联的历史保留原选择。
+    let resume = start(FIRST, "resume".into(), 5);
+    assert!(bridge.accept_managed(&resume, Some(&pane)).1);
+    pane.linked_manually = true;
+    pane.source.parent = FIRST.into();
+    let clear = start(NEXT, "clear".into(), 6);
+    assert!(!bridge.accept_managed(&clear, Some(&pane)).1);
+    assert_eq!(bridge.task.parent.as_deref(), Some(NEXT));
+    Ok(())
+}
+
 // A real Codex process, but a synthetic user, provider and response. No real
 // CLI Home, credentials, prompt, remote model or peripheral tools are needed.
 #[test]

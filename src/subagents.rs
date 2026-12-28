@@ -9,6 +9,7 @@ mod lifecycle;
 pub(crate) use hooks::legacy as hook_compat;
 mod parse;
 pub(crate) mod setup;
+mod spending;
 mod view;
 
 use crate::{
@@ -19,7 +20,8 @@ use conversation::Conversation;
 pub(crate) use conversation::{markdown, markdown_with};
 use discovery::{Child, Listing};
 pub(crate) use discovery::{
-    MAX_GENERATIONS, Source, native_filename, oversized_parent, verified_parent,
+    MAX_GENERATIONS, Source, extra_live, native_filename, oversized_parent, valid_live_id,
+    verified_parent,
 };
 use gpui::{Context, ScrollHandle};
 use parse::Transcript;
@@ -49,6 +51,7 @@ pub(crate) struct Agents {
     pub(crate) reading: bool,
     estimate: Option<estimate::Estimate>,
     breakdown: Option<estimate::Breakdown>,
+    spending: Option<estimate::Spending>,
     sampled: Option<estimate::Target>,
     refresh: Option<async_channel::Sender<()>>,
 }
@@ -224,9 +227,12 @@ impl Pane {
     }
 
     fn wants_scan(&self, now: Instant, auto_split: bool, visible: bool) -> bool {
-        // 切走工作区后，只为有启动信号、尚无正文的任务保留有限的发现窗口。
+        // 切走工作区后，只为待定位的主日志或有启动信号、尚无正文的任务保留有限窗口。
         // 已经展示的转录在不可见时不持续轮询。
         (visible && self.open)
+            || (!self.linked_manually
+                && now < self.until
+                && self.source.file.as_os_str().is_empty())
             || (auto_split && now < self.until && (visible || self.requested.is_some()))
     }
 
@@ -377,6 +383,12 @@ impl Agents {
         self.linked_source(tab)
     }
 
+    // 已收到托管 Hook 会话 ID、但后台尚未完成磁盘定位的主来源。
+    pub(crate) fn pending_live_source(&self, tab: u64) -> Option<&Source> {
+        let pane = self.panes.get(&tab)?;
+        (!pane.linked_manually && pane.source.file.as_os_str().is_empty()).then_some(&pane.source)
+    }
+
     pub(crate) fn shutdown(&mut self) {
         self.channels.clear();
         self.panes.clear();
@@ -384,6 +396,7 @@ impl Agents {
         self.reading = false;
         self.estimate = None;
         self.breakdown = None;
+        self.spending = None;
     }
 
     pub(crate) fn close(&mut self, id: u64) {
@@ -658,13 +671,17 @@ impl Workspace {
                         return (None, ui.agents.panes.get_mut(&id).map(Pane::pause));
                     }
                     let live = ui.tab(id).is_some_and(|t| t.live());
-                    (
-                        ui.agents
-                            .panes
-                            .get_mut(&id)
-                            .and_then(|pane| pane.scan(Instant::now(), live)),
-                        None,
-                    )
+                    let auto_split = ui.prefs.appearance.subagent_split;
+                    let visible = ui.agent_visible(id);
+                    let job = ui.agents.panes.get_mut(&id).and_then(|pane| {
+                        let mut job = pane.scan(Instant::now(), live)?;
+                        if !pane.open && (!auto_split || (!visible && pane.requested.is_none())) {
+                            // 统计与会话恢复仍须定位主日志；隐藏且无子任务信号时跳过子任务发现和自动展开。
+                            job.cached = Some(Listing::default());
+                        }
+                        Some(job)
+                    });
+                    (job, None)
                 }) else {
                     break;
                 };
@@ -686,7 +703,12 @@ impl Workspace {
                     }
                     if view
                         .update(cx, |ui, cx| {
-                            if ui.agent_scan_enabled(id) {
+                            let locating = ui
+                                .agents
+                                .panes
+                                .get(&id)
+                                .is_some_and(|pane| pane.source.file.as_os_str().is_empty());
+                            if ui.agent_scan_enabled(id) || locating {
                                 ui.accept_agent_scan(id, revision, result, cx);
                             }
                         })
@@ -722,6 +744,17 @@ impl Workspace {
         }
         pane.arm_close_timer(id, cx);
     }
+}
+
+pub(crate) fn locate_live(source: &Source) -> Option<Source> {
+    discovery::locate(
+        source.tool,
+        &source.root,
+        &source.cwd,
+        &source.parent,
+        || true,
+    )
+    .ok()
 }
 
 #[cfg(test)]

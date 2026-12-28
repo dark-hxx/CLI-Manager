@@ -137,9 +137,16 @@ fn real_snapshots_warm_up_reuse_and_stop() {
         next.stats.rates[2].is_some(),
         next.stats.gpu.is_some()
     );
+    eprintln!(
+        "VRAM used / total: {:?} / {:?}",
+        next.stats.vram, next.stats.vram_total
+    );
     #[cfg(not(windows))]
     assert!(
-        next.stats.gpu.is_none() && next.stats.vram.is_none() && next.stats.committed.is_none()
+        next.stats.gpu.is_none()
+            && next.stats.vram.is_none()
+            && next.stats.vram_total.is_none()
+            && next.stats.committed.is_none()
     );
     let cached = worker.sample(all(), now + MIN);
     assert_eq!(worker.processes.last, Some(now));

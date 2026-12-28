@@ -1,4 +1,5 @@
 mod groups;
+mod input;
 use super::{Draft, Editor, Line, Tool, Workspace, provider::code::Slot};
 use crate::{connections::Mode, style::*};
 use gpui::{
@@ -546,69 +547,8 @@ impl Workspace {
             )
         };
         let focused = |index| e.index == index && e.pending.is_none() && e.picker.is_none();
-        let field = |index: usize, hint: &'static str| {
-            let focus = focused(index);
-            let value = &e.fields[index];
-            let h = 36.;
-            row()
-                .id(("field", index))
-                .h(px(h))
-                .flex_1()
-                .min_w_0()
-                .cursor_text()
-                .when(focus, |r| {
-                    r.child(
-                        self.line_field(value, hint, p, cx)
-                            .h(px(h))
-                            .bg(rgb(p.panel))
-                            .when(e.error.is_some(), |input| input.border_color(rgb(p.red)))
-                            .rounded_lg(),
-                    )
-                })
-                .when(!focus, |r| {
-                    r.child(
-                        row()
-                            .px(px(10.))
-                            .w_full()
-                            .h_full()
-                            .rounded_lg()
-                            .bg(rgb(p.panel))
-                            .border_1()
-                            .border_color(rgb(p.line))
-                            .child(
-                                text(
-                                    if value.query.is_empty() {
-                                        hint
-                                    } else {
-                                        &value.query
-                                    },
-                                    13.5,
-                                    if value.query.is_empty() {
-                                        p.muted
-                                    } else {
-                                        p.text
-                                    },
-                                )
-                                .truncate(),
-                            ),
-                    )
-                })
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |ui, _, window, cx| {
-                        if let Some(e) = &mut ui.editor
-                            && e.pending.is_none()
-                        {
-                            e.index = index;
-                            e.proxy.blur();
-                            e.picker = None;
-                            ui.preedit.clear();
-                            window.focus(&ui.focus, cx);
-                            cx.notify();
-                        }
-                    }),
-                )
-        };
+        let field =
+            |index: usize, hint: &'static str| self.editor_line_field(e, index, hint, p, cx);
         let browse = || {
             p.icon_button("editor-browse", FOLDER)
                 .size(px(34.))
@@ -897,12 +837,7 @@ impl crate::model::Settings {
     // Only suggest arguments that still exist in a saved project. Never retain a second copy.
     fn recent_args(&self, tool: Tool) -> Vec<&str> {
         let mut values = Vec::new();
-        let launches = self
-            .history
-            .iter()
-            .filter(|h| h.tool == tool)
-            .filter_map(|h| self.project(h.project));
-        for project in launches.chain(self.projects.iter().rev()) {
+        for project in self.projects.iter().rev() {
             let args = project.args.trim();
             if project.tool == Some(tool) && !args.is_empty() && !values.contains(&args) {
                 values.push(args);
@@ -922,7 +857,6 @@ fn suggestions_keep_tools_separate_and_forget_removed_arguments() {
     let item = prefs.project_mut(id).unwrap();
     item.tool = Some(Tool::Codex);
     item.args = "--help".into();
-    prefs.record(id, Tool::Codex);
     assert_eq!(prefs.recent_args(Tool::Codex), vec!["--help"]);
     assert!(prefs.recent_args(Tool::Claude).is_empty());
     prefs.project_mut(id).unwrap().args.clear();

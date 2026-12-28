@@ -17,7 +17,7 @@ const MAX_TPS: f64 = 10_000.;
 const MAX_NODES: usize = 200_000;
 const MAX_HOPS: usize = 32;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, Deserialize)]
 pub(super) struct Timing {
     /// 发出请求到回复结束，含首字等待。
     pub latency_ms: i64,

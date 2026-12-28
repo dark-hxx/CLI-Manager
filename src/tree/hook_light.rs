@@ -35,8 +35,9 @@ fn status(results: impl Iterator<Item = Status>) -> Status {
 impl Workspace {
     pub(super) fn sidebar_hook_tip(&self) -> &'static str {
         let n = &self.prefs.appearance.notifications;
-        // 与原版一样，Antigravity 单独管理，不参与五种 CLI 的安装状态汇总。
-        if !n.bridges.iter().chain(&n.extra[..3]).any(|v| *v) {
+        // 与原版一样，Antigravity 单独管理，不参与其它 CLI 的安装状态汇总。
+        let managed = n.bridges.iter().chain(&n.extra[..3]).chain(&n.extra[4..]);
+        if !managed.clone().any(|v| *v) {
             return if n.extra[3] {
                 self.t("管理 Antigravity Hook", "Manage Antigravity hooks")
             } else {
@@ -46,7 +47,8 @@ impl Workspace {
         let primary = (0..2)
             .filter(|&i| n.bridges[i])
             .map(|i| self.primary_hook_status(i));
-        let extra = (0..3)
+        let extra = [0, 1, 2, 4]
+            .into_iter()
             .filter(|&i| n.extra[i])
             .map(|i| self.preferences.native.extra_status(i));
         match status(primary.chain(extra)) {

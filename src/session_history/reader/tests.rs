@@ -128,6 +128,7 @@ fn rejects_a_replaced_file_with_same_name_size_and_timestamp() -> io::Result<()>
 
 #[test]
 fn cancellation_discards_partial_catalog_and_hits() -> io::Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     let tmp = tempfile::tempdir()?;
     let mut sources = Sources::default();
     sources.set(Tool::Claude, Some(tmp.path().to_owned()));
@@ -135,19 +136,19 @@ fn cancellation_discards_partial_catalog_and_hits() -> io::Result<()> {
     for i in 0..5 {
         fs::write(tmp.path().join(format!("{i}.jsonl")), row.to_string())?;
     }
-    let n = Cell::new(0);
+    let n = AtomicUsize::new(0);
     let partial = catalog(
         &sources,
         None,
         Index::default(),
-        || n.get() < 3,
-        |i, _, _| n.set(i),
+        || n.load(Ordering::Relaxed) < 3,
+        |i, _, _| n.store(i, Ordering::Relaxed),
     );
-    assert_eq!(n.get(), 3);
+    assert_eq!(n.load(Ordering::Relaxed), 3);
     assert!(partial.entries.is_empty());
     let full = catalog(&sources, None, Index::default(), || true, |_, _, _| {});
     assert_eq!(full.entries.len(), 5);
-    n.set(0);
+    let n = Cell::new(0);
     let hit = search(&full.entries, "fixture", || {
         n.set(n.get() + 1);
         n.get() < 5

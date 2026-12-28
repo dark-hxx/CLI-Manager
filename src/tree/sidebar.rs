@@ -231,6 +231,43 @@ impl Workspace {
         }
     }
 
+    pub(super) fn active_terminal_project(&self) -> Option<u64> {
+        let tab_id = self
+            .current()
+            .and_then(|group| group.focus)
+            .or_else(|| self.desktop.focus())?;
+        let project_id = self.tab(tab_id)?.project;
+        self.prefs.project(project_id).map(|_| project_id)
+    }
+
+    pub(super) fn locate_active_terminal(&mut self, cx: &mut Context<Self>) {
+        let Some(project_id) = self.active_terminal_project() else {
+            return;
+        };
+        if self.prefs.last != Some(project_id) {
+            self.choose(project_id, cx);
+        }
+        // 清理可能插入列表的行内编辑与菜单，确保 project_rows 与滚动子项下标一致。
+        self.reset_input();
+        let open: HashSet<u64> = self.tabs.iter().map(|t| t.project).collect();
+        let filter = self.project_filter();
+        let Some(outcome) =
+            resolve_project_location(&mut self.prefs, &self.selected, &open, filter, project_id)
+        else {
+            return;
+        };
+        if self.prefs.appearance.sidebar.filter && self.preferences.project_filter != outcome.filter
+        {
+            self.preferences.project_filter = outcome.filter;
+            self.selected.clear();
+        }
+        self.project_scroll.scroll_to_item(outcome.index);
+        if outcome.expanded {
+            self.save();
+        }
+        cx.notify();
+    }
+
     pub(super) fn empty_projects(
         &self,
         filter: ProjectFilter,
@@ -454,5 +491,158 @@ impl Workspace {
                         }
                     }))
             }))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct LocateOutcome {
+    pub index: usize,
+    pub filter: ProjectFilter,
+    pub expanded: bool,
+}
+
+/// 定位目标项目在主项目树中的行位置：展开所有折叠的祖先目录（包含已置顶项目），
+/// 在无目录层级的 `Pinned` 筛选或目标不可见时切回 `All`，返回目标在主树中的下标。
+pub(super) fn resolve_project_location(
+    prefs: &mut Settings,
+    selected: &HashSet<u64>,
+    open: &HashSet<u64>,
+    filter: ProjectFilter,
+    project_id: u64,
+) -> Option<LocateOutcome> {
+    let parent = prefs.project(project_id)?.parent;
+    let mut expanded = false;
+    let mut cursor = parent;
+    for _ in 0..prefs.folders.len() {
+        let Some(folder) = cursor.and_then(|id| prefs.folder_mut(id)) else {
+            break;
+        };
+        if folder.collapsed {
+            folder.collapsed = false;
+            expanded = true;
+        }
+        cursor = folder.parent;
+    }
+    let find_index = |prefs: &Settings, mode: ProjectFilter| -> Option<usize> {
+        let list = match mode {
+            ProjectFilter::Open => filtered_rows(prefs, selected, Some(open), None).main,
+            ProjectFilter::Pinned => rows(prefs, selected).pinned_only().main,
+            ProjectFilter::All => rows(prefs, selected).main,
+        };
+        list.iter().position(|row| row.id() == Some(project_id))
+    };
+    let mut target_filter = if filter == ProjectFilter::Pinned {
+        ProjectFilter::All
+    } else {
+        filter
+    };
+    let index = match find_index(prefs, target_filter) {
+        Some(idx) => idx,
+        None => {
+            target_filter = ProjectFilter::All;
+            find_index(prefs, ProjectFilter::All)?
+        }
+    };
+    Some(LocateOutcome {
+        index,
+        filter: target_filter,
+        expanded,
+    })
+}
+
+#[cfg(test)]
+mod locate_tests {
+    use super::*;
+
+    #[test]
+    fn expands_nested_collapsed_ancestors_even_for_pinned_project() {
+        let mut prefs = Settings::default();
+        let root = prefs.create_folder("Work".into(), None).unwrap();
+        let sub = prefs.create_folder("Backend".into(), Some(root)).unwrap();
+        let other = prefs.select("Other".into());
+        let target = prefs.select("Target".into());
+        prefs.move_node(target, Some(sub), None).unwrap();
+        prefs.project_mut(target).unwrap().pinned = true;
+        prefs.folder_mut(root).unwrap().collapsed = true;
+        prefs.folder_mut(sub).unwrap().collapsed = true;
+
+        let selected = HashSet::new();
+        let open = HashSet::from([target]);
+        let outcome =
+            resolve_project_location(&mut prefs, &selected, &open, ProjectFilter::All, target)
+                .unwrap();
+
+        assert!(outcome.expanded);
+        assert_eq!(outcome.filter, ProjectFilter::All);
+        assert!(!prefs.folder(root).unwrap().collapsed);
+        assert!(!prefs.folder(sub).unwrap().collapsed);
+        let main = rows(&prefs, &selected).main;
+        assert_eq!(main[outcome.index].id(), Some(target));
+        assert!(main.iter().any(|row| row.id() == Some(other)));
+
+        // 重复定位已展开目录不应再次标记 expanded。
+        let second =
+            resolve_project_location(&mut prefs, &selected, &open, ProjectFilter::All, target)
+                .unwrap();
+        assert!(!second.expanded);
+        assert_eq!(second.index, outcome.index);
+    }
+
+    #[test]
+    fn switches_out_of_pinned_filter_and_preserves_open_filter_when_visible() {
+        let mut prefs = Settings::default();
+        let group = prefs.create_folder("Apps".into(), None).unwrap();
+        let a = prefs.select("Alpha".into());
+        let b = prefs.select("Beta".into());
+        prefs.move_node(b, Some(group), None).unwrap();
+        prefs.project_mut(b).unwrap().pinned = true;
+        prefs.folder_mut(group).unwrap().collapsed = true;
+
+        let selected = HashSet::new();
+        let open = HashSet::from([b]);
+
+        // Pinned 筛选没有目录层级，定位时切回 All 以回到真实目录位置。
+        let from_pinned =
+            resolve_project_location(&mut prefs, &selected, &open, ProjectFilter::Pinned, b)
+                .unwrap();
+        assert_eq!(from_pinned.filter, ProjectFilter::All);
+        assert!(from_pinned.expanded);
+        assert_eq!(
+            rows(&prefs, &selected).main[from_pinned.index].id(),
+            Some(b)
+        );
+
+        // Open 筛选下目标已打开时保留 Open 筛选，且仍定位到目录层级中的下标。
+        prefs.folder_mut(group).unwrap().collapsed = true;
+        let from_open =
+            resolve_project_location(&mut prefs, &selected, &open, ProjectFilter::Open, b).unwrap();
+        assert_eq!(from_open.filter, ProjectFilter::Open);
+        assert!(from_open.expanded);
+        let open_rows = filtered_rows(&prefs, &selected, Some(&open), None).main;
+        assert_eq!(open_rows[from_open.index].id(), Some(b));
+        assert!(!open_rows.iter().any(|row| row.id() == Some(a)));
+
+        // Open 筛选下目标未包含在 open 集时，回退到 All 避免定位失败。
+        let fallback =
+            resolve_project_location(&mut prefs, &selected, &open, ProjectFilter::Open, a).unwrap();
+        assert_eq!(fallback.filter, ProjectFilter::All);
+        assert_eq!(rows(&prefs, &selected).main[fallback.index].id(), Some(a));
+    }
+
+    #[test]
+    fn returns_none_for_missing_project_without_modifying_folders() {
+        let mut prefs = Settings::default();
+        let group = prefs.create_folder("Solo".into(), None).unwrap();
+        prefs.folder_mut(group).unwrap().collapsed = true;
+
+        let outcome = resolve_project_location(
+            &mut prefs,
+            &HashSet::new(),
+            &HashSet::new(),
+            ProjectFilter::All,
+            999_999,
+        );
+        assert_eq!(outcome, None);
+        assert!(prefs.folder(group).unwrap().collapsed);
     }
 }

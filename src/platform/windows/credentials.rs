@@ -33,9 +33,11 @@ impl Blob {
     }
 }
 
-fn input(data: &[u8]) -> Result<CRYPT_INTEGER_BLOB> {
+const KEY_LIMIT: usize = 8 * 1024 * 1024;
+
+fn input(data: &[u8], limit: usize) -> Result<CRYPT_INTEGER_BLOB> {
     ensure!(
-        !data.is_empty() && data.len() <= 8 * 1024 * 1024,
+        !data.is_empty() && data.len() <= limit && u32::try_from(data.len()).is_ok(),
         "Invalid key length"
     );
     Ok(CRYPT_INTEGER_BLOB {
@@ -45,7 +47,11 @@ fn input(data: &[u8]) -> Result<CRYPT_INTEGER_BLOB> {
 }
 
 pub(crate) fn protect(value: &str) -> Result<Vec<u8>> {
-    let source = input(value.as_bytes())?;
+    protect_bounded(value, KEY_LIMIT)
+}
+
+pub(crate) fn protect_bounded(value: &str, limit: usize) -> Result<Vec<u8>> {
+    let source = input(value.as_bytes(), limit)?;
     let mut encrypted = Blob(CRYPT_INTEGER_BLOB::default());
     // SAFETY: 输入只读且在同步调用期间存活；不使用 LOCAL_MACHINE 或交互提示。
     let ok = unsafe {
@@ -67,7 +73,11 @@ pub(crate) fn protect(value: &str) -> Result<Vec<u8>> {
 }
 
 pub(crate) fn unprotect(data: &[u8]) -> Result<Zeroizing<String>> {
-    let source = input(data)?;
+    unprotect_bounded(data, KEY_LIMIT)
+}
+
+pub(crate) fn unprotect_bounded(data: &[u8], limit: usize) -> Result<Zeroizing<String>> {
+    let source = input(data, limit)?;
     let mut decrypted = Blob(CRYPT_INTEGER_BLOB::default());
     // SAFETY: 输入只读且在同步调用期间存活；明文输出由 Blob 负责擦除。
     let ok = unsafe {

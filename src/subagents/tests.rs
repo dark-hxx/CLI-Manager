@@ -425,6 +425,10 @@ fn hidden_parent_discovers_signaled_children_without_polling_the_body_forever()
 -> std::io::Result<()> {
     let dir = tempfile::tempdir()?;
     let mut pane = fixture(dir.path())?;
+    // 未定位主日志时允许后台在有限窗口内完成一次定位，避免隐藏标签丢失会话恢复来源。
+    assert!(pane.wants_scan(Instant::now(), true, false));
+    assert!(scan(&mut pane));
+    assert!(!pane.source.file.as_os_str().is_empty());
     assert!(!pane.wants_scan(Instant::now(), true, false));
     pane.signal("task", false);
     assert!(!pane.wants_scan(Instant::now(), false, false));
@@ -439,6 +443,39 @@ fn hidden_parent_discovers_signaled_children_without_polling_the_body_forever()
     assert!(pane.open);
     assert!(!pane.wants_scan(Instant::now(), true, false));
     assert!(pane.wants_scan(Instant::now(), true, true));
+    Ok(())
+}
+
+#[test]
+fn live_stats_locate_the_main_log_even_without_auto_split() -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut pane = fixture(dir.path())?;
+    assert!(pane.wants_scan(Instant::now(), false, false));
+    assert!(pane.wants_scan(Instant::now(), false, true));
+    assert!(scan(&mut pane));
+    assert!(!pane.source.file.as_os_str().is_empty());
+    assert!(!pane.wants_scan(Instant::now(), false, false));
+    assert!(!pane.wants_scan(Instant::now(), false, true));
+    Ok(())
+}
+
+#[test]
+fn pending_live_source_tracks_unlocated_managed_panes_only() -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut agents = Agents::default();
+    let unlocated = fixture(dir.path())?;
+    let mut manual = Pane::new(unlocated.source.clone(), true);
+    manual.source.file = PathBuf::new();
+    let mut located = fixture(dir.path())?;
+    assert!(scan(&mut located));
+    agents.panes.insert(1, unlocated);
+    agents.panes.insert(2, manual);
+    agents.panes.insert(3, located);
+    assert!(agents.live_source(1).is_none());
+    assert!(agents.pending_live_source(1).is_some());
+    assert!(agents.pending_live_source(2).is_none());
+    assert!(agents.live_source(3).is_some());
+    assert!(agents.pending_live_source(3).is_none());
     Ok(())
 }
 

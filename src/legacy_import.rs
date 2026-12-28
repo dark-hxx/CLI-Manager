@@ -1813,7 +1813,6 @@ mod tests {
         assert_eq!(second.templates_added, 0);
         assert_eq!(again.projects.len(), merged.projects.len());
         assert_eq!(again.templates.len(), merged.templates.len());
-        assert_eq!(merged.history.len(), current.history.len());
     }
 
     #[test]

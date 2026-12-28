@@ -39,8 +39,6 @@ const MAX_SIDE: i32 = 16384; // Direct3D 11 的纹理边长上限。
 const TAIL: i32 = 16; // 内容下方校验带的高度，物理像素，不进入成图。
 const TAIL_COLOR: u32 = 0xff00ff;
 const TIMEOUT: Duration = Duration::from_secs(3);
-/// 面板右侧比左侧多留 12px 给滚动条，长图没有滚动条，去掉后卡片宽度不变。
-const SCROLL_GUTTER: f32 = 12.;
 
 impl Workspace {
     pub(super) fn with_stats_screenshot(
@@ -62,7 +60,7 @@ impl Workspace {
                     && ui.is_stats_open()
                     && ui.preferences.side_view == SideView::Stats
                 {
-                    ui.copy_stats_image(width.get() - px(SCROLL_GUTTER), window, cx);
+                    ui.copy_stats_image(width.get(), window, cx);
                 }
             }));
         (body, header.child(button))

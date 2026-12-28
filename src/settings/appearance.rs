@@ -59,12 +59,13 @@ pub struct Preferences {
     pub(super) daily: Option<super::status_bar::Daily>,
     pub(super) daily_refresh: Option<async_channel::Sender<()>>,
     pub(super) daily_wanted: bool,
+    pub(super) quota: super::quota_bar::QuotaBar,
     pub(super) events: Vec<Notice>,
 }
 
-pub(super) const INFO_COUNT: usize = 24;
+pub(super) const INFO_COUNT: usize = 25;
 pub(super) const INFO_ORDER: [usize; INFO_COUNT] = [
-    15, 16, 17, 18, 19, 20, 21, 6, 7, 8, 22, 23, 11, 12, 13, 14, 0, 1, 2, 3, 9, 5, 4, 10,
+    15, 16, 17, 18, 24, 19, 20, 21, 6, 7, 8, 22, 23, 11, 12, 13, 14, 0, 1, 2, 3, 9, 5, 4, 10,
 ];
 const OLD_DEFAULT: [usize; 16] = [15, 6, 7, 8, 11, 12, 13, 14, 0, 1, 2, 3, 9, 5, 4, 10];
 const LEGACY_INFO: [(usize, bool); 11] = [
@@ -99,6 +100,17 @@ fn read_info<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<(usize, bool)
             return Err(serde::de::Error::custom("invalid legacy info item"));
         }
         items.extend((n..INFO_COUNT).map(|id| (id, false)));
+    } else if matches!(items.len(), 24 | 26 | 27) {
+        // 额度曾按 CLI 分成几项，现合并为一项：任一启用则保持启用，并留在原位。
+        // 从未有过额度的配置默认关闭，排在 Codex Token 之后。
+        let on = items.iter().position(|e| e.0 >= 24 && e.1);
+        let at = on
+            .or_else(|| items.iter().position(|e| e.0 >= 24))
+            .or_else(|| items.iter().position(|e| e.0 == 18).map(|i| i + 1))
+            .unwrap_or(items.len());
+        let at = items[..at].iter().filter(|e| e.0 < 24).count();
+        items.retain(|e| e.0 < 24);
+        items.insert(at, (24, on.is_some()));
     }
     Ok(items)
 }
@@ -116,6 +128,8 @@ pub struct Appearance {
     mono: usize,
     pub(super) palette: usize,
     pub dense: bool,
+    // Older versions saved counts=true automatically, before there was a switch.
+    #[serde(rename = "show_tree_counts")]
     pub counts: bool,
     pub(crate) low_memory: bool,
     pub info_enabled: bool,
@@ -124,8 +138,11 @@ pub struct Appearance {
     pub(crate) subagent_split: bool,
     pub(super) agy: super::statusline::agy::Layout,
     pub(super) hook_sound: Option<std::path::PathBuf>,
-    pub(crate) bridge_dirs: [Option<std::path::PathBuf>; 4],
+    #[serde(deserialize_with = "read_bridge_dirs")]
+    pub(crate) bridge_dirs: [Option<std::path::PathBuf>; 5],
     pub(super) layouts: Vec<super::native::Profile>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) layout_names: Vec<String>,
     pub(super) claude_status: super::statusline::ClaudeStatus,
     pub(crate) notifications: super::integration::Notifications,
     pub(crate) sidebar: super::sidebar::Sidebar,
@@ -138,7 +155,8 @@ pub struct Appearance {
     pub(super) rail: Vec<(usize, bool)>,
     // Old builds validate the exact length of "info"; let them fall back to their own defaults.
     #[serde(
-        rename = "workspace_info",
+        rename = "status_info",
+        alias = "workspace_info",
         alias = "terminal_info",
         alias = "info",
         deserialize_with = "read_info"
@@ -146,6 +164,19 @@ pub struct Appearance {
     pub(super) info: Vec<(usize, bool)>,
     pub shortcuts: Shortcuts,
 }
+fn read_bridge_dirs<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<[Option<std::path::PathBuf>; 5], D::Error> {
+    let mut items = Vec::<Option<std::path::PathBuf>>::deserialize(d)?;
+    if !matches!(items.len(), 4 | 5) {
+        return Err(serde::de::Error::custom("invalid bridge_dirs length"));
+    }
+    items.resize(5, None);
+    items
+        .try_into()
+        .map_err(|_| serde::de::Error::custom("invalid bridge_dirs"))
+}
+
 fn order(count: usize, visible: usize) -> Vec<(usize, bool)> {
     (0..count).map(|id| (id, id < visible)).collect()
 }
@@ -161,7 +192,7 @@ impl Default for Appearance {
             mono: 0,
             palette: 0,
             dense: false,
-            counts: true,
+            counts: false,
             low_memory: false,
             info_enabled: true,
             status_enabled: false,
@@ -171,6 +202,7 @@ impl Default for Appearance {
             hook_sound: None,
             bridge_dirs: Default::default(),
             layouts: vec![],
+            layout_names: vec![],
             claude_status: Default::default(),
             notifications: Default::default(),
             sidebar: Default::default(),
@@ -218,6 +250,11 @@ impl Appearance {
             })
             && self.layouts.len() <= 24
             && self.layouts.iter().all(|v| v.valid())
+            && self.layout_names.len() <= self.layouts.len()
+            && self
+                .layout_names
+                .iter()
+                .all(|n| n.chars().count() <= 48 && !n.chars().any(char::is_control))
             && self
                 .bridge_dirs
                 .iter()
@@ -230,6 +267,10 @@ impl Appearance {
             && self.general.valid()
             && self.shortcuts.valid()
             && self.key_options.valid(&self.shortcuts)
+    }
+    pub(crate) fn prune_retired_shortcuts(&mut self) {
+        self.shortcuts.prune_retired();
+        self.key_options.prune_retired();
     }
     pub fn scrollback(&self) -> usize {
         if self.low_memory {
@@ -360,6 +401,20 @@ impl Workspace {
 }
 
 #[test]
+fn tree_counts_require_opt_in_and_persist() -> anyhow::Result<()> {
+    assert!(!Appearance::default().counts);
+    let mut appearance: Appearance = serde_json::from_str(r#"{"counts":true,"dense":true}"#)?;
+    assert!(!appearance.counts);
+    assert!(appearance.dense);
+    for enabled in [true, false] {
+        appearance.counts = enabled;
+        appearance = serde_json::from_value(serde_json::to_value(&appearance)?)?;
+        assert_eq!(appearance.counts, enabled);
+    }
+    Ok(())
+}
+
+#[test]
 fn validates_layout_and_isolates_status_line() {
     let mut a = Appearance::default();
     assert!(a.valid() && a.status_line(Tool::Codex).is_none());
@@ -399,6 +454,34 @@ fn custom_terminal_info_upgrades_without_changing_selected_metrics() -> anyhow::
     }
     let reloaded: Appearance = serde_json::from_slice(&serde_json::to_vec(&settings)?)?;
     assert!(reloaded.valid() && reloaded.info_items().next().is_none());
+    Ok(())
+}
+
+#[test]
+fn quota_items_join_existing_bars_disabled_and_after_codex() -> anyhow::Result<()> {
+    let mut old = INFO_ORDER
+        .into_iter()
+        .filter(|id| *id < 24)
+        .map(|id| (id, matches!(id, 18 | 6)))
+        .collect::<Vec<_>>();
+    old.reverse();
+    let settings: Appearance = serde_json::from_value(serde_json::json!({"workspace_info":old}))?;
+    assert!(settings.valid());
+    assert_eq!(settings.info_items().collect::<Vec<_>>(), [6, 18]);
+    let at = settings.info.iter().position(|e| e.0 == 18).unwrap();
+    assert_eq!(settings.info[at + 1], (24, false));
+    // 曾经分开的额度项合并为一项，留在首个启用项的位置。
+    for count in [26, 27] {
+        let mut old = settings.info.clone();
+        old.extend((25..count).map(|id| (id, id == 25)));
+        let merged: Appearance = serde_json::from_value(serde_json::json!({"status_info":old}))?;
+        assert!(merged.valid());
+        assert_eq!(merged.info.last(), Some(&(24, true)));
+        assert_eq!(merged.info_items().collect::<Vec<_>>(), [6, 18, 24]);
+    }
+    // 旧版本按固定长度校验旧字段，新字段名让它回到默认值而不是拒绝整个配置。
+    let saved = serde_json::to_value(&settings)?;
+    assert!(saved.get("workspace_info").is_none() && saved.get("status_info").is_some());
     Ok(())
 }
 

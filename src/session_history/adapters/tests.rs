@@ -73,6 +73,13 @@ fn read_only_sources_index_and_search_conversation_text() {
 {"type":"message","message":{"role":"assistant","content":[{"type":"thinking","text":"secret"},{"type":"text","text":"answer"}]}}"#,
         ),
         (
+            Kind::Omp,
+            "work/x.jsonl",
+            r#"{"type":"session","id":"x"}
+{"type":"message","message":{"role":"user","content":"你好"}}
+{"type":"message","message":{"role":"assistant","content":[{"type":"thinking","text":"secret"},{"type":"text","text":"answer"}]}}"#,
+        ),
+        (
             Kind::Kiro,
             "work/x.json",
             r#"{"sessionId":"x","history":[{"message":{"role":"user","content":"你好"}},{"message":{"role":"assistant","content":"answer"}}]}"#,
@@ -169,4 +176,57 @@ fn changed_source_invalidates_detail_snapshot() {
         scan(Kind::Copilot, root, entries, &|| true).0[0].title,
         "second"
     );
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn antigravity_loads_workspace_cwd_from_wal_summaries_db() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("antigravity-cli");
+    let conv_a = "11111111-2222-4333-8444-555555555555";
+    let conv_b = "66666666-7777-4888-8999-aaaaaaaaaaaa";
+    let transcript = r#"{"type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>hello</USER_REQUEST>"}
+{"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","content":"world"}"#;
+    write(
+        &root,
+        &format!("brain/{conv_a}/.system_generated/logs/transcript.jsonl"),
+        transcript,
+    );
+    write(
+        &root,
+        &format!("brain/{conv_b}/.system_generated/logs/transcript.jsonl"),
+        transcript,
+    );
+    #[cfg(windows)]
+    let (uri_a, uri_b, expected) = (
+        r#"["file:///F:/work/code/rust/CLI-Manager"]"#,
+        r#"["file:///f%3A/work/code/rust/CLI-Manager"]"#,
+        Path::new(r"F:\work\code\rust\CLI-Manager"),
+    );
+    #[cfg(not(windows))]
+    let (uri_a, uri_b, expected) = (
+        r#"["file:///tmp/cli-manager"]"#,
+        r#"["file:///tmp/cli-manager"]"#,
+        Path::new("/tmp/cli-manager"),
+    );
+    crate::sqlite::execute_batch_for_test(
+        &root.join("conversation_summaries.db"),
+        &format!(
+            "PRAGMA journal_mode=WAL;
+             CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, workspace_uris TEXT NOT NULL);
+             INSERT INTO conversation_summaries VALUES ('{conv_a}', '{uri_a}'), ('{conv_b}', '{uri_b}');"
+        ),
+    )?;
+    let (entries, stats) = scan(Kind::Antigravity, &root, vec![], &|| true);
+    assert!(!stats.unavailable);
+    assert_eq!(entries.len(), 2);
+    for entry in entries {
+        let cwd = entry.cwd.as_deref().expect("resolved antigravity cwd");
+        assert!(
+            super::super::reader::same_directory(cwd, expected),
+            "unexpected cwd: {}",
+            cwd.display()
+        );
+    }
+    Ok(())
 }

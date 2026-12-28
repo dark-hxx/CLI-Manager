@@ -339,6 +339,15 @@ fn sync_prices(
         matched: 0,
         targets: targets.len(),
     };
+    let names: Vec<_> = cache
+        .iter()
+        .flatten()
+        .flat_map(|snap| {
+            snap.by_key
+                .iter()
+                .map(|(key, matches)| (catalog::tokens(key), matches, snap.fetched_ms))
+        })
+        .collect();
     for target in targets {
         if !current() {
             return None;
@@ -374,6 +383,21 @@ fn sync_prices(
                         ranked.push((rank, id, rates, snap.fetched_ms));
                     }
                 }
+            }
+        }
+        // Gateways wrap the real model name with their own prefix and suffix.
+        if ranked.is_empty() {
+            let wanted = catalog::tokens(&key);
+            for (parts, matches, fetched_ms) in &names {
+                let Some(distance) = catalog::wrapped_distance(&wanted, parts) else {
+                    continue;
+                };
+                ranked.extend(
+                    matches
+                        .iter()
+                        .filter(|(id, _)| id.ends_with(":free") == target.ends_with(":free"))
+                        .map(|(id, rates)| (5 + distance, id, rates, *fetched_ms)),
+                );
             }
         }
         // Keep a second feed visible even when the first one has many regional aliases.

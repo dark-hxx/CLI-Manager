@@ -134,7 +134,12 @@ impl Workspace {
             ))
         };
         body.when_some(stats.vram, |e, n| {
-            e.child(field(self.labels()[23], bytes(n), p.text, p))
+            // Never show usage above capacity if a driver reports inconsistent figures.
+            let (label, value) = match stats.vram_total.filter(|total| *total >= n) {
+                Some(total) => (self.labels()[23], used_of(n, total)),
+                None => (self.t("已用显存", "Video memory used"), bytes(n)),
+            };
+            e.child(field(label, value, p.text, p))
         })
     }
 
@@ -208,4 +213,19 @@ fn percent(n: f32) -> String {
     } else {
         format!("{n:.1}%")
     }
+}
+
+/// The unit is written once when both sides share it.
+fn used_of(used: u64, total: u64) -> String {
+    let (used, total) = (bytes(used), bytes(total));
+    match (used.split_once(' '), total.split_once(' ')) {
+        (Some((n, a)), Some((_, b))) if a == b => format!("{n} / {total}"),
+        _ => format!("{used} / {total}"),
+    }
+}
+
+#[test]
+fn shared_unit_is_written_once() {
+    assert_eq!(used_of(4_553_871_360, 11_646_533_632), "4.2 / 11 GB");
+    assert_eq!(used_of(512 << 20, 11 << 30), "512 MB / 11 GB");
 }

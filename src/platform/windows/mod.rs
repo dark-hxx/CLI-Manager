@@ -5,6 +5,8 @@ pub(crate) mod paths;
 pub(crate) mod resources;
 pub(crate) mod shell;
 
+pub(crate) mod legacy_install;
+
 use crate::model::Language;
 use std::{os::windows::process::CommandExt, path::PathBuf, process::Command};
 

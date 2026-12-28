@@ -47,36 +47,6 @@ impl Workspace {
             }))
     }
 
-    fn recent_header(&self, p: Theme, hidden: bool, cx: &Context<Self>) -> Div {
-        let label = self.t("启动记录", "Recent launches");
-        let title = self
-            .history_filter
-            .and_then(|id| self.prefs.project(id))
-            .map_or_else(
-                || label.into(),
-                |item| format!("{label}   /   {}", item.name),
-            );
-        row()
-            .flex_none()
-            .h(px(49.))
-            .px(px(16.))
-            .gap(px(8.))
-            .border_b_1()
-            .border_color(rgb(p.line))
-            .when(hidden, |el| el.child(self.reveal_sidebar(p, cx)))
-            .child(
-                text(title, 14., p.text)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .truncate()
-                    .flex_1()
-                    .min_w_0(),
-            )
-            .child(
-                p.button("desk", self.t("返回工作台", "Back to workspace"))
-                    .on_click(cx.listener(|ui, _, _, cx| ui.navigate(Page::Desk, cx))),
-            )
-    }
-
     fn welcome(&self, p: Theme, hidden: bool, cx: &Context<Self>) -> Div {
         let palette = self.prefs.appearance.terminal_palette(self.prefs.light);
         let key = self.shortcut_label("t");
@@ -311,119 +281,6 @@ impl Workspace {
             cx,
         ))
     }
-
-    fn recent(&self, p: Theme, cx: &Context<Self>) -> Div {
-        let mut entries = self
-            .prefs
-            .history
-            .iter()
-            .filter(|l| self.history_filter.is_none_or(|id| id == l.project))
-            .enumerate()
-            .filter_map(|(i, entry)| {
-                let project = entry.project;
-                let item = self.prefs.project(project)?;
-                let tool = entry.tool;
-                Some(
-                    row()
-                        .id(("launch", i))
-                        .h(px(68.))
-                        .flex_none()
-                        .gap(px(14.))
-                        .border_b_1()
-                        .border_color(rgb(p.line))
-                        .cursor_pointer()
-                        .rounded_md()
-                        .px(px(12.))
-                        .hover(move |s| s.bg(rgb(p.hover)))
-                        .child(p.symbol(symbols::TERMINAL, 19.))
-                        .child(
-                            col()
-                                .flex_1()
-                                .min_w_0()
-                                .gap(px(4.))
-                                .child(
-                                    text(
-                                        format!(
-                                            "{}    /    {}",
-                                            item.name,
-                                            self.prefs.tool_label(tool)
-                                        ),
-                                        14.,
-                                        p.text,
-                                    )
-                                    .truncate()
-                                    .font_weight(FontWeight::MEDIUM),
-                                )
-                                .child(
-                                    text(item.path.display().to_string(), 12., p.muted).truncate(),
-                                ),
-                        )
-                        .child(text(entry.when.clone(), 12., p.sub))
-                        .child(icon(ARROW, 16., p.accent))
-                        .on_click(cx.listener(move |ui, _, _, cx| {
-                            ui.choose(project, cx);
-                            ui.launch(tool, false, cx);
-                        })),
-                )
-            })
-            .peekable();
-        let note = self.t(
-            "仅记录最近 50 次启动，点击条目创建新会话。不保存终端内容。",
-            "Last 50 launches. Click to start a new session. No terminal output is stored.",
-        );
-        let empty = entries.peek().is_none();
-        let heading = row()
-            .justify_between()
-            .gap(px(12.))
-            .flex_none()
-            .child(text(note, 13., p.sub).min_w_0().flex_1())
-            .when(!empty, |el| {
-                el.child(
-                    p.button("clear", self.t("清空记录", "Clear history"))
-                        .on_click(cx.listener(|ui, _, _, cx| ui.ask(Confirm::Clear, cx))),
-                )
-            });
-        col()
-            .flex_1()
-            .min_h_0()
-            .p(px(24.))
-            .gap(px(18.))
-            .child(heading)
-            .when(empty, |el| {
-                el.child(
-                    col()
-                        .flex_1()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(17.))
-                        .child(p.symbol(symbols::HISTORY, 36.))
-                        .child(text(
-                            self.t("还没有启动记录", "No launches yet"),
-                            16.,
-                            p.sub,
-                        ))
-                        .child(
-                            p.button("first", self.t("新建终端", "New terminal"))
-                                .on_click(cx.listener(|ui, _, _, cx| {
-                                    if let Some(id) = ui.history_filter {
-                                        ui.choose(id, cx);
-                                    }
-                                    ui.new_shell(cx);
-                                })),
-                        ),
-                )
-            })
-            .when(!empty, |el| {
-                el.child(
-                    col()
-                        .id("recent-list")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .children(entries),
-                )
-            })
-    }
 }
 
 impl Workspace {
@@ -450,6 +307,15 @@ impl Workspace {
                 )
                 .to_owned(),
                 self.t("进入预览", "Open preview"),
+            ),
+            Confirm::LegacyImportChooseDirectory => (
+                self.t("导入旧版 CLI-Manager 数据", "Import legacy CLI-Manager data"),
+                self.t(
+                    "检测到旧版 CLI-Manager 安装。选择继续后，请在现有导入流程中选择数据目录并核对预览。",
+                    "A legacy CLI-Manager installation was detected. Continue to choose its data folder and review the existing import preview.",
+                )
+                .to_owned(),
+                self.t("选择数据目录", "Choose data folder"),
             ),
             Confirm::DiscardTask(id) if self.tab(*id).is_some_and(Tab::live)=>(
                 self.t("丢弃后台任务？","Discard background task?"),
@@ -508,14 +374,14 @@ impl Workspace {
             ),
             Confirm::Remove(id) if self.files.has_unsaved(Some(*id)) => (
                 self.t("移除有未保存编辑的项目？","Remove project with unsaved files?"),
-                format!("{} · {}",self.prefs.project(*id).map_or("",|p|p.name.as_str()),self.t("未保存的文件草稿将丢失，终端和启动记录也会移除。磁盘文件不变。","File drafts, terminals and launch history will be removed. Disk files stay unchanged.")),
+                format!("{} · {}",self.prefs.project(*id).map_or("",|p|p.name.as_str()),self.t("未保存的文件草稿将丢失，关联终端也会关闭。磁盘文件不变。","File drafts will be lost and terminals will close. Disk files stay unchanged.")),
                 self.t("放弃编辑并移除","Discard and remove"),
             ),
             Confirm::Remove(id) => (
                 self.t("移除项目？", "Remove project?"),
                 format!("{} — {}", self.prefs.project(*id).map(|item|format!("{}  ·  {}",item.name,item.path.display())).unwrap_or_default(), self.t(
-                    "关闭该项目的终端并移除启动记录，不会删除磁盘文件。",
-                    "This closes its terminals and removes its history. Files on disk are not deleted.",
+                    "关闭该项目的终端，不会删除磁盘文件。",
+                    "This closes its terminals. Files on disk are not deleted.",
                 )),
                 self.t("移除项目", "Remove project"),
             ),
@@ -544,15 +410,6 @@ impl Workspace {
             Confirm::ProviderDefault(tool,id)=>self.provider_default_confirmation(*tool,*id),
             Confirm::AgentHooks(plan) => plan.description(self),
             Confirm::NativeHooks(plan) => plan.description(self),
-            Confirm::Clear => (
-                if self.history_filter.is_some() {
-                    self.t("清空此项目的启动记录？", "Clear history for this project?")
-                } else {
-                    self.t("清空全部启动记录？", "Clear all launch history?")
-                },
-                self.t("不会关闭现有会话。", "Your active sessions will stay open.").to_owned(),
-                self.t("清空", "Clear"),
-            ),
         };
         let updating_hooks = matches!(action,Confirm::NativeHooks(plan) if !plan.removing());
         let destructive = !updating_hooks
@@ -560,6 +417,7 @@ impl Workspace {
                 action,
                 Confirm::Reopen
                     | Confirm::LegacyImport(_)
+                    | Confirm::LegacyImportChooseDirectory
                     | Confirm::ProviderDefault(..)
                     | Confirm::AgentHooks(_)
             );
@@ -567,7 +425,7 @@ impl Workspace {
         let color = if destructive { p.red } else { p.primary };
         let glyph = match action {
             Confirm::Reopen => TERMINAL,
-            Confirm::LegacyImport(_) => FOLDER,
+            Confirm::LegacyImport(_) | Confirm::LegacyImportChooseDirectory => FOLDER,
             Confirm::Quit | Confirm::StopFolder(..) | Confirm::TerminatePlugin(_) => STOP,
             Confirm::ProviderDefault(..) | Confirm::AgentHooks(_) => GEAR,
             Confirm::NativeHooks(_) if updating_hooks => GEAR,
@@ -588,7 +446,9 @@ impl Workspace {
         };
         let cancel_label = match action {
             Confirm::Reopen => self.t("不恢复", "Don't restore"),
-            Confirm::LegacyImport(_) => self.t("稍后再说", "Not now"),
+            Confirm::LegacyImport(_) | Confirm::LegacyImportChooseDirectory => {
+                self.t("稍后再说", "Not now")
+            }
             _ => self.t("取消", "Cancel"),
         };
         let header_icon = row()
@@ -939,7 +799,6 @@ impl Render for Workspace {
         self.wake_daily_usage();
         let body = match self.page {
             Page::Desk => self.desk(p, hidden, widths.terminal, cx).into_any_element(),
-            Page::History => self.recent(p, cx).into_any_element(),
             Page::Sessions => self
                 .history_workspace(p, widths.terminal, window.viewport_size().height, cx)
                 .into_any_element(),
@@ -957,9 +816,6 @@ impl Render for Workspace {
             .when(self.page == Page::Settings, |main| main.bg(rgb(p.bg)))
             .flex_1()
             .h_full()
-            .when(self.page == Page::History, |el| {
-                el.child(self.recent_header(p, hidden, cx))
-            })
             .when_some(self.storage_error.as_ref(), |el, err| {
                 el.child(
                     text(

@@ -89,6 +89,7 @@ impl Workspace {
         let indexing = self.sessions.progress.is_some();
         let searching = self.sessions.searching.is_some();
         let empty = self.prefs.session_sources.empty();
+        let source_disabled = !empty && self.current_source_disabled();
         let no_results = self.sessions.rows.is_empty();
         col()
             .size_full()
@@ -114,6 +115,11 @@ impl Workspace {
                         self.t("正在搜索会话…", "Searching sessions…")
                     } else if empty {
                         self.t("还没有启用历史来源", "No history sources enabled")
+                    } else if source_disabled {
+                        self.t(
+                            "此 CLI 的历史来源尚未启用",
+                            "History source for this CLI is not enabled",
+                        )
                     } else if no_results {
                         self.t("试试其他筛选条件", "Try a different filter")
                     } else {
@@ -131,6 +137,11 @@ impl Workspace {
                             self.t(
                                 "未检测到可用的本机历史目录。可在设置中启用 Codex 或 Claude，或手动选择其他目录。",
                                 "No usable local history folder was detected. Enable Codex or Claude in settings, or choose another folder.",
+                            )
+                        } else if source_disabled {
+                            self.t(
+                                "可在历史会话设置中检测或手动选择目录并启用此来源。",
+                                "Detect or choose a folder in History settings to enable this source.",
                             )
                         } else {
                             self.t(

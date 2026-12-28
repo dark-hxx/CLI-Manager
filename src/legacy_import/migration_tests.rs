@@ -116,6 +116,7 @@ fn provider_keys_proxy_and_notifications_are_protected_after_import() -> anyhow:
         CREATE TABLE providers(id TEXT, app_type TEXT, name TEXT,settings_config TEXT,is_current INTEGER);
         INSERT INTO providers VALUES ('one','codex','Test','{"config":"model = \"gpt-test\"\nmodel_provider = \"test\"\n[model_providers.test]\nbase_url = \"https://example.test/v1\""}',1),
           ('two','claude','Test','{"env":{"ANTHROPIC_MODEL":"sonnet","ANTHROPIC_AUTH_TOKEN":"claude-private","ANTHROPIC_BASE_URL":"https://example.test"}}',0),
+          ('three','claude','Clim','{"env":{"ANTHROPIC_MODEL":"deepseek-test","ANTHROPIC_AUTH_TOKEN":"claude-private","ANTHROPIC_BASE_URL":"https://example.test"}}',1),
           ('bad','codex','Bad','{"base_url":"http://plain.example.test"}',0),
           ('broken','claude','Broken','[]',0);
         CREATE TABLE provider_api_keys(provider_id TEXT,app_type TEXT,label TEXT,api_key TEXT,enabled INTEGER,is_active INTEGER,sort_index INTEGER);
@@ -137,9 +138,12 @@ fn provider_keys_proxy_and_notifications_are_protected_after_import() -> anyhow:
             summary.keys_added,
             summary.skipped_providers
         ),
-        (2, 3, 2)
+        (3, 4, 2)
     );
     assert_eq!(summary.skipped_preferences, 0);
+    assert_eq!(prefs.codex_default, None);
+    assert_eq!(prefs.claude_default, None);
+    assert!(prefs.providers.iter().any(|item| item.name == "Clim"));
     assert!(summary.auto_naming);
     assert!(prefs.codex_common.contains("high"));
     let raw = serde_json::to_string(&prefs)?;
@@ -149,16 +153,37 @@ fn provider_keys_proxy_and_notifications_are_protected_after_import() -> anyhow:
     let naming = serde_json::to_value(&loaded.history_naming)?;
     assert_eq!(naming["enabled_at"], 1700000000000_i64);
     assert_eq!(naming["prompt"], "Name it");
-    assert_eq!(loaded.history_naming.provider, loaded.codex_default);
-    let (kept, report) = plan.apply(&Settings::default(), false).unwrap();
-    assert!(kept.codex_common.is_empty() && kept.codex_default.is_none());
-    assert!(!report.auto_naming && kept.history_naming.provider.is_none());
+    assert_eq!(
+        loaded.history_naming.provider,
+        loaded
+            .providers
+            .iter()
+            .find(|item| item.name == "Test" && item.tool == Tool::Codex)
+            .map(|item| item.id)
+    );
+    let mut existing_default = prefs.clone();
+    existing_default.codex_default = loaded
+        .providers
+        .iter()
+        .find(|item| item.name == "Test" && item.tool == Tool::Codex)
+        .map(|item| item.id);
+    existing_default.claude_default = loaded
+        .providers
+        .iter()
+        .find(|item| item.name == "Clim" && item.tool == Tool::Claude)
+        .map(|item| item.id);
+    let codex_default = existing_default.codex_default;
+    let claude_default = existing_default.claude_default;
+    let (kept, _) = plan.apply(&existing_default, true).unwrap();
+    assert_eq!(kept.codex_default, codex_default);
+    assert_eq!(kept.claude_default, claude_default);
+    assert!(kept.codex_common.contains("high"));
     assert!(matches!(
         loaded.projects[0].proxy,
         crate::connections::ProjectProxy::Custom(_)
     ));
     assert_eq!(loaded.projects[0].codex, Some(loaded.providers[0].id));
-    assert_eq!(loaded.codex_default, loaded.projects[0].codex);
+    assert_eq!(loaded.codex_default, None);
     for item in &loaded.providers {
         let managed = item.managed.as_ref().unwrap();
         assert!(managed.unlock(item.tool)?.as_str() == format!("{}-private", item.tool.command()));

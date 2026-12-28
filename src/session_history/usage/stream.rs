@@ -69,7 +69,12 @@ pub(super) struct Stream {
     pub(super) detail: Report,
     // 直接调用与它的完成事件可能落在两次增量采样中，去重编号须随流保留。
     seen: HashSet<String>,
+    codex_messages: CodexMessages,
     pub(super) offset: u64,
+    // 子代理自己的记录：侧链行就是正文，只累计用量，不取活动明细。
+    pub(super) agent: bool,
+    // 主会话的 Claude 回复编号。分叉的子代理会带上主会话的最后一条回复，据此去重。
+    pub(super) replies: HashSet<String>,
 }
 
 // 只匹配原生 rollout 固定开头的顶层类型。不要搜索正文中的 type（压缩记录内会嵌套旧事件）。
@@ -160,7 +165,7 @@ impl Stream {
             let complete = buffer.ends_with(b"\n");
             if complete {
                 self.offset = pos;
-            } else if linked.is_some() {
+            } else if linked.is_some() || self.agent {
                 break;
             }
             if oversized || irrelevant {
@@ -181,8 +186,12 @@ impl Stream {
                 state.partial = true;
                 continue;
             };
-            if record.meta || record.side {
+            if record.meta || (record.side && !self.agent) {
                 continue;
+            }
+            // 分叉记录会抄入主会话的历史和累计值，无法可靠拆分，不冒充子代理用量。
+            if self.agent && tool == Tool::Codex && record.kind == "session_meta" && i != 1 {
+                return Err(io::ErrorKind::InvalidData.into());
             }
             if let Some(parent) = linked {
                 match (tool, record.kind.as_str()) {
@@ -197,7 +206,13 @@ impl Stream {
                     }
                     _ => {}
                 }
-                result.activity(tool, &record, line, &mut self.seen);
+                result.activity(
+                    tool,
+                    &record,
+                    line,
+                    &mut self.seen,
+                    &mut self.codex_messages,
+                );
             }
             if linked.is_some()
                 && matches!(
@@ -249,6 +264,18 @@ impl Stream {
                         count.cached_input_tokens,
                         count.output_tokens,
                     ];
+                    // 首个累计值若大于本次用量，多出的部分继承自主会话。
+                    if self.agent
+                        && state.high == 0
+                        && let Some(own) = &info.last_token_usage
+                    {
+                        let own = |key| own.get(key).and_then(|v| v.as_u64()).unwrap_or(0);
+                        last = [
+                            now[0].saturating_sub(own("input_tokens")),
+                            now[1].saturating_sub(own("cached_input_tokens")),
+                            now[2].saturating_sub(own("output_tokens")),
+                        ];
+                    }
                     // 不重复计入旧快照，也不将 reasoning_output_tokens 再加到 output_tokens。
                     let high = count
                         .total_tokens
@@ -307,6 +334,9 @@ impl Stream {
                     }
                     let included = state.in_day(day, record.timestamp.as_ref());
                     if let Some(id) = message.id.filter(|s| !s.is_empty()) {
+                        if self.agent && self.replies.contains(&id) {
+                            continue;
+                        }
                         // Claude 一个回复可多次上报，用最后的快照替换而非相加。
                         let key = (id, record.request_id);
                         if key.0.len() > 512
@@ -329,6 +359,9 @@ impl Stream {
             if result.trend.len() > 1024 {
                 result.trend.drain(..512);
             }
+        }
+        if linked.is_some() {
+            self.replies = messages.keys().map(|(id, _)| id.clone()).collect();
         }
         let mut messages: Vec<_> = messages.into_values().collect();
         if linked.is_some() {

@@ -25,7 +25,7 @@
 
 ## 上下文构成
 
-- 范围：只解析已核对归属的本机 Codex、Claude 主会话，入口为 [estimate.rs](../../../src/subagents/estimate.rs)。新增来源须先有可靠的会话关联，否则显示不支持。
-- 总量取最近一次主线程请求的实际用量，不估算：Claude 为输入、缓存读取与缓存写入之和，Codex 为 `last_token_usage.total_tokens`。各分类按估算比例分摊，合计必须严格等于总量。
-- 日志没有工具定义时标记为部分数据，差额归入推算分类，不得显示为完整数据。Claude 忽略子代理、废弃分支与无 `uuid` 记录；压缩、回退后只计保留内容。
+- 范围：只解析已核对归属的本机 Codex、Claude、Antigravity 主会话，入口为 [estimate.rs](../../../src/subagents/estimate.rs)。新增来源须先有可靠的会话关联，否则显示不支持。
+- 总量取最近一次主线程请求的实际用量，不估算：Claude 与 Antigravity 为输入、缓存读取与缓存写入之和，Codex 为 `last_token_usage.total_tokens`。各分类按估算比例分摊，合计必须严格等于总量。
+- 日志没有工具定义时标记为部分数据，差额归入推算分类（界面展示为「基础开销」），不得显示为完整数据。Claude 忽略子代理、废弃分支与无 `uuid` 记录；压缩、回退后只计保留内容。Antigravity 在安全边界内优先读取同目录未截断的 `transcript_full.jsonl`（缺失时回退 `transcript.jsonl`），并在后台按需采集工作区规则文件与 Skills 清单 frontmatter 以细拆部分固定开销。
 - 只保留数量、文件名和工具名，不保存或记录正文。只消费完整行并增量续读，文件截断或改写后从头解析。仅在卡片可见时读取，失败不影响用量统计，切换会话不得显示旧结果。

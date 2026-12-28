@@ -85,10 +85,49 @@ pub(crate) fn resumes_in(
     }
 }
 
+fn valid_extra_resume_id(tool: Tool, id: &str) -> bool {
+    match tool {
+        Tool::Agy => valid_id(id),
+        Tool::OpenCode => id.strip_prefix("ses_").is_some_and(|s| {
+            !s.is_empty() && s.len() <= 124 && s.bytes().all(|b| b.is_ascii_alphanumeric())
+        }),
+        Tool::Pi | Tool::Omp | Tool::Kimi | Tool::Grok => {
+            !id.is_empty()
+                && id.len() <= 128
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        }
+        _ => false,
+    }
+}
+
+fn extra_resume_flag(tool: Tool) -> Option<&'static str> {
+    Some(match tool {
+        Tool::Agy => "--conversation",
+        Tool::OpenCode | Tool::Pi | Tool::Kimi => "--session",
+        Tool::Grok | Tool::Omp => "--resume",
+        _ => return None,
+    })
+}
+
 impl Entry {
     pub(super) fn can_resume(&self) -> bool {
-        if self.adapter.is_some() {
-            return false;
+        if let Some(kind) = self.adapter {
+            return matches!(
+                kind,
+                super::adapters::Kind::Antigravity
+                    | super::adapters::Kind::Grok
+                    | super::adapters::Kind::Kimi
+                    | super::adapters::Kind::Pi
+                    | super::adapters::Kind::Omp
+                    | super::adapters::Kind::OpenCode
+            ) && self.native_source
+                && self
+                    .native_id
+                    .as_deref()
+                    .is_some_and(|id| valid_extra_resume_id(self.tool, id))
+                && self.cwd.is_some();
         }
         self.parent_id.is_none()
             && self.native_source
@@ -136,6 +175,37 @@ impl Resume {
         provider: Option<&mut crate::provider::LaunchProvider>,
     ) -> anyhow::Result<String> {
         anyhow::ensure!(tool == self.tool && tool == self.entry.tool, "CLI mismatch");
+        if let Some(kind) = self.entry.adapter {
+            let flag = extra_resume_flag(tool).ok_or_else(|| anyhow::anyhow!("Unsupported CLI"))?;
+            anyhow::ensure!(
+                place.is_none(),
+                lang.t(
+                    "记录不在此项目 CLI 使用的历史目录中",
+                    "This record is outside the history folder used by the project's CLI"
+                )
+            );
+            let id = self
+                .entry
+                .native_id
+                .as_deref()
+                .filter(|s| valid_extra_resume_id(tool, s))
+                .ok_or_else(|| anyhow::anyhow!("Invalid local conversation ID"))?;
+            anyhow::ensure!(
+                kind.detect()
+                    .is_some_and(|default| same_directory(&default, &self.entry.root)),
+                lang.t(
+                    "记录不在此项目 CLI 使用的历史目录中",
+                    "This record is outside the history folder used by the project's CLI"
+                )
+            );
+            self.entry.file.open().map_err(|_| {
+                anyhow::anyhow!(lang.t(
+                    "记录已变化，请重选会话",
+                    "Record changed. Select the session again."
+                ))
+            })?;
+            return Ok(format!("{flag} {id}"));
+        }
         let id = self
             .entry
             .native_id
@@ -168,6 +238,24 @@ impl Resume {
         lang: Language,
         provider: Option<&mut crate::provider::LaunchProvider>,
     ) -> anyhow::Result<String> {
+        if let Some(flag) = extra_resume_flag(source.tool) {
+            anyhow::ensure!(
+                place.is_none()
+                    && valid_extra_resume_id(source.tool, &source.parent)
+                    && super::adapters::Kind::from_tool(source.tool)
+                        .and_then(|k| k.detect())
+                        .is_some_and(|default| same_directory(&default, &source.root)),
+                lang.t(
+                    "记录不在此项目 CLI 使用的历史目录中",
+                    "This record is outside the history folder used by the project's CLI"
+                )
+            );
+            anyhow::ensure!(
+                crate::local_fs::local_drive_metadata(&source.file).is_some_and(|m| m.is_file()),
+                "Conversation changed"
+            );
+            return Ok(format!("{flag} {}", source.parent));
+        }
         use std::io::{Read, Seek};
         let mut file = crate::subagents::verified_parent(source)?;
         file.rewind()?;
@@ -1068,4 +1156,23 @@ fn wsl_records_resume_only_in_their_own_distribution() {
         &path(r"\\wsl$\Ubuntu\home\test\app"),
         &path(r"\\wsl.localhost\Ubuntu\home\test\App")
     ));
+}
+
+#[test]
+fn extra_cli_resume_ids_and_flags_match_native_contracts() {
+    assert!(valid_extra_resume_id(
+        Tool::Agy,
+        "018f0012-aaaa-4000-8181-0123456789ab"
+    ));
+    assert!(!valid_extra_resume_id(Tool::Agy, "not-a-uuid"));
+    assert!(valid_extra_resume_id(Tool::OpenCode, "ses_Abc123"));
+    assert!(!valid_extra_resume_id(Tool::OpenCode, "bad_123"));
+    assert!(valid_extra_resume_id(Tool::Pi, "session_01-a"));
+    assert!(!valid_extra_resume_id(Tool::Pi, "../escape"));
+    assert_eq!(extra_resume_flag(Tool::Agy), Some("--conversation"));
+    assert_eq!(extra_resume_flag(Tool::OpenCode), Some("--session"));
+    assert_eq!(extra_resume_flag(Tool::Pi), Some("--session"));
+    assert_eq!(extra_resume_flag(Tool::Kimi), Some("--session"));
+    assert_eq!(extra_resume_flag(Tool::Grok), Some("--resume"));
+    assert_eq!(extra_resume_flag(Tool::Omp), Some("--resume"));
 }

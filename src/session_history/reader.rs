@@ -40,6 +40,8 @@ pub struct Sources {
     codex_explicit: bool,
     #[serde(skip_serializing_if = "is_false")]
     claude_explicit: bool,
+    #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    extra_explicit: std::collections::BTreeSet<super::adapters::Kind>,
     // 发行版用户主目录的 UNC 路径，每个发行版一项。
     #[serde(skip_serializing_if = "Vec::is_empty")]
     wsl: Vec<PathBuf>,
@@ -126,6 +128,7 @@ impl Sources {
                         enabled: source["enabled"].as_bool().unwrap_or(true),
                     },
                 );
+                self.extra_explicit.insert(kind);
             }
         }
         skipped
@@ -205,6 +208,30 @@ impl Sources {
     }
     /// CLI 在给定环境中运行时使用的历史目录；尚未加入或配置冲突时返回 None。
     pub(crate) fn root_in(&self, tool: Tool, place: Option<&crate::wsl::Place>) -> Option<PathBuf> {
+        if let Some(kind) = super::adapters::Kind::from_tool(tool) {
+            let Some(place) = place else {
+                if let Some(extra) = self.extra.get(&kind) {
+                    return (extra.enabled && kind.valid(&extra.path)).then(|| extra.path.clone());
+                }
+                return kind.detect();
+            };
+            let distro = place.distro.as_deref()?;
+            let home = self
+                .wsl_homes()
+                .iter()
+                .find(|home| same_distro(home, distro))?;
+            let sub = match tool {
+                Tool::Agy => ".gemini/antigravity-cli",
+                Tool::Pi => ".pi/agent/sessions",
+                Tool::Omp => ".omp/agent/sessions",
+                Tool::Kimi => ".kimi-code",
+                Tool::Grok => ".grok/sessions",
+                Tool::OpenCode => ".local/share/opencode/opencode.db",
+                _ => return None,
+            };
+            let path = home.join(sub);
+            return crate::wsl::metadata(&path).map(|_| path);
+        }
         let Some(place) = place else {
             return self.get(tool).map(Path::to_owned);
         };
@@ -311,6 +338,42 @@ impl Sources {
         }
         true
     }
+    pub(super) fn can_adopt_extra(&self, kind: super::adapters::Kind) -> bool {
+        !self.extra_explicit.contains(&kind) && !self.extra.contains_key(&kind)
+    }
+    pub(super) fn adopt_extra(&mut self, kind: super::adapters::Kind, path: PathBuf) -> bool {
+        if !self.can_adopt_extra(kind) {
+            return false;
+        }
+        self.extra.insert(
+            kind,
+            Extra {
+                path,
+                enabled: true,
+            },
+        );
+        true
+    }
+    pub(super) fn set_extra(&mut self, kind: super::adapters::Kind, path: Option<PathBuf>) {
+        if let Some(path) = path {
+            self.extra.insert(
+                kind,
+                Extra {
+                    path,
+                    enabled: true,
+                },
+            );
+        } else {
+            self.extra.remove(&kind);
+        }
+        self.extra_explicit.insert(kind);
+    }
+    pub(super) fn disable_extra(&mut self, kind: super::adapters::Kind) {
+        if let Some(v) = self.extra.get_mut(&kind) {
+            v.enabled = false;
+            self.extra_explicit.insert(kind);
+        }
+    }
     pub(crate) fn empty(&self) -> bool {
         self.codex.is_none()
             && self.claude.is_none()
@@ -329,7 +392,7 @@ pub(super) struct Stats {
 
 #[derive(Clone, Default)]
 pub(super) struct Index {
-    pub stats: [Stats; 12],
+    pub stats: [Stats; 13],
     pub entries: Vec<Entry>,
     pub related: Vec<Entry>,
 }
@@ -345,7 +408,7 @@ impl Index {
         for item in entries
             .iter()
             .filter(|item| {
-                tool.is_none_or(|tool| item.tool == tool)
+                tool.is_none_or(|tool| item.adapter.is_none() && item.tool == tool)
                     && cwd.is_none_or(|path| {
                         item.cwd.as_deref().is_some_and(|p| same_directory(path, p))
                     })
@@ -363,7 +426,7 @@ impl Index {
         index.stats[0].shown = index
             .entries
             .iter()
-            .filter(|e| e.tool == Tool::Codex)
+            .filter(|e| e.adapter.is_none() && e.tool == Tool::Codex)
             .count();
         catalog::group(&mut index);
         Some(index)
@@ -616,7 +679,7 @@ impl Candidate {
         Ok(file)
     }
 
-    fn verify(&self, file: &File) -> io::Result<()> {
+    pub(super) fn verify(&self, file: &File) -> io::Result<()> {
         let meta = file.metadata()?;
         let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
         // 发行版报告的时间经 9P 后可能丢失秒以下的精度。
@@ -667,21 +730,24 @@ impl Entry {
     }
 
     pub(super) fn agent_source(&self) -> Option<crate::subagents::Source> {
-        if self.adapter.is_some()
-            || self.parent_id.is_some()
-            || !crate::subagents::native_filename(
-                self.tool,
-                &self.file.path,
-                self.native_id.as_deref()?,
-            )
-        {
+        if self.parent_id.is_some() {
+            return None;
+        }
+        let id = self.native_id.as_deref()?;
+        if self.adapter.is_some() {
+            if !crate::subagents::extra_live(self.tool)
+                || !crate::subagents::valid_live_id(self.tool, id)
+            {
+                return None;
+            }
+        } else if !crate::subagents::native_filename(self.tool, &self.file.path, id) {
             return None;
         }
         Some(crate::subagents::Source {
             tool: self.tool,
             root: self.root.clone(),
             cwd: self.cwd.clone()?,
-            parent: self.native_id.clone()?,
+            parent: id.to_owned(),
             file: self.file.path.clone(),
         })
     }
@@ -750,6 +816,10 @@ fn handoff_windows_paths_match_case_and_separators_but_not_siblings() {
 }
 
 #[cfg(test)]
-pub(super) fn scan(sources: &Sources, project: Option<&Path>, current: impl Fn() -> bool) -> Index {
+pub(super) fn scan(
+    sources: &Sources,
+    project: Option<&Path>,
+    current: impl Fn() -> bool + Sync,
+) -> Index {
     catalog(sources, project, Index::default(), current, |_, _, _| {})
 }

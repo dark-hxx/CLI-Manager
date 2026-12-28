@@ -141,6 +141,7 @@ pub(super) fn observe(name: &str, bytes: &[u8]) -> Result<Signal, Outcome> {
     Ok(Signal {
         source: Some(Tool::Agy),
         kind,
+        switched: false,
         parent: id,
         agent: None,
         role: None,

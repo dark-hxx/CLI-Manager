@@ -28,7 +28,7 @@ pub struct TreeEdit {
     parent: Option<u64>,
 }
 
-#[derive(Clone, Copy, PartialEq, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(crate) enum ProjectFilter {
     #[default]
     All,
@@ -894,7 +894,8 @@ impl Workspace {
         }
         let empty = entries.is_empty();
         let narrow = width < 200.;
-        let compact_actions = dense || width < 245.;
+        let compact_actions = dense || width < 276.;
+        let active_terminal = self.active_terminal_project().is_some();
         let heading = row()
             .id("tree-heading")
             .h(px(if dense { 45. } else { 49. }))
@@ -905,6 +906,8 @@ impl Workspace {
             .flex_none()
             .px(px(if narrow {
                 5.
+            } else if width < 220. {
+                6.
             } else if compact_actions {
                 10.
             } else {
@@ -935,6 +938,33 @@ impl Workspace {
                     .on_click(cx.listener(|ui, _, window, cx| {
                         ui.collapse_projects(true, window, cx);
                     })),
+                )
+                .child(
+                    row()
+                        .id("locate-project")
+                        .h(px(28.))
+                        .w(px(if compact_actions { 28. } else { 32. }))
+                        .flex_none()
+                        .justify_center()
+                        .bg(rgb(p.raised))
+                        .rounded(px(10.))
+                        .when(active_terminal, |el| {
+                            el.cursor_pointer()
+                                .hover(move |s| s.bg(rgb(p.hover)))
+                                .active(move |style| style.bg(rgb(p.pressed)))
+                                .on_click(cx.listener(|ui, _, _, cx| {
+                                    ui.locate_active_terminal(cx);
+                                }))
+                        })
+                        .when(!active_terminal, |el| el.opacity(0.45))
+                        .when(editing.is_none(), |el| {
+                            el.tooltip(p.tip(if active_terminal {
+                                self.t("定位当前终端目录", "Locate current terminal folder")
+                            } else {
+                                self.t("当前没有活动终端", "No active terminal")
+                            }))
+                        })
+                        .child(p.symbol(symbols::LOCATE, 16.)),
                 )
                 .when(!narrow, |header| {
                     header.child(

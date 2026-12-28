@@ -106,19 +106,25 @@ impl SavedTab {
 }
 
 impl Snapshot {
-    fn capture(ui: &Workspace) -> Self {
+    fn capture_with_pending(ui: &Workspace) -> (Self, Vec<(u64, crate::subagents::Source)>) {
+        let mut pending = Vec::new();
         let tabs = ui
             .tabs
             .iter()
             .filter(|t| t.live() && !t.is_plugin() && !t.signature.is_empty())
             .filter_map(|tab| {
-                let source = ui
+                let live = ui
                     .agents
                     .live_source(tab.id)
                     // 续聊校验会拒绝这类会话，保留来源只会让标签无法重开。
                     .filter(|source| !crate::subagents::oversized_parent(source))
-                    .cloned()
-                    .or_else(|| tab.source.clone());
+                    .cloned();
+                if live.is_none()
+                    && let Some(source) = ui.agents.pending_live_source(tab.id)
+                {
+                    pending.push((tab.id, source.clone()));
+                }
+                let source = live.or_else(|| tab.source.clone());
                 // 不能将无法核实的续聊降级为执行项目的另一条启动命令。
                 if tab.resumed && source.is_none() {
                     return None;
@@ -135,7 +141,20 @@ impl Snapshot {
                 })
             })
             .collect();
-        Self::for_tabs(tabs, &ui.desktop)
+        (Self::for_tabs(tabs, &ui.desktop), pending)
+    }
+
+    fn resolve_pending(&mut self, pending: Vec<(u64, crate::subagents::Source)>) {
+        for (id, source) in pending {
+            let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else {
+                continue;
+            };
+            if let Some(located) = crate::subagents::locate_live(&source)
+                && !crate::subagents::oversized_parent(&located)
+            {
+                tab.source = Some(located);
+            }
+        }
     }
 
     fn for_tabs(tabs: Vec<SavedTab>, desktop: &Desktop) -> Self {
@@ -353,11 +372,24 @@ impl Workspace {
         {
             return;
         }
-        let Some(directory) = crate::legacy_import::default_database() else {
+        if let Some(directory) = crate::legacy_import::default_database() {
+            self.confirm = Some(Confirm::LegacyImport(directory));
+            cx.notify();
             return;
-        };
-        self.confirm = Some(Confirm::LegacyImport(directory));
-        cx.notify();
+        }
+        #[cfg(windows)]
+        {
+            let (Some(_install_dir), custom_data) = crate::platform::legacy_install::discover()
+            else {
+                return;
+            };
+            if let Some(directory) = custom_data {
+                self.confirm = Some(Confirm::LegacyImport(directory));
+            } else {
+                self.confirm = Some(Confirm::LegacyImportChooseDirectory);
+            }
+            cx.notify();
+        }
     }
     pub(super) fn begin_reopen(&mut self, cx: &mut Context<Self>) {
         self.recovery_checked = true;
@@ -425,12 +457,12 @@ impl Workspace {
         maintenance: bool,
         cx: &mut Context<Self>,
     ) {
-        let snapshot = (Self::CAN_REOPEN_TABS
+        let captured = (Self::CAN_REOPEN_TABS
             && self.writer.is_some()
             && self.prefs.appearance.general.restore_tabs)
-            .then(|| Snapshot::capture(self))
-            .filter(|s| !s.tabs.is_empty());
-        let Some(snapshot) = snapshot else {
+            .then(|| Snapshot::capture_with_pending(self))
+            .filter(|(s, _)| !s.tabs.is_empty());
+        let Some((mut snapshot, pending)) = captured else {
             #[cfg(windows)]
             if maintenance {
                 self.maintenance_close_approved
@@ -442,7 +474,10 @@ impl Workspace {
         };
         self.restoring = true;
         self.saving_tabs = true;
-        let job = cx.background_spawn(async move { snapshot.save(&path()?) });
+        let job = cx.background_spawn(async move {
+            snapshot.resolve_pending(pending);
+            snapshot.save(&path()?)
+        });
         cx.spawn_in(window, async move |this, cx| {
             let saved = job.await;
             let _ = this.update_in(cx, |ui, w, cx| {
@@ -656,6 +691,67 @@ mod tests {
         assert!(Snapshot::load(&file).is_err());
         fs::File::create(&file)?.set_len(MAX_BYTES as u64 + 1)?;
         assert!(Snapshot::load(&file).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn resolve_pending_locates_antigravity_transcript_before_saving_snapshot() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().join("antigravity-cli");
+        let cwd = tmp.path().join("project");
+        let id = "018f0012-aaaa-4000-8181-0123456789ab";
+        let missing = "018f0012-aaaa-4000-8181-0123456789ac";
+        let logs = root.join("brain").join(id).join(".system_generated/logs");
+        fs::create_dir_all(&logs)?;
+        fs::create_dir_all(&cwd)?;
+        let transcript = logs.join("transcript.jsonl");
+        fs::write(&transcript, "{}\n")?;
+
+        let mut prefs = Settings::default();
+        let project = prefs.select(cwd.clone());
+        let sig = signature(&prefs, prefs.project(project).unwrap(), Tool::Agy);
+        let mk_tab = |tab_id| SavedTab {
+            id: tab_id,
+            project,
+            tool: Some(Tool::Agy),
+            ssh: None,
+            title: None,
+            signature: sig.clone(),
+            run_startup: false,
+            source: None,
+        };
+        let mut desktop = Desktop::default();
+        desktop.ensure_tabs(&[1, 2], false);
+        let mut snapshot = Snapshot::for_tabs(vec![mk_tab(1), mk_tab(2)], &desktop);
+        snapshot.resolve_pending(vec![
+            (
+                1,
+                crate::subagents::Source {
+                    tool: Tool::Agy,
+                    root: root.clone(),
+                    cwd: cwd.clone(),
+                    parent: id.into(),
+                    file: PathBuf::new(),
+                },
+            ),
+            (
+                2,
+                crate::subagents::Source {
+                    tool: Tool::Agy,
+                    root,
+                    cwd,
+                    parent: missing.into(),
+                    file: PathBuf::new(),
+                },
+            ),
+        ]);
+        let found = snapshot.tabs[0]
+            .source
+            .as_ref()
+            .expect("resolved agy source");
+        assert_eq!(found.parent, id);
+        assert_eq!(found.file, transcript);
+        assert!(snapshot.tabs[1].source.is_none());
         Ok(())
     }
 }

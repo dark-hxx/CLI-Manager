@@ -38,6 +38,61 @@ fn id_dir(file: &Candidate, levels: usize) -> &str {
         .unwrap_or_default()
 }
 
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) fn load_antigravity_summaries(
+    root: &Path,
+    workspaces: &mut HashMap<String, String>,
+    current: &impl Fn() -> bool,
+) {
+    let db_path = root.join("conversation_summaries.db");
+    let Ok(file) = candidate(&db_path) else {
+        return;
+    };
+    let Ok(db) = sqlite::open(&file) else {
+        return;
+    };
+    let _ = db.query(c"PRAGMA busy_timeout=100", None, current, |_| Ok(true));
+    let sql = c"SELECT conversation_id, workspace_uris FROM conversation_summaries WHERE conversation_id <> '' LIMIT 50000";
+    let _ = db.query(sql, None, current, |row| {
+        let id = row.text(0);
+        let id = id.trim();
+        if id.is_empty() || id.len() > 512 {
+            return Ok(true);
+        }
+        let Ok(Value::Array(uris)) = serde_json::from_str::<Value>(row.text(1).trim()) else {
+            return Ok(true);
+        };
+        let mut resolved = None;
+        for item in uris {
+            let Some(raw) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let path = if raw.starts_with("file:") {
+                url::Url::parse(raw)
+                    .ok()
+                    .and_then(|u| u.to_file_path().ok())
+                    .map(|p| p.to_string_lossy().into_owned())
+            } else {
+                Some(raw.to_owned())
+            };
+            let Some(path) = path.filter(|p| !p.is_empty() && p.len() < 32768) else {
+                continue;
+            };
+            if let Some(prev) = &resolved
+                && !super::super::reader::same_directory(Path::new(prev), Path::new(&path))
+            {
+                resolved = None;
+                break;
+            }
+            resolved = Some(path);
+        }
+        if let Some(path) = resolved {
+            workspaces.insert(id.to_owned(), path);
+        }
+        Ok(true)
+    });
+}
+
 #[derive(Default)]
 pub(super) struct Context {
     deleted: std::collections::HashSet<String>,
@@ -47,6 +102,10 @@ pub(super) struct Context {
 impl Context {
     pub(super) fn load(kind: Kind, root: &Path, current: &impl Fn() -> bool) -> io::Result<Self> {
         let mut ctx = Self::default();
+        if kind == Kind::Antigravity {
+            #[cfg(any(windows, target_os = "macos"))]
+            load_antigravity_summaries(root, &mut ctx.workspaces, current);
+        }
         let path = match kind {
             Kind::Kimi => root.join("session_index.jsonl"),
             Kind::Antigravity => root.join("history.jsonl"),
@@ -586,13 +645,13 @@ pub(super) fn decode(
             };
             let time = timestamp(&row);
             match kind {
-                Kind::Pi if row["type"] == "session" => {
+                Kind::Pi | Kind::Omp if row["type"] == "session" => {
                     data.id = string(&row, &["id"]).to_owned();
                     data.title = string(&row, &["title"]).to_owned();
                     data.cwd = string(&row, &["cwd"]).to_owned();
                 }
-                Kind::Pi | Kind::Cursor => {
-                    if kind == Kind::Pi && row["type"] != "message" {
+                Kind::Pi | Kind::Omp | Kind::Cursor => {
+                    if matches!(kind, Kind::Pi | Kind::Omp) && row["type"] != "message" {
                         return true;
                     }
                     let msg = row.get("message").unwrap_or(&row);

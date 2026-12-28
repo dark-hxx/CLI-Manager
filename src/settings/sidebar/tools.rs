@@ -20,6 +20,12 @@ fn plain(counts: &BTreeMap<String, u64>) -> Vec<Entry> {
         .collect()
 }
 
+// 每组最多展示前三项；额外项只用省略行表示。
+fn visible_rows(rows: Vec<Entry>) -> (Vec<Entry>, bool) {
+    let has_more = rows.len() > 3;
+    (rows.into_iter().take(3).collect(), has_more)
+}
+
 // MCP 一行一个服务器，各工具的次数放在悬停提示中。
 fn servers(mcp: &BTreeMap<String, BTreeMap<String, u64>>) -> Vec<Entry> {
     let totals = mcp
@@ -65,15 +71,11 @@ impl Workspace {
                 .enumerate()
                 .filter(|(_, (_, _, rows))| !rows.is_empty())
                 .map(|(group, (label, color, rows))| {
-                    col()
-                        .child(
-                            row()
-                                .h(px(18.))
-                                .gap(px(5.))
-                                .child(dot(color).size(px(6.)))
-                                .child(text(label, 10., color).font_weight(FontWeight::SEMIBOLD)),
-                        )
-                        .children(rows.into_iter().enumerate().map(|(i, (name, n, tip))| {
+                    let (rows, has_more) = visible_rows(rows);
+                    let mut visible_rows = rows
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, (name, n, tip))| {
                             row()
                                 .id(("tool-call", group << 16 | i))
                                 .h(px(20.))
@@ -88,10 +90,44 @@ impl Workspace {
                                         .font_weight(FontWeight::SEMIBOLD),
                                 )
                                 .tooltip(p.tip(tip))
-                        }))
+                        })
+                        .collect::<Vec<_>>();
+                    if has_more {
+                        visible_rows.push(
+                            row()
+                                .id(("tool-call-more", group))
+                                .h(px(20.))
+                                .pl(px(11.))
+                                .child(text("...", 11., p.muted)),
+                        );
+                    }
+                    col()
+                        .child(
+                            row()
+                                .h(px(18.))
+                                .gap(px(5.))
+                                .child(dot(color).size(px(6.)))
+                                .child(text(label, 10., color).font_weight(FontWeight::SEMIBOLD)),
+                        )
+                        .children(visible_rows)
                 }),
         )
     }
+}
+
+#[test]
+fn tool_groups_show_at_most_three_rows_and_mark_omissions() {
+    let rows = (1..=5).map(|n| (n.to_string(), n, String::new())).collect();
+    let (shown, has_more) = visible_rows(rows);
+    assert_eq!(
+        shown.iter().map(|row| row.0.as_str()).collect::<Vec<_>>(),
+        ["1", "2", "3"]
+    );
+    assert!(has_more);
+
+    let (shown, has_more) = visible_rows(vec![("only".into(), 1, String::new())]);
+    assert_eq!(shown.len(), 1);
+    assert!(!has_more);
 }
 
 #[test]

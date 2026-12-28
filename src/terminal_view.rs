@@ -4,7 +4,9 @@ mod background;
 use crate::{model::Tool, style::*, workspace::Workspace};
 use answers::Panel;
 pub(crate) use background::Backdrop;
-use gpui::{Context, Div, DragMoveEvent, Render, Window, div, prelude::*, px, relative, rgb};
+use gpui::{
+    Context, Div, DragMoveEvent, ExternalPaths, Render, Window, div, prelude::*, px, relative, rgb,
+};
 
 const EYE: &str = "Eye";
 const HIDE: &str = "EyeOff";
@@ -92,12 +94,17 @@ impl Workspace {
                     .drag_over::<crate::files::FileDrag>(move |s, _, _, _| {
                         s.bg(rgb(p.active)).opacity(0.86)
                     })
+                    .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(rgb(p.active)).opacity(0.86))
                     .on_drop(
                         cx.listener(move |ui, drag: &crate::files::FileDrag, window, cx| {
                             cx.stop_propagation();
                             ui.drop_terminal_files(id, drag, window, cx);
                         }),
                     )
+                    .on_drop(cx.listener(move |ui, paths: &ExternalPaths, window, cx| {
+                        cx.stop_propagation();
+                        ui.drop_terminal_paths(id, paths.paths(), window, cx);
+                    }))
                     .when(Tool::CLIS.contains(&tab.tool) || source.is_some(), |el| {
                         el.child(
                             p.icon_button(

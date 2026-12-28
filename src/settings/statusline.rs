@@ -80,11 +80,28 @@ pub(super) fn read_status<'de, D: serde::Deserializer<'de>>(
     Ok(fields)
 }
 
-fn matching(query: &str, codex: bool) -> impl Iterator<Item = usize> + use<> {
+#[derive(Copy, Clone, PartialEq, Eq)]
+pub(super) enum Target {
+    Claude,
+    Codex,
+    Agy,
+}
+
+fn matching(query: &str, target: Target) -> impl Iterator<Item = usize> + use<> {
     let q = query.trim().to_lowercase();
-    let definitions = if codex { &FIELDS[..] } else { claude::WIDGETS };
+    let definitions = match target {
+        Target::Codex => &FIELDS[..],
+        Target::Claude => claude::WIDGETS,
+        Target::Agy => agy::WIDGETS,
+    };
     (0..definitions.len())
-        .map(move |i| if codex { CATALOG[i] } else { i })
+        .map(move |i| {
+            if target == Target::Codex {
+                CATALOG[i]
+            } else {
+                i
+            }
+        })
         .filter(move |&id| {
             let (key, zh, en, ..) = definitions[id];
             key.contains(&q) || zh.to_lowercase().contains(&q) || en.to_lowercase().contains(&q)
@@ -113,7 +130,7 @@ impl Appearance {
 
 #[derive(Clone)]
 struct Drag {
-    codex: bool,
+    target: Target,
     line: usize,
     id: usize,
     index: usize,
@@ -144,11 +161,26 @@ impl Render for Drag {
 }
 
 impl Workspace {
+    pub(super) fn status_tool(&self) -> Target {
+        if self.preferences.editing_agy {
+            Target::Agy
+        } else if self.preferences.editing_codex {
+            Target::Codex
+        } else {
+            Target::Claude
+        }
+    }
     fn status_active(&self) -> bool {
         self.page == Page::Settings && self.section == Section::Statusline
     }
     pub(crate) fn status_input(&mut self, input: &str, cx: &mut Context<Self>) -> bool {
-        if !self.status_active() || !self.preferences.searching_status {
+        if !self.status_active() {
+            return false;
+        }
+        if self.native_profile_input(input, cx) {
+            return true;
+        }
+        if !self.preferences.searching_status {
             return false;
         }
         self.preferences.status_search.insert(input, 100);
@@ -158,6 +190,9 @@ impl Workspace {
     pub(crate) fn status_key(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
         if !self.status_active() {
             return false;
+        }
+        if self.native_profile_key(key, cx) {
+            return true;
         }
         let k = key.key.as_str();
         if k == "escape" && self.preferences.dropdown == Some("status-theme") {
@@ -171,9 +206,11 @@ impl Workspace {
         }
         let m = key.modifiers;
         let ctrl = m.control && !m.alt && !m.shift;
+        let target = self.status_tool();
         let line = &mut self.preferences.status_search;
         if ctrl && k == "f" || k == "tab" && !self.preferences.searching_status {
             self.preferences.dropdown = None;
+            self.preferences.native.blur();
             self.preferences.searching_status = true;
             line.all = !line.query.is_empty();
         } else if self.preferences.searching_status {
@@ -183,10 +220,7 @@ impl Workspace {
                     self.preferences.searching_status = false;
                 }
                 "enter" => {
-                    if !self.preferences.editing_agy
-                        && let Some(id) =
-                            matching(&line.query, self.preferences.editing_codex).next()
-                    {
+                    if let Some(id) = matching(&line.query, target).next() {
                         self.toggle_status(id, cx)
                     }
                 }
@@ -200,7 +234,7 @@ impl Workspace {
                 _ => return m.control,
             }
         } else {
-            return false;
+            return k == "escape" && self.native_dismiss_escape(cx);
         }
         cx.notify();
         true
@@ -209,47 +243,69 @@ impl Workspace {
         if !self.status_active() || !self.provider_writable(cx) {
             return;
         }
+        let target = self.status_tool();
         let a = &mut self.prefs.appearance;
         let current = self.preferences.status_row;
-        let codex = self.preferences.editing_codex;
+        let other_non_empty = |lines: &[Vec<usize>; 3]| {
+            lines
+                .iter()
+                .enumerate()
+                .any(|(i, line)| i != current && !line.is_empty())
+        };
         if selected.is_empty()
-            && (codex
-                || !a
-                    .claude_status
-                    .lines
-                    .iter()
-                    .enumerate()
-                    .any(|(i, line)| i != current && !line.is_empty()))
+            && match target {
+                Target::Codex => true,
+                Target::Claude => !other_non_empty(&a.claude_status.lines),
+                Target::Agy => !other_non_empty(&a.agy.lines),
+            }
         {
-            self.show(
+            let msg = if target == Target::Agy {
+                self.t(
+                    "请至少保留一项，或切换为原生状态栏",
+                    "Keep one item or switch to the native status line",
+                )
+            } else {
                 self.t(
                     "请至少保留一项，或关闭自定义状态栏",
                     "Keep one item or turn off the custom status line",
-                ),
-                cx,
-            );
+                )
+            };
+            self.show(msg, cx);
             return;
         }
-        if codex {
-            a.set_status(selected);
-        } else {
-            a.claude_status.lines[current] = selected.to_vec();
-            if self
-                .preferences
-                .status_selected
-                .is_some_and(|id| !selected.contains(&id))
-            {
-                self.preferences.status_selected = None;
+        match target {
+            Target::Codex => a.set_status(selected),
+            Target::Claude => {
+                a.claude_status.lines[current] = selected.to_vec();
+                if self
+                    .preferences
+                    .status_selected
+                    .is_some_and(|id| !selected.contains(&id))
+                {
+                    self.preferences.status_selected = None;
+                }
+            }
+            Target::Agy => {
+                a.agy.lines[current] = selected.to_vec();
+                if self
+                    .preferences
+                    .status_selected
+                    .is_some_and(|id| !selected.contains(&id))
+                {
+                    self.preferences.status_selected = None;
+                }
             }
         }
         self.save();
         cx.notify();
     }
     fn line_ids(&self) -> Vec<usize> {
-        if self.preferences.editing_codex {
-            self.prefs.appearance.selected_status()
-        } else {
-            self.prefs.appearance.claude_status.lines[self.preferences.status_row].clone()
+        match self.status_tool() {
+            Target::Codex => self.prefs.appearance.selected_status(),
+            Target::Claude => {
+                self.prefs.appearance.claude_status.lines[self.preferences.status_row].clone()
+            }
+            Target::Agy => self.prefs.appearance.agy.lines[self.preferences.status_row].clone(),
         }
     }
     fn toggle_status(&mut self, id: usize, cx: &mut Context<Self>) {
@@ -276,10 +332,10 @@ impl Workspace {
         }
     }
     fn status_field(&self, id: usize) -> Field {
-        if self.preferences.editing_codex {
-            FIELDS[id]
-        } else {
-            claude::WIDGETS[id]
+        match self.status_tool() {
+            Target::Codex => FIELDS[id],
+            Target::Claude => claude::WIDGETS[id],
+            Target::Agy => agy::WIDGETS[id],
         }
     }
     fn status_label(&self, id: usize) -> &'static str {
@@ -326,6 +382,7 @@ impl Workspace {
                         MouseButton::Left,
                         cx.listener(|ui, _, win, cx| {
                             win.focus(&ui.focus, cx);
+                            ui.preferences.native.blur();
                             ui.preferences.searching_status = true;
                             ui.preedit.clear();
                             cx.notify();
@@ -391,6 +448,7 @@ impl Workspace {
                         MouseButton::Left,
                         cx.listener(move |ui, _, _, cx| {
                             ui.preferences.dropdown = (!open).then_some("status-theme");
+                            ui.preferences.native.blur();
                             ui.preferences.searching_status = false;
                             ui.preedit.clear();
                             cx.notify();
@@ -493,8 +551,27 @@ impl Workspace {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .font_family(appearance.mono_font().to_owned())
-                            .when(!s.editing_codex, |el| el.child(self.claude_preview(colors)))
-                            .when(s.editing_codex, |el| {
+                            .when(self.status_tool() == Target::Claude, |el| {
+                                el.child(self.multiline_preview(Target::Claude, colors))
+                            })
+                            .when(self.status_tool() == Target::Agy, |el| {
+                                let mode = appearance.agy.mode;
+                                el.gap(px(4.))
+                                    .when(mode != 1, |el| {
+                                        el.child(text(
+                                            self.t(
+                                                "Antigravity CLI · 原生状态栏",
+                                                "Antigravity CLI · native status",
+                                            ),
+                                            13.,
+                                            colors.foreground,
+                                        ))
+                                    })
+                                    .when(mode != 0, |el| {
+                                        el.child(self.multiline_preview(Target::Agy, colors))
+                                    })
+                            })
+                            .when(self.status_tool() == Target::Codex, |el| {
                                 el.child(row().children(ids.iter().enumerate().map(
                                     |(idx, &id)| {
                                         let (_, _, _, sample, ink) = FIELDS[id];
@@ -559,8 +636,11 @@ impl Workspace {
                                 )
                             })
                         };
+                        let target = self.status_tool();
+                        let show_ink = target == Target::Claude
+                            || (target == Target::Agy && self.prefs.appearance.agy.color);
                         let drag = Drag {
-                            codex: self.preferences.editing_codex,
+                            target,
                             line: self.preferences.status_row,
                             id,
                             index,
@@ -589,7 +669,7 @@ impl Workspace {
                                 }
                             })
                             .on_drop(cx.listener(move |ui, drag: &Drag, _, cx| {
-                                if drag.codex == ui.preferences.editing_codex
+                                if drag.target == ui.status_tool()
                                     && drag.line == ui.preferences.status_row
                                 {
                                     ui.move_status(drag.id, id, cx)
@@ -616,9 +696,7 @@ impl Workspace {
                                     .child(text(label, 13., p.text).truncate())
                                     .child(text(self.status_field(id).0, 11., p.muted).truncate()),
                             )
-                            .when(!self.preferences.editing_codex, |el| {
-                                el.child(self.ink_button(id, p, cx))
-                            })
+                            .when(show_ink, |el| el.child(self.ink_button(id, p, cx)))
                             .child(arrow(true))
                             .child(arrow(false))
                             .child(
@@ -639,11 +717,8 @@ impl Workspace {
         p: Theme,
         cx: &Context<Self>,
     ) -> Div {
-        let results = matching(
-            &self.preferences.status_search.query,
-            self.preferences.editing_codex,
-        )
-        .collect::<Vec<_>>();
+        let results =
+            matching(&self.preferences.status_search.query, self.status_tool()).collect::<Vec<_>>();
         col()
             .min_w_0()
             .gap(px(10.))
@@ -766,6 +841,7 @@ impl Workspace {
                                     ui.preferences.editing_codex = i == 1;
                                     ui.preferences.searching_status = false;
                                     ui.preferences.status_search = Line::default();
+                                    ui.preferences.status_row = 0;
                                     ui.preferences.status_selected = None;
                                     ui.preferences.dropdown = None;
                                     ui.preferences.native.clear_review();
@@ -780,19 +856,100 @@ impl Workspace {
             .gap(px(22.))
             .child(switcher)
             .child(self.status_target(p, cx));
-        if agy {
-            return page.child(
-                self.agy_editor(p, cx)
-                    .p(px(16.))
-                    .rounded_lg()
-                    .bg(rgb(p.panel))
-                    .border_1()
-                    .border_color(rgb(p.line)),
-            );
-        }
         let wide = width >= 765.;
         let selected = self.status_selected(&ids, p, cx);
         let available = self.status_available(&ids, !wide || width >= 845., p, cx);
+        let header = if agy {
+            let names = [
+                self.t("原生", "Native"),
+                self.t("自定义", "Custom"),
+                self.t("叠加原生", "Stacked"),
+            ];
+            row()
+                .gap(px(9.))
+                .min_w_0()
+                .flex_wrap()
+                .child(
+                    p.segmented()
+                        .children(names.into_iter().enumerate().map(|(i, name)| {
+                            p.segment(("agy-mode", i), name, i == a.agy.mode)
+                                .on_click(cx.listener(move |ui, _, _, cx| {
+                                    if ui.provider_writable(cx) {
+                                        ui.prefs.appearance.agy.mode = i;
+                                        ui.save();
+                                        cx.notify();
+                                    }
+                                }))
+                        })),
+                )
+                .child(row().flex_1())
+                .child(
+                    p.button("reset-status", self.t("还原默认", "Reset"))
+                        .on_click(cx.listener(|ui, _, _, cx| {
+                            if ui.provider_writable(cx) {
+                                let cfg = &mut ui.prefs.appearance.agy;
+                                *cfg = agy::Layout {
+                                    mode: cfg.mode,
+                                    ..Default::default()
+                                };
+                                ui.preferences.status_row = 0;
+                                ui.preferences.status_selected = None;
+                                ui.save();
+                                cx.notify();
+                            }
+                        })),
+                )
+        } else {
+            row()
+                .gap(px(9.))
+                .min_w_0()
+                .child(
+                    text(
+                        self.t("新建本机会话覆盖", "Override new local sessions"),
+                        13.,
+                        p.sub,
+                    )
+                    .flex_1()
+                    .min_w_0()
+                    .truncate(),
+                )
+                .child(
+                    p.button("reset-status", self.t("还原默认", "Reset"))
+                        .on_click(cx.listener(|ui, _, _, cx| {
+                            if ui.preferences.editing_codex {
+                                ui.apply_status(&Appearance::default().selected_status(), cx);
+                            } else if ui.provider_writable(cx) {
+                                let cfg = &mut ui.prefs.appearance.claude_status;
+                                *cfg = ClaudeStatus {
+                                    enabled: cfg.enabled,
+                                    ..Default::default()
+                                };
+                                ui.preferences.status_row = 0;
+                                ui.preferences.status_selected = None;
+                                ui.save();
+                                cx.notify();
+                            }
+                        })),
+                )
+                .child(self.preference_switch(
+                    "status-enabled",
+                    if codex {
+                        a.status_enabled
+                    } else {
+                        a.claude_status.enabled
+                    },
+                    p,
+                    |ui, _| {
+                        let flag = if ui.preferences.editing_codex {
+                            &mut ui.prefs.appearance.status_enabled
+                        } else {
+                            &mut ui.prefs.appearance.claude_status.enabled
+                        };
+                        *flag = !*flag;
+                    },
+                    cx,
+                ))
+        };
         page.child(
             col()
                 .min_w_0()
@@ -803,62 +960,9 @@ impl Workspace {
                 .border_1()
                 .border_color(rgb(p.line))
                 .p(px(16.))
-                .child(
-                    row()
-                        .gap(px(9.))
-                        .min_w_0()
-                        .child(
-                            text(
-                                self.t("新建本机会话覆盖", "Override new local sessions"),
-                                13.,
-                                p.sub,
-                            )
-                            .flex_1()
-                            .min_w_0()
-                            .truncate(),
-                        )
-                        .child(
-                            p.button("reset-status", self.t("还原默认", "Reset"))
-                                .on_click(cx.listener(|ui, _, _, cx| {
-                                    if ui.preferences.editing_codex {
-                                        ui.apply_status(
-                                            &Appearance::default().selected_status(),
-                                            cx,
-                                        );
-                                    } else if ui.provider_writable(cx) {
-                                        let cfg = &mut ui.prefs.appearance.claude_status;
-                                        *cfg = ClaudeStatus {
-                                            enabled: cfg.enabled,
-                                            ..Default::default()
-                                        };
-                                        ui.preferences.status_row = 0;
-                                        ui.preferences.status_selected = None;
-                                        ui.save();
-                                        cx.notify();
-                                    }
-                                })),
-                        )
-                        .child(self.preference_switch(
-                            "status-enabled",
-                            if codex {
-                                a.status_enabled
-                            } else {
-                                a.claude_status.enabled
-                            },
-                            p,
-                            |ui, _| {
-                                let flag = if ui.preferences.editing_codex {
-                                    &mut ui.prefs.appearance.status_enabled
-                                } else {
-                                    &mut ui.prefs.appearance.claude_status.enabled
-                                };
-                                *flag = !*flag;
-                            },
-                            cx,
-                        )),
-                )
+                .child(header)
                 .child(self.status_preview(&ids, p, cx))
-                .when(!codex, |el| el.child(self.claude_rows(p, cx)))
+                .when(!codex, |el| el.child(self.multiline_rows(p, cx)))
                 .child(if wide {
                     row()
                         .items_start()
@@ -899,11 +1003,17 @@ mod tests {
     }
     #[test]
     fn catalog_search_matches_keys_and_both_languages() {
-        let mut all = matching("", true).collect::<Vec<_>>();
+        let mut all = matching("", Target::Codex).collect::<Vec<_>>();
         all.sort_unstable();
         assert_eq!(all, (0..FIELDS.len()).collect::<Vec<_>>());
         for query in ["PR 编号", "pull-request", " PULL Request "] {
-            assert_eq!(matching(query, true).collect::<Vec<_>>(), [13]);
+            assert_eq!(matching(query, Target::Codex).collect::<Vec<_>>(), [13]);
+        }
+        let mut agy_all = matching("", Target::Agy).collect::<Vec<_>>();
+        agy_all.sort_unstable();
+        assert_eq!(agy_all, (0..agy::WIDGETS.len()).collect::<Vec<_>>());
+        for query in ["模型额度", "quota-reset", "沙箱"] {
+            assert!(matching(query, Target::Agy).next().is_some());
         }
     }
 }

@@ -408,3 +408,53 @@ fn matching_prefers_requested_edition_and_keeps_selected_feed_across_syncs() {
     editor.candidates.clear();
     assert_eq!(editor.discover(&prefs, Filter::Saved).0.len(), 1);
 }
+
+#[test]
+fn gateway_wrapped_names_offer_the_inner_model_but_not_siblings_or_other_versions() {
+    let suggest = |target: &str| {
+        let update = sync_prices(
+            vec![target.into()],
+            Default::default(),
+            || true,
+            |url, _, _| {
+                Ok(if url == Feed::LiteLLM.url() {
+                    json!({
+                        "claude-opus-4":{"input_cost_per_token":1.5e-5},
+                        "claude-sonnet-4":{"input_cost_per_token":3e-6},
+                        "gemini/gemini-4-argon":{"input_cost_per_token":9e-6},
+                        "gemini/gemini-4-neon":{"input_cost_per_token":2e-6},
+                        "xai/grok-4.5":{"input_cost_per_token":4e-6},
+                        "xai/grok-4.5-mini":{"input_cost_per_token":1e-6}
+                    })
+                } else {
+                    json!({"data":[
+                        {"id":"google/gemini-4-neon","pricing":{"prompt":"2e-6"}},
+                        {"id":"google/gemini-4-neon:batch","pricing":{"prompt":"1e-6"}},
+                        {"id":"google/gemini-4-neon:free","pricing":{"prompt":"0"}}
+                    ]})
+                }
+                .to_string()
+                .into_bytes())
+            },
+        )
+        .unwrap();
+        update.results[target].as_ref().map_or(Vec::new(), |c| {
+            c.items.iter().map(|(id, _)| id.clone()).collect()
+        })
+    };
+    assert_eq!(
+        suggest("ccs-claude-anyrouter--gemini-4-neon-cc-format"),
+        [
+            "gemini/gemini-4-neon",
+            "google/gemini-4-neon",
+            "google/gemini-4-neon:batch"
+        ]
+    );
+    assert_eq!(suggest("grok-4.5-build-free")[0], "xai/grok-4.5");
+    assert_eq!(suggest("relay-grok-4.5-mini-x")[0], "xai/grok-4.5-mini");
+    assert_eq!(suggest("grok4.5")[0], "xai/grok-4.5");
+    assert_eq!(suggest("claude-4-sonnet")[0], "claude-sonnet-4");
+    for unknown in ["gemini-4-xenon", "relay-claude-opus-4-9-x", "claude"] {
+        assert!(suggest(unknown).is_empty(), "{unknown}");
+    }
+}

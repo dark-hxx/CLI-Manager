@@ -109,16 +109,9 @@ fn decode(bytes: &[u8]) -> Result<Settings, Issue> {
     // 不能把“导入了空对象”变成“清空所有配置”。
     let raw: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| Issue::Format)?;
     if raw["version"].as_u64().is_none_or(|v| v < 6)
-        || ![
-            "projects",
-            "folders",
-            "order",
-            "providers",
-            "templates",
-            "history",
-        ]
-        .iter()
-        .all(|&key| raw[key].is_array())
+        || !["projects", "folders", "order", "providers", "templates"]
+            .iter()
+            .all(|&key| raw[key].is_array())
     {
         return Err(Issue::Format);
     }

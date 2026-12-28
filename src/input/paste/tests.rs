@@ -79,8 +79,14 @@ fn attachment_paths_are_quoted_per_terminal() {
         );
         assert_eq!(render(tool, false), render(local, false));
     }
+    let native = if cfg!(target_os = "macos") {
+        Tool::Sh
+    } else {
+        Tool::Cmd
+    };
+    assert_eq!(render(Tool::Agy, true), render(native, false));
+    assert_eq!(render(Tool::Agy, false), render(local, false));
     for tool in [
-        Tool::Agy,
         Tool::Grok,
         Tool::DeepSeek,
         Tool::Copilot,
@@ -287,6 +293,7 @@ fn image_paths_follow_the_session_into_its_distribution() {
     for (tool, text) in [
         (Tool::Codex, "/mnt/c/Temp/a b.png"),
         (Tool::Claude, "'/mnt/c/Temp/a b.png'"),
+        (Tool::Agy, "'/mnt/c/Temp/a b.png'"),
     ] {
         let dest = Destination::new(tool, true)
             .unwrap()

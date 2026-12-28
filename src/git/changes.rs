@@ -115,28 +115,31 @@ impl Workspace {
                 };
                 let target = change.clone();
                 let token = self.git.cancel.clone();
-                return Some(
-                    line.pr(px(6.))
+                let drag = self.project_file_drag_source(
+                    base.pl(px(17. + crate::dock::tree_indent(*depth)))
+                        .pr(px(5.))
+                        .flex_1()
+                        .min_w_0()
+                        .tooltip(p.tip(change.path.display().to_string()))
+                        .child(crate::artwork::file(&label, 16.))
                         .child(
-                            base.pl(px(17. + crate::dock::tree_indent(*depth)))
-                                .pr(px(5.))
+                            text(label, 12., if tag == "D" { p.red } else { p.text })
                                 .flex_1()
                                 .min_w_0()
-                                .tooltip(p.tip(change.path.display().to_string()))
-                                .child(crate::artwork::file(&label, 16.))
-                                .child(
-                                    text(label, 12., if tag == "D" { p.red } else { p.text })
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate(),
-                                )
-                                .child(crate::files::git_badge(tag, self, p))
-                                .on_click(cx.listener(move |ui, _, _, cx| {
-                                    if std::sync::Arc::ptr_eq(&token, &ui.git.cancel) {
-                                        ui.view_change(target.clone(), cx);
-                                    }
-                                })),
+                                .truncate(),
                         )
+                        .child(crate::files::git_badge(tag, self, p)),
+                    change.path.clone(),
+                    false,
+                    p,
+                );
+                return Some(
+                    line.pr(px(6.))
+                        .child(drag.on_click(cx.listener(move |ui, _, _, cx| {
+                            if std::sync::Arc::ptr_eq(&token, &ui.git.cancel) {
+                                ui.view_change(target.clone(), cx);
+                            }
+                        })))
                         .when(matches!(tag, "?" | "M" | "A" | "D"), |line| {
                             line.child(self.index_button(change, p, cx))
                         }),

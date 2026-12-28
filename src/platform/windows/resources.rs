@@ -8,6 +8,40 @@ use windows_sys::Win32::System::{
     Threading::GetCurrentProcess,
 };
 
+/// PDH instance prefix and dedicated capacity of every DXGI adapter.
+fn adapter_capacities() -> Option<Vec<(String, u64)>> {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+    // SAFETY: DXGI needs no COM apartment; the factory and adapters stay in this call.
+    let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.ok()?;
+    // SAFETY: enumeration ends with an error past the last adapter.
+    (0..)
+        .map_while(|index| unsafe { factory.EnumAdapters1(index) }.ok())
+        .map(|adapter| {
+            // SAFETY: the adapter is owned and live for this query.
+            let desc = unsafe { adapter.GetDesc1() }.ok()?;
+            let luid = desc.AdapterLuid;
+            Some((
+                format!("luid_0x{:08x}_0x{:08x}_", luid.HighPart, luid.LowPart),
+                desc.DedicatedVideoMemory as u64,
+            ))
+        })
+        .collect()
+}
+
+/// Virtual displays make DXGI list one card several times under different LUIDs.
+/// Only adapters behind the usage counter count; an unknown one voids the total.
+fn capacity_of(adapters: &[(String, u64)], instances: &[String]) -> Option<u64> {
+    let known = |name: &String| adapters.iter().any(|(luid, _)| name.starts_with(luid));
+    if !instances.iter().all(known) {
+        return None;
+    }
+    let total = adapters
+        .iter()
+        .filter(|(luid, _)| instances.iter().any(|name| name.starts_with(luid)))
+        .try_fold(0u64, |sum, (_, size)| sum.checked_add(*size))?;
+    (total > 0).then_some(total)
+}
+
 pub(crate) fn committed() -> Option<(u64, u64)> {
     let mut m = MEMORYSTATUSEX {
         dwLength: size_of::<MEMORYSTATUSEX>() as u32,
@@ -32,6 +66,7 @@ pub(crate) fn trim() -> bool {
 pub(crate) struct Graphics {
     handle: PDH_HQUERY,
     counters: [PDH_HCOUNTER; 2],
+    adapters: Option<Vec<(String, u64)>>,
 }
 
 // SAFETY: PDH handles are not thread-affine. Only the owning, sequential sampler
@@ -53,6 +88,11 @@ impl Graphics {
             r"\GPU Engine(*)\Utilization Percentage",
             r"\GPU Adapter Memory(*)\Dedicated Usage",
         ])
+        .map(|mut graphics| {
+            // Capacity is fixed; read it once each time sampling starts.
+            graphics.adapters = adapter_capacities();
+            graphics
+        })
     }
     fn open(paths: [&str; 2]) -> Option<Self> {
         let mut handle = null_mut();
@@ -70,7 +110,11 @@ impl Graphics {
                 null_mut()
             }
         });
-        Some(Self { handle, counters })
+        Some(Self {
+            handle,
+            counters,
+            adapters: None,
+        })
     }
     pub(crate) fn sample_graphics(&mut self, stats: &mut Stats) {
         // SAFETY: owned query, never sampled concurrently.
@@ -89,7 +133,19 @@ impl Graphics {
         }) {
             stats.gpu = total;
         }
-        stats.vram = with_items(self.counters[1], PDH_FMT_LARGE, sum_bytes).flatten();
+        (stats.vram, stats.vram_total) = with_items(self.counters[1], PDH_FMT_LARGE, |items| {
+            let total = self.adapters.as_ref().and_then(|adapters| {
+                let names: Option<Vec<_>> = items
+                    .iter()
+                    // SAFETY: names are terminated and live in the buffer behind `items`.
+                    .map(|item| unsafe { windows_core::PCWSTR(item.szName).to_string() }.ok())
+                    .map(|name| name.map(|name| name.to_ascii_lowercase()))
+                    .collect();
+                capacity_of(adapters, &names?)
+            });
+            (sum_bytes(items), total)
+        })
+        .unwrap_or_default();
     }
 }
 
@@ -164,6 +220,28 @@ fn video_memory_sums_adapters_and_rejects_invalid_samples() {
     assert_eq!(sum_bytes(&[]), None);
     rows[1].FmtValue.CStatus = PDH_CSTATUS_INVALID_DATA;
     assert_eq!(sum_bytes(&rows), None);
+}
+
+#[test]
+fn video_memory_total_ignores_virtual_display_duplicates() {
+    let adapters = [
+        ("luid_a_", 11),
+        ("luid_b_", 11),
+        ("luid_c_", 11),
+        ("luid_d_", 0),
+    ]
+    .map(|(luid, size)| (luid.to_string(), size));
+    let total = |names: &[&str]| {
+        let names: Vec<_> = names.iter().map(|name| name.to_string()).collect();
+        capacity_of(&adapters, &names)
+    };
+    // b and c are virtual-display copies of a, absent from the usage counter.
+    assert_eq!(total(&["luid_a_phys_0", "luid_d_phys_0"]), Some(11));
+    // Two real cards of the same model both count; two nodes of one card do not.
+    assert_eq!(total(&["luid_a_phys_0", "luid_b_phys_0"]), Some(22));
+    assert_eq!(total(&["luid_a_phys_0", "luid_a_phys_1"]), Some(11));
+    assert_eq!(total(&["luid_a_phys_0", "luid_x_phys_0"]), None);
+    assert_eq!(total(&["luid_d_phys_0"]), None);
 }
 
 mod presentation;

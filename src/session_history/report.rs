@@ -17,7 +17,10 @@ use gpui::{
     AnyElement, ClipboardItem, Context, Div, FontWeight, Keystroke, Pixels, Point, Stateful,
     anchored, deferred, div, prelude::*, px, rgb,
 };
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) enum UsageTab {
@@ -90,6 +93,30 @@ fn index_signature(index: &reader::Index) -> IndexSig {
     sig
 }
 
+pub(super) struct Preview {
+    dataset: Arc<AnalyticsDataset>,
+    signature: IndexSig,
+}
+
+pub(super) fn restore(
+    index: &reader::Index,
+    projects: &[(PathBuf, String)],
+    path: &Path,
+    current: impl Fn() -> bool,
+) -> Option<Preview> {
+    let dataset = extract::restore_dataset(&index.entries, projects, path, current)?;
+    // 第三方来源可能另有摘要库或 WAL，文件指纹相同也要在复核后重新提取。
+    let signature = if index.entries.iter().any(|e| e.adapter.is_some()) {
+        Vec::new()
+    } else {
+        index_signature(index)
+    };
+    Some(Preview {
+        dataset: Arc::new(dataset),
+        signature,
+    })
+}
+
 #[derive(Default)]
 pub(super) struct UsageState {
     tab: UsageTab,
@@ -122,6 +149,16 @@ pub(super) struct UsageState {
 }
 
 impl UsageState {
+    pub(super) fn show_preview(&mut self, sources: &reader::Sources, preview: Preview) {
+        self.dataset = Some(preview.dataset);
+        self.dataset_sources = Some(sources.clone());
+        self.dataset_sig = preview.signature;
+    }
+
+    pub(super) fn showing_dataset(&self, sources: &reader::Sources) -> bool {
+        self.dataset_sources.as_ref() == Some(sources) && self.dataset.is_some()
+    }
+
     pub(super) fn blur_controls(&mut self) {
         self.picker = None;
         self.field = None;
@@ -288,35 +325,67 @@ impl Workspace {
             self.sessions.usage.project_key = None;
             self.sessions.usage.clear_selection();
         }
-        {
-            let u = &mut self.sessions.usage;
-            if u.custom_start.query.is_empty() && u.custom_end.query.is_empty() {
-                u.sync_custom_lines();
-            }
+        self.ensure_usage(cx);
+        cx.notify();
+    }
+
+    fn ensure_usage(&mut self, cx: &mut Context<Self>) {
+        let u = &mut self.sessions.usage;
+        if u.custom_start.query.is_empty() && u.custom_end.query.is_empty() {
+            u.sync_custom_lines();
+        }
+        if u.loading {
+            return;
         }
         let sources = &self.prefs.session_sources;
-        let indexed_match = self
-            .sessions
-            .indexed
-            .as_ref()
-            .is_some_and(|(s, _)| s == sources);
-        if indexed_match {
-            let fresh = self.sessions.recent(sources);
-            let ds_match = self
-                .sessions
-                .usage
-                .matches_index(sources, &self.sessions.index);
-            if !ds_match && !self.sessions.usage.loading && !self.sessions.index.entries.is_empty()
-            {
-                self.calculate_usage(cx);
+        let showing = u.showing_dataset(sources);
+        if self.sessions.progress.is_some() {
+            if !showing && self.workspace_writable() {
+                self.preview_during_history_scan(cx);
             }
-            if !fresh && self.sessions.progress.is_none() {
-                self.scan_sessions(true, cx);
-            }
-        } else if self.sessions.progress.is_none() {
-            self.refresh_sessions(cx);
+            return;
         }
-        cx.notify();
+        if !self.sessions.recent(sources) {
+            self.scan_sessions(showing, cx);
+        } else if !self
+            .sessions
+            .usage
+            .matches_index(sources, &self.sessions.index)
+        {
+            self.calculate_usage(cx);
+        }
+    }
+
+    // 从正在索引的历史列表切入时，沿用原扫描及其取消令牌，按需补读统计快照。
+    fn preview_during_history_scan(&self, cx: &mut Context<Self>) {
+        let Some(request) = self.sessions.request.as_ref().map(Arc::downgrade) else {
+            return;
+        };
+        let active = request.clone();
+        let sources = self.prefs.session_sources.clone();
+        let expected = sources.clone();
+        let projects = self.usage_projects();
+        let task = cx.background_spawn(async move {
+            let dir = crate::model::data_dir().ok()?.join("history-cache");
+            let index = super::cache::load(&dir.join("catalog.bin"), &sources)?;
+            restore(&index, &projects, &dir.join("events.bin"), || {
+                active.strong_count() != 0
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            let Some(preview) = task.await else { return };
+            let _ = this.update(cx, |ui, cx| {
+                if request.strong_count() != 0
+                    && ui.sessions.reporting
+                    && expected == ui.prefs.session_sources
+                    && !ui.sessions.usage.showing_dataset(&expected)
+                {
+                    ui.sessions.usage.show_preview(&expected, preview);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn show_session_usage(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -329,19 +398,7 @@ impl Workspace {
         if enabled {
             self.sessions.usage.return_page = Some(Page::Sessions);
             self.sessions.reporting = true;
-            let u = &mut self.sessions.usage;
-            if u.custom_start.query.is_empty() && u.custom_end.query.is_empty() {
-                u.sync_custom_lines();
-            }
-            if !self
-                .sessions
-                .usage
-                .matches_index(&self.prefs.session_sources, &self.sessions.index)
-                && !self.sessions.usage.loading
-                && !self.sessions.index.entries.is_empty()
-            {
-                self.calculate_usage(cx);
-            }
+            self.ensure_usage(cx);
         } else {
             self.sessions.reporting = false;
             let target = self.sessions.usage.return_page.take();
@@ -355,8 +412,14 @@ impl Workspace {
                 self.sessions.request = None;
                 if self.sessions.list.is_none() {
                     self.refresh_history_results(cx);
-                    if let Some(id) = self.first_history_row() {
+                    let selected = self
+                        .sessions
+                        .selected
+                        .filter(|id| self.sessions.rows.iter().any(|row| row.id() == Some(*id)));
+                    if let Some(id) = selected.or_else(|| self.first_history_row()) {
                         self.preview_session(id, cx);
+                    } else {
+                        self.sessions.reset_detail();
                     }
                 }
             }
@@ -364,26 +427,36 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(super) fn usage_projects(&self) -> Vec<(PathBuf, String)> {
+        self.prefs
+            .projects
+            .iter()
+            .map(|p| (p.path.clone(), p.name.clone()))
+            .collect()
+    }
+
     pub(super) fn calculate_usage(&mut self, cx: &mut Context<Self>) {
         if self.sessions.index.entries.is_empty() {
             return;
         }
         // 统计与请求日志覆盖全部已索引会话（支持内部来源/项目/模型独立筛选）。
-        let entries = self.sessions.index.entries.clone();
+        let index = self.sessions.index.clone();
+        let writable = self.workspace_writable();
         let expected_sources = self.prefs.session_sources.clone();
         let expected_sig = index_signature(&self.sessions.index);
-        let projects: Vec<(PathBuf, String)> = self
-            .prefs
-            .projects
-            .iter()
-            .map(|p| (p.path.clone(), p.name.clone()))
-            .collect();
+        let projects = self.usage_projects();
         let token = Arc::new(());
         let current = Arc::downgrade(&token);
         self.sessions.usage.request = Some(token);
         self.sessions.usage.loading = true;
         let task = cx.background_spawn(async move {
-            extract::scan_dataset(&entries, &projects, || current.strong_count() != 0)
+            let cache = writable
+                .then(crate::model::data_dir)
+                .and_then(Result::ok)
+                .map(|d| d.join("history-cache/events.bin"));
+            extract::scan_dataset(&index.entries, &projects, cache.as_deref(), || {
+                current.strong_count() != 0
+            })
         });
         let expected_weak = Arc::downgrade(self.sessions.usage.request.as_ref().unwrap());
         cx.spawn(async move |this, cx| {
@@ -491,6 +564,15 @@ impl Workspace {
 
     fn open_usage_session(&mut self, entry_id: u64, cx: &mut Context<Self>) {
         let Some(target) = self.sessions.entry(entry_id).cloned() else {
+            if self.sessions.progress.is_some() {
+                self.show(
+                    self.t(
+                        "正在核对本地历史，请稍后打开会话",
+                        "Checking local history. Try opening the session again shortly.",
+                    ),
+                    cx,
+                );
+            }
             return;
         };
         self.sessions.reporting = false;
@@ -771,7 +853,11 @@ impl Workspace {
         let u = &self.sessions.usage;
 
         let bounds_res = u.window.bounds(lang);
-        let overview = u.dataset.as_ref().and_then(|ds| {
+        let dataset = u
+            .dataset
+            .as_ref()
+            .filter(|_| u.dataset_sources.as_ref() == Some(&self.prefs.session_sources));
+        let overview = dataset.and_then(|ds| {
             bounds_res.as_ref().ok().map(|b| {
                 aggregate::build_overview(
                     ds,
@@ -795,7 +881,7 @@ impl Workspace {
 
         // 窄窗口下按钮只留图标。
         let compact = width < 900.;
-        let busy = u.dataset.is_some() && (self.sessions.progress.is_some() || u.loading);
+        let busy = self.sessions.progress.is_some() || u.loading;
         let tool = |id: &'static str| {
             row()
                 .id(id)
@@ -879,6 +965,9 @@ impl Workspace {
                         ),
                 )
             })
+            .when(compact && busy && dataset.is_some(), |r| {
+                r.child(text(self.t("同步中…", "Syncing…"), 11., cp.blue).flex_none())
+            })
             .child(div().flex_1().min_w_0())
             .child(
                 row()
@@ -955,14 +1044,15 @@ impl Workspace {
                     .when(busy && !compact, |d| {
                         d.child(text(self.t("同步中…", "Syncing…"), 11., cp.blue))
                     })
-                    .on_click(cx.listener(|ui, _, _, cx| ui.calculate_usage(cx))),
+                    .on_click(cx.listener(|ui, _, _, cx| {
+                        if ui.sessions.progress.is_none() && !ui.sessions.usage.loading {
+                            ui.sessions.usage.dataset_sig.clear();
+                            ui.scan_sessions(ui.sessions.usage.dataset.is_some(), cx);
+                        }
+                    })),
             );
 
-        let body = if let Some(ds) = u
-            .dataset
-            .as_ref()
-            .filter(|_| u.dataset_sources.as_ref() == Some(&self.prefs.session_sources))
-        {
+        let body = if let Some(ds) = dataset {
             match u.tab {
                 UsageTab::Overview => self.usage_overview_body(
                     ds,
@@ -975,16 +1065,25 @@ impl Workspace {
                 ),
                 UsageTab::Requests => self.usage_requests_body(ds, width, cp, p, cx),
             }
-        } else if self.sessions.progress.is_some() {
-            self.usage_centered_state(
-                self.t("正在建立历史索引…", "Indexing history…"),
-                self.t(
-                    "索引完成后自动汇总费用与请求日志。",
-                    "Analytics will load automatically once indexing finishes.",
-                ),
-                p,
-                cp,
-            )
+        } else if let Some((done, total)) = self.sessions.progress {
+            if total == 0 {
+                col().p(px(20.)).child(text(
+                    self.t("正在同步本地历史…", "Syncing local history…"),
+                    12.,
+                    p.muted,
+                ))
+            } else {
+                let label = self.t("正在建立历史索引…", "Indexing history…");
+                self.usage_centered_state(
+                    format!("{label} {done} / {total}"),
+                    self.t(
+                        "索引完成后自动汇总费用与请求日志。",
+                        "Analytics will load automatically once indexing finishes.",
+                    ),
+                    p,
+                    cp,
+                )
+            }
         } else if self.sessions.index.entries.is_empty() {
             self.usage_centered_state(
                 self.t("暂无本地历史记录", "No local history records"),
@@ -1040,7 +1139,7 @@ impl Workspace {
 
     fn usage_centered_state(
         &self,
-        title: &'static str,
+        title: impl Into<String>,
         subtitle: &'static str,
         p: Theme,
         cp: ChartPalette,
@@ -1220,6 +1319,123 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg_attr(target_os = "macos", ignore = "requires an isolated test Keychain")]
+    fn restart_previews_only_matching_snapshots_then_revalidates() -> anyhow::Result<()> {
+        use crate::{model::Tool, session_history::cache};
+        use std::fs;
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().join("logs");
+        fs::create_dir(&root)?;
+        let catalog = tmp.path().join("catalog.bin");
+        let events = tmp.path().join("events.bin");
+        let mut sources = reader::Sources::default();
+        sources.set(Tool::Codex, Some(root.clone()));
+        let parent = "12345678-abcd-4000-8181-0123456789ab";
+        let child = "12345678-abcd-4000-8181-0123456789ac";
+        for id in [parent, child] {
+            let mut meta = serde_json::json!({"id":id,"cwd":root});
+            if id == child {
+                meta["source"] =
+                    serde_json::json!({"subagent":{"thread_spawn":{"parent_thread_id":parent}}});
+            }
+            let log = [
+                serde_json::json!({"type":"session_meta","payload":meta}).to_string(),
+                r#"{"type":"event_msg","payload":{"type":"user_message","message":"fixture"}}"#.into(),
+                r#"{"timestamp":"2026-12-20T08:00:04Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":4,"output_tokens":1}}}}"#.into(),
+            ].join("\n");
+            fs::write(root.join(format!("rollout-{id}.jsonl")), log)?;
+        }
+        let original = cache::refresh(
+            Some(&catalog),
+            &sources,
+            None,
+            || true,
+            |_| panic!("cold"),
+            |_, _, _| {},
+        );
+        assert_eq!((original.entries.len(), original.related.len()), (1, 1));
+        let first = extract::scan_dataset(&original.entries, &[], Some(&events), || true);
+        let bytes = fs::read(&events)?;
+        assert!(restore(&original, &[], &events, || false).is_none());
+        let mut mismatch = original.clone();
+        mismatch.entries[0].file.size += 1;
+        assert!(restore(&mismatch, &[], &events, || true).is_none());
+        mismatch.entries[0].file = original.entries[0].file.clone();
+        mismatch.entries[0].file.file_id = None;
+        assert!(restore(&mismatch, &[], &events, || true).is_none());
+
+        // 即使原件已不在，首屏也能恢复上次结果。复核后必须撤下过期会话。
+        fs::rename(&root, tmp.path().join("offline"))?;
+        let mut usage = UsageState::default();
+        let verified = cache::refresh(
+            Some(&catalog),
+            &sources,
+            None,
+            || true,
+            |index| {
+                assert_eq!((index.entries.len(), index.related.len()), (1, 1));
+                let preview =
+                    restore(index, &[(root.clone(), "renamed".into())], &events, || true).unwrap();
+                assert_eq!(preview.dataset.model_totals, first.model_totals);
+                assert_eq!(preview.dataset.events[0].project_key, "renamed");
+                assert_eq!(preview.dataset.sessions[0].total_tokens, 5);
+                usage.show_preview(&sources, preview);
+            },
+            |_, _, _| {},
+        );
+        assert!(usage.matches_index(&sources, &original));
+        assert!(!usage.matches_index(&reader::Sources::default(), &original));
+        assert!(verified.entries.is_empty());
+        assert!(!usage.matches_index(&sources, &verified));
+        assert_eq!(fs::read(&events)?, bytes);
+        fs::write(&events, b"corrupt")?;
+        assert!(restore(&original, &[], &events, || true).is_none());
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg_attr(target_os = "macos", ignore = "requires an isolated test Keychain")]
+    fn mixed_preview_never_replaces_adapter_scan() -> anyhow::Result<()> {
+        use crate::{model::Tool, session_history::adapters::Kind};
+        use std::fs;
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let dir = root.join("tmp/hash/chats");
+        fs::create_dir_all(&dir)?;
+        let events = root.join("events.bin");
+        let gemini = dir.join("session-x.json");
+        fs::write(
+            &gemini,
+            r#"{"sessionId":"x","messages":[{"type":"user","content":"hello"},{"type":"gemini","content":"reply","model":"gemini-2.5-pro","timestamp":"2026-12-23T12:00:00Z","tokens":{"input":500,"output":120,"cached":200}}]}"#,
+        )?;
+        fs::write(
+            root.join("claude.jsonl"),
+            r#"{"type":"user","message":{"role":"user","content":"hello"}}"#,
+        )?;
+        let mut sources = reader::Sources::default();
+        sources.set(Tool::Claude, Some(root.to_owned()));
+        sources.set_extra(Kind::Gemini, Some(root.to_owned()));
+        let index = reader::scan(&sources, None, || true);
+        assert_eq!(index.entries.len(), 2);
+        let scan = || extract::scan_dataset(&index.entries, &[], Some(&events), || true);
+        let first = scan();
+        let bytes = fs::read(&events)?;
+        assert_eq!(scan().model_totals, first.model_totals);
+        assert_eq!(fs::read(&events)?, bytes);
+        fs::remove_file(gemini)?;
+        let preview = restore(&index, &[], &events, || true).unwrap();
+        assert_eq!(preview.dataset.sessions.len(), 2);
+        assert_eq!(preview.dataset.events[0].tokens, [300, 120, 200, 0]);
+        let mut usage = UsageState::default();
+        usage.show_preview(&sources, preview);
+        assert!(!usage.matches_index(&sources, &index));
+        assert!(scan().events.is_empty());
+        Ok(())
+    }
 
     #[test]
     fn blur_preserves_usage_dataset_and_tracks_index_signature() {

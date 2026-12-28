@@ -9,8 +9,11 @@ These assets use the MIT license reproduced below.
 Windows runtime: Microsoft.Windows.Console.ConPTY 1.24.260512001
 (conpty.dll and OpenConsole.exe), https://github.com/microsoft/terminal/releases/tag/v1.24.11321.0
 Copyright (c) Microsoft Corporation. All rights reserved. MIT license reproduced below.
-Request speed and first-token estimates follow cc-switch, Copyright (c) 2025
-Jason Young, https://github.com/farion1231/cc-switch (MIT license reproduced below).
+Request speed and first-token estimates, and plan quota and balance queries, follow
+cc-switch, Copyright (c) 2025 Jason Young, https://github.com/farion1231/cc-switch
+(MIT license reproduced below).
+Grok quota parsing follows CodexBar, Copyright (c) 2026 Peter Steinberger,
+https://github.com/steipete/CodexBar (MIT license reproduced below).
 Git for Windows: Simple Icons (CC0-1.0).
 History avatars: Avataaars and Bottts by Pablo Stanley, free for personal
 and commercial use. https://avataaars.com/ and https://bottts.com/

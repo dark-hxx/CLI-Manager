@@ -30,7 +30,9 @@ pub(crate) use macos::{
     paths, recovery, safe_fs, shell, system_language,
 };
 #[cfg(windows)]
-pub(crate) use windows::{credentials, file_clipboard, online, paths, shell, system_language};
+pub(crate) use windows::{
+    credentials, file_clipboard, legacy_install, online, paths, shell, system_language,
+};
 
 #[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) mod file_clipboard {

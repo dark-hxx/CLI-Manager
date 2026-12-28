@@ -2,22 +2,27 @@
 mod cards;
 mod config;
 mod registration;
+mod status_target;
 pub(crate) mod wsl;
 use super::{
-    Appearance,
+    Appearance, controls,
     statusline::{CODEX_FIELDS, ClaudeStatus, agy},
 };
+use crate::find::Line;
 use crate::settings::{HookModule, HookStatus};
 use crate::subagents::bridge::diagnostic;
 use crate::{model::Tool, style::*, workspace::Workspace};
 use config::Action;
 pub(crate) use config::Review;
-use gpui::{Div, FontWeight, PathPromptOptions, prelude::*, px, rgb};
+use gpui::{
+    ClipboardItem, Div, FontWeight, Keystroke, MouseButton, PathPromptOptions, prelude::*, px, rgb,
+    rgba,
+};
 use registration::Selection;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-pub(crate) const EXTRA: [Tool; 4] = [Tool::Kimi, Tool::Pi, Tool::Grok, Tool::Agy];
+pub(crate) const EXTRA: [Tool; 5] = [Tool::Kimi, Tool::Pi, Tool::Grok, Tool::Agy, Tool::OpenCode];
 
 #[cfg(test)]
 pub(crate) fn test_registration(tool: Tool, exe: &str) -> Vec<u8> {
@@ -46,7 +51,7 @@ pub(crate) fn previous_hook_program(exe: &str) -> Option<String> {
     .then(|| format!("{dir}fardock.exe"))
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum Profile {
     Claude(ClaudeStatus),
     Codex(Vec<(usize, bool)>),
@@ -71,19 +76,92 @@ impl Profile {
             Self::Agy(_) => Tool::Agy,
         }
     }
+    fn counts(&self) -> (usize, usize) {
+        match self {
+            Self::Claude(v) => v.counts(),
+            Self::Agy(v) => v.counts(),
+            Self::Codex(v) => (1, v.iter().filter(|(_, on)| *on).count()),
+        }
+    }
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ProfileEditor {
+    New,
+    Rename(usize),
+}
+
+const MAX_PROFILE_NAME: usize = 32;
+
+fn sanitize_profile_name(raw: &str) -> String {
+    raw.trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_PROFILE_NAME)
+        .collect()
+}
+
+fn trim_layout_names(names: &mut Vec<String>) {
+    while names.last().is_some_and(|s| s.is_empty()) {
+        names.pop();
+    }
+}
+
+pub(super) fn push_profile(a: &mut Appearance, profile: Profile, raw_name: &str) -> usize {
+    let index = a.layouts.len();
+    a.layouts.push(profile);
+    let name = sanitize_profile_name(raw_name);
+    if !name.is_empty() {
+        a.layout_names.resize(index, String::new());
+        a.layout_names.push(name);
+    }
+    index
+}
+
+pub(super) fn rename_profile(a: &mut Appearance, index: usize, raw_name: &str) {
+    if index >= a.layouts.len() {
+        return;
+    }
+    let name = sanitize_profile_name(raw_name);
+    if index < a.layout_names.len() {
+        a.layout_names[index] = name;
+        trim_layout_names(&mut a.layout_names);
+    } else if !name.is_empty() {
+        a.layout_names.resize(index, String::new());
+        a.layout_names.push(name);
+    }
+}
+
+pub(super) fn remove_profile(a: &mut Appearance, index: usize) -> bool {
+    if index >= a.layouts.len() {
+        return false;
+    }
+    a.layouts.remove(index);
+    if index < a.layout_names.len() {
+        a.layout_names.remove(index);
+        trim_layout_names(&mut a.layout_names);
+    }
+    true
+}
+
 #[derive(Default)]
 pub(crate) struct Controls {
     distro: Option<String>,
     names: Vec<String>,
+    distros_loaded: bool,
+    status_distro_menu: bool,
     busy: bool,
     review: Option<Review>,
-    state: [Option<Result<config::Overview, HookStatus>>; 4],
-    last_callbacks: [Option<diagnostic::Snapshot>; 4],
-    paths_open: [bool; 4],
-    notes_open: [bool; 4],
+    state: [Option<Result<config::Overview, HookStatus>>; 5],
+    last_callbacks: [Option<diagnostic::Snapshot>; 5],
+    paths_open: [bool; 5],
+    notes_open: [bool; 5],
     distro_menu: Option<usize>,
     hook_revision: u64,
+    active_profile: Option<usize>,
+    profile_editor: Option<ProfileEditor>,
+    profile_draft: Line,
+    confirm_delete_profile: Option<usize>,
 }
 impl Controls {
     pub(crate) fn extra_status(&self, index: usize) -> HookStatus {
@@ -95,6 +173,19 @@ impl Controls {
     }
     pub(super) fn clear_review(&mut self) {
         self.review = None;
+        self.status_distro_menu = false;
+        self.confirm_delete_profile = None;
+        self.profile_editor = None;
+        self.active_profile = None;
+    }
+    pub(crate) fn blur(&mut self) {
+        self.status_distro_menu = false;
+        self.distro_menu = None;
+        self.confirm_delete_profile = None;
+        self.profile_editor = None;
+    }
+    pub(super) fn editing_profile(&self) -> bool {
+        self.profile_editor.is_some()
     }
 }
 // Only the program is interpolated. Arguments are fixed event names or encoded
@@ -138,6 +229,13 @@ impl Workspace {
                 return Some(PathBuf::from("~").join(wsl::hook_target(tool)?));
             }
             let base = self.prefs.appearance.bridge_dirs[i].clone().or_else(|| {
+                if tool == Tool::OpenCode
+                    && let Some(root) = std::env::var_os("XDG_CONFIG_HOME")
+                        .map(PathBuf::from)
+                        .filter(|p| p.is_absolute())
+                {
+                    return Some(root.join("opencode"));
+                }
                 if let Some(var) = match tool {
                     Tool::Kimi => Some("KIMI_CODE_HOME"),
                     Tool::Pi => Some("PI_CODING_AGENT_DIR"),
@@ -147,7 +245,15 @@ impl Workspace {
                 {
                     return Some(PathBuf::from(path));
                 }
-                Some(dirs::home_dir()?.join([".kimi-code", ".pi/agent", ".grok", ".gemini"][i]))
+                Some(dirs::home_dir()?.join(
+                    [
+                        ".kimi-code",
+                        ".pi/agent",
+                        ".grok",
+                        ".gemini",
+                        ".config/opencode",
+                    ][i],
+                ))
             })?;
             return Some(base.join(
                 [
@@ -155,6 +261,7 @@ impl Workspace {
                     "extensions/fardock.ts",
                     "hooks/fardock.json",
                     "config/hooks.json",
+                    "plugins/fardock.js",
                 ][i],
             ));
         }
@@ -166,7 +273,8 @@ impl Workspace {
                 self.prefs.appearance.bridge_dirs[3]
                     .clone()
                     .or_else(|| Some(dirs::home_dir()?.join(".gemini")))?
-                    .join("antigravity-cli/settings.json"),
+                    .join("antigravity-cli")
+                    .join("settings.json"),
             );
         }
         let dir = crate::model::cli_home::config_dir(tool, self.prefs.session_sources.home(tool))?;
@@ -345,44 +453,6 @@ impl Workspace {
         })
         .detach();
     }
-    fn review_row(&self, tool: Tool, p: Theme, cx: &Context<Self>) -> Div {
-        let Some(plan) = self
-            .preferences
-            .native
-            .review
-            .as_ref()
-            .filter(|r| r.tool == tool && self.ready(r))
-        else {
-            return col();
-        };
-        let (_, details, label) = plan.description(self);
-        col()
-            .flex_none()
-            .gap(px(8.))
-            .p(px(12.))
-            .rounded_md()
-            .bg(rgb(p.bg))
-            .child(text(details, 12., p.sub))
-            .child(
-                row()
-                    .justify_end()
-                    .gap(px(8.))
-                    .child(
-                        p.button("native-cancel", self.t("取消", "Cancel"))
-                            .on_click(cx.listener(|ui, _, _, cx| {
-                                ui.preferences.native.review = None;
-                                cx.notify();
-                            })),
-                    )
-                    .child(p.button("native-apply", label).on_click(cx.listener(
-                        |ui, _, _, cx| {
-                            if let Some(plan) = ui.preferences.native.review.take() {
-                                ui.apply_native_review(plan, cx);
-                            }
-                        },
-                    ))),
-            )
-    }
     fn pick_bridge_dir(&mut self, i: usize, cx: &mut Context<Self>) {
         if self.picking || !self.provider_writable(cx) {
             return;
@@ -414,6 +484,9 @@ impl Workspace {
         .detach();
     }
     fn get_distros(&mut self, cx: &mut Context<Self>) {
+        self.load_distros(true, cx);
+    }
+    fn load_distros(&mut self, notify_empty: bool, cx: &mut Context<Self>) {
         if self.preferences.native.busy {
             return;
         }
@@ -423,7 +496,8 @@ impl Workspace {
             let names = cx.background_spawn(async { wsl::list() }).await;
             let _ = this.update(cx, |ui, cx| {
                 ui.preferences.native.busy = false;
-                if names.is_empty() {
+                ui.preferences.native.distros_loaded = true;
+                if notify_empty && names.is_empty() {
                     ui.show(
                         ui.t("未发现可用的 WSL 发行版", "No available WSL distributions"),
                         cx,
@@ -434,168 +508,6 @@ impl Workspace {
             });
         })
         .detach();
-    }
-    pub(super) fn status_target(&self, p: Theme, cx: &Context<Self>) -> Div {
-        let tool = self.current_profile().tool();
-        let state = &self.preferences.native;
-        let a = &self.prefs.appearance;
-        let selected = state.distro.clone();
-        let local = self.t("本机", "Local");
-        panel(p)
-            .child(
-                text(self.t("配置环境", "Environment"), 14., p.text)
-                    .font_weight(FontWeight::SEMIBOLD),
-            )
-            .child(
-                row()
-                    .gap(px(9.))
-                    .flex_wrap()
-                    .when(!cfg!(windows), |d| d.child(text(local, 13., p.sub)))
-                    .when(cfg!(windows), |d| {
-                        d.child(
-                            p.button("status-local", "")
-                                .child(selected.clone().unwrap_or(local.into()))
-                                .min_w(px(158.))
-                                .child(icon(DOWN, 14., p.sub))
-                                .on_click(cx.listener(|ui, _, _, cx| {
-                                    if ui.preferences.native.distro.is_some() {
-                                        ui.preferences.native.distro = None;
-                                        ui.preferences.native.review = None;
-                                        cx.notify();
-                                    } else {
-                                        ui.get_distros(cx);
-                                    }
-                                })),
-                        )
-                        .child(
-                            p.button("status-wsl", self.t("选择 WSL 发行版", "Choose WSL distro"))
-                                .bg(rgb(p.active))
-                                .on_click(cx.listener(|ui, _, _, cx| ui.get_distros(cx))),
-                        )
-                    })
-                    .child(row().flex_1())
-                    .child(
-                        p.button(
-                            "status-preview-install",
-                            if state.busy {
-                                self.t("检查中…", "Checking…")
-                            } else {
-                                self.t("检查并应用", "Review & apply")
-                            },
-                        )
-                        .on_click(cx.listener(move |ui, _, _, cx| {
-                            ui.preview_native(tool, None, false, false, cx)
-                        })),
-                    )
-                    .child(
-                        p.button("status-remove", self.t("移除托管配置", "Remove managed"))
-                            .on_click(cx.listener(move |ui, _, _, cx| {
-                                ui.preview_native(tool, None, false, true, cx)
-                            })),
-                    ),
-            )
-            .when(!state.names.is_empty(), |e| {
-                e.child(
-                    row().gap(px(6.)).flex_wrap().children(
-                        std::iter::once(local.to_owned())
-                            .chain(state.names.clone())
-                            .enumerate()
-                            .map(|(i, name)| {
-                                p.button(("status-distro", i), "")
-                                    .child(name.clone())
-                                    .on_click(cx.listener(move |ui, _, _, cx| {
-                                        ui.preferences.native.distro =
-                                            (i != 0).then(|| name.clone());
-                                        ui.preferences.native.names.clear();
-                                        ui.preferences.native.review = None;
-                                        cx.notify();
-                                    }))
-                            }),
-                    ),
-                )
-            })
-            .child(text(
-                self.native_path(tool, false)
-                    .unwrap_or_default()
-                    .display()
-                    .to_string(),
-                12.,
-                p.muted,
-            ))
-            .when(selected.is_some(), |e| {
-                e.child(text(
-                    self.t(
-                        "仅对所选发行版应用；需 Python 3、WSL 互操作和已存在的配置目录。",
-                        "Requires Python 3, WSL interop and an existing configuration folder.",
-                    ),
-                    12.,
-                    p.muted,
-                ))
-            })
-            .child(self.review_row(tool, p, cx))
-            .child(
-                row()
-                    .gap(px(6.))
-                    .flex_wrap()
-                    .child(text(self.t("配置方案", "Profiles"), 13., p.sub))
-                    .children(
-                        a.layouts
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, v)| v.tool() == tool)
-                            .enumerate()
-                            .map(|(num, (i, _))| {
-                                row()
-                                    .child(
-                                        p.button(("status-load", i), self.t("方案", "Profile"))
-                                            .child((num + 1).to_string())
-                                            .on_click(cx.listener(move |ui, _, _, cx| {
-                                                if !ui.provider_writable(cx) {
-                                                    return;
-                                                }
-                                                let a = &mut ui.prefs.appearance;
-                                                match a.layouts[i].clone() {
-                                                    Profile::Claude(v) => a.claude_status = v,
-                                                    Profile::Agy(v) => a.agy = v,
-                                                    Profile::Codex(v) => a.status = v,
-                                                }
-                                                ui.preferences.status_row = 0;
-                                                ui.preferences.status_selected = None;
-                                                ui.preferences.native.review = None;
-                                                ui.save();
-                                                cx.notify();
-                                            })),
-                                    )
-                                    .child(
-                                        p.icon_button(("status-delete", i), CROSS)
-                                            .tooltip(p.tip(self.t("删除方案", "Delete profile")))
-                                            .on_click(cx.listener(move |ui, _, _, cx| {
-                                                if ui.provider_writable(cx) {
-                                                    ui.prefs.appearance.layouts.remove(i);
-                                                    ui.save();
-                                                    cx.notify();
-                                                }
-                                            })),
-                                    )
-                            }),
-                    )
-                    .child(
-                        p.button("status-save", self.t("＋ 保存方案", "+ Save profile"))
-                            .on_click(cx.listener(|ui, _, _, cx| {
-                                if !ui.provider_writable(cx) {
-                                    return;
-                                }
-                                if ui.prefs.appearance.layouts.len() >= 24 {
-                                    ui.show(ui.t("最多保存 24 个方案", "Up to 24 profiles"), cx);
-                                    return;
-                                }
-                                let profile = ui.current_profile();
-                                ui.prefs.appearance.layouts.push(profile);
-                                ui.save();
-                                cx.notify();
-                            })),
-                    ),
-            )
     }
 }
 

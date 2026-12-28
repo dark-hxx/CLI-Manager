@@ -74,6 +74,9 @@ struct Payload {
     tool_use_id: Option<String>,
     #[serde(default, alias = "agentType")]
     agent_type: Option<String>,
+    // 仅识别已知字符串，类型不符时不影响整条回调。
+    #[serde(default)]
+    source: serde_json::Value,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -83,6 +86,9 @@ struct Signal {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source: Option<Tool>,
     kind: Kind,
+    // Claude 在同一进程内换了会话（/clear、/resume），区别于嵌套启动的 claude -p。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    switched: bool,
     sent: u64,
     parent: String,
     agent: Option<String>,
@@ -94,6 +100,16 @@ fn safe_role(name: &str) -> bool {
 }
 
 impl Signal {
+    // Codex /clear 后可能到首次提问才发 Hook，且用户可以只安装提问事件。
+    fn starts_new_session(&self) -> bool {
+        match self.source {
+            Some(Tool::Codex) => matches!(self.kind, Kind::SessionStart | Kind::UserPromptSubmit),
+            Some(Tool::Claude) => self.kind == Kind::SessionStart && self.switched,
+            Some(tool) if super::extra_live(tool) => self.kind == Kind::SessionStart,
+            _ => false,
+        }
+    }
+
     fn valid(&self) -> bool {
         let extra = self
             .source
@@ -201,6 +217,9 @@ impl Signal {
             goal: None,
             source,
             kind,
+            switched: source == Some(Tool::Claude)
+                && kind == Kind::SessionStart
+                && matches!(raw.source.as_str(), Some("clear" | "resume")),
             sent: SystemTime::now()
                 .duration_since(SystemTime::UNIX_EPOCH)
                 .map_err(|_| Outcome::Invalid)?
@@ -251,10 +270,33 @@ struct Task {
     phase: Option<Kind>,
 }
 impl Task {
+    fn idle(&self) -> bool {
+        !matches!(
+            self.phase,
+            Some(
+                Kind::UserPromptSubmit
+                    | Kind::PreToolUse
+                    | Kind::PostToolUse
+                    | Kind::PermissionRequest
+                    | Kind::Question
+                    | Kind::Notification
+            )
+        )
+    }
+
     fn transition(&mut self, event: &Signal) -> Option<crate::settings::Event> {
+        self.transition_with(event, false)
+    }
+
+    fn transition_with(
+        &mut self,
+        event: &Signal,
+        switch_allowed: bool,
+    ) -> Option<crate::settings::Event> {
         use crate::settings::Event;
-        if event.source == Some(Tool::Pi)
-            && event.kind == Kind::SessionStart
+        if (event.starts_new_session()
+            || switch_allowed
+            || (event.source == Some(Tool::Pi) && event.kind == Kind::SessionStart))
             && event.sent > self.sent
             && self.parent.as_ref() != Some(&event.parent)
         {
@@ -361,6 +403,41 @@ fn open_regular(path: &Path) -> std::io::Result<fs::File> {
 }
 
 impl Bridge {
+    // 续聊的窗格可能早于首个 Hook 存在，换绑要同时核对任务和当前阅读目标。
+    fn accept_managed(
+        &mut self,
+        event: &Signal,
+        pane: Option<&super::Pane>,
+    ) -> (Option<crate::settings::Event>, bool) {
+        // Antigravity 在空闲态（或原空会话尚未落盘）切对话时可能只触发 PreInvocation；
+        // 运行中收到不同 ID 的 PreInvocation 仍保持拒绝，避免子代理抢占主会话。
+        let agy_switch = event.source == Some(Tool::Agy)
+            && event.kind == Kind::UserPromptSubmit
+            && (self.task.idle()
+                || pane.is_some_and(|p| {
+                    !p.linked_manually
+                        && p.source.tool == Tool::Agy
+                        && p.source.file.as_os_str().is_empty()
+                }));
+        let changing = (event.starts_new_session() || agy_switch)
+            && pane.is_some_and(|p| {
+                Some(p.source.tool) == event.source && p.source.parent != event.parent
+            });
+        // 子线程可能继承同一通道。已知的子任务即使未在回调中标明 agent_id 也不能接管。
+        if changing
+            && pane.is_some_and(|p| {
+                p.pending.contains_key(&event.parent)
+                    || p.dismissed.contains(&event.parent)
+                    || p.items.iter().any(|child| child.id == event.parent)
+            })
+        {
+            return (None, false);
+        }
+        let notice = self.task.transition_with(event, agy_switch);
+        let rebind = changing && notice.is_some() && pane.is_some_and(|p| !p.linked_manually);
+        (notice, rebind)
+    }
+
     pub(crate) fn new() -> std::io::Result<Self> {
         channel(PREFIX).map(|dir| Self {
             goals: None,
@@ -499,6 +576,7 @@ pub(crate) fn handle(original: bool) {
         (Some("kimi"), Some(_)) => Some(Tool::Kimi),
         (Some("pi"), Some(_)) => Some(Tool::Pi),
         (Some("grok"), Some(_)) => Some(Tool::Grok),
+        (Some("opencode"), Some(_)) => Some(Tool::OpenCode),
         (None, None) if args.is_empty() => None,
         _ => return,
     };
@@ -554,13 +632,15 @@ fn adapt(tool: Tool, name: &str, bytes: &[u8]) -> Result<Signal, Outcome> {
     let input: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| Outcome::Invalid)?;
     let source = tool.command();
     let kind = match (source, name) {
-        ("kimi", "TurnStarted") | ("grok" | "pi", "UserPromptSubmit") => Kind::UserPromptSubmit,
+        ("kimi", "TurnStarted") | ("grok" | "pi" | "opencode", "UserPromptSubmit") => {
+            Kind::UserPromptSubmit
+        }
         ("kimi", "PermissionResult") | ("grok", "PostToolUse" | "ToolStop") => Kind::PostToolUse,
         ("grok", "ToolStart") => Kind::PreToolUse,
         ("grok" | "kimi", "PermissionRequest") => Kind::PermissionRequest,
         ("grok" | "kimi", "SubagentStart") | ("grok", "AgentToolStart") => Kind::SubagentStart,
         ("grok" | "kimi", "SubagentStop") | ("grok", "AgentToolStop") => Kind::SubagentStop,
-        ("kimi" | "pi" | "grok", "StopFailure") => Kind::StopFailure,
+        ("kimi" | "pi" | "grok" | "opencode", "StopFailure") => Kind::StopFailure,
         ("kimi" | "pi", "Interrupt") => Kind::Interrupt,
         (_, "SessionStart") => Kind::SessionStart,
         (_, "Stop") => Kind::Stop,
@@ -582,6 +662,13 @@ fn adapt(tool: Tool, name: &str, bytes: &[u8]) -> Result<Signal, Outcome> {
         return Err(Outcome::Filtered);
     }
     let id = field(&["sessionId", "session_id"]).ok_or(Outcome::Invalid)?;
+    if tool == Tool::OpenCode
+        && !id.strip_prefix("ses_").is_some_and(|s| {
+            !s.is_empty() && s.len() <= 124 && s.bytes().all(|b| b.is_ascii_alphanumeric())
+        })
+    {
+        return Err(Outcome::Invalid);
+    }
     let agent = if matches!(kind, Kind::SubagentStart | Kind::SubagentStop) {
         Some(
             field(&[
@@ -602,6 +689,7 @@ fn adapt(tool: Tool, name: &str, bytes: &[u8]) -> Result<Signal, Outcome> {
         goal: None,
         source: Some(tool),
         kind,
+        switched: false,
         sent: SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_err(|_| Outcome::Invalid)?
@@ -698,7 +786,7 @@ impl Workspace {
                         text(self.t("CLI Hook 桥接", "CLI hook bridges"), 14., p.text)
                             .font_weight(gpui::FontWeight::SEMIBOLD),
                     )
-                    .child(p.badge(format!("{count} / 6 {}", self.t("已启用", "enabled"))))
+                    .child(p.badge(format!("{count} / 7 {}", self.t("已启用", "enabled"))))
                     .child(row().flex_1())
                     .child(
                         p.button(
@@ -1090,7 +1178,7 @@ impl Workspace {
         let Some((_, bridge)) = self.agents.channels.get_mut(&tab) else {
             return;
         };
-        let notice = bridge.task.transition(&event);
+        let (notice, rebind) = bridge.accept_managed(&event, self.agents.panes.get(&tab));
         let transcript = bridge.native_transcript
             && bridge
                 .task
@@ -1107,15 +1195,26 @@ impl Workspace {
         if let Some(notice) = notice {
             self.receive_notice(tool, notice, Some(tab), cx);
         }
+        let extra_live = super::extra_live(tool);
         if !transcript
-            || !matches!(tool, Tool::Claude | Tool::Codex)
-            || !matches!(
-                event.kind,
-                Kind::SubagentStart
-                    | Kind::SubagentStop
-                    | Kind::SessionStart
-                    | Kind::UserPromptSubmit
-            )
+            || (!matches!(tool, Tool::Claude | Tool::Codex) && !extra_live)
+            || (!extra_live
+                && !matches!(
+                    event.kind,
+                    Kind::SubagentStart
+                        | Kind::SubagentStop
+                        | Kind::SessionStart
+                        | Kind::UserPromptSubmit
+                ))
+            || (extra_live
+                && !matches!(
+                    event.kind,
+                    Kind::SessionStart
+                        | Kind::UserPromptSubmit
+                        | Kind::Stop
+                        | Kind::StopFailure
+                        | Kind::Interrupt
+                ))
         {
             cx.notify();
             return;
@@ -1131,7 +1230,7 @@ impl Workspace {
         else {
             return;
         };
-        if !self.agents.panes.contains_key(&tab) {
+        if rebind || !self.agents.panes.contains_key(&tab) {
             // 单独到达的 Stop 不构成可见子代理，也不触发磁盘扫描。
             if stop {
                 return;
@@ -1148,12 +1247,26 @@ impl Workspace {
         let Some(pane) = self.agents.panes.get_mut(&tab) else {
             return;
         };
-        // 主线程不接受继承了环境的子线程把自己重新绑定成父线程。
+        // 其余事件只能更新当前主会话。
         if pane.source.parent != parent || pane.source.tool != tool {
             return;
         }
-        if event.kind == Kind::UserPromptSubmit {
+        let should_relink = event.kind == Kind::UserPromptSubmit
+            || (extra_live
+                && matches!(
+                    event.kind,
+                    Kind::SessionStart | Kind::Stop | Kind::StopFailure | Kind::Interrupt
+                ));
+        if should_relink {
             pane.relink();
+        }
+        if extra_live {
+            if should_relink {
+                self.sync_agent_owner();
+            }
+            self.refresh_linked_estimate();
+            cx.notify();
+            return;
         }
         if let Some(id) = event.agent {
             pane.signal(&id, stop);
@@ -1167,6 +1280,9 @@ impl Workspace {
             {
                 pane.roles.insert(id, role);
             }
+        }
+        if should_relink {
+            self.sync_agent_owner();
         }
         cx.notify();
     }
@@ -1326,8 +1442,14 @@ mod tests {
             (Tool::Kimi, "TurnStarted", "session_id"),
             (Tool::Grok, "UserPromptSubmit", "session_id"),
             (Tool::Agy, "PreInvocation", "conversationId"),
+            (Tool::OpenCode, "UserPromptSubmit", "sessionId"),
         ] {
-            let data = serde_json::to_vec(&serde_json::json!({(key):id,"prompt":"do-not-forward","fullyIdle":true,"terminationReason":"NO_TOOL_CALL"}))
+            let sid = if source == Tool::OpenCode {
+                "ses_abc123"
+            } else {
+                id
+            };
+            let data = serde_json::to_vec(&serde_json::json!({(key):sid,"prompt":"do-not-forward","fullyIdle":true,"terminationReason":"NO_TOOL_CALL"}))
                 .unwrap();
             let mut task = Task::default();
             let event = adapt(source, start, &data).unwrap();
@@ -1506,5 +1628,74 @@ mod tests {
                 serde_json::json!({"hook_event_name":event,"session_id":id,"agent_id":agent});
             assert!(Signal::decode(json.to_string().as_bytes()).is_none());
         }
+    }
+
+    #[test]
+    fn antigravity_rebinds_on_idle_prompt_or_unlocated_start_but_rejects_running_child() {
+        let mut bridge = Bridge::new().unwrap();
+        let make = |kind, id: &str, sent| Signal {
+            goal: None,
+            source: Some(Tool::Agy),
+            kind,
+            switched: false,
+            sent,
+            parent: id.into(),
+            agent: None,
+            role: None,
+        };
+        let pane_for = |id: &str, file: PathBuf| {
+            crate::subagents::Pane::new(
+                crate::subagents::Source {
+                    tool: Tool::Agy,
+                    root: PathBuf::from("C:/agy"),
+                    cwd: PathBuf::from("C:/work"),
+                    parent: id.into(),
+                    file,
+                },
+                false,
+            )
+        };
+        let first = "018f0012-aaaa-4000-8181-0123456789a1";
+        let second = "018f0012-aaaa-4000-8181-0123456789a2";
+        let subagent = "018f0012-aaaa-4000-8181-0123456789a3";
+        let resumed = "018f0012-aaaa-4000-8181-0123456789a4";
+        let switched = "018f0012-aaaa-4000-8181-0123456789a5";
+
+        // 1. 初始 SessionStart 尚未落盘，用户在终端内切换对话发首条消息时允许换绑。
+        let (notice, rebind) = bridge.accept_managed(&make(Kind::SessionStart, first, 10), None);
+        assert!(matches!(notice, Some(crate::settings::Event::SessionStart)));
+        assert!(!rebind);
+        let unlocated = pane_for(first, PathBuf::new());
+        let (notice, rebind) =
+            bridge.accept_managed(&make(Kind::UserPromptSubmit, second, 20), Some(&unlocated));
+        assert!(matches!(notice, Some(crate::settings::Event::Running)));
+        assert!(rebind);
+
+        // 2. 主会话已落盘且正在运行中，子代理触发的不同 conversationId 不得抢占主会话。
+        let active = pane_for(second, PathBuf::from("C:/agy/transcript.jsonl"));
+        let (notice, rebind) =
+            bridge.accept_managed(&make(Kind::UserPromptSubmit, subagent, 30), Some(&active));
+        assert!(notice.is_none());
+        assert!(!rebind);
+        assert_eq!(bridge.task.parent.as_deref(), Some(second));
+
+        // 3. 主会话 Stop 空闲后再切到另一会话并提问，允许换绑。
+        let (notice, rebind) = bridge.accept_managed(&make(Kind::Stop, second, 40), Some(&active));
+        assert!(matches!(notice, Some(crate::settings::Event::Finished)));
+        assert!(!rebind);
+        let (notice, rebind) =
+            bridge.accept_managed(&make(Kind::UserPromptSubmit, resumed, 50), Some(&active));
+        assert!(matches!(notice, Some(crate::settings::Event::Running)));
+        assert!(rebind);
+        assert_eq!(bridge.task.parent.as_deref(), Some(resumed));
+
+        // 4. 重开恢复后的标签（pane 已有旧会话、task 为空）收到新会话提问也能换绑。
+        let mut fresh = Bridge::new().unwrap();
+        let restored = pane_for(resumed, PathBuf::from("C:/agy/transcript.jsonl"));
+        let (notice, rebind) =
+            fresh.accept_managed(&make(Kind::UserPromptSubmit, switched, 60), Some(&restored));
+        assert!(matches!(notice, Some(crate::settings::Event::Running)));
+        assert!(rebind);
+        assert_eq!(fresh.task.parent.as_deref(), Some(switched));
     }
 }

@@ -143,11 +143,63 @@ fn inspect(
     }))
 }
 
+// 按枚举顺序交付，保证同时间文件的顺序、首屏和偏移预算不随线程调度变化。
+// 每个工作线程最多提前处理一份文件，线程不可用时由当前后台任务接手。
+fn inspect_files(
+    tool: Tool,
+    root: &Path,
+    jobs: &[(Candidate, Option<Entry>)],
+    current: &(impl Fn() -> bool + Sync),
+    mut visit: impl FnMut(io::Result<Option<Entry>>),
+) {
+    let lanes = if jobs.len() < 4 || crate::wsl::unc(root).is_some() {
+        1
+    } else {
+        std::thread::available_parallelism().map_or(1, |n| n.get().min(4))
+    };
+    let read = |(file, old): &(Candidate, Option<Entry>)| {
+        if let Some(old) = old
+            && old.file.open().is_ok()
+        {
+            return Ok(Some(old.clone()));
+        }
+        inspect(tool, root, file.clone(), OFFSET_BUDGET / lanes, current)
+    };
+    std::thread::scope(|scope| {
+        let mut workers = Vec::new();
+        for lane in 1..lanes {
+            let (tx, rx) = std::sync::mpsc::sync_channel(0);
+            let read = &read;
+            let _ = std::thread::Builder::new().spawn_scoped(scope, move || {
+                for job in jobs.iter().skip(lane).step_by(lanes) {
+                    if !current() || tx.send(read(job)).is_err() {
+                        break;
+                    }
+                }
+            });
+            workers.push(rx);
+        }
+        for (i, job) in jobs.iter().enumerate() {
+            if !current() {
+                break;
+            }
+            let item = match i % lanes {
+                0 => read(job),
+                lane => workers[lane - 1].recv().unwrap_or_else(|_| read(job)),
+            };
+            if !current() {
+                break;
+            }
+            visit(item);
+        }
+    });
+}
+
 pub(in crate::session_history) fn catalog(
     sources: &Sources,
     project: Option<&Path>,
     previous: Index,
-    current: impl Fn() -> bool,
+    current: impl Fn() -> bool + Sync,
     mut progress: impl FnMut(usize, usize, &[Entry]),
 ) -> Index {
     let mut result = Index::default();
@@ -187,44 +239,38 @@ pub(in crate::session_history) fn catalog(
         let stats = &mut result.stats[slot];
         let native_source = root.native;
         let root = root.path.as_path();
-        for file in files {
-            if !current() {
-                return Index::default();
-            }
-            let old = previous
-                .remove(&(tool.command(), file.path.clone()))
-                .filter(|old| {
-                    old.root == root
-                        && old.file.modified != SystemTime::UNIX_EPOCH
-                        && old.file.modified == file.modified
-                        && old.file.size == file.size
-                        && old.file.open().is_ok()
-                });
-            let item = if let Some(entry) = old {
-                Ok(Some(entry))
-            } else {
-                inspect(tool, root, file, budget, &current)
-            };
-            if !current() {
-                return Index::default();
-            }
+        let jobs: Vec<_> = files
+            .into_iter()
+            .map(|file| {
+                let old = previous
+                    .remove(&(tool.command(), file.path.clone()))
+                    .filter(|old| {
+                        old.root == root
+                            && old.file.modified != SystemTime::UNIX_EPOCH
+                            && old.file.modified == file.modified
+                            && old.file.size == file.size
+                    });
+                (file, old)
+            })
+            .collect();
+        inspect_files(tool, root, &jobs, &current, |item| {
             done += 1;
             progress(done, total, &result.entries);
             let mut item = match item {
                 Ok(Some(item)) => item,
-                Ok(None) => continue,
+                Ok(None) => return,
                 Err(_) => {
                     stats.skipped += 1;
-                    continue;
+                    return;
                 }
             };
             if project.is_some_and(|p| !item.cwd.as_ref().is_some_and(|cwd| same_directory(cwd, p)))
             {
-                continue;
+                return;
             }
             if !seen.insert(item.id) {
                 stats.skipped += 1;
-                continue;
+                return;
             }
             if item.spans.len() > budget {
                 item.spans = Default::default();
@@ -243,6 +289,9 @@ pub(in crate::session_history) fn catalog(
                 .unwrap_or_default();
             stats.shown += 1;
             result.entries.push(item);
+        });
+        if !current() {
+            return Index::default();
         }
     }
     if !current() {

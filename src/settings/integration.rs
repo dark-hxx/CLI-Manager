@@ -224,8 +224,19 @@ impl Workspace {
             Event::Failure => Some("StopFailure"),
             Event::Interrupted => None,
         };
+        let project = tab
+            .and_then(|id| self.tab(id))
+            .map(|t| self.tab_title(t))
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or_else(|| {
+                if external {
+                    self.t("外部终端", "External terminal").to_owned()
+                } else {
+                    self.prefs.tool_label(tool).to_owned()
+                }
+            });
         if let Some(name) = native {
-            n.targets.dispatch(name, tool.command());
+            n.targets.dispatch(name, tool.command(), &project);
         }
         let alert = n.alerts(tool, event);
         let entry = Notice {
@@ -234,7 +245,14 @@ impl Workspace {
             event,
             external,
         };
-        let msg = self.event_label(&entry);
+        let label = self.event_label(&entry);
+        let msg = format!(
+            "{}\n{} · {}\n{}",
+            self.t("CLI-Manager 通知", "CLI-Manager notification"),
+            self.prefs.tool_label(tool),
+            project,
+            label
+        );
         self.preferences.events.insert(0, entry);
         self.preferences.events.truncate(30);
         self.notify_hook(msg, alert, cx);
@@ -296,6 +314,7 @@ impl Workspace {
             self.t("当前终端 AI", "Active AI"),
             "GPU",
             self.t("显存", "Video memory"),
+            self.t("套餐额度", "Plan quota"),
         ]
     }
     pub(super) fn info(&self, id: usize) -> String {

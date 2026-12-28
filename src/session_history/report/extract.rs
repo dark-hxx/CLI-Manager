@@ -1,4 +1,6 @@
 //! 后台扫描各来源历史记录并产出事件级用量与会话事实（不阻塞 UI，不估算未知用量）。
+mod cache;
+
 use super::{
     super::{
         adapters::{self, Kind},
@@ -34,13 +36,15 @@ pub(super) enum SourceId {
 }
 
 impl SourceId {
-    pub(super) const FILTER_OPTIONS: [Self; 6] = [
+    pub(super) const FILTER_OPTIONS: [Self; 8] = [
         Self::Claude,
         Self::Codex,
         Self::Adapter(Kind::Gemini),
         Self::Adapter(Kind::OpenCode),
         Self::Adapter(Kind::Grok),
         Self::Adapter(Kind::Antigravity),
+        Self::Adapter(Kind::Pi),
+        Self::Adapter(Kind::Kimi),
     ];
 
     pub(super) fn from_entry(entry: &Entry) -> Self {
@@ -884,9 +888,38 @@ fn extract_grok(
 pub(super) fn scan_dataset(
     entries: &[Entry],
     projects: &[(PathBuf, String)],
+    cache_path: Option<&Path>,
     current: impl Fn() -> bool,
 ) -> AnalyticsDataset {
+    collect_dataset(entries, projects, Input::Verified(cache_path), current).unwrap_or_default()
+}
+
+enum Input<'a> {
+    Snapshot(&'a Path),
+    Verified(Option<&'a Path>),
+}
+
+pub(super) fn restore_dataset(
+    entries: &[Entry],
+    projects: &[(PathBuf, String)],
+    path: &Path,
+    current: impl Fn() -> bool,
+) -> Option<AnalyticsDataset> {
+    collect_dataset(entries, projects, Input::Snapshot(path), current)
+}
+
+fn collect_dataset(
+    entries: &[Entry],
+    projects: &[(PathBuf, String)],
+    input: Input<'_>,
+    current: impl Fn() -> bool,
+) -> Option<AnalyticsDataset> {
+    let (cache_path, preview) = match input {
+        Input::Snapshot(path) => (Some(path), true),
+        Input::Verified(path) => (path, false),
+    };
     let mut dataset = AnalyticsDataset::default();
+    let mut cache = cache::EventCache::open(cache_path);
     let mut seen = HashSet::<(SourceId, String)>::new();
     let mut opencode_by_file = HashMap::<PathBuf, Vec<&Entry>>::new();
     let mut session_idx = HashMap::<u64, usize>::new();
@@ -915,43 +948,25 @@ pub(super) fn scan_dataset(
         let event_start = dataset.events.len();
 
         match source {
-            SourceId::Codex => {
-                if let Ok(file) = entry.file.open() {
-                    let (p, m, t) = extract_codex(
-                        entry,
-                        file,
-                        &title,
-                        &pkey,
-                        fallback_ms,
-                        &mut dataset.events,
-                        &current,
-                    );
-                    dataset.partial |= p;
-                    measured = m;
-                    total_tokens = t;
-                } else {
-                    dataset.skipped += 1;
-                    continue;
-                }
+            // 预览不能打开原件。两份缓存可能在不同时间写入，任何缺项都放弃整份预览。
+            _ if preview => {
+                let (partial, has_usage, total) = cache
+                    .replay(entry, &title, &pkey, &mut dataset.events, &current)
+                    .ok()?;
+                dataset.partial |= partial;
+                measured = has_usage;
+                total_tokens = total;
             }
-            SourceId::Claude => {
-                if let Ok(file) = entry.file.open() {
-                    let (p, m, t) = extract_claude(
-                        entry,
-                        file,
-                        &title,
-                        &pkey,
-                        fallback_ms,
-                        &mut dataset.events,
-                        &current,
-                    );
-                    dataset.partial |= p;
-                    measured = m;
-                    total_tokens = t;
-                } else {
+            SourceId::Codex | SourceId::Claude => {
+                let Ok((partial, has_usage, total)) =
+                    cache.scan(entry, &title, &pkey, &mut dataset.events, &current)
+                else {
                     dataset.skipped += 1;
                     continue;
-                }
+                };
+                dataset.partial |= partial;
+                measured = has_usage;
+                total_tokens = total;
             }
             SourceId::Adapter(Kind::Gemini) => {
                 let (p, m, t) =
@@ -985,6 +1000,51 @@ pub(super) fn scan_dataset(
                 dataset.partial |= p;
                 measured = m;
                 total_tokens = t;
+            }
+            SourceId::Adapter(kind @ (Kind::Pi | Kind::Omp | Kind::Kimi)) => {
+                let Ok(file) = entry.file.open() else {
+                    dataset.partial = true;
+                    continue;
+                };
+                let parsed = match kind {
+                    Kind::Kimi => crate::session_history::usage::extra::parse_kimi(file, &current),
+                    _ => crate::session_history::usage::extra::parse_pi(file, &current),
+                };
+                match parsed {
+                    Ok(extra) => {
+                        dataset.partial |= entry.partial | extra.report.partial;
+                        for ev in extra.events {
+                            let (ts_ms, complete) = match ev.timestamp_ms {
+                                Some(ts) => (ts, true),
+                                None => {
+                                    dataset.partial = true;
+                                    (fallback_ms, false)
+                                }
+                            };
+                            measured = true;
+                            total_tokens =
+                                total_tokens.saturating_add(ev.tokens.into_iter().sum::<u64>());
+                            push_event(
+                                &mut dataset.events,
+                                UsageEvent {
+                                    timestamp_ms: ts_ms,
+                                    source,
+                                    entry_id: entry.id,
+                                    native_id: native_id.clone(),
+                                    session_title: title.clone(),
+                                    project_path: entry.cwd.clone(),
+                                    project_key: pkey.clone(),
+                                    model: ev.model,
+                                    tokens: ev.tokens,
+                                    usage_complete: complete,
+                                    timing: None,
+                                },
+                                &mut dataset.partial,
+                            );
+                        }
+                    }
+                    Err(_) => dataset.partial = true,
+                }
             }
             SourceId::Adapter(Kind::OpenCode) => {
                 opencode_by_file
@@ -1080,17 +1140,89 @@ pub(super) fn scan_dataset(
         }
     }
 
+    if preview {
+        if !current() || dataset.sessions.is_empty() {
+            return None;
+        }
+    } else if current() {
+        cache.remember_adapters(entries, &dataset);
+        cache.finish(&current);
+    }
     dataset
         .events
         .sort_unstable_by(|a, b| b.timestamp_ms.cmp(&a.timestamp_ms));
     dataset.scanned_at = jiff::Zoned::now();
-    dataset
+    Some(dataset)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    #[ignore = "合成 Codex 历史索引和用量统计计时"]
+    fn benchmark_history_report() -> anyhow::Result<()> {
+        measure_history(4, 1024)?;
+        measure_history(512, 1)
+    }
+
+    fn measure_history(files: usize, outputs: usize) -> anyhow::Result<()> {
+        use crate::session_history::cache;
+        use std::time::Instant;
+
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().join("logs");
+        std::fs::create_dir(&root)?;
+        let mut sources = reader::Sources::default();
+        sources.set(Tool::Codex, Some(root.clone()));
+        let catalog = tmp.path().join("catalog.bin");
+        let events = tmp.path().join("events.bin");
+        let body = "x".repeat(8192);
+        let output = format!(
+            r#"{{"timestamp":"2026-12-20T08:00:00Z","type":"response_item","payload":{{"type":"function_call_output","output":"{body}"}}}}"#
+        );
+        let log = [
+            r#"{"type":"response_item","payload":{"type":"message","role":"user","content":"test"}}"#,
+            &format!("{output}\n").repeat(outputs),
+            r#"{"timestamp":"2026-12-20T08:00:01Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1000,"output_tokens":100}}}}"#,
+        ].join("\n");
+        for i in 0..files {
+            std::fs::write(root.join(format!("{i}.jsonl")), &log)?;
+        }
+        eprintln!("{files} files, {} bytes", log.len() * files);
+        for _ in 0..3 {
+            let start = Instant::now();
+            let mut restored = None;
+            let index = cache::refresh(
+                Some(&catalog),
+                &sources,
+                None,
+                || true,
+                |cached| {
+                    let data = restore_dataset(&cached.entries, &[], &events, || true).unwrap();
+                    assert_eq!(data.events.len(), files);
+                    restored = Some(start.elapsed());
+                },
+                |_, _, _| {},
+            );
+            let indexed = start.elapsed();
+            let data = scan_dataset(&index.entries, &[], Some(&events), || true);
+            eprintln!(
+                "preview {restored:?}, index {indexed:?}, total {:?}",
+                start.elapsed()
+            );
+            assert_eq!(data.events.len(), files);
+            assert_eq!(
+                data.events
+                    .iter()
+                    .map(UsageEvent::total_tokens)
+                    .sum::<u64>(),
+                files as u64 * 1100
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     #[ignore = "合成大日志扫描计时"]
@@ -1131,7 +1263,7 @@ mod tests {
 
         for _ in 0..3 {
             let start = std::time::Instant::now();
-            let data = scan_dataset(std::slice::from_ref(&entry), &[], || true);
+            let data = scan_dataset(std::slice::from_ref(&entry), &[], None, || true);
             eprintln!("scan {:?} bytes in {:?}", metadata.len(), start.elapsed());
             assert_eq!(data.events.len(), 1);
             assert_eq!(data.events[0].total_tokens(), 1100);

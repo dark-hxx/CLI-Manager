@@ -30,7 +30,7 @@ pub(super) const WIDGETS:&[Field]=&[
     ("context-remaining","剩余上下文","Remaining context","65% left",10),
 ];
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct ClaudeStatus {
     pub(crate) enabled: bool,
@@ -51,6 +51,12 @@ impl Default for ClaudeStatus {
     }
 }
 impl ClaudeStatus {
+    pub(crate) fn counts(&self) -> (usize, usize) {
+        (
+            self.lines.iter().filter(|line| !line.is_empty()).count(),
+            self.lines.iter().map(Vec::len).sum(),
+        )
+    }
     pub(crate) fn valid(&self) -> bool {
         self.inks.iter().all(|&i| i < 16)
             && self.lines.iter().any(|l| !l.is_empty())
@@ -278,54 +284,77 @@ pub(crate) fn prepare(
     Ok(())
 }
 
-use super::{Drag, Workspace};
+use super::{Drag, Target, Workspace, agy};
 use crate::{settings::terminal::TerminalPalette, style::*, surface::powerline};
 use gpui::{Div, FontWeight, prelude::*, px, rgb};
 
 impl Workspace {
-    pub(super) fn claude_preview(&self, palette: TerminalPalette) -> Div {
-        let cfg = &self.prefs.appearance.claude_status;
-        col().gap(px(3.)).children(
-            cfg.lines
-                .iter()
-                .filter(|line| !line.is_empty())
-                .map(|line| {
-                    row()
-                        .flex_none()
-                        .children(line.iter().enumerate().map(|(n, &id)| {
-                            let ink = cfg.inks[id];
-                            let bg = palette.ansi[ink];
-                            let fg = if !cfg.powerline {
-                                bg
-                            } else if matches!(ink, 0 | 1 | 4 | 5 | 8) {
-                                palette.ansi[15]
-                            } else {
-                                palette.ansi[0]
-                            };
-                            row()
-                                .flex_none()
-                                .when(n > 0, |el| {
-                                    if cfg.powerline {
-                                        let prev = palette.ansi[cfg.inks[line[n - 1]]];
-                                        el.child(
-                                            powerline::sample('\u{e0b0}', 13., prev).bg(rgb(bg)),
-                                        )
-                                    } else {
-                                        el.child(text(" · ", 13., palette.ansi[8]))
-                                    }
-                                })
-                                .child(
-                                    text(WIDGETS[id].3, 13., fg)
-                                        .when(cfg.bold, |el| el.font_weight(FontWeight::BOLD))
-                                        .when(cfg.powerline, |el| el.px(px(7.)).bg(rgb(bg))),
-                                )
-                        }))
-                }),
-        )
+    pub(super) fn multiline_preview(&self, target: Target, palette: TerminalPalette) -> Div {
+        let (widgets, lines, inks, color, use_powerline, bold) = match target {
+            Target::Agy => {
+                let cfg = &self.prefs.appearance.agy;
+                (
+                    agy::WIDGETS,
+                    &cfg.lines,
+                    &cfg.inks[..],
+                    cfg.color,
+                    cfg.color && cfg.powerline,
+                    cfg.color && cfg.bold,
+                )
+            }
+            _ => {
+                let cfg = &self.prefs.appearance.claude_status;
+                (
+                    WIDGETS,
+                    &cfg.lines,
+                    &cfg.inks[..],
+                    true,
+                    cfg.powerline,
+                    cfg.bold,
+                )
+            }
+        };
+        col()
+            .gap(px(3.))
+            .children(lines.iter().filter(|line| !line.is_empty()).map(|line| {
+                row()
+                    .flex_none()
+                    .children(line.iter().enumerate().map(|(n, &id)| {
+                        let ink = inks[id];
+                        let bg = palette.ansi[ink];
+                        let fg = if !color {
+                            palette.foreground
+                        } else if !use_powerline {
+                            bg
+                        } else if matches!(ink, 0 | 1 | 4 | 5 | 8) {
+                            palette.ansi[15]
+                        } else {
+                            palette.ansi[0]
+                        };
+                        row()
+                            .flex_none()
+                            .when(n > 0, |el| {
+                                if use_powerline {
+                                    let prev = palette.ansi[inks[line[n - 1]]];
+                                    el.child(powerline::sample('\u{e0b0}', 13., prev).bg(rgb(bg)))
+                                } else {
+                                    el.child(text(" · ", 13., palette.ansi[8]))
+                                }
+                            })
+                            .child(
+                                text(widgets[id].3, 13., fg)
+                                    .when(bold, |el| el.font_weight(FontWeight::BOLD))
+                                    .when(use_powerline, |el| el.px(px(7.)).bg(rgb(bg))),
+                            )
+                    }))
+            }))
     }
     pub(super) fn ink_button(&self, id: usize, p: Theme, cx: &Context<Self>) -> Div {
-        let cfg = &self.prefs.appearance.claude_status;
-        let ink = self.preview_palette().ansi[cfg.inks[id]];
+        let ink_idx = match self.status_tool() {
+            Target::Agy => self.prefs.appearance.agy.inks[id],
+            _ => self.prefs.appearance.claude_status.inks[id],
+        };
+        let ink = self.preview_palette().ansi[ink_idx];
         let active = self.preferences.status_selected == Some(id);
         row().child(
             row()
@@ -351,13 +380,30 @@ impl Workspace {
             .map(|(_, p)| p)
             .unwrap_or_else(|| self.prefs.appearance.terminal_palette(self.prefs.light))
     }
-    pub(super) fn claude_rows(&self, p: Theme, cx: &Context<Self>) -> Div {
-        let cfg = &self.prefs.appearance.claude_status;
+    pub(super) fn multiline_rows(&self, p: Theme, cx: &Context<Self>) -> Div {
+        let target = self.status_tool();
+        let is_agy = target == Target::Agy;
+        let (lines_ref, inks, color, use_powerline, bold) = match target {
+            Target::Agy => {
+                let cfg = &self.prefs.appearance.agy;
+                (
+                    &cfg.lines,
+                    &cfg.inks[..],
+                    cfg.color,
+                    cfg.powerline,
+                    cfg.bold,
+                )
+            }
+            _ => {
+                let cfg = &self.prefs.appearance.claude_status;
+                (&cfg.lines, &cfg.inks[..], true, cfg.powerline, cfg.bold)
+            }
+        };
         let selected = self.preferences.status_row;
         let palette = self.preview_palette();
         let lines = p
             .segmented()
-            .children(cfg.lines.iter().enumerate().map(|(n, line)| {
+            .children(lines_ref.iter().enumerate().map(|(n, line)| {
                 p.segment(
                     ("status-row", n),
                     format!("{} {}", self.t("行", "Line"), n + 1),
@@ -370,7 +416,7 @@ impl Workspace {
                     cx.notify();
                 }))
                 .drag_over::<Drag>(move |s, d, _, _| {
-                    if !d.codex && d.line != n {
+                    if d.target == target && d.line != n {
                         s.border_color(rgb(p.accent)).bg(rgb(p.active))
                     } else {
                         s
@@ -378,14 +424,18 @@ impl Workspace {
                 })
                 .on_drop(cx.listener(move |ui, d: &Drag, _, cx| {
                     if !ui.status_active()
-                        || d.codex
-                        || ui.preferences.editing_codex
+                        || d.target != target
+                        || ui.status_tool() != target
                         || d.line == n
                         || !ui.provider_writable(cx)
                     {
                         return;
                     }
-                    let lines = &mut ui.prefs.appearance.claude_status.lines;
+                    let lines = match target {
+                        Target::Agy => &mut ui.prefs.appearance.agy.lines,
+                        Target::Claude => &mut ui.prefs.appearance.claude_status.lines,
+                        Target::Codex => return,
+                    };
                     if lines[n].contains(&d.id) || !lines[d.line].contains(&d.id) {
                         return;
                     }
@@ -402,65 +452,111 @@ impl Workspace {
             .child(
                 row()
                     .gap(px(6.))
+                    .flex_wrap()
                     .child(lines)
                     .child(col().flex_1())
-                    .child(text("Powerline", 12., p.sub))
-                    .child(self.preference_switch(
-                        "status-power",
-                        cfg.powerline,
-                        p,
-                        |ui, _| {
-                            let c = &mut ui.prefs.appearance.claude_status;
-                            c.powerline = !c.powerline;
-                        },
-                        cx,
-                    ))
-                    .child(text(self.t("粗体", "Bold"), 12., p.sub))
-                    .child(self.preference_switch(
-                        "status-bold",
-                        cfg.bold,
-                        p,
-                        |ui, _| {
-                            let c = &mut ui.prefs.appearance.claude_status;
-                            c.bold = !c.bold;
-                        },
-                        cx,
-                    )),
+                    .when(is_agy, |el| {
+                        el.child(text(self.t("彩色", "Color"), 12., p.sub)).child(
+                            self.preference_switch(
+                                "agy-color",
+                                color,
+                                p,
+                                |ui, _| {
+                                    let next = !ui.prefs.appearance.agy.color;
+                                    ui.prefs.appearance.agy.color = next;
+                                    if !next {
+                                        ui.preferences.status_selected = None;
+                                    }
+                                },
+                                cx,
+                            ),
+                        )
+                    })
+                    .when(color, |el| {
+                        el.child(text("Powerline", 12., p.sub))
+                            .child(self.preference_switch(
+                                "status-power",
+                                use_powerline,
+                                p,
+                                move |ui, _| match target {
+                                    Target::Agy => {
+                                        let c = &mut ui.prefs.appearance.agy;
+                                        c.powerline = !c.powerline;
+                                    }
+                                    Target::Claude => {
+                                        let c = &mut ui.prefs.appearance.claude_status;
+                                        c.powerline = !c.powerline;
+                                    }
+                                    Target::Codex => {}
+                                },
+                                cx,
+                            ))
+                            .child(text(self.t("粗体", "Bold"), 12., p.sub))
+                            .child(self.preference_switch(
+                                "status-bold",
+                                bold,
+                                p,
+                                move |ui, _| match target {
+                                    Target::Agy => {
+                                        let c = &mut ui.prefs.appearance.agy;
+                                        c.bold = !c.bold;
+                                    }
+                                    Target::Claude => {
+                                        let c = &mut ui.prefs.appearance.claude_status;
+                                        c.bold = !c.bold;
+                                    }
+                                    Target::Codex => {}
+                                },
+                                cx,
+                            ))
+                    }),
             )
-            .when_some(self.preferences.status_selected, |el, id| {
-                el.child(
-                    row()
-                        .flex_wrap()
-                        .gap(px(5.))
-                        .child(text(self.status_label(id), 12., p.sub))
-                        .children(palette.ansi.into_iter().enumerate().map(
-                            |(index, rgb_value)| {
-                                row()
-                                    .id(("claude-color", index))
-                                    .size(px(21.))
-                                    .rounded_md()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .bg(rgb(rgb_value))
-                                    .border_1()
-                                    .border_color(rgb(if cfg.inks[id] == index {
-                                        p.text
-                                    } else {
-                                        p.line
-                                    }))
-                                    .hover(move |s| s.border_color(rgb(p.accent)))
-                                    .on_click(cx.listener(move |ui, _, _, cx| {
-                                        if ui.provider_writable(cx) {
-                                            ui.prefs.appearance.claude_status.inks[id] = index;
-                                            ui.save();
-                                            cx.notify();
-                                        }
-                                    }))
-                            },
-                        )),
-                )
-            })
-            .when(cfg.lines[selected].is_empty(), |el| {
+            .when_some(
+                color.then_some(self.preferences.status_selected).flatten(),
+                |el, id| {
+                    el.child(
+                        row()
+                            .flex_wrap()
+                            .gap(px(5.))
+                            .child(text(self.status_label(id), 12., p.sub))
+                            .children(palette.ansi.into_iter().enumerate().map(
+                                |(index, rgb_value)| {
+                                    row()
+                                        .id(("claude-color", index))
+                                        .size(px(21.))
+                                        .rounded_md()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .bg(rgb(rgb_value))
+                                        .border_1()
+                                        .border_color(rgb(if inks[id] == index {
+                                            p.text
+                                        } else {
+                                            p.line
+                                        }))
+                                        .hover(move |s| s.border_color(rgb(p.accent)))
+                                        .on_click(cx.listener(move |ui, _, _, cx| {
+                                            if ui.provider_writable(cx) {
+                                                match target {
+                                                    Target::Agy => {
+                                                        ui.prefs.appearance.agy.inks[id] = index
+                                                    }
+                                                    Target::Claude => {
+                                                        ui.prefs.appearance.claude_status.inks[id] =
+                                                            index
+                                                    }
+                                                    Target::Codex => {}
+                                                }
+                                                ui.save();
+                                                cx.notify();
+                                            }
+                                        }))
+                                },
+                            )),
+                    )
+                },
+            )
+            .when(lines_ref[selected].is_empty(), |el| {
                 el.child(text(
                     self.t(
                         "从可用组件添加到此行，或将其他行的组件拖到行号上。",

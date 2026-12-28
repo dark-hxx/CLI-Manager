@@ -43,7 +43,6 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("e", "浏览文件", "Explorer"),
     ("g", "Git 变更", "Git changes"),
     ("p", "切换供应商", "Providers"),
-    ("h", "启动记录", "Recent launches"),
 ];
 
 const FIXED: &[(&str, &str, &str)] = &[
@@ -311,6 +310,10 @@ fn recorded(key: &Keystroke) -> Option<String> {
 }
 
 impl Shortcuts {
+    pub(super) fn prune_retired(&mut self) {
+        self.0.remove("h");
+    }
+
     pub(crate) fn valid(&self) -> bool {
         // v7 表只记录 Ctrl+Shift+字母，仍按原来的默认字母校验，避免受新版默认值影响。
         self.0.iter().all(|(id, key)| {
@@ -332,6 +335,10 @@ impl Shortcuts {
 }
 
 impl ShortcutOptions {
+    pub(super) fn prune_retired(&mut self) {
+        self.bindings.remove("h");
+    }
+
     pub(super) fn empty(&self) -> bool {
         self.newline == Newline::Shift
             && self.bindings.is_empty()
@@ -1254,7 +1261,7 @@ mod tests {
         let mut settings: Appearance = serde_json::from_str(
             r#"{
             "key_options":{"bindings":{
-                "t":"ctrl-w","g":"ctrl-p","h":"ctrl-k","p":"pageup","f":""
+                "t":"ctrl-w","g":"ctrl-p","e":"ctrl-k","p":"pageup","f":""
             },"copy_ai":"ctrl-b"}
         }"#,
         )
