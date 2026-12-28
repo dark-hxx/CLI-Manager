@@ -302,6 +302,12 @@ impl Workspace {
             return;
         };
         if let Ok((cmd, _)) = item.manifest.resolve(&shortcut)
+            && cmd.conversation()
+        {
+            self.toggle_chat(cx);
+            return;
+        }
+        if let Ok((cmd, _)) = item.manifest.resolve(&shortcut)
             && let Some(key) = cmd.singleton()
             && self
                 .plugins

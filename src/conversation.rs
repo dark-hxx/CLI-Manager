@@ -1,0 +1,764 @@
+//! 对话视图：把正在运行的 Claude Code / Codex 终端换一种方式显示和输入。
+//! 由声明 `terminal.conversation.v1` 的插件开启。内容来自本机原生记录，输入写回同一个 PTY，
+//! 不另起进程，也不把会话内容交给插件。
+mod composer;
+mod feed;
+mod process;
+mod record;
+mod screen;
+mod steps;
+mod timeline;
+mod view;
+
+use crate::{
+    keys, model::Tool, plugins::capabilities::CONVERSATION, settings::Event, subagents::Source,
+    workspace::Workspace,
+};
+use alacritty_terminal::term::TermMode;
+use composer::Composer;
+use feed::{Feed, Snapshot};
+use gpui::{AppContext, Context, FollowMode, ListAlignment, ListState, px};
+use record::Progress;
+use screen::Screen;
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+const POLL: Duration = Duration::from_millis(400);
+const HIDDEN: Duration = Duration::from_millis(1200);
+/// Codex 靠约 60 ms 的停顿判断一次粘贴结束，提交键要和正文分开发。
+const SUBMIT: Duration = Duration::from_millis(180);
+const RECHECK: Duration = Duration::from_secs(4);
+/// 连续空闲这么久才发排队的消息，避开一轮之内的短暂停顿。
+const SETTLED: Duration = Duration::from_millis(900);
+/// 本地命令可能不写记录，等这么久就不再显示「发送中」。
+const UNCONFIRMED: Duration = Duration::from_secs(20);
+
+/// 每个终端标签一份，随标签释放。
+#[derive(Default)]
+pub(crate) struct Chat {
+    /// 用户对这个标签的选择；没选过时跟随插件设置。
+    shown: Option<bool>,
+    view: Option<Box<View>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Fold {
+    Turn,
+    Group,
+    Step,
+    Output,
+    Thought,
+    Prompt,
+}
+
+struct Pending {
+    text: String,
+    since: Instant,
+    /// 发送前记录里的提问条数，增加后说明已经写入。
+    sent: usize,
+}
+
+struct Queued {
+    id: u64,
+    text: String,
+}
+
+struct View {
+    life: Arc<()>,
+    source: Option<Source>,
+    snapshot: Option<Snapshot>,
+    failed: bool,
+    screen: Screen,
+    /// CLI 仍在前台。Windows 上它退出后，同一个 PTY 会回到 PowerShell。
+    alive: bool,
+    working: bool,
+    idle_since: Option<Instant>,
+    /// 本轮开始的毫秒时间，用于计时。
+    turn: Option<i64>,
+    list: ListState,
+    folds: HashMap<(Fold, u64), bool>,
+    composer: Composer,
+    pending: Option<Pending>,
+    sending: bool,
+    queue: VecDeque<Queued>,
+    paused: bool,
+    next: u64,
+    pick: Option<usize>,
+}
+
+/// 一次后台读取需要的输入。
+struct Job {
+    source: Option<Source>,
+    root: Option<u32>,
+    tool: Tool,
+}
+
+fn now() -> i64 {
+    jiff::Timestamp::now().as_millisecond()
+}
+
+impl View {
+    fn new() -> Self {
+        let list = ListState::new(0, ListAlignment::Top, px(400.));
+        list.set_follow_mode(FollowMode::Tail);
+        Self {
+            life: Arc::new(()),
+            source: None,
+            snapshot: None,
+            failed: false,
+            screen: Screen::default(),
+            alive: true,
+            working: false,
+            idle_since: None,
+            turn: None,
+            list,
+            folds: HashMap::new(),
+            composer: Composer::default(),
+            pending: None,
+            sending: false,
+            queue: VecDeque::new(),
+            paused: false,
+            next: 0,
+            pick: None,
+        }
+    }
+
+    fn folded(&self, fold: Fold, key: u64, default: bool) -> bool {
+        self.folds.get(&(fold, key)).copied().unwrap_or(default)
+    }
+
+    /// 换了会话（/clear、/resume）就从头显示，输入框与排队照旧。
+    fn retarget(&mut self, source: Option<Source>) -> bool {
+        if self.source == source {
+            return false;
+        }
+        self.source = source;
+        self.snapshot = None;
+        self.failed = false;
+        self.pending = None;
+        self.folds.clear();
+        self.list.reset(0);
+        self.list.set_follow_mode(FollowMode::Tail);
+        true
+    }
+
+    fn accept(&mut self, next: Snapshot) {
+        let old = self.snapshot.as_ref();
+        let rows = old.map_or(0, |s| s.rows.len());
+        // 只重排真正变了的行，翻看旧内容时位置不跳。末行会随进度换样子，总是重排。
+        let same = old.map_or(0, |old| {
+            old.rows
+                .iter()
+                .zip(next.rows.iter())
+                .take(rows.saturating_sub(1))
+                .take_while(|(a, b)| a == b && view::unchanged(old, &next, &a.shape))
+                .count()
+        });
+        self.list.splice(same..rows, next.rows.len() - same);
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|pending| next.sent > pending.sent)
+        {
+            self.pending = None;
+        }
+        self.failed = false;
+        self.snapshot = Some(next);
+    }
+
+    /// 记录、屏幕与 Hook 三处线索合成一个结论。
+    fn busy(&self, started: i64, hook: Option<Event>) -> bool {
+        if !self.alive || self.screen.menu.is_some() {
+            return false;
+        }
+        if self.screen.busy || self.screen.compacting {
+            return true;
+        }
+        let Some(snapshot) = &self.snapshot else {
+            return matches!(hook, Some(Event::Running));
+        };
+        // 续聊时旧记录可能停在半轮，只认本次启动之后写下的。
+        snapshot.progress != Progress::Idle
+            && snapshot.last_at().is_some_and(|at| at >= started)
+            && !matches!(
+                hook,
+                Some(Event::Finished | Event::Failure | Event::Interrupted)
+            )
+    }
+
+    fn update_turn(&mut self, busy: bool) -> bool {
+        if busy == self.working {
+            return false;
+        }
+        self.working = busy;
+        self.idle_since = (!busy).then(Instant::now);
+        self.turn = busy.then(now);
+        let rows = self.list.item_count();
+        self.list.remeasure_items(rows.saturating_sub(1)..rows);
+        true
+    }
+
+    /// 本轮从哪一刻算起：刚发出的那句，或记录里最后一句提问。
+    fn since(&self) -> Option<i64> {
+        if let Some(pending) = &self.pending {
+            let spent = i64::try_from(pending.since.elapsed().as_millis()).ok()?;
+            return Some(now() - spent);
+        }
+        self.snapshot
+            .as_ref()
+            .filter(|snapshot| snapshot.progress != Progress::Idle)
+            .and_then(|snapshot| {
+                snapshot.items.iter().rev().find_map(|item| {
+                    matches!(
+                        item.body,
+                        record::Body::Prompt {
+                            inserted: false,
+                            ..
+                        }
+                    )
+                    .then_some(item.at)
+                    .flatten()
+                })
+            })
+            .or(self.turn)
+    }
+}
+
+impl Workspace {
+    fn chat_plugin(&self) -> Option<&crate::plugins::Item> {
+        self.plugins
+            .items
+            .iter()
+            .find(|item| item.active() && item.manifest.requires.iter().any(|c| c == CONVERSATION))
+    }
+
+    fn chat_setting(&self, key: &str) -> bool {
+        self.chat_plugin().is_some_and(|item| {
+            item.values
+                .get(key)
+                .and_then(serde_json::Value::as_bool)
+                .or_else(|| {
+                    let settings = &item.manifest.contributes.settings;
+                    settings.iter().find(|s| s.key == key)?.default.as_bool()
+                })
+                == Some(true)
+        })
+    }
+
+    /// 首版只支持能可靠对应到原生记录的两种 CLI。
+    pub(crate) fn chat_available(&self, id: u64) -> bool {
+        self.chat_plugin().is_some()
+            && self.tab(id).is_some_and(|tab| {
+                matches!(tab.tool, Tool::Claude | Tool::Codex)
+                    && !tab.is_plugin()
+                    && tab.session().is_some()
+            })
+    }
+
+    pub(crate) fn chat_shown(&self, id: u64) -> bool {
+        self.chat_available(id)
+            && self
+                .tab(id)
+                .and_then(|tab| tab.chat.shown)
+                .unwrap_or_else(|| self.chat_setting("startInChat"))
+    }
+
+    fn chat(&self, id: u64) -> Option<&View> {
+        self.tab(id)?.chat.view.as_deref()
+    }
+
+    fn chat_mut(&mut self, id: u64) -> Option<&mut View> {
+        self.tabs
+            .iter_mut()
+            .find(|tab| tab.id == id)?
+            .chat
+            .view
+            .as_deref_mut()
+    }
+
+    pub(crate) fn show_chat(&mut self, id: u64, shown: bool, cx: &mut Context<Self>) {
+        if !self.chat_available(id) {
+            self.show(
+                self.t(
+                    "对话视图仅支持运行中的 Claude Code 与 Codex 终端",
+                    "Conversation view supports running Claude Code and Codex terminals only",
+                ),
+                cx,
+            );
+            return;
+        }
+        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
+            tab.chat.shown = Some(shown);
+        }
+        self.preedit.clear();
+        self.selecting = None;
+        self.find = None;
+        cx.notify();
+    }
+
+    /// 插件命令的入口：命令面板、终端右键菜单与插件菜单共用。
+    pub(crate) fn toggle_chat(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.current().and_then(|group| group.focus) else {
+            self.show(self.t("请先打开一个终端", "Open a terminal first"), cx);
+            return;
+        };
+        self.show_chat(id, !self.chat_shown(id), cx);
+    }
+
+    /// 渲染前调用：为要显示的标签建立视图，插件停用后立即收回。
+    pub(crate) fn sync_chats(&mut self, cx: &mut Context<Self>) {
+        let enabled = self.chat_plugin().is_some();
+        let mut start = Vec::new();
+        for index in 0..self.tabs.len() {
+            let id = self.tabs[index].id;
+            if !enabled {
+                self.tabs[index].chat.view = None;
+            } else if self.tabs[index].chat.view.is_none()
+                && self.visible(id)
+                && self.chat_shown(id)
+            {
+                self.tabs[index].chat.view = Some(Box::new(View::new()));
+                start.push(id);
+            }
+        }
+        for id in start {
+            self.watch_chat(id, cx);
+        }
+    }
+
+    fn watch_chat(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(view) = self.chat(id) else { return };
+        let life = Arc::downgrade(&view.life);
+        cx.spawn(async move |this, cx| {
+            let mut feed: Option<Feed> = None;
+            let mut checked: Option<Instant> = None;
+            while life.strong_count() > 0 {
+                let Ok(job) = this.update(cx, |ui, cx| ui.chat_tick(id, cx)) else {
+                    break;
+                };
+                let Some(job) = job else {
+                    cx.background_executor().timer(HIDDEN).await;
+                    continue;
+                };
+                if feed.as_ref().map(Feed::source) != job.source.as_ref() {
+                    feed = job.source.clone().map(Feed::new);
+                }
+                let root = job
+                    .root
+                    .filter(|_| checked.is_none_or(|at| at.elapsed() >= RECHECK));
+                let token = life.clone();
+                let mut work = feed.take();
+                let (back, result, alive) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let alive = root.map(|root| process::running(root, job.tool));
+                        let result = work
+                            .as_mut()
+                            .map(|feed| feed.poll(|| token.strong_count() > 0));
+                        (work, result, alive)
+                    })
+                    .await;
+                feed = back;
+                if alive.is_some() {
+                    checked = Some(Instant::now());
+                }
+                let more = matches!(&result, Some(Ok(Some(snapshot))) if snapshot.more);
+                let source = feed.as_ref().map(|feed| feed.source().clone());
+                if this
+                    .update(cx, |ui, cx| ui.chat_loaded(id, source, result, alive, cx))
+                    .is_err()
+                {
+                    break;
+                }
+                if !more {
+                    cx.background_executor().timer(POLL).await;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// 更新屏幕线索并推进排队。看不见且没有排队时不读记录。
+    fn chat_tick(&mut self, id: u64, cx: &mut Context<Self>) -> Option<Job> {
+        let shown = self.visible(id) && self.chat_shown(id);
+        if !shown && self.chat(id)?.queue.is_empty() {
+            return None;
+        }
+        let hook = self.tab_hook_event(id);
+        // CLI 退出后关联随之失效，已显示的内容留着看；换了会话（/clear 等）才清空。
+        let source = self.chat_source(id).or_else(|| {
+            let kept = self.chat(id)?.source.clone();
+            kept.filter(|_| !self.chat_linking(id))
+        });
+        let tab = self.tabs.iter_mut().find(|tab| tab.id == id)?;
+        let tool = tab.tool;
+        let crate::workspace::Process::Open(session) = &tab.process else {
+            return None;
+        };
+        let (lines, cursor) = session.screen();
+        let done = session.done();
+        let started = now() - i64::try_from(session.started.elapsed().as_millis()).unwrap_or(0);
+        // 发行版内的 CLI 退出后终端随之结束；进程也不在本机进程表里。
+        let root = session
+            .root_process()
+            .filter(|_| cfg!(windows) && session.wsl.is_none() && !done);
+        let view = tab.chat.view.as_deref_mut()?;
+        let mut screen = screen::read(tool, &lines, cursor);
+        if view.sending {
+            // 刚填进输入行的编号清单看起来也像菜单。
+            screen.menu = None;
+        }
+        let mut changed = view.retarget(source.clone());
+        if view.screen != screen {
+            if view.screen.menu != screen.menu {
+                view.pick = None;
+            }
+            view.screen = screen;
+            changed = true;
+        }
+        if done && view.alive {
+            view.alive = false;
+            changed = true;
+        }
+        let busy = view.busy(started, hook);
+        changed |= view.update_turn(busy);
+        if view
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.since.elapsed() > UNCONFIRMED && !busy)
+        {
+            view.pending = None;
+            changed = true;
+        }
+        let next = (view.alive
+            && !busy
+            && !view.paused
+            && !view.sending
+            && view.pending.is_none()
+            && view.screen.menu.is_none()
+            && view.idle_since.is_none_or(|at| at.elapsed() >= SETTLED))
+        .then(|| view.queue.pop_front())
+        .flatten();
+        if let Some(next) = next {
+            self.chat_send(id, next.text, cx);
+            changed = true;
+        }
+        if changed && shown {
+            cx.notify();
+        }
+        Some(Job { source, root, tool })
+    }
+
+    fn chat_loaded(
+        &mut self,
+        id: u64,
+        source: Option<Source>,
+        result: Option<std::io::Result<Option<Snapshot>>>,
+        alive: Option<bool>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(view) = self.chat_mut(id) else {
+            return;
+        };
+        let mut changed = false;
+        if let Some(alive) = alive
+            && view.alive != alive
+        {
+            view.alive = alive;
+            changed = true;
+        }
+        // 读取期间可能已切到别的会话，旧结果作废。
+        if view.source == source {
+            match result {
+                Some(Ok(Some(snapshot))) => {
+                    view.accept(snapshot);
+                    changed = true;
+                }
+                Some(Err(error)) if error.kind() != std::io::ErrorKind::Interrupted => {
+                    // 新会话的记录要等首次提问才写下，不算出错。
+                    let missing = error.kind() == std::io::ErrorKind::NotFound;
+                    changed |= view.failed == missing;
+                    view.failed = !missing;
+                }
+                _ => {}
+            }
+        }
+        if changed && self.visible(id) {
+            cx.notify();
+        }
+    }
+
+    fn chat_source(&self, id: u64) -> Option<Source> {
+        let source = self.agents.linked_source(id)?;
+        self.agent_can_link(id, source).then(|| source.clone())
+    }
+
+    /// 会话已由 Hook 报上来，但记录还没落盘。
+    fn chat_linking(&self, id: u64) -> bool {
+        self.agents.pending_live_source(id).is_some()
+    }
+
+    /// 输入写进 PTY。先确认 CLI 还在前台：退回 Shell 后再写，文字会被当成命令执行。
+    fn chat_send(&mut self, id: u64, text: String, cx: &mut Context<Self>) {
+        let Some(tab) = self.tab(id) else { return };
+        let tool = tab.tool;
+        let Some(session) = tab.session() else { return };
+        let owner = session.id;
+        let root = session
+            .root_process()
+            .filter(|_| cfg!(windows) && session.wsl.is_none());
+        let Some(view) = self.chat_mut(id) else {
+            return;
+        };
+        let sent = view.snapshot.as_ref().map_or(0, |s| s.sent);
+        view.sending = true;
+        view.paused = false;
+        view.pending = Some(Pending {
+            text: view.composer.compact(&text),
+            since: Instant::now(),
+            sent,
+        });
+        view.list.set_follow_mode(FollowMode::Tail);
+        cx.notify();
+        let check = cx
+            .background_spawn(async move { root.is_none_or(|root| process::running(root, tool)) });
+        cx.spawn(async move |this, cx| {
+            let alive = check.await;
+            let written = this.update(cx, |ui, _| {
+                alive
+                    && ui.chat_session(id, owner, None).is_some_and(|session| {
+                        session.input(encode(&text, session.mode()))
+                    })
+            });
+            if !matches!(written, Ok(true)) {
+                let _ = this.update(cx, |ui, cx| ui.chat_refused(id, alive, text, cx));
+                return;
+            }
+            cx.background_executor().timer(SUBMIT).await;
+            let _ = this.update(cx, |ui, cx| {
+                // 停顿期间弹出了确认，回车会直接选中当前项。
+                let submitted = ui.chat_session(id, owner, Some(&text)).is_some_and(|session| {
+                    session.input(enter(session.mode()))
+                });
+                if let Some(view) = ui.chat_mut(id) {
+                    view.sending = false;
+                    if !submitted {
+                        view.pending = None;
+                    }
+                }
+                if !submitted {
+                    ui.show(
+                        ui.t(
+                            "消息已填入终端但未提交，请到终端查看",
+                            "The message is in the terminal but was not submitted. Check the terminal.",
+                        ),
+                        cx,
+                    );
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 仍是同一个终端，且没有选择菜单挡着输入。
+    fn chat_session(
+        &self,
+        id: u64,
+        owner: uuid::Uuid,
+        typed: Option<&str>,
+    ) -> Option<&crate::terminal::Session> {
+        let tab = self.tab(id)?;
+        let session = tab.session().filter(|s| s.id == owner && s.writable())?;
+        let (lines, cursor) = session.screen();
+        let menu = screen::read(tab.tool, &lines, cursor).menu;
+        // 输入行里正是刚填入的文字时，不算菜单。
+        menu.is_none_or(|menu| {
+            typed.is_some_and(|text| menu.choices.iter().all(|c| text.contains(&c.label)))
+        })
+        .then_some(session)
+    }
+
+    fn chat_refused(&mut self, id: u64, alive: bool, text: String, cx: &mut Context<Self>) {
+        if let Some(view) = self.chat_mut(id) {
+            view.sending = false;
+            view.pending = None;
+            view.alive &= alive;
+            view.paused = true;
+            view.composer.restore(text);
+        }
+        self.show(
+            if alive {
+                self.t(
+                    "未发送：终端正在等待选择或已断开",
+                    "Not sent: the terminal is waiting for a choice or closed",
+                )
+            } else {
+                self.t(
+                    "未发送：CLI 已退出，终端已回到 Shell",
+                    "Not sent: the CLI exited and the terminal is back at the shell",
+                )
+            },
+            cx,
+        );
+    }
+
+    fn chat_submit(&mut self, id: u64, cx: &mut Context<Self>) {
+        let queueing = self.chat_setting("queueWhileBusy");
+        let Some(view) = self.chat_mut(id) else {
+            return;
+        };
+        if view.composer.blank() {
+            return;
+        }
+        if view.screen.menu.is_some() || !view.alive {
+            let message = if view.alive {
+                self.t("请先回答上面的问题", "Answer the question above first")
+            } else {
+                self.t("CLI 已退出，无法发送", "The CLI has exited")
+            };
+            self.show(message, cx);
+            return;
+        }
+        let text = view.composer.take();
+        // 停下的排队不挡新消息：先发这一条，之后的照常接着发。
+        let waiting = !view.paused && !view.queue.is_empty();
+        if view.sending || waiting || (view.working && queueing) {
+            view.next += 1;
+            let id = view.next;
+            view.queue.push_back(Queued { id, text });
+            cx.notify();
+        } else {
+            self.chat_send(id, text, cx);
+        }
+    }
+
+    /// 排队中的一条：立即发出、移回输入框或取消。
+    fn chat_queued(&mut self, id: u64, item: u64, act: QueueAction, cx: &mut Context<Self>) {
+        let Some(view) = self.chat_mut(id) else {
+            return;
+        };
+        if act == QueueAction::Send && (view.sending || view.screen.menu.is_some()) {
+            return;
+        }
+        let Some(index) = view.queue.iter().position(|q| q.id == item) else {
+            return;
+        };
+        let Some(queued) = view.queue.remove(index) else {
+            return;
+        };
+        match act {
+            QueueAction::Send => self.chat_send(id, queued.text, cx),
+            QueueAction::Edit => view.composer.restore(queued.text),
+            QueueAction::Cancel => {}
+        }
+        cx.notify();
+    }
+
+    /// 中断本轮。之后排队的先停下，由用户决定要不要继续。
+    fn chat_interrupt(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(view) = self.chat_mut(id) else {
+            return;
+        };
+        view.paused = !view.queue.is_empty();
+        self.chat_press(id, "escape", cx);
+    }
+
+    /// 把一个控制键原样交给 CLI。
+    fn chat_press(&mut self, id: u64, key: &'static str, cx: &mut Context<Self>) {
+        if let Some(session) = self.session(id)
+            && self.chat(id).is_some_and(|view| view.alive)
+            && let Ok(key) = gpui::Keystroke::parse(key)
+            && let Some(bytes) = keys::encode(&key, session.mode())
+        {
+            session.input(bytes);
+            cx.notify();
+        }
+    }
+
+    /// 用方向键移到目标项再回车，不依赖各 CLI 是否支持数字直选。
+    fn chat_choose(&mut self, id: u64, target: usize, cx: &mut Context<Self>) {
+        let Some(view) = self.chat(id) else { return };
+        let Some(shown) = view.screen.menu.clone().filter(|_| view.alive) else {
+            return;
+        };
+        let Some(tab) = self.tab(id) else { return };
+        let Some(session) = tab.session() else { return };
+        // 点击前屏幕可能已换成另一个菜单，按当前屏幕重新核对。
+        let (lines, cursor) = session.screen();
+        let Some(menu) = screen::read(tab.tool, &lines, cursor)
+            .menu
+            .filter(|menu| menu.title == shown.title && menu.choices == shown.choices)
+            .filter(|menu| target < menu.choices.len())
+        else {
+            self.show(
+                self.t(
+                    "终端内容已变化，请重新选择",
+                    "The terminal changed. Choose again.",
+                ),
+                cx,
+            );
+            return;
+        };
+        session.input(answer(menu.selected, target, session.mode()));
+        if let Some(view) = self.chat_mut(id) {
+            view.pick = None;
+        }
+        cx.notify();
+    }
+
+    fn chat_fold(&mut self, id: u64, row: usize, fold: Fold, key: u64, open: bool) {
+        if let Some(view) = self.chat_mut(id) {
+            view.folds.insert((fold, key), open);
+            view.list.pause_following_tail();
+            view.list.remeasure_items(row..row + 1);
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum QueueAction {
+    Send,
+    Edit,
+    Cancel,
+}
+
+/// 正文按粘贴写入，不带提交键。没有协商括号粘贴时，换行用 Ctrl+J，免得逐行提交。
+fn encode(text: &str, mode: TermMode) -> Vec<u8> {
+    let mut bytes = keys::paste(text, mode);
+    if !mode.contains(TermMode::BRACKETED_PASTE) {
+        for byte in &mut bytes {
+            if *byte == b'\r' {
+                *byte = b'\n';
+            }
+        }
+    }
+    bytes
+}
+
+fn answer(from: usize, to: usize, mode: TermMode) -> Vec<u8> {
+    let key = gpui::Keystroke {
+        key: if to > from { "down" } else { "up" }.into(),
+        ..Default::default()
+    };
+    let mut bytes = keys::encode(&key, mode)
+        .unwrap_or_default()
+        .repeat(from.abs_diff(to));
+    bytes.extend(enter(mode));
+    bytes
+}
+
+/// CLI 要求全部按键转义时，回车也要跟着变。
+fn enter(mode: TermMode) -> Vec<u8> {
+    let key = gpui::Keystroke {
+        key: "enter".into(),
+        ..Default::default()
+    };
+    keys::encode(&key, mode).unwrap_or_else(|| b"\r".to_vec())
+}
+
+#[cfg(test)]
+mod tests;

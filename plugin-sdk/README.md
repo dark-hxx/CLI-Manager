@@ -118,6 +118,17 @@ python -B plugin-sdk/plugin.py pack demo-panel --output local-test
 
 仍通过 executeCommand 按命令 ID 分派，返回 Reply::Panel 或符合能力声明的 LivePanel。宿主校验面板、操作与权限；smoke 只检查基本响应。完整位置、兼容和启动规则见[声明式命令入口](../docs/本地插件.md#声明式命令入口)。
 
+## 对话视图
+
+声明式包即可开启宿主的对话视图，无须原生代码。在 `requires` 中加入 `terminal.conversation.v1`，命令动作写 `{"view":"conversation"}`。显示、解析与输入都由宿主完成，插件只提供入口、翻译和三个布尔设置，收不到会话内容。
+
+```powershell
+python -B plugin-sdk/plugin.py check plugin-store/plugins/cli-manager.conversation
+python -B plugin-sdk/plugin.py pack plugin-store/plugins/cli-manager.conversation --output local-test
+```
+
+设置键、数据边界与限制见[对话视图](../docs/本地插件.md#对话视图)。
+
 ## 交互面板与项目绑定
 
 原生清单声明 `host.services.v1` 和 `ui.panel.v1` 后，使用 `Reply::Panel(Panel { title, body, qr, actions })`。按钮为 `PanelAction { id, label, confirm, paste }`，后两个布尔值在 JSON 中默认 false。宿主独立绘制，二维码只编码字符串，不执行或打开它。

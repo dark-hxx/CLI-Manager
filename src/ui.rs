@@ -718,6 +718,7 @@ impl Render for Workspace {
             self.drop_hint = None;
         }
         self.sync_tab_strips();
+        self.sync_chats(cx);
         let p = self.prefs.appearance.theme(self.prefs.light);
         let root = self
             .root(p, window)

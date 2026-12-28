@@ -1,0 +1,36 @@
+{
+  "id": "cli-manager.conversation",
+  "name": "对话模式 · Conversation",
+  "version": "1.0.0",
+  "type": "declarative",
+  "apiVersion": 1,
+  "entry": "conversation.json",
+  "description": "Read and drive running Claude Code and Codex terminals as a conversation. Content stays in the host and is never passed to the plugin.",
+  "permissions": [],
+  "requires": ["terminal.conversation.v1", "commands.v2"],
+  "meta": {
+    "icon": "bot",
+    "category": "ai",
+    "author": "rikkely",
+    "keywords": ["对话", "聊天", "chat", "conversation", "claude", "codex"],
+    "repository": "https://github.com/dark-hxx/CLI-Manager",
+    "issues": "https://github.com/dark-hxx/CLI-Manager/issues",
+    "changelog": "首版：在终端标签内切换对话与终端，支持 Claude Code 与 Codex。"
+  },
+  "contributes": {
+    "settings": [
+      {"key": "startInChat", "title": "Start Claude Code and Codex terminals in the conversation view", "default": true, "group": "Display",
+       "description": "Applies to terminals you have not switched yourself. You can switch at any time in the top right corner."},
+      {"key": "showThinking", "title": "Show thinking", "default": true, "group": "Display"},
+      {"key": "queueWhileBusy", "title": "Queue messages sent during a turn", "default": true, "group": "Input",
+       "description": "Sends them in order after the turn ends. When off, they go to the CLI right away."}
+    ],
+    "commands": [
+      {"id": "toggle", "title": "Switch conversation / terminal", "icon": "bot", "action": {"view": "conversation"}}
+    ],
+    "menus": [
+      {"location": "terminal.context", "command": "toggle"},
+      {"location": "palette", "command": "toggle"}
+    ]
+  }
+}

@@ -10,6 +10,8 @@ pub(super) const PRESENTATION: &str = "ui.presentation.v1";
 const SHARE: &str = "agent.activity";
 pub(super) const COMMANDS: &str = "commands.v2";
 pub(super) const TERMINAL: &str = "terminal.provider.v1";
+/// 用对话方式显示和操作已有的 Claude Code / Codex 终端。会话内容只由宿主读取，不交给插件。
+pub(crate) const CONVERSATION: &str = "terminal.conversation.v1";
 pub(super) const LIVE: &str = "ui.panel.live.v1";
 pub(super) const PATH_PICKER: &str = "ui.panel.path.v1";
 pub(super) const PANEL: &str = "ui.panel.v1";
@@ -28,6 +30,7 @@ pub(crate) fn supports(name: &str) -> bool {
         name,
         ACTIVITY
             | TERMINAL
+            | CONVERSATION
             | LIVE
             | PATH_PICKER
             | PANEL
@@ -192,6 +195,18 @@ impl Manifest {
                 || (native
                     && (self.requires.iter().any(|k| k == TERMINAL) || self.requests(PANEL))),
             "项目绑定需要原生面板或终端 / Binding requires a native panel or terminal"
+        );
+        // 只写进可选能力时，缺少它的宿主会留下一个没有作用的命令。
+        ensure!(
+            !self.optional.iter().any(|k| k == CONVERSATION)
+                && (self.kind != Kind::Resource || !self.requests(CONVERSATION))
+                && (required(CONVERSATION)
+                    || !self
+                        .contributes
+                        .commands
+                        .iter()
+                        .any(|c| matches!(c.action, super::contributions::Operation::View(_)))),
+            "对话视图需声明必需能力 terminal.conversation.v1 / Missing terminal.conversation.v1"
         );
         let terminal = self
             .contributes

@@ -163,6 +163,7 @@ pub struct Session {
     pub(crate) wsl: Option<crate::wsl::Place>,
     pub(crate) id: uuid::Uuid,
     pub(crate) started: std::time::Instant,
+    root: Option<u32>,
     pub(crate) cwd: std::path::PathBuf,
     pub term: Arc<FairMutex<Term<Bridge>>>,
     signals: Arc<Signals>,
@@ -464,8 +465,13 @@ impl Session {
         }
         let pty = result?;
         #[cfg(windows)]
+        let root = pty.child_watcher().pid().map(std::num::NonZeroU32::get);
+        #[cfg(not(windows))]
+        let root = Some(pty.child().id());
+        #[cfg(windows)]
         let pty = windows_pty::WindowsPty::new(pty);
-        let (session, notices) = Self::grid(path, history);
+        let (mut session, notices) = Self::grid(path, history);
+        session.root = root;
         let listener = Bridge(session.signals.clone());
         let event_loop = EventLoop::new(
             session.term.clone(),
@@ -520,6 +526,7 @@ impl Session {
                 codex_profile: None,
                 wsl: None,
                 started: std::time::Instant::now(),
+                root: None,
                 cwd: path.to_owned(),
                 term,
                 signals,
@@ -609,6 +616,17 @@ impl Session {
         }
     }
 
+    /// 当前屏幕的文字与光标所在行，不受用户翻看回滚影响。
+    pub(crate) fn screen(&self) -> (Vec<String>, usize) {
+        let term = self.term.lock();
+        screen_text(&term)
+    }
+
+    /// 本机 PTY 里最先启动的进程。CLI 退出后它可能仍是可输入的 Shell。
+    pub(crate) fn root_process(&self) -> Option<u32> {
+        self.root
+    }
+
     pub(crate) fn text(&self) -> String {
         let term = self.term.lock();
         term.bounds_to_string(
@@ -616,6 +634,31 @@ impl Session {
             Point::new(term.bottommost_line(), term.last_column()),
         )
     }
+}
+
+fn screen_text<T: EventListener>(term: &Term<T>) -> (Vec<String>, usize) {
+    use alacritty_terminal::term::cell::Flags;
+    let grid = term.grid();
+    let rows = (0..term.screen_lines())
+        .map(|row| {
+            let mut line = String::new();
+            for col in 0..term.columns() {
+                let cell = &grid[Line(row as i32)][Column(col)];
+                if cell
+                    .flags
+                    .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+                {
+                    continue;
+                }
+                line.push(if cell.c.is_control() { ' ' } else { cell.c });
+                line.extend(cell.zerowidth().into_iter().flatten());
+            }
+            line.truncate(line.trim_end().len());
+            line
+        })
+        .collect();
+    let cursor = usize::try_from(grid.cursor.point.line.0).unwrap_or_default();
+    (rows, cursor)
 }
 
 // 用网格原生搜索保留软换行和宽字符的坐标。只在用户提交时查找，不在每帧扫描历史。
@@ -849,6 +892,21 @@ mod tests {
         assert_eq!(term.grid().display_offset(), 2);
         assert!(!find_in_grid(&mut term, ".*", false, false));
         assert!(term.selection.is_none());
+    }
+
+    #[test]
+    fn screen_text_ignores_scrollback_and_wide_cell_tails() {
+        let size = Size {
+            rows: 3,
+            ..Size::INITIAL
+        };
+        let mut term = Term::new(Config::default(), &size, VoidListener);
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut term, "1\r\n2\r\n中a  \r\n❯ 好".as_bytes());
+        let expected = (vec!["2".to_owned(), "中a".into(), "❯ 好".into()], 2);
+        assert_eq!(screen_text(&term), expected);
+        term.scroll_display(Scroll::Top);
+        assert_eq!(screen_text(&term), expected);
     }
 
     #[test]

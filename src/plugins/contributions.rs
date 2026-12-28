@@ -37,6 +37,8 @@ pub(crate) enum Operation {
     Toggle(String),
     Native,
     Terminal,
+    /// 切换当前终端的显示方式，目前只有 `conversation`。
+    View(String),
     #[serde(untagged)]
     OpenPanel(PanelAction),
 }
@@ -148,6 +150,10 @@ impl Command {
     pub(crate) fn terminal(&self) -> bool {
         self.action == Operation::Terminal
     }
+    /// 由宿主直接完成，不需要插件进程，也不占用插件任务。
+    pub(super) fn conversation(&self) -> bool {
+        matches!(self.action, Operation::View(_))
+    }
 }
 
 impl Contributions {
@@ -195,6 +201,7 @@ impl Contributions {
                         && matches!(action.activation.as_str(), "onDemand" | "manual")
                 }
                 Operation::Terminal => kind == Kind::Native && c.confirm,
+                Operation::View(name) => name == "conversation" && !c.confirm,
             };
             ensure!(valid, "无效的命令动作 / Invalid command action");
         }

@@ -77,6 +77,19 @@ class PluginTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate_manifest({**m, **patch})
 
+    def test_conversation_view_needs_its_capability(self):
+        src = SDK.parent / "plugin-store/plugins/cli-manager.conversation"
+        m, _ = prepare(src, "universal")
+        validate_manifest(m)
+        c = m["contributes"]
+        command = c["commands"][0]
+        for patch in ({"requires": ["commands.v2"]},
+                      {"requires": ["commands.v2"], "optional": ["terminal.conversation.v1"]},
+                      {"contributes": {**c, "commands": [{**command, "confirm": True}]}},
+                      {"contributes": {**c, "commands": [{**command, "action": {"view": "other"}}]}}):
+            with self.assertRaises(ValueError):
+                validate_manifest({**m, **patch})
+
     def test_package_transfer_must_be_required_with_panel(self):
         src = self.root / "component"
         init(src, "sample.packages", "native", True)

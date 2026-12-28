@@ -46,6 +46,11 @@ impl Workspace {
         let Some(tab) = self.tab(id) else {
             return div();
         };
+        if self.chat_shown(id) {
+            return div()
+                .size_full()
+                .child(self.chat_view(id, self.terminal_theme(), cx));
+        }
         let source = self.preview_source(id);
         let panel = tab
             .preview
@@ -105,6 +110,18 @@ impl Workspace {
                         cx.stop_propagation();
                         ui.drop_terminal_paths(id, paths.paths(), window, cx);
                     }))
+                    .when(self.chat_available(id), |el| {
+                        // 让出右侧滚动条与预览按钮。
+                        el.child(
+                            self.chat_switch(id, p, cx)
+                                .absolute()
+                                .top(px(5.))
+                                .right(px(crate::surface::scrollbar::WIDTH + 39.))
+                                .shadow_sm()
+                                .bg(rgb(p.raised))
+                                .occlude(),
+                        )
+                    })
                     .when(Tool::CLIS.contains(&tab.tool) || source.is_some(), |el| {
                         el.child(
                             p.icon_button(
