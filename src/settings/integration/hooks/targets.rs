@@ -136,6 +136,7 @@ struct Job {
     target: Target,
     source: &'static str,
     event: usize,
+    project: String,
     generation: u64,
 }
 impl Job {
@@ -216,7 +217,7 @@ impl Targets {
             })
     }
 
-    fn jobs(&self, event: &str, cli: &str) -> Vec<Job> {
+    fn jobs(&self, event: &str, cli: &str, project: &str) -> Vec<Job> {
         if !self.enabled || self.items.is_empty() {
             return vec![];
         }
@@ -238,14 +239,15 @@ impl Targets {
                 target: t.clone(),
                 source,
                 event,
+                project: project.to_owned(),
                 generation: GENERATION.load(Ordering::Relaxed),
             })
             .collect()
     }
 
-    pub(crate) fn dispatch(&self, event: &str, cli: &str) {
+    pub(crate) fn dispatch(&self, event: &str, cli: &str, project: &str) {
         static SENDER: OnceLock<SyncSender<Job>> = OnceLock::new();
-        for job in self.jobs(event, cli) {
+        for job in self.jobs(event, cli, project) {
             let queue = SENDER.get_or_init(|| {
                 let (tx, rx) = sync_channel::<Job>(80);
                 let rx = std::sync::Arc::new(std::sync::Mutex::new(rx));
@@ -261,10 +263,13 @@ impl Targets {
                                     break;
                                 };
                                 if job.current() {
-                                    let _ =
-                                        delivery::send(&job.target, job.source, job.event, &|| {
-                                            job.current()
-                                        });
+                                    let _ = delivery::send(
+                                        &job.target,
+                                        job.source,
+                                        job.event,
+                                        &job.project,
+                                        &|| job.current(),
+                                    );
                                 }
                             }
                         });
@@ -298,10 +303,10 @@ mod tests {
     fn delivery_scope_is_distinct_from_local_alerts() {
         let mut targets = fixture();
         assert!(targets.valid());
-        assert_eq!(targets.jobs("waiting", "Codex")[0].event, 5);
-        assert_eq!(targets.jobs("Stop", "Pi").len(), 1);
+        assert_eq!(targets.jobs("waiting", "Codex", "demo")[0].event, 5);
+        assert_eq!(targets.jobs("Stop", "Pi", "demo").len(), 1);
         for tool in [Tool::Pi, Tool::Grok, Tool::Claude, Tool::Kimi, Tool::Codex] {
-            assert_eq!(targets.jobs("Stop", tool.label()).len(), 1);
+            assert_eq!(targets.jobs("Stop", tool.label(), "demo").len(), 1);
         }
         for (e, s) in [
             ("Stop", "Antigravity"),
@@ -310,10 +315,10 @@ mod tests {
             ("subagent", "Claude"),
             ("Stop", "C:/user"),
         ] {
-            assert!(targets.jobs(e, s).is_empty());
+            assert!(targets.jobs(e, s, "demo").is_empty());
         }
         targets.enabled = false;
-        assert!(targets.jobs("Stop", "Codex").is_empty());
+        assert!(targets.jobs("Stop", "Codex", "demo").is_empty());
         targets.items.push(targets.items[0].clone());
         assert!(!targets.valid());
     }

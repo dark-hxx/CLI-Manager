@@ -453,7 +453,9 @@ impl Workspace {
             let start = Instant::now();
             let ok = cx
                 .background_executor()
-                .spawn(async move { delivery::send(&t, "CLI-Manager Test", 3, &|| true) })
+                .spawn(async move {
+                    delivery::send(&t, "CLI-Manager Test", 3, "demo-project", &|| true)
+                })
                 .await;
             let _ = this.update(cx, |ui, cx| {
                 if ui.hook_editor.testing.as_ref() != Some(&id) {
