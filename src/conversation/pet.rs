@@ -1,6 +1,7 @@
 //! 站在输入卡上缘的像素小宠物：空闲时散步、哼歌、睡觉，工作时推着状态胶囊走，等你回答时招手。
 //! 动作由 `motion` 决定，绘制在 `paint`。需要动时跟着屏幕刷新逐帧重绘，静止时不重绘；
 //! 窗口不在前台、低内存模式或系统要求减少动态效果时停住。
+mod bee;
 mod motion;
 mod paint;
 
@@ -51,6 +52,9 @@ pub(super) struct Pet {
     /// 上一帧的状态与草稿长度。
     seen: Cell<(Mood, usize)>,
     shift: Cell<f32>,
+    /// 上次画在哪里，用来判断朝哪边移动。
+    place: Cell<f32>,
+    rightward: Cell<bool>,
     cheer: Cell<bool>,
     smash: Option<Smash>,
     /// 等下一个动作的定时器，每次绘制换新的。
@@ -69,6 +73,8 @@ impl Default for Pet {
             pill: Rc::default(),
             seen: Cell::default(),
             shift: Cell::default(),
+            place: Cell::default(),
+            rightward: Cell::default(),
             cheer: Cell::default(),
             smash: None,
             wake: Rc::default(),
@@ -90,6 +96,15 @@ impl Pet {
     /// 新的一轮：胶囊重新完整出现。
     pub(super) fn renew(&mut self) {
         self.smash = None;
+    }
+
+    /// 正在往右走。
+    fn rightward(&self, at: f32, walking: bool) -> bool {
+        let step = at - self.place.replace(at);
+        if step.abs() > 0.01 {
+            self.rightward.set(step > 0.);
+        }
+        walking && self.rightward.get()
     }
 
     fn track(&self) -> Track {
@@ -205,7 +220,12 @@ impl Workspace {
 
     /// 上方的卡片要让出多高，才不会被宠物挡住。
     pub(super) fn pet_room(&self, id: u64) -> f32 {
-        if self.pet_on(id) { 28. } else { 10. }
+        match self.tab(id).map(|tab| tab.tool) {
+            _ if !self.pet_on(id) => 10.,
+            // 扬起的翅膀更高。
+            Some(Tool::Agy) => 38.,
+            _ => 28.,
+        }
     }
 
     /// 空白页上的图标：开着小宠物时由它打招呼。
@@ -251,7 +271,8 @@ impl Workspace {
         };
         let pet = &view.pet;
         let still = self.still(cx);
-        let mood = match (view.screen.menu.is_some(), view.working) {
+        let asking = view.screen.menu.is_some() || view.screen.asking;
+        let mood = match (asking, view.working) {
             (true, _) => Mood::Asking,
             (_, true) => Mood::Working,
             _ => Mood::Idle,
@@ -376,6 +397,12 @@ impl Workspace {
             scale: frame.scale,
             lean: frame.lean_deg,
             left: None,
+            // 只有蜂后分左右，图案默认朝左。
+            flip: tool == Tool::Agy
+                && pet.rightward(
+                    center.unwrap_or(width * frame.pos_pct / 100.),
+                    frame.walking,
+                ),
         };
         let place = {
             let rail = pet.rail.clone();
@@ -429,7 +456,8 @@ impl Workspace {
                 }
             }))
             .child(moving(tool, frame.pose, CELL, place))
-            .when_some(frame.zzz, |el, (a, b)| {
+            // 蜂后睡着的图案自带一个 Z。
+            .when_some(frame.zzz.filter(|_| tool != Tool::Agy), |el, (a, b)| {
                 el.child(
                     head(row().items_end().gap(px(2.)))
                         .child(float(Glyph::Snore, a.max(0.), 1.5))
@@ -442,7 +470,9 @@ impl Workspace {
             .when_some(frame.ask, |el, t| {
                 let bob = 1. - (t * std::f32::consts::TAU).cos();
                 let query = glyph(Glyph::Query, ink, CELL, (0., bob));
-                el.child(div().absolute().left(px(WIDTH + 2.)).top_0().child(query))
+                // 蜂后的尾刺伸出一点。
+                let gap = if tool == Tool::Agy { 7. } else { 2. };
+                el.child(div().absolute().left(px(WIDTH + gap)).top_0().child(query))
             })
             .when_some(frame.spark, |el, t| {
                 let spark = glyph(Glyph::Spark, ink, CELL, (0., 9. * t));

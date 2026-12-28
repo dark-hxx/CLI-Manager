@@ -20,9 +20,11 @@ https://github.com/mundizzle/claude-theme, adapted by Tap-Code, Copyright (c) 20
 Conversation view companion (pixel frames): Tap-Code,
 Copyright 2026 The Tap-Code Authors, https://github.com/tapaixx/tapcode
 (Apache License 2.0 reproduced below). Converted from SVG to bitmaps.
-The Claude Code and Codex names, logos and mascots are the property of Anthropic and
-OpenAI. They only identify the corresponding CLI and are not licensed under the
-Apache License 2.0. No affiliation or endorsement is implied.
+The Antigravity frames reproduce the Swarm queen drawn by Antigravity CLI 1.5.17
+itself, as collected by Tap-Code. They are Google's artwork, not Tap-Code's.
+The Claude Code, Codex and Antigravity names, logos and mascots are the property of
+Anthropic, OpenAI and Google. They only identify the corresponding CLI and are not
+licensed under the Apache License 2.0. No affiliation or endorsement is implied.
 Git for Windows: Simple Icons (CC0-1.0).
 History avatars: Avataaars and Bottts by Pablo Stanley, free for personal
 and commercial use. https://avataaars.com/ and https://bottts.com/

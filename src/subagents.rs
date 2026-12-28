@@ -755,7 +755,7 @@ impl Workspace {
     }
 }
 
-pub(crate) use discovery::{locate_named, written_since};
+pub(crate) use discovery::{antigravity_prompts, locate_named, written_since};
 
 pub(crate) fn locate_live(source: &Source) -> Option<Source> {
     discovery::locate(

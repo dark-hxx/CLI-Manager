@@ -7,6 +7,8 @@ use std::sync::LazyLock;
 pub(super) struct Choice {
     pub(super) label: String,
     pub(super) note: String,
+    /// 多选题里是否已勾选；单选没有。
+    pub(super) checked: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -16,6 +18,15 @@ pub(super) struct Menu {
     pub(super) title: String,
     pub(super) choices: Vec<Choice>,
     pub(super) selected: usize,
+    /// 模型面板里当前这一项可选的思考强度，左右键切换。
+    pub(super) levels: Vec<String>,
+    pub(super) level: usize,
+}
+
+impl Menu {
+    pub(super) fn multiple(&self) -> bool {
+        self.choices.iter().any(|c| c.checked.is_some())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,7 +42,11 @@ pub(super) struct Screen {
     pub(super) compacting: bool,
     /// 空的输入行，下方是该 CLI 自己的提示。
     pub(super) ready: bool,
-    /// Claude Code 底部显示的审批模式。
+    /// 画面明确写着空闲。Antigravity 中断后不写记录，只有画面知道。
+    pub(super) idle: bool,
+    /// 正等着填写一段回答。
+    pub(super) asking: bool,
+    /// 底部显示的审批模式。
     pub(super) mode: Option<String>,
     /// 当前模型与思考强度，按 CLI 自己显示的写法。
     pub(super) engine: Option<Engine>,
@@ -39,7 +54,7 @@ pub(super) struct Screen {
     pub(super) context: Option<u8>,
 }
 
-fn re(pattern: &str) -> Regex {
+pub(super) fn re(pattern: &str) -> Regex {
     Regex::new(pattern).expect("screen pattern")
 }
 
@@ -148,6 +163,7 @@ fn menu(lines: &[String]) -> Option<Menu> {
                 choice: Choice {
                     label: c[3].trim().to_owned(),
                     note: std::mem::take(&mut notes).join(" "),
+                    checked: None,
                 },
             });
             if &c[2] == "1" {
@@ -190,6 +206,8 @@ fn menu(lines: &[String]) -> Option<Menu> {
         title,
         choices,
         selected,
+        levels: Vec::new(),
+        level: 0,
     })
 }
 
@@ -234,9 +252,12 @@ fn plain_menu(rows: &[(usize, &str)], end: usize) -> Option<Menu> {
                     .map_or(*s, |c| c.get(1).map_or(*s, |m| m.as_str()))
                     .to_owned(),
                 note: String::new(),
+                checked: None,
             })
             .collect(),
         selected,
+        levels: Vec::new(),
+        level: 0,
     })
 }
 
@@ -269,7 +290,181 @@ fn context(footer: &[String]) -> Option<u8> {
     })
 }
 
+/// 审批与提问面板占用输入行，下方写着怎么选。选项的写法与其他 CLI 相同。
+fn antigravity_menu(lines: &[String]) -> Option<Menu> {
+    if let Some(menu) = model_menu(lines) {
+        return Some(menu);
+    }
+    // 思考时最底下一行也写着 `esc to cancel`，只有带方向键说明的才是选项。
+    lines
+        .iter()
+        .rev()
+        .filter(|line| !line.trim().is_empty())
+        .take(2)
+        .find(|line| line.contains("↑/↓ Navigate"))?;
+    // 提示可以改用快捷键，不是问题的一部分。
+    let lines: Vec<_> = lines
+        .iter()
+        .filter(|line| !line.trim().starts_with("shift+tab to auto-approve"))
+        .cloned()
+        .collect();
+    let mut menu = menu(&lines)?;
+    // 斜杠命令的补全列表看起来也像菜单。
+    if menu.choices.iter().any(|c| c.label.starts_with('/')) {
+        return None;
+    }
+    for choice in &mut menu.choices {
+        for (mark, on) in [("[ ] ", false), ("[x] ", true), ("[X] ", true)] {
+            if let Some(label) = choice.label.strip_prefix(mark) {
+                choice.checked = Some(on);
+                choice.label = label.to_owned();
+                break;
+            }
+        }
+    }
+    Some(menu)
+}
+
+/// `/model` 打开的面板：一列模型，下面一条强度滑杆。
+fn model_menu(lines: &[String]) -> Option<Menu> {
+    let start = lines.iter().rposition(|s| s.trim() == "Switch Model")?;
+    let rows = &lines[start + 1..];
+    let end = rows
+        .iter()
+        .position(|s| s.contains("Navigate") && s.contains("Select"))?;
+    let rows = &rows[..end];
+    let search = rows
+        .iter()
+        .position(|s| s.trim_start().starts_with("Search:"))?;
+    let effort = rows
+        .iter()
+        .position(|s| s.trim_start().starts_with("Effort"));
+    let list = rows.get(search + 1..effort.unwrap_or(rows.len()))?;
+    let mut selected = None;
+    let mut choices = Vec::new();
+    for line in list {
+        let text = line.trim();
+        if text.is_empty() || RULE.is_match(text) {
+            continue;
+        }
+        let label = MARKED
+            .captures(text)
+            .and_then(|c| c.get(1))
+            .map_or(text, |m| {
+                selected = Some(choices.len());
+                m.as_str()
+            });
+        let (label, note) = match label.split_once("(current") {
+            Some((label, rest)) => (label, format!("current{}", rest.trim_end_matches(')'))),
+            None => (label, String::new()),
+        };
+        choices.push(Choice {
+            label: label.trim().to_owned(),
+            note,
+            checked: None,
+        });
+    }
+    let (levels, level) = effort
+        .and_then(|row| {
+            let knobs: Vec<_> = rows[row]
+                .chars()
+                .filter(|c| matches!(c, '●' | '◉' | '○'))
+                .collect();
+            let names: Vec<_> = rows
+                .get(row + 1)?
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect();
+            let at = knobs.iter().position(|c| *c == '◉')?;
+            (names.len() == knobs.len()).then_some((names, at))
+        })
+        .unwrap_or_default();
+    Some(Menu {
+        context: String::new(),
+        title: "Switch Model".into(),
+        choices,
+        selected: selected?,
+        levels,
+        level,
+    })
+}
+
+/// 最底下一行：左边是当前能按的键，右边依次是审批模式、模型与强度。
+/// 例：`? for shortcuts        plan · Gemini 4 Neon · high · 1 task(s) · /tasks`。
+fn antigravity(lines: &[String]) -> Screen {
+    let mut below = lines
+        .iter()
+        .rev()
+        .map(|line| line.trim())
+        .filter(|line| !line.is_empty());
+    let last = below.next().unwrap_or_default();
+    // 上面紧挨着输入框的下边线，说明没有别的面板打开。
+    let boxed = below.next().is_some_and(|line| RULE.is_match(line));
+    let (keys, rest) = ["? for shortcuts", "esc to cancel"]
+        .iter()
+        .find_map(|keys| Some((*keys, last.strip_prefix(keys)?)))
+        .unwrap_or(("", last));
+    let mut parts = rest.split(" · ").map(str::trim).peekable();
+    let mode = parts.next_if(|s| matches!(*s, "accept-edits" | "auto" | "plan"));
+    let model = parts.next().filter(|s| !s.is_empty());
+    let effort = parts.next().filter(|s| {
+        matches!(
+            *s,
+            "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
+        )
+    });
+    // 没有按键提示时，要认得出强度才算这一行，免得把正文当成模型名。
+    let known = !keys.is_empty() || effort.is_some();
+    let asking = lines
+        .iter()
+        .rev()
+        .take(12)
+        .any(|line| line.trim_start().starts_with("Your answer:"));
+    let menu = if asking {
+        None
+    } else {
+        antigravity_menu(lines)
+    };
+    let completing = lines.iter().rev().take(16).any(|line| {
+        line.trim_start()
+            .strip_prefix("> ")
+            .is_some_and(|s| s.starts_with('/'))
+    });
+    let settled = menu.is_none() && !asking;
+    let ready = settled && keys == "? for shortcuts";
+    Screen {
+        ready,
+        // 输入行里有字时，左边的按键提示会消失。
+        idle: ready || (settled && boxed && known && keys.is_empty()),
+        busy: settled && !completing && keys == "esc to cancel",
+        compacting: lines
+            .iter()
+            .rev()
+            .take(14)
+            .any(|line| COMPACTING.is_match(line.trim())),
+        mode: (known && model.is_some()).then(|| {
+            match mode {
+                Some("accept-edits") => "accept edits",
+                Some("auto") => "auto mode",
+                Some(_) => "plan mode",
+                None => "default mode",
+            }
+            .to_owned()
+        }),
+        engine: model.filter(|_| known).map(|model| Engine {
+            model: model.to_owned(),
+            effort: effort.map(str::to_owned),
+        }),
+        context: None,
+        asking,
+        menu,
+    }
+}
+
 pub(super) fn read(tool: Tool, lines: &[String], cursor: usize) -> Screen {
+    if tool == Tool::Agy {
+        return antigravity(lines);
+    }
     let shown: Vec<_> = lines
         .iter()
         .rev()
@@ -295,6 +490,8 @@ pub(super) fn read(tool: Tool, lines: &[String], cursor: usize) -> Screen {
                 Tool::Codex => CODEX_INPUT.is_match(at) && CODEX_FOOTER.is_match(&footer),
                 _ => false,
             },
+        idle: false,
+        asking: false,
         busy: busy && menu.is_none(),
         compacting: shown.iter().any(|s| COMPACTING.is_match(s)),
         mode: (tool == Tool::Claude)
@@ -464,5 +661,119 @@ mod tests {
         assert!(codex.busy && codex.ready);
         // Shell 提示符也常用 ❯，没有 CLI 自己的提示就不算。
         assert!(!at(Tool::Claude, "~/work on main\n❯ \n").ready);
+    }
+
+    // 以下画面取自 agy 1.6.4 的真实终端，96 列。
+    const RULE_LINE: &str = "────────────────────────────────────────";
+
+    fn agy(text: &str) -> Screen {
+        read(Tool::Agy, &lines(&text.replace("{rule}", RULE_LINE)), 0)
+    }
+
+    #[test]
+    fn antigravity_says_idle_or_busy_on_its_last_line() {
+        let idle = agy(
+            "{rule}\n>\n{rule}\n? for shortcuts                                   Gemini 4 Neon · high\n",
+        );
+        assert!(idle.ready && idle.idle && !idle.busy);
+        assert_eq!(idle.mode.as_deref(), Some("default mode"));
+        let engine = idle.engine.unwrap();
+        assert_eq!(
+            (engine.model.as_str(), engine.effort.as_deref()),
+            ("Gemini 4 Neon", Some("high"))
+        );
+        // 窄终端里左右两段会贴在一起；后面还可能跟着后台任务数。
+        let plan = agy(
+            "> Plan mode: research & plan only (shift+tab to cycle)\n{rule}\n? for shortcutsplan · Gemini 3.1 Pro · low · 1 task(s) · /tasks\n",
+        );
+        assert!(plan.ready);
+        assert_eq!(plan.mode.as_deref(), Some("plan mode"));
+        assert_eq!(plan.engine.unwrap().model, "Gemini 3.1 Pro");
+        let busy = agy(
+            "> 改端口\n\n● Explored 1 file (config.rs)\n⢿ 0/3 steps · Reading file...\n  ⎿  ● 看配置\n     ○ 跑测试\n{rule}\n>\n{rule}\nesc to cancel                     Gemini 4 Neon · high\n",
+        );
+        assert!(busy.busy && !busy.ready && !busy.idle && busy.menu.is_none());
+        let thinking = agy(
+            "      Gemini 4 Neon (High)\n      /w/demo\n{rule}\n> 慢\n⣾ Generating...\n{rule}\n>\n{rule}\nesc to cancel                     Gemini 4 Neon · high\n",
+        );
+        assert!(thinking.busy && thinking.menu.is_none());
+        // 输入行里有字时左边没有提示，也是空闲。
+        let typing = agy("{rule}\n> 把端口\n{rule}\n                       Gemini 4 Neon · high\n");
+        assert!(!typing.busy && !typing.ready && typing.idle && typing.engine.is_some());
+        let text = agy("普通输出 · 第二段\n");
+        assert!(text.engine.is_none() && text.mode.is_none());
+    }
+
+    #[test]
+    fn antigravity_approvals_show_what_will_happen() {
+        let edit = agy(
+            "● Edited 1 file (config.rs)\n\nPending edit\n{rule}\n\n/w/src/config.rs  +2 -1\n  1  -  pub host: String,\n  1  +  pub host: String,\n\n  shift+tab to auto-approve file edits\nAccept this file edit?\n> 1. Yes, accept this change\n  2. No, reject this change\n\n  ↑/↓ Navigate · f full diff\nesc to cancel       Gemini 4 Neon · high · ⚑ 1 needs you · alt+[ agents\n",
+        );
+        assert!(!edit.busy && !edit.ready);
+        let menu = edit.menu.unwrap();
+        assert_eq!(menu.title, "Accept this file edit?");
+        assert!(menu.context.starts_with("/w/src/config.rs  +2 -1"));
+        assert_eq!((menu.choices.len(), menu.selected), (2, 0));
+        assert!(!menu.multiple());
+        let command = agy(
+            "Command\n{rule}\n\nRequesting permission for:\n   cargo test; echo ok\n\nRun this command?\n> 1. Yes, run command\n  2. Yes, and always allow in this conversation for commands that start with 'cargo'\n  3. No, cancel\n\n  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command\nesc to cancel       Gemini 4 Neon · high\n",
+        )
+        .menu
+        .unwrap();
+        assert_eq!(command.title, "Run this command?");
+        assert!(command.context.ends_with("cargo test; echo ok"));
+        let trust = agy(
+            "Accessing workspace:\n\n/w/demo\n\nDo you trust the contents of this project?\n\nAntigravity CLI requires permission to read, edit, and execute files here.\n\n> Yes, I trust this folder\n  No, exit\n\n  ↑/↓ Navigate · enter Confirm\n                 Gemini 4 Neon · high\n",
+        )
+        .menu
+        .unwrap();
+        assert_eq!(trust.choices[1].label, "No, exit");
+    }
+
+    #[test]
+    fn antigravity_questions_can_take_several_or_written_answers() {
+        let many = agy(
+            "? 要哪些功能？\n\nQuestion\n{rule}\n\nQuestion 1/1: 要哪些功能？\n\n> 1. [ ] 缓存\n  2. [x] 日志\n  3. Write-in...\n\n  ↑/↓ Navigate · space Toggle · enter Submit · esc Skip\nesc to cancel       Gemini 4 Neon · high\n",
+        )
+        .menu
+        .unwrap();
+        assert!(many.multiple());
+        let checks: Vec<_> = many.choices.iter().map(|c| c.checked).collect();
+        assert_eq!(checks, [Some(false), Some(true), None]);
+        assert_eq!(many.choices[1].label, "日志");
+        let write = agy(
+            "Question 1/1: 用哪个？\n\n  1. SQLite\n  2. Postgres\n> 3. Write-in...\n\n  Your answer:\n\n\n\n\n  enter Submit · esc Back\nesc to cancel       Gemini 4 Neon · high\n",
+        );
+        assert!(write.asking && write.menu.is_none() && !write.busy);
+    }
+
+    #[test]
+    fn antigravity_lists_that_are_not_questions_are_left_alone() {
+        for text in [
+            "{rule}\n> /c\n{rule}\n> /changelog              Show release notes\n  /clear                  Clear conversation\n\n  ↑/↓ Navigate · enter Select · tab Complete\nesc to cancel       Gemini 4 Neon · high\n",
+            "Choose your color scheme:\n\n  > terminal\n    light\n    dark\n\n    [Next]\n\n  ↑/↓ Navigate · enter Confirm\n          Gemini 4 Neon · high\n",
+            "  > [ ] Yes, I agree to help improve Antigravity CLI by allowing\n      Google to collect and use my Interactions data\n\n    [Previous]      [Done]\n\n\n  ↑/↓ Navigate · enter Toggle\n          Gemini 4 Neon · high\n",
+        ] {
+            let screen = agy(text);
+            assert_eq!(screen.menu, None, "{text}");
+            assert!(!screen.busy && !screen.idle, "{text}");
+        }
+    }
+
+    #[test]
+    fn antigravity_model_panel_lists_models_and_efforts() {
+        let menu = agy(
+            "Switch Model\n\n  Search:\n          ────────────────────\n\n> Gemini 4 Neon     (current · 512K)\n  Gemini 4 Carbon\n  Gemini 3.1 Pro\n\n  Effort  ◂      ●━━━━━━━━━━●━━━━━━━━━━◉──────────○      ▸\n                low      medium      high       xhigh\n            Deeper reasoning for complex problems — slower but stronger\n\nKeyboard: ↑/↓ Navigate  ←/→ Effort  enter Select  esc Go Back\n\n            Gemini 4 Neon · high\n",
+        )
+        .menu
+        .unwrap();
+        let labels: Vec<_> = menu.choices.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            ["Gemini 4 Neon", "Gemini 4 Carbon", "Gemini 3.1 Pro"]
+        );
+        assert_eq!(menu.choices[0].note, "current · 512K");
+        assert_eq!(menu.levels, ["low", "medium", "high", "xhigh"]);
+        assert_eq!((menu.selected, menu.level), (0, 2));
     }
 }

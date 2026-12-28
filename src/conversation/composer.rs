@@ -1,5 +1,5 @@
 //! 对话视图的输入框。文字由 GPUI 排版换行，光标、点选与输入法都取自同一份排版结果。
-use super::View;
+use super::{Choosing, View};
 use crate::{files::text_buffer::Buffer, model::Tool, style::*, workspace::Workspace};
 use gpui::{
     Bounds, ClipboardItem, Context, ElementInputHandler, HighlightStyle, KeyDownEvent, MouseButton,
@@ -52,7 +52,8 @@ impl Default for Composer {
     }
 }
 
-/// CLI 里引用本机文件的写法：Codex 用路径，Claude Code 用 `@`，项目内写相对路径。
+/// CLI 里引用本机文件的写法：Codex 用路径，Claude Code 用 `@`，项目内写相对路径；
+/// Antigravity CLI 不认 `@` 与单引号，路径放在双引号里。
 fn reference(
     tool: Tool,
     path: &Path,
@@ -73,6 +74,7 @@ fn reference(
     }
     let spaced = raw.chars().any(char::is_whitespace);
     Some(match (tool, spaced) {
+        (Tool::Agy, _) => format!("\"{raw}\""),
         (Tool::Claude, true) => format!("@\"{raw}\""),
         (Tool::Claude, false) => format!("@{raw}"),
         (_, true) if !raw.contains('\'') => format!("'{raw}'"),
@@ -404,10 +406,11 @@ impl Workspace {
         let menu = view.screen.menu.as_ref().map(|menu| {
             let count = menu.choices.len();
             let at = view.pick.filter(|i| *i < count).unwrap_or(menu.selected);
-            (count, at)
+            let boxed = menu.choices.get(at).is_some_and(|c| c.checked.is_some());
+            (count, at, boxed, !menu.levels.is_empty())
         });
         // 有菜单且没在打字时，方向键、数字与回车用来回答。
-        if let Some((count, at)) = menu.filter(|_| view.composer.blank())
+        if let Some((count, at, boxed, live)) = menu.filter(|_| view.composer.blank())
             && !m.control
             && !m.alt
             && !m.shift
@@ -417,10 +420,31 @@ impl Workspace {
                 .ok()
                 .filter(|n| (1..=count.min(9)).contains(n));
             match name {
+                // 模型面板的强度随当前项变化，要在终端里真的移过去。
+                "up" if live => {
+                    self.chat_pick(id, (at + count - 1) % count, Choosing::Point, cx);
+                    return true;
+                }
+                "down" if live => {
+                    self.chat_pick(id, (at + 1) % count, Choosing::Point, cx);
+                    return true;
+                }
+                "left" | "right" if live => {
+                    self.chat_press(id, if name == "left" { "left" } else { "right" }, cx);
+                    return true;
+                }
                 "up" => view.pick = Some((at + count - 1) % count),
                 "down" => view.pick = Some((at + 1) % count),
-                "enter" if !event.is_held => {
+                "space" if boxed && !event.is_held => {
                     self.chat_choose(id, at, cx);
+                    return true;
+                }
+                "enter" if !event.is_held => {
+                    if boxed {
+                        self.chat_finish(id, cx);
+                    } else {
+                        self.chat_choose(id, at, cx);
+                    }
                     return true;
                 }
                 "escape" if !event.is_held => {
@@ -449,6 +473,8 @@ impl Workspace {
             "enter" if !event.is_held => self.chat_submit(id, cx),
             "enter" => {}
             "escape" if view.working && !event.is_held => self.chat_interrupt(id, cx),
+            // 正在填写回答，返回选项。
+            "escape" if view.screen.asking && !event.is_held => self.chat_press(id, "escape", cx),
             "escape" => {
                 let caret = view.composer.buffer.caret;
                 view.composer.buffer.jump(caret, false);

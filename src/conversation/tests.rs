@@ -77,6 +77,7 @@ fn only_real_commands_are_typed_instead_of_pasted() {
 
 #[test]
 fn a_choice_moves_from_the_current_row_then_confirms_once() {
+    let answer = |from, to, mode| [moves(from, to, mode), enter(mode)].concat();
     assert_eq!(answer(0, 2, TermMode::NONE), b"\x1b[B\x1b[B\r");
     assert_eq!(answer(2, 1, TermMode::APP_CURSOR), b"\x1bOA\r");
     assert_eq!(answer(1, 1, TermMode::NONE), b"\r");
@@ -105,7 +106,15 @@ fn busy_needs_fresh_evidence_from_this_run() {
         title: "?".into(),
         choices: Vec::new(),
         selected: 0,
+        levels: Vec::new(),
+        level: 0,
     });
+    assert!(!view.busy(millis(START), None));
+    // Antigravity 中断后不写记录，以画面为准。
+    view.screen = Screen {
+        idle: true,
+        ..Default::default()
+    };
     assert!(!view.busy(millis(START), None));
     view.screen = Screen {
         busy: true,
@@ -190,4 +199,23 @@ fn switching_sessions_drops_the_old_content_but_keeps_the_draft() {
     assert!(view.source.is_none() && view.found.is_none() && view.snapshot.is_none());
     assert_eq!(view.left, ["b"]);
     assert!(anew("/clear ") && !anew("/compact") && !anew("clear"));
+}
+
+#[test]
+fn antigravity_gets_each_picture_as_a_paste_of_its_own() {
+    let text = r#"看看 "C:\temp\a 1.png"  "/tmp/b.JPG" 这两张，还有 "src/logo.png""#;
+    let parts = pieces(Tool::Agy, text);
+    assert_eq!(
+        parts,
+        [
+            "看看 ",
+            r#""C:\temp\a 1.png""#,
+            r#""/tmp/b.JPG""#,
+            r#" 这两张，还有 "src/logo.png""#
+        ]
+    );
+    let marks: Vec<_> = parts.iter().map(|piece| picture(piece)).collect();
+    assert_eq!(marks, [false, true, true, false]);
+    assert_eq!(pieces(Tool::Codex, text), [text]);
+    assert_eq!(pieces(Tool::Agy, "你好"), ["你好"]);
 }

@@ -1,13 +1,16 @@
 //! 小宠物与状态胶囊的绘制。GPUI 把方块与文字框对齐到整数像素，每秒只走十来像素时会一顿一顿的；
 //! 移动中的部分改用路径和逐字落位，可以停在小数位置上。做法与 Red Code 的 `pixel_mascot.rs`、`glide.rs` 相同，
 //! 图案取自 Tap Code（Apache-2.0，见 `assets/THIRD-PARTY.txt`）。
-use super::motion::Pose;
+use super::{bee, motion::Pose};
 use crate::model::Tool;
 use gpui::{
     Bounds, Canvas, ContentMask, Div, FillOptions, FillRule, Hsla, PathBuilder, PathStyle, Pixels,
-    SharedString, TextAlign, Window, canvas, div, fill, point, prelude::*, px, rgb, size,
+    SharedString, TextAlign, Window, canvas, div, fill, point, prelude::*, px, rgb, rgba, size,
 };
 use std::{cell::Cell, rc::Rc, time::Duration};
+
+/// 身体占的格数。
+const SIZE: (u32, usize) = (16, 10);
 
 type Art = [u16; 10];
 
@@ -132,6 +135,8 @@ pub(super) struct Body {
     pub(super) lean: f32,
     /// 左边缘在窗口里的位置，可带小数；没有时停在布局位置并对齐像素。
     pub(super) left: Option<f32>,
+    /// 左右翻转，只有分得出朝向的图案才用。
+    pub(super) flip: bool,
 }
 
 impl Default for Body {
@@ -141,6 +146,7 @@ impl Default for Body {
             scale: (1., 1.),
             lean: 0.,
             left: None,
+            flip: false,
         }
     }
 }
@@ -150,6 +156,7 @@ struct Block {
     y: f32,
     w: f32,
     h: f32,
+    /// 末两位是不透明度。
     ink: u32,
 }
 
@@ -185,13 +192,12 @@ fn blocks(columns: u32, rows: &[u16], ink: impl Fn(usize) -> u32) -> Vec<Block> 
     out
 }
 
-fn draw(
-    bounds: Bounds<Pixels>,
-    (columns, rows): (u32, usize),
-    blocks: &[Block],
-    body: Body,
-    window: &mut Window,
-) {
+fn draw(bounds: Bounds<Pixels>, shape: &Shape, body: Body, window: &mut Window) {
+    let Shape {
+        grid: (columns, rows),
+        ref blocks,
+        under,
+    } = *shape;
     let cell = f32::from(bounds.size.width) / columns as f32;
     let left = body.left.unwrap_or_else(|| f32::from(bounds.left()));
     let top = f32::from(bounds.top());
@@ -207,27 +213,52 @@ fn draw(
             top + foot * cell - body.lift + dx * sin + dy * cos,
         )
     };
-    if body == Body::default() {
+    let side = |b: &Block| {
+        if body.flip {
+            columns as f32 - b.x - b.w
+        } else {
+            b.x
+        }
+    };
+    // 一格不足一个设备像素时对齐会丢格子，也按路径画。
+    let still = Body {
+        flip: false,
+        ..body
+    } == Body::default();
+    if still && cell * window.scale_factor() > 0.99 {
         for b in blocks {
-            let ((x0, y0), (x1, y1)) = (at(b.x, b.y), at(b.x + b.w, b.y + b.h));
+            let x = side(b);
+            let ((x0, y0), (x1, y1)) = (at(x, b.y), at(x + b.w, b.y + b.h));
             window.paint_quad(fill(
                 Bounds::new(point(px(x0), px(y0)), size(px(x1 - x0), px(y1 - y0))),
-                rgb(b.ink),
+                rgba(b.ink),
             ));
         }
         return;
     }
     // 相邻的色块向外扩一点，盖住抗锯齿留下的细缝。同色的合成一条路径。
     let seam = 0.2 / cell;
-    let mut inks: Vec<u32> = blocks.iter().map(|b| b.ink).collect();
-    inks.dedup();
-    for ink in inks {
+    let solid = |b: &&Block| b.ink & 0xff == 0xff;
+    let mut inks: Vec<(u32, bool)> = Vec::new();
+    inks.extend(under.map(|ink| (ink, true)));
+    for b in blocks {
+        if !inks.contains(&(b.ink, false)) {
+            inks.push((b.ink, false));
+        }
+    }
+    for (ink, all) in inks {
         let mut path = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
             fill_rule: FillRule::NonZero,
         }));
-        for b in blocks.iter().filter(|b| b.ink == ink) {
-            let (x0, y0) = (b.x - seam, b.y - seam);
-            let (x1, y1) = (b.x + b.w + seam, b.y + b.h + seam);
+        for b in blocks
+            .iter()
+            .filter(|b| if all { solid(b) } else { b.ink == ink })
+        {
+            // 半透明的格子不外扩，免得叠出深色的线。
+            let seam = if solid(&b) { seam } else { 0. };
+            let x = side(b);
+            let (x0, y0) = (x - seam, b.y - seam);
+            let (x1, y1) = (x + b.w + seam, b.y + b.h + seam);
             let corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].map(|(x, y)| {
                 let (x, y) = at(x, y);
                 point(px(x), px(y))
@@ -235,24 +266,77 @@ fn draw(
             path.add_polygon(&corners, true);
         }
         if let Ok(path) = path.build() {
-            window.paint_path(path, rgb(ink));
+            window.paint_path(path, rgba(ink));
         }
     }
 }
 
-fn shape(tool: Tool, pose: Pose) -> Vec<Block> {
+struct Shape {
+    grid: (u32, usize),
+    blocks: Vec<Block>,
+    /// 颜色多的图案在移动时先垫一层深色轮廓，交界处不会透出背景。
+    under: Option<u32>,
+}
+
+/// 蜂后每格一个颜色，同一行里颜色相同的并成一块。画布四周的留白不算进身体，
+/// 与另两种图案一样按 16×10 格摆放，扬起的翅膀与 Z 伸到外面。
+fn queen(pose: Pose) -> Shape {
+    let art = |y: usize| match pose {
+        Pose::Step | Pose::Wave => bee::STEP[y],
+        Pose::Rest => bee::REST[y],
+        // 眨眼只闭眼，不冒 Z。
+        Pose::Blink if y >= bee::HEAD => bee::REST[y],
+        _ => bee::STAND[y],
+    };
+    let mut blocks = Vec::new();
+    for y in 0..bee::ROWS {
+        let row = art(y).as_bytes();
+        let mut x = 0;
+        while x < row.len() {
+            let start = x;
+            while x < row.len() && row[x] == row[start] {
+                x += 1;
+            }
+            if let Some(ink) = bee::ink(row[start]) {
+                blocks.push(Block {
+                    x: start as f32 - bee::LEFT,
+                    y: y as f32 - bee::TOP,
+                    w: (x - start) as f32,
+                    h: 1.,
+                    ink,
+                });
+            }
+        }
+    }
+    Shape {
+        grid: SIZE,
+        blocks,
+        under: Some(bee::OUTLINE),
+    }
+}
+
+fn shape(tool: Tool, pose: Pose) -> Shape {
+    if tool == Tool::Agy {
+        return queen(pose);
+    }
     let codex = tool == Tool::Codex;
     let art = if codex { &CODEX } else { &CRAB };
     // 坐着和趴着时整个身子低一截，颜色跟着往下移。
     let low = matches!(pose, Pose::Rest | Pose::Sit);
-    blocks(16, &art[pose as usize], move |y| {
-        match (codex, y / 2, low) {
+    let blocks = blocks(16, &art[pose as usize], move |y| {
+        let ink = match (codex, y / 2, low) {
             (false, ..) => CORAL,
             (true, 4, _) => VIOLET[4],
             (true, band, true) => VIOLET[band.saturating_sub(1)],
             (true, band, false) => VIOLET[band],
-        }
-    })
+        };
+        ink << 8 | 0xff
+    });
+    Shape {
+        grid: SIZE,
+        blocks,
+        under: None,
+    }
 }
 
 /// 停在原位的身体，`cell` 是一格的边长。
@@ -278,7 +362,7 @@ pub(super) fn moving(
                 ),
             });
             window.with_content_mask(mask, |window| {
-                draw(bounds, (16, 10), &shape(tool, pose), body, window)
+                draw(bounds, &shape(tool, pose), body, window)
             });
         },
     )
@@ -311,8 +395,12 @@ pub(super) fn glyph(kind: Glyph, ink: u32, cell: f32, (dx, lift): (f32, f32)) ->
                 left: Some(f32::from(bounds.left()) + dx),
                 ..Body::default()
             };
-            let cells = blocks(columns, rows, |_| ink);
-            draw(bounds, (columns, rows.len()), &cells, body, window);
+            let shape = Shape {
+                grid: (columns, rows.len()),
+                blocks: blocks(columns, rows, |_| ink << 8 | 0xff),
+                under: None,
+            };
+            draw(bounds, &shape, body, window);
         },
     )
     .flex_none()
@@ -321,10 +409,10 @@ pub(super) fn glyph(kind: Glyph, ink: u32, cell: f32, (dx, lift): (f32, f32)) ->
 }
 
 pub(super) fn accent(tool: Tool) -> u32 {
-    if tool == Tool::Codex {
-        VIOLET[2]
-    } else {
-        CORAL
+    match tool {
+        Tool::Codex => VIOLET[2],
+        Tool::Agy => bee::HONEY,
+        _ => CORAL,
     }
 }
 
@@ -524,8 +612,27 @@ mod tests {
                 Pose::Sit,
             ] {
                 let cells: u32 = art[pose as usize].iter().map(|row| row.count_ones()).sum();
-                let drawn: f32 = shape(tool, pose).iter().map(|b| b.w * b.h).sum();
+                let drawn: f32 = shape(tool, pose).blocks.iter().map(|b| b.w * b.h).sum();
                 assert_eq!(drawn as u32, cells, "{tool:?} {pose:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_queen_keeps_every_cell_and_only_snores_asleep() {
+        let count = |pose| {
+            let blocks = shape(Tool::Agy, pose).blocks;
+            blocks.iter().map(|b| b.w * b.h).sum::<f32>() as usize
+        };
+        assert_eq!(
+            [Pose::Stand, Pose::Step, Pose::Rest].map(count),
+            [161, 188, 171]
+        );
+        assert_eq!(count(Pose::Blink), count(Pose::Stand));
+        for art in [bee::STAND, bee::STEP, bee::REST] {
+            for row in art {
+                assert_eq!(row.len(), 32);
+                assert!(row.bytes().all(|c| c == b'.' || bee::ink(c).is_some()));
             }
         }
     }
