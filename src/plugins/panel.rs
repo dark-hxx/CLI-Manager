@@ -103,6 +103,11 @@ impl Panel {
         }
     }
 
+    /// 已经读过插件登记。在这之前列表为空，不代表没有安装。
+    pub(crate) fn loaded(&self) -> bool {
+        self.host.is_some()
+    }
+
     pub(crate) fn needs_sync(&self) -> bool {
         match &self.catalog {
             None => true,

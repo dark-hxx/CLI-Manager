@@ -19,11 +19,12 @@
 
 ## 附带插件
 
-`plugins/` 下的 `.fdplug` 编译时嵌入主程序，由 [bundled.rs](../src/plugins/bundled.rs) 在首次启动时安装。源码在独立的[插件仓库](https://github.com/dark-hxx/CLI-Manager-plugins/tree/main/plugins)，本仓库只保留打包结果。
+`plugins/` 下的 `.fdplug` 编译时嵌入主程序，由 [bundled.rs](../src/plugins/bundled.rs) 在首次启动时安装。源码在独立的[插件仓库](https://github.com/dark-hxx/CLI-Manager-plugins/tree/main/plugins)，本仓库只保留打包结果。内置主题的清单还会在插件登记读完之前直接使用，作为所选主题不可用时的后备。
 
 | 插件 | 版本 | SHA-256 |
 | --- | --- | --- |
 | `cli-manager.conversation` 对话模式 | 1.0.0 | `fff62d99ad1c05b59e72e3624e1445fb916ba69beea2d1755e8a482bc427882e` |
+| `cli-manager.themes` 内置主题 | 1.0.0 | `a2da4659a41407054216422bf31e727987b150f47428b706d17765e7841e24c1` |
 
 打包结果是确定的，可用同一份源码复核。更新时在插件仓库改好并提高版本号，重新打包后覆盖这里的文件，再同步 `bundled.rs` 与上表：
 

@@ -48,7 +48,6 @@ impl Workspace {
     }
 
     fn welcome(&self, p: Theme, hidden: bool, cx: &Context<Self>) -> Div {
-        let palette = self.prefs.appearance.terminal_palette(self.prefs.light);
         let key = self.shortcut_label("t");
         let no_project = self.prefs.last.is_none();
         let hint = if no_project {
@@ -78,7 +77,7 @@ impl Workspace {
         } else {
             format!("Press {key} to create a terminal, or double-click a project in the sidebar.")
         };
-        let terminal = self.terminal_theme();
+        let terminal = self.frame_theme();
         let light = terminal.light_surface();
         let (start, end, icon_color) = if light {
             (0x111827, 0x030712, 0xf9fafb)
@@ -97,7 +96,7 @@ impl Workspace {
             .justify_center()
             .px(px(20.))
             .gap(px(8.))
-            .bg(rgb(palette.background))
+            .bg(rgb(terminal.bg))
             .relative()
             .child(
                 row()
@@ -261,7 +260,7 @@ impl Workspace {
         }
         let Some(layout) = self.current() else {
             let welcome = self.welcome(p, hidden, cx);
-            let terminal = self.terminal_theme();
+            let terminal = self.frame_theme();
             return desk.child(welcome.when(hidden && !show_tabs, |el| {
                 let right = placement.sidebar_right;
                 el.child(
@@ -274,13 +273,7 @@ impl Workspace {
                 )
             }));
         };
-        desk.child(self.terminal_panes(
-            layout,
-            width,
-            hidden && !show_tabs,
-            self.terminal_theme(),
-            cx,
-        ))
+        desk.child(self.terminal_panes(layout, width, hidden && !show_tabs, self.frame_theme(), cx))
     }
 }
 
@@ -720,6 +713,7 @@ impl Render for Workspace {
         }
         self.sync_tab_strips();
         self.sync_chats(cx);
+        self.sync_themes();
         let p = self.prefs.appearance.theme(self.prefs.light);
         let root = self
             .root(p, window)
@@ -859,8 +853,7 @@ impl Render for Workspace {
             .flex_1()
             .min_h_0()
             .when(self.page == Page::Desk, |well| {
-                well.bg(rgb(self.prefs.appearance.background(self.prefs.light)))
-                    .overflow_hidden()
+                well.bg(rgb(self.frame_colors().0)).overflow_hidden()
             })
             .child(workspace)
             .when(self.bar_height() > 0., |el| {
@@ -916,7 +909,7 @@ impl Render for Workspace {
                 self.git.log_open() && self.page == Page::Desk && !layout.panel_hidden,
                 |el| {
                     el.child(self.log_view(
-                        self.terminal_theme(),
+                        self.frame_theme(),
                         side,
                         viewport,
                         f32::from(window.viewport_size().height),

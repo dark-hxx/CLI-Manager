@@ -1,10 +1,14 @@
 //! 随主程序附带的插件。首次启动时装好并启用，之后和自己安装的插件一样，可以停用、卸载。
 //! 源码在独立的插件仓库，这里只嵌入打包结果，见 `assets/README.md`。
 //! 安装时走与本地安装相同的校验；不带签名，因此不会获得原生插件的权限。
-use super::{Action, host::Host, trust::Origin};
+use super::{Action, Manifest, host::Host, trust::Origin};
 use anyhow::{Context, Result};
 use semver::Version;
-use std::{collections::BTreeMap, fs, io::Write};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{Cursor, Write},
+};
 use tempfile::NamedTempFile;
 
 pub(super) struct Bundle {
@@ -13,15 +17,34 @@ pub(super) struct Bundle {
     pub package: &'static [u8],
 }
 
-pub(super) const BUNDLES: &[Bundle] = &[Bundle {
-    id: "cli-manager.conversation",
-    version: "1.0.0",
-    package: include_bytes!("../../assets/plugins/cli-manager.conversation.fdplug"),
-}];
+pub(super) const BUNDLES: &[Bundle] = &[
+    Bundle {
+        id: "cli-manager.conversation",
+        version: "1.0.0",
+        package: include_bytes!("../../assets/plugins/cli-manager.conversation.fdplug"),
+    },
+    Bundle {
+        id: "cli-manager.themes",
+        version: "1.0.0",
+        package: include_bytes!("../../assets/plugins/cli-manager.themes.fdplug"),
+    },
+];
 
 /// 每个附带插件最后处理过的版本。有记录却没安装，就是用户卸载的，不再装回来。
 const LEDGER: &str = "bundled.json";
 const MAX_LEDGER: u64 = 64 * 1024;
+
+/// 直接读出内嵌包的清单，供插件登记读完之前使用。
+pub(crate) fn manifest(id: &str) -> Result<Manifest> {
+    let bundle = BUNDLES
+        .iter()
+        .find(|bundle| bundle.id == id)
+        .context("no such bundled plugin")?;
+    let mut zip = zip::ZipArchive::new(Cursor::new(bundle.package))?;
+    Ok(serde_json::from_reader(
+        zip.by_name(super::package::MANIFEST)?,
+    )?)
+}
 
 impl Host {
     pub(super) fn install_bundled(&mut self) -> Result<()> {

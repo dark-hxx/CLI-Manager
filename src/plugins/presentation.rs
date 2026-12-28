@@ -77,6 +77,8 @@ impl Manifest {
                         144
                     }
                     Some(("command", id)) if c.commands.iter().any(|s| s.id == id) => 120,
+                    Some(("theme", id)) if c.themes.iter().any(|s| s.id == id) => 120,
+                    Some(("themeDesc", id)) if c.themes.iter().any(|s| s.id == id) => 360,
                     Some(("notify", id))
                         if c.commands
                             .iter()

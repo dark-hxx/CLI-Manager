@@ -32,7 +32,7 @@ pub(super) use archive::unpack;
 
 const MAX_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_ENTRIES: usize = 512;
-const MANIFEST: &str = "manifest.json";
+pub(super) const MANIFEST: &str = "manifest.json";
 const SIGNATURE: &str = "signature.json";
 
 pub(super) fn unique_strings<'de, D: Deserializer<'de>>(

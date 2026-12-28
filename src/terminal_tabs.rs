@@ -343,7 +343,7 @@ impl Workspace {
     }
 
     pub(crate) fn tabs_bar(&self, hidden: bool, width: f32, cx: &Context<Self>) -> Div {
-        let p = self.terminal_theme();
+        let p = self.frame_theme();
         if let Some(find) = &self.find {
             return self.find_bar(find, p, cx);
         }

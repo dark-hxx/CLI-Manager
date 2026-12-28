@@ -1,6 +1,6 @@
 //! 主题预览和实际绘制共用一份颜色解析。仅覆盖默认 16 色，不重映射应用指定的真彩色或 256 色索引。
 use super::Appearance;
-use crate::settings::palettes::{DARK, LIGHT, mix};
+use crate::settings::palettes::mix;
 use crate::terminal;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -177,7 +177,7 @@ pub(super) const PRESETS: &[Preset] = &[
     scheme("Gruvbox Material Hard Light", Warm, 0xf9f5d7,0x4f4639,[0xac271b,0x67731a,0x8c5e0f,0x275f73,0x86355f,0x286547]),
 ];
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct TerminalPalette {
     pub background: u32,
     pub foreground: u32,
@@ -186,35 +186,24 @@ pub(crate) struct TerminalPalette {
     pub ansi: [u32; 16],
 }
 
-// 与通用设置的配色顺序一致。跟随应用时不写回独立的主题名，切换应用主题后立即重算。
-const FOLLOW_LIGHT: [&str; LIGHT.len()] = [
-    "Code Daylight",
-    "Nord Snow",
-    "Rosé Dawn",
-    "Warm Paper Light",
-    "Cream Green Light",
-    "Ink Red Light",
-    "Cream Green Light",
-    "SaaS Analytics Dashboard Light",
-    "GitHub Light",
-    "GitHub Light",
-    "Warm Paper Light",
-    "GitHub Light",
-];
-const FOLLOW_DARK: [&str; DARK.len()] = [
-    "Code Midnight",
-    "Nord Frost",
-    "Rosé Moon",
-    "Codex Dark",
-    "Forest Night Dark",
-    "Graphite Red Dark",
-    "Investment Platform Dark",
-    "GitHub Dark",
-    "Catppuccin Mocha",
-    "Forest Night Dark",
-    "Dracula",
-    "Carbonfox",
-];
+impl TerminalPalette {
+    /// 主题没有写终端配色时，用同深浅的标准 16 色配上主题的底色与文字。
+    pub(crate) fn matching(p: crate::style::Theme) -> Self {
+        let name = if p.light_surface() {
+            "Code Daylight"
+        } else {
+            "Code Midnight"
+        };
+        let base = PRESETS.iter().find(|t| t.name == name);
+        Self {
+            background: p.bg,
+            foreground: p.text,
+            cursor: p.accent,
+            selection: mix(p.bg, p.accent, 26),
+            ansi: base.unwrap_or(&PRESETS[0]).palette().ansi,
+        }
+    }
+}
 
 impl Preset {
     pub fn palette(&self) -> TerminalPalette {
@@ -262,23 +251,21 @@ impl Preset {
 }
 
 impl Appearance {
-    pub(super) fn terminal_preset(&self, light: bool) -> &'static Preset {
-        let selected = if self.terminal.follow {
-            Some(if light {
-                FOLLOW_LIGHT[self.general.light]
-            } else {
-                FOLLOW_DARK[self.general.dark]
-            })
-        } else {
-            self.terminal.preset.as_deref()
-        };
-        selected
+    /// 单独选择的终端配色。跟随应用主题时不使用，但保留选择。
+    pub(super) fn terminal_preset(&self) -> &'static Preset {
+        self.terminal
+            .preset
+            .as_deref()
             .and_then(|name| PRESETS.iter().find(|t| t.name == name))
             .unwrap_or(&PRESETS[self.palette])
     }
 
     pub(crate) fn terminal_palette(&self, light: bool) -> TerminalPalette {
-        let mut palette = self.terminal_preset(light).palette();
+        let mut palette = if self.terminal.follow {
+            self.general.terminal(light)
+        } else {
+            self.terminal_preset().palette()
+        };
         // 保留旧 v7 仅选过背景的 ANSI、选区和光标，不把迁移当作一次显式换肤。
         if self.terminal.preset.is_none() && !self.terminal.follow {
             palette.ansi = std::array::from_fn(terminal::indexed);
@@ -325,31 +312,31 @@ fn daylight_and_midnight_follow_without_replacing_independent_choices() {
         assert_eq!(palette.background, 0x101820);
     }
     saved.terminal.follow = false;
-    assert_eq!(saved.terminal_preset(true).name, "Dracula");
+    assert_eq!(saved.terminal_preset().name, "Dracula");
     assert_eq!(saved.terminal_palette(true).ansi[4], 0xbd93f9);
 }
 
 #[test]
-fn terminal_follows_each_app_palette_and_appropriate_tone() {
+fn terminal_follows_each_app_theme_and_keeps_its_own_choice() {
     let mut appearance = Appearance::default();
+    appearance.terminal.preset = Some("Dracula".into());
     appearance.terminal.follow = true;
-    for (light, names) in [
-        (true, FOLLOW_LIGHT.as_slice()),
-        (false, FOLLOW_DARK.as_slice()),
-    ] {
-        for (index, &name) in names.iter().enumerate() {
-            if light {
-                appearance.general.light = index;
-            } else {
-                appearance.general.dark = index;
-            }
+    for pack in appearance.general.catalog.clone().packs() {
+        for choice in &pack.choices {
+            let light = choice.spec.light();
+            appearance.general.choose(light, &choice.key);
             let bytes = serde_json::to_vec(&appearance).unwrap();
             let saved: Appearance = serde_json::from_slice(&bytes).unwrap();
             assert!(saved.valid());
-            let preset = saved.terminal_preset(light);
-            assert_eq!(preset.name, name);
-            assert_eq!(preset.light, light);
-            assert!(matches!(preset.colors, Colors::Exact { .. }));
+            let palette = saved.terminal_palette(light);
+            assert_eq!(palette.ansi, choice.terminal.ansi, "{}", choice.key);
+            let ratio = crate::settings::contrast_ratio;
+            assert_eq!(
+                ratio(palette.background, 0) > ratio(palette.background, 0xffffff),
+                light
+            );
         }
     }
+    appearance.terminal.follow = false;
+    assert_eq!(appearance.terminal_palette(true).background, 0x282a36);
 }

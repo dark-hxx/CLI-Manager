@@ -124,6 +124,10 @@ python -B plugin-sdk/plugin.py pack demo-panel --output local-test
 
 设置键、数据边界与限制见[对话视图](../docs/本地插件.md#对话视图)，完整示例见[对话模式插件源码](https://github.com/dark-hxx/CLI-Manager-plugins/tree/main/plugins/cli-manager.conversation)。
 
+## 主题包
+
+用 `init --kind resource` 建项，声明 `ui.themes.v1` 并在 `contributes.themes` 写颜色，三个颜色就能成为一个主题。`plugin.py check` 会检查颜色格式、深浅和对比度，宿主安装时再按推算后的完整配色检查一次。字段见[主题包](../docs/本地插件.md#主题包)，示例见[内置主题包](https://github.com/dark-hxx/CLI-Manager-plugins/tree/main/plugins/cli-manager.themes)。
+
 ## 交互面板与项目绑定
 
 原生清单声明 `host.services.v1` 和 `ui.panel.v1` 后，使用 `Reply::Panel(Panel { title, body, qr, actions })`。按钮为 `PanelAction { id, label, confirm, paste }`，后两个布尔值在 JSON 中默认 false。宿主独立绘制，二维码只编码字符串，不执行或打开它。
