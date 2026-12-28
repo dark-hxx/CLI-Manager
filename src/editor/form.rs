@@ -640,13 +640,16 @@ impl Workspace {
                                 row()
                                     .relative()
                                     .gap(px(6.))
-                                    .child(field(
-                                        2,
-                                        self.t(
-                                            "可选 · 空格分隔，带空格的参数用引号",
-                                            "Optional · quote arguments containing spaces",
-                                        ),
-                                    ))
+                                    .child(
+                                        field(
+                                            2,
+                                            self.t(
+                                                "可选 · 空格分隔，带空格的参数用引号",
+                                                "Optional · quote arguments containing spaces",
+                                            ),
+                                        )
+                                        .pr(px(40.)),
+                                    )
                                     .child(
                                         self.editor_pick(e, Picker::Args, p, cx)
                                             .absolute()

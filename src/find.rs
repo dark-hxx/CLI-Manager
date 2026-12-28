@@ -2,7 +2,10 @@ use crate::{
     style::{CROSS, SEARCH, Theme, icon, row, text},
     workspace::Workspace,
 };
-use gpui::{Context, Div, ElementInputHandler, FontWeight, Keystroke, canvas, prelude::*, px, rgb};
+use gpui::{
+    Context, Div, ElementInputHandler, FontWeight, Keystroke, MouseButton, MouseDownEvent,
+    MouseMoveEvent, canvas, prelude::*, px, rgb,
+};
 use std::ops::Range;
 
 #[derive(Clone, Default)]
@@ -178,6 +181,15 @@ impl Workspace {
         let input = cx.entity();
         let view = input.clone();
         let line = line.clone();
+        let geometry = std::rc::Rc::new(std::cell::RefCell::new(None::<(gpui::ShapedLine, gpui::Pixels)>));
+        let geometry_paint = geometry.clone();
+        let geometry_down = geometry.clone();
+        let geometry_move = geometry.clone();
+        let dragging = std::rc::Rc::new(std::cell::RefCell::new(false));
+        let dragging_down = dragging.clone();
+        let dragging_move = dragging.clone();
+        let dragging_up = dragging.clone();
+        let dragging_up_out = dragging.clone();
         let caret = canvas(
             move |bounds, _, cx| view.update(cx, |ui, _| ui.cursor = Some(bounds)),
             move |bounds, _, window, cx| {
