@@ -3,7 +3,10 @@
 //! 不另起进程，也不把会话内容交给插件。
 mod composer;
 mod feed;
+mod message;
+mod pet;
 mod process;
+mod rail;
 mod record;
 mod screen;
 mod steps;
@@ -17,7 +20,7 @@ use crate::{
 use alacritty_terminal::term::TermMode;
 use composer::Composer;
 use feed::{Feed, Snapshot};
-use gpui::{AppContext, Context, FollowMode, ListAlignment, ListState, px};
+use gpui::{AppContext, Context, FollowMode, ListAlignment, ListState, ScrollHandle, px};
 use record::Progress;
 use screen::Screen;
 use std::{
@@ -52,6 +55,7 @@ enum Fold {
     Output,
     Thought,
     Prompt,
+    Outcome,
 }
 
 struct Pending {
@@ -87,6 +91,13 @@ struct View {
     paused: bool,
     next: u64,
     pick: Option<usize>,
+    /// 刻度上悬停的那一轮；有值时浮出清单。
+    rail: Option<usize>,
+    rail_scroll: ScrollHandle,
+    /// 任务清单是否展开、「+」菜单是否打开。
+    dock: bool,
+    adding: bool,
+    pet: pet::Pet,
 }
 
 /// 一次后台读取需要的输入。
@@ -123,6 +134,11 @@ impl View {
             paused: false,
             next: 0,
             pick: None,
+            rail: None,
+            rail_scroll: ScrollHandle::new(),
+            dock: false,
+            adding: false,
+            pet: pet::Pet::default(),
         }
     }
 
@@ -140,6 +156,7 @@ impl View {
         self.failed = false;
         self.pending = None;
         self.folds.clear();
+        self.rail = None;
         self.list.reset(0);
         self.list.set_follow_mode(FollowMode::Tail);
         true
@@ -263,7 +280,25 @@ impl Workspace {
             && self
                 .tab(id)
                 .and_then(|tab| tab.chat.shown)
-                .unwrap_or_else(|| self.chat_setting("startInChat"))
+                .unwrap_or_else(|| self.chat_setting("startInChat") && self.chat_expected(id))
+    }
+
+    /// 没手动切换过的终端，要等确实有内容可看才换成对话。没装 Hook 时留在终端，不给一张空白页。
+    fn chat_expected(&self, id: u64) -> bool {
+        if self.chat(id).is_some_and(|view| view.source.is_some())
+            || self.chat_source(id).is_some()
+            || self.chat_linking(id)
+        {
+            return true;
+        }
+        let Some(tab) = self.tab(id) else {
+            return false;
+        };
+        let index = usize::from(tab.tool == Tool::Codex);
+        // 发行版与远端里的 CLI 用的不是本机配置，只能等它自己报上来。
+        tab.session().is_some_and(|session| session.wsl.is_none())
+            && self.prefs.appearance.notifications.bridges[index]
+            && self.primary_hook_status(index) == crate::settings::HookStatus::Installed
     }
 
     fn chat(&self, id: u64) -> Option<&View> {
@@ -326,6 +361,7 @@ impl Workspace {
         }
         for id in start {
             self.watch_chat(id, cx);
+            self.watch_pet(id, cx);
         }
     }
 
@@ -388,6 +424,9 @@ impl Workspace {
             return None;
         }
         let hook = self.tab_hook_event(id);
+        if self.chat_linking(id) {
+            self.agents.hurry(id);
+        }
         // CLI 退出后关联随之失效，已显示的内容留着看；换了会话（/clear 等）才清空。
         let source = self.chat_source(id).or_else(|| {
             let kept = self.chat(id)?.source.clone();
@@ -607,13 +646,20 @@ impl Workspace {
     }
 
     fn chat_submit(&mut self, id: u64, cx: &mut Context<Self>) {
-        let queueing = self.chat_setting("queueWhileBusy");
-        let Some(view) = self.chat_mut(id) else {
-            return;
-        };
-        if view.composer.blank() {
+        if self.chat(id).is_none_or(|view| view.composer.blank()) || !self.chat_open(id, cx) {
             return;
         }
+        if let Some(view) = self.chat_mut(id) {
+            let text = view.composer.take();
+            self.chat_deliver(id, text, cx);
+        }
+    }
+
+    /// 现在能不能发消息；不能时说明原因。
+    fn chat_open(&mut self, id: u64, cx: &mut Context<Self>) -> bool {
+        let Some(view) = self.chat(id) else {
+            return false;
+        };
         if view.screen.menu.is_some() || !view.alive {
             let message = if view.alive {
                 self.t("请先回答上面的问题", "Answer the question above first")
@@ -621,9 +667,20 @@ impl Workspace {
                 self.t("CLI 已退出，无法发送", "The CLI has exited")
             };
             self.show(message, cx);
+            return false;
+        }
+        true
+    }
+
+    /// 马上发，或在工作途中排队。
+    fn chat_deliver(&mut self, id: u64, text: String, cx: &mut Context<Self>) {
+        if !self.chat_open(id, cx) {
             return;
         }
-        let text = view.composer.take();
+        let queueing = self.chat_setting("queueWhileBusy");
+        let Some(view) = self.chat_mut(id) else {
+            return;
+        };
         // 停下的排队不挡新消息：先发这一条，之后的照常接着发。
         let waiting = !view.paused && !view.queue.is_empty();
         if view.sending || waiting || (view.working && queueing) {
@@ -664,6 +721,7 @@ impl Workspace {
             return;
         };
         view.paused = !view.queue.is_empty();
+        self.pet_smash(id, cx);
         self.chat_press(id, "escape", cx);
     }
 

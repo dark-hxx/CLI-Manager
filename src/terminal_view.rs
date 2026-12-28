@@ -47,9 +47,11 @@ impl Workspace {
             return div();
         };
         if self.chat_shown(id) {
-            return div()
-                .size_full()
-                .child(self.chat_view(id, self.terminal_theme(), cx));
+            return div().size_full().child(self.chat_view(
+                id,
+                self.prefs.appearance.theme(self.prefs.light),
+                cx,
+            ));
         }
         let source = self.preview_source(id);
         let panel = tab

@@ -16,3 +16,17 @@
 - `material.rs` 是从 `@baybreezy/file-extension-icon` 0.0.5 的 Material 文件名、后缀和目录映射生成的有序静态表。用 `getMaterialFileIcon` 和 `getMaterialFolderIcon` 的两种展开状态解码 SVG，保留原始 viewBox，缺失时由原始宽高补齐，统一为 48 像素画布。文件与 Git 共用，状态徽标另画。
 
 上述生成数据按键排序，编译时直接嵌入，不从工作目录读取，也不需要 Node 或 `master` 分支参与构建。更新后运行 `cargo test --locked artwork::tests`，检查索引、非空像素和 GPUI 解码。
+
+## 附带插件
+
+`plugins/cli-manager.conversation.fdplug` 编译时嵌入主程序，由 [bundled.rs](../src/plugins/bundled.rs) 在首次启动时安装。源码在 `plugin-store/plugins/cli-manager.conversation`，改动后重新打包并覆盖：
+
+```bash
+python plugin-sdk/plugin.py pack plugin-store/plugins/cli-manager.conversation --output target/bundled
+```
+
+内容变化时同时提高 `plugin.json` 与 `bundled.rs` 中的版本号，否则已安装的用户收不到更新。`cargo test --locked bundled` 会核对包与源码是否一致。
+
+## 像素小宠物
+
+[pet.rs](../src/conversation/pet.rs) 中的点阵由 [Tap Code](https://github.com/tapaixx/tapcode) `app/assets/mascots` 的 SVG 逐格转换，动作规则参照其 `app/lib/logic/pet.dart`。许可与商标说明见 [THIRD-PARTY.txt](THIRD-PARTY.txt)。

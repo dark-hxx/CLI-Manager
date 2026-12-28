@@ -9,8 +9,11 @@ fn snapshot(rows: &[Value]) -> Snapshot {
     for row in rows {
         log.read(Tool::Claude, ID, row.to_string().as_bytes());
     }
+    let rows = timeline::rows(&log.items);
     Snapshot {
-        rows: timeline::rows(&log.items).into(),
+        rounds: timeline::rounds(&log.items, &rows).into(),
+        tasks: log.tasks.as_slice().into(),
+        rows: rows.into(),
         items: log.items.as_slice().into(),
         progress: log.progress,
         model: None,

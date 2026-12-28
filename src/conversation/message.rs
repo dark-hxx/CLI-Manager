@@ -1,0 +1,806 @@
+//! 时间线里的各种内容：提问、回复、思考、本地命令、提示，以及收起过程的一轮。
+use super::{
+    Fold, View,
+    feed::Snapshot,
+    record::{Body, Item, Tone},
+    timeline::{self, Row, Shape},
+};
+use crate::{files::markdown_blocks::Block, settings::mix, style::*, workspace::Workspace};
+use gpui::{
+    Animation, AnimationExt, AnyElement, ClipboardItem, Context, Div, FontWeight, MouseButton,
+    Stateful, div, ease_out_quint, prelude::*, px, relative, rgb,
+};
+use std::{ops::Range, time::Duration};
+
+const PROMPT_LINES: usize = 14;
+const PROMPT_CHARS: usize = 1200;
+const BODY: f32 = 14.;
+/// 这么久以内写下的内容才淡入，翻看旧内容时不重复播放。
+const FRESH: i64 = 4000;
+
+pub(super) fn clock(at: Option<i64>) -> String {
+    at.and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
+        .map(|ts| {
+            ts.to_zoned(jiff::tz::TimeZone::system())
+                .strftime("%H:%M")
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
+/// 太长的提问先收起；没有省略时返回 None。
+fn head(text: &str) -> Option<String> {
+    let mut out: String = text
+        .lines()
+        .take(PROMPT_LINES)
+        .collect::<Vec<_>>()
+        .join("\n");
+    if let Some((at, _)) = out.char_indices().nth(PROMPT_CHARS) {
+        out.truncate(at);
+    }
+    (out.len() < text.trim_end().len()).then(|| out + "…")
+}
+
+/// 你的消息：右下角收成小尾巴，底色是文字色的淡层，不抢主题色。
+pub(super) fn bubble(p: Theme) -> Div {
+    col()
+        .min_w_0()
+        .max_w(relative(0.86))
+        .gap(px(4.))
+        .px(px(14.))
+        .py(px(9.))
+        .rounded(px(14.))
+        .rounded_br(px(4.))
+        .border_1()
+        .border_color(rgb(p.line))
+        .bg(rgb(mix(p.bg, p.text, 7)))
+        .text_size(px(BODY))
+        .line_height(px(23.))
+        .text_color(rgb(p.text))
+        .whitespace_normal()
+}
+
+/// 悬停或常驻的小动作：图标加文字。
+fn action(
+    id: (&'static str, usize),
+    glyph: &'static str,
+    label: &'static str,
+    p: Theme,
+) -> Stateful<Div> {
+    row()
+        .id(id)
+        .h(px(20.))
+        .px(px(5.))
+        .gap(px(4.))
+        .rounded(px(6.))
+        .cursor_pointer()
+        .hover(move |s| s.bg(rgb(mix(p.bg, p.text, 8))))
+        .child(icon(glyph, 12., p.muted))
+        .child(text(label, 11., p.muted))
+}
+
+impl Workspace {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn chat_item(
+        &self,
+        id: u64,
+        view: &View,
+        index: usize,
+        item: &Item,
+        live: bool,
+        p: Theme,
+        cx: &Context<Self>,
+    ) -> Div {
+        let key = item.id;
+        match &item.body {
+            Body::Prompt { .. } => self.chat_prompt(id, view, index, item, p, cx),
+            Body::Reply { blocks, .. } => self.chat_markdown(id, key, blocks, p, cx),
+            Body::Thought { text: body, ms } => {
+                if !self.chat_setting("showThinking") {
+                    return div();
+                }
+                let open = !body.is_empty() && view.folded(Fold::Thought, key, false);
+                let label = match ms {
+                    Some(ms) => format!(
+                        "{} {}",
+                        self.t("思考了", "Thought for"),
+                        timeline::duration(*ms)
+                    ),
+                    None if live => self.t("思考中", "Thinking").into(),
+                    None => self.t("思考", "Thought").into(),
+                };
+                col()
+                    .w_full()
+                    .min_w_0()
+                    .ml(px(2.))
+                    .pl(px(10.))
+                    .gap(px(5.))
+                    .border_l_2()
+                    .border_color(rgb(p.line))
+                    .child(
+                        row()
+                            .id(("chat-thought", key as usize))
+                            .gap(px(6.))
+                            .child(icon("Sparkles", 12., p.muted))
+                            .child(text(label, 12., p.sub))
+                            .when(!body.is_empty(), |el| {
+                                el.cursor_pointer()
+                                    .child(icon(if open { DOWN } else { CHEVRON }, 12., p.muted))
+                                    .on_click(cx.listener(move |ui, _, _, cx| {
+                                        ui.chat_fold(id, index, Fold::Thought, key, !open);
+                                        cx.notify();
+                                    }))
+                            }),
+                    )
+                    .when(open, |el| {
+                        el.child(
+                            text(body.clone(), 12.5, p.muted)
+                                .line_height(px(20.))
+                                .whitespace_normal(),
+                        )
+                    })
+            }
+            Body::Step(_) => div(),
+            Body::Command { text: body, output } => {
+                let mono = self.prefs.appearance.mono_font().to_owned();
+                col()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(6.))
+                    .when(!body.is_empty(), |el| {
+                        el.child(
+                            row().justify_end().child(
+                                row()
+                                    .min_w_0()
+                                    .max_w(relative(0.86))
+                                    .gap(px(6.))
+                                    .px(px(9.))
+                                    .py(px(4.))
+                                    .rounded(px(8.))
+                                    .border_1()
+                                    .border_color(rgb(p.line))
+                                    .child(icon("SquareTerminal", 12., p.muted))
+                                    .child(
+                                        text(body.clone(), 12., p.sub)
+                                            .min_w_0()
+                                            .truncate()
+                                            .font_family(mono.clone()),
+                                    ),
+                            ),
+                        )
+                    })
+                    .when(!output.is_empty(), |el| {
+                        el.child(
+                            text(output.clone(), 12., p.sub)
+                                .px(px(11.))
+                                .py(px(9.))
+                                .rounded(px(9.))
+                                .border_1()
+                                .border_color(rgb(p.line))
+                                .bg(rgb(mix(p.bg, p.text, 3)))
+                                .font_family(mono)
+                                .line_height(px(18.))
+                                .whitespace_normal(),
+                        )
+                    })
+            }
+            Body::Mark(tone, body) => self.chat_mark(*tone, body, p),
+        }
+    }
+
+    fn chat_prompt(
+        &self,
+        id: u64,
+        view: &View,
+        index: usize,
+        item: &Item,
+        p: Theme,
+        cx: &Context<Self>,
+    ) -> Div {
+        let Body::Prompt {
+            text: raw,
+            images,
+            inserted,
+        } = &item.body
+        else {
+            return div();
+        };
+        let (key, images) = (item.id, *images);
+        let body = view.composer.compact(raw);
+        let short = head(&body);
+        let long = short.is_some();
+        let open = view.folded(Fold::Prompt, key, false);
+        let shown = short.filter(|_| !open).unwrap_or(body);
+        let group = format!("chat-prompt-{key}");
+        let (copy, again) = (raw.clone(), raw.clone());
+        col()
+            .group(group.clone())
+            .w_full()
+            .min_w_0()
+            .items_end()
+            .child(
+                bubble(p)
+                    .when(*inserted, |el| {
+                        el.child(text(
+                            self.t("工作途中插入", "Sent while working"),
+                            11.,
+                            p.muted,
+                        ))
+                    })
+                    .when(images > 0, |el| {
+                        el.child(
+                            row()
+                                .gap(px(5.))
+                                .child(icon("ScanLine", 12., p.muted))
+                                .child(text(
+                                    format!("{} {images}", self.t("图片", "Images")),
+                                    12.,
+                                    p.sub,
+                                )),
+                        )
+                    })
+                    .when(!shown.is_empty(), |el| el.child(shown))
+                    .when(long, |el| {
+                        el.child(
+                            text(
+                                if open {
+                                    self.t("收起", "Collapse")
+                                } else {
+                                    self.t("展开", "Show all")
+                                },
+                                12.,
+                                p.accent,
+                            )
+                            .id(("chat-prompt-fold", key as usize))
+                            .cursor_pointer()
+                            .hover(|s| s.underline())
+                            .on_click(cx.listener(
+                                move |ui, _, _, cx| {
+                                    ui.chat_fold(id, index, Fold::Prompt, key, !open);
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                    }),
+            )
+            .child(
+                // 位置一直留着，悬停时下面的内容不会跳。
+                row()
+                    .h(px(22.))
+                    .gap(px(2.))
+                    .invisible()
+                    .group_hover(group, |s| s.visible())
+                    .child(text(clock(item.at), 11., p.muted).mr(px(3.)))
+                    .child(
+                        action(("chat-copy", key as usize), COPY, self.t("复制", "Copy"), p)
+                            .on_click(cx.listener(move |ui, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                                ui.show(ui.t("消息已复制", "Message copied"), cx);
+                            })),
+                    )
+                    .when(view.alive, |el| {
+                        el.child(
+                            action(
+                                ("chat-again", key as usize),
+                                PEN,
+                                self.t("编辑重发", "Edit and resend"),
+                                p,
+                            )
+                            .on_click(cx.listener(
+                                move |ui, _, _, cx| {
+                                    if let Some(view) = ui.chat_mut(id) {
+                                        view.composer.restore(again.clone());
+                                        cx.notify();
+                                    }
+                                },
+                            )),
+                        )
+                    }),
+            )
+    }
+
+    fn chat_markdown(
+        &self,
+        id: u64,
+        key: u64,
+        blocks: &[Block],
+        p: Theme,
+        cx: &Context<Self>,
+    ) -> Div {
+        // 正文用正常文字色，代码与表头的底色取自当前主题。
+        let look = Theme {
+            sub: p.text,
+            rail: mix(p.bg, p.text, 4),
+            hover: mix(p.bg, p.text, 9),
+            ..p
+        };
+        let body = blocks.iter().enumerate().map(|(index, block)| {
+            let part = block
+                .render_compact(index, BODY, look, cx)
+                .line_height(px(25.));
+            let Some(code) = block.code().map(str::to_owned) else {
+                return part.into_any_element();
+            };
+            // 代码块自带顶栏：语言名与复制。
+            col()
+                .w_full()
+                .min_w_0()
+                .my(px(6.))
+                .rounded(px(11.))
+                .border_1()
+                .border_color(rgb(p.line))
+                .bg(rgb(look.rail))
+                .overflow_hidden()
+                .child(
+                    row()
+                        .h(px(30.))
+                        .pl(px(12.))
+                        .pr(px(6.))
+                        .border_b_1()
+                        .border_color(rgb(p.line))
+                        .child(
+                            text(
+                                if block.language().is_empty() {
+                                    "text"
+                                } else {
+                                    block.language()
+                                },
+                                11.,
+                                p.muted,
+                            )
+                            .flex_1()
+                            .min_w_0()
+                            .truncate(),
+                        )
+                        .child(
+                            action(("chat-code-copy", index), COPY, self.t("复制", "Copy"), p)
+                                .on_click(cx.listener(move |ui, _, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(code.clone()));
+                                    ui.show(ui.t("代码已复制", "Code copied"), cx);
+                                })),
+                        ),
+                )
+                .child(part.line_height(px(21.)).text_size(px(13.)).px(px(4.)))
+                .into_any_element()
+        });
+        // 链接与表格的编号只在一条回复里唯一。
+        div().w_full().min_w_0().child(
+            col()
+                .id(("chat-md", (id << 32 | key) as usize))
+                .w_full()
+                .min_w_0()
+                .children(body),
+        )
+    }
+
+    /// 一轮：模型与用时、收起的过程、答复、成果，以及回复下方的操作。
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn chat_turn(
+        &self,
+        id: u64,
+        view: &View,
+        snapshot: &Snapshot,
+        index: usize,
+        key: u64,
+        process: Range<usize>,
+        reply: usize,
+        p: Theme,
+        cx: &Context<Self>,
+    ) -> Div {
+        let items = &snapshot.items;
+        let Some(answer) = snapshot.item(reply) else {
+            return div();
+        };
+        let Body::Reply {
+            text: raw,
+            blocks,
+            by,
+            ..
+        } = &answer.body
+        else {
+            return div();
+        };
+        let open = view.folded(Fold::Turn, key, false);
+        let summary = timeline::summary(items, process.clone());
+        let spent = timeline::spent(items, &process, reply);
+        let actions = self.chat_actions(&summary);
+        let worked = match spent {
+            Some(ms) => format!(
+                "{} {}",
+                self.t("工作了", "worked for"),
+                timeline::duration(ms)
+            ),
+            None => self.t("本轮过程", "steps").into(),
+        };
+        let tools = timeline::tools_spent(items, process.clone());
+        let split = spent.filter(|_| tools >= 1000).map(|ms| {
+            format!(
+                "{} {} · {} {}",
+                self.t("模型", "Model"),
+                timeline::duration(ms - tools),
+                self.t("工具", "Tools"),
+                timeline::duration(tools)
+            )
+        });
+        let inner = |row: Row| match row.shape {
+            Shape::Steps(range) => self.chat_steps(id, view, index, range, false, p, cx),
+            Shape::One(at) => match snapshot.item(at) {
+                Some(item) => self.chat_item(id, view, index, item, false, p, cx),
+                None => div(),
+            },
+            Shape::Turn { .. } => div(),
+        };
+        let copy = raw.clone();
+        let home = snapshot
+            .rounds
+            .iter()
+            .rev()
+            .find(|round| round.row < index)
+            .map(|round| round.row);
+        col()
+            .w_full()
+            .min_w_0()
+            .gap(px(8.))
+            .when(!process.is_empty(), |el| {
+                el.child(
+                    row()
+                        .id(("chat-turn", key as usize))
+                        .w_full()
+                        .min_w_0()
+                        .h(px(24.))
+                        .gap(px(7.))
+                        .cursor_pointer()
+                        .child(icon(if open { DOWN } else { CHEVRON }, 12., p.muted))
+                        .when_some(by.as_deref(), |el, by| {
+                            el.child(
+                                text(by.to_owned(), 12., p.sub)
+                                    .flex_none()
+                                    .font_weight(FontWeight::MEDIUM),
+                            )
+                        })
+                        .child(text(worked, 12., p.sub).flex_none())
+                        .when(!open && !actions.is_empty(), |el| {
+                            el.child(
+                                text(actions, 11., p.muted)
+                                    .min_w_0()
+                                    .truncate()
+                                    .px(px(8.))
+                                    .py(px(1.))
+                                    .rounded_full()
+                                    .border_1()
+                                    .border_color(rgb(p.line))
+                                    .bg(rgb(mix(p.bg, p.text, 3))),
+                            )
+                        })
+                        .children(super::steps::changes(summary.added, summary.removed, p))
+                        .when(summary.failed > 0, |el| {
+                            el.child(
+                                text(
+                                    format!("{} {}", summary.failed, self.t("失败", "failed")),
+                                    11.,
+                                    p.red,
+                                )
+                                .flex_none(),
+                            )
+                        })
+                        .when_some(split.filter(|_| open), |el, split| {
+                            el.child(text(split, 11., p.muted).min_w_0().truncate())
+                        })
+                        .child(div().flex_1().min_w(px(12.)).h(px(1.)).bg(rgb(p.line)))
+                        .on_click(cx.listener(move |ui, _, _, cx| {
+                            ui.chat_fold(id, index, Fold::Turn, key, !open);
+                            cx.notify();
+                        })),
+                )
+            })
+            .map(|el| {
+                if open {
+                    el.children(
+                        timeline::split(items, process.clone())
+                            .into_iter()
+                            .map(inner),
+                    )
+                } else {
+                    el.children(
+                        items[process.clone()]
+                            .iter()
+                            .filter(|item| timeline::notable(item))
+                            .map(|item| self.chat_item(id, view, index, item, false, p, cx)),
+                    )
+                }
+            })
+            .child(self.chat_markdown(id, answer.id, blocks, p, cx))
+            .children(self.chat_outcome(id, view, index, key, items, process, p, cx))
+            .child(
+                row()
+                    .h(px(22.))
+                    .ml(px(-5.))
+                    .gap(px(2.))
+                    .child(
+                        action(
+                            ("chat-reply-copy", key as usize),
+                            COPY,
+                            self.t("复制", "Copy"),
+                            p,
+                        )
+                        .on_click(cx.listener(move |ui, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                            ui.show(ui.t("回复已复制", "Reply copied"), cx);
+                        })),
+                    )
+                    .when_some(home, |el, home| {
+                        el.child(
+                            action(
+                                ("chat-reply-home", key as usize),
+                                "ArrowUp",
+                                self.t("提问", "Question"),
+                                p,
+                            )
+                            .tooltip(
+                                p.tip(self.t("回到这一轮的提问", "Go to this turn's question")),
+                            )
+                            .on_click(
+                                cx.listener(move |ui, _, _, cx| ui.chat_reveal(id, home, cx)),
+                            ),
+                        )
+                    })
+                    .child(
+                        text(
+                            match spent {
+                                Some(ms) => {
+                                    format!("{} · {}", clock(answer.at), timeline::duration(ms))
+                                }
+                                None => clock(answer.at),
+                            },
+                            11.,
+                            p.muted,
+                        )
+                        .ml(px(4.)),
+                    ),
+            )
+    }
+
+    /// 改过文件或跑过测试的一轮，在答复下面写结论，点开看每一项。
+    #[allow(clippy::too_many_arguments)]
+    fn chat_outcome(
+        &self,
+        id: u64,
+        view: &View,
+        index: usize,
+        key: u64,
+        items: &[std::sync::Arc<Item>],
+        process: Range<usize>,
+        p: Theme,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        let outcome = timeline::outcome(items, process);
+        if outcome.files.is_empty() && outcome.tests.is_empty() {
+            return None;
+        }
+        let failed = outcome.tests.iter().any(|(_, ok)| !ok);
+        let (glyph, ink, title) = if outcome.tests.is_empty() {
+            (
+                "FileCode",
+                p.muted,
+                self.t("这一轮的改动", "Changes this turn"),
+            )
+        } else if failed {
+            ("CircleAlert", p.red, self.t("测试没有通过", "Tests failed"))
+        } else {
+            ("CircleCheck", p.green, self.t("测试通过", "Tests passed"))
+        };
+        let count = outcome.files.len();
+        let mut facts = Vec::new();
+        if count > 0 {
+            facts.push(format!("{} {count}", self.t("改动文件", "Files changed")));
+        }
+        if outcome.tests.len() > 1 {
+            facts.push(format!(
+                "{} {}",
+                self.t("测试", "Test runs"),
+                outcome.tests.len()
+            ));
+        }
+        if count > 0 && outcome.tests.is_empty() {
+            facts.push(self.t("没有跑测试", "No tests run").into());
+        }
+        let (added, removed) = outcome
+            .files
+            .iter()
+            .fold((0, 0), |(a, r), (_, x, y)| (a + x, r + y));
+        let open = view.folded(Fold::Outcome, key, false);
+        let root = view.source.as_ref().map(|source| source.cwd.clone());
+        let mono = self.prefs.appearance.mono_font().to_owned();
+        let line = |glyph: &'static str, ink: u32| {
+            row()
+                .w_full()
+                .min_w_0()
+                .h(px(22.))
+                .gap(px(7.))
+                .child(icon(glyph, 12., ink))
+        };
+        let tests = outcome.tests.iter().map(|(command, ok)| {
+            line(
+                if *ok { "CircleCheck" } else { "CircleAlert" },
+                if *ok { p.green } else { p.red },
+            )
+            .child(
+                text(command.clone(), 11.5, p.sub)
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(mono.clone()),
+            )
+        });
+        let files = outcome.files.iter().map(|(path, added, removed)| {
+            let shown = root
+                .as_deref()
+                .and_then(|root| std::path::Path::new(path).strip_prefix(root).ok())
+                .map_or_else(|| path.clone(), |rest| rest.to_string_lossy().into_owned());
+            let name = shown
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or(&shown)
+                .to_owned();
+            line("FileCode", p.muted)
+                .child(text(name, 12., p.text).flex_none())
+                .child(
+                    text(shown, 11., p.muted)
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(mono.clone()),
+                )
+                .children(super::steps::changes(*added, *removed, p))
+        });
+        Some(
+            col()
+                .w_full()
+                .max_w(px(580.))
+                .min_w_0()
+                .rounded(px(10.))
+                .border_1()
+                .border_color(rgb(if failed { mix(p.bg, p.red, 38) } else { p.line }))
+                .bg(rgb(mix(p.bg, p.text, 2)))
+                .child(
+                    row()
+                        .id(("chat-outcome", key as usize))
+                        .w_full()
+                        .min_w_0()
+                        .h(px(34.))
+                        .px(px(12.))
+                        .gap(px(8.))
+                        .rounded(px(10.))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(rgb(mix(p.bg, p.text, 5))))
+                        .child(icon(glyph, 14., ink))
+                        .child(
+                            text(title, 12.5, p.text)
+                                .flex_none()
+                                .font_weight(FontWeight::MEDIUM),
+                        )
+                        .child(
+                            text(facts.join(" · "), 12., p.muted)
+                                .flex_1()
+                                .min_w_0()
+                                .truncate(),
+                        )
+                        .children(super::steps::changes(added, removed, p))
+                        .child(icon(if open { DOWN } else { CHEVRON }, 12., p.muted))
+                        .on_click(cx.listener(move |ui, _, _, cx| {
+                            ui.chat_fold(id, index, Fold::Outcome, key, !open);
+                            cx.notify();
+                        })),
+                )
+                .when(open, |el| {
+                    el.child(
+                        col()
+                            .px(px(12.))
+                            .pb(px(8.))
+                            .gap(px(2.))
+                            .children(tests)
+                            .children(files),
+                    )
+                }),
+        )
+    }
+
+    fn chat_mark(&self, tone: Tone, body: &str, p: Theme) -> Div {
+        let line = || div().flex_1().h(px(1.)).bg(rgb(p.line));
+        let divider = |label: String| {
+            row()
+                .w_full()
+                .gap(px(10.))
+                .child(line())
+                .child(text(label, 11.5, p.muted).flex_none())
+                .child(line())
+        };
+        let (glyph, ink) = match tone {
+            Tone::Compact => {
+                let label = self.t("上下文已压缩", "Context compacted");
+                return divider(if body.is_empty() {
+                    label.into()
+                } else {
+                    format!("{label} · {body}")
+                });
+            }
+            Tone::Stopped => return divider(self.t("已中断", "Interrupted").into()),
+            Tone::Error => ("AlertTriangle", p.red),
+            Tone::Retry => (REFRESH, p.accent),
+            Tone::Notice => ("Info", p.sub),
+            Tone::Task => ("SquareTerminal", p.sub),
+        };
+        let error = tone == Tone::Error;
+        row()
+            .w_full()
+            .min_w_0()
+            .items_start()
+            .gap(px(8.))
+            .px(px(12.))
+            .py(px(8.))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(rgb(if error { mix(p.bg, p.red, 38) } else { p.line }))
+            .bg(rgb(if error {
+                mix(p.bg, p.red, 8)
+            } else {
+                mix(p.bg, p.text, 2)
+            }))
+            .child(icon(glyph, 13., ink).mt(px(3.)))
+            .child(
+                text(body.to_owned(), 12.5, if error { p.red } else { p.sub })
+                    .flex_1()
+                    .min_w_0()
+                    .line_height(px(19.))
+                    .whitespace_normal(),
+            )
+    }
+
+    /// 刚写下的内容淡入并轻轻上移。
+    pub(super) fn chat_enter(&self, key: u64, at: Option<i64>, body: Div) -> AnyElement {
+        let fresh = at.is_some_and(|at| (0..FRESH).contains(&(super::now() - at)));
+        if !fresh || self.prefs.appearance.low_memory {
+            return body.into_any_element();
+        }
+        div()
+            .w_full()
+            .relative()
+            .child(body)
+            .with_animation(
+                ("chat-enter", key as usize),
+                Animation::new(Duration::from_millis(240)).with_easing(ease_out_quint()),
+                |el, t| el.opacity(t).top(px((1. - t) * 6.)),
+            )
+            .into_any_element()
+    }
+
+    /// 点输入区以外的地方，把键盘还给输入框。
+    pub(super) fn chat_focus(
+        &self,
+        id: u64,
+        el: Stateful<Div>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        el.on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |ui, _, window, cx| {
+                window.focus(&ui.focus, cx);
+                ui.focus_tab(id, cx);
+            }),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_long_prompts_are_shortened() {
+        assert_eq!(head("一行\n两行"), None);
+        let many = "行\n".repeat(PROMPT_LINES + 1);
+        assert_eq!(head(&many).unwrap().lines().count(), PROMPT_LINES);
+        let wide = head(&"字".repeat(PROMPT_CHARS + 5)).unwrap();
+        assert_eq!(wide.chars().count(), PROMPT_CHARS + 1);
+    }
+}

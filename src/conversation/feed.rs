@@ -1,7 +1,7 @@
 //! 增量续读已核对归属的主会话记录。只在后台线程使用，每次只处理新写完的整行。
 use super::{
-    record::{Item, Log, Progress},
-    timeline::{self, Row},
+    record::{Item, Log, Progress, Task},
+    timeline::{self, Round, Row},
 };
 use crate::subagents::Source;
 use std::{
@@ -31,6 +31,8 @@ pub(super) struct Feed {
 pub(super) struct Snapshot {
     pub(super) items: Arc<[Arc<Item>]>,
     pub(super) rows: Arc<[Row]>,
+    pub(super) rounds: Arc<[Round]>,
+    pub(super) tasks: Arc<[Task]>,
     pub(super) progress: Progress,
     pub(super) model: Option<String>,
     pub(super) effort: Option<String>,
@@ -126,8 +128,11 @@ impl Feed {
     }
 
     fn snapshot(&self, more: bool) -> Snapshot {
+        let rows = timeline::rows(&self.log.items);
         Snapshot {
-            rows: timeline::rows(&self.log.items).into(),
+            rounds: timeline::rounds(&self.log.items, &rows).into(),
+            tasks: self.log.tasks.as_slice().into(),
+            rows: rows.into(),
             items: self.log.items.as_slice().into(),
             progress: self.log.progress,
             model: self.log.model.clone(),

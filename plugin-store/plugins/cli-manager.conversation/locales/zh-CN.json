@@ -7,6 +7,8 @@
   "setting.startInChat": "Claude Code 与 Codex 终端默认显示对话",
   "settingDesc.startInChat": "只影响还没有手动切换过的终端，随时可在右上角切换。",
   "setting.showThinking": "显示思考过程",
+  "setting.showPet": "显示像素小宠物",
+  "settingDesc.showPet": "在输入框上散步，工作时推着状态胶囊走，需要你回答时招手。",
   "setting.queueWhileBusy": "工作途中发送的消息先排队",
   "settingDesc.queueWhileBusy": "本轮结束后按顺序发出。关闭后会立即交给 CLI。"
 }

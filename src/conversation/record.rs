@@ -106,6 +106,8 @@ pub(super) enum Body {
         text: String,
         blocks: Arc<[Block]>,
         last: bool,
+        /// 写这段回复的模型与思考强度，中途切换后各轮仍显示自己的。
+        by: Option<Arc<str>>,
     },
     Thought {
         text: String,
@@ -127,6 +129,21 @@ pub(super) struct Item {
     pub(super) body: Body,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum State {
+    Waiting,
+    Active,
+    Done,
+}
+
+/// CLI 自己列的任务清单里的一项。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Task {
+    id: String,
+    pub(super) text: String,
+    pub(super) state: State,
+}
+
 /// 只由记录得出的进度，是否真的在跑还要结合终端与 Hook。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Progress {
@@ -146,6 +163,7 @@ pub(super) struct Log {
     /// 用户发出的条数，含插入的与本地命令，用来确认刚发的那句已写进记录。
     pub(super) sent: usize,
     pub(super) limited: bool,
+    pub(super) tasks: Vec<Task>,
     calls: HashMap<String, u64>,
     /// 新版 Codex 用 `exec` 运行一段脚本，脚本里的命令另有编号。这里是还没返回的那一段。
     script: Option<String>,
@@ -222,6 +240,33 @@ fn tool_name(name: &str) -> String {
             |(server, tool)| format!("{server} · {tool}"),
         );
     clean(&label, 120)
+}
+
+/// `claude-opus-5-6-20260801` → `Opus 5.6`；认不出的照原样显示。
+pub(super) fn model_label(raw: &str) -> String {
+    let name = raw.rsplit('/').next().unwrap_or(raw);
+    let name = name.split('[').next().unwrap_or(name);
+    let Some(rest) = name.strip_prefix("claude-") else {
+        return name.to_owned();
+    };
+    let mut words = Vec::new();
+    let mut version = Vec::new();
+    for part in rest.split('-') {
+        if part.len() <= 2 && part.bytes().all(|b| b.is_ascii_digit()) {
+            version.push(part);
+        } else if !part.bytes().all(|b| b.is_ascii_digit()) {
+            let mut chars = part.chars();
+            words.extend(
+                chars
+                    .next()
+                    .map(|c| format!("{}{}", c.to_uppercase(), chars.as_str())),
+            );
+        }
+    }
+    if !version.is_empty() {
+        words.push(version.join("."));
+    }
+    words.join(" ")
 }
 
 fn millis(v: &Value) -> Option<i64> {
@@ -351,6 +396,39 @@ fn codex_context(text: &str) -> bool {
     ]
     .iter()
     .any(|prefix| text.starts_with(prefix))
+}
+
+fn state(raw: &str) -> State {
+    match raw {
+        "completed" | "done" | "skipped" => State::Done,
+        "in_progress" => State::Active,
+        _ => State::Waiting,
+    }
+}
+
+/// 任务编号有的写成数字，有的写成字符串。
+fn task_id(v: &Value) -> Option<String> {
+    v.as_str()
+        .map(str::to_owned)
+        .or_else(|| v.as_u64().map(|n| n.to_string()))
+}
+
+fn task_list(list: &Value, keys: &[&str]) -> Option<Vec<Task>> {
+    let tasks: Vec<_> = list
+        .as_array()?
+        .iter()
+        .take(64)
+        .enumerate()
+        .filter_map(|(index, item)| {
+            let text = keys.iter().find_map(|k| item[*k].as_str())?;
+            Some(Task {
+                id: task_id(&item["id"]).unwrap_or_else(|| index.to_string()),
+                text: clean(text, 200),
+                state: state(string(&item["status"])),
+            })
+        })
+        .collect();
+    (!tasks.is_empty()).then_some(tasks)
 }
 
 fn plan(list: &Value, keys: &[&str]) -> Option<String> {
@@ -637,6 +715,52 @@ impl Log {
         );
         if !inserted {
             self.progress = Progress::Sent;
+            // 上一份已经全部做完，新的一轮不再挂着它。
+            if self.tasks.iter().all(|task| task.state == State::Done) {
+                self.tasks.clear();
+            }
+        }
+    }
+
+    fn task(&mut self, id: String, text: Option<&str>, status: Option<&str>) {
+        if status == Some("deleted") {
+            self.tasks.retain(|task| task.id != id);
+            return;
+        }
+        let text = text.map(|s| clean(s, 200)).filter(|s| !s.is_empty());
+        if let Some(task) = self.tasks.iter_mut().find(|task| task.id == id) {
+            if let Some(status) = status {
+                task.state = state(status);
+            }
+            if let Some(text) = text {
+                task.text = text;
+            }
+        } else if let Some(text) = text
+            && self.tasks.len() < 64
+        {
+            self.tasks.push(Task {
+                id,
+                text,
+                state: state(status.unwrap_or_default()),
+            });
+        }
+    }
+
+    /// 清单类工具的参数里就有整份内容或单项的变化。
+    fn planned(&mut self, name: &str, input: &Value) {
+        let list = match name {
+            "TodoWrite" => task_list(&input["todos"], &["content", "subject"]),
+            "update_plan" => task_list(&input["plan"], &["step", "title"]),
+            "TaskUpdate" => {
+                if let Some(id) = task_id(&input["taskId"]) {
+                    self.task(id, input["subject"].as_str(), input["status"].as_str());
+                }
+                None
+            }
+            _ => None,
+        };
+        if let Some(list) = list {
+            self.tasks = list;
         }
     }
 
@@ -646,7 +770,22 @@ impl Log {
             return;
         }
         let blocks = markdown_blocks::parse(&text).into();
-        self.push(at, Body::Reply { text, blocks, last });
+        let by = self.model.as_deref().map(|model| {
+            let model = model_label(model);
+            match self.effort.as_deref() {
+                Some(effort) => format!("{model} · {effort}").into(),
+                None => model.into(),
+            }
+        });
+        self.push(
+            at,
+            Body::Reply {
+                text,
+                blocks,
+                last,
+                by,
+            },
+        );
         self.progress = if last {
             Progress::Idle
         } else {
@@ -837,6 +976,11 @@ impl Log {
 
     fn claude_user(&mut self, at: Option<i64>, row: &Value) {
         let content = &row["message"]["content"];
+        // 新建任务的编号只写在结果里。
+        let task = &row["toolUseResult"]["task"];
+        if let Some(id) = task_id(&task["id"]) {
+            self.task(id, task["subject"].as_str(), task["status"].as_str());
+        }
         let mut text = String::new();
         let mut images = 0;
         if let Some(s) = content.as_str() {
@@ -920,6 +1064,7 @@ impl Log {
                 ),
                 "tool_use" => {
                     let name = string(&part["name"]);
+                    self.planned(name, &part["input"]);
                     let mut step = Step::new(name);
                     describe(&mut step, name, &part["input"]);
                     self.call(at, string(&part["id"]), step);
@@ -1043,6 +1188,9 @@ impl Log {
                     .as_str()
                     .and_then(|s| serde_json::from_str::<Value>(s).ok())
                     .filter(Value::is_object);
+                if let Some(input) = &parsed {
+                    self.planned(name.strip_prefix("functions.").unwrap_or(name), input);
+                }
                 let mut step = Step::new(name);
                 describe(&mut step, name, parsed.as_ref().unwrap_or(raw));
                 if name == "exec" {

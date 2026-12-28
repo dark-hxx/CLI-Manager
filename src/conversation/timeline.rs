@@ -1,6 +1,9 @@
 //! 把条目分成界面上的行。做完的一轮只留答复，过程收成一行；没有答复的保持原顺序。
 use super::record::{Action, Body, Item, Step, Tone};
-use std::{ops::Range, sync::Arc};
+use std::{
+    ops::Range,
+    sync::{Arc, LazyLock},
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Shape {
@@ -133,6 +136,80 @@ pub(super) fn spent(items: &[Arc<Item>], process: &Range<usize>, reply: usize) -
         .at?;
     let end = items.get(reply)?.at?;
     (end >= start).then_some(end - start)
+}
+
+/// 一次提问。右侧刻度与「定位提问」都用它找到所在的行。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Round {
+    pub(super) row: usize,
+    pub(super) item: usize,
+}
+
+pub(super) fn rounds(items: &[Arc<Item>], rows: &[Row]) -> Vec<Round> {
+    rows.iter()
+        .enumerate()
+        .filter_map(|(row, entry)| match entry.shape {
+            Shape::One(item) if opens(&items[item]) => Some(Round { row, item }),
+            _ => None,
+        })
+        .collect()
+}
+
+/// 一轮的成果：改了哪些文件，测试过没过。
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Outcome {
+    /// 路径、增、删，按首次改动的顺序。
+    pub(super) files: Vec<(String, usize, usize)>,
+    /// 命令与是否通过。同一条命令只看最后一次。
+    pub(super) tests: Vec<(String, bool)>,
+}
+
+fn tests(command: &str) -> bool {
+    static TEST: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?:^|[;&|(\s/])(?:cargo\s+(?:nextest|test)|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test|npx\s+(?:vitest|jest)|vitest|jest|pytest|go\s+test|dotnet\s+test|flutter\s+test|ctest|mvnw?(?:\s+\S+)*\s+(?:test|verify)|gradlew?(?:\s+\S+)*\s+test)\b",
+        )
+        .expect("test command pattern")
+    });
+    TEST.is_match(command)
+}
+
+pub(super) fn outcome(items: &[Arc<Item>], range: Range<usize>) -> Outcome {
+    let mut out = Outcome::default();
+    for (_, step) in steps(items, range) {
+        if step.action == Action::Edit && !step.failed && !step.label.is_empty() {
+            let (added, removed) = step.diff.as_ref().map_or((0, 0), |d| (d.added, d.removed));
+            match out.files.iter_mut().find(|(path, ..)| *path == step.label) {
+                Some(file) => {
+                    file.1 += added;
+                    file.2 += removed;
+                }
+                None => out.files.push((step.label.clone(), added, removed)),
+            }
+        } else if step.action == Action::Command && step.returned && tests(&step.command) {
+            let command = step.command.lines().next().unwrap_or_default().to_owned();
+            out.tests.retain(|(old, _)| *old != command);
+            out.tests.push((command, !step.failed));
+        }
+    }
+    out
+}
+
+/// 一轮里工具占用的毫秒数，同时进行的不重复计算。
+pub(super) fn tools_spent(items: &[Arc<Item>], range: Range<usize>) -> i64 {
+    let mut spans: Vec<_> = steps(items, range)
+        .filter_map(|(item, step)| item.at.zip(step.end))
+        .filter(|(start, end)| end > start)
+        .collect();
+    spans.sort_unstable();
+    let (mut total, mut reached) = (0, i64::MIN);
+    for (start, end) in spans {
+        if end > reached {
+            total += end - start.max(reached);
+            reached = end;
+        }
+    }
+    total
 }
 
 /// 过程收起后仍要看得见的提示。
@@ -274,6 +351,44 @@ mod tests {
             call(4, "e", "mcp__x__two"),
         ]);
         assert_eq!(groups(&log.items, 0..5), [0..2, 2..3, 3..5]);
+    }
+
+    #[test]
+    fn an_outcome_lists_files_once_and_the_last_test_result() {
+        let done = |second: u32, id: &str, failed: bool, lines: &[&str]| {
+            json!({"type":"user","timestamp":format!("2026-12-28T01:00:{second:02}Z"),
+                "message":{"role":"user","content":[{"type":"tool_result","tool_use_id":id,
+                    "is_error":failed,"content":"x"}]},
+                "toolUseResult":{"structuredPatch":[{"oldStart":1,"newStart":1,"lines":lines}]}})
+        };
+        let run = |second: u32, id: &str, command: &str| {
+            reply(
+                second,
+                "tool_use",
+                json!({"type":"tool_use","id":id,"name":"Bash","input":{"command":command}}),
+            )
+        };
+        let log = log(&[
+            user(0, "改"),
+            call(1, "e1", "Edit"),
+            done(3, "e1", false, &["-a", "+b"]),
+            call(2, "e2", "Edit"),
+            done(5, "e2", false, &["+c"]),
+            run(6, "t1", "cd x && cargo test foo"),
+            done(8, "t1", true, &[]),
+            run(9, "t2", "cd x && cargo test foo"),
+            done(10, "t2", false, &[]),
+            run(11, "t3", "cargo testify"),
+            done(12, "t3", false, &[]),
+        ]);
+        let end = log.items.len();
+        let outcome = outcome(&log.items, 1..end);
+        assert_eq!(outcome.files, [("a".to_owned(), 2, 1)]);
+        assert_eq!(outcome.tests, [("cd x && cargo test foo".to_owned(), true)]);
+        // 1–3 与 2–5 秒重叠，只算 4 秒。
+        assert_eq!(tools_spent(&log.items, 1..end), 8000);
+        let rounds = rounds(&log.items, &rows(&log.items));
+        assert_eq!(rounds, [Round { row: 0, item: 0 }]);
     }
 
     #[test]

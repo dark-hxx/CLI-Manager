@@ -354,3 +354,69 @@ fn long_output_keeps_its_end_on_a_character_boundary() {
     assert_eq!(exit_code("Chunk\nProcess exited with code 3\n"), Some(3));
     assert_eq!(exit_code("fine"), None);
 }
+
+#[test]
+fn task_lists_follow_every_way_the_clis_write_them() {
+    let shown = |log: &Log| -> Vec<(String, State)> {
+        log.tasks
+            .iter()
+            .map(|t| (t.text.clone(), t.state))
+            .collect()
+    };
+    let call = |name: &str, input: Value| {
+        claude(
+            json!([{"type":"tool_use","id":name,"name":name,"input":input}]),
+            "tool_use",
+        )
+    };
+    let mut rows = vec![
+        typed_by_user(json!("开始")),
+        call(
+            "TodoWrite",
+            json!({"todos":[{"content":"甲","status":"completed"},{"content":"乙","status":"in_progress"}]}),
+        ),
+    ];
+    assert_eq!(
+        shown(&log(Tool::Claude, &rows)),
+        [("甲".into(), State::Done), ("乙".into(), State::Active)]
+    );
+    rows[1] = json!({"type":"user","sessionId":ID,"message":{"role":"user","content":[]},
+        "toolUseResult":{"task":{"id":"7","subject":"丙"}}});
+    rows.push(call(
+        "TaskUpdate",
+        json!({"taskId":"7","status":"in_progress"}),
+    ));
+    assert_eq!(
+        shown(&log(Tool::Claude, &rows)),
+        [("丙".into(), State::Active)]
+    );
+    // 没做完的留到下一轮，全部做完后才收起。
+    rows.push(typed_by_user(json!("继续")));
+    assert_eq!(log(Tool::Claude, &rows).tasks.len(), 1);
+    rows.push(call(
+        "TaskUpdate",
+        json!({"taskId":"7","status":"completed"}),
+    ));
+    rows.push(typed_by_user(json!("再来")));
+    assert!(log(Tool::Claude, &rows).tasks.is_empty());
+    let codex = log(
+        Tool::Codex,
+        &[response(
+            json!({"type":"function_call","name":"update_plan","call_id":"p",
+            "arguments":"{\"plan\":[{\"step\":\"丁\",\"status\":\"pending\"}]}"}),
+        )],
+    );
+    assert_eq!(shown(&codex), [("丁".into(), State::Waiting)]);
+}
+
+#[test]
+fn model_names_read_like_the_cli_shows_them() {
+    for (raw, label) in [
+        ("claude-opus-5-6", "Opus 5.6"),
+        ("claude-sonnet-5-6-20261001", "Sonnet 5.6"),
+        ("api/claude-haiku-5-5[1m]", "Haiku 5.5"),
+        ("gpt-6-codex", "gpt-6-codex"),
+    ] {
+        assert_eq!(model_label(raw), label);
+    }
+}

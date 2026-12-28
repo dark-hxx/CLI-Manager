@@ -22,6 +22,8 @@
       {"key": "startInChat", "title": "Start Claude Code and Codex terminals in the conversation view", "default": true, "group": "Display",
        "description": "Applies to terminals you have not switched yourself. You can switch at any time in the top right corner."},
       {"key": "showThinking", "title": "Show thinking", "default": true, "group": "Display"},
+      {"key": "showPet", "title": "Show the pixel companion", "default": true, "group": "Display",
+       "description": "Walks on the input box, pushes the status pill while the CLI works and waves when it needs an answer."},
       {"key": "queueWhileBusy", "title": "Queue messages sent during a turn", "default": true, "group": "Input",
        "description": "Sends them in order after the turn ends. When off, they go to the CLI right away."}
     ],
