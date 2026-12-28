@@ -28,6 +28,19 @@ impl std::fmt::Display for ConnectionIssue {
 impl std::error::Error for ConnectionIssue {}
 
 const CONFIG: &str = "connection.dpapi";
+const MIN_CORE_LEVEL: u64 = 1;
+const CLIENT_LEVEL: u64 = 1;
+
+fn compatible(info: &Value) -> bool {
+    let compat = &info["compat"];
+    info["protocolVersion"] == 1
+        && compat["coreApiLevel"]
+            .as_u64()
+            .is_some_and(|level| level >= MIN_CORE_LEVEL)
+        && compat["minClientLevel"]
+            .as_u64()
+            .is_some_and(|level| (1..=CLIENT_LEVEL).contains(&level))
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Client {
@@ -159,13 +172,12 @@ impl Client {
     pub fn info(&self) -> Result<Value> {
         let info = self.get("/info")?;
         ensure!(
-            info["protocolVersion"] == 1
-                && info["compat"]["coreApiLevel"] == 1
-                && info["compat"]["minClientLevel"]
-                    .as_u64()
-                    .is_some_and(|level| level <= 1)
-                && (self.backend.is_empty() || info["backendId"] == self.backend),
-            "Core 身份或协议已变化，请重新连接"
+            compatible(&info),
+            "内核与插件的协议不兼容，请检查更新 / Incompatible Core or plugin"
+        );
+        ensure!(
+            self.backend.is_empty() || info["backendId"] == self.backend,
+            "内核身份已变化，请核对连接 / Core identity changed"
         );
         Ok(info)
     }
@@ -274,6 +286,24 @@ pub(crate) fn crypt(mut bytes: Vec<u8>, protect: bool) -> Result<Vec<u8>> {
 #[cfg(not(windows))]
 fn crypt(_: Vec<u8>, _: bool) -> Result<Vec<u8>> {
     bail!("需要 Windows DPAPI")
+}
+
+#[test]
+fn compatibility_checks_both_minimum_levels_and_protocol() {
+    use serde_json::json;
+    let info = |level: Value, min: Value| json!({"protocolVersion": 1, "compat": {"coreApiLevel": level, "minClientLevel": min}});
+    for level in [1, 2, 3] {
+        assert!(compatible(&info(json!(level), json!(1))));
+    }
+    for invalid in [json!(0), json!(-1), json!("1"), Value::Null] {
+        assert!(!compatible(&info(invalid.clone(), json!(1))));
+        assert!(!compatible(&info(json!(2), invalid)));
+    }
+    assert!(!compatible(&info(json!(2), json!(2))));
+    assert!(!compatible(&json!({"protocolVersion": 1})));
+    let mut next = info(json!(2), json!(1));
+    next["protocolVersion"] = json!(2);
+    assert!(!compatible(&next));
 }
 
 #[test]
