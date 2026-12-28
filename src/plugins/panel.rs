@@ -103,6 +103,11 @@ impl Panel {
         }
     }
 
+    /// 已经读过插件登记。在这之前列表为空，不代表没有安装。
+    pub(crate) fn loaded(&self) -> bool {
+        self.host.is_some()
+    }
+
     pub(crate) fn needs_sync(&self) -> bool {
         match &self.catalog {
             None => true,
@@ -301,6 +306,12 @@ impl Workspace {
             self.show(self.t("插件入口已失效", "Plugin entry unavailable"), cx);
             return;
         };
+        if let Ok((cmd, _)) = item.manifest.resolve(&shortcut)
+            && cmd.conversation()
+        {
+            self.toggle_chat(cx);
+            return;
+        }
         if let Ok((cmd, _)) = item.manifest.resolve(&shortcut)
             && let Some(key) = cmd.singleton()
             && self
@@ -556,16 +567,21 @@ impl Workspace {
         state.monitor = None;
         let epoch = state.epoch;
         let existing = state.host.clone();
+        let opening = existing.is_none();
         let preview = state.preview.take();
         let request = cx.background_spawn(async move {
             let host = match existing {
                 Some(h) => h,
                 None => Arc::new(Mutex::new(Host::open()?)),
             };
+            let mut bundled = None;
             let mut service = host
                 .lock()
                 .map_err(|_| anyhow::anyhow!("插件服务不可用 / Plugin service unavailable"))?;
             service.present(presentation);
+            if opening && writable {
+                bundled = service.install_bundled().err();
+            }
             let current = || {
                 cancel
                     .as_ref()
@@ -675,6 +691,12 @@ impl Workspace {
                     }
                     Ok(None)
                 }),
+            };
+            let result = match (result, bundled) {
+                (Ok(_), Some(error)) => {
+                    Err(error.context("预装插件未能装好 / Bundled plugin not installed"))
+                }
+                (result, _) => result,
             };
             let items = service.items();
             let trust = service.store.local.clone();

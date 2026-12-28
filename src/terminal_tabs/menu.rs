@@ -496,7 +496,7 @@ impl Workspace {
             TabMenu::Actions(menu) => menu,
         };
         let height = f32::from(viewport.height);
-        let p = if menu.list { self.terminal_theme() } else { p };
+        let p = if menu.list { self.frame_theme() } else { p };
         let entries = self.tab_entries(menu);
         let content = menu.origin == Origin::Terminal && menu.split.is_none();
         let width = if menu.split.is_some() {

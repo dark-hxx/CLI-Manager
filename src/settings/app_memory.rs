@@ -307,8 +307,7 @@ impl Workspace {
             return None;
         }
         let item = state.anchor?;
-        let palette = self.prefs.appearance.terminal_palette(self.prefs.light);
-        let (base, fg) = (palette.background, palette.foreground);
+        let (base, fg) = self.frame_colors();
         let colors = BarColors::new(base, fg);
         let bg = mix(base, fg, 4);
         let label = mix(bg, fg, 62);

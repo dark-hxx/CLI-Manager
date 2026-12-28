@@ -3,6 +3,7 @@
 mod artwork;
 mod backup;
 mod connections;
+mod conversation;
 mod dock;
 mod editor;
 mod files;

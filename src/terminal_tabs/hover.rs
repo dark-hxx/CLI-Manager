@@ -102,9 +102,8 @@ impl Workspace {
         } else {
             (Anchor::TopLeft, rect.bottom() + px(6.))
         };
-        let palette = self.prefs.appearance.terminal_palette(self.prefs.light);
-        let fg = palette.foreground;
-        let bg = mix(palette.background, fg, 5);
+        let (base, fg) = self.frame_colors();
+        let bg = mix(base, fg, 5);
         let sub = mix(bg, fg, 68);
         let p = Theme {
             text: fg,

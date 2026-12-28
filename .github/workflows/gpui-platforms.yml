@@ -58,9 +58,10 @@ jobs:
           python scripts/ci-tests.py
           platform:: git:: settings::general::tests::
           settings::integration::monitor_tests:: settings::sidebar:: settings::status_bar::
+          settings::themes:: settings::terminal::palette::
           files:: online:: pricing::sync:: extensions:: plugins:: marketplace::
           session_history:: workspace::reopen:: workspace::restore::
-          subagents:: settings::native:: settings::integration::hooks::
+          subagents:: conversation:: settings::native:: settings::integration::hooks::
           provider::profile:: model::cli_home:: terminal::options::
           shell_bindings_use_local_platform_and_reject_foreign_interpreters
           codex_native_overlays_cannot_mix_unmanaged_headers_and_auth_into_managed_requests

@@ -28,6 +28,14 @@ impl Market {
 }
 
 impl Workspace {
+    /// 从主题商店过来：直接列出市场里的外观主题。
+    pub(crate) fn browse_theme_packs(&mut self, cx: &mut Context<Self>) {
+        self.section = crate::settings::Section::Plugins;
+        self.switch_plugin_tab(Tab::Explore, cx);
+        self.market.category = "appearance";
+        cx.notify();
+    }
+
     pub(super) fn switch_plugin_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         if self.plugins.preview.is_some() || self.picking {
             return;

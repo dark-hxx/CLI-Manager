@@ -358,8 +358,7 @@ impl Workspace {
         let now = now();
         let (quota, report, at) = source.shown(target, now)?;
         let tool = target.tool();
-        let palette = self.prefs.appearance.terminal_palette(self.prefs.light);
-        let (base, fg) = (palette.background, palette.foreground);
+        let (base, fg) = self.frame_colors();
         let colors = BarColors::new(base, fg);
         let bg = mix(base, fg, 4);
         let label = mix(bg, fg, 62);

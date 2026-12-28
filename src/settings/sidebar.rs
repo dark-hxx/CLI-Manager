@@ -42,6 +42,15 @@ pub(crate) struct Sidebar {
     pub(super) resources: Vec<(usize, bool)>,
 }
 
+impl Sidebar {
+    /// 只替换出厂皮肤，另外选过的不动。
+    pub(super) fn follow_frame(&mut self) {
+        if self.skin == Self::default().skin {
+            self.skin = 0;
+        }
+    }
+}
+
 impl Default for Sidebar {
     fn default() -> Self {
         Self {
@@ -255,10 +264,10 @@ impl Workspace {
         };
         let options = [
             (
-                self.t("跟随终端", "Follow Terminal"),
+                self.t("跟随工作台", "Follow workspace"),
                 self.t(
-                    "沿用当前终端主题生成面板颜色。",
-                    "Use the current terminal colors.",
+                    "与标签栏、信息栏使用同一组颜色。",
+                    "Same colors as the tab and info bars.",
                 ),
             ),
             (

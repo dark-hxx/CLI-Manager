@@ -5,7 +5,14 @@ impl Workspace {
         let appearance = &self.prefs.appearance;
         let mut palette = appearance.terminal_palette(self.prefs.light);
         self.preview_custom_color(&mut palette);
-        let selected = appearance.terminal_preset(self.prefs.light);
+        let name = if appearance.terminal.follow {
+            appearance
+                .general
+                .choice(self.prefs.light)
+                .name(self.lang())
+        } else {
+            self.preset_label(appearance.terminal_preset())
+        };
         let size = self.prefs.font_size as f32;
         let ansi = palette.ansi;
         let line = |s: &str, c| {
@@ -91,7 +98,7 @@ impl Workspace {
                     .gap(px(6.))
                     .flex_none()
                     .child(
-                        text(self.preset_label(selected), 13., p.text)
+                        text(name, 13., p.text)
                             .flex_1()
                             .truncate()
                             .font_weight(FontWeight::SEMIBOLD),
