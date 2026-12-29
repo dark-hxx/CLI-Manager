@@ -2,8 +2,9 @@
 //! 那时不能再显示对话：画面读不懂，话还会打进别的程序。
 //!
 //! 证据有三种：进程名、CLI 自己画的输入行与状态行、属于它的会话记录。都没有时先等一等再下结论。
-use super::{BOOT, now, process::Runs, screen::Screen, supported};
+use super::{BOOT, now, process::Runs, supported};
 use crate::{
+    cli::screen::Screen,
     model::{Language, Tool},
     workspace::Workspace,
 };

@@ -2,8 +2,9 @@
 //! 只认对得上的证据：Claude Code 登记的进程属于本终端，或记录里的提问正是本终端上出现过的那一句。
 //! Antigravity CLI 把提问另记在一处，按同样的规则比对。
 //! 目录和时间只用来缩小范围，从不单凭它们认定。只在后台线程使用。
-use super::{feed::Feed, process, record::Body};
+use super::{feed::Feed, process};
 use crate::{
+    cli::{self, Evidence, log::Body},
     model::Tool,
     subagents::{Source, antigravity_prompts, locate_named, written_since},
 };
@@ -41,8 +42,9 @@ impl Clue {
 }
 
 pub(super) fn find(clue: &Clue, running: impl Fn() -> bool) -> Option<Source> {
+    let evidence = cli::adapter(clue.tool)?.evidence();
     // 登记要等新会话建好才更新，在那之前还写着原来的编号。
-    if clue.tool == Tool::Claude
+    if evidence == Evidence::Registry
         && let Some(source) = registered(clue).filter(|source| !clue.left.contains(&source.parent))
     {
         return Some(source);
@@ -50,7 +52,7 @@ pub(super) fn find(clue: &Clue, running: impl Fn() -> bool) -> Option<Source> {
     if clue.prompts.is_empty() && clue.asked.is_none() {
         return None;
     }
-    if clue.tool == Tool::Agy {
+    if evidence == Evidence::History {
         return sent(clue);
     }
     let since = u64::try_from(clue.floor()).unwrap_or_default();

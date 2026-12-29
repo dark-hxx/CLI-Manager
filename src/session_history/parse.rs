@@ -194,27 +194,7 @@ impl<'de> Deserialize<'de> for Text {
 }
 
 pub(super) fn displayed(body: &str) -> bool {
-    let body = body.trim_start();
-    !body.is_empty()
-        && ![
-            "# AGENTS.md instructions",
-            "<environment_context>",
-            "<user_instructions>",
-            "<codex_internal_context>",
-            "<goal_context>",
-            "<skill>",
-            "<subagent_notification>",
-            "<turn_aborted>",
-            "<user_action>",
-            "<user_shell_command>",
-            "<permissions instructions>",
-            "<local-command-",
-            "<command-name>",
-            "<system-reminder>",
-            "<tool_result>",
-        ]
-        .iter()
-        .any(|prefix| body.starts_with(prefix))
+    !body.trim().is_empty() && !crate::cli::injected(body)
 }
 
 fn append(
@@ -464,6 +444,101 @@ fn parse_with_limit(
         data.limited |= event_limit;
     }
     data
+}
+
+/// 索引只取身份与正文，用严格的类型读取，不经过 [`crate::cli`] 的公共读法。
+/// 两边对同一行的看法必须一致，否则列表与正文会对不上。
+#[cfg(test)]
+mod agreement_tests {
+    use super::*;
+    use crate::session_history::transcript::dialogue;
+    use serde_json::{Value, json};
+
+    fn agree(tool: Tool, rows: &[Value]) -> Vec<(bool, String)> {
+        let lines: Vec<_> = rows.iter().map(Value::to_string).collect();
+        let index = parse(tool, lines.join("\n").as_bytes(), || true);
+        let index: Vec<_> = index.turns.into_iter().map(|t| (t.user, t.text)).collect();
+        let mut said: Vec<_> = rows.iter().filter_map(|row| dialogue(tool, row)).collect();
+        // 有正式消息时，事件里的副本不算。
+        if said.iter().any(|(.., copy)| !copy) {
+            said.retain(|(.., copy)| !copy);
+        }
+        let said: Vec<_> = said
+            .into_iter()
+            .map(|(user, text, _)| (user, text))
+            .collect();
+        assert_eq!(index, said);
+        said
+    }
+
+    #[test]
+    fn the_index_and_the_transcript_read_the_same_dialogue() {
+        let claude = |kind: &str, content: Value, extra: Value| {
+            let mut row = json!({"type":kind,"sessionId":"11111111-1111-4111-8111-111111111111",
+                "message":{"role":kind,"content":content}});
+            for (key, value) in extra.as_object().unwrap() {
+                row[key] = value.clone();
+            }
+            row
+        };
+        let none = || json!({});
+        let said = agree(
+            Tool::Claude,
+            &[
+                claude("user", json!("问题"), none()),
+                claude(
+                    "user",
+                    json!("<system-reminder>注入</system-reminder>"),
+                    none(),
+                ),
+                claude("user", json!("说明"), json!({"isMeta":true})),
+                claude("assistant", json!("子代理"), json!({"isSidechain":true})),
+                claude(
+                    "assistant",
+                    json!([{"type":"thinking","thinking":"想"},{"type":"text","text":"第一段"},
+                        {"type":"tool_use","id":"a","name":"Bash","input":{"command":"ls"}},
+                        {"type":"text","text":"第二段"}]),
+                    none(),
+                ),
+                claude(
+                    "user",
+                    json!([{"type":"tool_result","tool_use_id":"a","content":"输出"}]),
+                    none(),
+                ),
+                json!({"type":"system","content":"提示"}),
+            ],
+        );
+        assert_eq!(
+            said,
+            [(true, "问题".into()), (false, "第一段\n第二段".into())]
+        );
+
+        let item = |role: &str, kind: &str, text: &str| {
+            json!({"type":"response_item","payload":{"type":"message","role":role,
+                "content":[{"type":kind,"text":text}]}})
+        };
+        let event = |kind: &str, text: &str| json!({"type":"event_msg","payload":{"type":kind,"message":text}});
+        let said = agree(
+            Tool::Codex,
+            &[
+                item("developer", "input_text", "规则"),
+                item("user", "input_text", "<environment_context>目录"),
+                item("user", "input_text", "问题"),
+                event("user_message", "问题"),
+                json!({"type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"{}","call_id":"c"}}),
+                json!({"type":"response_item","payload":{"type":"reasoning","summary":[{"type":"summary_text","text":"想"}]}}),
+                item("assistant", "output_text", "答复"),
+                event("agent_message", "答复"),
+            ],
+        );
+        assert_eq!(said, [(true, "问题".into()), (false, "答复".into())]);
+        // 旧记录只有事件。
+        let said = agree(
+            Tool::Codex,
+            &[event("user_message", "问"), event("agent_message", "答")],
+        );
+        assert_eq!(said, [(true, "问".into()), (false, "答".into())]);
+    }
 }
 
 #[cfg(test)]

@@ -4,7 +4,7 @@
 //! 插队就是现在交给 CLI：Codex 与 Claude Code 都会在当前步骤完成后把它并进同一轮；
 //! 这时中断本轮，它们会立即发出还没送达的几句。Antigravity CLI 收下后仍要等整轮结束，所以只有排队。
 use super::{SETTLED, View, command};
-use crate::{model::Tool, plugins::Action, style::*, workspace::Workspace};
+use crate::{plugins::Action, style::*, workspace::Workspace};
 use gpui::{Context, Div, prelude::*, px, rgb};
 
 const SETTING: &str = "queueWhileBusy";
@@ -86,8 +86,8 @@ impl View {
 
 impl Workspace {
     /// 这个 CLI 能不能把消息并进正在跑的一轮。
-    fn chat_jumps(&self, id: u64) -> bool {
-        self.tab(id).is_some_and(|tab| tab.tool != Tool::Agy)
+    pub(super) fn chat_jumps(&self, id: u64) -> bool {
+        self.chat_cli(id).is_some_and(|cli| cli.jumps())
     }
 
     /// 工作途中按回车是排队还是插队。

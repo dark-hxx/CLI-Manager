@@ -1,10 +1,14 @@
 //! 工具步骤：一个框里一行一步。连着的同类步骤合成一组，正在做的那一组自动展开。
-use super::{
-    Fold, View,
-    record::{Action, Body, Diff, Item, Step},
-    timeline,
+use super::{Fold, View, timeline};
+use crate::{
+    cli::{
+        log::{Body, Item},
+        step::{Action, Diff, Step},
+    },
+    settings::mix,
+    style::*,
+    workspace::Workspace,
 };
-use crate::{settings::mix, style::*, workspace::Workspace};
 use gpui::{Context, Div, FontWeight, Stateful, div, prelude::*, px, rgb};
 use std::ops::Range;
 

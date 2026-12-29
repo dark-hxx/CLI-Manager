@@ -2,6 +2,7 @@
 
 mod artwork;
 mod backup;
+mod cli;
 mod connections;
 mod conversation;
 mod dock;

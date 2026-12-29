@@ -2,10 +2,15 @@
 use super::{
     Fold, View,
     feed::Snapshot,
-    record::{Body, Item, Tone},
     timeline::{self, Row, Shape},
 };
-use crate::{files::markdown_blocks::Block, settings::mix, style::*, workspace::Workspace};
+use crate::{
+    cli::log::{Body, Item, Tone},
+    files::markdown_blocks::Block,
+    settings::mix,
+    style::*,
+    workspace::Workspace,
+};
 use gpui::{
     Animation, AnimationExt, AnyElement, ClipboardItem, Context, Div, FontWeight, MouseButton,
     Stateful, div, ease_out_quint, prelude::*, px, relative, rgb,

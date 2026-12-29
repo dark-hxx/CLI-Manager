@@ -1,6 +1,12 @@
 //! 只解析当前行。工具参数和结果作为本地文本展示，绝不执行命令或追随记录中的路径。
 use super::LINE_LIMIT;
-use crate::model::Tool;
+use crate::{
+    cli::{
+        self,
+        entry::{self, Entry, Role},
+    },
+    model::Tool,
+};
 use serde_json::Value;
 use std::{
     fs::File,
@@ -57,20 +63,10 @@ fn string(v: &Value) -> &str {
     v.as_str().unwrap_or_default()
 }
 
-fn body(content: &Value) -> String {
-    if let Some(s) = content.as_str() {
-        return s.to_string();
-    }
-    content
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|b| match string(&b["type"]) {
-            "text" | "Text" | "input_text" | "output_text" => b["text"].as_str(),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+/// 这一行的对话内容。给模型看的说明与子代理的记录不算。
+fn spoken<'a>(tool: Tool, record: &'a Value) -> Option<Entry<'a>> {
+    let entry = cli::adapter(tool)?.entry(record)?;
+    (!entry.meta && entry.side != Some(true)).then_some(entry)
 }
 
 // 同一条 Codex 消息可能先落 user_message / agent_message，再写 item_completed。
@@ -104,44 +100,13 @@ pub(in crate::session_history) fn dialogue(
     tool: Tool,
     record: &Value,
 ) -> Option<(bool, String, bool)> {
-    if record["isMeta"] == true || record["isSidechain"] == true {
-        return None;
-    }
-    let ty = string(&record["type"]);
-    let msg = &record["message"];
-    let payload = &record["payload"];
-    let (role, text, fallback) = match (tool, ty) {
-        (Tool::Claude, "user" | "assistant") if msg["role"] == ty => {
-            (ty, body(&msg["content"]), false)
-        }
-        (Tool::Codex, "response_item") if payload["type"] == "message" => {
-            (string(&payload["role"]), body(&payload["content"]), false)
-        }
-        (Tool::Codex, "event_msg") => {
-            let item = &payload["item"];
-            match string(&payload["type"]) {
-                "user_message" if payload["kind"].as_str().is_none_or(|v| v == "plain") => {
-                    ("user", string(&payload["message"]).to_owned(), true)
-                }
-                "agent_message" => ("assistant", string(&payload["message"]).to_owned(), true),
-                "item_completed" => {
-                    let role = match string(&item["type"]) {
-                        "UserMessage" => "user",
-                        "AgentMessage" => "assistant",
-                        _ => return None,
-                    };
-                    (role, body(&item["content"]), true)
-                }
-                _ => return None,
-            }
-        }
-        _ => return None,
+    let entry = spoken(tool, record)?;
+    let user = match entry.role? {
+        Role::User => true,
+        Role::Assistant => false,
+        Role::System => return None,
     };
-    let user = match role {
-        "user" => true,
-        "assistant" => false,
-        _ => return None,
-    };
+    let text = entry.text();
     let text = text.trim();
     if text.is_empty() || user && !super::super::parse::displayed(text) {
         return None;
@@ -151,7 +116,7 @@ pub(in crate::session_history) fn dialogue(
         text.chars()
             .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
             .collect(),
-        fallback,
+        entry.echo,
     ))
 }
 
@@ -198,7 +163,7 @@ fn readable(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
         Value::Null => String::new(),
-        Value::Array(parts) if parts.iter().any(|p| p.get("type").is_some()) => body(v),
+        Value::Array(parts) if parts.iter().any(|p| p.get("type").is_some()) => entry::text(v),
         _ => v.to_string(),
     }
 }
@@ -304,9 +269,9 @@ fn result(v: &Value, failed: bool, out: &mut Vec<Block>) {
 /// 不把加密推理、原始系统配置或图片附件塞进列表。
 pub(super) fn blocks(tool: Tool, record: &Value) -> Vec<Block> {
     let mut out = Vec::new();
-    if record["isMeta"] == true || record["isSidechain"] == true {
+    let Some(entry) = spoken(tool, record) else {
         return out;
-    }
+    };
     if let Some((user, text, fallback)) = dialogue(tool, record) {
         out.push(Block {
             kind: if user { Kind::User } else { Kind::Assistant },
@@ -315,50 +280,24 @@ pub(super) fn blocks(tool: Tool, record: &Value) -> Vec<Block> {
             fallback,
         });
     }
-    let r = &record["payload"];
-    match (tool, string(&record["type"])) {
-        (Tool::Claude, "user" | "assistant") => {
-            for block in record["message"]["content"]
-                .as_array()
-                .into_iter()
-                .flatten()
-            {
-                match string(&block["type"]) {
-                    "tool_use" => call(string(&block["name"]), &block["input"], &mut out),
-                    "tool_result" => result(&block["content"], block["is_error"] == true, &mut out),
-                    _ => {}
-                }
+    if let Some(model) = entry.model {
+        out.push(Block::new(Kind::Context, "", model.to_owned()));
+    }
+    for block in entry.blocks() {
+        match block {
+            entry::Block::Call { name, input, .. } => {
+                // Codex 的参数是一段 JSON 文字。
+                let parsed = input.as_str().and_then(|s| serde_json::from_str(s).ok());
+                call(name, parsed.as_ref().unwrap_or(input), &mut out);
             }
-        }
-        (Tool::Codex, "response_item") => match string(&r["type"]) {
-            "function_call" | "custom_tool_call" => {
-                let args = if r["arguments"].is_null() {
-                    &r["input"]
-                } else {
-                    &r["arguments"]
-                };
-                let parsed = args.as_str().and_then(|s| serde_json::from_str(s).ok());
-                call(
-                    string(&r["name"]),
-                    parsed.as_ref().unwrap_or(args),
-                    &mut out,
-                );
-            }
-            "function_call_output" | "custom_tool_call_output" => {
-                result(&r["output"], false, &mut out)
-            }
-            _ => {}
-        },
-        (Tool::Codex, "turn_context") if r["model"].is_string() => {
-            out.push(Block::new(
-                Kind::Context,
-                "",
-                string(&r["model"]).to_owned(),
-            ));
-        }
-        (Tool::Codex, "event_msg") => match string(&r["type"]) {
-            "patch_apply_end" if r["success"] != false => {
-                for (path, change) in r["changes"].as_object().into_iter().flatten() {
+            entry::Block::Result {
+                content, failed, ..
+            } => result(content, failed, &mut out),
+            entry::Block::Changes {
+                files,
+                failed: false,
+            } => {
+                for (path, change) in files.as_object().into_iter().flatten() {
                     let text = change["unified_diff"]
                         .as_str()
                         .or_else(|| change["content"].as_str())
@@ -374,14 +313,11 @@ pub(super) fn blocks(tool: Tool, record: &Value) -> Vec<Block> {
                     ));
                 }
             }
-            "error" | "turn_aborted" => out.push(Block::new(
-                Kind::Error,
-                string(&r["type"]),
-                readable(&r["message"]),
-            )),
+            entry::Block::Fault { kind, message } => {
+                out.push(Block::new(Kind::Error, kind, readable(message)));
+            }
             _ => {}
-        },
-        _ => {}
+        }
     }
     out
 }
