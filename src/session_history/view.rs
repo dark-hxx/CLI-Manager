@@ -383,7 +383,7 @@ impl Workspace {
             .gap(px(6.))
             .flex_wrap()
             .flex_none()
-            .when(e.adapter.is_none(), |r| {
+            .when(e.resume_supported(), |r| {
                 r.child(
                     action(
                         "history-resume",

@@ -33,7 +33,10 @@ impl Sessions {
                     continue;
                 }
                 let entry = entries.get(&id)?;
-                if entry.adapter.is_some() {
+                if !entry
+                    .adapter
+                    .is_none_or(|kind| kind == adapters::Kind::Antigravity)
+                {
                     return None;
                 }
                 stack.push((id, true));
@@ -60,7 +63,10 @@ impl Workspace {
 
     pub(super) fn select_history(&mut self, id: u64, cx: &mut Context<Self>) {
         if self.sessions.batch {
-            if self.sessions.entry(id).is_none_or(|e| e.adapter.is_some()) {
+            if self.sessions.entry(id).is_none_or(|e| {
+                !e.adapter
+                    .is_none_or(|kind| kind == adapters::Kind::Antigravity)
+            }) {
                 return;
             }
             if !self.sessions.checked.remove(&id) {
@@ -82,7 +88,10 @@ impl Workspace {
         let writable: HashSet<_> = self
             .sessions
             .all()
-            .filter(|e| e.adapter.is_none())
+            .filter(|e| {
+                e.adapter
+                    .is_none_or(|kind| kind == adapters::Kind::Antigravity)
+            })
             .map(|e| e.id)
             .collect();
         let all: HashSet<_> = self
@@ -887,8 +896,11 @@ impl Workspace {
                 ] {
                     if i == 4 && !super::ARCHIVE_AVAILABLE
                         || i == 2 && e.native_id.is_none()
-                        || i >= 4 && e.adapter.is_some()
-                        || i == 7 && (!e.can_resume() || self.sessions.linking.is_some())
+                        || i >= 4
+                            && i != 7
+                            && e.adapter
+                                .is_some_and(|kind| kind != adapters::Kind::Antigravity)
+                        || i == 7 && (!e.resume_supported() || self.sessions.linking.is_some())
                         || i == 6
                             && !self
                                 .prefs

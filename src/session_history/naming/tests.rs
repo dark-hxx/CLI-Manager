@@ -37,6 +37,36 @@ fn auto_title_excludes_older_sessions_context_tools_and_changed_files() -> anyho
 }
 
 #[test]
+fn antigravity_title_uses_its_first_user_message() -> anyhow::Result<()> {
+    use crate::session_history::adapters::{Kind, scan};
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let id = "018f0012-aaaa-4000-8181-0123456789ab";
+    let path = root.join(format!(
+        "brain/{id}/.system_generated/logs/transcript.jsonl"
+    ));
+    std::fs::create_dir_all(path.parent().unwrap())?;
+    std::fs::write(
+        &path,
+        concat!(
+            r#"{"type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>描述第一个任务</USER_REQUEST>"}"#,
+            "\n",
+            r#"{"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","content":"assistant"}"#,
+            "\n",
+            r#"{"type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>second</USER_REQUEST>"}"#
+        ),
+    )?;
+    let (entries, _) = scan(Kind::Antigravity, root, vec![], &|| true);
+    let entry = entries.into_iter().next().unwrap();
+    assert_eq!(
+        input(&entry, None, &|| true).as_deref(),
+        Some("描述第一个任务")
+    );
+    assert_eq!(input(&entry, None, &|| false), None);
+    Ok(())
+}
+
+#[test]
 fn generated_title_filters_non_text_and_limits_output() {
     let parse = |value| request::response(&value, "dummy-token");
     assert_eq!(

@@ -110,7 +110,7 @@ fn lock_root(path: &Path) -> Result<Vec<File>, Issue> {
     pin(drive, path.strip_prefix(drive).map_err(|_| Issue::Unsafe)?)
 }
 
-fn checked_relative(path: &Path) -> Result<&Path, Issue> {
+fn checked_relative(tool: Tool, path: &Path) -> Result<&Path, Issue> {
     if !path
         .extension()
         .is_some_and(|s| s.eq_ignore_ascii_case("jsonl"))
@@ -125,9 +125,24 @@ fn checked_relative(path: &Path) -> Result<&Path, Issue> {
         return Err(Issue::Unsafe);
     }
     let parent = path.parent().ok_or(Issue::Unsafe)?;
+    let antigravity_layout = tool == Tool::Agy
+        && path.components().count() == 5
+        && path.starts_with("brain")
+        && path
+            .file_name()
+            .is_some_and(|name| name == "transcript.jsonl")
+        && path
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|name| name == "logs")
+        && path
+            .parent()
+            .and_then(Path::parent)
+            .and_then(Path::file_name)
+            .is_some_and(|name| name == ".system_generated");
     for part in parent.iter() {
         let name = part.to_string_lossy();
-        if name.starts_with('.')
+        if name.starts_with('.') && !(antigravity_layout && name == ".system_generated")
             || matches!(
                 name.to_ascii_lowercase().as_str(),
                 "node_modules" | "subagents" | "tool-results"
@@ -135,6 +150,9 @@ fn checked_relative(path: &Path) -> Result<&Path, Issue> {
         {
             return Err(Issue::Unsafe);
         }
+    }
+    if tool == Tool::Agy && !antigravity_layout {
+        return Err(Issue::Unsafe);
     }
     Ok(parent)
 }
@@ -368,16 +386,30 @@ struct Prepared {
 
 fn prepare(base: &Path, sources: &Sources, entry: &Entry) -> Result<Prepared, Issue> {
     let root = &entry.root;
-    if entry.adapter.is_some()
-        || !reader::TOOLS.contains(&entry.tool)
-        || sources.get(entry.tool) != Some(root)
+    let antigravity = entry.adapter == Some(super::super::adapters::Kind::Antigravity);
+    let source_matches = if antigravity {
+        sources
+            .extra
+            .get(&super::super::adapters::Kind::Antigravity)
+            .is_some_and(|source| source.enabled && source.path == *root)
+    } else {
+        sources.get(entry.tool) == Some(root)
+    };
+    if entry.adapter.is_some() && !antigravity
+        || !reader::ARCHIVE_TOOLS.contains(&entry.tool)
+        || !source_matches
+        || checked_relative(
+            entry.tool,
+            entry.path().strip_prefix(root).map_err(|_| Issue::Unsafe)?,
+        )
+        .is_err()
     {
         return Err(Issue::Changed);
     }
     let mut dirs = lock_root(root)?;
     let root_id = identity(dirs.last().ok_or(Issue::Unsafe)?)?.0;
     let relative = entry.path().strip_prefix(root).map_err(|_| Issue::Unsafe)?;
-    dirs.extend(pin(root, checked_relative(relative)?)?);
+    dirs.extend(pin(root, checked_relative(entry.tool, relative)?)?);
     let mut file = exclusive(entry.path(), true)?;
     if !entry.verify_relation(&mut file) {
         return Err(Issue::Changed);
@@ -521,7 +553,7 @@ fn parse_manifest(reader: &File, dir: &Path) -> Result<Record, Issue> {
         return Err(Issue::Invalid);
     }
     let record: Record = serde_json::from_slice(&bytes).map_err(|_| Issue::Invalid)?;
-    checked_relative(&record.relative)?;
+    checked_relative(record.tool, &record.relative)?;
     Ok(record)
 }
 
@@ -568,7 +600,9 @@ fn scan(
         };
         let root = match (legacy, &record.source) {
             (Some((root, tool)), None) if tool == record.tool => root.to_owned(),
-            (None, Some(root)) if local_path(root) && reader::TOOLS.contains(&record.tool) => {
+            (None, Some(root))
+                if local_path(root) && reader::ARCHIVE_TOOLS.contains(&record.tool) =>
+            {
                 root.clone()
             }
             _ => continue,
@@ -616,6 +650,20 @@ pub(super) fn list(base: Option<&Path>, sources: &Sources) -> Listing {
             }
         }
     }
+    if let Some(source) = sources
+        .extra
+        .get(&super::super::adapters::Kind::Antigravity)
+        && source.enabled
+    {
+        let root = &source.path;
+        let path = root.join(DIRECTORY);
+        if lock_root(root).is_err()
+            || (path.try_exists().unwrap_or(true)
+                && scan(&path, sources, Some((root, Tool::Agy)), &mut listing).is_err())
+        {
+            listing.partial = true;
+        }
+    }
     listing
         .backups
         .sort_by_key(|item| std::cmp::Reverse(item.record.time));
@@ -654,14 +702,25 @@ fn pin_item(base: &Path, item: &Backup) -> Result<Vec<File>, Issue> {
 
 fn pin_source(sources: &Sources, item: &Backup) -> Result<Vec<File>, Issue> {
     let record = &item.record;
-    if !reader::TOOLS.contains(&record.tool) || sources.get(record.tool) != Some(&item.root) {
+    let source_matches = if record.tool == Tool::Agy {
+        sources
+            .extra
+            .get(&super::super::adapters::Kind::Antigravity)
+            .is_some_and(|source| source.enabled && source.path == item.root)
+    } else {
+        reader::TOOLS.contains(&record.tool) && sources.get(record.tool) == Some(&item.root)
+    };
+    if !source_matches {
         return Err(Issue::Changed);
     }
     let mut dirs = lock_root(&item.root)?;
     if identity(dirs.last().ok_or(Issue::Unsafe)?)?.0 != record.root_id {
         return Err(Issue::Changed);
     }
-    dirs.extend(pin(&item.root, checked_relative(&record.relative)?)?);
+    dirs.extend(pin(
+        &item.root,
+        checked_relative(record.tool, &record.relative)?,
+    )?);
     Ok(dirs)
 }
 
@@ -879,7 +938,24 @@ fn even_a_racing_destination_cannot_be_replaced() -> io::Result<()> {
 #[cfg(all(test, windows))]
 #[test]
 fn manifest_target_must_be_a_regular_indexed_session_path() {
+    assert!(
+        checked_relative(
+            Tool::Agy,
+            Path::new("brain/123/.system_generated/logs/transcript.jsonl")
+        )
+        .is_ok()
+    );
+    assert_eq!(
+        checked_relative(
+            Tool::Codex,
+            Path::new("brain/123/.system_generated/logs/transcript.jsonl")
+        ),
+        Err(Issue::Unsafe)
+    );
     for path in [
+        "brain/123/other/logs/transcript.jsonl",
+        "brain/123/.system_generated/private/transcript.jsonl",
+        "brain/123/.system_generated/logs/other.jsonl",
         r"..\parent.jsonl",
         r"F:\other.jsonl",
         r"\\unc\share\session.jsonl",
@@ -892,7 +968,14 @@ fn manifest_target_must_be_a_regular_indexed_session_path() {
         "manifest.json",
     ] {
         assert_eq!(
-            checked_relative(Path::new(path)),
+            checked_relative(
+                if path.starts_with("brain/") {
+                    Tool::Agy
+                } else {
+                    Tool::Codex
+                },
+                Path::new(path)
+            ),
             Err(Issue::Unsafe),
             "{path}"
         );

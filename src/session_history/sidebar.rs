@@ -1,3 +1,4 @@
+use super::adapters;
 use super::*;
 use crate::{editor::tool_icon, style::*};
 use gpui::{
@@ -488,13 +489,18 @@ impl Workspace {
         let heading = row()
             .gap(px(6.))
             .w_full()
-            .when(s.batch && e.adapter.is_none(), |r| {
-                r.child(icon(
-                    if checked { CHECK } else { GRID },
-                    14.,
-                    if checked { p.accent } else { p.muted },
-                ))
-            })
+            .when(
+                s.batch
+                    && e.adapter
+                        .is_none_or(|kind| kind == super::adapters::Kind::Antigravity),
+                |r| {
+                    r.child(icon(
+                        if checked { CHECK } else { GRID },
+                        14.,
+                        if checked { p.accent } else { p.muted },
+                    ))
+                },
+            )
             .when(e.agent_count > 0, |r| {
                 r.child(
                     p.icon_button(("expand-agents", id), if expanded { DOWN } else { CHEVRON })
@@ -533,7 +539,10 @@ impl Workspace {
                 )))
             })
             .when(
-                super::ARCHIVE_AVAILABLE && !s.batch && e.adapter.is_none(),
+                super::ARCHIVE_AVAILABLE
+                    && !s.batch
+                    && e.adapter
+                        .is_none_or(|kind| kind == adapters::Kind::Antigravity),
                 |r| {
                     r.child(
                         p.icon_button(("archive", id), CROSS)

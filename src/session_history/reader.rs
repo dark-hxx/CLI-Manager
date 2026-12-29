@@ -16,6 +16,7 @@ use std::{
 };
 
 pub(super) const TOOLS: [Tool; 2] = [Tool::Codex, Tool::Claude];
+pub(super) const ARCHIVE_TOOLS: [Tool; 3] = [Tool::Codex, Tool::Claude, Tool::Agy];
 const MAX_VISITS: usize = 8192;
 pub(super) const HEAD: u64 = 192 * 1024;
 

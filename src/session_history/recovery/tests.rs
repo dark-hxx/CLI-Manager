@@ -26,6 +26,64 @@ pub(super) fn synthetic(root: &Path, names: &[&str]) -> (Sources, Vec<Entry>) {
 }
 
 #[test]
+fn antigravity_archive_is_listed_and_restores_only_to_its_enabled_source() -> anyhow::Result<()> {
+    use super::super::adapters::{Kind, scan};
+    let temp = tempfile::tempdir()?;
+    let repository = tempfile::tempdir()?;
+    let root = temp.path().join("antigravity");
+    let id = "018f0012-aaaa-4000-8181-0123456789ab";
+    let relative = format!("brain/{id}/.system_generated/logs/transcript.jsonl");
+    let path = root.join(&relative);
+    fs::create_dir_all(path.parent().unwrap())?;
+    fs::write(
+        &path,
+        r#"{"type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>hello</USER_REQUEST>"}"#,
+    )?;
+    let mut sources = Sources::default();
+    sources.set_extra(Kind::Antigravity, Some(root.clone()));
+    let (entries, stats) = scan(Kind::Antigravity, &root, vec![], &|| true);
+    assert_eq!(stats.shown, 1);
+    let entry = entries.into_iter().next().unwrap();
+    assert_eq!(entry.path(), path);
+
+    assert_eq!(
+        archive_batch(repository.path(), &sources, vec![entry]),
+        (1, None)
+    );
+    assert!(!path.exists());
+    let listing = store::list(Some(repository.path()), &sources);
+    assert!(!listing.partial);
+    assert_eq!(listing.backups.len(), 1);
+    let backup = &listing.backups[0];
+    assert_eq!(
+        store::restore(repository.path(), &sources, backup, Action::Check),
+        Ok(())
+    );
+    assert_eq!(
+        store::restore(
+            repository.path(),
+            &Sources::default(),
+            backup,
+            Action::Restore
+        ),
+        Err(Issue::Changed)
+    );
+    fs::write(&path, "existing destination")?;
+    assert_eq!(
+        store::restore(repository.path(), &sources, backup, Action::Restore),
+        Err(Issue::Conflict)
+    );
+    assert_eq!(fs::read_to_string(&path)?, "existing destination");
+    fs::remove_file(&path)?;
+    assert_eq!(
+        store::restore(repository.path(), &sources, backup, Action::Restore),
+        Ok(())
+    );
+    assert!(path.is_file());
+    Ok(())
+}
+
+#[test]
 fn archive_check_restore_only_selected_and_preserve_contents() {
     let tmp = tempfile::tempdir().unwrap();
     let repository = tempfile::tempdir().unwrap();

@@ -112,9 +112,10 @@ fn extra_resume_flag(tool: Tool) -> Option<&'static str> {
 }
 
 impl Entry {
-    pub(super) fn can_resume(&self) -> bool {
-        if let Some(kind) = self.adapter {
-            return matches!(
+    /// 来源对应的 CLI 是否有原生续聊入口；单条记录能否续聊仍由 `can_resume` 判断。
+    pub(super) fn resume_supported(&self) -> bool {
+        self.adapter.is_none_or(|kind| {
+            matches!(
                 kind,
                 super::adapters::Kind::Antigravity
                     | super::adapters::Kind::Grok
@@ -122,7 +123,14 @@ impl Entry {
                     | super::adapters::Kind::Pi
                     | super::adapters::Kind::Omp
                     | super::adapters::Kind::OpenCode
-            ) && self.native_source
+            )
+        })
+    }
+
+    pub(super) fn can_resume(&self) -> bool {
+        if self.adapter.is_some() {
+            return self.resume_supported()
+                && self.native_source
                 && self
                     .native_id
                     .as_deref()
@@ -1156,6 +1164,34 @@ fn wsl_records_resume_only_in_their_own_distribution() {
         &path(r"\\wsl$\Ubuntu\home\test\app"),
         &path(r"\\wsl.localhost\Ubuntu\home\test\App")
     ));
+}
+
+#[test]
+fn antigravity_native_history_entry_is_resumable_only_when_verified() {
+    use super::adapters::{Kind, scan};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let id = "018f0012-aaaa-4000-8181-0123456789ab";
+    let file = format!("brain/{id}/.system_generated/logs/transcript.jsonl");
+    let path = root.join(&file);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        path,
+        r#"{"type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>hello</USER_REQUEST>"}"#,
+    )
+    .unwrap();
+    let (mut entries, _) = scan(Kind::Antigravity, root, vec![], &|| true);
+    let entry = entries.pop().expect("Antigravity conversation indexed");
+    assert!(entry.resume_supported());
+    assert!(!entry.can_resume(), "an unverified source cannot resume");
+
+    let mut entry = entry;
+    entry.native_source = true;
+    entry.cwd = Some(root.to_owned());
+    assert!(entry.can_resume());
+
+    entry.cwd = None;
+    assert!(!entry.can_resume(), "a missing project path cannot resume");
 }
 
 #[test]

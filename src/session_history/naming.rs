@@ -143,6 +143,19 @@ fn injected(text: &str) -> bool {
 }
 
 fn input(entry: &Entry, since: Option<i64>, current: &impl Fn() -> bool) -> Option<String> {
+    if entry.adapter == Some(super::adapters::Kind::Antigravity) {
+        let data = super::adapters::read(entry, current).ok()?;
+        return data
+            .messages
+            .into_iter()
+            .find(|message| message.role == super::adapters::Role::User)
+            .map(|message| message.text)
+            .filter(|text| !injected(text))
+            .map(|mut text| {
+                text.truncate(text.floor_char_boundary(LIMIT));
+                text
+            });
+    }
     let mut file = entry.file.open().ok()?;
     let mut created = None;
     let mut question = None;
@@ -181,7 +194,9 @@ impl Workspace {
         if self.prefs.history_naming.enabled_at.is_some()
             && let Some(entry) = self.sessions.selected()
             && entry.native_source
-            && entry.adapter.is_none()
+            && entry
+                .adapter
+                .is_none_or(|kind| kind == super::adapters::Kind::Antigravity)
             && entry.parent_id.is_none()
             && self
                 .prefs
@@ -213,7 +228,10 @@ impl Workspace {
         let Some(entry) = self
             .sessions
             .entry(id)
-            .filter(|e| e.adapter.is_none())
+            .filter(|e| {
+                e.adapter
+                    .is_none_or(|kind| kind == super::adapters::Kind::Antigravity)
+            })
             .cloned()
         else {
             return;

@@ -496,7 +496,9 @@ impl Workspace {
         p: Theme,
         cx: &Context<Self>,
     ) -> Div {
-        if self.sessions.entry(id).is_none_or(|e| e.adapter.is_some()) {
+        if self.sessions.entry(id).is_none_or(|e| {
+            !(e.adapter.is_none() || e.adapter == Some(super::super::adapters::Kind::Antigravity))
+        }) {
             return div();
         }
         if self
