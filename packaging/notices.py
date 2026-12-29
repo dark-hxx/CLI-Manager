@@ -29,6 +29,14 @@ def notices(package, standard):
     if "Apache-2.0" in license_id.replace("/", " OR ").split(" OR "):
         return [standard["APACHE"]]
     if license_id == "MIT":
+        # erweixin/RaTeX@9085bdd60c67d5fa1efeb1f46e9b3dcebebf7e54/LICENSE
+        # The embedded KaTeX fonts have a separate OFL notice in assets/THIRD-PARTY.txt.
+        if (package["repository"] == "https://github.com/erweixin/RaTeX"
+                and package["version"] == "0.1.16" and package["name"] in {
+                    "ratex-font", "ratex-font-loader", "ratex-katex-fonts", "ratex-layout",
+                    "ratex-lexer", "ratex-parser", "ratex-render", "ratex-types", "ratex-unicode-font",
+                }):
+            return ["MIT License\n\nCopyright (c) erweixin\n\n" + standard["MIT"]]
         if (package["name"], package["version"]) == ("qrcodegen", "1.8.0"):
             # The published crate carries its complete MIT notice only in the Rust header.
             source = (package_dir(package) / "src/lib.rs").read_text(encoding="utf-8")
