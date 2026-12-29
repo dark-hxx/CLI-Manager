@@ -212,7 +212,7 @@ fn crew(running: usize, room: f32) -> usize {
 
 impl Workspace {
     fn pet_on(&self, id: u64) -> bool {
-        self.chat_setting("showPet") && self.chat(id).is_some_and(|view| view.alive)
+        self.chat_options().pet && self.chat(id).is_some_and(|view| view.alive)
     }
 
     fn still(&self, cx: &App) -> bool {

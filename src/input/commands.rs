@@ -11,6 +11,7 @@ enum Action {
     Split(u64, bool),
     Merge(u64),
     Theme,
+    Chat(u64),
     Project(u64),
     Template(u64, Key),
     Plugin(crate::plugins::Shortcut),
@@ -150,6 +151,9 @@ impl Workspace {
         );
         let target = self.active();
         if let Some(id) = target {
+            if let Some(label) = self.chat_toggle_label(id) {
+                push(Chat(id), BOT, label, String::new());
+            }
             push(
                 Split(id, false),
                 SPLIT,
@@ -245,6 +249,7 @@ impl Workspace {
                 }
             }
             Action::Merge(id) if self.active() == Some(id) => self.merge_pane(id, cx),
+            Action::Chat(id) if self.active() == Some(id) => self.toggle_chat(id, cx),
             Action::Theme => self.toggle_theme(cx),
             Action::Project(id) if self.prefs.project(id).is_some() => {
                 self.choose(id, cx);

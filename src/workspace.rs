@@ -338,6 +338,7 @@ impl Workspace {
         #[cfg(windows)]
         crate::platform::conpty::configure(prefs.appearance.terminal.bundled_conpty);
         prefs.session_sources.adopt_defaults();
+        let adopted = model::data_dir().is_ok_and(|dir| prefs.appearance.adopt_conversation(&dir));
         let mut ui = Self {
             plugins: Default::default(),
             market: Default::default(),
@@ -416,6 +417,10 @@ impl Workspace {
         ui.start_stats(window, cx);
         ui.start_daily_usage(window, cx);
         ui.start_quota(window, cx);
+        // 旧的对话模式插件随后就会移除，先存下从它带过来的设置。
+        if adopted {
+            ui.save();
+        }
         // Restore only declared actions, never start an executable on launch.
         ui.plugin_action(crate::plugins::Action::Refresh, cx);
         ui.start_linked_estimates(window, cx);

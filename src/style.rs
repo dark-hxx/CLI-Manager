@@ -387,6 +387,7 @@ pub const MORE: &str = "Ellipsis";
 pub const SPLIT_DOWN: &str = "SquareSplitVertical";
 pub const EXTERNAL: &str = "ExternalLink";
 pub const TERMINAL: &str = "Terminal";
+pub const BOT: &str = "Bot";
 pub const ARROW: &str = "ArrowRight";
 pub const SPLIT: &str = "SquareSplitHorizontal";
 pub const CROSS: &str = "X";

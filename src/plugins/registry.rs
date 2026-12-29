@@ -17,7 +17,7 @@ use std::{
 };
 use tempfile::{NamedTempFile, TempDir};
 
-const MAX_REGISTRY: u64 = 8 * 1024 * 1024;
+pub(super) const MAX_REGISTRY: u64 = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

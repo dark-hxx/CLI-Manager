@@ -120,7 +120,7 @@ impl Identity {
 impl Workspace {
     /// 标题栏上要不要有「对话 / 终端」。不支持的 CLI 也有，只是「对话」点不了，并说明原因。
     pub(crate) fn chat_offered(&self, id: u64) -> bool {
-        self.chat_plugin().is_some()
+        self.chat_options().enabled
             && self.tab(id).is_some_and(|tab| {
                 Tool::CLIS.contains(&tab.tool) && !tab.is_plugin() && tab.session().is_some()
             })
@@ -198,7 +198,7 @@ impl Workspace {
         else {
             return;
         };
-        let wanted = picked.unwrap_or_else(|| self.chat_setting("startInChat"));
+        let wanted = picked.unwrap_or(self.chat_options().start);
         match self.chat_barrier(id) {
             Some(reason) if wanted => self.show(reason, cx),
             None if !wanted => self.show(

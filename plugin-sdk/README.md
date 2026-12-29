@@ -118,12 +118,6 @@ python -B plugin-sdk/plugin.py pack demo-panel --output local-test
 
 仍通过 executeCommand 按命令 ID 分派，返回 Reply::Panel 或符合能力声明的 LivePanel。宿主校验面板、操作与权限；smoke 只检查基本响应。完整位置、兼容和启动规则见[声明式命令入口](../docs/本地插件.md#声明式命令入口)。
 
-## 对话视图
-
-声明式包即可开启宿主的对话视图，无须原生代码。在 `requires` 中加入 `terminal.conversation.v1`，命令动作写 `{"view":"conversation"}`。显示、解析与输入都由宿主完成，插件只提供入口、翻译和三个布尔设置，收不到会话内容。
-
-设置键、数据边界与限制见[对话视图](../docs/本地插件.md#对话视图)，完整示例见[对话模式插件源码](https://github.com/dark-hxx/CLI-Manager-plugins/tree/main/plugins/cli-manager.conversation)。
-
 ## 主题包
 
 用 `init --kind resource` 建项，声明 `ui.themes.v1` 并在 `contributes.themes` 写颜色，三个颜色就能成为一个主题。`plugin.py check` 会检查颜色格式、深浅和对比度，宿主安装时再按推算后的完整配色检查一次。字段见[主题包](../docs/本地插件.md#主题包)，示例见[内置主题包](https://github.com/dark-hxx/CLI-Manager-plugins/tree/main/plugins/cli-manager.themes)。

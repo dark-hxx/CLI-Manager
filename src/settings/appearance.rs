@@ -1,4 +1,5 @@
 use super::{
+    conversation::Conversation,
     integration::Notice,
     shortcuts::{ShortcutOptions, Shortcuts},
     statusline::CODEX_FIELDS,
@@ -146,6 +147,9 @@ pub struct Appearance {
     pub(super) layout_names: Vec<String>,
     pub(super) claude_status: super::statusline::ClaudeStatus,
     pub(crate) notifications: super::integration::Notifications,
+    /// 没有保存过时为空，启动时先看看以前的插件里有没有设置。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    conversation: Option<Conversation>,
     pub(crate) sidebar: super::sidebar::Sidebar,
     #[serde(
         rename = "codex_status",
@@ -206,6 +210,7 @@ impl Default for Appearance {
             layout_names: vec![],
             claude_status: Default::default(),
             notifications: Default::default(),
+            conversation: None,
             sidebar: Default::default(),
             status: order(CODEX_FIELDS.len(), 4),
             rail: vec![(2, true), (0, true), (3, true), (1, true)],
@@ -278,6 +283,20 @@ impl Appearance {
             && self.general.valid()
             && self.shortcuts.valid()
             && self.key_options.valid(&self.shortcuts)
+    }
+    pub(crate) fn conversation(&self) -> Conversation {
+        self.conversation.unwrap_or_default()
+    }
+    pub(crate) fn conversation_mut(&mut self) -> &mut Conversation {
+        self.conversation.get_or_insert_default()
+    }
+    /// 对话模式以前是插件，把它的开关与设置带过来。返回是否有改动。
+    pub(crate) fn adopt_conversation(&mut self, data: &std::path::Path) -> bool {
+        if self.conversation.is_some() {
+            return false;
+        }
+        self.conversation = Conversation::from_plugin(data);
+        self.conversation.is_some()
     }
     pub(crate) fn prune_retired_shortcuts(&mut self) {
         self.shortcuts.prune_retired();
