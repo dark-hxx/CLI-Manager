@@ -9,6 +9,7 @@ mod codex;
 pub(crate) mod entry;
 pub(crate) mod log;
 pub(crate) mod models;
+pub(crate) mod picture;
 pub(crate) mod screen;
 pub(crate) mod step;
 mod text;

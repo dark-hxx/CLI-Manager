@@ -15,7 +15,7 @@ use std::ops::Range;
 const OUTPUT_LINES: usize = 14;
 const DIFF_LINES: usize = 28;
 
-fn glyph(action: Action) -> &'static str {
+pub(super) fn glyph(action: Action) -> &'static str {
     match action {
         Action::Command => "SquareTerminal",
         Action::Read => FILE,
@@ -52,7 +52,7 @@ pub(super) fn changes(added: usize, removed: usize, p: Theme) -> Option<Div> {
 }
 
 impl Workspace {
-    fn chat_verb(&self, step: &Step) -> String {
+    pub(super) fn chat_verb(&self, step: &Step) -> String {
         match step.action {
             Action::Command => self.t("运行", "Run").into(),
             Action::Read => self.t("读取", "Read").into(),
@@ -350,6 +350,7 @@ impl Workspace {
                     .as_ref()
                     .map(|diff| chat_diff(diff, whole, mono.clone(), p)),
             )
+            .children(self.chat_gallery("chat-step-image", key, &step.pictures, p, cx))
             .when(!output.is_empty(), |el| {
                 el.child(block(output, if step.failed { p.red } else { p.sub }))
             })

@@ -2,6 +2,7 @@
 //! 各 CLI 的适配把自己的记录逐行记进来，界面只看这里的结果。
 use super::{
     models::model_label,
+    picture::{MAX_COUNT, Origin, Picture},
     step::Step,
     text::{clean, plain, string, tail},
 };
@@ -17,6 +18,8 @@ use std::{
 
 const MAX_ITEMS: usize = 3000;
 const MAX_TEXT: usize = 64 * 1024;
+/// 图片内容最多留这么多，超过后从最早的开始放掉。
+const MAX_HELD: usize = 64 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Tone {
@@ -35,7 +38,7 @@ pub(crate) enum Tone {
 pub(crate) enum Body {
     Prompt {
         text: String,
-        images: usize,
+        pictures: Vec<Picture>,
         /// 工作途中插入的一句，不算新的一轮。
         inserted: bool,
     },
@@ -119,6 +122,8 @@ pub(crate) struct Log {
     pub(super) background: HashMap<String, String>,
     next: u64,
     pub(super) conflict: bool,
+    /// 留着的图片内容一共多大。
+    held: usize,
 }
 
 fn state(raw: &str) -> State {
@@ -154,6 +159,18 @@ pub(super) fn task_list(list: &Value, keys: &[&str]) -> Option<Vec<Task>> {
     (!tasks.is_empty()).then_some(tasks)
 }
 
+fn pictures(body: &Body) -> &[Picture] {
+    match body {
+        Body::Prompt { pictures, .. } => pictures,
+        Body::Step(step) => &step.pictures,
+        _ => &[],
+    }
+}
+
+fn weigh(pictures: &[Picture]) -> usize {
+    pictures.iter().map(Picture::weight).sum()
+}
+
 impl Log {
     fn push(&mut self, at: Option<i64>, body: Body) -> u64 {
         let id = self.next;
@@ -164,6 +181,7 @@ impl Log {
 
     /// 从头部整轮裁掉，避免留下没有提问的半轮。
     pub(crate) fn trim(&mut self) {
+        self.release(MAX_HELD);
         if self.items.len() <= MAX_ITEMS {
             return;
         }
@@ -186,13 +204,21 @@ impl Log {
         self.calls.retain(|_, id| *id >= first);
     }
 
-    pub(super) fn prompt(&mut self, at: Option<i64>, text: &str, images: usize, inserted: bool) {
+    pub(super) fn prompt(
+        &mut self,
+        at: Option<i64>,
+        text: &str,
+        mut pictures: Vec<Picture>,
+        inserted: bool,
+    ) {
         self.sent += 1;
+        pictures.truncate(MAX_COUNT);
+        self.held += weigh(&pictures);
         self.push(
             at,
             Body::Prompt {
                 text: clean(text, MAX_TEXT),
-                images,
+                pictures,
                 inserted,
             },
         );
@@ -201,6 +227,62 @@ impl Log {
             // 上一份已经全部做完，新的一轮不再挂着它。
             if self.tasks.iter().all(|task| task.state == State::Done) {
                 self.tasks.clear();
+            }
+        }
+    }
+
+    /// 图片写在提问后面的单独一行，`place` 在正文里找出它的位置；找不到就不是这句带的。
+    pub(super) fn attach(&mut self, picture: Picture, place: impl Fn(&str) -> Option<String>) {
+        let Some(item) = self
+            .items
+            .iter_mut()
+            .rev()
+            .find(|item| matches!(item.body, Body::Prompt { .. }))
+        else {
+            return;
+        };
+        let Body::Prompt { text, pictures, .. } = &item.body else {
+            return;
+        };
+        let Some(mention) = place(text).filter(|_| pictures.len() < MAX_COUNT) else {
+            return;
+        };
+        self.held += picture.weight();
+        if let Body::Prompt { text, pictures, .. } = &mut Arc::make_mut(item).body {
+            pictures.push(Picture { mention, ..picture });
+            // 几张图写进记录的先后不固定，按正文里的顺序排。
+            pictures.sort_by_key(|picture| text.find(&picture.mention));
+        }
+    }
+
+    /// 留着的图片内容超过 `limit` 时，从最早的开始放掉。
+    fn release(&mut self, limit: usize) {
+        if self.held <= limit {
+            return;
+        }
+        // 裁掉的旧条目也算在里面，先重新数一遍。
+        self.held = self
+            .items
+            .iter()
+            .map(|item| pictures(&item.body))
+            .map(weigh)
+            .sum();
+        for item in &mut self.items {
+            if self.held <= limit {
+                return;
+            }
+            let weight = weigh(pictures(&item.body));
+            if weight == 0 {
+                continue;
+            }
+            self.held = self.held.saturating_sub(weight);
+            let pictures = match &mut Arc::make_mut(item).body {
+                Body::Prompt { pictures, .. } => pictures,
+                Body::Step(step) => &mut step.pictures,
+                _ => continue,
+            };
+            for picture in pictures.iter_mut().filter(|p| p.weight() > 0) {
+                picture.origin = Origin::Gone;
             }
         }
     }
@@ -385,6 +467,9 @@ impl Log {
             step.returned = true;
             step.end = step.end.or(at);
             apply(step);
+            step.pictures.truncate(MAX_COUNT);
+            let weight = weigh(&step.pictures);
+            self.held += weight;
         }
     }
 

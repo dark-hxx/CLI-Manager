@@ -74,7 +74,7 @@ pub(crate) enum Block<'a> {
         kind: &'a str,
         message: &'a Value,
     },
-    Image,
+    Image(&'a Value),
     File,
     Encrypted,
     /// 不认识的类型，只知道里面的文字。
@@ -127,7 +127,7 @@ pub(crate) fn block(value: &Value) -> Option<Block<'_>> {
             message: &value["message"],
         },
         "encrypted_content" | "redacted_thinking" => Block::Encrypted,
-        "image" | "image_url" | "input_image" | "output_image" => Block::Image,
+        "image" | "image_url" | "input_image" | "output_image" => Block::Image(value),
         "document" | "file" | "input_file" => Block::File,
         _ => Block::Unknown(value["text"].as_str()?),
     })
@@ -244,7 +244,7 @@ mod tests {
         assert!(matches!(
             kinds[1..],
             [
-                Block::Image,
+                Block::Image(_),
                 Block::Encrypted,
                 Block::Encrypted,
                 Block::Unknown("新类型")

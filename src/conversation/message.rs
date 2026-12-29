@@ -5,7 +5,10 @@ use super::{
     timeline::{self, Row, Shape},
 };
 use crate::{
-    cli::log::{Body, Item, Tone},
+    cli::{
+        log::{Body, Item, Tone},
+        picture::without,
+    },
     files::markdown_blocks::Block,
     settings::mix,
     style::*,
@@ -204,70 +207,72 @@ impl Workspace {
     ) -> Div {
         let Body::Prompt {
             text: raw,
-            images,
+            pictures,
             inserted,
         } = &item.body
         else {
             return div();
         };
-        let (key, images) = (item.id, *images);
-        let body = view.composer.compact(raw);
+        let key = item.id;
+        // 图片的内容晚一行才写进记录，在那之前先用输入框里的那份。
+        let mut pictures = pictures.clone();
+        for ours in view.composer.pictures(raw) {
+            if !pictures.iter().any(|known| known.mention == ours.mention) {
+                pictures.push(ours);
+            }
+        }
+        let body = without(raw, &pictures);
+        let body = view.composer.caption(&body, self.picture_word());
         let short = head(&body);
         let long = short.is_some();
         let open = view.folded(Fold::Prompt, key, false);
         let shown = short.filter(|_| !open).unwrap_or(body);
         let group = format!("chat-prompt-{key}");
         let (copy, again) = (raw.clone(), raw.clone());
+        let gallery = self.chat_gallery("chat-image", key, &pictures, p, cx);
+        let empty = shown.is_empty() && !*inserted;
         col()
             .group(group.clone())
             .w_full()
             .min_w_0()
             .items_end()
-            .child(
-                bubble(p)
-                    .when(*inserted, |el| {
-                        el.child(text(
-                            self.t("工作途中插入", "Sent while working"),
-                            11.,
-                            p.muted,
-                        ))
-                    })
-                    .when(images > 0, |el| {
-                        el.child(
-                            row()
-                                .gap(px(5.))
-                                .child(icon("ScanLine", 12., p.muted))
-                                .child(text(
-                                    format!("{} {images}", self.t("图片", "Images")),
+            .gap(px(6.))
+            .children(gallery.map(|el| el.justify_end()))
+            .when(!empty, |el| {
+                el.child(
+                    bubble(p)
+                        .when(*inserted, |el| {
+                            el.child(text(
+                                self.t("工作途中插入", "Sent while working"),
+                                11.,
+                                p.muted,
+                            ))
+                        })
+                        .when(!shown.is_empty(), |el| el.child(shown))
+                        .when(long, |el| {
+                            el.child(
+                                text(
+                                    if open {
+                                        self.t("收起", "Collapse")
+                                    } else {
+                                        self.t("展开", "Show all")
+                                    },
                                     12.,
-                                    p.sub,
+                                    p.accent,
+                                )
+                                .id(("chat-prompt-fold", key as usize))
+                                .cursor_pointer()
+                                .hover(|s| s.underline())
+                                .on_click(cx.listener(
+                                    move |ui, _, _, cx| {
+                                        ui.chat_fold(id, index, Fold::Prompt, key, !open);
+                                        cx.notify();
+                                    },
                                 )),
-                        )
-                    })
-                    .when(!shown.is_empty(), |el| el.child(shown))
-                    .when(long, |el| {
-                        el.child(
-                            text(
-                                if open {
-                                    self.t("收起", "Collapse")
-                                } else {
-                                    self.t("展开", "Show all")
-                                },
-                                12.,
-                                p.accent,
                             )
-                            .id(("chat-prompt-fold", key as usize))
-                            .cursor_pointer()
-                            .hover(|s| s.underline())
-                            .on_click(cx.listener(
-                                move |ui, _, _, cx| {
-                                    ui.chat_fold(id, index, Fold::Prompt, key, !open);
-                                    cx.notify();
-                                },
-                            )),
-                        )
-                    }),
-            )
+                        }),
+                )
+            })
             .child(
                 // 位置一直留着，悬停时下面的内容不会跳。
                 row()
@@ -293,10 +298,7 @@ impl Workspace {
                             )
                             .on_click(cx.listener(
                                 move |ui, _, _, cx| {
-                                    if let Some(view) = ui.chat_mut(id) {
-                                        view.composer.restore(again.clone());
-                                        cx.notify();
-                                    }
+                                    ui.chat_again(id, &again, &pictures, cx);
                                 },
                             )),
                         )

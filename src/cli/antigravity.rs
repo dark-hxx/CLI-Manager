@@ -3,22 +3,17 @@
 use super::{
     Cli, Evidence, Recalled,
     log::{Log, Progress, Tone, Usage, task_list},
-    screen::{COMPACTING, Choice, Engine, MARKED, Menu, RULE, Screen, menu, re},
+    picture::{self, Picture},
+    screen::{COMPACTING, Choice, Engine, MARKED, Menu, RULE, Screen, menu},
     step::{Action, MAX_LABEL, Patch, Step, describe, plan},
     text::{clean, millis, string, tagged, tail},
 };
 use crate::model::Tool;
-use regex::Regex;
 use serde_json::Value;
 use std::{
     borrow::Cow,
     path::{Path, PathBuf},
-    sync::LazyLock,
 };
-
-/// 输入框里的图片，写成双引号里的完整路径。
-static PICTURE: LazyLock<Regex> =
-    LazyLock::new(|| re(r#"(?i)"(?:/|\\\\|[a-z]:[\\/])[^"\n]*\.(?:png|jpe?g|gif|webp|bmp)""#));
 
 pub(super) struct Antigravity;
 
@@ -69,23 +64,13 @@ impl Cli for Antigravity {
         format!("\"{path}\"")
     }
 
-    /// 只在一次粘贴正好是一个图片路径时才当成附件，图片要与文字分开写入。
+    /// 图片要与文字分开写入。
     fn pieces<'a>(&self, text: &'a str) -> Vec<&'a str> {
-        let mut out = Vec::new();
-        let mut from = 0;
-        for found in PICTURE.find_iter(text) {
-            out.extend([&text[from..found.start()], found.as_str()]);
-            from = found.end();
-        }
-        out.push(&text[from..]);
-        if out.len() > 1 {
-            out.retain(|piece| !piece.trim().is_empty());
-        }
-        out
+        picture::pieces(text)
     }
 
     fn attached(&self, piece: &str) -> bool {
-        PICTURE.find(piece).is_some_and(|m| m.len() == piece.len())
+        picture::attached(piece)
     }
 
     fn history(&self, root: &Path) -> Vec<PathBuf> {
@@ -210,6 +195,15 @@ fn result(raw: &str) -> (Option<i64>, &str) {
     (end, rest.trim_matches(['\r', '\n']))
 }
 
+/// 附件的位置，写成路径或 `file://` 网址。
+fn local(uri: &str) -> PathBuf {
+    url::Url::parse(uri)
+        .ok()
+        .filter(|url| url.scheme() == "file")
+        .and_then(|url| url.to_file_path().ok())
+        .unwrap_or_else(|| uri.into())
+}
+
 fn record(log: &mut Log, row: &Value) {
     let at = millis(&row["created_at"]);
     let content = string(&row["content"]);
@@ -217,9 +211,13 @@ fn record(log: &mut Log, row: &Value) {
         "USER_INPUT" => {
             // 后面还附有时间、设置变化等给模型看的说明。
             let text = tagged(content, "USER_REQUEST").unwrap_or(content);
-            let images = row["media"].as_array().map_or(0, Vec::len);
+            let media = row["media"].as_array().into_iter().flatten();
+            let pictures = media.map(|media| match media["uri"].as_str() {
+                Some(uri) => Picture::file(local(uri), String::new()),
+                None => Picture::data(string(&media["data"])),
+            });
             log.waiting.clear();
-            log.prompt(at, text, images, false);
+            log.prompt(at, text, pictures.collect(), false);
         }
         "PLANNER_RESPONSE" => reply(log, at, row, content),
         "GENERIC" => returned(log, at, row, content),
@@ -780,7 +778,7 @@ mod tests {
     }
 
     #[test]
-    fn antigravity_gets_each_picture_as_a_paste_of_its_own() {
+    fn each_picture_is_a_paste_of_its_own_except_for_claude() {
         let text = r#"看看 "C:\temp\a 1.png"  "/tmp/b.JPG" 这两张，还有 "src/logo.png""#;
         let parts = Antigravity.pieces(text);
         assert_eq!(
@@ -798,7 +796,10 @@ mod tests {
             .collect();
         assert_eq!(marks, [false, true, true, false]);
         let codex = crate::cli::adapter(Tool::Codex).unwrap();
-        assert_eq!(codex.pieces(text), [text]);
+        assert_eq!(codex.pieces(text), parts);
+        // Claude Code 自己认得正文里的 `@路径`。
+        let claude = crate::cli::adapter(Tool::Claude).unwrap();
+        assert_eq!(claude.pieces(text), [text]);
         assert_eq!(Antigravity.pieces("你好"), ["你好"]);
     }
 }

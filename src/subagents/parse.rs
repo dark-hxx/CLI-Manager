@@ -377,7 +377,7 @@ fn part(block: &Value, role: Kind) -> Option<(Kind, String)> {
         Block::Call { name, input, .. } => (Kind::Tool, format!("{name}\n{}", readable(input))),
         Block::Result { content, .. } => (Kind::Result, readable(content)),
         Block::Encrypted => (Kind::Encrypted, String::new()),
-        Block::Image => (Kind::Context, "[image]".into()),
+        Block::Image(_) => (Kind::Context, "[image]".into()),
         Block::File => (Kind::Context, "[file]".into()),
         Block::Changes { .. } | Block::Fault { .. } | Block::Unknown(_) => return None,
     })

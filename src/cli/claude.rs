@@ -4,8 +4,9 @@ use super::{
     entry::{self, Block, Entry, Role},
     log::{Log, Progress, Tone, Usage, task_id},
     models::Model,
+    picture::{self, Picture},
     screen::{self, Screen, re},
-    step::{Diff, Patch, Step, describe},
+    step::{self, Diff, Patch, Step, describe},
     text::{clean, millis, readable, string, tagged, tail},
 };
 use crate::model::Tool;
@@ -314,22 +315,63 @@ fn record(log: &mut Log, session: &str, row: &Value) {
         "system" => system(log, at, row),
         "attachment" => {
             let a = &row["attachment"];
+            // 正文里用 `@` 引用的图片，内容写在紧跟着的这一行。
+            if a["type"] == "file" && a["content"]["type"] == "image" {
+                let paths = [string(&a["filename"]), string(&a["displayPath"])];
+                let mut picture = Picture::data(string(&a["content"]["file"]["base64"]));
+                let name = paths[0].rsplit(['/', '\\']).next();
+                picture.name = picture::title(name.unwrap_or_default());
+                log.attach(picture, |text| mention(text, &paths));
+                return;
+            }
             if a["type"] != "queued_command" {
                 return;
             }
             let text = readable(&a["prompt"]);
+            let mut pictures = step::pictures(&a["prompt"]);
+            number(&mut pictures, &a["imagePasteIds"], &text);
             match (string(&a["commandMode"]), typed(&text)) {
                 ("task-notification", Typed::Task(text)) => log.mark(at, Tone::Task, &text),
                 ("prompt", Typed::Prompt(text))
                     if a["origin"]["kind"].as_str().is_none_or(|k| k == "human") =>
                 {
-                    log.prompt(at, &text, 0, true)
+                    log.prompt(at, &text, pictures, true)
                 }
                 _ => {}
             }
         }
         _ => {}
     }
+}
+
+/// 直接贴进输入框的图片，正文里只有编号。
+fn number(pictures: &mut [Picture], ids: &Value, text: &str) {
+    for (index, picture) in pictures.iter_mut().enumerate() {
+        let id = ids[index].as_u64().unwrap_or(index as u64 + 1);
+        picture.mention = picture::numbered(id, text).unwrap_or_default();
+    }
+}
+
+/// 正文里引用这个文件的那一段，如 `@src/a.png`、`@"C:\图 片\a.png"`。斜杠方向与大小写不必一致。
+fn mention(text: &str, paths: &[&str]) -> Option<String> {
+    let alike = |a: &str, b: &str| {
+        a.len() == b.len()
+            && a.bytes().zip(b.bytes()).all(|(a, b)| {
+                a.eq_ignore_ascii_case(&b) || matches!((a, b), (b'/' | b'\\', b'/' | b'\\'))
+            })
+    };
+    text.match_indices('@').find_map(|(at, _)| {
+        let rest = &text[at + 1..];
+        let quote = usize::from(rest.starts_with('"'));
+        let rest = &rest[quote..];
+        let path = paths.iter().filter(|path| !path.is_empty());
+        let mut path = path.filter(|path| rest.get(..path.len()).is_some_and(|s| alike(s, path)));
+        let end = path.next()?.len();
+        if quote == 1 && !rest[end..].starts_with('"') {
+            return None;
+        }
+        Some(text[at..at + 1 + end + 2 * quote].to_owned())
+    })
 }
 
 fn user(log: &mut Log, at: Option<i64>, row: &Value) {
@@ -339,7 +381,7 @@ fn user(log: &mut Log, at: Option<i64>, row: &Value) {
         log.task(id, task["subject"].as_str(), task["status"].as_str());
     }
     let mut text = String::new();
-    let mut images = 0;
+    let mut pictures = Vec::new();
     for part in entry::parts(&row["message"]["content"]) {
         match entry::block(part) {
             Some(Block::Text(part)) => {
@@ -348,7 +390,7 @@ fn user(log: &mut Log, at: Option<i64>, row: &Value) {
                 }
                 text.push_str(part);
             }
-            Some(Block::Image) => images += 1,
+            Some(Block::Image(part)) => pictures.push(Picture::part(part)),
             Some(Block::Result {
                 id,
                 content,
@@ -358,6 +400,7 @@ fn user(log: &mut Log, at: Option<i64>, row: &Value) {
                 let (output, cut) = tail(&readable(content));
                 log.returned(at, id, |step| {
                     step.failed = failed;
+                    step.pictures = step::pictures(content);
                     if diff.is_some() {
                         step.diff = diff;
                     } else {
@@ -369,14 +412,15 @@ fn user(log: &mut Log, at: Option<i64>, row: &Value) {
             _ => {}
         }
     }
+    number(&mut pictures, &row["imagePasteIds"], &text);
     match typed(&text) {
-        Typed::Prompt(text) => log.prompt(at, &text, images, false),
-        Typed::Hidden if images > 0 => log.prompt(at, "", images, false),
+        Typed::Prompt(text) => log.prompt(at, &text, pictures, false),
+        Typed::Hidden if !pictures.is_empty() => log.prompt(at, "", pictures, false),
         Typed::Local(text) if text.starts_with('!') || row["rowSource"] == "local" => {
             log.local(at, &text)
         }
         // `/init` 这类会交给模型，照旧算一轮。
-        Typed::Local(text) => log.prompt(at, &text, images, false),
+        Typed::Local(text) => log.prompt(at, &text, pictures, false),
         Typed::Output(text) => {
             log.output(at, &text);
             // 命令已有结果，不会再有回复。没有 rowSource 的记录只能这样认。

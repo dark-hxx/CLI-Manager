@@ -479,7 +479,7 @@ impl Workspace {
                 .h(px(26.))
                 .min_w_0()
                 .gap(px(4.))
-                .px(px(9.))
+                .px(px(7.))
                 .rounded_full()
                 .cursor_pointer()
                 .when(open == Some(panel), |el| el.bg(rgb(p.hover)))
@@ -493,7 +493,7 @@ impl Workspace {
         };
         let model = chip("chat-model", Panel::Models)
             .child(
-                text(engine.model, 12., p.text)
+                text(engine.model, 12.5, p.sub)
                     .min_w_0()
                     .truncate()
                     .font_weight(FontWeight::MEDIUM),
@@ -503,14 +503,14 @@ impl Workspace {
             let name = models::title(&effort.to_ascii_lowercase());
             chip("chat-effort", Panel::Effort)
                 .flex_none()
-                .child(text(name, 12., p.accent))
+                .child(text(name, 11.5, p.muted))
                 .child(icon(
                     if open == Some(Panel::Effort) {
-                        "ChevronDown"
-                    } else {
                         "ChevronUp"
+                    } else {
+                        "ChevronDown"
                     },
-                    11.,
+                    12.,
                     p.muted,
                 ))
                 .tooltip(p.tip(self.t("调整思考强度", "Adjust effort")))

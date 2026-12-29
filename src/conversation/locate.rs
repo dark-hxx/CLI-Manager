@@ -4,7 +4,7 @@
 //! 目录和时间只用来缩小范围，从不单凭它们认定。只在后台线程使用。
 use super::{feed::Feed, process};
 use crate::{
-    cli::{self, Evidence, log::Body},
+    cli::{self, Evidence, log::Body, picture::unnumbered},
     model::Tool,
     subagents::{Source, antigravity_prompts, locate_named, written_since},
 };
@@ -135,6 +135,7 @@ fn pick(clue: &Clue, logs: &[(&str, &[(String, i64)])]) -> Option<usize> {
 /// 屏幕上的一行与记录里的提问是否同一句。屏幕按宽度折行，够长时只比开头。
 fn same(shown: &str, logged: &str) -> bool {
     let squash = |s: &str| -> String {
+        let s = unnumbered(s);
         let line = s.lines().find(|line| !line.trim().is_empty());
         line.unwrap_or_default()
             .chars()

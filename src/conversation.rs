@@ -4,6 +4,7 @@
 mod composer;
 mod dial;
 mod feed;
+mod gallery;
 mod identity;
 mod locate;
 mod message;
@@ -31,6 +32,7 @@ use crate::{
 use alacritty_terminal::term::TermMode;
 use composer::Composer;
 use feed::{Feed, Snapshot};
+pub(crate) use gallery::Viewing;
 use gpui::{AppContext, Context, FollowMode, ListAlignment, ListState, ScrollHandle, px};
 use queue::Queued;
 use std::{
@@ -155,6 +157,9 @@ struct View {
     /// 任务清单是否展开、「+」菜单是否打开。
     dock: bool,
     adding: bool,
+    /// 点开的附件小卡，与刚点别处关掉的那颗。
+    card: Option<gallery::Card>,
+    dismissed: Option<(String, Instant)>,
     /// 模型与思考强度的面板。
     dial: dial::Dial,
     pet: pet::Pet,
@@ -219,6 +224,8 @@ impl View {
             rail_scroll: ScrollHandle::new(),
             dock: false,
             adding: false,
+            card: None,
+            dismissed: None,
             dial: dial::Dial::default(),
             pet: pet::Pet::default(),
             width: Rc::default(),
