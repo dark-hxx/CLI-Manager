@@ -43,10 +43,21 @@ impl View {
             .filter(|id| offered(id))
             .map(|id| id.to_string())
             .collect();
-        for id in ["feed.settings", "feed.close", "component.check"] {
+        for id in ["feed.settings", "feed.close"] {
             if offered(id) && main != Some(id) && self.2.menu.len() < 10 {
                 self.2.menu.push(id.into());
             }
+        }
+        // Keep checking available next to Start. Only collapse a redundant
+        // recheck once a download or switch is already being offered.
+        if offered("component.check")
+            && matches!(
+                main,
+                Some("component.upgrade" | "component.update" | "feed.ready")
+            )
+            && self.2.menu.len() < 10
+        {
+            self.2.menu.push("component.check".into());
         }
     }
 
@@ -628,6 +639,21 @@ fn restart_summary_never_exposes_session_details_or_reports_unknown_as_safe() {
         assert_eq!(app.impact(Some(&invalid)), "无法核对重启影响，请刷新。");
         assert!(check_impact(&invalid).is_err());
     }
+}
+
+#[test]
+fn stopped_core_keeps_check_next_to_start() {
+    let mut card = View::new("", "")
+        .confirm("component.start", "Start")
+        .confirm("component.check", "Check")
+        .action("feed.settings", "Source");
+    card.arrange("component.start", &[]);
+    assert_eq!(card.2.primary.as_deref(), Some("component.start"));
+    assert_eq!(card.2.menu, ["feed.settings"]);
+    card = card.confirm("component.update", "Update");
+    card.arrange("component.start", &[]);
+    assert_eq!(card.2.primary.as_deref(), Some("component.update"));
+    assert_eq!(card.2.menu, ["feed.settings", "component.check"]);
 }
 
 #[test]
