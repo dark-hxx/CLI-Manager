@@ -10,6 +10,7 @@ mod locate;
 mod message;
 mod pet;
 mod process;
+mod queue;
 mod rail;
 mod recall;
 mod record;
@@ -26,6 +27,7 @@ use alacritty_terminal::term::TermMode;
 use composer::Composer;
 use feed::{Feed, Snapshot};
 use gpui::{AppContext, Context, FollowMode, ListAlignment, ListState, ScrollHandle, px};
+use queue::Queued;
 use record::Progress;
 use regex::Regex;
 use screen::Screen;
@@ -56,6 +58,8 @@ const SEARCH_SLOW: Duration = Duration::from_secs(8);
 const SEARCH_TRIES: u32 = 15;
 /// 发出这么久还没找到记录，就不再当作正常的等待。
 const LOST: i64 = 12_000;
+/// 一轮结束这么久，插队的消息还没写进记录，就不再等。
+const STALE: Duration = Duration::from_secs(5);
 /// 本地命令可能不写记录，等这么久就不再显示「发送中」。
 const UNCONFIRMED: Duration = Duration::from_secs(20);
 
@@ -108,11 +112,6 @@ struct Search {
     settled: bool,
 }
 
-struct Queued {
-    id: u64,
-    text: String,
-}
-
 struct View {
     life: Arc<()>,
     source: Option<Source>,
@@ -146,6 +145,8 @@ struct View {
     folds: HashMap<(Fold, u64), bool>,
     composer: Composer,
     pending: Option<Pending>,
+    /// 插进本轮、CLI 还没收下的几句。
+    inserted: Vec<Pending>,
     sending: bool,
     queue: VecDeque<Queued>,
     paused: bool,
@@ -211,6 +212,7 @@ impl View {
             folds: HashMap::new(),
             composer: Composer::default(),
             pending: None,
+            inserted: Vec::new(),
             sending: false,
             queue: VecDeque::new(),
             paused: false,
@@ -307,6 +309,8 @@ impl View {
         {
             self.pending = None;
         }
+        // Codex 会把插队的几句合成一句写下，不能一句对一句地数。
+        self.inserted.retain(|item| next.sent <= item.sent);
         self.failed = false;
         self.snapshot = Some(next);
     }
@@ -655,17 +659,13 @@ impl Workspace {
             view.pending = None;
             changed = true;
         }
-        let next = (view.alive
-            && !view.identity.stray()
-            && !busy
-            && !view.booting
-            && !view.paused
-            && !view.sending
-            && view.pending.is_none()
-            && view.screen.menu.is_none()
-            && view.idle_since.is_none_or(|at| at.elapsed() >= SETTLED))
-        .then(|| view.queue.pop_front())
-        .flatten();
+        // 本轮早已结束，插队的几句却没写进记录：不再说「等待送达」。
+        let over = view.idle_since.is_some_and(|at| at.elapsed() >= STALE);
+        if over && !view.inserted.is_empty() {
+            view.inserted.clear();
+            changed = true;
+        }
+        let next = view.next_queued(busy);
         if let Some(next) = next {
             self.chat_send(id, next.text, cx);
             changed = true;
@@ -830,20 +830,26 @@ impl Workspace {
         view.sending = true;
         view.paused = false;
         // CLI 的命令和对提问的回答不会单独写进记录，不必等它出现。
+        let shown = view.composer.compact(&text);
         if !command(&text) && !view.screen.asking {
-            let shown = view.composer.compact(&text);
-            view.pending = Some(Pending {
+            let pending = Pending {
                 text: shown.clone(),
                 since: Instant::now(),
                 sent,
-            });
+            };
+            // 插进正在跑的一轮，不算新的一轮。
+            if view.working {
+                view.inserted.push(pending);
+            } else {
+                view.pending = Some(pending);
+            }
             view.asked = Some(Asked {
                 // 图片成了附件，不留在记下的文字里。
                 text: pieces(tool, &text)
                     .into_iter()
                     .filter(|piece| !picture(piece))
                     .collect(),
-                shown,
+                shown: shown.clone(),
                 at: now(),
             });
         }
@@ -890,6 +896,7 @@ impl Workspace {
                     view.sending = false;
                     if !submitted {
                         view.pending = None;
+                        view.inserted.retain(|item| item.text != shown);
                         view.asked = None;
                     } else if anew(&text) {
                         view.leave();
@@ -932,6 +939,8 @@ impl Workspace {
         if let Some(view) = self.chat_mut(id) {
             view.sending = false;
             view.pending = None;
+            let shown = view.composer.compact(&text);
+            view.inserted.retain(|item| item.text != shown);
             view.asked = None;
             view.alive &= alive;
             view.paused = true;
@@ -953,16 +962,6 @@ impl Workspace {
         );
     }
 
-    fn chat_submit(&mut self, id: u64, cx: &mut Context<Self>) {
-        if self.chat(id).is_none_or(|view| view.composer.blank()) || !self.chat_open(id, cx) {
-            return;
-        }
-        if let Some(view) = self.chat_mut(id) {
-            let text = view.composer.take();
-            self.chat_deliver(id, text, cx);
-        }
-    }
-
     /// 现在能不能发消息；不能时说明原因。
     fn chat_open(&mut self, id: u64, cx: &mut Context<Self>) -> bool {
         let Some(view) = self.chat(id) else {
@@ -978,29 +977,6 @@ impl Workspace {
             return false;
         }
         true
-    }
-
-    /// 马上发，或在工作途中排队。
-    fn chat_deliver(&mut self, id: u64, text: String, cx: &mut Context<Self>) {
-        if !self.chat_open(id, cx) {
-            return;
-        }
-        let queueing = self.chat_setting("queueWhileBusy");
-        let Some(view) = self.chat_mut(id) else {
-            return;
-        };
-        // 停下的排队不挡新消息：先发这一条，之后的照常接着发。
-        let waiting = !view.paused && !view.queue.is_empty();
-        // 正在回答提问时不排队，否则它会一直等下去。
-        let asking = view.screen.asking && !view.sending;
-        if !asking && (view.booting || view.sending || waiting || (view.working && queueing)) {
-            view.next += 1;
-            let id = view.next;
-            view.queue.push_back(Queued { id, text });
-            cx.notify();
-        } else {
-            self.chat_send(id, text, cx);
-        }
     }
 
     /// 打开 CLI 自己的模型选择，选项会显示成卡片。
@@ -1021,28 +997,6 @@ impl Workspace {
         } else if self.chat_open(id, cx) {
             self.chat_send(id, "/model".into(), cx);
         }
-    }
-
-    /// 排队中的一条：立即发出、移回输入框或取消。
-    fn chat_queued(&mut self, id: u64, item: u64, act: QueueAction, cx: &mut Context<Self>) {
-        let Some(view) = self.chat_mut(id) else {
-            return;
-        };
-        if act == QueueAction::Send && (view.sending || view.screen.menu.is_some()) {
-            return;
-        }
-        let Some(index) = view.queue.iter().position(|q| q.id == item) else {
-            return;
-        };
-        let Some(queued) = view.queue.remove(index) else {
-            return;
-        };
-        match act {
-            QueueAction::Send => self.chat_send(id, queued.text, cx),
-            QueueAction::Edit => view.composer.restore(queued.text),
-            QueueAction::Cancel => {}
-        }
-        cx.notify();
     }
 
     /// 中断本轮。之后排队的先停下，由用户决定要不要继续。
@@ -1156,13 +1110,6 @@ enum Choosing {
     /// 选定；多选题里是勾选或取消。
     Answer,
     Finish,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum QueueAction {
-    Send,
-    Edit,
-    Cancel,
 }
 
 /// 正文按粘贴写入，不带提交键。没有协商括号粘贴时，换行用 Ctrl+J，免得逐行提交。

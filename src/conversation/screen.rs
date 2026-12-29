@@ -418,6 +418,9 @@ fn model_menu(lines: &[String]) -> Option<Menu> {
     })
 }
 
+/// 工作途中又收到消息时，Antigravity 的按键提示换成这一句。
+const HELD: &str = "Press up to edit queued messages";
+
 /// 最底下一行：左边是当前能按的键，右边依次是审批模式、模型与强度。
 /// 例：`? for shortcuts        plan · Gemini 4 Neon · high · 1 task(s) · /tasks`。
 fn antigravity(lines: &[String]) -> Screen {
@@ -429,7 +432,7 @@ fn antigravity(lines: &[String]) -> Screen {
     let last = below.next().unwrap_or_default();
     // 上面紧挨着输入框的下边线，说明没有别的面板打开。
     let boxed = below.next().is_some_and(|line| RULE.is_match(line));
-    let (keys, rest) = ["? for shortcuts", "esc to cancel"]
+    let (keys, rest) = ["? for shortcuts", "esc to cancel", HELD]
         .iter()
         .find_map(|keys| Some((*keys, last.strip_prefix(keys)?)))
         .unwrap_or(("", last));
@@ -465,7 +468,7 @@ fn antigravity(lines: &[String]) -> Screen {
         ready,
         // 输入行里有字时，左边的按键提示会消失。
         idle: ready || (settled && boxed && known && keys.is_empty()),
-        busy: settled && !completing && keys == "esc to cancel",
+        busy: settled && !completing && (keys == "esc to cancel" || keys == HELD),
         compacting: lines
             .iter()
             .rev()
@@ -845,6 +848,12 @@ mod tests {
             "      Gemini 4 Neon (High)\n      /w/demo\n{rule}\n> 慢\n⣾ Generating...\n{rule}\n>\n{rule}\nesc to cancel                     Gemini 4 Neon · high\n",
         );
         assert!(thinking.busy && thinking.menu.is_none());
+        // 工作途中又收到一句：提示换了，仍在工作，模型也没变。
+        let held = agy(
+            "> 慢\n⣾ Generating...\n{rule}\n>\n{rule}\nPress up to edit queued messages      Gemini 4 Neon · high\n",
+        );
+        assert!(held.busy && !held.idle && !held.ready);
+        assert_eq!(held.engine.unwrap().model, "Gemini 4 Neon");
         // 输入行里有字时左边没有提示，也是空闲。
         let typing = agy("{rule}\n> 把端口\n{rule}\n                       Gemini 4 Neon · high\n");
         assert!(!typing.busy && !typing.ready && typing.idle && typing.engine.is_some());

@@ -1,8 +1,9 @@
 //! 对话视图的界面：时间线、CLI 的提问、运行状态与输入卡片。
 use super::{
-    Choosing, QueueAction, View,
+    Choosing, View,
     feed::Snapshot,
     message::bubble,
+    queue::Way,
     record::{Body, Progress},
     screen::Menu,
     timeline::{self, Row, Shape},
@@ -751,73 +752,6 @@ impl Workspace {
         (name, label)
     }
 
-    fn chat_queue(&self, id: u64, view: &View, p: Theme, cx: &Context<Self>) -> Option<Div> {
-        if view.queue.is_empty() {
-            return None;
-        }
-        let rows = view.queue.iter().enumerate().map(|(index, item)| {
-            let key = item.id;
-            let state = match (index, view.paused) {
-                (0, true) => self.t("已停下，不会自动发送", "Paused").to_owned(),
-                (0, false) if view.working => self
-                    .t("排队中 · 本轮结束后发送", "Queued · sends after this turn")
-                    .to_owned(),
-                (0, false) => self.t("即将发送", "Sending soon").to_owned(),
-                _ => format!("{} {}", self.t("排队第", "Queued #"), index + 1),
-            };
-            let button = |name: &'static str, glyph, tip, act: QueueAction| {
-                p.icon_button((name, key as usize), glyph)
-                    .size(px(24.))
-                    .tooltip(p.tip(tip))
-                    .on_click(cx.listener(move |ui, _, _, cx| ui.chat_queued(id, key, act, cx)))
-            };
-            row()
-                .w_full()
-                .min_w_0()
-                .items_start()
-                .gap(px(8.))
-                .child(icon("Clock", 13., p.muted).mt(px(3.)))
-                .child(
-                    col()
-                        .flex_1()
-                        .min_w_0()
-                        .child(text(state, 11., p.muted))
-                        .child(
-                            text(view.composer.compact(&item.text), 12.5, p.text)
-                                .line_clamp(2)
-                                .whitespace_normal(),
-                        ),
-                )
-                .child(button(
-                    "chat-queue-now",
-                    "Zap",
-                    self.t("现在发送", "Send now"),
-                    QueueAction::Send,
-                ))
-                .child(button(
-                    "chat-queue-edit",
-                    PEN,
-                    self.t("移回输入框", "Back to the message box"),
-                    QueueAction::Edit,
-                ))
-                .child(button(
-                    "chat-queue-drop",
-                    CROSS,
-                    self.t("取消这条", "Discard"),
-                    QueueAction::Cancel,
-                ))
-        });
-        Some(
-            col()
-                .w_full()
-                .gap(px(7.))
-                .pb(px(9.))
-                .border_b_1()
-                .border_color(rgb(p.line))
-                .children(rows),
-        )
-    }
-
     fn chat_composer(&self, id: u64, view: &View, p: Theme, cx: &Context<Self>) -> Div {
         if !view.alive {
             return column(view).pb(px(12.)).child(
@@ -870,16 +804,28 @@ impl Workspace {
                 "chat-stop",
                 "Square",
                 [p.red, 0xffffff],
-                self.t("中断本轮（Esc）", "Interrupt (Esc)"),
+                if view.inserted.is_empty() {
+                    self.t("中断本轮（Esc）", "Interrupt (Esc)")
+                } else {
+                    self.t(
+                        "中断本轮，并立即发出插队的消息（Esc）",
+                        "Interrupt and send what jumped in now (Esc)",
+                    )
+                },
             )
             .on_click(cx.listener(move |ui, _, _, cx| ui.chat_interrupt(id, cx)))
         } else {
-            let queue = view.working && self.chat_setting("queueWhileBusy");
+            let jump = view.working && self.chat_way(id) == Way::Jump;
             round(
                 "chat-send",
-                "ArrowUp",
+                if jump { "Zap" } else { "ArrowUp" },
                 [p.primary, p.on_primary],
-                if queue {
+                if jump {
+                    self.t(
+                        "插队，当前步骤完成后就交给 CLI（回车）",
+                        "Jump in after the current step (Enter)",
+                    )
+                } else if view.working {
                     self.t(
                         "排队，本轮结束后发送（回车）",
                         "Queue for after this turn (Enter)",
@@ -889,13 +835,25 @@ impl Workspace {
                 },
             )
             .when(!ready, |el| el.opacity(0.4).cursor_default())
-            .on_click(cx.listener(move |ui, _, _, cx| ui.chat_submit(id, cx)))
+            .on_click(cx.listener(move |ui, _, _, cx| ui.chat_submit(id, false, cx)))
         };
         let hint = match (view.screen.menu.is_some(), self.chat_tool(id)) {
             (true, _) => self.t("先回答上面的问题", "Answer the question above first"),
             _ if view.screen.asking => self.t(
                 "写下你的回答，回车提交，Esc 返回选项",
                 "Write your answer. Enter to submit, Esc to go back",
+            ),
+            _ if view.working && self.chat_way(id) == Way::Jump => self.t(
+                "回车插队，Ctrl+回车排队到本轮结束",
+                "Enter to jump in, Ctrl+Enter to queue for after this turn",
+            ),
+            (_, "Antigravity") if view.working => self.t(
+                "回车排队到本轮结束，Shift+回车换行",
+                "Enter to queue for after this turn, Shift+Enter for a new line",
+            ),
+            _ if view.working => self.t(
+                "回车排队到本轮结束，Ctrl+回车插队",
+                "Enter to queue for after this turn, Ctrl+Enter to jump in",
             ),
             (_, "Antigravity") => self.t(
                 "给 Antigravity 发消息，回车发送，Shift+回车换行",
@@ -952,6 +910,7 @@ impl Workspace {
                         })),
                 )
             })
+            .children(self.chat_ways(id, view, p, cx))
             .child(div().flex_1())
             .children(self.chat_engine_chips(id, view, p, cx))
             .children(self.chat_context(id, view, p))
@@ -984,6 +943,7 @@ impl Workspace {
                                 .min_w_0()
                                 .p(px(12.))
                                 .gap(px(8.))
+                                .children(self.chat_inserted(view, p))
                                 .children(self.chat_queue(id, view, p, cx))
                                 .child(self.chat_field(id, view, hint, p, cx))
                                 .child(bar),
@@ -1128,7 +1088,7 @@ impl Workspace {
                     if let Some(view) = ui.chat_mut(id) {
                         view.adding = false;
                     }
-                    ui.chat_deliver(id, command.to_owned(), cx);
+                    ui.chat_deliver(id, command.to_owned(), Way::Queue, cx);
                 }))
         });
         gpui::deferred(

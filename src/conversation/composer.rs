@@ -518,13 +518,19 @@ impl Workspace {
             view.composer.remember(snapshot.prompts());
         }
         match name {
-            "enter" if m.shift || m.control || m.alt => {
+            // 与回车相反的那种方式：排队时插队，插队时排队。
+            "enter" if m.control && !m.shift && !m.alt => {
+                if !event.is_held {
+                    self.chat_submit(id, true, cx);
+                }
+            }
+            "enter" if m.shift || m.alt => {
                 view.composer.insert("\n");
             }
             "j" if m.control => {
                 view.composer.insert("\n");
             }
-            "enter" if !event.is_held => self.chat_submit(id, cx),
+            "enter" if !event.is_held => self.chat_submit(id, false, cx),
             "enter" => {}
             "escape" if view.working && !event.is_held => self.chat_interrupt(id, cx),
             // 正在填写回答，返回选项。
