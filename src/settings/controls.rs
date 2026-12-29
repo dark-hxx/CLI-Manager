@@ -314,7 +314,7 @@ impl Workspace {
             "escape" => self.close_control(cx),
             "tab" | "enter" => self.commit_control(cx),
             "v" if key.modifiers.control => self.paste(cx),
-            "a" if key.modifiers.control => c.draft.all = true,
+            "a" if key.modifiers.control => c.draft.select_all(),
             "c" if key.modifiers.control && c.draft.selected() => {
                 let range = c.draft.selection();
                 cx.write_to_clipboard(ClipboardItem::new_string(c.draft.query[range].to_owned()));
@@ -696,13 +696,16 @@ impl Workspace {
                         )
                         .truncate(),
                     )
-                    .on_click(cx.listener(move |ui, _, _, cx| {
-                        ui.hook_editor.close();
-                        ui.focus_control(field, cx);
-                        let c = &mut ui.preferences.controls;
-                        c.draft = Line::from_text(path.clone());
-                        c.draft.all = true;
-                    })),
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |ui, e: &MouseDownEvent, _, cx| {
+                            ui.hook_editor.close();
+                            ui.focus_control(field, cx);
+                            let c = &mut ui.preferences.controls;
+                            c.draft = Line::from_text(path.clone());
+                            c.draft.press(e.position);
+                        }),
+                    ),
             )
         }
     }

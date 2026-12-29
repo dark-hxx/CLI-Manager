@@ -1,8 +1,8 @@
 use super::{ClaudeRole, Draft, Editor, Field, Form, RolePart, Side, Tool, Workspace};
 use crate::style::*;
 use gpui::{
-    Context, Div, ElementInputHandler, FontWeight, MouseButton, canvas, div, prelude::*, px, rgb,
-    rgba, uniform_list,
+    Context, Div, FontWeight, MouseButton, MouseDownEvent, div, prelude::*, px, rgb, rgba,
+    uniform_list,
 };
 
 fn heading(label: impl Into<String>, p: Theme) -> Div {
@@ -16,7 +16,7 @@ fn hint(label: &'static str, p: Theme) -> Div {
 }
 
 impl Workspace {
-    // 不使用 line_field 显示密钥，避免把明文或 IME 组字交给 GPUI 文本绘制。
+    // 密钥始终以遮罩显示，不把明文或 IME 组字交给 GPUI 文本绘制。
     pub(crate) fn secret_input(
         &self,
         key: &super::KeyInput,
@@ -25,20 +25,6 @@ impl Workspace {
         p: Theme,
         cx: &Context<Self>,
     ) -> Div {
-        let focus = self.focus.clone();
-        let input = cx.entity();
-        let view = input.clone();
-        let caret = canvas(
-            move |bounds, _, cx| view.update(cx, |ui, _| ui.cursor = Some(bounds)),
-            move |bounds, _, window, cx| {
-                window.handle_input(&focus, ElementInputHandler::new(bounds, input), cx);
-            },
-        )
-        .w(px(1.5))
-        .h(px(17.))
-        .flex_none()
-        .bg(rgb(p.accent));
-        let n = if active { key.cursor } else { key.value.len() };
         row()
             .flex_1()
             .min_w_0()
@@ -49,22 +35,8 @@ impl Workspace {
             .border_1()
             .border_color(rgb(if active { p.accent } else { p.line }))
             .overflow_hidden()
-            .whitespace_nowrap()
-            .child(
-                row()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .justify_end()
-                    .when(active && key.all, |el| el.bg(rgb(p.active)))
-                    .child(text("•".repeat(n), 14., p.text).flex_none()),
-            )
-            .when(active, |el| el.child(caret))
-            .when(n < key.value.len(), |el| {
-                el.child(text("•".repeat(key.value.len() - n), 14., p.text).truncate())
-            })
-            .when(key.value.is_empty(), |el| {
-                el.child(text(placeholder, 13., p.muted).truncate())
-            })
+            .cursor_text()
+            .child(self.text_input(key.input(placeholder, active), p, cx))
     }
 
     fn managed_field(
@@ -130,7 +102,7 @@ impl Workspace {
                     .child(content)
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |ui, _, window, cx| {
+                        cx.listener(move |ui, e: &MouseDownEvent, window, cx| {
                             if let Some(Editor {
                                 draft: Draft::Managed(form),
                                 ..
@@ -138,6 +110,11 @@ impl Workspace {
                             {
                                 if form.active != field {
                                     ui.preedit.clear();
+                                    if field == Field::Key {
+                                        form.key.press(e.position);
+                                    } else if let Some(line) = form.fields.get_mut(&field) {
+                                        line.press(e.position);
+                                    }
                                 }
                                 form.active = field;
                                 form.key_menu = false;

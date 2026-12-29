@@ -307,11 +307,7 @@ impl Templates {
 
     fn insert(&mut self, field: Field, text: &str, lang: Language) {
         let line = &mut self.lines[field as usize];
-        let used = if line.all {
-            0
-        } else {
-            line.query.chars().count()
-        };
+        let used = line.retained(|text| text.chars().count());
         if !single_line(text) {
             self.error = Some(lang.t(
                 "只接受单行文本，不能包含换行或控制字符。",
@@ -702,7 +698,7 @@ impl Workspace {
             "f" if ctrl => {
                 self.templates.focus(Some(Field::Search));
                 let line = &mut self.templates.lines[Field::Search as usize];
-                line.all = !line.query.is_empty();
+                line.select_all();
             }
             "up" | "down" | "enter" if field == Some(Field::Search) => {
                 let items = self.matching_templates();
@@ -742,9 +738,11 @@ impl Workspace {
                 };
                 let line = &mut self.templates.lines[field as usize];
                 match name {
-                    "a" if ctrl => line.all = !line.query.is_empty(),
-                    "c" if ctrl && line.all => {
-                        cx.write_to_clipboard(ClipboardItem::new_string(line.query.clone()));
+                    "a" if ctrl => line.select_all(),
+                    "c" if ctrl && line.selected() => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(
+                            line.selected_text().to_owned(),
+                        ));
                     }
                     "v" if ctrl => self.paste(cx),
                     "left" | "right" | "home" | "end" | "backspace" | "delete" => {

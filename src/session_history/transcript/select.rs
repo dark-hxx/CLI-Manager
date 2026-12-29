@@ -489,7 +489,7 @@ impl Workspace {
         state.selection.drag = Some((e.position, follow));
         // 搜索框的全选让位给正文选区，焦点和回车跳转保持不变。
         if let Some(field) = self.sessions.field {
-            self.sessions.field_mut(field).all = false;
+            self.sessions.field_mut(field).collapse_selection();
         }
         cx.notify();
     }

@@ -5,7 +5,10 @@ use crate::{
     provider::{KeyAction, ProviderKey},
     style::*,
 };
-use gpui::{Div, FontWeight, Keystroke, div, prelude::*, px, rgb};
+use gpui::{
+    Div, FontWeight, Keystroke, MouseButton, MouseDownEvent, Pixels, Point, div, prelude::*, px,
+    rgb,
+};
 
 const UP: &str = "ChevronUp";
 const KEY: &str = "KeyRound";
@@ -119,11 +122,14 @@ impl Workspace {
             "s" if ctrl => self.apply_key_change(None, cx),
             "a" if ctrl => {
                 if d.typing_key {
-                    d.secret.all = true;
+                    d.secret.select_all();
                 } else {
-                    d.label.all = true;
+                    d.label.select_all();
                 }
             }
+            "c" if ctrl && !d.typing_key && d.label.selected() => cx.write_to_clipboard(
+                gpui::ClipboardItem::new_string(d.label.selected_text().to_owned()),
+            ),
             "v" if ctrl => self.paste(cx),
             name @ ("left" | "right" | "home" | "end" | "backspace" | "delete") => {
                 d.error = None;
@@ -195,7 +201,12 @@ impl Workspace {
                     .cursor_text()
                     .child(text(self.t("名称", "Label"), 13., p.sub).w(px(85.)))
                     .child(label)
-                    .on_click(cx.listener(|ui, _, _, cx| ui.focus_key_input(false, cx))),
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|ui, e: &MouseDownEvent, _, cx| {
+                            ui.focus_key_input(false, e.position, cx)
+                        }),
+                    ),
             )
             .child(
                 row()
@@ -204,13 +215,25 @@ impl Workspace {
                     .cursor_text()
                     .child(text(self.t("API 密钥", "API key"), 13., p.sub).w(px(85.)))
                     .child(self.secret_input(&d.secret, d.typing_key, secret_hint, p, cx))
-                    .on_click(cx.listener(|ui, _, _, cx| ui.focus_key_input(true, cx))),
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|ui, e: &MouseDownEvent, _, cx| {
+                            ui.focus_key_input(true, e.position, cx)
+                        }),
+                    ),
             )
     }
 
-    fn focus_key_input(&mut self, secret: bool, cx: &mut Context<Self>) {
-        if let Some(d) = &mut self.catalog.key_dialog {
+    fn focus_key_input(&mut self, secret: bool, at: Point<Pixels>, cx: &mut Context<Self>) {
+        if let Some(d) = &mut self.catalog.key_dialog
+            && d.typing_key != secret
+        {
             d.typing_key = secret;
+            if secret {
+                d.secret.press(at);
+            } else {
+                d.label.press(at);
+            }
             self.preedit.clear();
             cx.notify();
         }

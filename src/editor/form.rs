@@ -3,8 +3,8 @@ mod input;
 use super::{Draft, Editor, Line, Tool, Workspace, provider::code::Slot};
 use crate::{connections::Mode, style::*};
 use gpui::{
-    Anchor, AnchoredPositionMode, Bounds, Context, Div, FontWeight, MouseButton, anchored,
-    deferred, div, point, prelude::*, px, rgb, rgba, size,
+    Anchor, AnchoredPositionMode, Bounds, Context, Div, FontWeight, anchored, deferred, div, point,
+    prelude::*, px, rgb, rgba, size,
 };
 
 const DIALOG_WIDTH: f32 = 540.;
@@ -263,12 +263,12 @@ impl Workspace {
         let options = self.editor_choices(e, kind);
         let open = e.picker == Some(kind);
         let width = match kind {
-            Picker::Args => 34.,
+            Picker::Args => DIALOG_WIDTH - 2. * FORM_INSET - 2.,
             Picker::Path => 128.,
             Picker::Proxy => DIALOG_WIDTH - 2. * FORM_INSET - 28.,
             _ => DIALOG_WIDTH - 2. * FORM_INSET - 2.,
         };
-        let menu_width = if kind == Picker::Args { 390. } else { width };
+        let menu_width = width;
         let option_label = |it: &Choice, active: bool| {
             let mut label = row().flex_1().min_w_0().gap(px(10.));
             match it.value {
@@ -288,8 +288,8 @@ impl Workspace {
                     label = label.child(crate::tree::node_icon(false, None, None, None, p));
                 }
                 Value::Path(_) => {}
-                Value::Args(_) => label = label.child(icon(HISTORY, 14., p.muted)),
                 Value::Proxy(_) => label = label.child(icon(TRANSFER, 14., p.blue)),
+                Value::Args(_) => {}
             }
             label
                 .child(text(&it.label, 13.5, if active { p.accent } else { p.text }).truncate())
@@ -331,10 +331,7 @@ impl Workspace {
             .when_some(selected.filter(|_| kind != Picker::Args), |el, it| {
                 el.child(option_label(it, false))
             })
-            .when(kind == Picker::Args, |el| {
-                el.child(icon(HISTORY, 14., p.muted))
-            })
-            .child(icon(DOWN, 13., p.muted))
+            .child(icon(if open { "ChevronUp" } else { DOWN }, 13., p.muted))
             .on_click(cx.listener(move |ui, _, _, cx| {
                 if open {
                     if let Some(e) = &mut ui.editor {
@@ -345,6 +342,21 @@ impl Workspace {
                     ui.toggle_picker(kind, cx);
                 }
             }));
+        let trigger = if kind == Picker::Args {
+            row()
+                .id(("pick-args-toggle", kind as usize))
+                .absolute()
+                .right_0()
+                .top_0()
+                .size(px(34.))
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .child(icon(if open { "ChevronUp" } else { DOWN }, 13., p.muted))
+                .on_click(cx.listener(move |ui, _, _, cx| ui.toggle_picker(kind, cx)))
+        } else {
+            trigger
+        };
         col()
             .relative()
             .flex_none()
@@ -409,7 +421,14 @@ impl Workspace {
                                     Bounds::new(Default::default(), size(px(width), px(36.))),
                                     Anchor::BottomLeft,
                                 )
-                                .offset(point(px(width - menu_width), px(4.)))
+                                .offset(point(
+                                    px(if kind == Picker::Args {
+                                        0.
+                                    } else {
+                                        width - menu_width
+                                    }),
+                                    px(4.),
+                                ))
                                 .snap_to_window_with_margin(px(8.))
                                 .child(menu),
                         )

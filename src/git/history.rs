@@ -5,8 +5,8 @@ use super::{
 };
 use crate::{find::Line, style::*, workspace::Workspace};
 use gpui::{
-    AppContext, Div, FontWeight, Keystroke, UniformListScrollHandle, prelude::*, px, rgb,
-    uniform_list,
+    AppContext, ClipboardItem, Div, FontWeight, Keystroke, MouseButton, MouseDownEvent,
+    UniformListScrollHandle, prelude::*, px, rgb, uniform_list,
 };
 use std::{
     ops::Range,
@@ -264,10 +264,13 @@ impl Workspace {
             }
             "tab" => log.filtering_refs = !log.filtering_refs,
             "v" if ctrl => self.paste(cx),
-            "a" if ctrl => log.input().all = true,
+            "a" if ctrl => log.input().select_all(),
+            "c" if ctrl && log.input().selected() => cx.write_to_clipboard(
+                ClipboardItem::new_string(log.input().selected_text().to_owned()),
+            ),
             "f" if ctrl => {
                 log.filtering_refs = false;
-                log.search.all = true;
+                log.search.select_all();
             }
             "enter" if log.filtering_refs => {
                 if let Some(name) = log.refs_rows.iter().find_map(|row| match row {
@@ -338,13 +341,17 @@ impl Workspace {
                     )
                     .truncate(),
                 )
-                .on_click(cx.listener(move |ui, _, _, cx| {
-                    if let Some(log) = &mut ui.git.history {
-                        log.filtering_refs = refs;
-                        ui.preedit.clear();
-                        cx.notify();
-                    }
-                })),
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |ui, e: &MouseDownEvent, _, cx| {
+                        if let Some(log) = &mut ui.git.history {
+                            log.filtering_refs = refs;
+                            log.input().press(e.position);
+                            ui.preedit.clear();
+                            cx.notify();
+                        }
+                    }),
+                ),
         )
     }
 

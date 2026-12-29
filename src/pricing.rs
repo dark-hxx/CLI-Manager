@@ -464,7 +464,7 @@ impl PriceEditor {
     fn select(&mut self, field: Field) {
         self.focus = Some(field);
         if let Some(line) = self.active() {
-            line.all = !line.query.is_empty();
+            line.select_all();
         }
     }
 
@@ -545,7 +545,7 @@ impl Workspace {
         let Some(line) = self.prices.active() else {
             return false;
         };
-        let retained = if line.all { 0 } else { line.query.len() };
+        let retained = line.retained(str::len);
         if retained.saturating_add(input.len()) > max || input.chars().any(char::is_control) {
             self.prices.error = Some(
                 self.t(
@@ -701,11 +701,11 @@ impl Workspace {
                     return !listing;
                 };
                 match name {
-                    "a" if ctrl => line.all = !line.query.is_empty(),
+                    "a" if ctrl => line.select_all(),
                     "v" if ctrl => self.paste(cx),
-                    "c" if ctrl && line.all => {
-                        cx.write_to_clipboard(ClipboardItem::new_string(line.query.clone()))
-                    }
+                    "c" if ctrl && line.selected() => cx.write_to_clipboard(
+                        ClipboardItem::new_string(line.selected_text().to_owned()),
+                    ),
                     "left" | "right" | "home" | "end" | "delete" | "backspace" => {
                         line.edit(name);
                         self.prices.error = None;

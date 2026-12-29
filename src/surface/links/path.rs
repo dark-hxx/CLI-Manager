@@ -23,6 +23,16 @@ fn drive(text: &str) -> bool {
     matches!(text.as_bytes(), [letter, b':', b'\\' | b'/', ..] if letter.is_ascii_alphabetic())
 }
 
+/// 行首的词表明这是新的一项，不是上一行断开的链接。
+pub(super) fn starts_item(word: &str) -> bool {
+    let mut chars = word.chars();
+    let marker = chars.next().is_some_and(|c| !c.is_alphanumeric()) && chars.next().is_none();
+    let number = word
+        .strip_suffix(['.', ')'])
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    marker || number || drive(word) || word.contains("://")
+}
+
 /// Git Bash / MSYS2 的盘符写法 `/f/work/a.rs`，返回盘符与其后的路径。
 fn msys(text: &str) -> Option<(char, &str)> {
     let (letter, rest) = text.strip_prefix('/')?.split_once('/')?;

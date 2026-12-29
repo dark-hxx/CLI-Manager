@@ -10,8 +10,8 @@ use crate::{
     workspace::{Page, Workspace},
 };
 use gpui::{
-    ClipboardItem, Context, Div, FontWeight, Keystroke, PathPromptOptions, Pixels, prelude::*, px,
-    rgb, rgba,
+    ClipboardItem, Context, Div, FontWeight, Keystroke, MouseButton, MouseDownEvent,
+    PathPromptOptions, Pixels, prelude::*, px, rgb, rgba,
 };
 use std::{
     path::{Path, PathBuf},
@@ -106,7 +106,7 @@ impl Card {
 
     fn insert(&mut self, value: &str) {
         let Some(line) = &mut self.line else { return };
-        let retained = if line.all { 0 } else { line.query.len() };
+        let retained = line.retained(str::len);
         if value.chars().any(char::is_control) || value.len() > 4096 - retained.min(4096) {
             self.problem = Some(Issue::Input);
         } else {
@@ -297,11 +297,11 @@ impl Workspace {
         };
         let ctrl = key.modifiers.control;
         match key.key.as_str() {
-            "a" if ctrl => line.all = true,
-            "c" | "x" if ctrl && line.all => {
-                cx.write_to_clipboard(ClipboardItem::new_string(line.query.clone()));
+            "a" if ctrl => line.select_all(),
+            "c" | "x" if ctrl && line.selected() => {
+                cx.write_to_clipboard(ClipboardItem::new_string(line.selected_text().to_owned()));
                 if key.key == "x" {
-                    *line = Line::default();
+                    line.edit("delete");
                     card.problem = None;
                 }
             }
@@ -566,11 +566,17 @@ impl Workspace {
                     .when(!value.is_empty(), |el| {
                         el.tooltip(p.tip(String::from(value)))
                     })
-                    .on_click(cx.listener(move |ui, _, w, cx| {
-                        w.focus(&ui.focus, cx);
-                        ui.focus_source(slot);
-                        cx.notify();
-                    })),
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |ui, e: &MouseDownEvent, w, cx| {
+                            w.focus(&ui.focus, cx);
+                            ui.focus_source(slot);
+                            if let Some(line) = &mut ui.sessions.sources.cards[slot].line {
+                                line.press(e.position);
+                            }
+                            cx.notify();
+                        }),
+                    ),
             );
         }
         field.child(

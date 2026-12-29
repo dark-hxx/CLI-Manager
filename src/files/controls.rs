@@ -235,11 +235,7 @@ impl Workspace {
         let Some(edit) = &mut self.files.editor else {
             return true;
         };
-        let retained = if edit.line.all {
-            0
-        } else {
-            edit.line.query.encode_utf16().count()
-        };
+        let retained = edit.line.retained(|text| text.encode_utf16().count());
         if text.chars().any(char::is_control) || retained + text.encode_utf16().count() > 255 {
             edit.error = Some(Issue::InvalidName);
         } else {
@@ -407,10 +403,10 @@ impl Workspace {
         if let Some(edit) = &mut self.files.editor {
             match name {
                 "enter" => self.finish_file_edit(cx),
-                "a" if m.control => edit.line.all = !edit.line.query.is_empty(),
-                "c" if m.control && edit.line.all => {
-                    cx.write_to_clipboard(ClipboardItem::new_string(edit.line.query.clone()))
-                }
+                "a" if m.control => edit.line.select_all(),
+                "c" if m.control && edit.line.selected() => cx.write_to_clipboard(
+                    ClipboardItem::new_string(edit.line.selected_text().to_owned()),
+                ),
                 "v" if m.control => self.paste(cx),
                 "up" | "down" if matches!(edit.action, Action::Search) => {
                     let index = if name == "up" {

@@ -104,6 +104,7 @@ impl Editor {
         self.form_scroll.scroll_to_item(row);
     }
     pub fn insert(&mut self, text: &str) {
+        self.dismiss_args();
         if self.pending.is_some() || self.picker.is_some() {
             return;
         }
@@ -120,6 +121,13 @@ impl Editor {
             i => self.fields[i].insert(text, [80, 2048, 2048][i]),
         }
         self.error = None;
+    }
+
+    // 历史参数只是输入框的候选，继续编辑时让位给文本。
+    fn dismiss_args(&mut self) {
+        if self.picker == Some(Picker::Args) {
+            self.picker = None;
+        }
     }
 
     // 目录检查和系统选择器都可能晚于 Esc 返回，不得更改后来打开的编辑器。
@@ -599,6 +607,14 @@ impl Workspace {
             self.managed_editor_key(key, cx);
             return;
         }
+        if !matches!(name, "up" | "down" | "enter" | "tab" | "escape" | "f4")
+            && let Some(editor) = &mut self.editor
+        {
+            editor.dismiss_args();
+        }
+        let Some(editor) = self.editor.as_ref() else {
+            return;
+        };
         if let Some(kind) = editor.picker {
             let options = self.editor_choices(editor, kind);
             let Some(e) = self.editor.as_mut() else {
@@ -672,7 +688,7 @@ impl Workspace {
             }
             "f4" if terminal => self.toggle_picker(Picker::Shell, cx),
             _ if editor.index >= 3 => return,
-            "a" if key.modifiers.control => editor.fields[editor.index].all = true,
+            "a" if key.modifiers.control => editor.fields[editor.index].select_all(),
             "c" if key.modifiers.control && editor.fields[editor.index].selected() => {
                 let line = &editor.fields[editor.index];
                 cx.write_to_clipboard(ClipboardItem::new_string(

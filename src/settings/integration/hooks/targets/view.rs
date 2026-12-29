@@ -1,7 +1,8 @@
 use super::*;
+use crate::find::{Caret, Input};
 use crate::settings::controls::floating;
 use Provider::*;
-use gpui::{ElementInputHandler, Keystroke, MouseButton, canvas, div};
+use gpui::{ClipboardItem, Keystroke, MouseButton, MouseDownEvent, ScrollHandle, div};
 use std::time::Instant;
 
 const PROVIDERS: [Provider; 11] = [
@@ -189,8 +190,18 @@ struct Draft {
     target: Target,
     config: Config,
     active: Option<&'static str>,
-    caret: usize,
-    all: bool,
+    caret: Caret,
+    scroll: ScrollHandle,
+}
+
+/// 替换选中内容；换下的凭据不留在旧缓冲区。
+fn splice(value: &mut String, range: std::ops::Range<usize>, text: &str) {
+    let mut next = String::with_capacity(value.len() - range.len() + text.len());
+    next.push_str(&value[..range.start]);
+    next.push_str(text);
+    next.push_str(&value[range.end..]);
+    value.zeroize();
+    *value = next;
 }
 
 impl Draft {
@@ -207,8 +218,8 @@ impl Draft {
             target,
             config: provider.config(),
             active: None,
-            caret: 0,
-            all: false,
+            caret: Caret::default(),
+            scroll: ScrollHandle::default(),
         }
     }
     fn value(&self, key: &str) -> &str {
@@ -220,8 +231,16 @@ impl Draft {
     }
     fn focus(&mut self, key: &'static str) {
         self.active = Some(key);
-        self.caret = self.value(key).len();
-        self.all = self.caret > 0;
+        self.select_all();
+    }
+    fn select_all(&mut self) {
+        if let Some(key) = self.active {
+            self.caret.select_all(self.value(key).len());
+        }
+    }
+    fn selected_text(&self) -> &str {
+        let value = self.active.map_or("", |key| self.value(key));
+        &value[self.caret.selection(value.len())]
     }
     fn edit(&mut self, key: &str, input: &str) {
         let Some(field) = self.active else { return };
@@ -230,29 +249,28 @@ impl Draft {
         } else {
             self.config.0.entry(field.to_owned()).or_default()
         };
-        let prev = value[..self.caret]
-            .char_indices()
-            .next_back()
-            .map_or(0, |(n, _)| n);
-        let next = value[self.caret..]
-            .chars()
-            .next()
-            .map_or(self.caret, |c| self.caret + c.len_utf8());
-        match key {
-            "left" => self.caret = if self.all { 0 } else { prev },
-            "right" => self.caret = if self.all { value.len() } else { next },
-            "home" => self.caret = 0,
-            "end" => self.caret = value.len(),
-            "backspace" | "delete" if self.all => {
-                value.zeroize();
-                self.caret = 0;
+        let range = self.caret.selection(value.len());
+        let at = self.caret.at(value.len());
+        let prev = value[..at].char_indices().next_back().map_or(0, |(n, _)| n);
+        let next = value[at..].chars().next().map_or(at, |c| at + c.len_utf8());
+        let at = match key {
+            "left" if !range.is_empty() => range.start,
+            "right" if !range.is_empty() => range.end,
+            "left" => prev,
+            "right" => next,
+            "home" => 0,
+            "end" => value.len(),
+            "backspace" | "delete" if !range.is_empty() => {
+                splice(value, range.clone(), "");
+                range.start
             }
             "backspace" => {
-                value.drain(prev..self.caret);
-                self.caret = prev;
+                value.drain(prev..at);
+                prev
             }
             "delete" => {
-                value.drain(self.caret..next);
+                value.drain(at..next);
+                at
             }
             "insert" => {
                 let normalized = Zeroizing::new(input.replace("\r\n", "\n"));
@@ -263,20 +281,16 @@ impl Draft {
                 {
                     return;
                 }
-                let len = if self.all { 0 } else { value.chars().count() };
+                let len = value.chars().count() - value[range.clone()].chars().count();
                 if len + normalized.chars().count() > if field == "name" { 80 } else { 16384 } {
                     return;
                 }
-                if self.all {
-                    value.zeroize();
-                    self.caret = 0;
-                }
-                value.insert_str(self.caret, &normalized);
-                self.caret += normalized.len();
+                splice(value, range.clone(), &normalized);
+                range.start + normalized.len()
             }
             _ => return,
-        }
-        self.all = false;
+        };
+        self.caret.place(at);
     }
     fn validated(&self) -> Option<Target> {
         let mut target = self.target.clone();
@@ -363,7 +377,13 @@ impl Workspace {
                 };
                 d.focus(options[(index + step) % options.len()]);
             }
-            "a" if k.modifiers.control => d.all = true,
+            "a" if k.modifiers.control => d.select_all(),
+            "c" if k.modifiers.control
+                && !masked(active, d.target.provider)
+                && !d.selected_text().is_empty() =>
+            {
+                cx.write_to_clipboard(ClipboardItem::new_string(d.selected_text().to_owned()));
+            }
             "v" if k.modifiers.control => {
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                     d.edit("insert", &text);
@@ -395,8 +415,8 @@ impl Workspace {
                 target,
                 config,
                 active: None,
-                caret: 0,
-                all: false,
+                caret: Caret::default(),
+                scroll: ScrollHandle::default(),
             }
         } else {
             Draft::new(self.hook_editor.add)
@@ -565,70 +585,49 @@ impl Workspace {
             return field.child(self.target_picker(key, d.value(key), p, cx));
         }
         let active = d.active == Some(key);
-        let secret = masked(key, d.target.provider);
-        let display = |v: &str| {
-            if secret {
-                v.chars().map(|c| if c == '\n' { c } else { '•' }).collect()
-            } else {
-                v.to_string()
-            }
-        };
-        let value = d.value(key);
         let multiline = multiline(key);
-        let label = if active {
-            let (left, right) = value.split_at(d.caret);
-            let preedit = display(&self.preedit);
-            let left = display(left);
-            let right = display(right);
-            let skip = left
-                .char_indices()
-                .rev()
-                .nth(if multiline { 130 } else { 24 })
-                .map_or(0, |(n, _)| n);
-            format!("{}{preedit}│{}", &left[skip..], right)
-        } else {
-            display(value)
+        let input = Input {
+            text: d.value(key),
+            caret: &d.caret,
+            hint: "",
+            preedit: &self.preedit,
+            mask: masked(key, d.target.provider),
+            active,
+            bubble: false,
+            size: 12.,
         };
-        let focus = self.focus.clone();
-        let input = cx.entity();
-        let entity = input.clone();
-        let height = if multiline { 80. } else { 32. };
         let control = col()
             .id(format!("target-input-{key}"))
-            .relative()
             .w_full()
             .cursor_text()
-            .h(px(height))
+            .h(px(if multiline { 80. } else { 32. }))
             .px(px(8.))
-            .py(px(6.))
-            .line_height(px(17.))
-            .bg(rgb(if active && d.all { p.active } else { p.bg }))
+            .bg(rgb(p.bg))
             .rounded_md()
             .border_1()
             .border_color(rgb(if active { p.accent } else { p.line }))
-            .overflow_hidden()
-            .child(
-                text(label, 12., p.text).when(!multiline, |el| el.whitespace_nowrap().truncate()),
-            )
-            .when(active, |el| {
-                el.child(
-                    canvas(
-                        move |bounds, _, cx| entity.update(cx, |ui, _| ui.cursor = Some(bounds)),
-                        move |bounds, _, window, cx| {
-                            window.handle_input(&focus, ElementInputHandler::new(bounds, input), cx)
-                        },
-                    )
-                    .absolute()
-                    .inset_0(),
-                )
+            .map(|el| {
+                if multiline {
+                    el.py(px(6.))
+                        .overflow_y_scroll()
+                        .when(active, |el| el.track_scroll(&d.scroll))
+                        .child(self.text_area(input, d.scroll.clone(), p, cx))
+                } else {
+                    el.overflow_hidden()
+                        .child(self.text_input(input, p, cx).h_full())
+                }
             })
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |ui, _, window, cx| {
+                cx.listener(move |ui, e: &MouseDownEvent, window, cx| {
                     ui.preferences.controls.blur();
                     ui.hook_editor.dropdown = None;
-                    if let Some(d) = ui.hook_editor.draft.as_mut() {
-                        d.focus(key)
+                    if let Some(d) = ui.hook_editor.draft.as_mut()
+                        && d.active != Some(key)
+                    {
+                        d.focus(key);
+                        d.scroll = ScrollHandle::default();
+                        d.caret.press(e.position);
                     }
                     ui.preedit.clear();
                     window.focus(&ui.focus, cx);

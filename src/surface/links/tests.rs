@@ -212,6 +212,7 @@ fn wrapped_paths_and_file_uris_are_clickable() {
     let expected = Target::File {
         path: r"F:\my dir\scripts\package.ps1".into(),
         line: None,
+        single: None,
     };
     for (col, row) in [(1, 0), (6, 0), (5, 1)] {
         assert_eq!(
@@ -229,7 +230,8 @@ fn wrapped_paths_and_file_uris_are_clickable() {
         link_at(&term, &geo, geo.pos(1, 2)).unwrap().target,
         Target::File {
             path: r"F:\a b\c.rs".into(),
-            line: Some(9)
+            line: Some(9),
+            single: None,
         }
     );
 }
@@ -283,4 +285,128 @@ fn wsl_output_opens_files_in_the_session_distribution() {
             "{text}"
         );
     }
+}
+
+#[test]
+fn urls_broken_by_the_cli_are_joined_from_either_row() {
+    // Claude Code 101 列的真实断行。
+    let url = "https://www.google.com/search?q=site%3Acode.claude.com%2Fdocs%2Fen%2Fagent-teams+SendMessage+Claude+Code";
+    let (first, rest) = url.split_at(url.find("Fagent").unwrap());
+    let (geo, term) = terminal(
+        101,
+        &format!("  - 关于 SendMessage 的搜索入口 ({first}\r\n    {rest})\r\n  后文"),
+    );
+    let pick = |col, row| link_at(&term, &geo, geo.pos(col, row));
+    for (col, row) in [(33, 0), (100, 0), (4, 1), (39, 1)] {
+        assert_eq!(pick(col, row).unwrap().web(), url, "{col},{row}");
+    }
+    for (col, row) in [(32, 0), (3, 1), (40, 1), (3, 2)] {
+        assert!(pick(col, row).is_none(), "{col},{row}");
+    }
+    // 下划线跳过第二行的缩进。
+    assert_eq!(
+        highlight(&term, &geo, geo.pos(4, 1), Path::new(""), None).lines,
+        [geo.cells(33, 0, 68), geo.cells(4, 1, 36)]
+    );
+}
+
+#[test]
+fn rows_of_one_osc8_link_are_highlighted_together() {
+    let row = |text| format!("\x1b]8;id=a;https://example.org/ab\x07{text}\x1b]8;;\x07");
+    let other = "\x1b]8;id=b;https://example.org/ab\x07other\x1b]8;;\x07";
+    let (geo, term) = terminal(
+        20,
+        &format!("见 {}\r\n  {}\r\n  {other}", row("first"), row("rest")),
+    );
+    let lines = |col, row| highlight(&term, &geo, geo.pos(col, row), Path::new(""), None).lines;
+    let both = [geo.cells(3, 0, 5), geo.cells(2, 1, 4)];
+    assert_eq!(lines(4, 0), both);
+    assert_eq!(lines(3, 1), both);
+    assert_eq!(lines(3, 2), [geo.cells(2, 2, 5)]);
+}
+
+#[test]
+fn independent_rows_are_not_joined() {
+    // 首行恰好写满 24 列。
+    let first = "  https://example.org/abc";
+    let first = &first[..24];
+    for next in [
+        "next",
+        "  https://example.org/x",
+        "  - item",
+        "  2. item",
+        "  │ cell",
+        " less",
+        "",
+    ] {
+        let (geo, term) = terminal(24, &format!("{first}\r\n{next}"));
+        assert_eq!(
+            link_at(&term, &geo, geo.pos(5, 0)).unwrap().web(),
+            "https://example.org/ab",
+            "{next}"
+        );
+    }
+    // 没有写满时不拼接；`/` 后放得下的内容也不是被迫断行。
+    for first in ["  https://example.org/a", "  https://example.org/"] {
+        let (geo, term) = terminal(30, &format!("{first}\r\n  bc"));
+        assert_eq!(
+            link_at(&term, &geo, geo.pos(5, 0)).unwrap().web(),
+            first.trim()
+        );
+        assert!(link_at(&term, &geo, geo.pos(3, 1)).is_none());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn paths_broken_by_the_cli_keep_a_single_row_fallback() {
+    let cwd = Path::new(r"F:\p");
+    let pick = |cols, text: &str, col, row| {
+        let (geo, term) = terminal(cols, text);
+        at(&term, &geo, geo.pos(col, row), cwd, None).map(|link| link.target)
+    };
+    let file = |path: &str, line, single: Option<&str>| {
+        Some(Target::File {
+            path: path.into(),
+            line,
+            single: single.map(|path| (path.into(), None)),
+        })
+    };
+    // Claude Code：写满后断开，行号落在下一行。
+    let text = "  - 文件 F:\\a\\项目\\long\\tes\r\n    ts.rs:315 后文";
+    let full = r"F:\a\项目\long\tests.rs";
+    assert_eq!(
+        pick(27, text, 12, 0),
+        file(full, Some(315), Some(r"F:\a\项目\long\tes"))
+    );
+    assert_eq!(pick(27, text, 5, 1), file(full, Some(315), None));
+    assert_eq!(pick(27, text, 15, 1), None);
+    // 宽字符放不下时最后一列留空。
+    let text = "  F:\\a\\bc\\项\r\n  目\\a.rs";
+    assert_eq!(
+        pick(13, text, 5, 0),
+        file(r"F:\a\bc\项目\a.rs", None, Some(r"F:\a\bc\项"))
+    );
+    // Codex：在 `-` 和 `/` 后提前断开。
+    let text = "  • 文件 F:\\github\\CLI-\r\n    Manager\\src\\a.rs:3";
+    assert_eq!(
+        pick(30, text, 12, 0),
+        file(
+            r"F:\github\CLI-Manager\src\a.rs",
+            Some(3),
+            Some(r"F:\github\CLI-")
+        )
+    );
+    let text = "  路径 src/nested/module/\r\n  tests.rs:42 结束";
+    assert_eq!(
+        pick(30, text, 3, 1),
+        file(r"F:\p\src\nested\module\tests.rs", Some(42), None)
+    );
+    // 相邻的独立路径：拼接结果打不开时，保留各自的单行路径。
+    let text = "  src/a.rs\r\n  src/b.rs";
+    assert_eq!(
+        pick(10, text, 4, 0),
+        file(r"F:\p\src\a.rssrc\b.rs", None, Some(r"F:\p\src\a.rs"))
+    );
+    assert_eq!(pick(11, text, 4, 0), file(r"F:\p\src\a.rs", None, None));
 }

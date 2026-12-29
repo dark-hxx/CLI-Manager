@@ -81,19 +81,19 @@ impl Workspace {
             return false;
         } else if key.modifiers.control && name == "f" && self.has_plugin_list() {
             self.market.focused = true;
-            self.market.search.all = true;
+            self.market.search.select_all();
         } else if !self.market.focused {
             return false;
         } else if key.modifiers.control {
             match name {
-                "a" => self.market.search.all = true,
+                "a" => self.market.search.select_all(),
                 "v" if !event.is_held => self.paste(cx),
-                "c" | "x" if self.market.search.all => {
+                "c" | "x" if self.market.search.selected() => {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                        self.market.search.query.clone(),
+                        self.market.search.selected_text().to_owned(),
                     ));
                     if name == "x" {
-                        self.market.search = Line::default();
+                        self.market.search.edit("delete");
                         self.market.search_changed();
                     }
                 }

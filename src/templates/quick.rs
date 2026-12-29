@@ -59,9 +59,9 @@ impl Workspace {
         let line = &mut self.templates.lines[Field::Search as usize];
         match key.key.as_str() {
             "escape" => self.dismiss_quick(cx),
-            "a" if ctrl => line.all = !line.query.is_empty(),
-            "c" if ctrl && line.all => {
-                cx.write_to_clipboard(ClipboardItem::new_string(line.query.clone()))
+            "a" if ctrl => line.select_all(),
+            "c" if ctrl && line.selected() => {
+                cx.write_to_clipboard(ClipboardItem::new_string(line.selected_text().to_owned()))
             }
             "v" if ctrl => {
                 if let Some(value) = cx.read_from_clipboard().and_then(|item| item.text()) {
