@@ -184,7 +184,7 @@ impl ProxyDraft {
     fn focus(&mut self, index: usize) {
         self.focus = Some(index);
         self.protocol_open = false;
-        self.fields[index].all = !self.fields[index].query.is_empty();
+        self.fields[index].select_all();
     }
 
     pub(crate) fn insert(&mut self, text: &str) -> bool {
@@ -216,9 +216,7 @@ impl ProxyDraft {
         if input.is_empty() {
             return true;
         }
-        if input.chars().any(char::is_control)
-            || input.len() + if field.all { 0 } else { field.query.len() } > max
-        {
+        if input.chars().any(char::is_control) || input.len() + field.retained(str::len) > max {
             self.error = Some(if index == 1 {
                 Issue::Port
             } else {
@@ -253,9 +251,9 @@ impl ProxyDraft {
                 }
                 self.focus(next);
             }
-            "a" if ctrl => field.all = !field.query.is_empty(),
-            "c" if ctrl && field.all && index != 3 => {
-                cx.write_to_clipboard(ClipboardItem::new_string(field.query.clone()))
+            "a" if ctrl => field.select_all(),
+            "c" if ctrl && field.selected() && index != 3 => {
+                cx.write_to_clipboard(ClipboardItem::new_string(field.selected_text().to_owned()))
             }
             "v" if ctrl => {
                 if let Some(value) = cx.read_from_clipboard().and_then(|item| item.text()) {
@@ -548,7 +546,11 @@ mod tests {
         assert_eq!(draft.fields[1].query, "443");
         assert_eq!(draft.fields[2].query, "guest");
         assert_eq!(draft.fields[3].query, "pass@word");
-        assert!(draft.fields[3].masked().query.chars().all(|ch| ch == '•'));
+        assert!(
+            crate::find::hide(&draft.fields[3].query)
+                .chars()
+                .all(|ch| ch == '•')
+        );
         draft.insert("http://localhost:9000");
         assert!(!draft.auth && !draft.parts().has_auth());
     }

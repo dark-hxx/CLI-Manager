@@ -5,7 +5,9 @@ use crate::{
     model::cli_home::{config_dir, history_dir, readable, valid_parent},
     style::*,
 };
-use gpui::{Context, Div, FontWeight, PathPromptOptions, prelude::*, px, rgb};
+use gpui::{
+    Context, Div, FontWeight, MouseButton, MouseDownEvent, PathPromptOptions, prelude::*, px, rgb,
+};
 use std::path::PathBuf;
 
 pub(super) struct Preview {
@@ -201,10 +203,10 @@ impl Workspace {
             "enter" => self.preview_manual_home(cx),
             "escape" => self.inspect_provider_home(cx),
             "tab" => self.end_home_input(),
-            "a" if ctrl => self.catalog.home_path.all = true,
+            "a" if ctrl => self.catalog.home_path.select_all(),
             "v" if ctrl => self.paste(cx),
-            "c" if ctrl && self.catalog.home_path.all => cx.write_to_clipboard(
-                gpui::ClipboardItem::new_string(self.catalog.home_path.query.clone()),
+            "c" if ctrl && self.catalog.home_path.selected() => cx.write_to_clipboard(
+                gpui::ClipboardItem::new_string(self.catalog.home_path.selected_text().to_owned()),
             ),
             "left" | "right" | "home" | "end" | "backspace" | "delete" => {
                 self.catalog.home_path.edit(name);
@@ -257,12 +259,15 @@ impl Workspace {
                     .when(!self.catalog.checking, |el| {
                         el.cursor_text()
                             .hover(move |s| s.border_color(rgb(p.muted)))
-                            .on_click(cx.listener(|ui, _, window, cx| {
-                                window.focus(&ui.focus, cx);
-                                ui.catalog.home_path.all = !ui.catalog.home_path.query.is_empty();
-                                ui.catalog.editing_home = true;
-                                cx.notify();
-                            }))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|ui, e: &MouseDownEvent, window, cx| {
+                                    window.focus(&ui.focus, cx);
+                                    ui.catalog.home_path.press(e.position);
+                                    ui.catalog.editing_home = true;
+                                    cx.notify();
+                                }),
+                            )
                     }),
             );
         }

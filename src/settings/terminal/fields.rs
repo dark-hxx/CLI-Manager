@@ -152,10 +152,10 @@ impl Workspace {
         let ctrl = key.modifiers.control;
         match key.key.as_str() {
             "v" if ctrl => self.paste(cx),
-            "c" if ctrl && line.all => {
-                cx.write_to_clipboard(ClipboardItem::new_string(line.query.clone()))
+            "c" if ctrl && line.selected() => {
+                cx.write_to_clipboard(ClipboardItem::new_string(line.selected_text().to_owned()))
             }
-            "a" if ctrl => line.all = true,
+            "a" if ctrl => line.select_all(),
             "escape" if f == Field::Search && !line.query.is_empty() => *line = Line::default(),
             "escape" => self.finish_field(false, cx),
             "tab" if matches!(f, Field::ShellName | Field::ShellPath) => {
@@ -231,19 +231,23 @@ impl Workspace {
                         )
                         .truncate(),
                     )
-                    .on_click(cx.listener(move |ui, _, window, cx| {
-                        window.focus(&ui.focus, cx);
-                        ui.preedit.clear();
-                        ui.preferences.dropdown = None;
-                        ui.preferences.controls.blur();
-                        ui.catalog.shell_choice = None;
-                        let edit = &mut ui.preferences.terminal_edit;
-                        edit.field = Some(f);
-                        if !matches!(f, Field::Search | Field::ShellName | Field::ShellPath) {
-                            edit.draft = Line::from_text(value.clone());
-                        }
-                        cx.notify();
-                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |ui, e: &MouseDownEvent, window, cx| {
+                            window.focus(&ui.focus, cx);
+                            ui.preedit.clear();
+                            ui.preferences.dropdown = None;
+                            ui.preferences.controls.blur();
+                            ui.catalog.shell_choice = None;
+                            let edit = &mut ui.preferences.terminal_edit;
+                            edit.field = Some(f);
+                            if !matches!(f, Field::Search | Field::ShellName | Field::ShellPath) {
+                                edit.draft = Line::from_text(value.clone());
+                            }
+                            edit.line().press(e.position);
+                            cx.notify();
+                        }),
+                    )
             });
         row().flex_1().min_w_0().child(editor)
     }

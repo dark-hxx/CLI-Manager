@@ -224,10 +224,12 @@ impl Workspace {
                     return true;
                 }
                 "tab" => return true,
-                "a" if ctrl => line.all = !line.query.is_empty(),
+                "a" if ctrl => line.select_all(),
                 "v" if ctrl => self.paste(cx),
-                "c" if ctrl && line.all => {
-                    cx.write_to_clipboard(ClipboardItem::new_string(line.query.clone()));
+                "c" if ctrl && line.selected() => {
+                    cx.write_to_clipboard(ClipboardItem::new_string(
+                        line.selected_text().to_owned(),
+                    ));
                 }
                 "left" | "right" | "home" | "end" | "delete" | "backspace" => line.edit(k),
                 _ => return m.control || m.alt,

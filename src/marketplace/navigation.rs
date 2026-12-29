@@ -1,4 +1,5 @@
 use super::*;
+use gpui::{MouseButton, MouseDownEvent};
 
 const INSTALL: [(&str, &str, &str, &str); 3] = [
     ("file", "Package", "安装插件包…", "Install package…"),
@@ -423,11 +424,17 @@ impl Workspace {
                     .min_w_0()
                     .cursor_text()
                     .child(field)
-                    .on_click(cx.listener(|ui, _, window, cx| {
-                        window.focus(&ui.focus, cx);
-                        ui.market.focused = true;
-                        cx.notify();
-                    })),
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|ui, e: &MouseDownEvent, window, cx| {
+                            window.focus(&ui.focus, cx);
+                            if !ui.market.focused {
+                                ui.market.focused = true;
+                                ui.market.search.press(e.position);
+                            }
+                            cx.notify();
+                        }),
+                    ),
             )
             .when(!line.query.is_empty(), |d| {
                 d.child(button(

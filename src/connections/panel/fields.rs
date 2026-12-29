@@ -1,8 +1,9 @@
 use super::{Mode, Proxy, ProxyDraft, Scope, Tool, Workspace, proxy};
+use crate::find::hide;
 use crate::{settings::mix, style::*};
 use gpui::{
-    Anchor, AnchoredPositionMode, Bounds, Context, Div, FontWeight, anchored, deferred, div, point,
-    prelude::*, px, rgb, size,
+    Anchor, AnchoredPositionMode, Bounds, Context, Div, FontWeight, MouseButton, MouseDownEvent,
+    anchored, deferred, div, point, prelude::*, px, rgb, size,
 };
 
 pub(super) fn popup(width: f32, height: f32, menu: gpui::Stateful<Div>) -> Div {
@@ -142,17 +143,16 @@ impl Workspace {
             ),
         ][index];
         let hidden = index == 3 && !draft.reveal;
-        let masked = hidden.then(|| draft.fields[index].masked());
-        let line = masked.as_ref().unwrap_or(&draft.fields[index]);
-        let preedit = if hidden {
-            "•".repeat(self.preedit.chars().count())
-        } else {
-            self.preedit.clone()
-        };
+        let line = &draft.fields[index];
         let field = if draft.focus == Some(index) {
-            self.line_field_with_preedit(line, hint, &preedit, p, cx)
+            self.line_field_with(line, hint, hidden, p, cx)
         } else {
             let empty = line.query.is_empty();
+            let value = if hidden {
+                hide(&line.query)
+            } else {
+                line.query.clone()
+            };
             row()
                 .flex_1()
                 .min_w_0()
@@ -162,7 +162,7 @@ impl Workspace {
                 .border_color(rgb(p.line))
                 .child(
                     text(
-                        if empty { hint } else { &line.query },
+                        if empty { hint } else { &value },
                         13.,
                         if empty { p.muted } else { p.text },
                     )
@@ -175,13 +175,19 @@ impl Workspace {
             .rounded_md()
             .cursor_text()
             .when(index == 3, |el| el.pr(px(34.)))
-            .on_click(cx.listener(move |ui, _, window, cx| {
-                if let Some(draft) = ui.activate_proxy(scope) {
-                    draft.focus(index);
-                    window.focus(&ui.focus, cx);
-                    cx.notify();
-                }
-            }));
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |ui, e: &MouseDownEvent, window, cx| {
+                    if let Some(draft) = ui.activate_proxy(scope) {
+                        if draft.focus != Some(index) {
+                            draft.focus(index);
+                            draft.fields[index].press(e.position);
+                        }
+                        window.focus(&ui.focus, cx);
+                        cx.notify();
+                    }
+                }),
+            );
         let hint = || {
             text(
                 format!(

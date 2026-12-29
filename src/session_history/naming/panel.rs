@@ -5,7 +5,10 @@ use crate::{
     style::{Theme, col, icon, row, text},
     workspace::{Page, Workspace},
 };
-use gpui::{ClipboardItem, Context, Div, FontWeight, Keystroke, div, prelude::*, px, rgb};
+use gpui::{
+    ClipboardItem, Context, Div, FontWeight, Keystroke, MouseButton, MouseDownEvent, div,
+    prelude::*, px, rgb,
+};
 
 const STARS: &str = "Sparkles";
 const DOWN: &str = "ChevronDown";
@@ -70,12 +73,14 @@ impl Workspace {
             match key.key.as_str() {
                 "enter" => self.save_naming_model(cx),
                 "s" if ctrl => self.save_naming_model(cx),
-                "a" if ctrl => model.all = true,
+                "a" if ctrl => model.select_all(),
                 "v" if ctrl => self.paste(cx),
-                "c" | "x" if ctrl && model.all => {
-                    cx.write_to_clipboard(ClipboardItem::new_string(model.query.clone()));
+                "c" | "x" if ctrl && model.selected() => {
+                    cx.write_to_clipboard(ClipboardItem::new_string(
+                        model.selected_text().to_owned(),
+                    ));
                     if key.key == "x" {
-                        *model = Line::default();
+                        model.edit("delete");
                     }
                 }
                 name @ ("left" | "right" | "backspace" | "delete" | "home" | "end") => {
@@ -284,14 +289,18 @@ impl Workspace {
                 p.line
             }))
             .when(selected.is_some(), |d| {
-                d.cursor_text().on_click(cx.listener(|ui, _, _, cx| {
-                    if ui.sessions.naming.model.is_none() {
-                        ui.focus_naming();
-                        ui.sessions.naming.model =
-                            Some(Line::from_text(ui.prefs.history_naming.model.clone()));
-                    }
-                    cx.notify();
-                }))
+                d.cursor_text().on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|ui, e: &MouseDownEvent, _, cx| {
+                        if ui.sessions.naming.model.is_none() {
+                            ui.focus_naming();
+                            let mut line = Line::from_text(ui.prefs.history_naming.model.clone());
+                            line.press(e.position);
+                            ui.sessions.naming.model = Some(line);
+                        }
+                        cx.notify();
+                    }),
+                )
             })
             .child(if let Some(line) = &state.model {
                 self.line_field(line, hint, p, cx)

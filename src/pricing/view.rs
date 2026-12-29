@@ -1,6 +1,6 @@
 use super::*;
 use crate::style::*;
-use gpui::{Div, FontWeight, MouseButton, div, prelude::*, px, rgb, uniform_list};
+use gpui::{Div, FontWeight, MouseButton, MouseDownEvent, div, prelude::*, px, rgb, uniform_list};
 use std::ops::Range;
 
 impl Workspace {
@@ -102,11 +102,14 @@ impl Workspace {
                 })
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |ui, _, window, cx| {
+                    cx.listener(move |ui, e: &MouseDownEvent, window, cx| {
                         window.focus(&ui.focus, cx);
                         if ui.prices.focus != Some(field) {
                             ui.preedit.clear();
                             ui.prices.select(field);
+                            if let Some(line) = ui.prices.active() {
+                                line.press(e.position);
+                            }
                             cx.notify();
                         }
                     }),

@@ -328,16 +328,18 @@ impl Workspace {
         }
         if k.modifiers.control || k.modifiers.platform {
             match key {
-                "a" => line.all = true,
+                "a" => line.select_all(),
                 "v" if !event.is_held => {
                     if let Some(value) = cx.read_from_clipboard().and_then(|it| it.text()) {
                         self.insert_live_text(&value, cx);
                     }
                 }
-                "c" | "x" if line.all => {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(line.query.clone()));
+                "c" | "x" if line.selected() => {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                        line.selected_text().to_owned(),
+                    ));
                     if key == "x" {
-                        *line = Line::default();
+                        line.edit("delete");
                     }
                 }
                 _ => {}
@@ -460,13 +462,7 @@ impl Workspace {
                         .mx(px(12.))
                         .h(px(42.))
                         .gap(px(8.))
-                        .child(self.line_field_with_preedit(
-                            line,
-                            placeholder,
-                            &self.preedit,
-                            p,
-                            cx,
-                        ))
+                        .child(self.line_field(line, placeholder, p, cx))
                         .child(
                             p.primary(("plugin-submit", i))
                                 .child(self.t("提交", "Submit"))

@@ -7,7 +7,8 @@ use crate::{
 };
 use alacritty_terminal::term::TermMode;
 use gpui::{
-    ClipboardItem, Context, Div, FontWeight, Keystroke, MouseButton, div, prelude::*, px, rgb,
+    ClipboardItem, Context, Div, FontWeight, Keystroke, MouseButton, MouseDownEvent, div,
+    prelude::*, px, rgb,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -723,7 +724,7 @@ impl Workspace {
         let ctrl = m.control && !m.alt && !m.shift;
         if (ctrl && name == "f") || (name == "tab" && !self.preferences.searching_key) {
             self.preferences.searching_key = true;
-            line.all = !line.query.is_empty();
+            line.select_all();
         } else if self.preferences.searching_key {
             match name {
                 "escape" => {
@@ -739,11 +740,10 @@ impl Workspace {
                         self.record_shortcut(index, cx);
                     }
                 }
-                "a" if ctrl => line.all = !line.query.is_empty(),
+                "a" if ctrl => line.select_all(),
                 "v" if ctrl => self.paste(cx),
-                "c" if ctrl && line.all => {
-                    cx.write_to_clipboard(ClipboardItem::new_string(line.query.clone()))
-                }
+                "c" if ctrl && line.selected() => cx
+                    .write_to_clipboard(ClipboardItem::new_string(line.selected_text().to_owned())),
                 "left" | "right" | "home" | "end" | "backspace" | "delete" => line.edit(name),
                 _ => return m.control,
             }
@@ -1050,9 +1050,12 @@ impl Workspace {
             })
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|ui, _, window, cx| {
+                cx.listener(|ui, e: &MouseDownEvent, window, cx| {
                     window.focus(&ui.focus, cx);
                     ui.preferences.recording = None;
+                    if !ui.preferences.searching_key {
+                        ui.preferences.shortcut_search.press(e.position);
+                    }
                     ui.preferences.searching_key = true;
                     ui.preedit.clear();
                     cx.notify();
