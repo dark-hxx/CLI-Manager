@@ -12,7 +12,8 @@ use gpui::{
     Pixels, Task, Window, canvas, div, prelude::*, px, relative, rgb,
 };
 use motion::{Frame, Mood, Motion, Pose, Track, WIDTH};
-use paint::{Body, Glyph, Shine, accent, capsule, glide_text, glyph, moving, sprite};
+pub(super) use paint::accent;
+use paint::{Body, Glyph, Shine, capsule, glide_text, glyph, moving, sprite};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -266,6 +267,7 @@ impl Workspace {
         let status = view.working.then(|| view.since()).flatten();
         let tool = self.tab(id).map(|tab| tab.tool);
         let Some(tool) = tool.filter(|_| self.pet_on(id)) else {
+            view.pet.shift.set(0.);
             let pill = status.map(|since| self.chat_pill(id, view, since, None, p));
             return pill.into_iter().collect();
         };
@@ -349,7 +351,12 @@ impl Workspace {
             .child(glide_text(label, dx, shine).text_color(rgb(p.sub)))
             .map(|el| match pet {
                 Some((_, true)) => el.child(glide_text(clock, dx, shine).text_color(rgb(p.muted))),
-                _ => el.child(ticking(("chat-clock", id), since, p)),
+                // 窗口在后台时动画停下，胶囊可能正停在半路，计时要跟着它。
+                _ => el.child(div().relative().left(px(dx)).child(ticking(
+                    ("chat-clock", id),
+                    since,
+                    p,
+                ))),
             });
         row()
             .absolute()

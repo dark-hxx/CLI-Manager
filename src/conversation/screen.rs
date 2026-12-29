@@ -52,6 +52,10 @@ pub(super) struct Screen {
     pub(super) engine: Option<Engine>,
     /// 上下文已用的百分比。
     pub(super) context: Option<u8>,
+    /// 输入行、状态行是这个 CLI 才有的样子。
+    pub(super) known: bool,
+    /// 画面上有它的启动标题。退出后还会留着，只在第一次启动时算数。
+    pub(super) signed: bool,
 }
 
 pub(super) fn re(pattern: &str) -> Regex {
@@ -60,7 +64,12 @@ pub(super) fn re(pattern: &str) -> Regex {
 
 static OPTION: LazyLock<Regex> = LazyLock::new(|| re(r"^([›❯▶➤>]\s*)?([0-9]{1,2})[.)]\s+(.+)$"));
 static MARKED: LazyLock<Regex> = LazyLock::new(|| re(r"^[›❯▶➤>]\s+(.+)$"));
-static RULE: LazyLock<Regex> = LazyLock::new(|| re(r"^[─━═╌╭╮╰╯┌┐└┘\-\s]{3,}$"));
+static RULE: LazyLock<Regex> = LazyLock::new(|| re(r"^[─━═╌▔╭╮╰╯┌┐└┘\-\s]{3,}$"));
+static SETTING: LazyLock<Regex> =
+    LazyLock::new(|| re(r"(?i)^(?:select (?:model|reasoning)|advanced reasoning|all models)\b"));
+static HISTORY: LazyLock<Regex> = LazyLock::new(|| re(r"^[›❯•●⏺]\s"));
+/// 选项后面隔着几个空格的是它的说明。
+static COLUMNS: LazyLock<Regex> = LazyLock::new(|| re(r"\s{2,}"));
 static HINT: LazyLock<Regex> = LazyLock::new(|| {
     re(r"(?i)↑\s*/?\s*↓|enter\s+(?:to\s+)?(?:confirm|select|continue)|esc\s+to\s+cancel")
 });
@@ -85,11 +94,13 @@ static CLAUDE_INPUT: LazyLock<Regex> = LazyLock::new(|| re(r#"^❯(?:\s+Try "[^"
 static CODEX_FOOTER: LazyLock<Regex> =
     LazyLock::new(|| re(r"(?i)\bfor shortcuts\b|\bfor agents\b|\bcontext left\b"));
 static CODEX_INPUT: LazyLock<Regex> =
-    LazyLock::new(|| re(r"^›(?:\s+(?:Ask Codex to do anything|Message Codex))?$"));
+    LazyLock::new(|| re(r"^[›»](?:\s+(?:Ask Codex to do anything|Message Codex))?$"));
 
 /// 例：`GPT-6.3 Astra high · Standard · Context 0% used`。模型名里可能带有 `·`。
 static CODEX_ENGINE: LazyLock<Regex> = LazyLock::new(|| {
-    re(r"^(\S.{1,63}?)\s+(none|minimal|low|medium|high|xhigh|max|ultra)(?:\s+fast)?(?:\s+·.*)?$")
+    re(
+        r"^(\S.{1,63}?)\s+(none|minimal|low|medium|high|xhigh|max|ultra|persistent)(?:\s+fast)?(?:\s+·.*)?$",
+    )
 });
 /// 例：`▝▜█████▛▘  Opus 5.6 with high effort · Claude Max`，只在启动画面出现。
 static CLAUDE_ENGINE: LazyLock<Regex> = LazyLock::new(|| {
@@ -113,7 +124,11 @@ fn unbox(line: &str) -> (usize, &str) {
 /// 菜单上方的标题与内容，到分隔线或够长为止。
 fn heading(rows: &[(usize, &str)], first: usize) -> (String, String) {
     let mut above: Vec<&str> = Vec::new();
-    for &(_, text) in rows[..first].iter().rev() {
+    for &(indent, text) in rows[..first].iter().rev() {
+        // 顶格的提问或回复是之前的对话，不属于这个菜单。
+        if indent == 0 && HISTORY.is_match(text) {
+            break;
+        }
         if RULE.is_match(text) || above.len() >= 18 {
             if above.iter().any(|s| !s.is_empty()) {
                 break;
@@ -133,6 +148,10 @@ fn heading(rows: &[(usize, &str)], first: usize) -> (String, String) {
         .map_or(0, |i| i + 1)
         .max(end.saturating_sub(3));
     let title = above[start..end].join(" ");
+    // 设置类菜单上方只有启动信息，不是要批准的内容。
+    if SETTING.is_match(&title) {
+        return (String::new(), title);
+    }
     let context = above[..start].join("\n").trim().to_owned();
     (context, title)
 }
@@ -156,13 +175,16 @@ fn menu(lines: &[String]) -> Option<Menu> {
         let (_, text) = rows[row];
         if let Some(c) = OPTION.captures(text) {
             notes.reverse();
+            let mut parts = COLUMNS.splitn(c.get(3)?.as_str().trim(), 2);
+            let label = parts.next()?.to_owned();
+            let note: Vec<_> = parts.chain(std::mem::take(&mut notes)).collect();
             found.push(Found {
                 row,
                 number: c[2].parse().ok()?,
                 marked: c.get(1).is_some(),
                 choice: Choice {
-                    label: c[3].trim().to_owned(),
-                    note: std::mem::take(&mut notes).join(" "),
+                    label,
+                    note: note.join(" "),
                     checked: None,
                 },
             });
@@ -186,7 +208,8 @@ fn menu(lines: &[String]) -> Option<Menu> {
         || found.iter().enumerate().any(|(i, f)| f.number != i + 1)
         || found.iter().filter(|f| f.marked).count() != 1
         || below.clone().count() > 8
-        || below.any(|s| BUSY.is_match(s) || INPUT_FOOTER.is_match(s) || s.starts_with(['❯', '›']))
+        || below
+            .any(|s| BUSY.is_match(s) || INPUT_FOOTER.is_match(s) || s.starts_with(['❯', '›', '»']))
     {
         return None;
     }
@@ -200,7 +223,13 @@ fn menu(lines: &[String]) -> Option<Menu> {
     let (context, title) = heading(&rows, found[0].row);
     let selected = found.iter().position(|f| f.marked)?;
     let mut choices: Vec<_> = found.into_iter().map(|f| f.choice).collect();
-    choices.last_mut()?.note = note.join(" ");
+    let end = &mut choices.last_mut()?.note;
+    if !note.is_empty() {
+        if !end.is_empty() {
+            end.push(' ');
+        }
+        end.push_str(&note.join(" "));
+    }
     Some(Menu {
         context,
         title,
@@ -389,6 +418,9 @@ fn model_menu(lines: &[String]) -> Option<Menu> {
     })
 }
 
+/// 工作途中又收到消息时，Antigravity 的按键提示换成这一句。
+const HELD: &str = "Press up to edit queued messages";
+
 /// 最底下一行：左边是当前能按的键，右边依次是审批模式、模型与强度。
 /// 例：`? for shortcuts        plan · Gemini 4 Neon · high · 1 task(s) · /tasks`。
 fn antigravity(lines: &[String]) -> Screen {
@@ -400,7 +432,7 @@ fn antigravity(lines: &[String]) -> Screen {
     let last = below.next().unwrap_or_default();
     // 上面紧挨着输入框的下边线，说明没有别的面板打开。
     let boxed = below.next().is_some_and(|line| RULE.is_match(line));
-    let (keys, rest) = ["? for shortcuts", "esc to cancel"]
+    let (keys, rest) = ["? for shortcuts", "esc to cancel", HELD]
         .iter()
         .find_map(|keys| Some((*keys, last.strip_prefix(keys)?)))
         .unwrap_or(("", last));
@@ -436,7 +468,7 @@ fn antigravity(lines: &[String]) -> Screen {
         ready,
         // 输入行里有字时，左边的按键提示会消失。
         idle: ready || (settled && boxed && known && keys.is_empty()),
-        busy: settled && !completing && keys == "esc to cancel",
+        busy: settled && !completing && (keys == "esc to cancel" || keys == HELD),
         compacting: lines
             .iter()
             .rev()
@@ -456,6 +488,8 @@ fn antigravity(lines: &[String]) -> Screen {
             effort: effort.map(str::to_owned),
         }),
         context: None,
+        known: known && model.is_some(),
+        signed: false,
         asking,
         menu,
     }
@@ -474,34 +508,44 @@ pub(super) fn read(tool: Tool, lines: &[String], cursor: usize) -> Screen {
         .collect();
     let busy = shown
         .iter()
-        .any(|s| BUSY.is_match(s) && !s.starts_with(['❯', '›', '>']));
+        .any(|s| BUSY.is_match(s) && !s.starts_with(['❯', '›', '»', '>']));
     let menu = menu(lines);
     let at = lines.get(cursor).map_or("", |line| unbox(line).1);
     let below = lines
         .get(cursor + 1..(cursor + 7).min(lines.len()))
         .unwrap_or_default();
     let footer = below.join("\n");
+    let ready = menu.is_none()
+        && match tool {
+            Tool::Claude => CLAUDE_INPUT.is_match(at) && CLAUDE_FOOTER.is_match(&footer),
+            Tool::Codex => CODEX_INPUT.is_match(at) && CODEX_FOOTER.is_match(&footer),
+            _ => false,
+        };
+    let mode = (tool == Tool::Claude)
+        .then(|| {
+            shown
+                .iter()
+                .take(6)
+                .find_map(|s| Some(MODE.captures(s)?[1].to_owned()))
+        })
+        .flatten();
+    let engine = engine(tool, lines, below);
+    let title = match tool {
+        Tool::Claude => "Claude Code v",
+        _ => "OpenAI Codex (v",
+    };
     Screen {
-        engine: engine(tool, lines, below),
+        // Claude Code 的模型写在启动标题里，不算状态行。
+        known: ready || mode.is_some() || (tool == Tool::Codex && engine.is_some()),
+        signed: lines.iter().any(|line| line.contains(title)),
+        engine,
         context: context(below),
-        ready: menu.is_none()
-            && match tool {
-                Tool::Claude => CLAUDE_INPUT.is_match(at) && CLAUDE_FOOTER.is_match(&footer),
-                Tool::Codex => CODEX_INPUT.is_match(at) && CODEX_FOOTER.is_match(&footer),
-                _ => false,
-            },
+        ready,
         idle: false,
         asking: false,
         busy: busy && menu.is_none(),
         compacting: shown.iter().any(|s| COMPACTING.is_match(s)),
-        mode: (tool == Tool::Claude)
-            .then(|| {
-                shown
-                    .iter()
-                    .take(6)
-                    .find_map(|s| Some(MODE.captures(s)?[1].to_owned()))
-            })
-            .flatten(),
+        mode,
         menu,
     }
 }
@@ -549,6 +593,113 @@ mod tests {
         assert_eq!(menu.choices.len(), 3);
         assert_eq!((menu.selected, menu.choices[0].label.as_str()), (0, "Yes"));
         assert!(!screen.ready && !screen.busy);
+    }
+
+    #[test]
+    fn earlier_messages_are_not_part_of_a_menu() {
+        // 取自 Codex 0.177 的强度选择。
+        let menu = at(
+            Tool::Codex,
+            "permissions: YOLO mode\n\n› 延迟10s回复我\n\n• 动画测试完成\n\n  Select Reasoning Level for GPT-6.3 Astra · 豆包API\n\n  1. Low\n  2. Medium\n› 3. High (default) (current)\n  4. Extra high\n  5. Persistent            Keep working on long-running tasks\n  6. More reasoning…       Max and Ultra consume usage limits faster\n\n  enter default · s session · esc back\n",
+        )
+        .menu
+        .unwrap();
+        assert_eq!(
+            menu.title,
+            "Select Reasoning Level for GPT-6.3 Astra · 豆包API"
+        );
+        assert_eq!((menu.context.as_str(), menu.selected), ("", 2));
+        assert_eq!(menu.choices[4].label, "Persistent");
+        assert_eq!(menu.choices[4].note, "Keep working on long-running tasks");
+        let ladder = super::super::dial::ladder(&menu).unwrap();
+        assert_eq!(
+            ladder,
+            [(0, "low"), (1, "medium"), (2, "high"), (3, "xhigh")]
+        );
+        let approval = at(
+            Tool::Codex,
+            "› 清理一下\n\n• 我来清理\n\n  Would you like to run the following command?\n\n  $ rm -rf build\n\n› 1. Yes, proceed\n  2. No, tell Codex what to do\n\n  Press enter to confirm or esc to cancel\n",
+        )
+        .menu
+        .unwrap();
+        // 待批准的命令仍然看得到，之前的对话不混进来。
+        let all = format!("{}\n{}", approval.context, approval.title);
+        assert!(all.contains("$ rm -rf build") && !all.contains("我来清理"));
+        assert!(super::super::dial::ladder(&approval).is_none());
+    }
+
+    #[test]
+    fn setting_menus_are_read_as_the_real_clis_draw_them() {
+        // Codex 0.177.4 与 Claude Code 2.1.358 的真实画面。
+        let advanced = at(
+            Tool::Codex,
+            "  >_ OpenAI Codex (v0.177.4)\n     /work\n\n  Advanced Reasoning\n  ⚠ Consumes usage limits faster\n\n› 1. Max    For difficult problems when quality matters more than speed · higher usage\n  2. Ultra  For demanding work using multiple agents · highest usage\n\n  enter default · s session · esc back\n",
+        )
+        .menu
+        .unwrap();
+        assert_eq!(advanced.context, "");
+        assert_eq!(
+            advanced.choices[1].note,
+            "For demanding work using multiple agents · highest usage"
+        );
+        let ladder = super::super::dial::ladder(&advanced).unwrap();
+        assert_eq!(ladder, [(0, "max"), (1, "ultra")]);
+
+        let model = at(
+            Tool::Claude,
+            "❯ /effort low\n  ⎿  Set effort level to low\n\n▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  Select model\n  Your pick is the default for new sessions. For other models, use --model.\n\n    1. Default (recommended)  Use the default model (currently Opus 5.6)\n  ❯ 2. Sonnet ✔               Sonnet 5.6 · Most efficient for simpler tasks\n    3. Haiku                  Haiku 5.5 · Fastest for quick answers · $0.10/$0.50 per Mtok ($0.50/$2.50 for prompts\n                              over 100k)\n\n  ○ Low effort ←/→ to adjust\n\n  ↑/↓ to navigate · s to use this session only · enter to save · esc to cancel\n",
+        )
+        .menu
+        .unwrap();
+        assert!(model.title.starts_with("Select model Your pick") && model.context.is_empty());
+        assert_eq!((model.choices.len(), model.selected), (3, 1));
+        assert_eq!(model.choices[0].label, "Default (recommended)");
+        assert!(model.choices[2].note.ends_with("for prompts over 100k)"));
+
+        // 长清单滚动后只剩一截，编号也不全：不当成菜单，免得选错。
+        let scrolled = "  Select Model and Effort\n\n↑\n  8. GPT-6-Luna               Fast\n  9. GPT-5.6-Sol              Legacy\n      GPT-5.6-Terra           Legacy\n›     GPT-5.5                 Legacy\n\n  enter select · esc back\n";
+        assert!(at(Tool::Codex, scrolled).menu.is_none());
+    }
+
+    #[test]
+    fn the_highest_codex_levels_change_how_its_footer_looks() {
+        // Codex 0.177.4 换到 Max、Ultra、Persistent 后的真实画面，光标在输入行。
+        let input = |mark: &str, footer: &str| {
+            let rows = format!(
+                "• Model changed\n────────\n{mark} Ask Codex to do anything\n────────\n{footer}\n  ← for agents · ? for shortcuts\n"
+            );
+            read(Tool::Codex, &lines(&rows), 2)
+        };
+        let effort = |screen: &Screen| screen.engine.as_ref().and_then(|e| e.effort.clone());
+        // 动画盖住模型那一行，输入行还在。
+        let playing = input("›", "              M            A            X");
+        assert!(playing.ready && playing.engine.is_none());
+        // Ultra 的输入行换了一个符号。
+        let ultra = input("»", "  GPT-6.3-Astra ultra · /work");
+        assert!(ultra.ready && ultra.menu.is_none());
+        assert_eq!(effort(&ultra).as_deref(), Some("ultra"));
+        let long = input("›", "  GPT-6.3-Astra persistent · /work");
+        assert_eq!(effort(&long).as_deref(), Some("persistent"));
+        // 回复里的编号清单在 Ultra 下也不是菜单。
+        let list =
+            "› 1. 一\n  2. 二\n\n» Ask Codex to do anything\n\n  GPT-6.3-Astra ultra · /work\n";
+        assert!(at(Tool::Codex, list).menu.is_none());
+    }
+
+    #[test]
+    fn only_what_the_cli_itself_draws_proves_who_is_running() {
+        let idle = "────────\n› Ask Codex to do anything\n────────\n  GPT-6.3-Astra high · /work\n  ← for agents · ? for shortcuts\n";
+        let codex = read(Tool::Codex, &lines(idle), 1);
+        assert!(codex.known && !codex.signed);
+        // 退出后标题还留在上面，下面已经是别的程序。
+        let left = "  >_ OpenAI Codex (v0.177.4)\n\nPS D:\\work> gemini\n\n> Type your message or @path/to/file\n  ~/work   no sandbox   gemini-4-pro\n";
+        let gemini = read(Tool::Codex, &lines(left), 4);
+        assert!(!gemini.known && gemini.signed);
+        let title = " ▐▛███▜▌   Claude Code v2.1.358\n▝▜█████▛▘  Opus 5.6 · API Usage Billing\n\nPS D:\\work> ";
+        let claude = read(Tool::Claude, &lines(title), 3);
+        assert!(!claude.known && claude.signed && claude.engine.is_some());
+        let mode = "❯ 写到一半\n────────\n  ⏵⏵ auto mode on (shift+tab to cycle)\n";
+        assert!(read(Tool::Claude, &lines(mode), 0).known);
     }
 
     #[test]
@@ -697,6 +848,12 @@ mod tests {
             "      Gemini 4 Neon (High)\n      /w/demo\n{rule}\n> 慢\n⣾ Generating...\n{rule}\n>\n{rule}\nesc to cancel                     Gemini 4 Neon · high\n",
         );
         assert!(thinking.busy && thinking.menu.is_none());
+        // 工作途中又收到一句：提示换了，仍在工作，模型也没变。
+        let held = agy(
+            "> 慢\n⣾ Generating...\n{rule}\n>\n{rule}\nPress up to edit queued messages      Gemini 4 Neon · high\n",
+        );
+        assert!(held.busy && !held.idle && !held.ready);
+        assert_eq!(held.engine.unwrap().model, "Gemini 4 Neon");
         // 输入行里有字时左边没有提示，也是空闲。
         let typing = agy("{rule}\n> 把端口\n{rule}\n                       Gemini 4 Neon · high\n");
         assert!(!typing.busy && !typing.ready && typing.idle && typing.engine.is_some());

@@ -108,7 +108,7 @@ fn project_path(path: &Path) -> Option<&Path> {
 }
 
 // `file` 是记录所在的文件；发行版内的记录写的是 Linux 路径，先换算再比较。
-fn same_cwd(raw: &str, file: &Path, expected: &Path) -> bool {
+pub(crate) fn same_cwd(raw: &str, file: &Path, expected: &Path) -> bool {
     project_path(&crate::wsl::record_dir(file, raw.into()))
         .zip(project_path(expected))
         .is_some_and(|(a, b)| crate::session_history::same_directory(a, b))

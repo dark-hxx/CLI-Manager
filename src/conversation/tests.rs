@@ -1,4 +1,5 @@
 use super::*;
+use process::Runs;
 use record::{Body, Item, Log};
 use serde_json::{Value, json};
 
@@ -70,9 +71,67 @@ fn only_real_commands_are_typed_instead_of_pasted() {
     }
     assert_eq!(typed(" /model ", TermMode::BRACKETED_PASTE), b"/model");
     assert_eq!(
+        typed("/model --reasoning=high", TermMode::BRACKETED_PASTE),
+        b"\x1b[200~/model --reasoning=high\x1b[201~"
+    );
+    assert_eq!(
         typed("/data/x", TermMode::BRACKETED_PASTE),
         b"\x1b[200~/data/x\x1b[201~"
     );
+}
+
+#[test]
+fn a_cli_that_has_not_started_yet_is_not_taken_for_one_that_quit() {
+    let secs = Duration::from_secs;
+    let mut view = View::new();
+    // 终端刚打开，只有 Shell。
+    assert!(!view.observe(Runs::Nothing, secs(2)) && view.alive);
+    assert!(!view.observe(Runs::Own, secs(5)) && view.alive);
+    // 见过它之后再消失，才是退出了。
+    assert!(view.observe(Runs::Nothing, secs(6)) && !view.alive);
+    assert!(view.observe(Runs::Host(1), secs(60)) && view.alive);
+    // 改跑别的 CLI，等于这个已经退出。
+    assert!(view.observe(Runs::Other(Tool::Grok), secs(70)) && !view.alive);
+    // 一直没启动起来，等够了就照实说。
+    let mut view = View::new();
+    assert!(view.observe(Runs::Nothing, BOOT) && !view.alive);
+}
+
+#[test]
+fn the_model_stays_on_screen_while_codex_plays_its_animation() {
+    let footer = |model: &str, effort: &str, context| Screen {
+        ready: true,
+        engine: Some(screen::Engine {
+            model: model.into(),
+            effort: Some(effort.into()),
+        }),
+        context,
+        ..Default::default()
+    };
+    let hidden = Screen {
+        ready: true,
+        ..Default::default()
+    };
+    let mut view = View::new();
+    let mut read = |mut screen: Screen| {
+        view.keep_footer(&mut screen);
+        let effort = screen.engine.and_then(|engine| engine.effort);
+        (effort, screen.context)
+    };
+    assert_eq!(read(hidden.clone()), (None, None));
+    let high = (Some("high".to_owned()), Some(3));
+    assert_eq!(read(footer("Astra", "high", Some(3))), high);
+    assert_eq!(read(hidden.clone()), high);
+    // 菜单占用状态行时不补，免得菜单上方还能点模型。
+    let menu = Screen {
+        menu: screen::read(Tool::Codex, &["› 1. A".into(), "  2. B".into()], 0).menu,
+        ..Default::default()
+    };
+    assert!(menu.menu.is_some());
+    assert_eq!(read(menu), (None, None));
+    let ultra = (Some("ultra".to_owned()), Some(3));
+    assert_eq!(read(footer("Astra", "ultra", None)), ultra);
+    assert_eq!(read(hidden), ultra);
 }
 
 #[test]

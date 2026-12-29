@@ -100,6 +100,7 @@ impl Workspace {
         if self.chat_shown(id) {
             return false;
         }
+        self.chat_yield(id);
         let key = &event.keystroke;
         let m = key.modifiers;
         if key.key.eq_ignore_ascii_case("c") && m.control && !m.shift && !m.alt && !m.platform {

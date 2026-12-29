@@ -1,13 +1,18 @@
 //! 对话视图：把正在运行的 Claude Code / Codex / Antigravity CLI 终端换一种方式显示和输入。
 //! 由声明 `terminal.conversation.v1` 的插件开启。内容来自本机原生记录，输入写回同一个 PTY，
 //! 不另起进程，也不把会话内容交给插件。
+mod catalog;
 mod composer;
+mod dial;
 mod feed;
+mod identity;
 mod locate;
 mod message;
 mod pet;
 mod process;
+mod queue;
 mod rail;
+mod recall;
 mod record;
 mod screen;
 mod steps;
@@ -22,11 +27,14 @@ use alacritty_terminal::term::TermMode;
 use composer::Composer;
 use feed::{Feed, Snapshot};
 use gpui::{AppContext, Context, FollowMode, ListAlignment, ListState, ScrollHandle, px};
+use queue::Queued;
 use record::Progress;
 use regex::Regex;
 use screen::Screen;
 use std::{
+    cell::Cell,
     collections::{HashMap, VecDeque},
+    rc::Rc,
     sync::{Arc, LazyLock},
     time::{Duration, Instant},
 };
@@ -40,6 +48,8 @@ const SUBMIT: Duration = Duration::from_millis(180);
 /// 图片与文字之间的停顿，理由同上。
 const PIECE: Duration = SUBMIT;
 const RECHECK: Duration = Duration::from_secs(4);
+/// 刚打开的终端等 CLI 启动这么久，之后还没有才算没启动起来。
+const BOOT: Duration = Duration::from_secs(30);
 /// 连续空闲这么久才发排队的消息，避开一轮之内的短暂停顿。
 const SETTLED: Duration = Duration::from_millis(900);
 /// 找记录的间隔；试过多次仍没有就放慢。
@@ -48,6 +58,8 @@ const SEARCH_SLOW: Duration = Duration::from_secs(8);
 const SEARCH_TRIES: u32 = 15;
 /// 发出这么久还没找到记录，就不再当作正常的等待。
 const LOST: i64 = 12_000;
+/// 一轮结束这么久，插队的消息还没写进记录，就不再等。
+const STALE: Duration = Duration::from_secs(5);
 /// 本地命令可能不写记录，等这么久就不再显示「发送中」。
 const UNCONFIRMED: Duration = Duration::from_secs(20);
 
@@ -100,11 +112,6 @@ struct Search {
     settled: bool,
 }
 
-struct Queued {
-    id: u64,
-    text: String,
-}
-
 struct View {
     life: Arc<()>,
     source: Option<Source>,
@@ -120,8 +127,16 @@ struct View {
     snapshot: Option<Snapshot>,
     failed: bool,
     screen: Screen,
+    /// 状态行上最近一次读到的模型与上下文用量。
+    footer: (Option<screen::Engine>, Option<u8>),
     /// CLI 仍在前台。Windows 上它退出后，同一个 PTY 会回到 PowerShell。
     alive: bool,
+    /// 见过 CLI 的进程或界面。终端先启动 Shell，再由它启动 CLI，此前不算退出。
+    begun: bool,
+    /// 还在等 CLI 画出界面，此时发出的消息先排队。
+    booting: bool,
+    /// 终端里跑的是不是标签写的那个 CLI。
+    identity: identity::Identity,
     working: bool,
     idle_since: Option<Instant>,
     /// 本轮开始的毫秒时间，用于计时。
@@ -130,6 +145,8 @@ struct View {
     folds: HashMap<(Fold, u64), bool>,
     composer: Composer,
     pending: Option<Pending>,
+    /// 插进本轮、CLI 还没收下的几句。
+    inserted: Vec<Pending>,
     sending: bool,
     queue: VecDeque<Queued>,
     paused: bool,
@@ -141,13 +158,19 @@ struct View {
     /// 任务清单是否展开、「+」菜单是否打开。
     dock: bool,
     adding: bool,
+    /// 模型与思考强度的面板。
+    dial: dial::Dial,
     pet: pet::Pet,
+    /// 对话区的宽度，内容栏跟着变宽。
+    width: Rc<Cell<f32>>,
 }
 
 /// 一次后台读取需要的输入。
 struct Job {
     source: Option<Source>,
     root: Option<u32>,
+    /// 多久核对一次 CLI 进程。
+    recheck: Duration,
     tool: Tool,
     clue: Option<locate::Clue>,
 }
@@ -177,7 +200,11 @@ impl View {
             snapshot: None,
             failed: false,
             screen: Screen::default(),
+            footer: (None, None),
             alive: true,
+            begun: false,
+            booting: true,
+            identity: identity::Identity::default(),
             working: false,
             idle_since: None,
             turn: None,
@@ -185,6 +212,7 @@ impl View {
             folds: HashMap::new(),
             composer: Composer::default(),
             pending: None,
+            inserted: Vec::new(),
             sending: false,
             queue: VecDeque::new(),
             paused: false,
@@ -194,8 +222,35 @@ impl View {
             rail_scroll: ScrollHandle::new(),
             dock: false,
             adding: false,
+            dial: dial::Dial::default(),
             pet: pet::Pet::default(),
+            width: Rc::default(),
         }
+    }
+
+    /// Codex 换到 Max、Ultra 时，用约两秒的动画盖住状态行。读不到时沿用上一次的。
+    fn keep_footer(&mut self, screen: &mut Screen) {
+        if screen.menu.is_some() {
+            return;
+        }
+        let (engine, context) = &mut self.footer;
+        if let Some(shown) = &screen.engine {
+            self.dial.caught_up(shown);
+            *engine = screen.engine.clone();
+        } else {
+            screen.engine.clone_from(engine);
+        }
+        *context = screen.context.or(*context);
+        screen.context = *context;
+    }
+
+    /// 记下 CLI 进程此刻在不在，返回有没有变化。
+    fn observe(&mut self, runs: process::Runs, age: Duration) -> bool {
+        self.identity.process(runs);
+        let running = matches!(runs, process::Runs::Own | process::Runs::Host(_));
+        self.begun |= running;
+        let alive = running || (!self.begun && age < BOOT);
+        std::mem::replace(&mut self.alive, alive) != alive
     }
 
     fn folded(&self, fold: Fold, key: u64, default: bool) -> bool {
@@ -254,6 +309,8 @@ impl View {
         {
             self.pending = None;
         }
+        // Codex 会把插队的几句合成一句写下，不能一句对一句地数。
+        self.inserted.retain(|item| next.sent <= item.sent);
         self.failed = false;
         self.snapshot = Some(next);
     }
@@ -348,8 +405,10 @@ impl Workspace {
     }
 
     /// 没手动切换过的终端一律按插件设置，不看装没装 Hook、会话找没找到。
+    /// 终端里跑的不是这个 CLI 时例外，无论怎么切换过都只显示终端。
     pub(crate) fn chat_shown(&self, id: u64) -> bool {
         self.chat_available(id)
+            && !self.chat(id).is_some_and(|view| view.identity.stray())
             && self
                 .tab(id)
                 .and_then(|tab| tab.chat.shown)
@@ -383,6 +442,10 @@ impl Workspace {
     }
 
     pub(crate) fn show_chat(&mut self, id: u64, shown: bool, cx: &mut Context<Self>) {
+        if shown && let Some(reason) = self.chat_barrier(id) {
+            self.show(reason, cx);
+            return;
+        }
         if !self.chat_available(id) {
             self.show(
                 self.t(
@@ -396,6 +459,14 @@ impl Workspace {
         if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
             tab.chat.shown = Some(shown);
         }
+        if shown {
+            self.chat_recall(id, cx);
+        }
+        self.chat_swapped(cx);
+    }
+
+    /// 两种视图互换后，原来那边的选区、查找与输入法内容不再有意义。
+    fn chat_swapped(&mut self, cx: &mut Context<Self>) {
         self.preedit.clear();
         self.selecting = None;
         self.find = None;
@@ -429,6 +500,7 @@ impl Workspace {
         }
         for id in start {
             self.watch_chat(id, cx);
+            self.chat_recall(id, cx);
         }
     }
 
@@ -451,14 +523,14 @@ impl Workspace {
                 }
                 let root = job
                     .root
-                    .filter(|_| checked.is_none_or(|at| at.elapsed() >= RECHECK));
+                    .filter(|_| checked.is_none_or(|at| at.elapsed() >= job.recheck));
                 let token = life.clone();
                 let mut work = feed.take();
                 let looked = job.clue.is_some();
                 let (back, result, alive, found) = cx
                     .background_executor()
                     .spawn(async move {
-                        let alive = root.map(|root| process::running(root, job.tool));
+                        let alive = root.map(|root| process::look(root, job.tool));
                         let result = work
                             .as_mut()
                             .map(|feed| feed.poll(|| token.strong_count() > 0));
@@ -507,7 +579,9 @@ impl Workspace {
     /// 更新屏幕线索并推进排队。看不见且没有排队时不读记录。
     fn chat_tick(&mut self, id: u64, cx: &mut Context<Self>) -> Option<Job> {
         let shown = self.visible(id) && self.chat_shown(id);
-        if !shown && self.chat(id)?.queue.is_empty() {
+        // 自动改用终端后继续看着，认出来就恢复。
+        let away = self.visible(id) && self.chat(id)?.identity.stray();
+        if !shown && !away && self.chat(id)?.queue.is_empty() {
             return None;
         }
         let hook = self.tab_hook_event(id);
@@ -532,7 +606,8 @@ impl Workspace {
         };
         let (lines, cursor) = session.screen();
         let done = session.done();
-        let started = now() - i64::try_from(session.started.elapsed().as_millis()).unwrap_or(0);
+        let age = session.started.elapsed();
+        let started = now() - i64::try_from(age.as_millis()).unwrap_or(0);
         // 发行版内的 CLI 退出后终端随之结束；进程也不在本机进程表里。
         let root = session
             .root_process()
@@ -543,7 +618,18 @@ impl Workspace {
             // 刚填进输入行的编号清单看起来也像菜单。
             screen.menu = None;
         }
-        let mut changed = view.retarget(source.clone());
+        let at = Instant::now();
+        let logged = view.snapshot.as_ref().and_then(Snapshot::last_at);
+        let exited = view.begun && !view.alive;
+        let turned = view.identity.judge(&screen, logged, exited, at);
+        if tool == Tool::Codex {
+            view.keep_footer(&mut screen);
+        }
+        view.begun |= screen.ready || screen.busy || screen.asking || screen.menu.is_some();
+        let booting = view.alive && view.snapshot.is_none() && view.identity.booting(at);
+        let mut changed = std::mem::replace(&mut view.booting, booting) != booting;
+        changed |= turned;
+        changed |= view.retarget(source.clone());
         let lost = view.source.is_none()
             && unclaimed
             && view
@@ -562,6 +648,7 @@ impl Workspace {
             view.alive = false;
             changed = true;
         }
+        let recheck = if view.begun { RECHECK } else { HIDDEN };
         let busy = view.busy(started, hook);
         changed |= view.update_turn(busy);
         if view
@@ -572,25 +659,27 @@ impl Workspace {
             view.pending = None;
             changed = true;
         }
-        let next = (view.alive
-            && !busy
-            && !view.paused
-            && !view.sending
-            && view.pending.is_none()
-            && view.screen.menu.is_none()
-            && view.idle_since.is_none_or(|at| at.elapsed() >= SETTLED))
-        .then(|| view.queue.pop_front())
-        .flatten();
+        // 本轮早已结束，插队的几句却没写进记录：不再说「等待送达」。
+        let over = view.idle_since.is_some_and(|at| at.elapsed() >= STALE);
+        if over && !view.inserted.is_empty() {
+            view.inserted.clear();
+            changed = true;
+        }
+        let next = view.next_queued(busy);
         if let Some(next) = next {
             self.chat_send(id, next.text, cx);
             changed = true;
         }
-        if changed && shown {
+        if turned {
+            self.chat_turned(id, cx);
+            self.chat_swapped(cx);
+        } else if changed && shown {
             cx.notify();
         }
         Some(Job {
             source,
             root,
+            recheck,
             tool,
             clue,
         })
@@ -679,18 +768,19 @@ impl Workspace {
         id: u64,
         source: Option<Source>,
         result: Option<std::io::Result<Option<Snapshot>>>,
-        alive: Option<bool>,
+        alive: Option<process::Runs>,
         cx: &mut Context<Self>,
     ) {
+        let age = self
+            .tab(id)
+            .and_then(|tab| tab.session())
+            .map_or(BOOT, |session| session.started.elapsed());
         let Some(view) = self.chat_mut(id) else {
             return;
         };
         let mut changed = false;
-        if let Some(alive) = alive
-            && view.alive != alive
-        {
-            view.alive = alive;
-            changed = true;
+        if let Some(runs) = alive {
+            changed = view.observe(runs, age);
         }
         // 读取期间可能已切到别的会话，旧结果作废。
         if view.source == source {
@@ -736,30 +826,43 @@ impl Workspace {
             return;
         };
         let sent = view.snapshot.as_ref().map_or(0, |s| s.sent);
+        let seen = view.identity.seen();
         view.sending = true;
         view.paused = false;
         // CLI 的命令和对提问的回答不会单独写进记录，不必等它出现。
+        let shown = view.composer.compact(&text);
         if !command(&text) && !view.screen.asking {
-            let shown = view.composer.compact(&text);
-            view.pending = Some(Pending {
+            let pending = Pending {
                 text: shown.clone(),
                 since: Instant::now(),
                 sent,
-            });
+            };
+            // 插进正在跑的一轮，不算新的一轮。
+            if view.working {
+                view.inserted.push(pending);
+            } else {
+                view.pending = Some(pending);
+            }
             view.asked = Some(Asked {
                 // 图片成了附件，不留在记下的文字里。
                 text: pieces(tool, &text)
                     .into_iter()
                     .filter(|piece| !picture(piece))
                     .collect(),
-                shown,
+                shown: shown.clone(),
                 at: now(),
             });
         }
         view.list.set_follow_mode(FollowMode::Tail);
         cx.notify();
-        let check = cx
-            .background_spawn(async move { root.is_none_or(|root| process::running(root, tool)) });
+        // 换成了另一个 Node 程序也不发。
+        let check = cx.background_spawn(async move {
+            root.is_none_or(|root| match process::look(root, tool) {
+                process::Runs::Own => true,
+                runs @ process::Runs::Host(_) => seen.is_none_or(|seen| seen == runs),
+                _ => false,
+            })
+        });
         cx.spawn(async move |this, cx| {
             let alive = check.await;
             let mut written = alive;
@@ -793,6 +896,7 @@ impl Workspace {
                     view.sending = false;
                     if !submitted {
                         view.pending = None;
+                        view.inserted.retain(|item| item.text != shown);
                         view.asked = None;
                     } else if anew(&text) {
                         view.leave();
@@ -835,6 +939,8 @@ impl Workspace {
         if let Some(view) = self.chat_mut(id) {
             view.sending = false;
             view.pending = None;
+            let shown = view.composer.compact(&text);
+            view.inserted.retain(|item| item.text != shown);
             view.asked = None;
             view.alive &= alive;
             view.paused = true;
@@ -856,16 +962,6 @@ impl Workspace {
         );
     }
 
-    fn chat_submit(&mut self, id: u64, cx: &mut Context<Self>) {
-        if self.chat(id).is_none_or(|view| view.composer.blank()) || !self.chat_open(id, cx) {
-            return;
-        }
-        if let Some(view) = self.chat_mut(id) {
-            let text = view.composer.take();
-            self.chat_deliver(id, text, cx);
-        }
-    }
-
     /// 现在能不能发消息；不能时说明原因。
     fn chat_open(&mut self, id: u64, cx: &mut Context<Self>) -> bool {
         let Some(view) = self.chat(id) else {
@@ -883,65 +979,24 @@ impl Workspace {
         true
     }
 
-    /// 马上发，或在工作途中排队。
-    fn chat_deliver(&mut self, id: u64, text: String, cx: &mut Context<Self>) {
-        if !self.chat_open(id, cx) {
-            return;
-        }
-        let queueing = self.chat_setting("queueWhileBusy");
-        let Some(view) = self.chat_mut(id) else {
-            return;
-        };
-        // 停下的排队不挡新消息：先发这一条，之后的照常接着发。
-        let waiting = !view.paused && !view.queue.is_empty();
-        // 正在回答提问时不排队，否则它会一直等下去。
-        let asking = view.screen.asking && !view.sending;
-        if !asking && (view.sending || waiting || (view.working && queueing)) {
-            view.next += 1;
-            let id = view.next;
-            view.queue.push_back(Queued { id, text });
-            cx.notify();
-        } else {
-            self.chat_send(id, text, cx);
-        }
-    }
-
     /// 打开 CLI 自己的模型选择，选项会显示成卡片。
     fn chat_model(&mut self, id: u64, cx: &mut Context<Self>) {
         let Some(view) = self.chat(id) else { return };
-        if view.working || view.sending {
+        if view.booting || view.working || view.sending {
             self.show(
-                self.t(
-                    "本轮结束后才能切换模型",
-                    "Switch models after this turn ends",
-                ),
+                if view.booting {
+                    self.t("等 CLI 准备好后才能切换", "Switch once the CLI is ready")
+                } else {
+                    self.t(
+                        "本轮结束后才能切换模型",
+                        "Switch models after this turn ends",
+                    )
+                },
                 cx,
             );
         } else if self.chat_open(id, cx) {
             self.chat_send(id, "/model".into(), cx);
         }
-    }
-
-    /// 排队中的一条：立即发出、移回输入框或取消。
-    fn chat_queued(&mut self, id: u64, item: u64, act: QueueAction, cx: &mut Context<Self>) {
-        let Some(view) = self.chat_mut(id) else {
-            return;
-        };
-        if act == QueueAction::Send && (view.sending || view.screen.menu.is_some()) {
-            return;
-        }
-        let Some(index) = view.queue.iter().position(|q| q.id == item) else {
-            return;
-        };
-        let Some(queued) = view.queue.remove(index) else {
-            return;
-        };
-        match act {
-            QueueAction::Send => self.chat_send(id, queued.text, cx),
-            QueueAction::Edit => view.composer.restore(queued.text),
-            QueueAction::Cancel => {}
-        }
-        cx.notify();
     }
 
     /// 中断本轮。之后排队的先停下，由用户决定要不要继续。
@@ -1057,13 +1112,6 @@ enum Choosing {
     Finish,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum QueueAction {
-    Send,
-    Edit,
-    Cancel,
-}
-
 /// 正文按粘贴写入，不带提交键。没有协商括号粘贴时，换行用 Ctrl+J，免得逐行提交。
 fn encode(text: &str, mode: TermMode) -> Vec<u8> {
     let mut bytes = keys::paste(text, mode);
@@ -1116,9 +1164,9 @@ fn anew(text: &str) -> bool {
     matches!(text.trim(), "/clear" | "/new" | "/reset")
 }
 
-/// 命令按逐字输入写入，CLI 才会当成命令；其余按粘贴写入。
+/// 单独的命令按逐字输入写入，CLI 会先弹出命令列表再执行；带参数的和其余内容按粘贴写入。
 fn typed(text: &str, mode: TermMode) -> Vec<u8> {
-    if command(text) {
+    if command(text) && !text.trim().contains(' ') {
         text.trim().as_bytes().to_vec()
     } else {
         encode(text, mode)
