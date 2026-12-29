@@ -561,3 +561,44 @@ fn old_pictures_are_let_go_first_when_there_are_too_many() {
         .collect();
     assert_eq!(kept, [false, false, true, true]);
 }
+
+/// 换模型要再确认一次；选了不换时，CLI 写明仍在用哪个。
+#[test]
+fn claude_reports_what_the_model_and_effort_really_are() {
+    let row = |text: &str| {
+        json!({"type":"user","sessionId":ID,"rowSource":"local","timestamp":"2026-12-28T01:00:00Z",
+            "message":{"role":"user","content":format!("<local-command-stdout>{text}</local-command-stdout>")}})
+    };
+    for (text, model, effort) in [
+        (
+            "Set model to `Haiku 5.5` and saved as your default for new sessions",
+            Some("Haiku 5.5"),
+            None,
+        ),
+        (
+            "Set model to GPT-6.3 Astra · 大肥鱼",
+            Some("GPT-6.3 Astra · 大肥鱼"),
+            None,
+        ),
+        ("Kept model as `Opus 5.6 (default)`", Some("Opus 5.6"), None),
+        (
+            "Set effort level to max (this session only): Maximum",
+            None,
+            Some("max"),
+        ),
+        ("Unknown option: nope. Options: low, medium", None, None),
+    ] {
+        let log = log(Tool::Claude, &[row(text)]);
+        assert_eq!(
+            (log.model.as_deref(), log.effort.as_deref()),
+            (model, effort),
+            "{text}"
+        );
+        assert_eq!(
+            (log.set.model.is_some(), log.set.effort.is_some()),
+            (model.is_some(), effort.is_some())
+        );
+        // 只是换设置，不算一轮。
+        assert_eq!((log.progress, log.active), (Progress::Idle, None));
+    }
+}

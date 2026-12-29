@@ -73,7 +73,9 @@ static HINT: LazyLock<Regex> = LazyLock::new(|| {
     re(r"(?i)↑\s*/?\s*↓|enter\s+(?:to\s+)?(?:confirm|select|continue)|esc\s+to\s+cancel")
 });
 /// 例：`✻ Thinking… (12s · esc to interrupt)`、`• Working (3s • esc to interrupt)`。
-static BUSY: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\besc to interrupt\b"));
+/// 前后要有它的分隔符：正文里提到这句话不算。
+static BUSY: LazyLock<Regex> =
+    LazyLock::new(|| re(r"(?i)(?:^|[(·•|]\s*)esc to interrupt\s*(?:[)·•|]|$)"));
 pub(super) static COMPACTING: LazyLock<Regex> = LazyLock::new(|| {
     re(
         r"(?i)^(?:[*✢✳✶✻✽·•⠁-⣿]\s*)?(?:auto-)?compacting\s+(?:conversation|context)\s*(?:…|\.{3}|\()",
@@ -588,6 +590,58 @@ mod tests {
         );
     }
 
+    // 以下画面取自 Claude Code 2.1.358 的真实终端，接的是第三方模型。
+    #[test]
+    fn claude_names_any_model_in_its_banner() {
+        let read = |text: &str| at(Tool::Claude, text).engine;
+        let some = |model: &str, effort: Option<&str>| {
+            Some(Engine {
+                model: model.into(),
+                effort: effort.map(Into::into),
+            })
+        };
+        let tail = "\n────────\n❯ \n────────\n  ⏵⏵ auto mode on (shift+tab to cycle)\n";
+        let wide = |model: &str, folder: &str| {
+            format!(
+                " ▐▛███▛█   Claude Code v2.1.358\n▝▜██████▀  {model}\n ▝▝   ▝▝   {folder}\n{tail}"
+            )
+        };
+        for (line, folder, model, effort) in [
+            (
+                "apikey/gpt-6.3-astra · API Usage Billing",
+                "/work/demo",
+                "GPT-6.3 Astra",
+                None,
+            ),
+            (
+                "GPT-6.3 Astra · 大肥鱼 · API Usage Billing",
+                "D:\\work\\demo",
+                "GPT-6.3 Astra · 大肥鱼",
+                None,
+            ),
+            (
+                "glm-5.2 with high effort · Amazon Bedrock",
+                "~/demo",
+                "glm-5.2",
+                Some("high"),
+            ),
+            ("Opus 5.6 · Claude Max", "~/demo", "Opus 5.6", None),
+        ] {
+            assert_eq!(read(&wide(line, folder)), some(model, effort), "{line}");
+        }
+        // 窄的时候计费方式另起一行，强度写在输入行上方。
+        let narrow = format!(
+            "           Claude Code v2.1.358\n ▐▛███▛█   GPT-6.3 Astra · 大肥鱼\n▝▜██████▀  API Usage Billing\n ▝▝   ▝▝   /…/demo\n\n                      ● high · /effort{tail}"
+        );
+        assert_eq!(read(&narrow), some("GPT-6.3 Astra · 大肥鱼", Some("high")));
+        // 没有启动标题就不猜。
+        assert_eq!(read(tail), None);
+        assert_eq!(
+            read(&format!("Claude Code v2.1.358\n/work/demo\n{tail}")),
+            None
+        );
+    }
+
     #[test]
     fn idle_and_busy_inputs_are_told_apart() {
         let idle = at(
@@ -606,6 +660,17 @@ mod tests {
             "• Working (3s • esc to interrupt)\n\n› Ask Codex to do anything\n\n  ? for shortcuts\n",
         );
         assert!(codex.busy && codex.ready);
+        // 对话正文里提到这句话，不是真的在忙。
+        let quoted = at(
+            Tool::Claude,
+            "● 画面上有 `esc to interrupt` 就算在忙，见 esc to interrupt 的说明\n\n────────\n❯ \n────────\n  ? for shortcuts\n",
+        );
+        assert!(quoted.ready && !quoted.busy);
+        let footer = at(
+            Tool::Claude,
+            "────────\n❯ \n────────\n  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt · ← for agents\n",
+        );
+        assert!(footer.busy);
         // Shell 提示符也常用 ❯，没有 CLI 自己的提示就不算。
         assert!(!at(Tool::Claude, "~/work on main\n❯ \n").ready);
     }

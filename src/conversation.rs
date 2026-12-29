@@ -232,20 +232,30 @@ impl View {
         }
     }
 
-    /// Codex 换到 Max、Ultra 时，用约两秒的动画盖住状态行。读不到时沿用上一次的。
-    fn keep_footer(&mut self, screen: &mut Screen) {
+    /// 模型与强度读不到时沿用上一次的。Codex 换到 Max、Ultra 时，用约两秒的动画盖住状态行；
+    /// Claude Code 只在启动标题里写模型，会被滚走，强度也只显示几秒。
+    fn keep_footer(&mut self, screen: &mut Screen, live: bool) {
         if screen.menu.is_some() {
             return;
         }
         let (engine, context) = &mut self.footer;
-        if let Some(shown) = &screen.engine {
-            self.dial.caught_up(shown);
+        if let Some(shown) = &mut screen.engine {
+            if live {
+                self.dial.caught_up(shown);
+            }
+            if let Some(old) = engine.as_ref().filter(|old| old.model == shown.model)
+                && shown.effort.is_none()
+            {
+                shown.effort.clone_from(&old.effort);
+            }
             *engine = screen.engine.clone();
         } else {
             screen.engine.clone_from(engine);
         }
-        *context = screen.context.or(*context);
-        screen.context = *context;
+        if live {
+            *context = screen.context.or(*context);
+            screen.context = *context;
+        }
     }
 
     /// 记下 CLI 进程此刻在不在，返回有没有变化。
@@ -330,9 +340,9 @@ impl View {
         let Some(snapshot) = &self.snapshot else {
             return matches!(hook, Some(Event::Running));
         };
-        // 续聊时旧记录可能停在半轮，只认本次启动之后写下的。
+        // 续聊时旧记录可能停在半轮，只认本次启动之后的进展。之后写下的本地命令与提示不算。
         snapshot.progress != Progress::Idle
-            && snapshot.last_at().is_some_and(|at| at >= started)
+            && snapshot.active.is_some_and(|at| at >= started)
             && !matches!(
                 hook,
                 Some(Event::Finished | Event::Failure | Event::Interrupted)
@@ -613,8 +623,8 @@ impl Workspace {
         let logged = view.snapshot.as_ref().and_then(Snapshot::last_at);
         let exited = view.begun && !view.alive;
         let turned = view.identity.judge(&screen, logged, exited, at);
-        if cli.animates() {
-            view.keep_footer(&mut screen);
+        if cli.animates() || !cli.live() {
+            view.keep_footer(&mut screen, cli.live());
         }
         view.begun |= screen.ready || screen.busy || screen.asking || screen.menu.is_some();
         let booting = view.alive && view.snapshot.is_none() && view.identity.booting(at);
@@ -971,22 +981,7 @@ impl Workspace {
 
     /// 打开 CLI 自己的模型选择，选项会显示成卡片。
     fn chat_model(&mut self, id: u64, cx: &mut Context<Self>) {
-        let Some(view) = self.chat(id) else { return };
-        if view.booting || view.working || view.sending {
-            self.show(
-                if view.booting {
-                    self.t("等 CLI 准备好后才能切换", "Switch once the CLI is ready")
-                } else {
-                    self.t(
-                        "本轮结束后才能切换模型",
-                        "Switch models after this turn ends",
-                    )
-                },
-                cx,
-            );
-        } else if self.chat_open(id, cx) {
-            self.chat_send(id, "/model".into(), cx);
-        }
+        self.chat_setting_command(id, "/model".into(), cx);
     }
 
     /// 中断本轮。之后排队的先停下，由用户决定要不要继续。

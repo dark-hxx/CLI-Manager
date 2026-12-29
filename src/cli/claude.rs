@@ -3,11 +3,11 @@ use super::{
     Cli, Evidence, Recalled,
     entry::{self, Block, Entry, Role},
     log::{Log, Progress, Tone, Usage, task_id},
-    models::Model,
+    models::{Model, model_label},
     picture::{self, Picture},
-    screen::{self, Screen, re},
+    screen::{self, Engine, Screen, re},
     step::{self, Diff, Patch, Step, describe},
-    text::{clean, millis, readable, string, tagged, tail},
+    text::{clean, millis, plain, readable, string, tagged, tail},
 };
 use crate::model::Tool;
 use regex::Regex;
@@ -21,9 +21,25 @@ static INPUT: LazyLock<Regex> = LazyLock::new(|| re(r#"^❯(?:\s+Try "[^"]*"?)?$
 /// 例：`▝▜█████▛▘  Opus 5.6 with high effort · Claude Max`，只在启动画面出现。
 static ENGINE: LazyLock<Regex> = LazyLock::new(|| {
     re(
-        r"^[▐▛█▜▌▝▘\s]*((?:Opus|Sonnet|Haiku|Fable) \d[\d.]*)(?: \([^)]*\))?(?: with (\w+) effort)?(?: · .*)?$",
+        r"^[▀-▟\s]*((?:Opus|Sonnet|Haiku|Fable) \d[\d.]*)(?: \([^)]*\))?(?: with (\w+) effort)?(?: · .*)?$",
     )
 });
+/// 启动标题里模型那一行，名称可以是第三方的，如 `apikey/gpt-6.3-astra · API Usage Billing`。
+static BANNER: LazyLock<Regex> =
+    LazyLock::new(|| re(r"^[▀-▟\s]*(\S.*?)(?: \([^)]*\))?(?: with (\w+) effort)?$"));
+/// 启动标题里的目录，如 `~/demo`、`D:\work`、`/…/demo`。
+static FOLDER: LazyLock<Regex> = LazyLock::new(|| re(r"^[▀-▟\s]*(?:[~/…]|[A-Za-z]:[\\/]|\\\\)"));
+/// 例：`◐ medium · /effort`，刚启动或刚换过时写在输入行的右上方。
+static LEVEL: LazyLock<Regex> =
+    LazyLock::new(|| re(r"(?:^|\s)\S\s+(low|medium|high|xhigh|max|auto|ultracode)\s+·\s+/effort$"));
+/// 例：``Set model to `Haiku 5.5` and saved as your default for new sessions``、`Kept model as Opus 5.6`。
+static MODEL: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"^\s*(?:Set model to|Kept model as)\s+`?([^`\n]+?)`?(?:\s+(?:and|for|with)\s.*|\s+\(.*|[.:](?:\s.*)?)?\s*$",
+    )
+});
+/// 例：`Set effort level to high (saved as your default for new sessions): …`。
+static EFFORT: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*Set effort level to (\w+)\b"));
 static MODE: LazyLock<Regex> = LazyLock::new(|| {
     re(r"(?i)^[⏵⏸]+\s*((?:manual mode|accept edits|plan mode|auto mode|bypass permissions) on)\b")
 });
@@ -86,7 +102,7 @@ impl Cli for Claude {
             // 模型写在启动标题里，不算状态行。
             known: ready || mode.is_some(),
             signed: lines.iter().any(|line| line.contains("Claude Code v")),
-            engine: screen::engine(lines, &ENGINE),
+            engine: engine(lines, &frame.shown),
             ready,
             mode,
             ..frame.screen()
@@ -95,6 +111,10 @@ impl Cli for Claude {
 
     fn marks(&self) -> &'static [char] {
         &['❯', '>']
+    }
+
+    fn switches_midway(&self) -> bool {
+        true
     }
 
     /// 只在启动画面写明，之后以记录为准。
@@ -344,6 +364,45 @@ fn record(log: &mut Log, session: &str, row: &Value) {
     }
 }
 
+/// 启动标题写明的模型与强度。版本号下面一行是模型：宽的时候后面接着计费方式，窄的时候计费方式另起一行。
+fn engine(lines: &[String], shown: &[&str]) -> Option<Engine> {
+    let level = shown.iter().find_map(|line| LEVEL.captures(line));
+    let level = level.map(|found| found[1].to_owned());
+    let known = screen::engine(lines, &ENGINE).or_else(|| {
+        let at = lines.iter().rposition(|s| s.contains("Claude Code v"))?;
+        let row = |n: usize| lines.get(at + n).map(|s| s.trim_matches([' ', '│', '┃']));
+        let (model, next) = (row(1)?, row(2)?);
+        if model.is_empty() || FOLDER.is_match(model) {
+            return None;
+        }
+        let model = match model.rsplit_once(" · ") {
+            Some((model, _)) if FOLDER.is_match(next) => model,
+            _ => model,
+        };
+        let found = BANNER.captures(model)?;
+        Some(Engine {
+            model: model_label(&found[1]),
+            effort: found.get(2).map(|m| m.as_str().to_owned()),
+        })
+    })?;
+    Some(Engine {
+        effort: level.or(known.effort),
+        ..known
+    })
+}
+
+/// `/model` 与 `/effort` 的结果。选了「No, go back」时写的是仍在用的那个，以它为准。
+fn settled(log: &mut Log, at: Option<i64>, text: &str) {
+    let text = plain(text);
+    if let Some(found) = MODEL.captures(&text) {
+        log.model = Some(clean(&found[1], 120));
+        log.set.model = at;
+    } else if let Some(found) = EFFORT.captures(&text) {
+        log.effort = Some(clean(&found[1], 24));
+        log.set.effort = at;
+    }
+}
+
 /// 直接贴进输入框的图片，正文里只有编号。
 fn number(pictures: &mut [Picture], ids: &Value, text: &str) {
     for (index, picture) in pictures.iter_mut().enumerate() {
@@ -423,6 +482,7 @@ fn user(log: &mut Log, at: Option<i64>, row: &Value) {
         Typed::Local(text) => log.prompt(at, &text, pictures, false),
         Typed::Output(text) => {
             log.output(at, &text);
+            settled(log, at, &text);
             // 命令已有结果，不会再有回复。没有 rowSource 的记录只能这样认。
             if log.progress == Progress::Sent {
                 log.progress = Progress::Idle;
@@ -538,7 +598,10 @@ fn system(log: &mut Log, at: Option<i64>, row: &Value) {
         }
         "local_command" => match typed(content) {
             Typed::Local(text) => log.local(at, &text),
-            Typed::Output(text) => log.output(at, &text),
+            Typed::Output(text) => {
+                log.output(at, &text);
+                settled(log, at, &text);
+            }
             _ => {}
         },
         _ => {}
