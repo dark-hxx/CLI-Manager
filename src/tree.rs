@@ -3,6 +3,7 @@ mod flyout;
 mod hook_light;
 pub(crate) mod picker;
 mod pinned;
+mod remote;
 mod sidebar;
 use crate::{
     find::Line,
@@ -1140,6 +1141,9 @@ impl Workspace {
                     .child(tree)
                     .child(scroll_flash("project-scrollbar", &self.project_scroll, p)),
             )
+            .when(!self.remote.is_empty(), |el| {
+                el.child(self.remote_section(width, p, cx))
+            })
             .child(footer)
     }
 

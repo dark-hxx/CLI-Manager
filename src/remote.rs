@@ -1,0 +1,677 @@
+//! Runtime-only remote workspace state (`RemoteRegistry`), tab metadata,
+//! and bounded in-memory JSONL log ring buffer (`RemoteLogBuffer`).
+//!
+//! Remote hosts and projects are NEVER persisted into `workspace.json` (v11)
+//! and NEVER passed to `src/local_fs.rs`, `src/files.rs`, or `src/git.rs`.
+#![allow(dead_code)]
+
+use crate::{model::Tool, plugins::remote_terminal::RemoteProcessState};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, RwLock},
+};
+
+pub(crate) const MAX_HOSTS_PER_PLUGIN: usize = 64;
+pub(crate) const MAX_PROJECTS_PER_HOST: usize = 512;
+pub(crate) const REMOTE_LOG_MAX_BYTES: usize = 12 * 1024 * 1024;
+pub(crate) const REMOTE_IMAGE_MAX_BYTES: usize = 20 * 1024 * 1024;
+pub(crate) const REMOTE_IMAGE_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
+const LOG_FLAG_RESET: u8 = 0x01;
+const LOG_FLAG_TRUNCATED: u8 = 0x02;
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RemoteHookSignal {
+    pub host_id: String,
+    pub session_id: String,
+    pub tool: String,
+    pub kind: String,
+    #[serde(default)]
+    pub native_parent: String,
+    #[serde(default)]
+    pub switched: bool,
+    #[serde(default)]
+    pub sent_ms: u64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ParsedLogFrame<'a> {
+    pub flags: u8,
+    pub file_id: u64,
+    pub offset: u64,
+    pub reset_parent: Option<&'a str>,
+    pub lines: &'a [u8],
+}
+
+pub(crate) fn parse_log_frame(raw: &[u8]) -> Option<ParsedLogFrame<'_>> {
+    if raw.len() < 17 {
+        return None;
+    }
+    let flags = raw[0];
+    let file_id = u64::from_be_bytes(raw[1..9].try_into().ok()?);
+    let offset = u64::from_be_bytes(raw[9..17].try_into().ok()?);
+    let mut rest = &raw[17..];
+    let reset_parent = if flags & LOG_FLAG_RESET != 0 {
+        if rest.len() < 2 {
+            return None;
+        }
+        let plen = u16::from_be_bytes(rest[..2].try_into().ok()?) as usize;
+        rest = &rest[2..];
+        if rest.len() < plen {
+            return None;
+        }
+        let parent = std::str::from_utf8(&rest[..plen]).ok()?;
+        rest = &rest[plen..];
+        Some(parent)
+    } else {
+        None
+    };
+    Some(ParsedLogFrame {
+        flags,
+        file_id,
+        offset,
+        reset_parent,
+        lines: rest,
+    })
+}
+
+/// Strictly in-memory FIFO cache for remote transcript images (max 20 MiB/image, 64 MiB total).
+#[derive(Default)]
+pub(crate) struct RemoteImageCache {
+    total_bytes: usize,
+    entries: std::collections::VecDeque<(String, std::sync::Arc<[u8]>)>,
+}
+
+impl RemoteImageCache {
+    pub(crate) fn get(&self, key: &str) -> Option<std::sync::Arc<[u8]>> {
+        self.entries
+            .iter()
+            .rev()
+            .find(|(k, _)| k == key)
+            .map(|(_, bytes)| bytes.clone())
+    }
+
+    pub(crate) fn insert(&mut self, key: String, bytes: Vec<u8>) -> Option<std::sync::Arc<[u8]>> {
+        if bytes.len() > REMOTE_IMAGE_MAX_BYTES {
+            return None;
+        }
+        if let Some(pos) = self.entries.iter().position(|(k, _)| k == &key) {
+            if let Some((_, old)) = self.entries.remove(pos) {
+                self.total_bytes = self.total_bytes.saturating_sub(old.len());
+            }
+        }
+        while self.total_bytes + bytes.len() > REMOTE_IMAGE_CACHE_MAX_BYTES {
+            let Some((_, old)) = self.entries.pop_front() else {
+                break;
+            };
+            self.total_bytes = self.total_bytes.saturating_sub(old.len());
+        }
+        let arc: std::sync::Arc<[u8]> = bytes.into();
+        self.total_bytes += arc.len();
+        self.entries.push_back((key, arc.clone()));
+        Some(arc)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RemoteOs {
+    Linux,
+    Macos,
+    Windows,
+    Other,
+}
+
+impl RemoteOs {
+    pub(crate) fn badge(self) -> &'static str {
+        match self {
+            Self::Linux => "Linux",
+            Self::Macos => "macOS",
+            Self::Windows => "Win",
+            Self::Other => "OS",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RemoteHostState {
+    Offline,
+    Connecting,
+    Online,
+    AuthRevoked,
+    Incompatible,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RemoteHost {
+    pub host_id: String,
+    pub label: String,
+    pub endpoint_hint: String,
+    pub state: RemoteHostState,
+    pub os: RemoteOs,
+    pub arch: String,
+    pub fingerprint_short: String,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RemoteTool {
+    pub id: String,
+    pub label: String,
+    pub is_cli: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RemoteSessionSummary {
+    pub session_id: String,
+    pub remote_project_id: String,
+    pub tool: String,
+    pub role: String,
+    pub connected: bool,
+    pub created_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RemoteProject {
+    pub host_id: String,
+    pub remote_project_id: String,
+    pub name: String,
+    /// Native OS path on the remote machine (display-only on host B).
+    pub display_path: String,
+    pub available_tools: Vec<RemoteTool>,
+    #[serde(default)]
+    pub active_sessions: Vec<RemoteSessionSummary>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(crate) struct RemoteLogCursor {
+    pub generation: u64,
+    pub offset: u64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum LogDelta {
+    Unchanged,
+    Reset {
+        native_parent: String,
+        truncated: bool,
+        lines: Vec<u8>,
+        more: bool,
+    },
+    Append {
+        lines: Vec<u8>,
+        more: bool,
+    },
+}
+
+/// Strictly in-memory bounded JSONL ring buffer shared by conversation mode
+/// and live stats. Never written to local disk.
+pub(crate) struct RemoteLogBuffer {
+    pub tool: Tool,
+    pub native_parent: String,
+    pub file_id: u64,
+    pub generation: u64,
+    pub base_offset: u64,
+    pub end_offset: u64,
+    pub truncated: bool,
+    bytes: Vec<u8>,
+}
+
+impl RemoteLogBuffer {
+    pub(crate) fn new(tool: Tool) -> Self {
+        Self {
+            tool,
+            native_parent: String::new(),
+            file_id: 0,
+            generation: 0,
+            base_offset: 0,
+            end_offset: 0,
+            truncated: false,
+            bytes: Vec::new(),
+        }
+    }
+
+    pub(crate) fn push_reset(
+        &mut self,
+        file_id: u64,
+        offset: u64,
+        native_parent: String,
+        truncated: bool,
+        lines: &[u8],
+    ) {
+        self.file_id = file_id;
+        self.native_parent = native_parent;
+        self.generation = self.generation.wrapping_add(1);
+        self.base_offset = offset;
+        self.end_offset = offset;
+        self.truncated = truncated;
+        self.bytes.clear();
+        self.push_append_inner(lines);
+    }
+
+    pub(crate) fn push_append(&mut self, file_id: u64, truncated: bool, lines: &[u8]) {
+        if file_id != self.file_id {
+            return;
+        }
+        if truncated {
+            self.truncated = true;
+        }
+        self.push_append_inner(lines);
+    }
+
+    fn push_append_inner(&mut self, lines: &[u8]) {
+        if lines.is_empty() {
+            return;
+        }
+        // Keep only complete newline-terminated records and never exceed 12 MiB.
+        if lines.len() > REMOTE_LOG_MAX_BYTES {
+            let tail = &lines[lines.len() - REMOTE_LOG_MAX_BYTES..];
+            self.truncated = true;
+            self.bytes.clear();
+            if let Some(nl) = memchr::memchr(b'\n', tail) {
+                let valid = &tail[nl + 1..];
+                let dropped = lines.len() - valid.len();
+                self.base_offset = self.end_offset + dropped as u64;
+                self.bytes.extend_from_slice(valid);
+            } else {
+                self.base_offset = self.end_offset + lines.len() as u64;
+            }
+            self.end_offset += lines.len() as u64;
+            return;
+        }
+        self.bytes.extend_from_slice(lines);
+        self.end_offset += lines.len() as u64;
+        if self.bytes.len() > REMOTE_LOG_MAX_BYTES {
+            let excess = self.bytes.len() - REMOTE_LOG_MAX_BYTES;
+            let cut = memchr::memchr(b'\n', &self.bytes[excess..])
+                .map(|idx| excess + idx + 1)
+                .unwrap_or(self.bytes.len());
+            self.bytes.drain(..cut);
+            self.base_offset += cut as u64;
+            self.truncated = true;
+        }
+    }
+
+    pub(crate) fn stamp(&self) -> (u64, u64) {
+        (self.generation, self.end_offset)
+    }
+
+    pub(crate) fn apply_frame(&mut self, raw: &[u8]) -> bool {
+        let Some(frame) = parse_log_frame(raw) else {
+            return false;
+        };
+        let truncated = frame.flags & LOG_FLAG_TRUNCATED != 0;
+        if frame.flags & LOG_FLAG_RESET != 0 {
+            self.push_reset(
+                frame.file_id,
+                frame.offset,
+                frame.reset_parent.unwrap_or_default().to_owned(),
+                truncated,
+                frame.lines,
+            );
+        } else {
+            self.push_append(frame.file_id, truncated, frame.lines);
+        }
+        true
+    }
+
+    pub(crate) fn set_parent_hint(&mut self, parent: String) {
+        if self.native_parent.is_empty() && !parent.is_empty() {
+            self.native_parent = parent;
+        }
+    }
+
+    pub(crate) fn snapshot_bytes(&self) -> ((u64, u64), String, Vec<u8>) {
+        (self.stamp(), self.native_parent.clone(), self.bytes.clone())
+    }
+
+    pub(crate) fn read_since(&self, cursor: &mut RemoteLogCursor, max_bytes: usize) -> LogDelta {
+        if cursor.generation == self.generation && cursor.offset == self.end_offset {
+            return LogDelta::Unchanged;
+        }
+        let is_reset = cursor.generation != self.generation
+            || cursor.offset < self.base_offset
+            || cursor.offset > self.end_offset;
+        let start_logical = if is_reset {
+            self.base_offset
+        } else {
+            cursor.offset
+        };
+        let rel_start = (start_logical - self.base_offset) as usize;
+        let avail = &self.bytes[rel_start..];
+        let limit = max_bytes.max(1).min(avail.len());
+        let (chunk, more) = if limit < avail.len() {
+            match memchr::memrchr(b'\n', &avail[..limit]) {
+                Some(nl) => (&avail[..nl + 1], true),
+                None => match memchr::memchr(b'\n', avail) {
+                    Some(nl) => (&avail[..nl + 1], nl + 1 < avail.len()),
+                    None => (avail, false),
+                },
+            }
+        } else {
+            (avail, false)
+        };
+        cursor.generation = self.generation;
+        cursor.offset = start_logical + chunk.len() as u64;
+        if is_reset {
+            LogDelta::Reset {
+                native_parent: self.native_parent.clone(),
+                truncated: self.truncated,
+                lines: chunk.to_vec(),
+                more,
+            }
+        } else {
+            LogDelta::Append {
+                lines: chunk.to_vec(),
+                more,
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct RemoteTabMeta {
+    pub plugin_id: String,
+    pub host_id: String,
+    pub host_label: String,
+    pub remote_project_id: String,
+    pub project_name: String,
+    pub display_path: String,
+    pub os: RemoteOs,
+    pub session_id: String,
+    pub tool_name: String,
+    pub git_branch: Option<String>,
+    pub process_state: RemoteProcessState,
+    pub log_buffer: Arc<RwLock<RemoteLogBuffer>>,
+    pub image_cache: Arc<std::sync::Mutex<RemoteImageCache>>,
+}
+
+#[derive(Default)]
+pub(crate) struct RemoteRegistry {
+    hosts_by_plugin: HashMap<String, Vec<RemoteHost>>,
+    projects_by_host: HashMap<(String, String), Vec<RemoteProject>>,
+    pub collapsed_hosts: HashSet<(String, String)>,
+    pub section_collapsed: bool,
+}
+
+fn safe_text(s: &str, max: usize) -> bool {
+    s.is_empty() || crate::plugins::label(s, max)
+}
+
+fn sanitize_host(mut h: RemoteHost) -> Option<RemoteHost> {
+    if h.host_id.is_empty()
+        || h.host_id.len() > 64
+        || !h
+            .host_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return None;
+    }
+    if !safe_text(&h.label, 80) || !safe_text(&h.endpoint_hint, 128) || !safe_text(&h.arch, 32) {
+        return None;
+    }
+    if h.error.as_deref().is_some_and(|e| !safe_text(e, 200)) {
+        h.error = None;
+    }
+    Some(h)
+}
+
+fn sanitize_project(p: RemoteProject) -> Option<RemoteProject> {
+    if p.host_id.is_empty()
+        || p.remote_project_id.is_empty()
+        || !safe_text(&p.name, 120)
+        || !safe_text(&p.display_path, 4096)
+    {
+        return None;
+    }
+    Some(p)
+}
+
+impl RemoteRegistry {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.hosts_by_plugin.values().all(Vec::is_empty)
+    }
+
+    pub(crate) fn hosts(&self) -> Vec<(String, RemoteHost)> {
+        let mut out = Vec::new();
+        for (plugin_id, list) in &self.hosts_by_plugin {
+            for h in list {
+                out.push((plugin_id.clone(), h.clone()));
+            }
+        }
+        out.sort_by(|a, b| {
+            a.1.label
+                .cmp(&b.1.label)
+                .then(a.1.host_id.cmp(&b.1.host_id))
+        });
+        out
+    }
+
+    pub(crate) fn projects_for(&self, plugin_id: &str, host_id: &str) -> &[RemoteProject] {
+        self.projects_by_host
+            .get(&(plugin_id.to_owned(), host_id.to_owned()))
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    pub(crate) fn find_host(&self, plugin_id: &str, host_id: &str) -> Option<&RemoteHost> {
+        self.hosts_by_plugin
+            .get(plugin_id)?
+            .iter()
+            .find(|h| h.host_id == host_id)
+    }
+
+    pub(crate) fn find_project(
+        &self,
+        plugin_id: &str,
+        host_id: &str,
+        remote_project_id: &str,
+    ) -> Option<&RemoteProject> {
+        self.projects_for(plugin_id, host_id)
+            .iter()
+            .find(|p| p.remote_project_id == remote_project_id)
+    }
+
+    pub(crate) fn set_hosts(&mut self, plugin_id: &str, hosts: Vec<RemoteHost>) {
+        let filtered: Vec<RemoteHost> = hosts
+            .into_iter()
+            .filter_map(sanitize_host)
+            .take(MAX_HOSTS_PER_PLUGIN)
+            .collect();
+        let live_ids: HashSet<String> = filtered.iter().map(|h| h.host_id.clone()).collect();
+        self.projects_by_host
+            .retain(|(pid, hid), _| pid != plugin_id || live_ids.contains(hid));
+        self.hosts_by_plugin.insert(plugin_id.to_owned(), filtered);
+    }
+
+    pub(crate) fn set_projects(
+        &mut self,
+        plugin_id: &str,
+        host_id: &str,
+        projects: Vec<RemoteProject>,
+    ) {
+        let filtered: Vec<RemoteProject> = projects
+            .into_iter()
+            .filter_map(sanitize_project)
+            .take(MAX_PROJECTS_PER_HOST)
+            .collect();
+        self.projects_by_host
+            .insert((plugin_id.to_owned(), host_id.to_owned()), filtered);
+    }
+
+    pub(crate) fn clear_plugin(&mut self, plugin_id: &str) {
+        self.hosts_by_plugin.remove(plugin_id);
+        self.projects_by_host.retain(|(pid, _), _| pid != plugin_id);
+        self.collapsed_hosts.retain(|(pid, _)| pid != plugin_id);
+    }
+
+    pub(crate) fn toggle_host(&mut self, plugin_id: &str, host_id: &str) {
+        let key = (plugin_id.to_owned(), host_id.to_owned());
+        if !self.collapsed_hosts.remove(&key) {
+            self.collapsed_hosts.insert(key);
+        }
+    }
+
+    pub(crate) fn is_host_collapsed(&self, plugin_id: &str, host_id: &str) -> bool {
+        self.collapsed_hosts
+            .contains(&(plugin_id.to_owned(), host_id.to_owned()))
+    }
+
+    pub(crate) fn apply_event(&mut self, plugin_id: &str, event: &str, data: &Value) -> bool {
+        match event {
+            "workspace.hosts_changed" => {
+                if let Ok(hosts) = serde_json::from_value::<Vec<RemoteHost>>(data["hosts"].clone())
+                {
+                    self.set_hosts(plugin_id, hosts);
+                    return true;
+                }
+            }
+            "workspace.projects_changed" => {
+                if let Some(host_id) = data["hostId"].as_str()
+                    && let Ok(projects) =
+                        serde_json::from_value::<Vec<RemoteProject>>(data["projects"].clone())
+                {
+                    self.set_projects(plugin_id, host_id, projects);
+                    return true;
+                }
+            }
+            "workspace.sessions_changed" => {
+                if let Some(host_id) = data["hostId"].as_str()
+                    && let Ok(sessions) = serde_json::from_value::<Vec<RemoteSessionSummary>>(
+                        data["sessions"].clone(),
+                    )
+                    && let Some(projects) = self
+                        .projects_by_host
+                        .get_mut(&(plugin_id.to_owned(), host_id.to_owned()))
+                {
+                    for p in projects.iter_mut() {
+                        p.active_sessions = sessions
+                            .iter()
+                            .filter(|s| s.remote_project_id == p.remote_project_id)
+                            .cloned()
+                            .collect();
+                    }
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        false
+    }
+}
+
+pub(crate) fn parse_remote_tool(raw: &str) -> Tool {
+    match raw {
+        "claude" => Tool::Claude,
+        "codex" => Tool::Codex,
+        "agy" => Tool::Agy,
+        "bash" => Tool::Bash,
+        "zsh" => Tool::Zsh,
+        "sh" => Tool::Sh,
+        "pwsh" => Tool::Pwsh,
+        "powershell" => Tool::PowerShell,
+        "cmd" => Tool::Cmd,
+        _ => Tool::Bash,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_log_buffer_evicts_by_whole_line_and_resets_stale_cursor() {
+        let mut buf = RemoteLogBuffer::new(Tool::Codex);
+        buf.push_reset(1, 0, "p-1".into(), false, b"{\"i\":0}\n");
+        let mut cur = RemoteLogCursor::default();
+        match buf.read_since(&mut cur, 1024) {
+            LogDelta::Reset {
+                native_parent,
+                truncated,
+                lines,
+                more,
+            } => {
+                assert_eq!(native_parent, "p-1");
+                assert!(!truncated && !more);
+                assert_eq!(lines, b"{\"i\":0}\n");
+            }
+            _ => panic!("expected reset"),
+        }
+        assert_eq!(buf.read_since(&mut cur, 1024), LogDelta::Unchanged);
+
+        // Push > 16 MiB to force sliding eviction while staying <= 12 MiB.
+        let line = format!("{}\n", "x".repeat(4095));
+        let mut stale = cur;
+        for _ in 0..4200 {
+            buf.push_append(1, false, line.as_bytes());
+        }
+        assert!(buf.bytes.len() <= REMOTE_LOG_MAX_BYTES);
+        assert!(buf.truncated);
+        assert!(buf.base_offset > 0);
+        // Remaining buffer still starts cleanly on a complete line boundary.
+        assert!(buf.bytes.starts_with(b"xxx"));
+        assert!(buf.bytes.ends_with(b"\n"));
+
+        match buf.read_since(&mut stale, 64 * 1024) {
+            LogDelta::Reset {
+                truncated, more, ..
+            } => {
+                assert!(truncated && more);
+            }
+            _ => panic!("stale cursor must trigger Reset"),
+        }
+    }
+
+    #[test]
+    fn registry_filters_control_chars_and_enforces_limits() {
+        let mut reg = RemoteRegistry::default();
+        let bad = RemoteHost {
+            host_id: "bad\nid".into(),
+            label: "Bad".into(),
+            endpoint_hint: "1:2".into(),
+            state: RemoteHostState::Online,
+            os: RemoteOs::Linux,
+            arch: "x86_64".into(),
+            fingerprint_short: "0123456789abcdef".into(),
+            error: None,
+        };
+        let good = RemoteHost {
+            host_id: "h-1".into(),
+            label: "DevBox".into(),
+            endpoint_hint: "192.168.1.20:7420".into(),
+            state: RemoteHostState::Online,
+            os: RemoteOs::Linux,
+            arch: "x86_64".into(),
+            fingerprint_short: "0123456789abcdef".into(),
+            error: None,
+        };
+        reg.set_hosts("p", vec![bad, good]);
+        assert_eq!(reg.hosts().len(), 1);
+        assert_eq!(reg.hosts()[0].1.host_id, "h-1");
+
+        let too_many: Vec<RemoteProject> = (0..600)
+            .map(|i| RemoteProject {
+                host_id: "h-1".into(),
+                remote_project_id: format!("p-{i}"),
+                name: "same-name".into(),
+                display_path: format!("/home/u/p-{i}"),
+                available_tools: Vec::new(),
+                active_sessions: Vec::new(),
+            })
+            .collect();
+        reg.set_projects("p", "h-1", too_many);
+        assert_eq!(reg.projects_for("p", "h-1").len(), MAX_PROJECTS_PER_HOST);
+
+        reg.clear_plugin("p");
+        assert!(reg.is_empty());
+    }
+}

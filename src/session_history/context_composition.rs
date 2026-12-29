@@ -179,6 +179,44 @@ impl CompositionLog {
         Ok(self.latest.clone())
     }
 
+    /// Parse context composition from a strictly in-memory `RemoteLogBuffer`.
+    /// Explicitly skips `ensure_local_hints`.
+    pub(crate) fn read_remote(
+        &mut self,
+        buffer: &crate::remote::RemoteLogBuffer,
+        cursor: &mut crate::remote::RemoteLogCursor,
+        current: &impl Fn() -> bool,
+    ) -> std::io::Result<Option<Arc<Composition>>> {
+        let delta = buffer.read_since(cursor, 4 * 1024 * 1024);
+        let lines = match delta {
+            crate::remote::LogDelta::Unchanged => return Ok(self.latest.clone()),
+            crate::remote::LogDelta::Reset { lines, .. } => {
+                self.reset();
+                self.hints_loaded = true;
+                lines
+            }
+            crate::remote::LogDelta::Append { lines, .. } => lines,
+        };
+        let mut changed = false;
+        for (i, line) in lines.split(|&b| b == b'\n').enumerate() {
+            if i % 64 == 0 && !current() {
+                return Err(std::io::ErrorKind::Interrupted.into());
+            }
+            let line = line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line);
+            if line.is_empty() {
+                continue;
+            }
+            if let Ok(record) = serde_json::from_slice::<Value>(line) {
+                self.log.push_record(&record);
+                changed = true;
+            }
+        }
+        if changed {
+            self.latest = self.log.compose().map(Arc::new);
+        }
+        Ok(self.latest.clone())
+    }
+
     fn update(&mut self, file: &mut File, current: &impl Fn() -> bool) -> std::io::Result<()> {
         if !self.tail.is_append_only(file)? {
             self.reset();
@@ -492,4 +530,51 @@ fn build_segments(
     }
     segments.retain(|segment| segment.tokens > 0);
     segments
+}
+
+#[cfg(test)]
+mod remote_tests {
+    use super::*;
+    use crate::remote::{RemoteLogBuffer, RemoteLogCursor};
+
+    #[test]
+    fn read_remote_handles_reset_and_skips_local_hints() {
+        let mut buf = RemoteLogBuffer::new(Tool::Claude);
+        let u = serde_json::json!({
+            "type": "user",
+            "uuid": "u1",
+            "parentUuid": null,
+            "sessionId": "sid-1",
+            "message": {"content": "hello"}
+        });
+        let a = serde_json::json!({
+            "type": "assistant",
+            "uuid": "a1",
+            "parentUuid": "u1",
+            "sessionId": "sid-1",
+            "timestamp": "2026-12-23T01:00:00Z",
+            "message": {
+                "id": "m1",
+                "model": "claude-sonnet-4-5",
+                "content": [{"type": "text", "text": "hello world"}],
+                "usage": {"input_tokens": 100, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}
+            }
+        });
+        let raw = format!("{u}\n{a}\n");
+        buf.push_reset(1, 0, "sid-1".into(), false, raw.as_bytes());
+        let mut cur = RemoteLogCursor::default();
+        let mut log = CompositionLog::new(Tool::Claude).unwrap();
+        let comp = log.read_remote(&buf, &mut cur, &|| true).unwrap();
+        assert!(
+            log.hints_loaded,
+            "hints_loaded must stay set to skip local disk"
+        );
+        assert!(log.hints.is_empty());
+        assert!(comp.is_some());
+        assert_eq!(comp.unwrap().total, 100);
+        // Resetting with empty content clears stale state cleanly.
+        buf.push_reset(2, 0, "sid-2".into(), false, b"");
+        let after = log.read_remote(&buf, &mut cur, &|| true).unwrap();
+        assert!(after.is_none());
+    }
 }

@@ -10,6 +10,10 @@ pub(super) const PRESENTATION: &str = "ui.presentation.v1";
 const SHARE: &str = "agent.activity";
 pub(super) const COMMANDS: &str = "commands.v2";
 pub(super) const TERMINAL: &str = "terminal.provider.v1";
+pub(crate) const REMOTE_BRIDGE: &str = "remote.bridge.v1";
+pub(crate) const REMOTE_WORKSPACE: &str = "remote.workspace.v1";
+pub(crate) const TERMINAL_V2: &str = "terminal.provider.v2";
+pub(crate) const REMOTE_TELEMETRY: &str = "remote.telemetry.v1";
 /// 对话模式曾由插件开启，现已内置。仍认得这个名字，好说明为什么不能再装。
 const CONVERSATION: &str = "terminal.conversation.v1";
 /// 主题包：`contributes.themes` 里的颜色由宿主读取，用于界面、代码高亮和终端。
@@ -33,6 +37,10 @@ pub(crate) fn supports(name: &str) -> bool {
         name,
         ACTIVITY
             | TERMINAL
+            | REMOTE_BRIDGE
+            | REMOTE_WORKSPACE
+            | TERMINAL_V2
+            | REMOTE_TELEMETRY
             | THEMES
             | LIVE
             | PATH_PICKER
@@ -232,8 +240,41 @@ impl Manifest {
             native
                 || !(self.requests(CONTEXT)
                     || self.requests(ACTIVITY)
-                    || self.requests(super::services::CAPABILITY)),
+                    || self.requests(super::services::CAPABILITY)
+                    || self.requests(REMOTE_BRIDGE)
+                    || self.requests(REMOTE_WORKSPACE)
+                    || self.requests(TERMINAL_V2)
+                    || self.requests(REMOTE_TELEMETRY)),
             "此能力仅限原生插件 / Native capability on data-only plugin"
+        );
+        for remote in [
+            REMOTE_BRIDGE,
+            REMOTE_WORKSPACE,
+            TERMINAL_V2,
+            REMOTE_TELEMETRY,
+        ] {
+            ensure!(
+                !self.optional.iter().any(|k| k == remote),
+                "远程协议能力必须列为必需能力 / Remote capability must be in requires: {remote}"
+            );
+        }
+        ensure!(
+            !required(REMOTE_BRIDGE) || required(CONTEXT),
+            "remote.bridge.v1 需要必需能力 host.context.v1 / remote.bridge.v1 requires host.context.v1"
+        );
+        ensure!(
+            !required(REMOTE_WORKSPACE)
+                || (required(REMOTE_BRIDGE) && required(super::services::CAPABILITY)),
+            "remote.workspace.v1 需要必需能力 remote.bridge.v1 和 host.services.v1 / remote.workspace.v1 requires remote.bridge.v1 and host.services.v1"
+        );
+        ensure!(
+            !required(TERMINAL_V2) || required(REMOTE_BRIDGE),
+            "terminal.provider.v2 需要必需能力 remote.bridge.v1 / terminal.provider.v2 requires remote.bridge.v1"
+        );
+        ensure!(
+            !required(REMOTE_TELEMETRY)
+                || (required(REMOTE_BRIDGE) && required(REMOTE_WORKSPACE) && required(TERMINAL_V2)),
+            "remote.telemetry.v1 需要必需能力 remote.bridge.v1、remote.workspace.v1 和 terminal.provider.v2 / remote.telemetry.v1 requires remote.bridge.v1, remote.workspace.v1 and terminal.provider.v2"
         );
         ensure!(
             (self.permissions.is_empty() && !self.requests(ACTIVITY))

@@ -239,6 +239,7 @@ pub(super) fn read(
 pub(crate) struct LinkedSample {
     fingerprint: Option<Fingerprint>,
     extra_stamp: Option<(u64, SystemTime, u64, Option<SystemTime>)>,
+    remote_stamp: Option<(u64, u64)>,
     stream: Stream,
 }
 impl LinkedSample {
@@ -311,6 +312,7 @@ fn follow(
     Ok(Some(LinkedSample {
         fingerprint: Some(fingerprint),
         extra_stamp: None,
+        remote_stamp: None,
         stream,
     }))
 }
@@ -373,6 +375,113 @@ pub(crate) fn linked_extra_sample(
     Ok(Some(LinkedSample {
         fingerprint: None,
         extra_stamp: Some(stamp),
+        remote_stamp: None,
         stream,
     }))
+}
+
+/// Strictly in-memory live usage sampling for remote `RemoteLogBuffer`.
+/// Never accesses local disk or writes SQLite cache.
+pub(crate) fn linked_remote_sample(
+    tool: Tool,
+    buffer: &crate::remote::RemoteLogBuffer,
+    previous: Option<&LinkedSample>,
+    current: &impl Fn() -> bool,
+) -> io::Result<Option<LinkedSample>> {
+    let stamp = buffer.stamp();
+    if stamp == (0, 0) || previous.is_some_and(|last| last.remote_stamp == Some(stamp)) {
+        return Ok(None);
+    }
+    let (_, parent, bytes) = buffer.snapshot_bytes();
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    let mut stream = Stream::default();
+    match tool {
+        Tool::Agy => {
+            let extra = super::extra::parse_antigravity(io::Cursor::new(&bytes), current)?;
+            stream.detail = extra.report;
+        }
+        Tool::Claude | Tool::Codex => {
+            let mut cursor = io::Cursor::new(&bytes);
+            let parent_opt = (!parent.is_empty()).then_some(parent.as_str());
+            stream.consume(tool, &mut cursor, current, parent_opt, None)?;
+            stream.detail.rows.clone_from(&stream.progress.all);
+        }
+        _ => return Err(io::ErrorKind::Unsupported.into()),
+    }
+    Ok(Some(LinkedSample {
+        fingerprint: None,
+        extra_stamp: None,
+        remote_stamp: Some(stamp),
+        stream,
+    }))
+}
+
+#[cfg(test)]
+mod remote_tests {
+    use super::*;
+    use crate::remote::RemoteLogBuffer;
+
+    #[test]
+    fn linked_remote_sample_parses_claude_codex_and_agy_in_memory() {
+        // Claude
+        let mut cbuf = RemoteLogBuffer::new(Tool::Claude);
+        let claude_jsonl = format!(
+            "{}\n{}\n",
+            serde_json::json!({
+                "type": "user",
+                "sessionId": "sid-1",
+                "timestamp": "2026-12-28T01:00:00Z",
+                "message": {"role": "user", "content": "hi"}
+            }),
+            serde_json::json!({
+                "type": "assistant",
+                "sessionId": "sid-1",
+                "requestId": "req-1",
+                "timestamp": "2026-12-28T01:00:01Z",
+                "message": {
+                    "id": "msg-1",
+                    "role": "assistant",
+                    "model": "claude-sonnet-4-5",
+                    "content": [{"type": "text", "text": "hello"}],
+                    "usage": {"input_tokens": 120, "output_tokens": 30}
+                }
+            })
+        );
+        cbuf.push_reset(1, 0, "sid-1".into(), false, claude_jsonl.as_bytes());
+        let sample = linked_remote_sample(Tool::Claude, &cbuf, None, &|| true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(sample.report().activity[0], 1);
+        assert_eq!(sample.report().activity[1], 1);
+        assert!(!sample.report().rows.is_empty());
+        assert!(
+            linked_remote_sample(Tool::Claude, &cbuf, Some(&sample), &|| true)
+                .unwrap()
+                .is_none()
+        );
+
+        // Antigravity
+        let mut abuf = RemoteLogBuffer::new(Tool::Agy);
+        let agy_jsonl = format!(
+            "{}\n{}\n",
+            serde_json::json!({"type": "USER_INPUT", "status": "DONE", "step_index": 1}),
+            serde_json::json!({
+                "type": "PLANNER_RESPONSE",
+                "source": "MODEL",
+                "status": "DONE",
+                "step_index": 2,
+                "model": "gemini-2.5-pro",
+                "usage": {"input_tokens": 50, "output_tokens": 20}
+            })
+        );
+        abuf.push_reset(1, 0, "agy-1".into(), false, agy_jsonl.as_bytes());
+        let asample = linked_remote_sample(Tool::Agy, &abuf, None, &|| true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(asample.report().activity[0], 1);
+        assert_eq!(asample.report().activity[1], 1);
+        assert!(!asample.report().rows.is_empty());
+    }
 }

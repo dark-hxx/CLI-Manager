@@ -47,6 +47,12 @@ pub enum Confirm {
     LegacyImportChooseDirectory,
     DiscardTask(u64),
     TerminatePlugin(u64),
+    TerminateRemoteSession {
+        plugin_id: String,
+        host_id: String,
+        session_id: String,
+        label: String,
+    },
     Remove(u64),
     RemoveProvider(u64),
     RemoveFolder(u64),
@@ -80,10 +86,15 @@ pub struct Tab {
     pub(crate) paste: crate::input::PendingPaste,
     pub(crate) preview: crate::terminal_view::Preview,
     pub(crate) chat: crate::conversation::Chat,
+    pub(crate) remote: Option<crate::remote::RemoteTabMeta>,
 }
 impl Tab {
     pub(crate) fn is_plugin(&self) -> bool {
-        self.session().is_some_and(Session::is_plugin)
+        self.session().is_some_and(Session::is_plugin) || self.remote.is_some()
+    }
+
+    pub(crate) fn is_remote(&self) -> bool {
+        self.remote.is_some()
     }
 
     pub fn live(&self) -> bool {
@@ -261,6 +272,7 @@ pub struct Workspace {
     pub templates: crate::templates::Templates,
     pub sessions: crate::session_history::Sessions,
     pub(crate) agents: crate::subagents::Agents,
+    pub(crate) remote: crate::remote::RemoteRegistry,
     pub prices: crate::pricing::PriceEditor,
     pub backups: crate::backup::Backups,
     pub proxy_panel: Box<crate::connections::ProxyPanel>,
@@ -366,6 +378,7 @@ impl Workspace {
             templates: Default::default(),
             sessions: Default::default(),
             agents: Default::default(),
+            remote: Default::default(),
             prices: Default::default(),
             backups: Default::default(),
             proxy_panel: Default::default(),
@@ -994,8 +1007,134 @@ impl Workspace {
             paste: Default::default(),
             preview: Default::default(),
             chat: Default::default(),
+            remote: None,
         });
         id
+    }
+
+    pub(crate) fn open_remote_terminal(
+        &mut self,
+        plugin_id: String,
+        host_id: String,
+        remote_project_id: String,
+        mode: crate::plugins::remote_terminal::TerminalOpenMode,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tabs.len() >= 32 || self.restoring {
+            self.show(
+                self.t("终端标签已达上限 (32)", "Terminal tab limit reached (32)"),
+                cx,
+            );
+            return;
+        }
+        let Some(host) = self.remote.find_host(&plugin_id, &host_id).cloned() else {
+            return;
+        };
+        let Some(proj) = self
+            .remote
+            .find_project(&plugin_id, &host_id, &remote_project_id)
+            .cloned()
+        else {
+            return;
+        };
+        let Some(host_arc) = self.plugins.shared_host() else {
+            self.show(self.t("远程插件未运行", "Remote plugin is not running"), cx);
+            return;
+        };
+        if self.page == Page::Settings {
+            self.leave_settings_for(None, cx);
+            if self.page != Page::Desk {
+                return;
+            }
+        }
+        let size = crate::terminal::Size::INITIAL;
+        let req = crate::plugins::remote_terminal::TerminalOpenReq {
+            host_id: host_id.clone(),
+            remote_project_id: remote_project_id.clone(),
+            mode,
+            cols: size.cols,
+            rows: size.rows,
+        };
+        let plugin_c = plugin_id.clone();
+        let open = cx.background_spawn(async move {
+            let mut guard = host_arc
+                .lock()
+                .map_err(|_| anyhow::anyhow!("plugin host lock poisoned"))?;
+            guard.open_remote_terminal(&plugin_c, req)
+        });
+        cx.spawn(async move |view, cx| {
+            let result = open.await;
+            let _ = view.update(cx, |ui, cx| match result {
+                Ok((stream, resp)) => {
+                    let Ok((session, rx)) =
+                        Session::attach_remote_plugin(stream, ui.prefs.appearance.scrollback())
+                    else {
+                        ui.show(
+                            ui.t("无法连接远程终端", "Could not connect remote terminal"),
+                            cx,
+                        );
+                        return;
+                    };
+                    let tool = crate::remote::parse_remote_tool(&resp.tool);
+                    // Sentinel project id `0` guarantees no collision with local projects.
+                    let id = ui.insert_tab(0, tool, None, false, false);
+                    let tab = ui.tabs.last_mut().expect("inserted remote tab");
+                    tab.shell_label = format!("{} · {}", host.label, resp.tool);
+                    tab.title = Some(format!("{} ({})", proj.name, host.label));
+                    let log_buffer = std::sync::Arc::new(std::sync::RwLock::new(
+                        crate::remote::RemoteLogBuffer::new(tool),
+                    ));
+                    let session_id = resp.session_id.clone();
+                    let tool_name = resp.tool.clone();
+                    tab.remote = Some(crate::remote::RemoteTabMeta {
+                        plugin_id: plugin_id.clone(),
+                        host_id: host_id.clone(),
+                        host_label: host.label.clone(),
+                        remote_project_id: remote_project_id.clone(),
+                        project_name: proj.name.clone(),
+                        display_path: proj.display_path.clone(),
+                        os: host.os,
+                        session_id: resp.session_id,
+                        tool_name: resp.tool,
+                        git_branch: None,
+                        process_state: Default::default(),
+                        log_buffer: log_buffer.clone(),
+                        image_cache: std::sync::Arc::default(),
+                    });
+                    tab.process = Process::Open(Box::new(session));
+                    ui.reset_input();
+                    ui.desktop.add(id, ui.prefs.appearance.splits.workspans);
+                    ui.focus_tab(id, cx);
+                    ui.follow_session(id, rx, cx);
+                    ui.fetch_remote_git_branch(
+                        id,
+                        plugin_id.clone(),
+                        host_id.clone(),
+                        remote_project_id.clone(),
+                        cx,
+                    );
+                    if matches!(
+                        tool,
+                        crate::model::Tool::Claude
+                            | crate::model::Tool::Codex
+                            | crate::model::Tool::Agy
+                    ) {
+                        ui.start_remote_log_stream(
+                            id,
+                            plugin_id.clone(),
+                            host_id.clone(),
+                            session_id,
+                            tool_name,
+                            log_buffer.clone(),
+                            cx,
+                        );
+                        ui.watch_remote_agents(id, tool, log_buffer);
+                    }
+                }
+                Err(err) => ui.show(format!("{err:#}"), cx),
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn open_plugin_terminal(
@@ -1249,8 +1388,10 @@ impl Workspace {
                                     && ui.editor.is_none()
                                 {
                                     ui.select_tab(next, cx);
-                                } else {
-                                    ui.prefs.last = ui.tab(next).map(|t| t.project);
+                                } else if let Some(proj) =
+                                    ui.tab(next).filter(|t| !t.is_remote()).map(|t| t.project)
+                                {
+                                    ui.prefs.last = Some(proj);
                                 }
                             }
                             ui.show(message, cx);
@@ -1419,6 +1560,14 @@ impl Workspace {
                 if let Some(session) = self.tab(id).and_then(Tab::session) {
                     session.terminate_plugin();
                 }
+            }
+            Some(Confirm::TerminateRemoteSession {
+                plugin_id,
+                host_id,
+                session_id,
+                ..
+            }) => {
+                self.remote_terminate_session(plugin_id, host_id, session_id, cx);
             }
             Some(Confirm::Quit) => {
                 self.quit_with_snapshot(window, false, cx);

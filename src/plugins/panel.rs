@@ -51,6 +51,7 @@ pub(crate) struct Panel {
     pub error: Option<String>,
     pub confirm: Option<String>,
     host: Option<SharedHost>,
+    remote_watched: std::collections::HashSet<String>,
     monitor: Option<Task<()>>,
     epoch: u64,
     last_sync: Option<std::time::Instant>,
@@ -106,6 +107,10 @@ impl Panel {
     /// 已经读过插件登记。在这之前列表为空，不代表没有安装。
     pub(crate) fn loaded(&self) -> bool {
         self.host.is_some()
+    }
+
+    pub(crate) fn shared_host(&self) -> Option<SharedHost> {
+        self.host.clone()
     }
 
     pub(crate) fn needs_sync(&self) -> bool {
@@ -836,11 +841,404 @@ impl Workspace {
                     }
                 }
                 ui.monitor_plugins(cx);
+                ui.sync_remote_bridges(cx);
                 cx.notify();
             });
         })
         .detach();
         cx.notify();
+    }
+
+    pub(crate) fn sync_remote_bridges(&mut self, cx: &mut Context<Self>) {
+        let Some(host) = self.plugins.host.clone() else {
+            return;
+        };
+        let active: Vec<(String, super::remote_bridge::Bridge)> = host
+            .lock()
+            .ok()
+            .map(|h| h.remote_workspace_plugins())
+            .unwrap_or_default();
+        let live_ids: std::collections::HashSet<String> =
+            active.iter().map(|(id, _)| id.clone()).collect();
+        let removed: Vec<String> = self
+            .plugins
+            .remote_watched
+            .iter()
+            .filter(|id| !live_ids.contains(*id))
+            .cloned()
+            .collect();
+        for id in removed {
+            self.plugins.remote_watched.remove(&id);
+            self.remote.clear_plugin(&id);
+        }
+        for (plugin_id, bridge) in active {
+            if !self.plugins.remote_watched.insert(plugin_id.clone()) {
+                continue;
+            }
+            let rx = bridge.subscribe_events();
+            let pid_init = plugin_id.clone();
+            let b_init = bridge.clone();
+            let init_hosts = cx.background_spawn(async move {
+                let hosts = b_init
+                    .call(
+                        "workspace.list_hosts",
+                        serde_json::json!({}),
+                        Duration::from_secs(5),
+                    )
+                    .ok()?;
+                serde_json::from_value::<Vec<crate::remote::RemoteHost>>(hosts["hosts"].clone())
+                    .ok()
+            });
+            cx.spawn(async move |view, cx| {
+                if let Some(hosts) = init_hosts.await {
+                    let _ = view.update(cx, |ui, cx| {
+                        ui.remote.set_hosts(&pid_init, hosts);
+                        cx.notify();
+                    });
+                }
+                while let Ok(ev) = rx.recv().await {
+                    let _ =
+                        view.update(cx, |ui, cx| {
+                            if ev.event == "telemetry.hook" {
+                                if let Ok(sig) = serde_json::from_value::<
+                                    crate::remote::RemoteHookSignal,
+                                >(ev.data.clone())
+                                    && let Some(tab_id) = ui.tabs.iter().find_map(|t| {
+                                        let r = t.remote.as_ref()?;
+                                        (r.plugin_id == plugin_id
+                                            && r.host_id == sig.host_id
+                                            && r.session_id == sig.session_id)
+                                            .then_some(t.id)
+                                    })
+                                {
+                                    if let Some(tab) = ui.tabs.iter().find(|t| t.id == tab_id)
+                                        && let Some(meta) = &tab.remote
+                                        && let Ok(mut buf) = meta.log_buffer.write()
+                                    {
+                                        buf.set_parent_hint(sig.native_parent.clone());
+                                    }
+                                    ui.refresh_linked_estimate();
+                                    cx.notify();
+                                }
+                            } else if ui.remote.apply_event(&plugin_id, &ev.event, &ev.data) {
+                                cx.notify();
+                            }
+                        });
+                }
+                let _ = view.update(cx, |ui, cx| {
+                    ui.plugins.remote_watched.remove(&plugin_id);
+                    ui.remote.clear_plugin(&plugin_id);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+    }
+
+    pub(crate) fn remote_connect_host(
+        &mut self,
+        plugin_id: String,
+        host_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.call_remote_rpc(
+            plugin_id,
+            "workspace.connect_host",
+            serde_json::json!({ "hostId": host_id }),
+            cx,
+        );
+    }
+
+    pub(crate) fn remote_disconnect_host(
+        &mut self,
+        plugin_id: String,
+        host_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.call_remote_rpc(
+            plugin_id,
+            "workspace.disconnect_host",
+            serde_json::json!({ "hostId": host_id }),
+            cx,
+        );
+    }
+
+    pub(crate) fn remote_terminate_session(
+        &mut self,
+        plugin_id: String,
+        host_id: String,
+        session_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.call_remote_rpc(
+            plugin_id,
+            "workspace.terminate_session",
+            serde_json::json!({ "hostId": host_id, "sessionId": session_id }),
+            cx,
+        );
+    }
+
+    pub(crate) fn fetch_remote_git_branch(
+        &mut self,
+        tab_id: u64,
+        plugin_id: String,
+        host_id: String,
+        remote_project_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(host_arc) = self.plugins.host.clone() else {
+            return;
+        };
+        let work = cx.background_spawn(async move {
+            let bridge = host_arc
+                .lock()
+                .ok()
+                .and_then(|h| h.plugin_bridge(&plugin_id).cloned())?;
+            let resp = bridge
+                .call(
+                    "telemetry.git_branch",
+                    serde_json::json!({
+                        "hostId": host_id,
+                        "remoteProjectId": remote_project_id,
+                    }),
+                    Duration::from_secs(10),
+                )
+                .ok()?;
+            resp["branch"].as_str().map(str::to_owned)
+        });
+        cx.spawn(async move |view, cx| {
+            let branch = work.await;
+            let _ = view.update(cx, |ui, cx| {
+                if let Some(tab) = ui.tabs.iter_mut().find(|t| t.id == tab_id)
+                    && let Some(meta) = &mut tab.remote
+                {
+                    meta.git_branch = branch;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn start_remote_log_stream(
+        &mut self,
+        tab_id: u64,
+        plugin_id: String,
+        host_id: String,
+        session_id: String,
+        tool_name: String,
+        log_buffer: std::sync::Arc<std::sync::RwLock<crate::remote::RemoteLogBuffer>>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(host_arc) = self.plugins.host.clone() else {
+            return;
+        };
+        let buf_weak = std::sync::Arc::downgrade(&log_buffer);
+        let (notify_tx, notify_rx) = async_channel::bounded::<()>(1);
+        std::thread::Builder::new()
+            .name(format!("remote-log-{tab_id}"))
+            .spawn(move || {
+                let Some(bridge) = host_arc
+                    .lock()
+                    .ok()
+                    .and_then(|h| h.plugin_bridge(&plugin_id).cloned())
+                else {
+                    return;
+                };
+                let Ok((stream, resp)) = bridge.open_stream(
+                    "telemetry.subscribe_log",
+                    serde_json::json!({
+                        "hostId": host_id,
+                        "sessionId": session_id,
+                        "tool": tool_name,
+                    }),
+                    super::remote_bridge::BULK_WINDOW,
+                    Duration::from_secs(10),
+                ) else {
+                    return;
+                };
+                if resp["accepted"].as_bool() != Some(true) {
+                    return;
+                }
+                while let Ok(item) = stream.recv() {
+                    let Some(buf_arc) = buf_weak.upgrade() else {
+                        break;
+                    };
+                    match item {
+                        super::remote_bridge::StreamItem::Data { payload, .. } => {
+                            let applied = buf_arc
+                                .write()
+                                .ok()
+                                .is_some_and(|mut b| b.apply_frame(&payload));
+                            if applied {
+                                let _ = notify_tx.try_send(());
+                            }
+                        }
+                        super::remote_bridge::StreamItem::Closed(_) => break,
+                    }
+                }
+            })
+            .ok();
+        cx.spawn(async move |view, cx| {
+            while notify_rx.recv().await.is_ok() {
+                if view
+                    .update(cx, |ui, cx| {
+                        ui.refresh_linked_estimate();
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn remote_upload_attachment(
+        &self,
+        plugin_id: &str,
+        host_id: &str,
+        session_id: &str,
+        name: &str,
+        bytes: &[u8],
+    ) -> anyhow::Result<String> {
+        anyhow::ensure!(
+            bytes.len() <= crate::remote::REMOTE_IMAGE_MAX_BYTES,
+            "attachment exceeds 20 MiB limit"
+        );
+        let host_arc = self
+            .plugins
+            .host
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("Plugin host unavailable"))?;
+        let bridge = host_arc
+            .lock()
+            .ok()
+            .and_then(|h| h.plugin_bridge(plugin_id).cloned())
+            .ok_or_else(|| anyhow::anyhow!("Plugin bridge unavailable"))?;
+        let (stream, resp) = bridge.open_stream(
+            "telemetry.upload_attachment",
+            serde_json::json!({
+                "hostId": host_id,
+                "sessionId": session_id,
+                "name": name,
+            }),
+            super::remote_bridge::BULK_WINDOW,
+            Duration::from_secs(10),
+        )?;
+        anyhow::ensure!(
+            resp["accepted"].as_bool() == Some(true),
+            "upload stream rejected"
+        );
+        const CHUNK: usize = 512 * 1024;
+        if bytes.is_empty() {
+            stream.send_data(Vec::new(), super::remote_bridge::FLAG_END_STREAM)?;
+        } else {
+            let chunks: Vec<&[u8]> = bytes.chunks(CHUNK).collect();
+            for (i, ch) in chunks.iter().enumerate() {
+                let flag = if i + 1 == chunks.len() {
+                    super::remote_bridge::FLAG_END_STREAM
+                } else {
+                    0
+                };
+                stream.send_data(ch.to_vec(), flag)?;
+            }
+        }
+        match stream.recv()? {
+            super::remote_bridge::StreamItem::Data { payload, .. } => {
+                let v: serde_json::Value = serde_json::from_slice(&payload)?;
+                if v["ok"].as_bool() == Some(true)
+                    && let Some(path) = v["remotePath"].as_str()
+                {
+                    return Ok(path.to_owned());
+                }
+                anyhow::bail!(
+                    "{}",
+                    v["error"]["message"].as_str().unwrap_or("upload failed")
+                )
+            }
+            super::remote_bridge::StreamItem::Closed(_) => {
+                anyhow::bail!("upload stream closed before reply")
+            }
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn remote_fetch_transcript_image_bytes(
+        &self,
+        plugin_id: &str,
+        host_id: &str,
+        remote_project_id: &str,
+        session_id: &str,
+        ref_key: &str,
+    ) -> anyhow::Result<Vec<u8>> {
+        let host_arc = self
+            .plugins
+            .host
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("Plugin host unavailable"))?;
+        let bridge = host_arc
+            .lock()
+            .ok()
+            .and_then(|h| h.plugin_bridge(plugin_id).cloned())
+            .ok_or_else(|| anyhow::anyhow!("Plugin bridge unavailable"))?;
+        let (stream, _) = bridge.open_stream(
+            "telemetry.fetch_transcript_image",
+            serde_json::json!({
+                "hostId": host_id,
+                "remoteProjectId": remote_project_id,
+                "sessionId": session_id,
+                "refKey": ref_key,
+            }),
+            super::remote_bridge::BULK_WINDOW,
+            Duration::from_secs(15),
+        )?;
+        let mut out = Vec::new();
+        while let Ok(item) = stream.recv() {
+            match item {
+                super::remote_bridge::StreamItem::Data { payload, flags } => {
+                    anyhow::ensure!(
+                        out.len() + payload.len() <= crate::remote::REMOTE_IMAGE_MAX_BYTES,
+                        "image exceeds 20 MiB limit"
+                    );
+                    out.extend_from_slice(&payload);
+                    if flags & super::remote_bridge::FLAG_END_STREAM != 0 {
+                        break;
+                    }
+                }
+                super::remote_bridge::StreamItem::Closed(_) => break,
+            }
+        }
+        Ok(out)
+    }
+
+    fn call_remote_rpc(
+        &mut self,
+        plugin_id: String,
+        method: &'static str,
+        params: serde_json::Value,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(host_arc) = self.plugins.host.clone() else {
+            return;
+        };
+        let work = cx.background_spawn(async move {
+            let bridge = host_arc
+                .lock()
+                .ok()
+                .and_then(|h| h.plugin_bridge(&plugin_id).cloned())
+                .ok_or_else(|| anyhow::anyhow!("Plugin bridge unavailable"))?;
+            bridge.call(method, params, Duration::from_secs(10))
+        });
+        cx.spawn(async move |view, cx| {
+            if let Err(err) = work.await {
+                let _ = view.update(cx, |ui, cx| {
+                    ui.show(format!("{err:#}"), cx);
+                });
+            }
+        })
+        .detach();
     }
 
     fn plugin_presentation(&self) -> super::presentation::Presentation {
@@ -924,6 +1322,7 @@ impl Workspace {
                             ui.plugins.events.sync(&items);
                             ui.plugins.items = items;
                             ui.plugins.check_popup();
+                            ui.sync_remote_bridges(cx);
                             cx.notify();
                         })
                         .is_err()

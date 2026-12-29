@@ -135,7 +135,7 @@ fn key(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
-pub(super) fn label(s: &str, max: usize) -> bool {
+pub(crate) fn label(s: &str, max: usize) -> bool {
     !s.trim().is_empty() && s.len()<=max && !s.chars().any(|c| c.is_control() ||
         matches!(c,'\u{061c}'|'\u{200e}'|'\u{200f}'|'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
 }

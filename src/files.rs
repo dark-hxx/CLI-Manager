@@ -519,6 +519,14 @@ impl Workspace {
     }
 
     fn read_files(&mut self, relative: PathBuf, cx: &mut Context<Self>) {
+        if self
+            .active()
+            .and_then(|id| self.tab(id))
+            .is_some_and(|t| t.is_remote())
+        {
+            cx.notify();
+            return;
+        }
         let (Some(project), Some(root)) =
             (self.project_id(), self.project_dir().map(Path::to_owned))
         else {
@@ -764,6 +772,20 @@ impl Workspace {
 
     pub(crate) fn files_panel(&self, p: Theme, cx: &Context<Self>) -> Div {
         let panel = col().flex_1().min_w_0().min_h_0().overflow_hidden();
+        if self
+            .active()
+            .and_then(|id| self.tab(id))
+            .is_some_and(|t| t.is_remote())
+        {
+            return panel.child(p.panel_message(
+                FOLDER,
+                self.t(
+                    "远程终端暂不支持本地文件树",
+                    "Local Files panel is unavailable for remote tabs",
+                ),
+                p.muted,
+            ));
+        }
         let Some(root) = self.project_dir() else {
             return panel.child(p.panel_message(
                 FOLDER,

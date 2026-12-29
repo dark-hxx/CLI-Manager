@@ -82,6 +82,95 @@ fn terminal_declarations_are_native_required_and_confirmed() -> Result<()> {
 }
 
 #[test]
+fn remote_capabilities_enforce_native_required_and_dependency_chain() -> Result<()> {
+    use super::capabilities::{
+        CONTEXT, REMOTE_BRIDGE, REMOTE_TELEMETRY, REMOTE_WORKSPACE, TERMINAL_V2,
+    };
+    let make = |kind: &str, entry: &str, req: &[&str], opt: &[&str]| -> Result<Manifest> {
+        Ok(serde_json::from_value(serde_json::json!({
+            "id":"demo.remote","name":"Remote","type":kind,"version":"1.0.0",
+            "target": if kind == "native" { "windows-x64" } else { "universal" },
+            "apiVersion":1,"entry":entry,"files":{},
+            "requires":req,"optional":opt,"permissions":[]
+        }))?)
+    };
+
+    // Valid full stack (may also coexist with terminal.provider.v1 if declared with terminal cmd).
+    let full = make(
+        "native",
+        "bin/plugin.exe",
+        &[
+            CONTEXT,
+            super::services::CAPABILITY,
+            REMOTE_BRIDGE,
+            REMOTE_WORKSPACE,
+            TERMINAL_V2,
+            REMOTE_TELEMETRY,
+        ],
+        &[],
+    )?;
+    full.validate_declarations()?;
+    full.compatible()?;
+
+    // Valid minimal bridge-only native plugin.
+    let minimal = make("native", "bin/plugin.exe", &[CONTEXT, REMOTE_BRIDGE], &[])?;
+    minimal.validate_declarations()?;
+    minimal.compatible()?;
+
+    // Missing dependencies rejected.
+    for bad_req in [
+        vec![REMOTE_BRIDGE],
+        vec![CONTEXT, REMOTE_BRIDGE, REMOTE_WORKSPACE],
+        vec![CONTEXT, super::services::CAPABILITY, REMOTE_WORKSPACE],
+        vec![TERMINAL_V2],
+        vec![CONTEXT, REMOTE_BRIDGE, REMOTE_TELEMETRY],
+        vec![
+            CONTEXT,
+            super::services::CAPABILITY,
+            REMOTE_BRIDGE,
+            REMOTE_WORKSPACE,
+            REMOTE_TELEMETRY,
+        ],
+        vec![CONTEXT, REMOTE_BRIDGE, TERMINAL_V2, REMOTE_TELEMETRY],
+    ] {
+        let m = make("native", "bin/plugin.exe", &bad_req, &[])?;
+        assert!(
+            m.validate_declarations().is_err(),
+            "expected failure for requires={bad_req:?}"
+        );
+    }
+
+    // Optional placement rejected for all four remote capabilities.
+    for opt in [
+        REMOTE_BRIDGE,
+        REMOTE_WORKSPACE,
+        TERMINAL_V2,
+        REMOTE_TELEMETRY,
+    ] {
+        let m = make(
+            "native",
+            "bin/plugin.exe",
+            &[CONTEXT, super::services::CAPABILITY],
+            &[opt],
+        )?;
+        assert!(
+            m.validate_declarations().is_err(),
+            "expected optional failure for {opt}"
+        );
+    }
+
+    // Non-native plugins rejected.
+    for kind in ["resource", "declarative"] {
+        let m = make(kind, "data.json", &[CONTEXT, REMOTE_BRIDGE], &[])?;
+        assert!(
+            m.validate_declarations().is_err(),
+            "expected non-native failure for {kind}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "Set CLI_MANAGER_TERMINAL_FIXTURE to an SDK-generated demo.terminal --terminal package"]
 fn sdk_terminal_fixture_roundtrip() -> Result<()> {
     use super::services::Effect;

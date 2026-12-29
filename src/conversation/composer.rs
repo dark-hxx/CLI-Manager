@@ -713,6 +713,46 @@ impl Workspace {
         let Some(tab) = self.tab(id) else {
             return false;
         };
+        if let Some(meta) = tab.remote.clone() {
+            if folder == Some(true) || !path.is_file() {
+                return false;
+            }
+            let Ok(bytes) = std::fs::read(path) else {
+                return false;
+            };
+            if bytes.len() > crate::remote::REMOTE_IMAGE_MAX_BYTES {
+                return false;
+            }
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "attachment.bin".into());
+            let Ok(remote_path) = self.remote_upload_attachment(
+                &meta.plugin_id,
+                &meta.host_id,
+                &meta.session_id,
+                &name,
+                &bytes,
+            ) else {
+                return false;
+            };
+            let kind = if is_picture(path) {
+                Kind::Picture(path.to_owned())
+            } else {
+                Kind::File
+            };
+            let label = if matches!(kind, Kind::Picture(_)) {
+                format!("{} 1", self.picture_word())
+            } else {
+                name
+            };
+            let size = bytes.len() as u64;
+            let Some(view) = self.chat_mut(id) else {
+                return false;
+            };
+            view.composer.attach(&label, remote_path, kind, size);
+            return true;
+        }
         let Some(session) = tab.session() else {
             return false;
         };

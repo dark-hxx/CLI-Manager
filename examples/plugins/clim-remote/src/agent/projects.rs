@@ -1,0 +1,365 @@
+//! Whitelist project registry (`projects.json`), strict path containment,
+//! and local Shell/CLI tool probing.
+#![allow(dead_code)]
+
+use anyhow::{Result, bail, ensure};
+use clim_plugin_sdk::bridge::{
+    ErrorCode, RpcError,
+    workspace::{RemoteProject, RemoteTool},
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    path::{Component, Path, PathBuf},
+};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredProject {
+    pub id: String,
+    pub name: String,
+    pub path: PathBuf,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct ProjectFile {
+    projects: Vec<StoredProject>,
+}
+
+pub struct ProjectStore {
+    file: PathBuf,
+    projects: Vec<StoredProject>,
+}
+
+impl ProjectStore {
+    pub fn load(data_dir: &Path) -> Result<Self> {
+        let file = data_dir.join("projects.json");
+        let projects = if file.exists() {
+            let parsed: ProjectFile = serde_json::from_slice(&fs::read(&file)?)?;
+            parsed.projects
+        } else {
+            Vec::new()
+        };
+        Ok(Self { file, projects })
+    }
+
+    fn save(&self) -> Result<()> {
+        if let Some(parent) = self.file.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let tmp = self.file.with_extension("tmp");
+        let bytes = serde_json::to_vec_pretty(&ProjectFile {
+            projects: self.projects.clone(),
+        })?;
+        fs::write(&tmp, bytes)?;
+        if self.file.exists() {
+            fs::remove_file(&self.file)?;
+        }
+        fs::rename(&tmp, &self.file)?;
+        Ok(())
+    }
+
+    pub fn list(&self) -> &[StoredProject] {
+        &self.projects
+    }
+
+    pub fn find(&self, id: &str) -> Option<&StoredProject> {
+        self.projects.iter().find(|p| p.id == id)
+    }
+
+    pub fn add(
+        &mut self,
+        raw_dir: &Path,
+        name: Option<String>,
+        allow_root: bool,
+    ) -> Result<StoredProject> {
+        let canonical = validate_project_dir(raw_dir, allow_root)?;
+        if let Some(existing) = self.projects.iter().find(|p| p.path == canonical) {
+            return Ok(existing.clone());
+        }
+        ensure!(self.projects.len() < 512, "project limit (512) reached");
+        let display_name = name.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| {
+            canonical
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| canonical.display().to_string())
+        });
+        let entry = StoredProject {
+            id: format!("p-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]),
+            name: sanitize_label(&display_name, 80),
+            path: canonical,
+        };
+        self.projects.push(entry.clone());
+        self.save()?;
+        Ok(entry)
+    }
+
+    pub fn remove(&mut self, id: &str) -> Result<bool> {
+        let before = self.projects.len();
+        self.projects.retain(|p| p.id != id);
+        if self.projects.len() != before {
+            self.save()?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    pub fn to_remote_projects(&self, host_id: &str) -> Vec<RemoteProject> {
+        let tools = detect_available_tools();
+        self.projects
+            .iter()
+            .map(|p| RemoteProject {
+                host_id: host_id.to_owned(),
+                remote_project_id: p.id.clone(),
+                name: p.name.clone(),
+                display_path: strip_win_verbatim(&p.path),
+                available_tools: tools.clone(),
+                active_sessions: Vec::new(),
+            })
+            .collect()
+    }
+}
+
+fn sanitize_label(s: &str, max_bytes: usize) -> String {
+    let clean: String = s.chars().filter(|c| !c.is_control()).collect();
+    let trimmed = clean.trim();
+    let mut out = String::new();
+    for ch in trimmed.chars() {
+        if out.len() + ch.len_utf8() > max_bytes {
+            break;
+        }
+        out.push(ch);
+    }
+    if out.is_empty() {
+        "project".into()
+    } else {
+        out
+    }
+}
+
+pub fn strip_win_verbatim(path: &Path) -> String {
+    let s = path.display().to_string();
+    #[cfg(windows)]
+    if let Some(rest) = s.strip_prefix(r"\\?\") {
+        return rest.to_owned();
+    }
+    s
+}
+
+fn is_filesystem_root(path: &Path) -> bool {
+    path.parent().is_none()
+}
+
+pub fn validate_project_dir(raw_dir: &Path, allow_root: bool) -> Result<PathBuf> {
+    let meta = fs::symlink_metadata(raw_dir)
+        .map_err(|_| RpcError::new(ErrorCode::PathForbidden, "project path does not exist"))
+        .map_err(anyhow::Error::msg)?;
+    if meta.file_type().is_symlink() {
+        bail!(RpcError::new(ErrorCode::PathForbidden, "project root cannot be a symlink").message);
+    }
+    ensure!(meta.is_dir(), "project path must be a directory");
+    let canonical = fs::canonicalize(raw_dir)?;
+    if !allow_root && is_filesystem_root(&canonical) {
+        bail!("refusing to share filesystem root without explicit confirmation");
+    }
+    Ok(canonical)
+}
+
+/// Strictly resolve `rel` inside `root`, rejecting absolute paths, `..`,
+/// control chars, and symlink/junction escapes outside `root`.
+pub fn resolve_inside_project(root: &Path, rel: &str) -> Result<PathBuf, RpcError> {
+    if rel.chars().any(char::is_control) {
+        return Err(RpcError::new(
+            ErrorCode::PathForbidden,
+            "control characters in path",
+        ));
+    }
+    let rel_path = Path::new(rel);
+    if rel_path.is_absolute() {
+        return Err(RpcError::new(
+            ErrorCode::PathForbidden,
+            "absolute path forbidden",
+        ));
+    }
+    let mut cleaned = PathBuf::new();
+    for comp in rel_path.components() {
+        match comp {
+            Component::Normal(name) => cleaned.push(name),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(RpcError::new(
+                    ErrorCode::PathForbidden,
+                    "path traversal forbidden",
+                ));
+            }
+        }
+    }
+    let canon_root = fs::canonicalize(root)
+        .map_err(|_| RpcError::new(ErrorCode::PathForbidden, "project root unavailable"))?;
+    let candidate = canon_root.join(&cleaned);
+    let canon_target = fs::canonicalize(&candidate)
+        .map_err(|_| RpcError::new(ErrorCode::PathForbidden, "path not found or unreadable"))?;
+    if !canon_target.starts_with(&canon_root) {
+        return Err(RpcError::new(
+            ErrorCode::PathForbidden,
+            "path escapes project root",
+        ));
+    }
+    Ok(canon_target)
+}
+
+fn find_in_path(bin: &str) -> bool {
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return false;
+    };
+    #[cfg(windows)]
+    let exts = ["exe", "cmd", "bat"];
+    #[cfg(not(windows))]
+    let exts = [""];
+    for dir in std::env::split_paths(&path_var) {
+        for ext in exts {
+            let candidate = if ext.is_empty() {
+                dir.join(bin)
+            } else {
+                dir.join(format!("{bin}.{ext}"))
+            };
+            if candidate.is_file() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub fn detect_available_tools() -> Vec<RemoteTool> {
+    let mut tools = Vec::new();
+    #[cfg(windows)]
+    {
+        if find_in_path("pwsh") {
+            tools.push(RemoteTool {
+                id: "pwsh".into(),
+                label: "PowerShell 7".into(),
+                is_cli: false,
+            });
+        }
+        if find_in_path("powershell") {
+            tools.push(RemoteTool {
+                id: "powershell".into(),
+                label: "PowerShell".into(),
+                is_cli: false,
+            });
+        }
+        tools.push(RemoteTool {
+            id: "cmd".into(),
+            label: "CMD".into(),
+            is_cli: false,
+        });
+        if find_in_path("bash") {
+            tools.push(RemoteTool {
+                id: "bash".into(),
+                label: "Bash".into(),
+                is_cli: false,
+            });
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        for (id, label) in [("bash", "Bash"), ("zsh", "Zsh"), ("sh", "Sh")] {
+            if find_in_path(id) {
+                tools.push(RemoteTool {
+                    id: id.into(),
+                    label: label.into(),
+                    is_cli: false,
+                });
+            }
+        }
+    }
+    for (id, label) in [
+        ("claude", "Claude Code"),
+        ("codex", "Codex"),
+        ("agy", "Antigravity CLI"),
+    ] {
+        if find_in_path(id) {
+            tools.push(RemoteTool {
+                id: id.into(),
+                label: label.into(),
+                is_cli: true,
+            });
+        }
+    }
+    tools
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_blocks_traversal_absolute_and_control_chars() {
+        let root = tempfile::tempdir().unwrap();
+        let nested = root.path().join("src");
+        fs::create_dir_all(&nested).unwrap();
+        let file = nested.join("main.rs");
+        fs::write(&file, "fn main() {}").unwrap();
+
+        assert!(resolve_inside_project(root.path(), "src/main.rs").is_ok());
+        assert_eq!(
+            resolve_inside_project(root.path(), "../outside")
+                .unwrap_err()
+                .code,
+            ErrorCode::PathForbidden as i32
+        );
+        assert_eq!(
+            resolve_inside_project(root.path(), "src/../../outside")
+                .unwrap_err()
+                .code,
+            ErrorCode::PathForbidden as i32
+        );
+        assert_eq!(
+            resolve_inside_project(root.path(), &file.display().to_string())
+                .unwrap_err()
+                .code,
+            ErrorCode::PathForbidden as i32
+        );
+        assert_eq!(
+            resolve_inside_project(root.path(), "src/bad\0name")
+                .unwrap_err()
+                .code,
+            ErrorCode::PathForbidden as i32
+        );
+    }
+
+    #[test]
+    fn add_rejects_filesystem_root_by_default() {
+        let data = tempfile::tempdir().unwrap();
+        let mut store = ProjectStore::load(data.path()).unwrap();
+        #[cfg(windows)]
+        let fs_root = Path::new(r"C:\");
+        #[cfg(not(windows))]
+        let fs_root = Path::new("/");
+        assert!(store.add(fs_root, None, false).is_err());
+
+        let proj = tempfile::tempdir().unwrap();
+        let added = store.add(proj.path(), Some("demo".into()), false).unwrap();
+        assert_eq!(added.name, "demo");
+        assert!(store.remove(&added.id).unwrap());
+        assert!(store.list().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_blocks_symlink_escape_on_unix() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let secret = outside.path().join("secret.txt");
+        fs::write(&secret, "topsecret").unwrap();
+        symlink(&secret, root.path().join("escape")).unwrap();
+        assert_eq!(
+            resolve_inside_project(root.path(), "escape")
+                .unwrap_err()
+                .code,
+            ErrorCode::PathForbidden as i32
+        );
+    }
+}

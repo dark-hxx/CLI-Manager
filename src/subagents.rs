@@ -62,6 +62,8 @@ struct Pane {
     revision: u64,
     rescan: Instant,
     source: Source,
+    remote_log: Option<Arc<std::sync::RwLock<crate::remote::RemoteLogBuffer>>>,
+    remote_comp_cursor: Arc<std::sync::Mutex<crate::remote::RemoteLogCursor>>,
     linked_manually: bool,
     items: Vec<Child>,
     selected: Option<String>,
@@ -97,6 +99,8 @@ impl Pane {
             revision: 0,
             rescan: now,
             source,
+            remote_log: None,
+            remote_comp_cursor: Arc::default(),
             linked_manually: manual,
             items: Vec::new(),
             selected: None,
@@ -383,6 +387,16 @@ impl Agents {
         self.linked_source(tab)
     }
 
+    /// Active native session identifier for both local and remote tabs.
+    pub(crate) fn live_parent(&self, tab: u64) -> Option<String> {
+        let pane = self.panes.get(&tab)?;
+        if let Some(ref rlog) = pane.remote_log {
+            let p = rlog.read().ok()?.native_parent.clone();
+            return (!p.is_empty()).then_some(p);
+        }
+        self.live_source(tab).map(|s| s.parent.clone())
+    }
+
     // 已收到托管 Hook 会话 ID、但后台尚未完成磁盘定位的主来源。
     pub(crate) fn pending_live_source(&self, tab: u64) -> Option<&Source> {
         let pane = self.panes.get(&tab)?;
@@ -651,6 +665,27 @@ impl Workspace {
             _ => crate::wsl::place(project, self.prefs.shell),
         };
         self.prefs.session_sources.root_in(tool, place.as_ref())
+    }
+
+    pub(crate) fn watch_remote_agents(
+        &mut self,
+        id: u64,
+        tool: Tool,
+        log_buffer: Arc<std::sync::RwLock<crate::remote::RemoteLogBuffer>>,
+    ) {
+        self.agents.remove(id);
+        let source = Source {
+            tool,
+            root: std::path::PathBuf::new(),
+            cwd: std::path::PathBuf::new(),
+            parent: String::new(),
+            file: std::path::PathBuf::new(),
+        };
+        let mut pane = Pane::new(source, false);
+        pane.remote_log = Some(log_buffer);
+        pane.loading = false;
+        self.agents.panes.insert(id, pane);
+        self.refresh_linked_estimate();
     }
 
     pub(crate) fn watch_agents(

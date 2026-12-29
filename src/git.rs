@@ -204,6 +204,13 @@ impl Workspace {
     /// Keep the current panel while refreshing its backing status. Coalesce bursts
     /// to one trailing read, without cancelling an existing user interaction.
     pub(crate) fn refresh_file_git(&mut self, cx: &mut Context<Self>) -> bool {
+        if self
+            .active()
+            .and_then(|id| self.tab(id))
+            .is_some_and(|t| t.is_remote())
+        {
+            return true;
+        }
         let Some(project) = self.project() else {
             return true;
         };

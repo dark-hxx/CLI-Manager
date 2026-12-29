@@ -3,6 +3,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Read, Write};
 
+pub mod bridge;
 pub mod component;
 pub mod terminal;
 

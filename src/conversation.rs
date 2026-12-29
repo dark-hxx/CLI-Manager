@@ -174,11 +174,27 @@ struct View {
 /// 一次后台读取需要的输入。
 struct Job {
     source: Option<Source>,
+    remote_buf: Option<std::sync::Arc<std::sync::RwLock<crate::remote::RemoteLogBuffer>>>,
+    remote_runs: Option<process::Runs>,
     root: Option<u32>,
     /// 多久核对一次 CLI 进程。
     recheck: Duration,
     tool: Tool,
     clue: Option<locate::Clue>,
+}
+
+fn map_remote_process(
+    ps: &crate::plugins::remote_terminal::RemoteProcessState,
+) -> Option<process::Runs> {
+    match ps.state.as_str() {
+        "own" => Some(process::Runs::Own),
+        "host" => Some(process::Runs::Host(0)),
+        "other" => Some(process::Runs::Other(crate::remote::parse_remote_tool(
+            ps.other_tool.as_deref().unwrap_or(""),
+        ))),
+        "nothing" => Some(process::Runs::Nothing),
+        _ => None,
+    }
 }
 
 /// 能可靠对应到原生记录的 CLI。
@@ -523,7 +539,11 @@ impl Workspace {
                     cx.background_executor().timer(HIDDEN).await;
                     continue;
                 };
-                if feed.as_ref().map(Feed::source) != job.source.as_ref() {
+                if let Some(ref rbuf) = job.remote_buf {
+                    if !feed.as_ref().is_some_and(|f| f.is_same_remote(rbuf)) {
+                        feed = Some(Feed::new_remote(job.tool, rbuf.clone()));
+                    }
+                } else if feed.as_ref().and_then(Feed::source) != job.source.as_ref() {
                     feed = job.source.clone().map(Feed::new);
                 }
                 let root = job
@@ -532,10 +552,12 @@ impl Workspace {
                 let token = life.clone();
                 let mut work = feed.take();
                 let looked = job.clue.is_some();
+                let remote_runs = job.remote_runs;
                 let (back, result, alive, found) = cx
                     .background_executor()
                     .spawn(async move {
-                        let alive = root.map(|root| process::look(root, job.tool));
+                        let alive =
+                            remote_runs.or_else(|| root.map(|root| process::look(root, job.tool)));
                         let result = work
                             .as_mut()
                             .map(|feed| feed.poll(|| token.strong_count() > 0));
@@ -551,7 +573,7 @@ impl Workspace {
                 }
                 let more =
                     matches!(&result, Some(Ok(Some(snapshot))) if snapshot.more) || found.is_some();
-                let source = feed.as_ref().map(|feed| feed.source().clone());
+                let source = feed.as_ref().and_then(|feed| feed.source().cloned());
                 if this
                     .update(cx, |ui, cx| {
                         if looked {
@@ -593,16 +615,23 @@ impl Workspace {
         if self.chat_linking(id) {
             self.agents.hurry(id);
         }
-        // CLI 退出后关联随之失效，已显示的内容留着看；换了会话（/clear 等）才清空。
-        let left = &self.chat(id)?.left;
-        let linked = self
-            .chat_source(id)
-            .filter(|source| !left.contains(&source.parent));
-        let unclaimed = linked.is_none() && !self.chat_linking(id);
-        let source = linked.or_else(|| {
-            let view = self.chat(id).filter(|_| unclaimed)?;
-            view.found.clone().or_else(|| view.source.clone())
-        });
+        let is_remote = self.tab(id).is_some_and(|t| t.is_remote());
+        let linked = if is_remote {
+            None
+        } else {
+            let left = &self.chat(id)?.left;
+            self.chat_source(id)
+                .filter(|source| !left.contains(&source.parent))
+        };
+        let unclaimed = !is_remote && linked.is_none() && !self.chat_linking(id);
+        let source = if is_remote {
+            None
+        } else {
+            linked.or_else(|| {
+                let view = self.chat(id).filter(|_| unclaimed)?;
+                view.found.clone().or_else(|| view.source.clone())
+            })
+        };
         let clue = if unclaimed { self.chat_clue(id) } else { None };
         let tab = self.tabs.iter_mut().find(|tab| tab.id == id)?;
         let tool = tab.tool;
@@ -610,14 +639,29 @@ impl Workspace {
         let crate::workspace::Process::Open(session) = &tab.process else {
             return None;
         };
+        let (remote_buf, remote_runs) = if let Some(meta) = &mut tab.remote {
+            if let Some(ps) = session.remote_process_state() {
+                meta.process_state = ps;
+            }
+            (
+                Some(meta.log_buffer.clone()),
+                map_remote_process(&meta.process_state),
+            )
+        } else {
+            (None, None)
+        };
         let (lines, cursor) = session.screen();
         let done = session.done();
         let age = session.started.elapsed();
         let started = now() - i64::try_from(age.as_millis()).unwrap_or(0);
         // 发行版内的 CLI 退出后终端随之结束；进程也不在本机进程表里。
-        let root = session
-            .root_process()
-            .filter(|_| cfg!(windows) && session.wsl.is_none() && !done);
+        let root = if is_remote {
+            None
+        } else {
+            session
+                .root_process()
+                .filter(|_| cfg!(windows) && session.wsl.is_none() && !done)
+        };
         let view = tab.chat.view.as_deref_mut()?;
         let mut screen = cli.screen(&lines, cursor);
         if view.sending {
@@ -684,6 +728,8 @@ impl Workspace {
         }
         Some(Job {
             source,
+            remote_buf,
+            remote_runs,
             root,
             recheck,
             tool,
@@ -822,10 +868,46 @@ impl Workspace {
             return;
         };
         let Some(session) = tab.session() else { return };
+        if let Some(meta) = &tab.remote {
+            let conn = session.remote_conn_state();
+            let role = session.remote_role();
+            let ps = session
+                .remote_process_state()
+                .unwrap_or_else(|| meta.process_state.clone());
+            let allowed_conn = conn
+                == Some(crate::plugins::remote_terminal::RemoteConnState::Connected)
+                && role == Some(crate::plugins::remote_terminal::RemoteControlRole::Writer);
+            let allowed_proc = matches!(ps.state.as_str(), "own" | "host")
+                || (ps.state == "unknown" && self.chat(id).is_some_and(|v| v.begun));
+            if !allowed_conn || !allowed_proc {
+                let msg = if !allowed_conn {
+                    self.t(
+                        "远端连接未就绪或当前为只读，已保留草稿",
+                        "Remote session is offline or read-only; draft kept",
+                    )
+                } else {
+                    self.t(
+                        "远端前台不是目标 CLI（可能已退回 Shell），已保留草稿",
+                        "Remote foreground process is not the target CLI; draft kept",
+                    )
+                };
+                if let Some(view) = self.chat_mut(id) {
+                    view.composer.restore(text);
+                    view.sending = false;
+                }
+                self.show(msg, cx);
+                cx.notify();
+                return;
+            }
+        }
         let owner = session.id;
-        let root = session
-            .root_process()
-            .filter(|_| cfg!(windows) && session.wsl.is_none());
+        let root = if tab.is_remote() {
+            None
+        } else {
+            session
+                .root_process()
+                .filter(|_| cfg!(windows) && session.wsl.is_none())
+        };
         let Some(view) = self.chat_mut(id) else {
             return;
         };

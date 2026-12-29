@@ -4,7 +4,9 @@ pub(crate) mod capabilities;
 pub(crate) mod catalog;
 mod contributions;
 mod exchange;
-pub(crate) use contributions::{AGENT_ACTIVITY, CARD, Contributions, Setting, Shortcut, ThemeSpec};
+pub(crate) use contributions::{
+    AGENT_ACTIVITY, CARD, Contributions, Setting, Shortcut, ThemeSpec, label,
+};
 pub(crate) mod bundled;
 pub(crate) mod events;
 mod host;
@@ -15,6 +17,9 @@ mod popup;
 mod presentation;
 mod registry;
 mod runtime;
+#[allow(unused_imports)]
+pub(crate) use runtime::bridge as remote_bridge;
+pub(crate) use runtime::remote_terminal;
 pub(crate) use runtime::terminal as terminal_stream;
 mod services;
 mod source;

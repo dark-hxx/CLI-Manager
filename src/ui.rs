@@ -359,6 +359,17 @@ impl Workspace {
                     "This requests termination. To disconnect instead, cancel and close the tab.")),
                 self.t("请求终止","Request termination"),
             ),
+            Confirm::TerminateRemoteSession { label, .. } => (
+                self.t("结束远端会话？", "Terminate remote session?"),
+                format!(
+                    "{label} · {}",
+                    self.t(
+                        "将请求被控端终止该持久 PTY 进程。如只需断开保留会话，请取消并关闭标签。",
+                        "This terminates the persistent remote PTY process. To disconnect and keep it alive, cancel and close the tab."
+                    )
+                ),
+                self.t("结束远端会话", "Terminate session"),
+            ),
             Confirm::Quit if self.files.has_unsaved(None) => (
                 self.t("仍有文件未保存","Unsaved files"),
                 self.t("退出会丢弃所有未保存的文件草稿，并关闭活动终端。","Quitting discards unsaved file edits and closes running terminals.").to_owned(),
@@ -426,7 +437,10 @@ impl Workspace {
         let glyph = match action {
             Confirm::Reopen => TERMINAL,
             Confirm::LegacyImport(_) | Confirm::LegacyImportChooseDirectory => FOLDER,
-            Confirm::Quit | Confirm::StopFolder(..) | Confirm::TerminatePlugin(_) => STOP,
+            Confirm::Quit
+            | Confirm::StopFolder(..)
+            | Confirm::TerminatePlugin(_)
+            | Confirm::TerminateRemoteSession { .. } => STOP,
             Confirm::ProviderDefault(..) | Confirm::AgentHooks(_) => GEAR,
             Confirm::NativeHooks(_) if updating_hooks => GEAR,
             _ => TRASH,

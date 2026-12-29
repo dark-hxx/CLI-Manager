@@ -1,0 +1,61 @@
+{
+  "id": "fardock.clim-remote",
+  "name": "LAN Remote · 局域网远程",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "type": "native",
+  "permissions": [],
+  "optional": ["ui.presentation.v1", "ui.panel.rows.v1"],
+  "requires": [
+    "commands.v2",
+    "host.context.v1",
+    "host.services.v1",
+    "ui.panel.v1",
+    "ui.panel.live.v1",
+    "ui.panel.dashboard.v1",
+    "ui.panel.inline.v1",
+    "workspace.binding.v1",
+    "workspace.projects.v1",
+    "workspace.selection.v1",
+    "runtime.component.v2",
+    "remote.bridge.v1",
+    "remote.workspace.v1",
+    "terminal.provider.v2",
+    "remote.telemetry.v1"
+  ],
+  "description": "通过局域网 TLS 1.3 mTLS 连接另一台 clim-gpui 或无头 Agent，挂载远程项目、可重连保活终端、对话模式与实时统计。",
+  "meta": {
+    "author": "FarDock",
+    "category": "development",
+    "icon": "server",
+    "locales": {
+      "en-US": {
+        "name": "LAN Remote",
+        "description": "Connect to another clim-gpui or headless agent over LAN TLS 1.3 mTLS with remote projects, reconnectable terminals, conversation mode, and live stats.",
+        "command.manage": "Open remote panel"
+      }
+    }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "id": "manage",
+        "title": "打开远程面板",
+        "icon": "server",
+        "action": {
+          "type": "open-panel",
+          "panel": "remote",
+          "presentation": "panel",
+          "reuse": "singleton",
+          "activation": "onDemand"
+        }
+      }
+    ],
+    "menus": [
+      { "location": "plugin-card", "command": "manage", "order": 10 },
+      { "location": "plugin-menu", "command": "manage" },
+      { "location": "palette", "command": "manage" }
+    ],
+    "statusBar": { "text": "LAN Remote", "command": "manage" }
+  }
+}

@@ -231,6 +231,20 @@ impl Workspace {
     }
 
     pub(crate) fn git_panel(&self, width: f32, p: Theme, cx: &Context<Self>) -> Div {
+        if self
+            .active()
+            .and_then(|id| self.tab(id))
+            .is_some_and(|t| t.is_remote())
+        {
+            return p.panel_message(
+                CODE,
+                self.t(
+                    "远程终端暂不支持本地 Git 面板",
+                    "Local Git panel is unavailable for remote tabs",
+                ),
+                p.muted,
+            );
+        }
         if let Some(commit) = &self.git.commit {
             return self.commit_review(commit, p, cx);
         }

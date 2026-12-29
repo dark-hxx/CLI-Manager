@@ -19,7 +19,7 @@ pub(super) enum Invocation {
     },
 }
 
-pub(super) struct Host {
+pub(crate) struct Host {
     presentation: Option<super::presentation::Presentation>,
     pub(super) store: Store,
     pub(super) source: super::MarketSource,
@@ -39,7 +39,7 @@ impl Host {
             Some(super::official_key()?),
         ))
     }
-    pub fn load(mut store: Store) -> Result<Self> {
+    pub(super) fn load(mut store: Store) -> Result<Self> {
         store.local = store.load_trust()?;
         Ok(Self {
             presentation: None,
@@ -328,7 +328,13 @@ impl Host {
         );
         let storage = self.store.storage(id)?;
         let executable = self.store.checked(m, record.origin)?;
-        let mut process = Process::start(&executable, &storage, id, &m.version)?;
+        let mut process = Process::start_with_bridge(
+            &executable,
+            &storage,
+            id,
+            &m.version,
+            m.requests(super::capabilities::REMOTE_BRIDGE),
+        )?;
         if m.requests(super::capabilities::CONTEXT) {
             process
                 .sync_context(&m.context(record.activity_granted(), self.presentation.as_ref())?)?;
@@ -338,6 +344,43 @@ impl Host {
         self.failures.remove(id);
         Ok(())
     }
+    pub(crate) fn open_remote_terminal(
+        &mut self,
+        id: &str,
+        req: super::runtime::remote_terminal::TerminalOpenReq,
+    ) -> Result<(
+        super::runtime::remote_terminal::RemoteStream,
+        super::runtime::remote_terminal::TerminalOpenResp,
+    )> {
+        let record = self.registry.find(id)?;
+        ensure!(
+            record.manifest.requests(super::capabilities::TERMINAL_V2),
+            "插件未声明 terminal.provider.v2 / Plugin does not declare terminal.provider.v2"
+        );
+        self.running
+            .get_mut(id)
+            .context("请先启动 / Start plugin first")?
+            .open_remote_terminal(req)
+    }
+
+    pub(crate) fn plugin_bridge(&self, id: &str) -> Option<&super::runtime::bridge::Bridge> {
+        self.running.get(id).and_then(Process::bridge)
+    }
+
+    pub(super) fn remote_workspace_plugins(&self) -> Vec<(String, super::runtime::bridge::Bridge)> {
+        self.running
+            .iter()
+            .filter_map(|(id, proc_)| {
+                let rec = self.registry.find(id).ok()?;
+                if rec.manifest.requests(super::capabilities::REMOTE_WORKSPACE) {
+                    Some((id.clone(), proc_.bridge()?.clone()))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
     #[cfg(test)]
     pub(super) fn execute(
         &mut self,

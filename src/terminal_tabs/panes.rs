@@ -280,7 +280,91 @@ impl Workspace {
         let show_bar = split
             || l.tabs.len() > 1
             || (!settings.workspans && !self.prefs.workspace_layout.tabs_hidden);
-        let terminal = col().flex_1().min_h_0().min_w_0().child(self.pane(tab, cx));
+        let remote_banner = tab.remote.as_ref().and_then(|meta| {
+            let sess = tab.session()?;
+            let conn = sess.remote_conn_state()?;
+            let role = sess.remote_role()?;
+            use crate::plugins::remote_terminal::{RemoteConnState, RemoteControlRole};
+            let (msg, color, show_take) = match (conn, role) {
+                (RemoteConnState::Reconnecting, _) => (
+                    format!(
+                        "{} · {}",
+                        meta.host_label,
+                        self.t(
+                            "连接已中断，正在重连（输入已冻结）",
+                            "Connection lost; reconnecting (input frozen)"
+                        )
+                    ),
+                    0xe7c54e,
+                    false,
+                ),
+                (RemoteConnState::Disconnected, _) => (
+                    format!(
+                        "{} · {}",
+                        meta.host_label,
+                        self.t(
+                            "已断开远程连接（输入已冻结）",
+                            "Remote session disconnected (input frozen)"
+                        )
+                    ),
+                    p.red,
+                    false,
+                ),
+                (RemoteConnState::Connected, RemoteControlRole::Reader) => (
+                    format!(
+                        "{} · {}",
+                        meta.host_label,
+                        self.t(
+                            "只读模式（控制权在另一端）",
+                            "Read-only mode (another device holds control)"
+                        )
+                    ),
+                    p.blue,
+                    true,
+                ),
+                (RemoteConnState::Connected, RemoteControlRole::Writer) => return None,
+            };
+            let mut bar = row()
+                .flex_none()
+                .h(px(24.))
+                .px(px(10.))
+                .gap(px(8.))
+                .items_center()
+                .bg(rgb(mix(p.panel, color, 16)))
+                .border_b_1()
+                .border_color(rgb(mix(p.line, color, 35)))
+                .child(text(msg, 11., p.text).flex_1().min_w_0().truncate());
+            if show_take {
+                bar = bar.child(
+                    div()
+                        .id(gpui::SharedString::from(format!("remote-take:{id}")))
+                        .px(px(6.))
+                        .py(px(1.))
+                        .rounded(px(4.))
+                        .bg(rgb(p.raised))
+                        .text_size(gpui::rems(10. / 16.))
+                        .text_color(rgb(p.accent))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(rgb(p.hover)))
+                        .child(self.t("接管控制权", "Take Control"))
+                        .on_click(cx.listener(move |ui, _, _, cx| {
+                            if let Some(t) = ui.tab(id)
+                                && let Some(s) = t.session()
+                            {
+                                s.take_remote_control();
+                                cx.notify();
+                            }
+                        })),
+                );
+            }
+            Some(bar)
+        });
+        let terminal = col()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .when_some(remote_banner, |el, banner| el.child(banner))
+            .child(self.pane(tab, cx));
         let content = self.with_agent_pane(id, terminal, width, p, cx);
         let content = self.drop_area(l.id, content, p, cx);
         let marker = if !settings.markers || !split {
