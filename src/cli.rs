@@ -38,6 +38,13 @@ pub(crate) struct Recalled {
     pub(crate) text: String,
     /// 在哪个目录说的；不分目录时为空。
     pub(crate) place: Option<String>,
+    /// 其中哪些是贴上来的。
+    pub(crate) pasted: Vec<String>,
+}
+
+/// 贴上来的内容长到要与手写的字分开：Claude Code 从这个长度起会单独标出来。
+pub(crate) fn lengthy(text: &str) -> bool {
+    text.lines().count() > 3 || text.chars().count() > 800
 }
 
 pub(crate) trait Cli: Sync {
@@ -131,7 +138,7 @@ pub(crate) trait Cli: Sync {
     }
 
     /// 项目内的文件写相对路径。
-    fn relative(&self) -> bool {
+    fn relative(&self, _path: &Path) -> bool {
         false
     }
 
@@ -141,6 +148,11 @@ pub(crate) trait Cli: Sync {
     /// 一条消息分几次粘贴。
     fn pieces<'a>(&self, text: &'a str) -> Vec<&'a str> {
         vec![text]
+    }
+
+    /// 较长的粘贴会被标成「贴上来的内容」，与用户说的话分开看待。手写的字要拆成小段写入，免得混进去。
+    fn marks_pastes(&self) -> bool {
+        false
     }
 
     /// 这一次粘贴会成为附件，不留在消息文字里。

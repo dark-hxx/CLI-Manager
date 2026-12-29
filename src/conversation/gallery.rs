@@ -1,6 +1,9 @@
 //! 对话里的图片：消息与步骤里的缩略图、输入框里的小胶囊与它的小卡，以及点开后的大图。
 //! 解码在后台做；缩略图只留最近用到的，大图关掉就释放。
-use super::{View, composer::Pill};
+use super::{
+    View,
+    composer::{Kind, Pill},
+};
 use crate::{
     cli::picture::{Origin, Picture},
     input,
@@ -29,6 +32,9 @@ const DPR: u32 = 2;
 const CARD: (f32, f32) = (278., 190.);
 /// 大图最长边。
 const EDGE: u32 = 2560;
+/// 贴上来的文字，小卡里最多预览的行数与字节数；不超过这么长的才能展开成文字。
+const EXCERPT: (usize, usize) = (120, 8 * 1024);
+const EDITABLE: usize = 64 * 1024;
 /// 留在内存里的缩略图数量，每张约 0.6 MB。
 const KEPT: usize = 48;
 
@@ -232,7 +238,14 @@ pub(super) fn draw_pill(
                 )
                 .into_any_element()
         }
-        None => icon("FileText", 13., p.muted).into_any_element(),
+        None => {
+            let glyph = match pill.kind {
+                Kind::Folder => FOLDER,
+                Kind::Paste => PASTE,
+                Kind::File | Kind::Picture(_) => FILE,
+            };
+            icon(glyph, 13., p.muted).into_any_element()
+        }
     };
     let open = Card {
         token: pill.token.clone(),
@@ -443,10 +456,35 @@ impl Workspace {
                     ui.view_pictures(vec![picture.clone()], 0, cx);
                 }))
         });
+        let pasted = view.composer.pasted(&pill.token);
+        let excerpt = pasted.map(|body| {
+            div()
+                .id("chat-card-text")
+                .w_full()
+                .max_h(px(CARD.1 + 70.))
+                .overflow_y_scroll()
+                .px(px(10.))
+                .py(px(8.))
+                .rounded(px(8.))
+                .bg(rgb(mix(p.panel, p.text, 5)))
+                .font_family(self.prefs.appearance.mono_font().to_owned())
+                .text_size(px(11.5))
+                .line_height(px(17.))
+                .text_color(rgb(p.sub))
+                .whitespace_normal()
+                .child(self.chat_excerpt(body))
+        });
+        // 展开后就是普通文字：太长会卡，开头是「!」的会被当成命令。
+        let editable = pasted
+            .is_some_and(|body| body.len() <= EDITABLE && !body.trim_start().starts_with('!'));
+        let token = pill.token.clone();
         let panel =
             p.floating_menu("chat-card")
                 .min_w(px(168.))
-                .max_w(px(CARD.0 + 14.))
+                .map(|el| match excerpt {
+                    Some(_) => el.w(px(460.)),
+                    None => el.max_w(px(CARD.0 + 14.)),
+                })
                 .p(px(6.))
                 .on_mouse_down_out(cx.listener(move |ui, _, _, cx| {
                     if let Some(view) = ui.chat_mut(id)
@@ -459,6 +497,7 @@ impl Workspace {
                     }
                 }))
                 .children(frame)
+                .children(excerpt)
                 .child(
                     col()
                         .px(px(10.))
@@ -479,6 +518,18 @@ impl Workspace {
                                 ui.view_pictures(vec![picture.clone()], 0, cx);
                             })),
                     )
+                })
+                .when(editable, |el| {
+                    let label = self.t("展开成文字", "Turn into editable text");
+                    el.child(entry("chat-card-unfold", PEN, label).on_click(cx.listener(
+                        move |ui, _, _, cx| {
+                            ui.chat_close_card(id, cx);
+                            if let Some(view) = ui.chat_mut(id) {
+                                view.composer.unfold(&token);
+                            }
+                            cx.notify();
+                        },
+                    )))
                 })
                 .child(
                     entry("chat-card-remove", CROSS, self.t("移除", "Remove")).on_click(
@@ -501,6 +552,19 @@ impl Workspace {
             )
             .with_priority(3),
         )
+    }
+
+    /// 小卡里只预览开头。
+    fn chat_excerpt(&self, body: &str) -> String {
+        let mut out: String = body.lines().take(EXCERPT.0).collect::<Vec<_>>().join("\n");
+        out.truncate(out.floor_char_boundary(EXCERPT.1));
+        if out.len() < body.len() {
+            out.push_str(self.t(
+                "\n…（只预览开头，发送的是全部内容）",
+                "\n… (preview only; everything will be sent)",
+            ));
+        }
+        out
     }
 
     pub(super) fn chat_close_card(&mut self, id: u64, cx: &mut Context<Self>) -> bool {

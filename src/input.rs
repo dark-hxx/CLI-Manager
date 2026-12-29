@@ -695,7 +695,7 @@ impl EntityInputHandler for Workspace {
             && !self.template_insert(text)
             && !self.catalog_insert(text)
             && !self.git_insert(text)
-            && !self.chat_insert(text)
+            && !self.chat_insert(text, cx)
             && let Some(id) = self.active()
         {
             self.chat_yield(id);

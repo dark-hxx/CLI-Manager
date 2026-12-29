@@ -895,8 +895,8 @@ impl Workspace {
             .to_owned()
         } else {
             self.t(
-                "下一步要做什么…（回车发送 · Shift+回车换行）",
-                "What's next? (Enter to send · Shift+Enter for a new line)",
+                "下一步要做什么…（回车发送 · Shift+回车换行 · @ 引用文件）",
+                "What's next? (Enter to send · Shift+Enter for a new line · @ for files)",
             )
             .to_owned()
         };
@@ -967,6 +967,7 @@ impl Workspace {
                 .min_w_0()
                 .children(self.chat_perch(id, view, p, cx))
                 .children(self.chat_dock(id, view, p, cx))
+                .children(self.chat_mentions(id, view, p, cx))
                 .child(
                     col()
                         .w_full()
