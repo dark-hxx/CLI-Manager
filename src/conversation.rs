@@ -25,7 +25,7 @@ use crate::{
     },
     keys,
     model::Tool,
-    settings::{Conversation, ConversationWidth, Event},
+    settings::{Conversation, Event},
     subagents::Source,
     workspace::Workspace,
 };
@@ -165,9 +165,6 @@ struct View {
     pet: pet::Pet,
     /// 对话区的宽度，内容栏跟着变宽。
     width: Rc<Cell<f32>>,
-    /// 设置页选择的内容宽度，按帧同步，避免重建会话状态。
-    column_width: Rc<Cell<ConversationWidth>>,
-    column_width_seen: Rc<Cell<ConversationWidth>>,
 }
 
 /// 一次后台读取需要的输入。
@@ -232,8 +229,6 @@ impl View {
             dial: dial::Dial::default(),
             pet: pet::Pet::default(),
             width: Rc::default(),
-            column_width: Rc::new(Cell::new(ConversationWidth::default())),
-            column_width_seen: Rc::new(Cell::new(ConversationWidth::default())),
         }
     }
 

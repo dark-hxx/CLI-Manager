@@ -13,8 +13,6 @@ pub(crate) struct Conversation {
     pub start: bool,
     pub thinking: bool,
     pub pet: bool,
-    /// 对话正文和输入框的最大宽度。
-    pub width: ConversationWidth,
     /// 工作途中发送的消息先排队；关闭后插队。
     pub queue: bool,
 }
@@ -26,19 +24,9 @@ impl Default for Conversation {
             start: true,
             thinking: true,
             pet: true,
-            width: ConversationWidth::Wide,
             queue: true,
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum ConversationWidth {
-    Standard,
-    #[default]
-    Wide,
-    Full,
 }
 
 impl Conversation {
@@ -61,7 +49,6 @@ impl Conversation {
             start: read("startInChat"),
             thinking: read("showThinking"),
             pet: read("showPet"),
-            width: Self::default().width,
             queue: read("queueWhileBusy"),
         })
     }
@@ -164,9 +151,7 @@ impl Workspace {
                     |v| &mut v.pet,
                     p,
                     cx,
-                ))
-                .child(separator(p))
-                .child(self.conversation_width_picker(p, cx)),
+                )),
         ))
         .child(group(
             self.t("输入", "Input"),
@@ -184,38 +169,6 @@ impl Workspace {
                 p,
                 cx,
             )),
-        ))
-    }
-
-    fn conversation_width_picker(&self, p: Theme, cx: &Context<Self>) -> Div {
-        let current = self.prefs.appearance.conversation().width;
-        setting(
-            self.t("内容宽度", "Content width"),
-            self.t(
-                "调整对话正文和输入框的留白；窄窗口仍会自动收紧。",
-                "Adjust the margins around the conversation and composer; narrow windows still tighten automatically.",
-            ),
-            p,
-        )
-        .child(p.segmented().children(
-            [
-                (ConversationWidth::Standard, self.t("标准", "Standard")),
-                (ConversationWidth::Wide, self.t("宽屏", "Wide")),
-                (ConversationWidth::Full, self.t("最大", "Maximum")),
-            ]
-            .into_iter()
-            .enumerate()
-            .map(|(index, (width, label))| {
-                p.segment(("conversation-width", index), label, current == width)
-                    .on_click(cx.listener(move |ui, _, _, cx| {
-                        if !ui.provider_writable(cx) || current == width {
-                            return;
-                        }
-                        ui.prefs.appearance.conversation_mut().width = width;
-                        ui.save();
-                        cx.notify();
-                    }))
-            }),
         ))
     }
 }

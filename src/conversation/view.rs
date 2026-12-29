@@ -16,7 +16,7 @@ use crate::{
         step::Action,
     },
     files::FileDrag,
-    settings::{ConversationWidth, mix},
+    settings::mix,
     style::*,
     workspace::Workspace,
 };
@@ -135,7 +135,6 @@ impl Workspace {
         let Some(view) = self.chat(id) else {
             return base;
         };
-        view.column_width.set(self.chat_options().width);
         let snapshot = view.snapshot.as_ref();
         // 输入区还在时，模型显示在那里。
         let model = self
@@ -229,19 +228,11 @@ impl Workspace {
 
     /// 量对话区有多宽。变了就让内容栏跟着重排。
     fn chat_gauge(&self, id: u64, view: &View, cx: &Context<Self>) -> Canvas<()> {
-        let (width, column_width, column_width_seen, ui) = (
-            view.width.clone(),
-            view.column_width.clone(),
-            view.column_width_seen.clone(),
-            cx.entity().downgrade(),
-        );
+        let (width, ui) = (view.width.clone(), cx.entity().downgrade());
         canvas(
             move |bounds, window, _| {
                 let now = f32::from(bounds.size.width);
-                let width_changed = (width.replace(now) - now).abs() >= 0.5;
-                let column_width_changed =
-                    column_width_seen.replace(column_width.get()) != column_width.get();
-                if !width_changed && !column_width_changed {
+                if (width.replace(now) - now).abs() < 0.5 {
                     return;
                 }
                 window.on_next_frame(move |_, cx| {
@@ -1240,16 +1231,11 @@ pub(super) fn ticking(id: (&'static str, u64), since: i64, p: Theme) -> impl Int
 
 /// 内容栏的最大宽度。第一帧还没量到时按最窄。
 fn breadth(view: &View) -> f32 {
-    spread(view.width.get(), view.column_width.get())
+    spread(view.width.get())
 }
 
-fn spread(pane: f32, width: ConversationWidth) -> f32 {
-    let (share, maximum) = match width {
-        ConversationWidth::Standard => (SHARE, WIDE),
-        ConversationWidth::Wide => (0.92, 1760.),
-        ConversationWidth::Full => (0.96, 1920.),
-    };
-    (pane * share).clamp(COLUMN, maximum)
+fn spread(pane: f32) -> f32 {
+    (pane * SHARE).clamp(COLUMN, WIDE)
 }
 
 /// 状态行写的是「accept edits on」，只留名称。
@@ -1294,12 +1280,10 @@ mod tests {
 
     #[test]
     fn the_column_grows_with_the_window_up_to_a_limit() {
-        assert_eq!(spread(0., ConversationWidth::Standard), COLUMN);
-        assert_eq!(spread(933., ConversationWidth::Wide), COLUMN);
-        let standard = spread(1674., ConversationWidth::Standard);
-        assert!(standard > 1400. && standard < 1674.);
-        assert_eq!(spread(3800., ConversationWidth::Standard), WIDE);
-        assert_eq!(spread(3800., ConversationWidth::Wide), 1760.);
-        assert_eq!(spread(3800., ConversationWidth::Full), 1920.);
+        assert_eq!(spread(0.), COLUMN);
+        assert_eq!(spread(933.), COLUMN);
+        let full = spread(1674.);
+        assert!(full > 1400. && full < 1674.);
+        assert_eq!(spread(3800.), WIDE);
     }
 }
