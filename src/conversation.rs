@@ -330,9 +330,9 @@ impl View {
         let Some(snapshot) = &self.snapshot else {
             return matches!(hook, Some(Event::Running));
         };
-        // 续聊时旧记录可能停在半轮，只认本次启动之后写下的。
+        // 续聊时旧记录可能停在半轮，只认本次启动之后的进展。之后写下的本地命令与提示不算。
         snapshot.progress != Progress::Idle
-            && snapshot.last_at().is_some_and(|at| at >= started)
+            && snapshot.active.is_some_and(|at| at >= started)
             && !matches!(
                 hook,
                 Some(Event::Finished | Event::Failure | Event::Interrupted)
@@ -971,22 +971,7 @@ impl Workspace {
 
     /// 打开 CLI 自己的模型选择，选项会显示成卡片。
     fn chat_model(&mut self, id: u64, cx: &mut Context<Self>) {
-        let Some(view) = self.chat(id) else { return };
-        if view.booting || view.working || view.sending {
-            self.show(
-                if view.booting {
-                    self.t("等 CLI 准备好后才能切换", "Switch once the CLI is ready")
-                } else {
-                    self.t(
-                        "本轮结束后才能切换模型",
-                        "Switch models after this turn ends",
-                    )
-                },
-                cx,
-            );
-        } else if self.chat_open(id, cx) {
-            self.chat_send(id, "/model".into(), cx);
-        }
+        self.chat_setting_command(id, "/model".into(), cx);
     }
 
     /// 中断本轮。之后排队的先停下，由用户决定要不要继续。

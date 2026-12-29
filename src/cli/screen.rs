@@ -73,7 +73,9 @@ static HINT: LazyLock<Regex> = LazyLock::new(|| {
     re(r"(?i)↑\s*/?\s*↓|enter\s+(?:to\s+)?(?:confirm|select|continue)|esc\s+to\s+cancel")
 });
 /// 例：`✻ Thinking… (12s · esc to interrupt)`、`• Working (3s • esc to interrupt)`。
-static BUSY: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\besc to interrupt\b"));
+/// 前后要有它的分隔符：正文里提到这句话不算。
+static BUSY: LazyLock<Regex> =
+    LazyLock::new(|| re(r"(?i)(?:^|[(·•|]\s*)esc to interrupt\s*(?:[)·•|]|$)"));
 pub(super) static COMPACTING: LazyLock<Regex> = LazyLock::new(|| {
     re(
         r"(?i)^(?:[*✢✳✶✻✽·•⠁-⣿]\s*)?(?:auto-)?compacting\s+(?:conversation|context)\s*(?:…|\.{3}|\()",
@@ -606,6 +608,17 @@ mod tests {
             "• Working (3s • esc to interrupt)\n\n› Ask Codex to do anything\n\n  ? for shortcuts\n",
         );
         assert!(codex.busy && codex.ready);
+        // 对话正文里提到这句话，不是真的在忙。
+        let quoted = at(
+            Tool::Claude,
+            "● 画面上有 `esc to interrupt` 就算在忙，见 esc to interrupt 的说明\n\n────────\n❯ \n────────\n  ? for shortcuts\n",
+        );
+        assert!(quoted.ready && !quoted.busy);
+        let footer = at(
+            Tool::Claude,
+            "────────\n❯ \n────────\n  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt · ← for agents\n",
+        );
+        assert!(footer.busy);
         // Shell 提示符也常用 ❯，没有 CLI 自己的提示就不算。
         assert!(!at(Tool::Claude, "~/work on main\n❯ \n").ready);
     }

@@ -107,6 +107,11 @@ pub(crate) trait Cli: Sync {
         &["low", "medium", "high", "xhigh"]
     }
 
+    /// 工作途中也收切换模型与强度的命令。
+    fn switches_midway(&self) -> bool {
+        false
+    }
+
     fn switch_model(&self, id: &str) -> String {
         format!("/model {id}")
     }

@@ -102,10 +102,21 @@ pub(crate) struct Usage {
     pub(crate) window: Option<u64>,
 }
 
+/// CLI 自己说模型、强度是什么的时刻。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Told {
+    pub(crate) model: Option<i64>,
+    pub(crate) effort: Option<i64>,
+}
+
 #[derive(Default)]
 pub(crate) struct Log {
     pub(crate) items: Vec<Arc<Item>>,
     pub(crate) progress: Progress,
+    /// 上一次真的有进展的时刻：提问、思考、步骤与回复。换模型这类本地命令不算。
+    pub(crate) active: Option<i64>,
+    /// CLI 上一次报告模型、强度换成什么的时刻。
+    pub(crate) set: Told,
     pub(crate) model: Option<String>,
     pub(crate) effort: Option<String>,
     pub(crate) usage: Option<Usage>,
@@ -212,6 +223,7 @@ impl Log {
         inserted: bool,
     ) {
         self.sent += 1;
+        self.moved(at);
         pictures.truncate(MAX_COUNT);
         self.held += weigh(&pictures);
         self.push(
@@ -329,7 +341,13 @@ impl Log {
         }
     }
 
+    /// 这一轮在这一刻有了进展。
+    pub(super) fn moved(&mut self, at: Option<i64>) {
+        self.active = self.active.max(at);
+    }
+
     pub(super) fn reply(&mut self, at: Option<i64>, text: &str, last: bool) {
+        self.moved(at);
         let text = clean(text, MAX_TEXT);
         if text.is_empty() {
             return;
@@ -359,6 +377,7 @@ impl Log {
     }
 
     pub(super) fn thought(&mut self, at: Option<i64>, text: &str, ms: Option<i64>) {
+        self.moved(at);
         self.progress = Progress::Thinking;
         let text = clean(text, 8 * 1024);
         // 默认不保存正文，只留时间；太短的不单独占一行。
@@ -433,6 +452,7 @@ impl Log {
     }
 
     pub(super) fn call(&mut self, at: Option<i64>, id: &str, step: Step) {
+        self.moved(at);
         self.progress = Progress::Working;
         if !id.is_empty()
             && let Some(old) = self.step_mut(id)
@@ -462,6 +482,7 @@ impl Log {
     }
 
     pub(super) fn returned(&mut self, at: Option<i64>, id: &str, apply: impl FnOnce(&mut Step)) {
+        self.moved(at);
         self.progress = Progress::Working;
         if let Some(step) = self.step_mut(id) {
             step.returned = true;

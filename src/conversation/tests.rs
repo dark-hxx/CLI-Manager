@@ -21,8 +21,10 @@ fn snapshot(rows: &[Value]) -> Snapshot {
         rows: rows.into(),
         items: log.items.as_slice().into(),
         progress: log.progress,
-        model: None,
-        effort: None,
+        active: log.active,
+        set: log.set,
+        model: log.model.clone(),
+        effort: log.effort.clone(),
         usage: None,
         sent: log.sent,
         limited: false,
@@ -188,6 +190,53 @@ fn busy_needs_fresh_evidence_from_this_run() {
     };
     view.alive = false;
     assert!(!view.busy(millis(START), None));
+}
+
+/// 做到一半就关掉的会话：恢复后换模型、换强度会写下几行，不能因此当成还在工作。
+#[test]
+fn a_session_cut_short_is_idle_again_after_resuming() {
+    let resumed = millis("2026-12-28T02:00:00Z");
+    let local = |at: &str, text: &str| {
+        json!({"type":"user","rowSource":"local","timestamp":at,
+            "message":{"role":"user","content":text}})
+    };
+    let now = "2026-12-28T02:00:05Z";
+    let mut rows = vec![
+        prompt(START, "修一下"),
+        json!({"type":"assistant","timestamp":LATER,"message":{"role":"assistant",
+            "stop_reason":"tool_use","content":[{"type":"tool_use","id":"t1","name":"Bash",
+            "input":{"command":"sleep 60"}}]}}),
+    ];
+    let mut view = View::new();
+    let mut busy = |rows: &[Value]| {
+        view.snapshot = Some(snapshot(rows));
+        view.busy(resumed, None)
+    };
+    assert!(!busy(&rows));
+    rows.push(local(
+        now,
+        "<command-name>/effort</command-name>\n<command-args>high</command-args>",
+    ));
+    rows.push(local(
+        now,
+        "<local-command-stdout>Set effort level to high (saved as your default for new sessions): x</local-command-stdout>",
+    ));
+    assert!(!busy(&rows));
+    // 真的开始新的一轮才算。
+    rows.push(prompt("2026-12-28T02:00:09Z", "继续"));
+    assert!(busy(&rows));
+}
+
+/// 工作途中换的强度从下一轮起算，这一轮剩下的回复不能把它改回去。
+#[test]
+fn only_a_later_turn_can_overrule_a_fresh_choice() {
+    let chosen = millis("2026-12-28T01:00:05Z");
+    let mut rows = vec![prompt(START, "一"), reply(LATER, "好")];
+    assert!(!snapshot(&rows).answered_since(chosen));
+    rows.push(prompt("2026-12-28T01:00:20Z", "二"));
+    assert!(!snapshot(&rows).answered_since(chosen));
+    rows.push(reply("2026-12-28T01:00:25Z", "好"));
+    assert!(snapshot(&rows).answered_since(chosen));
 }
 
 #[test]
