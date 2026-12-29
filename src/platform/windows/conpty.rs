@@ -214,18 +214,35 @@ mod tests {
     #[test]
     #[ignore = "requires local Codex, synthetic rollout and isolated Home, no model requests"]
     fn codex_resume_preserves_scrollback() -> Result<()> {
+        resume_fixture(false)
+    }
+
+    #[test]
+    #[ignore = "requires local Codex, synthetic managed profile, no model requests"]
+    fn managed_project_resumes_old_codex_table_with_native_bearer() -> Result<()> {
+        resume_fixture(true)
+    }
+
+    fn resume_fixture(managed: bool) -> Result<()> {
         let tmp = tempfile::tempdir_in(std::env::current_dir()?.join("target"))?;
         let cwd = tmp.path().join("project");
         let home = tmp.path().join(".codex");
         let sessions = home.join("sessions/2026/01/10");
         fs::create_dir(&cwd)?;
         fs::create_dir_all(&sessions)?;
+        let default_provider = if managed { "other" } else { "fixture" };
+        let native_token = if managed {
+            "experimental_bearer_token='synthetic-native'"
+        } else {
+            ""
+        };
         fs::write(
             home.join("config.toml"),
             format!(
-                "check_for_update_on_startup=false\nmodel_provider='fixture'\nmodel='gpt-5.4'\n\
+                "check_for_update_on_startup=false\nmodel_provider='{default_provider}'\nmodel='gpt-5.4'\n\
+             [model_providers.other]\nname='other'\nbase_url='http://127.0.0.1:8/v1'\nwire_api='responses'\n\
              [model_providers.fixture]\nname='fixture'\nbase_url='http://127.0.0.1:9/v1'\n\
-             wire_api='responses'\n[projects.'{}']\ntrust_level='trusted'\n",
+             wire_api='responses'\n{native_token}\n[projects.'{}']\ntrust_level='trusted'\n",
                 cwd.display()
             ),
         )?;
@@ -249,6 +266,37 @@ mod tests {
             writeln!(rollout, "{event}")?;
         }
         drop(rollout);
+        let provider = if managed {
+            use crate::model::{Provider, Settings};
+            use crate::provider::{KeyAction, LaunchProvider, Managed};
+            let mut prefs = Settings::default();
+            let item = Provider {
+                id: 1,
+                tool: Tool::Codex,
+                name: "Local test".into(),
+                target: String::new(),
+                managed: Some(Managed {
+                    model: "gpt-5.4".into(),
+                    base_url: "http://127.0.0.1:9/v1".into(),
+                    document: "[model_providers.new_table]\nname='Test'".into(),
+                    ..Managed::new(Tool::Codex)
+                }),
+            };
+            prefs.providers.push(item);
+            prefs
+                .change_key(
+                    1,
+                    KeyAction::Save {
+                        id: None,
+                        label: "Fixture",
+                        secret: "synthetic-profile",
+                    },
+                )
+                .map_err(anyhow::Error::msg)?;
+            Some(LaunchProvider::capture(&prefs.providers[0], &prefs))
+        } else {
+            None
+        };
         let runtime = Runtime {
             home: Some(tmp.path().to_owned()),
             lang: Language::English,
@@ -263,7 +311,7 @@ mod tests {
         let (session, _) = Session::spawn_project(
             &cwd,
             Tool::Codex,
-            None,
+            provider,
             &format!("--no-daemon resume {id}"),
             "",
             runtime,

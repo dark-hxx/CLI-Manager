@@ -182,6 +182,14 @@ pub struct Runtime {
     pub status: Option<String>,
 }
 
+fn isolate_codex(args: &mut Vec<String>) {
+    if !args.iter().take_while(|s| *s != "--").any(|arg| {
+        matches!(arg.as_str(), "--no-daemon" | "--remote") || arg.starts_with("--remote=")
+    }) {
+        args.insert(0, "--no-daemon".into());
+    }
+}
+
 impl Runtime {
     fn configure(
         &self,
@@ -202,13 +210,8 @@ impl Runtime {
             self.connections.apply(tool, env)?;
         }
         // 共享服务会沿用首个进程的 Hook 通道，导致后开的标签串会话或回调过期。
-        if tool == Tool::Codex
-            && self.agent_key.is_some()
-            && !args.iter().take_while(|s| *s != "--").any(|arg| {
-                matches!(arg.as_str(), "--no-daemon" | "--remote") || arg.starts_with("--remote=")
-            })
-        {
-            args.insert(0, "--no-daemon".into());
+        if tool == Tool::Codex && self.agent_key.is_some() {
+            isolate_codex(args);
         }
         // Codex 的全屏界面自行消费滚轮，宿主没有可寻址的回滚行。
         // 只调整本次直启的 argv，不改 CLI Home、项目参数或用户输入。
@@ -261,6 +264,16 @@ impl Session {
     ) -> Result<(Self, async_channel::Receiver<()>)> {
         let place = Self::wsl_place(path, tool, &runtime)?;
         let mut args = options::parse_args(args, runtime.lang).map_err(anyhow::Error::msg)?;
+        let mut provider = provider;
+        if tool == Tool::Codex
+            && place.is_none()
+            && let Some(plan) = provider.as_mut()
+            && plan.managed_codex()
+        {
+            plan.project_resume(&args, path, env, runtime.home.as_deref())?;
+            // 即使关闭 Hook，供应商密钥也必须由本次进程的环境提供。
+            isolate_codex(&mut args);
+        }
         let mut env = options::parse_env(env, runtime.lang).map_err(anyhow::Error::msg)?;
         // 先取出，免得经 WSLENV 覆盖 Linux PATH，或被 macOS 的程序搜索路径替换。
         let project_path = options::take_path(&mut env);

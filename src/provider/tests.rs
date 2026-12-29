@@ -160,12 +160,148 @@ fn codex_documents_cannot_redirect_keys_or_use_invalid_managed_fields() {
 }
 
 #[test]
+fn only_explicit_interactive_resume_ids_select_a_thread() {
+    let id = "12345678-9abc-1234-8abc-112233445566";
+    let parse = |line: &str| {
+        codex::resume_uuid(
+            &line
+                .split_whitespace()
+                .map(str::to_string)
+                .collect::<Vec<_>>(),
+        )
+    };
+    for prefix in [
+        "resume",
+        "--no-daemon resume",
+        "resume --no-alt-screen",
+        "-s read-only resume",
+    ] {
+        assert_eq!(
+            parse(&format!("{prefix}  {id} --no-alt-screen")).as_deref(),
+            Some(id)
+        );
+    }
+    for prefix in [
+        "-- resume",
+        "exec resume",
+        "resume --last",
+        "resume --",
+        "fork",
+        "resume name",
+        "--image resume",
+        "prompt resume",
+    ] {
+        assert_eq!(parse(&format!("{prefix} {id}")), None);
+    }
+    assert_eq!(parse("resume"), None);
+}
+
+#[test]
+#[cfg(any(windows, target_os = "macos"))]
+#[cfg_attr(target_os = "macos", ignore = "requires an isolated test Keychain")]
+fn project_resume_uses_verified_table_and_current_binding_only() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path();
+    let project = home.join("project");
+    let sessions = home.join(".codex/sessions/2026/12/29");
+    fs::create_dir_all(&sessions)?;
+    fs::create_dir_all(&project)?;
+    let sid = "12345678-9abc-1234-8abc-112233445566";
+    let file = sessions.join(format!("rollout-2026-12-29T10-00-00-{sid}.jsonl"));
+    let args = vec!["resume".into(), sid.into(), "--no-alt-screen".into()];
+    let meta = serde_json::json!({"type":"session_meta","payload":{"id":sid,"cwd":project,
+        "model_provider":"legacy","base_url":"https://untrusted.invalid"}});
+    let data = format!("{meta}\n");
+    for (name, port, key) in [("alpha", 40001, "qa-one"), ("beta", 40002, "qa-two")] {
+        let endpoint = format!("http://127.0.0.1:{port}/v1");
+        let mut prefs = Settings::default();
+        let mut item = record(Tool::Codex);
+        let m = item.managed.as_mut().unwrap();
+        m.base_url = endpoint.clone();
+        m.document = format!("[model_providers.{name}]\nenv_key='TEAM_API_KEY'");
+        prefs
+            .put_managed(item, String::new(), KeyChange::Replace(key))
+            .unwrap();
+        let plan = || LaunchProvider::capture(&prefs.providers[0], &prefs);
+        let resume = |cwd: &std::path::Path| {
+            let mut p = plan();
+            p.project_resume(&args, cwd, "", Some(home))?;
+            anyhow::Ok(p)
+        };
+        fs::write(&file, &data)?;
+        assert!(resume(home).is_err());
+        let mut env = HashMap::new();
+        let mut prepared = resume(&project)?.prepare(Tool::Codex, &args, &mut env)?;
+        prepared.materialize(Some(home), &project, prefs.lang)?;
+        let profile = |target: Option<String>| {
+            home.join(".codex")
+                .join(format!("{}.config.toml", target.unwrap()))
+        };
+        let body = fs::read_to_string(profile(prepared.target))?;
+        let doc: toml::Table = toml::from_str(&body)?;
+        assert_eq!(doc["model_provider"].as_str(), Some("legacy"));
+        assert_eq!(
+            doc["model_providers"]["legacy"]["base_url"].as_str(),
+            Some(endpoint.as_str())
+        );
+        assert_eq!(env["TEAM_API_KEY"], key);
+        assert!(!body.contains(key) && !body.contains("untrusted"));
+        assert_eq!(fs::read_to_string(&file)?, data);
+        let mut subagent = meta.clone();
+        subagent["payload"]["source"] =
+            serde_json::json!({"subagent":{"thread_spawn":{"parent_thread_id":sid}}});
+        fs::write(&file, format!("{subagent}\n"))?;
+        assert!(resume(&project).is_err());
+        fs::remove_file(&file)?;
+        assert!(resume(&project).is_err());
+
+        let global = home.join(".codex/config.toml");
+        let native = format!(
+            "[model_providers.{name}]\nbase_url='{endpoint}'\nexperimental_bearer_token='native-only'"
+        );
+        fs::write(&global, &native)?;
+        let launch = || {
+            let mut env = HashMap::new();
+            let mut p = plan().prepare(Tool::Codex, &[], &mut env)?;
+            p.materialize(Some(home), &project, prefs.lang)?;
+            assert_eq!(env["TEAM_API_KEY"], key);
+            anyhow::Ok(fs::read_to_string(profile(p.target))?)
+        };
+        let text = launch()?;
+        assert!(!text.contains("native-only") && !text.contains(key));
+        let doc: toml::Table = toml::from_str(&text)?;
+        assert_eq!(
+            doc["model_providers"][name]["experimental_bearer_token"].as_str(),
+            Some("")
+        );
+        assert_eq!(fs::read_to_string(&global)?, native);
+        fs::write(&global, native.replace(&endpoint, "http://127.0.0.1:9/v1"))?;
+        assert!(launch().is_err());
+        fs::write(&global, &native)?;
+        let local = project.join(".codex/config.toml");
+        fs::create_dir_all(local.parent().unwrap())?;
+        fs::write(&local, &native)?;
+        assert!(launch().is_err());
+        fs::remove_file(local)?;
+    }
+    Ok(())
+}
+
+#[test]
 fn codex_native_overlays_cannot_mix_unmanaged_headers_and_auth_into_managed_requests()
 -> anyhow::Result<()> {
     let tmp = tempfile::tempdir()?;
     let home = tmp.path();
     let project = home.join("project");
-    let verify = || codex::check_native("custom", Some(home), &project, Language::English);
+    let verify = || {
+        codex::check_native(
+            "custom",
+            Some(home),
+            &project,
+            &mut String::new(),
+            Language::English,
+        )
+    };
     verify()?;
     for dir in [home.join(".codex"), project.join(".codex")] {
         fs::create_dir_all(&dir)?;

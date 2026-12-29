@@ -27,10 +27,10 @@ impl Prepared {
         project: &std::path::Path,
         lang: Language,
     ) -> Result<()> {
-        let Some((provider, id, body)) = self.codex_profile.take() else {
+        let Some((provider, id, mut body)) = self.codex_profile.take() else {
             return Ok(());
         };
-        codex::check_native(&id, home, project, lang)?;
+        codex::check_native(&id, home, project, &mut body, lang)?;
         let error = lang.t(
             "无法更新 Codex 供应商配置，请检查 CLI Home 目录和读写权限",
             "Cannot update Codex provider profile; check CLI Home and permissions",
@@ -72,7 +72,7 @@ impl Prepared {
         for root in [&dir, &project] {
             let path = format!("{root}/config.toml");
             if let Some(bytes) = place.read(&path, 256 * 1024).context(error)? {
-                codex::check_document(&id, bytes, lang)?;
+                codex::check_document(&id, bytes, None, lang)?;
             }
         }
         self.target = Some(super::profile::publish_wsl(
@@ -150,6 +150,35 @@ impl LaunchProvider {
                 "Cannot override this provider ID. Resume with the original CLI configuration or start a new session.",
             ));
         self.resume_id = Some(id);
+        Ok(())
+    }
+
+    pub(crate) fn managed_codex(&self) -> bool {
+        self.item.tool == Tool::Codex && self.item.managed.is_some()
+    }
+
+    // 项目参数不是历史页请求。仅复用核验和表名映射，不能用生成的命令覆盖原参数。
+    pub(crate) fn project_resume(
+        &mut self,
+        args: &[String],
+        cwd: &std::path::Path,
+        env: &str,
+        home: Option<&std::path::Path>,
+    ) -> Result<()> {
+        if !self.managed_codex() || self.resume_id.is_some() {
+            return Ok(());
+        }
+        let Some(id) = codex::resume_uuid(args) else {
+            return Ok(());
+        };
+        let error = self.lang.t(
+            "未能核对启动参数中的 Codex 主会话。请检查会话文件、项目目录和 CLI Home，或从历史页重新选择",
+            "Cannot verify Codex resume ID. Check the session file, project directory and CLI Home, or choose a session in History.",
+        );
+        let root = crate::model::cli_home::history_dir(Tool::Codex, home).context(error)?;
+        let source =
+            crate::subagents::locate(Tool::Codex, &root, cwd, &id, || true).context(error)?;
+        crate::session_history::Resume::restart(&source, env, home, None, self.lang, Some(self))?;
         Ok(())
     }
 

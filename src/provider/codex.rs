@@ -7,6 +7,31 @@ use std::{collections::BTreeMap, path::Path};
 // 与原版新建表单的空模板兼容；已有配置和历史记录都有更高优先级。
 pub(super) const TEMPLATE_ID: &str = "custom";
 
+/// 只认交互式 resume 的第一个位置参数。不能把提示词、exec resume 或选项值当会话。
+pub(super) fn resume_uuid(args: &[String]) -> Option<String> {
+    let mut words = args.iter().map(String::as_str);
+    let mut resume = false;
+    while let Some(word) = words.next() {
+        match word {
+            "--no-alt-screen"
+            | "--no-daemon"
+            | "--search"
+            | "--full-auto"
+            | "--dangerously-bypass-approvals-and-sandbox" => {}
+            "--sandbox" | "-s" | "--ask-for-approval" | "-a" | "--enable" | "--disable"
+            | "--add-dir" | "--image" | "-i" => {
+                words.next()?;
+            }
+            "resume" if !resume => resume = true,
+            id if resume && crate::session_history::valid_id(id) => {
+                return Some(id.to_ascii_lowercase());
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
 // 合并时记录归属，不在详情页重复解析 TOML 或重新计算模型映射。
 pub(super) struct Sources {
     id: &'static str,
@@ -217,6 +242,7 @@ pub(super) fn check_native(
     id: &str,
     home: Option<&Path>,
     project: &Path,
+    body: &mut String,
     lang: Language,
 ) -> Result<()> {
     let unreadable = lang.t(
@@ -224,7 +250,7 @@ pub(super) fn check_native(
         "Cannot check Codex settings. Check CLI Home and the project config.toml.",
     );
     let dir = crate::model::cli_home::config_dir(Tool::Codex, home).context(unreadable)?;
-    for root in [dir, project.join(".codex")] {
+    for (root, profile) in [(dir, Some(body)), (project.join(".codex"), None)] {
         let path = root.join("config.toml");
         #[cfg(not(target_os = "macos"))]
         if !path.try_exists().context(unreadable)? {
@@ -236,12 +262,17 @@ pub(super) fn check_native(
             #[cfg(not(target_os = "macos"))]
             anyhow::bail!(unreadable);
         };
-        check_document(id, bytes, lang)?;
+        check_document(id, bytes, profile, lang)?;
     }
     Ok(())
 }
 
-pub(super) fn check_document(id: &str, bytes: Vec<u8>, lang: Language) -> Result<()> {
+pub(super) fn check_document(
+    id: &str,
+    bytes: Vec<u8>,
+    profile: Option<&mut String>,
+    lang: Language,
+) -> Result<()> {
     let bytes = zeroize::Zeroizing::new(bytes);
     let config: toml::Table = toml::from_slice(&bytes).ok().context(lang.t(
         "无法安全检查 Codex 配置，请检查 CLI Home 和项目的 config.toml",
@@ -257,7 +288,6 @@ pub(super) fn check_document(id: &str, bytes: Vec<u8>, lang: Language) -> Result
     let conflict = [
         "auth",
         "aws",
-        "experimental_bearer_token",
         "env_http_headers",
         "http_headers",
         "query_params",
@@ -265,10 +295,34 @@ pub(super) fn check_document(id: &str, bytes: Vec<u8>, lang: Language) -> Result
     .iter()
     .filter_map(|field| table.get(*field))
     .any(|value| !value.as_table().is_some_and(|t| t.is_empty()));
-    ensure!(!conflict,
-        lang.t(
-            "Codex 同名配置另有认证、请求头或查询参数，请使用原 CLI 配置或独立的 CLI Home",
-            "Conflicting Codex auth, headers or query parameters. Use the original CLI settings or a separate CLI Home.",
-        ));
+    let error = lang.t(
+        "Codex 同名配置另有认证、请求头或查询参数，请使用原 CLI 配置或独立的 CLI Home",
+        "Conflicting Codex auth, headers or query parameters. Use the original CLI settings or a separate CLI Home.",
+    );
+    ensure!(!conflict, error);
+    // 只允许本机 Home 同表同端点的静态令牌。显式遮蔽深合并值，仍由托管 env_key 认证。
+    const BEARER: &str = "experimental_bearer_token";
+    if let Some(token) = table.get(BEARER) {
+        let body = profile.context(error)?;
+        let mut doc: toml::Table = toml::from_str(body).ok().context(error)?;
+        let managed = doc
+            .get_mut("model_providers")
+            .and_then(|v| v.get_mut(id))
+            .and_then(toml::Value::as_table_mut)
+            .context(error)?;
+        let endpoint = table
+            .get("base_url")
+            .and_then(|v| v.as_str())
+            .context(error)?;
+        ensure!(
+            token.is_str()
+                && managed.get("env_key").is_some_and(|v| v.is_str())
+                && managed.get("base_url").and_then(|v| v.as_str())
+                    == Some(endpoint.trim_end_matches('/')),
+            error
+        );
+        managed.insert(BEARER.into(), toml::Value::String(String::new()));
+        *body = toml::to_string(&doc).ok().context(error)?;
+    }
     Ok(())
 }
