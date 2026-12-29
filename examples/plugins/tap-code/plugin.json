@@ -1,17 +1,17 @@
 {
   "id":"fardock.tap-code",
   "name":"Tap Code · 手机接入",
-  "version":"0.11.1",
+  "version":"0.12.0",
   "apiVersion":1,
   "type":"native",
   "permissions":[],
-  "optional":["host.context.v1","ui.presentation.v1","ui.panel.rows.v1"],
+  "optional":["host.context.v1","ui.presentation.v1","ui.panel.rows.v1","component.upgrade.v1"],
   "requires":["commands.v2","host.services.v1","ui.panel.v1","ui.panel.live.v1","ui.panel.dashboard.v1","ui.panel.inline.v1","ui.panel.path.v1","workspace.binding.v1","workspace.projects.v1","workspace.selection.v1","runtime.component.v2","component.package.v1"],
   "description":"管理 Tap Code 内核、登记项目目录、配对手机和管理设备访问。",
   "meta":{
     "author":"FarDock",
     "minHost":"1.5.8",
-    "changelog":"修复连接 676 内核时误报协议变化的问题，继续兼容 668。请先更新插件，再更新内核；同一内核身份无需重新配对。",
+    "changelog":"内核更新集中到管理卡片。主程序 1.5.13 起，常规升级一次授权即可下载、校验和重启；有活跃会话时只下载，旧主程序仍可分步应用。",
     "category":"development",
     "icon":"terminal",
     "locales":{"en-US":{
