@@ -207,7 +207,13 @@ impl Workspace {
         let mut engine = if live {
             shown.or(logged)
         } else {
-            logged.or(shown)
+            let level = shown.as_ref().and_then(|shown| shown.effort.clone());
+            logged
+                .map(|logged| Engine {
+                    effort: logged.effort.or(level),
+                    ..logged
+                })
+                .or(shown)
         }?;
         if let Some(switched) = &view.dial.switched {
             let snapshot = view.snapshot.as_ref();
@@ -230,20 +236,33 @@ impl Workspace {
         Some(engine)
     }
 
+    /// 模型与小写的强度，读不到的为空。刚选的强度即使不知道模型也算数。
+    fn chat_using(&self, id: u64, view: &View) -> (Option<Engine>, Option<String>) {
+        let engine = self.chat_engine(id, view);
+        let chosen = view.dial.switched.as_ref();
+        let effort = match &engine {
+            Some(engine) => engine.effort.as_ref(),
+            None => chosen.and_then(|switched| switched.effort.as_ref()),
+        };
+        let effort = effort.map(|s| s.to_ascii_lowercase());
+        (engine, effort)
+    }
+
     fn chat_levels_of(&self, id: u64, view: &View) -> Option<Slider> {
         let basic = self.chat_cli(id)?.levels();
-        let engine = self.chat_engine(id, view)?;
-        let now = engine.effort.as_deref().map(str::to_ascii_lowercase);
-        let model = models::current(&view.dial.models, &engine.model);
+        let (engine, now) = self.chat_using(id, view);
+        let model = engine.and_then(|e| models::current(&view.dial.models, &e.model));
         let levels = models::efforts(basic, model, now.as_deref());
         let place = |level: &str| levels.iter().position(|l| l == level);
         let at = now.as_deref().and_then(place);
         let draft = view.dial.draft.as_deref().and_then(place);
-        let off = now.filter(|_| at.is_none() && draft.is_none());
+        let unknown = || self.t("当前强度未知", "Unknown").to_owned();
+        let off = (at.is_none() && draft.is_none())
+            .then(|| now.map_or_else(unknown, |level| models::title(&level)));
         Some(Slider {
             at: draft.or(at).unwrap_or(levels.len() / 2),
             now: at,
-            off: off.map(|level| models::title(&level)),
+            off,
             levels,
         })
     }
@@ -479,7 +498,12 @@ impl Workspace {
         p: Theme,
         cx: &Context<Self>,
     ) -> Option<Div> {
-        let engine = self.chat_engine(id, view)?;
+        let (engine, effort) = self.chat_using(id, view);
+        // 画面与记录里都读不到时照样能切换；CLI 的菜单占着画面时先不显示。
+        if engine.is_none() && (view.booting || view.screen.menu.is_some()) {
+            return None;
+        }
+        let panel = self.chat_cli(id)?.panel();
         let open = view.dial.open;
         let chip = |key: &'static str, panel: Panel| {
             row()
@@ -499,16 +523,20 @@ impl Workspace {
                     ui.chat_dial(id, panel, cx);
                 }))
         };
+        let unnamed = || self.t("模型", "Model").to_owned();
+        let name = engine.map_or_else(unnamed, |engine| engine.model);
         let model = chip("chat-model", Panel::Models)
             .child(
-                text(engine.model, 12.5, p.sub)
+                text(name, 12.5, p.sub)
                     .min_w_0()
                     .truncate()
                     .font_weight(FontWeight::MEDIUM),
             )
             .tooltip(p.tip(self.t("切换模型", "Change model")));
-        let effort = engine.effort.map(|effort| {
-            let name = models::title(&effort.to_ascii_lowercase());
+        // 模型与强度在同一个面板里选的，读不到强度就只留一颗。
+        let effort = (effort.is_some() || !panel).then(|| {
+            let unset = || self.t("强度", "Effort").to_owned();
+            let name = effort.map_or_else(unset, |effort| models::title(&effort));
             chip("chat-effort", Panel::Effort)
                 .flex_none()
                 .child(text(name, 11.5, p.muted))
@@ -628,9 +656,8 @@ impl Workspace {
             ui.chat_draft(id, levels.get(at), cx);
         };
         let done = move |ui: &mut Self, cx: &mut Context<Self>| ui.chat_switch_effort(id, cx);
-        let engine = self.chat_engine(id, view)?;
-        let now = engine.effort.as_deref().map(str::to_ascii_lowercase);
-        let model = models::current(&view.dial.models, &engine.model);
+        let (engine, now) = self.chat_using(id, view);
+        let model = engine.and_then(|e| models::current(&view.dial.models, &e.model));
         let modes = models::modes(model, now.as_deref());
         let modes = modes.into_iter().enumerate().map(|(index, mode)| {
             let on = now.as_deref() == Some(mode.as_str());

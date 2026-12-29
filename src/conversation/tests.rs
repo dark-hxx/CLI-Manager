@@ -120,7 +120,7 @@ fn the_model_stays_on_screen_while_codex_plays_its_animation() {
     };
     let mut view = View::new();
     let mut read = |mut screen: Screen| {
-        view.keep_footer(&mut screen);
+        view.keep_footer(&mut screen, true);
         let effort = screen.engine.and_then(|engine| engine.effort);
         (effort, screen.context)
     };
@@ -141,6 +141,34 @@ fn the_model_stays_on_screen_while_codex_plays_its_animation() {
     let ultra = (Some("ultra".to_owned()), Some(3));
     assert_eq!(read(footer("Astra", "ultra", None)), ultra);
     assert_eq!(read(hidden), ultra);
+}
+
+/// Claude Code 的强度只在刚启动时显示几秒，启动标题也会滚走。
+#[test]
+fn what_claude_said_at_startup_is_remembered() {
+    let mut view = View::new();
+    let mut read = |engine: Option<(&str, Option<&str>)>| {
+        let mut screen = Screen {
+            engine: engine.map(|(model, effort)| Engine {
+                model: model.into(),
+                effort: effort.map(Into::into),
+            }),
+            ..Default::default()
+        };
+        view.keep_footer(&mut screen, false);
+        let engine = screen.engine?;
+        Some((engine.model, engine.effort))
+    };
+    let some = |model: &str, effort: Option<&str>| Some((model.to_owned(), effort.map(Into::into)));
+    assert_eq!(read(None), None);
+    assert_eq!(
+        read(Some(("Astra", Some("high")))),
+        some("Astra", Some("high"))
+    );
+    assert_eq!(read(Some(("Astra", None))), some("Astra", Some("high")));
+    assert_eq!(read(None), some("Astra", Some("high")));
+    // 换了模型，原来的强度不一定还算数。
+    assert_eq!(read(Some(("Haiku 5.5", None))), some("Haiku 5.5", None));
 }
 
 #[test]
