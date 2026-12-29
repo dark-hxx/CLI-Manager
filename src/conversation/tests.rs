@@ -1,6 +1,10 @@
 use super::*;
+use crate::cli::{
+    adapter,
+    log::{Item, Log},
+    screen::Menu,
+};
 use process::Runs;
-use record::{Body, Item, Log};
 use serde_json::{Value, json};
 
 const ID: &str = "12345678-1234-1234-1234-123456789abc";
@@ -101,7 +105,7 @@ fn a_cli_that_has_not_started_yet_is_not_taken_for_one_that_quit() {
 fn the_model_stays_on_screen_while_codex_plays_its_animation() {
     let footer = |model: &str, effort: &str, context| Screen {
         ready: true,
-        engine: Some(screen::Engine {
+        engine: Some(Engine {
             model: model.into(),
             effort: Some(effort.into()),
         }),
@@ -124,7 +128,10 @@ fn the_model_stays_on_screen_while_codex_plays_its_animation() {
     assert_eq!(read(hidden.clone()), high);
     // 菜单占用状态行时不补，免得菜单上方还能点模型。
     let menu = Screen {
-        menu: screen::read(Tool::Codex, &["› 1. A".into(), "  2. B".into()], 0).menu,
+        menu: adapter(Tool::Codex)
+            .unwrap()
+            .screen(&["› 1. A".into(), "  2. B".into()], 0)
+            .menu,
         ..Default::default()
     };
     assert!(menu.menu.is_some());
@@ -160,7 +167,7 @@ fn busy_needs_fresh_evidence_from_this_run() {
     }
     view.screen.busy = true;
     assert!(view.busy(millis(LATER) + 1, None));
-    view.screen.menu = Some(screen::Menu {
+    view.screen.menu = Some(Menu {
         context: String::new(),
         title: "?".into(),
         choices: Vec::new(),
@@ -258,23 +265,4 @@ fn switching_sessions_drops_the_old_content_but_keeps_the_draft() {
     assert!(view.source.is_none() && view.found.is_none() && view.snapshot.is_none());
     assert_eq!(view.left, ["b"]);
     assert!(anew("/clear ") && !anew("/compact") && !anew("clear"));
-}
-
-#[test]
-fn antigravity_gets_each_picture_as_a_paste_of_its_own() {
-    let text = r#"看看 "C:\temp\a 1.png"  "/tmp/b.JPG" 这两张，还有 "src/logo.png""#;
-    let parts = pieces(Tool::Agy, text);
-    assert_eq!(
-        parts,
-        [
-            "看看 ",
-            r#""C:\temp\a 1.png""#,
-            r#""/tmp/b.JPG""#,
-            r#" 这两张，还有 "src/logo.png""#
-        ]
-    );
-    let marks: Vec<_> = parts.iter().map(|piece| picture(piece)).collect();
-    assert_eq!(marks, [false, true, true, false]);
-    assert_eq!(pieces(Tool::Codex, text), [text]);
-    assert_eq!(pieces(Tool::Agy, "你好"), ["你好"]);
 }

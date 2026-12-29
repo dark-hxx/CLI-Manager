@@ -1,0 +1,562 @@
+//! Codex。记录是 `sessions/<日期>/rollout-*.jsonl`：正式内容在 `response_item`，过程在 `event_msg`，
+//! 同一条消息两边常各写一份。
+use super::{
+    Cli, Evidence, Recalled,
+    entry::{self, Block, Entry, Role},
+    log::{Log, Progress, Tone, Usage},
+    models::{Model, usable},
+    screen::{self, Screen, re},
+    step::{Diff, MAX_LABEL, Patch, Step, argv, describe, files_label},
+    text::{clean, millis, readable, string, tail},
+};
+use crate::model::Tool;
+use regex::Regex;
+use serde_json::Value;
+use std::{collections::HashSet, fs, path::Path, sync::LazyLock};
+
+const MAX_FILE: u64 = 8 * 1024 * 1024;
+static FOOTER: LazyLock<Regex> =
+    LazyLock::new(|| re(r"(?i)\bfor shortcuts\b|\bfor agents\b|\bcontext left\b"));
+static INPUT: LazyLock<Regex> =
+    LazyLock::new(|| re(r"^[›»](?:\s+(?:Ask Codex to do anything|Message Codex))?$"));
+/// 例：`GPT-6.3 Astra high · Standard · Context 0% used`。模型名里可能带有 `·`。
+static ENGINE: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"^(\S.{1,63}?)\s+(none|minimal|low|medium|high|xhigh|max|ultra|persistent)(?:\s+fast)?(?:\s+·.*)?$",
+    )
+});
+
+const INJECTED: [&str; 11] = [
+    "# AGENTS.md instructions",
+    "<user_instructions>",
+    "<environment_context>",
+    "<user_shell_command>",
+    "<codex_internal_context>",
+    "<goal_context>",
+    "<skill>",
+    "<subagent_notification>",
+    "<turn_aborted>",
+    "<user_action>",
+    "<permissions instructions>",
+];
+
+pub(super) struct Codex;
+
+impl Cli for Codex {
+    fn tool(&self) -> Tool {
+        Tool::Codex
+    }
+
+    fn name(&self) -> &'static str {
+        "Codex"
+    }
+
+    fn record(&self, log: &mut Log, session: &str, row: &Value) {
+        record(log, session, row);
+    }
+
+    fn entry<'a>(&self, row: &'a Value) -> Option<Entry<'a>> {
+        let payload = &row["payload"];
+        let kind = string(&payload["type"]);
+        let alone = || Some(Entry::new(None, std::slice::from_ref(payload), payload));
+        let copy = |role, content| {
+            Some(Entry {
+                echo: true,
+                ..Entry::new(Some(role), entry::parts(content), payload)
+            })
+        };
+        match (string(&row["type"]), kind) {
+            // 子代理之间的来往，由子代理面板核对双方后再显示。
+            ("response_item", "agent_message") => None,
+            ("response_item", "message" | "") => {
+                // 有的版本把消息再包一层。
+                let message = if payload["message"].is_object() {
+                    &payload["message"]
+                } else {
+                    payload
+                };
+                let role = match string(&message["role"]) {
+                    "user" => Role::User,
+                    "assistant" => Role::Assistant,
+                    "developer" | "system" => Role::System,
+                    _ => return None,
+                };
+                let parts = entry::parts(&message["content"]);
+                Some(Entry::new(Some(role), parts, message))
+            }
+            (
+                "response_item",
+                "function_call"
+                | "custom_tool_call"
+                | "function_call_output"
+                | "custom_tool_call_output"
+                | "reasoning",
+            ) => alone(),
+            ("event_msg", "user_message")
+                if payload["kind"].as_str().is_none_or(|kind| kind == "plain") =>
+            {
+                copy(Role::User, &payload["message"])
+            }
+            ("event_msg", "agent_message") => copy(Role::Assistant, &payload["message"]),
+            ("event_msg", "item_completed") => {
+                let item = &payload["item"];
+                match string(&item["type"]) {
+                    "UserMessage" => copy(Role::User, &item["content"]),
+                    "AgentMessage" => copy(Role::Assistant, &item["content"]),
+                    _ => None,
+                }
+            }
+            ("event_msg", "patch_apply_end" | "error" | "turn_aborted") => alone(),
+            ("turn_context", _) => Some(Entry {
+                model: Some(payload["model"].as_str()?),
+                ..Entry::new(None, &[], payload)
+            }),
+            _ => None,
+        }
+    }
+
+    fn injected(&self) -> &'static [&'static str] {
+        &INJECTED
+    }
+
+    fn evidence(&self) -> Evidence {
+        Evidence::Records
+    }
+
+    fn screen(&self, lines: &[String], cursor: usize) -> Screen {
+        let frame = screen::frame(lines, cursor);
+        let ready = frame.empty(&INPUT, &FOOTER);
+        let engine = screen::engine(frame.below, &ENGINE);
+        Screen {
+            known: ready || engine.is_some(),
+            signed: lines.iter().any(|line| line.contains("OpenAI Codex (v")),
+            engine,
+            ready,
+            ..frame.screen()
+        }
+    }
+
+    fn marks(&self) -> &'static [char] {
+        &['›']
+    }
+
+    fn animates(&self) -> bool {
+        true
+    }
+
+    fn process(&self, name: &str) -> bool {
+        name == "codex" || name.starts_with("codex-")
+    }
+
+    fn models(&self, home: &Path) -> Vec<Model> {
+        catalog(home)
+    }
+
+    fn switch_effort(&self, level: &str) -> String {
+        format!("/model --reasoning={level}")
+    }
+
+    fn commands(&self) -> &'static [(&'static str, &'static str, &'static str)] {
+        &[
+            ("/compact", "压缩上下文", "Compact context"),
+            ("/new", "开始新会话", "New session"),
+            ("/review", "审查改动", "Review changes"),
+            ("/init", "生成 AGENTS.md", "Create AGENTS.md"),
+        ]
+    }
+
+    fn quote(&self, path: String) -> String {
+        if path.chars().any(char::is_whitespace) && !path.contains('\'') {
+            format!("'{path}'")
+        } else {
+            path
+        }
+    }
+
+    /// 不分项目，与终端里按上键看到的一致。
+    fn recalled(&self, row: &Value) -> Option<Recalled> {
+        Some(Recalled {
+            text: row["text"].as_str()?.to_owned(),
+            place: None,
+        })
+    }
+}
+
+fn read(path: &Path) -> Option<String> {
+    let meta = fs::metadata(path).ok()?;
+    (meta.is_file() && meta.len() <= MAX_FILE)
+        .then(|| fs::read_to_string(path).ok())
+        .flatten()
+}
+
+/// 自定义清单在前，其次是它自己缓存的。没有清单时返回空，由调用方改用它自己的选择菜单。
+fn catalog(home: &Path) -> Vec<Model> {
+    let config = read(&home.join("config.toml")).and_then(|text| text.parse::<toml::Table>().ok());
+    let custom = config
+        .as_ref()
+        .and_then(|config| config.get("model_catalog_json")?.as_str())
+        .map(|path| home.join(path.trim()));
+    let mut seen = HashSet::new();
+    custom
+        .into_iter()
+        .chain([home.join("models_cache.json")])
+        .filter_map(|path| serde_json::from_str::<Value>(&read(&path)?).ok())
+        .flat_map(|value| listed(&value))
+        .filter(|model| seen.insert(model.id.clone()))
+        .collect()
+}
+
+/// 只列 CLI 自己会放进选择菜单的，按它的优先顺序。
+fn listed(value: &Value) -> Vec<Model> {
+    let word = |value: &Value| {
+        let text = value.as_str().map(str::trim).unwrap_or_default();
+        text.chars()
+            .filter(|c| !c.is_control())
+            .take(200)
+            .collect::<String>()
+    };
+    let mut models: Vec<(i64, Model)> = value["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|model| matches!(model["visibility"].as_str(), None | Some("list")))
+        .filter_map(|model| {
+            let id = word(&model["slug"]);
+            let name = word(&model["display_name"]);
+            let efforts = model["supported_reasoning_levels"].as_array();
+            let efforts = efforts.into_iter().flatten().map(|l| word(&l["effort"]));
+            let priority = model["priority"].as_i64().unwrap_or(i64::MAX);
+            let model = Model {
+                name: if name.is_empty() { id.clone() } else { name },
+                note: word(&model["description"]),
+                efforts: efforts.filter(|level| usable(level)).collect(),
+                id,
+            };
+            usable(&model.id).then_some((priority, model))
+        })
+        .collect();
+    models.sort_by_key(|(priority, _)| *priority);
+    models.into_iter().map(|(_, model)| model).collect()
+}
+
+/// 用户行里由 CLI 写进去的说明，不是用户的话。
+fn context(text: &str) -> bool {
+    let text = text.trim_start();
+    INJECTED.iter().any(|prefix| text.starts_with(prefix))
+}
+
+/// `changes` 以文件路径为键。
+fn diff(changes: &Value) -> Option<Diff> {
+    let mut patch = Patch::default();
+    for (path, change) in changes.as_object()? {
+        patch.head(path);
+        if let Some(text) = change["unified_diff"].as_str() {
+            patch.unified(text);
+            continue;
+        }
+        let mark = match string(&change["type"]) {
+            "add" => '+',
+            "delete" => '-',
+            _ => continue,
+        };
+        for line in string(&change["content"]).lines() {
+            patch.line(mark, line);
+        }
+    }
+    patch.finish()
+}
+
+fn exit_code(raw: &str) -> Option<i64> {
+    raw.lines().take(6).find_map(|line| {
+        ["Process exited with code ", "Exit code: "]
+            .iter()
+            .find_map(|prefix| line.trim().strip_prefix(prefix))?
+            .trim()
+            .parse()
+            .ok()
+    })
+}
+
+fn record(log: &mut Log, session: &str, row: &Value) {
+    let p = &row["payload"];
+    let at = millis(&row["timestamp"]);
+    match string(&row["type"]) {
+        "session_meta" => {
+            log.conflict |= p["id"].as_str().is_some_and(|id| id != session);
+        }
+        "turn_context" => {
+            if let Some(model) = p["model"].as_str() {
+                log.model = Some(clean(model, 120));
+            }
+            log.effort = p["effort"].as_str().map(|s| clean(s, 24));
+        }
+        "response_item" => response(log, at, p),
+        "event_msg" => event(log, at, p),
+        _ => {}
+    }
+}
+
+fn response(log: &mut Log, at: Option<i64>, p: &Value) {
+    let id = string(&p["call_id"]);
+    match string(&p["type"]) {
+        "message" => {
+            let mut text = Vec::new();
+            let mut images = 0;
+            for part in entry::parts(&p["content"]) {
+                match entry::block(part) {
+                    // 新类型也带文字时照样显示，好过漏掉一段话。
+                    Some(Block::Text(part) | Block::Unknown(part)) => text.push(part),
+                    Some(Block::Image) => images += 1,
+                    _ => {}
+                }
+            }
+            let text = text.join("\n");
+            match string(&p["role"]) {
+                "user" if !context(&text) => {
+                    let text = text.trim();
+                    if !text.is_empty() || images > 0 {
+                        // 工作途中补充的一句由正在跑的这一轮接住。
+                        let busy = matches!(log.progress, Progress::Working | Progress::Thinking);
+                        log.prompt(at, text, images, busy);
+                    }
+                }
+                "assistant" => {
+                    let last = p["phase"] == "final_answer";
+                    log.reply(at, &text, last);
+                }
+                _ => {}
+            }
+        }
+        "reasoning" => {
+            let text = readable(&p["summary"]);
+            log.thought(at, &text, None);
+        }
+        "function_call" | "custom_tool_call" => {
+            let Some(Block::Call { id, name, input }) = entry::block(p) else {
+                return;
+            };
+            let parsed = input
+                .as_str()
+                .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                .filter(Value::is_object);
+            if let Some(input) = &parsed {
+                log.planned(name.strip_prefix("functions.").unwrap_or(name), input);
+            }
+            let mut step = Step::new(name);
+            describe(&mut step, name, parsed.as_ref().unwrap_or(input));
+            if name == "exec" {
+                step.command = clean(string(input), 4000);
+                log.script = Some(id.to_owned());
+            }
+            log.call(at, id, step);
+        }
+        "local_shell_call" => {
+            let mut step = Step::new("local_shell");
+            step.command = argv(&p["action"]["command"]);
+            log.call(at, id, step);
+        }
+        "web_search_call" => {
+            let action = &p["action"];
+            let mut step = Step::new("WebSearch");
+            step.label = clean(
+                action["query"]
+                    .as_str()
+                    .or_else(|| action["url"].as_str())
+                    .unwrap_or_default(),
+                MAX_LABEL,
+            );
+            step.failed = p["status"] == "failed";
+            step.returned = true;
+            step.end = at;
+            log.call(at, string(&p["id"]), step);
+        }
+        "function_call_output" | "custom_tool_call_output" | "local_shell_call_output" => {
+            let raw = readable(&p["output"]);
+            let code = exit_code(&raw);
+            let (output, cut) = tail(&raw);
+            log.script.take_if(|script| script == id);
+            log.returned(at, id, |step| {
+                if step.inner {
+                    return;
+                }
+                if step.code.is_none() {
+                    step.code = code;
+                    step.failed |= code.is_some_and(|c| c != 0);
+                }
+                if step.output.is_empty() && step.diff.is_none() {
+                    step.output = output;
+                    step.output_cut = cut;
+                }
+            });
+        }
+        _ => {}
+    }
+}
+
+fn event(log: &mut Log, at: Option<i64>, p: &Value) {
+    match string(&p["type"]) {
+        "task_started" | "turn_started" => {
+            if log.progress == Progress::Idle {
+                log.progress = Progress::Sent;
+            }
+        }
+        "task_complete" | "turn_completed" => {
+            if let Some(text) = p["error"]["message"].as_str().or(p["error"].as_str()) {
+                log.mark(at, Tone::Error, text);
+            }
+            log.settle();
+        }
+        "turn_aborted" => {
+            match p["message"].as_str().filter(|s| !s.trim().is_empty()) {
+                Some(text) => log.mark(at, Tone::Notice, text),
+                None => log.mark(at, Tone::Stopped, ""),
+            }
+            log.progress = Progress::Idle;
+        }
+        "token_count" => {
+            let info = &p["info"];
+            if let Some(used) = info["last_token_usage"]["total_tokens"].as_u64() {
+                log.usage = Some(Usage {
+                    used,
+                    window: info["model_context_window"].as_u64().filter(|n| *n > 0),
+                });
+            }
+        }
+        "error" => log.mark(at, Tone::Error, string(&p["message"])),
+        "stream_error" => log.mark(at, Tone::Retry, string(&p["message"])),
+        "warning" => log.mark(at, Tone::Notice, string(&p["message"])),
+        "context_compacted" => log.mark(at, Tone::Compact, ""),
+        "exec_command_end" => command(log, at, string(&p["call_id"]), p),
+        "patch_apply_end" => patch(log, at, string(&p["call_id"]), p, p["success"] == false),
+        "item_completed" => {
+            let item = &p["item"];
+            let id = string(&item["id"]);
+            let failed = item["status"].as_str().is_some_and(|s| s != "completed");
+            match string(&item["type"]) {
+                "CommandExecution" => command(log, at, id, item),
+                "FileChange" => patch(log, at, id, item, failed),
+                "ContextCompaction" => log.mark(at, Tone::Compact, ""),
+                "McpToolCall" => {
+                    let name = format!(
+                        "mcp__{}__{}",
+                        string(&item["server"]),
+                        string(&item["tool"])
+                    );
+                    let error = item["error"]["message"].as_str();
+                    let (output, cut) = tail(
+                        &error.map_or_else(|| readable(&item["result"]["content"]), str::to_owned),
+                    );
+                    log.completed(at, id, Step::new(&name), |step| {
+                        step.failed = failed || error.is_some();
+                        step.output = output;
+                        step.output_cut = cut;
+                    });
+                }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+}
+
+fn command(log: &mut Log, at: Option<i64>, id: &str, p: &Value) {
+    let mut step = Step::new("exec_command");
+    step.command = argv(&p["command"]);
+    let output = ["aggregated_output", "formatted_output", "stdout"]
+        .iter()
+        .find_map(|k| p[*k].as_str().filter(|s| !s.trim().is_empty()))
+        .unwrap_or_default();
+    let (output, cut) = tail(output);
+    let code = p["exit_code"].as_i64();
+    log.completed(at, id, step, |step| {
+        step.code = code;
+        step.failed = code.is_some_and(|c| c != 0);
+        if !output.is_empty() {
+            step.output = output;
+            step.output_cut = cut;
+        }
+    });
+}
+
+fn patch(log: &mut Log, at: Option<i64>, id: &str, p: &Value, failed: bool) {
+    let mut step = Step::new("apply_patch");
+    let label = files_label(
+        p["changes"]
+            .as_object()
+            .into_iter()
+            .flat_map(|o| o.keys().map(String::as_str)),
+    );
+    step.label.clone_from(&label);
+    let diff = diff(&p["changes"]).filter(|_| !failed);
+    let (output, cut) = tail(&format!(
+        "{}\n{}",
+        string(&p["stderr"]),
+        string(&p["stdout"])
+    ));
+    log.completed(at, id, step, |step| {
+        step.failed = failed;
+        if step.label.is_empty() {
+            step.label = label;
+        }
+        if failed {
+            step.diff = None;
+            step.output = output;
+            step.output_cut = cut;
+        } else if diff.is_some() {
+            step.diff = diff;
+            step.output.clear();
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::models::current;
+    use serde_json::json;
+
+    #[test]
+    fn the_codex_list_keeps_its_order_and_drops_what_it_hides() -> std::io::Result<()> {
+        let home = tempfile::tempdir()?;
+        assert!(catalog(home.path()).is_empty());
+        fs::write(
+            home.path().join("models_cache.json"),
+            json!({"models":[
+                {"slug":"gpt-6-luna","display_name":"GPT-6 Luna","priority":2,"visibility":"list"},
+                {"slug":"secret","display_name":"X","priority":0,"visibility":"hide"},
+                {"slug":"gpt-6.3-astra","display_name":"GPT-6.3 Astra","priority":1,"description":"最新",
+                 "supported_reasoning_levels":[{"effort":"low"},{"effort":"high"},{"effort":"bad level"}]},
+                {"slug":"has space","display_name":"Y"},{"display_name":"no slug"}
+            ]})
+            .to_string(),
+        )?;
+        fs::write(
+            home.path().join("mine.json"),
+            json!({"models":[{"slug":"gpt-6.3-astra","display_name":"GPT-6.3 Astra · 豆包API"}]})
+                .to_string(),
+        )?;
+        let ids = |models: &[Model]| models.iter().map(|m| m.id.clone()).collect::<Vec<_>>();
+        let models = catalog(home.path());
+        assert_eq!(ids(&models), ["gpt-6.3-astra", "gpt-6-luna"]);
+        assert_eq!(models[0].efforts, ["low", "high"]);
+        // 自己指定的清单优先，同名的不重复。
+        fs::write(
+            home.path().join("config.toml"),
+            "model_catalog_json='mine.json'\n",
+        )?;
+        let models = catalog(home.path());
+        assert_eq!(ids(&models), ["gpt-6.3-astra", "gpt-6-luna"]);
+        assert_eq!(models[0].name, "GPT-6.3 Astra · 豆包API");
+        let found = current(&models, "GPT-6.3 Astra · 豆包API").unwrap();
+        assert_eq!(found.id, "gpt-6.3-astra");
+        assert_eq!(current(&models, "GPT-6 Luna").unwrap().id, "gpt-6-luna");
+        assert!(current(&models, "别的").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn the_exit_code_is_read_from_the_first_lines() {
+        assert_eq!(exit_code("Chunk\nProcess exited with code 3\n"), Some(3));
+        assert_eq!(exit_code("fine"), None);
+    }
+}

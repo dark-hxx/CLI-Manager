@@ -1,0 +1,502 @@
+//! Claude Code。记录是 `projects/<目录>/<会话>.jsonl`，一行一条消息，工具调用与结果是消息里的一段。
+use super::{
+    Cli, Evidence, Recalled,
+    entry::{self, Block, Entry, Role},
+    log::{Log, Progress, Tone, Usage, task_id},
+    models::Model,
+    screen::{self, Screen, re},
+    step::{Diff, Patch, Step, describe},
+    text::{clean, millis, readable, string, tagged, tail},
+};
+use crate::model::Tool;
+use regex::Regex;
+use serde_json::Value;
+use std::sync::LazyLock;
+
+static FOOTER: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"(?i)\? for shortcuts|esc to interrupt|shift\+tab to cycle|\bfor agents\b")
+});
+static INPUT: LazyLock<Regex> = LazyLock::new(|| re(r#"^❯(?:\s+Try "[^"]*"?)?$"#));
+/// 例：`▝▜█████▛▘  Opus 5.6 with high effort · Claude Max`，只在启动画面出现。
+static ENGINE: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"^[▐▛█▜▌▝▘\s]*((?:Opus|Sonnet|Haiku|Fable) \d[\d.]*)(?: \([^)]*\))?(?: with (\w+) effort)?(?: · .*)?$",
+    )
+});
+static MODE: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"(?i)^[⏵⏸]+\s*((?:manual mode|accept edits|plan mode|auto mode|bypass permissions) on)\b")
+});
+
+pub(super) struct Claude;
+
+impl Cli for Claude {
+    fn tool(&self) -> Tool {
+        Tool::Claude
+    }
+
+    fn name(&self) -> &'static str {
+        "Claude"
+    }
+
+    fn record(&self, log: &mut Log, session: &str, row: &Value) {
+        record(log, session, row);
+    }
+
+    fn entry<'a>(&self, row: &'a Value) -> Option<Entry<'a>> {
+        let role = match string(&row["type"]) {
+            "user" => Role::User,
+            "assistant" => Role::Assistant,
+            _ => return None,
+        };
+        let message = &row["message"];
+        // 旧记录可以不写角色，但不能与这一行的类型矛盾。
+        if !message.is_object() || (!message["role"].is_null() && message["role"] != row["type"]) {
+            return None;
+        }
+        Some(Entry {
+            meta: row["isMeta"] == true,
+            side: row["isSidechain"].as_bool(),
+            ..Entry::new(Some(role), entry::parts(&message["content"]), message)
+        })
+    }
+
+    fn injected(&self) -> &'static [&'static str] {
+        &[
+            "<local-command-",
+            "<command-name>",
+            "<system-reminder>",
+            "<tool_result>",
+        ]
+    }
+
+    fn evidence(&self) -> Evidence {
+        Evidence::Registry
+    }
+
+    fn screen(&self, lines: &[String], cursor: usize) -> Screen {
+        let frame = screen::frame(lines, cursor);
+        let ready = frame.empty(&INPUT, &FOOTER);
+        let mode = frame
+            .shown
+            .iter()
+            .take(6)
+            .find_map(|s| Some(MODE.captures(s)?[1].to_owned()));
+        Screen {
+            // 模型写在启动标题里，不算状态行。
+            known: ready || mode.is_some(),
+            signed: lines.iter().any(|line| line.contains("Claude Code v")),
+            engine: screen::engine(lines, &ENGINE),
+            ready,
+            mode,
+            ..frame.screen()
+        }
+    }
+
+    fn marks(&self) -> &'static [char] {
+        &['❯', '>']
+    }
+
+    /// 只在启动画面写明，之后以记录为准。
+    fn live(&self) -> bool {
+        false
+    }
+
+    /// 别名由它自己解析到最新版本。
+    fn aliases(&self, chinese: bool) -> Option<Vec<Model>> {
+        let model = |id: &str, name: &str, zh: &str, en: &str| Model {
+            id: id.into(),
+            name: name.into(),
+            note: if chinese { zh } else { en }.into(),
+            efforts: Vec::new(),
+        };
+        Some(vec![
+            model("opus", "Opus", "适合复杂推理", "For complex reasoning"),
+            model("sonnet", "Sonnet", "适合日常编码", "For everyday coding"),
+            model("haiku", "Haiku", "快速、省用量", "Fast and light on usage"),
+            model(
+                "fable",
+                "Fable",
+                "适合最难、最耗时的任务",
+                "For the hardest, longest tasks",
+            ),
+            model(
+                "opusplan",
+                "Opus Plan",
+                "计划用 Opus，执行用 Sonnet",
+                "Opus plans, Sonnet executes",
+            ),
+            model(
+                "default",
+                "Default",
+                "账号的默认模型",
+                "Your account's default",
+            ),
+        ])
+    }
+
+    fn levels(&self) -> &'static [&'static str] {
+        &["low", "medium", "high", "xhigh", "max"]
+    }
+
+    fn commands(&self) -> &'static [(&'static str, &'static str, &'static str)] {
+        &[
+            ("/compact", "压缩上下文", "Compact context"),
+            ("/clear", "开始新会话", "New session"),
+            ("/review", "审查改动", "Review changes"),
+            ("/init", "生成 CLAUDE.md", "Create CLAUDE.md"),
+        ]
+    }
+
+    fn relative(&self) -> bool {
+        true
+    }
+
+    fn quote(&self, path: String) -> String {
+        if path.chars().any(char::is_whitespace) {
+            format!("@\"{path}\"")
+        } else {
+            format!("@{path}")
+        }
+    }
+
+    fn recalled(&self, row: &Value) -> Option<Recalled> {
+        let shown = row["display"].as_str()?;
+        // 在面板里切换模型与强度时发的命令，不是用户写的话。
+        let setting = ["/model ", "/effort "];
+        if setting.iter().any(|name| shown.starts_with(name)) {
+            return None;
+        }
+        Some(Recalled {
+            place: Some(row["project"].as_str()?.to_owned()),
+            text: pasted(shown, &row["pastedContents"])?,
+        })
+    }
+}
+
+/// Claude Code 把较长的粘贴另外存放，原处只留 `[Pasted text #1 +2 lines]`。内容找不回来时返回 None。
+fn pasted(shown: &str, pastes: &Value) -> Option<String> {
+    let mut text = String::new();
+    let mut rest = shown;
+    while let Some(start) = rest.find("[Pasted text #") {
+        let mark = &rest[start..];
+        let end = mark.find(']')?;
+        let id: String = mark["[Pasted text #".len()..end]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        text.push_str(&rest[..start]);
+        text.push_str(pastes[id.as_str()]["content"].as_str()?);
+        rest = &mark[end + 1..];
+    }
+    text.push_str(rest);
+    Some(text)
+}
+
+fn without_reminders(raw: &str) -> String {
+    const OPEN: &str = "<system-reminder>";
+    const CLOSE: &str = "</system-reminder>";
+    let mut out = String::new();
+    let mut rest = raw;
+    while let Some(start) = rest.find(OPEN) {
+        out.push_str(&rest[..start]);
+        rest = rest[start..]
+            .find(CLOSE)
+            .map_or("", |end| &rest[start + end + CLOSE.len()..]);
+    }
+    out.push_str(rest);
+    out.trim().to_owned()
+}
+
+#[derive(Debug, PartialEq)]
+enum Typed {
+    Prompt(String),
+    /// CLI 自己处理的命令：`/model`、`! git status`。
+    Local(String),
+    Output(String),
+    Task(String),
+    Interrupted,
+    Hidden,
+}
+
+/// Claude Code 写进用户行的不一定是用户输入：命令输出、后台通知与注入的说明都在这里分开。
+fn typed(raw: &str) -> Typed {
+    let head = raw.trim_start();
+    if head.starts_with("[Request interrupted by user") {
+        return Typed::Interrupted;
+    }
+    if head.starts_with("<command-name>") || head.starts_with("<command-message>") {
+        let Some(name) = tagged(head, "command-name").filter(|s| !s.is_empty()) else {
+            return Typed::Hidden;
+        };
+        let args = tagged(head, "command-args").unwrap_or_default();
+        return Typed::Local(format!("{name} {args}").trim_end().to_owned());
+    }
+    if head.starts_with("<bash-input>")
+        && let Some(command) = tagged(head, "bash-input")
+    {
+        return Typed::Local(format!("! {command}"));
+    }
+    if head.starts_with("<task-notification>") {
+        let parts: Vec<_> = ["summary", "event", "result"]
+            .iter()
+            .filter_map(|tag| tagged(head, tag))
+            .filter(|s| !s.is_empty())
+            .collect();
+        return Typed::Task(parts.join("\n"));
+    }
+    let outputs = [
+        "local-command-stdout",
+        "local-command-stderr",
+        "bash-stdout",
+        "bash-stderr",
+    ];
+    if outputs
+        .iter()
+        .any(|tag| head.starts_with(&format!("<{tag}>")))
+    {
+        let text: Vec<_> = outputs
+            .iter()
+            .filter_map(|tag| tagged(head, tag))
+            .filter(|s| !s.is_empty())
+            .collect();
+        return Typed::Output(text.join("\n"));
+    }
+    if head.starts_with("<local-command-caveat>") {
+        return Typed::Hidden;
+    }
+    let text = without_reminders(raw);
+    if text.is_empty() {
+        Typed::Hidden
+    } else {
+        Typed::Prompt(text)
+    }
+}
+
+/// 编辑记录带 `structuredPatch`，新建文件只有全文。
+fn diff(result: &Value) -> Option<Diff> {
+    let hunks = result["structuredPatch"].as_array()?;
+    let mut patch = Patch::default();
+    if hunks.is_empty() && result["type"] == "create" {
+        for line in string(&result["content"]).lines() {
+            patch.line('+', line);
+        }
+        return patch.finish();
+    }
+    for hunk in hunks {
+        patch.head(&format!("-{} +{}", hunk["oldStart"], hunk["newStart"]));
+        for line in hunk["lines"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(string)
+            .filter(|line| !line.starts_with('\\'))
+        {
+            if let Some(mark @ ('+' | '-' | ' ')) = line.chars().next() {
+                patch.line(mark, &line[1..]);
+            }
+        }
+    }
+    patch.finish()
+}
+
+fn record(log: &mut Log, session: &str, row: &Value) {
+    if row["isSidechain"] == true {
+        return;
+    }
+    if row["sessionId"].as_str().is_some_and(|id| id != session) {
+        log.conflict = true;
+        return;
+    }
+    let at = millis(&row["timestamp"]);
+    match string(&row["type"]) {
+        "user" if row["isMeta"] != true && row["isCompactSummary"] != true => user(log, at, row),
+        "assistant" => reply(log, at, row),
+        "system" => system(log, at, row),
+        "attachment" => {
+            let a = &row["attachment"];
+            if a["type"] != "queued_command" {
+                return;
+            }
+            let text = readable(&a["prompt"]);
+            match (string(&a["commandMode"]), typed(&text)) {
+                ("task-notification", Typed::Task(text)) => log.mark(at, Tone::Task, &text),
+                ("prompt", Typed::Prompt(text))
+                    if a["origin"]["kind"].as_str().is_none_or(|k| k == "human") =>
+                {
+                    log.prompt(at, &text, 0, true)
+                }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+}
+
+fn user(log: &mut Log, at: Option<i64>, row: &Value) {
+    // 新建任务的编号只写在结果里。
+    let task = &row["toolUseResult"]["task"];
+    if let Some(id) = task_id(&task["id"]) {
+        log.task(id, task["subject"].as_str(), task["status"].as_str());
+    }
+    let mut text = String::new();
+    let mut images = 0;
+    for part in entry::parts(&row["message"]["content"]) {
+        match entry::block(part) {
+            Some(Block::Text(part)) => {
+                if !text.is_empty() {
+                    text.push('\n');
+                }
+                text.push_str(part);
+            }
+            Some(Block::Image) => images += 1,
+            Some(Block::Result {
+                id,
+                content,
+                failed,
+            }) => {
+                let diff = diff(&row["toolUseResult"]).filter(|_| !failed);
+                let (output, cut) = tail(&readable(content));
+                log.returned(at, id, |step| {
+                    step.failed = failed;
+                    if diff.is_some() {
+                        step.diff = diff;
+                    } else {
+                        step.output = output;
+                        step.output_cut = cut;
+                    }
+                });
+            }
+            _ => {}
+        }
+    }
+    match typed(&text) {
+        Typed::Prompt(text) => log.prompt(at, &text, images, false),
+        Typed::Hidden if images > 0 => log.prompt(at, "", images, false),
+        Typed::Local(text) if text.starts_with('!') || row["rowSource"] == "local" => {
+            log.local(at, &text)
+        }
+        // `/init` 这类会交给模型，照旧算一轮。
+        Typed::Local(text) => log.prompt(at, &text, images, false),
+        Typed::Output(text) => {
+            log.output(at, &text);
+            // 命令已有结果，不会再有回复。没有 rowSource 的记录只能这样认。
+            if log.progress == Progress::Sent {
+                log.progress = Progress::Idle;
+            }
+        }
+        Typed::Task(text) => log.mark(at, Tone::Task, &text),
+        Typed::Interrupted => {
+            log.mark(at, Tone::Stopped, "");
+            log.progress = Progress::Idle;
+        }
+        Typed::Hidden => {}
+    }
+}
+
+fn reply(log: &mut Log, at: Option<i64>, row: &Value) {
+    let message = &row["message"];
+    if message["model"] == "<synthetic>" {
+        let text = readable(&message["content"]);
+        if row["isApiErrorMessage"] == true || text.trim_start().starts_with("API Error") {
+            log.mark(at, Tone::Error, &text);
+        }
+        log.progress = Progress::Idle;
+        return;
+    }
+    if let Some(model) = message["model"].as_str() {
+        log.model = Some(clean(model, 120));
+    }
+    let used: u64 = [
+        "input_tokens",
+        "cache_read_input_tokens",
+        "cache_creation_input_tokens",
+        "output_tokens",
+    ]
+    .iter()
+    .filter_map(|key| message["usage"][*key].as_u64())
+    .sum();
+    if used > 0 {
+        log.usage = Some(Usage { used, window: None });
+    }
+    if let Some(effort) = ["effort", "perTurnEffort"]
+        .iter()
+        .find_map(|k| row[*k].as_str())
+    {
+        log.effort = Some(clean(effort, 24));
+    }
+    let last = matches!(
+        string(&message["stop_reason"]),
+        "end_turn" | "stop_sequence"
+    );
+    let ms = row["thinkingDurationMs"].as_f64().map(|ms| ms as i64);
+    for part in entry::parts(&message["content"]) {
+        match entry::block(part) {
+            Some(Block::Text(text)) => log.reply(at, text, last),
+            Some(Block::Thought(text)) => log.thought(at, string(text), ms),
+            Some(Block::Encrypted) => log.thought(at, "", ms),
+            Some(Block::Call { id, name, input }) => {
+                log.planned(name, input);
+                let mut step = Step::new(name);
+                describe(&mut step, name, input);
+                log.call(at, id, step);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn system(log: &mut Log, at: Option<i64>, row: &Value) {
+    let content = string(&row["content"]);
+    match string(&row["subtype"]) {
+        "compact_boundary" => {
+            let tokens = row["compactMetadata"]["preTokens"].as_u64();
+            let text = tokens.map_or(String::new(), |n| format!("{}k tokens", n / 1000));
+            log.mark(at, Tone::Compact, &text);
+        }
+        "api_error" => {
+            let error = &row["error"];
+            let text = [
+                error,
+                &error["message"],
+                &error["error"]["message"],
+                &error["error"]["error"]["message"],
+            ]
+            .into_iter()
+            .find_map(|v| v.as_str().filter(|s| !s.trim().is_empty()))
+            .unwrap_or("API Error");
+            let count = row["retryAttempt"]
+                .as_u64()
+                .zip(row["maxRetries"].as_u64())
+                .map_or(String::new(), |(n, max)| format!(" · {n}/{max}"));
+            log.mark(at, Tone::Retry, &format!("{text}{count}"));
+        }
+        "informational" | "model_refusal_fallback" => log.mark(at, Tone::Notice, content),
+        // 离开一阵后 CLI 写的回顾，末尾带一句如何关闭的说明。
+        "away_summary" => {
+            let text = content.trim_end();
+            let text = text
+                .strip_suffix("(disable recaps in /config)")
+                .or_else(|| text.strip_suffix("(turn off recaps in /config)"))
+                .unwrap_or(text);
+            log.mark(at, Tone::Notice, text);
+        }
+        // 每轮结束都会写；答复没带停止原因时靠它收尾。还有后台任务时这一轮并未结束。
+        "turn_duration"
+            if ["pendingBackgroundAgentCount", "pendingWorkflowCount"]
+                .iter()
+                .all(|key| row[*key].as_u64().unwrap_or(0) == 0) =>
+        {
+            log.settle()
+        }
+        "model_refusal_no_fallback" => {
+            log.mark(at, Tone::Error, content);
+            log.progress = Progress::Idle;
+        }
+        "local_command" => match typed(content) {
+            Typed::Local(text) => log.local(at, &text),
+            Typed::Output(text) => log.output(at, &text),
+            _ => {}
+        },
+        _ => {}
+    }
+}

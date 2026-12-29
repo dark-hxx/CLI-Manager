@@ -1,9 +1,9 @@
 //! 增量续读已核对归属的主会话记录。只在后台线程使用，每次只处理新写完的整行。
-use super::{
-    record::{Item, Log, Progress, Task, Usage},
-    timeline::{self, Round, Row},
+use super::timeline::{self, Round, Row};
+use crate::{
+    cli::log::{Body, Item, Log, Progress, Task, Usage},
+    subagents::Source,
 };
-use crate::subagents::Source;
 use std::{
     io::{self, Read, Seek, SeekFrom},
     sync::Arc,
@@ -48,20 +48,20 @@ impl Snapshot {
         self.items.get(index).map(AsRef::as_ref)
     }
 
-    /// 最近一段回复的时间。
     /// 这次会话里用户说过的话，旧的在前。
     pub(super) fn prompts(&self) -> Vec<String> {
         let said = self.items.iter().filter_map(|item| match &item.body {
-            super::record::Body::Prompt { text, .. } if !text.is_empty() => Some(text.clone()),
+            Body::Prompt { text, .. } if !text.is_empty() => Some(text.clone()),
             _ => None,
         });
         said.collect()
     }
 
+    /// 最近一段回复的时间。
     pub(super) fn replied_at(&self) -> Option<i64> {
         let mut items = self.items.iter().rev();
         items
-            .find(|item| matches!(item.body, super::record::Body::Reply { .. }))?
+            .find(|item| matches!(item.body, Body::Reply { .. }))?
             .at
     }
 
@@ -166,7 +166,7 @@ impl Feed {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{conversation::record::Body, model::Tool};
+    use crate::model::Tool;
     use serde_json::json;
     use std::{fs, io::Write, path::Path};
 

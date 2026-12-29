@@ -1,6 +1,11 @@
 //! 对话视图的输入框。文字由 GPUI 排版换行，光标、点选与输入法都取自同一份排版结果。
 use super::{Choosing, View};
-use crate::{files::text_buffer::Buffer, model::Tool, style::*, workspace::Workspace};
+use crate::{
+    cli::{self, Cli},
+    files::text_buffer::Buffer,
+    style::*,
+    workspace::Workspace,
+};
 use gpui::{
     Bounds, ClipboardItem, Context, ElementInputHandler, HighlightStyle, KeyDownEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollHandle, StatefulInteractiveElement,
@@ -55,10 +60,9 @@ impl Default for Composer {
     }
 }
 
-/// CLI 里引用本机文件的写法：Codex 用路径，Claude Code 用 `@`，项目内写相对路径；
-/// Antigravity CLI 不认 `@` 与单引号，路径放在双引号里。
+/// CLI 里引用本机文件的写法。含引号或控制符的路径无法可靠引用。
 fn reference(
-    tool: Tool,
+    cli: &dyn Cli,
     path: &Path,
     project: &Path,
     place: Option<&crate::wsl::Place>,
@@ -66,23 +70,14 @@ fn reference(
     let inside = path
         .strip_prefix(project)
         .ok()
-        .filter(|rest| tool == Tool::Claude && !rest.as_os_str().is_empty());
+        .filter(|rest| cli.relative() && !rest.as_os_str().is_empty());
     let raw = match (inside, place) {
         (Some(rest), _) => rest.to_str()?.replace('\\', "/"),
         (None, Some(place)) => place.translate(path)?,
         (None, None) => path.to_str()?.to_owned(),
     };
-    if raw.is_empty() || raw.contains('"') || raw.chars().any(char::is_control) {
-        return None;
-    }
-    let spaced = raw.chars().any(char::is_whitespace);
-    Some(match (tool, spaced) {
-        (Tool::Agy, _) => format!("\"{raw}\""),
-        (Tool::Claude, true) => format!("@\"{raw}\""),
-        (Tool::Claude, false) => format!("@{raw}"),
-        (_, true) if !raw.contains('\'') => format!("'{raw}'"),
-        _ => raw,
-    })
+    (!raw.is_empty() && !raw.contains('"') && !raw.chars().any(char::is_control))
+        .then(|| cli.quote(raw))
 }
 
 impl Composer {
@@ -403,7 +398,10 @@ impl Workspace {
         let Some(session) = tab.session() else {
             return false;
         };
-        let Some(reference) = reference(tab.tool, path, &session.cwd, session.wsl.as_ref()) else {
+        let Some(cli) = cli::adapter(tab.tool) else {
+            return false;
+        };
+        let Some(reference) = reference(cli, path, &session.cwd, session.wsl.as_ref()) else {
             return false;
         };
         let name = path
@@ -437,7 +435,7 @@ impl Workspace {
             && view.composer.blank()
             && matches!(name, "left" | "right")
             && let Some(menu) = &view.screen.menu
-            && let Some(ladder) = super::dial::ladder(menu)
+            && let Some(ladder) = cli::models::ladder(menu)
         {
             let at = view.pick.unwrap_or(menu.selected);
             let at = ladder.iter().position(|(index, _)| *index == at);
@@ -560,7 +558,7 @@ impl Workspace {
         &self,
         id: u64,
         view: &View,
-        hint: &'static str,
+        hint: String,
         p: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement {
@@ -574,7 +572,7 @@ impl Workspace {
         let empty = buffer.text.is_empty() && preedit.is_empty();
         let caret = buffer.caret.min(buffer.text.len());
         let display = if empty {
-            hint.to_owned()
+            hint
         } else {
             format!(
                 "{}{preedit}{}",
@@ -729,6 +727,7 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Tool;
 
     #[test]
     fn attachments_become_references_with_spaces_and_back() {
@@ -752,10 +751,11 @@ mod tests {
         let project = Path::new("/work/项目");
         let inside = project.join("src/a b.rs");
         let outside = Path::new("/tmp/1.png");
-        let claude = |path: &Path| reference(Tool::Claude, path, project, None);
+        let refer = |tool, path: &Path| reference(cli::adapter(tool)?, path, project, None);
+        let claude = |path: &Path| refer(Tool::Claude, path);
         assert_eq!(claude(&inside).as_deref(), Some("@\"src/a b.rs\""));
         assert_eq!(claude(outside).as_deref(), Some("@/tmp/1.png"));
-        let codex = |path: &Path| reference(Tool::Codex, path, project, None);
+        let codex = |path: &Path| refer(Tool::Codex, path);
         assert_eq!(codex(outside).as_deref(), Some("/tmp/1.png"));
         assert_eq!(
             codex(&inside),

@@ -1,34 +1,19 @@
 //! 各 CLI 自己记下的输入历史。对话视图里按上下键翻看时接在本次发送的前面，与终端里看到的一致：
 //! Codex 不分项目，Claude Code 与 Antigravity CLI 只列当前项目的。只读不写，只在后台线程使用。
-use crate::{model::Tool, subagents::same_cwd, workspace::Workspace};
+use crate::{cli, model::Tool, subagents::same_cwd, workspace::Workspace};
 use gpui::{AppContext, Context};
 use serde_json::Value;
 use std::{
     collections::HashMap,
     fs::File,
     io::{self, Read, Seek, SeekFrom},
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 /// 只读文件末尾这么多，足够翻看。
 const TAIL: u64 = 1024 * 1024;
 const LIMIT: usize = 200;
 const LONGEST: usize = 64 * 1024;
-
-fn files(tool: Tool, root: &Path) -> Vec<PathBuf> {
-    match tool {
-        Tool::Agy => vec![
-            root.join("history.jsonl"),
-            root.join("antigravity-cli").join("history.jsonl"),
-        ],
-        // 会话目录的上一级是 CLI 的主目录。
-        _ => root
-            .parent()
-            .map(|home| home.join("history.jsonl"))
-            .into_iter()
-            .collect(),
-    }
-}
 
 fn tail(path: &Path) -> io::Result<Vec<u8>> {
     let mut file = File::open(path)?;
@@ -42,46 +27,8 @@ fn tail(path: &Path) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Claude Code 把较长的粘贴另外存放，原处只留 `[Pasted text #1 +2 lines]`。内容找不回来时返回 None。
-fn pasted(shown: &str, pastes: &Value) -> Option<String> {
-    let mut text = String::new();
-    let mut rest = shown;
-    while let Some(start) = rest.find("[Pasted text #") {
-        let mark = &rest[start..];
-        let end = mark.find(']')?;
-        let id: String = mark["[Pasted text #".len()..end]
-            .chars()
-            .take_while(char::is_ascii_digit)
-            .collect();
-        text.push_str(&rest[..start]);
-        text.push_str(pastes[id.as_str()]["content"].as_str()?);
-        rest = &mark[end + 1..];
-    }
-    text.push_str(rest);
-    Some(text)
-}
-
-/// 一行记录里的那句话；不属于当前项目或不该翻出来的返回 None。
-fn said(tool: Tool, row: &Value, here: impl FnOnce(&str) -> bool) -> Option<String> {
-    let text = match tool {
-        Tool::Codex => row["text"].as_str()?.to_owned(),
-        Tool::Claude => {
-            let shown = row["display"].as_str()?;
-            // 在面板里切换模型与强度时发的命令，不是用户写的话。
-            let setting = ["/model ", "/effort "];
-            if setting.iter().any(|name| shown.starts_with(name)) || !here(row["project"].as_str()?)
-            {
-                return None;
-            }
-            pasted(shown, &row["pastedContents"])?
-        }
-        _ => {
-            if row["type"] == "slash_command" || !here(row["workspace"].as_str()?) {
-                return None;
-            }
-            row["display"].as_str()?.to_owned()
-        }
-    };
+/// 统一换行，去掉空白与过长的。
+fn tidy(text: &str) -> Option<String> {
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     let text = text.trim();
     (!text.is_empty() && text.len() <= LONGEST).then(|| text.to_owned())
@@ -89,7 +36,11 @@ fn said(tool: Tool, row: &Value, here: impl FnOnce(&str) -> bool) -> Option<Stri
 
 /// 旧的在前。读不到时为空。
 pub(super) fn read(tool: Tool, root: &Path, cwd: &Path) -> Vec<String> {
-    let found = files(tool, root)
+    let Some(cli) = cli::adapter(tool) else {
+        return Vec::new();
+    };
+    let found = cli
+        .history(root)
         .into_iter()
         .find_map(|path| Some((tail(&path).ok()?, path)));
     let Some((bytes, path)) = found else {
@@ -102,11 +53,16 @@ pub(super) fn read(tool: Tool, root: &Path, cwd: &Path) -> Vec<String> {
         let Ok(row) = serde_json::from_slice::<Value>(line) else {
             continue;
         };
-        let text = said(tool, &row, |dir| {
-            *places
-                .entry(dir.to_owned())
-                .or_insert_with(|| same_cwd(dir, &path, cwd))
-        });
+        let text = cli
+            .recalled(&row)
+            .filter(|said| {
+                said.place.as_ref().is_none_or(|place| {
+                    *places
+                        .entry(place.clone())
+                        .or_insert_with(|| same_cwd(place, &path, cwd))
+                })
+            })
+            .and_then(|said| tidy(&said.text));
         if let Some(text) = text
             && list.last() != Some(&text)
         {

@@ -4,11 +4,20 @@ use super::{
     feed::Snapshot,
     message::bubble,
     queue::Way,
-    record::{Body, Progress},
-    screen::Menu,
     timeline::{self, Row, Shape},
 };
-use crate::{files::FileDrag, model::Tool, settings::mix, style::*, workspace::Workspace};
+use crate::{
+    cli::{
+        self, Cli,
+        log::{Body, Progress},
+        models::ladder,
+        screen::Menu,
+    },
+    files::FileDrag,
+    settings::mix,
+    style::*,
+    workspace::Workspace,
+};
 use gpui::{
     Animation, AnimationExt, AnyElement, Canvas, Context, Div, ExternalPaths, FollowMode,
     FontWeight, Stateful, TimedTransformation, Transformation, canvas, div, list, prelude::*, px,
@@ -51,12 +60,13 @@ pub(super) fn unchanged(old: &Snapshot, new: &Snapshot, shape: &Shape) -> bool {
 }
 
 impl Workspace {
+    /// 这个标签的 CLI 适配。对话视图只在有适配的标签上显示。
+    pub(super) fn chat_cli(&self, id: u64) -> Option<&'static dyn Cli> {
+        cli::adapter(self.tab(id)?.tool)
+    }
+
     pub(super) fn chat_tool(&self, id: u64) -> &'static str {
-        match self.tab(id).map(|tab| tab.tool) {
-            Some(Tool::Codex) => "Codex",
-            Some(Tool::Agy) => "Antigravity",
-            _ => "Claude",
-        }
+        self.chat_cli(id).map_or("CLI", |cli| cli.name())
     }
 
     /// 桌面上有窗格显示对话。这时看不到终端，外框用应用主题，不跟着终端的配色变黑。
@@ -538,10 +548,7 @@ impl Workspace {
         let finish = menu.choices[picked].checked.is_some();
         let (multiple, live) = (menu.multiple(), !menu.levels.is_empty());
         let slider = self.chat_menu_slider(id, view, menu, picked, p, cx);
-        let ladder = slider
-            .is_some()
-            .then(|| super::dial::ladder(menu))
-            .flatten();
+        let ladder = slider.is_some().then(|| ladder(menu)).flatten();
         let ladder = ladder.unwrap_or_default();
         let sliding = slider.is_some();
         let rest = menu.choices.iter().enumerate();
@@ -856,36 +863,36 @@ impl Workspace {
             .when(!ready, |el| el.opacity(0.4).cursor_default())
             .on_click(cx.listener(move |ui, _, _, cx| ui.chat_submit(id, false, cx)))
         };
-        let hint = match (view.screen.menu.is_some(), self.chat_tool(id)) {
-            (true, _) => self.t("先回答上面的问题", "Answer the question above first"),
-            _ if view.screen.asking => self.t(
+        let tool = self.chat_tool(id);
+        let hint = if view.screen.menu.is_some() {
+            self.t("先回答上面的问题", "Answer the question above first")
+                .to_owned()
+        } else if view.screen.asking {
+            self.t(
                 "写下你的回答，回车提交，Esc 返回选项",
                 "Write your answer. Enter to submit, Esc to go back",
-            ),
-            _ if view.working && self.chat_way(id) == Way::Jump => self.t(
-                "回车插队，Ctrl+回车排队到本轮结束",
-                "Enter to jump in, Ctrl+Enter to queue for after this turn",
-            ),
-            (_, "Antigravity") if view.working => self.t(
-                "回车排队到本轮结束，Shift+回车换行",
-                "Enter to queue for after this turn, Shift+Enter for a new line",
-            ),
-            _ if view.working => self.t(
-                "回车排队到本轮结束，Ctrl+回车插队",
-                "Enter to queue for after this turn, Ctrl+Enter to jump in",
-            ),
-            (_, "Antigravity") => self.t(
-                "给 Antigravity 发消息，回车发送，Shift+回车换行",
-                "Message Antigravity. Enter to send, Shift+Enter for a new line",
-            ),
-            (_, "Codex") => self.t(
-                "给 Codex 发消息，回车发送，Shift+回车换行",
-                "Message Codex. Enter to send, Shift+Enter for a new line",
-            ),
-            _ => self.t(
-                "给 Claude 发消息，回车发送，Shift+回车换行",
-                "Message Claude. Enter to send, Shift+Enter for a new line",
-            ),
+            )
+            .to_owned()
+        } else if view.working {
+            match (self.chat_jumps(id), self.chat_way(id)) {
+                (false, _) => self.t(
+                    "回车排队到本轮结束，Shift+回车换行",
+                    "Enter to queue for after this turn, Shift+Enter for a new line",
+                ),
+                (_, Way::Jump) => self.t(
+                    "回车插队，Ctrl+回车排队到本轮结束",
+                    "Enter to jump in, Ctrl+Enter to queue for after this turn",
+                ),
+                (_, Way::Queue) => self.t(
+                    "回车排队到本轮结束，Ctrl+回车插队",
+                    "Enter to queue for after this turn, Ctrl+Enter to jump in",
+                ),
+            }
+            .to_owned()
+        } else if self.lang() == crate::model::Language::Chinese {
+            format!("给 {tool} 发消息，回车发送，Shift+回车换行")
+        } else {
+            format!("Message {tool}. Enter to send, Shift+Enter for a new line")
         };
         let bar = row()
             .w_full()
@@ -1057,24 +1064,7 @@ impl Workspace {
 
     /// 「+」：引用文件，以及直接发给 CLI 的常用命令。
     fn chat_add_menu(&self, id: u64, p: Theme, cx: &Context<Self>) -> AnyElement {
-        let commands: &[(&str, &str, &str)] = match self.chat_tool(id) {
-            "Codex" => &[
-                ("/compact", "压缩上下文", "Compact context"),
-                ("/new", "开始新会话", "New session"),
-                ("/review", "审查改动", "Review changes"),
-                ("/init", "生成 AGENTS.md", "Create AGENTS.md"),
-            ],
-            "Antigravity" => &[
-                ("/compact", "压缩上下文", "Compact context"),
-                ("/clear", "开始新会话", "New session"),
-            ],
-            _ => &[
-                ("/compact", "压缩上下文", "Compact context"),
-                ("/clear", "开始新会话", "New session"),
-                ("/review", "审查改动", "Review changes"),
-                ("/init", "生成 CLAUDE.md", "Create CLAUDE.md"),
-            ],
-        };
+        let commands = self.chat_cli(id).map_or(&[][..], |cli| cli.commands());
         let entry = |name: (&'static str, usize)| {
             row()
                 .id(name)

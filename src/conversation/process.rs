@@ -1,5 +1,5 @@
 //! 判断终端里运行的是不是这个 CLI。只看进程名与父子关系，不读命令行和环境。
-use crate::model::Tool;
+use crate::{cli, model::Tool};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,8 +16,10 @@ pub(super) enum Runs {
 fn named(name: &str, pid: u32, tool: Tool) -> Runs {
     let name = name.to_ascii_lowercase();
     let name = name.strip_suffix(".exe").unwrap_or(&name);
-    let is =
-        |tool: Tool| name == tool.command() || (tool == Tool::Codex && name.starts_with("codex-"));
+    let is = |tool: Tool| match cli::adapter(tool) {
+        Some(cli) => cli.process(name),
+        None => name == tool.command(),
+    };
     if is(tool) {
         Runs::Own
     } else if matches!(name, "node" | "bun" | "deno") {

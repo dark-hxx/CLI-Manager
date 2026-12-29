@@ -365,14 +365,6 @@ fn trimming_drops_whole_turns_and_forgets_their_calls() {
 }
 
 #[test]
-fn long_output_keeps_its_end_on_a_character_boundary() {
-    let (text, cut) = tail(&format!("{}结尾", "头".repeat(5000)));
-    assert!(cut && text.ends_with("结尾") && text.len() <= MAX_OUTPUT + 16);
-    assert_eq!(exit_code("Chunk\nProcess exited with code 3\n"), Some(3));
-    assert_eq!(exit_code("fine"), None);
-}
-
-#[test]
 fn task_lists_follow_every_way_the_clis_write_them() {
     let shown = |log: &Log| -> Vec<(String, State)> {
         log.tasks

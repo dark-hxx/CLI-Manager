@@ -1,70 +1,69 @@
 //! 从终端当前屏幕识别 CLI 的选择菜单与忙闲。只读文字，识别不出时按普通输出处理。
-use crate::model::Tool;
 use regex::Regex;
 use std::sync::LazyLock;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Choice {
-    pub(super) label: String,
-    pub(super) note: String,
+pub(crate) struct Choice {
+    pub(crate) label: String,
+    pub(crate) note: String,
     /// 多选题里是否已勾选；单选没有。
-    pub(super) checked: Option<bool>,
+    pub(crate) checked: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Menu {
+pub(crate) struct Menu {
     /// 菜单上方的内容，例如待批准的命令。批准前必须看得到。
-    pub(super) context: String,
-    pub(super) title: String,
-    pub(super) choices: Vec<Choice>,
-    pub(super) selected: usize,
+    pub(crate) context: String,
+    pub(crate) title: String,
+    pub(crate) choices: Vec<Choice>,
+    pub(crate) selected: usize,
     /// 模型面板里当前这一项可选的思考强度，左右键切换。
-    pub(super) levels: Vec<String>,
-    pub(super) level: usize,
+    pub(crate) levels: Vec<String>,
+    pub(crate) level: usize,
 }
 
 impl Menu {
-    pub(super) fn multiple(&self) -> bool {
+    pub(crate) fn multiple(&self) -> bool {
         self.choices.iter().any(|c| c.checked.is_some())
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Engine {
-    pub(super) model: String,
-    pub(super) effort: Option<String>,
+pub(crate) struct Engine {
+    pub(crate) model: String,
+    pub(crate) effort: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct Screen {
-    pub(super) menu: Option<Menu>,
-    pub(super) busy: bool,
-    pub(super) compacting: bool,
+pub(crate) struct Screen {
+    pub(crate) menu: Option<Menu>,
+    pub(crate) busy: bool,
+    pub(crate) compacting: bool,
     /// 空的输入行，下方是该 CLI 自己的提示。
-    pub(super) ready: bool,
+    pub(crate) ready: bool,
     /// 画面明确写着空闲。Antigravity 中断后不写记录，只有画面知道。
-    pub(super) idle: bool,
+    pub(crate) idle: bool,
     /// 正等着填写一段回答。
-    pub(super) asking: bool,
+    pub(crate) asking: bool,
     /// 底部显示的审批模式。
-    pub(super) mode: Option<String>,
+    pub(crate) mode: Option<String>,
     /// 当前模型与思考强度，按 CLI 自己显示的写法。
-    pub(super) engine: Option<Engine>,
+    pub(crate) engine: Option<Engine>,
     /// 上下文已用的百分比。
-    pub(super) context: Option<u8>,
+    pub(crate) context: Option<u8>,
     /// 输入行、状态行是这个 CLI 才有的样子。
-    pub(super) known: bool,
+    pub(crate) known: bool,
     /// 画面上有它的启动标题。退出后还会留着，只在第一次启动时算数。
-    pub(super) signed: bool,
+    pub(crate) signed: bool,
 }
 
-pub(super) fn re(pattern: &str) -> Regex {
+pub(crate) fn re(pattern: &str) -> Regex {
     Regex::new(pattern).expect("screen pattern")
 }
 
 static OPTION: LazyLock<Regex> = LazyLock::new(|| re(r"^([›❯▶➤>]\s*)?([0-9]{1,2})[.)]\s+(.+)$"));
-static MARKED: LazyLock<Regex> = LazyLock::new(|| re(r"^[›❯▶➤>]\s+(.+)$"));
-static RULE: LazyLock<Regex> = LazyLock::new(|| re(r"^[─━═╌▔╭╮╰╯┌┐└┘\-\s]{3,}$"));
+pub(super) static MARKED: LazyLock<Regex> = LazyLock::new(|| re(r"^[›❯▶➤>]\s+(.+)$"));
+pub(super) static RULE: LazyLock<Regex> = LazyLock::new(|| re(r"^[─━═╌▔╭╮╰╯┌┐└┘\-\s]{3,}$"));
 static SETTING: LazyLock<Regex> =
     LazyLock::new(|| re(r"(?i)^(?:select (?:model|reasoning)|advanced reasoning|all models)\b"));
 static HISTORY: LazyLock<Regex> = LazyLock::new(|| re(r"^[›❯•●⏺]\s"));
@@ -75,39 +74,16 @@ static HINT: LazyLock<Regex> = LazyLock::new(|| {
 });
 /// 例：`✻ Thinking… (12s · esc to interrupt)`、`• Working (3s • esc to interrupt)`。
 static BUSY: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\besc to interrupt\b"));
-static COMPACTING: LazyLock<Regex> = LazyLock::new(|| {
+pub(super) static COMPACTING: LazyLock<Regex> = LazyLock::new(|| {
     re(
         r"(?i)^(?:[*✢✳✶✻✽·•⠁-⣿]\s*)?(?:auto-)?compacting\s+(?:conversation|context)\s*(?:…|\.{3}|\()",
     )
-});
-static MODE: LazyLock<Regex> = LazyLock::new(|| {
-    re(r"(?i)^[⏵⏸]+\s*((?:manual mode|accept edits|plan mode|auto mode|bypass permissions) on)\b")
 });
 /// 输入行下方才有的提示。选择菜单会占用输入行，不会和它们同时出现。
 static INPUT_FOOTER: LazyLock<Regex> = LazyLock::new(|| {
     re(r"(?i)\? for shortcuts|shift\+tab to cycle|\bfor agents\b|\bcontext left\b")
 });
-static CLAUDE_FOOTER: LazyLock<Regex> = LazyLock::new(|| {
-    re(r"(?i)\? for shortcuts|esc to interrupt|shift\+tab to cycle|\bfor agents\b")
-});
-static CLAUDE_INPUT: LazyLock<Regex> = LazyLock::new(|| re(r#"^❯(?:\s+Try "[^"]*"?)?$"#));
-static CODEX_FOOTER: LazyLock<Regex> =
-    LazyLock::new(|| re(r"(?i)\bfor shortcuts\b|\bfor agents\b|\bcontext left\b"));
-static CODEX_INPUT: LazyLock<Regex> =
-    LazyLock::new(|| re(r"^[›»](?:\s+(?:Ask Codex to do anything|Message Codex))?$"));
 
-/// 例：`GPT-6.3 Astra high · Standard · Context 0% used`。模型名里可能带有 `·`。
-static CODEX_ENGINE: LazyLock<Regex> = LazyLock::new(|| {
-    re(
-        r"^(\S.{1,63}?)\s+(none|minimal|low|medium|high|xhigh|max|ultra|persistent)(?:\s+fast)?(?:\s+·.*)?$",
-    )
-});
-/// 例：`▝▜█████▛▘  Opus 5.6 with high effort · Claude Max`，只在启动画面出现。
-static CLAUDE_ENGINE: LazyLock<Regex> = LazyLock::new(|| {
-    re(
-        r"^[▐▛█▜▌▝▘\s]*((?:Opus|Sonnet|Haiku|Fable) \d[\d.]*)(?: \([^)]*\))?(?: with (\w+) effort)?(?: · .*)?$",
-    )
-});
 static CONTEXT: LazyLock<Regex> =
     LazyLock::new(|| re(r"(?i)\bcontext (\d{1,3})% (used|left)|\b(\d{1,3})% context (left|used)"));
 
@@ -156,7 +132,8 @@ fn heading(rows: &[(usize, &str)], first: usize) -> (String, String) {
     (context, title)
 }
 
-fn menu(lines: &[String]) -> Option<Menu> {
+/// 底部带编号的选项，或没有编号但下方有操作提示的几项。
+pub(super) fn menu(lines: &[String]) -> Option<Menu> {
     let rows: Vec<_> = lines.iter().map(|line| unbox(line)).collect();
     let end = rows.iter().rposition(|(_, s)| !s.is_empty())? + 1;
     let floor = end.saturating_sub(48);
@@ -290,12 +267,8 @@ fn plain_menu(rows: &[(usize, &str)], end: usize) -> Option<Menu> {
     })
 }
 
-fn engine(tool: Tool, lines: &[String], footer: &[String]) -> Option<Engine> {
-    let (rows, pattern) = match tool {
-        Tool::Codex => (footer, &CODEX_ENGINE),
-        Tool::Claude => (lines, &CLAUDE_ENGINE),
-        _ => return None,
-    };
+/// 第一处写着模型的地方：第一组是模型，第二组是思考强度。
+pub(super) fn engine(rows: &[String], pattern: &Regex) -> Option<Engine> {
     let found = rows
         .iter()
         .find_map(|line| pattern.captures(unbox(line).1))?;
@@ -319,240 +292,63 @@ fn context(footer: &[String]) -> Option<u8> {
     })
 }
 
-/// 审批与提问面板占用输入行，下方写着怎么选。选项的写法与其他 CLI 相同。
-fn antigravity_menu(lines: &[String]) -> Option<Menu> {
-    if let Some(menu) = model_menu(lines) {
-        return Some(menu);
-    }
-    // 思考时最底下一行也写着 `esc to cancel`，只有带方向键说明的才是选项。
-    lines
-        .iter()
-        .rev()
-        .filter(|line| !line.trim().is_empty())
-        .take(2)
-        .find(|line| line.contains("↑/↓ Navigate"))?;
-    // 提示可以改用快捷键，不是问题的一部分。
-    let lines: Vec<_> = lines
-        .iter()
-        .filter(|line| !line.trim().starts_with("shift+tab to auto-approve"))
-        .cloned()
-        .collect();
-    let mut menu = menu(&lines)?;
-    // 斜杠命令的补全列表看起来也像菜单。
-    if menu.choices.iter().any(|c| c.label.starts_with('/')) {
-        return None;
-    }
-    for choice in &mut menu.choices {
-        for (mark, on) in [("[ ] ", false), ("[x] ", true), ("[X] ", true)] {
-            if let Some(label) = choice.label.strip_prefix(mark) {
-                choice.checked = Some(on);
-                choice.label = label.to_owned();
-                break;
-            }
-        }
-    }
-    Some(menu)
+/// 有输入行的 CLI 画面里共同的部分。
+pub(super) struct Frame<'a> {
+    /// 最下面的若干行，由下往上，不含空行。
+    pub(super) shown: Vec<&'a str>,
+    /// 光标所在的一行。
+    at: &'a str,
+    /// 光标下方的几行，提示与状态行在这里。
+    pub(super) below: &'a [String],
+    menu: Option<Menu>,
 }
 
-/// `/model` 打开的面板：一列模型，下面一条强度滑杆。
-fn model_menu(lines: &[String]) -> Option<Menu> {
-    let start = lines.iter().rposition(|s| s.trim() == "Switch Model")?;
-    let rows = &lines[start + 1..];
-    let end = rows
-        .iter()
-        .position(|s| s.contains("Navigate") && s.contains("Select"))?;
-    let rows = &rows[..end];
-    let search = rows
-        .iter()
-        .position(|s| s.trim_start().starts_with("Search:"))?;
-    let effort = rows
-        .iter()
-        .position(|s| s.trim_start().starts_with("Effort"));
-    let list = rows.get(search + 1..effort.unwrap_or(rows.len()))?;
-    let mut selected = None;
-    let mut choices = Vec::new();
-    for line in list {
-        let text = line.trim();
-        if text.is_empty() || RULE.is_match(text) {
-            continue;
-        }
-        let label = MARKED
-            .captures(text)
-            .and_then(|c| c.get(1))
-            .map_or(text, |m| {
-                selected = Some(choices.len());
-                m.as_str()
-            });
-        let (label, note) = match label.split_once("(current") {
-            Some((label, rest)) => (label, format!("current{}", rest.trim_end_matches(')'))),
-            None => (label, String::new()),
-        };
-        choices.push(Choice {
-            label: label.trim().to_owned(),
-            note,
-            checked: None,
-        });
-    }
-    let (levels, level) = effort
-        .and_then(|row| {
-            let knobs: Vec<_> = rows[row]
-                .chars()
-                .filter(|c| matches!(c, '●' | '◉' | '○'))
-                .collect();
-            let names: Vec<_> = rows
-                .get(row + 1)?
-                .split_whitespace()
-                .map(str::to_owned)
-                .collect();
-            let at = knobs.iter().position(|c| *c == '◉')?;
-            (names.len() == knobs.len()).then_some((names, at))
-        })
-        .unwrap_or_default();
-    Some(Menu {
-        context: String::new(),
-        title: "Switch Model".into(),
-        choices,
-        selected: selected?,
-        levels,
-        level,
-    })
-}
-
-/// 工作途中又收到消息时，Antigravity 的按键提示换成这一句。
-const HELD: &str = "Press up to edit queued messages";
-
-/// 最底下一行：左边是当前能按的键，右边依次是审批模式、模型与强度。
-/// 例：`? for shortcuts        plan · Gemini 4 Neon · high · 1 task(s) · /tasks`。
-fn antigravity(lines: &[String]) -> Screen {
-    let mut below = lines
-        .iter()
-        .rev()
-        .map(|line| line.trim())
-        .filter(|line| !line.is_empty());
-    let last = below.next().unwrap_or_default();
-    // 上面紧挨着输入框的下边线，说明没有别的面板打开。
-    let boxed = below.next().is_some_and(|line| RULE.is_match(line));
-    let (keys, rest) = ["? for shortcuts", "esc to cancel", HELD]
-        .iter()
-        .find_map(|keys| Some((*keys, last.strip_prefix(keys)?)))
-        .unwrap_or(("", last));
-    let mut parts = rest.split(" · ").map(str::trim).peekable();
-    let mode = parts.next_if(|s| matches!(*s, "accept-edits" | "auto" | "plan"));
-    let model = parts.next().filter(|s| !s.is_empty());
-    let effort = parts.next().filter(|s| {
-        matches!(
-            *s,
-            "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
-        )
-    });
-    // 没有按键提示时，要认得出强度才算这一行，免得把正文当成模型名。
-    let known = !keys.is_empty() || effort.is_some();
-    let asking = lines
-        .iter()
-        .rev()
-        .take(12)
-        .any(|line| line.trim_start().starts_with("Your answer:"));
-    let menu = if asking {
-        None
-    } else {
-        antigravity_menu(lines)
-    };
-    let completing = lines.iter().rev().take(16).any(|line| {
-        line.trim_start()
-            .strip_prefix("> ")
-            .is_some_and(|s| s.starts_with('/'))
-    });
-    let settled = menu.is_none() && !asking;
-    let ready = settled && keys == "? for shortcuts";
-    Screen {
-        ready,
-        // 输入行里有字时，左边的按键提示会消失。
-        idle: ready || (settled && boxed && known && keys.is_empty()),
-        busy: settled && !completing && (keys == "esc to cancel" || keys == HELD),
-        compacting: lines
+pub(super) fn frame(lines: &[String], cursor: usize) -> Frame<'_> {
+    Frame {
+        shown: lines
             .iter()
             .rev()
-            .take(14)
-            .any(|line| COMPACTING.is_match(line.trim())),
-        mode: (known && model.is_some()).then(|| {
-            match mode {
-                Some("accept-edits") => "accept edits",
-                Some("auto") => "auto mode",
-                Some(_) => "plan mode",
-                None => "default mode",
-            }
-            .to_owned()
-        }),
-        engine: model.filter(|_| known).map(|model| Engine {
-            model: model.to_owned(),
-            effort: effort.map(str::to_owned),
-        }),
-        context: None,
-        known: known && model.is_some(),
-        signed: false,
-        asking,
-        menu,
+            .map(|line| line.trim())
+            .filter(|line| !line.is_empty())
+            .take(16)
+            .collect(),
+        at: lines.get(cursor).map_or("", |line| unbox(line).1),
+        below: lines
+            .get(cursor + 1..(cursor + 7).min(lines.len()))
+            .unwrap_or_default(),
+        menu: menu(lines),
     }
 }
 
-pub(super) fn read(tool: Tool, lines: &[String], cursor: usize) -> Screen {
-    if tool == Tool::Agy {
-        return antigravity(lines);
+impl Frame<'_> {
+    /// 输入行是空的，下方是这个 CLI 自己的提示。
+    pub(super) fn empty(&self, input: &Regex, footer: &Regex) -> bool {
+        self.menu.is_none() && input.is_match(self.at) && footer.is_match(&self.below.join("\n"))
     }
-    let shown: Vec<_> = lines
-        .iter()
-        .rev()
-        .map(|line| line.trim())
-        .filter(|line| !line.is_empty())
-        .take(16)
-        .collect();
-    let busy = shown
-        .iter()
-        .any(|s| BUSY.is_match(s) && !s.starts_with(['❯', '›', '»', '>']));
-    let menu = menu(lines);
-    let at = lines.get(cursor).map_or("", |line| unbox(line).1);
-    let below = lines
-        .get(cursor + 1..(cursor + 7).min(lines.len()))
-        .unwrap_or_default();
-    let footer = below.join("\n");
-    let ready = menu.is_none()
-        && match tool {
-            Tool::Claude => CLAUDE_INPUT.is_match(at) && CLAUDE_FOOTER.is_match(&footer),
-            Tool::Codex => CODEX_INPUT.is_match(at) && CODEX_FOOTER.is_match(&footer),
-            _ => false,
-        };
-    let mode = (tool == Tool::Claude)
-        .then(|| {
-            shown
-                .iter()
-                .take(6)
-                .find_map(|s| Some(MODE.captures(s)?[1].to_owned()))
-        })
-        .flatten();
-    let engine = engine(tool, lines, below);
-    let title = match tool {
-        Tool::Claude => "Claude Code v",
-        _ => "OpenAI Codex (v",
-    };
-    Screen {
-        // Claude Code 的模型写在启动标题里，不算状态行。
-        known: ready || mode.is_some() || (tool == Tool::Codex && engine.is_some()),
-        signed: lines.iter().any(|line| line.contains(title)),
-        engine,
-        context: context(below),
-        ready,
-        idle: false,
-        asking: false,
-        busy: busy && menu.is_none(),
-        compacting: shown.iter().any(|s| COMPACTING.is_match(s)),
-        mode,
-        menu,
+
+    pub(super) fn screen(self) -> Screen {
+        let busy = self
+            .shown
+            .iter()
+            .any(|s| BUSY.is_match(s) && !s.starts_with(['❯', '›', '»', '>']));
+        Screen {
+            busy: busy && self.menu.is_none(),
+            compacting: self.shown.iter().any(|s| COMPACTING.is_match(s)),
+            context: context(self.below),
+            menu: self.menu,
+            ..Screen::default()
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{cli::models::ladder, model::Tool};
+
+    fn read(tool: Tool, lines: &[String], cursor: usize) -> Screen {
+        crate::cli::adapter(tool).unwrap().screen(lines, cursor)
+    }
 
     fn lines(text: &str) -> Vec<String> {
         text.lines().map(str::to_owned).collect()
@@ -611,9 +407,9 @@ mod tests {
         assert_eq!((menu.context.as_str(), menu.selected), ("", 2));
         assert_eq!(menu.choices[4].label, "Persistent");
         assert_eq!(menu.choices[4].note, "Keep working on long-running tasks");
-        let ladder = super::super::dial::ladder(&menu).unwrap();
+        let steps = ladder(&menu).unwrap();
         assert_eq!(
-            ladder,
+            steps,
             [(0, "low"), (1, "medium"), (2, "high"), (3, "xhigh")]
         );
         let approval = at(
@@ -625,7 +421,7 @@ mod tests {
         // 待批准的命令仍然看得到，之前的对话不混进来。
         let all = format!("{}\n{}", approval.context, approval.title);
         assert!(all.contains("$ rm -rf build") && !all.contains("我来清理"));
-        assert!(super::super::dial::ladder(&approval).is_none());
+        assert!(ladder(&approval).is_none());
     }
 
     #[test]
@@ -642,8 +438,8 @@ mod tests {
             advanced.choices[1].note,
             "For demanding work using multiple agents · highest usage"
         );
-        let ladder = super::super::dial::ladder(&advanced).unwrap();
-        assert_eq!(ladder, [(0, "max"), (1, "ultra")]);
+        let steps = ladder(&advanced).unwrap();
+        assert_eq!(steps, [(0, "max"), (1, "ultra")]);
 
         let model = at(
             Tool::Claude,
