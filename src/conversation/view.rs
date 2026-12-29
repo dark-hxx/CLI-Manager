@@ -59,6 +59,25 @@ impl Workspace {
         }
     }
 
+    /// 桌面上有窗格显示对话。这时看不到终端，外框用应用主题，不跟着终端的配色变黑。
+    pub(crate) fn chat_framed(&self) -> bool {
+        let Some(group) = self.current() else {
+            // 还没有终端时，按新开的终端会显示什么，免得一打开就换一次颜色。
+            return self.plugins.loading() || self.chat_setting("startInChat");
+        };
+        let zoomed = self.zoomed_pane;
+        group
+            .leaves()
+            .into_iter()
+            .filter(|leaf| zoomed.is_none_or(|zoomed| zoomed == leaf.id))
+            .any(|leaf| {
+                self.chat_shown(leaf.active)
+                    || self
+                        .tab(leaf.active)
+                        .is_some_and(|tab| self.chat_opening(tab))
+            })
+    }
+
     /// 「对话 / 终端」切换，两种视图用同一个控件、同一个位置。
     pub(crate) fn chat_switch(&self, id: u64, p: Theme, cx: &Context<Self>) -> Div {
         let shown = self.chat_shown(id);

@@ -149,8 +149,8 @@ impl Workspace {
                 general::setting(
                     self.t("工作台跟随主题", "Theme the workspace frame"),
                     self.t(
-                        "标签栏、信息栏、右侧工具栏和文件区使用应用主题。关闭后与终端同色。",
-                        "Tabs, info bar, tool rail and files use the app theme. When off, they match the terminal.",
+                        "标签栏、信息栏、右侧工具栏和文件区使用应用主题。关闭后与终端同色，显示对话时仍用应用主题。",
+                        "Tabs, info bar, tool rail and files use the app theme. When off, they match the terminal, except while a conversation is shown.",
                     ),
                     p,
                 )

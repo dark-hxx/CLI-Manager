@@ -150,7 +150,7 @@ impl Workspace {
     pub(crate) fn pane(&self, tab: &Tab, cx: &Context<Self>) -> Stateful<Div> {
         let id = tab.id;
         let opening = self.chat_opening(tab);
-        let p = if opening {
+        let p = if opening || self.chat_shown(id) {
             self.prefs.appearance.theme(self.prefs.light)
         } else {
             self.terminal_theme()
