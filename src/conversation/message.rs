@@ -222,7 +222,7 @@ impl Workspace {
             }
         }
         let body = without(raw, &pictures);
-        let body = view.composer.caption(&body, self.picture_word());
+        let body = view.composer.readable(&body, self.picture_word());
         let short = head(&body);
         let long = short.is_some();
         let open = view.folded(Fold::Prompt, key, false);

@@ -25,18 +25,51 @@ use unicode_segmentation::UnicodeSegmentation;
 
 const MAX_HISTORY: usize = 100;
 const MAX_FILES: usize = 64;
+/// 一条消息最多这么长，贴上来的内容也算在内。
+const MAX_TEXT: usize = 512 * 1024;
+/// 翻看用的历史与不在正文里的粘贴，最多留这么多。
+const MAX_KEPT: usize = 4 * 1024 * 1024;
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum Kind {
+    File,
+    Folder,
+    /// 图片，附本机位置。
+    Picture(PathBuf),
+    /// 贴上来的一大段文字。
+    Paste,
+}
+
+/// 翻出来的一句。`pasted` 是其中贴上来的几段与它们显示的名称。
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(super) struct Past {
+    pub(super) text: String,
+    pub(super) pasted: Vec<(String, String)>,
+}
 
 struct Attachment {
     /// 正文里的占位，如「[img00100]」。上面盖着小胶囊，用户看不到它；
     /// 全用字母数字，才不会从中间折行，长度则按小胶囊的宽度凑。
     token: String,
-    /// 发送时换成的 CLI 写法。
+    /// 发送时换成的 CLI 写法；贴上来的文字就是它本身。
     reference: String,
-    /// 文件名。
+    /// 文件名，或「已粘贴 300 行」。
     name: String,
-    /// 是图片时的本机位置。
-    picture: Option<PathBuf>,
+    kind: Kind,
     size: u64,
+}
+
+impl Attachment {
+    fn picture(&self) -> Option<&PathBuf> {
+        match &self.kind {
+            Kind::Picture(path) => Some(path),
+            _ => None,
+        }
+    }
+
+    fn pasted(&self) -> bool {
+        self.kind == Kind::Paste
+    }
 }
 
 /// 正文里的一个附件，画成小胶囊。
@@ -46,6 +79,7 @@ pub(super) struct Pill {
     pub(super) token: String,
     /// 图片按先后叫「图片 1」，其他文件显示名称。
     pub(super) label: String,
+    pub(super) kind: Kind,
     pub(super) picture: Option<Picture>,
     pub(super) size: u64,
 }
@@ -64,7 +98,7 @@ pub(super) struct Composer {
     files: Vec<Attachment>,
     count: usize,
     /// CLI 自己记下的，排在本次发送的前面。
-    past: Vec<String>,
+    past: Vec<Past>,
     history: Vec<String>,
     browsing: Option<usize>,
     draft: String,
@@ -91,20 +125,29 @@ impl Default for Composer {
 fn reference(
     cli: &dyn Cli,
     path: &Path,
+    folder: bool,
     project: &Path,
     place: Option<&crate::wsl::Place>,
 ) -> Option<String> {
     let inside = path
         .strip_prefix(project)
         .ok()
-        .filter(|rest| cli.relative() && !rest.as_os_str().is_empty());
+        .filter(|rest| cli.relative(path) && !rest.as_os_str().is_empty());
     let raw = match (inside, place) {
-        (Some(rest), _) => rest.to_str()?.replace('\\', "/"),
+        // 文件夹末尾带斜杠，与 CLI 自己补全出来的一样。
+        (Some(rest), _) => rest.to_str()?.replace('\\', "/") + if folder { "/" } else { "" },
         (None, Some(place)) => place.translate(path)?,
         (None, None) => path.to_str()?.to_owned(),
     };
     (!raw.is_empty() && !raw.contains('"') && !raw.chars().any(char::is_control))
         .then(|| cli.quote(raw))
+}
+
+/// 前后都不挨着别的字，才是单独的一处引用。
+fn alone(text: &str, range: &Range<usize>) -> bool {
+    let before = text[..range.start].chars().next_back();
+    let after = text[range.end..].chars().next();
+    before.is_none_or(char::is_whitespace) && after.is_none_or(char::is_whitespace)
 }
 
 impl Composer {
@@ -128,15 +171,24 @@ impl Composer {
 
     /// 取出要发给 CLI 的文字并清空输入框。
     pub(super) fn take(&mut self) -> String {
-        let text = self.text().trim().to_owned();
-        if self.history.last() != Some(&text) {
-            self.history.push(text.clone());
-            let excess = self.history.len().saturating_sub(MAX_HISTORY);
+        let text = self.expand(self.text().trim());
+        // 贴在最前面的内容可能带缩进，只去掉末尾的空白。
+        let said = text.trim_end();
+        if self.history.last().is_none_or(|last| last != said) {
+            self.history.push(said.to_owned());
+            let mut room = MAX_KEPT;
+            let kept = self.history.iter().rev().take(MAX_HISTORY);
+            let kept = kept.take_while(|text| {
+                let fits = text.len() <= room;
+                room = room.saturating_sub(text.len());
+                fits
+            });
+            let excess = self.history.len() - kept.count();
             self.history.drain(..excess);
         }
         self.browsing = None;
         self.buffer = Buffer::document("");
-        self.expand(&text)
+        text
     }
 
     /// 发送失败或移回编辑：放回输入框，已经在写的内容留在后面。
@@ -151,30 +203,8 @@ impl Composer {
     }
 
     /// 附上一个文件，占位插在光标处。`label` 是它显示的名称，用来估计要留多宽。
-    pub(super) fn attach(
-        &mut self,
-        label: &str,
-        reference: String,
-        picture: Option<PathBuf>,
-        size: u64,
-    ) {
-        let known = self.files.iter().find(|file| file.reference == reference);
-        let token = known.map(|file| file.token.clone()).unwrap_or_else(|| {
-            self.count += 1;
-            let digits = ((breadth(label) - 0.5) / 7.55).ceil().max(3.) as usize;
-            let number = format!("{:03}", self.count);
-            let token = format!("[img{number:0<digits$}]");
-            self.files.push(Attachment {
-                token: token.clone(),
-                reference,
-                name: label.to_owned(),
-                picture,
-                size,
-            });
-            token
-        });
-        let excess = self.files.len().saturating_sub(MAX_FILES);
-        self.files.drain(..excess);
+    pub(super) fn attach(&mut self, label: &str, reference: String, kind: Kind, size: u64) {
+        let token = self.register(label, reference, kind, size);
         let before = self.text()[..self.buffer.selection().start]
             .chars()
             .next_back();
@@ -186,11 +216,94 @@ impl Composer {
         self.insert(&format!("{gap}{token} "));
     }
 
+    /// 记下一个附件，返回它的占位。同一个只记一次。
+    fn register(&mut self, label: &str, reference: String, kind: Kind, size: u64) -> String {
+        let known = self.files.iter().find(|file| file.reference == reference);
+        if let Some(file) = known {
+            return file.token.clone();
+        }
+        self.count += 1;
+        let digits = ((breadth(label) - 0.5) / 7.55).ceil().max(3.) as usize;
+        let number = format!("{:03}", self.count);
+        let token = format!("[img{number:0<digits$}]");
+        // 太多时先忘掉不在正文里的。发出去的文字已经完整，不受影响。
+        let weigh = |files: &[Attachment]| {
+            let pasted = files.iter().filter(|file| file.pasted());
+            pasted.map(|file| file.reference.len()).sum::<usize>()
+        };
+        while self.files.len() >= MAX_FILES || weigh(&self.files) > MAX_KEPT {
+            let text = &self.buffer.text;
+            let idle = |file: &Attachment| !text.contains(&file.token);
+            let Some(at) = self.files.iter().position(idle) else {
+                break;
+            };
+            self.files.remove(at);
+        }
+        self.files.push(Attachment {
+            token: token.clone(),
+            reference,
+            name: label.to_owned(),
+            kind,
+            size,
+        });
+        token
+    }
+
+    /// 贴上一段文字。长的收成小胶囊；开头是「!」的也收，免得发出去被 CLI 当成命令执行。
+    /// `label` 是小胶囊的名称。放不下时返回 false。
+    pub(super) fn paste(&mut self, text: &str, label: impl Fn(&str) -> String) -> bool {
+        let start = self.buffer.selection().start;
+        let body = text.trim_end().trim_start_matches('\n');
+        let first = self.text()[..start].trim().is_empty();
+        let risky = first && body.trim_start().starts_with('!');
+        if !risky && !cli::lengthy(body) {
+            return self.insert(text);
+        }
+        if self.expand(self.text()).len() + body.len() > MAX_TEXT {
+            return false;
+        }
+        self.attach(
+            &label(body),
+            body.to_owned(),
+            Kind::Paste,
+            body.len() as u64,
+        );
+        true
+    }
+
+    /// 一段贴上来的内容，供小卡预览。
+    pub(super) fn pasted(&self, token: &str) -> Option<&str> {
+        let mut pastes = self.files.iter().filter(|file| file.pasted());
+        let file = pastes.find(|file| file.token == token)?;
+        Some(&file.reference)
+    }
+
+    /// 要发送的文字里哪些是贴上来的。
+    pub(super) fn pastes(&self, text: &str) -> Vec<Range<usize>> {
+        let marks = self.marks(text, true).into_iter();
+        marks
+            .filter(|(_, file)| file.pasted())
+            .map(|(range, _)| range)
+            .collect()
+    }
+
+    /// 把小胶囊换回它的内容，可以接着改。
+    pub(super) fn unfold(&mut self, token: &str) {
+        let Some(body) = self.pasted(token).map(str::to_owned) else {
+            return;
+        };
+        if let Some(at) = self.text().find(token) {
+            self.buffer.jump(at, false);
+            self.buffer.jump(at + token.len(), true);
+            self.insert(&body);
+        }
+    }
+
     /// 正文里的附件。`word` 是「图片」一词。
     pub(super) fn pills(&self, text: &str, word: &str) -> Vec<Pill> {
         let mut count = 0;
         let pills = self.tokens(text).into_iter().map(|(range, file)| {
-            let label = if file.picture.is_some() {
+            let label = if file.picture().is_some() {
                 count += 1;
                 format!("{word} {count}")
             } else {
@@ -200,9 +313,9 @@ impl Composer {
                 range,
                 token: file.token.clone(),
                 label,
+                kind: file.kind.clone(),
                 picture: file
-                    .picture
-                    .as_ref()
+                    .picture()
                     .map(|path| Picture::file(path.clone(), String::new())),
                 size: file.size,
             }
@@ -212,7 +325,15 @@ impl Composer {
 
     /// 写给用户看的一句：引用与占位都换成「[图片 1]」这样的名称。
     pub(super) fn caption(&self, text: &str, word: &str) -> String {
-        let mut text = self.compact(text);
+        self.named(self.compact(text), word)
+    }
+
+    /// 同上，但贴上来的内容照原样留着。
+    pub(super) fn readable(&self, text: &str, word: &str) -> String {
+        self.named(self.shorten(text, false), word)
+    }
+
+    fn named(&self, mut text: String, word: &str) -> String {
         for pill in self.pills(&text, word).into_iter().rev() {
             text.replace_range(pill.range, &format!("[{}]", pill.label));
         }
@@ -234,16 +355,29 @@ impl Composer {
     }
 
     /// 引用前后都要有空格：Claude Code 只认独立的 `@`，末尾的空格还会收起路径补全。
+    /// 贴上来的内容自成一段。
     fn expand(&self, text: &str) -> String {
         let mut out = String::with_capacity(text.len());
         let mut at = 0;
         for (range, file) in self.tokens(text) {
             out.push_str(&text[at..range.start]);
+            at = range.end;
+            if file.pasted() {
+                out.truncate(out.trim_end_matches(' ').len());
+                if !out.is_empty() && !out.ends_with('\n') {
+                    out.push('\n');
+                }
+                out.push_str(&file.reference);
+                at = text.len() - text[at..].trim_start_matches(' ').len();
+                if at < text.len() && !text[at..].starts_with('\n') {
+                    out.push('\n');
+                }
+                continue;
+            }
             if out.chars().next_back().is_some_and(|c| !c.is_whitespace()) {
                 out.push(' ');
             }
             out.push_str(&file.reference);
-            at = range.end;
             if !text[at..].starts_with(char::is_whitespace) {
                 out.push(' ');
             }
@@ -258,9 +392,36 @@ impl Composer {
 
     /// 把引用换回占位，用于显示。
     pub(super) fn compact(&self, text: &str) -> String {
-        self.files.iter().fold(text.to_owned(), |text, file| {
-            text.replace(&file.reference, &file.token)
-        })
+        self.shorten(text, true)
+    }
+
+    fn shorten(&self, text: &str, pastes: bool) -> String {
+        let mut out = String::with_capacity(text.len().min(4096));
+        let mut at = 0;
+        for (range, file) in self.marks(text, pastes) {
+            out.push_str(&text[at..range.start]);
+            out.push_str(&file.token);
+            at = range.end;
+        }
+        out + &text[at..]
+    }
+
+    /// 文字里的引用，按先后排列。贴上来的内容里碰巧出现的路径不算。
+    fn marks(&self, text: &str, pastes: bool) -> Vec<(Range<usize>, &Attachment)> {
+        let known = self
+            .files
+            .iter()
+            .filter(|file| (pastes || !file.pasted()) && file.reference.len() <= text.len());
+        let mut found: Vec<_> = known
+            .flat_map(|file| {
+                text.match_indices(&file.reference)
+                    .map(move |(at, s)| (at..at + s.len(), file))
+            })
+            .filter(|(range, _)| alone(text, range))
+            .collect();
+        found.sort_by_key(|(range, _)| (range.start, std::cmp::Reverse(range.end)));
+        found.dedup_by(|b, a| b.0.start < a.0.end);
+        found
     }
 
     /// 文字里的图片附件，占位与 CLI 的写法都认，按先后排列。
@@ -269,7 +430,7 @@ impl Composer {
             .files
             .iter()
             .filter_map(|file| {
-                let path = file.picture.as_ref()?;
+                let path = file.picture()?;
                 let marks = [&file.token, &file.reference].into_iter();
                 let (at, mark) = marks.filter_map(|m| Some((text.find(m)?, m))).min()?;
                 Some((at, Picture::file(path.clone(), mark.clone())))
@@ -293,9 +454,10 @@ impl Composer {
     }
 
     /// 换上重新读到的历史。正在翻看时不换，免得位置错乱。
-    pub(super) fn remember(&mut self, past: Vec<String>) {
+    pub(super) fn remember(&mut self, past: Vec<Past>) {
         if self.browsing.is_none() {
-            self.history.retain(|text| !past.contains(text));
+            self.history
+                .retain(|text| !past.iter().any(|said| said.text == *text));
             self.past = past;
         }
     }
@@ -316,9 +478,16 @@ impl Composer {
         if self.browsing.is_none() {
             self.draft = self.text().to_owned();
         }
-        let text = match self.past.iter().chain(&self.history).nth(next) {
-            Some(text) => text.clone(),
-            None => std::mem::take(&mut self.draft),
+        let text = if let Some(said) = self.past.get(next).cloned() {
+            for (label, body) in said.pasted {
+                let size = body.len() as u64;
+                self.register(&label, body, Kind::Paste, size);
+            }
+            self.compact(&said.text)
+        } else if let Some(said) = self.history.get(next - self.past.len()) {
+            self.compact(said)
+        } else {
+            std::mem::take(&mut self.draft)
         };
         self.set(&text);
         self.browsing = (next < count).then_some(next);
@@ -475,13 +644,25 @@ impl Composer {
     }
 }
 
+/// 贴上来的一大段叫「已粘贴 300 行」，只有一两行的按字数。
+pub(super) fn paste_label(text: &str, chinese: bool) -> String {
+    let lines = text.lines().count();
+    let chars = text.chars().count();
+    match (lines > 1, chinese) {
+        (true, true) => format!("已粘贴 {lines} 行"),
+        (true, false) => format!("Pasted {lines} lines"),
+        (false, true) => format!("已粘贴 {chars} 字"),
+        (false, false) => format!("Pasted {chars} characters"),
+    }
+}
+
 impl Workspace {
     /// 输入目标正是对话视图时返回标签。
     fn chat_target(&self) -> Option<u64> {
         self.active().filter(|id| self.chat_shown(*id))
     }
 
-    pub(crate) fn chat_insert(&mut self, text: &str) -> bool {
+    pub(crate) fn chat_insert(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
         let Some(id) = self.chat_target() else {
             return false;
         };
@@ -493,6 +674,7 @@ impl Workspace {
         if let Some(view) = self.chat_mut(id) {
             view.composer.insert(&text);
         }
+        self.chat_mention(id, true, cx);
         true
     }
 
@@ -503,9 +685,11 @@ impl Workspace {
             .chars()
             .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
             .collect();
-        let accepted = self
-            .chat_mut(id)
-            .is_some_and(|view| view.composer.insert(&text));
+        let chinese = self.lang() == crate::model::Language::Chinese;
+        let accepted = self.chat_mut(id).is_some_and(|view| {
+            let label = |body: &str| paste_label(body, chinese);
+            view.composer.paste(&text, label)
+        });
         if !accepted {
             self.show(
                 self.t(
@@ -515,11 +699,17 @@ impl Workspace {
                 cx,
             );
         }
+        self.chat_mention(id, false, cx);
         cx.notify();
     }
 
     /// 图片与文件先以小胶囊留在输入框，发送时换成 CLI 能读的写法。
     pub(crate) fn chat_attach(&mut self, id: u64, path: &Path) -> bool {
+        self.chat_refer(id, path, None)
+    }
+
+    /// `folder` 为空时自己去看是不是文件夹。
+    pub(super) fn chat_refer(&mut self, id: u64, path: &Path, folder: Option<bool>) -> bool {
         let Some(tab) = self.tab(id) else {
             return false;
         };
@@ -529,19 +719,28 @@ impl Workspace {
         let Some(cli) = cli::adapter(tab.tool) else {
             return false;
         };
-        let Some(reference) = reference(cli, path, &session.cwd, session.wsl.as_ref()) else {
+        let meta = crate::local_fs::local_drive_metadata(path);
+        let folder = folder.unwrap_or_else(|| meta.as_ref().is_some_and(|meta| meta.is_dir()));
+        let place = session.wsl.as_ref();
+        let Some(reference) = reference(cli, path, folder, &session.cwd, place) else {
             return false;
         };
-        let picture = is_picture(path).then(|| path.to_owned());
-        let label = match path.file_name() {
-            Some(name) if picture.is_none() => name.to_string_lossy().into_owned(),
+        let kind = if folder {
+            Kind::Folder
+        } else if is_picture(path) {
+            Kind::Picture(path.to_owned())
+        } else {
+            Kind::File
+        };
+        let label = match (path.file_name(), &kind) {
+            (Some(name), Kind::File | Kind::Folder) => name.to_string_lossy().into_owned(),
             _ => format!("{} 1", self.picture_word()),
         };
-        let size = crate::local_fs::local_drive_metadata(path).map_or(0, |meta| meta.len());
+        let size = meta.filter(|_| !folder).map_or(0, |meta| meta.len());
         let Some(view) = self.chat_mut(id) else {
             return false;
         };
-        view.composer.attach(&label, reference, picture, size);
+        view.composer.attach(&label, reference, kind, size);
         true
     }
 
@@ -591,6 +790,9 @@ impl Workspace {
             return true;
         }
         if plain && !event.is_held && self.chat_dial_key(id, name, cx) {
+            return true;
+        }
+        if plain && self.chat_mention_key(id, name, event.is_held, cx) {
             return true;
         }
         if let Some(handled) = self.chat_shortcut(id, key, cx) {
@@ -683,7 +885,12 @@ impl Workspace {
             && view.composer.forgetful()
             && let Some(snapshot) = &view.snapshot
         {
-            view.composer.remember(snapshot.prompts());
+            let past = snapshot.prompts().into_iter();
+            let past = past.map(|text| Past {
+                text,
+                pasted: Vec::new(),
+            });
+            view.composer.remember(past.collect());
         }
         match name {
             // 与回车相反的那种方式：排队时插队，插队时排队。
@@ -720,6 +927,7 @@ impl Workspace {
                 }
             }
         }
+        self.chat_mention(id, false, cx);
         cx.notify();
         true
     }
@@ -906,6 +1114,7 @@ impl Workspace {
                             _ => {}
                         }
                     }
+                    ui.chat_mention(id, false, cx);
                     cx.stop_propagation();
                     cx.notify();
                 }),
@@ -942,15 +1151,23 @@ mod tests {
     use super::*;
     use crate::model::Tool;
 
+    fn past(texts: &[&str]) -> Vec<Past> {
+        let said = |text: &&str| Past {
+            text: (*text).into(),
+            pasted: Vec::new(),
+        };
+        texts.iter().map(said).collect()
+    }
+
     #[test]
     fn attachments_become_references_with_spaces_and_back() {
         let mut composer = Composer::default();
         let shown = |composer: &Composer, text: &str| composer.caption(text, "图片");
         composer.insert("看这张");
-        let picture = Some("C:/a b/1.png".into());
+        let picture = Kind::Picture("C:/a b/1.png".into());
         composer.attach("图片 1", "@\"C:/a b/1.png\"".into(), picture, 9);
         composer.insert("和");
-        composer.attach("说明.md", "@docs/说明.md".into(), None, 0);
+        composer.attach("说明.md", "@docs/说明.md".into(), Kind::File, 0);
         let draft = "看这张 [图片 1] 和 [说明.md] ";
         assert_eq!(shown(&composer, composer.text()), draft);
         let sent = composer.take();
@@ -979,7 +1196,7 @@ mod tests {
     fn a_pill_behaves_like_one_character() {
         let mut composer = Composer::default();
         for path in ["/a/1.png", "/b/1.png"] {
-            composer.attach("图片 1", path.into(), Some(path.into()), 0);
+            composer.attach("图片 1", path.into(), Kind::Picture(path.into()), 0);
         }
         // 同名的两张图各有自己的占位，按先后编号。
         let pills = composer.pills(composer.text(), "图片");
@@ -1003,7 +1220,12 @@ mod tests {
         composer.detach(&pills[0].token);
         assert_eq!(composer.caption(composer.text(), "图片"), "[图片 1] ");
         // 同一个文件再附一次，仍是同一张。
-        composer.attach("图片 1", "/b/1.png".into(), Some("/b/1.png".into()), 0);
+        composer.attach(
+            "图片 1",
+            "/b/1.png".into(),
+            Kind::Picture("/b/1.png".into()),
+            0,
+        );
         assert_eq!(composer.take().trim(), "/b/1.png /b/1.png");
     }
 
@@ -1012,17 +1234,24 @@ mod tests {
         let project = Path::new("/work/项目");
         let inside = project.join("src/a b.rs");
         let outside = Path::new("/tmp/1.png");
-        let refer = |tool, path: &Path| reference(cli::adapter(tool)?, path, project, None);
-        let claude = |path: &Path| refer(Tool::Claude, path);
+        let refer =
+            |tool, path: &Path, folder| reference(cli::adapter(tool)?, path, folder, project, None);
+        let claude = |path: &Path| refer(Tool::Claude, path, false);
         assert_eq!(claude(&inside).as_deref(), Some("@\"src/a b.rs\""));
         assert_eq!(claude(outside).as_deref(), Some("@/tmp/1.png"));
-        let codex = |path: &Path| refer(Tool::Codex, path);
+        let codex = |path: &Path| refer(Tool::Codex, path, false);
         // 图片要单独粘贴，引号让它从文字里分得出来。
         assert_eq!(codex(outside).as_deref(), Some("\"/tmp/1.png\""));
+        let picture = project.join("a.png");
         assert_eq!(
-            codex(&inside),
-            Some(format!("'{}'", inside.to_str().unwrap()))
+            codex(&picture),
+            Some(format!("\"{}\"", picture.to_str().unwrap()))
         );
+        // 其他文件与它自己补全的一样，写相对路径。
+        assert_eq!(codex(&inside).as_deref(), Some("'src/a b.rs'"));
+        let folder = project.join("src");
+        assert_eq!(refer(Tool::Claude, &folder, true).as_deref(), Some("@src/"));
+        assert_eq!(refer(Tool::Codex, &folder, true).as_deref(), Some("src/"));
         assert_eq!(claude(Path::new("/tmp/a\nb")), None);
         assert_eq!(claude(Path::new("/tmp/a\"b")), None);
     }
@@ -1050,7 +1279,7 @@ mod tests {
         assert!(composer.forgetful() && !composer.browse(true));
         composer.insert("这里发的");
         composer.take();
-        composer.remember(vec!["很早".into(), "两行\n第二行".into()]);
+        composer.remember(past(&["很早", "两行\n第二行"]));
         for text in ["这里发的", "两行\n第二行", "很早", "很早"] {
             assert!(composer.browse(true));
             assert_eq!(composer.text(), text);
@@ -1061,9 +1290,94 @@ mod tests {
         assert!(composer.edge());
         assert!(composer.browse(false) && composer.browse(false) && composer.text().is_empty());
         // CLI 已经记下这里发的那句，不重复出现。
-        composer.remember(vec!["很早".into(), "这里发的".into()]);
+        composer.remember(past(&["很早", "这里发的"]));
         assert!(composer.browse(true) && composer.text() == "这里发的");
         assert!(composer.browse(true) && composer.text() == "很早");
+    }
+
+    #[test]
+    fn a_long_paste_becomes_a_pill_and_keeps_every_line() {
+        let label = |body: &str| paste_label(body, true);
+        let mut composer = Composer::default();
+        // 短的照常留在文字里。
+        assert!(composer.paste("一\n二\n三", label));
+        assert_eq!(composer.text(), "一\n二\n三");
+        composer.set("");
+        let log = (0..300).map(|i| format!("  报错 {i} src/net\n"));
+        let log: String = log.collect();
+        composer.insert("帮我看这个：");
+        assert!(composer.paste(&log, label));
+        composer.insert("先看 ");
+        composer.attach("net", "src/net".into(), Kind::Folder, 0);
+        let draft = "帮我看这个： [已粘贴 300 行] 先看 [net] ";
+        assert_eq!(composer.caption(composer.text(), "图片"), draft);
+        let sent = composer.take();
+        let body = log.trim_end();
+        assert_eq!(sent, format!("帮我看这个：\n{body}\n先看 src/net "));
+        // 贴上来的那一段原样认得出来，里面碰巧有的路径不算引用。
+        let pastes = composer.pastes(&sent);
+        assert_eq!(pastes.len(), 1);
+        assert_eq!(&sent[pastes[0].clone()], body);
+        assert_eq!(
+            composer.caption(&sent, "图片"),
+            "帮我看这个：\n[已粘贴 300 行]\n先看 [net] "
+        );
+        assert!(composer.readable(&sent, "图片").contains("报错 299"));
+        // 翻出来仍是小胶囊，发出去还是同样的内容。
+        assert!(composer.browse(true));
+        assert!(composer.text().len() < 200);
+        assert!(composer.take() == sent);
+        // 开头的缩进也留着，单独一段时同样认得出来。
+        assert!(composer.paste(&log, label));
+        assert!(composer.take().trim_end() == body);
+        assert!(composer.browse(true) && composer.text().len() < 40);
+        composer.set("");
+        // 展开后可以接着改。
+        assert!(composer.paste(&log, label));
+        let token = composer.pills(composer.text(), "图片")[0].token.clone();
+        assert_eq!(composer.pasted(&token), Some(body));
+        composer.unfold(&token);
+        assert_eq!(composer.text().trim_end(), body);
+        // 附件太多时先忘掉用不上的，正文里的不动。
+        composer.set("");
+        assert!(composer.paste(&log, label));
+        for i in 0..MAX_FILES * 2 {
+            composer.register("a", format!("/a/{i}"), Kind::File, 0);
+        }
+        assert!(composer.files.len() <= MAX_FILES);
+        assert!(composer.take().trim_end() == body);
+        // 一条消息的总长有上限。
+        assert!(composer.paste(&"长".repeat(MAX_TEXT / 6), label));
+        assert!(!composer.paste(&"文".repeat(MAX_TEXT / 5), label));
+    }
+
+    #[test]
+    fn a_pasted_exclamation_mark_is_not_a_command() {
+        let label = |body: &str| paste_label(body, true);
+        let mut composer = Composer::default();
+        assert!(composer.paste("! [rejected] main -> main\n", label));
+        assert_eq!(composer.caption(composer.text(), "图片"), "[已粘贴 25 字] ");
+        let sent = composer.take();
+        assert_eq!(composer.pastes(&sent).first(), Some(&(0..25)));
+        // 前面已经有字，或是自己打的，都照常。
+        composer.insert("为什么 ");
+        assert!(composer.paste("!x", label));
+        assert_eq!(composer.text(), "为什么 !x");
+        composer.set("");
+        composer.insert("! git status");
+        let sent = composer.take();
+        assert!(composer.pastes(&sent).is_empty());
+    }
+
+    #[test]
+    fn a_path_inside_another_word_is_not_a_reference() {
+        let mut composer = Composer::default();
+        composer.attach("net", "src/net".into(), Kind::File, 0);
+        composer.take();
+        assert_eq!(
+            composer.caption("src/network 和 src/net 与 xsrc/net", "图片"),
+            "src/network 和 [net] 与 xsrc/net"
+        );
     }
 
     #[test]

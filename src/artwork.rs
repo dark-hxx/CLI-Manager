@@ -8,6 +8,10 @@ pub struct Artwork;
 
 const STAT_ICONS: &[(&str, &str)] = &[
     (
+        "StarFilled",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2.6a1 1 0 0 1 .9.55l2.75 5.57 6.15.9a1 1 0 0 1 .55 1.7l-4.45 4.34 1.05 6.12a1 1 0 0 1-1.45 1.05L12 19.94l-5.5 2.89a1 1 0 0 1-1.45-1.05l1.05-6.12-4.45-4.34a1 1 0 0 1 .55-1.7l6.15-.9 2.75-5.57a1 1 0 0 1 .9-.55Z"/></svg>"#,
+    ),
+    (
         "StatCalendar",
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M10 20H5q-2 0-2-2V6q0-2 2-2h13q2 0 2 2v4M3 9h17M7 2v4m9-4v4"/><circle cx="17" cy="17" r="5"/><path d="M17 14v3l2 1"/></svg>"#,
     ),

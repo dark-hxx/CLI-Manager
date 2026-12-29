@@ -87,6 +87,7 @@ impl Cli for Antigravity {
         Some(Recalled {
             text: row["display"].as_str()?.to_owned(),
             place: Some(row["workspace"].as_str()?.to_owned()),
+            pasted: Vec::new(),
         })
     }
 }

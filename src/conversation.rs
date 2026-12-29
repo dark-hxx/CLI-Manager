@@ -7,6 +7,7 @@ mod feed;
 mod gallery;
 mod identity;
 mod locate;
+mod mention;
 mod message;
 mod pet;
 mod process;
@@ -38,6 +39,7 @@ use queue::Queued;
 use std::{
     cell::Cell,
     collections::{HashMap, VecDeque},
+    ops::Range,
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
@@ -160,6 +162,8 @@ struct View {
     /// 点开的附件小卡，与刚点别处关掉的那颗。
     card: Option<gallery::Card>,
     dismissed: Option<(String, Instant)>,
+    /// 打「@」弹出的文件清单。
+    mention: mention::Mention,
     /// 模型与思考强度的面板。
     dial: dial::Dial,
     pet: pet::Pet,
@@ -226,6 +230,7 @@ impl View {
             adding: false,
             card: None,
             dismissed: None,
+            mention: mention::Mention::default(),
             dial: dial::Dial::default(),
             pet: pet::Pet::default(),
             width: Rc::default(),
@@ -830,6 +835,7 @@ impl Workspace {
         view.paused = false;
         // CLI 的命令和对提问的回答不会单独写进记录，不必等它出现。
         let shown = view.composer.compact(&text);
+        let pieces = pieces(cli, &text, &view.composer.pastes(&text));
         if !command(&text) && !view.screen.asking {
             let pending = Pending {
                 text: shown.clone(),
@@ -844,10 +850,10 @@ impl Workspace {
             }
             view.asked = Some(Asked {
                 // 图片成了附件，不留在记下的文字里。
-                text: cli
-                    .pieces(&text)
-                    .into_iter()
-                    .filter(|piece| !cli.attached(piece))
+                text: pieces
+                    .iter()
+                    .filter(|piece| piece.pasted || !cli.attached(&piece.text))
+                    .map(|piece| piece.text.as_str())
                     .collect(),
                 shown: shown.clone(),
                 at: now(),
@@ -866,7 +872,7 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let alive = check.await;
             let mut written = alive;
-            for (index, piece) in cli.pieces(&text).into_iter().enumerate() {
+            for (index, piece) in pieces.iter().enumerate() {
                 if index > 0 {
                     cx.background_executor().timer(PIECE).await;
                 }
@@ -876,7 +882,7 @@ impl Workspace {
                     && matches!(
                         this.update(cx, |ui, _| {
                             ui.chat_session(id, owner, typing).is_some_and(|session| {
-                                session.input(typed(piece, session.mode()))
+                                session.input(piece.bytes(cli, session.mode()))
                             })
                         }),
                         Ok(true)
@@ -1108,6 +1114,71 @@ fn encode(text: &str, mode: TermMode) -> Vec<u8> {
         }
     }
     bytes
+}
+
+/// 一次写入的内容。
+struct Piece {
+    text: String,
+    /// 贴上来的，不是用户手写的。
+    pasted: bool,
+}
+
+impl Piece {
+    fn bytes(&self, cli: &dyn cli::Cli, mode: TermMode) -> Vec<u8> {
+        if self.pasted || !cli.marks_pastes() || command(&self.text) {
+            return typed(&self.text, mode);
+        }
+        let small = chunks(&self.text).into_iter();
+        small.flat_map(|text| encode(text, mode)).collect()
+    }
+}
+
+/// 一条消息分几次写入。`pastes` 是其中贴上来的几段，各自单独一次。
+fn pieces(cli: &dyn cli::Cli, text: &str, pastes: &[Range<usize>]) -> Vec<Piece> {
+    let mut out: Vec<Piece> = Vec::new();
+    let mut at = 0;
+    let written = |out: &mut Vec<Piece>, range: Range<usize>| {
+        let parts = cli.pieces(&text[range]).into_iter();
+        out.extend(parts.filter(|part| !part.is_empty()).map(|part| Piece {
+            text: part.to_owned(),
+            pasted: false,
+        }));
+    };
+    for range in pastes {
+        written(&mut out, at..range.start);
+        out.push(Piece {
+            text: text[range.clone()].to_owned(),
+            pasted: true,
+        });
+        at = range.end;
+    }
+    written(&mut out, at..text.len());
+    // 输入行里第一个字是「!」时，CLI 会把整句当成命令执行。
+    if let Some(first) = out.first_mut()
+        && first.pasted
+        && first.text.trim_start().starts_with('!')
+    {
+        first.text.insert(0, ' ');
+    }
+    out
+}
+
+/// 拆成不会被 CLI 当成粘贴的小段：每段不超过三行、四百字。
+fn chunks(text: &str) -> Vec<&str> {
+    const BREAKS: usize = 2;
+    const CHARS: usize = 400;
+    let mut out = Vec::new();
+    let (mut from, mut breaks, mut chars) = (0, 0, 0);
+    for (at, c) in text.char_indices() {
+        if chars == CHARS || (c == '\n' && breaks == BREAKS) {
+            out.push(&text[from..at]);
+            (from, breaks, chars) = (at, 0, 0);
+        }
+        chars += 1;
+        breaks += usize::from(c == '\n');
+    }
+    out.push(&text[from..]);
+    out
 }
 
 /// `/compact` 这类交给 CLI 的命令。路径里还有别的斜杠，不算。
