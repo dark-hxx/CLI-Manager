@@ -1017,6 +1017,10 @@ async fn connect_once(
             driver.abort();
             return Err((Some(ErrorCode::ProtocolMismatch), e.message));
         }
+        ControlMsg::Error(e) if e.code == ErrorCode::AuthRevoked as i32 => {
+            driver.abort();
+            return Err((Some(ErrorCode::AuthRevoked), e.message));
+        }
         ControlMsg::Error(e) => {
             driver.abort();
             return Err((None, e.message));

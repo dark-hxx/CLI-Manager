@@ -401,7 +401,20 @@ async fn handle_connection(
         }
         let kind = type_byte[0];
         if device_id.is_none() && kind != wire::STREAM_PAIR {
-            // Unpaired TLS sessions are strictly restricted to STREAM_PAIR.
+            // Unpaired/revoked TLS sessions are strictly restricted to STREAM_PAIR.
+            // Spawn the AuthRevoked reply so the yamux Connection loop keeps polling
+            // and actually flushes the error frame to the client.
+            if kind == wire::STREAM_CONTROL {
+                tokio::spawn(async move {
+                    let _ = wire::read_wire_json::<_, ClientHello>(&mut stream).await;
+                    let err =
+                        RpcError::new(ErrorCode::AuthRevoked, "device revoked or unauthorized");
+                    let _ = wire::write_wire_json(&mut stream, &ControlMsg::Error(err)).await;
+                    let _ = stream.flush().await;
+                    let _ = stream.close().await;
+                });
+                continue;
+            }
             let _ = stream.close().await;
             break;
         }
@@ -1183,6 +1196,13 @@ mod tests {
                 },
             )
             .await?;
+            let msg: ControlMsg = wire::read_wire_json(&mut st).await?;
+            match msg {
+                ControlMsg::Error(err) => {
+                    assert_eq!(err.code, ErrorCode::AuthRevoked as i32);
+                }
+                other => panic!("expected AuthRevoked error, got {other:?}"),
+            }
             assert!(
                 wire::read_wire_json::<_, ControlMsg>(&mut st)
                     .await

@@ -1150,3 +1150,405 @@ fn sdk_context_fixture_roundtrip() -> Result<()> {
     host.apply(Action::Uninstall(id.into()), None, true)?;
     Ok(())
 }
+
+#[test]
+#[ignore = "Set CLIM_E2E_REMOTE_FDPLUG and CLIM_E2E_REMOTE_AGENT_EXE to run cross-process remote plugin E2E"]
+fn e2e_remote_plugin_package_bridge_pair_terminal_and_revoke() -> Result<()> {
+    use super::remote_bridge::{BULK_WINDOW, FLAG_END_STREAM, StreamItem};
+    use super::remote_terminal::{
+        RemoteConnState, RemoteControlRole, TerminalOpenMode, TerminalOpenReq,
+    };
+    use super::services::Effect;
+    use std::net::TcpListener;
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    struct ChildGuard(std::process::Child);
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let fdplug = std::env::var_os("CLIM_E2E_REMOTE_FDPLUG")
+        .expect("set CLIM_E2E_REMOTE_FDPLUG to packed .fdplug");
+    let agent_exe = std::env::var_os("CLIM_E2E_REMOTE_AGENT_EXE")
+        .expect("set CLIM_E2E_REMOTE_AGENT_EXE to agent binary");
+
+    let host_dir = tempfile::tempdir()?;
+    let agent_dir = tempfile::tempdir()?;
+    let proj_dir = tempfile::tempdir()?;
+    fs::write(proj_dir.path().join("hello.txt"), "remote fixture")?;
+
+    // Allocate an ephemeral loopback port and launch the headless Agent process.
+    let probe = TcpListener::bind("127.0.0.1:0")?;
+    let bind_addr = probe.local_addr()?.to_string();
+    drop(probe);
+
+    let mut agent_cmd = Command::new(&agent_exe);
+    agent_cmd
+        .args([
+            "--agent",
+            "serve",
+            "--bind",
+            &bind_addr,
+            "--data-dir",
+            agent_dir.path().to_str().unwrap(),
+        ])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        agent_cmd.creation_flags(0x0800_0000);
+    }
+    let _agent = ChildGuard(agent_cmd.spawn()?);
+
+    let run_agent_cli = |args: &[&str]| -> Result<String> {
+        let mut cmd = Command::new(&agent_exe);
+        cmd.arg("--agent")
+            .args(args)
+            .args(["--data-dir", agent_dir.path().to_str().unwrap()]);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        let out = cmd.output()?;
+        anyhow::ensure!(
+            out.status.success(),
+            "agent cli {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+
+    // Wait for Agent admin IPC readiness.
+    let ready_deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if run_agent_cli(&["sessions", "list"]).is_ok() {
+            break;
+        }
+        assert!(Instant::now() < ready_deadline, "agent IPC did not start");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    // Authorize project and generate one-time pairing URI.
+    let add_out = run_agent_cli(&[
+        "projects",
+        "add",
+        proj_dir.path().to_str().unwrap(),
+        "--name",
+        "e2e-proj",
+    ])?;
+    let proj_json: serde_json::Value = serde_json::from_str(&add_out)?;
+    let remote_project_id = proj_json["id"].as_str().unwrap().to_owned();
+    let pair_out = run_agent_cli(&["pair"])?;
+    let pair_uri = pair_out
+        .lines()
+        .find_map(|l| l.strip_prefix("URI:").map(|s| s.trim().to_owned()))
+        .expect("pair output missing URI line");
+
+    // 1. Install, enable, and start the real .fdplug inside Host.
+    let mut host = Host::load(Store::new(host_dir.path(), None))?;
+    host.present(super::presentation::Presentation {
+        lang: English,
+        theme: crate::style::Theme::new(false),
+        font: "Test".into(),
+        size: 14,
+    });
+    host.apply(
+        Action::Trust(super::trust::Change::Developer(true)),
+        None,
+        true,
+    )?;
+    let preview = host.inspect(Path::new(&fdplug))?;
+    let plugin_id = preview.id.clone();
+    let version = preview.version.clone();
+    host.apply(Action::Install, Some(preview), true)?;
+    host.apply(Action::Enable(plugin_id.clone()), None, true)?;
+    host.apply(Action::Start(plugin_id.clone()), None, true)?;
+
+    let item = host.items().remove(0);
+    let cmd = item.shortcuts_at(super::CARD, Default::default()).remove(0);
+
+    // 2. Open dashboard LivePanel and verify host PanelSpec::valid() accepts it.
+    let effect = host.dispatch(
+        super::host::Invocation::Command(cmd),
+        true,
+        None,
+        Default::default(),
+    )?;
+    assert!(matches!(effect, Effect::Panel(_)), "expected LivePanel");
+
+    // 3. Submit pair_uri and trigger client.pair through real panelAction RPC.
+    let _ = host.dispatch(
+        super::host::Invocation::Panel {
+            plugin: plugin_id.clone(),
+            version: version.clone(),
+            action: "pair_uri".into(),
+            text: Some(pair_uri),
+        },
+        true,
+        None,
+        Default::default(),
+    )?;
+    let _ = host.dispatch(
+        super::host::Invocation::Panel {
+            plugin: plugin_id.clone(),
+            version,
+            action: "client.pair".into(),
+            text: None,
+        },
+        true,
+        None,
+        Default::default(),
+    )?;
+
+    let bridge = host
+        .plugin_bridge(&plugin_id)
+        .cloned()
+        .expect("remote bridge must be active");
+
+    // 4. Poll workspace.list_hosts until paired host comes online & lists e2e-proj.
+    let host_id = {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let v = bridge.call(
+                "workspace.list_hosts",
+                serde_json::json!({}),
+                Duration::from_secs(5),
+            )?;
+            if let Some(h) = v["hosts"]
+                .as_array()
+                .and_then(|arr| arr.iter().find(|h| h["state"] == "online"))
+            {
+                break h["hostId"].as_str().unwrap().to_owned();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "paired host did not come online: {v}"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+
+    let proj_deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let v = bridge.call(
+            "workspace.list_projects",
+            serde_json::json!({ "hostId": host_id }),
+            Duration::from_secs(5),
+        )?;
+        if v["projects"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|p| p["name"] == "e2e-proj"))
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < proj_deadline,
+            "remote project list missing e2e-proj: {v}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    // 5. Open remote terminal, verify shell output, attach 2nd reader, and test takeover.
+    let shell = if cfg!(windows) { "cmd.exe" } else { "sh" };
+    let (stream1, resp1) = host.open_remote_terminal(
+        &plugin_id,
+        TerminalOpenReq {
+            host_id: host_id.clone(),
+            remote_project_id: remote_project_id.clone(),
+            mode: TerminalOpenMode::Spawn {
+                tool: shell.into(),
+                resume_native_id: None,
+            },
+            cols: 100,
+            rows: 30,
+        },
+    )?;
+    let (sess1, _rx1) = crate::terminal::Session::attach_remote_plugin(stream1, 1000)?;
+    assert_eq!(sess1.remote_conn_state(), Some(RemoteConnState::Connected));
+    assert_eq!(sess1.remote_role(), Some(RemoteControlRole::Writer));
+    assert!(sess1.writable());
+
+    assert!(sess1.input(b"echo REMOTE_E2E_OK_99\r\n".to_vec()));
+    let echo_deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let (lines, _) = sess1.screen();
+        let text: String = lines.iter().map(String::as_str).collect();
+        if text.contains("REMOTE_E2E_OK_99") {
+            break;
+        }
+        assert!(
+            Instant::now() < echo_deadline,
+            "remote shell did not echo sentinel; screen={text}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    let (stream2, resp2) = host.open_remote_terminal(
+        &plugin_id,
+        TerminalOpenReq {
+            host_id: host_id.clone(),
+            remote_project_id: remote_project_id.clone(),
+            mode: TerminalOpenMode::Attach {
+                session_id: resp1.session_id.clone(),
+                last_acked_seq: 0,
+            },
+            cols: 100,
+            rows: 30,
+        },
+    )?;
+    assert!(!resp2.writable);
+    let (sess2, _rx2) = crate::terminal::Session::attach_remote_plugin(stream2, 1000)?;
+    assert_eq!(sess2.remote_role(), Some(RemoteControlRole::Reader));
+    assert!(!sess2.writable());
+
+    assert!(sess2.take_remote_control());
+    let take_deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if sess2.remote_role() == Some(RemoteControlRole::Writer)
+            && sess1.remote_role() == Some(RemoteControlRole::Reader)
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < take_deadline,
+            "control takeover did not flip roles: s1={:?} s2={:?}",
+            sess1.remote_role(),
+            sess2.remote_role()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    // 6. Verify mention_paths (valid + traversal rejected) and bulk upload + fetch roundtrip.
+    let mentions = bridge.call(
+        "telemetry.mention_paths",
+        serde_json::json!({
+            "hostId": host_id,
+            "remoteProjectId": remote_project_id,
+            "prefix": "",
+            "limit": 100
+        }),
+        Duration::from_secs(5),
+    )?;
+    assert!(
+        mentions["paths"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|p| p == "hello.txt"))
+    );
+    assert!(
+        bridge
+            .call(
+                "telemetry.mention_paths",
+                serde_json::json!({
+                    "hostId": host_id,
+                    "remoteProjectId": remote_project_id,
+                    "prefix": "../outside",
+                    "limit": 10
+                }),
+                Duration::from_secs(5),
+            )
+            .is_err()
+    );
+
+    let png_bytes = b"\x89PNG\r\n\x1a\nhost-e2e-png-data".to_vec();
+    let (up_stream, up_ack) = bridge.open_stream(
+        "telemetry.upload_attachment",
+        serde_json::json!({
+            "hostId": host_id,
+            "sessionId": resp1.session_id,
+            "name": "e2e.png"
+        }),
+        BULK_WINDOW,
+        Duration::from_secs(10),
+    )?;
+    assert_eq!(up_ack["accepted"], true);
+    up_stream.send_data(png_bytes.clone(), FLAG_END_STREAM)?;
+    let remote_file = match up_stream.recv()? {
+        StreamItem::Data { payload, .. } => {
+            let v: serde_json::Value = serde_json::from_slice(&payload)?;
+            assert_eq!(v["ok"], true, "{v}");
+            v["remotePath"].as_str().unwrap().to_owned()
+        }
+        StreamItem::Closed(_) => anyhow::bail!("upload stream closed unexpectedly"),
+    };
+    let ref_key = Path::new(&remote_file)
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let (img_stream, _) = bridge.open_stream(
+        "telemetry.fetch_transcript_image",
+        serde_json::json!({
+            "hostId": host_id,
+            "remoteProjectId": remote_project_id,
+            "sessionId": resp1.session_id,
+            "refKey": ref_key
+        }),
+        BULK_WINDOW,
+        Duration::from_secs(10),
+    )?;
+    let mut fetched = Vec::new();
+    while let Ok(item) = img_stream.recv() {
+        match item {
+            StreamItem::Data { payload, flags } => {
+                fetched.extend_from_slice(&payload);
+                if flags & FLAG_END_STREAM != 0 {
+                    break;
+                }
+            }
+            StreamItem::Closed(_) => break,
+        }
+    }
+    assert_eq!(fetched, png_bytes);
+
+    // 7. Terminate remote session & revoke device; confirm host transitions to auth_revoked.
+    let _ = bridge.call(
+        "workspace.terminate_session",
+        serde_json::json!({ "hostId": host_id, "sessionId": resp1.session_id }),
+        Duration::from_secs(5),
+    )?;
+    let devices_out = run_agent_cli(&["devices", "list"])?;
+    let devices: serde_json::Value = serde_json::from_str(&devices_out)?;
+    let dev_id = devices[0]["id"].as_str().unwrap().to_owned();
+    let _ = run_agent_cli(&["devices", "revoke", &dev_id])?;
+
+    let revoke_deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let v = bridge.call(
+            "workspace.list_hosts",
+            serde_json::json!({}),
+            Duration::from_secs(5),
+        )?;
+        if v["hosts"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|h| h["state"] == "auth_revoked"))
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < revoke_deadline,
+            "device revocation did not update host state: {v}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    // 8. Stop plugin and verify zero remote transcript logs persisted in plugin storage.
+    let storage = host.store.storage(&plugin_id)?;
+    host.apply(Action::Stop(plugin_id), None, true)?;
+    if storage.exists() {
+        for entry in fs::read_dir(&storage)?.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            assert!(
+                !name.ends_with(".jsonl"),
+                "remote transcript must never be written to B-machine disk: {name}"
+            );
+        }
+    }
+    Ok(())
+}

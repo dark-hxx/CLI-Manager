@@ -4,7 +4,9 @@
 - **自动化验证（已通过）**：
   - `cargo fmt --all -- --check`：通过
   - `cargo check --workspace`：通过（0 warning）
-  - `cargo test --workspace`：1106 通过、0 失败、25 忽略（0 warning）
+  - `cargo test --workspace`：1106 通过、0 失败、25 忽略（0 warning；新增 `#[ignore]` 跨进程 `.fdplug` E2E 测试见下）
+  - 真实跨进程 `.fdplug` 端到端自动化测试（`python plugin-sdk/plugin.py pack` 生成 2.1 MB `fardock.clim-remote-0.1.0-windows-x64.fdplug` + `clim-remote.exe` 4.98 MB release 单二进制）：`e2e_remote_plugin_package_bridge_pair_terminal_and_revoke` **2.50s 通过**。全程覆盖：开发者模式安装/启用/启动、Named Pipe `CLIM_REMOTE_BRIDGE` 建链、`LivePanel` 通过宿主 `PanelSpec::valid()`、`pair_uri` + `client.pair` TLS 1.3 mTLS 配对、`workspace.list_hosts` 在线与 `list_projects`、远端 ConPTY `cmd.exe` 回显、双端 `Reader`/`Writer` 与 `take_remote_control()` 原子抢占、`telemetry.mention_paths` 正常与 `../outside` 拒绝、`telemetry.upload_attachment` PNG + `telemetry.fetch_transcript_image` 字节一致、`workspace.terminate_session`、`devices revoke` 后客户端进入 `auth_revoked`、停止后 B 机存储无 `.jsonl` 落盘。该测试真实捕获并修复了撤销重连时 `agent.rs` 在 `yamux` 驱动循环内同步读写 `AuthRevoked` 导致死锁/EOF 的 bug（已改为 `tokio::spawn` 发送并 flush 后关闭）。
+  - `python plugin-sdk/plugin.py check/smoke examples/plugins/clim-remote --command manage`：通过（`initialize / hostContext / ping / executeCommand / shutdown OK`）。
   - `cargo test --locked --manifest-path plugin-sdk/Cargo.toml` & `clippy --all-targets -D warnings`：16 通过、0 warning
   - `cargo test --locked --manifest-path examples/plugins/clim-remote/Cargo.toml` & `clippy --all-targets -D warnings`：23 通过（含回环 TCP 密文零明文泄漏检查、mTLS + yamux `STREAM_BULK` 上传/拉取/逃逸拒绝/退出清理、`STREAM_LOG_TAIL` 订阅、`512 KiB` 环缓冲增量/截断/2 MiB 突发、管理 IPC 优雅停机）、0 warning
   - 真实 `clim-remote.exe --agent` 回环 CLI 冒烟：缺 `--bind` 拒绝启动、离线 `pair`/`sessions` 非零退出；在线 `pair`（URI + 64 位指纹 + ASCII QR）、`projects add/list/remove`、`devices list`、`sessions list`、`hooks status`（默认零侵入）全部返回 0。
