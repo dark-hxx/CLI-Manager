@@ -776,7 +776,7 @@ dependencies = [
 
 [[package]]
 name = "cli-manager"
-version = "1.5.12"
+version = "1.5.13"
 dependencies = [
  "ab_glyph",
  "aes-gcm",
