@@ -25,7 +25,7 @@ pub(super) struct Host {
     pub(super) source: super::MarketSource,
     pub(super) policy: super::store::Policy,
     pub(super) signer_policies: HashMap<super::trust::Key, super::store::Policy>,
-    registry: Registry,
+    pub(super) registry: Registry,
     running: HashMap<String, Process>,
     failures: HashMap<String, Status>,
     sampler: Option<sysinfo::System>,

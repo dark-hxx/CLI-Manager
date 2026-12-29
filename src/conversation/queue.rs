@@ -1,13 +1,11 @@
 //! 工作途中发出的消息：排队等本轮结束，或插队进当前这一轮。
-//! 回车按当前的方式，Ctrl+回车用另一种；方式存在插件设置里，与设置页是同一项。
+//! 回车按当前的方式，Ctrl+回车用另一种；方式存在设置里，与「设置 → 对话模式」是同一项。
 //!
 //! 插队就是现在交给 CLI：Codex 与 Claude Code 都会在当前步骤完成后把它并进同一轮；
 //! 这时中断本轮，它们会立即发出还没送达的几句。Antigravity CLI 收下后仍要等整轮结束，所以只有排队。
 use super::{SETTLED, View, command};
-use crate::{plugins::Action, style::*, workspace::Workspace};
+use crate::{style::*, workspace::Workspace};
 use gpui::{Context, Div, prelude::*, px, rgb};
-
-const SETTING: &str = "queueWhileBusy";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Way {
@@ -92,7 +90,7 @@ impl Workspace {
 
     /// 工作途中按回车是排队还是插队。
     pub(super) fn chat_way(&self, id: u64) -> Way {
-        if self.chat_setting(SETTING) || !self.chat_jumps(id) {
+        if self.chat_options().queue || !self.chat_jumps(id) {
             Way::Queue
         } else {
             Way::Jump
@@ -100,14 +98,12 @@ impl Workspace {
     }
 
     fn chat_set_way(&mut self, id: u64, way: Way, cx: &mut Context<Self>) {
-        if self.chat_way(id) == way {
+        if self.chat_way(id) == way || !self.provider_writable(cx) {
             return;
         }
-        let Some(plugin) = self.chat_plugin().map(|item| item.manifest.id.clone()) else {
-            return;
-        };
-        let value = (way == Way::Queue).into();
-        self.plugin_action(Action::SetField(plugin, SETTING.into(), value), cx);
+        self.prefs.appearance.conversation_mut().queue = way == Way::Queue;
+        self.save();
+        cx.notify();
     }
 
     /// 发出输入框里的内容。`other` 表示这一次用另一种方式。

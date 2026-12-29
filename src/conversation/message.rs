@@ -101,7 +101,7 @@ impl Workspace {
             Body::Prompt { .. } => self.chat_prompt(id, view, index, item, p, cx),
             Body::Reply { blocks, .. } => self.chat_markdown(id, key, blocks, p, cx),
             Body::Thought { text: body, ms } => {
-                if !self.chat_setting("showThinking") {
+                if !self.chat_options().thinking {
                     return div();
                 }
                 let open = !body.is_empty() && view.folded(Fold::Thought, key, false);

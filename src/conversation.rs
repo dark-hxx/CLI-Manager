@@ -1,5 +1,5 @@
 //! 对话视图：把正在运行的 Claude Code / Codex / Antigravity CLI 终端换一种方式显示和输入。
-//! 由声明 `terminal.conversation.v1` 的插件开启。内容来自本机原生记录，输入写回同一个 PTY，
+//! 在「设置 → 对话模式」开关。内容来自本机原生记录，输入写回同一个 PTY，
 //! 不另起进程，也不把会话内容交给插件。
 mod composer;
 mod dial;
@@ -24,8 +24,7 @@ use crate::{
     },
     keys,
     model::Tool,
-    plugins::capabilities::CONVERSATION,
-    settings::Event,
+    settings::{Conversation, Event},
     subagents::Source,
     workspace::Workspace,
 };
@@ -69,7 +68,7 @@ const UNCONFIRMED: Duration = Duration::from_secs(20);
 /// 每个终端标签一份，随标签释放。
 #[derive(Default)]
 pub(crate) struct Chat {
-    /// 用户对这个标签的选择；没选过时跟随插件设置。
+    /// 用户对这个标签的选择；没选过时跟随设置。
     shown: Option<bool>,
     view: Option<Box<View>>,
 }
@@ -375,34 +374,18 @@ impl View {
 }
 
 impl Workspace {
-    fn chat_plugin(&self) -> Option<&crate::plugins::Item> {
-        self.plugins
-            .items
-            .iter()
-            .find(|item| item.active() && item.manifest.requires.iter().any(|c| c == CONVERSATION))
-    }
-
-    fn chat_setting(&self, key: &str) -> bool {
-        self.chat_plugin().is_some_and(|item| {
-            item.values
-                .get(key)
-                .and_then(serde_json::Value::as_bool)
-                .or_else(|| {
-                    let settings = &item.manifest.contributes.settings;
-                    settings.iter().find(|s| s.key == key)?.default.as_bool()
-                })
-                == Some(true)
-        })
+    fn chat_options(&self) -> Conversation {
+        self.prefs.appearance.conversation()
     }
 
     pub(crate) fn chat_available(&self, id: u64) -> bool {
-        self.chat_plugin().is_some()
+        self.chat_options().enabled
             && self.tab(id).is_some_and(|tab| {
                 supported(tab.tool) && !tab.is_plugin() && tab.session().is_some()
             })
     }
 
-    /// 没手动切换过的终端一律按插件设置，不看装没装 Hook、会话找没找到。
+    /// 没手动切换过的终端一律按设置，不看装没装 Hook、会话找没找到。
     /// 终端里跑的不是这个 CLI 时例外，无论怎么切换过都只显示终端。
     pub(crate) fn chat_shown(&self, id: u64) -> bool {
         self.chat_available(id)
@@ -410,20 +393,16 @@ impl Workspace {
             && self
                 .tab(id)
                 .and_then(|tab| tab.chat.shown)
-                .unwrap_or_else(|| self.chat_setting("startInChat"))
+                .unwrap_or(self.chat_options().start)
     }
 
-    /// 即将显示对话：终端还在创建，或插件登记还没读完。先按对话的底色等一下，不闪出终端。
+    /// 即将显示对话：终端还在创建。先按对话的底色等一下，不闪出终端。
     pub(crate) fn chat_opening(&self, tab: &crate::workspace::Tab) -> bool {
-        use crate::workspace::Process;
-        if !supported(tab.tool) || tab.is_plugin() || tab.chat.shown == Some(false) {
-            return false;
-        }
-        match tab.process {
-            Process::Starting => self.plugins.loading() || self.chat_setting("startInChat"),
-            Process::Open(_) => self.plugins.loading(),
-            _ => false,
-        }
+        self.chat_options().starts()
+            && supported(tab.tool)
+            && !tab.is_plugin()
+            && tab.chat.shown != Some(false)
+            && matches!(tab.process, crate::workspace::Process::Starting)
     }
 
     fn chat(&self, id: u64) -> Option<&View> {
@@ -471,18 +450,24 @@ impl Workspace {
         cx.notify();
     }
 
-    /// 插件命令的入口：命令面板、终端右键菜单与插件菜单共用。
-    pub(crate) fn toggle_chat(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.current().and_then(|group| group.focus) else {
-            self.show(self.t("请先打开一个终端", "Open a terminal first"), cx);
-            return;
-        };
+    /// 命令面板与终端右键菜单里的切换项；这个终端没有对话可切时返回 None。
+    pub(crate) fn chat_toggle_label(&self, id: u64) -> Option<&'static str> {
+        self.chat_offered(id).then(|| {
+            if self.chat_shown(id) {
+                self.t("切换到终端", "Switch to terminal")
+            } else {
+                self.t("切换到对话", "Switch to conversation")
+            }
+        })
+    }
+
+    pub(crate) fn toggle_chat(&mut self, id: u64, cx: &mut Context<Self>) {
         self.show_chat(id, !self.chat_shown(id), cx);
     }
 
-    /// 渲染前调用：为要显示的标签建立视图，插件停用后立即收回。
+    /// 渲染前调用：为要显示的标签建立视图，关闭对话模式后立即收回。
     pub(crate) fn sync_chats(&mut self, cx: &mut Context<Self>) {
-        let enabled = self.chat_plugin().is_some();
+        let enabled = self.chat_options().enabled;
         let mut start = Vec::new();
         for index in 0..self.tabs.len() {
             let id = self.tabs[index].id;

@@ -2,6 +2,7 @@ mod about;
 mod app_memory;
 mod appearance;
 mod controls;
+mod conversation;
 mod general;
 mod info_settings;
 mod integration;
@@ -26,6 +27,7 @@ use crate::{
     workspace::{Page, Workspace},
 };
 pub use appearance::{Appearance, Preferences};
+pub(crate) use conversation::Conversation;
 use gpui::{Div, FontWeight, Keystroke, div, prelude::*, px, rgb};
 pub(crate) use integration::{Event, HookEditor, HookModule, HookStatus};
 
@@ -107,6 +109,7 @@ pub enum Section {
     General,
     Themes,
     Terminal,
+    Conversation,
     Shortcuts,
     Templates,
     Providers,
@@ -203,6 +206,7 @@ impl Workspace {
             Section::General => self.t("通用", "General"),
             Section::Themes => self.t("主题商店", "Themes"),
             Section::Terminal => self.t("终端", "Terminal"),
+            Section::Conversation => self.t("对话模式", "Conversation"),
             Section::Shortcuts => self.t("快捷键", "Keyboard shortcuts"),
             Section::Templates => self.t("命令模板", "Command templates"),
             Section::Providers => self.t("供应商", "Providers"),
@@ -321,6 +325,7 @@ impl Workspace {
                     .child(item(Section::General, symbols::GENERAL))
                     .child(item(Section::Themes, symbols::PALETTE))
                     .child(item(Section::Terminal, symbols::TERMINAL))
+                    .child(item(Section::Conversation, symbols::BOT))
                     .child(item(Section::Shortcuts, symbols::KEYS))
                     .child(item(Section::Templates, symbols::TEMPLATE))
                     .child(group(self.t("AI 与模型", "AI & models")))
@@ -549,6 +554,13 @@ impl Workspace {
             Section::Themes => return self.theme_store(p, area.into(), cx),
             Section::Plugins => return self.plugin_settings(p, area.into(), cx),
             Section::Terminal => return self.terminal_settings(p, area.into(), cx),
+            Section::Conversation => (
+                self.t(
+                    "用对话方式使用终端里的 CLI，在这里设置默认视图、显示内容与发送方式。",
+                    "Use the CLIs in your terminals as a conversation. Set the default view, display and sending here.",
+                ),
+                body.child(self.conversation_settings(p, cx)),
+            ),
             Section::Shortcuts => return self.shortcuts_page(p, cx),
             Section::Workspace => (
                 self.t(

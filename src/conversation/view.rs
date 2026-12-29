@@ -73,7 +73,7 @@ impl Workspace {
     pub(crate) fn chat_framed(&self) -> bool {
         let Some(group) = self.current() else {
             // 还没有终端时，按新开的终端会显示什么，免得一打开就换一次颜色。
-            return self.plugins.loading() || self.chat_setting("startInChat");
+            return self.chat_options().starts();
         };
         let zoomed = self.zoomed_pane;
         group

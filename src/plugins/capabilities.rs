@@ -10,8 +10,8 @@ pub(super) const PRESENTATION: &str = "ui.presentation.v1";
 const SHARE: &str = "agent.activity";
 pub(super) const COMMANDS: &str = "commands.v2";
 pub(super) const TERMINAL: &str = "terminal.provider.v1";
-/// 用对话方式显示和操作已有的 Claude Code / Codex / Antigravity CLI 终端。会话内容只由宿主读取，不交给插件。
-pub(crate) const CONVERSATION: &str = "terminal.conversation.v1";
+/// 对话模式曾由插件开启，现已内置。仍认得这个名字，好说明为什么不能再装。
+const CONVERSATION: &str = "terminal.conversation.v1";
 /// 主题包：`contributes.themes` 里的颜色由宿主读取，用于界面、代码高亮和终端。
 pub(super) const THEMES: &str = "ui.themes.v1";
 pub(super) const LIVE: &str = "ui.panel.live.v1";
@@ -33,7 +33,6 @@ pub(crate) fn supports(name: &str) -> bool {
         name,
         ACTIVITY
             | TERMINAL
-            | CONVERSATION
             | THEMES
             | LIVE
             | PATH_PICKER
@@ -280,6 +279,10 @@ impl Manifest {
             .filter(|k| !supports(k))
             .map(String::as_str)
             .collect();
+        ensure!(
+            !missing.contains(&CONVERSATION),
+            "对话模式已经内置，不需要再安装插件 / Conversation mode is built in; no plugin needed"
+        );
         ensure!(
             missing.is_empty(),
             "此构建缺少必需能力，请升级主程序或更换插件版本 / Missing required capabilities: {}",
