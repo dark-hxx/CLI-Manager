@@ -149,12 +149,18 @@ impl Workspace {
 
     pub(crate) fn pane(&self, tab: &Tab, cx: &Context<Self>) -> Stateful<Div> {
         let id = tab.id;
-        let p = self.terminal_theme();
+        let opening = self.chat_opening(tab);
+        let p = if opening {
+            self.prefs.appearance.theme(self.prefs.light)
+        } else {
+            self.terminal_theme()
+        };
         let live = tab.live();
-        let show_grid = matches!(tab.process, Process::Open(_));
+        let show_grid = matches!(tab.process, Process::Open(_)) && !opening;
         // 对话视图用应用主题并铺满窗格，终端仍按终端配色留白。
         let chat = show_grid && self.chat_shown(id);
         let hint = match &tab.process {
+            _ if opening => Some(self.t("正在创建终端…", "Opening terminal…").to_owned()),
             Process::Starting => Some(self.t("正在创建终端…", "Opening terminal…").to_owned()),
             Process::Failed(e) => Some(e.clone()),
             Process::Open(s) if s.is_plugin() && s.done() && s.code().is_none() => Some(

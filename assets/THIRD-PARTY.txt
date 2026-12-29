@@ -17,9 +17,9 @@ https://github.com/steipete/CodexBar (MIT license reproduced below).
 Claude theme colors: claude-theme, Copyright (c) 2025 Mundi Morgado,
 https://github.com/mundizzle/claude-theme, adapted by Tap-Code, Copyright (c) 2026 Tap-Code
 (MIT license reproduced below).
-Conversation view companion (pixel frames and movement rules): Tap-Code,
+Conversation view companion (pixel frames): Tap-Code,
 Copyright 2026 The Tap-Code Authors, https://github.com/tapaixx/tapcode
-(Apache License 2.0 reproduced below). Converted from SVG to bitmaps and ported to Rust.
+(Apache License 2.0 reproduced below). Converted from SVG to bitmaps.
 The Claude Code and Codex names, logos and mascots are the property of Anthropic and
 OpenAI. They only identify the corresponding CLI and are not licensed under the
 Apache License 2.0. No affiliation or endorsement is implied.

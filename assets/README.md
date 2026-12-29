@@ -36,4 +36,4 @@ python plugin-sdk/plugin.py pack <插件仓库>/plugins/cli-manager.conversation
 
 ## 像素小宠物
 
-[pet.rs](../src/conversation/pet.rs) 中的点阵由 [Tap Code](https://github.com/tapaixx/tapcode) `app/assets/mascots` 的 SVG 逐格转换，动作规则参照其 `app/lib/logic/pet.dart`。许可与商标说明见 [THIRD-PARTY.txt](THIRD-PARTY.txt)。
+[paint.rs](../src/conversation/pet/paint.rs) 中的点阵由 [Tap Code](https://github.com/tapaixx/tapcode) `app/assets/mascots` 的 SVG 逐格转换。动作规则与平滑绘制（[motion.rs](../src/conversation/pet/motion.rs)、`paint.rs`）移植自 Red Code 桌面版，由其作者提供。许可与商标说明见 [THIRD-PARTY.txt](THIRD-PARTY.txt)。

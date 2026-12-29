@@ -18,6 +18,7 @@ fn snapshot(rows: &[Value]) -> Snapshot {
         progress: log.progress,
         model: None,
         effort: None,
+        usage: None,
         sent: log.sent,
         limited: false,
         more: false,
@@ -50,6 +51,28 @@ fn submitted_text_never_runs_line_by_line() {
     let plain = encode(both, TermMode::NONE);
     assert_eq!(plain, "一\n二[201~".as_bytes());
     assert!(!plain.contains(&b'\r'));
+}
+
+#[test]
+fn only_real_commands_are_typed_instead_of_pasted() {
+    for text in ["/compact", " /model ", "/review src/main.rs", "/my:cmd-2 x"] {
+        assert!(command(text), "{text}");
+    }
+    for text in [
+        "/data/demo/src",
+        "/",
+        "/ 说明",
+        "先 /compact",
+        "/a\nb",
+        "/图片",
+    ] {
+        assert!(!command(text), "{text}");
+    }
+    assert_eq!(typed(" /model ", TermMode::BRACKETED_PASTE), b"/model");
+    assert_eq!(
+        typed("/data/x", TermMode::BRACKETED_PASTE),
+        b"\x1b[200~/data/x\x1b[201~"
+    );
 }
 
 #[test]
@@ -160,4 +183,11 @@ fn switching_sessions_drops_the_old_content_but_keeps_the_draft() {
     assert!(view.snapshot.is_none() && view.folds.is_empty());
     assert_eq!(view.list.item_count(), 0);
     assert_eq!(view.composer.text(), "草稿");
+    // `/clear` 之后立刻空下来，记着离开的是哪一份。
+    view.accept(snapshot(&[prompt(START, "二")]));
+    view.found = view.source.clone();
+    view.leave();
+    assert!(view.source.is_none() && view.found.is_none() && view.snapshot.is_none());
+    assert_eq!(view.left, ["b"]);
+    assert!(anew("/clear ") && !anew("/compact") && !anew("clear"));
 }

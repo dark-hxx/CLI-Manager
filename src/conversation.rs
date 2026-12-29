@@ -3,6 +3,7 @@
 //! 不另起进程，也不把会话内容交给插件。
 mod composer;
 mod feed;
+mod locate;
 mod message;
 mod pet;
 mod process;
@@ -29,13 +30,21 @@ use std::{
     time::{Duration, Instant},
 };
 
-const POLL: Duration = Duration::from_millis(400);
+/// 有动静时读得勤一些，回复和步骤一写下就显示。
+const POLL_BUSY: Duration = Duration::from_millis(120);
+const POLL: Duration = Duration::from_millis(320);
 const HIDDEN: Duration = Duration::from_millis(1200);
 /// Codex 靠约 60 ms 的停顿判断一次粘贴结束，提交键要和正文分开发。
 const SUBMIT: Duration = Duration::from_millis(180);
 const RECHECK: Duration = Duration::from_secs(4);
 /// 连续空闲这么久才发排队的消息，避开一轮之内的短暂停顿。
 const SETTLED: Duration = Duration::from_millis(900);
+/// 找记录的间隔；试过多次仍没有就放慢。
+const SEARCH: Duration = Duration::from_millis(1200);
+const SEARCH_SLOW: Duration = Duration::from_secs(8);
+const SEARCH_TRIES: u32 = 15;
+/// 发出这么久还没找到记录，就不再当作正常的等待。
+const LOST: i64 = 12_000;
 /// 本地命令可能不写记录，等这么久就不再显示「发送中」。
 const UNCONFIRMED: Duration = Duration::from_secs(20);
 
@@ -65,6 +74,24 @@ struct Pending {
     sent: usize,
 }
 
+/// 最近一次从这里发出的内容，用来认出它写进了哪份记录。
+struct Asked {
+    text: String,
+    /// 显示用，附件收成占位。
+    shown: String,
+    at: i64,
+}
+
+/// 没有 Hook 时自己找记录的进度。
+#[derive(Default)]
+struct Search {
+    at: Option<Instant>,
+    tries: u32,
+    /// 上次所用的证据，没有新证据就不必再找。
+    clue: Option<(Option<String>, i64)>,
+    settled: bool,
+}
+
 struct Queued {
     id: u64,
     text: String,
@@ -73,6 +100,15 @@ struct Queued {
 struct View {
     life: Arc<()>,
     source: Option<Source>,
+    /// 自己找到的记录。Hook 或手动关联报上来之后以它们为准。
+    found: Option<Source>,
+    /// 从这里开了新会话（`/clear` 等）后离开的那些，与最近一次的时刻。新记录要等下一句话才有。
+    left: Vec<String>,
+    left_at: i64,
+    search: Search,
+    asked: Option<Asked>,
+    /// 已经发出消息却迟迟找不到记录。
+    lost: bool,
     snapshot: Option<Snapshot>,
     failed: bool,
     screen: Screen,
@@ -105,6 +141,7 @@ struct Job {
     source: Option<Source>,
     root: Option<u32>,
     tool: Tool,
+    clue: Option<locate::Clue>,
 }
 
 fn now() -> i64 {
@@ -118,6 +155,12 @@ impl View {
         Self {
             life: Arc::new(()),
             source: None,
+            found: None,
+            left: Vec::new(),
+            left_at: 0,
+            search: Search::default(),
+            asked: None,
+            lost: false,
             snapshot: None,
             failed: false,
             screen: Screen::default(),
@@ -151,6 +194,10 @@ impl View {
         if self.source == source {
             return false;
         }
+        // 换到另一份记录时，上一份里的话不再挂在下面。
+        if self.source.is_some() {
+            self.asked = None;
+        }
         self.source = source;
         self.snapshot = None;
         self.failed = false;
@@ -160,6 +207,18 @@ impl View {
         self.list.reset(0);
         self.list.set_follow_mode(FollowMode::Tail);
         true
+    }
+
+    /// 开了新会话，不再显示原来那份。
+    fn leave(&mut self) {
+        let Some(source) = self.source.clone() else {
+            return;
+        };
+        self.left.push(source.parent);
+        self.left_at = now();
+        self.found = None;
+        self.search = Search::default();
+        self.retarget(None);
     }
 
     fn accept(&mut self, next: Snapshot) {
@@ -211,6 +270,9 @@ impl View {
             return false;
         }
         self.working = busy;
+        if busy {
+            self.pet.renew();
+        }
         self.idle_since = (!busy).then(Instant::now);
         self.turn = busy.then(now);
         let rows = self.list.item_count();
@@ -275,30 +337,29 @@ impl Workspace {
             })
     }
 
+    /// 没手动切换过的终端一律按插件设置，不看装没装 Hook、会话找没找到。
     pub(crate) fn chat_shown(&self, id: u64) -> bool {
         self.chat_available(id)
             && self
                 .tab(id)
                 .and_then(|tab| tab.chat.shown)
-                .unwrap_or_else(|| self.chat_setting("startInChat") && self.chat_expected(id))
+                .unwrap_or_else(|| self.chat_setting("startInChat"))
     }
 
-    /// 没手动切换过的终端，要等确实有内容可看才换成对话。没装 Hook 时留在终端，不给一张空白页。
-    fn chat_expected(&self, id: u64) -> bool {
-        if self.chat(id).is_some_and(|view| view.source.is_some())
-            || self.chat_source(id).is_some()
-            || self.chat_linking(id)
+    /// 即将显示对话：终端还在创建，或插件登记还没读完。先按对话的底色等一下，不闪出终端。
+    pub(crate) fn chat_opening(&self, tab: &crate::workspace::Tab) -> bool {
+        use crate::workspace::Process;
+        if !matches!(tab.tool, Tool::Claude | Tool::Codex)
+            || tab.is_plugin()
+            || tab.chat.shown == Some(false)
         {
-            return true;
-        }
-        let Some(tab) = self.tab(id) else {
             return false;
-        };
-        let index = usize::from(tab.tool == Tool::Codex);
-        // 发行版与远端里的 CLI 用的不是本机配置，只能等它自己报上来。
-        tab.session().is_some_and(|session| session.wsl.is_none())
-            && self.prefs.appearance.notifications.bridges[index]
-            && self.primary_hook_status(index) == crate::settings::HookStatus::Installed
+        }
+        match tab.process {
+            Process::Starting => self.plugins.loading() || self.chat_setting("startInChat"),
+            Process::Open(_) => self.plugins.loading(),
+            _ => false,
+        }
     }
 
     fn chat(&self, id: u64) -> Option<&View> {
@@ -361,7 +422,6 @@ impl Workspace {
         }
         for id in start {
             self.watch_chat(id, cx);
-            self.watch_pet(id, cx);
         }
     }
 
@@ -387,30 +447,50 @@ impl Workspace {
                     .filter(|_| checked.is_none_or(|at| at.elapsed() >= RECHECK));
                 let token = life.clone();
                 let mut work = feed.take();
-                let (back, result, alive) = cx
+                let looked = job.clue.is_some();
+                let (back, result, alive, found) = cx
                     .background_executor()
                     .spawn(async move {
                         let alive = root.map(|root| process::running(root, job.tool));
                         let result = work
                             .as_mut()
                             .map(|feed| feed.poll(|| token.strong_count() > 0));
-                        (work, result, alive)
+                        let found = job
+                            .clue
+                            .and_then(|clue| locate::find(&clue, || token.strong_count() > 0));
+                        (work, result, alive, found)
                     })
                     .await;
                 feed = back;
                 if alive.is_some() {
                     checked = Some(Instant::now());
                 }
-                let more = matches!(&result, Some(Ok(Some(snapshot))) if snapshot.more);
+                let more =
+                    matches!(&result, Some(Ok(Some(snapshot))) if snapshot.more) || found.is_some();
                 let source = feed.as_ref().map(|feed| feed.source().clone());
                 if this
-                    .update(cx, |ui, cx| ui.chat_loaded(id, source, result, alive, cx))
+                    .update(cx, |ui, cx| {
+                        if looked {
+                            ui.chat_located(id, found);
+                        }
+                        ui.chat_loaded(id, source, result, alive, cx)
+                    })
                     .is_err()
                 {
                     break;
                 }
                 if !more {
-                    cx.background_executor().timer(POLL).await;
+                    let busy = this.update(cx, |ui, _| {
+                        ui.chat(id).is_some_and(|view| {
+                            view.working || view.sending || view.pending.is_some()
+                        })
+                    });
+                    let pace = if matches!(busy, Ok(true)) {
+                        POLL_BUSY
+                    } else {
+                        POLL
+                    };
+                    cx.background_executor().timer(pace).await;
                 }
             }
         })
@@ -428,10 +508,16 @@ impl Workspace {
             self.agents.hurry(id);
         }
         // CLI 退出后关联随之失效，已显示的内容留着看；换了会话（/clear 等）才清空。
-        let source = self.chat_source(id).or_else(|| {
-            let kept = self.chat(id)?.source.clone();
-            kept.filter(|_| !self.chat_linking(id))
+        let left = &self.chat(id)?.left;
+        let linked = self
+            .chat_source(id)
+            .filter(|source| !left.contains(&source.parent));
+        let unclaimed = linked.is_none() && !self.chat_linking(id);
+        let source = linked.or_else(|| {
+            let view = self.chat(id).filter(|_| unclaimed)?;
+            view.found.clone().or_else(|| view.source.clone())
         });
+        let clue = if unclaimed { self.chat_clue(id) } else { None };
         let tab = self.tabs.iter_mut().find(|tab| tab.id == id)?;
         let tool = tab.tool;
         let crate::workspace::Process::Open(session) = &tab.process else {
@@ -451,6 +537,13 @@ impl Workspace {
             screen.menu = None;
         }
         let mut changed = view.retarget(source.clone());
+        let lost = view.source.is_none()
+            && unclaimed
+            && view
+                .asked
+                .as_ref()
+                .is_some_and(|asked| now() - asked.at > LOST);
+        changed |= std::mem::replace(&mut view.lost, lost) != lost;
         if view.screen != screen {
             if view.screen.menu != screen.menu {
                 view.pick = None;
@@ -488,7 +581,89 @@ impl Workspace {
         if changed && shown {
             cx.notify();
         }
-        Some(Job { source, root, tool })
+        Some(Job {
+            source,
+            root,
+            tool,
+            clue,
+        })
+    }
+
+    /// 该不该再找一次记录，以及手上有哪些证据。
+    fn chat_clue(&mut self, id: u64) -> Option<locate::Clue> {
+        let tab = self.tab(id)?;
+        let tool = tab.tool;
+        let session = tab
+            .session()
+            .filter(|session| session.wsl.is_none() && !session.done())?;
+        let view = tab.chat.view.as_deref()?;
+        let pace = if view.search.tries < SEARCH_TRIES {
+            SEARCH
+        } else {
+            SEARCH_SLOW
+        };
+        if view.search.at.is_some_and(|at| at.elapsed() < pace) {
+            return None;
+        }
+        let marks: &[char] = match tool {
+            Tool::Codex => &['›'],
+            _ => &['❯', '>'],
+        };
+        let prompts = session.marked_lines(marks, 6);
+        let key = (
+            prompts.first().cloned(),
+            view.asked.as_ref().map_or(0, |asked| asked.at),
+        );
+        let fresh = view.search.clue.as_ref() != Some(&key);
+        let since = now() - i64::try_from(session.started.elapsed().as_millis()).unwrap_or(0);
+        let process = session.root_process();
+        let asked = view.asked.as_ref().map(|a| (a.text.clone(), a.at));
+        let left = view.left.clone();
+        let since = since.max(view.left_at);
+        let current = view.found.as_ref().map(|source| source.parent.clone());
+        if view.search.settled && !fresh {
+            return None;
+        }
+        let cwd = self.prefs.project(tab.project)?.path.clone();
+        let root = self.agent_root(id, tool)?;
+        let taken = self
+            .tabs
+            .iter()
+            .filter(|other| other.id != id && other.tool == tool)
+            .filter_map(|other| {
+                let linked = self.agents.linked_source(other.id);
+                linked.or(self.chat(other.id)?.found.as_ref())
+            })
+            .map(|source| source.parent.clone())
+            .collect();
+        let search = &mut self.chat_mut(id)?.search;
+        search.at = Some(Instant::now());
+        search.tries = if fresh { 0 } else { search.tries + 1 };
+        search.settled = false;
+        search.clue = Some(key);
+        Some(locate::Clue {
+            tool,
+            root,
+            cwd,
+            since,
+            process,
+            prompts,
+            asked,
+            taken,
+            current,
+            left,
+        })
+    }
+
+    fn chat_located(&mut self, id: u64, found: Option<Source>) {
+        if let Some(view) = self.chat_mut(id)
+            && let Some(source) = found
+        {
+            // 话还是写进了原来那份，说明没有换成。
+            view.left.retain(|old| *old != source.parent);
+            view.found = Some(source);
+            view.search.settled = true;
+        }
     }
 
     fn chat_loaded(
@@ -555,11 +730,20 @@ impl Workspace {
         let sent = view.snapshot.as_ref().map_or(0, |s| s.sent);
         view.sending = true;
         view.paused = false;
-        view.pending = Some(Pending {
-            text: view.composer.compact(&text),
-            since: Instant::now(),
-            sent,
-        });
+        // CLI 的命令不写进记录，不必等它出现。
+        if !command(&text) {
+            let shown = view.composer.compact(&text);
+            view.pending = Some(Pending {
+                text: shown.clone(),
+                since: Instant::now(),
+                sent,
+            });
+            view.asked = Some(Asked {
+                text: text.clone(),
+                shown,
+                at: now(),
+            });
+        }
         view.list.set_follow_mode(FollowMode::Tail);
         cx.notify();
         let check = cx
@@ -569,7 +753,7 @@ impl Workspace {
             let written = this.update(cx, |ui, _| {
                 alive
                     && ui.chat_session(id, owner, None).is_some_and(|session| {
-                        session.input(encode(&text, session.mode()))
+                        session.input(typed(&text, session.mode()))
                     })
             });
             if !matches!(written, Ok(true)) {
@@ -586,6 +770,9 @@ impl Workspace {
                     view.sending = false;
                     if !submitted {
                         view.pending = None;
+                        view.asked = None;
+                    } else if anew(&text) {
+                        view.leave();
                     }
                 }
                 if !submitted {
@@ -625,6 +812,7 @@ impl Workspace {
         if let Some(view) = self.chat_mut(id) {
             view.sending = false;
             view.pending = None;
+            view.asked = None;
             view.alive &= alive;
             view.paused = true;
             view.composer.restore(text);
@@ -690,6 +878,22 @@ impl Workspace {
             cx.notify();
         } else {
             self.chat_send(id, text, cx);
+        }
+    }
+
+    /// 打开 CLI 自己的模型选择，选项会显示成卡片。
+    fn chat_model(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(view) = self.chat(id) else { return };
+        if view.working || view.sending {
+            self.show(
+                self.t(
+                    "本轮结束后才能切换模型",
+                    "Switch models after this turn ends",
+                ),
+                cx,
+            );
+        } else if self.chat_open(id, cx) {
+            self.chat_send(id, "/model".into(), cx);
         }
     }
 
@@ -795,6 +999,32 @@ fn encode(text: &str, mode: TermMode) -> Vec<u8> {
         }
     }
     bytes
+}
+
+/// `/compact` 这类交给 CLI 的命令。路径里还有别的斜杠，不算。
+fn command(text: &str) -> bool {
+    text.trim().strip_prefix('/').is_some_and(|rest| {
+        let name = rest.split(' ').next().unwrap_or_default();
+        !name.is_empty()
+            && !rest.contains('\n')
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':'))
+    })
+}
+
+/// 执行后 CLI 换到一个空的新会话。
+fn anew(text: &str) -> bool {
+    matches!(text.trim(), "/clear" | "/new" | "/reset")
+}
+
+/// 命令按逐字输入写入，CLI 才会当成命令；其余按粘贴写入。
+fn typed(text: &str, mode: TermMode) -> Vec<u8> {
+    if command(text) {
+        text.trim().as_bytes().to_vec()
+    } else {
+        encode(text, mode)
+    }
 }
 
 fn answer(from: usize, to: usize, mode: TermMode) -> Vec<u8> {

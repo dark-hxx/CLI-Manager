@@ -154,12 +154,21 @@ pub(super) enum Progress {
     Working,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Usage {
+    /// 最近一次请求占用的上下文。
+    pub(super) used: u64,
+    /// 窗口大小。Claude Code 的记录里没有。
+    pub(super) window: Option<u64>,
+}
+
 #[derive(Default)]
 pub(super) struct Log {
     pub(super) items: Vec<Arc<Item>>,
     pub(super) progress: Progress,
     pub(super) model: Option<String>,
     pub(super) effort: Option<String>,
+    pub(super) usage: Option<Usage>,
     /// 用户发出的条数，含插入的与本地命令，用来确认刚发的那句已写进记录。
     pub(super) sent: usize,
     pub(super) limited: bool,
@@ -246,6 +255,15 @@ fn tool_name(name: &str) -> String {
 pub(super) fn model_label(raw: &str) -> String {
     let name = raw.rsplit('/').next().unwrap_or(raw);
     let name = name.split('[').next().unwrap_or(name);
+    // Codex 界面把 `gpt-6.3-astra` 写作 `GPT-6.3 Astra`。
+    if let Some(rest) = name.strip_prefix("gpt-") {
+        let words = rest.split('-').map(|word| {
+            let mut chars = word.chars();
+            let first = chars.next().map(|c| c.to_ascii_uppercase());
+            first.into_iter().chain(chars).collect::<String>()
+        });
+        return format!("GPT-{}", words.collect::<Vec<_>>().join(" "));
+    }
     let Some(rest) = name.strip_prefix("claude-") else {
         return name.to_owned();
     };
@@ -1044,6 +1062,18 @@ impl Log {
         if let Some(model) = message["model"].as_str() {
             self.model = Some(clean(model, 120));
         }
+        let used: u64 = [
+            "input_tokens",
+            "cache_read_input_tokens",
+            "cache_creation_input_tokens",
+            "output_tokens",
+        ]
+        .iter()
+        .filter_map(|key| message["usage"][*key].as_u64())
+        .sum();
+        if used > 0 {
+            self.usage = Some(Usage { used, window: None });
+        }
         if let Some(effort) = ["effort", "perTurnEffort"]
             .iter()
             .find_map(|k| row[*k].as_str())
@@ -1261,6 +1291,15 @@ impl Log {
                     None => self.mark(at, Tone::Stopped, ""),
                 }
                 self.progress = Progress::Idle;
+            }
+            "token_count" => {
+                let info = &p["info"];
+                if let Some(used) = info["last_token_usage"]["total_tokens"].as_u64() {
+                    self.usage = Some(Usage {
+                        used,
+                        window: info["model_context_window"].as_u64().filter(|n| *n > 0),
+                    });
+                }
             }
             "error" => self.mark(at, Tone::Error, string(&p["message"])),
             "stream_error" => self.mark(at, Tone::Retry, string(&p["message"])),

@@ -1,6 +1,6 @@
 //! 增量续读已核对归属的主会话记录。只在后台线程使用，每次只处理新写完的整行。
 use super::{
-    record::{Item, Log, Progress, Task},
+    record::{Item, Log, Progress, Task, Usage},
     timeline::{self, Round, Row},
 };
 use crate::subagents::Source;
@@ -36,6 +36,7 @@ pub(super) struct Snapshot {
     pub(super) progress: Progress,
     pub(super) model: Option<String>,
     pub(super) effort: Option<String>,
+    pub(super) usage: Option<Usage>,
     pub(super) sent: usize,
     pub(super) limited: bool,
     /// 记录还没读完，下一轮马上接着读。
@@ -137,6 +138,7 @@ impl Feed {
             progress: self.log.progress,
             model: self.log.model.clone(),
             effort: self.log.effort.clone(),
+            usage: self.log.usage,
             sent: self.log.sent,
             limited: self.log.limited,
             more,

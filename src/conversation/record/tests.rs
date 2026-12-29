@@ -415,7 +415,8 @@ fn model_names_read_like_the_cli_shows_them() {
         ("claude-opus-5-6", "Opus 5.6"),
         ("claude-sonnet-5-6-20261001", "Sonnet 5.6"),
         ("api/claude-haiku-5-5[1m]", "Haiku 5.5"),
-        ("gpt-6-codex", "gpt-6-codex"),
+        ("gpt-6-codex", "GPT-6 Codex"),
+        ("gpt-6.3-astra", "GPT-6.3 Astra"),
     ] {
         assert_eq!(model_label(raw), label);
     }
