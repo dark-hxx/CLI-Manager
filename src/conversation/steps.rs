@@ -224,7 +224,7 @@ impl Workspace {
                 self.chat_line(("chat-step", key as usize), p)
                     .when(!detail, |el| el.cursor_default())
                     .child(if running {
-                        super::view::spinner(("chat-step-spin", key as usize), 13., p.accent)
+                        super::view::spinner(13., p.accent)
                     } else {
                         icon(glyph(step.action), 13., ink).into_any_element()
                     })

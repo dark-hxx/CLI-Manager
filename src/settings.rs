@@ -126,6 +126,9 @@ pub enum Section {
 impl Workspace {
     pub(crate) fn prepare_settings(&mut self, width: f32, cx: &mut Context<Self>) {
         let active = (self.page == Page::Settings).then_some(self.section);
+        if active == Some(Section::Providers) {
+            self.prepare_common(width - NAVIGATION_WIDTH);
+        }
         self.preferences.gutter = page_gutter(width);
         if active != self.preferences.active_section {
             if self.preferences.active_section == Some(Section::Plugins) {
@@ -176,6 +179,7 @@ impl Workspace {
 
     pub(crate) fn refresh_settings_section(&mut self, cx: &mut Context<Self>) {
         match self.section {
+            Section::Providers => self.scan_global(cx),
             Section::Sessions => {
                 self.prefs.session_sources.adopt_defaults();
                 self.reset_naming_panel();
@@ -569,7 +573,7 @@ impl Workspace {
             Section::Hooks | Section::InfoBar | Section::Statusline | Section::Developer => {
                 self.integration_body(body, area.into(), p, cx)
             }
-            Section::Providers => return self.provider_catalog(p, area.into(), cx),
+            Section::Providers => return self.provider_catalog(p, area.into(), height.into(), cx),
             Section::Templates => return self.templates_page(p, area, cx),
         };
         col()

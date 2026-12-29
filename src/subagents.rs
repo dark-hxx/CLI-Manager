@@ -20,7 +20,7 @@ use conversation::Conversation;
 pub(crate) use conversation::markdown_with;
 use discovery::{Child, Listing};
 pub(crate) use discovery::{
-    MAX_GENERATIONS, Source, extra_live, native_filename, oversized_parent, valid_live_id,
+    MAX_GENERATIONS, Source, extra_live, locate, native_filename, oversized_parent, valid_live_id,
     verified_parent,
 };
 use gpui::{Context, ScrollHandle};
@@ -754,6 +754,8 @@ impl Workspace {
         pane.arm_close_timer(id, cx);
     }
 }
+
+pub(crate) use discovery::{antigravity_prompts, locate_named, same_cwd, written_since};
 
 pub(crate) fn locate_live(source: &Source) -> Option<Source> {
     discovery::locate(

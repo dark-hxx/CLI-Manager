@@ -1,4 +1,5 @@
-//! FarDock 的路由边界是本机 CLI 的启动快照，不劫持其他进程的 HTTP 请求。
+//! 仅在启动时为匹配队首的本机 CLI 创建中转，不改写全局配置。
+mod queue;
 use super::{Surface, Tool, Workspace};
 use crate::{model::Provider, settings::Section, style::*, workspace::Confirm};
 use gpui::{Context, Div, FontWeight, div, prelude::*, px, rgb};
@@ -44,10 +45,21 @@ impl Workspace {
             "未单独绑定的本机项目：",
             "Local projects without an override:",
         );
-        let notice=self.t(
+        let mode = self.prefs.relay(tool);
+        let notice = if mode.mode == crate::provider::relay::Mode::Auto
+            && id.is_some()
+            && mode.ids.first().copied() == id
+        {
+            self.t(
+                "已开启自动故障转移。新建或续聊可能向此供应商和队列中的备选地址发送内容。项目绑定和现有进程不变。",
+                "Automatic failover is on. New launches and resumes may send content to this provider and its backups. Existing bindings and processes stay unchanged.",
+            )
+        } else {
+            self.t(
             "后续新建或续聊可能向此供应商发送内容。项目单独绑定和现有进程不变，不写入 CLI 全局配置。",
             "New launches and resumed conversations may send content to this provider. Project overrides, running sessions and global CLI files stay unchanged.",
-        );
+        )
+        };
         (
             self.t("更改工作区默认供应商？", "Change workspace default?"),
             format!(
@@ -126,6 +138,9 @@ impl Workspace {
             .when(!current && !available, |el| {
                 el.child(self.provider_status(item, p))
             })
+            .when(available && item.managed.is_some(), |el| {
+                el.child(self.queue_control(item, p, cx))
+            })
             .child(
                 p.icon_button(("route-details", id), CODE)
                     .tooltip(p.tip(self.t("供应商详情", "Provider details")))
@@ -154,8 +169,8 @@ impl Workspace {
         let providers = self.prefs.providers.iter().filter(|item| item.tool == tool);
         let empty = providers.clone().next().is_none();
         let description=self.t(
-            "本机启动顺序：项目指定 → 工作区默认 → CLI 自身配置。仅作用于新会话，不运行中转服务或自动切换。",
-            "New local launches: project override → workspace default → CLI settings. No relay service or automatic failover.",
+            "新会话：项目指定 → 工作区默认 → CLI 自身配置。加入队列不会改变默认供应商。",
+            "New launches: project override → workspace default → CLI settings. Queuing does not change the default.",
         );
         let defaults = super::details::card(p)
             .child(
@@ -251,6 +266,7 @@ impl Workspace {
                 .min_h_0()
                 .overflow_y_scroll()
                 .gap(px(12.))
+                .child(self.relay_panel(p, cx))
                 .child(defaults)
                 .child(sessions),
         )

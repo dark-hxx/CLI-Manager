@@ -10,7 +10,7 @@ pub(super) const PRESENTATION: &str = "ui.presentation.v1";
 const SHARE: &str = "agent.activity";
 pub(super) const COMMANDS: &str = "commands.v2";
 pub(super) const TERMINAL: &str = "terminal.provider.v1";
-/// 用对话方式显示和操作已有的 Claude Code / Codex 终端。会话内容只由宿主读取，不交给插件。
+/// 用对话方式显示和操作已有的 Claude Code / Codex / Antigravity CLI 终端。会话内容只由宿主读取，不交给插件。
 pub(crate) const CONVERSATION: &str = "terminal.conversation.v1";
 /// 主题包：`contributes.themes` 里的颜色由宿主读取，用于界面、代码高亮和终端。
 pub(super) const THEMES: &str = "ui.themes.v1";

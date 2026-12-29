@@ -108,7 +108,7 @@ fn project_path(path: &Path) -> Option<&Path> {
 }
 
 // `file` 是记录所在的文件；发行版内的记录写的是 Linux 路径，先换算再比较。
-fn same_cwd(raw: &str, file: &Path, expected: &Path) -> bool {
+pub(crate) fn same_cwd(raw: &str, file: &Path, expected: &Path) -> bool {
     project_path(&crate::wsl::record_dir(file, raw.into()))
         .zip(project_path(expected))
         .is_some_and(|(a, b)| crate::session_history::same_directory(a, b))
@@ -239,7 +239,7 @@ fn recent(
     ))
 }
 
-pub(super) fn locate(
+pub(crate) fn locate(
     tool: Tool,
     root: &Path,
     cwd: &Path,
@@ -264,6 +264,125 @@ pub(super) fn locate(
     check(&current)?;
     linked_parent(&source)?;
     Ok(source)
+}
+
+/// Claude Code 按工作目录命名的项目文件夹：字母数字以外都换成横线。
+fn claude_folder(root: &Path, cwd: &Path) -> Option<PathBuf> {
+    let name = project_path(cwd)?.to_str()?;
+    let name: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    Some(root.join(name))
+}
+
+/// 已知会话编号时直接打开对应文件，不遍历所有项目。目录、编号与父链照常核对。
+pub(crate) fn locate_named(tool: Tool, root: &Path, cwd: &Path, id: &str) -> Option<Source> {
+    if tool == Tool::Agy {
+        return locate(tool, root, cwd, id, || true).ok();
+    }
+    let source = Source {
+        tool,
+        root: root.to_owned(),
+        cwd: cwd.to_owned(),
+        parent: id.to_owned(),
+        file: claude_folder(root, cwd)?.join(format!("{id}.jsonl")),
+    };
+    if tool == Tool::Claude && valid_child(id) && linked_parent(&source).is_ok() {
+        return Some(source);
+    }
+    locate(tool, root, cwd, id, || true).ok()
+}
+
+/// 会话编号，与它的每句提问和时刻。
+pub(crate) type Said = (String, Vec<(String, i64)>);
+
+/// Antigravity CLI 每发一句，都在 `history.jsonl` 记下文字、目录、时刻与会话编号。
+/// 返回本目录下在此之后的提问，按会话归在一起。
+pub(crate) fn antigravity_prompts(root: &Path, cwd: &Path, since: i64) -> io::Result<Vec<Said>> {
+    const TAIL: u64 = 1024 * 1024;
+    let names = [
+        root.join("history.jsonl"),
+        root.join("antigravity-cli").join("history.jsonl"),
+    ];
+    let (file, mut handle) = names
+        .iter()
+        .find_map(|path| Some((path, open(root, path).ok()?)))
+        .ok_or(ErrorKind::NotFound)?;
+    let size = handle.metadata()?.len();
+    handle.seek(SeekFrom::Start(size.saturating_sub(TAIL)))?;
+    let mut bytes = Vec::new();
+    handle.take(TAIL).read_to_end(&mut bytes)?;
+    let mut found: Vec<Said> = Vec::new();
+    // 从中间开始读时，第一行可能不完整，解析不出就跳过。
+    for line in bytes.split(|b| *b == b'\n') {
+        let Ok(row) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        // 新会话的第一句会写两次，先写的那次还没有编号。
+        let (Some(id), Some(text), Some(at)) = (
+            row["conversationId"]
+                .as_str()
+                .filter(|id| valid_live_id(Tool::Agy, id)),
+            row["display"].as_str(),
+            row["timestamp"].as_i64(),
+        ) else {
+            continue;
+        };
+        if at < since
+            || !row["workspace"]
+                .as_str()
+                .is_some_and(|dir| same_cwd(dir, file, cwd))
+        {
+            continue;
+        }
+        let said = (text.to_owned(), at);
+        match found.iter_mut().find(|(known, _)| known == id) {
+            Some((_, prompts)) => prompts.push(said),
+            None => found.push((id.to_owned(), vec![said])),
+        }
+    }
+    Ok(found)
+}
+
+/// 本目录下在此之后写过的主会话，新的在前。逐个核对目录与身份，不含子代理。
+pub(crate) fn written_since(
+    tool: Tool,
+    root: &Path,
+    cwd: &Path,
+    since: SystemTime,
+    current: &impl Fn() -> bool,
+) -> io::Result<Vec<Source>> {
+    require(matches!(tool, Tool::Codex | Tool::Claude))?;
+    let (start, depth) = match tool {
+        Tool::Claude => (claude_folder(root, cwd).ok_or(ErrorKind::NotFound)?, 0),
+        _ => (root.to_owned(), 3),
+    };
+    let id = |name: &str| -> Option<String> {
+        let at = name.len().checked_sub(36)?;
+        let id = name.get(at..).filter(|id| valid_child(id))?;
+        parent_name(tool, name, id).then(|| id.to_owned())
+    };
+    let (paths, _) = candidates(&start, depth, |name| id(name).is_some(), current)?;
+    let mut found = Vec::new();
+    for file in paths {
+        check(current)?;
+        if !metadata(&file).is_some_and(|m| m.modified().is_ok_and(|at| at >= since)) {
+            // Windows 上文件仍被 CLI 打开时，目录里列出的时间可能是旧的，排序不可靠，逐个核对。
+            continue;
+        }
+        let source = Source {
+            tool,
+            root: root.to_owned(),
+            cwd: cwd.to_owned(),
+            parent: stem(&file).and_then(id).ok_or(ErrorKind::InvalidData)?,
+            file,
+        };
+        if linked_parent(&source).is_ok() {
+            found.push(source);
+        }
+    }
+    Ok(found)
 }
 
 fn locate_extra(
@@ -690,6 +809,10 @@ pub(crate) struct AnswerTail {
 impl Source {
     /// 重新核对目录、身份与父链后打开主会话记录，供增量续读。
     pub(crate) fn open_log(&self) -> io::Result<File> {
+        // Antigravity 的归属只体现在目录名上，另有一份不截断的记录。
+        if self.tool == Tool::Agy {
+            return open_composition_parent(self);
+        }
         linked_parent(self)
     }
 

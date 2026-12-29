@@ -55,13 +55,12 @@ impl Buffer {
     pub(crate) fn position_in(
         &self,
         scroll: &UniformListScrollHandle,
-        row: usize,
+        line: Range<usize>,
         x: f32,
     ) -> usize {
         let handle = scroll.0.borrow().base_handle.clone();
         let local =
             x - f32::from(handle.bounds().origin.x) - f32::from(handle.offset().x) - self.gutter();
-        let line = &self.lines[row];
         let mut width = 0.;
         for (index, c) in self.text[line.clone()].char_indices() {
             let size = if c == '\t' {
@@ -299,13 +298,11 @@ impl Workspace {
     pub(crate) fn buffer_line(
         &self,
         b: &Buffer,
-        index: usize,
+        (index, span): (usize, Range<usize>),
         active: bool,
         p: Theme,
         cx: &Context<Self>,
     ) -> Div {
-        let span = &b.lines[index];
-
         let selected = b.selection();
         let parts = [
             span.start,
@@ -320,7 +317,7 @@ impl Workspace {
             .when(active, |el| el.bg(rgb(p.rail)))
             .child(
                 text(
-                    if b.notes {
+                    if b.notes || b.lines[index].start != span.start {
                         String::new()
                     } else {
                         (index + 1).to_string()
@@ -363,8 +360,11 @@ impl Workspace {
             if i + 1 < parts.len() && parts[i + 1] > at {
                 let value = b.text[at..parts[i + 1]].replace('\t', "    ");
                 let chunk = if b.memory && !b.notes && !selected.contains(&at) {
-                    let raw = &b.text[span.clone()];
-                    let offset = b.text[span.start..at].replace('\t', "    ").len();
+                    // 折行仍按源行着色，避免注释或字符串在续行变色；超长行限于当前片段。
+                    let line = &b.lines[index];
+                    let source = if line.len() <= 16 * 1024 { line } else { &span };
+                    let raw = &b.text[source.clone()];
+                    let offset = b.text[source.start..at].replace('\t', "    ").len();
                     code_text(&raw.replace('\t', "    "), offset, value)
                 } else {
                     text(value, 13., p.text)

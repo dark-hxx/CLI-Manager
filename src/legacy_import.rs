@@ -3,6 +3,7 @@ mod preferences;
 mod providers;
 mod ui;
 
+pub(crate) use providers::{cc_provider, cc_rows};
 pub(crate) use ui::State;
 
 use crate::{

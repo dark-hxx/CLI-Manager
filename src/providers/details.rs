@@ -64,6 +64,7 @@ impl Workspace {
             .child(
                 row()
                     .gap(px(6.))
+                    .flex_wrap()
                     .child(
                         p.button("edit-reference", "")
                             .px(px(9.))
@@ -86,7 +87,10 @@ impl Workspace {
                             .text_color(rgb(p.red))
                             .child(self.t("删除", "Delete")),
                     )
-                    .child(self.provider_status(item, p)),
+                    .child(self.provider_status(item, p))
+                    .when(item.managed.is_some(), |el| {
+                        el.child(self.global_button(id, p, cx))
+                    }),
             )
     }
 
@@ -516,6 +520,9 @@ impl Workspace {
         if !self.in_catalog() {
             return None;
         }
+        if self.catalog.access.dialog.is_some() {
+            return self.access_dialog(p, cx);
+        }
         let (id, tab) = self.catalog.detail?;
         let item = self.prefs.providers.iter().find(|entry| entry.id == id)?;
         let linked: Vec<_> = self
@@ -542,6 +549,9 @@ impl Workspace {
                     .truncate(),
             )
             .when(current, |el| el.child(self.current_tag(p)))
+            .when(self.catalog.access.current(item.tool, id), |el| {
+                el.child(self.current_badge(p))
+            })
             .when(self.prefs.default_provider(item.tool) == Some(id), |el| {
                 el.child(
                     p.badge(self.t("工作区默认", "Default"))

@@ -15,6 +15,7 @@ mod editing;
 mod editor;
 mod encoding;
 mod layout;
+pub(crate) use layout::fit as fit_code_row;
 pub(crate) mod lexer;
 mod markdown;
 pub(crate) mod markdown_blocks;

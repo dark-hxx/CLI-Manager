@@ -41,7 +41,7 @@ impl Workspace {
             3 => [0xfff2e4, 0x331d12, 0xc77a1d],
             4 => [0xf8efe1, 0x2b251d, 0x4f8790],
             5 => [0xf6eadc, 0x30251c, 0x596f9c],
-            _ if self.prefs.appearance.general.frame => {
+            _ if self.framed() => {
                 let p = self.frame_theme();
                 [p.bg, p.text, p.accent]
             }
@@ -59,9 +59,14 @@ impl Workspace {
         }
     }
 
-    /// 标签栏、信息栏、分屏边框和文件区。开启「工作台跟随主题」时用应用主题，否则与终端同色。
+    /// 外框是否使用应用主题：开启了「工作台跟随主题」，或桌面上显示的是对话。
+    fn framed(&self) -> bool {
+        self.prefs.appearance.general.frame || self.chat_framed()
+    }
+
+    /// 标签栏、信息栏、分屏边框和文件区。不用应用主题时与终端同色。
     pub(crate) fn frame_theme(&self) -> Theme {
-        if self.prefs.appearance.general.frame {
+        if self.framed() {
             self.prefs.appearance.theme(self.prefs.light)
         } else {
             self.terminal_theme()
@@ -70,7 +75,7 @@ impl Workspace {
 
     /// 信息栏及其卡片的底色与文字。
     pub(crate) fn frame_colors(&self) -> (u32, u32) {
-        if self.prefs.appearance.general.frame {
+        if self.framed() {
             let p = self.frame_theme();
             (p.bg, p.text)
         } else {
@@ -86,7 +91,7 @@ impl Workspace {
 
     pub(crate) fn document_theme(&self) -> Theme {
         let a = &self.prefs.appearance;
-        let selection = if a.general.frame {
+        let selection = if self.framed() {
             a.general.terminal(self.prefs.light).selection
         } else {
             a.terminal_palette(self.prefs.light).selection

@@ -108,6 +108,11 @@ impl Panel {
         self.host.is_some()
     }
 
+    /// 启动后第一次读取插件登记，还没有结果。读取失败不算，否则会一直等下去。
+    pub(crate) fn loading(&self) -> bool {
+        self.host.is_none() && self.busy
+    }
+
     pub(crate) fn needs_sync(&self) -> bool {
         match &self.catalog {
             None => true,

@@ -1,5 +1,5 @@
 //! 对话视图的输入框。文字由 GPUI 排版换行，光标、点选与输入法都取自同一份排版结果。
-use super::View;
+use super::{Choosing, View};
 use crate::{files::text_buffer::Buffer, model::Tool, style::*, workspace::Workspace};
 use gpui::{
     Bounds, ClipboardItem, Context, ElementInputHandler, HighlightStyle, KeyDownEvent, MouseButton,
@@ -31,6 +31,8 @@ pub(super) struct Composer {
     revealed: Rc<Cell<usize>>,
     files: Vec<Attachment>,
     images: usize,
+    /// CLI 自己记下的，排在本次发送的前面。
+    past: Vec<String>,
     history: Vec<String>,
     browsing: Option<usize>,
     draft: String,
@@ -45,6 +47,7 @@ impl Default for Composer {
             revealed: Rc::default(),
             files: Vec::new(),
             images: 0,
+            past: Vec::new(),
             history: Vec::new(),
             browsing: None,
             draft: String::new(),
@@ -52,7 +55,8 @@ impl Default for Composer {
     }
 }
 
-/// CLI 里引用本机文件的写法：Codex 用路径，Claude Code 用 `@`，项目内写相对路径。
+/// CLI 里引用本机文件的写法：Codex 用路径，Claude Code 用 `@`，项目内写相对路径；
+/// Antigravity CLI 不认 `@` 与单引号，路径放在双引号里。
 fn reference(
     tool: Tool,
     path: &Path,
@@ -73,6 +77,7 @@ fn reference(
     }
     let spaced = raw.chars().any(char::is_whitespace);
     Some(match (tool, spaced) {
+        (Tool::Agy, _) => format!("\"{raw}\""),
         (Tool::Claude, true) => format!("@\"{raw}\""),
         (Tool::Claude, false) => format!("@{raw}"),
         (_, true) if !raw.contains('\'') => format!("'{raw}'"),
@@ -196,9 +201,22 @@ impl Composer {
         })
     }
 
+    /// 换上重新读到的历史。正在翻看时不换，免得位置错乱。
+    pub(super) fn remember(&mut self, past: Vec<String>) {
+        if self.browsing.is_none() {
+            self.history.retain(|text| !past.contains(text));
+            self.past = past;
+        }
+    }
+
+    pub(super) fn forgetful(&self) -> bool {
+        self.past.is_empty() && self.history.is_empty()
+    }
+
     fn browse(&mut self, older: bool) -> bool {
+        let count = self.past.len() + self.history.len();
         let next = match (self.browsing, older) {
-            (None, true) => self.history.len().checked_sub(1),
+            (None, true) => count.checked_sub(1),
             (None, false) => return false,
             (Some(at), true) => Some(at.saturating_sub(1)),
             (Some(at), false) => Some(at + 1),
@@ -207,12 +225,12 @@ impl Composer {
         if self.browsing.is_none() {
             self.draft = self.text().to_owned();
         }
-        let text = match self.history.get(next) {
+        let text = match self.past.iter().chain(&self.history).nth(next) {
             Some(text) => text.clone(),
             None => std::mem::take(&mut self.draft),
         };
         self.set(&text);
-        self.browsing = (next < self.history.len()).then_some(next);
+        self.browsing = (next < count).then_some(next);
         true
     }
 
@@ -300,6 +318,10 @@ impl Composer {
                 let at = self.word(name == "left");
                 self.buffer.jump(at, shift);
             }
+            // 翻出来的内容还没动过时，多行也一下换一条，与终端里一样。
+            "up" | "down" if !shift && self.browsing.is_some() && self.edge() => {
+                self.browse(name == "up");
+            }
             "up" | "down" => match self.vertical(name == "up") {
                 Some(at) => self.buffer.jump(at, shift),
                 None if shift => {
@@ -314,6 +336,11 @@ impl Composer {
             _ => return false,
         }
         true
+    }
+
+    fn edge(&self) -> bool {
+        let caret = self.buffer.caret;
+        self.buffer.selection().is_empty() && (caret == 0 || caret == self.text().len())
     }
 
     fn token_beside(&self, left: bool) -> Option<Range<usize>> {
@@ -398,16 +425,39 @@ impl Workspace {
         let key = &event.keystroke;
         let m = key.modifiers;
         let name = key.key.as_str();
+        let plain = !m.control && !m.alt && !m.shift;
+        if plain && !event.is_held && self.chat_dial_key(id, name, cx) {
+            return true;
+        }
         let Some(view) = self.chat_mut(id) else {
             return false;
         };
+        // 强度菜单画成滑杆时，左右键在各档之间移动。
+        if plain
+            && view.composer.blank()
+            && matches!(name, "left" | "right")
+            && let Some(menu) = &view.screen.menu
+            && let Some(ladder) = super::dial::ladder(menu)
+        {
+            let at = view.pick.unwrap_or(menu.selected);
+            let at = ladder.iter().position(|(index, _)| *index == at);
+            let to = match (at, name) {
+                (Some(at), "left") => at.saturating_sub(1),
+                (Some(at), _) => (at + 1).min(ladder.len() - 1),
+                (None, _) => 0,
+            };
+            view.pick = Some(ladder[to].0);
+            cx.notify();
+            return true;
+        }
         let menu = view.screen.menu.as_ref().map(|menu| {
             let count = menu.choices.len();
             let at = view.pick.filter(|i| *i < count).unwrap_or(menu.selected);
-            (count, at)
+            let boxed = menu.choices.get(at).is_some_and(|c| c.checked.is_some());
+            (count, at, boxed, !menu.levels.is_empty())
         });
         // 有菜单且没在打字时，方向键、数字与回车用来回答。
-        if let Some((count, at)) = menu.filter(|_| view.composer.blank())
+        if let Some((count, at, boxed, live)) = menu.filter(|_| view.composer.blank())
             && !m.control
             && !m.alt
             && !m.shift
@@ -417,10 +467,31 @@ impl Workspace {
                 .ok()
                 .filter(|n| (1..=count.min(9)).contains(n));
             match name {
+                // 模型面板的强度随当前项变化，要在终端里真的移过去。
+                "up" if live => {
+                    self.chat_pick(id, (at + count - 1) % count, Choosing::Point, cx);
+                    return true;
+                }
+                "down" if live => {
+                    self.chat_pick(id, (at + 1) % count, Choosing::Point, cx);
+                    return true;
+                }
+                "left" | "right" if live => {
+                    self.chat_press(id, if name == "left" { "left" } else { "right" }, cx);
+                    return true;
+                }
                 "up" => view.pick = Some((at + count - 1) % count),
                 "down" => view.pick = Some((at + 1) % count),
-                "enter" if !event.is_held => {
+                "space" if boxed && !event.is_held => {
                     self.chat_choose(id, at, cx);
+                    return true;
+                }
+                "enter" if !event.is_held => {
+                    if boxed {
+                        self.chat_finish(id, cx);
+                    } else {
+                        self.chat_choose(id, at, cx);
+                    }
                     return true;
                 }
                 "escape" if !event.is_held => {
@@ -439,16 +510,31 @@ impl Workspace {
         if m.alt && name != "enter" {
             return false;
         }
+        // CLI 没有留下历史时，用这次会话里的提问。
+        if name == "up"
+            && view.composer.forgetful()
+            && let Some(snapshot) = &view.snapshot
+        {
+            view.composer.remember(snapshot.prompts());
+        }
         match name {
-            "enter" if m.shift || m.control || m.alt => {
+            // 与回车相反的那种方式：排队时插队，插队时排队。
+            "enter" if m.control && !m.shift && !m.alt => {
+                if !event.is_held {
+                    self.chat_submit(id, true, cx);
+                }
+            }
+            "enter" if m.shift || m.alt => {
                 view.composer.insert("\n");
             }
             "j" if m.control => {
                 view.composer.insert("\n");
             }
-            "enter" if !event.is_held => self.chat_submit(id, cx),
+            "enter" if !event.is_held => self.chat_submit(id, false, cx),
             "enter" => {}
             "escape" if view.working && !event.is_held => self.chat_interrupt(id, cx),
+            // 正在填写回答，返回选项。
+            "escape" if view.screen.asking && !event.is_held => self.chat_press(id, "escape", cx),
             "escape" => {
                 let caret = view.composer.buffer.caret;
                 view.composer.buffer.jump(caret, false);
@@ -694,6 +780,28 @@ mod tests {
         assert!(composer.browse(false) && composer.browse(false));
         assert_eq!(composer.text(), "草稿");
         assert!(!composer.browse(false));
+    }
+
+    #[test]
+    fn earlier_messages_from_the_cli_come_before_what_was_sent_here() {
+        let mut composer = Composer::default();
+        assert!(composer.forgetful() && !composer.browse(true));
+        composer.insert("这里发的");
+        composer.take();
+        composer.remember(vec!["很早".into(), "两行\n第二行".into()]);
+        for text in ["这里发的", "两行\n第二行", "很早", "很早"] {
+            assert!(composer.browse(true));
+            assert_eq!(composer.text(), text);
+        }
+        // 翻看时不换列表。
+        composer.remember(Vec::new());
+        assert!(composer.browse(false) && composer.text() == "两行\n第二行");
+        assert!(composer.edge());
+        assert!(composer.browse(false) && composer.browse(false) && composer.text().is_empty());
+        // CLI 已经记下这里发的那句，不重复出现。
+        composer.remember(vec!["很早".into(), "这里发的".into()]);
+        assert!(composer.browse(true) && composer.text() == "这里发的");
+        assert!(composer.browse(true) && composer.text() == "很早");
     }
 
     #[test]

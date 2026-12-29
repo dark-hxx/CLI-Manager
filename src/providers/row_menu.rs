@@ -9,6 +9,7 @@ use gpui::{
 enum Action {
     Edit,
     Duplicate,
+    Global,
     Default,
     Up,
     Down,
@@ -73,6 +74,12 @@ impl Workspace {
                 true,
             ),
             (
+                Action::Global,
+                self.t("预览全局应用", "Preview global changes"),
+                "Globe",
+                self.global_eligible(id),
+            ),
+            (
                 Action::Default,
                 if current {
                     self.t("取消工作区默认", "Clear default")
@@ -98,7 +105,7 @@ impl Workspace {
                 Action::Delete,
                 self.t("删除", "Delete"),
                 TRASH,
-                !self.prefs.provider_in_use(id),
+                !self.prefs.provider_in_use(id) && !self.catalog.access.current(tool, id),
             ),
         ]
     }
@@ -147,6 +154,7 @@ impl Workspace {
         match action {
             Action::Edit if item.managed.is_none() => self.edit_reference(Some(id), cx),
             Action::Edit => self.start_provider_editor(tool, Some(id), cx),
+            Action::Global => self.preview_global(Some(id), cx),
             Action::Duplicate => {
                 if self.provider_writable(cx)
                     && let Some(new) = self.prefs.duplicate_provider(id)
@@ -242,7 +250,7 @@ impl Workspace {
             .when_some(open, |el, (_, selected)| {
                 let menu = p
                     .floating_menu(("provider-menu", id))
-                    .w(px(180.))
+                    .w(px(214.))
                     .on_mouse_down_out(cx.listener(|ui, _, _, cx| {
                         ui.catalog.menu = None;
                         cx.notify();
