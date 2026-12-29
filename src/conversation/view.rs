@@ -61,6 +61,7 @@ impl Workspace {
     /// 「对话 / 终端」切换，两种视图用同一个控件、同一个位置。
     pub(crate) fn chat_switch(&self, id: u64, p: Theme, cx: &Context<Self>) -> Div {
         let shown = self.chat_shown(id);
+        let barrier = self.chat_barrier(id);
         let mut switch = p.segmented();
         for (chat, label) in [
             (true, self.t("对话", "Chat")),
@@ -74,6 +75,10 @@ impl Workspace {
                 )
                 .h(px(23.))
                 .px(px(9.))
+                .when_some(barrier.clone().filter(|_| chat), |el, reason| {
+                    // 点了仍会说明原因，只是不切换。
+                    el.opacity(0.45).cursor_default().tooltip(p.tip(reason))
+                })
                 .on_click(cx.listener(move |ui, _, window, cx| {
                     window.focus(&ui.focus, cx);
                     ui.focus_tab(id, cx);

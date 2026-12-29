@@ -689,9 +689,12 @@ impl EntityInputHandler for Workspace {
             && !self.catalog_insert(text)
             && !self.git_insert(text)
             && !self.chat_insert(text)
-            && let Some(session) = self.active().and_then(|id| self.session(id))
+            && let Some(id) = self.active()
         {
-            session.input(text.as_bytes().to_vec());
+            self.chat_yield(id);
+            if let Some(session) = self.session(id) {
+                session.input(text.as_bytes().to_vec());
+            }
         }
         self.unmark_text(window, cx);
     }

@@ -1,4 +1,5 @@
 use super::*;
+use process::Runs;
 use record::{Body, Item, Log};
 use serde_json::{Value, json};
 
@@ -84,14 +85,16 @@ fn a_cli_that_has_not_started_yet_is_not_taken_for_one_that_quit() {
     let secs = Duration::from_secs;
     let mut view = View::new();
     // 终端刚打开，只有 Shell。
-    assert!(!view.observe(false, secs(2)) && view.alive);
-    assert!(!view.observe(true, secs(5)) && view.alive);
+    assert!(!view.observe(Runs::Nothing, secs(2)) && view.alive);
+    assert!(!view.observe(Runs::Own, secs(5)) && view.alive);
     // 见过它之后再消失，才是退出了。
-    assert!(view.observe(false, secs(6)) && !view.alive);
-    assert!(view.observe(true, secs(60)) && view.alive);
+    assert!(view.observe(Runs::Nothing, secs(6)) && !view.alive);
+    assert!(view.observe(Runs::Host(1), secs(60)) && view.alive);
+    // 改跑别的 CLI，等于这个已经退出。
+    assert!(view.observe(Runs::Other(Tool::Grok), secs(70)) && !view.alive);
     // 一直没启动起来，等够了就照实说。
     let mut view = View::new();
-    assert!(view.observe(false, BOOT) && !view.alive);
+    assert!(view.observe(Runs::Nothing, BOOT) && !view.alive);
 }
 
 #[test]

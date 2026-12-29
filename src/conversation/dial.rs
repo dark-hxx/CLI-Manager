@@ -317,9 +317,13 @@ impl Workspace {
         let Some(view) = self.chat(id) else {
             return false;
         };
-        if view.working || view.sending {
+        if view.booting || view.working || view.sending {
             self.show(
-                self.t("本轮结束后才能切换", "Switch after this turn ends"),
+                if view.booting {
+                    self.t("等 CLI 准备好后才能切换", "Switch once the CLI is ready")
+                } else {
+                    self.t("本轮结束后才能切换", "Switch after this turn ends")
+                },
                 cx,
             );
             return false;

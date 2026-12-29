@@ -52,6 +52,10 @@ pub(super) struct Screen {
     pub(super) engine: Option<Engine>,
     /// 上下文已用的百分比。
     pub(super) context: Option<u8>,
+    /// 输入行、状态行是这个 CLI 才有的样子。
+    pub(super) known: bool,
+    /// 画面上有它的启动标题。退出后还会留着，只在第一次启动时算数。
+    pub(super) signed: bool,
 }
 
 pub(super) fn re(pattern: &str) -> Regex {
@@ -481,6 +485,8 @@ fn antigravity(lines: &[String]) -> Screen {
             effort: effort.map(str::to_owned),
         }),
         context: None,
+        known: known && model.is_some(),
+        signed: false,
         asking,
         menu,
     }
@@ -506,27 +512,37 @@ pub(super) fn read(tool: Tool, lines: &[String], cursor: usize) -> Screen {
         .get(cursor + 1..(cursor + 7).min(lines.len()))
         .unwrap_or_default();
     let footer = below.join("\n");
+    let ready = menu.is_none()
+        && match tool {
+            Tool::Claude => CLAUDE_INPUT.is_match(at) && CLAUDE_FOOTER.is_match(&footer),
+            Tool::Codex => CODEX_INPUT.is_match(at) && CODEX_FOOTER.is_match(&footer),
+            _ => false,
+        };
+    let mode = (tool == Tool::Claude)
+        .then(|| {
+            shown
+                .iter()
+                .take(6)
+                .find_map(|s| Some(MODE.captures(s)?[1].to_owned()))
+        })
+        .flatten();
+    let engine = engine(tool, lines, below);
+    let title = match tool {
+        Tool::Claude => "Claude Code v",
+        _ => "OpenAI Codex (v",
+    };
     Screen {
-        engine: engine(tool, lines, below),
+        // Claude Code 的模型写在启动标题里，不算状态行。
+        known: ready || mode.is_some() || (tool == Tool::Codex && engine.is_some()),
+        signed: lines.iter().any(|line| line.contains(title)),
+        engine,
         context: context(below),
-        ready: menu.is_none()
-            && match tool {
-                Tool::Claude => CLAUDE_INPUT.is_match(at) && CLAUDE_FOOTER.is_match(&footer),
-                Tool::Codex => CODEX_INPUT.is_match(at) && CODEX_FOOTER.is_match(&footer),
-                _ => false,
-            },
+        ready,
         idle: false,
         asking: false,
         busy: busy && menu.is_none(),
         compacting: shown.iter().any(|s| COMPACTING.is_match(s)),
-        mode: (tool == Tool::Claude)
-            .then(|| {
-                shown
-                    .iter()
-                    .take(6)
-                    .find_map(|s| Some(MODE.captures(s)?[1].to_owned()))
-            })
-            .flatten(),
+        mode,
         menu,
     }
 }
@@ -665,6 +681,22 @@ mod tests {
         let list =
             "› 1. 一\n  2. 二\n\n» Ask Codex to do anything\n\n  GPT-6.3-Astra ultra · /work\n";
         assert!(at(Tool::Codex, list).menu.is_none());
+    }
+
+    #[test]
+    fn only_what_the_cli_itself_draws_proves_who_is_running() {
+        let idle = "────────\n› Ask Codex to do anything\n────────\n  GPT-6.3-Astra high · /work\n  ← for agents · ? for shortcuts\n";
+        let codex = read(Tool::Codex, &lines(idle), 1);
+        assert!(codex.known && !codex.signed);
+        // 退出后标题还留在上面，下面已经是别的程序。
+        let left = "  >_ OpenAI Codex (v0.177.4)\n\nPS D:\\work> gemini\n\n> Type your message or @path/to/file\n  ~/work   no sandbox   gemini-4-pro\n";
+        let gemini = read(Tool::Codex, &lines(left), 4);
+        assert!(!gemini.known && gemini.signed);
+        let title = " ▐▛███▜▌   Claude Code v2.1.358\n▝▜█████▛▘  Opus 5.6 · API Usage Billing\n\nPS D:\\work> ";
+        let claude = read(Tool::Claude, &lines(title), 3);
+        assert!(!claude.known && claude.signed && claude.engine.is_some());
+        let mode = "❯ 写到一半\n────────\n  ⏵⏵ auto mode on (shift+tab to cycle)\n";
+        assert!(read(Tool::Claude, &lines(mode), 0).known);
     }
 
     #[test]

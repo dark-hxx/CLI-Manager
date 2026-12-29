@@ -112,7 +112,7 @@ impl Workspace {
                         cx.stop_propagation();
                         ui.drop_terminal_paths(id, paths.paths(), window, cx);
                     }))
-                    .when(self.chat_available(id), |el| {
+                    .when(self.chat_offered(id), |el| {
                         // 让出右侧滚动条与预览按钮。
                         el.child(
                             self.chat_switch(id, p, cx)
