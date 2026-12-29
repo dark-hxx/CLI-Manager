@@ -62,7 +62,7 @@ impl Default for Sidebar {
             shortcuts: [true; 3],
             extra: [true; 2],
             cpu_cat: false,
-            stats: [0, 1, 3, 4, 8, 2, 5, 6, 7]
+            stats: [0, 1, 3, 8, 4, 2, 5, 6, 7]
                 .into_iter()
                 .map(|i| (i, i < 6 || i == 8))
                 .collect(),
@@ -80,13 +80,17 @@ fn read_stats<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Cards, D::Error>
         let show = list.iter().any(|v| v.1);
         list.splice(at..at, (3..8).map(|id| (id, show)));
     }
-    // 旧布局没有「上下文构成」，插到「模型与上下文」之后；全部隐藏时保持隐藏。
+    // 旧布局没有「上下文构成」，插到「模型与上下文」之前；全部隐藏时保持隐藏。
     if list.len() == 8
         && !list.iter().any(|v| v.0 == 8)
         && let Some(at) = list.iter().position(|v| v.0 == 4)
     {
         let show = list.iter().any(|v| v.1);
-        list.insert(at + 1, (8, show));
+        list.insert(at, (8, show));
+    }
+    // 只迁移旧的默认九卡顺序，不覆盖用户自定义的排序。
+    if list.iter().map(|v| v.0).eq([0, 1, 3, 4, 8, 2, 5, 6, 7]) {
+        list.swap(3, 4);
     }
     Ok(list)
 }
@@ -869,7 +873,7 @@ fn default_live_cards_match_desktop_without_resetting_saved_choices() {
         .filter(|(_, on)| *on)
         .map(|(id, _)| *id)
         .collect::<Vec<_>>();
-    assert_eq!(visible, [0, 1, 3, 4, 8, 2, 5]);
+    assert_eq!(visible, [0, 1, 3, 8, 4, 2, 5]);
     let mut custom = sidebar;
     custom.stats.reverse();
     custom.stats[0].1 = true;
@@ -910,7 +914,7 @@ fn old_card_layout_keeps_hidden_keys_and_order() {
     };
     assert_eq!(
         &stats(true).stats[..4],
-        &[(7, true), (4, false), (8, true), (0, true)]
+        &[(7, true), (8, true), (4, false), (0, true)]
     );
     assert!(stats(false).valid() && !stats(false).shows_composition());
     assert!(s.resource_items().next().is_none());
@@ -920,6 +924,14 @@ fn old_card_layout_keeps_hidden_keys_and_order() {
             .iter()
             .map(|v| v.0)
             .collect::<Vec<_>>(),
-        [0, 1, 3, 4, 8, 2, 5, 6, 7]
+        [0, 1, 3, 8, 4, 2, 5, 6, 7]
+    );
+    let custom = serde_json::json!({
+        "stats": [[1, true], [0, true], [4, true], [8, true], [3, true], [2, true], [5, true], [6, true], [7, true]]
+    });
+    let custom: Sidebar = serde_json::from_value(custom).unwrap();
+    assert_eq!(
+        custom.stats.iter().map(|v| v.0).collect::<Vec<_>>(),
+        [1, 0, 4, 8, 3, 2, 5, 6, 7]
     );
 }

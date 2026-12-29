@@ -1,5 +1,5 @@
 //! GPUI owns the notification center; AppKit handles Dock attention and local WAVs.
-use gpui::{AnyWindowHandle, App, AsyncApp, SystemNotification, Window};
+use gpui::{App, AsyncApp, SystemNotification, Window};
 use objc2::{AnyThread, MainThreadMarker, rc::Retained};
 use objc2_app_kit::{NSApplication, NSBeep, NSRequestUserAttentionType, NSSound};
 use objc2_foundation::{NSBundle, NSData};
@@ -9,32 +9,17 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const TAG: &str = "cli-manager.hook";
 const MAX_WAV: u64 = 8 * 1024 * 1024;
 
 pub(crate) fn bundled() -> bool {
     NSBundle::mainBundle().bundleIdentifier().is_some()
 }
 
-pub(crate) fn attach(window: AnyWindowHandle, cx: &App) {
-    if !bundled() {
-        return;
-    }
-    cx.on_system_notification_response(move |response, cx| {
-        if response.tag.as_ref() == TAG {
-            let _ = window.update(cx, |_, window, cx| {
-                cx.activate(true);
-                window.activate_window();
-            });
-        }
-    });
-}
-
-pub(crate) fn show(message: &str, cx: &App) {
+pub(crate) fn show(tag: &str, title: &str, message: &str, cx: &App) {
     if bundled() {
         cx.show_system_notification(SystemNotification {
-            tag: TAG.into(),
-            title: "CLI-Manager".into(),
+            tag: tag.to_owned().into(),
+            title: title.to_owned().into(),
             body: message.to_owned().into(),
             actions: vec![],
         });

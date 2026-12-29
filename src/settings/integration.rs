@@ -32,6 +32,51 @@ pub(super) struct Notice {
     external: bool,
 }
 
+pub(crate) const HOOK_NOTIFICATION_TAG_PREFIX: &str = "cli-manager.hook.";
+
+pub(crate) fn notification_tab(tag: &str) -> Option<u64> {
+    tag.strip_prefix(HOOK_NOTIFICATION_TAG_PREFIX)?.parse().ok()
+}
+
+fn system_notification_message(
+    source: &str,
+    event: Event,
+    project: &str,
+    time: String,
+) -> (String, String) {
+    let (icon, action) = match event {
+        Event::SessionStart => ("🚀", "会话开始"),
+        Event::Running => ("⌨️", "新请求"),
+        Event::Reminder => ("🔔", "需要关注"),
+        Event::Waiting | Event::Question => ("🛡️", "待审批"),
+        Event::Finished => ("✅", "已完成"),
+        Event::Failure => ("❌", "执行错误"),
+        Event::Started => ("🚀", "终端已启动"),
+        Event::Failed => ("❌", "启动失败"),
+        Event::Exited(_) => ("ℹ️", "进程退出"),
+        Event::Interrupted => ("⚠️", "任务中断"),
+    };
+    let title = format!("CLI-Manager {icon} {action}");
+    let summary = match event {
+        Event::SessionStart => format!("{source} - {project} 会话已启动"),
+        Event::Running => format!("{source} - {project} 已提交新请求"),
+        Event::Reminder => format!("{source} - {project} 需要关注"),
+        Event::Waiting | Event::Question => format!("{source} - {project} 需要你的审批"),
+        Event::Finished => format!("{source} - {project} 执行完毕"),
+        Event::Failure => format!("{source} - {project} 执行失败"),
+        Event::Started => format!("{source} - {project} 终端已启动"),
+        Event::Failed => format!("{source} - {project} 无法启动终端"),
+        Event::Exited(Some(code)) => format!("{source} - {project} 进程以代码 {code} 退出"),
+        Event::Exited(None) => format!("{source} - {project} 进程已退出"),
+        Event::Interrupted => format!("{source} - {project} 任务中断"),
+    };
+    let id = uuid::Uuid::new_v4();
+    let body = format!(
+        "🏷️ 类型：{icon} {action}\n🧰 CLI：{source}\n📁 项目：{project}\n🕒 时间：{time}\n🆔 通知：{id}\n📌 内容：{summary}"
+    );
+    (title, body)
+}
+
 fn requested(
     info: impl Iterator<Item = usize>,
     cards: impl Iterator<Item = usize>,
@@ -246,6 +291,13 @@ impl Workspace {
             external,
         };
         let label = self.event_label(&entry);
+        let (system_title, system_body) = system_notification_message(
+            self.prefs.tool_label(tool),
+            event,
+            &project,
+            jiff::Zoned::now().strftime("%Y-%m-%d %H:%M:%S").to_string(),
+        );
+        let notification_tag = tab.map(|id| format!("{HOOK_NOTIFICATION_TAG_PREFIX}{id}"));
         let msg = format!(
             "{}\n{} · {}\n{}",
             self.t("CLI-Manager 通知", "CLI-Manager notification"),
@@ -255,7 +307,7 @@ impl Workspace {
         );
         self.preferences.events.insert(0, entry);
         self.preferences.events.truncate(30);
-        self.notify_hook(msg, alert, cx);
+        self.notify_hook(msg, system_title, system_body, notification_tag, alert, cx);
         self.show_hook_toast(tool, event, tab, cx);
     }
     pub(super) fn event_label(&self, entry: &Notice) -> String {
@@ -456,6 +508,39 @@ impl Workspace {
 #[cfg(test)]
 mod monitor_tests {
     use super::*;
+
+    #[test]
+    fn notification_tag_resolves_only_its_tab() {
+        assert_eq!(notification_tab("cli-manager.hook.42"), Some(42));
+        assert_eq!(notification_tab("other.42"), None);
+        assert_eq!(notification_tab("cli-manager.hook.invalid"), None);
+        assert_eq!(notification_tab("cli-manager.hook.42.extra"), None);
+    }
+
+    #[test]
+    fn system_notification_matches_master_hook_format() {
+        let (title, body) = system_notification_message(
+            "Claude Code",
+            Event::Reminder,
+            "demo",
+            "2026-12-29 15:12:51".to_owned(),
+        );
+        assert_eq!(title, "CLI-Manager 🔔 需要关注");
+        assert!(body.contains("🧰 CLI：Claude Code"));
+        assert!(body.contains("📁 项目：demo"));
+        assert!(body.contains("🕒 时间：2026-12-29 15:12:51"));
+        assert!(body.contains("📌 内容：Claude Code - demo 需要关注"));
+
+        let (title, body) = system_notification_message(
+            "Claude Code",
+            Event::Finished,
+            "demo",
+            "2026-12-29 15:12:51".to_owned(),
+        );
+        assert_eq!(title, "CLI-Manager ✅ 已完成");
+        assert!(body.contains("📌 内容：Claude Code - demo 执行完毕"));
+    }
+
     fn demand(info: &[usize], cards: &[usize]) -> Demand {
         requested(info.iter().copied(), cards.iter().copied(), false, false)
     }

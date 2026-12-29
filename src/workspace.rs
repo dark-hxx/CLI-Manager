@@ -412,8 +412,18 @@ impl Workspace {
         let _ = explorer_dir;
         ui.sync_external_hooks(cx);
         ui.preferences.hook_window = Some(window.window_handle());
-        #[cfg(target_os = "macos")]
-        crate::platform::notifications::attach(window.window_handle(), cx);
+        let notification_window = window.window_handle();
+        let notification_workspace = cx.entity();
+        cx.on_system_notification_response(move |response, cx| {
+            let Some(tab) = crate::settings::notification_tab(&response.tag) else {
+                return;
+            };
+            let _ = notification_window.update(cx, |_, window, cx| {
+                let _ = notification_workspace.update(cx, |ui, cx| {
+                    ui.activate_tab(tab, window, cx);
+                });
+            });
+        });
         ui.refresh_hook_status(cx);
         ui.observe_project_files(window, cx);
         ui.start_stats(window, cx);

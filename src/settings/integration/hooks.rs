@@ -250,81 +250,19 @@ fn play_sound(path: Option<&std::path::Path>) -> bool {
 }
 
 #[cfg(windows)]
-fn system_notification(window: &gpui::Window, message: &str, silent: bool, cx: &mut gpui::App) {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use std::sync::atomic::{AtomicU32, Ordering};
-    use windows_sys::{
-        Win32::{
-            System::LibraryLoader::GetModuleHandleW,
-            UI::{
-                Shell::{
-                    NIF_ICON, NIF_INFO, NIIF_NOSOUND, NIIF_USER, NIM_ADD, NIM_DELETE,
-                    NOTIFYICONDATAW, Shell_NotifyIconW,
-                },
-                WindowsAndMessaging::LoadIconW,
-            },
-        },
-        core::PCWSTR,
-    };
-    static NEXT: AtomicU32 = AtomicU32::new(1);
-    let Ok(handle) = HasWindowHandle::window_handle(window) else {
-        return;
-    };
-    let RawWindowHandle::Win32(win) = handle.as_raw() else {
-        return;
-    };
-    let hwnd = win.hwnd.get();
-    let module = unsafe { GetModuleHandleW(std::ptr::null()) };
-    if module.is_null() {
-        return;
-    }
-    // winresource embeds the main executable icon as numeric RT_GROUP_ICON resource 1.
-    let icon = unsafe { LoadIconW(module, 1usize as PCWSTR) };
-    if icon.is_null() {
-        return;
-    }
-    let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    let mut data = NOTIFYICONDATAW {
-        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
-        hWnd: hwnd as _,
-        uID: id,
-        uFlags: NIF_INFO | NIF_ICON,
-        // SAFETY: the icon is loaded from this process's embedded executable resources.
-        hIcon: icon,
-        dwInfoFlags: NIIF_USER | if silent { NIIF_NOSOUND } else { 0 },
-        ..Default::default()
-    };
-    for (to, from) in data
-        .szInfoTitle
-        .iter_mut()
-        .zip("CLI-Manager".encode_utf16())
-    {
-        *to = from;
-    }
-    for (to, from) in data.szInfo.iter_mut().take(255).zip(message.encode_utf16()) {
-        *to = from;
-    }
-    // SAFETY: these synchronous calls copy the notification data. No application
-    // callback, shell command, or permanent registration is required.
-    if unsafe { Shell_NotifyIconW(NIM_ADD, &data) } == 0 {
-        return;
-    }
-    cx.spawn(async move |cx| {
-        cx.background_executor()
-            .timer(Duration::from_secs(15))
-            .await;
-        let data = NOTIFYICONDATAW {
-            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
-            hWnd: hwnd as _,
-            uID: id,
-            ..Default::default()
-        };
-        // SAFETY: delete only the transient notification with this window and ID.
-        unsafe {
-            Shell_NotifyIconW(NIM_DELETE, &data);
-        }
-    })
-    .detach();
+fn system_notification(
+    _window: &gpui::Window,
+    title: &str,
+    message: &str,
+    tag: &str,
+    cx: &mut gpui::App,
+) {
+    cx.show_system_notification(gpui::SystemNotification {
+        tag: tag.to_owned().into(),
+        title: title.to_owned().into(),
+        body: message.to_owned().into(),
+        actions: Vec::new(),
+    });
 }
 
 #[cfg(windows)]
@@ -447,7 +385,19 @@ impl Workspace {
         })
         .detach();
     }
-    pub(crate) fn notify_hook(&mut self, msg: String, alert: bool, cx: &mut Context<Self>) {
+    pub(crate) fn notify_hook(
+        &mut self,
+        msg: String,
+        system_title: String,
+        system_body: String,
+        notification_tag: Option<String>,
+        alert: bool,
+        cx: &mut Context<Self>,
+    ) {
+        #[cfg(any(windows, target_os = "macos"))]
+        let _ = msg;
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let _ = (&system_title, &system_body, &notification_tag);
         let prefs = &self.prefs.appearance.notifications;
         #[cfg(any(windows, target_os = "macos"))]
         if alert
@@ -460,8 +410,8 @@ impl Workspace {
                 let wav = self.prefs.appearance.hook_sound.clone();
                 #[cfg(windows)]
                 {
-                    if system {
-                        system_notification(window, &msg, wav.is_some(), cx);
+                    if system && let Some(tag) = notification_tag.as_deref() {
+                        system_notification(window, &system_title, &system_body, tag, cx);
                     }
                     if (system && wav.is_some()) || (beep && !prefs.system) {
                         cx.background_spawn(async move {
@@ -478,8 +428,8 @@ impl Workspace {
                 #[cfg(target_os = "macos")]
                 {
                     use crate::platform::notifications;
-                    if system {
-                        notifications::show(&msg, cx);
+                    if system && let Some(tag) = notification_tag.as_deref() {
+                        notifications::show(tag, &system_title, &system_body, cx);
                     }
                     if system || beep {
                         cx.spawn(async move |cx| {

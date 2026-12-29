@@ -104,7 +104,7 @@ impl Workspace {
         else {
             return;
         };
-        if self.tab(tab).is_none() {
+        if !self.activate_tab(tab, window, cx) {
             self.preferences.hook_toasts.dismiss(id);
             self.show(
                 self.t("该终端标签已关闭", "This terminal tab has been closed"),
@@ -112,15 +112,29 @@ impl Workspace {
             );
             return;
         }
+        self.preferences.hook_toasts.dismiss(id);
+    }
+
+    pub(crate) fn activate_tab(
+        &mut self,
+        tab: u64,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.tab(tab).is_none() {
+            return false;
+        }
         if self.page == Page::Settings {
             self.leave_settings_for(None, cx);
             if self.page == Page::Settings {
-                return;
+                return false;
             }
         }
-        self.preferences.hook_toasts.dismiss(id);
         self.select_tab(tab, cx);
+        cx.activate(true);
+        window.activate_window();
         window.focus(&self.focus, cx);
+        true
     }
 
     pub(crate) fn hook_toast(

@@ -29,6 +29,7 @@ use crate::{
 pub use appearance::{Appearance, Preferences};
 pub(crate) use conversation::Conversation;
 use gpui::{Div, FontWeight, Keystroke, div, prelude::*, px, rgb};
+pub(crate) use integration::notification_tab;
 pub(crate) use integration::{Event, HookEditor, HookModule, HookStatus};
 
 const NAVIGATION_WIDTH: f32 = 232.;
