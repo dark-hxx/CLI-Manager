@@ -1,10 +1,10 @@
 //! 对话视图的界面：时间线、CLI 的提问、运行状态与输入卡片。
 use super::{
-    QueueAction, View,
+    Choosing, QueueAction, View,
     feed::Snapshot,
     message::bubble,
     record::{Body, Progress, model_label},
-    screen::Engine,
+    screen::{Engine, Menu},
     timeline::{self, Row, Shape},
 };
 use crate::{files::FileDrag, model::Tool, settings::mix, style::*, workspace::Workspace};
@@ -49,6 +49,7 @@ impl Workspace {
     fn chat_tool(&self, id: u64) -> &'static str {
         match self.tab(id).map(|tab| tab.tool) {
             Some(Tool::Codex) => "Codex",
+            Some(Tool::Agy) => "Antigravity",
             _ => "Claude",
         }
     }
@@ -466,8 +467,11 @@ impl Workspace {
             .filter(|i| *i < menu.choices.len())
             .unwrap_or(menu.selected);
         let mono = self.prefs.appearance.mono_font().to_owned();
+        let finish = menu.choices[picked].checked.is_some();
+        let (multiple, live) = (menu.multiple(), !menu.levels.is_empty());
         let options = menu.choices.iter().enumerate().map(|(index, choice)| {
             let on = index == picked;
+            let boxed = choice.checked.is_some();
             row()
                 .id(("chat-choice", index))
                 .w_full()
@@ -489,10 +493,16 @@ impl Workspace {
                         .size(px(15.))
                         .flex_none()
                         .justify_center()
-                        .rounded_full()
                         .border_1()
                         .border_color(rgb(if on { p.accent } else { p.muted }))
-                        .when(on, |el| el.child(dot(p.accent))),
+                        .map(|el| match choice.checked {
+                            Some(true) => el
+                                .rounded(px(4.))
+                                .bg(rgb(p.accent))
+                                .child(icon(CHECK, 11., p.panel)),
+                            Some(false) => el.rounded(px(4.)),
+                            None => el.rounded_full().when(on, |el| el.child(dot(p.accent))),
+                        }),
                 )
                 .child(
                     col()
@@ -506,9 +516,11 @@ impl Workspace {
                 )
                 .on_click(cx.listener(move |ui, e: &gpui::ClickEvent, window, cx| {
                     window.focus(&ui.focus, cx);
-                    // 单击选中，双击直接回答，避免误点批准。
-                    if e.click_count() >= 2 {
+                    // 单击选中，双击直接回答，避免误点批准。勾选可以反悔，单击就生效。
+                    if boxed || e.click_count() >= 2 {
                         ui.chat_choose(id, index, cx);
+                    } else if live {
+                        ui.chat_pick(id, index, Choosing::Point, cx);
                     } else if let Some(view) = ui.chat_mut(id) {
                         view.pick = Some(index);
                         cx.notify();
@@ -577,22 +589,39 @@ impl Workspace {
                     .gap(px(6.))
                     .children(options),
             )
+            .children(live.then(|| self.chat_levels(id, menu, p, cx)))
             .child(
                 row()
                     .gap(px(10.))
                     .child(
                         p.primary(("chat-answer", id))
                             .child(self.t("提交回答", "Submit"))
-                            .on_click(
-                                cx.listener(move |ui, _, _, cx| ui.chat_choose(id, picked, cx)),
-                            ),
+                            .on_click(cx.listener(move |ui, _, _, cx| {
+                                if finish {
+                                    ui.chat_finish(id, cx);
+                                } else {
+                                    ui.chat_choose(id, picked, cx);
+                                }
+                            })),
                     )
                     .child(
                         text(
-                            self.t(
-                                "↑↓ 切换 · 回车提交 · 数字直选 · Esc 取消",
-                                "↑↓ move · Enter submit · digits pick · Esc cancel",
-                            ),
+                            if multiple {
+                                self.t(
+                                    "↑↓ 切换 · 空格勾选 · 回车提交 · Esc 跳过",
+                                    "↑↓ move · Space toggle · Enter submit · Esc skip",
+                                )
+                            } else if live {
+                                self.t(
+                                    "↑↓ 切换 · ←→ 强度 · 回车提交 · Esc 取消",
+                                    "↑↓ move · ←→ effort · Enter submit · Esc cancel",
+                                )
+                            } else {
+                                self.t(
+                                    "↑↓ 切换 · 回车提交 · 数字直选 · Esc 取消",
+                                    "↑↓ move · Enter submit · digits pick · Esc cancel",
+                                )
+                            },
                             11.,
                             p.muted,
                         )
@@ -603,6 +632,26 @@ impl Workspace {
                     .child(self.chat_link(id, self.t("在终端里答", "Answer in terminal"), p, cx)),
             );
         Some(column().pb(px(self.pet_room(id))).child(card))
+    }
+
+    /// 模型面板里的思考强度。
+    fn chat_levels(&self, id: u64, menu: &Menu, p: Theme, cx: &Context<Self>) -> Div {
+        let mut levels = p.segmented();
+        for (index, name) in menu.levels.iter().enumerate() {
+            levels = levels.child(
+                p.segment(("chat-level", index), name.clone(), index == menu.level)
+                    .h(px(23.))
+                    .px(px(9.))
+                    .on_click(cx.listener(move |ui, _, window, cx| {
+                        window.focus(&ui.focus, cx);
+                        ui.chat_level(id, index, cx);
+                    })),
+            );
+        }
+        row()
+            .gap(px(10.))
+            .child(text(self.t("思考强度", "Effort"), 12., p.muted))
+            .child(levels)
     }
 
     fn chat_link(
@@ -779,6 +828,14 @@ impl Workspace {
         };
         let hint = match (view.screen.menu.is_some(), self.chat_tool(id)) {
             (true, _) => self.t("先回答上面的问题", "Answer the question above first"),
+            _ if view.screen.asking => self.t(
+                "写下你的回答，回车提交，Esc 返回选项",
+                "Write your answer. Enter to submit, Esc to go back",
+            ),
+            (_, "Antigravity") => self.t(
+                "给 Antigravity 发消息，回车发送，Shift+回车换行",
+                "Message Antigravity. Enter to send, Shift+Enter for a new line",
+            ),
             (_, "Codex") => self.t(
                 "给 Codex 发消息，回车发送，Shift+回车换行",
                 "Message Codex. Enter to send, Shift+Enter for a new line",
@@ -870,7 +927,7 @@ impl Workspace {
         )
     }
 
-    /// 当前模型与思考强度。Codex 一直显示在输入行下方，切换后立即更新；
+    /// 当前模型与思考强度。Codex 与 Antigravity 一直显示在输入行下方，切换后立即更新；
     /// Claude Code 只在启动画面写明，之后以记录为准。
     fn chat_engine(&self, id: u64, view: &View) -> Option<Engine> {
         let logged = view.snapshot.as_ref().and_then(|snapshot| {
@@ -880,10 +937,10 @@ impl Workspace {
             })
         });
         let shown = view.screen.engine.clone();
-        if self.chat_tool(id) == "Codex" {
-            shown.or(logged)
-        } else {
+        if self.chat_tool(id) == "Claude" {
             logged.or(shown)
+        } else {
+            shown.or(logged)
         }
     }
 
@@ -1007,6 +1064,10 @@ impl Workspace {
                 ("/new", "开始新会话", "New session"),
                 ("/review", "审查改动", "Review changes"),
                 ("/init", "生成 AGENTS.md", "Create AGENTS.md"),
+            ],
+            "Antigravity" => &[
+                ("/compact", "压缩上下文", "Compact context"),
+                ("/clear", "开始新会话", "New session"),
             ],
             _ => &[
                 ("/compact", "压缩上下文", "Compact context"),

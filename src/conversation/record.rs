@@ -1,4 +1,4 @@
-//! 把 Claude Code 与 Codex 的主会话记录逐行整理成对话条目。
+//! 把 Claude Code、Codex 与 Antigravity CLI 的主会话记录逐行整理成对话条目。
 //! 只看当前行里的文字，不执行命令，不打开记录提到的路径，也不搬图片数据与加密内容。
 use crate::{
     files::markdown_blocks::{self, Block},
@@ -6,9 +6,11 @@ use crate::{
 };
 use serde_json::Value;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{Arc, LazyLock},
 };
+
+mod antigravity;
 
 const MAX_ITEMS: usize = 3000;
 const MAX_TEXT: usize = 64 * 1024;
@@ -176,6 +178,10 @@ pub(super) struct Log {
     calls: HashMap<String, u64>,
     /// 新版 Codex 用 `exec` 运行一段脚本，脚本里的命令另有编号。这里是还没返回的那一段。
     script: Option<String>,
+    /// Antigravity 的结果不带编号，这里按顺序排着还没返回的调用。
+    waiting: VecDeque<String>,
+    /// 转入后台的命令：任务编号对应的调用。
+    background: HashMap<String, String>,
     next: u64,
     conflict: bool,
 }
@@ -225,16 +231,18 @@ fn action(name: &str) -> Action {
     let name = name.strip_prefix("functions.").unwrap_or(name);
     match name {
         "Bash" | "PowerShell" | "exec" | "exec_command" | "shell" | "shell_command"
-        | "local_shell" | "write_stdin" | "BashOutput" | "KillShell" => Action::Command,
-        "Read" | "NotebookRead" | "view_image" => Action::Read,
-        "Edit" | "MultiEdit" | "Write" | "NotebookEdit" | "apply_patch" => Action::Edit,
+        | "local_shell" | "write_stdin" | "BashOutput" | "KillShell" | "run_command"
+        | "manage_task" => Action::Command,
+        "Read" | "NotebookRead" | "view_image" | "read_file" => Action::Read,
+        "Edit" | "MultiEdit" | "Write" | "NotebookEdit" | "apply_patch" | "edit_file"
+        | "write_file" => Action::Edit,
         "Grep" | "Glob" | "LS" | "LSP" | "ToolSearch" | "list_dir" | "grep_files" => Action::Search,
-        "WebFetch" | "WebSearch" => Action::Web,
-        "Agent" | "Task" | "spawn_agent" | "send_input" | "wait_agent" | "close_agent" => {
-            Action::Agent
-        }
+        "WebFetch" | "WebSearch" | "search_web" => Action::Web,
+        "Agent" | "Task" | "spawn_agent" | "send_input" | "wait_agent" | "close_agent"
+        | "invoke_subagent" | "define_subagent" | "manage_subagents" | "send_message" | "swarm"
+        | "run_workflow" => Action::Agent,
         "TodoWrite" | "TaskCreate" | "TaskUpdate" | "TaskList" | "TaskGet" | "update_plan"
-        | "ExitPlanMode" => Action::Plan,
+        | "ExitPlanMode" | "update_steps" => Action::Plan,
         _ => Action::Other,
     }
 }
@@ -264,8 +272,11 @@ pub(super) fn model_label(raw: &str) -> String {
         });
         return format!("GPT-{}", words.collect::<Vec<_>>().join(" "));
     }
-    let Some(rest) = name.strip_prefix("claude-") else {
-        return name.to_owned();
+    // Antigravity 把 `gemini-3-8-flash` 写作 `Gemini 3.8 Flash`。
+    let (brand, rest) = match (name.strip_prefix("claude-"), name.strip_prefix("gemini-")) {
+        (Some(rest), _) => (None, rest),
+        (_, Some(rest)) => (Some("Gemini"), rest),
+        _ => return name.to_owned(),
     };
     let mut words = Vec::new();
     let mut version = Vec::new();
@@ -281,10 +292,18 @@ pub(super) fn model_label(raw: &str) -> String {
             );
         }
     }
-    if !version.is_empty() {
-        words.push(version.join("."));
+    let version = (!version.is_empty()).then(|| version.join("."));
+    match brand {
+        Some(brand) => std::iter::once(brand.to_owned())
+            .chain(version)
+            .chain(words)
+            .collect::<Vec<_>>()
+            .join(" "),
+        None => {
+            words.extend(version);
+            words.join(" ")
+        }
     }
-    words.join(" ")
 }
 
 fn millis(v: &Value) -> Option<i64> {
@@ -662,7 +681,9 @@ fn describe(step: &mut Step, name: &str, input: &Value) {
                 .or_else(|| plan(&input["plan"], &["step", "title"]))
                 .unwrap_or_else(|| first(&["subject", "plan", "status"]));
         }
-        _ if name == "AskUserQuestion" || name.starts_with("request_user_input") => {
+        _ if matches!(name, "AskUserQuestion" | "ask_question")
+            || name.starts_with("request_user_input") =>
+        {
             step.label = input["questions"]
                 .as_array()
                 .into_iter()
@@ -953,6 +974,7 @@ impl Log {
         match tool {
             Tool::Claude => self.claude(session, &row),
             Tool::Codex => self.codex(session, &row),
+            Tool::Agy => self.antigravity(&row),
             _ => {}
         }
     }

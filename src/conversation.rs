@@ -1,4 +1,4 @@
-//! 对话视图：把正在运行的 Claude Code / Codex 终端换一种方式显示和输入。
+//! 对话视图：把正在运行的 Claude Code / Codex / Antigravity CLI 终端换一种方式显示和输入。
 //! 由声明 `terminal.conversation.v1` 的插件开启。内容来自本机原生记录，输入写回同一个 PTY，
 //! 不另起进程，也不把会话内容交给插件。
 mod composer;
@@ -23,10 +23,11 @@ use composer::Composer;
 use feed::{Feed, Snapshot};
 use gpui::{AppContext, Context, FollowMode, ListAlignment, ListState, ScrollHandle, px};
 use record::Progress;
+use regex::Regex;
 use screen::Screen;
 use std::{
     collections::{HashMap, VecDeque},
-    sync::Arc,
+    sync::{Arc, LazyLock},
     time::{Duration, Instant},
 };
 
@@ -36,6 +37,8 @@ const POLL: Duration = Duration::from_millis(320);
 const HIDDEN: Duration = Duration::from_millis(1200);
 /// Codex 靠约 60 ms 的停顿判断一次粘贴结束，提交键要和正文分开发。
 const SUBMIT: Duration = Duration::from_millis(180);
+/// 图片与文字之间的停顿，理由同上。
+const PIECE: Duration = SUBMIT;
 const RECHECK: Duration = Duration::from_secs(4);
 /// 连续空闲这么久才发排队的消息，避开一轮之内的短暂停顿。
 const SETTLED: Duration = Duration::from_millis(900);
@@ -47,6 +50,11 @@ const SEARCH_TRIES: u32 = 15;
 const LOST: i64 = 12_000;
 /// 本地命令可能不写记录，等这么久就不再显示「发送中」。
 const UNCONFIRMED: Duration = Duration::from_secs(20);
+
+/// 输入框里的图片，写成双引号里的完整路径。
+static PICTURE: LazyLock<Regex> = LazyLock::new(|| {
+    screen::re(r#"(?i)"(?:/|\\\\|[a-z]:[\\/])[^"\n]*\.(?:png|jpe?g|gif|webp|bmp)""#)
+});
 
 /// 每个终端标签一份，随标签释放。
 #[derive(Default)]
@@ -142,6 +150,11 @@ struct Job {
     root: Option<u32>,
     tool: Tool,
     clue: Option<locate::Clue>,
+}
+
+/// 能可靠对应到原生记录的 CLI。
+fn supported(tool: Tool) -> bool {
+    matches!(tool, Tool::Claude | Tool::Codex | Tool::Agy)
 }
 
 fn now() -> i64 {
@@ -247,7 +260,7 @@ impl View {
 
     /// 记录、屏幕与 Hook 三处线索合成一个结论。
     fn busy(&self, started: i64, hook: Option<Event>) -> bool {
-        if !self.alive || self.screen.menu.is_some() {
+        if !self.alive || self.screen.menu.is_some() || self.screen.asking || self.screen.idle {
             return false;
         }
         if self.screen.busy || self.screen.compacting {
@@ -327,13 +340,10 @@ impl Workspace {
         })
     }
 
-    /// 首版只支持能可靠对应到原生记录的两种 CLI。
     pub(crate) fn chat_available(&self, id: u64) -> bool {
         self.chat_plugin().is_some()
             && self.tab(id).is_some_and(|tab| {
-                matches!(tab.tool, Tool::Claude | Tool::Codex)
-                    && !tab.is_plugin()
-                    && tab.session().is_some()
+                supported(tab.tool) && !tab.is_plugin() && tab.session().is_some()
             })
     }
 
@@ -349,10 +359,7 @@ impl Workspace {
     /// 即将显示对话：终端还在创建，或插件登记还没读完。先按对话的底色等一下，不闪出终端。
     pub(crate) fn chat_opening(&self, tab: &crate::workspace::Tab) -> bool {
         use crate::workspace::Process;
-        if !matches!(tab.tool, Tool::Claude | Tool::Codex)
-            || tab.is_plugin()
-            || tab.chat.shown == Some(false)
-        {
+        if !supported(tab.tool) || tab.is_plugin() || tab.chat.shown == Some(false) {
             return false;
         }
         match tab.process {
@@ -379,8 +386,8 @@ impl Workspace {
         if !self.chat_available(id) {
             self.show(
                 self.t(
-                    "对话视图仅支持运行中的 Claude Code 与 Codex 终端",
-                    "Conversation view supports running Claude Code and Codex terminals only",
+                    "对话视图仅支持运行中的 Claude Code、Codex 与 Antigravity CLI 终端",
+                    "Conversation view supports running Claude Code, Codex and Antigravity CLI terminals only",
                 ),
                 cx,
             );
@@ -607,6 +614,7 @@ impl Workspace {
         }
         let marks: &[char] = match tool {
             Tool::Codex => &['›'],
+            Tool::Agy => &['>'],
             _ => &['❯', '>'],
         };
         let prompts = session.marked_lines(marks, 6);
@@ -730,8 +738,8 @@ impl Workspace {
         let sent = view.snapshot.as_ref().map_or(0, |s| s.sent);
         view.sending = true;
         view.paused = false;
-        // CLI 的命令不写进记录，不必等它出现。
-        if !command(&text) {
+        // CLI 的命令和对提问的回答不会单独写进记录，不必等它出现。
+        if !command(&text) && !view.screen.asking {
             let shown = view.composer.compact(&text);
             view.pending = Some(Pending {
                 text: shown.clone(),
@@ -739,7 +747,11 @@ impl Workspace {
                 sent,
             });
             view.asked = Some(Asked {
-                text: text.clone(),
+                // 图片成了附件，不留在记下的文字里。
+                text: pieces(tool, &text)
+                    .into_iter()
+                    .filter(|piece| !picture(piece))
+                    .collect(),
                 shown,
                 at: now(),
             });
@@ -750,13 +762,24 @@ impl Workspace {
             .background_spawn(async move { root.is_none_or(|root| process::running(root, tool)) });
         cx.spawn(async move |this, cx| {
             let alive = check.await;
-            let written = this.update(cx, |ui, _| {
-                alive
-                    && ui.chat_session(id, owner, None).is_some_and(|session| {
-                        session.input(typed(&text, session.mode()))
-                    })
-            });
-            if !matches!(written, Ok(true)) {
+            let mut written = alive;
+            for (index, piece) in pieces(tool, &text).into_iter().enumerate() {
+                if index > 0 {
+                    cx.background_executor().timer(PIECE).await;
+                }
+                // 前面几段已在输入行里，不再查有没有菜单。
+                let typing = (index > 0).then_some(text.as_str());
+                written = written
+                    && matches!(
+                        this.update(cx, |ui, _| {
+                            ui.chat_session(id, owner, typing).is_some_and(|session| {
+                                session.input(typed(piece, session.mode()))
+                            })
+                        }),
+                        Ok(true)
+                    );
+            }
+            if !written {
                 let _ = this.update(cx, |ui, cx| ui.chat_refused(id, alive, text, cx));
                 return;
             }
@@ -871,7 +894,9 @@ impl Workspace {
         };
         // 停下的排队不挡新消息：先发这一条，之后的照常接着发。
         let waiting = !view.paused && !view.queue.is_empty();
-        if view.sending || waiting || (view.working && queueing) {
+        // 正在回答提问时不排队，否则它会一直等下去。
+        let asking = view.screen.asking && !view.sending;
+        if !asking && (view.sending || waiting || (view.working && queueing)) {
             view.next += 1;
             let id = view.next;
             view.queue.push_back(Queued { id, text });
@@ -943,6 +968,10 @@ impl Workspace {
 
     /// 用方向键移到目标项再回车，不依赖各 CLI 是否支持数字直选。
     fn chat_choose(&mut self, id: u64, target: usize, cx: &mut Context<Self>) {
+        self.chat_pick(id, target, Choosing::Answer, cx);
+    }
+
+    fn chat_pick(&mut self, id: u64, target: usize, act: Choosing, cx: &mut Context<Self>) {
         let Some(view) = self.chat(id) else { return };
         let Some(shown) = view.screen.menu.clone().filter(|_| view.alive) else {
             return;
@@ -965,11 +994,49 @@ impl Workspace {
             );
             return;
         };
-        session.input(answer(menu.selected, target, session.mode()));
+        let mode = session.mode();
+        let mut keys = moves(menu.selected, target, mode);
+        match act {
+            Choosing::Point => {}
+            Choosing::Answer if menu.choices[target].checked.is_some() => keys.push(b' '),
+            Choosing::Answer | Choosing::Finish => keys.extend(enter(mode)),
+        }
+        session.input(keys);
         if let Some(view) = self.chat_mut(id) {
             view.pick = None;
         }
         cx.notify();
+    }
+
+    /// 多选题全部勾好后提交。停在「自己填写」上时回车会打开填写框，先移开。
+    fn chat_finish(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(menu) = self.chat(id).and_then(|view| view.screen.menu.as_ref()) else {
+            return;
+        };
+        let boxed = |i: &usize| menu.choices[*i].checked.is_some();
+        let target = Some(menu.selected)
+            .filter(boxed)
+            .or_else(|| (0..menu.choices.len()).find(boxed));
+        if let Some(target) = target {
+            self.chat_pick(id, target, Choosing::Finish, cx);
+        }
+    }
+
+    /// 模型面板里的思考强度，用左右键调。
+    fn chat_level(&mut self, id: u64, target: usize, cx: &mut Context<Self>) {
+        let Some((from, count)) = self
+            .chat(id)
+            .and_then(|view| view.screen.menu.as_ref())
+            .map(|menu| (menu.level, menu.levels.len()))
+        else {
+            return;
+        };
+        if target < count {
+            let key = if target > from { "right" } else { "left" };
+            for _ in 0..from.abs_diff(target) {
+                self.chat_press(id, key, cx);
+            }
+        }
     }
 
     fn chat_fold(&mut self, id: u64, row: usize, fold: Fold, key: u64, open: bool) {
@@ -979,6 +1046,15 @@ impl Workspace {
             view.list.remeasure_items(row..row + 1);
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Choosing {
+    /// 只移过去，不确认。
+    Point,
+    /// 选定；多选题里是勾选或取消。
+    Answer,
+    Finish,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1013,6 +1089,28 @@ fn command(text: &str) -> bool {
     })
 }
 
+/// Antigravity CLI 只在一次粘贴正好是一个图片路径时才当成附件，图片要与文字分开写入。
+fn pieces(tool: Tool, text: &str) -> Vec<&str> {
+    if tool != Tool::Agy {
+        return vec![text];
+    }
+    let mut out = Vec::new();
+    let mut from = 0;
+    for found in PICTURE.find_iter(text) {
+        out.extend([&text[from..found.start()], found.as_str()]);
+        from = found.end();
+    }
+    out.push(&text[from..]);
+    if out.len() > 1 {
+        out.retain(|piece| !piece.trim().is_empty());
+    }
+    out
+}
+
+fn picture(piece: &str) -> bool {
+    PICTURE.find(piece).is_some_and(|m| m.len() == piece.len())
+}
+
 /// 执行后 CLI 换到一个空的新会话。
 fn anew(text: &str) -> bool {
     matches!(text.trim(), "/clear" | "/new" | "/reset")
@@ -1027,16 +1125,14 @@ fn typed(text: &str, mode: TermMode) -> Vec<u8> {
     }
 }
 
-fn answer(from: usize, to: usize, mode: TermMode) -> Vec<u8> {
+fn moves(from: usize, to: usize, mode: TermMode) -> Vec<u8> {
     let key = gpui::Keystroke {
         key: if to > from { "down" } else { "up" }.into(),
         ..Default::default()
     };
-    let mut bytes = keys::encode(&key, mode)
+    keys::encode(&key, mode)
         .unwrap_or_default()
-        .repeat(from.abs_diff(to));
-    bytes.extend(enter(mode));
-    bytes
+        .repeat(from.abs_diff(to))
 }
 
 /// CLI 要求全部按键转义时，回车也要跟着变。

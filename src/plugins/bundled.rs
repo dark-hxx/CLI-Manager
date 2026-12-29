@@ -20,7 +20,7 @@ pub(super) struct Bundle {
 pub(super) const BUNDLES: &[Bundle] = &[
     Bundle {
         id: "cli-manager.conversation",
-        version: "1.0.0",
+        version: "1.1.0",
         package: include_bytes!("../../assets/plugins/cli-manager.conversation.fdplug"),
     },
     Bundle {

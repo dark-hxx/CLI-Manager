@@ -23,7 +23,7 @@
 
 | 插件 | 版本 | SHA-256 |
 | --- | --- | --- |
-| `cli-manager.conversation` 对话模式 | 1.0.0 | `fff62d99ad1c05b59e72e3624e1445fb916ba69beea2d1755e8a482bc427882e` |
+| `cli-manager.conversation` 对话模式 | 1.1.0 | `84c26f0f62957dac410379d2f9672ea2ca88fc16be3fc7f070e07fcccbf61eaa` |
 | `cli-manager.themes` 内置主题 | 1.0.0 | `a2da4659a41407054216422bf31e727987b150f47428b706d17765e7841e24c1` |
 
 打包结果是确定的，可用同一份源码复核。更新时在插件仓库改好并提高版本号，重新打包后覆盖这里的文件，再同步 `bundled.rs` 与上表：
@@ -36,4 +36,4 @@ python plugin-sdk/plugin.py pack <插件仓库>/plugins/cli-manager.conversation
 
 ## 像素小宠物
 
-[paint.rs](../src/conversation/pet/paint.rs) 中的点阵由 [Tap Code](https://github.com/tapaixx/tapcode) `app/assets/mascots` 的 SVG 逐格转换。动作规则与平滑绘制（[motion.rs](../src/conversation/pet/motion.rs)、`paint.rs`）移植自 Red Code 桌面版，由其作者提供。许可与商标说明见 [THIRD-PARTY.txt](THIRD-PARTY.txt)。
+[paint.rs](../src/conversation/pet/paint.rs) 与 [bee.rs](../src/conversation/pet/bee.rs) 中的点阵由 [Tap Code](https://github.com/tapaixx/tapcode) `app/assets/mascots` 的 SVG 逐格转换。其中 Antigravity 的蜂后原样取自 Antigravity CLI 自带的图案，属于 Google，不在 Tap Code 的许可范围内。动作规则与平滑绘制（[motion.rs](../src/conversation/pet/motion.rs)、`paint.rs`）移植自 Red Code 桌面版，由其作者提供。许可与商标说明见 [THIRD-PARTY.txt](THIRD-PARTY.txt)。

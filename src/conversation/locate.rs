@@ -1,10 +1,11 @@
 //! 没有 Hook 时，自己找出终端对应的原生记录。
 //! 只认对得上的证据：Claude Code 登记的进程属于本终端，或记录里的提问正是本终端上出现过的那一句。
+//! Antigravity CLI 把提问另记在一处，按同样的规则比对。
 //! 目录和时间只用来缩小范围，从不单凭它们认定。只在后台线程使用。
 use super::{feed::Feed, process, record::Body};
 use crate::{
     model::Tool,
-    subagents::{Source, written_since},
+    subagents::{Source, antigravity_prompts, locate_named, written_since},
 };
 use std::{fs, path::PathBuf, time::Duration};
 
@@ -49,6 +50,9 @@ pub(super) fn find(clue: &Clue, running: impl Fn() -> bool) -> Option<Source> {
     if clue.prompts.is_empty() && clue.asked.is_none() {
         return None;
     }
+    if clue.tool == Tool::Agy {
+        return sent(clue);
+    }
     let since = u64::try_from(clue.floor()).unwrap_or_default();
     let since = std::time::UNIX_EPOCH + Duration::from_millis(since);
     let files = written_since(clue.tool, &clue.root, &clue.cwd, since, &running).ok()?;
@@ -67,6 +71,17 @@ pub(super) fn find(clue: &Clue, running: impl Fn() -> bool) -> Option<Source> {
         .collect();
     let index = pick(clue, &ids)?;
     Some(logs.swap_remove(index).0)
+}
+
+fn sent(clue: &Clue) -> Option<Source> {
+    let mut known = antigravity_prompts(&clue.root, &clue.cwd, clue.floor()).ok()?;
+    known.retain(|(id, _)| !clue.taken.contains(id));
+    let logs: Vec<_> = known
+        .iter()
+        .map(|(id, prompts)| (id.as_str(), prompts.as_slice()))
+        .collect();
+    let (id, _) = logs[pick(clue, &logs)?];
+    locate_named(clue.tool, &clue.root, &clue.cwd, id)
 }
 
 /// 每份记录给出会话编号与本终端启动后的提问，返回对得上的那一份。
@@ -175,7 +190,7 @@ fn registered(clue: &Clue) -> Option<Source> {
     let owner = process::owned(root, &pids)?;
     let (_, parent) = known.into_iter().find(|(pid, _)| *pid == owner)?;
     // 目录与会话编号仍按记录本身核对；首次提问之前还没有文件。
-    crate::subagents::locate_named(clue.tool, &clue.root, &clue.cwd, &parent)
+    locate_named(clue.tool, &clue.root, &clue.cwd, &parent)
 }
 
 #[cfg(test)]
@@ -294,6 +309,61 @@ mod tests {
         clue.since = NOW + 501;
         assert!(find(&clue, || true).is_none());
         clue.since = NOW + 500;
+        assert_eq!(find(&clue, || true).unwrap().parent, id(3));
+        clue.taken.push(id(3));
+        assert!(find(&clue, || true).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn antigravity_is_found_by_what_was_sent_from_here() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (root, cwd) = (dir.path().join("home"), dir.path().join("demo"));
+        fs::create_dir_all(&cwd)?;
+        let id = |n: u32| format!("12345678-1234-1234-1234-12345678900{n}");
+        for n in 1..=3 {
+            let logs = root
+                .join("antigravity-cli/brain")
+                .join(id(n))
+                .join(".system_generated/logs");
+            fs::create_dir_all(&logs)?;
+            fs::write(logs.join("transcript.jsonl"), "{}\n")?;
+        }
+        let said = |text: &str, at: i64, dir: &Path, id: Option<String>| {
+            let mut row = json!({"display":text,"timestamp":at,"workspace":dir});
+            if let Some(id) = id {
+                row["conversationId"] = json!(id);
+            }
+            format!("{row}\n")
+        };
+        let body = [
+            "半行\n".to_owned(),
+            said("你好", NOW - 60_000, &cwd, Some(id(1))),
+            said("你好", NOW + 10, dir.path(), Some(id(2))),
+            // 新会话的第一句先写一次不带编号的。
+            said("你好", NOW + 20, &cwd, None),
+            said("你好", NOW + 20, &cwd, Some(id(3))),
+        ]
+        .concat();
+        fs::write(root.join("antigravity-cli/history.jsonl"), body)?;
+        let mut clue = Clue {
+            tool: Tool::Agy,
+            root,
+            cwd,
+            ..clue(&["你好"])
+        };
+        assert_eq!(find(&clue, || true).unwrap().parent, id(3));
+        clue.prompts = vec!["别的话".into()];
+        assert!(find(&clue, || true).is_none());
+        clue.asked = Some(("你好".into(), NOW + 15));
+        assert_eq!(find(&clue, || true).unwrap().parent, id(3));
+        // 从这里 `/clear` 之后，之前的提问不再算数；同一会话里又写了新的才算没换成。
+        clue.left = vec![id(3)];
+        clue.prompts = vec!["你好".into()];
+        clue.asked = None;
+        clue.since = NOW + 21;
+        assert!(find(&clue, || true).is_none());
+        clue.since = NOW + 20;
         assert_eq!(find(&clue, || true).unwrap().parent, id(3));
         clue.taken.push(id(3));
         assert!(find(&clue, || true).is_none());
