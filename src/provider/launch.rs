@@ -1,5 +1,5 @@
 //! 启动时固定供应商和密钥。Codex 更新专属 profile，不覆盖 CLI Home 全局配置。
-use super::{Language, Provider, Settings, Tool, codex};
+use super::{Language, Provider, Settings, Tool, codex, relay};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 use std::{collections::HashMap, io::Write};
@@ -10,6 +10,7 @@ pub(crate) struct LaunchProvider {
     common: String,
     lang: Language,
     resume_id: Option<String>,
+    relay: Option<relay::Snapshot>,
 }
 
 #[derive(Default)]
@@ -128,6 +129,7 @@ fn check_options(tool: Tool, args: &[String], env: &HashMap<String, String>) -> 
 
 impl LaunchProvider {
     pub(crate) fn capture(item: &Provider, prefs: &Settings) -> Self {
+        let relay = relay::Snapshot::capture(item, prefs);
         let mut item = item.clone();
         if let Some(m) = &mut item.managed {
             m.keys.retain(|entry| entry.active && entry.enabled);
@@ -137,6 +139,7 @@ impl LaunchProvider {
             item,
             lang: prefs.lang,
             resume_id: None,
+            relay,
         }
     }
 
@@ -182,11 +185,54 @@ impl LaunchProvider {
         Ok(())
     }
 
+    pub(crate) fn prepare_for_pty(
+        &self,
+        tool: Tool,
+        args: &mut Vec<String>,
+        env: &mut HashMap<String, String>,
+        local: bool,
+        connections: &crate::connections::Connections,
+    ) -> Result<(Prepared, Option<relay::Lease>)> {
+        let Some(snapshot) = self.relay.as_ref().filter(|_| local) else {
+            return self.prepare(tool, args, env).map(|plan| (plan, None));
+        };
+        let mut proxy = env.clone();
+        connections.apply(tool, &mut proxy)?;
+        let lease = snapshot.start(tool, &self.common, self.lang, &proxy)?;
+        let plan = self.prepare_with(tool, args, env, Some(&lease))?;
+        if let Some((_, id, _)) = &plan.codex_profile {
+            // 回环端口属于这次进程。不能写入多个并发标签共享的 profile 或改变审核身份。
+            let prefix = format!("model_providers.{id}");
+            let base = &lease.base;
+            let overrides = [
+                format!("{prefix}.base_url='{base}/v1'"),
+                format!("{prefix}.model_catalog_url='{base}/v1/models'"),
+                format!("{prefix}.supports_websockets=false"),
+                "features.enable_request_compression=false".to_string(),
+            ];
+            args.splice(
+                0..0,
+                overrides.into_iter().flat_map(|item| ["-c".into(), item]),
+            );
+        }
+        Ok((plan, Some(lease)))
+    }
+
     pub(crate) fn prepare(
         &self,
         tool: Tool,
         args: &[String],
         env: &mut HashMap<String, String>,
+    ) -> Result<Prepared> {
+        self.prepare_with(tool, args, env, None)
+    }
+
+    fn prepare_with(
+        &self,
+        tool: Tool,
+        args: &[String],
+        env: &mut HashMap<String, String>,
+        lease: Option<&relay::Lease>,
     ) -> Result<Prepared> {
         ensure!(tool == self.item.tool, "Provider CLI mismatch");
         let Some(m) = &self.item.managed else {
@@ -203,12 +249,16 @@ impl LaunchProvider {
         let mut config = m
             .effective(tool, self.item.id, &self.common, self.lang)
             .map_err(anyhow::Error::msg)?;
-        let key = m.unlock(tool).map_err(|_| {
-            anyhow::anyhow!(
-                self.lang
-                    .t("密钥不可用，请重新输入", "Re-enter the provider key")
-            )
-        })?;
+        let key = if let Some(lease) = lease {
+            lease.token.clone()
+        } else {
+            m.unlock(tool).map_err(|_| {
+                anyhow::anyhow!(
+                    self.lang
+                        .t("密钥不可用，请重新输入", "Re-enter the provider key")
+                )
+            })?
+        };
         let mut plan = Prepared::default();
         match tool {
             Tool::Codex => {
@@ -244,6 +294,10 @@ impl LaunchProvider {
                 env.insert(env_key.into(), key.to_string());
             }
             Tool::Claude => {
+                if let Some(lease) = lease {
+                    config.root["env"]["ANTHROPIC_BASE_URL"] = Value::String(lease.base.clone());
+                    config.root["env"]["ANTHROPIC_CUSTOM_HEADERS"] = Value::String(String::new());
+                }
                 let mut settings = tempfile::Builder::new()
                     .prefix("fardock-")
                     .suffix(".json")

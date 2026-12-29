@@ -14,6 +14,7 @@ pub(crate) use keys::{KeyAction, ProviderKey, upgrade_keys};
 mod launch;
 pub(crate) mod platform;
 mod profile;
+pub(crate) mod relay;
 #[cfg(not(target_os = "macos"))]
 pub(crate) use crate::local_fs::inspect_cli_config as read_native;
 #[cfg(target_os = "macos")]

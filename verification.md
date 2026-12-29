@@ -1,3 +1,10 @@
+# Windows · 2026-12-29 · 1.5.12 路由队列与本机中转
+
+- `cargo fmt --all -- --check`、`cargo check --workspace --locked`、`cargo test --workspace --locked`（875 通过、25 忽略）、全目标 Clippy（8 条既有警告）通过。回环验证覆盖认证、接口白名单、模型及角色映射、请求头隔离、重定向、429 切换、重试上限、冷却与探测、流中断不重放、地址变化拒绝、关闭及 WSL 分支不启用。首次 Windows 测试夹具继承了非阻塞模式，改为阻塞读取并设超时后通过。
+- 单独运行 `cargo test --locked --bin cli-manager -- provider::relay::tests::real_ --ignored --test-threads=1`，两项通过。临时 Home、合成密钥与回环服务，经真实 ConPTY 分别运行 Codex exec 和 Claude Code --bare -p，核对主端 429 后备用端收到独立凭据，CLI 显示备用端的 SSE 回复。未访问真实供应商；未验证 macOS、线上代理、真实账单和所有 CLI 版本。
+- 隔离桌面中文深色实窗操作入队、换序、修改重试次数、取消和确认自动模式；正式构建英文浅色窄窗重启后队列及参数保留，关闭后切换手动模式，检查目录序号。未操作用户安装版。旧工作区默认关闭；回退先关闭中转并结束相应终端，再使用 1.5.11。应用级全局配置若有修改应先在新版单独还原。
+- 既有 HTTP 工具不提供双向流式转发，新增 Hyper、Tokio、Reqwest/Rustls 和流适配依赖。锁文件保留原依赖版本。Windows release 构建 1 分 51 秒，复用产物打包约 22 秒，正式安装包与便携包通过版本、许可和内容校验。另用 `scripts/test-installer.py` 隔离回归安装、升级、快捷方式、卸载保留数据；发行目录保留 1.5.11 和 1.5.12。
+
 # Windows · 2026-12-29 · 1.5.12 供应商目录与 CLI Home
 
 - `cargo fmt --all -- --check`、`cargo check --workspace --locked`、`cargo build --locked --bin cli-manager`、`cargo test --workspace --locked`（867 通过，23 忽略）、`cargo clippy --workspace --all-targets --locked` 完成，8 条既有警告位于未改动文件。导入与全局配置定向测试 17 项通过，覆盖来源变更、歧义密钥、认证冲突、链接、并发、中断、第二个文件写入失败和损坏备份。

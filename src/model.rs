@@ -347,6 +347,8 @@ pub struct Settings {
     pub(crate) codex_default: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) claude_default: Option<u64>,
+    #[serde(skip_serializing_if = "crate::provider::relay::Routes::empty")]
+    pub(crate) routes: crate::provider::relay::Routes,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     disabled_providers: BTreeSet<u64>,
     pub codex_common: String,
@@ -390,6 +392,7 @@ impl Default for Settings {
             providers: vec![],
             codex_default: None,
             claude_default: None,
+            routes: Default::default(),
             disabled_providers: BTreeSet::new(),
             codex_common: String::new(),
             claude_common: String::new(),
@@ -566,6 +569,7 @@ impl Settings {
                 );
             }
         }
+        ensure!(self.valid_relays(), "invalid provider relay queue");
         self.validate_shells(&mut ids)?;
         for project in &self.projects {
             ensure!(
@@ -710,7 +714,8 @@ impl Settings {
         true
     }
     pub fn provider_in_use(&self, id: u64) -> bool {
-        self.codex_default == Some(id)
+        self.routes.contains(id)
+            || self.codex_default == Some(id)
             || self.history_naming.provider == Some(id)
             || self.claude_default == Some(id)
             || self

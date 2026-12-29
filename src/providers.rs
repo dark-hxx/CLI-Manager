@@ -57,6 +57,8 @@ fn tabs_for(managed: bool) -> &'static [Details] {
 #[derive(Default)]
 pub struct Catalog {
     access: access::Access,
+    relay_review: Option<(Tool, crate::provider::relay::Mode)>,
+    relay_tuning: bool,
     target: Option<u64>,
     surface: Surface,
     menu: Option<(u64, usize)>,
@@ -93,6 +95,8 @@ impl Catalog {
     }
 
     pub fn blur(&mut self) {
+        self.relay_review = None;
+        self.relay_tuning = false;
         if !self.access.busy() && self.access.dialog.is_some() {
             self.access.dialog = None;
             self.access.epoch += 1;
@@ -606,6 +610,12 @@ impl Workspace {
     }
 
     fn provider_binding_hint(&self, id: u64) -> &'static str {
+        if self.prefs.relay(self.provider_tool).ids.contains(&id) {
+            return self.t(
+                "请先在「路由」中将此供应商移出队列",
+                "Remove this provider from the queue under Routing first",
+            );
+        }
         if self.catalog.access.current(self.provider_tool, id) {
             return self.t(
                 "当前全局供应商，请先切换全局配置",
