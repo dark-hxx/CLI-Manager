@@ -2,12 +2,17 @@ use crate::{
     style::{CROSS, SEARCH, Theme, icon, row, text},
     workspace::Workspace,
 };
-use gpui::{Context, Div, ElementInputHandler, FontWeight, Keystroke, canvas, prelude::*, px, rgb};
+use gpui::{
+    Context, Div, ElementInputHandler, FontWeight, Keystroke, MouseButton, MouseDownEvent,
+    MouseMoveEvent, canvas, prelude::*, px, rgb,
+};
+use std::ops::Range;
 
 #[derive(Clone, Default)]
 pub struct Line {
     pub query: String,
     caret: usize,
+    anchor: Option<usize>,
     pub all: bool,
 }
 
@@ -17,38 +22,84 @@ impl Line {
     }
 
     pub(crate) fn place_caret(&mut self, byte: usize) {
+        let at = self.grapheme_boundary(byte);
+        self.caret = at;
+        self.anchor = None;
+        self.all = false;
+    }
+
+    fn grapheme_boundary(&self, byte: usize) -> usize {
         use unicode_segmentation::UnicodeSegmentation;
-        self.caret = self
-            .query
+        self.query
             .grapheme_indices(true)
             .map(|(at, _)| at)
             .chain(std::iter::once(self.query.len()))
             .take_while(|&at| at <= byte)
             .last()
-            .unwrap_or(0);
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn selection(&self) -> Range<usize> {
+        if self.all {
+            return 0..self.query.len();
+        }
+        let anchor = self.anchor.unwrap_or(self.caret);
+        anchor.min(self.caret)..anchor.max(self.caret)
+    }
+
+    pub(crate) fn selected(&self) -> bool {
+        self.all || !self.selection().is_empty()
+    }
+
+    pub(crate) fn begin_selection(&mut self, byte: usize) {
+        let at = self.grapheme_boundary(byte);
+        self.caret = at;
+        self.anchor = Some(at);
         self.all = false;
+    }
+
+    pub(crate) fn extend_selection(&mut self, byte: usize) {
+        if self.anchor.is_none() {
+            self.anchor = Some(self.caret);
+        }
+        self.caret = self.grapheme_boundary(byte);
+        self.all = false;
+    }
+
+    fn clear_selection(&mut self) {
+        self.anchor = None;
     }
 
     pub(crate) fn masked(&self) -> Self {
         Self {
             query: "•".repeat(self.query.chars().count()),
             caret: self.query[..self.caret].chars().count() * '•'.len_utf8(),
+            anchor: self
+                .anchor
+                .map(|at| self.query[..at].chars().count() * '•'.len_utf8()),
             all: self.all,
         }
     }
     pub fn from_text(query: String) -> Self {
         Self {
             caret: query.len(),
+            anchor: None,
             all: !query.is_empty(),
             query,
         }
     }
     pub fn insert(&mut self, input: &str, max: usize) {
-        if self.all {
-            self.query.clear();
-            self.caret = 0;
-            self.all = false;
+        let range = if self.all {
+            0..self.query.len()
+        } else {
+            self.selection()
+        };
+        if !range.is_empty() {
+            self.query.drain(range.clone());
+            self.caret = range.start;
+            self.clear_selection();
         }
+        self.all = false;
         let remaining = max.saturating_sub(self.query.chars().count());
         let piece: String = input
             .chars()
@@ -60,6 +111,14 @@ impl Line {
     }
 
     pub fn edit(&mut self, key: &str) {
+        if self.selected() && matches!(key, "backspace" | "delete") {
+            let range = self.selection();
+            self.query.drain(range.clone());
+            self.caret = range.start;
+            self.anchor = None;
+            self.all = false;
+            return;
+        }
         let prev = self.query[..self.caret]
             .char_indices()
             .next_back()
@@ -73,7 +132,6 @@ impl Line {
             "right" => self.caret = if self.all { self.query.len() } else { next },
             "home" => self.caret = 0,
             "end" => self.caret = self.query.len(),
-            "backspace" | "delete" if self.all => *self = Self::default(),
             "backspace" => {
                 self.query.drain(prev..self.caret);
                 self.caret = prev;
@@ -83,6 +141,7 @@ impl Line {
             }
             _ => return,
         }
+        self.anchor = None;
         self.all = false;
     }
 }
@@ -121,7 +180,16 @@ impl Workspace {
         let focus = self.focus.clone();
         let input = cx.entity();
         let view = input.clone();
-        let (left, right) = line.query.split_at(line.caret);
+        let line = line.clone();
+        let geometry = std::rc::Rc::new(std::cell::RefCell::new(None::<(gpui::ShapedLine, gpui::Pixels)>));
+        let geometry_paint = geometry.clone();
+        let geometry_down = geometry.clone();
+        let geometry_move = geometry.clone();
+        let dragging = std::rc::Rc::new(std::cell::RefCell::new(false));
+        let dragging_down = dragging.clone();
+        let dragging_move = dragging.clone();
+        let dragging_up = dragging.clone();
+        let dragging_up_out = dragging.clone();
         let caret = canvas(
             move |bounds, _, cx| view.update(cx, |ui, _| ui.cursor = Some(bounds)),
             move |bounds, _, window, cx| {
@@ -143,10 +211,18 @@ impl Workspace {
             .rounded(px(9.))
             .overflow_hidden()
             .whitespace_nowrap()
-            .when(line.all && preedit.is_empty(), |el| {
-                el.child(text(&line.query, 13., p.text).bg(rgb(p.active)).truncate())
+            .when(line.selected() && preedit.is_empty(), |el| {
+                let range = line.selection();
+                el.child(text(&line.query[..range.start], 13., p.text).flex_none())
+                    .child(
+                        text(&line.query[range.clone()], 13., p.text)
+                            .bg(rgb(p.active))
+                            .flex_none(),
+                    )
+                    .child(text(&line.query[range.end..], 13., p.text).truncate())
             })
-            .when(!line.all, |el| {
+            .when(!line.selected(), |el| {
+                let (left, right) = line.query.split_at(line.caret());
                 el.child(
                     row()
                         .min_w_0()
@@ -154,11 +230,9 @@ impl Workspace {
                         .justify_end()
                         .child(text(left, 13., p.text).flex_none()),
                 )
-            })
-            .child(text(preedit, 13., p.accent).flex_none())
-            .child(caret)
-            .when(!line.all, |el| {
-                el.child(text(right, 13., p.text).truncate())
+                .child(text(preedit, 13., p.accent).flex_none())
+                .child(caret)
+                .child(text(right, 13., p.text).truncate())
             })
             .when(line.query.is_empty() && preedit.is_empty(), |el| {
                 el.child(text(placeholder, 13., p.muted).pl(px(4.)))
@@ -259,6 +333,20 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mouse_selection_replaces_and_deletes_grapheme_aligned_text() {
+        let mut line = Line::from_text("ab中😀d".into());
+        line.begin_selection(1);
+        line.extend_selection(6);
+        assert_eq!(&line.query[line.selection()], "b中");
+        line.insert("X", 80);
+        assert_eq!(line.query, "aX😀d");
+        line.begin_selection(1);
+        line.extend_selection(2);
+        line.edit("delete");
+        assert_eq!(line.query, "a😀d");
+    }
 
     #[test]
     fn mouse_caret_clears_select_all_and_preserves_grapheme_boundaries() {

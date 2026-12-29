@@ -28,6 +28,15 @@ memchr = "2"
 percent-encoding = "2"
 qrcodegen = "1.8"
 pulldown-cmark = { version = "0.13", default-features = false }
+ratex-parser = { version = "=0.1.16", default-features = false }
+ratex-layout = { version = "=0.1.16", default-features = false }
+ratex-render = { version = "=0.1.16", default-features = false, features = ["embed-fonts"] }
+ratex-types = "=0.1.16"
+ratex-font = "=0.1.16"
+ratex-katex-fonts = "=0.1.16"
+ab_glyph = "0.2.33"
+syntect = { version = "=5.3.0", default-features = false, features = ["parsing", "regex-fancy"] }
+two-face = { version = "=0.5.3", default-features = false, features = ["syntect-fancy"] }
 encoding_rs = "0.8.35"
 chardetng = "1.0.0"
 sha1 = "0.11"

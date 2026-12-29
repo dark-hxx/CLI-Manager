@@ -21,6 +21,7 @@ use gpui::{
 };
 
 use crate::{
+    files::DiffGroup,
     style::{BACK, CODE, REFRESH, Theme, col, row, text},
     workspace::Workspace,
 };
@@ -189,11 +190,10 @@ impl Workspace {
             return;
         };
         self.navigate(crate::workspace::Page::Desk, cx);
-        self.prefs.panel = Some(crate::model::Panel::Git);
         self.prefs.workspace_layout.panel_hidden = false;
         self.preferences.stats_beside_git = false;
         self.save();
-        self.view_change(change, cx);
+        self.open_change_tab(change, cx);
     }
     pub(crate) fn load_git(&mut self, cx: &mut Context<Self>) {
         self.git = GitPanel::default();
@@ -273,39 +273,84 @@ impl Workspace {
     }
 
     fn view_change(&mut self, change: Change, cx: &mut Context<Self>) {
-        let (Some(owner), Some(root)) = (self.project_id(), self.project_dir().map(Path::to_owned))
-        else {
-            return;
-        };
         if change.group == Group::Untracked {
             self.open_document(change.path, cx);
             return;
         }
-        self.git.detail = Some(Detail {
-            change: change.clone(),
-            data: None,
-        });
-        self.git.diff_scroll = UniformListScrollHandle::new();
-        let cancel = self.git.next_request();
-        let task = cx.background_spawn(async move {
-            let patch = reader::diff(&root, &change, &cancel);
-            (root, cancel, patch)
-        });
+        self.open_change_tab(change, cx);
+    }
+
+    fn open_change_tab(&mut self, change: Change, cx: &mut Context<Self>) {
+        let (Some(owner), Some(root)) = (self.project_id(), self.project_dir().map(Path::to_owned))
+        else {
+            return;
+        };
+        let group = match change.group {
+            Group::Staged => DiffGroup::Staged,
+            Group::Working => DiffGroup::Working,
+            Group::Untracked => {
+                self.open_document(change.path, cx);
+                return;
+            }
+        };
+        let Some((request, cancel)) =
+            self.open_git_diff(change.path.clone(), group, change.mark, cx)
+        else {
+            return;
+        };
+        let key = crate::files::DiffKey {
+            project: owner,
+            root: root.clone(),
+            path: change.path.clone(),
+            group,
+        };
+        let task = cx.background_spawn(async move { reader::diff(&root, &change, &cancel) });
         cx.spawn(async move |this, cx| {
-            let (root, cancel, patch) = task.await;
+            let patch = task.await;
             let _ = this.update(cx, |ui, cx| {
-                if Arc::ptr_eq(&ui.git.cancel, &cancel)
-                    && ui.project_id() == Some(owner)
-                    && ui.project_dir() == Some(root.as_path())
-                    && let Some(detail) = ui.git.detail.as_mut()
-                {
-                    detail.data = Some(patch);
-                    cx.notify();
-                }
+                ui.accept_git_diff(
+                    &key,
+                    request,
+                    patch
+                        .map(|patch| {
+                            (
+                                patch.lines,
+                                patch.added,
+                                patch.removed,
+                                patch.binary,
+                                patch.clipped,
+                            )
+                        })
+                        .map_err(|fault| ui.git_issue(fault)),
+                    cx,
+                );
             });
         })
         .detach();
-        cx.notify();
+    }
+
+    pub(crate) fn refresh_diff_tab(
+        &mut self,
+        key: &crate::files::DiffKey,
+        mark: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        if Some(key.project) != self.project_id() || Some(key.root.as_path()) != self.project_dir()
+        {
+            return;
+        }
+        self.open_change_tab(
+            Change {
+                path: key.path.clone(),
+                group: match key.group {
+                    DiffGroup::Staged => Group::Staged,
+                    DiffGroup::Working => Group::Working,
+                },
+                mark,
+                stats: reader::LineStats::Unavailable,
+            },
+            cx,
+        );
     }
 
     fn git_section(&self, group: Group) -> &'static str {
@@ -553,6 +598,7 @@ mod tests {
             path: path.to_owned(),
             group: Group::Working,
             mark: "M",
+            stats: reader::LineStats::Unavailable,
         };
         let status = || {
             let mut data = Snapshot::default();
