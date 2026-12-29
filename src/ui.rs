@@ -957,6 +957,7 @@ impl Render for Workspace {
                 }
             });
         root.child(content)
+            .children(self.picture_view(window.viewport_size(), cx))
             .children(self.plugin_popup(p, window.viewport_size(), cx))
     }
 }

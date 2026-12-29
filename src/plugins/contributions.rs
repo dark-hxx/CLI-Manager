@@ -40,7 +40,7 @@ pub(crate) enum Operation {
     Toggle(String),
     Native,
     Terminal,
-    /// 切换当前终端的显示方式，目前只有 `conversation`。
+    /// 早期对话模式插件的命令。只为读懂旧的登记，已不再执行。
     View(String),
     #[serde(untagged)]
     OpenPanel(PanelAction),
@@ -155,10 +155,6 @@ impl Command {
     }
     pub(crate) fn terminal(&self) -> bool {
         self.action == Operation::Terminal
-    }
-    /// 由宿主直接完成，不需要插件进程，也不占用插件任务。
-    pub(super) fn conversation(&self) -> bool {
-        matches!(self.action, Operation::View(_))
     }
 }
 

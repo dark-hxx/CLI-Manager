@@ -62,6 +62,7 @@ enum Action {
     CopyAll,
     Clear,
     Agents,
+    Chat,
     Empty,
     Existing(u64),
     Project(u64),
@@ -344,6 +345,9 @@ impl Workspace {
             );
             entries
                 .push(Entry::new(Split(true), t("向下分屏", "Split Down"), "").enabled(unlocked));
+            if let Some(label) = self.chat_toggle_label(tab.id) {
+                entries.push(Entry::new(Chat, label, "").group());
+            }
             return entries;
         }
         let mut entries = vec![
@@ -459,6 +463,9 @@ impl Workspace {
         );
         if let Some(label) = self.agent_action_label(tab.id) {
             entries.push(Entry::new(Agents, label, BRANCH));
+        }
+        if let Some(label) = self.chat_toggle_label(tab.id) {
+            entries.push(Entry::new(Chat, label, BOT));
         }
         for (i, shortcut) in self
             .plugins
@@ -841,6 +848,7 @@ impl Workspace {
                     Copy => self.copy(cx),
                     Paste => self.paste(cx),
                     Agents => self.toggle_agents(id, cx),
+                    Chat => self.toggle_chat(id, cx),
                     _ => unreachable!(),
                 }
             }

@@ -1,9 +1,9 @@
 //! 增量续读已核对归属的主会话记录。只在后台线程使用，每次只处理新写完的整行。
-use super::{
-    record::{Item, Log, Progress, Task, Usage},
-    timeline::{self, Round, Row},
+use super::timeline::{self, Round, Row};
+use crate::{
+    cli::log::{Body, Item, Log, Progress, Task, Usage},
+    subagents::Source,
 };
-use crate::subagents::Source;
 use std::{
     io::{self, Read, Seek, SeekFrom},
     sync::Arc,
@@ -14,6 +14,8 @@ use std::{
 const WINDOW: u64 = 12 * 1024 * 1024;
 /// 每轮最多读这么多，积压的留给下一轮，切走标签时能及时停下。
 const CHUNK: u64 = 4 * 1024 * 1024;
+/// 带大图的一行可能超过一轮的量，这时一次多读一些；再长就跳过。
+const LINE: u64 = 32 * 1024 * 1024;
 
 pub(super) struct Feed {
     source: Source,
@@ -48,20 +50,20 @@ impl Snapshot {
         self.items.get(index).map(AsRef::as_ref)
     }
 
-    /// 最近一段回复的时间。
     /// 这次会话里用户说过的话，旧的在前。
     pub(super) fn prompts(&self) -> Vec<String> {
         let said = self.items.iter().filter_map(|item| match &item.body {
-            super::record::Body::Prompt { text, .. } if !text.is_empty() => Some(text.clone()),
+            Body::Prompt { text, .. } if !text.is_empty() => Some(text.clone()),
             _ => None,
         });
         said.collect()
     }
 
+    /// 最近一段回复的时间。
     pub(super) fn replied_at(&self) -> Option<i64> {
         let mut items = self.items.iter().rev();
         items
-            .find(|item| matches!(item.body, super::record::Body::Reply { .. }))?
+            .find(|item| matches!(item.body, Body::Reply { .. }))?
             .at
     }
 
@@ -106,15 +108,24 @@ impl Feed {
         } else if self.stamp == Some(stamp) {
             return Ok(None);
         }
-        let end = stamp.0.min(self.offset + CHUNK);
+        let mut end = stamp.0.min(self.offset + CHUNK);
         file.seek(SeekFrom::Start(self.offset))?;
         let mut bytes = Vec::with_capacity((end - self.offset) as usize);
-        file.take(end - self.offset).read_to_end(&mut bytes)?;
+        let mut file = file.take(end - self.offset);
+        file.read_to_end(&mut bytes)?;
+        if bytes.len() as u64 == CHUNK && !self.skipping && memchr::memchr(b'\n', &bytes).is_none()
+        {
+            let more = stamp.0.min(self.offset + LINE) - end;
+            file.set_limit(more);
+            file.read_to_end(&mut bytes)?;
+            end += more;
+        }
         let used = self.consume(&bytes, &current)?;
         self.offset += used as u64;
-        // 单行超过一次的读取量：跳过它，等下一个换行。
-        if used == 0 && bytes.len() as u64 == CHUNK {
-            self.offset += CHUNK;
+        // 单行长得离谱：跳过它，等下一个换行。
+        if used == 0 && (bytes.len() as u64 == LINE || self.skipping && bytes.len() as u64 == CHUNK)
+        {
+            self.offset += bytes.len() as u64;
             self.skipping = true;
             self.log.limited = true;
         }
@@ -166,7 +177,7 @@ impl Feed {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{conversation::record::Body, model::Tool};
+    use crate::model::Tool;
     use serde_json::json;
     use std::{fs, io::Write, path::Path};
 

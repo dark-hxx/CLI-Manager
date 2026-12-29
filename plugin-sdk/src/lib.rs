@@ -474,7 +474,7 @@ fn run_plugin(
 ) -> io::Result<()> {
     let identity = json!({"apiVersion":1,"id":id,"version":version});
     let mut initialized = false;
-    let mut pending = None;
+    let mut pending: Option<(&str, bool)> = None;
     let mut frame = Vec::new();
     loop {
         frame.clear();
@@ -496,7 +496,8 @@ fn run_plugin(
         let method = request.method.as_str();
         let stale = initialized
             && matches!(method, "releaseFile" | "componentResult")
-            && pending != Some(method);
+            && pending.map(|(expected, _)| expected) != Some(method);
+        let upgrade = pending == Some(("releaseFile", true));
         let result = if stale {
             json!("Stale operation")
         } else {
@@ -562,7 +563,8 @@ fn run_plugin(
                     let reply = plugin
                         .panel_action(&input.action, input.text, input.binding)?
                         .wire()?;
-                    pending = component::callback(&input.action, &reply)?;
+                    pending = component::callback(&input.action, &reply)?
+                        .map(|method| (method, input.action == "component.upgrade"));
                     reply
                 }
                 "releaseFile" if initialized => {
@@ -576,7 +578,15 @@ fn run_plugin(
                         (None, Some(error)) => Err(error.to_owned()),
                         _ => return Err(invalid()),
                     };
-                    plugin.release_file(file)?.wire()?
+                    let downloaded = file.is_ok();
+                    let reply = plugin.release_file(file)?.wire()?;
+                    if reply["service"] == "componentV2" {
+                        if !upgrade || !downloaded {
+                            return Err(invalid());
+                        }
+                        pending = Some(("componentResult", false));
+                    }
+                    reply
                 }
                 "componentStatus" if initialized => plugin
                     .component_status(
@@ -707,6 +717,62 @@ mod tests {
                 && replies.contains("ready")
                 && replies.contains("selected")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn upgrade_only_chains_one_successful_transfer_to_one_restart() -> io::Result<()> {
+        struct Upgrade;
+        impl Plugin for Upgrade {
+            fn command(&mut self, _: &str, _: &Fields) -> io::Result<Reply> {
+                Err(invalid())
+            }
+            fn panel_action(
+                &mut self,
+                _: &str,
+                _: Option<String>,
+                _: Option<u64>,
+            ) -> io::Result<Reply> {
+                Ok(Reply::GithubRelease {
+                    repository: "owner/demo".into(),
+                    asset: Some(("v1".into(), "demo.zip".into())),
+                })
+            }
+            fn release_file(&mut self, _: Result<std::path::PathBuf, String>) -> io::Result<Reply> {
+                Ok(Reply::Component(json!({"id":42})))
+            }
+            fn component_result(&mut self, _: Option<String>) -> io::Result<Reply> {
+                Ok("applied".into())
+            }
+        }
+        let run = |action: &str, file: Value| -> io::Result<String> {
+            let mut input = String::new();
+            for (id, (method, params)) in [
+                init(),
+                ("panelAction", json!({"action":action,"component":true})),
+                ("releaseFile", file.clone()),
+                ("releaseFile", file),
+                ("componentResult", json!({"error":null})),
+                ("componentResult", json!({"error":null})),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                input.push_str(&format!(
+                    "{}\n",
+                    json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
+                ));
+            }
+            let mut out = Vec::new();
+            run_plugin(input.as_bytes(), &mut out, "demo.test", "0.1.0", Upgrade)?;
+            Ok(String::from_utf8(out).unwrap())
+        };
+        let file = json!({"path":std::env::current_dir()?.join("demo.zip")});
+        assert!(run("component.install", file.clone()).is_err());
+        assert!(run("component.upgrade", json!({"error":"offline"})).is_err());
+        let out = run("component.upgrade", file)?;
+        assert_eq!(out.matches("applied").count(), 1);
+        assert_eq!(out.matches("Stale operation").count(), 2);
         Ok(())
     }
 

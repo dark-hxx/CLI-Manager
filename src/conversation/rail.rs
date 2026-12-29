@@ -1,11 +1,15 @@
 //! 右侧的提问刻度与输入框上方的任务清单。
 //! 一条刻度是一轮，读到的那条加深加长；移上来浮出提问清单，点刻度或清单跳到那一轮。
-use super::{
-    View,
-    message::clock,
-    record::{Body, State, Task},
+use super::{View, message::clock};
+use crate::{
+    cli::{
+        log::{Body, State, Task},
+        picture::without,
+    },
+    settings::mix,
+    style::*,
+    workspace::Workspace,
 };
-use crate::{settings::mix, style::*, workspace::Workspace};
 use gpui::{Context, Div, FontWeight, ListOffset, div, prelude::*, px, relative, rgb};
 
 const TICK: f32 = 8.;
@@ -102,9 +106,10 @@ impl Workspace {
             let rows = rounds.iter().enumerate().map(|(i, round)| {
                 let item = snapshot.item(round.item);
                 let label = match item.map(|item| &item.body) {
-                    Some(Body::Prompt { text, images, .. }) => {
-                        let text = single_line(&view.composer.compact(text));
-                        if text.is_empty() && *images > 0 {
+                    Some(Body::Prompt { text, pictures, .. }) => {
+                        let text = without(text, pictures);
+                        let text = single_line(&view.composer.caption(&text, self.picture_word()));
+                        if text.is_empty() && !pictures.is_empty() {
                             self.t("图片", "Image").to_owned()
                         } else {
                             text

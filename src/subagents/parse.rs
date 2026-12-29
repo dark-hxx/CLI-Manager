@@ -2,7 +2,13 @@
 #[cfg(test)]
 mod tests;
 
-use crate::model::Tool;
+use crate::{
+    cli::{
+        self,
+        entry::{self, Block, Role},
+    },
+    model::Tool,
+};
 use jiff::{Timestamp, tz::TimeZone};
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -208,11 +214,8 @@ impl Codex {
         if row["type"] != "response_item" {
             return;
         }
-        let message = if payload["type"] != "agent_message" && payload["message"].is_object() {
-            &payload["message"]
-        } else {
-            payload
-        };
+        let entry = cli::adapter(Tool::Codex).and_then(|cli| cli.entry(row));
+        let message = entry.map_or(payload, |entry| entry.source);
         let meta = &message["internal_chat_message_metadata_passthrough"];
         let turn = string(&meta["turn_id"]);
         if !turn.is_empty() && self.turn.as_deref().is_some_and(|id| id != turn) {
@@ -245,22 +248,19 @@ impl Codex {
                 }
             }
             _ if self.inherited => return,
-            "message" | "" => match string(&message["role"]) {
-                "user" if proven => Kind::Main,
-                "assistant" if proven => Kind::Child,
-                "user" => Kind::User,
-                "assistant" => Kind::Assistant,
-                "developer" | "system" => Kind::System,
-                _ => return,
+            _ => match entry.map(|entry| entry.role) {
+                Some(Some(Role::User)) if proven => Kind::Main,
+                Some(Some(Role::Assistant)) if proven => Kind::Child,
+                Some(Some(Role::User)) => Kind::User,
+                Some(Some(Role::Assistant)) => Kind::Assistant,
+                Some(Some(Role::System)) => Kind::System,
+                // 单独一行的工具调用、结果或思考。
+                Some(None) => Kind::Context,
+                None => return,
             },
-            "function_call"
-            | "custom_tool_call"
-            | "function_call_output"
-            | "custom_tool_call_output"
-            | "reasoning" => Kind::Context,
-            _ => return,
         };
-        emit(message, role, endpoints, &local_time(at, zone), out);
+        let parts = entry.map_or_else(|| entry::parts(&message["content"]), |entry| entry.parts);
+        emit(message, parts, role, endpoints, &local_time(at, zone), out);
     }
 }
 
@@ -369,34 +369,23 @@ fn readable(value: &Value) -> String {
 }
 
 fn part(block: &Value, role: Kind) -> Option<(Kind, String)> {
-    if !block["encrypted_content"].is_null() && block["type"] != "reasoning" {
-        return Some((Kind::Encrypted, String::new()));
-    }
-    let content = match string(&block["type"]) {
-        "text" | "input_text" | "output_text" | "summary_text" => {
-            (role, block["text"].as_str()?.to_owned())
-        }
-        "thinking" => (Kind::Thinking, string(&block["thinking"]).to_owned()),
-        "reasoning" => (Kind::Thinking, readable(&block["summary"])),
-        "tool_use" | "function_call" | "custom_tool_call" => {
-            let name = string(&block["name"]);
-            let args = readable(block.get("arguments").unwrap_or(&block["input"]));
-            (Kind::Tool, format!("{name}\n{args}"))
-        }
-        "tool_result" | "function_call_output" | "custom_tool_call_output" => (
-            Kind::Result,
-            readable(block.get("output").unwrap_or(&block["content"])),
-        ),
-        "encrypted_content" | "redacted_thinking" => (Kind::Encrypted, String::new()),
-        "image" | "image_url" | "input_image" | "output_image" => (Kind::Context, "[image]".into()),
-        "document" | "file" | "input_file" => (Kind::Context, "[file]".into()),
-        _ => (role, block.as_str()?.to_owned()),
-    };
-    Some(content)
+    Some(match entry::block(block)? {
+        Block::Text(text) => (role, text.to_owned()),
+        // Claude 的思考就是一段文字；Codex 的摘要分段写，其中可能夹着加密内容。
+        Block::Thought(Value::String(text)) => (Kind::Thinking, text.clone()),
+        Block::Thought(text) => (Kind::Thinking, readable(text)),
+        Block::Call { name, input, .. } => (Kind::Tool, format!("{name}\n{}", readable(input))),
+        Block::Result { content, .. } => (Kind::Result, readable(content)),
+        Block::Encrypted => (Kind::Encrypted, String::new()),
+        Block::Image(_) => (Kind::Context, "[image]".into()),
+        Block::File => (Kind::Context, "[file]".into()),
+        Block::Changes { .. } | Block::Fault { .. } | Block::Unknown(_) => return None,
+    })
 }
 
 fn emit(
     message: &Value,
+    blocks: &[Value],
     role: Kind,
     endpoints: Option<(&str, &str)>,
     time: &str,
@@ -408,15 +397,6 @@ fn emit(
         ("commentary", _) | (_, "commentary") => Some(Phase::Progress),
         _ => None,
     };
-    let content = if role == Kind::Context {
-        message
-    } else {
-        &message["content"]
-    };
-    let blocks = content
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_else(|| std::slice::from_ref(content));
     let origins = message["internal_chat_message_metadata_passthrough"]["content_item_kinds"]
         .as_array()
         .filter(|kinds| kinds.len() == blocks.len());
@@ -502,25 +482,24 @@ pub(super) fn parse(tool: Tool, child: &str, parent: &str, head: &str, body: &st
             continue;
         }
         // Claude 以已校验的父目录和 agent-<id>.jsonl 决定归属。旧记录可缺字段，不能矛盾。
-        let message = &row["message"];
-        let role = string(&row["type"]);
-        if !matches!(role, "user" | "assistant")
-            || !message.is_object()
-            || (!row["sessionId"].is_null() && row["sessionId"] != parent)
+        let Some(entry) = cli::adapter(tool).and_then(|cli| cli.entry(&row)) else {
+            continue;
+        };
+        if (!row["sessionId"].is_null() && row["sessionId"] != parent)
             || (!row["parentSessionId"].is_null() && row["parentSessionId"] != parent)
             || (!row["agentId"].is_null() && row["agentId"] != child)
-            || (!message["role"].is_null() && message["role"] != role)
-            || row["isSidechain"] == false
-            || row["isMeta"] == true
+            || entry.side == Some(false)
+            || entry.meta
         {
             continue;
         }
-        let kind = if role == "user" {
-            Kind::User
-        } else {
-            Kind::Assistant
+        let kind = match entry.role {
+            Some(Role::User) => Kind::User,
+            Some(Role::Assistant) => Kind::Assistant,
+            _ => continue,
         };
-        emit(message, kind, None, &local_time(at, &zone), &mut out);
+        let time = local_time(at, &zone);
+        emit(entry.source, entry.parts, kind, None, &time, &mut out);
     }
     Transcript {
         messages: out.rows.into(),

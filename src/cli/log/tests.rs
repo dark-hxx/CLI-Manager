@@ -1,4 +1,5 @@
 use super::*;
+use crate::cli::picture::without;
 use serde_json::json;
 
 const ID: &str = "12345678-1234-1234-1234-123456789abc";
@@ -365,14 +366,6 @@ fn trimming_drops_whole_turns_and_forgets_their_calls() {
 }
 
 #[test]
-fn long_output_keeps_its_end_on_a_character_boundary() {
-    let (text, cut) = tail(&format!("{}结尾", "头".repeat(5000)));
-    assert!(cut && text.ends_with("结尾") && text.len() <= MAX_OUTPUT + 16);
-    assert_eq!(exit_code("Chunk\nProcess exited with code 3\n"), Some(3));
-    assert_eq!(exit_code("fine"), None);
-}
-
-#[test]
 fn task_lists_follow_every_way_the_clis_write_them() {
     let shown = |log: &Log| -> Vec<(String, State)> {
         log.tasks
@@ -437,4 +430,134 @@ fn model_names_read_like_the_cli_shows_them() {
     ] {
         assert_eq!(model_label(raw), label);
     }
+}
+
+fn pictures(log: &Log, index: usize) -> &[Picture] {
+    match &log.items[index].body {
+        Body::Prompt { pictures, .. } => pictures,
+        Body::Step(step) => &step.pictures,
+        _ => panic!("no pictures at {index}"),
+    }
+}
+
+fn shown(log: &Log, index: usize) -> String {
+    match &log.items[index].body {
+        Body::Prompt { text, pictures, .. } => without(text, pictures),
+        _ => panic!("expected a prompt at {index}"),
+    }
+}
+
+/// Claude Code 把 `@` 引用的图片写在提问后面的单独几行，先后不按正文。
+#[test]
+fn claude_pictures_come_from_the_rows_after_the_prompt() {
+    let user = |content: Value| {
+        json!({"type":"user","sessionId":ID,"timestamp":"2026-12-28T01:00:00Z",
+            "message":{"role":"user","content":content}})
+    };
+    let file = |path: &str, shown: &str, data: &str| {
+        json!({"type":"attachment","sessionId":ID,"attachment":{"type":"file","filename":path,
+            "displayPath":shown,"content":{"type":"image","file":{"base64":data,"type":"image/png"}}}})
+    };
+    let said = log(
+        Tool::Claude,
+        &[
+            user(json!("看 @docs/a.png 和 @\"C:\\图 片\\b.png\" 这两张")),
+            file("C:\\图 片\\b.png", "..\\图 片\\b.png", "QkJC"),
+            file("D:\\work\\docs\\a.png", "docs\\a.png", "QUFB"),
+            // 压缩后重新读回的旧文件，不是这句带的。
+            file("D:\\work\\old.png", "old.png", "T09P"),
+        ],
+    );
+    assert_eq!(shown(&said, 0), "看 和 这两张");
+    let names: Vec<_> = pictures(&said, 0).iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["a.png", "b.png"]);
+    assert!(pictures(&said, 0).iter().all(Picture::written));
+
+    // 直接贴进终端的图片在消息里，正文只有编号。
+    let mut pasted = user(json!([
+        {"type":"text","text":"[Image #3] 这里不对"},
+        {"type":"image","source":{"type":"base64","media_type":"image/png","data":"QUFB"}}]));
+    pasted["imagePasteIds"] = json!([3]);
+    let log = log(Tool::Claude, &[pasted]);
+    assert_eq!(shown(&log, 0), "这里不对");
+    assert!(!pictures(&log, 0)[0].written());
+}
+
+#[test]
+fn a_picture_read_by_a_tool_stays_with_its_step() {
+    let log = log(
+        Tool::Claude,
+        &[
+            claude(
+                json!([{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"/x/a.png"}}]),
+                "tool_use",
+            ),
+            json!({"type":"user","sessionId":ID,"message":{"role":"user","content":[
+                {"type":"tool_result","tool_use_id":"t1","content":[
+                    {"type":"image","source":{"type":"base64","data":"QUFB"}}]}]}}),
+        ],
+    );
+    assert_eq!(pictures(&log, 0).len(), 1);
+    assert!(step(&log, 0).detailed());
+}
+
+/// Codex 在图片前后各写一段标签，编号留在正文里；没当成附件时只有路径。
+#[test]
+fn codex_pictures_hide_their_tags_and_numbers() {
+    let user = |content: Value| {
+        json!({"type":"response_item","timestamp":"2026-12-28T01:00:00Z",
+            "payload":{"type":"message","role":"user","content":content}})
+    };
+    let log = log(
+        Tool::Codex,
+        &[
+            user(json!([
+                {"type":"input_text","text":"<image name=[Image #1] path=\"/tmp/clip.png\">"},
+                {"type":"input_image","image_url":"data:image/png;base64,QUFB","detail":"original"},
+                {"type":"input_text","text":"</image>"},
+                {"type":"input_text","text":"看 [Image #1] 这张"}])),
+            user(json!([{"type":"input_text","text":"再看 \"/tmp/b c.png\" 吧"}])),
+        ],
+    );
+    assert_eq!([shown(&log, 0), shown(&log, 1)], ["看 这张", "再看 吧"]);
+    assert_eq!(pictures(&log, 0).len(), 1);
+    assert!(!pictures(&log, 0)[0].written() && pictures(&log, 1)[0].written());
+    assert_eq!(
+        pictures(&log, 1)[0].origin,
+        Origin::File("/tmp/b c.png".into())
+    );
+}
+
+#[test]
+fn antigravity_pictures_are_files_named_by_the_record() {
+    let log = log(
+        Tool::Agy,
+        &[
+            json!({"type":"USER_INPUT","created_at":"2026-12-28T01:00:00Z",
+            "content":"<USER_REQUEST>\n看图\n</USER_REQUEST>",
+            "media":[{"mime_type":"image/png","uri":"/tmp/a b.png"},{"mimeType":"image/png"}]}),
+        ],
+    );
+    assert_eq!(shown(&log, 0), "看图");
+    assert_eq!(
+        pictures(&log, 0)[0].origin,
+        Origin::File("/tmp/a b.png".into())
+    );
+    assert_eq!(pictures(&log, 0)[1].origin, Origin::Gone);
+}
+
+#[test]
+fn old_pictures_are_let_go_first_when_there_are_too_many() {
+    let mut log = Log::default();
+    for n in 0..4 {
+        let picture = Picture::data(&n.to_string().repeat(100));
+        log.prompt(None, "图", vec![picture], false);
+    }
+    log.release(400);
+    assert!((0..4).all(|n| pictures(&log, n)[0].origin != Origin::Gone));
+    log.release(250);
+    let kept: Vec<_> = (0..4)
+        .map(|n| pictures(&log, n)[0].origin != Origin::Gone)
+        .collect();
+    assert_eq!(kept, [false, false, true, true]);
 }

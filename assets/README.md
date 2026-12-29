@@ -23,13 +23,12 @@
 
 | 插件 | 版本 | SHA-256 |
 | --- | --- | --- |
-| `cli-manager.conversation` 对话模式 | 1.1.0 | `84c26f0f62957dac410379d2f9672ea2ca88fc16be3fc7f070e07fcccbf61eaa` |
 | `cli-manager.themes` 内置主题 | 1.0.0 | `a2da4659a41407054216422bf31e727987b150f47428b706d17765e7841e24c1` |
 
 打包结果是确定的，可用同一份源码复核。更新时在插件仓库改好并提高版本号，重新打包后覆盖这里的文件，再同步 `bundled.rs` 与上表：
 
 ```bash
-python plugin-sdk/plugin.py pack <插件仓库>/plugins/cli-manager.conversation --output target/bundled
+python plugin-sdk/plugin.py pack <插件仓库>/plugins/cli-manager.themes --output target/bundled
 ```
 
 版本号不变时，已安装的用户收不到更新。

@@ -204,8 +204,6 @@ def contributions(data, kind):
                     and op["activation"] in ("manual", "onDemand"), "invalid panel action")
         elif op == "native":
             require(kind == "native", "native action requires native plugin")
-        elif isinstance(op, dict) and "view" in op:
-            require(op == {"view": "conversation"} and not item.get("confirm"), "invalid view action")
         else:
             require(isinstance(op, dict) and len(op) == 1
                     and (label(op.get("notify"), 360)
@@ -338,10 +336,7 @@ def capabilities(m):
     require(not panels or {"host.services.v1", "ui.panel.v1"} <= set(required),
             "panel actions require panel and host services")
     provider = any(c["action"] == "terminal" for c in commands)
-    chat = any(isinstance(c["action"], dict) and "view" in c["action"] for c in commands)
-    require("terminal.conversation.v1" not in optional and (not chat or "terminal.conversation.v1" in required)
-            and (m["type"] != "resource" or "terminal.conversation.v1" not in seen),
-            "conversation views require terminal.conversation.v1")
+    require("terminal.conversation.v1" not in seen, "conversation mode is built into the host")
     require("ui.themes.v1" not in optional and (not data.get("themes") or "ui.themes.v1" in required),
             "theme packs require ui.themes.v1")
     require("ui.panel.live.v1" not in seen or "ui.panel.v1" in seen, "live panels require ui.panel.v1")

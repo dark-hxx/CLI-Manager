@@ -212,7 +212,7 @@ fn crew(running: usize, room: f32) -> usize {
 
 impl Workspace {
     fn pet_on(&self, id: u64) -> bool {
-        self.chat_setting("showPet") && self.chat(id).is_some_and(|view| view.alive)
+        self.chat_options().pet && self.chat(id).is_some_and(|view| view.alive)
     }
 
     fn still(&self, cx: &App) -> bool {
@@ -310,7 +310,7 @@ impl Workspace {
         pet: Option<(Tool, bool)>,
         p: Theme,
     ) -> AnyElement {
-        let (name, label) = self.chat_activity(id, view);
+        let (name, effort, label) = self.chat_activity(id, view);
         let face = mix(p.panel, p.accent, 7);
         let edge = mix(p.line, p.accent, 25);
         let dx = view.pet.shift.get();
@@ -344,11 +344,25 @@ impl Workspace {
             .text_size(px(12.))
             .children(shine.map(Shine::span))
             .child(
-                glide_text(name, dx, shine)
+                row()
+                    .gap(px(4.))
+                    .child(
+                        glide_text(name, dx, shine)
+                            .text_color(rgb(p.text))
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .children(effort.map(|effort| {
+                        glide_text(effort, dx, shine)
+                            .text_size(px(11.))
+                            .text_color(rgb(p.sub))
+                    })),
+            )
+            .child(
+                glide_text(label, dx, shine)
                     .text_color(rgb(p.text))
                     .font_weight(FontWeight::SEMIBOLD),
             )
-            .child(glide_text(label, dx, shine).text_color(rgb(p.sub)))
+            .child(glide_text("·", dx, shine).text_color(rgb(p.muted)))
             .map(|el| match pet {
                 Some((_, true)) => el.child(glide_text(clock, dx, shine).text_color(rgb(p.muted))),
                 // 窗口在后台时动画停下，胶囊可能正停在半路，计时要跟着它。

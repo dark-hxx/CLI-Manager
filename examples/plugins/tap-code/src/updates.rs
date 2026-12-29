@@ -32,6 +32,13 @@ pub(crate) struct Updates {
     pub previous: Option<Switch>,
     pub staged: Option<Switch>,
     custom: bool,
+    settings: bool,
+    details: bool,
+    pub manual: bool,
+    pub idle: bool,
+    pub pending_restart: Option<Switch>,
+    pub offered_from: Option<String>,
+    automatic_target: bool,
     pub target: Option<Source>,
 }
 
@@ -47,6 +54,9 @@ fn default_repo<'a>(installed: Option<&str>, s: &'a Source) -> &'a str {
 }
 
 impl Updates {
+    pub fn browsing(&self) -> bool {
+        self.custom || self.settings || self.releases.is_some() || self.error.is_some()
+    }
     pub fn load(source: &Source) -> Self {
         let installed = local::installation();
         let repo = local::deployment::locked(Path::new(CHANNEL), 100)
@@ -61,8 +71,33 @@ impl Updates {
             ..Default::default()
         }
     }
-    pub fn short(&self) -> bool {
-        self.releases.is_none() && self.error.is_none() && self.switch.is_none()
+    // A different channel or a hash is not an ordered upgrade.
+    fn recommended(&self, installed: Option<&str>) -> bool {
+        let Some(o) = self.offer() else { return false };
+        matches!(self.repo(), FORK | OFFICIAL)
+            && self.selected == 0
+            && o.source.is_some()
+            && installed.is_none_or(|old| {
+                let line = |v: &str| (v.starts_with("dev-"), v.starts_with("pre-"));
+                line(&o.version) == line(old)
+                    && catalog::compare(&o.version, old) == Some(Ordering::Greater)
+            })
+    }
+
+    pub fn upgrade_plan(&self, installed: &str) -> Result<Switch> {
+        ensure!(
+            self.offered_from.as_deref() == Some(installed)
+                && self.idle
+                && self.stage
+                && self.recommended(Some(installed)),
+            "请刷新更新状态 / Refresh update status"
+        );
+        let source = self.target.as_ref().context("No target")?;
+        ensure!(
+            self.offer().and_then(|o| o.source.as_ref()) == Some(source),
+            "Release changed"
+        );
+        Ok(Switch::new(installed, &source.version, source.hash()))
     }
 
     pub fn repo(&self) -> &str {
@@ -88,6 +123,11 @@ impl Updates {
 
     pub fn clear(&mut self) {
         self.custom = false;
+        self.settings = false;
+        self.offered_from = None;
+        self.automatic_target = false;
+        self.details = false;
+        self.manual = false;
         self.selected = 0;
         self.error = None;
         self.releases = None;
@@ -98,10 +138,7 @@ impl Updates {
     }
 
     pub fn finish_check(&mut self, result: Result<Vec<Offer>>) -> String {
-        self.releases = None;
-        self.selected = 0;
-        self.target = None;
-        self.error = None;
+        self.clear();
         match result {
             Ok(list) => {
                 let label = list.first().map_or_else(
@@ -153,9 +190,28 @@ impl Updates {
 }
 
 impl App {
+    pub fn after_download(&mut self, expected: Switch) -> Result<crate::Reply> {
+        let plan = Switch::staged()
+            .filter(|p| p == &expected)
+            .context("下载目标已变化，未重启 / Download changed; not restarted")?;
+        self.updates.staged = Some(plan.clone());
+        let c = Client::load()?.context("请重新连接后应用 / Reconnect to apply")?;
+        ensure!(
+            self.detected.as_ref().is_some_and(|v| v.base == c.base),
+            "连接已变化，未重启 / Connection changed; not restarted"
+        );
+        let rows = c.get("/sessions")?;
+        ensure!(
+            crate::lan::restart_impact(&rows)? == (0, 0),
+            "已下载。检测到新会话，请稍后应用。 / Downloaded. Sessions started; apply later."
+        );
+        self.updates.switch = Some(plan);
+        self.service_request("component.restart")
+    }
+
     pub fn package_done(&mut self, result: Result<String>) -> Result<View> {
         let msg = result?;
-        self.updates.target = None;
+        self.updates.clear();
         self.updates.previous = Switch::previous();
         self.updates.staged = Switch::staged();
         if let Some(staged) = &self.updates.staged
@@ -170,6 +226,15 @@ impl App {
     pub(crate) fn update_action(&mut self, id: &str, text: Option<&str>) -> Result<View> {
         let u = &mut self.updates;
         let message = match id {
+            "feed.settings" => {
+                u.settings = true;
+                u.target = None;
+                return self.handle("home", None);
+            }
+            "feed.details" => {
+                u.details = !u.details;
+                return self.handle("home", None);
+            }
             "feed.channel" => {
                 match text {
                     Some("official") => u.choose(OFFICIAL)?,
@@ -216,6 +281,7 @@ impl App {
                     "Invalid choice"
                 );
                 u.selected = i;
+                u.details = true;
                 u.target = None;
                 self.t("请核对版本和摘要。", "Review version and digest.")
             }
@@ -236,6 +302,7 @@ impl App {
             }
             "feed.cancel" => {
                 u.custom = false;
+                u.settings = false;
                 u.target = None;
                 u.switch = None;
                 u.rollback = false;
@@ -260,188 +327,85 @@ impl App {
         self.notice(message)
     }
 
-    pub fn update_card(&self, installed: Option<&str>, running: bool, connected: bool) -> View {
-        let u = &self.updates;
-        let t = |zh, en| self.t(zh, en);
-        let mut card = View::new(t("内核更新", "Core updates"), "");
-        if let Some(plan) = &u.switch {
-            card.0.body = format!(
-                "{} → {}\n{}",
-                plan.from,
-                plan.to,
-                t(
-                    "切换前将再次检查会话和安装文件。",
-                    "Sessions and files will be rechecked."
-                )
-            );
-            if running && connected {
-                card = card.confirm(
-                    "component.restart",
-                    format!(
-                        "{} {}",
-                        if u.rollback {
-                            t("重启并回退至", "Restart and revert to")
-                        } else {
-                            t("重启并应用", "Restart and apply")
-                        },
-                        plan.to
-                    ),
-                );
-            } else if running {
-                card.0.body.push_str(t(
-                    "\n需先连接本机内核，或停止后切换。",
-                    "\nConnect to local Core or stop it before switching.",
-                ));
-            } else {
-                card = card.confirm(
-                    "component.update",
-                    format!("{} {}", t("切换至", "Switch to"), plan.to),
-                );
-            }
-            return card.action("feed.cancel", t("取消切换", "Cancel switch"));
+    pub fn update_card(&mut self, installed: Option<&str>, running: bool, connected: bool) -> View {
+        let en = self.english;
+        self.updates.offered_from = None;
+        if std::mem::take(&mut self.updates.automatic_target) {
+            self.updates.target = None;
         }
-        let repo = u.repo();
+        let t = |zh: &'static str, en_text: &'static str| if en { en_text } else { zh };
+        let u = &mut self.updates;
+        let mut card = View::new(t("内核更新", "Core updates"), "");
         if u.custom {
             return card
                 .input("feed.repo", t("公开仓库", "Public repo"), "owner/repo")
                 .action("feed.cancel", t("取消", "Cancel"));
         }
-        let choices = vec![
-            ("fork".into(), t("自维护版", "Maintained fork").into()),
-            ("official".into(), t("官方版", "Official").into()),
-            (
-                "custom".into(),
-                t("自定义仓库…", "Custom repository…").into(),
-            ),
-        ];
-        let selected = match repo {
-            FORK => "fork",
-            OFFICIAL => "official",
-            _ => "custom",
+        let repo = u.repo().to_owned();
+        let (selected, channel) = match repo.as_str() {
+            FORK => ("fork", t("自维护版", "Maintained fork")),
+            OFFICIAL => ("official", t("官方版", "Official")),
+            _ => ("custom", repo.as_str()),
         };
-        if let Some(plan) = &u.staged
-            && installed == Some(plan.from.as_str())
-        {
-            card = card.action(
-                "feed.ready",
-                format!("{} {}", t("应用已暂存版本", "Apply staged"), plan.to),
-            );
-        }
-        if !u.short() || selected == "custom" || !self.rows {
-            card.0.body = format!("GitHub · {repo}");
-        }
-        card = card
-            .choice(
-                "feed.channel",
-                t("更新来源", "Update source"),
-                selected,
-                choices,
-            )
-            .confirm("component.check", t("检查更新", "Check updates"));
-        if self.rows
-            && let Some(crate::sdk::Control::Choice { options, .. }) = card.1.controls.last_mut()
-        {
-            for option in options {
-                option.detail = match option.value.as_str() {
-                    "fork" => Some(FORK.into()),
-                    "official" => Some(OFFICIAL.into()),
-                    _ => None,
-                };
-            }
-        }
-        if let Some(err) = &u.error {
-            card.0.body.push_str(&format!(
-                "\n{}: {err}",
-                t("检查失败，可重试", "Check failed, retry")
-            ));
-        } else if let Some(list) = &u.releases {
-            if list.is_empty() {
-                card.0.body.push_str(t(
-                    "\n最近 20 条发布中没有 Windows x64 内核包。",
-                    "\nNo Windows x64 Core in the latest 20 releases.",
-                ));
-            } else if let Some(o) = u.offer() {
-                let status = match installed {
-                    None => t("可安装", "Available"),
-                    Some(v) => match catalog::compare(&o.version, v) {
-                        Some(Ordering::Equal) => t("已安装此版本", "Already installed"),
-                        Some(Ordering::Greater) => t("有新版本", "Update available"),
-                        Some(Ordering::Less) => t("较旧版本 · 降级", "Older version · downgrade"),
-                        None => t(
-                            "不同版本线或修订 · 不是自动升级",
-                            "Different build · manual switch",
+        if u.settings {
+            let mut picker = card
+                .choice(
+                    "feed.channel",
+                    t("更新来源", "Update source"),
+                    selected,
+                    vec![
+                        ("fork".into(), t("自维护版", "Maintained fork").into()),
+                        ("official".into(), t("官方版", "Official").into()),
+                        (
+                            "custom".into(),
+                            t("自定义仓库…", "Custom repository…").into(),
                         ),
-                    },
-                };
-                let size = o
-                    .size
-                    .map(|n| format!(" · {:.1} MiB", n as f64 / 1048576.))
-                    .unwrap_or_default();
-                card.0
-                    .body
-                    .push_str(&format!("\n{status} · {}{size}", o.version));
-                if let Some(source) = o
-                    .source
-                    .as_ref()
-                    .filter(|_| installed != Some(o.version.as_str()))
-                {
-                    card.0.body.push_str(&format!(
-                        "\nSHA-256 {}\n{}",
-                        source.hash(),
-                        t(
-                            "请另行核对可信摘要；仓库信息不是签名。",
-                            "Compare independently. Metadata is not a signature."
-                        )
-                    ));
-                    if u.target.is_none() {
-                        card = card.confirm(
-                            "feed.select",
-                            format!("{} {}", t("已核对，选用", "Verified, select"), o.version),
-                        );
-                    }
-                } else if o.source.is_none() && installed != Some(o.version.as_str()) {
-                    card.0.body.push_str(t(
-                        "\n无有效摘要或不兼容，不能直接安装。",
-                        "\nNo valid checksum or incompatible build.",
-                    ));
-                }
-                if !o.notes.is_empty() {
-                    card.0.body.push_str(&format!("\n{}", o.notes));
-                }
-                if list.len() > 1 {
-                    card = card.choice(
-                        "feed.version",
-                        t("可用版本", "Releases"),
-                        &u.selected.to_string(),
-                        list.iter()
-                            .enumerate()
-                            .map(|(i, x)| (i.to_string(), x.version.clone()))
-                            .collect(),
-                    );
-                }
-            }
-        } else if let Some((_, hint)) = &u.hint
-            && !hint.is_empty()
-        {
-            card.0.body.push_str(&format!(
-                "\n{} {hint}",
-                t("内核报告有新版本", "Core reports an update")
-            ));
-        }
-        if let Some(target) = &u.target {
-            if installed != Some(target.version.as_str())
-                && !(running && installed.is_none())
-                && !u
-                    .staged
-                    .as_ref()
-                    .is_some_and(|s| s.to == target.version && Some(s.from.as_str()) == installed)
+                    ],
+                )
+                .action("feed.cancel", t("返回", "Back"));
+            picker.0.body = format!("GitHub · {repo}");
+            if self.rows
+                && let Some(crate::sdk::Control::Choice { options, .. }) =
+                    picker.1.controls.last_mut()
             {
-                card = self.install_action(card, installed, running, target);
+                options[0].detail = Some(FORK.into());
+                options[1].detail = Some(OFFICIAL.into());
             }
-            card = card.action("feed.cancel", t("取消选用", "Clear selection"));
+            return picker;
         }
-        if !u.short() && u.target.is_none() {
-            card = card.action("feed.close", t("收起结果", "Hide results"));
+        if let Some(plan) = &u.switch {
+            card.0.body = format!("{} → {}", plan.from, plan.to);
+            if running && connected {
+                card = card.confirm(
+                    "component.restart",
+                    if u.rollback {
+                        t("重启并回退", "Restart and revert")
+                    } else {
+                        t("重启并应用", "Restart and apply")
+                    },
+                );
+            } else if !running {
+                card = card.confirm("component.update", t("应用版本", "Apply version"));
+            } else {
+                card.0.body.push_str(t(
+                    "\n连接本机内核后再应用。",
+                    "\nConnect to local Core to apply.",
+                ));
+            }
+            return card.action("feed.cancel", t("稍后", "Later"));
+        }
+        let check_label = if u.error.is_some() {
+            t("重试", "Retry")
+        } else {
+            t("检查更新", "Check updates")
+        };
+        card = card
+            .confirm("component.check", check_label)
+            .action("feed.settings", t("更改更新来源", "Update source"));
+        if self.rows {
+            card.info(t("更新来源", "Update source"), channel, false);
+        } else {
+            card.0.body = format!("GitHub · {repo}");
         }
         if let Some(back) = &u.previous
             && Some(back.from.as_str()) == installed
@@ -451,7 +415,206 @@ impl App {
                 t("回退至上一版本", "Revert to previous version"),
             );
         }
+        if let Some(plan) = u
+            .staged
+            .as_ref()
+            .filter(|p| Some(p.from.as_str()) == installed)
+        {
+            card.0
+                .body
+                .push_str(&format!("\n{} {}", t("已下载", "Downloaded"), plan.to));
+            card = card.action("feed.ready", t("应用已下载版本", "Apply download"));
+        }
+        if let Some(err) = &u.error {
+            card.0.body.push_str(&format!(
+                "\n{} · {repo}: {err}",
+                t("检查失败", "Check failed")
+            ));
+        } else if let Some(o) = u.offer().cloned() {
+            let regular = u.recommended(installed);
+            let same = installed == Some(o.version.as_str());
+            let staged = u
+                .staged
+                .as_ref()
+                .is_some_and(|p| Some(p.from.as_str()) == installed && p.to == o.version);
+            let status = if same && u.selected != 0 {
+                t("已安装此版本", "Already installed")
+            } else if same {
+                t("已是最新版本", "Up to date")
+            } else if installed.is_none() {
+                t("可安装", "Available")
+            } else if regular {
+                t("发现新版本", "Update available")
+            } else if installed
+                .is_some_and(|v| catalog::compare(&o.version, v) == Some(Ordering::Less))
+            {
+                t("较旧版本 · 降级", "Older version · downgrade")
+            } else {
+                t("手动切换版本", "Manual switch")
+            };
+            let size = o
+                .size
+                .map(|n| format!(" · {:.1} MiB", n as f64 / 1048576.))
+                .unwrap_or_default();
+            if !staged {
+                card.0
+                    .body
+                    .push_str(&format!("\n{status} · GitHub {}{size}", o.version));
+            }
+            if u.details {
+                if !o.notes.is_empty() {
+                    card.0.body.push_str(&format!("\n{}", clean(&o.notes, 240)));
+                }
+                if let Some(list) = &u.releases
+                    && list.len() > 1
+                {
+                    card = card.choice(
+                        "feed.version",
+                        t("指定版本", "Release"),
+                        &u.selected.to_string(),
+                        list.iter()
+                            .enumerate()
+                            .map(|(i, x)| (i.to_string(), x.version.clone()))
+                            .collect(),
+                    );
+                }
+            }
+            let details_label = if u.details {
+                t("收起详情", "Hide details")
+            } else {
+                t("更新内容与其他版本", "Notes and versions")
+            };
+            card = card.action("feed.details", details_label);
+            if !same && !staged && !(running && installed.is_none()) {
+                if let Some(source) = &o.source {
+                    if u.details || !regular {
+                        card.0.body.push_str(&format!(
+                            "\n{repo} · SHA-256 {}\n{}",
+                            source.hash(),
+                            t(
+                                "摘要不是签名，请核对来源。",
+                                "Digest is not a signature. Verify the source."
+                            )
+                        ));
+                    }
+                    if regular {
+                        u.target = Some(source.clone());
+                        u.automatic_target = true;
+                    } else if u.target.is_none() {
+                        card = card.confirm("feed.select", t("核对并选用", "Review and select"));
+                    }
+                    if u.target.as_ref() == Some(source) {
+                        let (id, label) = match (installed, running) {
+                            (None, _) => ("component.install", t("安装内核", "Install Core")),
+                            (Some(_), false) => ("component.update", t("立即更新", "Update now")),
+                            (_, true) if regular && self.combined && connected && u.idle => {
+                                u.offered_from = installed.map(str::to_owned);
+                                ("component.upgrade", t("立即更新", "Update now"))
+                            }
+                            (_, true) => (
+                                "component.install",
+                                t("下载后稍后应用", "Download for later"),
+                            ),
+                        };
+                        let label = if regular {
+                            label.to_owned()
+                        } else {
+                            format!(
+                                "{} {}",
+                                if running {
+                                    t("下载", "Download")
+                                } else {
+                                    t("安装", "Install")
+                                },
+                                o.version
+                            )
+                        };
+                        card = card.confirm(id, label);
+                        if !regular {
+                            card = card.action("feed.cancel", t("取消选用", "Clear selection"));
+                        }
+                    }
+                } else {
+                    card.0.body.push_str(t(
+                        "\n无有效摘要或版本不兼容，不能直接安装。",
+                        "\nNo valid checksum or incompatible build.",
+                    ));
+                }
+            }
+        } else if u.releases.is_some() {
+            card.0.body.push_str(t(
+                "\n暂无 Windows x64 内核包。",
+                "\nNo Windows x64 Core available.",
+            ));
+        } else if let Some((_, hint)) = &u.hint
+            && !hint.is_empty()
+        {
+            card.0.body.push_str(&format!(
+                "\n{} {hint}",
+                t("内核报告有新版本", "Core reports an update")
+            ));
+        }
+        if u.releases.is_some() || u.error.is_some() {
+            card = card.action("feed.close", t("清除检查结果", "Clear results"));
+        }
+        card.0.body = card.0.body.trim().to_owned();
         card
+    }
+}
+
+#[test]
+fn single_upgrade_is_bound_to_the_release_and_requires_an_idle_local_service() {
+    let mut app = App {
+        combined: true,
+        rows: true,
+        ..Default::default()
+    };
+    let u = &mut app.updates;
+    u.repo = FORK.into();
+    u.stage = true;
+    u.idle = true;
+    let source = Source {
+        repository: FORK.into(),
+        version: "dev-0.0.7".into(),
+        digest: "a".repeat(64),
+        url: String::new(),
+    };
+    u.finish_check(Ok(vec![Offer {
+        version: source.version.clone(),
+        source: Some(source),
+        notes: "changes".into(),
+        size: None,
+    }]));
+    let old = Some("dev-0.0.6");
+    let has = |v: &View, id: &str| v.0.actions.iter().any(|a| a.id == id && a.confirm);
+    let v = app.update_card(old, true, true);
+    assert!(has(&v, "component.upgrade") && !has(&v, "feed.select"));
+    assert!(!v.0.body.contains("SHA-256"));
+    assert!(app.updates.upgrade_plan("dev-0.0.5").is_err());
+    assert!(app.updates.upgrade_plan("dev-0.0.6").is_ok());
+    for (combined, connected, idle) in [
+        (false, true, true),
+        (true, false, true),
+        (true, true, false),
+    ] {
+        app.combined = combined;
+        app.updates.idle = idle;
+        let card = app.update_card(old, true, connected);
+        assert!(has(&card, "component.install") && !has(&card, "component.upgrade"));
+        assert!(app.updates.upgrade_plan("dev-0.0.6").is_err());
+    }
+    assert!(has(&app.update_card(old, false, false), "component.update"));
+    app.updates.idle = true;
+    assert!(
+        app.update_card(Some("dev-0.0.7"), true, true)
+            .0
+            .body
+            .contains("已是最新")
+    );
+    for current in ["dev-0.0.8", "pre-0.0.4", "v1.0.0"] {
+        let card = app.update_card(Some(current), true, true);
+        assert!(!has(&card, "component.upgrade"));
+        assert!(has(&card, "feed.select"));
     }
 }
 
@@ -462,8 +625,11 @@ fn update_source_is_compact_but_the_picker_and_results_identify_the_repository()
         ..App::default()
     };
     app.updates.repo = FORK.into();
+    let compact = app.update_card(None, false, false);
+    assert!(compact.1.controls.is_empty());
+    assert_eq!(compact.2.rows[0].value, "自维护版");
+    app.updates.settings = true;
     let card = app.update_card(None, false, false);
-    assert!(card.0.body.is_empty());
     let crate::sdk::Control::Choice {
         selected,
         label,
@@ -478,12 +644,14 @@ fn update_source_is_compact_but_the_picker_and_results_identify_the_repository()
     assert_eq!(options[0].label, "自维护版");
     assert_eq!(options[0].detail.as_deref(), Some(FORK));
     assert_eq!(options[1].detail.as_deref(), Some(OFFICIAL));
+    app.updates.settings = false;
     app.updates.error = Some("offline".into());
     let failed = app.update_card(None, false, false);
     assert!(failed.0.body.contains(FORK));
     assert!(failed.0.actions.iter().any(|a| a.id == "feed.close"));
     app.updates.clear();
     app.rows = false;
+    app.updates.settings = true;
     let legacy = app.update_card(None, false, false);
     assert!(legacy.0.body.contains(FORK));
     let crate::sdk::Control::Choice { options, .. } = &legacy.1.controls[0] else {

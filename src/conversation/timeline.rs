@@ -1,5 +1,8 @@
 //! 把条目分成界面上的行。做完的一轮只留答复，过程收成一行；没有答复的保持原顺序。
-use super::record::{Action, Body, Item, Step, Tone};
+use crate::cli::{
+    log::{Body, Item, Tone},
+    step::{Action, Step},
+};
 use std::{
     ops::Range,
     sync::{Arc, LazyLock},
@@ -250,8 +253,8 @@ pub(super) fn duration(ms: i64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::super::record::Log;
     use super::*;
+    use crate::cli::log::Log;
     use crate::model::Tool;
     use serde_json::{Value, json};
 

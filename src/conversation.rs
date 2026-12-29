@@ -1,10 +1,10 @@
 //! 对话视图：把正在运行的 Claude Code / Codex / Antigravity CLI 终端换一种方式显示和输入。
-//! 由声明 `terminal.conversation.v1` 的插件开启。内容来自本机原生记录，输入写回同一个 PTY，
+//! 在「设置 → 对话模式」开关。内容来自本机原生记录，输入写回同一个 PTY，
 //! 不另起进程，也不把会话内容交给插件。
-mod catalog;
 mod composer;
 mod dial;
 mod feed;
+mod gallery;
 mod identity;
 mod locate;
 mod message;
@@ -13,29 +13,33 @@ mod process;
 mod queue;
 mod rail;
 mod recall;
-mod record;
-mod screen;
 mod steps;
 mod timeline;
 mod view;
 
 use crate::{
-    keys, model::Tool, plugins::capabilities::CONVERSATION, settings::Event, subagents::Source,
+    cli::{
+        self,
+        log::{Body, Progress},
+        screen::{Engine, Screen},
+    },
+    keys,
+    model::Tool,
+    settings::{Conversation, Event},
+    subagents::Source,
     workspace::Workspace,
 };
 use alacritty_terminal::term::TermMode;
 use composer::Composer;
 use feed::{Feed, Snapshot};
+pub(crate) use gallery::Viewing;
 use gpui::{AppContext, Context, FollowMode, ListAlignment, ListState, ScrollHandle, px};
 use queue::Queued;
-use record::Progress;
-use regex::Regex;
-use screen::Screen;
 use std::{
     cell::Cell,
     collections::{HashMap, VecDeque},
     rc::Rc,
-    sync::{Arc, LazyLock},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -63,15 +67,10 @@ const STALE: Duration = Duration::from_secs(5);
 /// 本地命令可能不写记录，等这么久就不再显示「发送中」。
 const UNCONFIRMED: Duration = Duration::from_secs(20);
 
-/// 输入框里的图片，写成双引号里的完整路径。
-static PICTURE: LazyLock<Regex> = LazyLock::new(|| {
-    screen::re(r#"(?i)"(?:/|\\\\|[a-z]:[\\/])[^"\n]*\.(?:png|jpe?g|gif|webp|bmp)""#)
-});
-
 /// 每个终端标签一份，随标签释放。
 #[derive(Default)]
 pub(crate) struct Chat {
-    /// 用户对这个标签的选择；没选过时跟随插件设置。
+    /// 用户对这个标签的选择；没选过时跟随设置。
     shown: Option<bool>,
     view: Option<Box<View>>,
 }
@@ -128,7 +127,7 @@ struct View {
     failed: bool,
     screen: Screen,
     /// 状态行上最近一次读到的模型与上下文用量。
-    footer: (Option<screen::Engine>, Option<u8>),
+    footer: (Option<Engine>, Option<u8>),
     /// CLI 仍在前台。Windows 上它退出后，同一个 PTY 会回到 PowerShell。
     alive: bool,
     /// 见过 CLI 的进程或界面。终端先启动 Shell，再由它启动 CLI，此前不算退出。
@@ -158,6 +157,9 @@ struct View {
     /// 任务清单是否展开、「+」菜单是否打开。
     dock: bool,
     adding: bool,
+    /// 点开的附件小卡，与刚点别处关掉的那颗。
+    card: Option<gallery::Card>,
+    dismissed: Option<(String, Instant)>,
     /// 模型与思考强度的面板。
     dial: dial::Dial,
     pet: pet::Pet,
@@ -177,7 +179,7 @@ struct Job {
 
 /// 能可靠对应到原生记录的 CLI。
 fn supported(tool: Tool) -> bool {
-    matches!(tool, Tool::Claude | Tool::Codex | Tool::Agy)
+    cli::adapter(tool).is_some()
 }
 
 fn now() -> i64 {
@@ -222,6 +224,8 @@ impl View {
             rail_scroll: ScrollHandle::new(),
             dock: false,
             adding: false,
+            card: None,
+            dismissed: None,
             dial: dial::Dial::default(),
             pet: pet::Pet::default(),
             width: Rc::default(),
@@ -363,7 +367,7 @@ impl View {
                 snapshot.items.iter().rev().find_map(|item| {
                     matches!(
                         item.body,
-                        record::Body::Prompt {
+                        Body::Prompt {
                             inserted: false,
                             ..
                         }
@@ -377,34 +381,18 @@ impl View {
 }
 
 impl Workspace {
-    fn chat_plugin(&self) -> Option<&crate::plugins::Item> {
-        self.plugins
-            .items
-            .iter()
-            .find(|item| item.active() && item.manifest.requires.iter().any(|c| c == CONVERSATION))
-    }
-
-    fn chat_setting(&self, key: &str) -> bool {
-        self.chat_plugin().is_some_and(|item| {
-            item.values
-                .get(key)
-                .and_then(serde_json::Value::as_bool)
-                .or_else(|| {
-                    let settings = &item.manifest.contributes.settings;
-                    settings.iter().find(|s| s.key == key)?.default.as_bool()
-                })
-                == Some(true)
-        })
+    fn chat_options(&self) -> Conversation {
+        self.prefs.appearance.conversation()
     }
 
     pub(crate) fn chat_available(&self, id: u64) -> bool {
-        self.chat_plugin().is_some()
+        self.chat_options().enabled
             && self.tab(id).is_some_and(|tab| {
                 supported(tab.tool) && !tab.is_plugin() && tab.session().is_some()
             })
     }
 
-    /// 没手动切换过的终端一律按插件设置，不看装没装 Hook、会话找没找到。
+    /// 没手动切换过的终端一律按设置，不看装没装 Hook、会话找没找到。
     /// 终端里跑的不是这个 CLI 时例外，无论怎么切换过都只显示终端。
     pub(crate) fn chat_shown(&self, id: u64) -> bool {
         self.chat_available(id)
@@ -412,20 +400,16 @@ impl Workspace {
             && self
                 .tab(id)
                 .and_then(|tab| tab.chat.shown)
-                .unwrap_or_else(|| self.chat_setting("startInChat"))
+                .unwrap_or(self.chat_options().start)
     }
 
-    /// 即将显示对话：终端还在创建，或插件登记还没读完。先按对话的底色等一下，不闪出终端。
+    /// 即将显示对话：终端还在创建。先按对话的底色等一下，不闪出终端。
     pub(crate) fn chat_opening(&self, tab: &crate::workspace::Tab) -> bool {
-        use crate::workspace::Process;
-        if !supported(tab.tool) || tab.is_plugin() || tab.chat.shown == Some(false) {
-            return false;
-        }
-        match tab.process {
-            Process::Starting => self.plugins.loading() || self.chat_setting("startInChat"),
-            Process::Open(_) => self.plugins.loading(),
-            _ => false,
-        }
+        self.chat_options().starts()
+            && supported(tab.tool)
+            && !tab.is_plugin()
+            && tab.chat.shown != Some(false)
+            && matches!(tab.process, crate::workspace::Process::Starting)
     }
 
     fn chat(&self, id: u64) -> Option<&View> {
@@ -473,18 +457,24 @@ impl Workspace {
         cx.notify();
     }
 
-    /// 插件命令的入口：命令面板、终端右键菜单与插件菜单共用。
-    pub(crate) fn toggle_chat(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.current().and_then(|group| group.focus) else {
-            self.show(self.t("请先打开一个终端", "Open a terminal first"), cx);
-            return;
-        };
+    /// 命令面板与终端右键菜单里的切换项；这个终端没有对话可切时返回 None。
+    pub(crate) fn chat_toggle_label(&self, id: u64) -> Option<&'static str> {
+        self.chat_offered(id).then(|| {
+            if self.chat_shown(id) {
+                self.t("切换到终端", "Switch to terminal")
+            } else {
+                self.t("切换到对话", "Switch to conversation")
+            }
+        })
+    }
+
+    pub(crate) fn toggle_chat(&mut self, id: u64, cx: &mut Context<Self>) {
         self.show_chat(id, !self.chat_shown(id), cx);
     }
 
-    /// 渲染前调用：为要显示的标签建立视图，插件停用后立即收回。
+    /// 渲染前调用：为要显示的标签建立视图，关闭对话模式后立即收回。
     pub(crate) fn sync_chats(&mut self, cx: &mut Context<Self>) {
-        let enabled = self.chat_plugin().is_some();
+        let enabled = self.chat_options().enabled;
         let mut start = Vec::new();
         for index in 0..self.tabs.len() {
             let id = self.tabs[index].id;
@@ -601,6 +591,7 @@ impl Workspace {
         let clue = if unclaimed { self.chat_clue(id) } else { None };
         let tab = self.tabs.iter_mut().find(|tab| tab.id == id)?;
         let tool = tab.tool;
+        let cli = cli::adapter(tool)?;
         let crate::workspace::Process::Open(session) = &tab.process else {
             return None;
         };
@@ -613,7 +604,7 @@ impl Workspace {
             .root_process()
             .filter(|_| cfg!(windows) && session.wsl.is_none() && !done);
         let view = tab.chat.view.as_deref_mut()?;
-        let mut screen = screen::read(tool, &lines, cursor);
+        let mut screen = cli.screen(&lines, cursor);
         if view.sending {
             // 刚填进输入行的编号清单看起来也像菜单。
             screen.menu = None;
@@ -622,7 +613,7 @@ impl Workspace {
         let logged = view.snapshot.as_ref().and_then(Snapshot::last_at);
         let exited = view.begun && !view.alive;
         let turned = view.identity.judge(&screen, logged, exited, at);
-        if tool == Tool::Codex {
+        if cli.animates() {
             view.keep_footer(&mut screen);
         }
         view.begun |= screen.ready || screen.busy || screen.asking || screen.menu.is_some();
@@ -701,12 +692,7 @@ impl Workspace {
         if view.search.at.is_some_and(|at| at.elapsed() < pace) {
             return None;
         }
-        let marks: &[char] = match tool {
-            Tool::Codex => &['›'],
-            Tool::Agy => &['>'],
-            _ => &['❯', '>'],
-        };
-        let prompts = session.marked_lines(marks, 6);
+        let prompts = session.marked_lines(cli::adapter(tool)?.marks(), 6);
         let key = (
             prompts.first().cloned(),
             view.asked.as_ref().map_or(0, |asked| asked.at),
@@ -817,6 +803,9 @@ impl Workspace {
     fn chat_send(&mut self, id: u64, text: String, cx: &mut Context<Self>) {
         let Some(tab) = self.tab(id) else { return };
         let tool = tab.tool;
+        let Some(cli) = cli::adapter(tool) else {
+            return;
+        };
         let Some(session) = tab.session() else { return };
         let owner = session.id;
         let root = session
@@ -845,9 +834,10 @@ impl Workspace {
             }
             view.asked = Some(Asked {
                 // 图片成了附件，不留在记下的文字里。
-                text: pieces(tool, &text)
+                text: cli
+                    .pieces(&text)
                     .into_iter()
-                    .filter(|piece| !picture(piece))
+                    .filter(|piece| !cli.attached(piece))
                     .collect(),
                 shown: shown.clone(),
                 at: now(),
@@ -866,7 +856,7 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let alive = check.await;
             let mut written = alive;
-            for (index, piece) in pieces(tool, &text).into_iter().enumerate() {
+            for (index, piece) in cli.pieces(&text).into_iter().enumerate() {
                 if index > 0 {
                     cx.background_executor().timer(PIECE).await;
                 }
@@ -927,7 +917,7 @@ impl Workspace {
         let tab = self.tab(id)?;
         let session = tab.session().filter(|s| s.id == owner && s.writable())?;
         let (lines, cursor) = session.screen();
-        let menu = screen::read(tab.tool, &lines, cursor).menu;
+        let menu = cli::adapter(tab.tool)?.screen(&lines, cursor).menu;
         // 输入行里正是刚填入的文字时，不算菜单。
         menu.is_none_or(|menu| {
             typed.is_some_and(|text| menu.choices.iter().all(|c| text.contains(&c.label)))
@@ -1035,8 +1025,8 @@ impl Workspace {
         let Some(session) = tab.session() else { return };
         // 点击前屏幕可能已换成另一个菜单，按当前屏幕重新核对。
         let (lines, cursor) = session.screen();
-        let Some(menu) = screen::read(tab.tool, &lines, cursor)
-            .menu
+        let Some(menu) = cli::adapter(tab.tool)
+            .and_then(|cli| cli.screen(&lines, cursor).menu)
             .filter(|menu| menu.title == shown.title && menu.choices == shown.choices)
             .filter(|menu| target < menu.choices.len())
         else {
@@ -1135,28 +1125,6 @@ fn command(text: &str) -> bool {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':'))
     })
-}
-
-/// Antigravity CLI 只在一次粘贴正好是一个图片路径时才当成附件，图片要与文字分开写入。
-fn pieces(tool: Tool, text: &str) -> Vec<&str> {
-    if tool != Tool::Agy {
-        return vec![text];
-    }
-    let mut out = Vec::new();
-    let mut from = 0;
-    for found in PICTURE.find_iter(text) {
-        out.extend([&text[from..found.start()], found.as_str()]);
-        from = found.end();
-    }
-    out.push(&text[from..]);
-    if out.len() > 1 {
-        out.retain(|piece| !piece.trim().is_empty());
-    }
-    out
-}
-
-fn picture(piece: &str) -> bool {
-    PICTURE.find(piece).is_some_and(|m| m.len() == piece.len())
 }
 
 /// 执行后 CLI 换到一个空的新会话。

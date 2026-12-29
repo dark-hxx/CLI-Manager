@@ -2,8 +2,9 @@
 //! 那时不能再显示对话：画面读不懂，话还会打进别的程序。
 //!
 //! 证据有三种：进程名、CLI 自己画的输入行与状态行、属于它的会话记录。都没有时先等一等再下结论。
-use super::{BOOT, now, process::Runs, screen::Screen, supported};
+use super::{BOOT, now, process::Runs, supported};
 use crate::{
+    cli::screen::Screen,
     model::{Language, Tool},
     workspace::Workspace,
 };
@@ -119,7 +120,7 @@ impl Identity {
 impl Workspace {
     /// 标题栏上要不要有「对话 / 终端」。不支持的 CLI 也有，只是「对话」点不了，并说明原因。
     pub(crate) fn chat_offered(&self, id: u64) -> bool {
-        self.chat_plugin().is_some()
+        self.chat_options().enabled
             && self.tab(id).is_some_and(|tab| {
                 Tool::CLIS.contains(&tab.tool) && !tab.is_plugin() && tab.session().is_some()
             })
@@ -197,7 +198,7 @@ impl Workspace {
         else {
             return;
         };
-        let wanted = picked.unwrap_or_else(|| self.chat_setting("startInChat"));
+        let wanted = picked.unwrap_or(self.chat_options().start);
         match self.chat_barrier(id) {
             Some(reason) if wanted => self.show(reason, cx),
             None if !wanted => self.show(

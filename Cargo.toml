@@ -3,7 +3,7 @@ resolver = "3"
 
 [package]
 name = "cli-manager"
-version = "1.5.12"
+version = "1.5.13"
 edition = "2024"
 publish = false
 description = "CLI-Manager — native project and terminal workspace"

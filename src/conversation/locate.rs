@@ -2,8 +2,9 @@
 //! 只认对得上的证据：Claude Code 登记的进程属于本终端，或记录里的提问正是本终端上出现过的那一句。
 //! Antigravity CLI 把提问另记在一处，按同样的规则比对。
 //! 目录和时间只用来缩小范围，从不单凭它们认定。只在后台线程使用。
-use super::{feed::Feed, process, record::Body};
+use super::{feed::Feed, process};
 use crate::{
+    cli::{self, Evidence, log::Body, picture::unnumbered},
     model::Tool,
     subagents::{Source, antigravity_prompts, locate_named, written_since},
 };
@@ -41,8 +42,9 @@ impl Clue {
 }
 
 pub(super) fn find(clue: &Clue, running: impl Fn() -> bool) -> Option<Source> {
+    let evidence = cli::adapter(clue.tool)?.evidence();
     // 登记要等新会话建好才更新，在那之前还写着原来的编号。
-    if clue.tool == Tool::Claude
+    if evidence == Evidence::Registry
         && let Some(source) = registered(clue).filter(|source| !clue.left.contains(&source.parent))
     {
         return Some(source);
@@ -50,7 +52,7 @@ pub(super) fn find(clue: &Clue, running: impl Fn() -> bool) -> Option<Source> {
     if clue.prompts.is_empty() && clue.asked.is_none() {
         return None;
     }
-    if clue.tool == Tool::Agy {
+    if evidence == Evidence::History {
         return sent(clue);
     }
     let since = u64::try_from(clue.floor()).unwrap_or_default();
@@ -133,6 +135,7 @@ fn pick(clue: &Clue, logs: &[(&str, &[(String, i64)])]) -> Option<usize> {
 /// 屏幕上的一行与记录里的提问是否同一句。屏幕按宽度折行，够长时只比开头。
 fn same(shown: &str, logged: &str) -> bool {
     let squash = |s: &str| -> String {
+        let s = unnumbered(s);
         let line = s.lines().find(|line| !line.trim().is_empty());
         line.unwrap_or_default()
             .chars()

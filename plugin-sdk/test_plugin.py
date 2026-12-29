@@ -84,17 +84,12 @@ class PluginTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate_manifest({**m, **patch})
 
-    def test_conversation_view_needs_its_capability(self):
-        m = bundled("cli-manager.conversation")
+    def test_conversation_mode_is_no_longer_a_plugin(self):
+        m = bundled("cli-manager.themes")
         validate_manifest(m)
-        c = m["contributes"]
-        command = c["commands"][0]
-        for patch in ({"requires": ["commands.v2"]},
-                      {"requires": ["commands.v2"], "optional": ["terminal.conversation.v1"]},
-                      {"contributes": {**c, "commands": [{**command, "confirm": True}]}},
-                      {"contributes": {**c, "commands": [{**command, "action": {"view": "other"}}]}}):
+        for key in ("requires", "optional"):
             with self.assertRaises(ValueError):
-                validate_manifest({**m, **patch})
+                validate_manifest({**m, key: [*m.get(key, []), "terminal.conversation.v1"]})
 
     def test_theme_packs_are_color_only_and_readable(self):
         good = bundled("cli-manager.themes")

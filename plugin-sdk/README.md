@@ -118,12 +118,6 @@ python -B plugin-sdk/plugin.py pack demo-panel --output local-test
 
 仍通过 executeCommand 按命令 ID 分派，返回 Reply::Panel 或符合能力声明的 LivePanel。宿主校验面板、操作与权限；smoke 只检查基本响应。完整位置、兼容和启动规则见[声明式命令入口](../docs/本地插件.md#声明式命令入口)。
 
-## 对话视图
-
-声明式包即可开启宿主的对话视图，无须原生代码。在 `requires` 中加入 `terminal.conversation.v1`，命令动作写 `{"view":"conversation"}`。显示、解析与输入都由宿主完成，插件只提供入口、翻译和三个布尔设置，收不到会话内容。
-
-设置键、数据边界与限制见[对话视图](../docs/本地插件.md#对话视图)，完整示例见[对话模式插件源码](https://github.com/dark-hxx/CLI-Manager-plugins/tree/main/plugins/cli-manager.conversation)。
-
 ## 主题包
 
 用 `init --kind resource` 建项，声明 `ui.themes.v1` 并在 `contributes.themes` 写颜色，三个颜色就能成为一个主题。`plugin.py check` 会检查颜色格式、深浅和对比度，宿主安装时再按推算后的完整配色检查一次。字段见[主题包](../docs/本地插件.md#主题包)，示例见[内置主题包](https://github.com/dark-hxx/CLI-Manager-plugins/tree/main/plugins/cli-manager.themes)。
@@ -138,6 +132,8 @@ python -B plugin-sdk/plugin.py pack demo-panel --output local-test
 - 操作授权绑定当前进程、项目与一次面板结果；替换、重启或停用后不得复用。示例：[独立 Tap Code 适配器](../examples/plugins/tap-code/)。
 
 ### 确认式项目交换与受管组件
+
+- **1.5.13 起可选**：同时要求 `component.package.v1` 和 `runtime.component.v2`，并声明可选 `component.upgrade.v1`。仅在 HostContext 报告支持时提供显式确认按钮 `component.upgrade`，否则仍分步操作。用户授权一次 GitHub 资产下载、核验、更新并重启。首次回复必须是具体资产请求或普通面板/消息，不得直接请求独立启动。仅成功取得文件后，插件核验并暂存，确认本机状态仍适用，才可在本次 `releaseFile` 返回一次 `Reply::Component`；宿主复核包并固定以 `component.restart` 调用该插件，结果走 `componentResult`。失败、迟到或重复回调不得重启。旧操作的授权不变。
 
 下列保留 ID 只能由当前面板的 `confirm:true` 非粘贴按钮触发。宿主显示授权范围，按项目和面板一次性消费，不接受定时轮询或输入控件冒充按钮。
 
