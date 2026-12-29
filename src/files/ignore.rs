@@ -93,7 +93,7 @@ const FALLBACK: &str = "
 ";
 
 #[derive(Default)]
-pub(super) struct Rules(Option<Gitignore>);
+pub(crate) struct Rules(Option<Gitignore>);
 
 pub(super) fn collapsed(name: &str) -> bool {
     const EXCLUDED: &str = "
@@ -108,7 +108,7 @@ pub(super) fn collapsed(name: &str) -> bool {
 }
 
 impl Rules {
-    pub(super) fn load(root: &Path) -> Self {
+    pub(crate) fn load(root: &Path) -> Self {
         let mut builder = GitignoreBuilder::new("");
         let _ = builder.case_insensitive(cfg!(windows));
         // 使用文件预览的路径检查和读取上限，不让匹配库自行扫描父目录或全局配置。
@@ -127,7 +127,7 @@ impl Rules {
         Self(builder.build().ok())
     }
 
-    pub(super) fn contains(&self, path: &Path, folder: bool) -> bool {
+    pub(crate) fn contains(&self, path: &Path, folder: bool) -> bool {
         let Some(rules) = &self.0 else { return false };
         // 文件的否定规则不能复活整棵已被排除的父目录。
         path.ancestors()

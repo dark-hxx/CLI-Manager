@@ -2,6 +2,7 @@
 use super::{
     Cli, Evidence, Recalled,
     entry::{self, Block, Entry, Role},
+    lengthy,
     log::{Log, Progress, Tone, Usage, task_id},
     models::{Model, model_label},
     picture::{self, Picture},
@@ -12,7 +13,7 @@ use super::{
 use crate::model::Tool;
 use regex::Regex;
 use serde_json::Value;
-use std::sync::LazyLock;
+use std::{path::Path, sync::LazyLock};
 
 static FOOTER: LazyLock<Regex> = LazyLock::new(|| {
     re(r"(?i)\? for shortcuts|esc to interrupt|shift\+tab to cycle|\bfor agents\b")
@@ -168,7 +169,11 @@ impl Cli for Claude {
         ]
     }
 
-    fn relative(&self) -> bool {
+    fn relative(&self, _path: &Path) -> bool {
+        true
+    }
+
+    fn marks_pastes(&self) -> bool {
         true
     }
 
@@ -187,16 +192,19 @@ impl Cli for Claude {
         if setting.iter().any(|name| shown.starts_with(name)) {
             return None;
         }
+        let (text, pasted) = pasted(shown, &row["pastedContents"])?;
         Some(Recalled {
             place: Some(row["project"].as_str()?.to_owned()),
-            text: pasted(shown, &row["pastedContents"])?,
+            text,
+            pasted,
         })
     }
 }
 
 /// Claude Code 把较长的粘贴另外存放，原处只留 `[Pasted text #1 +2 lines]`。内容找不回来时返回 None。
-fn pasted(shown: &str, pastes: &Value) -> Option<String> {
+fn pasted(shown: &str, pastes: &Value) -> Option<(String, Vec<String>)> {
     let mut text = String::new();
+    let mut parts = Vec::new();
     let mut rest = shown;
     while let Some(start) = rest.find("[Pasted text #") {
         let mark = &rest[start..];
@@ -205,12 +213,51 @@ fn pasted(shown: &str, pastes: &Value) -> Option<String> {
             .chars()
             .take_while(char::is_ascii_digit)
             .collect();
+        let content = pastes[id.as_str()]["content"].as_str()?;
         text.push_str(&rest[..start]);
-        text.push_str(pastes[id.as_str()]["content"].as_str()?);
         rest = &mark[end + 1..];
+        // 长的自成一段，翻出来时才认得出哪些是贴上来的。
+        let apart = lengthy(content);
+        if apart && text.chars().next_back().is_some_and(|c| !c.is_whitespace()) {
+            text.push('\n');
+        }
+        text.push_str(content);
+        if apart {
+            parts.push(content.to_owned());
+            if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+                text.push('\n');
+            }
+        }
     }
     text.push_str(rest);
-    Some(text)
+    Some((text, parts))
+}
+
+/// 去掉较长的粘贴外面那层 `<pasted_content id="0efb">` 标记，内容自成一段。
+fn unmarked(text: &str) -> String {
+    const OPEN: &str = "<pasted_content id=\"";
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find(OPEN) {
+        let inner = &rest[start + OPEN.len()..];
+        let found = inner.split_once("\">").and_then(|(id, inner)| {
+            let plain = !id.is_empty() && id.len() <= 32 && !id.contains(['"', '<', '\n']);
+            plain.then(|| inner.split_once(&format!("</pasted_content id=\"{id}\">")))?
+        });
+        let Some((inner, after)) = found else { break };
+        let inner = inner.trim_matches('\n');
+        out.push_str(rest[..start].trim_end());
+        if !out.is_empty() && !out.ends_with('\n') && !inner.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(inner);
+        rest = after.trim_start_matches('\n');
+        if !rest.is_empty() {
+            out.push('\n');
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 fn without_reminders(raw: &str) -> String {
@@ -285,7 +332,7 @@ fn typed(raw: &str) -> Typed {
     if head.starts_with("<local-command-caveat>") {
         return Typed::Hidden;
     }
-    let text = without_reminders(raw);
+    let text = unmarked(&without_reminders(raw)).trim().to_owned();
     if text.is_empty() {
         Typed::Hidden
     } else {
@@ -605,5 +652,39 @@ fn system(log: &mut Log, at: Option<i64>, row: &Value) {
             _ => {}
         },
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pasted_text_is_shown_without_its_marks() {
+        let prompt = |raw: &str| match typed(raw) {
+            Typed::Prompt(text) => text,
+            other => panic!("{other:?}"),
+        };
+        let log = "ERROR 1\nERROR 2\n\nERROR 3";
+        let marked =
+            format!("\n\n<pasted_content id=\"0efb\">\n{log}\n</pasted_content id=\"0efb\">\n");
+        assert_eq!(prompt(&marked), log);
+        assert_eq!(
+            prompt(&format!("帮我看 {marked}\n然后修好")),
+            format!("帮我看\n{log}\n然后修好")
+        );
+        assert_eq!(prompt(&marked.repeat(2)), format!("{log}\n{log}"));
+        // 开头是「!」的日志是内容，不是命令。
+        assert_eq!(
+            prompt(&marked.replace("ERROR 1", "! x")).lines().next(),
+            Some("! x")
+        );
+        // 不成对的就是用户写的字。
+        for text in [
+            "<pasted_content id=\"0efb\">",
+            "说说 <pasted_content id=\"a\">x</pasted_content id=\"b\">",
+        ] {
+            assert_eq!(prompt(text), text);
+        }
     }
 }
