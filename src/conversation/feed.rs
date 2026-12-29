@@ -1,7 +1,7 @@
 //! 增量续读已核对归属的主会话记录。只在后台线程使用，每次只处理新写完的整行。
 use super::timeline::{self, Round, Row};
 use crate::{
-    cli::log::{Body, Item, Log, Progress, Task, Usage},
+    cli::log::{Body, Item, Log, Progress, Task, Told, Usage},
     subagents::Source,
 };
 use std::{
@@ -36,6 +36,8 @@ pub(super) struct Snapshot {
     pub(super) rounds: Arc<[Round]>,
     pub(super) tasks: Arc<[Task]>,
     pub(super) progress: Progress,
+    pub(super) active: Option<i64>,
+    pub(super) set: Told,
     pub(super) model: Option<String>,
     pub(super) effort: Option<String>,
     pub(super) usage: Option<Usage>,
@@ -59,12 +61,19 @@ impl Snapshot {
         said.collect()
     }
 
-    /// 最近一段回复的时间。
-    pub(super) fn replied_at(&self) -> Option<i64> {
-        let mut items = self.items.iter().rev();
-        items
-            .find(|item| matches!(item.body, Body::Reply { .. }))?
-            .at
+    /// 在这一刻之后问的话已经有了回复。
+    pub(super) fn answered_since(&self, since: i64) -> bool {
+        let mut replied = false;
+        for item in self.items.iter().rev() {
+            match &item.body {
+                Body::Reply { .. } => replied = true,
+                Body::Prompt {
+                    inserted: false, ..
+                } => return replied && item.at.is_some_and(|at| at >= since),
+                _ => {}
+            }
+        }
+        false
     }
 
     pub(super) fn last_at(&self) -> Option<i64> {
@@ -164,6 +173,8 @@ impl Feed {
             rows: rows.into(),
             items: self.log.items.as_slice().into(),
             progress: self.log.progress,
+            active: self.log.active,
+            set: self.log.set,
             model: self.log.model.clone(),
             effort: self.log.effort.clone(),
             usage: self.log.usage,

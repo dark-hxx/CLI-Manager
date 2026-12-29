@@ -209,18 +209,21 @@ impl Workspace {
         } else {
             logged.or(shown)
         }?;
-        let replied = view.snapshot.as_ref().and_then(|s| s.replied_at());
-        if let Some(switched) = &view.dial.switched
-            && if live {
-                super::now() - switched.at < i64::from(SETTLE)
+        if let Some(switched) = &view.dial.switched {
+            let snapshot = view.snapshot.as_ref();
+            // 换过之后新的一轮已有回复，或 CLI 自己说了换成什么，都比刚选的那个准。
+            // 工作途中换的，这一轮剩下的回复仍写着原来的，不算。
+            let settled = if live {
+                super::now() - switched.at >= i64::from(SETTLE)
             } else {
-                replied.is_none_or(|at| at < switched.at)
-            }
-        {
-            if let Some(model) = &switched.model {
+                snapshot.is_some_and(|s| s.answered_since(switched.at))
+            };
+            let told = snapshot.map(|s| s.set).unwrap_or_default();
+            let ours = |told: Option<i64>| !settled && told.is_none_or(|at| at < switched.at);
+            if let Some(model) = switched.model.as_ref().filter(|_| ours(told.model)) {
                 engine.model.clone_from(model);
             }
-            if switched.effort.is_some() {
+            if switched.effort.is_some() && ours(told.effort) {
                 engine.effort.clone_from(&switched.effort);
             }
         }
@@ -309,12 +312,17 @@ impl Workspace {
         }
     }
 
-    /// 设置命令只在空闲时发。返回是否已交给 CLI。
-    fn chat_setting_command(&mut self, id: u64, text: String, cx: &mut Context<Self>) -> bool {
-        let Some(view) = self.chat(id) else {
+    /// 设置命令要等 CLI 能收时才发。返回是否已交给它。
+    pub(super) fn chat_setting_command(
+        &mut self,
+        id: u64,
+        text: String,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let (Some(view), Some(cli)) = (self.chat(id), self.chat_cli(id)) else {
             return false;
         };
-        if view.booting || view.working || view.sending {
+        if view.booting || view.sending || (view.working && !cli.switches_midway()) {
             self.show(
                 if view.booting {
                     self.t("等 CLI 准备好后才能切换", "Switch once the CLI is ready")

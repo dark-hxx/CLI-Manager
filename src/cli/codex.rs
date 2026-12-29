@@ -427,6 +427,7 @@ fn response(log: &mut Log, at: Option<i64>, p: &Value) {
 fn event(log: &mut Log, at: Option<i64>, p: &Value) {
     match string(&p["type"]) {
         "task_started" | "turn_started" => {
+            log.moved(at);
             if log.progress == Progress::Idle {
                 log.progress = Progress::Sent;
             }
