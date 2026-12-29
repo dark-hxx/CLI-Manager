@@ -473,6 +473,20 @@ impl Workspace {
                         )
                         .into_any_element();
                 }
+                if model.dashboard.is_some() {
+                    return clickable
+                        .h(px(36.))
+                        .px(px(10.))
+                        .rounded(px(7.))
+                        .bg(rgb(p.raised))
+                        .border_1()
+                        .border_color(rgb(if current { p.accent } else { p.line }))
+                        .child(title(label))
+                        .child(row().flex_1())
+                        .child(text(placeholder, 12., p.muted).min_w_0().truncate())
+                        .child(icon(CHEVRON, 13., p.sub))
+                        .into_any_element();
+                }
                 clickable
                     .child(title(label))
                     .child(row().flex_1())

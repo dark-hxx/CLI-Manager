@@ -510,49 +510,104 @@ impl Workspace {
                     "panel-info-{}-{section_index}-{n}",
                     section.side == Side::Left
                 );
-                let line = row()
-                    .flex_none()
-                    .min_w_0()
-                    .gap(px(8.))
-                    .min_h(px(24.))
-                    .child(
-                        text(&info.label, 12.5, p.sub)
-                            .min_w_0()
-                            .flex_1()
-                            .truncate()
-                            .id(format!("{key}-label"))
-                            .tooltip(p.tip(info.label.clone())),
-                    )
-                    .child(
-                        text(&value, 12.5, p.text)
-                            .min_w_0()
-                            .max_w(relative(0.68))
-                            .truncate()
-                            .id(format!("{key}-value"))
-                            .tooltip(p.tip(value.clone())),
-                    )
-                    .when_some(anchor, |d, i| {
-                        d.child(self.more_button(model, i, p, reveal, cx))
-                    })
-                    .when(info.copy, |d| {
-                        d.child(
-                            p.icon_button(key, "Copy")
-                                .tooltip(p.tip(self.t("复制", "Copy")))
-                                .on_click(cx.listener(move |ui, _, _, cx| {
-                                    cx.stop_propagation();
-                                    if !ui.plugins.busy
-                                        && ui.plugins.popup.as_ref().is_some_and(|p| {
-                                            p.dashboard.is_some() && !p.live.busy && !p.live.picking
-                                        })
-                                    {
-                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                            value.clone(),
-                                        ));
-                                        ui.show(ui.t("已复制", "Copied"), cx);
-                                    }
-                                })),
+                let line = if info.copy {
+                    col()
+                        .flex_none()
+                        .min_w_0()
+                        .gap(px(4.))
+                        .child(
+                            text(&info.label, 11.5, p.sub)
+                                .min_w_0()
+                                .truncate()
+                                .id(format!("{key}-label"))
+                                .tooltip(p.tip(info.label.clone())),
                         )
-                    });
+                        .child(
+                            row()
+                                .flex_none()
+                                .min_w_0()
+                                .min_h(px(40.))
+                                .px(px(12.))
+                                .py(px(6.))
+                                .gap(px(8.))
+                                .items_center()
+                                .rounded(px(8.))
+                                .bg(rgb(p.raised))
+                                .border_1()
+                                .border_color(rgb(p.line))
+                                .child(
+                                    text(&value, 14.5, p.text)
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .id(format!("{key}-value"))
+                                        .tooltip(p.tip(value.clone())),
+                                )
+                                .when_some(anchor, |d, i| {
+                                    d.child(self.more_button(model, i, p, reveal, cx))
+                                })
+                                .child(
+                                    row()
+                                        .id(key)
+                                        .flex_none()
+                                        .h(px(28.))
+                                        .px(px(9.))
+                                        .gap(px(4.))
+                                        .items_center()
+                                        .rounded(px(6.))
+                                        .bg(rgb(p.panel))
+                                        .border_1()
+                                        .border_color(rgb(p.line))
+                                        .cursor_pointer()
+                                        .hover(move |d| d.bg(rgb(p.hover)))
+                                        .child(icon("Copy", 12.5, p.sub))
+                                        .child(text(self.t("复制", "Copy"), 11.5, p.text))
+                                        .on_click(cx.listener(move |ui, _, _, cx| {
+                                            cx.stop_propagation();
+                                            if !ui.plugins.busy
+                                                && ui.plugins.popup.as_ref().is_some_and(|p| {
+                                                    p.dashboard.is_some()
+                                                        && !p.live.busy
+                                                        && !p.live.picking
+                                                })
+                                            {
+                                                cx.write_to_clipboard(
+                                                    gpui::ClipboardItem::new_string(value.clone()),
+                                                );
+                                                ui.show(ui.t("已复制", "Copied"), cx);
+                                            }
+                                        })),
+                                ),
+                        )
+                } else {
+                    let r = row()
+                        .flex_none()
+                        .min_w_0()
+                        .gap(px(8.))
+                        .min_h(px(24.))
+                        .items_center()
+                        .child(
+                            text(&info.label, 12.5, p.sub)
+                                .min_w_0()
+                                .flex_1()
+                                .truncate()
+                                .id(format!("{key}-label"))
+                                .tooltip(p.tip(info.label.clone())),
+                        )
+                        .child(
+                            text(&value, 12.5, p.text)
+                                .min_w_0()
+                                .max_w(relative(0.68))
+                                .truncate()
+                                .id(format!("{key}-value"))
+                                .tooltip(p.tip(value.clone())),
+                        )
+                        .when_some(anchor, |d, i| {
+                            d.child(self.more_button(model, i, p, reveal, cx))
+                        });
+                    col().flex_none().min_w_0().child(r)
+                };
                 card = card.child(line);
             }
         }
@@ -605,13 +660,28 @@ impl Workspace {
                         .is_some_and(|id| section.items.iter().any(|item| item == id))
             })
             .peekable();
+        let action_count = model
+            .rows
+            .iter()
+            .filter(|r| {
+                matches!(r.pick, Pick::Panel(_))
+                    && r.item()
+                        .is_some_and(|id| section.items.iter().any(|item| item == id))
+            })
+            .count();
         if rows.peek().is_some() {
             card = card.child(row().flex_none().flex_wrap().w_full().gap(px(6.)).children(
                 rows.map(|(index, r)| {
+                    let selected = model.cursor == index;
+                    let primary = details
+                        .and_then(|d| d.primary.as_deref())
+                        .is_some_and(|id| Some(id) == r.item() && matches!(r.pick, Pick::Panel(_)));
+                    let wide_primary = primary && action_count == 1;
                     let entry = div()
                         .relative()
                         .flex_none()
                         .max_w(relative(1.))
+                        .when(wide_primary, |d| d.w_full())
                         .when(reveal == Some(index), |d| {
                             d.child(reveal_target(model.scroll.clone()))
                         });
@@ -627,10 +697,6 @@ impl Workspace {
                                 |d| d.child(self.menu_actions(model, index, p, reveal, cx)),
                             );
                     }
-                    let selected = model.cursor == index;
-                    let primary = details
-                        .and_then(|d| d.primary.as_deref())
-                        .is_some_and(|id| Some(id) == r.item() && matches!(r.pick, Pick::Panel(_)));
                     let id = ("dashboard-item", index);
                     let button = if primary {
                         p.primary(id)
@@ -639,8 +705,9 @@ impl Workspace {
                     };
                     let button = button
                         .max_w(relative(1.))
-                        .h(px(30.))
-                        .rounded(px(7.))
+                        .h(px(if wide_primary { 36. } else { 30. }))
+                        .rounded(px(if wide_primary { 8. } else { 7. }))
+                        .when(wide_primary, |d| d.w_full().justify_center())
                         .when(selected, |d| {
                             d.border_1().border_color(rgb(if primary {
                                 p.on_primary
@@ -655,7 +722,7 @@ impl Workspace {
                         .child(
                             text(
                                 &r.label,
-                                12.,
+                                if wide_primary { 13.5 } else { 12. },
                                 if primary {
                                     p.on_primary
                                 } else if selected {
@@ -664,6 +731,7 @@ impl Workspace {
                                     p.text
                                 },
                             )
+                            .when(wide_primary, |t| t.font_weight(gpui::FontWeight::SEMIBOLD))
                             .truncate()
                             .min_w_0(),
                         )

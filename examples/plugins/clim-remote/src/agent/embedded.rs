@@ -1,0 +1,418 @@
+//! Embedded auto-started Agent manager for the desktop plugin.
+//!
+//! Runs `AgentState` + local admin IPC + a hot-rebindable TLS 1.3 listener in
+//! the background without requiring any CLI invocation. Rebinding IP/port only
+//! swaps the `TcpListener`; active PTY sessions stay alive untouched.
+use super::{AgentState, admin_ipc, devices::PasswordMode, serve_listener_until};
+use crate::{net_if, tls::write_secret_file, wire::PairUri};
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::{net::TcpListener, runtime::Runtime, sync::watch};
+
+pub const DEFAULT_PORT: u16 = 7420;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentPrefs {
+    pub bind_ip: String,
+    pub port: u16,
+    #[serde(default)]
+    pub password_mode: PasswordMode,
+    #[serde(default)]
+    pub fixed_password: Option<String>,
+}
+
+impl Default for AgentPrefs {
+    fn default() -> Self {
+        Self {
+            bind_ip: net_if::default_bind_ip().to_string(),
+            port: DEFAULT_PORT,
+            password_mode: PasswordMode::Temp,
+            fixed_password: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct EmbeddedStatus {
+    pub running: bool,
+    pub bind_ip: IpAddr,
+    pub port: u16,
+    pub endpoint: String,
+    pub password_mode: PasswordMode,
+    pub password: String,
+    pub project_count: usize,
+    pub device_count: usize,
+    pub last_error: Option<String>,
+}
+
+struct Inner {
+    prefs_file: PathBuf,
+    prefs: AgentPrefs,
+    state: Arc<AgentState>,
+    listener_stop: Option<watch::Sender<bool>>,
+    last_error: Option<String>,
+    rt: Arc<Runtime>,
+}
+
+#[derive(Clone)]
+pub struct EmbeddedAgent {
+    inner: Arc<Mutex<Inner>>,
+}
+
+impl EmbeddedAgent {
+    pub fn start_auto(data_dir: &Path) -> Result<Self> {
+        let rt = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()?,
+        );
+        let prefs_file = data_dir.join("agent_prefs.json");
+        let mut prefs = if prefs_file.exists() {
+            serde_json::from_slice::<AgentPrefs>(&fs::read(&prefs_file)?).unwrap_or_default()
+        } else {
+            AgentPrefs::default()
+        };
+        if prefs.port == 0 {
+            prefs.port = DEFAULT_PORT;
+        }
+        let mut bind_ip: IpAddr = prefs
+            .bind_ip
+            .parse()
+            .unwrap_or_else(|_| net_if::default_bind_ip());
+        // Never allow implicit 0.0.0.0 / :: wildcard bind on auto-start.
+        if bind_ip.is_unspecified() {
+            bind_ip = net_if::default_bind_ip();
+            prefs.bind_ip = bind_ip.to_string();
+        }
+        let initial_addr = SocketAddr::new(bind_ip, prefs.port);
+        let state = AgentState::load(data_dir, initial_addr)?;
+
+        // Initialize access password (temp random 8-digit or saved fixed password).
+        {
+            let mut pm = state.pairing.lock().unwrap_or_else(|e| e.into_inner());
+            let fixed_ok = match (prefs.password_mode, prefs.fixed_password.as_deref()) {
+                (PasswordMode::Fixed, Some(fixed)) => {
+                    pm.set_fixed_password(fixed.to_owned()).is_ok()
+                }
+                _ => false,
+            };
+            if !fixed_ok {
+                prefs.password_mode = PasswordMode::Temp;
+                pm.refresh_temp_password();
+            }
+        }
+
+        // Start local admin IPC so `--agent projects/pair/devices/sessions/hooks` CLI works seamlessly.
+        if let Ok(admin_ep) = admin_ipc::endpoint_for_data_dir(data_dir) {
+            let admin_state = state.clone();
+            let admin_dir = data_dir.to_path_buf();
+            let _ = std::thread::Builder::new()
+                .name("embedded-agent-admin".into())
+                .spawn(move || {
+                    let _ = admin_ipc::serve(&admin_dir, &admin_ep, move |req| {
+                        admin_state.handle_admin(req)
+                    });
+                });
+        }
+
+        let agent = Self {
+            inner: Arc::new(Mutex::new(Inner {
+                prefs_file,
+                prefs,
+                state,
+                listener_stop: None,
+                last_error: None,
+                rt,
+            })),
+        };
+        let _ = agent.start_listener();
+        Ok(agent)
+    }
+
+    fn save_prefs(inner: &Inner) {
+        if let Ok(bytes) = serde_json::to_vec_pretty(&inner.prefs) {
+            let _ = write_secret_file(&inner.prefs_file, &bytes);
+        }
+    }
+
+    pub fn start_listener(&self) -> Result<SocketAddr> {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if inner.listener_stop.is_some() {
+            return Ok(inner.state.bind_addr());
+        }
+        let ip: IpAddr = inner
+            .prefs
+            .bind_ip
+            .parse()
+            .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+        let port = inner.prefs.port;
+        match bind_on_runtime(&inner.rt, ip, port) {
+            Ok((listener, actual)) => {
+                inner.state.set_bind_addr(actual);
+                let (stop_tx, stop_rx) = watch::channel(false);
+                let st = inner.state.clone();
+                inner.rt.spawn(async move {
+                    let _ = serve_listener_until(st, listener, stop_rx).await;
+                });
+                inner.listener_stop = Some(stop_tx);
+                inner.last_error = None;
+                Self::save_prefs(&inner);
+                Ok(actual)
+            }
+            Err(err) => {
+                inner.last_error = Some(format!("{err:#}"));
+                Err(err)
+            }
+        }
+    }
+
+    pub fn stop_listener(&self) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(tx) = inner.listener_stop.take() {
+            tx.send_replace(true);
+        }
+        inner.last_error = None;
+    }
+
+    /// Hot-rebind the TLS 1.3 listener to a new IP/port without dropping active PTYs.
+    pub fn rebind(&self, ip: IpAddr, port: u16) -> Result<SocketAddr> {
+        if ip.is_unspecified() {
+            bail!("Refusing wildcard bind address; choose a specific interface IP");
+        }
+        if port == 0 {
+            bail!("Port must be between 1 and 65535");
+        }
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        // Bind new listener first; if it fails (e.g. port in use), keep old listener running!
+        let (listener, actual) = match bind_on_runtime(&inner.rt, ip, port) {
+            Ok(pair) => pair,
+            Err(err) => {
+                inner.last_error = Some(format!("{err:#}"));
+                return Err(err);
+            }
+        };
+        if let Some(old_tx) = inner.listener_stop.take() {
+            old_tx.send_replace(true);
+        }
+        inner.prefs.bind_ip = actual.ip().to_string();
+        inner.prefs.port = actual.port();
+        inner.state.set_bind_addr(actual);
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let st = inner.state.clone();
+        inner.rt.spawn(async move {
+            let _ = serve_listener_until(st, listener, stop_rx).await;
+        });
+        inner.listener_stop = Some(stop_tx);
+        inner.last_error = None;
+        Self::save_prefs(&inner);
+        Ok(actual)
+    }
+
+    pub fn refresh_password(&self) -> String {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let code = inner
+            .state
+            .pairing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .refresh_temp_password();
+        inner.prefs.password_mode = PasswordMode::Temp;
+        Self::save_prefs(&inner);
+        code
+    }
+
+    pub fn set_password_mode(&self, mode: PasswordMode) -> String {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.prefs.password_mode = mode;
+        let saved_fixed = inner.prefs.fixed_password.clone();
+        let (pw, new_fixed) = {
+            let mut pm = inner
+                .state
+                .pairing
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            match mode {
+                PasswordMode::Fixed => {
+                    if let Some(saved) = saved_fixed
+                        && pm.set_fixed_password(saved.clone()).is_ok()
+                    {
+                        (saved, None)
+                    } else {
+                        let initial = pm.refresh_temp_password();
+                        let _ = pm.set_fixed_password(initial.clone());
+                        (initial.clone(), Some(initial))
+                    }
+                }
+                PasswordMode::Temp => (pm.refresh_temp_password(), None),
+            }
+        };
+        if let Some(f) = new_fixed {
+            inner.prefs.fixed_password = Some(f);
+        }
+        Self::save_prefs(&inner);
+        pw
+    }
+
+    pub fn set_fixed_password(&self, password: &str) -> Result<String> {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner
+            .state
+            .pairing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_fixed_password(password.to_owned())
+            .map_err(|e| anyhow::anyhow!("{}", e.message))?;
+        let trimmed = password.trim().to_owned();
+        inner.prefs.password_mode = PasswordMode::Fixed;
+        inner.prefs.fixed_password = Some(trimmed.clone());
+        Self::save_prefs(&inner);
+        Ok(trimmed)
+    }
+
+    pub fn add_projects(&self, rows: &[(String, String)]) -> usize {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut store = inner
+            .state
+            .projects
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut added = 0usize;
+        for (dir, name) in rows {
+            if dir.is_empty() {
+                continue;
+            }
+            let opt_name = (!name.is_empty()).then(|| name.clone());
+            if store.add(Path::new(dir), opt_name, false).is_ok() {
+                added += 1;
+            }
+        }
+        added
+    }
+
+    pub fn pair_uri(&self) -> Result<(String, String, u64)> {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let ch = inner
+            .state
+            .pairing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .start(Duration::from_secs(120))
+            .map_err(|e| anyhow::anyhow!("{}", e.message))?;
+        let addr = inner.state.bind_addr();
+        let uri = PairUri {
+            addr: addr.to_string(),
+            fingerprint_hex: inner.state.identity.fingerprint_hex(),
+            code: ch.code.clone(),
+        };
+        Ok((uri.format(), ch.code, ch.expires_at_ms as u64))
+    }
+
+    pub fn status(&self) -> EmbeddedStatus {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let running = inner.listener_stop.is_some();
+        let bind_addr = inner.state.bind_addr();
+        let (mode, password) = inner
+            .state
+            .pairing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .current_password()
+            .map(|(m, p)| (m, p.to_owned()))
+            .unwrap_or((inner.prefs.password_mode, String::new()));
+        let project_count = inner
+            .state
+            .projects
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .list()
+            .len();
+        let device_count = inner
+            .state
+            .devices
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .list()
+            .len();
+        EmbeddedStatus {
+            running,
+            bind_ip: bind_addr.ip(),
+            port: bind_addr.port(),
+            endpoint: bind_addr.to_string(),
+            password_mode: mode,
+            password,
+            project_count,
+            device_count,
+            last_error: inner.last_error.clone(),
+        }
+    }
+}
+
+fn bind_on_runtime(rt: &Runtime, ip: IpAddr, port: u16) -> Result<(TcpListener, SocketAddr)> {
+    let target = SocketAddr::new(ip, port);
+    rt.block_on(async move {
+        let listener = TcpListener::bind(target)
+            .await
+            .with_context(|| format!("cannot bind {target}"))?;
+        let actual = listener.local_addr()?;
+        Ok((listener, actual))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_agent_auto_starts_rebinds_and_updates_password() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent = EmbeddedAgent::start_auto(dir.path()).unwrap();
+        // Bind to an ephemeral loopback port to avoid interfering with any running instance.
+        let ep1 = agent
+            .rebind(IpAddr::V4(Ipv4Addr::LOCALHOST), probe_free_port())
+            .unwrap();
+        let st1 = agent.status();
+        assert!(st1.running);
+        assert_eq!(st1.endpoint, ep1.to_string());
+        assert_eq!(st1.password.len(), 8);
+
+        // Hot rebind to a second free port succeeds and updates endpoint.
+        let ep2 = agent
+            .rebind(IpAddr::V4(Ipv4Addr::LOCALHOST), probe_free_port())
+            .unwrap();
+        assert_ne!(ep1.port(), ep2.port());
+        assert_eq!(agent.status().endpoint, ep2.to_string());
+
+        // Reject wildcard 0.0.0.0 rebind.
+        assert!(
+            agent
+                .rebind(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 7420)
+                .is_err()
+        );
+
+        // Password refresh & fixed mode persist properly.
+        let old = agent.status().password;
+        let new_temp = agent.refresh_password();
+        assert_ne!(old, new_temp);
+        let fixed = agent.set_fixed_password("lan-secret-123").unwrap();
+        assert_eq!(fixed, "lan-secret-123");
+        assert_eq!(agent.status().password_mode, PasswordMode::Fixed);
+        assert_eq!(agent.status().password, "lan-secret-123");
+
+        agent.stop_listener();
+        assert!(!agent.status().running);
+    }
+
+    fn probe_free_port() -> u16 {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    }
+}

@@ -261,6 +261,8 @@ pub mod terminal_v2 {
         pub mode: TerminalOpenMode,
         pub cols: u16,
         pub rows: u16,
+        #[serde(default)]
+        pub read_only: bool,
     }
 
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -817,6 +819,7 @@ mod tests {
             },
             cols: 120,
             rows: 36,
+            read_only: false,
         };
         let val = serde_json::to_value(&open).unwrap();
         assert_eq!(val["hostId"], "host-a");

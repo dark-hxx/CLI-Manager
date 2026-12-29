@@ -1054,6 +1054,7 @@ impl Workspace {
             mode,
             cols: size.cols,
             rows: size.rows,
+            read_only: false,
         };
         let plugin_c = plugin_id.clone();
         let open = cx.background_spawn(async move {

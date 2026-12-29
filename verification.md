@@ -1,3 +1,26 @@
+# Windows · 2026-12-30 · 局域网远程双卡直连与内嵌自启 Agent（TEMP）
+
+- **范围**：分支 `feat/lan-remote-plugin`。将 `clim-remote` 与通用面板（插件中立）改造为类似远程桌面的零门槛双卡体验：启动即自动拉起内置 TLS 1.3 监听（优先私有局域网 IPv4、默认 `7420`，回退 `127.0.0.1:7420`，绝不隐式绑定 `0.0.0.0` / `::`）；左卡「本桌面」展示高对比度 `IP:端口` 与密码复制框、网卡 IP 下拉切换、热修改端口（不断开既有 PTY）、临时随机 8 位 / 固定自定义密码切换与刷新、隐藏/显示/复制密码、可选配对二维码及原生 `workspace.all` 多选共享项目；右卡「远程桌面」支持 `IP[:端口]`（兼容 `clim-remote://pair/v1?...` URI）+ 连接密码（已配对可留空）+「仅观看」开关（`read_only` 只读挂载）+ 通栏主「连接」按钮及已配对主机状态列表。宿主仅做通用视觉增强（`dashboard.rs` 复制框与单主按钮通栏、`live.rs` 面板输入框描边背景、`TerminalOpenReq.read_only`）。
+- **自动化验证（已通过）**：
+  - `cargo fmt --all -- --check`（主仓、`plugin-sdk`、`examples/plugins/clim-remote` 三仓全通过）
+  - `cargo check --workspace`：通过（0 warning）
+  - `cargo test --workspace`：**1106 通过、0 失败、26 忽略**（0 warning）
+  - `cargo test --locked --manifest-path plugin-sdk/Cargo.toml` & `clippy --all-targets -- -D warnings`：**16 通过**、0 warning
+  - `cargo test --locked --manifest-path examples/plugins/clim-remote/Cargo.toml` & `clippy --all-targets -- -D warnings`：**27 通过**（新增网卡枚举与安全选项键、访问密码临时/固定/刷新/锁定、内嵌 Agent 自启/热重绑/密码切换、`normalize_addr` 与免 URI `IP:Port + 密码` + `read_only` 配对单测）、0 warning
+  - `python plugin-sdk/plugin.py check/smoke/pack examples/plugins/clim-remote --output target/dist`：通过（`initialize / hostContext / ping / executeCommand / shutdown OK`）
+  - 真实 3 进程跨进程 E2E（`plugins::tests::e2e_remote_plugin_package_bridge_pair_terminal_and_revoke -- --ignored --nocapture`，使用重打包 `.fdplug` 与 release `clim-remote.exe`）：**2.73s 通过**。覆盖：免 CLI 自启监听并通过宿主 `PanelSpec::valid()`（`IP:端口` 与密码行均为 `copy: true`）、`host.port` 热重绑新端口、`host.pw_mode=fixed` + `host.fixed_pw` + `host.refresh_pw`、免 64 位 URI 仅用 `remote.addr` + `remote.password` + `client.connect` TLS 1.3 mTLS 配对、`read_only=true` 单端只读挂载（`!writable`、`Reader`）、正常 `Writer`/`Reader` 与 `take_remote_control()` 抢占、`mention_paths` 正常与 `../outside` 拒绝、PNG 上传与拉取字节一致、`terminate_session`、`devices revoke` → `auth_revoked`、停止后 B 机无 `.jsonl` 落盘。
+  - 宿主中立性扫描：`src/**/*.rs`、`src/*.rs`、`plugin-sdk/src/*.rs` 搜索 `"clim-remote"` 为 **0 命中**。
+- **发行产物（`target/dist/`）**：
+  - `fardock.clim-remote-0.1.0-windows-x64.fdplug`（`2161228` bytes）：`SHA256=0AA0AFFF0566A0D5DA3ADF3AC3BF25846F5B61E61698711A3C12896343C9CE2F`
+  - `CLI-Manager_1.5.13_x64-setup.exe`（`13974611` bytes）：`SHA256=9B9CB484EBAAB2A104CDA0433A9EE62010C6954A857365929C380D98E89FC971`
+  - `CLI-Manager-V1.5.13-Windows-x64-portable.zip`（`20302198` bytes）：`SHA256=E312D04B9BBFB2FA03987E5F53FFFABD7D506EF13123D40A3A7E8231210EC84`
+- **未验项（需真实环境 / 人工确认）**：
+  - 真实双机局域网联调（Windows ↔ Windows 桌面托管、Windows ↔ Linux 无头）及 macOS 编译与实跑。
+  - 真实局域网 Wireshark 抓包复核（目前仅回环 TCP 原始字节零明文断言）。
+  - 真实 Claude Code / Codex / Antigravity CLI 远端会话与 Hook 联动。
+  - 新版双卡面板在浅/深主题及窄窗下的实窗视觉截图复核。
+- **安全与回退**：未触碰既有脏文件 `CHANGELOG.md`、`src/settings/appearance.rs`、`src/settings/general.rs`；禁用/卸载插件即停止内嵌监听与桥接并释放 `RemoteLogBuffer`，不迁移 `workspace.json`（v11）。
+
 # Windows · 2026-12-30 · 局域网远程插件协议与 clim-remote（TEMP）
 
 - **范围**：分支 `feat/lan-remote-plugin`（提交 `17f1ad6c` 及本轮审计修复）。新增宿主插件中立协议 `remote.bridge.v1`、`remote.workspace.v1`、`terminal.provider.v2`、`remote.telemetry.v1`、`plugin-sdk/src/bridge.rs`、独立无头 Agent 与客户端示例插件 `examples/plugins/clim-remote`、远端项目树（工具快捷按钮 + 活跃会话挂接 + 二次确认终止）、远程对话模式与实时统计共享内存 `RemoteLogBuffer`（含 `@` 路径、历史、模型清单、临时附件上传与转录图片 `RemoteImageCache` 按需拉取）。

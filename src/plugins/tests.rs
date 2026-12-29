@@ -1246,10 +1246,10 @@ fn e2e_remote_plugin_package_bridge_pair_terminal_and_revoke() -> Result<()> {
     let proj_json: serde_json::Value = serde_json::from_str(&add_out)?;
     let remote_project_id = proj_json["id"].as_str().unwrap().to_owned();
     let pair_out = run_agent_cli(&["pair"])?;
-    let pair_uri = pair_out
+    let pair_code = pair_out
         .lines()
-        .find_map(|l| l.strip_prefix("URI:").map(|s| s.trim().to_owned()))
-        .expect("pair output missing URI line");
+        .find_map(|l| l.strip_prefix("Code:").map(|s| s.trim().to_owned()))
+        .expect("pair output missing Code line");
 
     // 1. Install, enable, and start the real .fdplug inside Host.
     let mut host = Host::load(Store::new(host_dir.path(), None))?;
@@ -1274,22 +1274,75 @@ fn e2e_remote_plugin_package_bridge_pair_terminal_and_revoke() -> Result<()> {
     let item = host.items().remove(0);
     let cmd = item.shortcuts_at(super::CARD, Default::default()).remove(0);
 
-    // 2. Open dashboard LivePanel and verify host PanelSpec::valid() accepts it.
+    // 2. Open dashboard LivePanel and verify host PanelSpec::valid() accepts it
+    //    with auto-started local listener and dual-card copy boxes (no CLI needed).
     let effect = host.dispatch(
         super::host::Invocation::Command(cmd),
         true,
         None,
         Default::default(),
     )?;
-    assert!(matches!(effect, Effect::Panel(_)), "expected LivePanel");
+    let initial_panel = match effect {
+        Effect::Panel(spec) => spec,
+        _ => panic!("expected LivePanel"),
+    };
+    let left_rows = &initial_panel
+        .live
+        .as_ref()
+        .unwrap()
+        .dashboard
+        .as_ref()
+        .unwrap()
+        .sections[0]
+        .details
+        .as_ref()
+        .unwrap()
+        .rows;
+    assert!(left_rows[0].copy, "local IP:Port row should be copyable");
+    assert!(left_rows[1].copy, "password row should be copyable");
 
-    // 3. Submit pair_uri and trigger client.pair through real panelAction RPC.
+    // 2b. Verify hot port rebind + fixed password mode + temp refresh via panelAction.
+    let rebind_probe = TcpListener::bind("127.0.0.1:0")?;
+    let rebind_port = rebind_probe.local_addr()?.port();
+    drop(rebind_probe);
+    let rebound = host.dispatch(
+        super::host::Invocation::Panel {
+            plugin: plugin_id.clone(),
+            version: version.clone(),
+            action: "host.port".into(),
+            text: Some(rebind_port.to_string()),
+        },
+        true,
+        None,
+        Default::default(),
+    )?;
+    if let Effect::Panel(spec) = rebound {
+        let ep = &spec
+            .live
+            .as_ref()
+            .unwrap()
+            .dashboard
+            .as_ref()
+            .unwrap()
+            .sections[0]
+            .details
+            .as_ref()
+            .unwrap()
+            .rows[0]
+            .value;
+        assert!(
+            ep.ends_with(&format!(":{rebind_port}")),
+            "hot rebind did not update displayed endpoint: {ep}"
+        );
+    } else {
+        panic!("expected LivePanel after host.port");
+    }
     let _ = host.dispatch(
         super::host::Invocation::Panel {
             plugin: plugin_id.clone(),
             version: version.clone(),
-            action: "pair_uri".into(),
-            text: Some(pair_uri),
+            action: "host.pw_mode".into(),
+            text: Some("fixed".into()),
         },
         true,
         None,
@@ -1298,8 +1351,55 @@ fn e2e_remote_plugin_package_bridge_pair_terminal_and_revoke() -> Result<()> {
     let _ = host.dispatch(
         super::host::Invocation::Panel {
             plugin: plugin_id.clone(),
-            version,
-            action: "client.pair".into(),
+            version: version.clone(),
+            action: "host.fixed_pw".into(),
+            text: Some("E2EFixedPass#9".into()),
+        },
+        true,
+        None,
+        Default::default(),
+    )?;
+    let _ = host.dispatch(
+        super::host::Invocation::Panel {
+            plugin: plugin_id.clone(),
+            version: version.clone(),
+            action: "host.refresh_pw".into(),
+            text: None,
+        },
+        true,
+        None,
+        Default::default(),
+    )?;
+
+    // 3. Connect to the separate ephemeral-port Agent using only IP:Port + password
+    //    (zero 64-hex pairing URI), exercising the remote-desktop UX end-to-end.
+    let _ = host.dispatch(
+        super::host::Invocation::Panel {
+            plugin: plugin_id.clone(),
+            version: version.clone(),
+            action: "remote.addr".into(),
+            text: Some(bind_addr.clone()),
+        },
+        true,
+        None,
+        Default::default(),
+    )?;
+    let _ = host.dispatch(
+        super::host::Invocation::Panel {
+            plugin: plugin_id.clone(),
+            version: version.clone(),
+            action: "remote.password".into(),
+            text: Some(pair_code),
+        },
+        true,
+        None,
+        Default::default(),
+    )?;
+    let _ = host.dispatch(
+        super::host::Invocation::Panel {
+            plugin: plugin_id.clone(),
+            version: version.clone(),
+            action: "client.connect".into(),
             text: None,
         },
         true,
@@ -1357,6 +1457,36 @@ fn e2e_remote_plugin_package_bridge_pair_terminal_and_revoke() -> Result<()> {
 
     // 5. Open remote terminal, verify shell output, attach 2nd reader, and test takeover.
     let shell = if cfg!(windows) { "cmd.exe" } else { "sh" };
+    // 5a. Explicit read_only=true terminal must attach as non-writable Reader even when alone.
+    let (ro_stream, ro_resp) = host.open_remote_terminal(
+        &plugin_id,
+        TerminalOpenReq {
+            host_id: host_id.clone(),
+            remote_project_id: remote_project_id.clone(),
+            mode: TerminalOpenMode::Spawn {
+                tool: shell.into(),
+                resume_native_id: None,
+            },
+            cols: 100,
+            rows: 30,
+            read_only: true,
+        },
+    )?;
+    assert!(
+        !ro_resp.writable,
+        "read_only=true open must not grant writer role"
+    );
+    let (ro_sess, _rx_ro) = crate::terminal::Session::attach_remote_plugin(ro_stream, 1000)?;
+    assert_eq!(ro_sess.remote_role(), Some(RemoteControlRole::Reader));
+    assert!(!ro_sess.writable());
+    let _ = bridge.call(
+        "workspace.terminate_session",
+        serde_json::json!({ "hostId": host_id, "sessionId": ro_resp.session_id }),
+        Duration::from_secs(5),
+    )?;
+    drop(ro_sess);
+
+    // 5b. Normal interactive terminal, reader attach, and writer takeover.
     let (stream1, resp1) = host.open_remote_terminal(
         &plugin_id,
         TerminalOpenReq {
@@ -1368,6 +1498,7 @@ fn e2e_remote_plugin_package_bridge_pair_terminal_and_revoke() -> Result<()> {
             },
             cols: 100,
             rows: 30,
+            read_only: false,
         },
     )?;
     let (sess1, _rx1) = crate::terminal::Session::attach_remote_plugin(stream1, 1000)?;
@@ -1401,6 +1532,7 @@ fn e2e_remote_plugin_package_bridge_pair_terminal_and_revoke() -> Result<()> {
             },
             cols: 100,
             rows: 30,
+            read_only: false,
         },
     )?;
     assert!(!resp2.writable);

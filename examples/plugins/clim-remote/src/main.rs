@@ -4,6 +4,7 @@
 //! 3. (default): native `clim-gpui` plugin RPC + `remote.bridge.v1` client engine.
 mod agent;
 mod client;
+mod net_if;
 mod panel;
 mod tls;
 mod wire;
@@ -64,6 +65,13 @@ fn main() {
     }
 
     let storage = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let embedded = match agent::embedded::EmbeddedAgent::start_auto(&storage) {
+        Ok(a) => a,
+        Err(err) => {
+            eprintln!("embedded agent init error: {err:#}");
+            std::process::exit(1);
+        }
+    };
     let engine = match client::ClientEngine::load(&storage) {
         Ok(e) => e,
         Err(err) => {
@@ -76,7 +84,7 @@ fn main() {
     if let Err(err) = clim_plugin_sdk::serve_plugin(
         "fardock.clim-remote",
         env!("CARGO_PKG_VERSION"),
-        panel::RemotePanel::new(engine),
+        panel::RemotePanel::new(engine, embedded),
     ) {
         eprintln!("plugin error: {err:#}");
         std::process::exit(1);

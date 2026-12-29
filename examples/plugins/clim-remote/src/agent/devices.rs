@@ -209,9 +209,28 @@ struct ActivePair {
     attempts: u32,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PasswordMode {
+    #[default]
+    Temp,
+    Fixed,
+}
+
+pub struct AccessPassword {
+    pub mode: PasswordMode,
+    pub value: String,
+}
+
+pub fn random_8_digit_code() -> String {
+    let raw = u32::from_be_bytes(uuid::Uuid::new_v4().as_bytes()[..4].try_into().unwrap());
+    format!("{:08}", raw % 100_000_000)
+}
+
 #[derive(Default)]
 pub struct PairingManager {
     active: Option<ActivePair>,
+    access_password: Option<AccessPassword>,
     locked_until: Option<Instant>,
 }
 
@@ -235,8 +254,7 @@ impl PairingManager {
             self.locked_until = None;
         }
         let ttl = ttl.clamp(Duration::from_secs(10), Duration::from_secs(600));
-        let raw = u32::from_be_bytes(uuid::Uuid::new_v4().as_bytes()[..4].try_into().unwrap());
-        let code = format!("{:08}", raw % 100_000_000);
+        let code = random_8_digit_code();
         let expires_at_ms = now_ms() + ttl.as_millis() as i64;
         self.active = Some(ActivePair {
             code: code.clone(),
@@ -248,6 +266,40 @@ impl PairingManager {
             code,
             expires_at_ms,
         })
+    }
+
+    pub fn set_temp_password(&mut self, code: String) {
+        self.access_password = Some(AccessPassword {
+            mode: PasswordMode::Temp,
+            value: code,
+        });
+    }
+
+    pub fn refresh_temp_password(&mut self) -> String {
+        let code = random_8_digit_code();
+        self.set_temp_password(code.clone());
+        code
+    }
+
+    pub fn set_fixed_password(&mut self, password: String) -> Result<(), RpcError> {
+        let trimmed = password.trim();
+        if trimmed.len() < 4 || trimmed.len() > 64 || trimmed.chars().any(char::is_control) {
+            return Err(RpcError::new(
+                ErrorCode::Internal,
+                "password must be 4-64 printable characters",
+            ));
+        }
+        self.access_password = Some(AccessPassword {
+            mode: PasswordMode::Fixed,
+            value: trimmed.to_owned(),
+        });
+        Ok(())
+    }
+
+    pub fn current_password(&self) -> Option<(PasswordMode, &str)> {
+        self.access_password
+            .as_ref()
+            .map(|p| (p.mode, p.value.as_str()))
     }
 
     pub fn verify_and_consume(
@@ -264,34 +316,65 @@ impl PairingManager {
             }
             self.locked_until = None;
         }
-        let Some(mut active) = self.active.take() else {
+        // 1. Check one-time CLI pairing code (120s TTL, single-use).
+        let had_active = self.active.is_some();
+        if let Some(mut active) = self.active.take()
+            && now < active.expires_at
+        {
+            if tls::verify_pair_proof(&active.code, ekm, host_pk, client_pk, proof) {
+                return Ok(());
+            }
+            // Check persistent access password before counting as a failure.
+            if let Some(ref pw) = self.access_password
+                && tls::verify_pair_proof(&pw.value, ekm, host_pk, client_pk, proof)
+            {
+                self.active = Some(active);
+                return Ok(());
+            }
+            active.attempts += 1;
+            if active.attempts >= PAIR_MAX_ATTEMPTS {
+                self.locked_until = Some(now + PAIR_COOLDOWN);
+                return Err(RpcError::new(
+                    ErrorCode::PairLocked,
+                    "too many invalid pairing attempts; locked for 60s",
+                ));
+            }
+            self.active = Some(active);
             return Err(RpcError::new(
-                ErrorCode::PairExpired,
-                "no active pairing session",
-            ));
-        };
-        if now >= active.expires_at {
-            return Err(RpcError::new(
-                ErrorCode::PairExpired,
-                "pairing code expired",
+                ErrorCode::Unauthorized,
+                "invalid pairing code or password",
             ));
         }
-        if tls::verify_pair_proof(&active.code, ekm, host_pk, client_pk, proof) {
-            // Single-use: already removed via self.active.take().
-            return Ok(());
+        // 2. Check panel access password (temp or fixed, rate-limited).
+        if let Some(ref pw) = self.access_password {
+            if tls::verify_pair_proof(&pw.value, ekm, host_pk, client_pk, proof) {
+                return Ok(());
+            }
+            // Reuse a lightweight attempt counter when no CLI challenge is active.
+            let counter = self.active.get_or_insert_with(|| ActivePair {
+                code: String::new(),
+                expires_at: now + PAIR_COOLDOWN,
+                expires_at_ms: now_ms() + PAIR_COOLDOWN.as_millis() as i64,
+                attempts: 0,
+            });
+            counter.attempts += 1;
+            if counter.attempts >= PAIR_MAX_ATTEMPTS {
+                self.active = None;
+                self.locked_until = Some(now + PAIR_COOLDOWN);
+                return Err(RpcError::new(
+                    ErrorCode::PairLocked,
+                    "too many invalid password attempts; locked for 60s",
+                ));
+            }
+            return Err(RpcError::new(ErrorCode::Unauthorized, "invalid password"));
         }
-        active.attempts += 1;
-        if active.attempts >= PAIR_MAX_ATTEMPTS {
-            self.locked_until = Some(now + PAIR_COOLDOWN);
-            return Err(RpcError::new(
-                ErrorCode::PairLocked,
-                "too many invalid pairing attempts; locked for 60s",
-            ));
-        }
-        self.active = Some(active);
         Err(RpcError::new(
-            ErrorCode::Unauthorized,
-            "invalid pairing code",
+            ErrorCode::PairExpired,
+            if had_active {
+                "pairing code expired"
+            } else {
+                "no active pairing session"
+            },
         ))
     }
 
@@ -369,5 +452,58 @@ mod tests {
         assert!(!store.authorized_pks.read().unwrap().contains(&pk));
         assert!(*rx.borrow());
         assert!(!store.revoke(&rec.id).unwrap());
+    }
+
+    #[test]
+    fn access_password_supports_temp_fixed_refresh_and_lockout() {
+        let mut mgr = PairingManager::default();
+        let ekm = [3u8; 32];
+        let host = [4u8; 32];
+        let client = [5u8; 32];
+
+        let temp = mgr.refresh_temp_password();
+        let p_temp = tls::compute_pair_proof(&temp, &ekm, &host, &client);
+        assert!(
+            mgr.verify_and_consume(&ekm, &host, &client, &p_temp)
+                .is_ok()
+        );
+
+        // Refresh invalidates old temp password.
+        let temp2 = mgr.refresh_temp_password();
+        assert_ne!(temp, temp2);
+        assert_eq!(
+            mgr.verify_and_consume(&ekm, &host, &client, &p_temp)
+                .unwrap_err()
+                .code,
+            ErrorCode::Unauthorized as i32
+        );
+        let p_temp2 = tls::compute_pair_proof(&temp2, &ekm, &host, &client);
+        assert!(
+            mgr.verify_and_consume(&ekm, &host, &client, &p_temp2)
+                .is_ok()
+        );
+
+        // Fixed password works repeatedly until locked by repeated failures.
+        mgr.set_fixed_password("my-lan-pass".into()).unwrap();
+        let p_fixed = tls::compute_pair_proof("my-lan-pass", &ekm, &host, &client);
+        assert!(
+            mgr.verify_and_consume(&ekm, &host, &client, &p_fixed)
+                .is_ok()
+        );
+        assert!(
+            mgr.verify_and_consume(&ekm, &host, &client, &p_fixed)
+                .is_ok()
+        );
+
+        let bad = [1u8; 32];
+        for _ in 0..(PAIR_MAX_ATTEMPTS - 1) {
+            let _ = mgr.verify_and_consume(&ekm, &host, &client, &bad);
+        }
+        assert_eq!(
+            mgr.verify_and_consume(&ekm, &host, &client, &bad)
+                .unwrap_err()
+                .code,
+            ErrorCode::PairLocked as i32
+        );
     }
 }

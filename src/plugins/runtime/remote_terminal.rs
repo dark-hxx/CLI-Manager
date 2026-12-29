@@ -48,6 +48,8 @@ pub(crate) struct TerminalOpenReq {
     pub mode: TerminalOpenMode,
     pub cols: u16,
     pub rows: u16,
+    #[serde(default)]
+    pub read_only: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

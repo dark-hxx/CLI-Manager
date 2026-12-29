@@ -5,7 +5,7 @@
   "apiVersion": 1,
   "type": "native",
   "permissions": [],
-  "optional": ["ui.presentation.v1", "ui.panel.rows.v1"],
+  "optional": ["ui.presentation.v1"],
   "requires": [
     "commands.v2",
     "host.context.v1",
@@ -14,6 +14,7 @@
     "ui.panel.live.v1",
     "ui.panel.dashboard.v1",
     "ui.panel.inline.v1",
+    "ui.panel.rows.v1",
     "workspace.binding.v1",
     "workspace.projects.v1",
     "workspace.selection.v1",

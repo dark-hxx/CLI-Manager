@@ -46,6 +46,8 @@ pub struct SavedHost {
     pub addr: String,
     pub host_pk_hex: String,
     pub fingerprint_short: String,
+    #[serde(default)]
+    pub read_only: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -250,17 +252,106 @@ impl ClientEngine {
         st.emit_hosts();
     }
 
+    pub fn saved_hosts_detailed(&self) -> Vec<(RemoteHost, bool)> {
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut list: Vec<(RemoteHost, bool)> = st
+            .hosts
+            .values()
+            .map(|h| (h.to_dto(), h.saved.read_only))
+            .collect();
+        list.sort_by(|(a, _), (b, _)| a.label.cmp(&b.label).then(a.host_id.cmp(&b.host_id)));
+        list
+    }
+
+    pub fn normalize_addr(raw: &str) -> Result<String> {
+        let s = raw.trim();
+        if s.is_empty() {
+            bail!("Please enter remote IP or host");
+        }
+        if s.starts_with("clim-remote://") {
+            return Ok(s.to_owned());
+        }
+        let default_port = crate::agent::embedded::DEFAULT_PORT;
+        if s.starts_with('[') {
+            if s.contains("]:") {
+                Ok(s.to_owned())
+            } else if s.ends_with(']') {
+                Ok(format!("{s}:{default_port}"))
+            } else {
+                bail!("Invalid IPv6 address: {s}");
+            }
+        } else if s.matches(':').count() == 1 {
+            Ok(s.to_owned())
+        } else if s.contains(':') {
+            // Bare IPv6 address without brackets.
+            Ok(format!("[{s}]:{default_port}"))
+        } else {
+            Ok(format!("{s}:{default_port}"))
+        }
+    }
+
+    /// One-step connect matching remote-desktop UX:
+    /// - Accepts `clim-remote://pair/v1?...` URI, OR `ip[:port]` / `host[:port]` + password.
+    /// - If the target address is already paired and no new password is provided,
+    ///   updates `read_only` and reconnects using the pinned Ed25519 key.
+    pub fn connect_by_addr(
+        &self,
+        addr_or_uri: &str,
+        password: Option<&str>,
+        read_only: bool,
+    ) -> Result<SavedHost> {
+        let input = addr_or_uri.trim();
+        let pw_trimmed = password.map(str::trim).filter(|s| !s.is_empty());
+        if input.starts_with("clim-remote://") {
+            return self.pair_and_save_with_mode(input, None, read_only);
+        }
+        if let Some(pw) = pw_trimmed
+            && pw.starts_with("clim-remote://")
+        {
+            return self.pair_and_save_with_mode(pw, None, read_only);
+        }
+        let addr = Self::normalize_addr(input)?;
+        if pw_trimmed.is_none() {
+            let existing = {
+                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(h) = st.hosts.values_mut().find(|h| h.saved.addr == addr) {
+                    h.saved.read_only = read_only;
+                    let saved = h.saved.clone();
+                    let _ = st.save_hosts();
+                    Some(saved)
+                } else {
+                    None
+                }
+            };
+            if let Some(saved) = existing {
+                self.connect_host(&saved.host_id);
+                return Ok(saved);
+            }
+            bail!("Please enter the connection password for first-time pairing");
+        }
+        self.pair_and_save_with_mode(&addr, pw_trimmed, read_only)
+    }
+
     pub fn pair_and_save(&self, uri_or_addr: &str, manual_code: Option<&str>) -> Result<SavedHost> {
+        self.pair_and_save_with_mode(uri_or_addr, manual_code, false)
+    }
+
+    pub fn pair_and_save_with_mode(
+        &self,
+        uri_or_addr: &str,
+        manual_code: Option<&str>,
+        read_only: bool,
+    ) -> Result<SavedHost> {
         let (addr, expected_fp, code) = if uri_or_addr.trim().starts_with("clim-remote://") {
             let parsed = PairUri::parse(uri_or_addr)?;
             (parsed.addr, Some(parsed.fingerprint_hex), parsed.code)
         } else {
             let code = manual_code
                 .map(str::trim)
-                .filter(|c| c.len() == 8 && c.bytes().all(|b| b.is_ascii_digit()))
-                .context("Pairing code must be 8 digits")?
+                .filter(|c| c.len() >= 4 && c.len() <= 64 && !c.chars().any(char::is_control))
+                .context("Password must be 4-64 printable characters")?
                 .to_owned();
-            (uri_or_addr.trim().to_owned(), None, code)
+            (Self::normalize_addr(uri_or_addr)?, None, code)
         };
         let identity = self
             .state
@@ -318,6 +409,7 @@ impl ClientEngine {
                 addr,
                 host_pk_hex: hex_encode_32(&host_pk),
                 fingerprint_short: pubkey_fingerprint_short(&host_pk),
+                read_only,
             })
         })?;
         {
@@ -536,7 +628,7 @@ impl ClientEngine {
     }
 
     fn handle_bridge_terminal_open(&self, sender: &BridgeSender, stream_id: u32, params: Value) {
-        let req: TerminalOpenReq = match serde_json::from_value(params) {
+        let mut req: TerminalOpenReq = match serde_json::from_value(params) {
             Ok(r) => r,
             Err(e) => {
                 let _ = sender.respond_err(
@@ -547,6 +639,16 @@ impl ClientEngine {
                 return;
             }
         };
+        if self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .hosts
+            .get(&req.host_id)
+            .is_some_and(|h| h.saved.read_only)
+        {
+            req.read_only = true;
+        }
         let (inbound_tx, inbound_rx) = mpsc::unbounded_channel();
         let closed = Arc::new(AtomicBool::new(false));
         let session_id = Arc::new(Mutex::new(match &req.mode {
@@ -1202,6 +1304,7 @@ async fn proxy_terminal_loop(
                 },
                 cols: initial_req.cols,
                 rows: initial_req.rows,
+                read_only: initial_req.read_only,
             }
         };
 
@@ -1394,6 +1497,88 @@ mod tests {
         engine.disconnect_host(&saved.host_id);
         srv.abort();
         let _ = tokio::task::spawn_blocking(move || drop(engine)).await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn connect_by_addr_normalizes_pairs_with_password_and_honors_read_only() -> Result<()> {
+        assert_eq!(
+            ClientEngine::normalize_addr("192.168.1.20")?,
+            "192.168.1.20:7420"
+        );
+        assert_eq!(
+            ClientEngine::normalize_addr("192.168.1.20:9000")?,
+            "192.168.1.20:9000"
+        );
+        assert_eq!(ClientEngine::normalize_addr("[::1]")?, "[::1]:7420");
+        assert_eq!(ClientEngine::normalize_addr("[::1]:8888")?, "[::1]:8888");
+        assert_eq!(ClientEngine::normalize_addr("fe80::1")?, "[fe80::1]:7420");
+
+        let agent_dir = tempfile::tempdir()?;
+        let client_dir = tempfile::tempdir()?;
+        let proj_dir = tempfile::tempdir()?;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let agent = AgentState::load(agent_dir.path(), addr)?;
+        let temp_pw = agent.pairing.lock().unwrap().refresh_temp_password();
+        let _proj =
+            agent
+                .projects
+                .lock()
+                .unwrap()
+                .add(proj_dir.path(), Some("ro-proj".into()), false)?;
+
+        let srv_agent = agent.clone();
+        let srv = tokio::spawn(async move {
+            let _ = serve_on_listener(srv_agent, listener).await;
+        });
+
+        let engine = ClientEngine::load(client_dir.path())?;
+        let addr_str = addr.to_string();
+        let saved = tokio::task::spawn_blocking({
+            let engine = engine.clone();
+            let addr_str = addr_str.clone();
+            let temp_pw = temp_pw.clone();
+            move || engine.connect_by_addr(&addr_str, Some(&temp_pw), true)
+        })
+        .await??;
+        assert!(saved.read_only);
+        assert!(engine.saved_hosts_detailed()[0].1);
+
+        // Also confirm fixed password pairing works via IP:Port without a pairing URI.
+        agent
+            .pairing
+            .lock()
+            .unwrap()
+            .set_fixed_password("FixedLAN#2026".into())
+            .unwrap();
+        let client2_dir = tempfile::tempdir()?;
+        let engine2 = ClientEngine::load(client2_dir.path())?;
+        let saved2 = tokio::task::spawn_blocking({
+            let engine2 = engine2.clone();
+            let addr_str = addr_str.clone();
+            move || engine2.connect_by_addr(&addr_str, Some("FixedLAN#2026"), false)
+        })
+        .await??;
+        assert!(!saved2.read_only);
+
+        // Reconnecting without password reuses pinned key and flips read_only mode.
+        let saved2_ro = tokio::task::spawn_blocking({
+            let engine2 = engine2.clone();
+            move || engine2.connect_by_addr(&addr_str, None, true)
+        })
+        .await??;
+        assert!(saved2_ro.read_only);
+
+        engine.disconnect_host(&saved.host_id);
+        engine2.disconnect_host(&saved2.host_id);
+        srv.abort();
+        let _ = tokio::task::spawn_blocking(move || {
+            drop(engine);
+            drop(engine2);
+        })
+        .await;
         Ok(())
     }
 }

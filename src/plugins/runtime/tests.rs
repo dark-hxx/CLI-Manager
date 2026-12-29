@@ -283,6 +283,7 @@ fn bridge_stress_keeps_main_rpc_ping_fast_and_tracks_v2_terminals() -> Result<()
         },
         cols: 100,
         rows: 32,
+        read_only: false,
     })?;
     assert_eq!(resp.session_id, "s-1");
     assert!(proc.has_terminals());

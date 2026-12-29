@@ -248,10 +248,14 @@ impl PtySession {
     }
 
     pub fn attach(&self, last_acked_seq: Option<u64>) -> AttachGrant {
+        self.attach_with_mode(last_acked_seq, false)
+    }
+
+    pub fn attach_with_mode(&self, last_acked_seq: Option<u64>, read_only: bool) -> AttachGrant {
         let client_id = self.next_client.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::unbounded_channel();
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let writable = st.writer_client.is_none() && st.exited.is_none();
+        let writable = !read_only && st.writer_client.is_none() && st.exited.is_none();
         if writable {
             st.writer_client = Some(client_id);
         }

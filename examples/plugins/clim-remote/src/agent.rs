@@ -2,6 +2,7 @@
 //! `sessions`, `hooks`, `hook-callback`) and TLS 1.3 + yamux server loop.
 pub mod admin_ipc;
 pub mod devices;
+pub mod embedded;
 pub mod helpers;
 pub mod hooks;
 pub mod projects;
@@ -40,7 +41,7 @@ use tokio_util::compat::TokioAsyncReadCompatExt;
 pub struct AgentState {
     pub host_id: String,
     pub host_label: String,
-    pub bind_addr: SocketAddr,
+    bind_addr: std::sync::RwLock<SocketAddr>,
     pub identity: IdentityKey,
     pub projects: Mutex<projects::ProjectStore>,
     pub devices: Mutex<devices::DeviceStore>,
@@ -53,6 +54,14 @@ pub struct AgentState {
 }
 
 impl AgentState {
+    pub fn bind_addr(&self) -> SocketAddr {
+        *self.bind_addr.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn set_bind_addr(&self, addr: SocketAddr) {
+        *self.bind_addr.write().unwrap_or_else(|e| e.into_inner()) = addr;
+    }
+
     pub fn load(data_dir: &Path, bind_addr: SocketAddr) -> Result<Arc<Self>> {
         tls::ensure_crypto_ready()?;
         fs_ensure_dir(data_dir)?;
@@ -69,7 +78,7 @@ impl AgentState {
         Ok(Arc::new(Self {
             host_id,
             host_label,
-            bind_addr,
+            bind_addr: std::sync::RwLock::new(bind_addr),
             identity,
             projects: Mutex::new(projects),
             devices: Mutex::new(devices),
@@ -92,14 +101,15 @@ impl AgentState {
                     .unwrap_or_else(|e| e.into_inner())
                     .start(Duration::from_secs(ttl))
                     .map_err(|e| anyhow::anyhow!("{}: {}", e.code, e.message))?;
+                let addr = self.bind_addr();
                 let uri = PairUri {
-                    addr: self.bind_addr.to_string(),
+                    addr: addr.to_string(),
                     fingerprint_hex: self.identity.fingerprint_hex(),
                     code: ch.code.clone(),
                 };
                 Ok(json!({
                     "code": ch.code,
-                    "addr": self.bind_addr.to_string(),
+                    "addr": addr.to_string(),
                     "fingerprint": self.identity.fingerprint_hex(),
                     "fingerprintShort": self.identity.fingerprint_short(),
                     "expiresAtMs": ch.expires_at_ms,
@@ -310,6 +320,15 @@ pub fn default_data_dir() -> PathBuf {
 }
 
 pub async fn serve_on_listener(state: Arc<AgentState>, listener: TcpListener) -> Result<()> {
+    let stop_rx = state.shutdown_tx.subscribe();
+    serve_listener_until(state, listener, stop_rx).await
+}
+
+pub async fn serve_listener_until(
+    state: Arc<AgentState>,
+    listener: TcpListener,
+    mut stop_rx: tokio::sync::watch::Receiver<bool>,
+) -> Result<()> {
     let auth_pks = state
         .devices
         .lock()
@@ -321,14 +340,13 @@ pub async fn serve_on_listener(state: Arc<AgentState>, listener: TcpListener) ->
     let tls_cfg = tls::build_server_config(&state.identity, auth_pks, true)?;
     let acceptor = TlsAcceptor::from(tls_cfg);
 
-    let mut shutdown_rx = state.shutdown_tx.subscribe();
-    if *shutdown_rx.borrow() {
+    if *stop_rx.borrow() {
         return Ok(());
     }
     loop {
         let accepted = tokio::select! {
-            _ = shutdown_rx.changed() => {
-                if *shutdown_rx.borrow() {
+            _ = stop_rx.changed() => {
+                if *stop_rx.borrow() {
                     return Ok(());
                 }
                 continue;
@@ -583,7 +601,7 @@ async fn handle_terminal_stream(state: Arc<AgentState>, mut stream: yamux::Strea
                 req.rows,
                 extra_env,
             )?;
-            let grant = sess.attach(None);
+            let grant = sess.attach_with_mode(None, req.read_only);
             (sess, grant)
         }
         TerminalOpenMode::Attach {
@@ -596,7 +614,7 @@ async fn handle_terminal_stream(state: Arc<AgentState>, mut stream: yamux::Strea
                 .unwrap_or_else(|e| e.into_inner())
                 .get(&session_id)
                 .ok_or_else(|| anyhow::anyhow!("session not found"))?;
-            let grant = sess.attach(Some(last_acked_seq));
+            let grant = sess.attach_with_mode(Some(last_acked_seq), req.read_only);
             (sess, grant)
         }
     };
@@ -1352,6 +1370,7 @@ mod tests {
                 },
                 cols: 100,
                 rows: 30,
+                read_only: false,
             },
         )
         .await?;
@@ -1592,6 +1611,7 @@ mod tests {
                 },
                 cols: 80,
                 rows: 24,
+                read_only: false,
             },
         )
         .await?;
